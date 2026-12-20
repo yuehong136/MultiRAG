@@ -55,7 +55,7 @@ func NewChatSessionHandler(chatSessionService *service.ChatSessionService, userS
 func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -66,26 +66,19 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 	if err != nil {
 		// Check if it's an authorization error
 		if err.Error() == "Only owner of dialog authorized for this operation" {
-			c.JSON(http.StatusForbidden, gin.H{
-				"code":    403,
-				"data":    false,
-				"message": err.Error(),
-			})
+			common.ResponseWithHttpCodeData(c, http.StatusForbidden, common.CodeForbidden, false, err.Error())
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
 	payloads, err := result.Payloads()
 	if err != nil {
-		jsonError(c, common.CodeServerError, "Invalid session history")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Invalid session history")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, payloads, "success")
+	common.SuccessWithData(c, payloads, "success")
 }
 
 type ChatCompletionsRequest struct {
@@ -116,16 +109,16 @@ type ChatCompletionsRequest struct {
 func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	if user == nil || !validActor(user.ID) {
-		jsonError(c, common.CodeUnauthorized, "User not found")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "User not found")
 		return
 	}
 	var req ChatCompletionsRequest
 	if err := bindObjectJSONNullable(c, &req, map[string]bool{"session_id": true, "conversation_id": true, "chat_id": true, "llm_id": true, "temperature": true, "top_p": true, "max_tokens": true, "frequency_penalty": true, "presence_penalty": true}); err != nil || req.SessionID != "" && req.ConversationID != "" && req.SessionID != req.ConversationID {
-		jsonError(c, common.CodeArgumentError, "Invalid completion request")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid completion request")
 		return
 	}
 	if req.SessionID == "" {
@@ -149,14 +142,14 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 			continue
 		}
 		if *value < -2 || *value > 2 || (key == "temperature" && *value < 0) || (key == "top_p" && (*value < 0 || *value > 1)) {
-			jsonError(c, common.CodeArgumentError, "Invalid generation settings")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid generation settings")
 			return
 		}
 		config[key] = *value
 	}
 	if req.MaxTokens != nil {
 		if *req.MaxTokens < 0 {
-			jsonError(c, common.CodeArgumentError, "Invalid token limit")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid token limit")
 			return
 		}
 		config["max_tokens"] = *req.MaxTokens
@@ -191,28 +184,28 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 		if !c.Writer.Written() {
 			switch {
 			case errors.Is(err, service.ErrChatSessionAccessDenied), errors.Is(err, service.ErrDatasetAccessDenied), errors.Is(err, service.ErrAgentFileUnavailable):
-				jsonError(c, common.CodeForbidden, "No authorization for the selected resources")
+				common.ResponseWithCodeData(c, common.CodeForbidden, nil, "No authorization for the selected resources")
 				return
 			case errors.Is(err, service.ErrRetrievalArgument), errors.Is(err, service.ErrSearchbotArgument):
-				jsonError(c, common.CodeArgumentError, "Invalid completion request")
+				common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid completion request")
 				return
 			}
 		}
 		if sender != nil {
 			_ = sender("data: {\"code\":500,\"message\":\"Model stream failed\",\"data\":{\"answer\":\"**ERROR**: Model stream failed\",\"reference\":[]}}\n\n")
 		} else {
-			jsonError(c, common.CodeServerError, "Model request failed")
+			common.ResponseWithCodeData(c, common.CodeServerError, nil, "Model request failed")
 		}
 		return
 	}
 	if sender == nil {
-		jsonResponse(c, common.CodeSuccess, result, "")
+		common.SuccessWithData(c, result, "")
 	}
 }
 func (h *ChatSessionHandler) GetSession(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -221,16 +214,16 @@ func (h *ChatSessionHandler) GetSession(c *gin.Context) {
 
 	result, code, err := h.chatSessionService.GetSession(c.Request.Context(), userID, chatID, sessionID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 func (h *ChatSessionHandler) UpdateSession(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -240,48 +233,48 @@ func (h *ChatSessionHandler) UpdateSession(c *gin.Context) {
 	req := map[string]any{}
 	if err := bindObjectJSONNullable(c, &req, map[string]bool{"name": true, "message": true, "messages": true, "reference": true, "id": true, "dialog_id": true, "chat_id": true, "user_id": true}); err != nil {
 		if c.Request.ContentLength == 0 {
-			jsonError(c, common.CodeArgumentError, "Request body cannot be empty")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Request body cannot be empty")
 			return
 		}
-		jsonError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid request: "+err.Error())
 		return
 	}
 	if len(req) == 0 {
-		jsonError(c, common.CodeArgumentError, "Request body cannot be empty")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Request body cannot be empty")
 		return
 	}
 
 	result, code, err := h.chatSessionService.UpdateSession(c.Request.Context(), userID, chatID, sessionID, req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 func (h *ChatSessionHandler) CreateSession(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeBadRequest, "user_id is required")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "user_id is required")
 		return
 	}
 
 	chatID := strings.TrimSpace(c.Param("chat_id"))
 	if chatID == "" {
-		jsonError(c, common.CodeBadRequest, "chat_id is required")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "chat_id is required")
 		return
 	}
 
 	req := map[string]interface{}{}
 	if c.Request.ContentLength != 0 {
 		if err := bindObjectJSON(c, &req); err != nil {
-			jsonError(c, common.CodeBadRequest, err.Error())
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 			return
 		}
 	}
@@ -289,43 +282,43 @@ func (h *ChatSessionHandler) CreateSession(c *gin.Context) {
 	result, code, err := h.chatSessionService.CreateSession(c.Request.Context(), userID, chatID, req)
 	if err != nil {
 		if code == common.CodeAuthenticationError {
-			jsonResponse(c, code, false, err.Error())
+			common.ResponseWithCodeData(c, code, false, err.Error())
 			return
 		}
 		if code == common.CodeServerError {
-			jsonError(c, code, "Session operation failed.")
+			common.ResponseWithCodeData(c, code, nil, "Session operation failed.")
 			return
 		}
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 func (h *ChatSessionHandler) DeleteSessions(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	chatID := strings.TrimSpace(c.Param("chat_id"))
 	if chatID == "" {
-		jsonError(c, common.CodeBadRequest, "chat_id is required")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "chat_id is required")
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeBadRequest, "user_id is required")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "user_id is required")
 		return
 	}
 
 	req := map[string]interface{}{}
 	if c.Request.ContentLength != 0 {
 		if err := bindObjectJSON(c, &req); err != nil {
-			jsonError(c, common.CodeBadRequest, err.Error())
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 			return
 		}
 	}
@@ -333,24 +326,24 @@ func (h *ChatSessionHandler) DeleteSessions(c *gin.Context) {
 	result, message, code, err := h.chatSessionService.DeleteSessions(c.Request.Context(), userID, chatID, req)
 	if err != nil {
 		if code == common.CodeAuthenticationError {
-			jsonResponse(c, code, false, err.Error())
+			common.ResponseWithCodeData(c, code, false, err.Error())
 			return
 		}
 		if code == common.CodeServerError {
-			jsonError(c, code, "Session operation failed.")
+			common.ResponseWithCodeData(c, code, nil, "Session operation failed.")
 			return
 		}
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, message)
+	common.SuccessWithData(c, result, message)
 }
 
 func (h *ChatSessionHandler) DeleteSessionMessage(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -359,19 +352,19 @@ func (h *ChatSessionHandler) DeleteSessionMessage(c *gin.Context) {
 	result, code, err := h.chatSessionService.DeleteSessionMessage(c.Request.Context(), userID, chatID, sessionID, msgID)
 	if err != nil {
 		if code == common.CodeAuthenticationError {
-			jsonResponse(c, code, false, err.Error())
+			common.ResponseWithCodeData(c, code, false, err.Error())
 			return
 		}
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 func (h *ChatSessionHandler) UpdateMessageFeedback(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -381,25 +374,25 @@ func (h *ChatSessionHandler) UpdateMessageFeedback(c *gin.Context) {
 	req := map[string]interface{}{}
 	if err := bindObjectJSONNullable(c, &req, map[string]bool{"feedback": true}); err != nil {
 		if errors.Is(err, io.EOF) {
-			jsonError(c, common.CodeArgumentError, "Request body cannot be empty")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Request body cannot be empty")
 			return
 		}
-		jsonError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid request: "+err.Error())
 		return
 	}
 	if len(req) == 0 {
-		jsonError(c, common.CodeArgumentError, "Request body cannot be empty")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Request body cannot be empty")
 		return
 	}
 
 	result, code, err := h.chatSessionService.UpdateMessageFeedback(c.Request.Context(), userID, chatID, sessionID, msgID, req)
 	if err != nil {
 		if code == common.CodeAuthenticationError {
-			jsonResponse(c, code, false, err.Error())
+			common.ResponseWithCodeData(c, code, false, err.Error())
 			return
 		}
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }

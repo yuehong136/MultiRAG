@@ -87,16 +87,16 @@ func (h *SearchbotHandler) Handle(c *gin.Context) {
 func (h *SearchbotHandler) RetrievalTest(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	if user == nil || strings.TrimSpace(user.ID) == "" {
-		jsonError(c, common.CodeUnauthorized, "User not found")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "User not found")
 		return
 	}
 	var req SearchbotRetrievalTestRequest
 	if err := bindObjectJSONNullable(c, &req, map[string]bool{"doc_ids": true, "cross_languages": true, "search_id": true, "meta_data_filter": true, "tenant_rerank_id": true, "rerank_id": true}); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "Invalid retrieval request"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid retrieval request")
 		return
 	}
 	invalid := len(req.KBIDs) == 0
@@ -121,7 +121,7 @@ func (h *SearchbotHandler) RetrievalTest(c *gin.Context) {
 		VectorSimilarityWeight: req.VectorSimilarityWeight, Highlight: req.Highlight,
 	}
 	if invalid || service.ValidateDatasetSearchRequest(mapped) != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "Invalid retrieval request"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid retrieval request")
 		return
 	}
 	// Defaults apply only when absent; saved settings may subsequently override
@@ -155,19 +155,19 @@ func (h *SearchbotHandler) RetrievalTest(c *gin.Context) {
 		mapped.VectorSimilarityWeight = &value
 	}
 	if h.retriever == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"code": common.CodeOperatingError, "data": nil, "message": "Retrieval is unavailable"})
+		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, common.CodeOperatingError, nil, "Retrieval is unavailable")
 		return
 	}
 	result, err := h.retriever.RetrievalTest(c.Request.Context(), mapped, user.ID)
 	switch {
 	case errors.Is(err, service.ErrRetrievalArgument), errors.Is(err, service.ErrSearchbotArgument):
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "Invalid retrieval request"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid retrieval request")
 	case errors.Is(err, service.ErrDatasetAccessDenied), errors.Is(err, service.ErrSearchbotAccessDenied):
-		jsonError(c, common.CodeForbidden, "No authorization for the selected resources")
+		common.ResponseWithCodeData(c, common.CodeForbidden, nil, "No authorization for the selected resources")
 	case err != nil || result == nil:
-		c.JSON(http.StatusInternalServerError, gin.H{"code": common.CodeServerError, "data": nil, "message": "Retrieval failed"})
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Retrieval failed")
 	default:
-		jsonResponse(c, common.CodeSuccess, result, "success")
+		common.SuccessWithData(c, result, "success")
 	}
 }
 
@@ -176,20 +176,20 @@ func (h *SearchbotHandler) RetrievalTest(c *gin.Context) {
 func (h *SearchbotHandler) Ask(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	if user == nil || !validActor(user.ID) {
-		jsonError(c, common.CodeUnauthorized, "User not found")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "User not found")
 		return
 	}
 	var req service.AskRequest
 	if err := bindObjectJSON(c, &req); err != nil || service.ValidateAskRequest(&req) != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "Invalid ask request"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid ask request")
 		return
 	}
 	if h.asker == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"code": common.CodeOperatingError, "data": nil, "message": "Ask is unavailable"})
+		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, common.CodeOperatingError, nil, "Ask is unavailable")
 		return
 	}
 	streamAsk(c, h.asker, user.ID, &req)
@@ -225,11 +225,11 @@ func streamAsk(c *gin.Context, asker askService, actor string, req *service.AskR
 		if !c.Writer.Written() {
 			switch {
 			case errors.Is(err, service.ErrSearchbotAccessDenied), errors.Is(err, service.ErrDatasetAccessDenied):
-				jsonError(c, common.CodeForbidden, "No authorization for the selected resources")
+				common.ResponseWithCodeData(c, common.CodeForbidden, nil, "No authorization for the selected resources")
 			case errors.Is(err, service.ErrSearchbotArgument), errors.Is(err, service.ErrRetrievalArgument):
-				c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "Invalid ask request"})
+				common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid ask request")
 			default:
-				c.JSON(http.StatusInternalServerError, gin.H{"code": common.CodeServerError, "data": nil, "message": "Ask failed"})
+				common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Ask failed")
 			}
 		} else {
 			_ = write(service.AnswerFrame{Reference: map[string]interface{}{"chunks": []any{}, "doc_aggs": []any{}}}, common.CodeServerError, "Ask failed")
@@ -246,12 +246,12 @@ func (h *SearchbotHandler) SearchbotDetail(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	ids := c.QueryArray("search_id")
 	if len(ids) != 1 || strings.TrimSpace(ids[0]) == "" {
-		jsonError(c, common.CodeArgumentError, "search_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "search_id is required")
 		return
 	}
 	headers := c.Request.Header.Values("Authorization")
 	if len(headers) != 1 {
-		jsonError(c, common.CodeUnauthorized, "Authentication error: API key is invalid!")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "Authentication error: API key is invalid!")
 		return
 	}
 	user, code, err := service.NewUserService().GetUserByBetaAPIToken(headers[0], ids[0])
@@ -260,26 +260,26 @@ func (h *SearchbotHandler) SearchbotDetail(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
-		jsonError(c, code, "Authentication error: API key is invalid!")
+		common.ResponseWithCodeData(c, code, nil, "Authentication error: API key is invalid!")
 		return
 	}
 	detail, err := h.searchSvc.GetSearchShareDetail(user.ID, ids[0])
 	if err != nil {
 		switch err.Error() {
 		case "has no permission for this operation":
-			jsonError(c, common.CodeOperatingError, "Has no permission for this operation.")
+			common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Has no permission for this operation.")
 		case "can't find this Search App!":
-			jsonError(c, common.CodeDataError, "Can't find this Search App!")
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Can't find this Search App!")
 		default:
 			jsonInternalError(c, err)
 		}
 		return
 	}
 	if strings.HasPrefix(strings.Fields(headers[0])[1], "sbd_") && (detail.TenantID != user.ID || detail.CreatedBy != user.ID) {
-		jsonError(c, common.CodeUnauthorized, "Authentication error: API key is invalid!")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "Authentication error: API key is invalid!")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, detail, "success")
+	common.SuccessWithData(c, detail, "success")
 }
 
 func (h *SearchbotHandler) MindMap(c *gin.Context) {

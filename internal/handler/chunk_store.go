@@ -44,29 +44,29 @@ func NewChunkStoreHandler(store *service.ChunkStoreService) *ChunkStoreHandler {
 func (h *ChunkStoreHandler) CreateChunkStore(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
 
 	var req service.CreateChunkStoreRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	// Check authorization
 	if !h.store.Accessible(req.KBID, user.ID) {
-		jsonError(c, common.CodeAuthenticationError, "No authorization.")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization.")
 		return
 	}
 
 	result, code, err := h.store.CreateChunkStore(c.Request.Context(), &req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // DeleteChunkStoreRequest represents the request for deleting a dataset table
@@ -87,29 +87,29 @@ type DeleteChunkStoreRequest struct {
 func (h *ChunkStoreHandler) DeleteChunkStore(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
 
 	var req DeleteChunkStoreRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	// Check authorization
 	if !h.store.Accessible(req.KBID, user.ID) {
-		jsonError(c, common.CodeAuthenticationError, "No authorization.")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization.")
 		return
 	}
 
 	code, err := h.store.DeleteChunkStore(c.Request.Context(), req.KBID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, nil, "success")
+	common.SuccessNoData(c, "success")
 }
 
 // InsertChunksFromFile handles inserting chunks into a dataset from a JSON file
@@ -125,21 +125,21 @@ func (h *ChunkStoreHandler) DeleteChunkStore(c *gin.Context) {
 func (h *ChunkStoreHandler) InsertChunksFromFile(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
 
 	req, err := common.DecodeDatasetImport(c.Request.Body, false)
 	if err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	result, code, err := h.store.InsertChunksFromFile(c.Request.Context(), user.ID, req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }

@@ -48,14 +48,14 @@ func NewPluginHandler(pluginService *service.PluginService) *PluginHandler {
 func (h *PluginHandler) ListLLMTools(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
 
 	if user == nil || user.ID == "" {
-		jsonError(c, common.CodeUnauthorized, "User not found")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "User not found")
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, h.pluginService.ListLLMTools(), "success")
+	common.SuccessWithData(c, h.pluginService.ListLLMTools(), "success")
 }

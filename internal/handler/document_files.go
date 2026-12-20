@@ -33,7 +33,7 @@ func documentFileError(c *gin.Context, err error) {
 	if errors.Is(err, service.ErrDocumentDownloadDenied) {
 		status, code, message = http.StatusForbidden, common.CodeForbidden, "No download permission. Please contact your administrator."
 	}
-	c.JSON(status, gin.H{"code": code, "message": message, "data": nil})
+	common.ResponseWithHttpCodeData(c, status, code, nil, message)
 }
 func sendDocumentFile(c *gin.Context, file *service.DocumentFile, download, artifact bool) {
 	if file == nil {
@@ -75,7 +75,7 @@ func (h *DocumentHandler) readDocumentFile(c *gin.Context, download bool) {
 	documentFileHeaders(c)
 	user, code, _ := GetUser(c)
 	if code != common.CodeSuccess || user == nil || user.ID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": common.CodeAuthenticationError, "message": "Unauthorized", "data": nil})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeAuthenticationError, nil, "Unauthorized")
 		return
 	}
 	file, err := h.binaryReader().GetDocumentPreview(c.Request.Context(), user.ID, c.Param("id"), download)
@@ -91,7 +91,7 @@ func (h *DocumentHandler) DownloadDocument(c *gin.Context) {
 	documentFileHeaders(c)
 	tenantID := c.GetString("document_token_tenant")
 	if tenantID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": common.CodeAuthenticationError, "message": "Unauthorized", "data": nil})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeAuthenticationError, nil, "Unauthorized")
 		return
 	}
 	file, err := h.binaryReader().DownloadDocument(c.Request.Context(), tenantID, c.Param("dataset_id"), c.Param("document_id"))
@@ -105,7 +105,7 @@ func (h *DocumentHandler) GetDocumentArtifact(c *gin.Context) {
 	documentFileHeaders(c)
 	user, code, _ := GetUser(c)
 	if code != common.CodeSuccess || user == nil || user.ID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": common.CodeAuthenticationError, "message": "Unauthorized", "data": nil})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeAuthenticationError, nil, "Unauthorized")
 		return
 	}
 	values, err := url.ParseQuery(c.Request.URL.RawQuery)

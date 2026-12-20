@@ -743,7 +743,7 @@ func TestBotRoutes_NoRegularAuthRequired(t *testing.T) {
 		// production AuthMiddleware is exercised separately;
 		// here we just need to assert "the path resolves to
 		// something that is NOT a BotHandler".
-		jsonError(c, common.CodeUnauthorized, "no bot route on v1")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "no bot route on v1")
 	})
 
 	// (1) regular JWT on apiNoAuth bot path -> 200.

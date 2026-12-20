@@ -46,10 +46,7 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token := c.GetHeader("Authorization")
 		if token == "" || len(c.Request.Header.Values("Authorization")) != 1 {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"code":    401,
-				"message": "Missing Authorization header",
-			})
+			common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Missing Authorization header")
 			c.Abort()
 			return
 		}
@@ -61,20 +58,14 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 			authViaAPIToken = true
 			user, code, err = h.userService.GetUserByAPIToken(token)
 			if err != nil || code != common.CodeSuccess || user == nil || user.ID == "" {
-				c.JSON(http.StatusUnauthorized, gin.H{
-					"code":    common.CodeUnauthorized,
-					"message": "Invalid access token",
-				})
+				common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Invalid access token")
 				c.Abort()
 				return
 			}
 		}
 
 		if user.IsSuperuser != nil && *user.IsSuperuser {
-			c.JSON(http.StatusForbidden, gin.H{
-				"code":    common.CodeForbidden,
-				"message": "Super user shouldn't access the URL",
-			})
+			common.ResponseWithHttpCodeData(c, http.StatusForbidden, common.CodeForbidden, nil, "Super user shouldn't access the URL")
 			c.Abort()
 			return
 		}
@@ -83,11 +74,7 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 			license := local.GetAdminStatus()
 			errMsg := fmt.Sprintf("server license %s", license.Reason)
 			common.Warn(errMsg)
-			c.JSON(http.StatusServiceUnavailable, gin.H{
-				"code":    common.CodeUnauthorized,
-				"message": errMsg,
-				"data":    "No",
-			})
+			common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, common.CodeUnauthorized, "No", errMsg)
 			c.Abort()
 			return
 		}
@@ -143,7 +130,7 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 		c.Header("Cache-Control", "no-store")
 		auth := c.GetHeader("Authorization")
 		if auth == "" || len(c.Request.Header.Values("Authorization")) != 1 {
-			jsonError(c, common.CodeUnauthorized, "Authorization required")
+			common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "Authorization required")
 			c.Abort()
 			return
 		}
@@ -155,7 +142,7 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 			}
 		}
 		if err != nil || code != common.CodeSuccess || u == nil || u.ID == "" || u.IsSuperuser != nil && *u.IsSuperuser {
-			jsonError(c, common.CodeUnauthorized, "Invalid auth credentials")
+			common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "Invalid auth credentials")
 			c.Abort()
 			return
 		}

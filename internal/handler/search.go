@@ -79,7 +79,7 @@ func getSearchOwnerIDs(c *gin.Context) []string {
 func (h *SearchHandler) ListSearches(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -113,10 +113,7 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 	var req service.ListSearchAppsRequest
 	if ownerIDs == nil && c.Request.ContentLength > 0 {
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"code":    400,
-				"message": err.Error(),
-			})
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
 			return
 		}
 		ownerIDs = req.OwnerIDs
@@ -125,18 +122,11 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 	// List search apps with filtering
 	result, err := h.searchService.ListSearches(userID, keywords, page, pageSize, orderby, desc, ownerIDs)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"data":    result,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // CreateSearch create a new search app
@@ -158,7 +148,7 @@ func (h *SearchHandler) CreateSearch(c *gin.Context) {
 	// Get current user from context (same as Python current_user)
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -166,40 +156,24 @@ func (h *SearchHandler) CreateSearch(c *gin.Context) {
 	// Parse request body (same as Python get_request_json())
 	var req CreateSearchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeBadRequest,
-			"data":    nil,
-			"message": "Invalid request body: " + err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid request body: "+err.Error())
 		return
 	}
 
 	if err := common.ValidateName(req.Name); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeDataError,
-			"data":    nil,
-			"message": err.Error(),
-		})
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	// Create search (same as Python SearchService.save within DB.atomic())
 	result, err := h.searchService.CreateSearch(userID, req.Name, req.Description)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    common.CodeServerError,
-			"data":    nil,
-			"message": err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
 	// Return success response (same as Python get_json_result(data={"search_id": req["id"]}))
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    result,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // GetSearch get search app detail
@@ -215,7 +189,7 @@ func (h *SearchHandler) GetSearch(c *gin.Context) {
 	// Get current user from context (same as Python current_user)
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -223,11 +197,7 @@ func (h *SearchHandler) GetSearch(c *gin.Context) {
 	// Get search_id from path parameter (same as Python <search_id>)
 	searchID := c.Param("search_id")
 	if searchID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeBadRequest,
-			"data":    nil,
-			"message": "search_id is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "search_id is required")
 		return
 	}
 
@@ -236,19 +206,11 @@ func (h *SearchHandler) GetSearch(c *gin.Context) {
 	if err != nil {
 		// Check if it's a permission error
 		if err.Error() == "has no permission for this operation" {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeOperatingError,
-				"data":    false,
-				"message": "Has no permission for this operation.",
-			})
+			common.ResponseWithCodeData(c, common.CodeOperatingError, false, "Has no permission for this operation.")
 			return
 		}
 		// Not found error
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeDataError,
-			"data":    nil,
-			"message": err.Error(),
-		})
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -269,11 +231,7 @@ func (h *SearchHandler) GetSearch(c *gin.Context) {
 	}
 
 	// Return success response
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    result,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // DeleteSearch delete a search app
@@ -289,7 +247,7 @@ func (h *SearchHandler) DeleteSearch(c *gin.Context) {
 	// Get current user from context (same as Python current_user)
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -297,11 +255,7 @@ func (h *SearchHandler) DeleteSearch(c *gin.Context) {
 	// Get search_id from path parameter (same as Python <search_id>)
 	searchID := c.Param("search_id")
 	if searchID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeBadRequest,
-			"data":    nil,
-			"message": "search_id is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "search_id is required")
 		return
 	}
 
@@ -310,28 +264,16 @@ func (h *SearchHandler) DeleteSearch(c *gin.Context) {
 	if err != nil {
 		// Check if it's an authorization error
 		if err.Error() == "no authorization" {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeAuthenticationError,
-				"data":    false,
-				"message": "No authorization.",
-			})
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
 			return
 		}
 		// Delete failed error
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeDataError,
-			"data":    nil,
-			"message": err.Error(),
-		})
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	// Return success response (same as Python get_json_result(data=True))
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    true,
-		"message": "success",
-	})
+	common.SuccessWithData(c, true, "success")
 }
 
 // UpdateSearch update a search app
@@ -348,7 +290,7 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 	// Get current user from context (same as Python current_user)
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -356,32 +298,20 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 	// Get search_id from path parameter (same as Python <search_id>)
 	searchID := c.Param("search_id")
 	if searchID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeBadRequest,
-			"data":    nil,
-			"message": "search_id is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "search_id is required")
 		return
 	}
 
 	// Parse request body
 	var req service.UpdateSearchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeBadRequest,
-			"data":    nil,
-			"message": "Invalid request body: " + err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid request body: "+err.Error())
 		return
 	}
 
 	// Validate name (same as Python validation)
 	if err := common.ValidateName(req.Name); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeDataError,
-			"data":    nil,
-			"message": err.Error(),
-		})
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -391,31 +321,15 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 		errMsg := err.Error()
 		switch errMsg {
 		case "no authorization":
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeAuthenticationError,
-				"data":    false,
-				"message": "No authorization.",
-			})
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
 		case "duplicated search name":
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeDataError,
-				"data":    nil,
-				"message": "Duplicated search name.",
-			})
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Duplicated search name.")
 		default:
 			// Check if it's a "cannot find search" error
 			if len(errMsg) > 18 && errMsg[:18] == "cannot find search" {
-				c.JSON(http.StatusOK, gin.H{
-					"code":    common.CodeDataError,
-					"data":    false,
-					"message": errMsg,
-				})
+				common.ResponseWithCodeData(c, common.CodeDataError, false, errMsg)
 			} else {
-				c.JSON(http.StatusOK, gin.H{
-					"code":    common.CodeDataError,
-					"data":    nil,
-					"message": errMsg,
-				})
+				common.ResponseWithCodeData(c, common.CodeDataError, nil, errMsg)
 			}
 		}
 		return
@@ -439,11 +353,7 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 	}
 
 	// Return success response
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    result,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 func (h *SearchHandler) SetCompletionDependencies(asker askService) {
@@ -455,31 +365,31 @@ func (h *SearchHandler) SetCompletionDependencies(asker askService) {
 func (h *SearchHandler) Completion(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	if user == nil || !validActor(user.ID) {
-		jsonError(c, common.CodeUnauthorized, "User not found")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "User not found")
 		return
 	}
 	var req service.SearchCompletionsRequest
 	if bindObjectJSONNullable(c, &req, map[string]bool{"kb_ids": true, "reference_metadata": true}) != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid completion request")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid completion request")
 		return
 	}
 	if h.askService == nil || h.searchService == nil {
-		jsonError(c, common.CodeOperatingError, "Search is unavailable")
+		common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Search is unavailable")
 		return
 	}
 	plan, err := h.searchService.PrepareCompletion(c.Request.Context(), user.ID, c.Param("search_id"), &req)
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrSearchbotAccessDenied):
-			jsonError(c, common.CodeAuthenticationError, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization.")
 		case errors.Is(err, service.ErrRetrievalArgument), errors.Is(err, service.ErrSearchbotArgument):
-			jsonError(c, common.CodeArgumentError, "Invalid search configuration or request")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid search configuration or request")
 		default:
-			jsonError(c, common.CodeServerError, "Search is unavailable")
+			common.ResponseWithCodeData(c, common.CodeServerError, nil, "Search is unavailable")
 		}
 		return
 	}

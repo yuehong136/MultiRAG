@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -89,7 +88,7 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 	// GetUser is a context value set by the authentication middleware
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -97,51 +96,31 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 	// Parse JSON request body
 	var req service.CreateMemoryRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeBadRequest,
-			"message": err.Error(),
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 		return
 	}
 
 	// Validate required field: name
 	if req.Name == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": "name is required",
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "name is required")
 		return
 	}
 
 	// Validate required field: memory_type (must be non-empty array)
 	if len(req.MemoryType) == 0 {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": "memory_type is required and must be a list",
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory_type is required and must be a list")
 		return
 	}
 
 	// Validate required field: embd_id
 	if req.EmbdID == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": "embd_id is required",
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "embd_id is required")
 		return
 	}
 
 	// Validate required field: llm_id
 	if req.LLMID == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": "llm_id is required",
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "llm_id is required")
 		return
 	}
 
@@ -162,20 +141,12 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 		errMsg := err.Error()
 		// Determine if it's an argument error and return appropriate error code
 		if isArgumentError(errMsg) {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeArgumentError,
-				"message": errMsg,
-				"data":    nil,
-			})
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, errMsg)
 			return
 		}
 
 		// Other errors return server error
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeServerError,
-			"message": errMsg,
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, errMsg)
 		return
 	}
 
@@ -190,11 +161,7 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 	}
 
 	// Return success response
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    result,
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // UpdateMemory handles PUT request for updating Memory
@@ -212,18 +179,14 @@ func (h *MemoryHandler) UpdateMemory(c *gin.Context) {
 	// Get memory_id from URL path
 	memoryID := c.Param("memory_id")
 	if memoryID == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": "memory_id is required",
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory_id is required")
 		return
 	}
 
 	// Get current logged-in user information
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -231,11 +194,7 @@ func (h *MemoryHandler) UpdateMemory(c *gin.Context) {
 	// Parse JSON request body
 	var req service.UpdateMemoryRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeBadRequest,
-			"message": err.Error(),
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 		return
 	}
 
@@ -243,45 +202,29 @@ func (h *MemoryHandler) UpdateMemory(c *gin.Context) {
 	result, err := h.memoryService.UpdateMemory(userID, memoryID, &req)
 	if err != nil {
 		if errors.Is(err, service.ErrMemoryAccessDenied) {
-			jsonError(c, common.CodeForbidden, err.Error())
+			common.ResponseWithCodeData(c, common.CodeForbidden, nil, err.Error())
 			return
 		}
 		errMsg := err.Error()
 		// Check if it's a "not found" error
 		if strings.Contains(errMsg, "not found") {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeNotFound,
-				"message": errMsg,
-				"data":    nil,
-			})
+			common.ResponseWithCodeData(c, common.CodeNotFound, nil, errMsg)
 			return
 		}
 
 		// Check if it's an argument error
 		if isArgumentError(errMsg) {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeArgumentError,
-				"message": errMsg,
-				"data":    nil,
-			})
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, errMsg)
 			return
 		}
 
 		// Other errors return server error
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeServerError,
-			"message": errMsg,
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, errMsg)
 		return
 	}
 
 	// Return success response
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    result,
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // DeleteMemory handles DELETE request for deleting Memory
@@ -293,18 +236,18 @@ func (h *MemoryHandler) UpdateMemory(c *gin.Context) {
 func (h *MemoryHandler) DeleteMemory(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	if err := h.memoryService.DeleteMemory(c.Request.Context(), user.ID, c.Param("memory_id")); err != nil {
 		if errors.Is(err, service.ErrMemoryUnavailable) {
-			jsonError(c, common.CodeNotFound, "memory unavailable")
+			common.ResponseWithCodeData(c, common.CodeNotFound, nil, "memory unavailable")
 		} else {
-			jsonError(c, common.CodeServerError, "failed to delete memory")
+			common.ResponseWithCodeData(c, common.CodeServerError, nil, "failed to delete memory")
 		}
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, true, "success")
+	common.SuccessWithData(c, true, "success")
 }
 
 // ListMemories handles GET request for listing Memories
@@ -326,7 +269,7 @@ func (h *MemoryHandler) ListMemories(c *gin.Context) {
 	// Get current logged-in user information
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -376,15 +319,11 @@ func (h *MemoryHandler) ListMemories(c *gin.Context) {
 	// Call service layer to get memory list
 	result, err := h.memoryService.ListMemories(c.Request.Context(), user.ID, tenantIDs, memoryTypes, storageType, keywords, page, pageSize)
 	if err != nil {
-		jsonError(c, common.CodeServerError, "failed to list memories")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "failed to list memories")
 		return
 	}
 	// Return success response
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    result,
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // GetMemoryConfig handles GET request for getting Memory configuration
@@ -397,11 +336,7 @@ func (h *MemoryHandler) GetMemoryConfig(c *gin.Context) {
 	// Get memory_id from URL path
 	memoryID := c.Param("memory_id")
 	if memoryID == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": "memory_id is required",
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory_id is required")
 		return
 	}
 
@@ -411,29 +346,17 @@ func (h *MemoryHandler) GetMemoryConfig(c *gin.Context) {
 		errMsg := err.Error()
 		// Check if it's a "not found" error
 		if strings.Contains(errMsg, "not found") {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeNotFound,
-				"message": errMsg,
-				"data":    nil,
-			})
+			common.ResponseWithCodeData(c, common.CodeNotFound, nil, errMsg)
 			return
 		}
 
 		// Other errors return server error
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeServerError,
-			"message": errMsg,
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, errMsg)
 		return
 	}
 
 	// Return success response
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    result,
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // GetMemoryMessages handles GET request for getting Memory messages
@@ -441,19 +364,19 @@ func (h *MemoryHandler) GetMemoryConfig(c *gin.Context) {
 func (h *MemoryHandler) GetMemoryMessages(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeAuthenticationError, "user id is required")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "user id is required")
 		return
 	}
 
 	memoryID := strings.TrimSpace(c.Param("memory_id"))
 	if memoryID == "" {
-		jsonError(c, common.CodeArgumentError, "memory_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory_id is required")
 		return
 	}
 
@@ -462,34 +385,30 @@ func (h *MemoryHandler) GetMemoryMessages(c *gin.Context) {
 	keywords := strings.TrimSpace(c.DefaultQuery("keywords", ""))
 	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
 	if err != nil || page <= 0 || page > math.MaxInt32/100 {
-		jsonError(c, common.CodeArgumentError, "page must be a positive integer")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "page must be a positive integer")
 		return
 	}
 	pageSize, err := strconv.Atoi(c.DefaultQuery("page_size", "50"))
 	if err != nil || pageSize <= 0 {
-		jsonError(c, common.CodeArgumentError, "page_size must be a positive integer")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "page_size must be a positive integer")
 		return
 	}
 	if pageSize > 100 {
-		jsonError(c, common.CodeArgumentError, "page_size must be less than or equal to 100")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "page_size must be less than or equal to 100")
 		return
 	}
 
 	data, err := h.memoryService.GetMemoryMessages(c.Request.Context(), userID, memoryID, agentIDs, keywords, page, pageSize)
 	if err != nil {
 		if errors.Is(err, service.ErrMemoryUnavailable) {
-			jsonError(c, common.CodeNotFound, err.Error())
+			common.ResponseWithCodeData(c, common.CodeNotFound, nil, err.Error())
 			return
 		}
-		jsonError(c, common.CodeServerError, "Internal server error")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Internal server error")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": true,
-		"data":    data,
-	})
+	common.SuccessWithData(c, data, true)
 }
 
 type messageMemoryIDs []string
@@ -524,27 +443,27 @@ type AddMessageRequest struct {
 func (h *MemoryHandler) AddMessage(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	currentUserID := strings.TrimSpace(user.ID)
 	if currentUserID == "" {
-		jsonError(c, common.CodeArgumentError, "user_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "user_id is required")
 		return
 	}
 
 	var reqBody AddMessageRequest
 	if err := bindObjectJSON(c, &reqBody); err != nil {
-		jsonError(c, common.CodeArgumentError, "body arguments is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "body arguments is required")
 		return
 	}
 	if strings.TrimSpace(reqBody.AgentID) == "" || strings.TrimSpace(reqBody.SessionID) == "" || strings.TrimSpace(reqBody.UserInput) == "" || strings.TrimSpace(reqBody.AgentResponse) == "" {
-		jsonError(c, common.CodeArgumentError, "agent_id, session_id, user_input and agent_response are required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "agent_id, session_id, user_input and agent_response are required")
 		return
 	}
 	if len(reqBody.MemoryIDs) == 0 {
-		jsonError(c, common.CodeArgumentError, "memory_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory_id is required")
 		return
 	}
 
@@ -553,7 +472,7 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 		if authViaAPIToken, ok := v.(bool); authViaAPIToken && ok {
 			effectiveUserID = strings.TrimSpace(reqBody.UserID)
 			if effectiveUserID == "" {
-				jsonError(c, common.CodeArgumentError, "user_id is required")
+				common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "user_id is required")
 				return
 			}
 		}
@@ -569,19 +488,11 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 
 	ok, message, err := h.memoryService.AddMessage(c.Request.Context(), currentUserID, []string(reqBody.MemoryIDs), msg)
 	if err != nil || !ok {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeServerError,
-			"message": "Some messages failed to add. Detail:" + message,
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Some messages failed to add. Detail:"+message)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": message,
-		"data":    nil,
-	})
+	common.SuccessNoData(c, message)
 }
 
 // ForgetMessage handles DELETE request for forgetting messages
@@ -589,23 +500,23 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 func (h *MemoryHandler) ForgetMessage(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	memoryID, messageID, err := parseMemoryMessagePath(c.Param("memory_message"))
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	if err = h.memoryService.ForgetMessage(c.Request.Context(), user.ID, memoryID, messageID); err != nil {
 		if errors.Is(err, service.ErrMemoryUnavailable) {
-			jsonResponse(c, common.CodeNotFound, false, service.ErrMemoryUnavailable.Error())
+			common.ResponseWithCodeData(c, common.CodeNotFound, false, service.ErrMemoryUnavailable.Error())
 		} else {
-			jsonResponse(c, common.CodeServerError, false, "Internal server error")
+			common.ResponseWithCodeData(c, common.CodeServerError, false, "Internal server error")
 		}
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, true, "")
+	common.SuccessWithData(c, true, "")
 }
 
 func parseMemoryMessagePath(value string) (string, int64, error) {
@@ -638,22 +549,19 @@ func parseMemoryMessagePath(value string) (string, int64, error) {
 func (h *MemoryHandler) UpdateMessage(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeAuthenticationError, "user id is required")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "user id is required")
 		return
 	}
 
 	memoryID, messageID, err := parseMemoryMessagePath(c.Param("memory_message"))
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(common.CodeArgumentError), err.Error())
 		return
 	}
 
@@ -661,32 +569,20 @@ func (h *MemoryHandler) UpdateMessage(c *gin.Context) {
 		Status *bool `json:"status"`
 	}
 	if bindObjectJSON(c, &req) != nil || req.Status == nil {
-		jsonError(c, common.CodeArgumentError, "Status must be a boolean.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Status must be a boolean.")
 		return
 	}
 	ok, err := h.memoryService.UpdateMessageStatus(c.Request.Context(), userID, memoryID, messageID, *req.Status)
 	if err != nil || !ok {
 		if errors.Is(err, service.ErrMemoryUnavailable) {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeNotFound,
-				"message": err.Error(),
-				"data":    nil,
-			})
+			common.ResponseWithCodeData(c, common.CodeNotFound, nil, err.Error())
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeServerError,
-			"message": "Internal server error",
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Internal server error")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": true,
-		"data":    nil,
-	})
+	common.SuccessNoData(c, true)
 }
 
 // SearchMessage handles GET request for searching messages
@@ -694,13 +590,13 @@ func (h *MemoryHandler) UpdateMessage(c *gin.Context) {
 func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeAuthenticationError, "user id is required")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "user id is required")
 		return
 	}
 
@@ -712,7 +608,7 @@ func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 	keywordsSimilarityWeight, err2 := strconv.ParseFloat(c.DefaultQuery("keywords_similarity_weight", "0.7"), 64)
 	topN, err3 := strconv.Atoi(c.DefaultQuery("top_n", "5"))
 	if err1 != nil || err2 != nil || err3 != nil || !(similarityThreshold >= 0 && similarityThreshold <= 1 && keywordsSimilarityWeight >= 0 && keywordsSimilarityWeight <= 1 && topN > 0 && topN <= 100) {
-		jsonError(c, common.CodeArgumentError, "invalid similarity, weight or top_n")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid similarity, weight or top_n")
 		return
 	}
 
@@ -735,19 +631,15 @@ func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 
 	res, code, err := h.memoryService.SearchMessage(c.Request.Context(), userID, filterDict, params)
 	if err != nil && code == common.CodeArgumentError {
-		jsonError(c, code, "memories use different embedding models")
+		common.ResponseWithCodeData(c, code, nil, "memories use different embedding models")
 		return
 	}
 	if err != nil {
-		jsonError(c, code, "Internal server error")
+		common.ResponseWithCodeData(c, code, nil, "Internal server error")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": true,
-		"data":    res,
-	})
+	common.SuccessWithData(c, res, true)
 }
 
 // GetMessages handles GET request for getting message list
@@ -755,13 +647,13 @@ func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 func (h *MemoryHandler) GetMessages(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeAuthenticationError, "user id is required")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "user id is required")
 		return
 	}
 
@@ -771,25 +663,21 @@ func (h *MemoryHandler) GetMessages(c *gin.Context) {
 	sessionID := c.DefaultQuery("session_id", "")
 	limit, err := strconv.Atoi(c.DefaultQuery("limit", "10"))
 	if err != nil || limit <= 0 || limit > 100 {
-		jsonError(c, common.CodeArgumentError, "limit must be between 1 and 100")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "limit must be between 1 and 100")
 		return
 	}
 	if len(memoryIDs) == 0 {
-		jsonError(c, common.CodeArgumentError, "memory_ids is required.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory_ids is required.")
 		return
 	}
 
 	data, code, err := h.memoryService.GetMessages(c.Request.Context(), memoryIDs, userID, agentID, sessionID, limit)
 	if err != nil {
-		jsonError(c, code, "Internal server error")
+		common.ResponseWithCodeData(c, code, nil, "Internal server error")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": true,
-		"data":    data,
-	})
+	common.SuccessWithData(c, data, true)
 }
 
 // GetMessageContent handles GET request for getting message content
@@ -797,40 +685,33 @@ func (h *MemoryHandler) GetMessages(c *gin.Context) {
 func (h *MemoryHandler) GetMessageContent(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeAuthenticationError, "user id is required")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "user id is required")
 		return
 	}
 
 	memoryID, messageID, err := parseMemoryMessagePath(c.Param("memory_message"))
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(common.CodeArgumentError), err.Error())
 		return
 	}
 
 	data, err := h.memoryService.GetMessageContent(c.Request.Context(), userID, memoryID, messageID)
 	if err != nil {
 		if errors.Is(err, service.ErrMemoryUnavailable) {
-			jsonError(c, common.CodeNotFound, err.Error())
+			common.ResponseWithCodeData(c, common.CodeNotFound, nil, err.Error())
 			return
 		}
-		jsonError(c, common.CodeServerError, "Internal server error")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Internal server error")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": true,
-		"data":    data,
-	})
+	common.SuccessWithData(c, data, true)
 }
 
 // isArgumentError determines if an error message is an argument error

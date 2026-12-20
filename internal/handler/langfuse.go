@@ -64,7 +64,7 @@ type SetLangfuseRequest struct {
 func (h *LangfuseHandler) SetAPIKey(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -72,22 +72,22 @@ func (h *LangfuseHandler) SetAPIKey(c *gin.Context) {
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil || decoder.Decode(new(any)) != io.EOF {
-		jsonError(c, common.CodeDataError, "Invalid request")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Invalid request")
 		return
 	}
 
 	row, code, err := h.langfuseService.SetAPIKey(c.Request.Context(), user.ID, req.SecretKey, req.PublicKey, req.Host)
 	if err != nil {
 		if code == common.CodeDataError {
-			jsonError(c, code, err.Error())
+			common.ErrorWithCode(c, int(code), err.Error())
 		} else {
-			jsonError(c, code, "Unable to update Langfuse credentials")
+			common.ResponseWithCodeData(c, code, nil, "Unable to update Langfuse credentials")
 		}
 		return
 	}
 
 	// Return the destination only. The stored credentials are write-only.
-	jsonResponse(c, common.CodeSuccess, gin.H{
+	common.SuccessWithData(c, gin.H{
 		"tenant_id": row.TenantID,
 		"host":      row.Host,
 	}, "success")
@@ -97,35 +97,35 @@ func (h *LangfuseHandler) SetAPIKey(c *gin.Context) {
 func (h *LangfuseHandler) GetAPIKey(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	data, code, message, err := h.langfuseService.GetAPIKey(c.Request.Context(), user.ID)
 	if err != nil {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	jsonResponse(c, code, data, message)
+	common.ResponseWithCodeData(c, code, data, message)
 }
 
 // DeleteAPIKey handles DELETE /langfuse/api-key.
 func (h *LangfuseHandler) DeleteAPIKey(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	ok, code, message, err := h.langfuseService.DeleteAPIKey(c.Request.Context(), user.ID)
 	if err != nil {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	// No record: mirror get_json_result(message=...) with data=nil.
 	if message != "" {
-		jsonResponse(c, common.CodeSuccess, nil, message)
+		common.SuccessNoData(c, message)
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, ok, "success")
+	common.SuccessWithData(c, ok, "success")
 }

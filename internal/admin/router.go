@@ -19,6 +19,7 @@ package admin
 import (
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
+	"net/http"
 	"net/url"
 	"strings"
 )
@@ -65,7 +66,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 					value, err = common.DecodeFromBase64(value)
 				}
 				if err != nil || value == "" || param.Key == "username" && strings.TrimSpace(value) == "" {
-					errorResponse(c, "invalid path parameter", 400)
+					common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "invalid path parameter")
 					c.Abort()
 					return
 				}

@@ -33,11 +33,11 @@ func (h *TaskHandler) Update(c *gin.Context) {
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&body); err != nil || body.Action != "stop" {
-		jsonError(c, common.CodeParamError, "action must be stop")
+		common.ResponseWithCodeData(c, common.CodeParamError, nil, "action must be stop")
 		return
 	}
 	if err := decoder.Decode(new(interface{})); !errors.Is(err, io.EOF) {
-		jsonError(c, common.CodeParamError, "invalid request body")
+		common.ResponseWithCodeData(c, common.CodeParamError, nil, "invalid request body")
 		return
 	}
 	h.cancel(c)
@@ -46,21 +46,21 @@ func (h *TaskHandler) Update(c *gin.Context) {
 func (h *TaskHandler) cancel(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	taskID := c.Param("task_id")
 	if !taskIDPattern.MatchString(taskID) {
-		jsonError(c, common.CodeParamError, "invalid task id")
+		common.ResponseWithCodeData(c, common.CodeParamError, nil, "invalid task id")
 		return
 	}
 	if err := h.service.Cancel(c.Request.Context(), taskID, user.ID); err != nil {
 		if errors.Is(err, service.ErrTaskForbidden) {
-			jsonResponse(c, common.CodeAuthenticationError, false, err.Error())
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, err.Error())
 		} else {
-			jsonResponse(c, common.CodeExceptionError, false, "Failed to submit task cancellation.")
+			common.ResponseWithCodeData(c, common.CodeExceptionError, false, "Failed to submit task cancellation.")
 		}
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, true, "success")
+	common.SuccessWithData(c, true, "success")
 }

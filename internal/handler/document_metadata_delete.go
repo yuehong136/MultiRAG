@@ -68,12 +68,12 @@ func decodeMetadataDeletion(reader io.Reader) (string, []string, error) {
 func (h *DocumentHandler) DeleteMeta(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	docID, keys, err := decodeMetadataDeletion(http.MaxBytesReader(c.Writer, c.Request.Body, 1024*1024))
 	if err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	if err := h.documentService.DeleteDocumentMetadata(c.Request.Context(), docID, user.ID, keys); err != nil {
@@ -86,8 +86,8 @@ func (h *DocumentHandler) DeleteMeta(c *gin.Context) {
 		case errors.Is(err, service.ErrInvalidChunkScope):
 			code = common.CodeDataError
 		}
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, true, "success")
+	common.SuccessWithData(c, true, "success")
 }

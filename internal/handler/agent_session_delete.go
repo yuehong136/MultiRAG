@@ -40,17 +40,17 @@ func bindExactObjectJSONNullable(c *gin.Context, target any, nullable map[string
 func (h *AgentHandler) DeleteAgentSessions(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req service.DeleteAgentSessionsRequest
 	if err := bindExactObjectJSON(c, &req, "ids", "delete_all"); err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid session deletion request.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid session deletion request.")
 		return
 	}
 	result, code, err := h.agentService.DeleteAgentSessions(c.Request.Context(), user.ID, c.Param("agent_id"), req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
 	response := gin.H{"code": common.CodeSuccess}
@@ -66,18 +66,18 @@ func (h *AgentHandler) DeleteAgentSessions(c *gin.Context) {
 func (h *AgentHandler) TestDBConnection(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req service.TestDBConnectionRequest
 	if err := bindExactObjectJSON(c, &req, "db_type", "database", "username", "host", "port", "password"); err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid database connection request.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid database connection request.")
 		return
 	}
 	code, err := h.agentService.TestDBConnection(c.Request.Context(), user.ID, req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"code": common.CodeSuccess, "message": "success"})
+	common.SuccessWithMessage(c, "success")
 }

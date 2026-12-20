@@ -63,7 +63,7 @@ func NewChatHandler(chatService *service.ChatService, userService *service.UserS
 func (h *ChatHandler) ListChats(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -95,52 +95,45 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 	// List chats - default to valid status "1" (same as Python StatusEnum.VALID.value)
 	result, err := h.chatService.ListChats(userID, "1", keywords, page, pageSize, orderby, desc)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"data":    result,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // DeleteChat soft deletes a chat by ID.
 func (h *ChatHandler) DeleteChat(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	chatID := strings.TrimSpace(c.Param("chat_id"))
 	if chatID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "chat_id is required"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "chat_id is required")
 		return
 	}
 	if err := h.chatService.DeleteChat(user.ID, chatID); err != nil {
 		if err == service.ErrNoChatAuthorization {
-			jsonResponse(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
 			return
 		}
-		jsonError(c, common.CodeDataError, "Failed to delete chat")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Failed to delete chat")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, true, "success")
+	common.SuccessWithData(c, true, "success")
 }
 
 // BulkDeleteChats requires an explicit, unambiguous selection for delete_all.
 func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	if c.Request.Body == nil || c.Request.ContentLength == 0 {
-		jsonResponse(c, common.CodeSuccess, gin.H{}, "success")
+		common.SuccessWithData(c, gin.H{}, "success")
 		return
 	}
 	// Decode exact field names. "ids":null still counts as an explicit selector.
@@ -171,31 +164,31 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 		}
 	}
 	if err != nil || (fields["ids"] != nil && fields["chat_id"] != nil) || (req.DeleteAll && len(fields) != 1) {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "Invalid request body"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid request body")
 		return
 	}
 	if id := strings.TrimSpace(req.ChatID); id != "" {
 		if err := h.chatService.DeleteChat(user.ID, id); err != nil {
 			if err == service.ErrNoChatAuthorization {
-				jsonResponse(c, common.CodeAuthenticationError, false, "No authorization.")
+				common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
 				return
 			}
-			jsonError(c, common.CodeDataError, "Failed to delete chat")
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Failed to delete chat")
 			return
 		}
-		jsonResponse(c, common.CodeSuccess, true, "success")
+		common.SuccessWithData(c, true, "success")
 		return
 	}
 	result, err := h.chatService.BulkDeleteChats(user.ID, &req)
 	if err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	message := "success"
 	if messages, ok := result["errors"].([]string); ok {
 		message = fmt.Sprintf("Partially deleted %d chats with %d errors", result["success_count"], len(messages))
 	}
-	jsonResponse(c, common.CodeSuccess, result, message)
+	common.SuccessWithData(c, result, message)
 }
 
 // GetChat get chat detail
@@ -214,7 +207,7 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 	// Get current user from context (same as Python current_user)
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -222,11 +215,7 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 	// Get chat_id from path parameter (same as Python <chat_id>)
 	chatID := c.Param("chat_id")
 	if chatID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeBadRequest,
-			"data":    nil,
-			"message": "chat_id is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "chat_id is required")
 		return
 	}
 
@@ -236,19 +225,11 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 		errMsg := err.Error()
 		// Check if it's an authorization error
 		if errMsg == "no authorization" {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeAuthenticationError,
-				"data":    false,
-				"message": "No authorization.",
-			})
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
 			return
 		}
 		// Not found error
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeDataError,
-			"data":    nil,
-			"message": err.Error(),
-		})
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -284,11 +265,7 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 	}
 
 	// Return success response
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    result,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 var chatNullableFields = map[string]bool{"name": true, "meta_data_filter": true, "dataset_ids": true, "kb_ids": true, "llm_id": true, "llm_setting": true, "prompt_config": true, "rerank_id": true, "icon": true, "language": true, "description": true}
@@ -305,13 +282,13 @@ var chatNullableFields = map[string]bool{"name": true, "meta_data_filter": true,
 func (h *ChatHandler) Create(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	var req map[string]interface{}
 	if err := bindObjectJSONNullable(c, &req, chatNullableFields); err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	if req == nil {
@@ -320,15 +297,11 @@ func (h *ChatHandler) Create(c *gin.Context) {
 
 	result, code, err := h.chatService.Create(user.ID, req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    result,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // UpdateChat updates a chat by ID using REST PUT semantics.
@@ -344,19 +317,19 @@ func (h *ChatHandler) PatchChat(c *gin.Context) {
 func (h *ChatHandler) updateChatByMethod(c *gin.Context, patch bool) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	chatID := c.Param("chat_id")
 	if chatID == "" {
-		jsonError(c, common.CodeBadRequest, "chat_id is required")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "chat_id is required")
 		return
 	}
 
 	var req map[string]interface{}
 	if err := bindObjectJSONNullable(c, &req, chatNullableFields); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -371,18 +344,14 @@ func (h *ChatHandler) updateChatByMethod(c *gin.Context, patch bool) {
 	}
 	if err != nil {
 		if errors.Is(err, service.ErrNoChatAuthorization) {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeAuthenticationError,
-				"data":    false,
-				"message": "No authorization.",
-			})
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
 			return
 		}
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 func (h *ChatHandler) SetMindMapDependencies(search *service.SearchService, chunks chunkRetriever, llm chatLLM) {

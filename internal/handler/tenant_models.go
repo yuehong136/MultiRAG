@@ -8,13 +8,13 @@ import (
 func (h *ProviderHandler) ListTenantModels(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	rows, err := h.modelProviderService.ListTenantModels(c.Request.Context(), user.ID, c.Query("type"))
 	if err != nil {
-		jsonError(c, common.CodeNotFound, "model inventory unavailable")
+		common.ResponseWithCodeData(c, common.CodeNotFound, nil, "model inventory unavailable")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, rows, "success")
+	common.SuccessWithData(c, rows, "success")
 }

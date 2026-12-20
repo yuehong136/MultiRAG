@@ -52,7 +52,7 @@ func NewConnectorHandler(connectorService *service.ConnectorService, userService
 func (h *ConnectorHandler) ListConnectors(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	userID := user.ID
@@ -60,18 +60,11 @@ func (h *ConnectorHandler) ListConnectors(c *gin.Context) {
 	// List connectors
 	result, err := h.connectorService.ListConnectors(userID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"data":    result.Connectors,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result.Connectors, "success")
 }
 
 // GetConnector returns connector metadata without source configuration or credentials.
@@ -83,35 +76,35 @@ func (h *ConnectorHandler) ListConnectors(c *gin.Context) {
 func (h *ConnectorHandler) GetConnector(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	detail, code, err := h.connectorService.GetConnector(c.Request.Context(), c.Param("connector_id"), user.ID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, detail, "success")
+	common.SuccessWithData(c, detail, "success")
 }
 
 // CreateConnector saves an owned connector and returns only public metadata.
 func (h *ConnectorHandler) CreateConnector(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req service.CreateConnectorRequest
 	if err := bindObjectJSON(c, &req); err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid connector payload.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid connector payload.")
 		return
 	}
 	result, code, err := h.connectorService.CreateConnector(c.Request.Context(), user.ID, &req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, code, result, "success")
+	common.ResponseWithCodeData(c, code, result, "success")
 }
 
 // ListLogs list connector sync logs.
@@ -125,13 +118,13 @@ func (h *ConnectorHandler) CreateConnector(c *gin.Context) {
 func (h *ConnectorHandler) ListLogs(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	for _, key := range []string{"page", "page_size"} {
 		if values, ok := c.Request.URL.Query()[key]; ok && (len(values) != 1 || strings.TrimSpace(values[0]) == "") {
-			jsonError(c, common.CodeArgumentError, "invalid log pagination")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid log pagination")
 			return
 		}
 	}
@@ -139,7 +132,7 @@ func (h *ConnectorHandler) ListLogs(c *gin.Context) {
 	if rawPage := strings.TrimSpace(c.DefaultQuery("page", "1")); rawPage != "" {
 		parsedPage, err := strconv.Atoi(rawPage)
 		if err != nil {
-			jsonError(c, common.CodeArgumentError, "page must be an integer")
+			common.ErrorWithCode(c, int(common.CodeArgumentError), "page must be an integer")
 			return
 		}
 		page = parsedPage
@@ -149,7 +142,7 @@ func (h *ConnectorHandler) ListLogs(c *gin.Context) {
 	if rawPageSize := strings.TrimSpace(c.DefaultQuery("page_size", "15")); rawPageSize != "" {
 		parsedPageSize, err := strconv.Atoi(rawPageSize)
 		if err != nil {
-			jsonError(c, common.CodeArgumentError, "page_size must be an integer")
+			common.ErrorWithCode(c, int(common.CodeArgumentError), "page_size must be an integer")
 			return
 		}
 		pageSize = parsedPageSize
@@ -157,15 +150,11 @@ func (h *ConnectorHandler) ListLogs(c *gin.Context) {
 
 	logs, total, code, err := h.connectorService.ListLog(c.Request.Context(), c.Param("connector_id"), user.ID, page, pageSize)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    gin.H{"total": total, "logs": logs},
-		"message": "success",
-	})
+	common.SuccessWithData(c, gin.H{"total": total, "logs": logs}, "success")
 }
 
 // DeleteConnector delete connector
@@ -176,21 +165,17 @@ func (h *ConnectorHandler) ListLogs(c *gin.Context) {
 func (h *ConnectorHandler) DeleteConnector(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	ok, code, err := h.connectorService.DeleteConnector(c.Request.Context(), c.Param("connector_id"), user.ID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    ok,
-		"message": "success",
-	})
+	common.SuccessWithData(c, ok, "success")
 }
 
 // RebuildConnector rebuild connector
@@ -204,7 +189,7 @@ func (h *ConnectorHandler) DeleteConnector(c *gin.Context) {
 func (h *ConnectorHandler) RebuildConnector(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -213,51 +198,39 @@ func (h *ConnectorHandler) RebuildConnector(c *gin.Context) {
 		KbID string `json:"kb_id" binding:"required"`
 	}
 	if err := bindObjectJSON(c, &req); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeDataError,
-			"data":    nil,
-			"message": "required argument is missing: kb_id",
-		})
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "required argument is missing: kb_id")
 		return
 	}
 
 	if strings.TrimSpace(req.KbID) == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeDataError,
-			"data":    nil,
-			"message": "kb_id cannot be empty",
-		})
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "kb_id cannot be empty")
 		return
 	}
 
 	ok, code, err := h.connectorService.RebuildConnector(c.Request.Context(), c.Param("connector_id"), user.ID, req.KbID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    ok,
-		"message": "success",
-	})
+	common.SuccessWithData(c, ok, "success")
 }
 
 func (h *ConnectorHandler) UpdateConnector(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req service.UpdateConnectorRequest
 	if bindObjectJSON(c, &req) != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid connector payload.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid connector payload.")
 		return
 	}
 	result, code, err := h.connectorService.UpdateConnector(c.Request.Context(), c.Param("connector_id"), user.ID, req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, code, result, "success")
+	common.ResponseWithCodeData(c, code, result, "success")
 }

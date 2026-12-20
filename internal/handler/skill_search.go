@@ -59,7 +59,7 @@ func NewSkillSearchHandler(docEngine engine.SkillDocEngine) *SkillSearchHandler 
 func (h *SkillSearchHandler) GetConfig(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -68,11 +68,11 @@ func (h *SkillSearchHandler) GetConfig(c *gin.Context) {
 
 	result, code, err := h.searchService.GetConfig(user.ID, spaceID, embdID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // UpdateConfig handles the update skill search config request
@@ -88,13 +88,13 @@ func (h *SkillSearchHandler) GetConfig(c *gin.Context) {
 func (h *SkillSearchHandler) UpdateConfig(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	var req service.UpdateConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -102,11 +102,11 @@ func (h *SkillSearchHandler) UpdateConfig(c *gin.Context) {
 
 	result, code, err := h.searchService.UpdateConfig(&req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // Search handles the skill search request
@@ -122,13 +122,13 @@ func (h *SkillSearchHandler) UpdateConfig(c *gin.Context) {
 func (h *SkillSearchHandler) Search(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	var req service.SearchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -136,11 +136,11 @@ func (h *SkillSearchHandler) Search(c *gin.Context) {
 
 	result, code, err := h.searchService.Search(c.Request.Context(), &req, h.docEngine)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // IndexSkillsRequest represents the request to index skills
@@ -163,19 +163,19 @@ type IndexSkillsRequest struct {
 func (h *SkillSearchHandler) IndexSkills(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	var req IndexSkillsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	resolved, err := h.indexerService.ResolveSkills(c.Request.Context(), user.ID, req.SpaceID, req.Skills)
 	if err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	req.Skills = resolved
@@ -184,12 +184,12 @@ func (h *SkillSearchHandler) IndexSkills(c *gin.Context) {
 	if embdID == "" {
 		config, code, err := h.searchService.GetConfig(user.ID, req.SpaceID, "")
 		if err != nil {
-			jsonError(c, code, "failed to get skill search config: "+err.Error())
+			common.ResponseWithCodeData(c, code, nil, "failed to get skill search config: "+err.Error())
 			return
 		}
 		val, ok := config["embd_id"].(string)
 		if !ok || val == "" {
-			jsonError(c, common.CodeDataError, "no embedding model configured in skill search config")
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, "no embedding model configured in skill search config")
 			return
 		}
 		embdID = val
@@ -204,14 +204,14 @@ func (h *SkillSearchHandler) IndexSkills(c *gin.Context) {
 
 	if h.docEngine.GetType() == "elasticsearch" {
 		if err := h.indexerService.EnsureIndex(c.Request.Context(), user.ID, req.SpaceID, h.docEngine, embdID); err != nil {
-			jsonError(c, common.CodeOperatingError, err.Error())
+			common.ResponseWithCodeData(c, common.CodeOperatingError, nil, err.Error())
 			return
 		}
 	}
 
 	if err := h.indexerService.BatchIndexSkills(c.Request.Context(), user.ID, req.SpaceID, req.Skills, h.docEngine, embdID); err != nil {
 		common.Error(fmt.Sprintf("Failed to batch index skills: tenantID=%s, spaceID=%s, error=%v", user.ID, req.SpaceID, err), err)
-		jsonError(c, common.CodeOperatingError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeOperatingError, nil, err.Error())
 		return
 	}
 
@@ -220,7 +220,7 @@ func (h *SkillSearchHandler) IndexSkills(c *gin.Context) {
 		zap.String("spaceID", req.SpaceID),
 		zap.Int("indexedCount", len(req.Skills)))
 
-	jsonResponse(c, common.CodeSuccess, gin.H{
+	common.SuccessWithData(c, gin.H{
 		"indexed_count": len(req.Skills),
 	}, "success")
 }
@@ -244,13 +244,13 @@ type ReindexRequest struct {
 func (h *SkillSearchHandler) Reindex(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	var req ReindexRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -259,12 +259,12 @@ func (h *SkillSearchHandler) Reindex(c *gin.Context) {
 	if embdID == "" {
 		config, code, err := h.searchService.GetConfig(user.ID, req.SpaceID, "")
 		if err != nil {
-			jsonError(c, code, "failed to get skill search config: "+err.Error())
+			common.ResponseWithCodeData(c, code, nil, "failed to get skill search config: "+err.Error())
 			return
 		}
 		val, ok := config["embd_id"].(string)
 		if !ok || val == "" {
-			jsonError(c, common.CodeDataError, "no embedding model configured in skill search config")
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, "no embedding model configured in skill search config")
 			return
 		}
 		embdID = val
@@ -272,11 +272,11 @@ func (h *SkillSearchHandler) Reindex(c *gin.Context) {
 
 	result, err := h.indexerService.ReindexAll(c.Request.Context(), user.ID, req.SpaceID, h.docEngine, embdID)
 	if err != nil {
-		jsonError(c, common.CodeOperatingError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeOperatingError, nil, err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // DeleteSkillIndex handles the delete skill index request
@@ -293,24 +293,24 @@ func (h *SkillSearchHandler) Reindex(c *gin.Context) {
 func (h *SkillSearchHandler) DeleteSkillIndex(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	skillID := c.Query("skill_id")
 	spaceID := c.Query("space_id")
 	if skillID == "" {
-		jsonError(c, common.CodeDataError, "skill_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "skill_id is required")
 		return
 	}
 
 	err := h.indexerService.DeleteSkillIndex(c.Request.Context(), user.ID, spaceID, skillID, h.docEngine)
 	if err != nil {
-		jsonError(c, common.CodeOperatingError, "failed to delete skill index")
+		common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "failed to delete skill index")
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, true, "success")
+	common.SuccessWithData(c, true, "success")
 }
 
 // InitializeIndex handles the initialize skill search index request
@@ -327,23 +327,23 @@ func (h *SkillSearchHandler) DeleteSkillIndex(c *gin.Context) {
 func (h *SkillSearchHandler) InitializeIndex(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	embdID := c.Query("embd_id")
 	spaceID := c.Query("space_id")
 	if embdID == "" {
-		jsonError(c, common.CodeDataError, "embd_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "embd_id is required")
 		return
 	}
 
 	if err := h.indexerService.InitializeIndex(c.Request.Context(), user.ID, spaceID, h.docEngine, embdID); err != nil {
-		jsonError(c, common.CodeOperatingError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeOperatingError, nil, err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, gin.H{"initialized": true}, "success")
+	common.SuccessWithData(c, gin.H{"initialized": true}, "success")
 }
 
 // ==================== Skill Space Management ====================
@@ -360,17 +360,17 @@ func (h *SkillSearchHandler) InitializeIndex(c *gin.Context) {
 func (h *SkillSearchHandler) ListSpaces(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	result, code, err := h.spaceService.ListSpaces(user.ID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // CreateSpaceRequest represents the request to create a skill space
@@ -394,13 +394,13 @@ type CreateSpaceRequest struct {
 func (h *SkillSearchHandler) CreateSpace(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	var req CreateSpaceRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -412,11 +412,11 @@ func (h *SkillSearchHandler) CreateSpace(c *gin.Context) {
 		RerankID:    req.RerankID,
 	})
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // GetSpace handles the get skill space request
@@ -432,23 +432,23 @@ func (h *SkillSearchHandler) CreateSpace(c *gin.Context) {
 func (h *SkillSearchHandler) GetSpace(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	spaceID := c.Param("space_id")
 	if spaceID == "" {
-		jsonError(c, common.CodeDataError, "space_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "space_id is required")
 		return
 	}
 
 	result, code, err := h.spaceService.GetSpace(spaceID, user.ID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // UpdateSpaceRequest represents the request to update a skill space
@@ -474,19 +474,19 @@ type UpdateSpaceRequest struct {
 func (h *SkillSearchHandler) UpdateSpace(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	spaceID := c.Param("space_id")
 	if spaceID == "" {
-		jsonError(c, common.CodeDataError, "space_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "space_id is required")
 		return
 	}
 
 	var req UpdateSpaceRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -498,11 +498,11 @@ func (h *SkillSearchHandler) UpdateSpace(c *gin.Context) {
 		TopK:        req.TopK,
 	})
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // DeleteSpace handles the delete skill space request
@@ -518,28 +518,24 @@ func (h *SkillSearchHandler) UpdateSpace(c *gin.Context) {
 func (h *SkillSearchHandler) DeleteSpace(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	spaceID := c.Param("space_id")
 	if spaceID == "" {
-		jsonError(c, common.CodeDataError, "space_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "space_id is required")
 		return
 	}
 
 	code, err := h.spaceService.DeleteSpace(spaceID, user.ID, h.docEngine, c.Request.Context())
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
 	// Return 202 Accepted since deletion is async
-	c.JSON(http.StatusAccepted, gin.H{
-		"code":    0,
-		"data":    gin.H{"deleting": true, "space_id": spaceID},
-		"message": "success",
-	})
+	common.ResponseWithHttpCodeData(c, http.StatusAccepted, common.CodeSuccess, gin.H{"deleting": true, "space_id": spaceID}, "success")
 }
 
 // GetSpaceByFolder handles the get skill space by folder ID request
@@ -555,21 +551,21 @@ func (h *SkillSearchHandler) DeleteSpace(c *gin.Context) {
 func (h *SkillSearchHandler) GetSpaceByFolder(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	folderID := c.Query("folder_id")
 	if folderID == "" {
-		jsonError(c, common.CodeDataError, "folder_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "folder_id is required")
 		return
 	}
 
 	result, code, err := h.spaceService.GetSpaceByFolderID(folderID, user.ID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }

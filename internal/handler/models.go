@@ -20,17 +20,17 @@ func NewModelHandler(models *service.ModelProviderService) *ModelHandler {
 
 func (h *ModelHandler) ListAllModels(c *gin.Context) {
 	if user, code, _ := GetUser(c); code != common.CodeSuccess || user == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": common.CodeUnauthorized, "message": "Authentication required"})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Authentication required")
 		return
 	}
 	page, size, err := common.CatalogPagination(c.Request.URL.RawQuery)
 	if err != nil || c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) != 0 {
-		jsonError(c, common.CodeBadRequest, "Invalid catalog pagination")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid catalog pagination")
 		return
 	}
 	models, total, err := h.modelProviderService.ListAllModels(page, size)
 	if err != nil {
-		jsonError(c, common.CodeServerError, "Model catalog unavailable")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Model catalog unavailable")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"code": common.CodeSuccess, "data": models, "total": total, "message": "success"})
@@ -38,19 +38,19 @@ func (h *ModelHandler) ListAllModels(c *gin.Context) {
 
 func (h *ModelHandler) ShowModel(c *gin.Context) {
 	if user, code, _ := GetUser(c); code != common.CodeSuccess || user == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": common.CodeUnauthorized, "message": "Authentication required"})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Authentication required")
 		return
 	}
 	// The wildcard includes its leading slash. Strip only that delimiter.
 	name, err := common.DecodeFromBase64(strings.TrimPrefix(c.Param("model_name"), "/"))
 	if err != nil || strings.TrimSpace(name) == "" || c.Request.URL.RawQuery != "" || c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) != 0 {
-		jsonError(c, common.CodeBadRequest, "Model name required")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Model name required")
 		return
 	}
 	model, err := h.modelProviderService.ShowModel(name)
 	if err != nil {
-		jsonError(c, common.CodeNotFound, "Model not found")
+		common.ResponseWithCodeData(c, common.CodeNotFound, nil, "Model not found")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, model, "success")
+	common.SuccessWithData(c, model, "success")
 }
