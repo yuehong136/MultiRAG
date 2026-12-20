@@ -239,6 +239,14 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 		return
 	}
 	if err := h.chunkService.UpdateChunk(c.Request.Context(), &req, user.ID); err != nil {
+		var coded interface{ Code() common.ErrorCode }
+		if errors.As(err, &coded) {
+			switch coded.Code() {
+			case common.CodeArgumentError, common.CodeBadRequest, common.CodeDataError:
+				c.JSON(http.StatusBadRequest, gin.H{"code": coded.Code(), "message": err.Error()})
+				return
+			}
+		}
 		chunkManagementError(c, err)
 		return
 	}

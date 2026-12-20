@@ -18,9 +18,10 @@ import (
 type chunkRecorder struct {
 	addChunkFn func(*service.AddChunkRequest, string) (*service.AddChunkResponse, error)
 	chunkService
-	list   *service.ListChunksRequest
-	flags  []int
-	update *service.UpdateChunkRequest
+	list      *service.ListChunksRequest
+	flags     []int
+	update    *service.UpdateChunkRequest
+	updateErr error
 }
 
 func (r *chunkRecorder) List(_ context.Context, req *service.ListChunksRequest, actor string) (*service.ListChunksResponse, error) {
@@ -42,7 +43,25 @@ func (r *chunkRecorder) UpdateChunk(_ context.Context, req *service.UpdateChunkR
 		return service.ErrDatasetAccessDenied
 	}
 	r.update = req
-	return nil
+	return r.updateErr
+}
+
+func TestChunkHandlerUpdateChunkValidationError(t *testing.T) {
+	store := &chunkRecorder{updateErr: addChunkTestError{code: common.CodeArgumentError, msg: "invalid tag_feas"}}
+	app := gin.New()
+	app.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: "actor"}) })
+	app.PATCH("/:dataset_id/:document_id/chunks/:chunk_id", NewChunkHandler(store, nil).UpdateChunk)
+	req := httptest.NewRequest(http.MethodPatch, "/kb/doc/chunks/id", strings.NewReader(`{"tag_feas":{"x":0}}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, req)
+	var result struct {
+		Code    common.ErrorCode
+		Message string
+	}
+	if w.Code != http.StatusBadRequest || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Code != common.CodeArgumentError || result.Message != "invalid tag_feas" {
+		t.Fatalf("status %d, body %s", w.Code, w.Body)
+	}
 }
 
 func TestChunkManagementRequests(t *testing.T) {

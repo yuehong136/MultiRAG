@@ -54,7 +54,10 @@ func TestParseDigestPreservesLeadingZeros(t *testing.T) {
 }
 
 func TestAddChunkImageAndTagFeatureValidation(t *testing.T) {
-	for _, raw := range []any{true, "bad", map[string]any{" ": 2}, map[string]any{"tag": false}, map[string]any{"tag": math.NaN()}, map[string]any{"tag": math.Inf(1)}} {
+	if tags, err := validateTagFeatures(map[string]any{" ok ": 0.5, "n": 1}); err != nil || tags["ok"] != 0.5 || tags["n"] != 1 {
+		t.Fatalf("unexpected tags %+v: %v", tags, err)
+	}
+	for _, raw := range []any{map[string]any{"k": 0}, map[string]any{"k": float32(-0.1)}, true, "bad", map[string]any{" ": 2}, map[string]any{"tag": false}, map[string]any{"tag": math.NaN()}, map[string]any{"tag": math.Inf(1)}} {
 		if _, err := validateTagFeatures(raw); err == nil {
 			t.Fatalf("accepted invalid tag: %v", raw)
 		}

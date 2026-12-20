@@ -48,7 +48,7 @@ def parse_tag_features(raw, *, allow_json_string=True, allow_python_literal=Fals
     return cleaned
 
 
-def validate_tag_features(raw):
+def validate_tag_features(raw: object) -> dict[str, float] | None:
     if raw is None:
         return None
 
@@ -62,11 +62,15 @@ def validate_tag_features(raw):
         key = key.strip()
         if not key:
             raise ValueError("keys must be non-empty strings")
+        message = "values must be finite numbers greater than 0"
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError("values must be finite numbers")
-        numeric = float(value)
-        if not math.isfinite(numeric):
-            raise ValueError("values must be finite numbers")
+            raise ValueError(message)
+        try:
+            numeric = float(value)
+        except OverflowError as exc:
+            raise ValueError(message) from exc
+        if not math.isfinite(numeric) or numeric <= 0:
+            raise ValueError(message)
         cleaned[key] = numeric
 
     return cleaned

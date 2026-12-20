@@ -282,6 +282,10 @@ def _add_chunk(user_id: str, dataset_id: str, document_id: str, request: AddChun
         req = request.model_dump()
         if is_content_empty(req["content"]):
             return get_error_data_result(retmsg="`content` is required")
+        try:
+            tag_feas = validate_tag_features(req["tag_feas"])
+        except ValueError as exc:
+            return get_result(retcode=RetCode.ARGUMENT_ERROR, retmsg=f"`tag_feas` {exc}")
         image_binary = None
         if "image_base64" in request.model_fields_set:
             try:
@@ -304,7 +308,7 @@ def _add_chunk(user_id: str, dataset_id: str, document_id: str, request: AddChun
             "question_kwd": [str(question).strip() for question in req["questions"] if str(question).strip()],
             "question_tks": rag_tokenizer.tokenize("\n".join(req["questions"])),
             "tag_kwd": req["tag_kwd"],
-            "tag_feas": validate_tag_features(req["tag_feas"]),
+            "tag_feas": tag_feas,
             "create_time": str(datetime.datetime.now()).replace("T", " ")[:19],
             "create_timestamp_flt": datetime.datetime.now().timestamp(),
             "kb_id": dataset_id,
@@ -481,7 +485,10 @@ def _update_chunk(user_id: str, dataset_id: str, document_id: str, chunk_id: str
         if "tag_kwd" in req:
             patch["tag_kwd"] = req["tag_kwd"]
         if "tag_feas" in req:
-            patch["tag_feas"] = validate_tag_features(req["tag_feas"])
+            try:
+                patch["tag_feas"] = validate_tag_features(req["tag_feas"])
+            except ValueError as exc:
+                return get_result(retcode=RetCode.ARGUMENT_ERROR, retmsg=f"`tag_feas` {exc}")
         if req.get("image_base64"):
             patch.update({"img_id": f"{dataset_id}-{chunk_id}", "doc_type_kwd": "image"})
         if doc.parser_id == ParserType.QA:

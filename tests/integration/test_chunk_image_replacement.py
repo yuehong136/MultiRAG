@@ -145,6 +145,18 @@ def test_replace_image_with_tags_preserves_native_payload_and_public_contract(ch
     _save(Path(env["evidence"]) / ("chunk-replace-tags-empty.json" if not tags else "chunk-replace-tags-unicode.json"), {"before": before, "after": after, "payload": payload})
 
 
+def test_invalid_tag_features_reject_both_writes_without_mutation(chunk_api: dict[str, Any]) -> None:
+    env = chunk_api
+    before = _snapshot(env)
+    for score in (0, -1, False, "1"):
+        payload = {"tag_feas": {"urgent": score}, "content": "must not be written"}
+        response = requests.post(env["base"] + env["path"].rsplit("/", 1)[0], json=payload, headers={"Authorization": "Bearer " + env["tokens"]["owner"]}, timeout=30)
+        response.raise_for_status()
+        for body in (response.json(), _patch(env, {**payload, **_payload(_image("blue", (3, 4)))})):
+            assert body["code"] == 101 and "greater than 0" in body["message"]
+        assert _readback(env, env["old"], "old") == before
+
+
 def test_rejected_overlength_tag_preserves_original_chunk_image_and_sql(chunk_api: dict[str, Any]) -> None:
     env = chunk_api
     before = _snapshot(env)

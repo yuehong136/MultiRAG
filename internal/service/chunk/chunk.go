@@ -493,7 +493,11 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 
 	// Tag features
 	if req.TagFeas != nil {
-		d["tag_feas"] = req.TagFeas
+		tagFeas, err := validateTagFeatures(req.TagFeas)
+		if err != nil {
+			return writeChunkError{code: common.CodeArgumentError, message: "`tag_feas` " + err.Error()}
+		}
+		d["tag_feas"] = tagFeas
 	}
 
 	if len(d) == 0 {
@@ -619,17 +623,17 @@ func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req 
 
 func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkRequest, userID string) (*service.AddChunkResponse, error) {
 	if s.docEngine == nil {
-		return nil, addChunkError{code: common.CodeServerError, message: "doc engine not initialized"}
+		return nil, writeChunkError{code: common.CodeServerError, message: "doc engine not initialized"}
 	}
 	if req == nil {
-		return nil, addChunkError{code: common.CodeDataError, message: "invalid request payload"}
+		return nil, writeChunkError{code: common.CodeDataError, message: "invalid request payload"}
 	}
 	if parsed, parseErr := uuid.Parse(req.DatasetID); parseErr == nil {
 		scoped := *req
 		scoped.DatasetID = strings.ReplaceAll(parsed.String(), "-", "")
 		req = &scoped
 	}
-	denied := addChunkError{code: common.CodeDataError, message: "You don't own the dataset or document."}
+	denied := writeChunkError{code: common.CodeDataError, message: "You don't own the dataset or document."}
 	kb, err := s.kbDAO.GetReadableByID(ctx, req.DatasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, denied
@@ -647,14 +651,14 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	}
 	content := strings.TrimSpace(req.Content)
 	if content == "" {
-		return nil, addChunkError{code: common.CodeDataError, message: "`content` is required"}
+		return nil, writeChunkError{code: common.CodeDataError, message: "`content` is required"}
 	}
 
 	var tagFeas map[string]float64
 	if req.TagFeas != nil {
 		tagFeas, err = validateTagFeatures(req.TagFeas)
 		if err != nil {
-			return nil, addChunkError{code: common.CodeDataError, message: "`tag_feas` " + err.Error()}
+			return nil, writeChunkError{code: common.CodeDataError, message: "`tag_feas` " + err.Error()}
 		}
 	}
 
@@ -662,20 +666,20 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	indexName := fmt.Sprintf("multirag_%s", kb.TenantID)
 	contentLtks, err := s.tokenize(req.Content)
 	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize content: %v", err)}
+		return nil, writeChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize content: %v", err)}
 	}
 	contentSmLtks, err := s.fineGrainedTokenize(contentLtks)
 	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize content fine-grained: %v", err)}
+		return nil, writeChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize content fine-grained: %v", err)}
 	}
 	importantTks, err := s.tokenize(strings.Join(req.ImportantKeywords, " "))
 	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize important keywords: %v", err)}
+		return nil, writeChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize important keywords: %v", err)}
 	}
 	questionKwd := filterTrimmedStrings(req.Questions)
 	questionTks, err := s.tokenize(strings.Join(req.Questions, "\n"))
 	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize questions: %v", err)}
+		return nil, writeChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize questions: %v", err)}
 	}
 
 	now := time.Now()
@@ -714,7 +718,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	if req.ImageBase64 != nil {
 		imageBinary, err = decodeChunkImageBase64(*req.ImageBase64)
 		if err != nil {
-			return nil, addChunkError{code: common.CodeDataError, message: err.Error()}
+			return nil, writeChunkError{code: common.CodeDataError, message: err.Error()}
 		}
 		chunkData["img_id"] = fmt.Sprintf("%s-%s", req.DatasetID, chunkID)
 		chunkData["doc_type_kwd"] = "image"
@@ -722,7 +726,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 
 	embeddingModel, err := s.getEmbeddingModel(ctx, kb)
 	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("get embedding model: %v", err)}
+		return nil, writeChunkError{code: common.CodeServerError, message: fmt.Sprintf("get embedding model: %v", err)}
 	}
 	embeddingText := req.Content
 	if len(questionKwd) > 0 {
@@ -730,14 +734,14 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	}
 	embeddings, err := embeddingModel.Embed([]string{docName, embeddingText})
 	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("encode chunk embedding: %v", err)}
+		return nil, writeChunkError{code: common.CodeServerError, message: fmt.Sprintf("encode chunk embedding: %v", err)}
 	}
 	if len(embeddings) != 2 {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("unexpected embedding count: %d", len(embeddings))}
+		return nil, writeChunkError{code: common.CodeServerError, message: fmt.Sprintf("unexpected embedding count: %d", len(embeddings))}
 	}
 	mergedVec, err := mergeChunkEmbeddings(embeddings[0].Embedding, embeddings[1].Embedding)
 	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: err.Error()}
+		return nil, writeChunkError{code: common.CodeServerError, message: err.Error()}
 	}
 	chunkData[fmt.Sprintf("q_%d_vec", len(mergedVec))] = mergedVec
 
@@ -914,23 +918,23 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	return &service.AddChunkResponse{Chunk: renamedChunk}, nil
 }
 
-type addChunkError struct {
+type writeChunkError struct {
 	code    common.ErrorCode
 	message string
 }
 
-func (e addChunkError) Error() string {
+func (e writeChunkError) Error() string {
 	return e.message
 }
 
-func (e addChunkError) Code() common.ErrorCode {
+func (e writeChunkError) Code() common.ErrorCode {
 	return e.code
 }
 
 func validateTagFeatures(raw interface{}) (map[string]float64, error) {
 	parsed, ok := raw.(map[string]interface{})
 	if !ok {
-		return nil, fmt.Errorf("must be an object mapping string tags to finite numeric scores")
+		return nil, fmt.Errorf("must be an object mapping string tags to finite numeric scores greater than 0")
 	}
 	cleaned := make(map[string]float64, len(parsed))
 	for key, value := range parsed {
@@ -938,30 +942,29 @@ func validateTagFeatures(raw interface{}) (map[string]float64, error) {
 		if key == "" {
 			return nil, fmt.Errorf("keys must be non-empty strings")
 		}
+		var numeric float64
 		switch typed := value.(type) {
 		case float64:
-			if math.IsNaN(typed) || math.IsInf(typed, 0) {
-				return nil, fmt.Errorf("values must be finite numbers")
-			}
-			cleaned[key] = typed
+			numeric = typed
 		case float32:
-			if math.IsNaN(float64(typed)) || math.IsInf(float64(typed), 0) {
-				return nil, fmt.Errorf("values must be finite numbers")
-			}
-			cleaned[key] = float64(typed)
+			numeric = float64(typed)
 		case int:
-			cleaned[key] = float64(typed)
+			numeric = float64(typed)
 		case int8:
-			cleaned[key] = float64(typed)
+			numeric = float64(typed)
 		case int16:
-			cleaned[key] = float64(typed)
+			numeric = float64(typed)
 		case int32:
-			cleaned[key] = float64(typed)
+			numeric = float64(typed)
 		case int64:
-			cleaned[key] = float64(typed)
+			numeric = float64(typed)
 		default:
-			return nil, fmt.Errorf("values must be finite numbers")
+			return nil, fmt.Errorf("values must be finite numbers greater than 0")
 		}
+		if math.IsNaN(numeric) || math.IsInf(numeric, 0) || numeric <= 0 {
+			return nil, fmt.Errorf("values must be finite numbers greater than 0")
+		}
+		cleaned[key] = numeric
 	}
 	return cleaned, nil
 }
