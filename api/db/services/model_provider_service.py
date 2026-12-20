@@ -13,7 +13,8 @@ import httpx
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider
+from api.db import UserTenantRole
+from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider, UserTenant
 from api.db.model_contract import (
     DEFAULT_MODEL_FIELDS,
     MODEL_TYPE_BITS,
@@ -30,6 +31,7 @@ from api.db.services.model_deletion_policy import ModelReference, collect_blocki
 from api.db.services.provider_balance import read_balance, supports_balance
 from api.db.services.provider_model_resolution import ModelRecord, model_config, model_records
 from common import settings
+from common.constants import StatusEnum
 from common.video_protocol import VIDEO_MODELS
 
 
@@ -304,7 +306,8 @@ async def update_instance_models(db: AsyncSession, tenant_id: str, provider_name
     for name in request.model_name:
         if name in registered:
             if registered[name].model_type != mask:
-                registered[name].extra = {**registered[name].extra, "verify": "unknown"}
+                if "verify" in registered[name].extra:
+                    registered[name].extra = {**registered[name].extra, "verify": "unknown"}
                 registered[name].model_type = mask
         else:
             declaration = declarations[name]
@@ -693,6 +696,26 @@ async def provider_capabilities_for_owner(db: AsyncSession, tenant_id: str) -> d
     for name, mask in (await db.execute(query)).all():
         capabilities.setdefault(name, set()).update(capability for capability, bit in MODEL_TYPE_BITS.items() if mask & bit)
     return capabilities
+
+
+async def shared_inventory_owner(db: AsyncSession, user_id: str, owner_id: str) -> str:
+    """A joined member may select active models, without provider management access."""
+    owner = (
+        await db.execute(
+            select(Tenant.name)
+            .join(UserTenant, UserTenant.tenant_id == Tenant.id)
+            .where(
+                Tenant.id == owner_id,
+                Tenant.status == StatusEnum.VALID.value,
+                UserTenant.user_id == user_id,
+                UserTenant.status == StatusEnum.VALID.value,
+                UserTenant.role.in_([UserTenantRole.OWNER, UserTenantRole.ADMIN, UserTenantRole.NORMAL]),
+            )
+        )
+    ).one_or_none()
+    if owner is None:
+        raise PermissionError("Permission denied")
+    return owner[0] or ""
 
 
 async def models_for_owner(db: AsyncSession, tenant_id: str) -> list[ModelRecord]:

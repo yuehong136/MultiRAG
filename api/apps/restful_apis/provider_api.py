@@ -468,6 +468,17 @@ async def models(request: Request, db: AsyncSession = Depends(get_async_db), use
     capabilities = request.query_params.getlist("model_type")
     if len(capabilities) > 1 or (capabilities and capabilities[0] not in MODEL_TYPE_BITS):
         raise failure(422, "Invalid model capability")
+    owners = request.query_params.getlist("owner_tenant_id")
+    if len(owners) > 1 or (owners and not owners[0].strip()):
+        raise failure(422, "Invalid owner tenant")
+    owner = owners[0] if owners else user.id
+    owner_name = ""
+    if owner != user.id:
+        try:
+            owner_name = await service.shared_inventory_owner(db, user.id, owner)
+        except PermissionError:
+            raise failure(403, "Permission denied") from None
+        active = True
     ranks = model_ranks()
-    items = [listed_model(*row, ranks=ranks) for row in await service.models_for_owner(db, user.id)]
+    items = [{**listed_model(*row, ranks=ranks), "tenant_id": owner, "tenant_name": owner_name} for row in await service.models_for_owner(db, owner)]
     return page([item for item in items if (not active or item["effective_status"] == "active") and (not capabilities or capabilities[0] in item["model_types"])], request)

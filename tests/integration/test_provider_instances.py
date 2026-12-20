@@ -2348,13 +2348,42 @@ def test_draft_targeted_model_receipts_and_changed_credentials(http: tuple[Any, 
 def test_model_rank_applies_before_paging_and_empty_inventory_is_valid(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     client, owner, engine, _module = http
     declarations = [{"llm_name": name, "mdl_type": "chat", "rank": rank} for name, rank in (("a", "bad"), ("z", "998"), ("b", True))]
-    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": declarations}, {"name": "New API", "llm": []}])
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": declarations}, {"name": "Static", "llm": []}])
     with Session(engine) as db, db.begin():
         for name in ("a", "z", "b", "custom"):
             register_model(db, tenant_id=owner, provider_name="OpenAI", model_name=name)
     for route, key in (("/models", "name"), ("/providers/OpenAI/instances/fixture/models", "name"), ("/providers/OpenAI/models", "model_name")):
         data = client.get("/api/v1" + route, params={"page_size": 2}).json()["data"]
         assert [(row[key], row["rank"]) for row in data["items"]] == [("z", 998), ("a", 500)]
-    assert client.get("/api/v1/providers/New%20API/models").json()["data"]["items"] == []
-    assert client.post("/api/v1/providers/New%20API/models/discovery", json={}).json()["data"]["items"] == []
+    assert client.get("/api/v1/providers/Static/models").json()["data"]["items"] == []
+    assert client.post("/api/v1/providers/Static/models/discovery", json={}).json()["data"]["items"] == []
     assert client.get("/api/v1/providers/not-known/models").status_code == 404
+
+
+def test_owner_model_inventory_requires_active_membership_and_is_read_only(http: tuple[Any, ...]) -> None:
+    from api.db.db_models import UserTenant
+
+    client, user_id, engine, _module = http
+    owner, membership_id = uuid4().hex, uuid4().hex
+    with Session(engine) as db, db.begin():
+        db.add(tenant(owner))
+        db.add(UserTenant(id=membership_id, tenant_id=owner, user_id=user_id, role="invite", invited_by=owner))
+        model = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="model", api_key="secret-probe")
+        visible = model.id
+        register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="disabled", status="inactive", api_key="secret-probe")
+    url = f"/api/v1/models?owner_tenant_id={owner}"
+    assert client.get("/api/v1/models?owner_tenant_id=").status_code == 422
+    assert client.get(url + "&owner_tenant_id=ignored").status_code == 422
+    assert client.get(url).status_code == 403
+    with Session(engine) as db, db.begin():
+        db.execute(update(UserTenant).where(UserTenant.id == membership_id).values(role="normal"))
+    assert client.get("/api/v1/models").json()["data"]["items"] == []
+    response = client.get(url + "&active=false&model_type=chat")
+    assert response.status_code == 200 and "secret-probe" not in response.text and "base_url" not in response.text
+    assert [(row["id"], row["tenant_id"], row["tenant_name"]) for row in response.json()["data"]["items"]] == [(visible, owner, "Provider fixture")]
+    assert client.get(url + "&model_type=embedding").json()["data"]["items"] == []
+    assert client.delete(f"/api/v1/providers/OpenAI?owner_tenant_id={owner}").status_code == 404
+    with Session(engine) as db, db.begin():
+        assert db.get(TenantModel, visible) is not None
+        db.execute(update(UserTenant).where(UserTenant.id == membership_id).values(status="0"))
+    assert client.get(url).status_code == 403
