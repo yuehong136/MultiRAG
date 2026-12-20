@@ -21,6 +21,7 @@ from sqlalchemy.pool import NullPool
 from agent.canvas import Canvas
 from api.apps.services import agent_background_tasks
 from api.db.db_models import Document, Task, Tenant, User, UserCanvas, UserTenant, get_async_db, get_db
+from common.constants import TaskStatus
 from core.svr import task_executor
 from core.utils.minio_conn import MultiRAGMinio
 from core.utils.redis_conn import REDIS_CONN
@@ -190,7 +191,9 @@ async def test_missing_storage_stops_worker_and_pdf_recovery_with_sql_readback(s
             document = db.get(Document, doc_id)
             assert persisted.progress == -1 and "Source file not found" in persisted.progress_msg
             assert bucket not in persisted.progress_msg and "missing.txt" not in persisted.progress_msg
-            assert document.chunk_num == document.token_num == 0 and document.progress == 0
+            assert document.chunk_num == document.token_num == 0
+            assert document.progress == -1 and document.run == TaskStatus.FAIL.value
+            assert document.progress_msg == persisted.progress_msg
         assert storage.get_bytes(bucket, "missing.txt") is None
         assert storage.get_bytes(bucket, "sibling.txt") == b"preserve sibling"
         assert {item.object_name for item in storage.conn.list_objects(bucket)} == {"empty.txt", "sibling.txt"}
