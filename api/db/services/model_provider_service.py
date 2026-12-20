@@ -33,6 +33,10 @@ from common import settings
 from common.video_protocol import VIDEO_MODELS
 
 
+class ModelProbeFailure(ValueError):
+    """A completed provider probe whose failure status is ready for commit."""
+
+
 class ModelConflict(ValueError):
     """A conflicting identity or reference prevents this operation."""
 
@@ -148,7 +152,7 @@ def instance_projection(instance: TenantModelInstance, provider: TenantModelProv
         "has_api_key": bool(instance.api_key),
         "supports_balance": supports_balance(provider.provider_name),
         "base_url": instance.base_url,
-        "region": provider_transport(provider.provider_name, instance.api_key, instance.base_url, instance.region, stored=True)[2],
+        "region": provider_transport(provider.provider_name, instance.api_key, instance.base_url, instance.region, stored=True)[2] if instance.api_key or instance.base_url or instance.region else "",
         "status": instance.status,
     }
 
@@ -168,6 +172,7 @@ def model_projection(model: TenantModel, instance: TenantModelInstance, provider
         "max_tokens": model.max_tokens,
         "is_tools": model.is_tools,
         "reference": model.id,
+        "extra": {"verify": (model.extra or {}).get("verify", "unknown")},
     }
 
 
@@ -260,7 +265,9 @@ def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) 
         raise ValueError("Unsupported video model for this provider")
 
 
-async def add_model(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None) -> dict[str, Any]:
+async def add_model(
+    db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool = False
+) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
     validate_video_model(provider.provider_name, registration.model_name, registration.model_types)
@@ -272,7 +279,7 @@ async def add_model(db: AsyncSession, tenant_id: str, provider_name: str, instan
         model_name=registration.model_name,
         model_type=sum(MODEL_TYPE_BITS[capability] for capability in registration.model_types),
         status="active",
-        extra={**(extra or {}), "max_tokens": registration.max_tokens, "is_tools": registration.is_tools},
+        extra={**(extra or {}), **({"verify": "success"} if verified else {}), "max_tokens": registration.max_tokens, "is_tools": registration.is_tools},
     )
     db.add(model)
     await db.flush()
@@ -298,7 +305,9 @@ async def update_instance_models(db: AsyncSession, tenant_id: str, provider_name
     mask = sum(MODEL_TYPE_BITS[capability] for capability in request.model_type)
     for name in request.model_name:
         if name in registered:
-            registered[name].model_type = mask
+            if registered[name].model_type != mask:
+                registered[name].extra = {**registered[name].extra, "verify": "unknown"}
+                registered[name].model_type = mask
         else:
             declaration = declarations[name]
             db.add(
@@ -519,7 +528,7 @@ async def list_provider_tasks(db: AsyncSession, tenant_id: str, provider_name: s
     return tasks
 
 
-async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str) -> dict[str, Any]:
+async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, model_id: str | None = None) -> dict[str, Any]:
     """Probe one enabled model with the saved endpoint and credential only."""
     from api.db.services.provider_verification import verify_model
 
@@ -531,17 +540,59 @@ async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
         raise LookupError("Tenant not found")
     if provider.status != "active" or instance.status != "active":
         raise ValueError("Provider or instance is inactive")
-    model = await db.scalar(
-        select(TenantModel).where(TenantModel.instance_id == instance.id, TenantModel.provider_id == provider.id, TenantModel.status == "active").order_by(TenantModel.registration_order).limit(1)
-    )
+    query = select(TenantModel).where(TenantModel.instance_id == instance.id, TenantModel.provider_id == provider.id, TenantModel.status == "active")
+    if model_id is not None:
+        query = query.where(TenantModel.id == model_id)
+    model = await db.scalar(query.order_by(TenantModel.registration_order).limit(1))
+    if model is None and model_id is not None:
+        raise LookupError("Model not found")
     if model is None or not model.model_types:
         raise ValueError("No active model to verify")
     validate_video_model(provider.provider_name, model.model_name, model.model_types)
     probe = ModelRegistration(model_name=model.model_name, model_types=model.model_types, max_tokens=model.max_tokens, is_tools=model.is_tools)
     name = provider.provider_name
     key, base, _region = provider_transport(name, instance.api_key, instance.base_url, instance.region, stored=True)
+    # Bind the receipt to the exact tenant, instance credential and capability.
+    # Release the read transaction before potentially slow provider I/O.
+    receipt = (
+        select(TenantModel)
+        .join(TenantModelInstance, TenantModel.instance_id == TenantModelInstance.id)
+        .join(TenantModelProvider, TenantModelInstance.provider_id == TenantModelProvider.id)
+        .join(Tenant, TenantModelProvider.tenant_id == Tenant.id)
+        .where(
+            Tenant.id == tenant_id,
+            Tenant.status == "1",
+            TenantModelProvider.id == provider.id,
+            TenantModelProvider.status == "active",
+            TenantModelInstance.id == instance.id,
+            TenantModelInstance.status == "active",
+            TenantModelInstance.api_key == instance.api_key,
+            TenantModelInstance.region == instance.region,
+            TenantModelInstance.base_url == instance.base_url,
+            TenantModel.id == model.id,
+            TenantModel.status == "active",
+            TenantModel.provider_id == provider.id,
+            TenantModel.model_type == model.model_type,
+            TenantModel.model_name == model.model_name,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     await db.rollback()
-    return await verify_model(name, key, base, probe)
+    error = None
+    try:
+        result = await verify_model(name, key, base, probe)
+    except ValueError as exc:
+        result = {}
+        error = str(exc)
+    current = await db.scalar(receipt)
+    if current is None:
+        raise ModelConflict("Model configuration changed during verification")
+    current.extra = {**current.extra, "verify": "fail" if error is not None else "success"}
+    await db.flush()
+    if error is not None:
+        raise ModelProbeFailure(error)
+    return result
 
 
 async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, request: InstanceInput) -> dict[str, Any]:
@@ -554,9 +605,13 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
         provider_name = existing.provider_name
     else:
         provider_name = _catalog_selector(provider_name)
-    models = candidate_models(provider_name, request)
+    draft = request.model_fields_set == {"instance_name"}
+    if draft and provider_name not in {item["name"] for item in public_factories()}:
+        raise LookupError("Provider not found")
+    models = [] if draft else candidate_models(provider_name, request)
+    verification: dict[str, Any] = {}
     if models:
-        await _verify_registration(db, tenant_id, existing, provider_name, request, models)
+        verification = await _verify_registration(db, tenant_id, existing, provider_name, request, models)
     owner = await lock_owner(db, tenant_id)
     if owner.status != "1":
         raise LookupError("Tenant not found")
@@ -577,18 +632,25 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
         raise ValueError("Provider is inactive")
     await require_available_instance_name(db, provider.id, request.instance_name)
     instance = TenantModelInstance(
-        id=uuid4().hex, provider_id=provider.id, instance_name=request.instance_name, api_key=request.api_key, base_url=request.base_url, region=request.region, status="active"
+        id=uuid4().hex,
+        provider_id=provider.id,
+        instance_name=request.instance_name,
+        api_key=request.api_key,
+        base_url=request.base_url,
+        region=request.region,
+        status="inactive" if draft else "active",
     )
     db.add(instance)
     await db.flush()
     for model in models:
-        await add_model(db, tenant_id, provider.id, instance.id, model)
+        await add_model(db, tenant_id, provider.id, instance.id, model, verified=verification.get("verified") is True and verification.get("model_name") == model.model_name)
     return instance_projection(instance, provider)
 
 
 async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, request: InstancePatch) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    previous = (instance.api_key, instance.base_url, instance.region)
     if request.instance_name is not None and request.instance_name != instance.instance_name:
         await require_available_instance_name(db, provider.id, request.instance_name, exclude_id=instance.id)
     if provider.provider_name == "Google Cloud" and not request.clear_api_key and (request.region is not None or request.api_key):
@@ -613,6 +675,13 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
     for field in ("instance_name", "base_url", "region", "status"):
         if field in request.model_fields_set:
             setattr(instance, field, getattr(request, field))
+    if instance.status == "active" and not any(previous):
+        validate_key(provider.provider_name, instance.api_key)
+    if previous != (instance.api_key, instance.base_url, instance.region):
+        models = await db.scalars(select(TenantModel).where(TenantModel.instance_id == instance.id).with_for_update())
+        for model in models:
+            if "verify" in model.extra:
+                model.extra = {**model.extra, "verify": "unknown"}
     await db.flush()
     return instance_projection(instance, provider)
 

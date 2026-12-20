@@ -26,6 +26,7 @@ from api.db.model_contract import (
     InstanceModelInput,
     InstanceModelTypesInput,
     InstancePatch,
+    ModelID,
     ModelInput,
     ModelPatch,
     ProviderInput,
@@ -272,9 +273,18 @@ async def list_provider_tasks(provider_name: str, instance_name: str, db: AsyncS
 
 
 @router.get("/providers/{provider_name}/instances/{instance_name}/connection")
-async def instance_connection(provider_name: str, instance_name: str, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+async def instance_connection(
+    provider_name: str, instance_name: str, model_id: ModelID | None = None, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
+) -> dict[str, Any]:
     try:
-        return result(await service.verify_instance(db, user.id, provider_name, instance_name))
+        verified = await service.verify_instance(db, user.id, provider_name, instance_name, model_id)
+        await db.commit()
+        return result(verified)
+    except service.ModelProbeFailure as error:
+        await db.commit()
+        raise failure(400, str(error)) from None
+    except service.ModelConflict as error:
+        raise failure(409, str(error)) from None
     except LookupError:
         raise failure(404, "Requested model resource not found") from None
     except ValueError as error:
@@ -338,7 +348,10 @@ async def patch_model(
         if body.status is not None:
             model.status = body.status
         if body.model_type is not None:
-            model.model_type = sum(MODEL_TYPE_BITS[name] for name in body.model_type)
+            mask = sum(MODEL_TYPE_BITS[name] for name in body.model_type)
+            if model.model_type != mask:
+                model.model_type = mask
+                model.extra = {**model.extra, "verify": "unknown"}
         if body.max_tokens is not None or body.extra:
             model.extra = {**model.extra, **(body.extra or {}), **({"max_tokens": body.max_tokens} if body.max_tokens is not None else {})}
         await db.flush()

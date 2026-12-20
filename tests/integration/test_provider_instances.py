@@ -2297,3 +2297,49 @@ def test_empty_catalog_registration_is_not_verification(http: tuple[Any, ...], m
         assert db.scalar(select(func.count()).select_from(TenantModel)) == 0
     assert client.post(endpoint + "/instances/empty/models", json={"model_name": "later", "model_type": ["chat"], "max_tokens": 1024}).status_code == 200
     assert [item["name"] for item in client.get(endpoint + "/instances/empty/models").json()["data"]["items"]] == ["later"]
+
+
+def test_draft_targeted_model_receipts_and_changed_credentials(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _, engine, _ = http
+    root = "/api/v1/providers/OpenAI/instances"
+    draft = client.post(root, json={"instance_name": "draft"}).json()["data"]
+    assert not draft["has_api_key"] and draft["status"] == "inactive"
+    path = root + "/" + draft["id"]
+    assert client.get(path + "/models").json()["data"]["items"] == []
+    assert client.put(path, json={"status": "active"}).status_code == 400
+    assert client.put(path, json={"status": "active", "api_key": "fixture-key"}).status_code == 200
+    ids = [client.post(path + "/models", json={"model_name": name, "model_type": ["chat"], "max_tokens": 128}).json()["data"]["id"] for name in ("first", "second")]
+    calls: list[str] = []
+
+    async def probe(provider: str, key: str, base_url: str, model: ModelRegistration) -> dict[str, Any]:
+        calls.append(model.model_name)
+        if len(calls) == 2:
+            raise ValueError("Controlled probe failure")
+        if len(calls) == 3:
+            with Session(engine) as other:
+                saved = other.get(TenantModelInstance, draft["id"])
+                assert saved
+                saved.api_key = "replaced"
+                other.commit()
+        return {"verified": True, "model_name": model.model_name, "model_type": "chat"}
+
+    def statuses() -> list[str]:
+        return [item["extra"]["verify"] for item in client.get(path + "/models").json()["data"]["items"]]
+
+    monkeypatch.setattr(provider_verification, "verify_model", probe)
+    check = path + "/connection?model_id="
+    assert client.get(check + "f" * 32).status_code == 404
+    assert client.get(check + ids[1]).json()["data"]["model_name"] == "second"
+    assert statuses() == ["unknown", "success"]
+    assert client.get(check + ids[1]).status_code == 400
+    assert statuses() == ["unknown", "fail"]
+    assert client.put(path, json={"api_key": "updated"}).status_code == 200
+    assert statuses() == ["unknown", "unknown"]
+    assert client.get(check + ids[1]).status_code == 409
+    assert statuses() == ["unknown", "unknown"]
+    assert client.get(check + ids[1]).status_code == 200
+    assert client.patch(path + "/models/second", json={"model_id": ids[1], "model_type": ["chat", "image2text"], "max_tokens": 512, "extra": {"is_tools": True}}).status_code == 200
+    assert calls == ["second"] * 4
+    with Session(engine) as reader:
+        row = reader.get(TenantModel, ids[1])
+        assert row and row.extra["verify"] == "unknown" and row.model_type == 9 and row.max_tokens == 512 and row.is_tools
