@@ -164,9 +164,9 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
     else:
         raise NotImplementedError("file type not supported yet(doc, docx, pdf, txt supported)")
 
-    doc = {"docnm_kwd": filename, "title_tks": rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
-    doc["title_sm_tks"] = rag_tokenizer.fine_grained_tokenize(doc["title_tks"])
-    tokenize(doc, "\n".join(sections), eng)
+    doc = {"docnm_kwd": filename, "title_tks": rag_tokenizer.for_language(lang).tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
+    doc["title_sm_tks"] = rag_tokenizer.for_language(lang).fine_grained_tokenize(doc["title_tks"])
+    tokenize(doc, "\n".join(sections), eng, language=lang)
     return [doc]
 
 

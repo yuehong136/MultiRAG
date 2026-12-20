@@ -14,7 +14,11 @@
 #  limitations under the License.
 #
 
+from copy import copy
+from functools import lru_cache
+
 import infinity.rag_tokenizer
+from nltk.stem.snowball import SnowballStemmer
 
 
 class RagTokenizer(infinity.rag_tokenizer.RagTokenizer):
@@ -58,3 +62,19 @@ tag = tokenizer.tag
 freq = tokenizer.freq
 tradi2simp = tokenizer._tradi2simp
 strQ2B = tokenizer._strQ2B
+
+
+def for_language(language: str | None) -> RagTokenizer:
+    """Share the dictionary, never change another document's stemmer."""
+    key = (language or "").strip().lower()
+    key = {"nl": "dutch", "nl-nl": "dutch", "nederlands": "dutch", "portuguese br": "portuguese"}.get(key, key)
+    if key == "english" or key not in SnowballStemmer.languages:
+        return tokenizer
+    return _localized(key)
+
+
+@lru_cache(maxsize=32)
+def _localized(key: str) -> RagTokenizer:
+    localized = copy(tokenizer)
+    localized.set_language(key)
+    return localized

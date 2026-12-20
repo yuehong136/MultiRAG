@@ -188,14 +188,18 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
     else:
         raise NotImplementedError("file type not supported yet(pdf supported)")
 
-    doc = {"docnm_kwd": filename, "authors_tks": rag_tokenizer.tokenize(paper["authors"]), "title_tks": rag_tokenizer.tokenize(paper["title"] if paper["title"] else filename)}
-    doc["title_sm_tks"] = rag_tokenizer.fine_grained_tokenize(doc["title_tks"])
-    doc["authors_sm_tks"] = rag_tokenizer.fine_grained_tokenize(doc["authors_tks"])
+    doc = {
+        "docnm_kwd": filename,
+        "authors_tks": rag_tokenizer.for_language(lang).tokenize(paper["authors"]),
+        "title_tks": rag_tokenizer.for_language(lang).tokenize(paper["title"] if paper["title"] else filename),
+    }
+    doc["title_sm_tks"] = rag_tokenizer.for_language(lang).fine_grained_tokenize(doc["title_tks"])
+    doc["authors_sm_tks"] = rag_tokenizer.for_language(lang).fine_grained_tokenize(doc["authors_tks"])
     # is it English
     eng = lang.lower() == "english"  # pdf_parser.is_english
     logging.debug(f"It's English.....{eng}")
 
-    res = tokenize_table(paper["tables"], doc, eng)
+    res = tokenize_table(paper["tables"], doc, eng, language=lang)
 
     if paper["abstract"]:
         d = copy.deepcopy(doc)
@@ -204,7 +208,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
         d["important_tks"] = " ".join(d["important_kwd"])
         d["image"], poss = pdf_parser.crop(paper["abstract"], need_position=True)
         add_positions(d, poss)
-        tokenize(d, txt, eng)
+        tokenize(d, txt, eng, language=lang)
         res.append(d)
 
     sorted_sections = paper["sections"]
@@ -230,7 +234,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
                 continue
         chunks.append(txt)
         last_sid = sec_id
-    res.extend(tokenize_chunks(chunks, doc, eng, pdf_parser))
+    res.extend(tokenize_chunks(chunks, doc, eng, pdf_parser, language=lang))
     table_ctx = max(0, int(parser_config.get("table_context_size", 0) or 0))
     image_ctx = max(0, int(parser_config.get("image_context_size", 0) or 0))
     if table_ctx or image_ctx:

@@ -100,6 +100,12 @@ def stored(env: dict[str, Any], identifier: str) -> dict[str, Any]:
     return sql_state(env)[Knowledgebase.__tablename__][identifier]
 
 
+def test_create_dutch_from_web_extension(contracts: dict[str, Any]) -> None:
+    data = create(contracts, ext={"language": "Dutch"})
+    assert stored(contracts, data["id"])["language"] == "Dutch"
+    assert data["language"] == "Dutch"
+
+
 def test_create_avatar_defaults_and_duplicate_http_sql(contracts: dict[str, Any]) -> None:
     env = contracts
     for avatar in [None, "", "data:image/png;base64,aGVsbG8="]:

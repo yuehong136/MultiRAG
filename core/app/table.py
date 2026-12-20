@@ -451,7 +451,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
             df[name] = converted[name][0][start : start + len(df)]
             offsets[name] += len(df)
         for _, row in df.iterrows():
-            document = {"docnm_kwd": filename, "title_tks": rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
+            document = {"docnm_kwd": filename, "title_tks": rag_tokenizer.for_language(lang).tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
             text_fields = []
             stored: dict[str, Any] = {}
             for name in df.columns:
@@ -468,7 +468,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
                     if not use_chunk_data:
                         ty = converted[name][1]
                         field = bases[name] + fields_map[ty]
-                        document[field] = rag_tokenizer.tokenize(str(value)) if ty == "text" else value
+                        document[field] = rag_tokenizer.for_language(lang).tokenize(str(value)) if ty == "text" else value
                         if ty == "text":
                             document[bases[name] + "_raw"] = value
             if not text_fields and not stored:
@@ -479,11 +479,11 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
                 document[TABLE_METADATA] = stored
                 # Metadata-only rows have empty text; include raw cells to avoid collapsing them.
                 document[TABLE_ROW_KEY] = json.dumps([text_fields, stored], ensure_ascii=False, sort_keys=True, allow_nan=False)
-            tokenize(document, "\n".join(f"- {name}: {value}" for name, value in text_fields), is_english)
+            tokenize(document, "\n".join(f"- {name}: {value}" for name, value in text_fields), is_english, language=lang)
             res.append(document)
     if tbls:
-        document = {"docnm_kwd": filename, "title_tks": rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
-        res.extend(tokenize_table(tbls, document, is_english))
+        document = {"docnm_kwd": filename, "title_tks": rag_tokenizer.for_language(lang).tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
+        res.extend(tokenize_table(tbls, document, is_english, language=lang))
     if kwargs.get("kb_id"):
         with db_connection() as db:
             KnowledgebaseService.update_table_parser_fields(db, kwargs["kb_id"], field_map, columns)

@@ -2133,9 +2133,9 @@ def _build_chunk_document(filename: str, resume: dict, lang: str = "Chinese") ->
     field_map = get_field_map(lang)
     doc = {
         "docnm_kwd": filename,
-        "title_tks": rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename)),
+        "title_tks": rag_tokenizer.for_language(lang).tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename)),
     }
-    doc["title_sm_tks"] = rag_tokenizer.fine_grained_tokenize(doc["title_tks"])
+    doc["title_sm_tks"] = rag_tokenizer.for_language(lang).fine_grained_tokenize(doc["title_tks"])
 
     # Extract key identity fields, redundantly written to each chunk
     # These fields are small in size but high in information density; once retrieved, the candidate can be immediately identified
@@ -2146,7 +2146,7 @@ def _build_chunk_document(filename: str, resume: dict, lang: str = "Chinese") ->
         if not iv:
             continue
         if ik.endswith("_tks"):
-            identity_meta[ik] = rag_tokenizer.tokenize(" ".join(iv) if isinstance(iv, list) else str(iv))
+            identity_meta[ik] = rag_tokenizer.for_language(lang).tokenize(" ".join(iv) if isinstance(iv, list) else str(iv))
         elif ik.endswith("_kwd"):
             identity_meta[ik] = iv if isinstance(iv, list) else str(iv)
         elif ik.endswith("_flt"):
@@ -2264,8 +2264,8 @@ def _build_chunk_document(filename: str, resume: dict, lang: str = "Chinese") ->
             content += f"\n[{resume_summary}]"
         chunk = {
             "content_with_weight": content,
-            "content_ltks": rag_tokenizer.tokenize(content),
-            "content_sm_ltks": rag_tokenizer.fine_grained_tokenize(rag_tokenizer.tokenize(content)),
+            "content_ltks": rag_tokenizer.for_language(lang).tokenize(content),
+            "content_sm_ltks": rag_tokenizer.for_language(lang).fine_grained_tokenize(rag_tokenizer.for_language(lang).tokenize(content)),
         }
         chunk.update(doc)
         # Redundantly write identity fields
@@ -2275,7 +2275,7 @@ def _build_chunk_document(filename: str, resume: dict, lang: str = "Chinese") ->
         for fk, fv in group_field_values.items():
             if fk.endswith("_tks"):
                 text_val = " ".join(str(v) for v in fv) if isinstance(fv, list) else str(fv)
-                chunk[fk] = rag_tokenizer.tokenize(text_val)
+                chunk[fk] = rag_tokenizer.for_language(lang).tokenize(text_val)
             elif fk.endswith("_kwd"):
                 chunk[fk] = fv if isinstance(fv, list) else str(fv)
             elif fk.endswith("_int"):
@@ -2350,8 +2350,8 @@ def _build_chunk_document(filename: str, resume: dict, lang: str = "Chinese") ->
 
                 chunk = {
                     "content_with_weight": content,
-                    "content_ltks": rag_tokenizer.tokenize(content),
-                    "content_sm_ltks": rag_tokenizer.fine_grained_tokenize(rag_tokenizer.tokenize(content)),
+                    "content_ltks": rag_tokenizer.for_language(lang).tokenize(content),
+                    "content_sm_ltks": rag_tokenizer.for_language(lang).fine_grained_tokenize(rag_tokenizer.for_language(lang).tokenize(content)),
                 }
                 chunk.update(doc)
 
@@ -2361,7 +2361,7 @@ def _build_chunk_document(filename: str, resume: dict, lang: str = "Chinese") ->
                         chunk[mk] = mv
 
                 # Tokenization result for current segment
-                chunk[field_key] = rag_tokenizer.tokenize(item_text)
+                chunk[field_key] = rag_tokenizer.for_language(lang).tokenize(item_text)
                 chunks.append(chunk)
             continue
 
@@ -2382,8 +2382,8 @@ def _build_chunk_document(filename: str, resume: dict, lang: str = "Chinese") ->
 
         chunk = {
             "content_with_weight": content,
-            "content_ltks": rag_tokenizer.tokenize(content),
-            "content_sm_ltks": rag_tokenizer.fine_grained_tokenize(rag_tokenizer.tokenize(content)),
+            "content_ltks": rag_tokenizer.for_language(lang).tokenize(content),
+            "content_sm_ltks": rag_tokenizer.for_language(lang).fine_grained_tokenize(rag_tokenizer.for_language(lang).tokenize(content)),
         }
         chunk.update(doc)
 
@@ -2394,7 +2394,7 @@ def _build_chunk_document(filename: str, resume: dict, lang: str = "Chinese") ->
 
         # Write resume field value into the chunk's corresponding field (for structured retrieval)
         if field_key.endswith("_tks"):
-            chunk[field_key] = rag_tokenizer.tokenize(text_value)
+            chunk[field_key] = rag_tokenizer.for_language(lang).tokenize(text_value)
         elif field_key.endswith("_kwd"):
             if isinstance(value, list):
                 chunk[field_key] = value
@@ -2421,8 +2421,8 @@ def _build_chunk_document(filename: str, resume: dict, lang: str = "Chinese") ->
         content = f"{'Name' if _en else '姓名'}: {name}"
         chunk = {
             "content_with_weight": content,
-            "content_ltks": rag_tokenizer.tokenize(content),
-            "content_sm_ltks": rag_tokenizer.fine_grained_tokenize(rag_tokenizer.tokenize(content)),
+            "content_ltks": rag_tokenizer.for_language(lang).tokenize(content),
+            "content_sm_ltks": rag_tokenizer.for_language(lang).fine_grained_tokenize(rag_tokenizer.for_language(lang).tokenize(content)),
         }
         chunk.update(doc)
         chunks.append(chunk)

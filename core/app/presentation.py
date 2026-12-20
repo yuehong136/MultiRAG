@@ -132,8 +132,8 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
     if parser_config is None:
         parser_config = {}
     eng = lang.lower() == "english"
-    doc = {"docnm_kwd": filename, "title_tks": rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
-    doc["title_sm_tks"] = rag_tokenizer.fine_grained_tokenize(doc["title_tks"])
+    doc = {"docnm_kwd": filename, "title_tks": rag_tokenizer.for_language(lang).tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
+    doc["title_sm_tks"] = rag_tokenizer.for_language(lang).fine_grained_tokenize(doc["title_tks"])
     res = []
     if re.search(r"\.pptx?$", filename, re.IGNORECASE):
         try:
@@ -145,7 +145,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
                 d["page_num_int"] = [pn + 1]
                 d["top_int"] = [0]
                 d["position_int"] = [(pn + 1, 0, 0, 0, 0)]
-                tokenize(d, txt, eng)
+                tokenize(d, txt, eng, language=lang)
                 res.append(d)
             return res
         except Exception as e:
@@ -180,7 +180,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
                     d["page_num_int"] = [pn + 1]
                     d["top_int"] = [0]
                     d["position_int"] = [(pn + 1, 0, 0, 0, 0)]
-                    tokenize(d, txt, eng)
+                    tokenize(d, txt, eng, language=lang)
                     res.append(d)
 
                 if callback:
@@ -238,7 +238,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
             d["page_num_int"] = [pn + 1]
             d["top_int"] = [0]
             d["position_int"] = [(pn + 1, 0, img.size[0] if img else 0, 0, img.size[1] if img else 0)]
-            tokenize(d, txt, eng)
+            tokenize(d, txt, eng, language=lang)
             res.append(d)
         return res
 

@@ -241,12 +241,12 @@ def rmPrefix(txt):
     return re.sub(r"^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[\t:： ]+", "", txt.strip(), flags=re.IGNORECASE)
 
 
-def beAdocPdf(d, q, a, eng, image, poss):
+def beAdocPdf(d: Any, q: Any, a: Any, eng: Any, image: Any, poss: Any, language: str | None = None) -> dict[str, Any]:
     qprefix = "Question: " if eng else "问题："
     aprefix = "Answer: " if eng else "回答："
     d["content_with_weight"] = "\t".join([qprefix + rmPrefix(q), aprefix + rmPrefix(a)])
-    d["content_ltks"] = rag_tokenizer.tokenize(q)
-    d["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(d["content_ltks"])
+    d["content_ltks"] = rag_tokenizer.for_language(language).tokenize(q)
+    d["content_sm_ltks"] = rag_tokenizer.for_language(language).fine_grained_tokenize(d["content_ltks"])
     if image:
         d["image"] = image
         d["doc_type_kwd"] = "image"
@@ -254,12 +254,12 @@ def beAdocPdf(d, q, a, eng, image, poss):
     return d
 
 
-def beAdocDocx(d, q, a, eng, image, row_num=-1):
+def beAdocDocx(d: Any, q: Any, a: Any, eng: Any, image: Any, row_num: Any = -1, language: str | None = None) -> dict[str, Any]:
     qprefix = "Question: " if eng else "问题："
     aprefix = "Answer: " if eng else "回答："
     d["content_with_weight"] = "\t".join([qprefix + rmPrefix(q), aprefix + rmPrefix(a)])
-    d["content_ltks"] = rag_tokenizer.tokenize(q)
-    d["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(d["content_ltks"])
+    d["content_ltks"] = rag_tokenizer.for_language(language).tokenize(q)
+    d["content_sm_ltks"] = rag_tokenizer.for_language(language).fine_grained_tokenize(d["content_ltks"])
     if image:
         d["image"] = image
         d["doc_type_kwd"] = "image"
@@ -268,12 +268,12 @@ def beAdocDocx(d, q, a, eng, image, row_num=-1):
     return d
 
 
-def beAdoc(d, q, a, eng, row_num=-1):
+def beAdoc(d: Any, q: Any, a: Any, eng: Any, row_num: Any = -1, language: str | None = None) -> dict[str, Any]:
     qprefix = "Question: " if eng else "问题："
     aprefix = "Answer: " if eng else "回答："
     d["content_with_weight"] = "\t".join([qprefix + rmPrefix(q), aprefix + rmPrefix(a)])
-    d["content_ltks"] = rag_tokenizer.tokenize(q)
-    d["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(d["content_ltks"])
+    d["content_ltks"] = rag_tokenizer.for_language(language).tokenize(q)
+    d["content_sm_ltks"] = rag_tokenizer.for_language(language).fine_grained_tokenize(d["content_ltks"])
     if row_num >= 0:
         d["top_int"] = [row_num]
     return d
@@ -298,12 +298,12 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
     """
     eng = lang.lower() == "english"
     res = []
-    doc = {"docnm_kwd": filename, "title_tks": rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
+    doc = {"docnm_kwd": filename, "title_tks": rag_tokenizer.for_language(lang).tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
     if re.search(r"\.xlsx?$", filename, re.IGNORECASE):
         callback(0.1, "Start to parse.")
         excel_parser = Excel()
         for ii, (q, a) in enumerate(excel_parser(filename, binary, callback)):
-            res.append(beAdoc(deepcopy(doc), q, a, eng, ii))
+            res.append(beAdoc(deepcopy(doc), q, a, eng, ii, language=lang))
         return res
 
     elif re.search(r"\.(txt)$", filename, re.IGNORECASE):
@@ -330,14 +330,14 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
                     fails.append(str(i + 1))
             elif len(arr) == 2:
                 if question and answer:
-                    res.append(beAdoc(deepcopy(doc), question, answer, eng, i))
+                    res.append(beAdoc(deepcopy(doc), question, answer, eng, i, language=lang))
                 question, answer = arr
             i += 1
             if len(res) % 999 == 0:
                 callback(len(res) * 0.6 / len(lines), (f"Extract Q&A: {len(res)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))
 
         if question:
-            res.append(beAdoc(deepcopy(doc), question, answer, eng, len(lines)))
+            res.append(beAdoc(deepcopy(doc), question, answer, eng, len(lines), language=lang))
 
         callback(0.6, (f"Extract Q&A: {len(res)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))
 
@@ -365,13 +365,13 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
                     fails.append(str(i + 1))
             elif len(row) == 2:
                 if question and answer:
-                    res.append(beAdoc(deepcopy(doc), question, answer, eng, i))
+                    res.append(beAdoc(deepcopy(doc), question, answer, eng, i, language=lang))
                 question, answer = row
             if len(res) % 999 == 0:
                 callback(len(res) * 0.6 / len(lines), (f"Extract Q&A: {len(res)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))
 
         if question:
-            res.append(beAdoc(deepcopy(doc), question, answer, eng, len(lines)))
+            res.append(beAdoc(deepcopy(doc), question, answer, eng, len(lines), language=lang))
 
         callback(0.6, (f"Extract Q&A: {len(res)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))
         return res
@@ -381,7 +381,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
         pdf_parser = Pdf()
         qai_list, tbls = pdf_parser(filename if not binary else binary, from_page=from_page, to_page=to_page, callback=callback)
         for q, a, image, poss in qai_list:
-            res.append(beAdocPdf(deepcopy(doc), q, a, eng, image, poss))
+            res.append(beAdocPdf(deepcopy(doc), q, a, eng, image, poss, language=lang))
         return res
 
     elif re.search(r"\.(md|markdown|mdx)$", filename, re.IGNORECASE):
@@ -404,7 +404,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
                 if last_answer.strip():
                     sum_question = "\n".join(question_stack)
                     if sum_question:
-                        res.append(beAdoc(deepcopy(doc), sum_question, markdown(last_answer, extensions=["markdown.extensions.tables"]), eng, index))
+                        res.append(beAdoc(deepcopy(doc), sum_question, markdown(last_answer, extensions=["markdown.extensions.tables"]), eng, index, language=lang))
                     last_answer = ""
 
                 i = question_level
@@ -416,15 +416,15 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
         if last_answer.strip():
             sum_question = "\n".join(question_stack)
             if sum_question:
-                res.append(beAdoc(deepcopy(doc), sum_question, markdown(last_answer, extensions=["markdown.extensions.tables"]), eng, index))
+                res.append(beAdoc(deepcopy(doc), sum_question, markdown(last_answer, extensions=["markdown.extensions.tables"]), eng, index, language=lang))
         return res
 
     elif re.search(r"\.docx$", filename, re.IGNORECASE):
         docx_parser = Docx()
         qai_list, tbls = docx_parser(filename, binary, from_page=0, to_page=MAXIMUM_PAGE_NUMBER, callback=callback)
-        res = tokenize_table(tbls, doc, eng)
+        res = tokenize_table(tbls, doc, eng, language=lang)
         for i, (q, a, image) in enumerate(qai_list):
-            res.append(beAdocDocx(deepcopy(doc), q, a, eng, image, i))
+            res.append(beAdocDocx(deepcopy(doc), q, a, eng, image, i, language=lang))
         return res
 
     raise NotImplementedError("Excel, csv(txt), pdf, markdown and docx format files are supported.")

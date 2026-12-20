@@ -60,7 +60,7 @@ def chunk(filename: str, binary: bytes, tenant_id: str, lang: str, callback: Cal
     callback = callback or (lambda *_args, **_kwargs: None)
     doc = {
         "docnm_kwd": filename,
-        "title_tks": rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename)),
+        "title_tks": rag_tokenizer.for_language(lang).tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename)),
     }
     eng = lang.lower() == "english"
 
@@ -79,7 +79,7 @@ def chunk(filename: str, binary: bytes, tenant_id: str, lang: str, callback: Cal
                 ans = asyncio.run(cv_mdl.async_chat(system="", history=[], gen_conf={}, video_bytes=binary, filename=filename, video_prompt=video_prompt))
                 callback(0.8, "CV LLM respond: %s ..." % ans[:32])
                 ans += "\n" + ans
-                tokenize(doc, ans, eng)
+                tokenize(doc, ans, eng, language=lang)
                 return [doc]
             except Exception as e:
                 callback(prog=-1, msg=str(e))
@@ -97,7 +97,7 @@ def chunk(filename: str, binary: bytes, tenant_id: str, lang: str, callback: Cal
                 txt = "\n".join(t[0] for _, t in bxs if t[0]).strip()
             callback(0.4, "Finish OCR: (%s ...)" % txt[:12])
             if (eng and len(txt.split()) > 32) or len(txt) > 32:
-                tokenize(doc, txt, eng)
+                tokenize(doc, txt, eng, language=lang)
                 callback(0.8, "OCR results is too long to use CV LLM.")
                 return attach_media_context([doc], 0, image_ctx)
 
@@ -125,7 +125,7 @@ def chunk(filename: str, binary: bytes, tenant_id: str, lang: str, callback: Cal
                 callback(0.8, "CV LLM respond: %s ..." % ans[:32])
                 if ans != txt:
                     txt = f"{txt}\n{ans}" if txt else ans
-            tokenize(doc, txt, eng)
+            tokenize(doc, txt, eng, language=lang)
             return attach_media_context([doc], 0, image_ctx)
 
     return []

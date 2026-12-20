@@ -310,3 +310,4 @@ internal/deepdoc/parser/pdf/tools-py/
 # Local IDE and build output
 .codebuddy/
 /build/
+.opencode/

@@ -17,6 +17,7 @@ import csv
 import json
 import re
 from copy import deepcopy
+from typing import Any
 
 from common import settings
 from core.app.qa import Excel
@@ -24,10 +25,10 @@ from core.nlp import rag_tokenizer
 from deepdoc.parser.utils import get_text
 
 
-def beAdoc(d, q, a, eng, row_num=-1):
+def beAdoc(d: Any, q: Any, a: Any, eng: Any, row_num: Any = -1, language: str | None = None) -> dict[str, Any]:
     d["content_with_weight"] = q
-    d["content_ltks"] = rag_tokenizer.tokenize(q)
-    d["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(d["content_ltks"])
+    d["content_ltks"] = rag_tokenizer.for_language(language).tokenize(q)
+    d["content_sm_ltks"] = rag_tokenizer.for_language(language).fine_grained_tokenize(d["content_ltks"])
     d["tag_kwd"] = [t.strip().replace(".", "_") for t in a.split(",") if t.strip()]
     if row_num >= 0:
         d["top_int"] = [row_num]
@@ -48,12 +49,12 @@ def chunk(filename, binary=None, lang="Chinese", callback=None, **kwargs):
     """
     eng = lang.lower() == "english"
     res = []
-    doc = {"docnm_kwd": filename, "title_tks": rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
+    doc = {"docnm_kwd": filename, "title_tks": rag_tokenizer.for_language(lang).tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
     if re.search(r"\.xlsx?$", filename, re.IGNORECASE):
         callback(0.1, "Start to parse.")
         excel_parser = Excel()
         for ii, (q, a) in enumerate(excel_parser(filename, binary, callback)):
-            res.append(beAdoc(deepcopy(doc), q, a, eng, ii))
+            res.append(beAdoc(deepcopy(doc), q, a, eng, ii, language=lang))
         return res
 
     elif re.search(r"\.(txt)$", filename, re.IGNORECASE):
@@ -77,7 +78,7 @@ def chunk(filename, binary=None, lang="Chinese", callback=None, **kwargs):
                 content += "\n" + lines[i]
             elif len(arr) == 2:
                 content += "\n" + arr[0]
-                res.append(beAdoc(deepcopy(doc), content, arr[1], eng, i))
+                res.append(beAdoc(deepcopy(doc), content, arr[1], eng, i, language=lang))
                 content = ""
             i += 1
             if len(res) % 999 == 0:
@@ -103,7 +104,7 @@ def chunk(filename, binary=None, lang="Chinese", callback=None, **kwargs):
                 content += "\n" + lines[i]
             elif len(row) == 2:
                 content += "\n" + row[0]
-                res.append(beAdoc(deepcopy(doc), content, row[1], eng, i))
+                res.append(beAdoc(deepcopy(doc), content, row[1], eng, i, language=lang))
                 content = ""
             if len(res) % 999 == 0:
                 callback(len(res) * 0.6 / len(lines), (f"Extract Tags: {len(res)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))

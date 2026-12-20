@@ -793,7 +793,7 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
                     max_term_bytes=256,
                     max_terms=4096,
                 )
-                d["important_tks"] = rag_tokenizer.tokenize(" ".join(d["important_kwd"]))
+                d["important_tks"] = rag_tokenizer.for_language(task_language).tokenize(" ".join(d["important_kwd"]))
             return
 
         tasks = []
@@ -826,7 +826,7 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
                 set_llm_cache(chat_mdl.llm_name, d["content_with_weight"], cached, "question", {"topn": topn})
             if cached:
                 d["question_kwd"] = cached.split("\n")
-                d["question_tks"] = rag_tokenizer.tokenize("\n".join(d["question_kwd"]))
+                d["question_tks"] = rag_tokenizer.for_language(task_language).tokenize("\n".join(d["question_kwd"]))
 
         tasks = []
         for d in docs:
@@ -1364,7 +1364,7 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
         if "questions" in ck:
             if "question_tks" not in ck:
                 ck["question_kwd"] = ck["questions"].split("\n")
-                ck["question_tks"] = rag_tokenizer.tokenize(str(ck["questions"]))
+                ck["question_tks"] = rag_tokenizer.for_language(task.get("language")).tokenize(str(ck["questions"]))
             del ck["questions"]
         if "keywords" in ck:
             if "important_tks" not in ck:
@@ -1374,12 +1374,12 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
                     max_term_bytes=256,
                     max_terms=4096,
                 )
-                ck["important_tks"] = rag_tokenizer.tokenize(" ".join(ck["important_kwd"]))
+                ck["important_tks"] = rag_tokenizer.for_language(task.get("language")).tokenize(" ".join(ck["important_kwd"]))
             del ck["keywords"]
         if "summary" in ck:
             if "content_ltks" not in ck:
-                ck["content_ltks"] = rag_tokenizer.tokenize(str(ck["summary"]))
-                ck["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(ck["content_ltks"])
+                ck["content_ltks"] = rag_tokenizer.for_language(task.get("language")).tokenize(str(ck["summary"]))
+                ck["content_sm_ltks"] = rag_tokenizer.for_language(task.get("language")).fine_grained_tokenize(ck["content_ltks"])
             del ck["summary"]
         if "metadata" in ck:
             metadata = update_metadata_to(metadata, ck["metadata"])
@@ -1542,7 +1542,7 @@ async def run_raptor_for_kb(
                 "doc_id": doc,
                 "kb_id": [str(row["kb_id"])],
                 "docnm_kwd": name,
-                "title_tks": rag_tokenizer.tokenize(name),
+                "title_tks": rag_tokenizer.for_language(row.get("language")).tokenize(name),
                 "raptor_kwd": "raptor",
                 "extra": {
                     "raptor_method": builder,
@@ -1555,11 +1555,11 @@ async def run_raptor_for_kb(
                 "create_timestamp_flt": datetime.now().timestamp(),
                 vector_field: vector.tolist(),
                 "content_with_weight": content,
-                "content_ltks": rag_tokenizer.tokenize(content),
+                "content_ltks": rag_tokenizer.for_language(row.get("language")).tokenize(content),
                 "raptor_layer_int": layer_map[idx],
             }
             chunk["id"] = chunk["pk"]
-            chunk["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(chunk["content_ltks"])
+            chunk["content_sm_ltks"] = rag_tokenizer.for_language(row.get("language")).fine_grained_tokenize(chunk["content_ltks"])
             if row.get("pagerank"):
                 chunk[PAGERANK_FLD] = int(row["pagerank"])
             results.append(chunk)
