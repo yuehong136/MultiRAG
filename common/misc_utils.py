@@ -175,22 +175,14 @@ def pip_install_torch():
     subprocess.check_call([sys.executable, "-m", "pip", "install", *pkg_names])
 
 
-@once
-def _thread_pool_executor():
-    max_workers_env = os.getenv("THREAD_POOL_MAX_WORKERS", "128")
-    try:
-        max_workers = int(max_workers_env)
-    except ValueError:
-        max_workers = 128
-    if max_workers < 1:
-        max_workers = 1
-    return ThreadPoolExecutor(max_workers=max_workers)
-
-
 async def thread_pool_exec[T, **P](func: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
-    # run_in_executor does not copy the request context. Each submission needs
-    # its own copy, even when several calls share the same worker thread.
+    # Isolate repeated submissions on Python 3.13 and propagate request context.
     loop = asyncio.get_running_loop()
     ctx = contextvars.copy_context()
     inner = functools.partial(func, *args, **kwargs)
-    return await loop.run_in_executor(_thread_pool_executor(), ctx.run, inner)
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        return await loop.run_in_executor(executor, ctx.run, inner)
+    finally:
+        # A cancelled await must not block the event loop on running sync code.
+        executor.shutdown(wait=False, cancel_futures=True)
