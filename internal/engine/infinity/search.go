@@ -580,14 +580,7 @@ func convertSelectFields(output []string) []string {
 	}
 
 	// Add id and empty count if needed
-	hasID := false
-	for _, f := range result {
-		if f == "id" {
-			hasID = true
-			break
-		}
-	}
-	if !hasID {
+	if !slices.Contains(result, "id") {
 		result = append([]string{"id"}, result...)
 	}
 

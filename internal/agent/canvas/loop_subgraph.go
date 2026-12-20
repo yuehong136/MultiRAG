@@ -39,6 +39,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"multirag/internal/agent/workflowx"
@@ -752,12 +753,7 @@ func evalListOp(lst []any, op string, value any) (bool, error) {
 }
 
 func listContains(lst []any, value any) bool {
-	for _, x := range lst {
-		if reflect.DeepEqual(x, value) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(lst, func(x any) bool { return reflect.DeepEqual(x, value) })
 }
 
 func listEqual(lst []any, value any) bool {
