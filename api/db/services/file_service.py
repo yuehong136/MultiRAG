@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import requests
 import xxhash
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -25,7 +25,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentDeletePrecondition, DocumentService
 from api.db.services.file2document_service import File2DocumentService
 from api.db.services.knowledgebase_service import KnowledgebaseService
-from api.skills.file_guard import SKILL_SOURCES
+from api.skills.file_guard import SKILL_SOURCES, file_folder_lock, ordinary_folders
 from api.utils.file_utils import filename_type, read_potential_broken_pdf, sanitize_path, thumbnail_img
 from api.utils.validation_utils import validate_upload_parser_config
 from common import settings
@@ -76,16 +76,16 @@ class FileService(CommonService):
         count = query.count()
 
         if desc:
-            query = query.order_by(getattr(cls.model, orderby).desc())
+            query = query.order_by(getattr(cls.model, orderby).desc(), cls.model.id.desc())
         else:
-            query = query.order_by(getattr(cls.model, orderby).asc())
+            query = query.order_by(getattr(cls.model, orderby).asc(), cls.model.id.asc())
 
         files = query.offset((page_number - 1) * items_per_page).limit(items_per_page).all()
 
         res_files = [file.to_dict() for file in files]
         for file in res_files:
             if file["type"] == FileType.FOLDER.value:
-                file["size"] = cls.get_folder_size(db, file["id"])
+                file["size"] = cls.get_folder_size(db, file["id"], tenant_id)
                 file["kbs_info"] = []
                 # 检查该文件夹是否有子文件夹
                 children = (
@@ -211,82 +211,81 @@ class FileService(CommonService):
         return db.scalar(select(cls.model.id).filter_by(id=parent_id, tenant_id=tenant_id, type=FileType.FOLDER.value)) is not None
 
     @classmethod
-    def get_root_folder(cls, db: Session, tenant_id: str) -> dict:
-        root_folder = (
-            db.query(cls.model)
-            .filter_by(tenant_id=tenant_id, parent_id=cls.model.id)
-            .filter(or_(cls.model.source_type.is_(None), cls.model.source_type.not_in((*SKILL_SOURCES, "python_skill_space_core"))))
-            .first()
+    def _ensure_folder(cls, db: Session, tenant_id: str, parent_id: str | None, name: str, source_type: str) -> tuple[dict[str, Any], bool]:
+        """Serialize first creation across workers and both backends, including the first root."""
+        if not tenant_id:
+            raise ValueError("Tenant ID is required")
+        if parent_id is not None and not cls.is_parent_folder_exist(db, parent_id, tenant_id):
+            raise PermissionError("Folder not found")
+        stmt = ordinary_folders(tenant_id)
+        if parent_id is None:
+            stmt = stmt.where(File.parent_id == File.id)
+        else:
+            stmt = stmt.where(File.parent_id == parent_id, File.name == name, File.id != parent_id)
+        candidates = db.scalars(stmt.limit(2)).all()
+        if len(candidates) == 1 or (parent_id is None and candidates):
+            return candidates[0].to_dict(), False
+
+        # A row lock alone cannot protect a missing root. The key is shared with Go FileDAO.
+        db.execute(file_folder_lock(tenant_id))
+        folders = db.scalars(stmt.with_for_update().execution_options(populate_existing=True)).all()
+        if folders:
+            keep = folders[0]
+            if parent_id is not None:
+                for duplicate in folders[1:]:
+                    # Local blobs use the parent ID as their bucket. Keep that ID for
+                    # such children and never rewrite another tenant's ancestry.
+                    children = select(File.id).where(
+                        File.parent_id == duplicate.id,
+                        or_(File.tenant_id != tenant_id, (File.type != FileType.FOLDER.value) & File.source_type.is_distinct_from(FileSource.KNOWLEDGEBASE) & (File.location != "")),
+                    )
+                    if db.scalar(children.limit(1)) or db.scalar(select(File2Document.id).where(File2Document.file_id == duplicate.id).limit(1)):
+                        duplicate.name = f"Recovered folder {duplicate.id}"
+                        continue
+                    db.execute(update(File).where(File.tenant_id == tenant_id, File.parent_id == duplicate.id).values(parent_id=keep.id))
+                    db.delete(duplicate)
+            result = keep.to_dict()
+            db.commit()
+            return result, False
+        identity = get_uuid()
+        file = cls.insert(
+            db,
+            {
+                "id": identity,
+                "parent_id": parent_id or identity,
+                "tenant_id": tenant_id,
+                "created_by": tenant_id,
+                "name": name,
+                "type": FileType.FOLDER.value,
+                "size": 0,
+                "location": "",
+                "source_type": source_type,
+            },
         )
-        if root_folder:
-            return root_folder.to_dict()
-
-        file_id = get_uuid()
-        file_data = {
-            "id": file_id,
-            "parent_id": file_id,
-            "tenant_id": tenant_id,
-            "created_by": tenant_id,
-            "name": "/",
-            "type": FileType.FOLDER.value,
-            "size": 0,
-            "location": "",
-        }
-        root_folder = cls.insert(db, file_data)
-        return root_folder.to_dict()
-
-    # @classmethod
-    # def get_kb_folder(cls, db: Session, tenant_id: str) -> dict:
-    #     root = db.query(cls.model).filter_by(tenant_id=tenant_id, parent_id=cls.model.id).first()
-    #     if root:
-    #         folder = db.query(cls.model).filter_by(tenant_id=tenant_id, parent_id=root.id,
-    #                                                name=KNOWLEDGEBASE_FOLDER_NAME).first()
-    #         if folder:
-    #             return folder.to_dict()
-    #     raise RuntimeError("Can't find the KB folder. Database init error.")
+        return file.to_dict(), True
 
     @classmethod
-    def get_kb_folder(cls, db: Session, tenant_id: str) -> dict:
-        root_folder = cls.get_root_folder(db, tenant_id)
-        root_id = root_folder["id"]
-
-        kb_folder = db.query(cls.model).filter_by(tenant_id=tenant_id, parent_id=root_id, name=KNOWLEDGEBASE_FOLDER_NAME).first()
-
-        if not kb_folder:
-            kb_folder = cls.new_a_file_from_kb(db, tenant_id, KNOWLEDGEBASE_FOLDER_NAME, root_id)
-            return kb_folder
-
-        return kb_folder.to_dict()
+    def get_root_folder(cls, db: Session, tenant_id: str) -> dict[str, Any]:
+        return cls._ensure_folder(db, tenant_id, None, "/", FileSource.LOCAL)[0]
 
     @classmethod
-    def new_a_file_from_kb(cls, db: Session, tenant_id: str, name: str, parent_id: str, ty=FileType.FOLDER.value, size=0, location="") -> dict:
-        existing_files = cls.query(db, tenant_id=tenant_id, parent_id=parent_id, name=name)
-        if existing_files:
-            # 处理查询返回的列表
-            existing_file = existing_files[0]  # 获取第一个匹配的文件
-            return existing_file.to_dict()
-        file_data = {
-            "id": get_uuid(),
-            "parent_id": parent_id,
-            "tenant_id": tenant_id,
-            "created_by": tenant_id,
-            "name": name,
-            "type": ty,
-            "size": size,
-            "location": location,
-            "source_type": FileSource.KNOWLEDGEBASE,
-        }
-        new_file = cls.insert(db, file_data)
-        return new_file.to_dict()
+    def init_skills_folder(cls, db: Session, root_id: str, tenant_id: str) -> None:
+        cls._ensure_folder(db, tenant_id, root_id, "skills", "system")
 
     @classmethod
-    def init_knowledgebase_docs(cls, db: Session, root_id: str, tenant_id: str):
-        kb_folder_exists = db.query(cls.model).filter_by(name=KNOWLEDGEBASE_FOLDER_NAME, parent_id=root_id, tenant_id=tenant_id).first()
-        if kb_folder_exists:
+    def get_kb_folder(cls, db: Session, tenant_id: str) -> dict[str, Any]:
+        root_id = cls.get_root_folder(db, tenant_id)["id"]
+        return cls.new_a_file_from_kb(db, tenant_id, KNOWLEDGEBASE_FOLDER_NAME, root_id)
+
+    @classmethod
+    def new_a_file_from_kb(cls, db: Session, tenant_id: str, name: str, parent_id: str) -> dict[str, Any]:
+        return cls._ensure_folder(db, tenant_id, parent_id, name, FileSource.KNOWLEDGEBASE)[0]
+
+    @classmethod
+    def init_knowledgebase_docs(cls, db: Session, root_id: str, tenant_id: str) -> None:
+        folder, created = cls._ensure_folder(db, tenant_id, root_id, KNOWLEDGEBASE_FOLDER_NAME, FileSource.KNOWLEDGEBASE)
+        if not created:
             return
-
-        folder = cls.new_a_file_from_kb(db, tenant_id, KNOWLEDGEBASE_FOLDER_NAME, root_id)
-
         for kb in db.query(Knowledgebase).filter_by(tenant_id=tenant_id).all():
             kb_folder = cls.new_a_file_from_kb(db, tenant_id, kb.name, folder["id"])
             for doc in DocumentService.query(db, kb_id=kb.id):
@@ -351,12 +350,20 @@ class FileService(CommonService):
         return db.query(cls.model).filter_by(tenant_id=tenant_id).count()
 
     @classmethod
-    def get_folder_size(cls, db: Session, folder_id: str) -> int:
+    def get_folder_size(cls, db: Session, folder_id: str, tenant_id: str | None = None) -> int:
+        if tenant_id is None:
+            # Legacy roots used the tenant ID directly without a parent row.
+            tenant_id = db.scalar(select(File.tenant_id).where(File.id == folder_id)) or folder_id
         size = 0
 
         def dfs(parent_id: str) -> None:
             nonlocal size
-            for f in db.query(cls.model).filter_by(parent_id=parent_id).filter(or_(cls.model.source_type.is_(None), cls.model.source_type.not_in(SKILL_SOURCES))).all():
+            for f in (
+                db.query(cls.model)
+                .filter_by(parent_id=parent_id, tenant_id=tenant_id)
+                .filter(cls.model.id != parent_id, or_(cls.model.source_type.is_(None), cls.model.source_type.not_in(SKILL_SOURCES)))
+                .all()
+            ):
                 size += f.size
                 if f.type == FileType.FOLDER.value:
                     dfs(f.id)
@@ -394,10 +401,10 @@ class FileService(CommonService):
         if overrides:
             parser_config["table_column_overrides"] = dict(overrides)
         # 初始化根文件夹和知识库文件夹
-        root_folder = cls.get_root_folder(db, user_id)
-        pf_id = root_folder["id"]
-        cls.init_knowledgebase_docs(db, pf_id, user_id)
-        kb_root_folder = cls.get_kb_folder(db, user_id)
+        if user_id == kb.tenant_id:
+            root_folder = cls.get_root_folder(db, kb.tenant_id)
+            cls.init_knowledgebase_docs(db, root_folder["id"], kb.tenant_id)
+        kb_root_folder = cls.get_kb_folder(db, kb.tenant_id)
         kb_folder = cls.new_a_file_from_kb(db, kb.tenant_id, kb.name, kb_root_folder["id"])
 
         safe_parent_path = sanitize_path(parent_path)

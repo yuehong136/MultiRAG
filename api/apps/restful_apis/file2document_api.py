@@ -31,7 +31,7 @@ async def link_to_datasets(
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
-    mode: Literal["replace", "add"] = Query("replace"),
+    mode: Literal["replace", "add"] = Query("add"),
 ) -> JSONResponse:
     """把文件（含文件夹内最内层文件）转换/关联为指定知识库的文档。"""
     try:

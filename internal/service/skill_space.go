@@ -33,26 +33,22 @@ import (
 
 // SkillSpaceService handles business logic for skills space operations
 type SkillSpaceService struct {
-	spaceDAO             *dao.SkillSpaceDAO
-	fileDAO              *dao.FileDAO
-	fileService          *FileService
-	configDAO            *dao.SkillSearchConfigDAO
-	tenantDAO            *dao.TenantDAO
-	skillsFolderCache    map[string]string // tenant-keyed cache for skills folder ID
-	skillsFolderMu       sync.RWMutex      // protects skillsFolderCache
-	skillsFolderCreateMu sync.Map          // tenant-scoped locks for folder creation
-	spaceCreateMu        sync.Map          // tenant-scoped locks for space creation (prevents TOCTOU races)
+	spaceDAO      *dao.SkillSpaceDAO
+	fileDAO       *dao.FileDAO
+	fileService   *FileService
+	configDAO     *dao.SkillSearchConfigDAO
+	tenantDAO     *dao.TenantDAO
+	spaceCreateMu sync.Map // tenant-scoped locks for space creation (prevents TOCTOU races)
 }
 
 // NewSkillSpaceService creates a new SkillSpaceService instance
 func NewSkillSpaceService() *SkillSpaceService {
 	return &SkillSpaceService{
-		spaceDAO:          dao.NewSkillSpaceDAO(),
-		fileDAO:           dao.NewFileDAO(),
-		fileService:       NewFileService(),
-		configDAO:         dao.NewSkillSearchConfigDAO(),
-		tenantDAO:         dao.NewTenantDAO(),
-		skillsFolderCache: make(map[string]string),
+		spaceDAO:    dao.NewSkillSpaceDAO(),
+		fileDAO:     dao.NewFileDAO(),
+		fileService: NewFileService(),
+		configDAO:   dao.NewSkillSearchConfigDAO(),
+		tenantDAO:   dao.NewTenantDAO(),
 	}
 }
 
@@ -75,75 +71,16 @@ type UpdateSpaceRequest struct {
 }
 
 // getSkillsFolderID gets or creates the skills folder for a tenant
-// Uses tenant-scoped locking to prevent duplicate folder creation
 func (s *SkillSpaceService) getSkillsFolderID(tenantID string) (string, error) {
-	// Return cached value if available (read lock)
-	s.skillsFolderMu.RLock()
-	if cachedID, ok := s.skillsFolderCache[tenantID]; ok && cachedID != "" {
-		s.skillsFolderMu.RUnlock()
-		return cachedID, nil
-	}
-	s.skillsFolderMu.RUnlock()
-
-	// Acquire tenant-scoped creation lock
-	lock, _ := s.skillsFolderCreateMu.LoadOrStore(tenantID, &sync.Mutex{})
-	lock.(*sync.Mutex).Lock()
-	defer lock.(*sync.Mutex).Unlock()
-
-	// Double-check cache after acquiring lock
-	s.skillsFolderMu.RLock()
-	if cachedID, ok := s.skillsFolderCache[tenantID]; ok && cachedID != "" {
-		s.skillsFolderMu.RUnlock()
-		return cachedID, nil
-	}
-	s.skillsFolderMu.RUnlock()
-
-	// Get root folder
-	rootFolder, err := s.fileDAO.GetRootFolder(tenantID)
+	root, err := s.fileDAO.GetRootFolder(tenantID)
 	if err != nil {
-		return "", fmt.Errorf("failed to get root folder: %w", err)
+		return "", err
 	}
-
-	// Look for skills folder under root
-	files, _, err := s.fileDAO.GetByPfID(tenantID, rootFolder.ID, 0, 0, "name", false, "")
+	folder, err := s.fileDAO.InitSkillsFolder(root.ID, tenantID)
 	if err != nil {
-		return "", fmt.Errorf("failed to list root folder contents: %w", err)
+		return "", err
 	}
-
-	for _, file := range files {
-		if file.Type == "folder" && file.Name == "skills" {
-			// Cache the result (write lock)
-			s.skillsFolderMu.Lock()
-			s.skillsFolderCache[tenantID] = file.ID
-			s.skillsFolderMu.Unlock()
-			return file.ID, nil
-		}
-	}
-
-	// Skills folder not found, create it
-	common.Info("Creating skills folder", zap.String("tenant_id", tenantID))
-	folderID := generateSpaceID()
-	folder := &entity.File{
-		ID:         folderID,
-		ParentID:   rootFolder.ID,
-		TenantID:   tenantID,
-		CreatedBy:  tenantID,
-		Name:       "skills",
-		Type:       "folder",
-		Size:       0,
-		SourceType: "system",
-	}
-
-	if err := s.fileDAO.Create(folder); err != nil {
-		return "", fmt.Errorf("failed to create skills folder: %w", err)
-	}
-
-	// Cache the result (write lock)
-	s.skillsFolderMu.Lock()
-	s.skillsFolderCache[tenantID] = folderID
-	s.skillsFolderMu.Unlock()
-
-	return folderID, nil
+	return folder.ID, nil
 }
 
 // CreateSpace creates a new skills space with associated folder

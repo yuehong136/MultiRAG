@@ -332,7 +332,7 @@ def test_file_link_to_datasets_schedules_background_work(client: TestClient, mon
     body = resp.json()
     assert body["retcode"] == 0
     assert body["data"] is True
-    assert scheduled == [(["inner-1"], ["kb-1"], "tenant-unit", "replace")]  # TestClient 同步执行 background task
+    assert scheduled == [(["inner-1"], ["kb-1"], "tenant-unit", "add")]  # TestClient 同步执行 background task
     _assert_sync_facade(records)
 
 

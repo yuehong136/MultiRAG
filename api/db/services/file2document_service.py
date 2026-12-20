@@ -20,6 +20,7 @@ from api.db import FileType
 from api.db.db_models import Document, File, File2Document, Knowledgebase, Tenant, User
 from api.db.services.common_service import CommonService, retry_db_operation
 from api.db.services.document_service import DocumentService
+from common import settings
 from common.constants import FileSource, StatusEnum
 from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, datetime_format
@@ -216,6 +217,28 @@ class File2DocumentService(CommonService):
         return row
 
     @classmethod
+    def _read_dataset_source(cls, db: Session, file_id: str, actor_id: str) -> bytes:
+        """Only use a registered, readable source. A file may span several datasets."""
+        from api.db.services.knowledgebase_service import KnowledgebaseService
+
+        sources = db.execute(
+            select(Document.id, Document.kb_id, Knowledgebase.tenant_id, Document.size)
+            .select_from(File2Document)
+            .join(Document, Document.id == File2Document.document_id)
+            .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
+            .where(File2Document.file_id == file_id, Document.status == StatusEnum.VALID.value)
+            .order_by(Document.create_time, Document.id)
+        )
+        for doc_id, kb_id, tenant_id, size in sources:
+            if not KnowledgebaseService.accessible(db, kb_id, actor_id):
+                continue
+            bucket, key = cls.get_authorized_document_storage_address(db, doc_id, tenant_id)
+            data = settings.STORAGE_IMPL.get_bytes(bucket, key)
+            if data is not None and len(data) == size:
+                return data
+        raise LookupError("No readable dataset source for this file.")
+
+    @classmethod
     @retry_db_operation(max_attempts=3)
     def create_document_for_file(
         cls,
@@ -231,6 +254,7 @@ class File2DocumentService(CommonService):
         from api.db.services import duplicate_name
         from api.db.services.file_service import FileService
 
+        copied_key: str | None = None
         try:
             with db.no_autoflush:
                 if not actor_id or expected_file.get("id") != file_id or any(field not in expected_file for field in cls._file_fields):
@@ -263,6 +287,16 @@ class File2DocumentService(CommonService):
                 doc.pipeline_id = kb.pipeline_id
                 doc.parser_config = copy.deepcopy(kb.parser_config)
                 doc.type, doc.name, doc.location, doc.size = file.type, filename, file.location, file.size
+                if file.source_type == FileSource.KNOWLEDGEBASE and file.type != FileType.VIRTUAL.value:
+                    # KB downloads resolve the target dataset and Document.location,
+                    # unlike local sources which keep their original parent bucket.
+                    data = cls._read_dataset_source(db, file_id, actor_id)
+                    if settings.STORAGE_IMPL.get_bytes(kb_id, document_id) is not None:
+                        raise FileExistsError("Dataset object already exists.")
+                    copied_key = document_id
+                    if settings.STORAGE_IMPL.put(kb_id, copied_key, data) is False or settings.STORAGE_IMPL.get_bytes(kb_id, copied_key) != data:
+                        raise RuntimeError("Failed to verify linked document content.")
+                    doc.location, doc.size = copied_key, len(data)
                 doc.suffix = Path(filename).suffix.lstrip(".")
                 cls._attach_locked(db, doc, kb, file, actor_id=actor_id, identifier=get_uuid())
                 result = db.execute(
@@ -280,6 +314,10 @@ class File2DocumentService(CommonService):
             db.commit()
         except Exception:
             db.rollback()
+            # Commit acknowledgement may be lost. Never compensate a published copy.
+            if copied_key is not None and db.scalar(select(Document.id).where(Document.kb_id == kb_id, Document.location == copied_key).limit(1)) is None:
+                if settings.STORAGE_IMPL.rm(kb_id, copied_key) is False or settings.STORAGE_IMPL.get_bytes(kb_id, copied_key) is not None:
+                    raise RuntimeError("Failed to clean up linked document content.")
             raise
         db.refresh(doc)
         return doc

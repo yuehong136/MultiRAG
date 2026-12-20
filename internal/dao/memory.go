@@ -269,7 +269,7 @@ func (dao *MemoryDAO) GetWithOwnerNameByID(id string) (*entity.MemoryListItem, e
 
 // GetByFilter applies the same authorization scope to both count and data.
 func (dao *MemoryDAO) GetByFilter(scope *gorm.DB, tenantIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int) ([]*entity.MemoryListItem, int64, error) {
-	if len(tenantIDs) > 0 {
+	if tenantIDs != nil {
 		scope = scope.Where("m.tenant_id IN ?", tenantIDs)
 	}
 	if len(memoryTypes) > 0 {
