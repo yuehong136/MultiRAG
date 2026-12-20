@@ -13,15 +13,22 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import logging
 import os
+import re
 import time
 from abc import ABC
+from typing import Any
 
 from tavily import TavilyClient
 
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
 from common.connection_utils import timeout
+
+
+def _client(options: dict[str, Any], stored: str) -> TavilyClient:
+    # Credentials belong in the authorization header only. Passing None lets the SDK read TAVILY_API_KEY.
+    key = options.pop("api_key", None) or stored or None
+    return TavilyClient(api_key=key)
 
 
 class TavilySearchParam(ToolParamBase):
@@ -94,27 +101,28 @@ class TavilySearch(ToolBase, ABC):
     component_name = "TavilySearch"
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 12)))
-    def _invoke(self, **kwargs):
+    def _invoke(self, **kwargs: Any) -> str | None:
         if self.check_if_canceled("TavilySearch processing"):
             return
 
-        if not kwargs.get("query"):
-            self.set_output("formalized_content", "")
+        self.set_output("json", [])
+        self.set_output("formalized_content", "")
+        query = kwargs.get("query")
+        if not query or not query.strip():
             return ""
-
-        self.tavily_client = TavilyClient(api_key=self._param.api_key)
-        last_e = None
+        kwargs["query"] = query.strip()
+        client = _client(kwargs, self._param.api_key)
         for fld in ["search_depth", "topic", "max_results", "days", "include_answer", "include_raw_content", "include_images", "include_image_descriptions", "include_domains", "exclude_domains"]:
             if fld not in kwargs:
                 kwargs[fld] = getattr(self._param, fld)
-        for _ in range(self._param.max_retries + 1):
+        for attempt in range(self._param.max_retries + 1):
             if self.check_if_canceled("TavilySearch processing"):
                 return
 
             try:
                 kwargs["include_images"] = False
                 kwargs["include_raw_content"] = False
-                res = self.tavily_client.search(**kwargs)
+                res = client.search(**kwargs)
                 if self.check_if_canceled("TavilySearch processing"):
                     return
 
@@ -122,23 +130,17 @@ class TavilySearch(ToolBase, ABC):
                     res["results"],
                     get_title=lambda r: r["title"],
                     get_url=lambda r: r["url"],
-                    get_content=lambda r: r["raw_content"] if r["raw_content"] else r["content"],
-                    get_score=lambda r: r["score"],
+                    get_content=lambda r: r.get("raw_content") or r.get("content", ""),
+                    get_score=lambda r: r.get("score", 1),
                 )
                 self.set_output("json", res["results"])
                 return self.output("formalized_content")
-            except Exception as e:
+            except Exception:
                 if self.check_if_canceled("TavilySearch processing"):
                     return
-
-                last_e = e
-                logging.exception(f"Tavily error: {e}")
-                time.sleep(self._param.delay_after_error)
-        if last_e:
-            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
-            raise last_e
-
-        raise AssertionError(self.output())
+                if attempt < self._param.max_retries:
+                    time.sleep(self._param.delay_after_error)
+        raise RuntimeError("Tavily search failed")
 
     def thoughts(self) -> str:
         return """
@@ -183,7 +185,7 @@ class TavilyExtractParam(ToolParamBase):
         super().__init__()
         self.api_key = ""
         self.extract_depth = "basic"  # basic/advanced
-        self.urls = []
+        self.urls: str | list[str] = "{sys.query}"
         self.format = "markdown"
         self.include_images = False
 
@@ -199,40 +201,41 @@ class TavilyExtract(ToolBase, ABC):
     component_name = "TavilyExtract"
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
-    def _invoke(self, **kwargs):
+    def _invoke(self, **kwargs: Any) -> list[dict[str, Any]] | None:
         if self.check_if_canceled("TavilyExtract processing"):
             return
 
-        self.tavily_client = TavilyClient(api_key=self._param.api_key)
-        last_e = None
-        for fld in ["urls", "extract_depth", "format"]:
-            if fld not in kwargs:
-                kwargs[fld] = getattr(self._param, fld)
-        if kwargs.get("urls") and isinstance(kwargs["urls"], str):
-            kwargs["urls"] = kwargs["urls"].split(",")
-        for _ in range(self._param.max_retries + 1):
+        self.set_output("json", [])
+        self.set_output("formalized_content", "")
+        raw = kwargs.get("urls", self._param.urls)
+        if isinstance(raw, str):
+            raw = re.split(r"[,\r\n]", raw)
+        if not isinstance(raw, list) or any(not isinstance(url, str) for url in raw):
+            raise ValueError("Expected an array or a comma-separated list of URLs")
+        urls = [url.strip() for url in raw if url.strip()]
+        if not urls or urls == ["{sys.query}"]:
+            raise ValueError("Tavily extract requires URLs")
+        client = _client(kwargs, self._param.api_key)
+        options = {fld: kwargs.get(fld, getattr(self._param, fld)) for fld in ("extract_depth", "format")}
+        for attempt in range(self._param.max_retries + 1):
             if self.check_if_canceled("TavilyExtract processing"):
-                return
-
+                return None
             try:
-                kwargs["include_images"] = False
-                res = self.tavily_client.extract(**kwargs)
+                res = client.extract(urls=urls, include_images=False, **options)
                 if self.check_if_canceled("TavilyExtract processing"):
-                    return
-
-                self.set_output("json", res["results"])
-                return self.output("json")
-            except Exception as e:
+                    return None
+                results = res["results"]
+                if not results and res.get("failed_results"):
+                    raise ValueError("No pages could be extracted")
+                self._retrieve_chunks(results, get_title=lambda r: r.get("title") or r["url"], get_url=lambda r: r["url"], get_content=lambda r: r.get("raw_content") or r.get("content", ""))
+                self.set_output("json", results)
+                return results
+            except Exception:
                 if self.check_if_canceled("TavilyExtract processing"):
-                    return
-
-                last_e = e
-                logging.exception(f"Tavily error: {e}")
-        if last_e:
-            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
-            raise last_e
-
-        raise AssertionError(self.output())
+                    return None
+                if attempt < self._param.max_retries:
+                    time.sleep(self._param.delay_after_error)
+        raise RuntimeError("Tavily extraction failed")
 
     def thoughts(self) -> str:
         return "Opened {}—pulling out the main text…".format(self.get_input().get("urls", "-_-!"))

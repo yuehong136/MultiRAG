@@ -83,8 +83,9 @@ class BGPT(ToolBase, ABC):
             return ""
 
         payload = {"query": query.strip(), "num_results": self._param.top_n}
-        if self._param.api_key:
-            payload["api_key"] = self._param.api_key
+        key = kwargs.get("api_key") or self._param.api_key
+        if key:
+            payload["api_key"] = key
         if self._param.days_back:
             payload["days_back"] = self._param.days_back
 

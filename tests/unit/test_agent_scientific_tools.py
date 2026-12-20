@@ -77,6 +77,8 @@ def test_bgpt_retains_structured_evidence_and_references(monkeypatch: pytest.Mon
     assert "small sample" in chunk["content"] and "observations" in chunk["content"]
     search._invoke(query="  ")
     assert search.output("json") == [] and post.call_count == 1
+    search._invoke(query="stars", api_key="per-call")
+    assert post.call_args.kwargs["json"]["api_key"] == "per-call" and search._param.api_key == "fixture"
 
 
 @pytest.mark.parametrize(("status", "attempts"), [(401, 1), (429, 3), (500, 3)])
