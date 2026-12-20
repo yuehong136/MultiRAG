@@ -10,10 +10,11 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 from agent.canvas import Canvas
 from agent.component.agent_with_tools import Agent
-from agent.tools import deepl, pubmed, wikipedia
+from agent.tools import arxiv, deepl, github, pubmed, searxng, wikipedia
 from agent.tools.base import LLMToolPluginCallSession
 from core.utils.redis_conn import REDIS_CONN
 
@@ -215,3 +216,78 @@ def test_pubmed_rejects_provider_error_and_closes_handles(tool_canvas: Canvas, m
     node.invoke(query="study")
     assert search.closed and fetch.closed
     assert node.error() and node.output("json") == []
+
+
+def _json_response(data: Any, status: int = 200) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps(data).encode()
+    response._content_consumed = True
+    return response
+
+
+def test_arxiv_publishes_structured_results_and_preserves_first_citation(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    paper = SimpleNamespace(title="Paper", authors=[SimpleNamespace(name="Alice")], pdf_url="https://example.test/p", summary="Summary", entry_id="p")
+    client = Mock()
+    client.results.return_value = [paper]
+    monkeypatch.setattr(arxiv.arxiv, "Client", lambda: client)
+    params = arxiv.ArXivParam()
+    params.sort_by = "lastUpdatedDate"
+    params.top_n = 3
+    node = arxiv.ArXiv(tool_canvas, "ArXiv:test", params)
+    assert "Summary" in node.invoke(query="models")
+    search = client.results.call_args.args[0]
+    assert search.query == "models" and search.max_results == 3 and search.sort_by == arxiv.arxiv.SortCriterion.LastUpdatedDate
+    assert node.output("json") == [{"title": "Paper", "authors": ["Alice"], "pdf_url": "https://example.test/p", "summary": "Summary", "entry_id": "p"}]
+    # Repeated search after a session JSON round-trip must not replace the source.
+    tool_canvas.retrieval = json.loads(json.dumps(tool_canvas.retrieval))
+    paper.pdf_url = "https://example.test/other"
+    node.invoke(query="other")
+    refs = tool_canvas._build_message_end(node)["reference"]
+    assert len(refs["chunks"]) == len(refs["doc_aggs"]) == 1
+    assert next(iter(refs["chunks"].values()))["url"] == refs["doc_aggs"]["Paper"]["url"] == "https://example.test/p"
+    assert node.invoke(query=" ") == "" and node.output("json") == []
+    assert client.results.call_count == 2
+
+
+def test_github_literal_query_retries_and_clears_results(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = {"name": "Project", "description": "A library", "html_url": "https://example.test/g", "watchers": 42, "id": 2**60 + 7}
+    get = Mock(side_effect=[requests.Timeout(), _json_response({"items": [repo]}), _json_response({"message": "bad"}), _json_response({"message": "bad"})])
+    monkeypatch.setattr(requests, "get", get)
+    params = github.GitHubParam()
+    params.max_retries, params.delay_after_error, params.top_n = 1, 0, 1
+    node = github.GitHub(tool_canvas, "GitHub:test", params)
+    query = "C++ #id &per_page=100"
+    assert "stars:42" in node.invoke(query=query)
+    assert get.call_count == 2
+    assert get.call_args.kwargs["params"] == {"q": query, "sort": "stars", "order": "desc", "per_page": 1}
+    assert not get.call_args.kwargs["allow_redirects"] and node.output("json") == [repo]
+    assert "Invalid GitHub" in node.invoke(query=query)
+    assert node.error() and node.output("json") == [] and node.output("formalized_content") == ""
+    assert node.invoke(query="") == "" and not node.error()
+    params.top_n = 101
+    with pytest.raises(ValueError):
+        params.check()
+
+
+def test_searxng_uses_pinned_saved_url_and_raw_data(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = {"title": "Source", "content": "MultiRAG content ![img](data:image/png;base64,AAAA) remains", "url": "https://example.test/s", "score": 0.9}
+    params = searxng.SearXNGParam()
+    params.update({"top_n": "1", "searxng_url": "https://search.example.test/"})
+    params.check()
+    node = searxng.SearXNG(tool_canvas, "SearXNG:test", params)
+    get = Mock(side_effect=[_json_response({"results": [raw, raw]}), _json_response({}, 302)])
+    monkeypatch.setattr(requests, "get", get)
+    with monkeypatch.context() as patched:
+        resolve = Mock(return_value=("search.example.test", "8.8.8.8"))
+        patched.setattr(searxng, "assert_url_is_safe", resolve)
+        assert "MultiRAG content  remains" in node.invoke(query="query", searxng_url="https://other.invalid")
+        assert get.call_args.args[0] == "https://search.example.test/search"
+        resolve.assert_called_once_with("https://search.example.test")
+        assert get.call_args.kwargs["allow_redirects"] is False
+        assert node.output("json") == [raw]
+        assert 94 in tool_canvas.get_reference()["chunks"]
+        assert "Unexpected SearXNG" in node.invoke(query="other") and node.output("json") == []
+    params.searxng_url = "http://127.0.0.1"
+    assert "blocked" in node.invoke(query="blocked")
+    assert get.call_count == 2

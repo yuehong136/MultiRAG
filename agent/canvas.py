@@ -1086,12 +1086,11 @@ class Canvas(Graph):
         r = self.retrieval[-1]
         for ck in chunks_format({"chunks": chunks}):
             cid = hash_str2int(ck["id"], 500)
-            # cid = uuid.uuid5(uuid.NAMESPACE_DNS, ck["id"])
-            if cid not in r:
+            if cid not in r["chunks"] and str(cid) not in r["chunks"]:
                 r["chunks"][cid] = ck
 
         for doc in doc_infos:
-            if doc["doc_name"] not in r:
+            if doc["doc_name"] not in r["doc_aggs"]:
                 r["doc_aggs"][doc["doc_name"]] = doc
 
     def get_reference(self):
