@@ -163,17 +163,17 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 			t.Fatal("foreign request changed memory")
 		}
 	}
-	out := request("filled", `{"temperature":0,"description":"","avatar":"","permissions":"team"}`, "memory-owner")
+	out := request("filled", `{"name":" memory ","temperature":0,"description":"","avatar":"","permissions":"team"}`, "memory-owner")
 	if out["code"] != float64(0) {
 		t.Fatal(out)
 	}
 	var temp float64
-	var desc, avatar, permissions string
-	if err := readback.QueryRow(`SELECT temperature,description,avatar,permissions FROM t_ai_memories WHERE id='filled'`).Scan(&temp, &desc, &avatar, &permissions); err != nil || temp != 0 || desc != "" || avatar != "" || permissions != "team" {
+	var desc, avatar, permissions, name string
+	if err := readback.QueryRow(`SELECT temperature,description,avatar,permissions,name FROM t_ai_memories WHERE id='filled'`).Scan(&temp, &desc, &avatar, &permissions, &name); err != nil || name != "memory" || temp != 0 || desc != "" || avatar != "" || permissions != "team" {
 		t.Fatal("explicit zero/empty/permission update missing", err)
 	}
 	before = snapshot()
-	out = request("filled", `{"temperature":0,"description":"","avatar":"","permissions":"team"}`, "memory-owner")
+	out = request("filled", `{"name":" memory ","temperature":0,"description":"","avatar":"","permissions":"team"}`, "memory-owner")
 	if out["code"] != float64(0) || snapshot() != before {
 		t.Fatal("second identical update was not a no-op")
 	}

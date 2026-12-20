@@ -111,16 +111,16 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err := db.Create(&entity.UserTenant{ID: "owner", UserID: "owner", TenantID: "tenant", Role: "owner", InvitedBy: "owner", Status: &active}).Error; err != nil {
 		t.Fatal("fixture ownership creation failed")
 	}
-	if err := db.Create(&entity.TenantModelProvider{ID: "gitee", ProviderName: "Gitee", TenantID: "tenant"}).Error; err != nil {
+	if err := db.Create(&entity.TenantModelProvider{ID: "GiteeAI", ProviderName: "GiteeAI", TenantID: "tenant"}).Error; err != nil {
 		t.Fatal("fixture provider creation failed")
 	}
 	extra, _ := json.Marshal(map[string]string{"base_url": upstream.URL, "region": "default"})
-	if err := db.Create(&entity.TenantModelInstance{ID: "primary", ProviderID: "gitee", InstanceName: "primary", APIKey: "fixture-private-key", Extra: string(extra), Status: "active"}).Error; err != nil {
+	if err := db.Create(&entity.TenantModelInstance{ID: "primary", ProviderID: "GiteeAI", InstanceName: "primary", APIKey: "fixture-private-key", Extra: string(extra), Status: "active"}).Error; err != nil {
 		t.Fatal("fixture instance creation failed")
 	}
 	const registeredName = "BAAI/bge-m3"
 	if err := db.Create(&entity.TenantModel{
-		ID: "registered-embedding", ProviderID: "gitee", InstanceID: "primary",
+		ID: "registered-embedding", ProviderID: "GiteeAI", InstanceID: "primary",
 		ModelName: registeredName, ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: `{"max_tokens":4000}`,
 	}).Error; err != nil {
 		t.Fatal("fixture model registration failed")
@@ -139,7 +139,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	}
 	before := snapshot()
 	svc := service.NewModelProviderServiceWithCatalog(pm, nil)
-	bound, err := svc.GetEmbeddingModel("tenant", registeredName+"@primary@Gitee")
+	bound, err := svc.GetEmbeddingModel("tenant", registeredName+"@primary@GiteeAI")
 	if err != nil || *bound.ModelName != registeredName || bound.APIConfig.ModelInfo.MaxTokens != 4000 ||
 		bound.MaxDimension == nil || *bound.MaxDimension != 1024 || bound.Dimensions == nil {
 		t.Fatalf("registered model lost its callable ID, tenant limit or shared dimensions: %v", err)
@@ -148,7 +148,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		bound.ValidateDimension(&modelModule.EmbeddingConfig{Dimension: 1025}) == nil || calls.Load() != 0 {
 		t.Fatal("registered model dimension validation reached provider or violated the catalog limit")
 	}
-	rows, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "owner")
+	rows, err := svc.ListSupportedModels(t.Context(), "GiteeAI", "primary", "owner")
 	if err != nil || !sameDiscoveryRows(t, rows, expected) {
 		t.Fatalf("service metadata/order/raw IDs differ: rows=%d expected=%d error=%v", len(rows), len(expected), err)
 	}
@@ -232,7 +232,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			}
 		}
 		if mode == "user" {
-			command, err = cli.NewParser(`LIST PROVIDER 'Gitee' INSTANCE 'primary' MODELS SYNC;`).Parse(false)
+			command, err = cli.NewParser(`LIST PROVIDER 'GiteeAI' INSTANCE 'primary' MODELS SYNC;`).Parse(false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -271,7 +271,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		j.Event("cli-process-exit", map[string]any{"pid": cmd.Process.Pid, "exit": cmd.ProcessState.ExitCode(), "resolvedModel": shown[0].Name})
 	}
 	remoteBefore := calls.Load()
-	if result, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
+	if result, err := svc.ListSupportedModels(t.Context(), "GiteeAI", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
 		t.Fatal("foreign ownership reached provider")
 	}
 	for _, target := range []string{"/api/v1/all-models", "/api/v1/admin/all-models"} {

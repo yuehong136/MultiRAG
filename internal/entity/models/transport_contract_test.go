@@ -44,13 +44,13 @@ func TestAfterB7TransportRoutingAndIsolation(t *testing.T) {
 	})
 	http.DefaultTransport = &struct{ http.RoundTripper }{wrapper}
 	openAIChatTransport = newOpenAIChatTransport()
-	for _, provider := range []string{"ModelScope", "Novita"} {
+	for _, provider := range []string{"ModelScope", "NovitaAI"} {
 		t.Run(provider, func(t *testing.T) {
 			urls := map[string]string{"default": "http://routing.invalid"}
 			first, _ := NewModelFactory().CreateModelDriver(provider, urls, URLSuffix{Chat: "chat"})
 			second, _ := NewModelFactory().CreateModelDriver(provider, urls, URLSuffix{Chat: "chat"})
 			var a, b *openAIChatDriver
-			if provider == "Novita" {
+			if provider == "NovitaAI" {
 				a, b = first.(*NovitaModel).openAIChatDriver, second.(*NovitaModel).openAIChatDriver
 			} else {
 				a, b = first.(*ModelScopeModel).openAIChatDriver, second.(*ModelScopeModel).openAIChatDriver
@@ -99,7 +99,7 @@ func TestAfterB7TransportStandardCloneProxy(t *testing.T) {
 	if pool == standard || standard.MaxIdleConns != 1 || pool.MaxIdleConns != 100 || pool.MaxIdleConnsPerHost != 10 || pool.ResponseHeaderTimeout != 60*time.Second || pool.TLSHandshakeTimeout != 7*time.Second {
 		t.Fatal("clone contract")
 	}
-	for _, provider := range []string{"ModelScope", "Novita"} {
+	for _, provider := range []string{"ModelScope", "NovitaAI"} {
 		driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": "http://provider.invalid"}, URLSuffix{Chat: "chat"})
 		if _, err := driver.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil); err != nil {
 			t.Fatal(provider, err)

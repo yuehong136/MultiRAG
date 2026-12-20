@@ -120,7 +120,7 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 	if err = f.db.Model(&entity.User{}).Where("id = ?", "admin").Update("password", hash).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err = f.db.AutoMigrate(&entity.IngestionTask{}, &entity.IngestionTaskLog{}, &entity.SystemSettings{}, &entity.APIToken{}, &entity.IngestionTasklet{}, &entity.IngestionTaskletLog{}); err != nil {
+	if err = f.db.AutoMigrate(&entity.IngestionTask{}, &entity.IngestionTaskLog{}, &entity.SystemSettings{}, &entity.APIToken{}); err != nil {
 		t.Fatal(err)
 	}
 	if err = f.db.Create(&entity.IngestionTask{ID: "cli-job", UserID: "member", DocumentID: "doc", DatasetID: "kb", Status: "CREATED"}).Error; err != nil {

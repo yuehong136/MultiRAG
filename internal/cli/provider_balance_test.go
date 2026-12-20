@@ -14,7 +14,7 @@ func TestProviderBalanceAuthenticatesAndRejectsFalseSuccess(t *testing.T) {
 		}{{`{"code":0,"data":{"balance":0,"currency":"USD"}}`, true}, {`{"data":{"balance":0}}`, false}, {`{"code":403,"message":"denied"}`, false}, {`{"code":0}`, false}} {
 			t.Run(credential+test.body, func(t *testing.T) {
 				client := skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-					if r.Method != "GET" || r.URL.Path != "/api/v1/providers/Novita/instances/one/balance" || r.Header.Get("Authorization") != "Bearer test-credential" || r.ContentLength != 0 {
+					if r.Method != "GET" || r.URL.Path != "/api/v1/providers/NovitaAI/instances/one/balance" || r.Header.Get("Authorization") != "Bearer test-credential" || r.ContentLength != 0 {
 						t.Error("balance request lost auth/path")
 					}
 					fmt.Fprint(w, test.body)
@@ -24,7 +24,7 @@ func TestProviderBalanceAuthenticatesAndRejectsFalseSuccess(t *testing.T) {
 					client.LoginToken = "test-credential"
 				}
 				c := &MultiRAGClient{HTTPClient: client, ServerType: "user"}
-				cmd, err := NewParser(`SHOW PROVIDER 'Novita' INSTANCE 'one' BALANCE;`).Parse(false)
+				cmd, err := NewParser(`SHOW PROVIDER 'NovitaAI' INSTANCE 'one' BALANCE;`).Parse(false)
 				if err != nil {
 					t.Fatal(err)
 				}

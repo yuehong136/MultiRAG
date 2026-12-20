@@ -16,7 +16,7 @@ func TestXinferenceCatalogAndFactory(t *testing.T) {
 	}
 	for _, provider := range manager.Providers {
 		if provider.Name == "Xinference" {
-			if provider.URL["default"] != "" || provider.ModelDriver == nil || provider.ModelDriver.Name() != "xinference" {
+			if provider.URL["default"] != "" || provider.ModelDriver == nil || provider.ModelDriver.Name() != "Xinference" {
 				t.Fatal("Xinference must use its configured instance URL and real driver", provider)
 			}
 			return
@@ -37,7 +37,7 @@ func TestXinferenceDynamicURLDoesNotRelaxHostedCatalog(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "has no default URL") {
 					t.Fatal("hosted provider without an endpoint must still fail", manager, err)
 				}
-			} else if err != nil || len(manager.Providers) != 1 || manager.Providers[0].ModelDriver.Name() != "xinference" {
+			} else if err != nil || len(manager.Providers) != 1 || manager.Providers[0].ModelDriver.Name() != "Xinference" {
 				t.Fatal("dynamic local provider must be recognized without a fake default", manager, err)
 			}
 		})

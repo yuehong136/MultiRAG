@@ -24,7 +24,7 @@ func after67ChatDriver(t *testing.T, provider string, urls map[string]string) Mo
 }
 
 func TestAfter67ChatConfigIsolationHTTP(t *testing.T) {
-	for _, provider := range []string{"DeepSeek", "Gitee", "SiliconFlow"} {
+	for _, provider := range []string{"DeepSeek", "GiteeAI", "SiliconFlow"} {
 		t.Run(provider, func(t *testing.T) {
 			var calls atomic.Int32
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +78,7 @@ func TestAfter67ChatConfigIsolationHTTP(t *testing.T) {
 }
 
 func TestAfter67ChatPreflightHasNoHTTP(t *testing.T) {
-	for _, provider := range []string{"DeepSeek", "Gitee", "SiliconFlow"} {
+	for _, provider := range []string{"DeepSeek", "GiteeAI", "SiliconFlow"} {
 		t.Run(provider, func(t *testing.T) {
 			var calls atomic.Int32
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +103,7 @@ func TestAfter67ChatPreflightHasNoHTTP(t *testing.T) {
 
 func TestAfter67ChatResponseStrictness(t *testing.T) {
 	valid := `{"choices":[{"message":{"content":"answer"}}]}`
-	for _, provider := range []string{"DeepSeek", "Gitee", "SiliconFlow", "Aliyun"} {
+	for _, provider := range []string{"DeepSeek", "GiteeAI", "SiliconFlow", "Tongyi-Qianwen"} {
 		for _, raw := range []string{
 			`{"error":{"message":"private-secret"},"choices":[{"message":{"content":"answer"}}]}`,
 			`{"choices":[{"message":{"content":"   "}}]}`,
@@ -189,7 +189,7 @@ func TestAfter67DeepSeekEndpointAndThinkingCopies(t *testing.T) {
 }
 
 func TestAfter67ChatEndpointIsolationAndDefaults(t *testing.T) {
-	for _, provider := range []string{"DeepSeek", "Gitee", "SiliconFlow", "Aliyun"} {
+	for _, provider := range []string{"DeepSeek", "GiteeAI", "SiliconFlow", "Tongyi-Qianwen"} {
 		t.Run(provider, func(t *testing.T) {
 			urls := map[string]string{"default": "http://default.invalid", "office": "http://office.invalid"}
 			driver := after67ChatDriver(t, provider, urls)
@@ -232,7 +232,7 @@ func TestAfter67ChatEndpointIsolationAndDefaults(t *testing.T) {
 }
 
 func TestAfter67StreamTerminalFailureAndCancellation(t *testing.T) {
-	for _, provider := range []string{"DeepSeek", "Gitee", "SiliconFlow", "Aliyun"} {
+	for _, provider := range []string{"DeepSeek", "GiteeAI", "SiliconFlow", "Tongyi-Qianwen"} {
 		for _, raw := range []string{
 			"data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n",
 			"data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n",
@@ -319,7 +319,7 @@ func TestAfter67GiteeTailFlushCancellation(t *testing.T) {
 func TestAfter67EmptyFramesUsageAndTerminalPolicy(t *testing.T) {
 	answer := "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n"
 	stop := "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
-	for _, provider := range []string{"DeepSeek", "Gitee", "SiliconFlow", "Aliyun"} {
+	for _, provider := range []string{"DeepSeek", "GiteeAI", "SiliconFlow", "Tongyi-Qianwen"} {
 		for _, tc := range []struct {
 			suffix string
 			want   bool
@@ -328,7 +328,7 @@ func TestAfter67EmptyFramesUsageAndTerminalPolicy(t *testing.T) {
 			{"data: {\"choices\":[],\"usage\":{}}\n\ndata: [DONE]\n\n", true},
 			{"data: {\"choices\":null,\"usage\":{}}\n\ndata: [DONE]\n\n", false},
 			{"data: {\"usage\":{}}\n\ndata: [DONE]\n\n", false},
-			{stop, provider != "Aliyun"},
+			{stop, provider != "Tongyi-Qianwen"},
 		} {
 			t.Run(provider+"/"+tc.suffix, func(t *testing.T) {
 				d := after67ChatDriver(t, provider, map[string]string{"default": "http://controlled.invalid"})
@@ -355,7 +355,7 @@ func (b after67CancelledBody) Read([]byte) (int, error) { b.cancel(); return 0, 
 func (b after67CancelledBody) Close() error             { return nil }
 
 func TestAfter67BodyReadCancellation(t *testing.T) {
-	for _, provider := range []string{"DeepSeek", "Gitee", "SiliconFlow", "Aliyun"} {
+	for _, provider := range []string{"DeepSeek", "GiteeAI", "SiliconFlow", "Tongyi-Qianwen"} {
 		t.Run(provider, func(t *testing.T) {
 			d := after67ChatDriver(t, provider, map[string]string{"default": "http://controlled.invalid"})
 			ctx, cancel := context.WithCancel(t.Context())

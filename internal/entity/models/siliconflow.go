@@ -42,7 +42,7 @@ func NewSiliconFlowModel(baseURL map[string]string, urlSuffix URLSuffix) *Silico
 }
 
 func (m *SiliconFlowModel) Name() string {
-	return "siliconflow"
+	return "SILICONFLOW"
 }
 
 func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig) (*ChatResponse, error) {

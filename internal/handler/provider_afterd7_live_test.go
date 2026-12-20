@@ -78,7 +78,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { readback.Close() })
-	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_user_tenants", "t_ai_users"}
+	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_user_tenants", "t_ai_tenants", "t_ai_users"}
 	t.Cleanup(func() {
 		for _, table := range tables {
 			if _, err := readback.Exec("DELETE FROM " + table); err != nil {
@@ -100,6 +100,9 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 	for _, id := range []string{"afterd7-a-owner", "afterd7-a-other"} {
 		email := id + "@owned.invalid"
 		if err := dao.DB.Create(&entity.User{ID: id, Email: email, Nickname: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := dao.DB.Create(&entity.Tenant{ID: id + "-tenant", Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := dao.DB.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id + "-tenant", Role: "owner", InvitedBy: id, Status: &active}).Error; err != nil {
@@ -238,7 +241,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 		{name: "Xinference", chat: "served-chat"},
 		{name: "TogetherAI", chat: "openai/gpt-oss-20b"},
 		{name: "302.AI", chat: "gpt-4o", embed: "jina-embeddings-v3", rerank: "jina-reranker-v2-base-multilingual", asr: "whisper-v3-turbo", ocr: "mistral-ocr-latest", parse: "vlm"},
-		{name: "JieKouAI", chat: "zai-org/glm-4.5", embed: "text-embedding-3-large", rerank: "baai/bge-reranker-v2-m3"},
+		{name: "Jiekou.AI", chat: "zai-org/glm-4.5", embed: "text-embedding-3-large", rerank: "baai/bge-reranker-v2-m3"},
 		{name: "CometAPI", chat: "gpt-4o", embed: "text-embedding-3-small", asr: "whisper-1", tts: "tts-1"},
 	}
 	states := map[string]*atomic.Value{}
@@ -377,7 +380,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 					prompt := ""
 					if provider.name == "Replicate" {
 						if version, ok := body["version"].(string); ok {
-							if path != definition.URLSuffix.Chat || version != versionModel {
+							if path != definition.URLSuffix.Chat || version != strings.SplitN(versionModel, ":", 2)[1] {
 								t.Error("version prediction route/identity lost", path)
 							}
 						} else if path != definition.URLSuffix.Models+"/"+provider.chat+"/predictions" {
@@ -437,7 +440,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 			if provider.name == "Xinference" {
 				runCLI("afterd7-a-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q TOKENS 2048 CHAT;`, provider.chat, provider.name, instance), true, "")
 				var modelType, modelExtra string
-				if err := readback.QueryRow(`SELECT m.model_type,m.extra FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.provider_name=$1 AND i.instance_name=$2 AND m.model_name=$3`, provider.name, instance, provider.chat).Scan(&modelType, &modelExtra); err != nil || modelType != "chat" || !strings.Contains(modelExtra, `"max_tokens":2048`) {
+				if err := readback.QueryRow(`SELECT m.model_type,m.extra FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.provider_name=$1 AND i.instance_name=$2 AND m.model_name=$3`, provider.name, instance, provider.chat).Scan(&modelType, &modelExtra); err != nil || modelType != "1" || !strings.Contains(modelExtra, `"max_tokens":2048`) {
 					t.Fatal("custom keyless model SQL readback failed", err)
 				}
 			}

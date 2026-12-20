@@ -25,7 +25,7 @@ func afterf9Driver(t *testing.T, provider, base string) ModelDriver {
 }
 
 func TestAfterf9ChatHTTP(t *testing.T) {
-	for _, provider := range []string{"HunYuan", "TokenHub", "Groq"} {
+	for _, provider := range []string{"Tencent Hunyuan", "TokenHub", "Groq"} {
 		t.Run(provider, func(t *testing.T) {
 			srv := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer key" {
@@ -98,7 +98,7 @@ func TestAfterf9ChatHTTP(t *testing.T) {
 }
 
 func TestAfterf9ChatFailuresHTTP(t *testing.T) {
-	for _, provider := range []string{"HunYuan", "TokenHub", "Groq"} {
+	for _, provider := range []string{"Tencent Hunyuan", "TokenHub", "Groq"} {
 		for _, body := range []string{`null`, `{}`, `{"choices":[]}`, `{"choices":[{"message":{"content":" "}}]}`, `{"choices":[{"message":{"content":"ok"}}],"error":"private-secret"}`, `{"choices":[{"message":{"content":"ok"}}],"code":1}`, `{} {}`} {
 			t.Run(provider+body, func(t *testing.T) {
 				srv := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
@@ -142,7 +142,7 @@ func TestAfterf9ChatFailuresHTTP(t *testing.T) {
 }
 
 func TestAfterf9ChatPreflightAndIsolation(t *testing.T) {
-	for _, provider := range []string{"HunYuan", "TokenHub", "Groq"} {
+	for _, provider := range []string{"Tencent Hunyuan", "TokenHub", "Groq"} {
 		t.Run(provider, func(t *testing.T) {
 			var calls atomic.Int32
 			srv := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +192,7 @@ func TestAfterf9ChatPreflightAndIsolation(t *testing.T) {
 }
 
 func TestAfterf9ChatSenderAndCancellation(t *testing.T) {
-	for _, provider := range []string{"HunYuan", "TokenHub", "Groq"} {
+	for _, provider := range []string{"Tencent Hunyuan", "TokenHub", "Groq"} {
 		t.Run(provider, func(t *testing.T) {
 			stopped := make(chan struct{})
 			srv := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -227,7 +227,7 @@ func TestAfterf9ProviderDefaults(t *testing.T) {
 		for _, test := range []struct {
 			name  string
 			build func(string, []Message, *ChatConfig, bool) (map[string]any, error)
-		}{{"HunYuan", validatedHostedChatBody}, {"TokenHub", tokenHubChatBody}} {
+		}{{"Tencent Hunyuan", validatedHostedChatBody}, {"TokenHub", tokenHubChatBody}} {
 			body, err := test.build("served", []Message{{Role: "user", Content: "q"}}, nil, stream)
 			if err != nil {
 				t.Fatal(err)

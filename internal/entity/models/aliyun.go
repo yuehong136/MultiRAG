@@ -43,7 +43,7 @@ func NewAliyunModel(baseURL map[string]string, urlSuffix URLSuffix) *AliyunModel
 	}
 }
 
-func (m *AliyunModel) Name() string { return "aliyun" }
+func (m *AliyunModel) Name() string { return "Tongyi-Qianwen" }
 
 func (m *AliyunModel) endpoint(config *APIConfig, suffix string) (string, string, error) {
 	if config == nil || config.APIKey == nil || strings.TrimSpace(*config.APIKey) == "" {

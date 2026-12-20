@@ -18,13 +18,13 @@ func TestAliyunEmbeddingConfiguredInstancesHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := manager.FindProvider("Aliyun")
+	provider := manager.FindProvider("Tongyi-Qianwen")
 	if provider == nil || provider.URLSuffix.Embedding != "compatible-mode/v1/embeddings" {
 		t.Fatal("embedding catalog endpoint missing")
 	}
 	original := provider.URL["default"]
 	for _, name := range []string{"text-embedding-v3", "text-embedding-v4"} {
-		model, err := manager.GetModelByName("Aliyun", name)
+		model, err := manager.GetModelByName("Tongyi-Qianwen", name)
 		if err != nil || model == nil || !model.ModelTypeMap["embedding"] || model.MaxTokens != 8192 {
 			t.Fatal("embedding model catalog", model, err)
 		}

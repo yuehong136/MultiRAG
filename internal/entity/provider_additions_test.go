@@ -15,7 +15,7 @@ func TestAddedProviderCatalogsAndFactory(t *testing.T) {
 		models   []catalogModelContract
 	}{
 		{
-			"CoHere", (*models.CoHereModel)(nil),
+			"Cohere", (*models.CoHereModel)(nil),
 			models.URLSuffix{Chat: "v2/chat", Models: "v1/models", Rerank: "v2/rerank", Embedding: "v2/embed", ASR: "audio/transcriptions"},
 			[]catalogModelContract{
 				{"command-a-03-2025", []string{"chat"}, nil},
@@ -25,7 +25,7 @@ func TestAddedProviderCatalogsAndFactory(t *testing.T) {
 			},
 		},
 		{
-			"FishAudio", (*models.FishAudioModel)(nil),
+			"Fish Audio", (*models.FishAudioModel)(nil),
 			models.URLSuffix{Models: "model", Balance: "wallet/self/api-credit", TTS: "v1/tts", ASR: "v1/asr"},
 			[]catalogModelContract{
 				{"s2-pro", []string{"tts"}, nil},
@@ -45,7 +45,7 @@ func TestAddedProviderCatalogsAndFactory(t *testing.T) {
 			},
 		},
 		{
-			"Baichuan", (*models.BaichuanModel)(nil),
+			"BaiChuan", (*models.BaichuanModel)(nil),
 			models.URLSuffix{Chat: "chat/completions", Embedding: "embeddings"},
 			[]catalogModelContract{
 				{"Baichuan4", []string{"chat"}, nil},

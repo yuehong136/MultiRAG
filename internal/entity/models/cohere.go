@@ -15,7 +15,7 @@ import (
 type CoHereModel struct{ *openAIChatDriver }
 
 func NewCoHereModel(baseURL map[string]string, suffix URLSuffix) *CoHereModel {
-	return &CoHereModel{newOpenAIChatDriver(baseURL, suffix, "cohere", cohereChatBody)}
+	return &CoHereModel{newOpenAIChatDriver(baseURL, suffix, "Cohere", cohereChatBody)}
 }
 
 func cohereChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {

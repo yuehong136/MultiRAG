@@ -29,7 +29,7 @@ func (f *FuturMixModel) ListModels(api *APIConfig) ([]ListModelResponse, error) 
 	return nil, fmt.Errorf("futurmix: dynamic model discovery is unsupported; use the catalog")
 }
 func (f *FuturMixModel) CheckConnection(api *APIConfig) error {
-	return fmt.Errorf("futurmix: connection check is unsupported")
+	return fmt.Errorf("%w: futurmix connection check is unsupported", ErrUnsupportedCapability)
 }
 func (f *FuturMixModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
 	return nil, fmt.Errorf("futurmix: embedding is unsupported")

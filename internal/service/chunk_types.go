@@ -269,28 +269,9 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 		return nil, err
 	}
 
-	// Resolve every selected embedding binding before using one query vector.
-	var embdID string
-	var identity EmbeddingModelIdentity
-	for i, kb := range kbRecords {
-		selector, err := retrievalModelSelector(ctx, kb.TenantID, entity.ModelTypeEmbedding, kb.TenantEmbdID, kb.EmbdID)
-		if err != nil {
-			return nil, fmt.Errorf("embedding selector unavailable: %w", err)
-		}
-		var resolved EmbeddingModelIdentity
-		if kb.TenantEmbdID != nil {
-			resolved, err = modelProvider.ResolvedEmbeddingIdentityByID(ctx, kb.TenantID, *kb.TenantEmbdID)
-		} else {
-			resolved, err = modelProvider.ResolvedEmbeddingIdentity(ctx, kb.TenantID, selector)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("embedding binding unavailable: %w", err)
-		}
-		if i == 0 {
-			embdID, identity = selector, resolved
-		} else if resolved != identity {
-			return nil, errMixedEmbeddingModels
-		}
+	embdID, err := validateDatasetEmbeddingModels(ctx, kbRecords, modelProvider, true)
+	if err != nil {
+		return nil, err
 	}
 
 	graphChats := make(map[string]*models.ChatModel)
@@ -400,19 +381,21 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 
 	// Get embedding model for the tenant
 	var embeddingModel *models.EmbeddingModel
-	if kbRecords[0].TenantEmbdID != nil {
-		embeddingModel, err = modelProvider.GetEmbeddingModelByIDWithContext(ctx, tenantIDs[0], *kbRecords[0].TenantEmbdID)
-	} else {
-		embeddingModel, err = modelProvider.GetEmbeddingModelWithContext(ctx, tenantIDs[0], embdID)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to get embedding model: %w", err)
-	}
-	embeddingModel.APIConfig.Context = ctx
-	common.Info("Fetched embedding model for retrieval",
-		zap.String("tenantID", tenantIDs[0]),
-		zap.String("embdID", embdID))
+	if embdID != "" {
+		if kbRecords[0].TenantEmbdID != nil {
+			embeddingModel, err = modelProvider.GetEmbeddingModelByIDWithContext(ctx, tenantIDs[0], *kbRecords[0].TenantEmbdID)
+		} else {
+			embeddingModel, err = modelProvider.GetEmbeddingModelWithContext(ctx, tenantIDs[0], embdID)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to get embedding model: %w", err)
+		}
+		embeddingModel.APIConfig.Context = ctx
+		common.Info("Fetched embedding model for retrieval",
+			zap.String("tenantID", tenantIDs[0]),
+			zap.String("embdID", embdID))
 
+	}
 	if rerankModel != nil {
 		rerankModel.APIConfig.Context = ctx
 		common.Info("Fetched rerank model",

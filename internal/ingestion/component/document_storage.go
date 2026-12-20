@@ -76,17 +76,15 @@ func resolveStorage() storage.Storage {
 
 type taskDocumentKey struct{}
 type modelResolver func(context.Context, string, string) (model.ToolCallingChatModel, error)
-type embeddingResolver func(context.Context, *entity.Knowledgebase, []string) ([][]float64, error)
 type taskDocument struct {
 	userID, datasetID, documentID string
 	resolve                       modelResolver
-	embed                         embeddingResolver
 }
 
 // WithTaskDocument binds document lookups to the immutable queue task.
 // The storage path is always read from the authorized document or file.
-func WithTaskDocument(ctx context.Context, userID, datasetID, documentID string, resolve modelResolver, embed embeddingResolver) context.Context {
-	return context.WithValue(ctx, taskDocumentKey{}, taskDocument{userID, datasetID, documentID, resolve, embed})
+func WithTaskDocument(ctx context.Context, userID, datasetID, documentID string, resolve modelResolver) context.Context {
+	return context.WithValue(ctx, taskDocumentKey{}, taskDocument{userID, datasetID, documentID, resolve})
 }
 
 func lookupDocument(ctx context.Context, id string) (*entity.Document, *entity.Knowledgebase, error) {

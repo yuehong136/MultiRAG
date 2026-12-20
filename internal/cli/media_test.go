@@ -164,7 +164,7 @@ func TestOCRURLParserAndClient(t *testing.T) {
 	client.HTTPClient.Host = u.Hostname()
 	client.HTTPClient.Port = port
 	client.HTTPClient.APIKey = "fixture"
-	cmd, err := NewParser(`OCR WITH "HunyuanOCR@instance@Gitee" URL "https://example.com/image.png";`).Parse(false)
+	cmd, err := NewParser(`OCR WITH "HunyuanOCR@instance@GiteeAI" URL "https://example.com/image.png";`).Parse(false)
 	if err != nil {
 		t.Fatal(err)
 	}

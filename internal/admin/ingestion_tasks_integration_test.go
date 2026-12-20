@@ -40,8 +40,13 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	if cfg.Nats.Host != "127.0.0.1" || cfg.TaskExecutor.MessageQueueType != "nats" {
 		t.Fatal("local JetStream fixture required")
 	}
-	if err := f.db.AutoMigrate(&entity.IngestionTask{}, &entity.IngestionTaskLog{}, &entity.IngestionTasklet{}, &entity.IngestionTaskletLog{}); err != nil {
+	if err := f.db.AutoMigrate(&entity.IngestionTask{}, &entity.IngestionTaskLog{}); err != nil {
 		t.Fatal(err)
+	}
+	for _, table := range []string{"ingestion_tasklet", "ingestion_tasklet_log"} {
+		if f.db.Migrator().HasTable(table) {
+			t.Fatalf("unexpected obsolete table %s", table)
+		}
 	}
 	create := func(record any) {
 		t.Helper()
@@ -54,8 +59,6 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	}
 	create(&entity.IngestionTaskLog{TaskID: "finished", Checkpoint: entity.JSONMap{"current_step": 3, "files": []string{"b", "a", "b"}}})
 	create(&entity.IngestionTaskLog{TaskID: "failed", Checkpoint: entity.JSONMap{"error": "executor unavailable"}})
-	create(&entity.IngestionTasklet{ID: "child", TaskID: "finished", Status: "COMPLETED"})
-	create(&entity.IngestionTaskletLog{TaskletID: "child", Checkpoint: entity.JSONMap{"files": []string{"c"}}})
 	snapshot := func() string {
 		t.Helper()
 		var result string
@@ -247,7 +250,7 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 		t.Fatal("owner check passed")
 	}
 	files, err := d.RemoveByAPIServerOrAdminServer("finished", nil)
-	if err != nil || strings.Join(files.FilesToDelete, ",") != "a,b" || len(files.Tasklets) != 1 || files.Tasklets[0].TaskletID != "child" || strings.Join(files.Tasklets[0].FilesToDelete, ",") != "c" {
+	if err != nil || strings.Join(files.FilesToDelete, ",") != "a,b" {
 		t.Fatal(files, err)
 	}
 	if err = f.reader.QueryRow("SELECT count(*) FROM ingestion_task_log WHERE task_id='finished'").Scan(&count); err != nil || count != 1 {
@@ -261,5 +264,5 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(records[0]["remove"]), "fail:") || statusOf("failed") != "FAILED" {
 		t.Fatal("failed removal changed task", records)
 	}
-	t.Log("mixed remove returned per-ID outcomes; retained logs and tasklet file manifest inspected; SQL failure rolled back deletion")
+	t.Log("mixed remove returned per-ID outcomes; retained logs and task file manifest inspected; SQL failure rolled back deletion")
 }

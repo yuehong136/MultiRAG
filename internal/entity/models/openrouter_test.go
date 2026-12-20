@@ -178,7 +178,7 @@ func TestOpenRouterDiscoveryFailures(t *testing.T) {
 }
 
 func TestProviderEmptyRegionChatHTTP(t *testing.T) {
-	for _, provider := range []string{"Aliyun", "DeepSeek", "Gitee", "SiliconFlow", "Moonshot", "NVIDIA", "OpenAI", "OpenRouter", "VolcEngine", "XAI", "ZHIPU-AI", "LM-Studio", "vllm"} {
+	for _, provider := range []string{"Tongyi-Qianwen", "DeepSeek", "GiteeAI", "SiliconFlow", "Moonshot", "NVIDIA", "OpenAI", "OpenRouter", "VolcEngine", "XAI", "ZHIPU-AI", "LM-Studio", "VLLM"} {
 		t.Run(provider, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/chat/completions" {

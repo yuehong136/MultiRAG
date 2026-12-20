@@ -47,7 +47,7 @@ func TestAfter440ProviderCatalogCapabilities(t *testing.T) {
 	if _, ok := p.ModelDriver.(models.TTSStreamDriver); ok {
 		t.Fatal("unsupported stream advertised")
 	}
-	if manager.FindProvider("Novita").URLSuffix.Balance != "openapi/v1/billing/balance/detail" {
+	if manager.FindProvider("NovitaAI").URLSuffix.Balance != "openapi/v1/billing/balance/detail" {
 		t.Fatal("balance suffix missing")
 	}
 }

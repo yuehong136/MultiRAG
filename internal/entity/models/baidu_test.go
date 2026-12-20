@@ -16,7 +16,7 @@ import (
 )
 
 func TestBaiduChatHTTP(t *testing.T) {
-	testHostedChatHTTP(t, "Baidu", func(t *testing.T, body map[string]any) {
+	testHostedChatHTTP(t, "BaiduYiyan", func(t *testing.T, body map[string]any) {
 		if !reflect.DeepEqual(body["thinking"], map[string]any{"type": "disabled"}) || body["enable_thinking"] != nil {
 			t.Fatal("Baidu thinking configuration lost", body)
 		}
@@ -26,8 +26,8 @@ func TestBaiduChatHTTP(t *testing.T) {
 	})
 }
 
-func TestBaiduChatFailuresHTTP(t *testing.T) { testHostedChatFailures(t, "Baidu", true) }
-func TestBaiduCancellationHTTP(t *testing.T) { testHostedCancellation(t, "Baidu", true) }
+func TestBaiduChatFailuresHTTP(t *testing.T) { testHostedChatFailures(t, "BaiduYiyan", true) }
+func TestBaiduCancellationHTTP(t *testing.T) { testHostedCancellation(t, "BaiduYiyan", true) }
 
 func TestBaiduThinkingHTTP(t *testing.T) {
 	on, off := true, false
@@ -106,7 +106,7 @@ func TestBaiduDiscoveryAndUnsupportedHTTP(t *testing.T) {
 	if err := driver.CheckConnection(api); err != nil || calls.Load() != 2 {
 		t.Fatal(err, calls.Load())
 	}
-	if driver.Name() != "baidu" {
+	if driver.Name() != "BaiduYiyan" {
 		t.Fatal(driver.Name())
 	}
 	if _, err := driver.Balance(api); err == nil || calls.Load() != 2 {

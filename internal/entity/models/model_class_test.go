@@ -43,7 +43,7 @@ func TestModelClassFromNamespacedName(t *testing.T) {
 }
 
 func TestChatConsumersUseModelClass(t *testing.T) {
-	for _, provider := range []string{"Gitee", "SiliconFlow"} {
+	for _, provider := range []string{"GiteeAI", "SiliconFlow"} {
 		for _, test := range []struct {
 			name, model, class, async, path string
 			split                           bool

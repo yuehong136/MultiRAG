@@ -46,7 +46,7 @@ func TestBuildAll_AllRegisteredTools(t *testing.T) {
 	names := []string{
 		"akshare", "arxiv", "crawler", "web_crawler", "deepl", "duckduckgo",
 		"email", "github", "google", "google_scholar", "keenable", "pubmed",
-		"qweather", "searxng", "tavily", "tushare",
+		"qweather", "searxng", "tavily", "tavily_extract", "tushare",
 		"wikipedia", "yahoo_finance", "execute_sql",
 	}
 	params := map[string]map[string]any{
@@ -108,7 +108,7 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 		"akshare", "arxiv", "crawler", "web_crawler", "deepl", "duckduckgo",
 		"email", "execute_sql", "exesql", "github", "google",
 		"google_scholar", "keenable", "pubmed", "qweather",
-		"searxng", "tavily", "tushare",
+		"searxng", "tavily", "tavily_extract", "tushare",
 		"wikipedia", "yahoo_finance",
 	}
 	params := map[string]map[string]any{

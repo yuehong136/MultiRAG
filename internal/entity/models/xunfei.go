@@ -20,7 +20,7 @@ var sparkModelVersions = map[string]string{
 type XunFeiModel struct{ *openAIChatDriver }
 
 func NewXunFeiModel(urls map[string]string, suffix URLSuffix) *XunFeiModel {
-	d := newOpenAIChatDriver(urls, suffix, "xunfei", xunFeiChatBody)
+	d := newOpenAIChatDriver(urls, suffix, "XunFei Spark", xunFeiChatBody)
 	d.waitForStreamEOF = true
 	d.rejectNonzeroCode = true
 	return &XunFeiModel{d}

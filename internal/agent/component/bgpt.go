@@ -77,7 +77,13 @@ func (c *bgptComponent) Invoke(ctx context.Context, inputs map[string]any) (map[
 	if err != nil {
 		return nil, err
 	}
-	payload, err := c.inner.InvokableRun(ctx, string(argsJSON))
+	invoker := c.inner
+	if key := strings.TrimSpace(stringParam(inputs["api_key"])); key != "" {
+		if bgpt, ok := invoker.(*agenttool.BGPTTool); ok {
+			invoker = bgpt.WithAPIKey(key)
+		}
+	}
+	payload, err := invoker.InvokableRun(ctx, string(argsJSON))
 	if err != nil {
 		return nil, fmt.Errorf("BGPT: %w", err)
 	}

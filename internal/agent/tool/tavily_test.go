@@ -175,3 +175,168 @@ func TestTavily_Info(t *testing.T) {
 		t.Errorf("Desc = %q, want to mention Tavily", info.Desc)
 	}
 }
+
+func TestTavilyExtract_BuildRequest(t *testing.T) {
+	t.Parallel()
+
+	var gotPath, gotAuth, gotMethod string
+	var gotBody map[string]any
+	srv := toolTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotMethod = r.Method
+		gotAuth = r.Header.Get("Authorization")
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"url":"https://example.com","raw_content":"hello"}]}`))
+	}))
+	defer srv.Close()
+
+	helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
+	tool := NewTavilyExtractToolWith(helper)
+	out, err := tool.InvokableRun(context.Background(),
+		`{"urls":"https://a.example, https://b.example","api_key":"key-xyz","extract_depth":"advanced","format":"text"}`)
+	if err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	if out == "" {
+		t.Fatal("InvokableRun returned empty string")
+	}
+	if gotMethod != http.MethodPost {
+		t.Errorf("method = %q, want POST", gotMethod)
+	}
+	if !strings.HasSuffix(gotPath, "extract") {
+		t.Errorf("path = %q, want .../extract", gotPath)
+	}
+	if gotAuth != "Bearer key-xyz" {
+		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer key-xyz")
+	}
+	urls, ok := gotBody["urls"].([]any)
+	if !ok || len(urls) != 2 || urls[0] != "https://a.example" || urls[1] != "https://b.example" {
+		t.Errorf("body.urls = %#v, want two trimmed URLs", gotBody["urls"])
+	}
+	if gotBody["extract_depth"] != "advanced" {
+		t.Errorf("body.extract_depth = %v, want advanced", gotBody["extract_depth"])
+	}
+	if gotBody["format"] != "text" {
+		t.Errorf("body.format = %v, want text", gotBody["format"])
+	}
+}
+
+func TestTavilyExtract_ParseResponse(t *testing.T) {
+	t.Parallel()
+
+	srv := toolTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"url":"https://a.example/","raw_content":"alpha"}]}`))
+	}))
+	defer srv.Close()
+
+	helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
+	tool := NewTavilyExtractToolWith(helper)
+	out, err := tool.InvokableRun(context.Background(), `{"urls":["https://a.example/"],"api_key":"k"}`)
+	if err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+
+	var env tavilyExtractEnvelope
+	if jerr := json.Unmarshal([]byte(out), &env); jerr != nil {
+		t.Fatalf("output is not valid JSON: %v (raw=%s)", jerr, out)
+	}
+	if env.Error != "" {
+		t.Errorf("Error = %q, want empty", env.Error)
+	}
+	if len(env.Results) != 1 {
+		t.Fatalf("Results len = %d, want 1", len(env.Results))
+	}
+	if env.Results[0].URL != "https://a.example/" || env.Results[0].RawContent != "alpha" {
+		t.Errorf("Results[0] = %+v, want url and raw_content", env.Results[0])
+	}
+}
+
+func TestTavilyExtract_RequiresAPIKey(t *testing.T) {
+	t.Parallel()
+
+	tool := NewTavilyExtractToolWithEnvKey(NewHTTPHelper(), func() string { return "" })
+	_, err := tool.InvokableRun(context.Background(), `{"urls":["https://a.example/"]}`)
+	if err == nil {
+		t.Fatal("expected error for missing api_key")
+	}
+	if !strings.Contains(err.Error(), "api_key") {
+		t.Errorf("err = %v, want to mention api_key", err)
+	}
+}
+
+func TestTavilyExtract_Info(t *testing.T) {
+	t.Parallel()
+
+	tool := NewTavilyExtractTool()
+	info, err := tool.Info(context.Background())
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	if info.Name != "tavily_extract" {
+		t.Errorf("Name = %q, want tavily_extract", info.Name)
+	}
+	if !strings.Contains(info.Desc, "Tavily Extract") {
+		t.Errorf("Desc = %q, want to mention Tavily Extract", info.Desc)
+	}
+}
+
+func TestTavilyRegistryCredentialScopeAndFailures(t *testing.T) {
+	t.Setenv("TAVILY_API_KEY", "unrelated-server-secret")
+	for _, kind := range []string{"tavily", "tavily_extract"} {
+		t.Run(kind, func(t *testing.T) {
+			for _, mode := range []string{"missing", "valid", "badResponse", "errorStatus", "cancelled"} {
+				var params map[string]any
+				if mode != "missing" {
+					params = map[string]any{"api_key": "configured"}
+				}
+				instance, err := BuildByName(kind, params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls := 0
+				server := toolTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if r.Header.Get("Authorization") != "Bearer configured" {
+						t.Error("wrong request credential")
+					}
+					if mode == "errorStatus" {
+						w.WriteHeader(403)
+						_, _ = w.Write([]byte("private-provider-error"))
+						return
+					}
+					if mode == "badResponse" {
+						_, _ = w.Write([]byte(`{"results":[]}{}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"results":[]}`))
+				}))
+				helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(server.URL)})
+				ctx, cancel := context.WithCancel(t.Context())
+				if mode == "cancelled" {
+					cancel()
+				}
+				var result string
+				switch tt := instance.(type) {
+				case *TavilyTool:
+					tt.helper = helper
+					result, err = tt.InvokableRun(ctx, `{"query":"test"}`)
+				case *TavilyExtractTool:
+					tt.helper = helper
+					result, err = tt.InvokableRun(ctx, `{"urls":"https://example.org"}`)
+				default:
+					t.Fatal("invalid tool")
+				}
+				cancel()
+				server.Close()
+				if mode == "valid" && err != nil || mode != "valid" && err == nil || strings.Contains(result, "private-provider-error") {
+					t.Fatal(mode, err)
+				}
+				if (mode == "missing" || mode == "cancelled") && calls != 0 {
+					t.Fatal("unauthorized call")
+				}
+			}
+		})
+	}
+}

@@ -17,7 +17,7 @@ func multimodalFixture() []Message {
 }
 
 func TestMultimodalProviderContract(t *testing.T) {
-	for _, name := range []string{"aliyun", "deepseek", "gitee", "siliconflow", "zhipu-ai", "minimax", "moonshot", "vllm", "volcengine"} {
+	for _, name := range []string{"Tongyi-Qianwen", "deepseek", "GiteeAI", "siliconflow", "zhipu-ai", "minimax", "moonshot", "vllm", "volcengine"} {
 		t.Run(name, func(t *testing.T) {
 			calls := 0
 			responseBody := `{"choices":[{"message":{"content":"answer","reasoning_content":"reason"}}]}`
@@ -46,7 +46,7 @@ func TestMultimodalProviderContract(t *testing.T) {
 			if err != nil || response == nil || response.Answer == nil || *response.Answer != "answer" {
 				t.Fatalf("response=%+v err=%v", response, err)
 			}
-			if name == "deepseek" || name == "minimax" || name == "gitee" || name == "siliconflow" {
+			if name == "deepseek" || name == "minimax" || name == "GiteeAI" || name == "siliconflow" {
 				if response.ReasoningContent == nil || *response.ReasoningContent != "reason" {
 					t.Fatal("reasoning lost")
 				}
@@ -79,7 +79,7 @@ func TestMultimodalProviderContract(t *testing.T) {
 }
 
 func TestNewHistoryStreamProviders(t *testing.T) {
-	for _, name := range []string{"aliyun", "deepseek", "gitee", "siliconflow", "zhipu-ai", "minimax", "moonshot", "vllm", "volcengine"} {
+	for _, name := range []string{"Tongyi-Qianwen", "deepseek", "GiteeAI", "siliconflow", "zhipu-ai", "minimax", "moonshot", "vllm", "volcengine"} {
 		t.Run(name, func(t *testing.T) {
 			history := multimodalFixture()
 			payload := "data: {\"choices\":[{\"delta\":{\"content\":\"answer\",\"reasoning_content\":\"reason\"}}]}\n\ndata: [DONE]\n\n"

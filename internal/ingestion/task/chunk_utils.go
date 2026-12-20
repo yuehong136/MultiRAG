@@ -114,9 +114,15 @@ func PrepareTextsForDataflowEmbedding(chunks []map[string]any) []string {
 			text, _ = chunk["summary"].(string)
 		}
 		if text == "" {
-			text = MustGetChunkTextString(chunk, "PrepareTextsForDataflowEmbedding")
+			chunkText, err := MustGetChunkTextString(chunk)
+			if err != nil {
+				continue
+			}
+			text = chunkText
 		}
-		texts = append(texts, text)
+		if text != "" {
+			texts = append(texts, text)
+		}
 	}
 	return texts
 }
@@ -124,17 +130,15 @@ func PrepareTextsForDataflowEmbedding(chunks []map[string]any) []string {
 // MustGetChunkTextString returns chunk["text"] when it is a string.
 // Missing text is allowed and returns empty string.
 // RunDataflow validates external payloads before invoking these helpers.
-func MustGetChunkTextString(chunk map[string]any, where string) string {
-	val, exists := chunk["text"]
-	if !exists || val == nil {
-		return ""
+func MustGetChunkTextString(chunk map[string]any) (string, error) {
+	if chunk["text"] == nil {
+		return "", nil
 	}
-	text, ok := val.(string)
-	if ok {
-		return text
+	text, ok := chunk["text"].(string)
+	if !ok {
+		return "", fmt.Errorf("invalid chunk text type %T, expected string", chunk["text"])
 	}
-
-	panic(fmt.Sprintf("%s: invalid chunk text type %T, expected string", where, val))
+	return text, nil
 }
 
 // AttachVectors attaches embedding vectors to chunks in-place.

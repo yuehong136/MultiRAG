@@ -80,7 +80,7 @@ func TestCLITranscriptionParamsSendBytes(t *testing.T) {
 		io.WriteString(w, `{"code":0,"data":{"text":"transcribed words"}}`)
 	}))
 	defer srv.Close()
-	cmd, err := NewParser(fmt.Sprintf(`ASR WITH 'transcribe-1@voice@FishAudio' AUDIO '%s' PARAM '{"language":"en","ignore_timestamps":true}';`, file)).Parse(false)
+	cmd, err := NewParser(fmt.Sprintf(`ASR WITH 'transcribe-1@voice@Fish Audio' AUDIO '%s' PARAM '{"language":"en","ignore_timestamps":true}';`, file)).Parse(false)
 	if err != nil {
 		t.Fatal(err)
 	}

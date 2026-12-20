@@ -34,7 +34,7 @@ func TestGiteeRerankHTTPOrderAndPayload(t *testing.T) {
 		fmt.Fprint(w, `{"results":[{"index":2,"relevance_score":0.7},{"index":0,"relevance_score":0},{"index":1,"relevance_score":0.2}]}`)
 	}))
 	defer server.Close()
-	driver, err := NewModelFactory().CreateModelDriver("Gitee", map[string]string{"default": "http://catalog.invalid", "office": server.URL + "/instance/v1/"}, URLSuffix{Rerank: "/rerank"})
+	driver, err := NewModelFactory().CreateModelDriver("GiteeAI", map[string]string{"default": "http://catalog.invalid", "office": server.URL + "/instance/v1/"}, URLSuffix{Rerank: "/rerank"})
 	if err != nil {
 		t.Fatal(err)
 	}

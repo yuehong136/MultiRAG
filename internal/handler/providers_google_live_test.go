@@ -156,7 +156,7 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 		}
 	}()
 	manager := dao.GetModelProviderManager()
-	google := manager.FindProvider("Google")
+	google := manager.FindProvider("Gemini")
 	if google == nil {
 		t.Fatal("Google config not loaded")
 	}
@@ -254,13 +254,13 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 			t.Fatalf("HTTP business failure %s", body)
 		}
 	}
-	_, body := request("PUT", base+"/", map[string]any{"provider_name": "Google"})
+	_, body := request("PUT", base+"/", map[string]any{"provider_name": "Gemini"})
 	assertSuccess(body)
 	_, body = request("PUT", base+"/", map[string]any{"provider_name": "DeepSeek"})
 	assertSuccess(body)
-	_, body = request("POST", base+"/Google/instances", map[string]any{"instance_name": "controlled", "api_key": "controlled-google-fixture", "region": "fixture"})
+	_, body = request("POST", base+"/Gemini/instances", map[string]any{"instance_name": "controlled", "api_key": "controlled-google-fixture", "region": "fixture"})
 	assertSuccess(body)
-	path := base + "/Google/instances/controlled"
+	path := base + "/Gemini/instances/controlled"
 	_, body = request("GET", path+"/connection", nil)
 	assertSuccess(body)
 	_, body = request("GET", path+"/models?supported=true", nil)
@@ -274,7 +274,7 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal("configured model missing")
 	}
 	chat := func(message string, stream bool, thinking *bool) (int, string) {
-		b := map[string]any{"provider_name": "Google", "instance_name": "controlled", "model_name": "gemini-2.5-flash", "message": message, "stream": stream}
+		b := map[string]any{"provider_name": "Gemini", "instance_name": "controlled", "model_name": "gemini-2.5-flash", "message": message, "stream": stream}
 		if thinking != nil {
 			b["thinking"] = *thinking
 		}
@@ -315,7 +315,7 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 		}
 	}
 	callbackFailure := errors.New("callback failure")
-	code, err := svc.ChatToModelStreamWithSender("Google", "controlled", "gemini-2.5-flash", "google-user", []models.Message{{Role: "user", Content: "default-thinking"}}, &models.APIConfig{}, nil, func(*string, *string) error { return callbackFailure })
+	code, err := svc.ChatToModelStreamWithSender("Gemini", "controlled", "gemini-2.5-flash", "google-user", []models.Message{{Role: "user", Content: "default-thinking"}}, &models.APIConfig{}, nil, func(*string, *string) error { return callbackFailure })
 	if code == common.CodeSuccess || !errors.Is(err, callbackFailure) {
 		t.Fatalf("service lost callback error: %v %v", code, err)
 	}
@@ -361,14 +361,14 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 		names = append(names, n)
 	}
 	rows.Close()
-	if !reflect.DeepEqual(names, []string{"DeepSeek", "Google"}) {
+	if !reflect.DeepEqual(names, []string{"DeepSeek", "Gemini"}) {
 		t.Fatal("other provider not preserved")
 	}
 	if google.URL["default"] != originalGoogleURL || deepseek.URL["default"] != originalDeepseekURL {
 		t.Fatal("other provider config mutated")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	req, _ := http.NewRequestWithContext(ctx, "POST", "http://"+address+"/api/v1/chat/to_model", strings.NewReader(`{"provider_name": "Google", "instance_name": "controlled", "model_name":"gemini-2.5-flash","message":"cancel","stream":true}`))
+	req, _ := http.NewRequestWithContext(ctx, "POST", "http://"+address+"/api/v1/chat/to_model", strings.NewReader(`{"provider_name": "Gemini", "instance_name": "controlled", "model_name":"gemini-2.5-flash","message":"cancel","stream":true}`))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(req)
@@ -392,7 +392,7 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 	if err := dao.DB.Exec("ALTER TABLE tenant_model RENAME TO google_fixture_unavailable_models").Error; err != nil {
 		t.Fatal(err)
 	}
-	code, dbErr := svc.ChatToModelStreamWithSender("Google", "controlled", "gemini-2.5-flash", "google-user", []models.Message{{Role: "user", Content: "default-thinking"}}, nil, nil, func(*string, *string) error { return nil })
+	code, dbErr := svc.ChatToModelStreamWithSender("Gemini", "controlled", "gemini-2.5-flash", "google-user", []models.Message{{Role: "user", Content: "default-thinking"}}, nil, nil, func(*string, *string) error { return nil })
 	restoreErr := dao.DB.Exec("ALTER TABLE google_fixture_unavailable_models RENAME TO tenant_model").Error
 	if restoreErr != nil {
 		t.Fatal(restoreErr)
@@ -400,7 +400,7 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 	if code == common.CodeSuccess || dbErr == nil || chatRequests.Load() != before {
 		t.Fatal("SQL failure was treated as a missing disabled-model row")
 	}
-	code, missingErr := svc.ChatToModelStreamWithSender("Google", "controlled", "gemini-2.5-flash", "missing-user", []models.Message{{Role: "user", Content: "hello"}}, nil, nil, func(*string, *string) error { return nil })
+	code, missingErr := svc.ChatToModelStreamWithSender("Gemini", "controlled", "gemini-2.5-flash", "missing-user", []models.Message{{Role: "user", Content: "hello"}}, nil, nil, func(*string, *string) error { return nil })
 	if code == common.CodeSuccess || missingErr == nil {
 		t.Fatal("missing tenant lost its service error")
 	}

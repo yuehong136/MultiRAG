@@ -77,7 +77,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { readback.Close() })
-	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_tenant_llms", "t_ai_user_tenants", "t_ai_users"}
+	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_tenant_llms", "t_ai_user_tenants", "t_ai_tenants", "t_ai_users"}
 	t.Cleanup(func() {
 		for _, table := range tables {
 			if _, err := readback.Exec("DELETE FROM " + table); err != nil {
@@ -99,6 +99,9 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 	for _, id := range []string{"after4776-g-owner", "after4776-g-other"} {
 		email := id + "@owned.invalid"
 		if err := dao.DB.Create(&entity.User{ID: id, Email: email, Nickname: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := dao.DB.Create(&entity.Tenant{ID: id + "-tenant", Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := dao.DB.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id + "-tenant", Role: "owner", InvitedBy: id, Status: &active}).Error; err != nil {
@@ -203,10 +206,10 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 	providers := []providerCase{
 		{name: "Bedrock", chat: "anthropic.claude-3-5-sonnet-20241022-v2:0"},
 		{name: "FuturMix", chat: "gpt-5.5"},
-		{name: "ollama", chat: "owned-chat", embed: "owned-embed"},
+		{name: "Ollama", chat: "owned-chat", embed: "owned-embed"},
 		{name: "DeepInfra", rerank: "owned/rerank"},
 		{name: "ZHIPU-AI", ocr: "owned-ocr"},
-		{name: "Baidu", ocr: "owned-ocr"},
+		{name: "BaiduYiyan", ocr: "owned-ocr"},
 	}
 	image := []byte("owned-image-content")
 	mediaDir := filepath.Join(filepath.Dir(config), "imports")
@@ -249,10 +252,10 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 						fmt.Fprintf(w, `{"modelSummaries":[{"modelId":%q}]}`, p.chat)
 						return
 					}
-				} else if p.name != "ollama" && r.Header.Get("Authorization") != "Bearer "+key {
+				} else if p.name != "Ollama" && r.Header.Get("Authorization") != "Bearer "+key {
 					t.Error("credentials crossed instances", p.name, instance)
 				}
-				if p.name == "ollama" && r.Method == "GET" {
+				if p.name == "Ollama" && r.Method == "GET" {
 					fmt.Fprintf(w, `{"models":[{"name":%q}]}`, p.chat)
 					return
 				}
@@ -286,7 +289,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 						}
 						fmt.Fprintf(w, `{"output":{"message":{"role":"assistant","content":[{"text":%q}]}},"stopReason":"end_turn"}`, "answer-Bedrock-"+instance)
 					}
-				case p.name == "ollama" && strings.HasSuffix(r.URL.Path, "/api/embed"):
+				case p.name == "Ollama" && strings.HasSuffix(r.URL.Path, "/api/embed"):
 					if body["model"] != p.embed || body["dimensions"] != float64(2) {
 						t.Error("native embed model/options lost", body)
 					}
@@ -300,11 +303,11 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 						vectors[i] = []float64{0, 1}
 					}
 					json.NewEncoder(w).Encode(map[string]any{"embeddings": vectors})
-				case p.name == "ollama":
+				case p.name == "Ollama":
 					if r.URL.Path != "/api/chat" || body["model"] != p.chat {
 						t.Error(r.URL.Path, body)
 					}
-					answer := "answer-ollama-one"
+					answer := "answer-Ollama-one"
 					if strings.Contains(fmt.Sprint(body["messages"]), "bad") {
 						fmt.Fprint(w, `{"message":{},"done":true}`)
 						return
@@ -329,7 +332,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 					if p.name == "ZHIPU-AI" {
 						fmt.Fprint(w, `{"md_results":"recognized-ZHIPU-AI"}`)
 					} else {
-						fmt.Fprint(w, `{"result":{"layoutParsingResults":[{"markdown":{"text":"recognized-Baidu"}}]}}`)
+						fmt.Fprint(w, `{"result":{"layoutParsingResults":[{"markdown":{"text":"recognized-BaiduYiyan"}}]}}`)
 					}
 				default:
 					if body["model"] != p.chat || r.URL.Path != "/v1/chat/completions" {
@@ -364,8 +367,8 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 					success("POST", "/api/v1/providers/"+url.PathEscape(p.name)+"/instances/"+instance+"/models", map[string]any{"model_name": name, "model_type": typ, "max_tokens": 8192})
 				}
 			}
-			if p.name == "ollama" {
-				success("POST", "/api/v1/providers/ollama/instances/one/models", map[string]any{"model_name": p.chat, "model_type": "chat", "max_tokens": 8192})
+			if p.name == "Ollama" {
+				success("POST", "/api/v1/providers/Ollama/instances/one/models", map[string]any{"model_name": p.chat, "model_type": "chat", "max_tokens": 8192})
 			}
 		}
 	}
@@ -428,7 +431,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 						t.Fatal("static catalog/check made a paid probe")
 					}
 				}
-				if p.name == "Bedrock" || p.name == "ollama" {
+				if p.name == "Bedrock" || p.name == "Ollama" {
 					runCLI(t, "after4776-g-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, p.chat)
 				}
 				if p.embed != "" {

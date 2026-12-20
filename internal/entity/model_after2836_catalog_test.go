@@ -28,7 +28,7 @@ func TestAfter2836ProviderCatalogCapabilities(t *testing.T) {
 		{"TogetherAI", "intfloat/multilingual-e5-large-instruct", "embedding", 514},
 		{"TogetherAI", "BAAI/bge-large-en-v1.5", "embedding", 512},
 		{"TogetherAI", "BAAI/bge-base-en-v1.5", "embedding", 512},
-		{"Novita", "baai/bge-reranker-v2-m3", "rerank", 1024},
+		{"NovitaAI", "baai/bge-reranker-v2-m3", "rerank", 1024},
 		{"n1n", "gpt-4o-mini", "image2text", 128000},
 		{"n1n", "text-embedding-3-small", "embedding", 8191},
 		{"n1n", "BAAI/bge-reranker-v2-m3", "rerank", 8192},

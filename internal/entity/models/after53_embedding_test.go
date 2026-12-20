@@ -77,12 +77,12 @@ func TestAfter53GPUStackEmbeddingBatches(t *testing.T) {
 }
 
 func TestAfter53EmbeddingNoHTTPPreflight(t *testing.T) {
-	for _, provider := range []string{"GPUStack", "HunYuan"} {
+	for _, provider := range []string{"GPUStack", "Tencent Hunyuan"} {
 		t.Run(provider, func(t *testing.T) {
 			var calls atomic.Int32
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(500) }))
 			var d ModelDriver = after53GPUStack(t, srv.URL)
-			if provider == "HunYuan" {
+			if provider == "Tencent Hunyuan" {
 				d = NewHunyuanModel(map[string]string{"default": srv.URL}, URLSuffix{Embedding: "embeddings"})
 			}
 			if v, err := d.Embed(nil, nil, nil, nil); err != nil || v == nil || len(v) != 0 {

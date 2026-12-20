@@ -737,7 +737,7 @@ func TestDispatch_InvalidBinaryFails(t *testing.T) {
 }
 
 func TestDispatch_PDFScopedCredentialsCannotOverrideWorker(t *testing.T) {
-	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", nil, nil)
+	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", nil)
 	for _, key := range []string{"docling_server_url", "somark_api_key", "paddleocr_base_url", "tcadp_apiserver", "opendataloader_api_key", "mineru_apiserver"} {
 		setups := schema.ParserParam{}.Defaults().Setups
 		setups["pdf"][key] = "untrusted"

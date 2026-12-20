@@ -42,7 +42,7 @@ func TestAliyunRegionResolutionAcrossOperations(t *testing.T) {
 	}))
 	defer server.Close()
 	model := NewAliyunModel(map[string]string{"default": server.URL + "/default/", "singapore": server.URL + "/singapore/", "empty": ""}, URLSuffix{Chat: "/chat/completions", Models: "/models"})
-	if model.Name() != "aliyun" {
+	if model.Name() != "Tongyi-Qianwen" {
 		t.Fatalf("Name() = %q", model.Name())
 	}
 	key, empty, singapore, unknown, emptyURL := "key", "", "singapore", "unknown", "empty"

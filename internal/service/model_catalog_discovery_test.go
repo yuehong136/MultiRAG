@@ -186,7 +186,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	expected = append(expected, modelModule.SupportedModel{Name: "unknown-provider-model"})
 	var fail atomic.Bool
 	var calls atomic.Int32
-	upstream := deepSeekDiscoveryServer(t, j, "gitee", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := deepSeekDiscoveryServer(t, j, "GiteeAI", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Method != http.MethodGet || r.URL.Path != "/models" || r.ContentLength > 0 || r.Header.Get("Authorization") != "" {
 			t.Error("public discovery changed path, method, body or sent credentials")
@@ -199,7 +199,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		}
 		rows := make([]map[string]string, 0, len(ids))
 		for _, id := range ids {
-			rows = append(rows, map[string]string{"id": id, "owned_by": "gitee"})
+			rows = append(rows, map[string]string{"id": id, "owned_by": "GiteeAI"})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"data": rows}); err != nil {
 			t.Error(err)
@@ -209,11 +209,11 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err := db.Create(&entity.UserTenant{ID: "owner", UserID: "owner", TenantID: "tenant", Role: "owner", InvitedBy: "owner", Status: &active}).Error; err != nil {
 		t.Fatal("fixture ownership creation failed")
 	}
-	if err := db.Create(&entity.TenantModelProvider{ID: "gitee", ProviderName: "Gitee", TenantID: "tenant"}).Error; err != nil {
+	if err := db.Create(&entity.TenantModelProvider{ID: "GiteeAI", ProviderName: "GiteeAI", TenantID: "tenant"}).Error; err != nil {
 		t.Fatal("fixture provider creation failed")
 	}
 	extra, _ := json.Marshal(map[string]string{"base_url": upstream.URL, "region": "default"})
-	if err := db.Create(&entity.TenantModelInstance{ID: "primary", ProviderID: "gitee", InstanceName: "primary", APIKey: "fixture-private-key", Extra: string(extra), Status: "active"}).Error; err != nil {
+	if err := db.Create(&entity.TenantModelInstance{ID: "primary", ProviderID: "GiteeAI", InstanceName: "primary", APIKey: "fixture-private-key", Extra: string(extra), Status: "active"}).Error; err != nil {
 		t.Fatal("fixture instance creation failed")
 	}
 	snapshot := func() string {
@@ -230,7 +230,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	}
 	before := snapshot()
 	svc := service.NewModelProviderServiceWithCatalog(pm, nil)
-	rows, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "owner")
+	rows, err := svc.ListSupportedModels(t.Context(), "GiteeAI", "primary", "owner")
 	if err != nil || !sameDiscoveryRows(t, rows, expected) {
 		t.Fatalf("service metadata/order/raw IDs differ: rows=%d expected=%d error=%v", len(rows), len(expected), err)
 	}
@@ -260,7 +260,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	port, _ := strconv.Atoi(u.Port())
 	client := cli.NewMultiRAGClient("user")
 	client.HTTPClient.Host, client.HTTPClient.Port, client.HTTPClient.LoginToken = u.Hostname(), port, "fixture-catalog-owner"
-	command, err := cli.NewParser(`LIST PROVIDER 'Gitee' INSTANCE 'primary' MODELS SYNC;`).Parse(false)
+	command, err := cli.NewParser(`LIST PROVIDER 'GiteeAI' INSTANCE 'primary' MODELS SYNC;`).Parse(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		t.Fatal("SHOW MODEL failed mixed-case catalog alias")
 	}
 	remoteBefore := calls.Load()
-	if result, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
+	if result, err := svc.ListSupportedModels(t.Context(), "GiteeAI", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
 		t.Fatal("foreign ownership reached provider")
 	}
 	fail.Store(true)

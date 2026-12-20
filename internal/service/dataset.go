@@ -2375,6 +2375,51 @@ func (req *SearchDatasetsRequest) RetrievalRequest() *RetrievalTestRequest {
 	}
 }
 
+// Dataset configuration compares base names across instances. Retrieval also
+// verifies every active tenant binding before sharing one query vector. A
+// registered reference always takes precedence over a cached display name.
+func validateDatasetEmbeddingModels(ctx context.Context, kbs []*entity.Knowledgebase, provider *ModelProviderService, retrieval bool) (string, error) {
+	var first string
+	var space EmbeddingModelIdentity
+	for i, kb := range kbs {
+		selector := kb.EmbdID
+		var resolved EmbeddingModelIdentity
+		_, registered := registeredSelector(selector)
+		switch {
+		case kb.TenantEmbdID == nil && selector == "":
+		// No embedding configured. Do not implicitly load a tenant default.
+		case retrieval || registered || kb.TenantEmbdID != nil:
+			var err error
+			selector, err = retrievalModelSelector(ctx, kb.TenantID, entity.ModelTypeEmbedding, kb.TenantEmbdID, selector)
+			if err != nil {
+				return "", fmt.Errorf("embedding selector unavailable: %w", err)
+			}
+			if kb.TenantEmbdID != nil {
+				resolved, err = provider.ResolvedEmbeddingIdentityByID(ctx, kb.TenantID, *kb.TenantEmbdID)
+			} else {
+				resolved, err = provider.ResolvedEmbeddingIdentity(ctx, kb.TenantID, selector)
+			}
+			if err != nil {
+				return "", fmt.Errorf("embedding binding unavailable: %w", err)
+			}
+		case strings.Contains(selector, "@"):
+			name, _, _, err := splitModelInstance(selector)
+			if err != nil {
+				return "", err
+			}
+			resolved.Model = name
+		default:
+			resolved.Model = selector
+		}
+		if i == 0 {
+			first, space = selector, resolved
+		} else if resolved.Model != space.Model || (retrieval && resolved != space) {
+			return "", errMixedEmbeddingModels
+		}
+	}
+	return first, nil
+}
+
 var errMixedEmbeddingModels = errors.New("Datasets use different embedding models.")
 var errInvalidSearchID = errors.New("Invalid search_id")
 

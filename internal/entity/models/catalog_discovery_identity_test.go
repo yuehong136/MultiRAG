@@ -14,7 +14,7 @@ import (
 // their configured wire formats while catalog enrichment remains in the service.
 func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 	providers := []string{
-		"302.AI", "Aliyun", "Astraflow", "Avian", "Azure-OpenAI", "Baidu", "Cohere", "CometAPI", "DeepInfra", "DeepSeek", "Gitee", "Google", "GPUStack", "Groq", "HuaweiCloud", "HuggingFace", "Hunyuan", "JieKouAI", "Jina", "LM-Studio", "LocalAI", "LongCat", "Minimax", "Mistral", "ModelScope", "Moonshot", "n1n", "Novita", "NVIDIA", "OpenAI", "OpenRouter", "OrcaRouter", "Perplexity", "PPIO", "Qiniu", "Replicate", "SiliconFlow", "StepFun", "TogetherAI", "TokenHub", "TokenPony", "Upstage", "vllm", "VolcEngine", "xAI", "Xinference", "XunFei", "ZHIPU-AI",
+		"302.AI", "Tongyi-Qianwen", "Astraflow", "Avian", "Azure-OpenAI", "BaiduYiyan", "Cohere", "CometAPI", "DeepInfra", "DeepSeek", "GiteeAI", "Gemini", "GPUStack", "Groq", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Jina", "LM-Studio", "LocalAI", "LongCat", "Minimax", "Mistral", "ModelScope", "Moonshot", "n1n", "NovitaAI", "NVIDIA", "OpenAI", "OpenRouter", "OrcaRouter", "Perplexity", "PPIO", "Qiniu", "Replicate", "SiliconFlow", "StepFun", "TogetherAI", "TokenHub", "TokenPony", "Upstage", "vllm", "VolcEngine", "xAI", "Xinference", "XunFei Spark", "ZHIPU-AI",
 	}
 	for _, provider := range providers {
 		t.Run(provider, func(t *testing.T) {
@@ -31,18 +31,18 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 				switch provider {
 				case "Avian", "TogetherAI":
 					payload = items
-				case "Aliyun", "Cohere", "DeepInfra", "Google", "Replicate":
+				case "Tongyi-Qianwen", "Cohere", "DeepInfra", "Gemini", "Replicate":
 					native := make([]map[string]string, 0, len(items))
 					for i, item := range items {
 						name := item["id"]
 						switch provider {
-						case "Aliyun":
+						case "Tongyi-Qianwen":
 							native = append(native, map[string]string{"model_name": name})
 						case "Cohere":
 							native = append(native, map[string]string{"name": name})
 						case "DeepInfra":
 							native = append(native, map[string]string{"model_name": name})
-						case "Google":
+						case "Gemini":
 							native = append(native, map[string]string{"name": name, "displayName": "display label"})
 						case "Replicate":
 							name = []string{"second", "first"}[i]
@@ -51,9 +51,9 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 						}
 					}
 					switch provider {
-					case "Aliyun":
+					case "Tongyi-Qianwen":
 						payload = map[string]any{"output": map[string]any{"models": native}}
-					case "Cohere", "Google":
+					case "Cohere", "Gemini":
 						payload = map[string]any{"models": native}
 					case "DeepInfra":
 						payload = native
@@ -64,7 +64,7 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 					for i := range want {
 						want[i] += "@owner"
 					}
-				case "XunFei":
+				case "XunFei Spark":
 					want = []string{"spark-x"}
 				}
 				var calls atomic.Int32
@@ -92,7 +92,7 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 				if names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: api.APIKey, Context: ctx})); !errors.Is(err, context.Canceled) || names != nil || calls.Load() != beforeCancel {
 					t.Fatal("cancelled discovery published inventory or reached HTTP", names, err)
 				}
-				if provider == "XunFei" && beforeCancel != 0 || provider != "XunFei" && beforeCancel != 1 {
+				if provider == "XunFei Spark" && beforeCancel != 0 || provider != "XunFei Spark" && beforeCancel != 1 {
 					t.Fatal("discovery made unexpected provider calls", beforeCancel)
 				}
 				providerResourceRecord(t, map[string]any{"action": "catalog-provider-identity", "provider": provider, "empty": empty, "names": got, "cancelBeforeHTTP": true, "providerCalls": beforeCancel})

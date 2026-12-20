@@ -13,7 +13,7 @@ import (
 )
 
 func TestBaiduMistralOCRHTTPContract(t *testing.T) {
-	for _, provider := range []string{"Baidu", "Mistral"} {
+	for _, provider := range []string{"BaiduYiyan", "Mistral"} {
 		t.Run(provider, func(t *testing.T) {
 			key, name := "controlled-ocr-key", "ocr-model"
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +28,7 @@ func TestBaiduMistralOCRHTTPContract(t *testing.T) {
 				if body["model"] != name {
 					t.Error("OCR model lost")
 				}
-				if provider == "Baidu" {
+				if provider == "BaiduYiyan" {
 					if body["fileType"] != float64(0) {
 						t.Error("PDF type lost")
 					}
@@ -54,7 +54,7 @@ func TestBaiduMistralOCRHTTPContract(t *testing.T) {
 			}))
 			defer srv.Close()
 			var driver ModelDriver
-			if provider == "Baidu" {
+			if provider == "BaiduYiyan" {
 				driver = NewBaiduModel(map[string]string{"default": srv.URL + "/v1"}, URLSuffix{OCR: "ocr"})
 			} else {
 				driver = NewMistralModel(map[string]string{"default": srv.URL + "/v1"}, URLSuffix{OCR: "ocr"})
@@ -78,13 +78,13 @@ func TestBaiduMistralOCRHTTPContract(t *testing.T) {
 
 func TestBaiduMistralOCRStrictFailures(t *testing.T) {
 	for provider, bodies := range map[string][]string{
-		"Baidu":   {`{}`, `{"result":{"layoutParsingResults":[]}}`, `{"result":{"layoutParsingResults":[{}]}}`, `{"result":{"layoutParsingResults":[{"markdown":{"text":""}}]}}`, `{"error_code":99,"result":{}}`},
-		"Mistral": {`{}`, `{"pages":[]}`, `{"pages":[{"markdown":"one"}]}`, `{"pages":[{"index":0,"markdown":null}]}`, `{"pages":[{"index":0,"markdown":"one"},{"index":0,"markdown":"two"}]}`, `{"pages":[{"index":0,"markdown":""}]}`, `{"error":"private-body"}`},
+		"BaiduYiyan": {`{}`, `{"result":{"layoutParsingResults":[]}}`, `{"result":{"layoutParsingResults":[{}]}}`, `{"result":{"layoutParsingResults":[{"markdown":{"text":""}}]}}`, `{"error_code":99,"result":{}}`},
+		"Mistral":    {`{}`, `{"pages":[]}`, `{"pages":[{"markdown":"one"}]}`, `{"pages":[{"index":0,"markdown":null}]}`, `{"pages":[{"index":0,"markdown":"one"},{"index":0,"markdown":"two"}]}`, `{"pages":[{"index":0,"markdown":""}]}`, `{"error":"private-body"}`},
 	} {
 		for _, raw := range bodies {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, raw) }))
 			var driver ModelDriver
-			if provider == "Baidu" {
+			if provider == "BaiduYiyan" {
 				driver = NewBaiduModel(map[string]string{"default": srv.URL}, URLSuffix{OCR: "ocr"})
 			} else {
 				driver = NewMistralModel(map[string]string{"default": srv.URL}, URLSuffix{OCR: "ocr"})

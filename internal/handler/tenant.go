@@ -220,7 +220,7 @@ func (h *TenantHandler) DeleteMetadataStore(c *gin.Context) {
 // @Security ApiKeyAuth
 // @Param request body common.DatasetImport true "insert metadata request"
 // @Success 200 {object} map[string]interface{}
-// @Router /v1/tenant/insert_metadata_from_file [post]
+// @Router /v1/tenant/dev_insert_metadata_from_file [post]
 func (h *TenantHandler) InsertMetadataFromFile(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {

@@ -166,8 +166,6 @@ func migrateDatabase() error {
 		&entity.Task{},
 		&entity.IngestionTask{},
 		&entity.IngestionTaskLog{},
-		&entity.IngestionTasklet{},
-		&entity.IngestionTaskletLog{},
 		&entity.APIToken{},
 		&entity.API4Conversation{},
 		&entity.Knowledgebase{},

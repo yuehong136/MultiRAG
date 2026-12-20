@@ -84,8 +84,8 @@ func TestSupportedMetadataProviderFallback(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"name":"provider-only","max_tokens":0,"model_types":[]}`), &model); err != nil {
 		t.Fatal(err)
 	}
-	pm := &modelModule.ProviderManager{Providers: []modelModule.Provider{{Name: "Gitee", Models: []*modelModule.Model{&model}}}}
-	rows := pm.DescribeSupportedModels("Gitee", []string{"unknown-alias", "provider-only"})
+	pm := &modelModule.ProviderManager{Providers: []modelModule.Provider{{Name: "GiteeAI", Models: []*modelModule.Model{&model}}}}
+	rows := pm.DescribeSupportedModels("GiteeAI", []string{"unknown-alias", "provider-only"})
 	if rows[0].MaxTokens != nil || rows[0].ModelTypes != nil || rows[1].MaxTokens == nil || *rows[1].MaxTokens != 0 || rows[1].ModelTypes == nil || len(*rows[1].ModelTypes) != 0 {
 		t.Fatalf("provider fallback: %#v", rows)
 	}

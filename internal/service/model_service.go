@@ -485,6 +485,9 @@ func (m *ModelProviderService) CheckProviderConnection(providerName, instanceNam
 		return common.CodeDataError, err
 	}
 	if err = driver.CheckConnection(apiConfig); err != nil {
+		if errors.Is(err, modelModule.ErrUnsupportedCapability) {
+			return common.CodeServerError, errors.New("provider connection check is unsupported")
+		}
 		return common.CodeServerError, errors.New("provider connection failed")
 	}
 	return common.CodeSuccess, nil
@@ -1074,9 +1077,6 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 		return nil, "", nil, fmt.Errorf("model providers are not initialized")
 	}
 	providerInfo := m.providerManager.FindProvider(providerName)
-	if providerInfo == nil && strings.EqualFold(providerName, "GiteeAI") {
-		providerInfo = m.providerManager.FindProvider("Gitee")
-	}
 	if providerInfo == nil && strings.EqualFold(providerName, "OpenAI-API-Compatible") {
 		providerInfo = &modelModule.Provider{Name: providerName, URL: map[string]string{}, URLSuffix: modelModule.URLSuffix{Embedding: "embeddings"}}
 	}
@@ -1373,9 +1373,6 @@ func (m *ModelProviderService) getModelConfigByID(ctx context.Context, tenantID,
 		return nil, "", nil, fmt.Errorf("model providers are not initialized")
 	}
 	provider := m.providerManager.FindProvider(binding.LLMFactory)
-	if provider == nil && strings.EqualFold(binding.LLMFactory, "GiteeAI") {
-		provider = m.providerManager.FindProvider("Gitee")
-	}
 	if provider == nil && strings.EqualFold(binding.LLMFactory, "OpenAI-API-Compatible") {
 		provider = &modelModule.Provider{Name: binding.LLMFactory, URL: map[string]string{}, URLSuffix: modelModule.URLSuffix{Embedding: "embeddings"}}
 	}

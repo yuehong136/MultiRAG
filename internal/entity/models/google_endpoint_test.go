@@ -49,7 +49,7 @@ func TestGoogleCustomEndpointSDKAndIsolation(t *testing.T) {
 				}
 			}))
 			urls := map[string]string{"default": fallback.URL, instance: "  " + server.URL + "/proxy/" + instance + "  "}
-			driver, err := NewModelFactory().CreateModelDriver("Google", urls, URLSuffix{})
+			driver, err := NewModelFactory().CreateModelDriver("Gemini", urls, URLSuffix{})
 			if err != nil {
 				t.Fatal(err)
 			}

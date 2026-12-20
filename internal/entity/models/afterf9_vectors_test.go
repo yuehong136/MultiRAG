@@ -14,7 +14,7 @@ import (
 )
 
 func TestAfterf9EmbeddingBatchAndProviderIdentity(t *testing.T) {
-	for _, provider := range []string{"Astraflow", "HunYuan", "TokenHub"} {
+	for _, provider := range []string{"Astraflow", "Tencent Hunyuan", "TokenHub"} {
 		t.Run(provider, func(t *testing.T) {
 			var calls atomic.Int32
 			srv := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +62,7 @@ func TestAfterf9EmbeddingBatchAndProviderIdentity(t *testing.T) {
 }
 
 func TestAfterf9EmbeddingRejectsRawMalformed(t *testing.T) {
-	for _, provider := range []string{"Astraflow", "HunYuan", "TokenHub"} {
+	for _, provider := range []string{"Astraflow", "Tencent Hunyuan", "TokenHub"} {
 		for i, body := range []string{`null`, `{}`, `{"data":null}`, `{"data":[]}`, `{"data":[{"index":0,"embedding":[0,1]}]}`, `{"data":[{"embedding":[0,1]},{"index":1,"embedding":[0,1]}]}`, `{"data":[{"index":0,"embedding":[0,1]},{"index":0,"embedding":[0,1]}]}`, `{"data":[{"index":-1,"embedding":[0,1]},{"index":1,"embedding":[0,1]}]}`, `{"data":[{"index":2,"embedding":[0,1]},{"index":1,"embedding":[0,1]}]}`, `{"data":[{"index":0.5,"embedding":[0,1]},{"index":1,"embedding":[0,1]}]}`, `{"data":[{"index":0,"embedding":[0]},{"index":1,"embedding":[0,1]}]}`, `{"data":[{"index":0,"embedding":[null,1]},{"index":1,"embedding":[0,1]}]}`, `{"data":[{"index":0,"embedding":[1e999,1]},{"index":1,"embedding":[0,1]}]}`, `{"data":[{"index":0,"embedding":["0",1]},{"index":1,"embedding":[0,1]}]}`, `{"data":[{"index":0,"embedding":[0,1]},{"index":1,"embedding":[0,1]}],"code":1}`, `{"data":[{"index":0,"embedding":[0,1]},{"index":1,"embedding":[0,1]}],"code":null}`, `{"error":"private-secret"}`, `{} {}`} {
 			t.Run(fmt.Sprintf("%s/%d", provider, i), func(t *testing.T) {
 				srv := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
@@ -77,7 +77,7 @@ func TestAfterf9EmbeddingRejectsRawMalformed(t *testing.T) {
 }
 
 func TestAfterf9VectorsCancelHTTP(t *testing.T) {
-	for _, provider := range []string{"Astraflow", "HunYuan", "TokenHub"} {
+	for _, provider := range []string{"Astraflow", "Tencent Hunyuan", "TokenHub"} {
 		for _, method := range []string{"embedding", "rerank"} {
 			if method == "rerank" && provider != "Astraflow" {
 				continue

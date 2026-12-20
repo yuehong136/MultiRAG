@@ -58,6 +58,9 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 	}
 	defer readback.Close()
 	active := "1"
+	if err := dao.DB.Create(&entity.Tenant{ID: "class-tenant", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := dao.DB.Create(&entity.UserTenant{ID: "class-relation", UserID: "class-user", TenantID: "class-tenant", Role: "owner", InvitedBy: "class-user", Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +77,7 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 		if body.Model != "qwen3-8b" && body.Model != "qwen/qwen3-8b" && body.Model != "glm-4.7-flash" {
 			t.Errorf("provider model ID changed: %q", body.Model)
 		}
-		provider := "Gitee"
+		provider := "GiteeAI"
 		if body.Model == "qwen/qwen3-8b" {
 			provider = "SiliconFlow"
 		}
@@ -85,7 +88,7 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 	}))
 	defer providerServer.Close()
 	manager := dao.GetModelProviderManager()
-	for _, name := range []string{"Gitee", "SiliconFlow"} {
+	for _, name := range []string{"GiteeAI", "SiliconFlow"} {
 		provider := manager.FindProvider(name)
 		if provider == nil {
 			t.Fatalf("%s config not loaded", name)
@@ -122,9 +125,9 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 	apiServer := httptest.NewServer(router)
 	defer apiServer.Close()
 	for _, test := range []struct{ provider, model, class, answer, reasoning string }{
-		{"Gitee", "qwen3-8b", "qwen3", "answer", "reason"},
+		{"GiteeAI", "qwen3-8b", "qwen3", "answer", "reason"},
 		{"SiliconFlow", "qwen/qwen3-8b", "qwen3", "answer", "reason"},
-		{"Gitee", "glm-4.7-flash", "glm", "<think>reason</think>answer", ""},
+		{"GiteeAI", "glm-4.7-flash", "glm", "<think>reason</think>answer", ""},
 	} {
 		t.Run(test.provider+"/"+test.model, func(t *testing.T) {
 			data, err := json.Marshal(map[string]interface{}{"provider_name": test.provider, "instance_name": "default", "model_name": test.model, "message": "question", "model_class": "gpt", "model_type": "embedding"})
@@ -170,7 +173,7 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 		t.Fatalf("provider requests = %d, want 3", requests.Load())
 	}
 	var count int
-	if err := readback.QueryRow("SELECT count(*) FROM tenant_model_instance WHERE api_key IN ($1, $2) AND extra = $3 AND status = $4", "class-fixture-key-Gitee", "class-fixture-key-SiliconFlow", "{}", "active").Scan(&count); err != nil || count != 2 {
+	if err := readback.QueryRow("SELECT count(*) FROM tenant_model_instance WHERE api_key IN ($1, $2) AND extra = $3 AND status = $4", "class-fixture-key-GiteeAI", "class-fixture-key-SiliconFlow", "{}", "active").Scan(&count); err != nil || count != 2 {
 		t.Fatalf("independent instance readback = %d, %v", count, err)
 	}
 }

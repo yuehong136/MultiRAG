@@ -404,7 +404,7 @@ func TestProviderFixXAIAudioFailures(t *testing.T) {
 }
 
 func TestProviderFixRegionalInstanceIsolation(t *testing.T) {
-	for _, provider := range []string{"Gitee", "xAI", "LongCat", "VolcEngine", "TokenHub"} {
+	for _, provider := range []string{"GiteeAI", "xAI", "LongCat", "VolcEngine", "TokenHub"} {
 		t.Run(provider, func(t *testing.T) {
 			var calls atomic.Int32
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

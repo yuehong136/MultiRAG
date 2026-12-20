@@ -257,7 +257,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 	if err = pm.LoadAllModels(catalogPath); err != nil {
 		t.Fatal(err)
 	}
-	for _, providerName := range []string{"Gitee", "OpenAI"} {
+	for _, providerName := range []string{"GiteeAI", "OpenAI"} {
 		provider := pm.FindProvider(providerName)
 		provider.URL = map[string]string{"default": upstream.URL + "/" + strings.ToLower(providerName) + "/one", "other": upstream.URL + "/" + strings.ToLower(providerName) + "/two"}
 		provider.URLSuffix.Models = "models"
@@ -337,7 +337,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 		}
 		return response.StatusCode, output.Bytes()
 	}
-	for _, provider := range []string{"Gitee", "OpenAI"} {
+	for _, provider := range []string{"GiteeAI", "OpenAI"} {
 		for _, instance := range []string{"one", "two"} {
 			status, body := request(provider, instance, "owner")
 			var response struct {
@@ -369,7 +369,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 	}
 	for _, test := range []struct{ instance, user string }{{"one", ""}, {"one", "foreign"}, {"one", "member"}, {"missing", "owner"}, {"region", "owner"}, {"disabled", "owner"}, {"keyless", "owner"}} {
 		remoteBefore, constructBefore := calls.Load(), factory.calls.Load()
-		status, body := request("Gitee", test.instance, test.user)
+		status, body := request("GiteeAI", test.instance, test.user)
 		var result map[string]any
 		_ = json.Unmarshal(body, &result)
 		if result["code"] == float64(0) || calls.Load() != remoteBefore || factory.calls.Load() != constructBefore || test.user == "" && status != http.StatusUnauthorized {
@@ -377,7 +377,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-	rows, err := svc.ListSupportedModels(ctx, "Gitee", "slow", "owner")
+	rows, err := svc.ListSupportedModels(ctx, "GiteeAI", "slow", "owner")
 	cancel()
 	if !errors.Is(err, context.DeadlineExceeded) || rows != nil {
 		t.Fatalf("timeout partial result: %v %v", rows, err)
@@ -393,7 +393,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 		t.Fatal("timeout not propagated upstream")
 	}
 	ctx, cancel = context.WithCancel(t.Context())
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, api.URL+endpoint("Gitee", "slow"), nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, api.URL+endpoint("GiteeAI", "slow"), nil)
 	req.Header.Set("Authorization", "Bearer "+tokens["owner"])
 	done := make(chan error, 1)
 	go func() {
@@ -417,7 +417,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("HTTP cancel not propagated upstream")
 	}
-	if got, err := svc.ListSupportedModels(ctx, "Gitee", "one", "owner"); !errors.Is(err, context.Canceled) || got != nil {
+	if got, err := svc.ListSupportedModels(ctx, "GiteeAI", "one", "owner"); !errors.Is(err, context.Canceled) || got != nil {
 		t.Fatal("pre-cancel result", got, err)
 	}
 	if snapshot() != before {
@@ -426,7 +426,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 	// The real JWT route binds SQL ownership before catalog preflight. Rejected
 	// dimensions and upstream failures leave every inventory/binding row intact.
 	for _, dimension := range []int{0, 64, 65, 256, -1} {
-		payload, _ := json.Marshal(map[string]any{"provider_name": "Gitee", "instance_name": "one", "model_name": "namespace/raw", "texts": []string{"a", "b"}, "dimension": dimension})
+		payload, _ := json.Marshal(map[string]any{"provider_name": "GiteeAI", "instance_name": "one", "model_name": "namespace/raw", "texts": []string{"a", "b"}, "dimension": dimension})
 		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, api.URL+"/api/v1/embeddings", bytes.NewReader(payload))
 		req.Header.Set("Authorization", "Bearer "+tokens["owner"])
 		req.Header.Set("Content-Type", "application/json")
@@ -446,7 +446,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 			t.Fatalf("dimension=%d HTTP=%d result=%#v error=%v", dimension, resp.StatusCode, output, err)
 		}
 	}
-	bound, err := svc.GetEmbeddingModel("owner-tenant", "namespace/raw@one@Gitee")
+	bound, err := svc.GetEmbeddingModel("owner-tenant", "namespace/raw@one@GiteeAI")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		u, _ := url.Parse(api.URL)
-		command := []string{"-h", u.Host, "-t", tokens["owner"], "-o", "json", `LIST PROVIDER "Gitee" INSTANCE "one" MODELS SYNC;`}
+		command := []string{"-h", u.Host, "-t", tokens["owner"], "-o", "json", `LIST PROVIDER "GiteeAI" INSTANCE "one" MODELS SYNC;`}
 		j.Event("reserve-cli-process", map[string]any{"binary": binary, "sha256": fmt.Sprintf("%x", sha256.Sum256(content)), "syntax": command[len(command)-1]})
 		cmd := exec.CommandContext(t.Context(), binary, command...)
 		cmd.Dir = t.TempDir()
@@ -482,7 +482,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 		}
 		j.Event("cli-process-exit", map[string]any{"pid": cmd.Process.Pid, "exit": cmd.ProcessState.ExitCode(), "typedMetadata": true})
 		for _, dimension := range []int{64, 65} {
-			syntax := fmt.Sprintf(`EMBED TEXT "a" "b" WITH "namespace/raw@one@Gitee" DIMENSION %d;`, dimension)
+			syntax := fmt.Sprintf(`EMBED TEXT "a" "b" WITH "namespace/raw@one@GiteeAI" DIMENSION %d;`, dimension)
 			j.Event("reserve-cli-process", map[string]any{"binary": binary, "syntax": syntax})
 			cmd := exec.CommandContext(t.Context(), binary, "-h", u.Host, "-t", tokens["owner"], "-o", "json", syntax)
 			cmd.Dir = t.TempDir()

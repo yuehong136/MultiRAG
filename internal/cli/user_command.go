@@ -1051,10 +1051,10 @@ func (c *MultiRAGClient) uploadDatasetFile(cmd *Command, metadata bool) (Respons
 		return nil, err
 	}
 	payload := map[string]any{"chunks": doc.Chunks}
-	endpoint := "/tenant/insert_metadata_from_file"
+	endpoint := "/tenant/dev_insert_metadata_from_file"
 	action := "DevInsertMetadataFromFileCommand"
 	if !metadata {
-		endpoint = "/tenant/insert_chunks_from_file"
+		endpoint = "/tenant/dev_insert_chunks_from_file"
 		action = "DevInsertChunksFromFileCommand"
 		payload["knowledgebase_id"], payload["index_name"], payload["table_name"] = doc.KnowledgebaseID, doc.IndexName, doc.TableNamePrefix
 	}

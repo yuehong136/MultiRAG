@@ -85,13 +85,16 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 	}
 	active := "1"
 	for _, id := range []string{"hosted-owner", "hosted-other"} {
+		if err := dao.DB.Create(&entity.Tenant{ID: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
 		if e := dao.DB.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id, Role: "owner", InvitedBy: id, Status: &active}).Error; e != nil {
 			t.Fatal(e)
 		}
 	}
 	var calls atomic.Int32
 	manager := dao.GetModelProviderManager()
-	for _, p := range []string{"Mistral", "Jina", "Novita", "LongCat"} {
+	for _, p := range []string{"Mistral", "Jina", "NovitaAI", "LongCat"} {
 		provider := manager.FindProvider(p)
 		if provider == nil {
 			t.Fatal("catalog missing")
@@ -183,7 +186,7 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 		}
 		return string(data)
 	}
-	for _, p := range []string{"Mistral", "Jina", "Novita", "LongCat"} {
+	for _, p := range []string{"Mistral", "Jina", "NovitaAI", "LongCat"} {
 		for i := 0; i < 2; i++ {
 			if p == "Mistral" || p == "Jina" {
 				model := "mistral-embed"
@@ -214,7 +217,11 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 					request("/api/v1/rerank", "hosted-owner", map[string]any{"provider_name": p, "instance_name": fmt.Sprint(i), "model_name": "jina-reranker-v3", "query": "q", "documents": []string{"a", "b"}}, true)
 				}
 			} else {
-				body := map[string]any{"provider_name": p, "instance_name": fmt.Sprint(i), "model_name": manager.FindProvider(p).Models[0].Name, "message": "q"}
+				model := "LongCat-Flash-Chat"
+				if p == "NovitaAI" {
+					model = "deepseek/deepseek-v4-pro"
+				}
+				body := map[string]any{"provider_name": p, "instance_name": fmt.Sprint(i), "model_name": model, "message": "q"}
 				request("/api/v1/chat/to_model", "hosted-owner", body, true)
 				body["stream"] = true
 				request("/api/v1/chat/to_model", "hosted-owner", body, true)

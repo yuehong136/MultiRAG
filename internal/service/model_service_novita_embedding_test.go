@@ -18,7 +18,7 @@ func TestNovitaCatalogBoundEmbeddingHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := manager.FindProvider("Novita")
+	provider := manager.FindProvider("NovitaAI")
 	if provider == nil || provider.URLSuffix.Embedding != "openai/v1/embeddings" {
 		t.Fatal("Novita embedding catalog is missing")
 	}

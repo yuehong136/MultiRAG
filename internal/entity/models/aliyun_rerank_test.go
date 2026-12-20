@@ -34,7 +34,7 @@ func TestAliyunRerankHTTPOrderAndPayload(t *testing.T) {
 		fmt.Fprint(w, `{"results":[{"index":2,"relevance_score":0.7},{"index":0,"relevance_score":0},{"index":1,"relevance_score":0.2}]}`)
 	}))
 	defer server.Close()
-	driver, err := NewModelFactory().CreateModelDriver("Aliyun", map[string]string{"default": "http://catalog.invalid", "office": server.URL + "/instance/"}, URLSuffix{Rerank: "/compatible-api/v1/reranks"})
+	driver, err := NewModelFactory().CreateModelDriver("Tongyi-Qianwen", map[string]string{"default": "http://catalog.invalid", "office": server.URL + "/instance/"}, URLSuffix{Rerank: "/compatible-api/v1/reranks"})
 	if err != nil {
 		t.Fatal(err)
 	}

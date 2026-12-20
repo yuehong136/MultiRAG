@@ -21,11 +21,11 @@ func remainingPoolDrivers(url string) map[string]struct {
 	return map[string]struct {
 		driver ModelDriver
 		client *http.Client
-	}{"Aliyun": {a, a.httpClient}, "Gitee": {g, g.httpClient}, "SiliconFlow": {s, s.httpClient}, "ZHIPU-AI": {z, z.httpClient}, "LM-Studio": {l, l.httpClient}}
+	}{"Tongyi-Qianwen": {a, a.httpClient}, "GiteeAI": {g, g.httpClient}, "SiliconFlow": {s, s.httpClient}, "ZHIPU-AI": {z, z.httpClient}, "LM-Studio": {l, l.httpClient}}
 }
 
 func TestRemainingDriverPoolReuseAndCredentialIsolation(t *testing.T) {
-	for _, provider := range []string{"Aliyun", "Gitee", "SiliconFlow", "ZHIPU-AI", "LM-Studio"} {
+	for _, provider := range []string{"Tongyi-Qianwen", "GiteeAI", "SiliconFlow", "ZHIPU-AI", "LM-Studio"} {
 		t.Run(provider, func(t *testing.T) {
 			var addresses, keys []string
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +127,7 @@ func TestRemainingChatStrictFramingAndJSON(t *testing.T) {
 func TestProviderPoolMatrix(t *testing.T) {
 	// Every driver touched by the transport consolidation must reuse a pool across
 	// instances. Distinct clients allow per-driver redirect/timeout policy.
-	providers := []string{"302.AI", "Aliyun", "Anthropic", "Astraflow", "Avian", "Azure-OpenAI", "Baichuan", "Baidu", "Bedrock", "Cohere", "CometAPI", "DeepInfra", "DeepSeek", "FishAudio", "FuturMix", "Gitee", "GPUStack", "Groq", "HuaweiCloud", "HuggingFace", "HunYuan", "JieKouAI", "Jina", "LM-Studio", "LocalAI", "LongCat", "MinerU", "mineru_local", "MiniMax", "Mistral", "ModelScope", "Moonshot", "n1n", "Novita", "NVIDIA", "Ollama", "OpenAI", "OpenRouter", "OrcaRouter", "PaddleOCR", "PaddleOCR_Local", "Perplexity", "PPIO", "Qiniu", "Replicate", "SiliconFlow", "StepFun", "TogetherAI", "TokenHub", "TokenPony", "Upstage", "vllm", "VolcEngine", "Voyage AI", "xAI", "Xiaomi", "Xinference", "XunFei", "ZHIPU-AI"}
+	providers := []string{"302.AI", "Tongyi-Qianwen", "Anthropic", "Astraflow", "Avian", "Azure-OpenAI", "Baichuan", "BaiduYiyan", "Bedrock", "Cohere", "CometAPI", "DeepInfra", "DeepSeek", "Fish Audio", "FuturMix", "GiteeAI", "GPUStack", "Groq", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Jina", "LM-Studio", "LocalAI", "LongCat", "MinerU", "mineru_local", "MiniMax", "Mistral", "ModelScope", "Moonshot", "n1n", "NovitaAI", "NVIDIA", "Ollama", "OpenAI", "OpenRouter", "OrcaRouter", "PaddleOCR", "PaddleOCR_Local", "Perplexity", "PPIO", "Qiniu", "Replicate", "SiliconFlow", "StepFun", "TogetherAI", "TokenHub", "TokenPony", "Upstage", "VLLM", "VolcEngine", "Voyage AI", "xAI", "Xiaomi", "Xinference", "XunFei Spark", "ZHIPU-AI"}
 	for _, provider := range providers {
 		t.Run(provider, func(t *testing.T) {
 			create := func() ModelDriver {

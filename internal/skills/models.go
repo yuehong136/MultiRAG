@@ -131,7 +131,7 @@ func driverSupports(provider, typ string) bool {
 		return typ == "rerank"
 	case "openai", "siliconflow":
 		return typ == "embedding"
-	case "zhipu-ai", "gitee":
+	case "zhipu-ai", "giteeai":
 		return typ == "embedding"
 	}
 	return false

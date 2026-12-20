@@ -269,7 +269,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 		{name: "LongCat", chat: "LongCat-Flash-Chat"},
 		{name: "xAI", chat: "grok-4"},
 		{name: "VolcEngine", chat: "doubao-seed-2-0-pro-260215", embed: "doubao-embedding-vision-250615"},
-		{name: "Gitee", chat: "qwen3-8b", embed: "BAAI/bge-m3", rerank: "BAAI/bge-reranker-v2-m3"},
+		{name: "GiteeAI", chat: "qwen3-8b", embed: "BAAI/bge-m3", rerank: "BAAI/bge-reranker-v2-m3"},
 		{name: "Replicate", rerank: "yxzwayne/bge-reranker-v2-m3:7f7c6e9d18336e2cbf07d88e9362d881d2fe4d6a9854ec1260f115cabc106a8c"},
 		{name: "MinerU", parse: "vlm"}, {name: "mineru_local", parse: "pipeline"},
 		{name: "PaddleOCR", ocr: "PP-OCRv5"}, {name: "PaddleOCR_Local", ocr: "PaddleOCR-VL"},

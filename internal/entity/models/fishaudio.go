@@ -14,11 +14,11 @@ type FishAudioModel struct {
 }
 
 func NewFishAudioModel(baseURL map[string]string, suffix URLSuffix) *FishAudioModel {
-	driver := newOpenAIChatDriver(baseURL, suffix, "fishaudio", nil)
+	driver := newOpenAIChatDriver(baseURL, suffix, "Fish Audio", nil)
 	return &FishAudioModel{DummyModel: driver.DummyModel, driver: driver}
 }
 
-func (f *FishAudioModel) Name() string { return "fishaudio" }
+func (f *FishAudioModel) Name() string { return "Fish Audio" }
 
 func (f *FishAudioModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)

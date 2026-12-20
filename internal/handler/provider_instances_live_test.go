@@ -192,7 +192,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if result["code"] == float64(0) {
 			t.Fatal("cross-tenant model creation allowed")
 		}
-		_, result = request("POST", path, "owner", map[string]interface{}{"provider_name": "Gitee", "model_name": "mismatch", "model_type": "chat", "max_tokens": 1024})
+		_, result = request("POST", path, "owner", map[string]interface{}{"provider_name": "GiteeAI", "model_name": "mismatch", "model_type": "chat", "max_tokens": 1024})
 		if result["code"] != float64(common.CodeBadRequest) {
 			t.Fatalf("route mismatch %v", result)
 		}

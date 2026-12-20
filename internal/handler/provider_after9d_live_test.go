@@ -80,6 +80,9 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 		if err := dao.DB.Create(&entity.User{ID: id, Email: email, Nickname: id, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
+		if err := dao.DB.Create(&entity.Tenant{ID: id + "-tenant", Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
 		if err := dao.DB.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id + "-tenant", Role: "owner", InvitedBy: id, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -140,13 +143,13 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 		dimension             int
 	}
 	providers := []providerCase{
-		{"Novita", "deepseek/deepseek-v4-pro", "baai/bge-m3", true, 2},
+		{"NovitaAI", "deepseek/deepseek-v4-pro", "baai/bge-m3", true, 2},
 		{"Jina", "jina-vlm", "", false, 2},
 		{"Anthropic", "claude-sonnet-4-5-20250929", "", false, 2},
 		{"CometAPI", "gpt-4o", "text-embedding-3-small", true, 2},
-		{"SiliconFlow", "qwen/qwen3-8b", "Qwen/Qwen3-Embedding-0.6B", true, 2},
+		{"SILICONFLOW", "qwen/qwen3-8b", "Qwen/Qwen3-Embedding-0.6B", true, 2},
 		{"DeepInfra", "deepseek-ai/DeepSeek-V3.2", "Qwen/Qwen3-Embedding-4B", true, 32},
-		{"XunFei", "spark-x", "", true, 2},
+		{"XunFei Spark", "spark-x", "", true, 2},
 	}
 	for _, provider := range providers {
 		if code, err := svc.AddModelProvider(provider.name, "a-owner"); err != nil || code != common.CodeSuccess {
@@ -243,7 +246,7 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 				definition := dao.GetModelProviderManager().FindProvider(provider.name)
 				expectedPath, expectedName := "/instance/"+definition.URLSuffix.Chat, provider.chat
-				if provider.name == "XunFei" && body["model"] == "lite" {
+				if provider.name == "XunFei Spark" && body["model"] == "lite" {
 					expectedPath, expectedName = "/instance/v1/chat/completions", "lite"
 				}
 				if r.URL.Path != expectedPath || body["model"] != expectedName {
@@ -292,7 +295,7 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 	snapshot := func() string {
 		t.Helper()
 		var result string
-		for _, table := range []string{"tenant_model_provider", "tenant_model_instance", "tenant_model", "t_ai_user_tenants", "t_ai_users"} {
+		for _, table := range []string{"tenant_model_provider", "tenant_model_instance", "tenant_model", "t_ai_user_tenants", "t_ai_tenants", "t_ai_users"} {
 			var value string
 			if err := readback.QueryRow("SELECT md5(COALESCE(jsonb_agg(to_jsonb(t) ORDER BY id)::text,'')) FROM " + table + " t").Scan(&value); err != nil {
 				t.Fatal("independent SQL snapshot", err)
@@ -373,7 +376,7 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 					}
 				}
 				runCLI("a-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, provider.name, instance), true, provider.chat)
-				if provider.name == "DeepInfra" || provider.name == "XunFei" {
+				if provider.name == "DeepInfra" || provider.name == "XunFei Spark" {
 					runCLI("a-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, provider.name), true, "")
 				}
 				if provider.name == "DeepInfra" {

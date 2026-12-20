@@ -31,6 +31,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -727,13 +728,71 @@ func (s *PipelineExecutor) defaultLoadDSL(ctx context.Context, dataflowID string
 	return string(raw), correctedID, nil
 }
 
+type tokenizerEmbedder struct{ model *models.EmbeddingModel }
+
+func (e tokenizerEmbedder) MaxTokens() int { return e.model.MaxTokens }
+func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]componentpkg.EmbeddingResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	bound := *e.model
+	config := *bound.APIConfig
+	config.Context = ctx
+	bound.APIConfig = &config
+	data, err := bound.Embed(texts)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil || len(data) != len(texts) {
+		return nil, errors.New("dataset embedding failed")
+	}
+	out := make([]componentpkg.EmbeddingResult, len(data))
+	for i, item := range data {
+		count := item.TokenCount
+		// Local TEI has no usage field. Match the fallback for non-tokenizer terminals.
+		if count == 0 {
+			count = tokenizer.NumTokensFromString(texts[i])
+		}
+		out[i] = componentpkg.EmbeddingResult{Vector: item.Embedding, TokenCount: count}
+	}
+	return out, nil
+}
+
+func (s *PipelineExecutor) taskScopedComponentFactory() runtime.ComponentFactory {
+	return func(name string, params map[string]any) (runtime.Component, error) {
+		if strings.EqualFold(name, componentpkg.ComponentNameTokenizer) {
+			return componentpkg.NewTokenizerComponentWithBatchSize(params, func(ctx context.Context, kb *entity.Knowledgebase) (componentpkg.Embedder, error) {
+				if kb == nil && s.taskCtx.IngestionTask == nil {
+					kb = &s.taskCtx.KB
+				}
+				if kb == nil || kb.ID != s.KB().ID || kb.TenantID != s.Tenant().ID || kb.EmbdID == "" && kb.TenantEmbdID == nil {
+					return nil, errors.New("task dataset embedding unavailable")
+				}
+				model, err := service.IngestionEmbeddingModel(ctx, kb)
+				if err != nil {
+					return nil, err
+				}
+				if model.APIConfig == nil {
+					return nil, errors.New("missing embedding configuration")
+				}
+				return tokenizerEmbedder{model}, nil
+			}, s.embeddingBatchSize)
+		}
+		factory, domain, _, ok := runtime.DefaultRegistry.Lookup(name)
+		if !ok || domain != runtime.CategoryIngestion && domain != runtime.CategoryShared {
+			return nil, fmt.Errorf("invalid ingestion component %q", name)
+		}
+		return factory(name, params)
+	}
+}
+
 func (s *PipelineExecutor) defaultRunPipeline(ctx context.Context, dsl string) (map[string]any, string, error) {
 	if s == nil || s.taskCtx == nil {
 		return nil, dsl, fmt.Errorf("dataflow service: nil task context")
 	}
 
 	if t := s.taskCtx.IngestionTask; t != nil {
-		ctx = componentpkg.WithTaskDocument(ctx, t.UserID, t.DatasetID, t.DocumentID, service.ResolveIngestionModel, service.EmbedIngestionChunks)
+		ctx = componentpkg.WithTaskDocument(ctx, t.UserID, t.DatasetID, t.DocumentID, service.ResolveIngestionModel)
 		ctx = componentpkg.WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
 	}
 	// Use doc ID as pipeline ID if available, otherwise a placeholder
@@ -753,7 +812,8 @@ func (s *PipelineExecutor) defaultRunPipeline(ctx context.Context, dsl string) (
 		inputs["file"] = s.taskCtx.File
 	}
 	inputs["tenant_id"] = s.taskCtx.Tenant.ID
-	inputs["model_id"] = s.taskCtx.KB.EmbdID
+	inputs["kb_id"] = s.taskCtx.KB.ID
+	pipe.WithComponentFactory(s.taskScopedComponentFactory())
 
 	output, err := pipe.Run(ctx, inputs)
 	if err != nil {

@@ -152,6 +152,13 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 		t.Fatalf("registration failed: %v", code)
 	}
 	id := readDefaults(email, tts, ocr)
+	// A role belongs to the tenant membership. A fresh registration must not
+	// require or recreate an obsolete global role on the user table.
+	var membershipRole string
+	var globalRole bool
+	if err := query("SELECT role, EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='t_ai_users' AND column_name='role_id') FROM t_ai_user_tenants WHERE tenant_id=$1 AND user_id=$1", id).Scan(&membershipRole, &globalRole); err != nil || globalRole || membershipRole != "owner" {
+		t.Fatalf("registration role = %q, global column = %v, error = %v", membershipRole, globalRole, err)
+	}
 	var mask int
 	if err := query("SELECT m.model_type FROM t_ai_tenants t JOIN tenant_model m ON t.tenant_ocr_id=m.id WHERE t.id=$1 AND t.tenant_tts_id IS NULL", id).Scan(&mask); err != nil || !entity.ModelType(mask).Has(entity.ModelTypeOCR) {
 		t.Fatal("OCR registration and catalog-only TTS defaults", mask, err)

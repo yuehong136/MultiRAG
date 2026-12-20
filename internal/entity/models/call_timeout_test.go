@@ -113,7 +113,7 @@ type timeoutTestBody struct {
 func (b *timeoutTestBody) Close() error { defer b.cancel(); return b.ReadCloser.Close() }
 
 func TestCallTimeoutChatHTTP(t *testing.T) {
-	for _, provider := range []string{"MiniMax", "Aliyun", "DeepSeek", "Gitee", "SiliconFlow", "ZHIPU-AI", "vllm", "VolcEngine", "LM-Studio", "Moonshot", "xAI", "Groq"} {
+	for _, provider := range []string{"MiniMax", "Tongyi-Qianwen", "DeepSeek", "GiteeAI", "SiliconFlow", "ZHIPU-AI", "vllm", "VolcEngine", "LM-Studio", "Moonshot", "xAI", "Groq"} {
 		t.Run(provider, func(t *testing.T) {
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]any
@@ -283,7 +283,7 @@ func TestCallTimeoutMediaBudgets(t *testing.T) {
 		provider   string
 		operations []string
 	}{
-		{"MiniMax", []string{"tts", "tts-stream"}}, {"FishAudio", []string{"tts", "tts-stream", "asr"}},
+		{"MiniMax", []string{"tts", "tts-stream"}}, {"Fish Audio", []string{"tts", "tts-stream", "asr"}},
 		{"SiliconFlow", []string{"tts", "tts-stream", "asr"}}, {"OpenAI", []string{"tts", "tts-stream", "asr"}},
 		{"Groq", []string{"tts", "asr"}}, {"TogetherAI", []string{"tts", "tts-stream", "asr"}},
 		{"StepFun", []string{"tts", "tts-stream"}}, {"Xinference", []string{"tts", "asr"}},

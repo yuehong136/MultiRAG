@@ -173,7 +173,7 @@ func TestAgent_ToolConfigurationPassesToRunner(t *testing.T) {
 		"user_prompt": "x",
 		"tools": []any{
 			"akshare", "arxiv", "crawler", "deepl", "duckduckgo", "email", "github", "google", "google_scholar", "pubmed",
-			"qweather", "searxng", "tavily", "tushare", "wikipedia", "yahoo_finance", "execute_sql",
+			"qweather", "searxng", "tavily", "tavily_extract", "tushare", "wikipedia", "yahoo_finance", "execute_sql",
 		},
 		"tool_params": map[string]any{
 			"execute_sql": map[string]any{
@@ -190,8 +190,8 @@ func TestAgent_ToolConfigurationPassesToRunner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if len(captured.Tools) != 17 {
-		t.Fatalf("captured.Tools len = %d, want 17", len(captured.Tools))
+	if len(captured.Tools) != 18 {
+		t.Fatalf("captured.Tools len = %d, want 18", len(captured.Tools))
 	}
 	if captured.ToolParams == nil || captured.ToolParams["execute_sql"] == nil {
 		t.Fatalf("captured.ToolParams missing execute_sql: %#v", captured.ToolParams)
@@ -225,7 +225,7 @@ func TestAgent_CanCreateReactAgentWithSupportedTools(t *testing.T) {
 	p := AgentParam{
 		Tools: []string{
 			"akshare", "arxiv", "crawler", "deepl", "duckduckgo", "email", "github", "google", "google_scholar", "pubmed",
-			"qweather", "searxng", "tavily", "tushare", "wikipedia", "yahoo_finance", "execute_sql",
+			"qweather", "searxng", "tavily", "tavily_extract", "tushare", "wikipedia", "yahoo_finance", "execute_sql",
 		},
 		ToolParams: map[string]map[string]any{
 			"execute_sql": {

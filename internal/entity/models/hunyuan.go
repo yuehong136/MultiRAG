@@ -6,7 +6,7 @@ import "time"
 type HunyuanModel struct{ *openAIChatDriver }
 
 func NewHunyuanModel(urls map[string]string, suffix URLSuffix) *HunyuanModel {
-	d := newGatewayChatDriver(urls, suffix, "hunyuan")
+	d := newGatewayChatDriver(urls, suffix, "Tencent Hunyuan")
 	d.buildBody = validatedHostedChatBody
 	d.streamIdleTimeout = 60 * time.Second
 	d.httpClient.CheckRedirect = rejectModelRedirect

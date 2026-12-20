@@ -13,7 +13,7 @@ func NewModelScopeModel(urls map[string]string, suffix URLSuffix) *ModelScopeMod
 	for region, base := range urls {
 		normalized[region] = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(base), "/"), "/v1")
 	}
-	d := newGatewayChatDriver(normalized, suffix, "modelscope")
+	d := newGatewayChatDriver(normalized, suffix, "ModelScope")
 	d.buildBody = validatedHostedChatBody
 	d.optionalAPIKey = true
 	d.thinkingAlias = true

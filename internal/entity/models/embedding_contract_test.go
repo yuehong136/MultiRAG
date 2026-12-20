@@ -54,7 +54,7 @@ func TestBoundEmbedValidatesBatchAndForwardsConfig(t *testing.T) {
 }
 
 func TestEmbeddingProvidersUseCanonicalEmbed(t *testing.T) {
-	for _, provider := range []string{"Aliyun", "OpenAI", "OpenAI-API-Compatible", "DeepSeek", "Moonshot", "Gitee", "SiliconFlow", "ZHIPU-AI"} {
+	for _, provider := range []string{"Tongyi-Qianwen", "OpenAI", "OpenAI-API-Compatible", "DeepSeek", "Moonshot", "GiteeAI", "SiliconFlow", "ZHIPU-AI"} {
 		t.Run(provider, func(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,7 +102,7 @@ func TestEmbeddingProvidersUseCanonicalEmbed(t *testing.T) {
 			}
 		})
 	}
-	for _, provider := range []string{"Google", "MiniMax", "xAI", "unknown"} {
+	for _, provider := range []string{"Gemini", "MiniMax", "xAI", "unknown"} {
 		t.Run(provider, func(t *testing.T) {
 			driver, err := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": "https://example.invalid"}, URLSuffix{})
 			if err != nil {

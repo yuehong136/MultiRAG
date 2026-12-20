@@ -78,6 +78,9 @@ func TestAfter440ProvidersHTTPCLIAndSQL(t *testing.T) {
 		if err := dao.DB.Create(&entity.User{ID: id, Email: email, Nickname: id, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
+		if err := dao.DB.Create(&entity.Tenant{ID: id + "-tenant", Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
 		if err := dao.DB.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id + "-tenant", Role: "owner", InvitedBy: id, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +147,7 @@ func TestAfter440ProvidersHTTPCLIAndSQL(t *testing.T) {
 		{"Mistral", "magistral-medium-latest", "", 0},
 		{"Upstage", "solar-pro3", "", 0},
 		{"Xinference", "local-chat", "", 0},
-		{"Novita", "deepseek/deepseek-v4-pro", "", 0},
+		{"NovitaAI", "deepseek/deepseek-v4-pro", "", 0},
 		{"Moonshot", "kimi-k2.6", "", 0},
 	}
 	for _, p := range providers {
@@ -226,7 +229,7 @@ func TestAfter440ProvidersHTTPCLIAndSQL(t *testing.T) {
 					return
 				}
 				if p.name == "Replicate" {
-					if r.URL.Path != "/instance/v1/predictions" || body["version"] != p.embedding {
+					if r.URL.Path != "/instance/v1/predictions" || body["version"] != strings.SplitN(p.embedding, ":", 2)[1] {
 						t.Error("prediction wiring lost", r.URL.Path, body)
 					}
 					input := body["input"].(map[string]any)
@@ -320,7 +323,7 @@ func TestAfter440ProvidersHTTPCLIAndSQL(t *testing.T) {
 	snapshot := func() string {
 		t.Helper()
 		result := ""
-		for _, table := range []string{"tenant_model_provider", "tenant_model_instance", "tenant_model", "t_ai_user_tenants", "t_ai_users"} {
+		for _, table := range []string{"tenant_model_provider", "tenant_model_instance", "tenant_model", "t_ai_user_tenants", "t_ai_tenants", "t_ai_users"} {
 			var hash string
 			if err := readback.QueryRow("SELECT md5(COALESCE(jsonb_agg(to_jsonb(t) ORDER BY id)::text,'')) FROM " + table + " t").Scan(&hash); err != nil {
 				t.Fatal(err)
@@ -391,7 +394,7 @@ func TestAfter440ProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 				runCLI(t, "d-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, "")
 				runCLI(t, "d-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, p.name), true, "")
-				if p.name == "Novita" || p.name == "Moonshot" {
+				if p.name == "NovitaAI" || p.name == "Moonshot" {
 					output := runCLI(t, "d-owner", fmt.Sprintf(`SHOW PROVIDER %q INSTANCE %q BALANCE;`, p.name, instance), true, "")
 					want := "1.2345"
 					if p.name == "Moonshot" {

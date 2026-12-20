@@ -17,7 +17,7 @@ func NewXinferenceModel(urls map[string]string, suffix URLSuffix) *XinferenceMod
 	return &XinferenceModel{NewLocalAIModel(base, suffix)}
 }
 
-func (x *XinferenceModel) Name() string { return "xinference" }
+func (x *XinferenceModel) Name() string { return "Xinference" }
 
 func xinferenceChatConfig(config *ChatConfig) *ChatConfig {
 	if config == nil {

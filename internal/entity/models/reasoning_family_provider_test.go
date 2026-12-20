@@ -9,7 +9,7 @@ import (
 )
 
 func TestReasoningFamilyProviderConsumers(t *testing.T) {
-	for _, provider := range []string{"Gitee", "SiliconFlow"} {
+	for _, provider := range []string{"GiteeAI", "SiliconFlow"} {
 		for _, tt := range []struct {
 			name       string
 			model      string
@@ -76,7 +76,7 @@ func TestReasoningFamilyProviderConsumers(t *testing.T) {
 }
 
 func TestReasoningFamilyProvidersStreamThinkingFalse(t *testing.T) {
-	for _, provider := range []string{"Gitee", "SiliconFlow"} {
+	for _, provider := range []string{"GiteeAI", "SiliconFlow"} {
 		t.Run(provider, func(t *testing.T) {
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]any

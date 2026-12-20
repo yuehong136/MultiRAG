@@ -105,7 +105,7 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", nil, nil)
+	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", nil)
 	ctx = WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
 	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
 	invoke := func(id string) (map[string]any, error) {

@@ -31,14 +31,15 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls int
-	embed := func(_ context.Context, kb *entity.Knowledgebase, texts []string) ([][]float64, error) {
+	stub := newStubEmbedder(3)
+	embed := func(_ context.Context, kb *entity.Knowledgebase) (Embedder, error) {
 		calls++
-		if kb.TenantID != "tenant" || kb.EmbdID != "dataset-model" || len(texts) != 1 || texts[0] != "authorized text" {
-			t.Fatalf("wrong model or text: %s %s %v", kb.TenantID, kb.EmbdID, texts)
+		if kb.TenantID != "tenant" || kb.EmbdID != "dataset-model" {
+			t.Fatalf("wrong model: %s %s", kb.TenantID, kb.EmbdID)
 		}
-		return [][]float64{{1, 2, 3}}, nil
+		return stub, nil
 	}
-	run := func(user string) context.Context { return WithTaskDocument(t.Context(), user, "kb", "doc", nil, embed) }
+	run := func(user string) context.Context { return WithTaskDocument(t.Context(), user, "kb", "doc", nil) }
 	input := map[string]any{"doc_id": "doc"}
 	for _, bad := range []map[string]any{{"doc_id": "other"}, {"doc_id": "doc", "bucket": "kb", "path": location}, {"doc_id": "doc", "binary": "spoofed"}} {
 		if _, err := readParserBinary(run("reader"), bad); err == nil {
@@ -55,13 +56,13 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 	if err != nil || string(body) != "authorized text" {
 		t.Fatal(string(body), err)
 	}
-	tok, err := NewTokenizerComponent(map[string]any{"search_method": []any{"embedding"}})
+	tok, err := NewTokenizerComponentWithResolver(map[string]any{"search_method": []any{"embedding"}}, embed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := map[string]any{"tenant_id": "spoof", "model_id": "spoof", "output_format": "chunks", "chunks": []map[string]any{{"text": string(body)}}}
 	out, err := tok.Invoke(ctx, args)
-	if err != nil || calls != 1 {
+	if err != nil || calls != 1 || len(stub.callInputs) != 1 || len(stub.callInputs[0]) != 1 || stub.callInputs[0][0] != "authorized text" {
 		t.Fatal(calls, out, err)
 	}
 	if out["chunks"].([]map[string]any)[0]["q_3_vec"] == nil {

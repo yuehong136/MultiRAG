@@ -11,7 +11,7 @@ import (
 
 func TestProviderModelClassPrecedence(t *testing.T) {
 	directory := t.TempDir()
-	config := `{"name":"Gitee","class":"gpt","url":{"default":"https://example.invalid"},"models":[{"name":"mixed","class":"Qwen3","model_types":["chat"]},{"name":"default","model_types":["embedding"]}]}`
+	config := `{"name":"GiteeAI","class":"gpt","url":{"default":"https://example.invalid"},"models":[{"name":"mixed","class":"Qwen3","model_types":["chat"]},{"name":"default","model_types":["embedding"]}]}`
 	if err := os.WriteFile(filepath.Join(directory, "provider.json"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +20,7 @@ func TestProviderModelClassPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{"mixed": "qwen3", "default": "gpt"} {
-		model, err := manager.GetModelByName("Gitee", name)
+		model, err := manager.GetModelByName("GiteeAI", name)
 		if err != nil || model.Class == nil || *model.Class != want {
 			t.Fatalf("%s class = %v, %v; want %s", name, model, err, want)
 		}
@@ -40,10 +40,10 @@ func TestConfiguredModelClassesKeepCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, test := range []struct{ provider, model, class string }{
-		{"Aliyun", "qwen-flash", "qwen"},
+		{"Tongyi-Qianwen", "qwen-flash", "qwen"},
 		{"DeepSeek", "deepseek-v4-pro", "deepseek"},
-		{"Gitee", "qwen3-8b", "qwen3"},
-		{"Google", "gemini-2.5-flash", "gemini"},
+		{"GiteeAI", "qwen3-8b", "qwen3"},
+		{"Gemini", "gemini-2.5-flash", "gemini"},
 		{"MiniMax", "minimax-m2.7", "minimax"},
 		{"Moonshot", "kimi-k2.6", "kimi"},
 		{"OpenAI", "gpt-5.4-mini", "gpt"},
@@ -62,7 +62,7 @@ func TestConfiguredModelClassesKeepCapabilities(t *testing.T) {
 			}
 		})
 	}
-	if provider := manager.FindProvider("Google"); provider.Class != "gemini" {
+	if provider := manager.FindProvider("Gemini"); provider.Class != "gemini" {
 		t.Fatalf("Google provider class = %q", provider.Class)
 	}
 	files, err := filepath.Glob(filepath.Join(directory, "*.json"))

@@ -13,7 +13,7 @@ func NewJieKouAIModel(urls map[string]string, suffix URLSuffix) *JieKouAIModel {
 	suffix.Models = strings.Trim(strings.TrimSpace(suffix.Models), "/")
 	suffix.Embedding = strings.Trim(strings.TrimSpace(suffix.Embedding), "/")
 	suffix.Rerank = strings.Trim(strings.TrimSpace(suffix.Rerank), "/")
-	driver := newOpenAIChatDriver(urls, suffix, "jiekouai", jieKouAIChatBody)
+	driver := newOpenAIChatDriver(urls, suffix, "Jiekou.AI", jieKouAIChatBody)
 	driver.accept = "application/json"
 	driver.strictStream, driver.terminalWithoutDelta = true, true
 	driver.streamIdleTimeout = 60 * time.Second

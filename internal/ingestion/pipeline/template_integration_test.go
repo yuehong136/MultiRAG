@@ -33,7 +33,8 @@ import (
 	"testing"
 	"time"
 
-	_ "multirag/internal/ingestion/component"
+	"multirag/internal/agent/runtime"
+	"multirag/internal/entity"
 	componentpkg "multirag/internal/ingestion/component"
 	_ "multirag/internal/ingestion/component/chunker"
 	"multirag/internal/storage"
@@ -42,10 +43,15 @@ import (
 
 type fixedEmbedder struct{}
 
-func (fixedEmbedder) Encode(texts []string) ([][]float64, error) {
-	out := make([][]float64, 0, len(texts))
+func (fixedEmbedder) MaxTokens() int { return 0 }
+
+func (fixedEmbedder) Encode(_ context.Context, texts []string) ([]componentpkg.EmbeddingResult, error) {
+	out := make([]componentpkg.EmbeddingResult, 0, len(texts))
 	for _, text := range texts {
-		out = append(out, []float64{float64(len(text)), 1, 2, 3})
+		out = append(out, componentpkg.EmbeddingResult{
+			Vector:     []float64{float64(len(text)), 1, 2, 3},
+			TokenCount: len(text),
+		})
 	}
 	return out, nil
 }
@@ -76,6 +82,7 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
+	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
 	})
@@ -110,7 +117,7 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 		if len(vec) != 4 || vec[0] != float64(len(wantText)) {
 			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, float64(len(wantText)))
 		}
-		totalTokens += tokenizer.NumTokensFromString(wantText)
+		totalTokens += len(strings.TrimSpace(wantText))
 	}
 	if got := payload["embedding_token_consumption"]; got != totalTokens {
 		t.Fatalf("embedding_token_consumption = %v, want %d", got, totalTokens)
@@ -165,6 +172,7 @@ func TestPipelineRun_TemplateOne_RealComponents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
+	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
 	})
@@ -251,6 +259,7 @@ func TestPipelineRun_TemplateManual_RealComponents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
+	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
 	})
@@ -284,7 +293,7 @@ func TestPipelineRun_TemplateManual_RealComponents(t *testing.T) {
 		if len(vec) != 4 || vec[0] != float64(len(wantEmbedText)) {
 			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, float64(len(wantEmbedText)))
 		}
-		totalTokens += tokenizer.NumTokensFromString(wantText)
+		totalTokens += len(strings.TrimSpace(wantText))
 	}
 	if got := payload["embedding_token_consumption"]; got != totalTokens {
 		t.Fatalf("embedding_token_consumption = %v, want %d", got, totalTokens)
@@ -346,6 +355,7 @@ func TestPipelineRun_TemplateLaws_RealComponents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
+	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
 	})
@@ -378,7 +388,7 @@ func TestPipelineRun_TemplateLaws_RealComponents(t *testing.T) {
 		if len(vec) != 4 || vec[0] != float64(len(wantEmbedText)) {
 			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, float64(len(wantEmbedText)))
 		}
-		totalTokens += tokenizer.NumTokensFromString(wantText)
+		totalTokens += len(strings.TrimSpace(wantText))
 	}
 	if got := payload["embedding_token_consumption"]; got != totalTokens {
 		t.Fatalf("embedding_token_consumption = %v, want %d", got, totalTokens)
@@ -426,6 +436,7 @@ func TestPipelineRun_TemplatePaper_RealComponents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
+	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
 	})
@@ -456,7 +467,7 @@ func TestPipelineRun_TemplatePaper_RealComponents(t *testing.T) {
 		if len(vec) != 4 || vec[0] != float64(len(wantEmbedText)) {
 			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, float64(len(wantEmbedText)))
 		}
-		totalTokens += tokenizer.NumTokensFromString(wantText)
+		totalTokens += len(strings.TrimSpace(wantText))
 	}
 	if got := payload["embedding_token_consumption"]; got != totalTokens {
 		t.Fatalf("embedding_token_consumption = %v, want %d", got, totalTokens)
@@ -504,6 +515,7 @@ func TestPipelineRun_TemplateBook_RealComponents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
+	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
 	})
@@ -539,7 +551,7 @@ func TestPipelineRun_TemplateBook_RealComponents(t *testing.T) {
 		if len(vec) != 4 || vec[0] != float64(len(wantEmbedText)) {
 			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, float64(len(wantEmbedText)))
 		}
-		totalTokens += tokenizer.NumTokensFromString(wantText)
+		totalTokens += len(strings.TrimSpace(wantText))
 	}
 	if got := payload["embedding_token_consumption"]; got != totalTokens {
 		t.Fatalf("embedding_token_consumption = %v, want %d", got, totalTokens)
@@ -650,6 +662,7 @@ func exerciseResumeTemplate(t *testing.T, apiKey, baseURL, model string) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
+	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
 		"llm_id": model + "@openai",
@@ -721,6 +734,7 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewPipelineFromDSL: %v", err)
 			}
+			attachFixedEmbedderFactory(t, pipe)
 			out, err := pipe.Run(context.Background(), map[string]any{
 				"doc_id": docID,
 			})
@@ -755,10 +769,6 @@ func withRealTemplateDeps(t *testing.T) storage.Storage {
 	mem := storage.NewMemoryStorage()
 	storage.GetStorageFactory().SetStorage(mem)
 	t.Cleanup(func() { storage.GetStorageFactory().SetStorage(origStorage) })
-
-	origEncode := componentpkg.EncodeFunc
-	componentpkg.EncodeFunc = func(_, _ string) componentpkg.Embedder { return fixedEmbedder{} }
-	t.Cleanup(func() { componentpkg.EncodeFunc = origEncode })
 
 	refs := map[string]componentpkg.DocumentStorageRef{}
 	componentpkg.ResolveDocumentStorageOverride = func(docID string) (*componentpkg.DocumentStorageRef, error) {
@@ -877,7 +887,7 @@ func assertTokenizerTerminalChunk(t *testing.T, payload map[string]any, wantMerg
 	if got := vec[0]; got != float64(len(wantMergedText)) {
 		t.Fatalf("chunks[0].q_4_vec[0] = %v, want %v", got, float64(len(wantMergedText)))
 	}
-	wantTokens := tokenizer.NumTokensFromString(wantMergedText)
+	wantTokens := len(wantMergedText)
 	if got := payload["embedding_token_consumption"]; got != wantTokens {
 		t.Fatalf("embedding_token_consumption = %v, want %d", got, wantTokens)
 	}
@@ -1034,4 +1044,20 @@ func TestTemplateFixtures_AreWrappedTemplates(t *testing.T) {
 	if _, ok := tpl["dsl"].(map[string]any); !ok {
 		t.Fatalf("fixture dsl = %T, want map[string]any", tpl["dsl"])
 	}
+}
+
+func attachFixedEmbedderFactory(t *testing.T, pipe *Pipeline) {
+	t.Helper()
+	pipe.WithComponentFactory(func(name string, params map[string]any) (runtime.Component, error) {
+		if name == componentpkg.ComponentNameTokenizer {
+			return componentpkg.NewTokenizerComponentWithResolver(params, func(context.Context, *entity.Knowledgebase) (componentpkg.Embedder, error) {
+				return fixedEmbedder{}, nil
+			})
+		}
+		factory, _, _, ok := runtime.DefaultRegistry.Lookup(name)
+		if !ok {
+			return nil, fmt.Errorf("runtime: unknown component %q", name)
+		}
+		return factory(name, params)
+	})
 }

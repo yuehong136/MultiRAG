@@ -23,7 +23,7 @@ import (
 func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sql.DB) {
 	t.Helper()
 	catalog := dao.GetModelProviderManager()
-	gitee, err := catalog.GetModelByName("Gitee", "BAAI/bge-m3")
+	gitee, err := catalog.GetModelByName("GiteeAI", "BAAI/bge-m3")
 	if err != nil || !gitee.ModelTypeMap["embedding"] || gitee.MaxTokens != 8192 {
 		t.Fatal("Gitee embedding catalog missing", err)
 	}
@@ -57,7 +57,7 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 	if err := readback.QueryRow("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_tenant_model_instance_api_key_nonempty'").Scan(&indexDefinition); err != nil || !strings.Contains(indexDefinition, "WHERE") {
 		t.Fatal("conditional unique index missing", indexDefinition, err)
 	}
-	for _, provider := range []string{"Gitee", "vllm", "ollama", "LM-Studio", "OpenRouter"} {
+	for _, provider := range []string{"GiteeAI", "vllm", "ollama", "LM-Studio", "OpenRouter"} {
 		t.Run(provider, func(t *testing.T) {
 			providerID := "g-" + provider
 			if err := dao.DB.Create(&entity.TenantModelProvider{ID: providerID, ProviderName: provider, TenantID: "owner-tenant"}).Error; err != nil {
@@ -66,7 +66,7 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 			var calls atomic.Int32
 			for i := range 2 {
 				key := ""
-				if (provider == "Gitee" || provider == "OpenRouter") || i == 1 {
+				if (provider == "GiteeAI" || provider == "OpenRouter") || i == 1 {
 					key = fmt.Sprintf("g-%s-%d", provider, i)
 				}
 				path := "/instance/v1/embeddings"
@@ -111,7 +111,7 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 				if err := dao.DB.Create(&entity.TenantModelInstance{ID: id, ProviderID: providerID, InstanceName: strconv.Itoa(i), APIKey: key, Status: "active", Extra: string(extra)}).Error; err != nil {
 					t.Fatal(err)
 				}
-				if provider != "Gitee" {
+				if provider != "GiteeAI" {
 					if err := dao.DB.Create(&entity.TenantModel{ID: id, ProviderID: providerID, InstanceID: id, ModelName: "local-embed", ModelType: int(entity.ModelTypeFromString("embedding")), Status: "active", Extra: `{"max_tokens":8192,"model_types":["embedding"]}`}).Error; err != nil {
 						t.Fatal(err)
 					}
@@ -139,7 +139,7 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 			client.HTTPClient.Port = port
 			client.HTTPClient.APIKey = "owner"
 			model := "local-embed"
-			if provider == "Gitee" {
+			if provider == "GiteeAI" {
 				model = "BAAI/bge-m3"
 			}
 			for i := range 2 {
