@@ -212,7 +212,8 @@ def test_actual_web_provider_instances_and_foreign_denials(
         _private_file(files[2], json.dumps(keys), journal, owned_files)
         _private_file(descriptor_path, json.dumps(descriptor), journal, owned_files)
         result = _consumer(checkout, descriptor_path, "owner", evidence, journal)
-        assert len(provider_probe_http[1]) == 4
+        assert len(provider_probe_http[1]) == 5
+        assert sum(call["path"] == "/first/v1/chat/completions" for call in provider_probe_http[1]) == 3
         assert {call["path"] for call in provider_probe_http[1]} == {"/first/v1/chat/completions", "/second/v1/chat/completions"}
         assert {call["model"] for call in provider_probe_http[1]} == {descriptor["modelName"]}
         journal.event("actual-web-create-provider-probes", calls=provider_probe_http[1], verify_and_create_each_revalidated=True)
