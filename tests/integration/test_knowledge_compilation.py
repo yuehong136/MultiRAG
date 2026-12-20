@@ -111,6 +111,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                     "page_type_kwd": "concept",
                     "title_kwd": "Mars",
                     "slug_kwd": "concept/mars",
+                    "topic_kwd": "Solar System",
                     "content_with_weight": "Mars",
                     "q_2_vec": [1.0, 0.0],
                     "source_doc_ids": [document],
@@ -136,10 +137,14 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 db.commit()
             assert (await client.delete(f"{groups}/{group_id}")).json()["code"] != 0
             assert (await client.get(url)).json()["data"]["content_md_rendered"] == "Mars"
+            filtered = (await client.get(base + "/artifacts", params={"topic": " Solar System ", "page_type": "concept"})).json()["data"]
+            assert filtered["total"] == 1 and filtered["items"][0]["topic"] == "Solar System"
+            for params in ({"topic": "Solar"}, {"topic": "Solar System", "page_type": "entity"}):
+                assert (await client.get(base + "/artifacts", params=params)).json()["data"] == {"total": 0, "items": []}
             body = {"content_md": "New [[concept/earth]]", "title": "Update"}
             for _ in range(2):
                 response = (await client.put(url, json=body)).json()["data"]
-                assert response["outlinks"] == ["concept/earth"]
+                assert response["outlinks"] == ["concept/earth"] and response["topic"] == "Solar System"
             revisions = (await client.get(base + "/commits", params={"slug": "concept/mars"})).json()["data"]
             assert revisions["total"] == 2
             latest = (await client.get(base + "/commits/" + revisions["commits"][0]["id"])).json()["data"]
@@ -150,6 +155,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             assert list(readback[0]["q_2_vec"]) == [0.0, 1.0]
             current[0] = uuid4().hex
             assert (await client.get(base + "/commits")).status_code == 404
+            assert (await client.get(base + "/artifacts_topics")).status_code == 404
             assert (await client.delete(base + "/artifacts")).status_code == 404
             current[0] = tenant
             with Session(env["engine"]) as db:

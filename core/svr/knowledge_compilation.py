@@ -264,7 +264,8 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
     plan = await wiki.wiki_plan_from_reduction(*args, kb_name=name, kb_description=description)
     check_task(task)
     pages = await wiki.wiki_refine_from_plan(*args, example=first["config"].get("example"))
-    if not pages or {page["slug"] for page in pages} != {p["slug"] for p in plan.get("pages", []) if p.get("slug")}:
+    slugs = {page["slug"] for page in pages}
+    if not pages or len(slugs) != len(pages) or len(slugs) != len(plan.get("pages", [])) or slugs != {p.get("slug") for p in plan["pages"]}:
         raise ValueError("Incomplete artifact compilation")
     vectors = await encode(embedding, [p["title"] + " " + p.get("summary", "") for p in pages])
     store.delete({"compile_kwd": "artifact_page"}, store.kb_id, store.kb_id)
