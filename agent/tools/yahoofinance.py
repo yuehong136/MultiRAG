@@ -17,6 +17,7 @@ import logging
 import os
 import time
 from abc import ABC
+from typing import Any
 
 import pandas as pd
 import yfinance as yf
@@ -64,22 +65,23 @@ class YahooFinance(ToolBase, ABC):
     component_name = "YahooFinance"
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 60)))
-    def _invoke(self, **kwargs):
+    def _invoke(self, **kwargs: Any) -> str | None:
         if self.check_if_canceled("YahooFinance processing"):
             return None
 
-        if not kwargs.get("stock_code"):
-            self.set_output("report", "")
-            return ""
+        self.set_output("report", "")
+        stock_code = kwargs.get("stock_code")
+        if not isinstance(stock_code, str) or not stock_code.strip():
+            raise ValueError("stock_code is required")
 
-        last_e = ""
+        last_e: Exception | None = None
         for _ in range(self._param.max_retries + 1):
             if self.check_if_canceled("YahooFinance processing"):
                 return None
 
             yahoo_res = []
             try:
-                msft = yf.Ticker(kwargs["stock_code"])
+                msft = yf.Ticker(stock_code.strip())
                 if self.check_if_canceled("YahooFinance processing"):
                     return None
 
