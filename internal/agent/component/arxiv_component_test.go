@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
 )
 
@@ -116,9 +117,14 @@ func TestArXiv_InvokeSendsOnlyQueryAndFormatsPythonFields(t *testing.T) {
 		}),
 	}), 7, "relevance")}
 
-	out, err := component.Invoke(context.Background(), map[string]any{"query": "  retrieval augmented generation  "})
+	state := runtime.NewCanvasState("article", "turn")
+	out, err := component.Invoke(runtime.WithState(t.Context(), state), map[string]any{"query": "  retrieval augmented generation  "})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
+	}
+	chunks := state.GetRetrievalChunks()
+	if len(chunks) != 1 || chunks[0]["url"] != "http://arxiv.org/pdf/2501.12345v1" || state.GetRetrievalDocAggs()["Test Paper"]["url"] != chunks[0]["url"] {
+		t.Fatal("missing paper citation")
 	}
 	formalized, _ := out["formalized_content"].(string)
 	for _, want := range []string{"Test Paper", "http://arxiv.org/pdf/2501.12345v1", "Paper summary."} {

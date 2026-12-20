@@ -956,6 +956,10 @@ func (c *arxivComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	if !ok {
 		return nil, fmt.Errorf("canvas: ArXiv: invalid results list")
 	}
+	if state, _, stateErr := runtime.GetStateFromContext[*runtime.CanvasState](ctx); stateErr == nil && state != nil {
+		chunks, docs := buildWebSearchReferences(results, "summary", "pdf_url")
+		state.SetRetrievalReferences(chunks, docs)
+	}
 	return map[string]any{
 		"formalized_content": renderArxivResults(results),
 		"json":               results,

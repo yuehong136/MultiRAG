@@ -41,7 +41,7 @@ const (
 // model, while TopN is a canvas-side configuration value merged with defaults.
 type githubParams struct {
 	Query string `json:"query"`
-	TopN  int    `json:"top_n"`
+	TopN  int    `json:"-"`
 }
 
 // githubResponse keeps GitHub's raw repository objects intact. The Python
@@ -124,7 +124,7 @@ func buildGitHubURL(query string, topN int) string {
 
 // InvokableRun performs the GitHub repository search.
 func (g *GitHubTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.Option) (string, error) {
-	var p githubParams
+	p := g.defaults
 	if err := json.Unmarshal([]byte(argsJSON), &p); err != nil {
 		return githubErrJSON(fmt.Errorf("github: parse arguments: %w", err)),
 			fmt.Errorf("github: parse arguments: %w", err)
@@ -133,7 +133,10 @@ func (g *GitHubTool) InvokableRun(ctx context.Context, argsJSON string, _ ...too
 		return githubErrJSON(fmt.Errorf("query is required")),
 			fmt.Errorf("github: query is required")
 	}
-	p = mergeGitHubDefaults(g.defaults, p)
+	if p.TopN < 1 || p.TopN > maxGitHubTopN {
+		err := fmt.Errorf("github: invalid top_n")
+		return githubErrJSON(err), err
+	}
 
 	endpoint := buildGitHubURL(p.Query, p.TopN)
 	headers := map[string]string{
@@ -157,14 +160,14 @@ func (g *GitHubTool) InvokableRun(ctx context.Context, argsJSON string, _ ...too
 		return githubErrJSON(fmt.Errorf("github: decode response: %w", err)),
 			fmt.Errorf("github: decode response: %w", err)
 	}
-	return githubJSON(githubEnvelope{Results: raw.Items}), nil
-}
-
-func mergeGitHubDefaults(defaults, params githubParams) githubParams {
-	if params.TopN == 0 {
-		params.TopN = defaults.TopN
+	if raw.Items == nil {
+		err := fmt.Errorf("github: missing items list")
+		return githubErrJSON(err), err
 	}
-	return params
+	if len(raw.Items) > p.TopN {
+		raw.Items = raw.Items[:p.TopN]
+	}
+	return githubJSON(githubEnvelope{Results: raw.Items}), nil
 }
 
 func githubJSON(env githubEnvelope) string {

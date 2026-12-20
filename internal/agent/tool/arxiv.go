@@ -43,8 +43,8 @@ const defaultArxivSortBy = "submittedDate"
 // query to match Python's tool meta; top_n and sort_by come from node params.
 type arxivParams struct {
 	Query  string `json:"query"`
-	TopN   int    `json:"top_n"`
-	SortBy string `json:"sort_by"`
+	TopN   int    `json:"-"`
+	SortBy string `json:"-"`
 }
 
 // arxivResult is one entry in the model-facing result list.
@@ -222,12 +222,12 @@ func normalizeArxivWhitespace(s string) string {
 
 // InvokableRun performs the ArXiv search.
 func (a *ArxivTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.Option) (string, error) {
-	var p arxivParams
+	p := a.defaults
 	if err := json.Unmarshal([]byte(argsJSON), &p); err != nil {
 		return arxivErrJSON(fmt.Errorf("arxiv: parse arguments: %w", err)),
 			fmt.Errorf("arxiv: parse arguments: %w", err)
 	}
-	p = mergeArxivDefaults(a.defaults, p)
+
 	if strings.TrimSpace(p.Query) == "" {
 		return arxivErrJSON(fmt.Errorf("query is required")),
 			fmt.Errorf("arxiv: query is required")
@@ -263,17 +263,10 @@ func (a *ArxivTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 	if err != nil {
 		return arxivErrJSON(err), err
 	}
+	if len(results) > p.TopN {
+		results = results[:p.TopN]
+	}
 	return arxivJSON(arxivEnvelope{Results: results}), nil
-}
-
-func mergeArxivDefaults(defaults, p arxivParams) arxivParams {
-	if p.TopN == 0 {
-		p.TopN = defaults.TopN
-	}
-	if p.SortBy == "" {
-		p.SortBy = defaults.SortBy
-	}
-	return p
 }
 
 // ArxivSortBySupported reports whether sortBy is accepted by the ArXiv API.
