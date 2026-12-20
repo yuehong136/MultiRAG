@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import desc as sa_desc
 
 from agent.a2ui import validate_client_a2ui_messages
-from api.db import CanvasCategory, TenantPermission, UserTenantRole
+from api.db import TenantPermission, UserTenantRole
 from api.db.db_models import AgentExecutionOrigin, API4Conversation, CanvasTemplate, Tenant, User, UserCanvas, UserCanvasVersion, UserTenant, normalize_update_data
 from api.db.services.agent_execution_service import execution_context, principal_for_resource_tenant, restore_execution_snapshot, save_agent_session, snapshot_digest
 from api.db.services.api_service import API4ConversationService
@@ -102,7 +102,9 @@ class UserCanvasService(CommonService):
         super().__init__(UserCanvas)
 
     @classmethod
-    def get_list(cls, db: Session, tenant_id: str, page_number: int, items_per_page: int, orderby: str, desc: bool, id: str | None, title: str | None, canvas_category=CanvasCategory.Agent):
+    def get_list(
+        cls, db: Session, tenant_id: str, page_number: int, items_per_page: int, orderby: str, desc: bool, id: str | None, title: str | None, canvas_category: str | None = None
+    ) -> list[dict[str, Any]]:
         columns = list(cls.model.__table__.columns)
 
         base = select(*columns).select_from(cls.model).where(cls.model.user_id == tenant_id)
@@ -110,7 +112,8 @@ class UserCanvasService(CommonService):
             base = base.where(cls.model.id == id)
         if title:
             base = base.where(cls.model.title == title)
-        base = base.where(cls.model.canvas_category == canvas_category)
+        if canvas_category:
+            base = base.where(cls.model.canvas_category == canvas_category)
 
         order_col = getattr(cls.model, orderby)
         base = base.order_by(sa_desc(order_col) if desc else asc(order_col))

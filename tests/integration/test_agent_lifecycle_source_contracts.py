@@ -389,6 +389,18 @@ def test_canvas_type_filters_visible_rows_before_count_and_pagination(source_env
         assert all(not params["canvas_type"] or row["canvas_type"] == params["canvas_type"] for row in rows)
         return result["data"]["total"], [row["title"] for row in rows]
 
+    from api.db.services.canvas_service import UserCanvasService
+
+    # The unfiltered collection includes ingestion pipelines, but still applies
+    # the tenant and sharing predicates before counting or paging.
+    unfiltered = client.get("/api/v1/agents", params={"canvas_type": "Finance", "orderby": "title", "desc": "false"}).json()
+    assert unfiltered["retcode"] == 0 and unfiltered["data"]["total"] == 3
+    assert [row["title"] for row in unfiltered["data"]["canvas"]] == ["A", "B", "E"]
+    assert query(canvas_category="", page=3, page_size=1) == (3, ["E"])
+    with source_env["sessions"]() as db:
+        assert [row["title"] for row in UserCanvasService.get_list(db, owner, 1, 10, "title", False, None, None)] == ["A", "E", "F"]
+        assert [row["title"] for row in UserCanvasService.get_list(db, owner, 1, 10, "title", False, None, None, "dataflow_canvas")] == ["E"]
+
     assert query(page=2, page_size=1) == (2, ["B"])
     assert query(owner_ids=team, tags="Q4") == (1, ["B"])
     assert query(owner_ids=team, keywords="A") == (0, [])

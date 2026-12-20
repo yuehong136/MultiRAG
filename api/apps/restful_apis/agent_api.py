@@ -855,7 +855,9 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         await bind_canvas_task(db, canvas.task_id, tenant_id, req["id"])
         runtime_bound = True
         snapshot = json.loads(str(canvas))
-        version_title = await db.scalar(select(UserCanvasVersion.title).where(UserCanvasVersion.user_canvas_id == agent_id).order_by(UserCanvasVersion.create_time.desc()).limit(1))
+        version_title = await db.scalar(
+            select(UserCanvasVersion.title).where(UserCanvasVersion.user_canvas_id == agent_id).order_by(UserCanvasVersion.create_time.desc(), UserCanvasVersion.id.desc()).limit(1)
+        )
         user_message = {"role": "user", "content": query, "id": canvas.task_id, "files": files, "created_at": time.time()}
         conversation = await save_agent_session(
             db,

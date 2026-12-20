@@ -44,7 +44,7 @@ class UserCanvasVersionService(CommonService):
     @classmethod
     def list_by_canvas_id(cls, db: Session, user_canvas_id: str):
         """Return all versions for the specified canvas ordered by newest first."""
-        stmt = select(cls.model).where(cls.model.user_canvas_id == user_canvas_id).order_by(cls.model.create_time.desc())
+        stmt = select(cls.model).where(cls.model.user_canvas_id == user_canvas_id).order_by(cls.model.create_time.desc(), cls.model.id.desc())
         try:
             return db.execute(stmt).scalars().all()
         except Exception:
@@ -83,7 +83,7 @@ class UserCanvasVersionService(CommonService):
                 cls.model.user_canvas_id == user_canvas_id,
                 or_(cls.model.release == False, cls.model.release.is_(None)),
             )
-            .order_by(cls.model.create_time.desc())
+            .order_by(cls.model.create_time.desc(), cls.model.id.desc())
         )
         try:
             version_ids = db.execute(stmt).scalars().all()
@@ -105,7 +105,7 @@ class UserCanvasVersionService(CommonService):
         stmt = select(cls.model).where(cls.model.user_canvas_id == user_canvas_id)
         if only_released:
             stmt = stmt.where(cls.model.release.is_(True))
-        stmt = stmt.order_by(cls.model.create_time.desc())
+        stmt = stmt.order_by(cls.model.create_time.desc(), cls.model.id.desc())
         try:
             return db.execute(stmt).scalars().first()
         except Exception:
@@ -149,7 +149,7 @@ class UserCanvasVersionService(CommonService):
         """
         try:
             normalized_dsl = cls._normalize_dsl(dsl)
-            latest = db.scalar(select(cls.model).where(cls.model.user_canvas_id == user_canvas_id).order_by(cls.model.create_time.desc()))
+            latest = db.scalar(select(cls.model).where(cls.model.user_canvas_id == user_canvas_id).order_by(cls.model.create_time.desc(), cls.model.id.desc()))
             replace = latest is not None and cls._normalize_dsl(latest.dsl) == normalized_dsl and not (latest.release and not release)
             timestamp = cls.current_timestamp()
             now = cls.current_datetime()
@@ -157,6 +157,10 @@ class UserCanvasVersionService(CommonService):
                 version = latest
                 timestamp = max(timestamp, version.create_time or 0, version.update_time or 0)
                 version.dsl = normalized_dsl
+                # A repeated save can rename the draft without changing its DSL.
+                # Keep the original timestamp on retries of an identical save.
+                if title is not None and not version.release and (not version.title or version.title.rsplit("_", 1)[0] != title.rsplit("_", 1)[0]):
+                    version.title = title
                 if description is not None:
                     version.description = description
                 if release is not None:

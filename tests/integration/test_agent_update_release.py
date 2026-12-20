@@ -72,6 +72,27 @@ def test_agent_title_unique_per_owner_and_category(release_api: dict[str, Any]) 
         assert db.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.user_id.in_(env["owners"]))) == 4
 
 
+def test_same_dsl_renames_draft_without_mutating_published_history(release_api: dict[str, Any]) -> None:
+    env = release_api
+    url = f"{env['base']}/api/v1/agents"
+    dsl = message_dsl("stable content")
+    created = env["client"].post(url, json={"title": "Original", "dsl": dsl}, timeout=30).json()
+    assert created["retcode"] == 0
+    agent_id = created["data"]["id"]
+    update(env, agent_id, {"release": True})
+    published = read_state(env, agent_id)["versions"][0]
+    update(env, agent_id, {"dsl": dsl})
+    draft, original = read_state(env, agent_id)["versions"]
+    assert original == published and not draft["release"]
+    update(env, agent_id, {"title": "Renamed", "dsl": json.dumps(dsl)})
+    renamed, original = read_state(env, agent_id)["versions"]
+    assert original == published and draft["id"] == renamed["id"]
+    assert "_Renamed_" in renamed["title"] and renamed["dsl"] == dsl
+    history = env["client"].get(f"{url}/{agent_id}/versions", timeout=30).json()
+    assert history["retcode"] == 0
+    assert {row["id"]: row["title"] for row in history["data"]} == {renamed["id"]: renamed["title"], published["id"]: published["title"]}
+
+
 def test_http_agent_publish_draft_and_readback(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = release_api
     response = env["client"].post(f"{env['base']}/api/v1/agents", json={"title": "Release contract", "dsl": message_dsl("published-v1")}, timeout=30)
