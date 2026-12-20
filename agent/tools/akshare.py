@@ -61,7 +61,7 @@ class AkShare(ToolBase, ABC):
         if self.check_if_canceled("AkShare processing"):
             return
 
-        symbol = kwargs.get("query")
+        symbol = kwargs.get("query") or kwargs.get("symbol")
         if not symbol:
             self.set_output("formalized_content", "")
             return ""

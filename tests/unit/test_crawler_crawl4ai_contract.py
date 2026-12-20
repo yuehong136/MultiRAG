@@ -14,12 +14,16 @@ from agent.tools import crawler as module
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
 async def test_crawler_uses_current_config_and_closes(monkeypatch: pytest.MonkeyPatch, extract_type: str, outcome: str) -> None:
     events: list[str] = []
-    proxy = "http://proxy.example:8080"
+    monkeypatch.setattr(module, "assert_url_is_safe", lambda _: ("public.example", "93.184.216.34"))
 
     class ControlledCrawler:
         def __init__(self, *, config: BrowserConfig) -> None:
-            assert config.proxy_config.server == proxy
-            assert config.verbose is True
+            assert config.proxy_config.server.startswith("http://127.0.0.1:")
+            assert not config.verbose and not config.ignore_https_errors
+            self.crawler_strategy = self
+
+        def set_hook(self, name: str, hook: Any) -> None:
+            assert name == "on_page_context_created" and hook.__self__.pins == {"public.example": "93.184.216.34"}
             events.append("constructed")
 
         async def __aenter__(self) -> Any:
@@ -37,11 +41,11 @@ async def test_crawler_uses_current_config_and_closes(monkeypatch: pytest.Monkey
                 raise RuntimeError("crawl failed")
             if outcome == "cancelled":
                 raise asyncio.CancelledError
-            return SimpleNamespace(cleaned_html="<p>page</p>", markdown="markdown page", extracted_content="content page")
+            return SimpleNamespace(success=True, status_code=200, cleaned_html="<p>page</p>", markdown="markdown page", extracted_content="content page")
 
     monkeypatch.setattr(module, "AsyncWebCrawler", ControlledCrawler)
     tool = object.__new__(module.Crawler)
-    tool._param = SimpleNamespace(proxy=proxy, extract_type=extract_type)
+    tool._param = SimpleNamespace(extract_type=extract_type)
     monkeypatch.setattr(tool, "check_if_canceled", lambda _context: False)
     if outcome == "success":
         assert await tool.get_web("https://public.example/article") == {"html": "<p>page</p>", "markdown": "markdown page", "content": "content page"}[extract_type]
@@ -59,3 +63,33 @@ async def test_cancelled_crawler_does_not_allocate(monkeypatch: pytest.MonkeyPat
     tool = object.__new__(module.Crawler)
     monkeypatch.setattr(tool, "check_if_canceled", lambda _context: True)
     assert await tool.get_web("https://public.example/article") is None
+
+
+def test_crawler_agent_invocation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    param = module.CrawlerParam()
+    param.check()
+    meta = param.get_meta()["function"]
+    assert meta["name"] == "web_crawler" and meta["parameters"]["required"] == ["query"]
+    assert param.query == "{sys.query}" and param.get_input_form()["query"]["type"] == "line"
+    tool = object.__new__(module.Crawler)
+    tool._param = param
+    outputs: dict[str, Any] = {}
+    monkeypatch.setattr(tool, "set_output", outputs.__setitem__)
+    monkeypatch.setattr(tool, "check_if_canceled", lambda _: False)
+    browser = Mock()
+    monkeypatch.setattr(module, "AsyncWebCrawler", browser)
+    assert tool._invoke(query="") == outputs["formalized_content"] == ""
+    assert tool._invoke(query="http://127.0.0.1/") == outputs["_ERROR"] == "URL not valid"
+    browser.assert_not_called()
+    read = AsyncMock(return_value="article")
+    monkeypatch.setattr(tool, "get_web", read)
+    assert tool._invoke(url="https://public.example") == outputs["formalized_content"] == "article"
+    read.side_effect = RuntimeError("secret")
+    assert tool._invoke(query="https://public.example") == outputs["_ERROR"] and "secret" not in outputs["_ERROR"]
+    monkeypatch.setattr(tool, "check_if_canceled", lambda _: True)
+    assert tool._invoke(query="https://public.example") is None and read.await_count == 2
+    param.proxy = "http://127.0.0.1"
+    with pytest.raises(ValueError, match="proxy"):
+        param.check()
