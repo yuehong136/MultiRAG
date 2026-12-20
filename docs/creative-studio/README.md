@@ -2,6 +2,8 @@
 
 `studio-shoot/1` 把一次授权绑定到一个已保存版本的一处画面。试拍只产生项目素材、回执或文字建议。采用与保存沿用项目的预览和版本协议，执行器没有改动剪辑的权力。接口定义见 [creative_api.py](../../api/apps/restful_apis/creative_api.py)，参数见 [studio_direction.py](../../api/media/studio_direction.py)。
 
+[P3 场次、对白与执行回执](./P3.md)说明跨场编辑、按场预览、审稿和配音所需的额外配置及恢复规则。
+
 ## 启用与回退
 
 [迁移 e5428c4716af](../../configs/alembic/versions/e5428c4716af_studio_shoots.py) 继承 `8ca1f0d2b619`，只新增 `usr_ai.t_ai_studio_shoot`、近期记录与活跃任务索引、项目内预检及审批幂等约束。无回填。有回执时降级会被拒绝。需要暂停时先撤掉对应能力，保留回执以便核对已发出的请求。
