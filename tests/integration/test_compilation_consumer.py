@@ -1,0 +1,97 @@
+"""Pinned Web -> authenticated scratch HTTP -> PostgreSQL + live Milvus."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from api.db.db_models import CompilationRow, CompilationVersion
+from api.db.joint_services import tenant_model_service
+from core.utils.compilation_index import CompilationIndex
+from tests.support.dataset_search_http import search_api as search_api
+from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
+from tests.support.web_consumer import tsx_runner
+
+
+@pytest.mark.external_consumer
+def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = search_api
+    kb, owner = env["dataset"], env["owners"][0]
+    root = Path(os.environ["WEB_DATASET_CHECKOUT"])
+    index = CompilationIndex(owner, kb, "search_" + kb)
+    page = uuid4().hex
+    label = "skill-00-apple"
+    tree = [{"skill_kwd": label, "md_with_weight": "Apple", "children_kwd": []}]
+    inputs = [
+        {
+            "id": page,
+            "compile_kwd": "artifact_page",
+            "title_kwd": "Apple",
+            "page_type_kwd": "topic",
+            "slug_kwd": "topic/apple",
+            "content_with_weight": "## Apple\n\nOld body",
+            "source_doc_ids": [env["doc"]],
+            "outlinks_int": 0,
+            "q_768_vec": [1.0] * 768,
+        },
+        {"id": uuid4().hex, "compile_kwd": "skill", "skill_kwd": label, "md_with_weight": "## Apple", "children_kwd": [], "depth_int": 0, "source_doc_ids": [env["doc"]]},
+        {"id": uuid4().hex, "compile_kwd": "skill_all", "skill_with_weight": json.dumps(tree)},
+    ]
+
+    class Embedding:
+        def encode_queries(self, text: str) -> tuple[list[float], int]:
+            return [1.0] * 768, 1
+
+        def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
+            return [[-1.0] * 768 for _ in texts], 1
+
+    async def model(*args: Any, **kwargs: Any) -> Embedding:
+        return Embedding()
+
+    monkeypatch.setattr(tenant_model_service, "build_named_bundle_async", model)
+    manifests = index.write([{**r, "kb_id": kb, "doc_id": kb} for r in inputs])
+    try:
+        with Session(env["engine"]) as db:
+            for m in manifests:
+                db.add(CompilationRow(id=m["id"], kb_id=kb, tenant_id=owner, doc_id=kb, kind=m["compile_kwd"], domain="skill" if m["compile_kwd"].startswith("skill") else "artifact", payload=m))
+            db.commit()
+        result = subprocess.run(
+            [str(tsx_runner(root)), "--tsconfig", str(root / "tsconfig.app.json"), str(root / "scripts/verify-knowledge-compilation.ts")],
+            cwd=root,
+            timeout=90,
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "DATASET_ACCEPTANCE_BASE": env["base"],
+                "DATASET_ACCEPTANCE_TOKEN": env["jwt"],
+                "DATASET_ACCEPTANCE_IDS": json.dumps([kb, env["foreign"]]),
+                "DATASET_ACCEPTANCE_DOC": env["doc"],
+            },
+        )
+        assert result.returncode == 0, (result.stdout + result.stderr).replace(env["jwt"], "[redacted]")
+        assert "compilation Web acceptance" in result.stdout
+        with Session(env["engine"]) as db:
+            updated = db.scalar(select(CompilationRow.payload).where(CompilationRow.id == page))
+            assert updated and "content_with_weight" not in updated and "q_768_vec" not in updated
+            version = db.scalar(select(CompilationVersion).where(CompilationVersion.file_id == page))
+            assert version and version.snapshot["content_after"] == "## Apple\n\nFresh body"
+        assert not index.rank(manifests, [1.0] * 768, 1)
+        assert index.rank([updated], [-1.0] * 768, 1, 0.9)[0]["id"] == page
+        physical = env["reader"].query(index.collection, filter=index_filter(updated["parts"]), output_fields=["compile_kwd", "q_768_vec"], consistency_level="Strong")
+        assert physical[0]["compile_kwd"] == "artifact_page" and list(physical[0]["q_768_vec"]) == [-1.0] * 768
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb))
+            db.execute(delete(CompilationVersion).where(CompilationVersion.file_id == page))
+            db.commit()
+
+
+def index_filter(parts: list[str]) -> str:
+    return f"pk in {json.dumps(parts)}"

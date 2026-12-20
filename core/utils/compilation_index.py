@@ -196,6 +196,6 @@ class CompilationIndex:
                 consistency_level="Strong",
                 search_params={"metric_type": "COSINE", "params": {"nprobe": 128}},
             )
-            hits.extend((float(item["distance"]), item["id"]) for item in response[0] if float(item["distance"]) >= threshold)
+            hits.extend((float(item["distance"]), item.get("pk") or item["id"]) for item in response[0] if float(item["distance"]) >= threshold)
         best = sorted(hits, reverse=True)[:limit]
         return [{**heads[key], "_score": score} for score, key in best]

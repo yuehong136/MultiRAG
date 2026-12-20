@@ -5,6 +5,8 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from common.doc_store.milvus_capabilities import source_filter
+
 
 def document_index_exists(store: Any, index_name: str, dataset_id: str) -> bool:
     """Only native, failure-preserving probes may confirm an absent index.
@@ -107,7 +109,11 @@ def document_history(store: Any, index_name: str, dataset_id: str, document_id: 
         fields = connection.describe_collection(index_name)["fields"]
         vectors = [field["name"] for field in fields if "VECTOR" in DataType(field["type"]).name and not field.get("is_function_output")]
         iterator = store.get_client().query_iterator(
-            index_name, filter=f"doc_id == {json.dumps(document_id)} && kb_id == {json.dumps(dataset_id)}", output_fields=["*", *vectors], batch_size=1000, consistency_level="Strong"
+            index_name,
+            filter=source_filter(f"doc_id == {json.dumps(document_id)} && kb_id == {json.dumps(dataset_id)}", {"fields": fields}),
+            output_fields=["*", *vectors],
+            batch_size=1000,
+            consistency_level="Strong",
         )
         rows = []
         try:
@@ -199,7 +205,8 @@ def _delete_history_rows(store: Any, condition: dict[str, Any], index_name: str,
         if "id" in condition:
             expression += f" && pk in {json.dumps(condition['id'])}"
         with store.chunk_write_lock(index_name):
-            result = store.get_client().delete(index_name, filter=expression)
+            client = store.get_client()
+            result = client.delete(index_name, filter=source_filter(expression, client.describe_collection(index_name)))
         return len(result) if isinstance(result, list) else result.get("delete_count")
     if backend == "infinity":
         connection = store.connPool.get_conn()

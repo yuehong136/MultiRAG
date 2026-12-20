@@ -1040,10 +1040,8 @@ async def _struct_es_dedup_one(
             [kb_id],
         )
         field_map = store.get_fields(res, select_fields)
-    except Exception:
-        logging.exception("merge_compiled_structures: ES KNN search failed; inserting as new")
-        await thread_pool_exec(store.insert, [doc], index, kb_id)
-        return "inserted"
+    except Exception as exc:
+        raise RuntimeError("Structure similarity search failed") from exc
 
     if not field_map:
         await thread_pool_exec(store.insert, [doc], index, kb_id)

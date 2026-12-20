@@ -2,6 +2,7 @@
 
 import re
 from importlib.metadata import version
+from typing import Any
 
 from pymilvus import MilvusClient
 
@@ -21,3 +22,10 @@ def supports_verified_milvus_3(client: MilvusClient) -> bool:
 def supports_native_query_order_by(client: MilvusClient) -> bool:
     """Require the supported pair for the scalar query ORDER BY capability."""
     return supports_verified_milvus_3(client)
+
+
+def source_filter(expression: str, schema: dict[str, Any]) -> str:
+    """Exclude compiler records before counting, ranking or mutating source chunks."""
+    if not any(f["name"] == "compile_kwd" for f in schema.get("fields", [])):
+        return expression
+    return f"({expression}) && compile_kwd is null" if expression else "compile_kwd is null"

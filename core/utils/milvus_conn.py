@@ -44,7 +44,7 @@ from common.doc_store.doc_store_base import (
     MatchTextExpr,
     OrderByExpr,
 )
-from common.doc_store.milvus_capabilities import supports_native_query_order_by, supports_verified_milvus_3
+from common.doc_store.milvus_capabilities import source_filter, supports_native_query_order_by, supports_verified_milvus_3
 from common.doc_store.milvus_conn_base import MilvusConnectionBase, upsert_checked
 from common.file_utils import get_project_base_directory
 from common.float_utils import get_float
@@ -398,7 +398,9 @@ class MilvusConnection(MilvusConnectionBase):
                 if not conn.has_collection(collection_name):
                     continue
 
-                output_fields = self._filter_collection_output_fields(conn, collection_name, query_select_fields)
+                schema = conn.describe_collection(collection_name)
+                scope = source_filter(filter_expr, schema)
+                output_fields = self._project_output_fields(schema, query_select_fields)
                 native_page = (
                     len(index_names) == 1
                     and not agg_fields
@@ -411,12 +413,12 @@ class MilvusConnection(MilvusConnectionBase):
                 )
                 native_order_by = self._build_native_query_order_by(conn, collection_name, order_by) if native_page else None
                 if native_order_by:
-                    counts = conn.query(collection_name, filter_expr, output_fields=["count(*)"], consistency_level="Strong")
+                    counts = conn.query(collection_name, scope, output_fields=["count(*)"], consistency_level="Strong")
                     total_hits_count = int(counts[0]["count(*)"])
                     native_order_complete = True
-                    results = conn.query(collection_name, filter_expr, output_fields=output_fields, limit=limit, offset=offset, order_by=native_order_by, consistency_level="Strong")
+                    results = conn.query(collection_name, scope, output_fields=output_fields, limit=limit, offset=offset, order_by=native_order_by, consistency_level="Strong")
                 else:
-                    with closing(conn.query_iterator(collection_name, filter=filter_expr, output_fields=output_fields, batch_size=512, consistency_level="Strong")) as iterator:
+                    with closing(conn.query_iterator(collection_name, filter=scope, output_fields=output_fields, batch_size=512, consistency_level="Strong")) as iterator:
                         results = []
                         while page := iterator.next():
                             results.extend(page)
@@ -506,7 +508,7 @@ class MilvusConnection(MilvusConnectionBase):
             condition: dict[str, Any] = {"pk": doc_id}
             if dataset_ids:
                 condition["kb_id"] = dataset_ids
-            filter_expr = build_milvus_update_filter(condition)
+            filter_expr = source_filter(build_milvus_update_filter(condition), conn.describe_collection(collection_name))
             results = conn.query(collection_name, filter_expr, output_fields=["*"], consistency_level="Strong")
 
             if results and len(results) > 0:
@@ -704,7 +706,9 @@ class MilvusConnection(MilvusConnectionBase):
         conn = self.get_client()
         if not conn.has_collection(index_name):
             return []
-        iterator = self.get_client().query_iterator(index_name, filter=expression, output_fields=["*"], batch_size=512, consistency_level="Strong", timeout=60)
+        iterator = self.get_client().query_iterator(
+            index_name, filter=source_filter(expression, conn.describe_collection(index_name)), output_fields=["*"], batch_size=512, consistency_level="Strong", timeout=60
+        )
         try:
             rows: list[dict[str, Any]] = []
             while batch := iterator.next():
@@ -748,6 +752,7 @@ class MilvusConnection(MilvusConnectionBase):
         for offset in range(0, len(identifiers), 128):
             batch = identifiers[offset : offset + 128]
             expression = f"kb_id == {json.dumps(dataset_id)} && pk in {json.dumps(batch)}"
+            expression = source_filter(expression, conn.describe_collection(index_name))
             with self.chunk_write_lock(index_name):
                 conn.delete(index_name, filter=expression, timeout=60)
             if conn.query(index_name, filter=expression, output_fields=["pk"], consistency_level="Strong", timeout=60):
@@ -758,7 +763,13 @@ class MilvusConnection(MilvusConnectionBase):
         conn = self.get_client()
         if not conn.has_collection(index_name):
             return 0
-        rows = conn.query(index_name, filter="doc_id == {doc} && kb_id == {kb}", filter_params={"doc": document_id, "kb": dataset_id}, output_fields=["count(*)"], consistency_level="Strong")
+        rows = conn.query(
+            index_name,
+            filter=source_filter("doc_id == {doc} && kb_id == {kb}", conn.describe_collection(index_name)),
+            filter_params={"doc": document_id, "kb": dataset_id},
+            output_fields=["count(*)"],
+            consistency_level="Strong",
+        )
         return int(rows[0]["count(*)"]) if rows else 0
 
     def update(self, condition: dict, new_value: dict, index_name: str | list[str], dataset_id: str) -> bool:
@@ -826,6 +837,7 @@ class MilvusConnection(MilvusConnectionBase):
         try:
             schema = conn.describe_collection(collection_name)
             schema_fields = {field["name"]: field for field in schema["fields"]}
+            filter_expr = source_filter(filter_expr, schema)
             for field in list(list_filters):
                 if schema_fields.get(field, {}).get("type") == DataType.ARRAY:
                     values = list_filters.pop(field)
@@ -937,7 +949,7 @@ class MilvusConnection(MilvusConnectionBase):
             condition = {primary_name: chunk_id}
             if knowledgebase_id and "kb_id" in schema_fields:
                 condition["kb_id"] = knowledgebase_id
-            filter_expr = build_milvus_update_filter(condition)
+            filter_expr = source_filter(build_milvus_update_filter(condition), schema_dict)
 
             partial = supports_verified_milvus_3(conn) and PAGERANK_FLD in schema_fields
             with self.chunk_write_lock(collection_name, _single_chunk_key(condition, primary_field)):
@@ -987,7 +999,7 @@ class MilvusConnection(MilvusConnectionBase):
             if not client.has_collection(collection_name):
                 return 0
             with self.chunk_write_lock(collection_name):
-                result = client.delete(collection_name, filter=expression, consistency_level="Strong")
+                result = client.delete(collection_name, filter=source_filter(expression, client.describe_collection(collection_name)), consistency_level="Strong")
             return len(result) if isinstance(result, list) else result["delete_count"]
         except Exception as e:
             self.logger.error(f"Delete from {collection_name} failed: {e!s}")
@@ -1173,7 +1185,7 @@ class MilvusConnection(MilvusConnectionBase):
                     dims = mapping_cfg.get("dims", 1024)
                     if match in auto_dimensions:
                         dims = auto_dimensions.get(match, 1024)
-                    fields.append(FieldSchema(name=match, dtype=DataType.FLOAT_VECTOR, dim=dims))
+                    fields.append(FieldSchema(name=match, dtype=DataType.FLOAT_VECTOR, dim=dims, nullable=True))
                     existing_field_names.add(match)
                 elif mapping_type == "VARCHAR":
                     max_length = mapping_cfg.get("max_length", 256)
@@ -1243,7 +1255,7 @@ class MilvusConnection(MilvusConnectionBase):
             if vector_field in existing_field_names:
                 continue
             if re.match(r"q_\d+_vec", vector_field):
-                fields.append(FieldSchema(name=vector_field, dtype=DataType.FLOAT_VECTOR, dim=dim))
+                fields.append(FieldSchema(name=vector_field, dtype=DataType.FLOAT_VECTOR, dim=dim, nullable=True))
                 existing_field_names.add(vector_field)
 
         # Add BM25 sparse vector fields

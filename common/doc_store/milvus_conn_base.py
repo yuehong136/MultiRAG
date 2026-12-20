@@ -39,6 +39,7 @@ from common.doc_store.doc_store_base import (
     MatchTextExpr,
     OrderByExpr,
 )
+from common.doc_store.milvus_capabilities import source_filter
 from common.file_utils import get_project_base_directory
 from common.float_utils import get_float
 from core.nlp import is_english
@@ -404,6 +405,7 @@ class MilvusConnectionBase(DocStoreConnection):
 
             # --- Execute Milvus query ---
             conn = self.get_client()
+            filter_expr = source_filter(filter_expr, conn.describe_collection(collection_name))
             if simple_count:
                 count = conn.query(collection_name, filter=filter_expr, output_fields=["count(*)"])[0]["count(*)"]
                 return {"rows": [[count]], "columns": [{"name": simple_count.group(1) or "COUNT(*)"}]} if format == "json" else [[count]]
@@ -715,10 +717,12 @@ class MilvusConnectionBase(DocStoreConnection):
         client = self.get_client()
         requested = {self._parse_field_weight(field)[0] for expr in text_exprs for field in expr.fields}
         candidates = {"sparse_vector", *(self.search_field_configs[field]["sparse_field"] for field in requested if field in self.search_field_configs)}
+        source_filters = {}
         indexed_fields: dict[str, set[str]] = {}
         output_fields = {}
         for collection in dict.fromkeys(collection_names):
             schema = client.describe_collection(collection)
+            source_filters[collection] = source_filter(filter_expr, schema)
             declared = {field["name"] for field in schema["fields"]}
             wanted = candidates & declared
             if not wanted:
@@ -750,7 +754,7 @@ class MilvusConnectionBase(DocStoreConnection):
                     anns_field=sparse_field,
                     search_params={**copy.deepcopy(options), "metric_type": "BM25"},
                     limit=expr.topn or search_limit,
-                    filter=filter_expr,
+                    filter=source_filters[collection],
                     output_fields=output_fields[collection],
                 )
                 hits = response[0] if response else []
@@ -801,13 +805,14 @@ class MilvusConnectionBase(DocStoreConnection):
 
         for collection in collection_names:
             try:
-                collection_select_fields = self._filter_collection_output_fields(conn, collection, select_fields)
+                schema = conn.describe_collection(collection)
+                collection_select_fields = self._project_output_fields(schema, select_fields)
                 res = conn.search(
                     collection_name=collection,
                     data=[vector_data],
                     anns_field=vector_field,
                     search_params=search_params,
-                    filter=filter_expr,
+                    filter=source_filter(filter_expr, schema),
                     output_fields=collection_select_fields,
                     limit=query_limit,
                 )

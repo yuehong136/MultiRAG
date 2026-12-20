@@ -1782,36 +1782,10 @@ async def _wiki_reconcile_with_kb(
             text = key
         query_texts.append(text[:4000])
 
-    try:
-        embeddings, _ = await thread_pool_exec(embd_mdl.encode, query_texts)
-        vectors = list(embeddings)
-    except Exception:
-        logging.exception("wiki_plan: reconciliation embedding failed — all items will be CREATE")
-        for _, key, _ in items:
-            reconciliation[key] = {
-                "action": "CREATE",
-                "page_slug": None,
-                "page_title": None,
-                "page_id": None,
-                "similarity": 0.0,
-            }
-        return reconciliation
-
+    embeddings, _ = await thread_pool_exec(embd_mdl.encode, query_texts)
+    vectors = list(embeddings)
     if len(vectors) != len(items):
-        logging.error(
-            "wiki_plan: reconciliation embedding count mismatch (%d vs %d); CREATE all",
-            len(vectors),
-            len(items),
-        )
-        for _, key, _ in items:
-            reconciliation[key] = {
-                "action": "CREATE",
-                "page_slug": None,
-                "page_title": None,
-                "page_id": None,
-                "similarity": 0.0,
-            }
-        return reconciliation
+        raise ValueError("Incomplete wiki reconciliation embeddings")
 
     store = current_store()
     index = kb_id
@@ -1821,21 +1795,14 @@ async def _wiki_reconcile_with_kb(
     for (_kind, key, _src), vec in zip(items, vectors):
         vec_list = list(vec) if not hasattr(vec, "tolist") else vec.tolist()
         if not vec_list:
-            reconciliation[key] = {
-                "action": "CREATE",
-                "page_slug": None,
-                "page_title": None,
-                "page_id": None,
-                "similarity": 0.0,
-            }
-            continue
+            raise ValueError("Empty wiki reconciliation embedding")
         match_expr = MatchDenseExpr(
             vector_column_name=f"q_{len(vec_list)}_vec",
             embedding_data=vec_list,
             embedding_data_type="float",
             distance_type="cosine",
             topn=1,
-            extra_options={"similarity": update_threshold},
+            extra_options={"similarity": maybe_threshold},
         )
         try:
             res = await thread_pool_exec(
@@ -1851,16 +1818,8 @@ async def _wiki_reconcile_with_kb(
                 [kb_id],
             )
             field_map = store.get_fields(res, select_fields)
-        except Exception:
-            logging.exception("wiki_plan: KNN failed for %r", key)
-            reconciliation[key] = {
-                "action": "CREATE",
-                "page_slug": None,
-                "page_title": None,
-                "page_id": None,
-                "similarity": 0.0,
-            }
-            continue
+        except Exception as exc:
+            raise RuntimeError("Wiki reconciliation search failed") from exc
 
         if not field_map:
             reconciliation[key] = {
@@ -1873,15 +1832,7 @@ async def _wiki_reconcile_with_kb(
             continue
 
         top_id, top_row = next(iter(field_map.items()))
-        # Pull similarity from the search result if exposed; fall back to threshold floor.
-        sim = 0.0
-        try:
-            sim = float(getattr(top_row, "_score", None))
-        except Exception:
-            sim = 0.0
-        if sim <= 0.0:
-            sim = float(top_row.get("similarity", maybe_threshold))
-
+        sim = float(top_row["_score"])
         slug = top_row.get("slug_kwd")
         title = top_row.get("title_kwd")
         if sim >= update_threshold:
