@@ -91,6 +91,12 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             current[0] = tenant
             with Session(env["engine"]) as db:
                 config = {"compilation_template_group_id": [group_id]}
+                db.get(Knowledgebase, dataset).parser_config = config
+                db.commit()
+            denied = (await client.delete(f"{groups}/{group_id}")).json()
+            assert denied["code"] != 0 and "datasets" in denied["message"]
+            with Session(env["engine"]) as db:
+                db.get(Knowledgebase, dataset).parser_config = {}
                 db.add(Document(id=document, kb_id=dataset, name="source.txt", type="txt", parser_id="naive", parser_config=config, created_by=tenant, run="3"))
                 db.commit()
                 kb = db.get(Knowledgebase, dataset)

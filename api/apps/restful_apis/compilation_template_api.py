@@ -1,15 +1,27 @@
 """Built-in templates and tenant-owned template groups."""
 
 import asyncio
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.sql.elements import ColumnElement
 
 from api.db.db_models import CompilationTemplateGroup as Group
 from api.db.db_models import Document, Knowledgebase, get_async_db
-from api.db.services.compilation_template_group_service import GroupCreate, GroupPatch, builtin_templates, default_model, load_wiki_presets_from_files, render_group, render_templates, save_group
+from api.db.services.compilation_template_group_service import (
+    GROUP_FIELD,
+    GroupCreate,
+    GroupPatch,
+    builtin_templates,
+    default_model,
+    load_wiki_presets_from_files,
+    render_group,
+    render_templates,
+    save_group,
+)
 from api.utils.api_utils import async_current_tenant_id, get_error_data_result, get_result
 
 router = APIRouter()
@@ -93,22 +105,17 @@ async def delete_group(db: DB, tenant: TenantID, group_id: str) -> Response:
     group = await _group(db, tenant, group_id, lock=True)
     if not group:
         return get_error_data_result(retmsg="Unknown compilation group")
-    # Saving a document takes a shared lock on the group. Once this
-    # exclusive lock is held, no new assignment can race this check.
-    bound = (
-        select(Document.id)
-        .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
-        .where(
-            Knowledgebase.tenant_id == tenant,
-            or_(
-                Document.parser_config["compilation_template_group_id"].contains([group_id]),
-                Document.parser_config["compilation_template_group_id"].astext == group_id,
-                Document.parser_config["ext"]["compilation_template_group_id"].contains([group_id]),
-                Document.parser_config["ext"]["compilation_template_group_id"].astext == group_id,
-            ),
-        )
-        .limit(1)
-    )
+
+    # Match the same root-over-ext precedence as compilation_group_ids.
+    # A shared lock on assignment serializes with the exclusive deletion lock.
+    def references(config: InstrumentedAttribute[dict[str, Any]]) -> ColumnElement[bool]:
+        selected = func.coalesce(config[GROUP_FIELD], config["ext"][GROUP_FIELD])
+        return selected.contains([group_id]) | (selected == func.to_jsonb(group_id))
+
+    dataset = select(Knowledgebase.id).where(Knowledgebase.tenant_id == tenant, Knowledgebase.status == "1", references(Knowledgebase.parser_config)).limit(1)
+    if await db.scalar(dataset):
+        return get_error_data_result(retmsg="Remove this template group from its datasets before deleting it.")
+    bound = select(Document.id).join(Knowledgebase, Knowledgebase.id == Document.kb_id).where(Knowledgebase.tenant_id == tenant, references(Document.parser_config)).limit(1)
     if await db.scalar(bound):
         return get_error_data_result(retmsg="Remove this template group from its documents before deleting it.")
     await db.delete(group)

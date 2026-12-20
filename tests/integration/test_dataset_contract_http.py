@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from api.apps.services import dataset_api_service
 from api.db import FileType
-from api.db.db_models import LLM, Document, DocumentMetadata, File, File2Document, Knowledgebase, LLMFactories, Tenant, TenantModel
+from api.db.db_models import LLM, CompilationTemplateGroup, Document, DocumentMetadata, File, File2Document, Knowledgebase, LLMFactories, Tenant, TenantModel
 from api.db.services import document_ingest_service, knowledgebase_service
 from common import settings
 from common.constants import FileSource
@@ -98,6 +98,39 @@ def create(env: dict[str, Any], **fields: Any) -> dict[str, Any]:
 
 def stored(env: dict[str, Any], identifier: str) -> dict[str, Any]:
     return sql_state(env)[Knowledgebase.__tablename__][identifier]
+
+
+def test_dataset_compilation_defaults_are_scoped_and_replaceable(contracts: dict[str, Any]) -> None:
+    env = contracts
+    field = "compilation_template_group_id"
+    owned, foreign = uuid4().hex, uuid4().hex
+    env["contract_record"]["groups"] = [owned, foreign]
+    env["save_record"]()
+    try:
+        with Session(env["engine"]) as db:
+            for key, owner in zip((owned, foreign), env["users"][:2], strict=True):
+                db.add(CompilationTemplateGroup(id=key, name=key, tenant_id=owner, scope="file", templates=[{"id": key, "kind": "timeline", "config": {}}]))
+            db.commit()
+        data = create(env, parser_config={field: [" " + owned, owned]})
+        path = "/datasets/" + data["id"]
+        assert stored(env, data["id"])["parser_config"][field] == [owned]
+        for method, endpoint, body in [
+            ("POST", "/datasets", {"name": "denied-" + foreign, "parser_config": {field: [foreign]}}),
+            ("PUT", path, {"parser_config": {"ext": {field: [foreign]}}}),
+            ("PUT", path, {"parser_config": {field: [uuid4().hex]}}),
+        ]:
+            response = request_api(env, method, endpoint, credential=env["keys"][0], payload=body)
+            assert response.json()["code"] != 0 and "Unknown compilation group" in response.text
+            assert stored(env, data["id"])["parser_config"][field] == [owned]
+        api(env, "PUT", path, {"parser_config": {field: []}})
+        assert stored(env, data["id"])["parser_config"][field] == []
+        with Session(env["engine"]) as db:
+            assert db.scalar(sa.select(Knowledgebase.id).where(Knowledgebase.name == "denied-" + foreign)) is None
+    finally:
+        with env["engine"].begin() as conn:
+            conn.execute(sa.delete(CompilationTemplateGroup).where(CompilationTemplateGroup.id.in_([owned, foreign])))
+        with env["engine"].connect() as conn:
+            assert conn.scalar(sa.select(CompilationTemplateGroup.id).where(CompilationTemplateGroup.id.in_([owned, foreign]))) is None
 
 
 def test_create_dutch_from_web_extension(contracts: dict[str, Any]) -> None:
