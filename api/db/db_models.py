@@ -2906,6 +2906,30 @@ class StudioJob(_StudioRecord, Base):
     result: Mapped[dict[str, Any]] = mapped_column(JSONB)
 
 
+class StudioShoot(_StudioRecord, Base):
+    """One immutable preflight and at most one approval. Prompts stay in the submitting process."""
+
+    __tablename__ = "t_ai_studio_shoot"
+    __table_args__ = (
+        sa.UniqueConstraint("project_id", "request_id", name="uq_studio_shoot_request"),
+        sa.UniqueConstraint("project_id", "approval_id", name="uq_studio_shoot_approval"),
+        sa.Index("ix_studio_shoot_recent", "project_id", "created_at", "id"),
+        sa.Index("ix_studio_shoot_active", "tenant_id", "state", "due_at", postgresql_where=sa.text("state IN ('queued','running','recoverable')")),
+        sa.CheckConstraint("state IN ('quoted','queued','running','complete','partial','failed','stopped','uncertain','recoverable')", name="ck_studio_shoot_state"),
+        {"schema": "usr_ai"},
+    )
+    project_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_project.id"))
+    revision_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_revision.id"))
+    model_id: Mapped[str | None] = mapped_column(String(32))
+    approval_id: Mapped[str | None] = mapped_column(String(96))
+    state: Mapped[str] = mapped_column(String(16))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease: Mapped[str | None] = mapped_column(String(32))
+    scope: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    receipt: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
 class _ArtworkRecord:
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
     tenant_id: Mapped[str] = mapped_column(String(32))
