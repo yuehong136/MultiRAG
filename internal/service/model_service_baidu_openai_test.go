@@ -20,7 +20,7 @@ func TestBaiduOpenAICatalogBoundCapabilitiesHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, providerName := range []string{"Baidu", "OpenAI"} {
+	for _, providerName := range []string{"BaiduYiyan", "OpenAI"} {
 		provider := manager.FindProvider(providerName)
 		if provider == nil || provider.URLSuffix.Embedding != "embeddings" {
 			t.Fatal("embedding catalog endpoint missing", provider)
@@ -84,7 +84,7 @@ func TestBaiduOpenAICatalogBoundCapabilitiesHTTP(t *testing.T) {
 				if err != nil || !reflect.DeepEqual(vectors, [][]float64{{0, 1}, {1, 0}}) {
 					t.Fatal(vectors, err)
 				}
-				if providerName == "Baidu" {
+				if providerName == "BaiduYiyan" {
 					reranker := "qwen3-reranker-4b"
 					scores, err := models.NewRerankModel(driver, &reranker, api).Rerank("q", []string{"a", "b"})
 					if err != nil || !reflect.DeepEqual(scores, []float64{0, 0.8}) {
@@ -104,7 +104,7 @@ func TestBaiduOpenAICatalogBoundCapabilitiesHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 				expectedCalls := int32(4)
-				if providerName == "Baidu" {
+				if providerName == "BaiduYiyan" {
 					expectedCalls++
 				}
 				if calls.Load() != expectedCalls || provider.URL["default"] != original || api.Context != nil || bound.EmbeddingConfig.Dimension != 2 || !bound.EmbeddingConfig.Query {

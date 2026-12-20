@@ -64,7 +64,11 @@ func after0fbServer(t *testing.T, handler http.Handler) *httptest.Server {
 func after0fbDriver(t *testing.T, provider, base string) ModelDriver {
 	t.Helper()
 	d, err := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": base}, URLSuffix{Chat: "chat", AsyncChat: "v1chat", Models: "models", Embedding: "embed", Rerank: "rerank", TTS: "tts"})
-	if err != nil || d.Name() != strings.ToLower(provider) {
+	want := strings.ToLower(provider)
+	if provider == "ModelScope" {
+		want = provider
+	}
+	if err != nil || d.Name() != want {
 		t.Fatal(d, err)
 	}
 	return d

@@ -18,8 +18,8 @@ func TestGiteeRerankConfiguredInstancesHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := manager.FindProvider("Gitee")
-	model, err := manager.GetModelByName("Gitee", "BAAI/bge-reranker-v2-m3")
+	provider := manager.FindProvider("GiteeAI")
+	model, err := manager.GetModelByName("GiteeAI", "BAAI/bge-reranker-v2-m3")
 	if provider == nil || provider.URLSuffix.Rerank != "rerank" || err != nil || !model.ModelTypeMap["rerank"] {
 		t.Fatal("existing catalog contract", model, err)
 	}

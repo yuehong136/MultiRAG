@@ -46,16 +46,17 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 		check("POST", path, "owner", body, common.CodeBadRequest)
 	}
 	check("POST", path, "owner", map[string]interface{}{"model_name": "multi", "model_types": []string{"chat", "vision", "embedding"}, "max_tokens": 1024, "thinking": false}, common.CodeSuccess)
-	var primary, raw string
-	if err := db.QueryRow("SELECT model_type,extra FROM tenant_model WHERE model_name='multi'").Scan(&primary, &raw); err != nil {
+	var mask int
+	var raw string
+	if err := db.QueryRow("SELECT model_type,extra FROM tenant_model WHERE model_name='multi'").Scan(&mask, &raw); err != nil {
 		t.Fatal(err)
 	}
 	var extra struct {
 		ModelTypes []string `json:"model_types"`
 		Thinking   *bool    `json:"thinking"`
 	}
-	if err := json.Unmarshal([]byte(raw), &extra); err != nil || primary != "chat" || !reflect.DeepEqual(extra.ModelTypes, []string{"chat", "image2text", "embedding"}) || extra.Thinking == nil || *extra.Thinking {
-		t.Fatalf("multi-capability SQL: %s %s %v", primary, raw, err)
+	if err := json.Unmarshal([]byte(raw), &extra); err != nil || mask != int(entity.ModelTypeChat|entity.ModelTypeEmbedding|entity.ModelTypeImage2Text) || !reflect.DeepEqual(extra.ModelTypes, []string{"chat", "image2text", "embedding"}) || extra.Thinking == nil || *extra.Thinking {
+		t.Fatalf("multi-capability SQL: %d %s %v", mask, raw, err)
 	}
 	if _, err := svc.GetChatModel("owner-tenant", "multi@local-0@vllm"); err != nil {
 		t.Fatal(err)
@@ -71,7 +72,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	for _, row := range rows {
 		if row["name"] == "multi" {
 			found = true
-			if !reflect.DeepEqual(row["model_types"], extra.ModelTypes) || row["model_type"] != "chat" {
+			if !reflect.DeepEqual(row["model_types"], []string{"chat", "embedding", "image2text"}) || row["model_type"] != "chat" {
 				t.Fatal(row)
 			}
 		}
@@ -80,7 +81,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 		t.Fatal("multi model missing")
 	}
 	// Legacy Extra remains readable without changing the old single-type meaning.
-	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Update("extra", `{"max_tokens":1024}`).Error; err != nil {
+	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Updates(map[string]any{"extra": `{"max_tokens":1024}`, "model_type": int(entity.ModelTypeChat)}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.GetChatModel("owner-tenant", "multi@local-0@vllm"); err != nil {
@@ -98,7 +99,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if _, err := svc.GetEmbeddingModel("owner-tenant", "multi@local-0@vllm"); err == nil {
 		t.Fatal("legacy row acquired embedding")
 	}
-	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Update("extra", raw).Error; err != nil {
+	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Updates(map[string]any{"extra": raw, "model_type": mask}).Error; err != nil {
 		t.Fatal(err)
 	}
 	// Matching provider/instance/model names in another tenant must remain untouched.
@@ -234,24 +235,24 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 
 func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService, db *sql.DB) {
 	t.Helper()
-	if code, err := svc.AddModelProvider("Google", "owner"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AddModelProvider("Gemini", "owner"); code != common.CodeSuccess || err != nil {
 		t.Fatalf("Google provider %d %v", code, err)
 	}
 	var provider entity.TenantModelProvider
-	if err := dao.DB.Where("tenant_id = ? AND provider_name = ?", "owner-tenant", "Google").First(&provider).Error; err != nil {
+	if err := dao.DB.Where("tenant_id = ? AND provider_name = ?", "owner-tenant", "Gemini").First(&provider).Error; err != nil {
 		t.Fatal(err)
 	}
 	instance := entity.TenantModelInstance{ID: "catalog-instance", ProviderID: provider.ID, InstanceName: "catalog", APIKey: "catalog-fixture", Status: "active", Extra: "{}"}
 	if err := dao.DB.Create(&instance).Error; err != nil {
 		t.Fatal(err)
 	}
-	if code, err := svc.AlterModel("Google", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"}); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AlterModel("Gemini", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"}); code != common.CodeSuccess || err != nil {
 		t.Fatalf("catalog disable %d %v", code, err)
 	}
-	if code, err := svc.DropInstanceModels("Google", "catalog", "owner", nil, []string{"gemini-2.5-flash"}); code != common.CodeBadRequest || err == nil {
+	if code, err := svc.DropInstanceModels("Gemini", "catalog", "owner", nil, []string{"gemini-2.5-flash"}); code != common.CodeBadRequest || err == nil {
 		t.Fatalf("catalog marker deletion %d %v", code, err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "gemini-2.5-flash@catalog@Google"); err == nil {
+	if _, err := svc.GetChatModel("owner-tenant", "gemini-2.5-flash@catalog@Gemini"); err == nil {
 		t.Fatal("DELETE re-enabled catalog model")
 	}
 	// Hold the instance lock so declaration, status write and deletion overlap.
@@ -272,17 +273,17 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	started := make(chan struct{}, 3)
 	go func() {
 		started <- struct{}{}
-		code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "Google", InstanceName: "catalog", ModelName: "race-model", ModelType: "chat", MaxTokens: 100}, "owner")
+		code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "Gemini", InstanceName: "catalog", ModelName: "race-model", ModelType: "chat", MaxTokens: 100}, "owner")
 		outcomes <- outcome{code, err, false}
 	}()
 	go func() {
 		started <- struct{}{}
-		code, err := svc.AlterModel("Google", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"})
+		code, err := svc.AlterModel("Gemini", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"})
 		outcomes <- outcome{code, err, false}
 	}()
 	go func() {
 		started <- struct{}{}
-		code, err := svc.DropProviderInstances("Google", "owner", []string{"catalog"})
+		code, err := svc.DropProviderInstances("Gemini", "owner", []string{"catalog"})
 		outcomes <- outcome{code, err, true}
 	}()
 	for range 3 {

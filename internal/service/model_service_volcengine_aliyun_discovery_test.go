@@ -27,7 +27,7 @@ func TestVolcEngineAliyunDiscoveryInstanceIsolationHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"VolcEngine", "Aliyun"} {
+	for _, name := range []string{"VolcEngine", "Tongyi-Qianwen"} {
 		t.Run(name, func(t *testing.T) {
 			catalog := manager.FindProvider(name)
 			if catalog == nil || catalog.URLSuffix.Models == "" {

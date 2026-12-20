@@ -24,7 +24,7 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, providerName := range []string{"CoHere", "FishAudio", "StepFun", "Baichuan", "Upstage"} {
+	for _, providerName := range []string{"Cohere", "Fish Audio", "StepFun", "BaiChuan", "Upstage"} {
 		provider := manager.FindProvider(providerName)
 		if provider == nil {
 			t.Fatal("missing catalog", providerName)
@@ -52,12 +52,12 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 					switch path {
 					case "v2/chat", "chat/completions":
 						if body["stream"] == true {
-							if providerName == "CoHere" {
+							if providerName == "Cohere" {
 								fmt.Fprint(w, "data: {\"type\":\"content-delta\",\"delta\":{\"message\":{\"content\":{\"text\":\"answer\"}}}}\n\ndata: {\"type\":\"message-end\"}\n\n")
 							} else {
 								fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
 							}
-						} else if providerName == "CoHere" {
+						} else if providerName == "Cohere" {
 							fmt.Fprint(w, `{"message":{"content":[{"type":"text","text":"answer"}]}}`)
 						} else {
 							fmt.Fprint(w, `{"choices":[{"message":{"content":"answer"}}]}`)
@@ -109,10 +109,14 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if driver.Name() != strings.ToLower(providerName) {
+				wantName := providerName
+				if providerName == "Upstage" || providerName == "StepFun" {
+					wantName = strings.ToLower(providerName)
+				}
+				if driver.Name() != wantName {
 					t.Fatal("factory fell back", driver.Name())
 				}
-				if providerName == "FishAudio" {
+				if providerName == "Fish Audio" {
 					names, err := driver.ListModels(api)
 					if err != nil || (len(names) != 2 || names[0].Name != "Voice" || names[1].Name != "fallback-id") {
 						t.Fatal(names, err)
@@ -158,14 +162,14 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 							t.Fatal(data, err, decodeErr)
 						}
 					}
-					if providerName == "CoHere" {
+					if providerName == "Cohere" {
 						name := "rerank-model"
 						scores, err := models.NewRerankModel(driver, &name, api).Rerank("q", []string{"a", "b"})
 						if err != nil || !reflect.DeepEqual(scores, []float64{0, 0.8}) {
 							t.Fatal(scores, err)
 						}
 					}
-					if providerName == "Baichuan" {
+					if providerName == "BaiChuan" {
 						if names, err := driver.ListModels(api); err == nil || names != nil {
 							t.Fatal("unsupported discovery succeeded")
 						}

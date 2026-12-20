@@ -16,7 +16,7 @@ import (
 // The original 22-provider scanner matrix also covers JieKouAI, whose shared
 // reader keeps the same large-frame, terminal, and cancellation boundaries.
 func after53StreamProviders() []string {
-	return []string{"302.AI", "Aliyun", "Baichuan", "Baidu", "Cohere", "DeepInfra", "DeepSeek", "Gitee", "HuggingFace", "JieKouAI", "LM-Studio", "Minimax", "Moonshot", "NVIDIA", "Ollama", "OpenRouter", "OrcaRouter", "SiliconFlow", "TokenHub", "vllm", "VolcEngine", "XunFei", "ZHIPU-AI"}
+	return []string{"302.AI", "Tongyi-Qianwen", "Baichuan", "BaiduYiyan", "Cohere", "DeepInfra", "DeepSeek", "GiteeAI", "HuggingFace", "Jiekou.AI", "LM-Studio", "Minimax", "Moonshot", "NVIDIA", "Ollama", "OpenRouter", "OrcaRouter", "SiliconFlow", "TokenHub", "vllm", "VolcEngine", "XunFei Spark", "ZHIPU-AI"}
 }
 
 func after53Wire(provider, content, reasoning string, terminal bool) string {

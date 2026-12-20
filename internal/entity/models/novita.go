@@ -8,7 +8,7 @@ import "strings"
 type NovitaModel struct{ *openAIChatDriver }
 
 func NewNovitaModel(urls map[string]string, suffix URLSuffix) *NovitaModel {
-	d := newOpenAIChatDriver(urls, suffix, "novita", novitaChatBody)
+	d := newOpenAIChatDriver(urls, suffix, "NovitaAI", novitaChatBody)
 	d.inlineThink = true
 	d.waitForStreamEOF = true
 	return &NovitaModel{d}

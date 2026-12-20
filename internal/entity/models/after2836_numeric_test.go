@@ -23,7 +23,7 @@ func after2836NumericProviders() []after2836NumericProvider {
 		{"TogetherAI", "/v1", "embeddings", "", "key"},
 		{"Xinference", "/v1/", "v1/embeddings", "v1/rerank", ""},
 		{"Xinference", "", "v1/embeddings", "v1/rerank", "key"},
-		{"Novita", "", "", "openai/v1/rerank", "key"},
+		{"NovitaAI", "", "", "openai/v1/rerank", "key"},
 		{"n1n", "", "v1/embeddings", "v1/rerank", "key"},
 	}
 }

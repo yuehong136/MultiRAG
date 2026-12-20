@@ -11,7 +11,7 @@ import (
 )
 
 func TestStructuredRerankTopNHTTP(t *testing.T) {
-	for _, provider := range []string{"Aliyun", "Gitee", "ZHIPU-AI", "OpenRouter", "SiliconFlow"} {
+	for _, provider := range []string{"Tongyi-Qianwen", "GiteeAI", "ZHIPU-AI", "OpenRouter", "SiliconFlow"} {
 		t.Run(provider, func(t *testing.T) {
 			for _, config := range []*RerankConfig{nil, {}, {TopN: 1}, {TopN: 2}, {TopN: 10}} {
 				top, err := RerankTopN(3, config)

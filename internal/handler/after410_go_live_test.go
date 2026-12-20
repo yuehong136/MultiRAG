@@ -155,7 +155,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 	}))
 	defer provider.Close()
 	t.Log("owned-provider-listener", provider.URL)
-	if err := dao.DB.Create(&entity.TenantModelProvider{ID: "a410-gitee", TenantID: "a410-owner", ProviderName: "Gitee"}).Error; err != nil {
+	if err := dao.DB.Create(&entity.TenantModelProvider{ID: "a410-gitee", TenantID: "a410-owner", ProviderName: "GiteeAI"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	extra, _ := json.Marshal(map[string]string{"base_url": provider.URL, "region": "default"})
@@ -317,7 +317,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		}
 	}
 
-	for pi, providerName := range []string{"Baidu", "Mistral", "PaddleOCR", "CoHere"} {
+	for pi, providerName := range []string{"BaiduYiyan", "Mistral", "PaddleOCR", "CoHere"} {
 		providerID := fmt.Sprintf("a410-ocr-%d", pi)
 		if err := dao.DB.Create(&entity.TenantModelProvider{ID: providerID, TenantID: "a410-owner", ProviderName: providerName}).Error; err != nil {
 			t.Fatal(err)
@@ -400,7 +400,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				if providerName == "Baidu" {
+				if providerName == "BaiduYiyan" {
 					if r.URL.Path != "/v2/ocr/paddleocr" || body["model"] != "paddleocr-vl-0.9b" || body["fileType"] != float64(0) {
 						t.Error("Baidu OCR contract lost")
 					}
@@ -417,7 +417,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 			t.Log("owned-provider-listener", fixture.URL)
 			base := fixture.URL
 			switch providerName {
-			case "Baidu":
+			case "BaiduYiyan":
 				base += "/v2"
 			case "Mistral":
 				base += "/v1"
@@ -532,29 +532,29 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		if err := os.WriteFile(file, []byte("document bytes"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if out := runCLI("PARSE WITH 'MinerU2.5@one@Gitee' FILE '"+file+"';", true); !strings.Contains(out, "job-1") || !strings.Contains(out, "pending") {
+		if out := runCLI("PARSE WITH 'MinerU2.5@one@GiteeAI' FILE '"+file+"';", true); !strings.Contains(out, "job-1") || !strings.Contains(out, "pending") {
 			t.Fatal(out)
 		}
-		runCLI("PARSE WITH 'MinerU2.5@one@Gitee' URL 'https://files.invalid/doc.pdf';", true)
-		runCLI("LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS;", true)
-		if out := runCLI("SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1';", true); !strings.Contains(out, "pending") {
+		runCLI("PARSE WITH 'MinerU2.5@one@GiteeAI' URL 'https://files.invalid/doc.pdf';", true)
+		runCLI("LIST PROVIDER 'GiteeAI' INSTANCE 'one' TASKS;", true)
+		if out := runCLI("SHOW PROVIDER 'GiteeAI' INSTANCE 'one' TASK 'job-1';", true); !strings.Contains(out, "pending") {
 			t.Fatal(out)
 		}
 		state.Store("success")
-		if out := runCLI("SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1';", true); !strings.Contains(out, "page two") {
+		if out := runCLI("SHOW PROVIDER 'GiteeAI' INSTANCE 'one' TASK 'job-1';", true); !strings.Contains(out, "page two") {
 			t.Fatal(out)
 		}
 		state.Store("failed")
-		runCLI("SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1';", false)
+		runCLI("SHOW PROVIDER 'GiteeAI' INSTANCE 'one' TASK 'job-1';", false)
 		count := calls.Load()
 		payload := func(name, instance string) map[string]any {
-			return map[string]any{"provider_name": "Gitee", "instance_name": instance, "model_name": name, "content": base64.StdEncoding.EncodeToString([]byte("document bytes"))}
+			return map[string]any{"provider_name": "GiteeAI", "instance_name": instance, "model_name": name, "content": base64.StdEncoding.EncodeToString([]byte("document bytes"))}
 		}
 		for _, identity := range []string{"", "foreign", "revoked", "disabled"} {
 			if out := request(identity, "POST", "/file/parse", payload("MinerU2.5", "one")); out["code"] == float64(0) || out["data"] != nil {
 				t.Fatal("parse authorization failed", out)
 			}
-			if out := request(identity, "GET", "/providers/Gitee/instances/one/tasks", nil); out["code"] == float64(0) || out["data"] != nil {
+			if out := request(identity, "GET", "/providers/GiteeAI/instances/one/tasks", nil); out["code"] == float64(0) || out["data"] != nil {
 				t.Fatal("tasks authorization failed", out)
 			}
 		}
@@ -677,8 +677,8 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		if err := os.WriteFile(file, []byte("%PDF-1.4 document"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		for _, providerName := range []string{"Baidu", "Mistral", "PaddleOCR"} {
-			model := map[string]string{"Baidu": "paddleocr-vl-0.9b", "Mistral": "mistral-ocr-2512", "PaddleOCR": "PaddleOCR-VL-1.5"}[providerName]
+		for _, providerName := range []string{"BaiduYiyan", "Mistral", "PaddleOCR"} {
+			model := map[string]string{"BaiduYiyan": "paddleocr-vl-0.9b", "Mistral": "mistral-ocr-2512", "PaddleOCR": "PaddleOCR-VL-1.5"}[providerName]
 			for _, instance := range []string{"one", "two"} {
 				for _, input := range []string{"FILE '" + file + "'", "URL 'https://files.invalid/doc.pdf'"} {
 					out := runCLI("OCR WITH '"+model+"@"+instance+"@"+providerName+"' "+input+";", true)

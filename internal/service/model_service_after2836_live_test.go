@@ -261,7 +261,7 @@ func TestAfter2836ModelsHTTPCLIAndSQL(t *testing.T) {
 		{name: "TogetherAI", embed: "intfloat/multilingual-e5-large-instruct"},
 		{name: "n1n", chat: "gpt-4o-mini", embed: "text-embedding-3-small", rerank: "BAAI/bge-reranker-v2-m3"},
 		{name: "Xinference", chat: "tenant-chat", embed: "tenant-embed", rerank: "tenant-rerank", dynamic: true},
-		{name: "Novita", embed: "baai/bge-m3", rerank: "baai/bge-reranker-v2-m3"},
+		{name: "NovitaAI", embed: "baai/bge-m3", rerank: "baai/bge-reranker-v2-m3"},
 		{name: "GPUStack", chat: "tenant-chat", dynamic: true},
 		{name: "Azure-OpenAI", chat: "tenant-chat", embed: "tenant-embed", dynamic: true},
 	}

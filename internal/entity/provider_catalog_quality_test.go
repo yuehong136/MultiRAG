@@ -28,13 +28,18 @@ func newCatalogManager(t *testing.T) *models.ProviderManager {
 func requireCatalogProvider(t *testing.T, manager *models.ProviderManager, name string, driver models.ModelDriver, suffix models.URLSuffix) {
 	t.Helper()
 	provider := manager.FindProvider(strings.ToLower(name))
+	wantName := strings.ToLower(name)
+	switch name {
+	case "Cohere", "BaiChuan", "Fish Audio", "BaiduYiyan":
+		wantName = name
+	}
 	if provider == nil || provider.ModelDriver == nil {
 		t.Fatalf("%s catalog or factory missing: %#v", name, provider)
 	}
 	if got := reflect.TypeOf(provider.ModelDriver); got != reflect.TypeOf(driver) {
 		t.Fatalf("%s driver = %v, want %T", name, got, driver)
 	}
-	if got := provider.ModelDriver.Name(); got != strings.ToLower(name) {
+	if got := provider.ModelDriver.Name(); got != wantName {
 		t.Errorf("%s driver name = %q", name, got)
 	}
 	if provider.URLSuffix != suffix {
@@ -114,7 +119,7 @@ func requireCatalogModels(t *testing.T, manager *models.ProviderManager, provide
 
 func TestProviderCatalogIdentifiersAndCapabilities(t *testing.T) {
 	manager := newCatalogManager(t)
-	for _, name := range []string{"Baidu", "CoHere", "FishAudio", "StepFun", "Baichuan", "Upstage", "OpenRouter", "VolcEngine"} {
+	for _, name := range []string{"BaiduYiyan", "Cohere", "Fish Audio", "StepFun", "BaiChuan", "Upstage", "OpenRouter", "VolcEngine"} {
 		t.Run(name, func(t *testing.T) {
 			provider := manager.FindProvider(name)
 			if provider == nil {

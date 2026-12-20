@@ -153,8 +153,8 @@ func TestGiteeAndSiliconFlowProvidersAreConfigured(t *testing.T) {
 		provider string
 		model    string
 	}{
-		{provider: "gitee", model: "qwen3-8b"},
-		{provider: "siliconflow", model: "qwen/qwen3-8b"},
+		{provider: "GiteeAI", model: "qwen3-8b"},
+		{provider: "SILICONFLOW", model: "qwen/qwen3-8b"},
 	} {
 		provider := manager.FindProvider(testCase.provider)
 		if provider == nil || provider.ModelDriver.Name() != testCase.provider {
@@ -172,8 +172,8 @@ func TestAliyunProviderIsConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProviderManager() error = %v", err)
 	}
-	provider := manager.FindProvider("Aliyun")
-	if provider == nil || provider.ModelDriver.Name() != "aliyun" {
+	provider := manager.FindProvider("Tongyi-Qianwen")
+	if provider == nil || provider.ModelDriver.Name() != "Tongyi-Qianwen" {
 		t.Fatalf("Aliyun provider = %#v", provider)
 	}
 	if provider.URL["singapore"] != "https://dashscope-intl.aliyuncs.com" {
@@ -182,7 +182,7 @@ func TestAliyunProviderIsConfigured(t *testing.T) {
 	if provider.URLSuffix.Chat != "compatible-mode/v1/chat/completions" {
 		t.Fatalf("Aliyun chat suffix = %q", provider.URLSuffix.Chat)
 	}
-	model, err := manager.GetModelByName("Aliyun", "qwen-flash")
+	model, err := manager.GetModelByName("Tongyi-Qianwen", "qwen-flash")
 	if err != nil || !model.ModelTypeMap["chat"] {
 		t.Fatalf("Aliyun model = %#v, %v", model, err)
 	}
@@ -229,7 +229,7 @@ func TestModelLevelThinkingAndGoogleFactory(t *testing.T) {
 		provider, model string
 		clear           bool
 	}{
-		{"Google", "gemini-2.5-flash", true}, {"DeepSeek", "deepseek-v4-pro", true},
+		{"Gemini", "gemini-2.5-flash", true}, {"DeepSeek", "deepseek-v4-pro", true},
 		{"Moonshot", "kimi-k2.5", true}, {"ZHIPU-AI", "glm-5-turbo", true},
 		{"ZHIPU-AI", "glm-4.7-flashx", true}, {"MiniMax", "minimax-m2.7", true},
 		{"SiliconFlow", "Pro/deepseek-ai/DeepSeek-V4-Pro", true},
@@ -242,14 +242,14 @@ func TestModelLevelThinkingAndGoogleFactory(t *testing.T) {
 			t.Fatalf("%s/%s: %#v %v", test.provider, test.model, model, err)
 		}
 	}
-	provider := manager.FindProvider("Google")
-	if provider == nil || provider.ModelDriver.Name() != "google" {
+	provider := manager.FindProvider("Gemini")
+	if provider == nil || provider.ModelDriver.Name() != "Gemini" {
 		t.Fatal("Google not wired to factory")
 	}
 	if _, err := manager.GetModelByName("ZHIPU-AI", "glm-5.1"); err == nil {
 		t.Fatal("target removed model still advertised")
 	}
-	for _, provider := range []string{"Gitee", "SiliconFlow"} {
+	for _, provider := range []string{"GiteeAI", "SiliconFlow"} {
 		catalog := manager.FindProvider(provider)
 		if catalog == nil {
 			t.Fatalf("%s catalog missing", provider)
@@ -271,7 +271,7 @@ func TestModelLevelThinkingAndGoogleFactory(t *testing.T) {
 
 func TestExplicitModelThinkingTakesPrecedenceOverLegacyProviderDefaults(t *testing.T) {
 	directory := t.TempDir()
-	config := `{"name":"Google","url":{"default":"https://example.invalid"},"models":[{"name":"gemini-test","model_types":["chat"],"thinking":{"default_value":false,"clear_thinking":false}}],"features":{"thinking":{"default_value":true,"supported_models":["gemini"]}}}`
+	config := `{"name":"Gemini","url":{"default":"https://example.invalid"},"models":[{"name":"gemini-test","model_types":["chat"],"thinking":{"default_value":false,"clear_thinking":false}}],"features":{"thinking":{"default_value":true,"supported_models":["gemini"]}}}`
 	if err := os.WriteFile(filepath.Join(directory, "google.json"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestExplicitModelThinkingTakesPrecedenceOverLegacyProviderDefaults(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	model, err := manager.GetModelByName("Google", "gemini-test")
+	model, err := manager.GetModelByName("Gemini", "gemini-test")
 	if err != nil || model.Thinking == nil || model.Thinking.DefaultValue {
 		t.Fatalf("explicit model default overwritten: %v %v", model, err)
 	}
@@ -312,7 +312,7 @@ func TestProviderFixCatalogRoutingAndCapabilities(t *testing.T) {
 			t.Fatalf("%s: %#v", test.name, p)
 		}
 	}
-	gitee := manager.FindProvider("Gitee")
+	gitee := manager.FindProvider("GiteeAI")
 	if gitee.URL["default"] != "https://api.moark.ai/v1" || gitee.URL["china"] != "https://api.moark.com/v1" || gitee.URL["deprecated"] != "https://ai.gitee.com/v1" {
 		t.Fatal("Gitee regions", gitee.URL)
 	}
@@ -404,6 +404,16 @@ func TestSiliconFlowFourProCatalogModels(t *testing.T) {
 		model, err := manager.GetModelByName("SiliconFlow", test.name)
 		if err != nil || model.MaxTokens != test.tokens || !model.ModelTypeMap["chat"] || model.ModelTypeMap["vision"] != test.vision {
 			t.Fatalf("model %s: %v %v", test.name, model, err)
+		}
+	}
+}
+
+func TestCatalogDriverCanonicalNames(t *testing.T) {
+	manager := newCatalogManager(t)
+	for _, name := range []string{"Tongyi-Qianwen", "Avian", "BaiChuan", "BaiduYiyan", "Cohere", "Fish Audio", "GiteeAI", "Gemini", "Tencent Hunyuan", "Jiekou.AI", "LM-Studio", "LocalAI", "ModelScope", "NovitaAI", "NVIDIA", "Ollama", "SILICONFLOW", "VLLM", "Voyage AI", "Xinference", "XunFei Spark"} {
+		provider := manager.FindProvider(name)
+		if provider == nil || provider.Name != name || provider.ModelDriver == nil || provider.ModelDriver.Name() != name {
+			t.Errorf("provider and its driver must both use %q", name)
 		}
 	}
 }

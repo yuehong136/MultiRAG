@@ -81,6 +81,9 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 		if err := dao.DB.Create(&entity.User{ID: id, Email: email, Nickname: id, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
+		if err := dao.DB.Create(&entity.Tenant{ID: id + "-tenant", Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
 		if err := dao.DB.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id + "-tenant", Role: "owner", InvitedBy: id, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +144,7 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 			s.Close()
 		}
 	})
-	providerNames := []string{"LocalAI", "Gitee", "Voyage AI", "ZHIPU-AI"}
+	providerNames := []string{"LocalAI", "GiteeAI", "Voyage AI", "ZHIPU-AI"}
 	for pi, provider := range providerNames {
 		if code, err := svc.AddModelProvider(provider, "a-owner"); err != nil || code != 0 {
 			t.Fatal("register canonical provider", provider, code, err)
@@ -313,15 +316,15 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, instance := range []string{"one", "two"} {
-		runCLI(fmt.Sprintf(`OCR WITH "HunyuanOCR@%s@Gitee" FILE %q;`, instance, image), true, "识别🙂-"+instance)
-		runCLI(fmt.Sprintf(`OCR WITH "HunyuanOCR@%s@Gitee" URL "https://example.com/image.png";`, instance), true, "识别🙂-"+instance)
+		runCLI(fmt.Sprintf(`OCR WITH "HunyuanOCR@%s@GiteeAI" FILE %q;`, instance, image), true, "识别🙂-"+instance)
+		runCLI(fmt.Sprintf(`OCR WITH "HunyuanOCR@%s@GiteeAI" URL "https://example.com/image.png";`, instance), true, "识别🙂-"+instance)
 		runCLI(fmt.Sprintf(`EMBED TEXT 'a' 'b' WITH 'local-embed@%s@LocalAI' DIMENSION 2;`, instance), true, "")
 		runCLI(fmt.Sprintf(`RERANK QUERY 'q' DOCUMENT 'a' 'b' WITH 'local-rerank@%s@LocalAI' TOP 1;`, instance), true, "")
 		runCLI(fmt.Sprintf(`CHAT WITH "local-chat@%s@LocalAI" MESSAGE "x";`, instance), true, "答案🙂")
 		runCLI(fmt.Sprintf(`STREAM THINK CHAT WITH "local-chat@%s@LocalAI" MESSAGE "x";`, instance), true, "答案🙂")
 		runCLI(fmt.Sprintf(`LIST PROVIDER "LocalAI" INSTANCE "%s" MODELS SYNC;`, instance), true, "running")
 	}
-	runCLI(`LIST PROVIDER "ZHIPU-AI" INSTANCE "one" MODELS SYNC;`, true, "running@vendor")
+	runCLI(`LIST PROVIDER "ZHIPU-AI" INSTANCE "one" MODELS SYNC;`, true, `"name": "running"`)
 	runCLI(`EMBED TEXT 'a' 'b' WITH 'voyage-3.5@one@Voyage AI' DIMENSION 2;`, true, "")
 	runCLI(`RERANK QUERY 'q' DOCUMENT 'a' 'b' WITH 'rerank-2@one@Voyage AI' TOP 1;`, true, "")
 	runCLI(`LIST PROVIDER "Voyage AI" INSTANCE "one" MODELS SYNC;`, false, "")
@@ -340,10 +343,10 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 		user string
 		body map[string]any
 	}{
-		{"", map[string]any{"provider_name": "Gitee", "instance_name": "one", "model_name": "HunyuanOCR", "content": []byte("x")}},
-		{"a-other", map[string]any{"provider_name": "Gitee", "instance_name": "one", "model_name": "HunyuanOCR", "content": []byte("x")}},
-		{"a-owner", map[string]any{"provider_name": "Gitee", "instance_name": "one", "model_name": "HunyuanOCR", "content": []byte("x"), "url": "https://example.com/image.png"}},
-		{"a-owner", map[string]any{"provider_name": "Gitee", "instance_name": "one", "model_name": "HunyuanOCR", "url": "file:///tmp/a"}},
+		{"", map[string]any{"provider_name": "GiteeAI", "instance_name": "one", "model_name": "HunyuanOCR", "content": []byte("x")}},
+		{"a-other", map[string]any{"provider_name": "GiteeAI", "instance_name": "one", "model_name": "HunyuanOCR", "content": []byte("x")}},
+		{"a-owner", map[string]any{"provider_name": "GiteeAI", "instance_name": "one", "model_name": "HunyuanOCR", "content": []byte("x"), "url": "https://example.com/image.png"}},
+		{"a-owner", map[string]any{"provider_name": "GiteeAI", "instance_name": "one", "model_name": "HunyuanOCR", "url": "file:///tmp/a"}},
 		{"a-owner", map[string]any{"provider_name": "LocalAI", "instance_name": "one", "model_name": "local-chat", "content": []byte("x")}},
 		{"a-owner", map[string]any{"provider_name": "LocalAI", "instance_name": "one", "model_name": "local-no-ocr", "url": "https://example.com/image.png"}},
 	} {
@@ -358,11 +361,11 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 	}
 	runCLI(`EMBED TEXT 'bad' WITH 'local-embed@one@LocalAI' DIMENSION 2;`, false, "")
 	// Independently prove disabled instances make no outbound requests.
-	if err := dao.DB.Exec(`UPDATE tenant_model_instance SET status='disabled' WHERE id IN (SELECT i.id FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.provider_name='Gitee' AND i.instance_name='two')`).Error; err != nil {
+	if err := dao.DB.Exec(`UPDATE tenant_model_instance SET status='disabled' WHERE id IN (SELECT i.id FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.provider_name='GiteeAI' AND i.instance_name='two')`).Error; err != nil {
 		t.Fatal(err)
 	}
 	beforeDisabled := calls.Load()
-	runCLI(`OCR WITH "HunyuanOCR@two@Gitee" URL "https://example.com/image.png";`, false, "")
+	runCLI(`OCR WITH "HunyuanOCR@two@GiteeAI" URL "https://example.com/image.png";`, false, "")
 	if calls.Load() != beforeDisabled {
 		t.Fatal("disabled instance called provider")
 	}
@@ -378,7 +381,7 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 	// checks mid-stream cancellation and a real stalled response).
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, code, err := svc.OCRURL("Gitee", "one", "HunyuanOCR", "a-owner", "https://example.com/image.png", &models.APIConfig{Context: ctx}, nil); err == nil || code == 0 {
+	if _, code, err := svc.OCRURL("GiteeAI", "one", "HunyuanOCR", "a-owner", "https://example.com/image.png", &models.APIConfig{Context: ctx}, nil); err == nil || code == 0 {
 		t.Fatal("cancel ignored")
 	}
 	if err := os.Remove(image); err != nil {

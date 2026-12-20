@@ -6,7 +6,7 @@ import "strings"
 type BaiduModel struct{ *openAIChatDriver }
 
 func NewBaiduModel(baseURL map[string]string, suffix URLSuffix) *BaiduModel {
-	return &BaiduModel{newOpenAIChatDriver(baseURL, suffix, "baidu", baiduChatBody)}
+	return &BaiduModel{newOpenAIChatDriver(baseURL, suffix, "BaiduYiyan", baiduChatBody)}
 }
 
 func baiduChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {

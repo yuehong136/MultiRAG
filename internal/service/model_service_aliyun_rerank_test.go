@@ -18,8 +18,8 @@ func TestAliyunRerankConfiguredInstancesHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := manager.FindProvider("Aliyun")
-	model, err := manager.GetModelByName("Aliyun", "qwen3-rerank")
+	provider := manager.FindProvider("Tongyi-Qianwen")
+	model, err := manager.GetModelByName("Tongyi-Qianwen", "qwen3-rerank")
 	if provider == nil || provider.URLSuffix.Rerank != "compatible-api/v1/reranks" || err != nil || !model.ModelTypeMap["rerank"] || model.MaxTokens != 8192 {
 		t.Fatal("existing catalog contract", model, err)
 	}

@@ -20,11 +20,11 @@ func TestGoogleEmbeddingCatalogConfiguredInstancesHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := manager.FindProvider("Google")
+	provider := manager.FindProvider("Gemini")
 	if provider == nil {
 		t.Fatal("Google catalog missing")
 	}
-	model, err := manager.GetModelByName("Google", "text-embedding-004")
+	model, err := manager.GetModelByName("Gemini", "text-embedding-004")
 	if err != nil || model == nil || !model.ModelTypeMap["embedding"] || model.ModelTypeMap["chat"] || model.MaxTokens != 2048 {
 		t.Fatal("embedding catalog", model, err)
 	}

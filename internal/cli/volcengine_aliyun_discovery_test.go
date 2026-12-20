@@ -15,7 +15,7 @@ import (
 )
 
 func TestVolcEngineAliyunSupportedModelsCLIHTTP(t *testing.T) {
-	for _, provider := range []string{"VolcEngine", "Aliyun"} {
+	for _, provider := range []string{"VolcEngine", "Tongyi-Qianwen"} {
 		t.Run(provider, func(t *testing.T) {
 			var fail atomic.Bool
 			upstream := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

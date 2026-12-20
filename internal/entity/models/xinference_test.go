@@ -50,7 +50,7 @@ func TestXinferenceEndpointAuthAndChat(t *testing.T) {
 				defer srv.Close()
 				urls := map[string]string{"default": " " + srv.URL + suffix + " "}
 				driver, err := NewModelFactory().CreateModelDriver("Xinference", urls, URLSuffix{Chat: "v1/chat/completions", Models: "v1/models"})
-				if err != nil || driver.Name() != "xinference" {
+				if err != nil || driver.Name() != "Xinference" {
 					t.Fatal(driver, err)
 				}
 				api := &APIConfig{APIKey: &key}

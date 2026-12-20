@@ -34,11 +34,11 @@ func TestNovitaThinkEveryBoundary(t *testing.T) {
 }
 
 func TestNewChatProviderRequestAndReasoningHTTP(t *testing.T) {
-	for _, provider := range []string{"Novita", "LongCat"} {
+	for _, provider := range []string{"NovitaAI", "LongCat"} {
 		t.Run(provider, func(t *testing.T) {
 			var received map[string]any
 			response := `{"choices":[{"message":{"content":"answer","reasoning_content":"separate"}}]}`
-			if provider == "Novita" {
+			if provider == "NovitaAI" {
 				response = `{"choices":[{"message":{"content":"<think>inline</think>answer","reasoning_content":"separate"}}]}`
 			}
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,13 +63,13 @@ func TestNewChatProviderRequestAndReasoningHTTP(t *testing.T) {
 			msgs := []Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "old"}, {Role: "assistant", Content: "prior"}, {Role: "user", Content: "question"}}
 			r, e := d.ChatWithMessages("model", msgs, &APIConfig{APIKey: stringPtr("key")}, cfg)
 			wantReason := "separate"
-			if provider == "Novita" {
+			if provider == "NovitaAI" {
 				wantReason = "inline\nseparate"
 			}
 			if e != nil || *r.Answer != "answer" || *r.ReasoningContent != wantReason || received["stream"] != false || received["temperature"] != zero || received["max_tokens"] != float64(55) || len(received["messages"].([]any)) != 4 {
 				t.Fatal(r, e, received)
 			}
-			if provider == "Novita" && received["enable_thinking"] != false {
+			if provider == "NovitaAI" && received["enable_thinking"] != false {
 				t.Fatal("explicit false missing", received)
 			}
 			if provider == "LongCat" && (received["stop"] != nil || received["enable_thinking"] != nil) {
@@ -80,7 +80,7 @@ func TestNewChatProviderRequestAndReasoningHTTP(t *testing.T) {
 }
 
 func TestNewChatProviderStreamsHTTP(t *testing.T) {
-	for _, provider := range []string{"Novita", "LongCat", "Mistral"} {
+	for _, provider := range []string{"NovitaAI", "LongCat", "Mistral"} {
 		t.Run(provider, func(t *testing.T) {
 			content := "answer"
 			reason := "reason"
@@ -89,7 +89,7 @@ func TestNewChatProviderStreamsHTTP(t *testing.T) {
 				return "data: " + string(data) + "\n\n"
 			}
 			happy := frame(content, reason)
-			if provider == "Novita" {
+			if provider == "NovitaAI" {
 				content = "中文😀answer"
 				happy = frame("中文😀<t", "reason") + frame("hink>原因😀</th", "") + frame("ink>answer", "")
 				reason += "原因😀"
@@ -153,7 +153,7 @@ func TestNewChatProviderStreamsHTTP(t *testing.T) {
 }
 
 func TestNewProviderCancellationAndUnsupported(t *testing.T) {
-	for _, provider := range []string{"Novita", "LongCat", "Mistral", "Jina"} {
+	for _, provider := range []string{"NovitaAI", "LongCat", "Mistral", "Jina"} {
 		t.Run(provider, func(t *testing.T) {
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				r.Body.Close()
@@ -186,7 +186,7 @@ func TestNewProviderCancellationAndUnsupported(t *testing.T) {
 					t.Fatal("connection")
 				}
 			}
-			if provider == "Novita" || provider == "LongCat" {
+			if provider == "NovitaAI" || provider == "LongCat" {
 				if provider == "LongCat" {
 					if _, e := d.Embed(nil, nil, nil, nil); e == nil {
 						t.Fatal("embedding")
@@ -219,7 +219,7 @@ func TestNewProviderCancellationAndUnsupported(t *testing.T) {
 }
 
 func TestMistralNovitaDiscoveryHTTP(t *testing.T) {
-	for _, provider := range []string{"Mistral", "Novita"} {
+	for _, provider := range []string{"Mistral", "NovitaAI"} {
 		t.Run(provider, func(t *testing.T) {
 			calls := 0
 			fixture := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

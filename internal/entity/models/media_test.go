@@ -19,24 +19,24 @@ func TestInputAudioContentValidation(t *testing.T) {
 	}
 }
 func TestBuiltInMediaCapabilitiesAreExplicit(t *testing.T) {
-	for _, provider := range []string{"togetherai", "ppio", "tokenpony", "groq", "LocalAI", "Voyage AI", "mistral", "paddleocr", "novita", "longcat", "cohere", "fishaudio", "stepfun", "baichuan", "upstage", "lm-studio", "xai", "ollama", "vllm", "volcengine", "openrouter", "nvidia", "huggingface", "baidu", "openai", "openai-api-compatible", "google", "zhipu-ai", "deepseek", "moonshot", "minimax", "gitee", "siliconflow", "aliyun", "unsupported-provider"} {
+	for _, provider := range []string{"togetherai", "ppio", "tokenpony", "groq", "LocalAI", "Voyage AI", "mistral", "paddleocr", "NovitaAI", "longcat", "cohere", "Fish Audio", "stepfun", "baichuan", "upstage", "lm-studio", "xai", "ollama", "vllm", "volcengine", "openrouter", "nvidia", "huggingface", "BaiduYiyan", "openai", "openai-api-compatible", "Gemini", "zhipu-ai", "deepseek", "moonshot", "minimax", "GiteeAI", "siliconflow", "Tongyi-Qianwen", "unsupported-provider"} {
 		driver, err := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": "http://127.0.0.1:1"}, URLSuffix{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := driver.(ASRDriver); ok != (provider == "xai" || provider == "openai" || provider == "groq" || provider == "fishaudio" || provider == "cohere" || provider == "siliconflow" || provider == "togetherai" || provider == "zhipu-ai" || provider == "openrouter") {
+		if _, ok := driver.(ASRDriver); ok != (provider == "xai" || provider == "openai" || provider == "groq" || provider == "Fish Audio" || provider == "cohere" || provider == "siliconflow" || provider == "togetherai" || provider == "zhipu-ai" || provider == "openrouter") {
 			t.Error("unexpected ASR capability", provider)
 		}
-		if _, ok := driver.(TTSDriver); ok != (provider == "xai" || provider == "openai" || provider == "groq" || provider == "fishaudio" || provider == "minimax" || provider == "openrouter" || provider == "stepfun" || provider == "siliconflow" || provider == "togetherai" || provider == "zhipu-ai") {
+		if _, ok := driver.(TTSDriver); ok != (provider == "xai" || provider == "openai" || provider == "groq" || provider == "Fish Audio" || provider == "minimax" || provider == "openrouter" || provider == "stepfun" || provider == "siliconflow" || provider == "togetherai" || provider == "zhipu-ai") {
 			t.Error("unexpected TTS capability", provider)
 		}
 		if _, ok := driver.(ASRStreamDriver); ok != (provider == "openai") {
 			t.Error("unexpected streaming ASR capability", provider)
 		}
-		if _, ok := driver.(TTSStreamDriver); ok != (provider == "xai" || provider == "openai" || provider == "fishaudio" || provider == "minimax" || provider == "stepfun" || provider == "siliconflow" || provider == "togetherai" || provider == "zhipu-ai") {
+		if _, ok := driver.(TTSStreamDriver); ok != (provider == "xai" || provider == "openai" || provider == "Fish Audio" || provider == "minimax" || provider == "stepfun" || provider == "siliconflow" || provider == "togetherai" || provider == "zhipu-ai") {
 			t.Error("unexpected streaming TTS capability", provider)
 		}
-		expectedOCR := provider == "zhipu-ai" || provider == "gitee" || provider == "baidu" || provider == "mistral" || provider == "paddleocr"
+		expectedOCR := provider == "zhipu-ai" || provider == "GiteeAI" || provider == "BaiduYiyan" || provider == "mistral" || provider == "paddleocr"
 		if _, ok := driver.(OCRDriver); ok != expectedOCR {
 			t.Error("unexpected OCR capability", provider)
 		}

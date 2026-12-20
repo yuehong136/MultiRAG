@@ -66,7 +66,7 @@ func TestAfterf9MediaInFlightDeadlineAndIsolation(t *testing.T) {
 }
 
 func TestAfterf9ConcurrentInstancesAndRegions(t *testing.T) {
-	for _, provider := range []string{"Astraflow", "HunYuan", "TokenHub", "Groq", "OpenAI", "PaddleOCR_Local", "ZHIPU-AI"} {
+	for _, provider := range []string{"Astraflow", "Tencent Hunyuan", "TokenHub", "Groq", "OpenAI", "PaddleOCR_Local", "ZHIPU-AI"} {
 		t.Run(provider, func(t *testing.T) {
 			var calls atomic.Int32
 			makeServer := func(key string) *httptest.Server {

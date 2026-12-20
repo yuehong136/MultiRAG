@@ -55,7 +55,7 @@ func TestAfter22CatalogCanonicalAndCapabilities(t *testing.T) {
 			t.Fatalf("PaddleOCR provider metadata for %q: %#v, %v", name, cloud, err)
 		}
 	}
-	row, err := manager.GetModelByName("Gitee", "jina-clip-v2")
+	row, err := manager.GetModelByName("GiteeAI", "jina-clip-v2")
 	if err != nil || !row.ModelTypeMap["embedding"] {
 		t.Fatal("Gitee clip metadata absent", row, err)
 	}

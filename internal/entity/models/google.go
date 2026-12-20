@@ -43,7 +43,7 @@ func NewGoogleModel(baseURL map[string]string, urlSuffix URLSuffix) *GoogleModel
 	return &GoogleModel{BaseURL: maps.Clone(baseURL), URLSuffix: urlSuffix}
 }
 
-func (g *GoogleModel) Name() string { return "google" }
+func (g *GoogleModel) Name() string { return "Gemini" }
 
 func googleContext(config *APIConfig) (context.Context, context.CancelFunc) {
 	ctx := context.Background()

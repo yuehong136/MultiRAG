@@ -43,7 +43,7 @@ func NewGiteeModel(baseURL map[string]string, urlSuffix URLSuffix) *GiteeModel {
 }
 
 func (m *GiteeModel) Name() string {
-	return "gitee"
+	return "GiteeAI"
 }
 
 func (m *GiteeModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig) (*ChatResponse, error) {

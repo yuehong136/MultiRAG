@@ -14,7 +14,7 @@ import (
 )
 
 func TestHistoryChatProtocolsAndCancellation(t *testing.T) {
-	for _, provider := range []string{"Aliyun", "Moonshot", "VolcEngine", "Zhipu-AI"} {
+	for _, provider := range []string{"Tongyi-Qianwen", "Moonshot", "VolcEngine", "Zhipu-AI"} {
 		t.Run(provider, func(t *testing.T) {
 			history := []Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "old"}, {Role: "assistant", Content: "reply"}, {Role: "user", Content: "question"}}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +38,7 @@ func TestHistoryChatProtocolsAndCancellation(t *testing.T) {
 				if !reflect.DeepEqual(got, history) || body.Temperature != 0 {
 					t.Errorf("history/config=%#v", body)
 				}
-				if provider == "Aliyun" {
+				if provider == "Tongyi-Qianwen" {
 					if body.EnableThinking == nil || *body.EnableThinking {
 						t.Error("explicit false lost")
 					}

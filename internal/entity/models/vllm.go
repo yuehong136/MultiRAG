@@ -23,7 +23,7 @@ type VLLMModel struct {
 func NewVLLMModel(baseURL map[string]string, suffix URLSuffix) *VLLMModel {
 	return &VLLMModel{DummyModel: NewDummyModel(baseURL, suffix), httpClient: &http.Client{Transport: openAIChatTransport}}
 }
-func (v *VLLMModel) Name() string { return "vllm" }
+func (v *VLLMModel) Name() string { return "VLLM" }
 
 func vllmBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
 	body, err := aliyunChatBody(name, messages, config, stream)

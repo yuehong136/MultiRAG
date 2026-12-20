@@ -15,7 +15,7 @@ import (
 )
 
 func TestAfterD7HostedChatDiscoveryAndVectors(t *testing.T) {
-	for _, provider := range []string{"302.AI", "JieKouAI"} {
+	for _, provider := range []string{"302.AI", "Jiekou.AI"} {
 		t.Run(provider, func(t *testing.T) {
 			key, name := "controlled-key", "served-model"
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +117,7 @@ func TestAfterD7HostedChatDiscoveryAndVectors(t *testing.T) {
 }
 
 func TestAfterD7HostedRejectMalformedVectorsAndDiscovery(t *testing.T) {
-	for _, provider := range []string{"302.AI", "JieKouAI"} {
+	for _, provider := range []string{"302.AI", "Jiekou.AI"} {
 		for _, kind := range []string{"models", "embedding", "rerank"} {
 			var responses []string
 			switch kind {

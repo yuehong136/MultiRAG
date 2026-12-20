@@ -31,7 +31,7 @@ func TestZhipuBlankKeyDenialHasNoHTTP(t *testing.T) {
 func TestUnsupportedCapabilitiesPreserveProviderAndNoHTTP(t *testing.T) {
 	var calls atomic.Int32
 	srv := providerTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
-	for _, provider := range []string{"Mistral", "XunFei"} {
+	for _, provider := range []string{"Mistral", "XunFei Spark"} {
 		d, err := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": srv.URL}, URLSuffix{})
 		if err != nil {
 			t.Fatal(err)
@@ -49,7 +49,7 @@ func TestUnsupportedCapabilitiesPreserveProviderAndNoHTTP(t *testing.T) {
 			default:
 				_, err = d.Embed(nil, nil, nil, nil)
 			}
-			if !errors.Is(err, ErrUnsupportedCapability) || !strings.Contains(err.Error(), strings.ToLower(provider)) || !strings.Contains(err.Error(), action) {
+			if !errors.Is(err, ErrUnsupportedCapability) || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(provider)) || !strings.Contains(err.Error(), action) {
 				t.Fatal(provider, action, err)
 			}
 		}

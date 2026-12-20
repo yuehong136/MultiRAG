@@ -47,7 +47,7 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewPerplexityModel(baseURL, urlSuffix), nil
 	case "302.ai":
 		return NewAI302Model(baseURL, urlSuffix), nil
-	case "jiekouai":
+	case "jiekou.ai":
 		return NewJieKouAIModel(baseURL, urlSuffix), nil
 	case "ppio":
 		return NewPPIOModel(baseURL, urlSuffix), nil
@@ -63,7 +63,7 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewQiniuModel(baseURL, urlSuffix), nil
 	case "tokenhub":
 		return NewTokenHubModel(baseURL, urlSuffix), nil
-	case "hunyuan":
+	case "tencent hunyuan":
 		return NewHunyuanModel(baseURL, urlSuffix), nil
 	case "groq":
 		return NewGroqModel(baseURL, urlSuffix), nil
@@ -83,7 +83,7 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewMinerUModel(baseURL, urlSuffix), nil
 	case "mineru_local":
 		return NewMinerULocalModel(baseURL, urlSuffix), nil
-	case "xunfei":
+	case "xunfei spark":
 		return NewXunFeiModel(baseURL, urlSuffix), nil
 	case "deepinfra":
 		return NewDeepInfraModel(baseURL, urlSuffix), nil
@@ -95,7 +95,7 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewVoyageModel(baseURL, urlSuffix), nil
 	case "localai":
 		return NewLocalAIModel(baseURL, urlSuffix), nil
-	case "novita":
+	case "novitaai":
 		return NewNovitaModel(baseURL, urlSuffix), nil
 	case "longcat":
 		return NewLongCatModel(baseURL, urlSuffix), nil
@@ -109,7 +109,7 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewPaddleOCRModel(baseURL, urlSuffix), nil
 	case "cohere":
 		return NewCoHereModel(baseURL, urlSuffix), nil
-	case "fishaudio":
+	case "fish audio":
 		return NewFishAudioModel(baseURL, urlSuffix), nil
 	case "stepfun":
 		return NewStepFunModel(baseURL, urlSuffix), nil
@@ -133,13 +133,13 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewNVIDIAModel(baseURL, urlSuffix), nil
 	case "huggingface":
 		return NewHuggingFaceModel(baseURL, urlSuffix), nil
-	case "baidu":
+	case "baiduyiyan":
 		return NewBaiduModel(baseURL, urlSuffix), nil
 	case "openai":
 		return NewOpenAIModel(baseURL, urlSuffix), nil
 	case "openai-api-compatible":
 		return NewOpenAIEmbeddingDriver(baseURL, urlSuffix), nil
-	case "google":
+	case "gemini":
 		return NewGoogleModel(baseURL, urlSuffix), nil
 	case "zhipu-ai":
 		return NewZhipuAIModel(baseURL, urlSuffix), nil
@@ -149,11 +149,11 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewMoonshotModel(baseURL, urlSuffix), nil
 	case "minimax":
 		return NewMinimaxModel(baseURL, urlSuffix), nil
-	case "gitee":
+	case "giteeai":
 		return NewGiteeModel(baseURL, urlSuffix), nil
 	case "siliconflow":
 		return NewSiliconFlowModel(baseURL, urlSuffix), nil
-	case "aliyun":
+	case "tongyi-qianwen":
 		return NewAliyunModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil

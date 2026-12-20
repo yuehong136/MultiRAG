@@ -79,7 +79,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { readback.Close() })
-	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_user_tenants", "t_ai_users"}
+	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_user_tenants", "t_ai_tenants", "t_ai_users"}
 	t.Cleanup(func() {
 		for _, table := range tables {
 			if _, err := readback.Exec("DELETE FROM " + table); err != nil {
@@ -101,6 +101,9 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 	for _, id := range []string{"afterf9-i-owner", "afterf9-i-other"} {
 		email := id + "@owned.invalid"
 		if err := dao.DB.Create(&entity.User{ID: id, Email: email, Nickname: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := dao.DB.Create(&entity.Tenant{ID: id + "-tenant", Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := dao.DB.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id + "-tenant", Role: "owner", InvitedBy: id, Status: &active}).Error; err != nil {
@@ -235,7 +238,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 		{name: "Astraflow", chat: "claude-opus-4-7", embedding: "text-embedding-3-large", rerank: "bge-reranker-v2-m3", tts: "IndexTeam/IndexTTS-2"},
 		{name: "Groq", chat: "openai/gpt-oss-20b", asr: "whisper-large-v3", tts: "canopylabs/orpheus-v1-english"},
 		{name: "OpenAI", asr: "whisper-1", tts: "tts-1"},
-		{name: "HunYuan", chat: "hunyuan-pro", embedding: "hunyuan-embedding"},
+		{name: "Tencent Hunyuan", chat: "hunyuan-pro", embedding: "hunyuan-embedding"},
 		{name: "TokenHub", chat: "gpt-4o-mini", embedding: "fixture-embedding"},
 		{name: "PaddleOCR_Local", ocr: "PaddleOCR-VL"},
 		{name: "ZHIPU-AI", ocr: "glm-ocr"},
@@ -575,7 +578,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 			body map[string]any
 		}{
 			{"/api/v1/audio/transcriptions", map[string]any{"provider_name": "Groq", "instance_name": "one", "model_name": "openai/gpt-oss-20b", "file": base64.StdEncoding.EncodeToString(audio)}},
-			{"/api/v1/embeddings", map[string]any{"provider_name": "HunYuan", "instance_name": "one", "model_name": "hunyuan-pro", "texts": []string{"a", "b"}}},
+			{"/api/v1/embeddings", map[string]any{"provider_name": "Tencent Hunyuan", "instance_name": "one", "model_name": "hunyuan-pro", "texts": []string{"a", "b"}}},
 			{"/api/v1/file/ocr", map[string]any{"provider_name": "OpenAI", "instance_name": "one", "model_name": "tts-1", "content": base64.StdEncoding.EncodeToString(image)}},
 		} {
 			n := providerCalls.Load()

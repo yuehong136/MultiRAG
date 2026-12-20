@@ -33,7 +33,7 @@ func (p *SkillModelProvider) GetEmbeddingModel(tenant, ref string) (*skillEmbedd
 			return nil, fmt.Errorf("MODEL_DRIVER_UNAVAILABLE")
 		}
 		switch strings.ToLower(modelProviderName(ref)) {
-		case "openai-api-compatible", "openai", "siliconflow", "zhipu-ai", "gitee":
+		case "openai-api-compatible", "openai", "siliconflow", "zhipu-ai", "giteeai":
 		default:
 			return nil, fmt.Errorf("MODEL_DRIVER_UNAVAILABLE")
 		}
@@ -72,7 +72,7 @@ func (p *SkillModelProvider) GetEmbeddingModel(tenant, ref string) (*skillEmbedd
 	// the same encoding. Asymmetric providers are disabled until their query
 	// input_type contract is implemented and verified.
 	switch strings.ToLower(row.LLMFactory) {
-	case "openai-api-compatible", "openai", "siliconflow", "zhipu-ai", "gitee":
+	case "openai-api-compatible", "openai", "siliconflow", "zhipu-ai", "giteeai":
 	default:
 		return nil, fmt.Errorf("MODEL_DRIVER_UNAVAILABLE")
 	}

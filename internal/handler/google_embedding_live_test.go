@@ -105,12 +105,12 @@ func TestGoogleEmbeddingLiveHTTPAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := dao.DB.Create(&entity.TenantModelProvider{ID: "google", ProviderName: "Google", TenantID: "owner-tenant"}).Error; err != nil {
+	if err := dao.DB.Create(&entity.TenantModelProvider{ID: "Gemini", ProviderName: "Gemini", TenantID: "owner-tenant"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, instance := range []string{"one", "two"} {
 		extra, _ := json.Marshal(map[string]string{"region": "office", "base_url": provider.URL + "/" + instance})
-		if err := dao.DB.Create(&entity.TenantModelInstance{ID: instance, ProviderID: "google", InstanceName: instance, APIKey: "controlled-" + instance, Status: "active", Extra: string(extra)}).Error; err != nil {
+		if err := dao.DB.Create(&entity.TenantModelInstance{ID: instance, ProviderID: "Gemini", InstanceName: instance, APIKey: "controlled-" + instance, Status: "active", Extra: string(extra)}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -135,7 +135,7 @@ func TestGoogleEmbeddingLiveHTTPAndSQL(t *testing.T) {
 		Embedding []float64
 	}) {
 		t.Helper()
-		body, _ := json.Marshal(map[string]any{"provider_name": "Google", "instance_name": instance, "model_name": model, "texts": []string{first, "second"}, "dimension": dimension})
+		body, _ := json.Marshal(map[string]any{"provider_name": "Gemini", "instance_name": instance, "model_name": model, "texts": []string{first, "second"}, "dimension": dimension})
 		req, _ := http.NewRequest(http.MethodPost, app.URL+"/api/v1/embeddings", bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+user)
 		req.Header.Set("Content-Type", "application/json")

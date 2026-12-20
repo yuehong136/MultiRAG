@@ -141,9 +141,6 @@ func (s *SearchbotService) legacyChatModel(ctx context.Context, tenantID string,
 		return nil, errors.New("model providers are unavailable")
 	}
 	provider := s.provider.providerManager.FindProvider(row.LLMFactory)
-	if provider == nil && strings.EqualFold(row.LLMFactory, "GiteeAI") {
-		provider = s.provider.providerManager.FindProvider("Gitee")
-	}
 	if provider == nil && strings.EqualFold(row.LLMFactory, "OpenAI-API-Compatible") {
 		provider = &models.Provider{Name: row.LLMFactory, URLSuffix: models.URLSuffix{Chat: "chat/completions"}}
 	}

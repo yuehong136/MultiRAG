@@ -90,7 +90,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 		}
 	}
 	var calls atomic.Int32
-	for _, providerName := range []string{"Mistral", "Jina", "Novita", "LongCat"} {
+	for _, providerName := range []string{"Mistral", "Jina", "NovitaAI", "LongCat"} {
 		t.Run(providerName, func(t *testing.T) {
 			provider := manager.FindProvider(providerName)
 			if provider == nil {

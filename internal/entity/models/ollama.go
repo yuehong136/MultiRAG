@@ -24,7 +24,7 @@ type OllamaModel struct {
 func NewOllamaModel(baseURL map[string]string, suffix URLSuffix) *OllamaModel {
 	return &OllamaModel{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: openAIChatTransport, CheckRedirect: rejectModelRedirect}, streamIdleTimeout: 60 * time.Second}
 }
-func (o *OllamaModel) Name() string { return "ollama" }
+func (o *OllamaModel) Name() string { return "Ollama" }
 
 func ollamaBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
 	if strings.TrimSpace(name) == "" {

@@ -112,7 +112,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 			p.Close()
 		}
 	})
-	for pi, provider := range []string{"MiniMax", "FishAudio", "OpenRouter"} {
+	for pi, provider := range []string{"MiniMax", "Fish Audio", "OpenRouter"} {
 		providerID := fmt.Sprintf("speech-provider-%d", pi)
 		if err := dao.DB.Create(&entity.TenantModelProvider{ID: providerID, TenantID: "speech-owner-tenant", ProviderName: provider}).Error; err != nil {
 			t.Fatal(err)
@@ -125,7 +125,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 				if r.Header.Get("Authorization") != "Bearer "+key {
 					t.Error("SQL-selected provider key crossed instances")
 				}
-				if provider == "FishAudio" && strings.HasSuffix(r.URL.Path, "/asr") {
+				if provider == "Fish Audio" && strings.HasSuffix(r.URL.Path, "/asr") {
 					if r.Header.Get("model") != "transcribe-1" {
 						t.Error("ASR model header lost")
 					}
@@ -175,7 +175,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 						t.Error("MiniMax nested params lost")
 					}
 					format, _ = setting["format"].(string)
-				} else if provider == "FishAudio" {
+				} else if provider == "Fish Audio" {
 					if r.Header.Get("model") != "s2-pro" || body["reference_id"] != "fixture-voice" {
 						t.Error("FishAudio model/params lost")
 					}
@@ -203,7 +203,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 					} else {
 						fmt.Fprint(w, frame(audio, 2))
 					}
-				case provider == "FishAudio" && strings.HasSuffix(r.URL.Path, "/stream/with-timestamp"):
+				case provider == "Fish Audio" && strings.HasSuffix(r.URL.Path, "/stream/with-timestamp"):
 					w.Header().Set("Content-Type", "text/event-stream")
 					fmt.Fprintf(w, "data: {\"audio_base64\":%q}\n", base64.StdEncoding.EncodeToString([]byte(audio)))
 					if text != "missing-final" {
@@ -226,7 +226,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 				t.Fatal(err)
 			}
 			modelName := "speech-2.8-hd"
-			if provider == "FishAudio" {
+			if provider == "Fish Audio" {
 				modelName = "s2-pro"
 			}
 			if provider == "OpenRouter" {
@@ -294,14 +294,14 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 		if provider == "MiniMax" {
 			params = map[string]any{"voice_setting": map[string]any{"voice_id": "fixture-voice", "speed": 1}, "audio_setting": map[string]any{"format": "mp3", "sample_rate": 32000}}
 		}
-		if provider == "FishAudio" {
+		if provider == "Fish Audio" {
 			params = map[string]any{"reference_id": "fixture-voice"}
 		}
 		return map[string]any{"provider_name": provider, "instance_name": instance, "model_name": model, "text": text, "tts_config": map[string]any{"format": "wav", "params": params}}
 	}
-	for _, provider := range []string{"MiniMax", "FishAudio", "OpenRouter"} {
+	for _, provider := range []string{"MiniMax", "Fish Audio", "OpenRouter"} {
 		model := "speech-2.8-hd"
-		if provider == "FishAudio" {
+		if provider == "Fish Audio" {
 			model = "s2-pro"
 		}
 		if provider == "OpenRouter" {
@@ -337,7 +337,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 			if i%2 == 1 {
 				instance = "two"
 			}
-			out, _ := request("speech-owner", "/audio/speech", speechPayload("FishAudio", "s2-pro", instance, "hello"))
+			out, _ := request("speech-owner", "/audio/speech", speechPayload("Fish Audio", "s2-pro", instance, "hello"))
 			if out["code"] != float64(0) {
 				t.Error("concurrent speech failed")
 			}
@@ -375,7 +375,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 		}
 	}
 	for _, file := range []any{"/etc/passwd", "%%%", []int{1, 2}} {
-		out, raw := request("speech-owner", "/audio/transcriptions", map[string]any{"provider_name": "FishAudio", "instance_name": "one", "model_name": "transcribe-1", "file": file})
+		out, raw := request("speech-owner", "/audio/transcriptions", map[string]any{"provider_name": "Fish Audio", "instance_name": "one", "model_name": "transcribe-1", "file": file})
 		if out["code"] != float64(400) {
 			t.Fatal("server path/invalid audio accepted", raw)
 		}
@@ -383,9 +383,9 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 	if calls.Load() != count {
 		t.Fatal("denied/invalid request made provider call")
 	}
-	for _, provider := range []string{"MiniMax", "FishAudio"} {
+	for _, provider := range []string{"MiniMax", "Fish Audio"} {
 		model := "speech-2.8-hd"
-		if provider == "FishAudio" {
+		if provider == "Fish Audio" {
 			model = "s2-pro"
 		}
 		p := speechPayload(provider, model, "one", "missing-final")
@@ -444,9 +444,9 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 		}
 		return rows
 	}
-	for _, provider := range []string{"MiniMax", "FishAudio", "OpenRouter"} {
+	for _, provider := range []string{"MiniMax", "Fish Audio", "OpenRouter"} {
 		model, params := "speech-2.8-hd", `{"voice_setting":{"voice_id":"fixture-voice","speed":1},"audio_setting":{"sample_rate":32000,"format":"mp3"}}`
-		if provider == "FishAudio" {
+		if provider == "Fish Audio" {
 			model = "s2-pro"
 			params = `{"reference_id":"fixture-voice"}`
 		}
@@ -488,7 +488,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 		}
 	}
 	for _, instance := range []string{"one", "two"} {
-		rows := runCLI(fmt.Sprintf(`ASR WITH 'transcribe-1@%s@FishAudio' AUDIO '%s' PARAM '{"language":"en","ignore_timestamps":true}';`, instance, audioPath), true)
+		rows := runCLI(fmt.Sprintf(`ASR WITH 'transcribe-1@%s@Fish Audio' AUDIO '%s' PARAM '{"language":"en","ignore_timestamps":true}';`, instance, audioPath), true)
 		if rows[0]["text"] != "transcribed-"+instance {
 			t.Fatal("CLI ASR text lost")
 		}
@@ -496,9 +496,9 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 	for _, syntax := range []string{
 		`TTS WITH 'speech-2.8-hd@one@MiniMax' TEXT 'provider-error';`,
 		`STREAM TTS WITH 'speech-2.8-hd@one@MiniMax' TEXT 'missing-final' PARAM '{"voice_setting":{"voice_id":"fixture-voice","speed":1},"audio_setting":{"sample_rate":32000}}' FORMAT wav;`,
-		`STREAM TTS WITH 's2-pro@one@FishAudio' TEXT 'missing-final' PARAM '{"reference_id":"fixture-voice"}' FORMAT wav;`,
+		`STREAM TTS WITH 's2-pro@one@Fish Audio' TEXT 'missing-final' PARAM '{"reference_id":"fixture-voice"}' FORMAT wav;`,
 		`STREAM TTS WITH 'openai/gpt-audio-mini@one@OpenRouter' TEXT 'hello';`,
-		fmt.Sprintf(`STREAM ASR WITH 'transcribe-1@one@FishAudio' AUDIO '%s';`, audioPath),
+		fmt.Sprintf(`STREAM ASR WITH 'transcribe-1@one@Fish Audio' AUDIO '%s';`, audioPath),
 	} {
 		runCLI(syntax, false)
 	}

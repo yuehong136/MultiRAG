@@ -25,7 +25,7 @@ func speechDriver(kind, base string) TTSDriver {
 	switch kind {
 	case "minimax":
 		return NewMinimaxModel(urls, suffix)
-	case "fishaudio":
+	case "Fish Audio":
 		return NewFishAudioModel(urls, suffix)
 	default:
 		return NewOpenRouterModel(urls, suffix)
@@ -36,7 +36,7 @@ func miniSpeechFrame(audio string, status int) string {
 }
 func speechSSE(raw string) string { return "data: " + raw + "\n\n" }
 func TestSpeechProviderRequestsAndFormats(t *testing.T) {
-	for _, kind := range []string{"minimax", "fishaudio", "openrouter"} {
+	for _, kind := range []string{"minimax", "Fish Audio", "openrouter"} {
 		t.Run(kind, func(t *testing.T) {
 			for _, explicit := range []bool{false, true} {
 				t.Run(fmt.Sprint(explicit), func(t *testing.T) {
@@ -66,7 +66,7 @@ func TestSpeechProviderRequestsAndFormats(t *testing.T) {
 								t.Error("nested settings dropped")
 							}
 							io.WriteString(w, miniSpeechFrame("audio bytes", 2))
-						case "fishaudio":
+						case "Fish Audio":
 							if r.Header.Get("model") != "audio/model" || body["text"] != "hello" || body["format"] != format || body["reference_id"] != "voice" {
 								t.Error("wrong fish body")
 							}
@@ -86,7 +86,7 @@ func TestSpeechProviderRequestsAndFormats(t *testing.T) {
 					case "minimax":
 						cfg.Params["audio_setting"] = map[string]any{"format": "wav", "sample_rate": 32000}
 						cfg.Params["voice_setting"] = map[string]any{"speed": 1}
-					case "fishaudio":
+					case "Fish Audio":
 						cfg.Params["format"] = "wav"
 					default:
 						cfg.Params["response_format"] = "wav"
@@ -121,7 +121,7 @@ func TestMiniMaxSpeechFailures(t *testing.T) {
 	}
 }
 func TestRawSpeechFailures(t *testing.T) {
-	for _, kind := range []string{"fishaudio", "openrouter"} {
+	for _, kind := range []string{"Fish Audio", "openrouter"} {
 		for _, tc := range []struct {
 			status     int
 			mime, body string
@@ -147,7 +147,7 @@ func TestSpeechInputDenialsDoNotCallProvider(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for _, kind := range []string{"minimax", "fishaudio", "openrouter"} {
+	for _, kind := range []string{"minimax", "Fish Audio", "openrouter"} {
 		driver := speechDriver(kind, srv.URL)
 		for _, tc := range []struct {
 			name *string
@@ -172,7 +172,7 @@ func TestSpeechInputDenialsDoNotCallProvider(t *testing.T) {
 	}
 }
 func TestSpeechStreams(t *testing.T) {
-	for _, kind := range []string{"minimax", "fishaudio"} {
+	for _, kind := range []string{"minimax", "Fish Audio"} {
 		t.Run(kind, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -210,9 +210,9 @@ func TestSpeechStreams(t *testing.T) {
 	}
 }
 func TestSpeechStreamFailures(t *testing.T) {
-	for _, kind := range []string{"minimax", "fishaudio"} {
+	for _, kind := range []string{"minimax", "Fish Audio"} {
 		good := speechSSE(miniSpeechFrame("first", 1))
-		if kind == "fishaudio" {
+		if kind == "Fish Audio" {
 			good = speechSSE(`{"audio_base64":"Zmlyc3Q="}`)
 		}
 		cases := []string{"", "data: {bad}\n\n", good + "event: error\ndata: {\"private\":\"fixture\"}\n\n", good + "data: {}\n\n", strings.TrimSuffix(good, "\n\n")}
@@ -237,7 +237,7 @@ func TestSpeechStreamFailures(t *testing.T) {
 	}
 }
 func TestSpeechStreamSenderAndCancellation(t *testing.T) {
-	for _, kind := range []string{"minimax", "fishaudio"} {
+	for _, kind := range []string{"minimax", "Fish Audio"} {
 		for _, cancelRequest := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s-%v", kind, cancelRequest), func(t *testing.T) {
 				closed := make(chan struct{})
@@ -245,7 +245,7 @@ func TestSpeechStreamSenderAndCancellation(t *testing.T) {
 					defer close(closed)
 					w.Header().Set("Content-Type", "text/event-stream")
 					raw := miniSpeechFrame("first", 1)
-					if kind == "fishaudio" {
+					if kind == "Fish Audio" {
 						raw = `{"audio_base64":"Zmlyc3Q="}`
 					}
 					io.WriteString(w, speechSSE(raw))
@@ -276,7 +276,7 @@ func TestSpeechStreamSenderAndCancellation(t *testing.T) {
 	}
 }
 func TestSpeechResponseBoundsAndLargeSSE(t *testing.T) {
-	for _, kind := range []string{"minimax", "fishaudio", "openrouter"} {
+	for _, kind := range []string{"minimax", "Fish Audio", "openrouter"} {
 		t.Run(kind, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "audio/mpeg")
@@ -292,7 +292,7 @@ func TestSpeechResponseBoundsAndLargeSSE(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []string{"minimax", "fishaudio"} {
+	for _, kind := range []string{"minimax", "Fish Audio"} {
 		t.Run("large-"+kind, func(t *testing.T) {
 			audio := strings.Repeat("a", 3*1024*1024)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -342,7 +342,7 @@ func TestFishAudioTranscription(t *testing.T) {
 			defer srv.Close()
 			cfg := &ASRConfig{Format: "mp3", Language: []string{"en"}, Prompt: "hint", Params: map[string]any{"timestamps": true, "temperature": 0.25, "nested": map[string]any{"a": 1}}}
 			before, _ := json.Marshal(cfg)
-			response, err := speechDriver("fishaudio", srv.URL).(ASRDriver).TranscribeAudio(speechString("transcribe-1"), []byte("client audio"), &APIConfig{APIKey: speechString("fixture")}, cfg)
+			response, err := speechDriver("Fish Audio", srv.URL).(ASRDriver).TranscribeAudio(speechString("transcribe-1"), []byte("client audio"), &APIConfig{APIKey: speechString("fixture")}, cfg)
 			after, _ := json.Marshal(cfg)
 			if err != nil || response == nil || response.Text == nil || *response.Text != text || !bytes.Equal(before, after) {
 				t.Fatal(response, err)
@@ -353,7 +353,7 @@ func TestFishAudioTranscription(t *testing.T) {
 		t.Run("bad-"+raw, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, raw) }))
 			defer srv.Close()
-			response, err := speechDriver("fishaudio", srv.URL).(ASRDriver).TranscribeAudio(speechString("transcribe-1"), []byte("client audio"), &APIConfig{APIKey: speechString("fixture")}, nil)
+			response, err := speechDriver("Fish Audio", srv.URL).(ASRDriver).TranscribeAudio(speechString("transcribe-1"), []byte("client audio"), &APIConfig{APIKey: speechString("fixture")}, nil)
 			if err == nil || response != nil || strings.Contains(err.Error(), "private-fixture") {
 				t.Fatal("invalid ASR succeeded", err)
 			}
@@ -383,11 +383,11 @@ func TestMediaParamsClonedAndValidated(t *testing.T) {
 }
 
 func TestSpeechStreamCumulativeLimit(t *testing.T) {
-	for _, kind := range []string{"minimax", "fishaudio"} {
+	for _, kind := range []string{"minimax", "Fish Audio"} {
 		t.Run(kind, func(t *testing.T) {
 			chunk := strings.Repeat("a", 11*1024*1024)
 			frame := speechSSE(miniSpeechFrame(chunk, 1))
-			if kind == "fishaudio" {
+			if kind == "Fish Audio" {
 				frame = speechSSE(fmt.Sprintf(`{"audio_base64":%q}`, base64.StdEncoding.EncodeToString([]byte(chunk))))
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

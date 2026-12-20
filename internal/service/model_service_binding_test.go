@@ -24,7 +24,7 @@ import (
 
 func TestSplitModelInstance(t *testing.T) {
 	for _, test := range []struct{ value, name, instance, provider string }{
-		{"llama@q8_0@office@LMStudio", "llama@q8_0", "office", "LMStudio"},
+		{"llama@q8_0@office@LM-Studio", "llama@q8_0", "office", "LM-Studio"},
 		{"model@a@b|x@office@Builtin", "model@a@b|x", "office", "Builtin"},
 		{"BAAI/bge@SiliconFlow", "BAAI/bge", "default", "SiliconFlow"},
 		{"BAAI/bge@fixture@SiliconFlow", "BAAI/bge", "fixture", "SiliconFlow"},

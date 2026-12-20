@@ -13,27 +13,27 @@ import (
 
 func TestParseAndProviderTaskSyntax(t *testing.T) {
 	for input, kind := range map[string]string{
-		"PARSE WITH 'MinerU2.5@one@Gitee' FILE 'document.pdf';":                 "api_model_parse_file",
-		"PARSE WITH 'MinerU2.5@one@Gitee' URL 'https://files.invalid/doc.pdf';": "api_model_parse_file",
-		"PARSE FILE 'document.pdf';":                                            "user_parse_local_file_command",
-		"LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS;":                           "api_list_provider_instance_tasks",
-		"SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1';":                    "api_show_provider_instance_task",
+		"PARSE WITH 'MinerU2.5@one@GiteeAI' FILE 'document.pdf';":                 "api_model_parse_file",
+		"PARSE WITH 'MinerU2.5@one@GiteeAI' URL 'https://files.invalid/doc.pdf';": "api_model_parse_file",
+		"PARSE FILE 'document.pdf';":                                              "user_parse_local_file_command",
+		"LIST PROVIDER 'GiteeAI' INSTANCE 'one' TASKS;":                           "api_list_provider_instance_tasks",
+		"SHOW PROVIDER 'GiteeAI' INSTANCE 'one' TASK 'job-1';":                    "api_show_provider_instance_task",
 	} {
 		cmd, err := NewParser(input).Parse(false)
 		if err != nil || cmd.Type != kind {
 			t.Fatalf("%s: %v %v", input, cmd, err)
 		}
 		if kind == "api_list_provider_instance_tasks" || kind == "api_show_provider_instance_task" {
-			if cmd.Params["provider_name"] != "Gitee" || cmd.Params["instance_name"] != "one" {
+			if cmd.Params["provider_name"] != "GiteeAI" || cmd.Params["instance_name"] != "one" {
 				t.Fatal("task composite not resolved")
 			}
 		}
 	}
 	for _, input := range []string{
-		"PARSE WITH 'bad' FILE 'a';", "PARSE WITH 'm@@Gitee' FILE 'a';", "PARSE FILE 'a' URL 'https://files.invalid/x';",
+		"PARSE WITH 'bad' FILE 'a';", "PARSE WITH 'm@@GiteeAI' FILE 'a';", "PARSE FILE 'a' URL 'https://files.invalid/x';",
 		"PARSE FILE 'a'; ignored", "PARSE FILE 'a'", "PARSE URL 'file:///secret';",
-		"LIST 'one@Gitee' TASKS;", "LIST PROVIDER 'Gitee' INSTANCE '' TASKS;", "LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS SYNC;", "LIST 'one' TASKS;", "LIST '@Gitee' TASKS;", "LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS; ignored",
-		"SHOW 'one@Gitee' TASK 'job-1';", "SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK '../secret';", "SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1'; ignored",
+		"LIST 'one@GiteeAI' TASKS;", "LIST PROVIDER 'GiteeAI' INSTANCE '' TASKS;", "LIST PROVIDER 'GiteeAI' INSTANCE 'one' TASKS SYNC;", "LIST 'one' TASKS;", "LIST '@GiteeAI' TASKS;", "LIST PROVIDER 'GiteeAI' INSTANCE 'one' TASKS; ignored",
+		"SHOW 'one@GiteeAI' TASK 'job-1';", "SHOW PROVIDER 'GiteeAI' INSTANCE 'one' TASK '../secret';", "SHOW PROVIDER 'GiteeAI' INSTANCE 'one' TASK 'job-1'; ignored",
 	} {
 		if cmd, err := NewParser(input).Parse(false); err == nil {
 			t.Fatal("accepted invalid syntax", input, cmd)
@@ -60,7 +60,7 @@ func TestParseFileUsesSelectedModel(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if body["model_name"] != "MinerU2.5" || body["provider_name"] != "Gitee" || body["instance_name"] != "one" || r.URL.Path != "/api/v1/file/parse" {
+		if body["model_name"] != "MinerU2.5" || body["provider_name"] != "GiteeAI" || body["instance_name"] != "one" || r.URL.Path != "/api/v1/file/parse" {
 			t.Error("selected model lost", body)
 		}
 		fmt.Fprint(w, `{"code":0,"data":{"task_id":"job","status":"pending"}}`)
@@ -73,7 +73,7 @@ func TestParseFileUsesSelectedModel(t *testing.T) {
 	c.HTTPClient.Host = host
 	c.HTTPClient.Port = number
 	c.HTTPClient.LoginToken = "controlled"
-	for _, syntax := range []string{"USE MODEL 'MinerU2.5@one@Gitee';", "PARSE URL 'https://files.invalid/doc.pdf';"} {
+	for _, syntax := range []string{"USE MODEL 'MinerU2.5@one@GiteeAI';", "PARSE URL 'https://files.invalid/doc.pdf';"} {
 		cmd, err := NewParser(syntax).Parse(false)
 		if err != nil {
 			t.Fatal(err)
@@ -82,7 +82,7 @@ func TestParseFileUsesSelectedModel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c.CurrentModel = &CurrentModel{Model: "MinerU2.5", Instance: "", Provider: "Gitee"}
+	c.CurrentModel = &CurrentModel{Model: "MinerU2.5", Instance: "", Provider: "GiteeAI"}
 	cmd, _ := NewParser("PARSE URL 'https://files.invalid/doc.pdf';").Parse(false)
 	if _, err := c.ExecuteUserCommand(cmd); err == nil || calls != 1 {
 		t.Fatal("invalid selected model called provider", err, calls)
@@ -90,14 +90,14 @@ func TestParseFileUsesSelectedModel(t *testing.T) {
 }
 
 func TestProviderTaskListAndSelectedKey(t *testing.T) {
-	const stmt = "LIST PROVIDER 'Gitee' INSTANCE 'team east' TASKS;"
+	const stmt = "LIST PROVIDER 'GiteeAI' INSTANCE 'team east' TASKS;"
 	client := NewMultiRAGClient("user")
 	client.HTTPClient = skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer test-credential" {
 			t.Error("user authentication or method changed")
 		}
 		switch r.URL.EscapedPath() {
-		case "/api/v1/providers/Gitee/instances/team%20east/tasks":
+		case "/api/v1/providers/GiteeAI/instances/team%20east/tasks":
 			fmt.Fprint(w, `{"code":0,"data":[{"task_id":"job-1","status":"failed","debug":"test-credential"}]}`)
 		case "/api/v1/system/version":
 			fmt.Fprint(w, `{"code":0,"data":"v1-fixture"}`)

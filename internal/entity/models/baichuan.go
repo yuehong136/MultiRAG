@@ -6,7 +6,7 @@ import "fmt"
 type BaichuanModel struct{ *openAIChatDriver }
 
 func NewBaichuanModel(baseURL map[string]string, suffix URLSuffix) *BaichuanModel {
-	return &BaichuanModel{newOpenAIChatDriver(baseURL, suffix, "baichuan", openAIChatBody)}
+	return &BaichuanModel{newOpenAIChatDriver(baseURL, suffix, "BaiChuan", openAIChatBody)}
 }
 
 func (b *BaichuanModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {

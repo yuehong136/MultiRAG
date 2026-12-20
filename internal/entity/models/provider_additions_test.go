@@ -24,7 +24,12 @@ func addedProviderServer(t *testing.T, handler http.HandlerFunc) *httptest.Serve
 func addedProviderDriver(t *testing.T, name, endpoint string) ModelDriver {
 	t.Helper()
 	driver, err := NewModelFactory().CreateModelDriver(name, map[string]string{"default": endpoint}, URLSuffix{Chat: "chat", Models: "models", Embedding: "embed", Rerank: "rerank", Balance: "credit"})
-	if err != nil || driver.Name() != strings.ToLower(name) {
+	wantName := strings.ToLower(name)
+	switch name {
+	case "Cohere", "BaiChuan", "Fish Audio", "BaiduYiyan":
+		wantName = name
+	}
+	if err != nil || driver.Name() != wantName {
 		t.Fatalf("factory %s: %T %v", name, driver, err)
 	}
 	return driver
@@ -38,7 +43,7 @@ func addedProviderAPI() *APIConfig {
 func addedProviderName(name string) *string { return &name }
 
 func TestAddedProvidersChatAndStreaming(t *testing.T) {
-	for _, name := range []string{"StepFun", "Baichuan", "Upstage", "CoHere"} {
+	for _, name := range []string{"StepFun", "BaiChuan", "Upstage", "Cohere"} {
 		t.Run(name, func(t *testing.T) {
 			var calls atomic.Int32
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +62,7 @@ func TestAddedProvidersChatAndStreaming(t *testing.T) {
 				if body["max_tokens"] != float64(128) || body["temperature"] != float64(0) {
 					t.Error("configuration lost", body)
 				}
-				if name == "CoHere" {
+				if name == "Cohere" {
 					if body["p"] != 0.8 || body["top_p"] != nil || body["thinking"].(map[string]any)["type"] != "enabled" {
 						t.Error("Cohere body", body)
 					}
@@ -68,7 +73,7 @@ func TestAddedProvidersChatAndStreaming(t *testing.T) {
 					t.Error("effort lost", body)
 				}
 				if body["stream"] == true {
-					if name == "CoHere" {
+					if name == "Cohere" {
 						fmt.Fprint(w, "event: message-start\ndata: {\"type\":\"message-start\"}\n\ndata: {\"type\":\"content-delta\",\"delta\":{\"message\":{\"content\":{\"thinking\":\"trace\",\"text\":\"answer\"}}}}\n\ndata: {\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\"}}\n\n")
 					} else {
 						field := "reasoning_content"
@@ -77,7 +82,7 @@ func TestAddedProvidersChatAndStreaming(t *testing.T) {
 						}
 						fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"%s\":\"trace\",\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n", field)
 					}
-				} else if name == "CoHere" {
+				} else if name == "Cohere" {
 					fmt.Fprint(w, `{"message":{"content":[{"type":"thinking","thinking":"trace"},{"type":"text","text":"answer"}]}}`)
 				} else {
 					field := "reasoning_content"
@@ -114,7 +119,7 @@ func TestAddedProvidersChatAndStreaming(t *testing.T) {
 }
 
 func TestAddedProvidersStreamFailureAndCancellation(t *testing.T) {
-	for _, name := range []string{"StepFun", "Baichuan", "Upstage", "CoHere"} {
+	for _, name := range []string{"StepFun", "BaiChuan", "Upstage", "Cohere"} {
 		for _, mode := range []string{"malformed", "truncated", "provider-error", "empty", "sender-error", "cancel"} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
 				server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -127,14 +132,14 @@ func TestAddedProvidersStreamFailureAndCancellation(t *testing.T) {
 						return
 					}
 					if mode == "empty" {
-						if name == "CoHere" {
+						if name == "Cohere" {
 							fmt.Fprint(w, "data: {\"type\":\"message-end\"}\n\n")
 						} else {
 							fmt.Fprint(w, "data: [DONE]\n\n")
 						}
 						return
 					}
-					if name == "CoHere" {
+					if name == "Cohere" {
 						fmt.Fprint(w, "data: {\"type\":\"content-delta\",\"delta\":{\"message\":{\"content\":{\"text\":\"answer\"}}}}\n\n")
 					} else {
 						fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n")
@@ -178,7 +183,7 @@ func TestAddedProvidersStreamFailureAndCancellation(t *testing.T) {
 }
 
 func TestAddedProviderEmbeddingsBatchesAndQuery(t *testing.T) {
-	for _, provider := range []string{"CoHere", "Baichuan", "Upstage"} {
+	for _, provider := range []string{"Cohere", "BaiChuan", "Upstage"} {
 		for _, query := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/query=%t", provider, query), func(t *testing.T) {
 				var calls atomic.Int32
@@ -189,7 +194,7 @@ func TestAddedProviderEmbeddingsBatchesAndQuery(t *testing.T) {
 						t.Error(err)
 					}
 					inputField, dimensionField := "input", "dimensions"
-					if provider == "CoHere" {
+					if provider == "Cohere" {
 						inputField, dimensionField = "texts", "output_dimension"
 						expected := "search_document"
 						if query {
@@ -215,7 +220,7 @@ func TestAddedProviderEmbeddingsBatchesAndQuery(t *testing.T) {
 					if len(inputs) > 32 {
 						t.Error("unbounded batch", len(inputs))
 					}
-					if provider == "CoHere" {
+					if provider == "Cohere" {
 						vectors := make([][]float64, len(inputs))
 						for i, input := range inputs {
 							value, _ := strconv.Atoi(input.(string))
@@ -256,7 +261,7 @@ func TestAddedProviderEmbeddingsBatchesAndQuery(t *testing.T) {
 }
 
 func TestAddedProviderEmbeddingFailures(t *testing.T) {
-	for _, provider := range []string{"CoHere", "Baichuan", "Upstage"} {
+	for _, provider := range []string{"Cohere", "BaiChuan", "Upstage"} {
 		cases := []string{`{}`, `{"error":{}}`, `{"data":[{"index":0,"embedding":[null]}],"embeddings":{"float":[[null]]}}`, `{"data":[{"index":0,"embedding":[]}],"embeddings":{"float":[[]]}}`, `{"data":[{"index":0,"embedding":[1,2]}],"embeddings":{"float":[[1,2]]}}`, `{"data":[{"index":0,"embedding":[1e999]}],"embeddings":{"float":[[1e999]]}}`, `{"data":[{"index":null,"embedding":[0]}]}`, `{"data":[{"index":-1,"embedding":[0]}]}`, `{"data":[{"index":3,"embedding":[0]}]}`, `{"data":[{"index":0,"embedding":[0]}],"embeddings":{"float":[[0]]}} {}`}
 		for i, payload := range cases {
 			t.Run(fmt.Sprintf("%s/%d", provider, i), func(t *testing.T) {
@@ -281,7 +286,7 @@ func TestAddedProviderEmbeddingFailures(t *testing.T) {
 }
 
 func TestAddedProviderValidationAndIsolation(t *testing.T) {
-	for _, provider := range []string{"CoHere", "FishAudio", "StepFun", "Baichuan", "Upstage"} {
+	for _, provider := range []string{"Cohere", "Fish Audio", "StepFun", "BaiChuan", "Upstage"} {
 		t.Run(provider, func(t *testing.T) {
 			var calls atomic.Int32
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); http.Error(w, "fixture", 500) })
@@ -294,7 +299,7 @@ func TestAddedProviderValidationAndIsolation(t *testing.T) {
 			if _, err := discoveredModelNames(driver.ListModels(addedProviderAPI())); err == nil {
 				t.Fatal("HTTP failure accepted")
 			}
-			if provider != "Baichuan" && calls.Load() != 1 {
+			if provider != "BaiChuan" && calls.Load() != 1 {
 				t.Fatal("base URL not cloned", calls.Load())
 			}
 			calls.Store(0)
@@ -309,7 +314,7 @@ func TestAddedProviderValidationAndIsolation(t *testing.T) {
 			if calls.Load() != 0 {
 				t.Fatal("invalid config reached provider", calls.Load())
 			}
-			if provider == "CoHere" || provider == "Baichuan" || provider == "Upstage" {
+			if provider == "Cohere" || provider == "BaiChuan" || provider == "Upstage" {
 				data, err := driver.Embed(nil, nil, nil, nil)
 				if err != nil || data == nil || len(data) != 0 {
 					t.Fatal(data, err)
@@ -340,7 +345,7 @@ func TestCoHereRerankStrictContract(t *testing.T) {
 				}
 				json.NewEncoder(w).Encode(map[string]any{"results": results})
 			})
-			response, err := addedProviderDriver(t, "CoHere", server.URL).Rerank(addedProviderName("model"), "q", []string{"a", "b"}, addedProviderAPI(), config)
+			response, err := addedProviderDriver(t, "Cohere", server.URL).Rerank(addedProviderName("model"), "q", []string{"a", "b"}, addedProviderAPI(), config)
 			if err != nil || response == nil {
 				t.Fatal(response, err)
 			}
@@ -352,7 +357,7 @@ func TestCoHereRerankStrictContract(t *testing.T) {
 	for i, payload := range []string{`{}`, `{"results":[{"index":0}]}`, `{"results":[{"index":0,"relevance_score":null}]}`, `{"results":[{"index":0,"relevance_score":0},{"index":0,"relevance_score":1}]}`, `{"results":[{"index":2,"relevance_score":0}]}`, `{"results":[{"index":0,"relevance_score":1e999}]}`} {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
-			response, err := addedProviderDriver(t, "CoHere", server.URL).Rerank(addedProviderName("model"), "q", []string{"a"}, addedProviderAPI(), nil)
+			response, err := addedProviderDriver(t, "Cohere", server.URL).Rerank(addedProviderName("model"), "q", []string{"a"}, addedProviderAPI(), nil)
 			if err == nil || response != nil {
 				t.Fatal(response, err)
 			}
@@ -361,13 +366,13 @@ func TestCoHereRerankStrictContract(t *testing.T) {
 }
 
 func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
-	for _, provider := range []string{"CoHere", "FishAudio", "StepFun", "Upstage"} {
+	for _, provider := range []string{"Cohere", "Fish Audio", "StepFun", "Upstage"} {
 		t.Run(provider, func(t *testing.T) {
 			var calls atomic.Int32
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				switch provider {
-				case "CoHere":
+				case "Cohere":
 					if r.URL.Query().Get("page_token") == "" {
 						fmt.Fprint(w, `{"models":[{"name":"first"}],"next_page_token":"next page"}`)
 					} else {
@@ -376,7 +381,7 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 						}
 						fmt.Fprint(w, `{"models":[{"name":"second"}]}`)
 					}
-				case "FishAudio":
+				case "Fish Audio":
 					if r.URL.Path == "/credit" {
 						fmt.Fprint(w, `{"credit":0,"user_id":"fixture"}`)
 					} else {
@@ -389,7 +394,7 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 			driver := addedProviderDriver(t, provider, server.URL)
 			names, err := discoveredModelNames(driver.ListModels(addedProviderAPI()))
 			expected := []string{"first", "second"}
-			if provider == "FishAudio" {
+			if provider == "Fish Audio" {
 				expected = []string{"voice", "id2"}
 			}
 			if err != nil || !reflect.DeepEqual(names, expected) {
@@ -398,7 +403,7 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 			if err := driver.CheckConnection(addedProviderAPI()); err != nil {
 				t.Fatal(err)
 			}
-			if provider == "FishAudio" {
+			if provider == "Fish Audio" {
 				balance, err := driver.Balance(addedProviderAPI())
 				if err != nil || balance["credit"] != float64(0) {
 					t.Fatal(balance, err)
@@ -410,7 +415,7 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 			}
 		})
 	}
-	for _, provider := range []string{"CoHere", "FishAudio"} {
+	for _, provider := range []string{"Cohere", "Fish Audio"} {
 		for i, payload := range []string{`{}`, `null`, `{"error":{}}`, `{"models":[{}],"items":{}}`, `{"models":[],"items":[]} {}`} {
 			t.Run(fmt.Sprintf("%s/bad-list-%d", provider, i), func(t *testing.T) {
 				server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
@@ -424,7 +429,7 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 	for _, payload := range []string{`{"items":[]}`, `{"items":[{},null,{"_id":" ","title":" "}]}`} {
 		t.Run("FishAudio/empty/"+payload, func(t *testing.T) {
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
-			rows, err := addedProviderDriver(t, "FishAudio", server.URL).ListModels(addedProviderAPI())
+			rows, err := addedProviderDriver(t, "Fish Audio", server.URL).ListModels(addedProviderAPI())
 			if err != nil || rows == nil || len(rows) != 0 {
 				t.Fatal(rows, err)
 			}
@@ -432,14 +437,14 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 	}
 	t.Run("repeated Cohere page", func(t *testing.T) {
 		server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"models":[],"next_page_token":"loop"}`) })
-		if _, err := addedProviderDriver(t, "CoHere", server.URL).ListModels(addedProviderAPI()); err == nil {
+		if _, err := addedProviderDriver(t, "Cohere", server.URL).ListModels(addedProviderAPI()); err == nil {
 			t.Fatal("unbounded pagination")
 		}
 	})
 	for _, payload := range []string{`{}`, `null`, `{"credit":null}`, `{"credit":"0"}`, `{"credit":1e999}`, `{"credit":0,"error":{}}`} {
 		t.Run("bad balance "+payload, func(t *testing.T) {
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
-			if balance, err := addedProviderDriver(t, "FishAudio", server.URL).Balance(addedProviderAPI()); err == nil || balance != nil {
+			if balance, err := addedProviderDriver(t, "Fish Audio", server.URL).Balance(addedProviderAPI()); err == nil || balance != nil {
 				t.Fatal(balance, err)
 			}
 		})
@@ -477,7 +482,7 @@ func TestCoHereLargeStreamChunk(t *testing.T) {
 		fmt.Fprintf(w, "data: %s\n\ndata: {\"type\":\"message-end\"}\n\n", data)
 	})
 	var got strings.Builder
-	err := addedProviderDriver(t, "CoHere", server.URL).ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, func(answer, reasoning *string) error {
+	err := addedProviderDriver(t, "Cohere", server.URL).ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, func(answer, reasoning *string) error {
 		if answer != nil && *answer != "[DONE]" {
 			got.WriteString(*answer)
 		}
@@ -489,7 +494,7 @@ func TestCoHereLargeStreamChunk(t *testing.T) {
 }
 
 func TestAddedProviderEmbeddingPartialFailureAndCancellation(t *testing.T) {
-	for _, provider := range []string{"CoHere", "Baichuan", "Upstage"} {
+	for _, provider := range []string{"Cohere", "BaiChuan", "Upstage"} {
 		for _, mode := range []string{"second-batch-failure", "dimension-drift", "cancel"} {
 			t.Run(provider+"/"+mode, func(t *testing.T) {
 				var calls atomic.Int32
@@ -512,7 +517,7 @@ func TestAddedProviderEmbeddingPartialFailureAndCancellation(t *testing.T) {
 					var body map[string]any
 					json.NewDecoder(r.Body).Decode(&body)
 					field := "input"
-					if provider == "CoHere" {
+					if provider == "Cohere" {
 						field = "texts"
 					}
 					inputs := body[field].([]any)
@@ -555,7 +560,7 @@ func TestCoHereChatProviderErrorIsNotAnAnswer(t *testing.T) {
 					fmt.Fprint(w, `{"message":{"content":[{"type":"text","text":"partial"}]},"finish_reason":"ERROR_TOXIC"}`)
 				}
 			})
-			driver := addedProviderDriver(t, "CoHere", server.URL)
+			driver := addedProviderDriver(t, "Cohere", server.URL)
 			if stream {
 				done := false
 				err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, func(answer, reasoning *string) error {
@@ -577,19 +582,19 @@ func TestCoHereChatProviderErrorIsNotAnAnswer(t *testing.T) {
 }
 
 func TestAddedProviderUnsupportedCapabilities(t *testing.T) {
-	for _, provider := range []string{"FishAudio", "StepFun", "Baichuan", "Upstage"} {
+	for _, provider := range []string{"Fish Audio", "StepFun", "BaiChuan", "Upstage"} {
 		t.Run(provider, func(t *testing.T) {
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unsupported operation reached provider") })
 			driver := addedProviderDriver(t, provider, server.URL)
 			if response, err := driver.Rerank(addedProviderName("m"), "q", []string{"a"}, addedProviderAPI(), nil); err == nil || response != nil {
 				t.Fatal(response, err)
 			}
-			if provider == "FishAudio" || provider == "StepFun" {
+			if provider == "Fish Audio" || provider == "StepFun" {
 				if response, err := driver.Embed(addedProviderName("m"), []string{"a"}, addedProviderAPI(), nil); err == nil || response != nil {
 					t.Fatal(response, err)
 				}
 			}
-			if provider == "FishAudio" {
+			if provider == "Fish Audio" {
 				if err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, func(*string, *string) error { t.Error("unsupported stream emitted data"); return nil }); err == nil {
 					t.Fatal("unsupported stream succeeded")
 				}
