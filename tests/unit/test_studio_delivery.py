@@ -87,6 +87,8 @@ def test_handoff_media(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         for clip in timeline.find_clips():
             assert clip.media_reference.target_url in names
         assert z.read("board.png").startswith(b"\x89PNG")
+        assert set(manifest["checksums"]) == set(names) - {"manifest.json"}
+        assert manifest["checksums"]["cut.otio"] == sha(work / "cut.otio")
         assert manifest["checksums"]["review.mp4"] == sha(work / "review.mp4")
         assert "private" not in str(manifest)
         assert manifest["checksums"]["originals/" + v + ".mp4"] == sha(movie)
@@ -128,6 +130,7 @@ def test_nested_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, voice: 
     with ZipFile(package) as z:
         srt = z.read("captions.srt").decode()
         assert "00:00:01,507 --> 00:00:02,000" in srt and "&lt;b&gt;" in srt
+        assert "&#123;海&#125;" in srt and "{海}" in z.read("captions.vtt").decode()
         assert z.read("captions.vtt").startswith(b"WEBVTT\n\n1\n00:00:01.507")
         edit = otio.adapters.read_from_string(z.read("cut.otio").decode(), adapter_name="otio_json")
         assert [s.name for s in edit.tracks[0][0]] == ["One", "Two"]

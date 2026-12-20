@@ -50,7 +50,11 @@ def captions(doc: Cut, *, web: bool = False) -> str:
         if not line.subtitle:
             continue
         end = start + line.end - line.start
-        body = escape(line.text, quote=False).replace("{", "&#123;").replace("}", "&#125;")
+        body = escape(line.text, quote=False)
+        if not web:
+            # SRT readers may interpret ASS inline tags. WebVTT has no
+            # brace styling, and does not support numeric HTML entities.
+            body = body.replace("{", "&#123;").replace("}", "&#125;")
         cues.append(f"{len(cues) + 1}\n{_time(start, web)} --> {_time(end, web)}\n{body}\n")
     if not cues:
         return ""

@@ -154,7 +154,9 @@ def deliver(directory: Path, space: str, kind: str, revision: str, title: str, d
         board = directory / "board.png"
         paint(doc.board, originals, board)
         archive[board.name] = board
-    otio = _otio(doc, title, paths, cards, media)
+    otio_path = directory / "cut.otio"
+    otio_path.write_text(_otio(doc, title, paths, cards, media), encoding="utf-8")
+    archive[otio_path.name] = otio_path
     manifest = {
         "schema_version": "studio-package/1",
         "title": title,
@@ -171,7 +173,6 @@ def deliver(directory: Path, space: str, kind: str, revision: str, title: str, d
     package = directory / "handoff.zip"
     with ZipFile(package, "w", compression=ZIP_STORED) as out:
         out.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-        out.writestr("cut.otio", otio)
         for path, file in archive.items():
             check()
             out.write(file, path)
