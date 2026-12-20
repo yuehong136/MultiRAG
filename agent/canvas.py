@@ -559,7 +559,7 @@ class Canvas(Graph):
         path_set = set(self.path)
         for k, cpn in self.components.items():
             if k in path_set:
-                cpn["obj"].reset(True)
+                cpn["obj"].reset(only_output=cpn["obj"].component_name.lower() == "begin")
 
         if kwargs.get("webhook_payload"):
             for k, cpn in self.components.items():
@@ -903,9 +903,11 @@ class Canvas(Graph):
                     o = self.get_component_obj(c)
                     if o.component_name.lower() == "userfillup":
                         o.invoke()
-                        another_inputs.update(o.get_input_elements())
+                        another_inputs.update({k: v for k, v in o.get_input_elements().items() if not self._is_input_field_satisfied(v)})
                         if o.get_param("enable_tips"):
                             tips = o.output("tips")
+                if not another_inputs:
+                    continue
                 self.path = path
                 yield decorate("user_inputs", {"inputs": self.redact_sensitive_data(another_inputs), "tips": tips})
                 return
@@ -932,6 +934,17 @@ class Canvas(Graph):
                     "created_at": st,
                 },
             )
+
+    @staticmethod
+    def _is_input_field_satisfied(field: Any) -> bool:
+        if not isinstance(field, dict):
+            return field is not None
+        value = field.get("value")
+        if "file" in str(field.get("type", "")).lower():
+            if field.get("optional") and value is None:
+                return True
+            return value not in (None, [], "")
+        return value is not None
 
     def is_reff(self, exp: str) -> bool:
         exp = exp.strip("{").strip("}")

@@ -10,7 +10,7 @@ import pytest
 from agent.canvas import Canvas
 from agent.component.message import Message
 from core.utils.redis_conn import REDIS_CONN
-from tests.support.canvas_path_reset import paused_dsl
+from tests.support.canvas_path_reset import paused_dsl, paused_loop_dsl
 
 
 @pytest.fixture
@@ -172,3 +172,47 @@ def test_declared_json_inputs_reach_begin_and_followup(runtime: list[Canvas], ra
         component.invoke(inputs={"payload": {"type": "object", "value": raw}, "note": {"type": "line", "value": "[1,2]"}})
         assert component.output("payload") == expected
         assert component.output("note") == "[1,2]"
+
+
+async def test_two_loop_pauses_survive_snapshot_and_restart(runtime: list[Canvas]) -> None:
+    canvas = load(runtime, paused_loop_dsl())
+    for _ in range(2):
+        start = [event async for event in canvas.run(query="start")]
+        assert start[-1]["event"] == "user_inputs", start
+        canvas = load(runtime, json.loads(str(canvas)))
+        first = [event async for event in canvas.run(query="answer", inputs={"answer": {"value": "first"}})]
+        assert first[-1]["event"] == "user_inputs"
+        assert first[-1]["data"]["inputs"]["answer"].get("value") is None
+        canvas = load(runtime, json.loads(str(canvas)))
+        second = [event async for event in canvas.run(query="answer", inputs={"answer": {"value": "second"}})]
+        assert second[-1]["event"] == "workflow_finished", second[-1]
+        assert messages(second) == "Result: second"
+
+
+def test_wait_form_reentry_clears_answers_but_keeps_optional_upload(runtime: list[Canvas]) -> None:
+    dsl = paused_dsl()
+    fields = dsl["components"]["UserFillUp:first"]["obj"]["params"]["inputs"]
+    fields["optional"] = {"type": "file", "optional": True, "value": ["known-id"]}
+    fields["required"] = {"type": "file", "value": ["old-id"]}
+    form = load(runtime, dsl).get_component_obj("UserFillUp:first")
+    form.invoke(inputs={"approval": {"value": False}})
+    assert form.get_input_value("approval") is False and form.output("approval") is False
+    form.invoke()
+    assert form.get_input_value("approval") is None
+    assert form.get_input_value("required") is None
+    assert form.get_input_value("optional") == ["known-id"]
+
+
+async def test_fresh_turn_keeps_only_begin_and_unvisited_inputs(runtime: list[Canvas]) -> None:
+    dsl = paused_dsl()
+    dsl["components"]["Message:draft"]["downstream"] = []
+    canvas = load(runtime, dsl)
+    _ = [event async for event in canvas.run(query="first")]
+    for name in ("begin", "Message:draft", "Message:unvisited"):
+        canvas.get_component_obj(name).set_input_value("cached", "first")
+    events = canvas.run(query="second")
+    assert (await anext(events))["event"] == "workflow_started"
+    assert canvas.get_component_obj("begin").get_input_value("cached") == "first"
+    assert canvas.get_component_obj("Message:draft").get_input_value("cached") is None
+    assert canvas.get_component_obj("Message:unvisited").get_input_value("cached") == "first"
+    assert messages([event async for event in events]) == "Draft:second"
