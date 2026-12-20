@@ -58,6 +58,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	var requests atomic.Int32
+	var reasoningOnly atomic.Bool
 	fixture := registeredModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if r.URL.Path != "/fixture/chat/completions" || r.Header.Get("Authorization") != "Bearer session-fixture-key" {
@@ -89,6 +90,10 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 		}
 		if body.MaxTokens != wantMaxTokens || !reflect.DeepEqual(body.Stop, wantStop) {
 			t.Errorf("JSON generation settings lost: max_tokens=%d stop=%v", body.MaxTokens, body.Stop)
+		}
+		if body.Stream && reasoningOnly.Load() {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"reasoning_content":"thought"}}]}`+"\n\ndata: [DONE]\n\n")
+			return
 		}
 		if body.Stream {
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"reason\",\"content\":\"part\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" two\"}}]}\n\ndata: [DONE]\n\n")
@@ -200,6 +205,13 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	if readStored("failed-session") != before {
 		t.Fatal("failed stream changed session")
 	}
+	reasoningOnly.Store(true)
+	frames = nil
+	_, err = svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "", streamConfig, true, false, func(frame string) error { frames = append(frames, frame); return nil })
+	if err == nil || len(frames) != 3 || !strings.Contains(frames[0], `"start_to_think":true`) || !strings.Contains(frames[1], `"answer":"thought"`) || !strings.Contains(frames[2], `"end_to_think":true`) || readStored("failed-session") != before {
+		t.Fatal("unbalanced or persisted reasoning-only stream", err, frames)
+	}
+	reasoningOnly.Store(false)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	count := requests.Load()

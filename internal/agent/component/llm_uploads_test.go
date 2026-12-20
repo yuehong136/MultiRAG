@@ -122,10 +122,10 @@ func TestLLMStructuredRetryRetainsThinking(t *testing.T) {
 		if attempts == 1 {
 			return &ChatInvokeResponse{Content: "invalid"}, nil
 		}
-		return &ChatInvokeResponse{Content: `{"answer":true}`}, nil
+		return &ChatInvokeResponse{Content: "<think>private</think>\n```json\n" + `{"answer":true}` + "\n```"}, nil
 	}))
 	node := NewLLMComponent(LLMParam{ModelID: "fixture", UserPrompt: "review", OutputStructure: map[string]any{"answer": "boolean"}})
-	if _, err := node.Invoke(ctx, map[string]any{"thinking": "disabled"}); err != nil || attempts != 2 {
+	if out, err := node.Invoke(ctx, map[string]any{"thinking": "disabled"}); err != nil || attempts != 2 || out["content"] != `{"answer":true}` {
 		t.Fatalf("attempts=%d err=%v", attempts, err)
 	}
 }

@@ -738,10 +738,10 @@ func TestBuildSQLReference_NonAggregateWithSourceColumns(t *testing.T) {
 	if len(docAggs) != 2 {
 		t.Fatalf("docAggs len = %d, want 2", len(docAggs))
 	}
-	// Each chunk must carry kb_id from the single-KB dialog.
+	// Each public citation must carry dataset_id from the single-KB dialog.
 	for i, cm := range chunks {
-		if cm["kb_id"] != "kb_a" {
-			t.Errorf("chunks[%d].kb_id = %v, want kb_a", i, cm["kb_id"])
+		if cm["dataset_id"] != "kb_a" {
+			t.Errorf("chunks[%d].dataset_id = %v, want kb_a", i, cm["dataset_id"])
 		}
 	}
 }
@@ -779,6 +779,8 @@ func TestBuildSQLReference_AggregateMissingSourceColumnsSecondaryFetch(t *testin
 	chunks, _ := ref["chunks"].([]map[string]interface{})
 	if len(chunks) != 1 {
 		t.Errorf("chunks len = %d, want 1 (from secondary fetch)", len(chunks))
+	} else if chunks[0]["dataset_id"] != "kb_a" || chunks[0]["document_id"] == "" || chunks[0]["kb_id"] != nil {
+		t.Fatalf("unexpected aggregate citation: %#v", chunks[0])
 	}
 }
 
@@ -890,5 +892,19 @@ func TestChatCitationNamesActualSources(t *testing.T) {
 	clean, refs := cleanAnswerCitations("See ##0$$ 【ID：۱۲】 [ID:91] (ID: ٤)", chunks, true)
 	if clean != "See [ID:manual] [ID:12]  " || len(refs) != 2 || refs[0].ID != "manual" || refs[1].ID != "12" {
 		t.Fatal(clean, refs)
+	}
+}
+
+func TestFigureCitationAliases(t *testing.T) {
+	row := map[string]any{"chunk_id": "figure-1", "doc_id": "doc", "docnm_kwd": "report.pdf", "kb_id": "kb", "img_id": "picture", "position_int": []any{[]any{1, 2, 3, 4, 5}}, "doc_type_kwd": "image", "content_with_weight": "Figure 1"}
+	chunks, err := NewSourcedChunks([]map[string]any{row})
+	if err != nil || len(chunks) != 1 {
+		t.Fatal(chunks, err)
+	}
+	for _, formatted := range [][]map[string]any{ChunksFormat(chunks), formatReferenceChunks(map[string]any{"chunks": []any{row}})} {
+		got := formatted[0]
+		if got["id"] != "figure-1" || got["document_id"] != "doc" || got["dataset_id"] != "kb" || got["image_id"] != "picture" || got["doc_type"] != "image" || got["positions"] == nil || got["img_id"] != nil {
+			t.Fatal(got)
+		}
 	}
 }

@@ -1939,7 +1939,7 @@ func (s *ChatPipelineService) buildSQLReference(
 				"count":    d["count"],
 			})
 		}
-		ref["chunks"] = chunks
+		ref["chunks"] = formatReferenceChunks(map[string]any{"chunks": chunks})
 		ref["doc_aggs"] = docAggs
 		return answer, ref
 	}
@@ -1948,7 +1948,7 @@ func (s *ChatPipelineService) buildSQLReference(
 	if isAggregateSQL(originalSQL) {
 		chunks, docAggs := s.fetchAggregateChunks(ctx, docEngine, tableName, originalSQL, expectedCol, kbIDs)
 		if len(chunks) > 0 {
-			ref["chunks"] = chunks
+			ref["chunks"] = formatReferenceChunks(map[string]any{"chunks": chunks})
 			ref["doc_aggs"] = docAggs
 		}
 		return answer, ref
