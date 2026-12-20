@@ -292,7 +292,7 @@ func (b *BrowserComponent) Inputs() map[string]string {
 }
 func (b *BrowserComponent) GetInputForm() map[string]any {
 	return map[string]any{
-		"prompts":        map[string]any{"type": "text", "name": "Prompts"},
+		"prompts":        map[string]any{"type": "paragraph", "name": "Prompts"},
 		"upload_sources": map[string]any{"type": "line", "name": "Upload sources"},
 	}
 }

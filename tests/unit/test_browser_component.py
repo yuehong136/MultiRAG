@@ -220,7 +220,7 @@ async def test_resolved_debug_inputs_and_output_reset(monkeypatch: pytest.Monkey
     obj.set_output("downloaded_files", [{"file_id": "stale"}])
     fields = obj.get_input_form()
     assert fields["sys.query"]["type"] == "line"
-    assert fields["prompts"] == {"type": "text", "name": "Prompts", "optional": True}
+    assert fields["prompts"] == {"type": "paragraph", "name": "Prompts", "optional": True}
     assert fields["upload_sources"] == {"type": "line", "name": "Upload sources", "optional": True}
     result = await obj._invoke_async(**{"sys.query": "debug override", "prompts": " ", "upload_sources": ""})
     assert result["content"] == "reply" and result["downloaded_files"] == [] and "_ERROR" not in result
@@ -296,8 +296,10 @@ async def test_browser_run_log_preserves_resolved_value_types(monkeypatch: pytes
         ({"api_base": "https://api-base.invalid/v1", "base_url": "https://base-url.invalid/v1"}, "https://api-base.invalid/v1"),
         ({"api_base": "", "base_url": "https://base-url.invalid/v1"}, "https://base-url.invalid/v1"),
         ({"api_base": None, "base_url": None}, "https://api.deepseek.com/v1"),
+        ({"api_base": " ", "base_url": " https://custom.invalid/v1 "}, "https://custom.invalid/v1"),
+        ({"llm_factory": " deepseek "}, "https://api.deepseek.com/v1"),
     ],
-    ids=["factory-default", "api-base", "base-url", "api-base-priority", "empty-api-base", "null-endpoints"],
+    ids=["factory-default", "api-base", "base-url", "api-base-priority", "empty-api-base", "null-endpoints", "trimmed", "factory-case"],
 )
 async def test_browser_llm_uses_registered_endpoint_with_real_sdk(monkeypatch: pytest.MonkeyPatch, endpoints: dict[str, str | None], expected_base_url: str) -> None:
     async def run_sync(callback: Any) -> Any:

@@ -396,12 +396,32 @@ func (r *stagehandRuntime) withSession(ctx context.Context, model BrowserModel, 
 	return run(ctx, &entry.sessions, id)
 }
 
+// Keep known Stagehand provider prefixes once. Namespaced model IDs from
+// compatible gateways remain intact after the transport prefix.
+func stagehandModelName(model string) string {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return ""
+	}
+	if prefix, _, ok := strings.Cut(model, "/"); ok {
+		switch strings.ToLower(prefix) {
+		case "anthropic", "google", "openai":
+			return model
+		}
+	}
+	return "openai/" + model
+}
+
 func (r *stagehandRuntime) RunExtract(ctx context.Context, req RunExtractRequest) (string, error) {
 	if req.TenantID == "" || req.ModelName == "" || req.APIKey == "" || req.Instruction == "" || len(req.Schema) == 0 {
 		return "", errors.New("stagehand: missing tenant, model, instruction or schema")
 	}
 	model := req.BrowserModel
-	model.ModelName = "openai/" + model.ModelName
+	model.ModelName = stagehandModelName(model.ModelName)
+	model.BaseURL = strings.TrimSpace(model.BaseURL)
+	if model.ModelName == "" {
+		return "", errors.New("stagehand: missing model")
+	}
 	return r.withSession(ctx, model, browserLaunchOptions(req.Headless), 30*time.Second, func(ctx context.Context, sessions *stagehand.SessionService, id string) (string, error) {
 		if req.PageText != "" {
 			page := "data:text/plain;charset=utf-8;base64," + base64.StdEncoding.EncodeToString([]byte(req.PageText))
@@ -410,7 +430,7 @@ func (r *stagehandRuntime) RunExtract(ctx context.Context, req RunExtractRequest
 				return "", stagehandError(ctx, "navigate", e)
 			}
 		}
-		binding := &stagehand.SessionExtractParamsOptionsModelGenericModelConfigObject{ModelName: model.ModelName, APIKey: stagehand.String(req.APIKey)}
+		binding := &stagehand.SessionExtractParamsOptionsModelGenericModelConfigObject{ModelName: model.ModelName, APIKey: stagehand.String(req.APIKey), Provider: "openai"}
 		if model.BaseURL != "" {
 			binding.BaseURL = stagehand.String(model.BaseURL)
 		}

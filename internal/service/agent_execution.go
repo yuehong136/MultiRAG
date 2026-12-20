@@ -108,33 +108,14 @@ func resolveAgentBrowserModel(ctx context.Context, tenantID, modelID string) (co
 
 func browserModelFromBinding(tenantID string, bound *models.ChatModel) (component.BrowserModel, error) {
 	var empty component.BrowserModel
-	if bound == nil || bound.ModelName == nil || *bound.ModelName == "" || bound.APIConfig == nil || bound.APIConfig.APIKey == nil || *bound.APIConfig.APIKey == "" {
+	if tenantID == "" || bound == nil || bound.ModelName == nil || strings.TrimSpace(*bound.ModelName) == "" || bound.APIConfig == nil || bound.APIConfig.APIKey == nil || strings.TrimSpace(*bound.APIConfig.APIKey) == "" {
 		return empty, errors.New("Browser requires an authorized chat model and key.")
 	}
-	var urls map[string]string
-	var suffix string
-	switch driver := bound.ModelDriver.(type) {
-	case *models.OpenAIModel:
-		urls, suffix = driver.BaseURL, driver.URLSuffix.Chat
-	case *models.DeepSeekModel:
-		urls, suffix = driver.BaseURL, driver.URLSuffix.Chat
-	case *models.OpenRouterModel:
-		urls, suffix = driver.BaseURL, driver.URLSuffix.Chat
-	case *models.SiliconFlowModel:
-		urls, suffix = driver.BaseURL, driver.URLSuffix.Chat
-	default:
-		return empty, errors.New("Browser requires an OpenAI-compatible chat binding.")
+	base, err := bound.OpenAIChatBaseURL()
+	if err != nil {
+		return empty, err
 	}
-	region := "default"
-	if bound.APIConfig.Region != nil && *bound.APIConfig.Region != "" {
-		region = *bound.APIConfig.Region
-	}
-	base := strings.TrimRight(urls[region], "/")
-	prefix, ok := strings.CutSuffix("/"+strings.TrimLeft(suffix, "/"), "/chat/completions")
-	if base == "" || !ok {
-		return empty, errors.New("Browser chat endpoint is unavailable.")
-	}
-	return component.BrowserModel{TenantID: tenantID, ModelName: *bound.ModelName, BaseURL: base + prefix, APIKey: *bound.APIConfig.APIKey}, nil
+	return component.BrowserModel{TenantID: tenantID, ModelName: strings.TrimSpace(*bound.ModelName), BaseURL: base, APIKey: *bound.APIConfig.APIKey}, nil
 }
 
 // AgentRunRequest is the explicit Go execution API, independent of Python sessions.

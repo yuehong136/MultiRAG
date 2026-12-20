@@ -292,3 +292,64 @@ func TestStagehandRuntimeTaskProtocol(t *testing.T) {
 		})
 	}
 }
+
+func TestStagehandRuntimeExtractModelBinding(t *testing.T) {
+	for _, tc := range []struct{ model, want, base string }{
+		{"openai/gpt-4o", "openai/gpt-4o", " https://fixture.invalid/v1 "},
+		{"vendor/model", "openai/vendor/model", " "},
+		{"google/gemini", "google/gemini", "https://fixture.invalid/google"},
+		{"anthropic/claude", "anthropic/claude", "https://fixture.invalid/anthropic"},
+		{"raw", "openai/raw", ""},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			req := extractRequest()
+			req.ModelName, req.BaseURL = tc.model, tc.base
+			var extracts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/end") {
+					fmt.Fprint(w, `{"success":true,"data":{}}`)
+					return
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					w.WriteHeader(400)
+					return
+				}
+				switch r.URL.Path {
+				case "/v1/sessions/start":
+					if body["modelName"] != tc.want {
+						t.Error("unexpected model name on session start")
+					}
+					fmt.Fprint(w, `{"success":true,"data":{"sessionId":"fixture"}}`)
+				case "/v1/sessions/fixture/extract":
+					extracts.Add(1)
+					opts, _ := body["options"].(map[string]any)
+					model, _ := opts["model"].(map[string]any)
+					base, set := model["baseURL"]
+					expect := strings.TrimSpace(tc.base)
+					if model["modelName"] != tc.want || model["apiKey"] != req.APIKey || model["provider"] != "openai" || set != (expect != "") || set && base != expect {
+						t.Error("unexpected authorized model configuration")
+					}
+					fmt.Fprint(w, `{"success":true,"data":{"result":"extracted"}}`)
+				default:
+					t.Error("unexpected operation", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			rt := newStagehandRuntime(time.Minute, 1, time.Minute)
+			defer rt.Close()
+			rt.start = func(_ context.Context, m BrowserModel) (*stagehandClientEntry, error) {
+				if m.ModelName != tc.want || m.BaseURL != strings.TrimSpace(tc.base) {
+					t.Error("wrong session model")
+				}
+				return &stagehandClientEntry{sessions: stagehand.NewSessionService(option.WithBaseURL(srv.URL), option.WithMaxRetries(0)), close: func() {}}, nil
+			}
+			if out, err := rt.RunExtract(t.Context(), req); err != nil || out != `"extracted"` || extracts.Load() != 1 {
+				t.Fatalf("extract did not complete: %v", err)
+			}
+		})
+	}
+}
