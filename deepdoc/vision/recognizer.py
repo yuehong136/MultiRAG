@@ -15,6 +15,7 @@ import logging
 import math
 import os
 from functools import cmp_to_key
+from typing import Any
 
 import cv2
 import numpy as np
@@ -22,13 +23,14 @@ import numpy as np
 from common.file_utils import get_project_base_directory
 
 from . import operators
+from .inference_cache import InferenceCache
 from .ocr import load_model
 from .operators import *
 from .operators import preprocess
 
 
 class Recognizer:
-    def __init__(self, label_list, task_name, model_dir=None):
+    def __init__(self, label_list: list[str], task_name: str, model_dir: str | None = None) -> None:
         """
         If you have trouble downloading HuggingFace models, -_^ this might help!!
 
@@ -42,6 +44,7 @@ class Recognizer:
         """
         if not model_dir:
             model_dir = os.path.join(get_project_base_directory(), "rag/res/deepdoc")
+        self._cache = InferenceCache()
         self.ort_sess, self.run_options = load_model(model_dir, task_name)
         self.input_names = [node.name for node in self.ort_sess.get_inputs()]
         self.output_names = [node.name for node in self.ort_sess.get_outputs()]
@@ -382,7 +385,10 @@ class Recognizer:
             del self.ort_sess
         gc.collect()
 
-    def __call__(self, image_list, thr=0.7, batch_size=16):
+    def __call__(self, image_list: list[Any], thr: float | int = 0.7, batch_size: int = 16) -> list[list[dict[str, Any]]]:
+        return self._cache.predict(f"regions:{thr}:{batch_size}", image_list, lambda: self._predict_regions(image_list, thr, batch_size))
+
+    def _predict_regions(self, image_list: list[Any], thr: float | int, batch_size: int) -> list[list[dict[str, Any]]]:
         res = []
         images = []
         for i in range(len(image_list)):
