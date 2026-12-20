@@ -124,6 +124,10 @@ Do not infer that you have seen the footage. Avoid markup, links, commands, pric
 
 
 async def invoke(config: Json, content: Json) -> tuple[str, Json]:
+    return await structured(config, content, _RULES, Outline, "studio_outline", MAX_OUTPUT)
+
+
+async def structured(config: Json, content: Json, instructions: str, schema: type[BaseModel], name: str, limit: int) -> tuple[str, Json]:
     import httpx2
     from openai import APIStatusError, AsyncOpenAI
 
@@ -140,11 +144,11 @@ async def invoke(config: Json, content: Json) -> tuple[str, Json]:
         ):
             response = await client.responses.create(
                 model=config["llm_name"],
-                instructions=_RULES,
+                instructions=instructions,
                 input=json.dumps(content, ensure_ascii=False),
                 store=False,
-                max_output_tokens=MAX_OUTPUT,
-                text={"format": {"type": "json_schema", "strict": True, "name": "studio_outline", "schema": Outline.model_json_schema()}},
+                max_output_tokens=limit,
+                text={"format": {"type": "json_schema", "strict": True, "name": name, "schema": schema.model_json_schema()}},
             )
         usage = response.usage
         meter = {}
