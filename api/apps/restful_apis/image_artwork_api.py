@@ -13,7 +13,22 @@ from api.db.services import artwork_deletion as deletion
 from api.db.services import artwork_queries as queries
 from api.db.services import artwork_renders as renders
 from api.db.services import artwork_suggestions as suggestions
-from api.db.services import edit_decisions, edit_drafts, edit_plans, edit_worker, layout_background, layout_delivery, layout_drafts, layout_templates, project_assets, series_drafts, series_plans
+from api.db.services import (
+    edit_decisions,
+    edit_drafts,
+    edit_plans,
+    edit_worker,
+    layout_background,
+    layout_delivery,
+    layout_drafts,
+    layout_templates,
+    project_assets,
+    series_delivery,
+    series_drafts,
+    series_plans,
+    series_runs,
+    series_worker,
+)
 from api.db.services.artwork_store import Owner, enabled, version_body
 from api.db.services.image_generation_service import run_reserved
 from api.db.services.image_usage_service import ImageUsageDenied, image_edit_usage
@@ -22,7 +37,7 @@ from api.media.artwork_pixels import fonts
 from api.media.artwork_protocol import MAX_MANIFEST, Compose, Favorite, ImageId, Import, LayerPreview, Patch, Render, RequestId, Search
 from api.media.edit_protocol import ApproveEdits, DecideEdits, NewEdits, PlanEdits, SaveEdits
 from api.media.layout_protocol import Approve, Background, Decide, Derive, ExportPack, NewDraft, Review, SaveDraft
-from api.media.series_protocol import AddAsset, CheckRow, NewSeries, SaveSheet
+from api.media.series_protocol import AddAsset, CheckRow, NewSeries, RetryRow, SaveSheet, SeriesPack, StartRun
 from api.media.template_protocol import ApplyTemplate, NewTemplate
 from api.utils.api_utils import async_current_user
 
@@ -240,6 +255,39 @@ async def remove_sheet(artwork_id: ImageId, series_id: ImageId, key: Key, owner:
 @router.post("/{artwork_id}/series/{series_id}/plans")
 async def proof_series(artwork_id: ImageId, series_id: ImageId, body: CheckRow, owner: Actor, db: Database) -> dict[str, Any]:
     return _ok(await series_plans.plan(db, owner, artwork_id, series_id, body))
+
+
+@router.post("/{artwork_id}/series/{series_id}/runs", status_code=202)
+async def start_series(artwork_id: ImageId, series_id: ImageId, body: StartRun, owner: Actor, db: Database, background: BackgroundTasks) -> dict[str, Any]:
+    run_id = await series_runs.start(db, owner, artwork_id, series_id, body)
+    result = await series_runs.status(db, owner, artwork_id, series_id, run_id)
+    if result["state"] in series_drafts.ACTIVE:
+        background.add_task(series_worker.dispatch, owner, run_id)
+    return _ok(result)
+
+
+@router.get("/{artwork_id}/series/{series_id}/runs/{run_id}")
+async def series_status(artwork_id: ImageId, series_id: ImageId, run_id: ImageId, owner: Actor, db: Database) -> dict[str, Any]:
+    return _ok(await series_runs.status(db, owner, artwork_id, series_id, run_id))
+
+
+@router.post("/{artwork_id}/series/{series_id}/runs/{run_id}/retry", status_code=202)
+async def retry_series(artwork_id: ImageId, series_id: ImageId, run_id: ImageId, body: RetryRow, owner: Actor, db: Database, background: BackgroundTasks) -> dict[str, Any]:
+    await series_runs.retry(db, owner, artwork_id, series_id, run_id, body)
+    result = await series_runs.status(db, owner, artwork_id, series_id, run_id)
+    if result["state"] in series_drafts.ACTIVE:
+        background.add_task(series_worker.dispatch, owner, run_id)
+    return _ok(result)
+
+
+@router.post("/{artwork_id}/series/{series_id}/runs/{run_id}/export-packs")
+async def series_pack(artwork_id: ImageId, series_id: ImageId, run_id: ImageId, body: SeriesPack, owner: Actor, db: Database) -> Response:
+    content = await series_delivery.pack(db, owner, artwork_id, series_id, run_id, body)
+    return Response(
+        content=content,
+        media_type="image/png" if body.format == "png" else "application/zip",
+        headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": f'attachment; filename="series.{body.format}"'},
+    )
 
 
 @router.get("/{artwork_id}/drafts")

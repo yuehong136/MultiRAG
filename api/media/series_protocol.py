@@ -103,7 +103,14 @@ class RetryRow(StrictModel):
 
 class SeriesPack(StrictModel):
     manifest_digest: Digest
+    format: Literal["zip", "png"] = "zip"
     version_ids: list[ImageId] = Field(min_length=1, max_length=30)
+
+    @model_validator(mode="after")
+    def one_png(self) -> Self:
+        if self.format == "png" and len(self.version_ids) != 1:
+            raise ValueError("single_image")
+        return self
 
     @field_validator("version_ids")
     @classmethod
