@@ -216,7 +216,7 @@ func (c *MultiRAGClient) showProviderObject(cmd *Command, suffix string, instanc
 		return nil, fmt.Errorf("provider request failed")
 	}
 	if resp.StatusCode == http.StatusNotImplemented {
-		return nil, fmt.Errorf("provider operation not implemented in the open-source edition")
+		return nil, fmt.Errorf("provider operation is not supported")
 	}
 	if err := checkResponse(cmd.Type, resp, true); err != nil {
 		return nil, err
@@ -617,7 +617,7 @@ func providerInventory(operation, path string, fetch func(string) (*Response, er
 			return nil, err
 		}
 		if resp.StatusCode == http.StatusNotImplemented {
-			return nil, fmt.Errorf("%s: not implemented in the open-source edition", operation)
+			return nil, fmt.Errorf("%s is not supported", operation)
 		}
 		if err := checkResponse(operation, resp, true); err != nil {
 			return nil, err
@@ -697,7 +697,7 @@ func providerOperation(resp *Response, err error) (ResponseIf, error) {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusNotImplemented {
-		return nil, fmt.Errorf("provider operation not implemented in the open-source edition")
+		return nil, fmt.Errorf("provider operation is not supported")
 	}
 	return HandleSimpleResponse(resp, "provider operation")
 }

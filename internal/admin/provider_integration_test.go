@@ -56,7 +56,7 @@ func TestProviderCommandsIntegration(t *testing.T) {
 		}
 	}
 	for i, text := range []string{"SHOW ROLE 'staff' DEFAULT MODELS;", "SET ROLE 'staff' DEFAULT CHAT '42';", "RESET ROLE 'staff' DEFAULT CHAT;", "ADD PROVIDER 'p';", "ADD PROVIDER 'p' INSTANCE 'i';", "ADD PROVIDER 'p' INSTANCE 'i' MODEL 'm';", "DELETE PROVIDER 'p' INSTANCE 'i' MODEL 'm';", "DELETE PROVIDER 'p' INSTANCE 'i';", "DELETE PROVIDER 'p';", "LIST PROVIDER 'p' INSTANCES;", "SHOW PROVIDER 'p' INSTANCE 'i';", "SHOW PROVIDER 'p' INSTANCE 'i' BALANCE;", "CHECK PROVIDER 'p' INSTANCE 'i';", "CHECK PROVIDER 'p' REGION '' KEY 'probe-canary';", "ALTER PROVIDER 'p' INSTANCE 'i' NAME 'j';", "LIST PROVIDER 'p' INSTANCE 'i' MODELS;", "ENABLE PROVIDER 'p' INSTANCE 'i' MODEL 'm';", "DISABLE PROVIDER 'p' INSTANCE 'i' MODEL 'm';"} {
-		if _, err := f.command(t, text); err == nil || !strings.Contains(err.Error(), "not implemented") || strings.Contains(err.Error(), "probe-canary") {
+		if _, err := f.command(t, text); err == nil || !strings.Contains(err.Error(), "not supported") || strings.Contains(err.Error(), "probe-canary") {
 			t.Fatalf("edition boundary %d: %v", i, err)
 		}
 	}

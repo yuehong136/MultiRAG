@@ -36,9 +36,9 @@ func renderUsage(t *testing.T, result ResponseIf, format OutputFormat) string {
 
 func TestUserUsageCommands(t *testing.T) {
 	cases := []struct{ name, body, columns, first string }{
-		{"index", `{"_order":["used","capacity","used","unknown"],"capacity":9007199254740993,"used":0,"indices":[{"index":"例子","health":"green","status":"open","docs.count":"0","store.size":"0b","dataset.size":"0b"}]}`, "index health status docs.count dataset.size store.size", "used"},
+		{"index", `{"capacity":9007199254740993,"used":0,"indices":[{"index":"例子","health":"green","status":"open","docs.count":"0","store.size":"0b","dataset.size":"0b"}]}`, "dataset.size docs.count health index status store.size", "capacity"},
 		{"storage", `{"used":0,"capacity":9007199254740993,"files":[{"name":"文档.pdf","size":0}]}`, "name size", "capacity"},
-		{"quota", `{"rows":[{"Metric":"用量","Used":0,"Limit":9007199254740993}]}`, "metric used limit", ""},
+		{"quota", `{"rows":[{"Metric":"用量","Used":0,"Limit":9007199254740993}]}`, "limit metric used", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

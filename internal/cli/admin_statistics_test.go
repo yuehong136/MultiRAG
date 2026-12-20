@@ -176,13 +176,13 @@ func TestAdminRoleDefaultModels(t *testing.T) {
 	}
 }
 
-func TestOrderedAdminResponses(t *testing.T) {
+func TestSortedAdminResponses(t *testing.T) {
 	for _, stmt := range []string{"SHOW USER 'person@example.invalid' SUMMARY;", "SHOW USERS SUMMARY;", "LIST USERS STORAGE TOP 3;"} {
 		t.Run(stmt, func(t *testing.T) {
 			list := strings.HasPrefix(stmt, "LIST")
-			value := `{"_order":["used","capacity","used","unknown"],"capacity":9007199254740993,"used":0,"additional":7}`
+			value := `{"capacity":9007199254740993,"used":0,"additional":7}`
 			if list {
-				value = `[{"_columns":["used","capacity"],"capacity":9007199254740993,"used":0},{"additional":7,"used":2}]`
+				value = `[{"capacity":9007199254740993,"used":0},{"additional":7,"used":2}]`
 			}
 			client := NewMultiRAGClient("admin")
 			client.HTTPClient = skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -207,32 +207,33 @@ func TestOrderedAdminResponses(t *testing.T) {
 				}
 				if format != OutputFormatJSON || !list {
 					used, capacity, other := strings.Index(out, "used"), strings.Index(out, "capacity"), strings.Index(out, "additional")
-					if used < 0 || capacity <= used || other <= capacity {
+					if other < 0 || capacity <= other || used <= capacity {
 						t.Fatal(out)
 					}
 				}
 			}
 		})
 	}
-	rows := []map[string]any{{"_columns": []any{"b", "a"}, "a": 1, "b": 2}}
-	_, clean, ok := ExtractColumnsAndCleanData(rows)
-	if !ok || rows[0]["_columns"] == nil || clean[0]["_columns"] != nil {
-		t.Fatal("column extraction mutated or leaked metadata")
+	rows := []map[string]any{{"b": 2, "a": 1}, {"extra": 3}}
+	result := &CommonResponse{Data: rows}
+	out := renderUsage(t, result, OutputFormatPlain)
+	if !strings.Contains(out, "extra") || len(rows[0]) != 2 || len(rows[1]) != 1 || rows[1]["extra"] != 3 {
+		t.Fatal("table rendering lost columns or modified source rows")
 	}
 }
 
-func TestOrderedAdminResponseErrorsAndFallback(t *testing.T) {
+func TestSortedAdminResponseErrorsAndFallback(t *testing.T) {
 	for _, list := range []bool{false, true} {
 		decode, cmd := decodeAdminObject, NewCommand("admin_show_users_summary_command")
-		fallback, bad, notice := `{"used":42}`, `{"_order":[7]}`, `{"error":"enterprise edition"}`
+		fallback, bad, notice := `{"used":42}`, `{"_order":[7]}`, `{"error":"not supported"}`
 		if list {
 			decode, cmd = decodeAdminRows, NewCommand("admin_list_users_condition_command")
-			fallback, bad, notice = `[{"used":42}]`, `[{"_columns":["used",7]}]`, `[{"error":"enterprise edition"}]`
+			fallback, bad, notice = `[{"used":42}]`, `[{"_columns":["used",7]}]`, `[{"error":"not supported"}]`
 		}
 		response := func(payload string) *Response {
 			return &Response{StatusCode: 200, Body: []byte(`{"code":0,"data":` + payload + `}`)}
 		}
-		for _, invalid := range []*Response{nil, {StatusCode: 501}, response(notice), response(strings.ReplaceAll(notice, "enterprise edition", "secret")), response(bad), response("null"), response("?"), {StatusCode: 200, Body: []byte(`{"code":1,"message":"secret"}`)}} {
+		for _, invalid := range []*Response{nil, {StatusCode: 501}, response(notice), response(strings.ReplaceAll(notice, "not supported", "secret")), response(bad), response("null"), response("?"), {StatusCode: 200, Body: []byte(`{"code":1,"message":"secret"}`)}} {
 			if _, err := decode(cmd, invalid, nil); err == nil || strings.Contains(err.Error(), "secret") {
 				t.Fatal("accepted or exposed failed response", invalid)
 			}
@@ -244,7 +245,7 @@ func TestOrderedAdminResponseErrorsAndFallback(t *testing.T) {
 	}
 }
 
-func TestAdminOrderedSummariesAndQuota(t *testing.T) {
+func TestAdminSortedSummariesAndQuota(t *testing.T) {
 	client := NewMultiRAGClient("admin")
 	client.HTTPClient = skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.Header.Get("Authorization") != "admin-session" {
@@ -254,7 +255,7 @@ func TestAdminOrderedSummariesAndQuota(t *testing.T) {
 			fmt.Fprint(w, `{"code":0,"data":{"storage":[{"Users":9007199254740993,"Plan":"Free","extra":"private"}],"apps":[],"api":[{"Plan":"Free","Tokens":123}]}}`)
 			return
 		}
-		fmt.Fprint(w, `{"code":0,"data":{"_order":["z","a"],"a":2,"z":9007199254740993}}`)
+		fmt.Fprint(w, `{"code":0,"data":{"a":2,"z":9007199254740993}}`)
 	})
 	client.HTTPClient.LoginToken = "admin-session"
 	app := newTestCLIWithClient(t, client)
@@ -264,7 +265,7 @@ func TestAdminOrderedSummariesAndQuota(t *testing.T) {
 			t.Fatal(stmt, err)
 		}
 		out := renderUsage(t, r, OutputFormatPlain)
-		if !strings.Contains(out, "9007199254740993") || strings.Contains(out, "_order") || strings.Index(out, "z") < 0 || strings.Index(out, "z") >= strings.LastIndex(out, "a") {
+		if !strings.Contains(out, "9007199254740993") || strings.Contains(out, "_order") || strings.Index(out, "a") < 0 || strings.Index(out, "a") >= strings.Index(out, "z") {
 			t.Fatal(stmt, out)
 		}
 	}

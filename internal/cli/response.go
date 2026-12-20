@@ -534,35 +534,19 @@ func (r *UserQuotaResponse) Type() string   { return "user_quota" }
 
 // Respect the supplied order and keep remaining scalar metrics deterministic.
 // Detail arrays must never appear a second time in the summary.
-func (r *CommonDataResponse) orderedMetricTable() []map[string]any {
+func (r *CommonDataResponse) metricTable() []map[string]any {
 	rows := make([]map[string]any, 0)
-	seen := map[string]bool{}
-	appendMetric := func(name string) {
-		value, exists := r.Data[name]
-		if !exists || seen[name] || name == "_order" {
-			return
-		}
+	names := make([]string, 0, len(r.Data))
+	for name, value := range r.Data {
 		switch value.(type) {
 		case []any, []string, []map[string]any, map[string]any:
-			return
+			continue
 		}
-		seen[name] = true
-		rows = append(rows, map[string]any{"Metric": name, "Value": value})
-	}
-	if order, ok := r.Data["_order"].([]any); ok {
-		for _, raw := range order {
-			if name, ok := raw.(string); ok {
-				appendMetric(name)
-			}
-		}
-	}
-	names := make([]string, 0, len(r.Data))
-	for name := range r.Data {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		appendMetric(name)
+		rows = append(rows, map[string]any{"Metric": name, "Value": r.Data[name]})
 	}
 	return rows
 }
@@ -592,7 +576,7 @@ func (r *CommonDataResponse) printUsage(key, title, empty string, columns []stri
 		r.PrintOut()
 		return
 	}
-	summary := r.orderedMetricTable()
+	summary := r.metricTable()
 	details := r.metricDetails(key, columns)
 	if r.outputFormat == OutputFormatJSON {
 		data := map[string]any{}
@@ -611,12 +595,12 @@ func (r *CommonDataResponse) printUsage(key, title, empty string, columns []stri
 		return
 	}
 	if len(summary) > 0 {
-		PrintTableSimpleByFormatWithOrder(summary, []string{"Metric", "Value"}, r.outputFormat)
+		PrintTableSimpleByFormat(summary, r.outputFormat)
 	}
 	if len(details) > 0 {
 		fmt.Println()
 		fmt.Println(title)
-		PrintTableSimpleByFormatWithOrder(details, columns, r.outputFormat)
+		PrintTableSimpleByFormat(details, r.outputFormat)
 	} else if _, ok := r.Data[key]; ok {
 		fmt.Println(empty)
 	}
@@ -633,7 +617,7 @@ func (r *UserQuotaResponse) PrintOut() {
 		return
 	}
 	columns := []string{"Metric", "Used", "Limit"}
-	PrintTableSimpleByFormatWithOrder(r.metricDetails("rows", columns), columns, r.outputFormat)
+	PrintTableSimpleByFormat(r.metricDetails("rows", columns), r.outputFormat)
 }
 
 type ListAgentsResponse struct {
@@ -696,28 +680,6 @@ func (r *ListSearchesResponse) PrintOut() {
 	PrintTableSimpleByFormat(r.SearchApps, r.OutputFormat)
 }
 
-type OrderedCommonResponse struct{ CommonResponse }
-
-func (r *OrderedCommonResponse) PrintOut() {
-	if r.Code == 0 {
-		if names, rows, ok := ExtractColumnsAndCleanData(r.Data); ok {
-			PrintTableSimpleByFormatWithOrder(rows, names, r.outputFormat)
-			return
-		}
-	}
-	r.CommonResponse.PrintOut()
-}
-
-type OrderedCommonDataResponse struct{ CommonDataResponse }
-
-func (r *OrderedCommonDataResponse) PrintOut() {
-	if _, ordered := r.Data["_order"]; r.Code == 0 && ordered {
-		PrintTableSimpleByFormatWithOrder(r.orderedMetricTable(), []string{"Metric", "Value"}, r.outputFormat)
-		return
-	}
-	r.CommonDataResponse.PrintOut()
-}
-
 type ListMemoriesResponse struct {
 	MemoryList   []map[string]any `json:"memory_list"`
 	TotalCount   *int64           `json:"total_count"`
@@ -767,27 +729,35 @@ func HandleSimpleResponse(response *Response, command string) (ResponseIf, error
 	return &SimpleResponse{Message: "success", Duration: response.Duration}, nil
 }
 
-func adminResultError(command string, data map[string]any, ordered bool) error {
+func adminResultError(command string, data map[string]any, strict bool) error {
+	if strict {
+		if _, found := data["_order"]; found {
+			return fmt.Errorf("unexpected metric metadata")
+		}
+		if _, found := data["_columns"]; found {
+			return fmt.Errorf("unexpected column metadata")
+		}
+	}
 	value, failed := data["error"]
 	if !failed {
 		return nil
 	}
 	notice, ok := value.(string)
-	if strings.Contains(notice, "enterprise edition") {
+	if strings.Contains(notice, "not supported") {
 		if strings.Contains(command, "key") {
-			return &authError{message: "API key management is implemented in enterprise edition"}
+			return &authError{message: "API key management is not supported"}
 		}
-		if ordered {
+		if strict {
 			switch command {
 			case "admin_show_tasks_summary":
-				return fmt.Errorf("Show ingestion tasks summary requires the enterprise edition")
+				return fmt.Errorf("Show ingestion tasks summary is not supported")
 			case "admin_show_quota_summary":
-				return fmt.Errorf("Show quota summary requires the enterprise edition")
+				return fmt.Errorf("Show quota summary is not supported")
 			}
-			return fmt.Errorf("%s requires the enterprise edition", command)
+			return fmt.Errorf("%s is not supported", command)
 		}
 	}
-	if ordered {
+	if strict {
 		return fmt.Errorf("invalid statistics for %s", command)
 	}
 	if ok {
@@ -798,21 +768,21 @@ func adminResultError(command string, data map[string]any, ordered bool) error {
 
 func HandleCommonDataResponse(resp *Response, command string) (ResponseIf, error) {
 	if resp != nil && resp.StatusCode == 501 {
-		return nil, fmt.Errorf("%s: not implemented in the open-source edition", command)
+		return nil, fmt.Errorf("%s is not supported", command)
 	}
-	ordered := false
+	strict := false
 	switch command {
 	case "admin_show_user_summary_command", "admin_show_users_summary_command", "admin_show_users_plan_command",
 		"admin_show_data_summary", "admin_show_data_orphan", "admin_show_data_storage", "admin_show_data_index",
 		"admin_show_tasks_summary", "admin_show_quota_summary":
-		ordered = true
+		strict = true
 	}
-	if err := checkResponse(command, resp, ordered || !strings.HasPrefix(command, "admin_")); err != nil {
+	if err := checkResponse(command, resp, strict || !strings.HasPrefix(command, "admin_")); err != nil {
 		return nil, err
 	}
 	var result CommonDataResponse
 	decoder := json.NewDecoder(bytes.NewReader(resp.Body))
-	if ordered {
+	if strict {
 		decoder.UseNumber()
 	}
 	if err := decoder.Decode(&result); err != nil {
@@ -821,7 +791,7 @@ func HandleCommonDataResponse(resp *Response, command string) (ResponseIf, error
 	if result.Data == nil {
 		return nil, fmt.Errorf("missing data for %s", command)
 	}
-	if err := adminResultError(command, result.Data, ordered || !strings.HasPrefix(command, "admin_")); err != nil {
+	if err := adminResultError(command, result.Data, strict || !strings.HasPrefix(command, "admin_")); err != nil {
 		return nil, err
 	}
 	result.Duration = resp.Duration
@@ -844,26 +814,12 @@ func HandleCommonDataResponse(resp *Response, command string) (ResponseIf, error
 		}
 		return &QuotaSummaryResponse{result}, nil
 	}
-	if ordered {
-		if raw, ok := result.Data["_order"]; ok {
-			order, ok := raw.([]any)
-			if !ok {
-				return nil, fmt.Errorf("invalid metric order")
-			}
-			for _, entry := range order {
-				if name, ok := entry.(string); !ok || strings.TrimSpace(name) == "" {
-					return nil, fmt.Errorf("invalid metric name")
-				}
-			}
-		}
-		return &OrderedCommonDataResponse{result}, nil
-	}
 	return &result, nil
 }
 
 func HandleCommonResponse(resp *Response, command string) (ResponseIf, error) {
 	if resp != nil && resp.StatusCode == 501 {
-		return nil, fmt.Errorf("%s: not implemented in the open-source edition", command)
+		return nil, fmt.Errorf("%s is not supported", command)
 	}
 	if !strings.HasPrefix(command, "admin_") {
 		result, err := decodeAPIRows(command, resp)
@@ -872,13 +828,13 @@ func HandleCommonResponse(resp *Response, command string) (ResponseIf, error) {
 		}
 		return result, nil
 	}
-	ordered := command == "admin_list_users_condition_command" || command == "admin_list_user_ingestion_tasks"
-	if err := checkResponse(command, resp, ordered || !strings.HasPrefix(command, "admin_")); err != nil {
+	strict := command == "admin_list_users_condition_command" || command == "admin_list_user_ingestion_tasks"
+	if err := checkResponse(command, resp, strict || !strings.HasPrefix(command, "admin_")); err != nil {
 		return nil, err
 	}
 	var result CommonResponse
 	decoder := json.NewDecoder(bytes.NewReader(resp.Body))
-	if ordered {
+	if strict {
 		decoder.UseNumber()
 	}
 	if err := decoder.Decode(&result); err != nil {
@@ -887,28 +843,18 @@ func HandleCommonResponse(resp *Response, command string) (ResponseIf, error) {
 	if result.Data == nil {
 		return nil, fmt.Errorf("missing data for %s", command)
 	}
-	for i, row := range result.Data {
-		if err := adminResultError(command, row, ordered); err != nil {
+	for _, row := range result.Data {
+		if err := adminResultError(command, row, strict); err != nil {
 			return nil, err
 		}
-		if !ordered {
+		if !strict {
 			continue
 		}
 		if len(row) == 0 {
 			return nil, fmt.Errorf("invalid user row")
 		}
-		if _, ok := row["_columns"]; ok && i == 0 {
-			if _, _, valid := ExtractColumnsAndCleanData(result.Data[:1]); !valid {
-				return nil, fmt.Errorf("invalid column order")
-			}
-		} else if ok && result.Data[0]["_columns"] == nil {
-			return nil, fmt.Errorf("column order must start on the first row")
-		}
 	}
 	result.Duration = resp.Duration
-	if ordered {
-		return &OrderedCommonResponse{result}, nil
-	}
 	return &result, nil
 }
 
@@ -953,7 +899,7 @@ func (r *QuotaSummaryResponse) PrintOut() {
 			fmt.Println("No data")
 			continue
 		}
-		PrintTableSimpleByFormatWithOrder(rows, section.columns, r.outputFormat)
+		PrintTableSimpleByFormat(rows, r.outputFormat)
 	}
 }
 

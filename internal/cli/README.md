@@ -169,24 +169,16 @@ For providers requiring a credential, place `KEY '…'` before `URL`. The existi
 Both modes can read the provider and model catalogs. In admin mode, role defaults
 (`SHOW ROLE 'staff' DEFAULT MODELS;`, `SET ROLE 'staff' DEFAULT CHAT '42';` and
 `RESET ROLE 'staff' DEFAULT CHAT;`), provider changes and instance operations
-require the enterprise edition. The open-source server returns HTTP 501 for them.
-User mode only changes models in the caller's owned tenant.
+are unsupported and return HTTP 501. User mode only changes models in the caller's owned tenant.
 
 ### Admin usage reports
 
-`SHOW USER 'email' SUMMARY;` and `SHOW USERS SUMMARY;` respect the supplied
-`_order` for summary metrics. Filtered lists such as `LIST USERS STORAGE TOP 3;`
-use `_columns` for table and plain output. Additional columns follow alphabetically.
-Rendering hides ordering metadata. An enterprise edition notice is a command error.
-
-`SHOW USER 'email' STORAGE;`, `SHOW USER 'email' INDEX;` and
-`SHOW USER 'email' QUOTA;` require an admin session and enterprise data.
-The open-source server returns an edition notice and the command fails.
-With metric data available, table and plain output follow the supplied
-`_order` and append remaining scalar metrics alphabetically. Index details
-show document counts, dataset size and store size separately. Quota columns
-are Metric, Used and Limit. JSON output contains summary and detail arrays
-when present, or a row array for quota.
+Admin reports require a session. Unsupported operations return a command error.
+When the server provides data, summary metrics and table columns use alphabetical
+order. Filtered lists include columns that appear only in later rows.
+Index details show document counts, dataset size and store size separately.
+Quota rows include Limit, Metric and Used. JSON output for user usage contains
+summary and detail arrays when present, or a row array for quota.
 
 ### Provider credential checks
 
