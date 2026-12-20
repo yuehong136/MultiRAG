@@ -78,11 +78,52 @@ def last_shard(db: Session, task: Row) -> bool:
     own = next((t for t in tasks if t.id == task["id"]), None)
     if own is None or own.progress < 0 or has_canceled(own.id):
         raise TaskCanceledException("Superseded compilation source")
+    if own.progress >= 1:
+        db.commit()
+        return False
     last = all(t.id == own.id or t.progress >= 1 for t in tasks)
     if not last:
         own.progress = 1
     db.commit()
     return last
+
+
+def raptor_settings(config: Row) -> Row:
+    """Use identical dataset defaults for explicit jobs and document finalizers."""
+    defaults = {
+        "use_raptor": True,
+        "prompt": "Please summarize the following paragraphs. Be careful with the numbers, do not make things up. Paragraphs as following:\n      {cluster_content}\nThe above is the content you need to summarize.",
+        "max_token": 256,
+        "threshold": 0.1,
+        "max_cluster": 64,
+        "random_seed": 0,
+        "scope": "file",
+        "clustering_method": "gmm",
+        "tree_builder": "raptor",
+    }
+    current = config.get("raptor") or {}
+    return {**config, "raptor": {**defaults, **current} if current.get("use_raptor") else defaults}
+
+
+def prepare_document_raptor(db: Session, task: Row) -> tuple[Row, list[str], str, str | None]:
+    """Revalidate live ownership before changing the dataset or resolving a model."""
+    dataset = task["kb_id"]
+    doc = db.scalar(select(Document).where(Document.id == task["doc_id"], Document.kb_id == dataset, Document.status == "1").with_for_update())
+    kb = db.scalar(select(Knowledgebase).where(Knowledgebase.id == dataset, Knowledgebase.tenant_id == task["tenant_id"], Knowledgebase.status == "1").with_for_update())
+    own = db.scalar(select(Task).where(Task.id == task["id"], Task.doc_id == task["doc_id"]).with_for_update())
+    if doc is None or kb is None or own is None or not 0 <= own.progress < 1 or has_canceled(own.id):
+        raise TaskCanceledException("RAPTOR source no longer active")
+    config = raptor_settings(kb.parser_config or {})
+    if not ((kb.parser_config or {}).get("raptor") or {}).get("use_raptor"):
+        kb.parser_config = config
+    docs = [doc.id]
+    if config["raptor"]["scope"] == "dataset":
+        # A partial input set must never replace a complete dataset tree.
+        ready = select(Document.id).where(Document.kb_id == dataset, Document.status == "1", Document.run == TaskStatus.DONE.value).order_by(Document.id)
+        docs = sorted({doc.id, *db.scalars(ready)})
+    name, embedding = kb.name, kb.tenant_embd_id or kb.embd_id
+    db.commit()
+    return config, docs, name, embedding
 
 
 def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[Row]) -> None:

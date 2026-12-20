@@ -268,10 +268,10 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
         store.insert([retained.get(slug, row)], store.kb_id, store.kb_id)
 
 
-async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templates: list[Row] | None = None) -> None:
+async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templates: list[Row] | None = None, shard_ready: bool = False) -> None:
     check_task(task)
     kb_id, tenant = task["kb_id"], task["tenant_id"]
-    if domain == "structure" and not last_shard(db, task):
+    if domain == "structure" and not shard_ready and not last_shard(db, task):
         return
     kb = db.scalar(select(Knowledgebase).where(Knowledgebase.id == kb_id, Knowledgebase.tenant_id == tenant, Knowledgebase.status == "1"))
     if kb is None or (domain != "structure" and getattr(kb, f"{domain}_task_id") != task["id"]):

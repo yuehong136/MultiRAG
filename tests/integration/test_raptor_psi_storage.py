@@ -3,6 +3,7 @@
 import copy
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import numpy as np
@@ -60,7 +61,7 @@ def _read(env: dict[str, Any], dataset: str | None = None, doc: str | None = Non
     rows = env["reader"].query(
         collection_name=env["collection"], filter=f'kb_id == "{dataset or env["dataset"]}" && doc_id == "{doc or env["doc"]}"', output_fields=["*", "q_2_vec"], consistency_level="Strong"
     )
-    return sorted(rows, key=lambda row: row["pk"])
+    return sorted((row for row in rows if not row.get("compile_kwd")), key=lambda row: row["pk"])
 
 
 async def _generate(env: dict[str, Any], builder: str, scope: str = "file") -> tuple[str, list[dict[str, Any]], dict[str, dict[str, dict[str, Any]]]]:
@@ -317,26 +318,35 @@ async def test_clear_invalid_receipt_keeps_task_binding(migration: dict[str, Any
     assert _read(env) == before
 
 
-async def test_auto_raptor_is_opt_in_last_shard_and_keeps_dataset_tree(migration: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    from unittest.mock import AsyncMock, Mock
-
+def _controlled_models(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     from api.db.joint_services import tenant_model_service
     from api.db.services import compilation_task_service
 
-    env = migration
     monkeypatch.setattr(compilation_task_service, "has_canceled", lambda _: False)
     factory = AsyncMock(return_value=Mock(spec=task_executor.LLMBundle, max_length=4096))
     monkeypatch.setattr(tenant_model_service, "build_default_bundle_async", factory)
+    monkeypatch.setattr(tenant_model_service, "build_named_bundle_async", factory)
+    return factory
+
+
+async def test_auto_raptor_is_opt_in_last_shard_and_keeps_dataset_tree(migration: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = migration
+    factory = _controlled_models(monkeypatch)
+    from core.utils.compilation_index import CompilationIndex
+
+    # Compare source snapshots with the same nullable fields before and after projection.
+    CompilationIndex(env["tenant"], env["dataset"], "g_owned")._schema()
     doc = env["doc"]
     _insert(env, {"id": "dataset-tree", "doc_id": "graph_raptor_x", "kb_id": env["dataset"], "content_with_weight": "dataset", "raptor_kwd": "raptor", "q_2_vec": [0.0, 1.0]})
     dataset_tree = _read(env, doc="graph_raptor_x")
     before = _read(env)
     other = _read(env, env["other"])
     schema = env["reader"].describe_collection(env["collection"])
-    cfg = {"use_raptor": True, "scope": "dataset", "ext": {"tree_builder": "psi"}}
-    task = {"doc_id": doc, "tenant_id": env["tenant"], "kb_id": env["dataset"], "name": "source.txt", "parser_config": {"raptor": cfg}}
+    cfg = {"use_raptor": True, "scope": "dataset", "tree_builder": "raptor"}
+    task = {"doc_id": doc, "tenant_id": env["tenant"], "kb_id": env["dataset"], "name": "source.txt", "parser_config": {"raptor": cfg, "llm_id": "document-chat"}}
     first, last = uuid4().hex, uuid4().hex
     with Session(env["engine"]) as db:
+        db.get(Knowledgebase, env["dataset"]).parser_config = {"llm_id": "dataset-chat", "raptor": {"use_raptor": True, "tree_builder": "psi", "scope": "file"}}
         for i, key in enumerate((first, last)):
             db.add(Task(id=key, doc_id=doc, progress=0.5, chunk_ids=f"{doc}-{i}"))
         db.commit()
@@ -346,12 +356,103 @@ async def test_auto_raptor_is_opt_in_last_shard_and_keeps_dataset_tree(migration
         await task_executor._compile_document(db, {**task, "id": first}, env["collection"], schema, 2)
         factory.assert_not_awaited()
         assert _read(env) == before
+        # Production worker entry with an empty final page and previously committed source IDs.
+        monkeypatch.setattr(task_executor, "build_chunks", AsyncMock(return_value=[]))
+        monkeypatch.setattr(task_executor, "get_schema", AsyncMock(return_value=schema))
+        monkeypatch.setattr(task_executor, "set_progress", Mock())
+        await task_executor.do_handle_task(db, {**task, "id": last, "from_page": 1, "to_page": 2, "parser_id": "naive", "llm_id": "fallback", "embd_id": "ignored"})
+        assert [call.args[1:] for call in factory.await_args_list] == [("chat", "dataset-chat"), ("embedding", "controlled")]
+        db.get(Task, last).progress = 1
+        db.commit()
         await task_executor._compile_document(db, {**task, "id": last}, env["collection"], schema, 2)
+        assert factory.await_count == 2
     after = _read(env)
     summaries = [row for row in after if row["raptor_kwd"]]
     assert len(summaries) == 1 and summaries[0]["extra"]["raptor_method"] == "psi"
+    assert set(summaries[0]["extra"]["source_chunk_ids"]) == {f"{doc}-0", f"{doc}-1"}
     assert [row for row in after if not row["raptor_kwd"]] == [row for row in before if not row["raptor_kwd"]]
     assert _read(env, doc="graph_raptor_x") == dataset_tree and _read(env, env["other"]) == other
     with Session(env["engine"]) as reader:
         assert reader.get(Task, first).chunk_ids == f"{doc}-0"
         assert reader.get(Task, last).chunk_ids.split() == [f"{doc}-1", summaries[0]["pk"]]
+
+
+async def test_automatic_dataset_raptor_reads_all_ready_docs_and_preserves_foreign_rows(migration: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = migration
+    _controlled_models(monkeypatch)
+    doc, other, job = env["doc"], uuid4().hex, uuid4().hex
+    foreign = _read(env, env["other"])
+    task = {"id": job, "doc_id": doc, "tenant_id": env["tenant"], "kb_id": env["dataset"], "name": "file", "parser_config": {"raptor": {"do_raptor": True, "scope": "file"}}}
+    schema = env["reader"].describe_collection(env["collection"])
+    _insert(env, {"id": "other-source", "doc_id": other, "kb_id": env["dataset"], "content_with_weight": "second document", "q_2_vec": [0.5, 0.5]})
+    with Session(env["engine"]) as db:
+        db.get(Knowledgebase, env["dataset"]).parser_config = {"raptor": {"use_raptor": True, "scope": "dataset", "tree_builder": "psi"}}
+        db.add(Document(id=other, kb_id=env["dataset"], name="second.txt", parser_id="naive", type="txt", created_by=env["tenant"], run="3"))
+        db.add(Task(id=job, doc_id=doc, chunk_ids=f"{doc}-0 {doc}-1"))
+        db.commit()
+        await task_executor._compile_document(db, task, env["collection"], schema, 2)
+    summaries = _read(env, doc="graph_raptor_x")
+    assert summaries and all(row["raptor_kwd"] == "raptor" for row in summaries)
+    assert set().union(*(row["extra"]["source_chunk_ids"] for row in summaries)) == {f"{doc}-0", f"{doc}-1", "other-source"}
+    assert not any(row["raptor_kwd"] for row in _read(env))
+    assert _read(env, env["other"]) == foreign
+    with Session(env["engine"]) as db:
+        assert db.get(Task, job).chunk_ids == f"{doc}-0 {doc}-1"
+    hits = env["reader"].search(
+        collection_name=env["collection"],
+        data=[[0.1, 0.2]],
+        anns_field="q_2_vec",
+        filter=f'kb_id == "{env["dataset"]}" && doc_id == "graph_raptor_x" && raptor_kwd == "raptor"',
+        limit=1,
+        consistency_level="Strong",
+    )
+    assert hits[0][0]["pk"] in {row["pk"] for row in summaries}
+
+
+async def test_automatic_raptor_initialization_failure_retry_and_cancellation(migration: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    import asyncio
+
+    from core.svr import knowledge_compilation
+
+    env = migration
+    factory = _controlled_models(monkeypatch)
+    doc, job = env["doc"], uuid4().hex
+    task = {"id": job, "doc_id": doc, "tenant_id": env["tenant"], "kb_id": env["dataset"], "name": "file", "parser_config": {"raptor": {"do_raptor": True}}}
+    schema = env["reader"].describe_collection(env["collection"])
+    before = _read(env)
+    started = asyncio.Event()
+
+    async def compile_side(*args: Any, **kwargs: Any) -> None:
+        await asyncio.wait_for(started.wait(), timeout=5)
+
+    async def fail(*args: Any, **kwargs: Any) -> None:
+        started.set()
+        raise RuntimeError("unavailable model")
+
+    compiler = AsyncMock(side_effect=compile_side)
+    monkeypatch.setattr(knowledge_compilation, "run_compilation", compiler)
+    factory.side_effect = fail
+    with Session(env["engine"]) as db:
+        db.get(Knowledgebase, env["dataset"]).parser_config = {"raptor": {"use_raptor": False, "scope": "dataset"}, "keep": 42}
+        db.add(Task(id=job, doc_id=doc))
+        db.commit()
+        await task_executor._compile_document(db, task, env["collection"], schema, 2, [{"id": "tree"}])
+        compiler.assert_awaited_once()
+        assert "Automatic RAPTOR failed" in caplog.text and _read(env) == before
+        config = db.get(Knowledgebase, env["dataset"]).parser_config
+        assert config["keep"] == 42
+        defaults = config["raptor"]
+        assert defaults["use_raptor"] and defaults["scope"] == "file" and defaults["clustering_method"] == "gmm" and defaults["tree_builder"] == "raptor"
+        assert defaults["max_token"] == 256 and "{cluster_content}" in defaults["prompt"]
+        factory.side_effect = TaskCanceledException("cancelled")
+        with pytest.raises(TaskCanceledException):
+            await task_executor._compile_document(db, task, env["collection"], schema, 2)
+        assert _read(env) == before
+        factory.side_effect = None
+        # Force a new file tree after a failed attempt. The fixture has a legacy GMM tree.
+        db.get(Knowledgebase, env["dataset"]).parser_config = {**config, "raptor": {**defaults, "tree_builder": "psi"}}
+        db.commit()
+        await task_executor._compile_document(db, task, env["collection"], schema, 2)
+        rows = _read(env)
+        assert any(row["raptor_kwd"] and row["extra"]["raptor_method"] == "psi" for row in rows)
+        assert [row for row in rows if not row["raptor_kwd"]] == [row for row in before if not row["raptor_kwd"]]

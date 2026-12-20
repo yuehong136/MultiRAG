@@ -41,15 +41,16 @@ async def test_indexed_raptor_summaries_keep_their_layer(monkeypatch: pytest.Mon
 
         async def __call__(
             self,
-            chunks: list[tuple[str, np.ndarray]],
+            chunks: list[tuple[str, np.ndarray, str]],
             random_state: int,
             callback: Callable[..., Any] | None = None,
             task_id: str = "",
-        ) -> tuple[list[tuple[str, np.ndarray]], list[tuple[int, int]]]:
-            assert [text for text, _ in chunks] == [text for text, _ in original]
-            for (_, vector), (_, expected) in zip(chunks, original, strict=True):
+        ) -> tuple[list[tuple[Any, ...]], list[tuple[int, int]]]:
+            assert [text for text, _, _ in chunks] == [text for text, _ in original]
+            assert [key for _, _, key in chunks] == ["0", "1", "2"]
+            for (_, vector, _), (_, expected) in zip(chunks, original, strict=True):
                 np.testing.assert_array_equal(vector, expected)
-            return chunks + summaries, [(0, 3), (3, 5), (5, 6)]
+            return [*chunks, *[(text, vector, ids, "") for (text, vector), ids in zip(summaries, [["0", "1"], ["2"], ["0", "1", "2"]], strict=True)]], [(0, 3), (3, 5), (5, 6)]
 
     async def history(doc_id: str, tenant_id: str, kb_id: str) -> list[dict[str, Any]]:
         if doc_id == "graph_raptor_x":
@@ -81,3 +82,4 @@ async def test_indexed_raptor_summaries_keep_their_layer(monkeypatch: pytest.Mon
     assert token_count > 0
     assert previous == {"doc": {}}
     assert all(chunk["extra"]["raptor_method"] == "raptor" for chunk in indexed)
+    assert indexed[-1]["extra"]["source_chunk_ids"] == ["0", "1", "2"]

@@ -24,10 +24,12 @@ async def test_generation_uses_backend_history_columns_and_preserves_extra(monke
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             pass
 
-        async def __call__(self, inputs: list[tuple[str, np.ndarray]], *args: Any) -> tuple[list[tuple[str, np.ndarray]], list[tuple[int, int]]]:
-            assert [text for text, _ in inputs] == ["source 0", "source 1"]
-            assert all(vector.shape == (dimension,) for _, vector in inputs)
-            return [*inputs, ("summary", np.full(dimension, 0.2))], [(0, 2), (2, 3)]
+        async def __call__(self, inputs: list[tuple[str, np.ndarray, str]], *args: Any) -> tuple[list[tuple[Any, ...]], list[tuple[int, int]]]:
+            assert [text for text, _, _ in inputs] == ["source 0", "source 1"]
+            source_ids = [item[2] for item in inputs]
+            assert source_ids == ["0", "1"]
+            assert all(vector.shape == (dimension,) for _, vector, _ in inputs)
+            return [*inputs, ("summary", np.full(dimension, 0.2), source_ids, "")], [(0, 2), (2, 3)]
 
     monkeypatch.setattr(task_executor, "_raptor_history", history)
     monkeypatch.setitem(vars(task_executor.settings), "DOC_ENGINE_INFINITY", native_infinity)
@@ -36,7 +38,7 @@ async def test_generation_uses_backend_history_columns_and_preserves_extra(monke
     chunks, tokens, previous = await task_executor.run_raptor_for_kb({"id": "task", "tenant_id": "tenant", "kb_id": "kb", "name": "source.txt"}, config, None, None, dimension, doc_ids=["doc"])
     assert len(chunks) == 1 and tokens > 0 and previous == {"doc": {}}
     assert chunks[0][vector_field] == [0.2] * dimension
-    assert chunks[0]["extra"] == {"raptor_method": "psi", "raptor_clustering_method": "gmm"}
+    assert chunks[0]["extra"] == {"raptor_method": "psi", "raptor_clustering_method": "gmm", "source_chunk_ids": ["0", "1"]}
     prepared = task_executor._prepare_raptor_chunks(chunks, {"fields": []})
     assert prepared[0]["extra"] == chunks[0]["extra"]
     assert isinstance(prepared[0]["extra"], dict) and prepared[0]["extra"] is not chunks[0]["extra"]
