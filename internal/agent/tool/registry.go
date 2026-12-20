@@ -45,7 +45,7 @@ var registry = map[string]Factory{
 	"code_exec":         noConfig("code_exec", func() einotool.BaseTool { return NewCodeExecTool() }),
 	"crawler":           noConfig("crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
 	"deepl":             noConfig("deepl", func() einotool.BaseTool { return NewDeepLTool() }),
-	"duckduckgo":        noConfig("duckduckgo", func() einotool.BaseTool { return NewDuckDuckGoTool() }),
+	"duckduckgo":        buildDuckDuckGoTool,
 	"email":             noConfig("email", func() einotool.BaseTool { return NewEmailTool() }),
 	"execute_sql":       buildExeSQLTool,
 	"exesql":            buildExeSQLTool,
@@ -318,4 +318,19 @@ func tavilyFactory(extract bool) Factory {
 		}
 		return NewTavilyToolWithEnvKey(nil, credential), nil
 	}
+}
+
+func buildDuckDuckGoTool(params map[string]any) (einotool.BaseTool, error) {
+	d := NewDuckDuckGoTool()
+	for key := range params {
+		switch key {
+		case "query", "channel", "top_n":
+		default:
+			return nil, fmt.Errorf("agent tool: tool %q does not accept node-level param %s", "duckduckgo", key)
+		}
+	}
+	d.defaults.Query, _ = stringParam(params, "query")
+	d.defaults.Channel, _ = stringParam(params, "channel")
+	d.defaults.TopN, _ = intParam(params, "top_n")
+	return d, nil
 }
