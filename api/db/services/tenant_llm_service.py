@@ -34,6 +34,7 @@ from common.constants import (
     SOMARK_DEFAULT_CONFIG,
     SOMARK_ENV_KEYS,
     LLMType,
+    canonical_model_type,
 )
 
 
@@ -108,6 +109,9 @@ class TenantLLMService(CommonService):
         from api.db.provider_catalog import normalize_model_transport
 
         config = normalize_model_transport(model_config)
+        for field in ("mdl_type", "model_type"):
+            if isinstance(value := config.get(field), str):
+                config[field] = canonical_model_type(value)
         api_key, is_tools, payload = cls._decode_api_key_config(config.get("api_key"))
         config["api_key"] = api_key
         if payload is not None:
@@ -145,7 +149,7 @@ class TenantLLMService(CommonService):
             return None
         if (model.status, instance.status, provider.status) != ("active", "active", "active"):
             return None
-        if model_type is not None and model_type not in model.model_types:
+        if model_type is not None and canonical_model_type(model_type) not in model.model_types:
             return None
         return model
 
@@ -205,7 +209,7 @@ class TenantLLMService(CommonService):
         config = cls.resolve_model_instance_config(db, model_config)
         if config.get("tenant_id", tenant_id if builtin else None) != tenant_id:
             raise LookupError("Resolved model does not belong to the requested tenant")
-        if (config.get("mdl_type") or config.get("model_type")) != expected_type:
+        if (config.get("mdl_type") or config.get("model_type")) != canonical_model_type(expected_type):
             raise LookupError("Model does not support the requested capability")
         keys = TenantLangfuseService.filter_by_tenant(db, tenant_id=tenant_id)
         tracing = (keys.public_key, keys.secret_key, keys.host) if keys else None

@@ -88,3 +88,18 @@ def test_capability_bits_stay_distinct_and_clear_of_the_bits_ragflow_has_taken()
     # RAGFlow's Go implementation uses 128 for ``decision`` and 256 for ``scoring``.
     assert MODEL_TYPE_BITS["image_generation"] not in {128, 256}
     assert MODEL_TYPE_BITS["image_generation"] > 256
+
+
+def test_upstream_model_types_resolve_to_distinct_registered_capabilities() -> None:
+    from common.app_config import UserDefaultLLMConfig
+    from common.constants import LLMType
+
+    assert LLMType("asr") is LLMType.ASR is LLMType.SPEECH2TEXT
+    assert LLMType("vision") is LLMType.VISION is LLMType.IMAGE2TEXT
+    entry = ModelRegistration.model_validate({"model_name": "dual", "model_types": ["vision", "asr"], "max_tokens": 1})
+    assert entry.model_types == ["image2text", "speech2text"]
+    old = UserDefaultLLMConfig(default_models={"image2text_model": "old"})
+    both = UserDefaultLLMConfig(default_models={"image2text_model": "old", "vision_model": "new"})
+    assert old.resolved_model("vision_model").model == "old"
+    assert both.resolved_model("image2text_model").model == "new"
+    assert both.resolved_model("vision_model").model == "new"

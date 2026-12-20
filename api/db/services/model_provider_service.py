@@ -844,6 +844,7 @@ async def _default_selection_instance(db: AsyncSession, tenant_id: str, model_pr
 
 async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_id: str, *, model_provider: str = "", model_instance: str = "", model_name: str = "") -> None:
     owner = await lock_owner(db, tenant_id)
+    model_type = canonical_model_type(model_type)
     field = DEFAULT_MODEL_FIELDS[model_type]
     if model_id or model_name:
         query = model_records().where(TenantModelProvider.tenant_id == tenant_id)
