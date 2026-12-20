@@ -1,5 +1,6 @@
 """Built-in templates and tenant-owned template groups."""
 
+import asyncio
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -8,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import CompilationTemplateGroup as Group
 from api.db.db_models import Document, Knowledgebase, get_async_db
-from api.db.services.compilation_template_group_service import GroupCreate, GroupPatch, builtin_templates, default_model, render_group, render_templates, save_group
+from api.db.services.compilation_template_group_service import GroupCreate, GroupPatch, builtin_templates, default_model, load_wiki_presets_from_files, render_group, render_templates, save_group
 from api.utils.api_utils import async_current_tenant_id, get_error_data_result, get_result
 
 router = APIRouter()
@@ -21,6 +22,11 @@ GROUP = GROUPS + "/{group_id}"
 @router.get("/compilation_templates/builtins")
 async def builtins(db: DB, tenant: TenantID) -> Response:
     return get_result(data=render_templates(builtin_templates(), await default_model(db, tenant)))
+
+
+@router.get("/compilation_templates/wiki_presets")
+async def list_wiki_presets(tenant: TenantID) -> Response:
+    return get_result(data=await asyncio.to_thread(load_wiki_presets_from_files))
 
 
 @router.get(GROUPS)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
@@ -22,6 +23,7 @@ from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
 from api.db.services.provider_model_resolution import model_records
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+TEMPLATES_DIR = Path(__file__).parents[1] / "init_data" / "compilation_templates"
 GROUP_FIELD = "compilation_template_group_id"
 
 
@@ -120,9 +122,37 @@ def resolve_templates(db: Session, tenant_id: str, config: dict[str, Any], *, lo
 
 @lru_cache(maxsize=1)
 def builtin_templates() -> list[dict[str, Any]]:
-    directory = Path(__file__).parents[1] / "init_data" / "compilation_templates"
-    templates = [{"id": file.stem, "description": "", **yaml.safe_load(file.read_text(encoding="utf-8"))} for file in directory.glob("*.yaml")]
+    templates = [{"id": file.stem, "description": "", **yaml.safe_load(file.read_text(encoding="utf-8"))} for file in TEMPLATES_DIR.glob("*.yaml")]
     return sorted(templates, key=lambda t: (t["kind"] == "empty", t["display_name"]))
+
+
+def load_wiki_presets_from_files() -> list[dict[str, str]]:
+    """Read operator-editable page structures without seeding or caching them."""
+    directory = TEMPLATES_DIR / "wiki"
+    if not directory.is_dir():
+        logging.warning("Missing wiki presets directory: %s", directory)
+        return []
+    presets = []
+    for path in sorted(directory.iterdir()):
+        if path.suffix not in {".yaml", ".yml"} or not path.is_file():
+            continue
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError):
+            logging.exception("Unable to load wiki preset %s", path)
+            continue
+        if not isinstance(doc, dict):
+            logging.warning("Wiki preset is not a mapping: %s", path)
+            continue
+        presets.append(
+            {
+                "id": path.stem,
+                "topic": str(doc.get("topic") or "").strip(),
+                "instruction": str(doc.get("instruction") or ""),
+                "page_example": str(doc.get("page_example") or ""),
+            }
+        )
+    return presets
 
 
 async def default_model(db: AsyncSession, tenant: str) -> str:
@@ -161,6 +191,9 @@ async def save_group(db: AsyncSession, tenant: str, group: Group, body: GroupPat
         children = []
         for child in body.templates:
             key = child.id
+            # Existing editors can still submit the old builtin ID. Stored children use group-local IDs.
+            if key == "artifacts" and child.kind == "artifacts" and key not in old:
+                key = "wiki"
             if key and key not in old and key not in {t["id"] for t in builtin_templates()}:
                 raise ValueError("Template does not belong to this group")
             key = key if key in old else by_name.get(child.name, uuid4().hex)
