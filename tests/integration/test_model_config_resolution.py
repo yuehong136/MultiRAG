@@ -39,9 +39,11 @@ def credential_owner(bootstrapped_engine: Engine) -> Iterator[str]:
         journal.event("cleanup-readback", owner=owner, remaining=0)
 
 
-def test_multicapability_registration_uses_requested_cv_adapter(bootstrapped_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("model_name", ["same-name", "model@q8_0", "model@a@b|x"])
+def test_multicapability_registration_uses_requested_cv_adapter(bootstrapped_engine: Engine, monkeypatch: pytest.MonkeyPatch, model_name: str) -> None:
     owner = uuid.uuid4().hex
-    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "VisionFixture"}, {"name": "TextFixture"}])
+    vision, text = "Vision" + owner[:10], "Text" + owner[:10]
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": vision}, {"name": text}])
 
     class VisionModel:
         def __init__(self, key: str, model_name: str, lang: str, **kwargs: Any) -> None:
@@ -50,31 +52,30 @@ def test_multicapability_registration_uses_requested_cv_adapter(bootstrapped_eng
         def describe_with_prompt(self, image: bytes, prompt: str) -> tuple[str, int]:
             return f"{self.model_name}: {prompt}", 1
 
-    monkeypatch.setattr(provider_models, "CvModel", {"VisionFixture": VisionModel})
+    monkeypatch.setattr(provider_models, "CvModel", {vision: VisionModel})
     identifiers = {}
     with Session(bootstrapped_engine) as db:
-        for factory, tags in [("VisionFixture", "LLM, IMAGE2TEXT "), ("TextFixture", "LLM")]:
+        for factory, tags in [(vision, "LLM, IMAGE2TEXT "), (text, "LLM")]:
             db.add(LLMFactories(name=factory, tags="LLM", status="1"))
-            db.add(LLM(fid=factory, llm_name="same-name", mdl_type="chat", tags=tags, is_tools=False, max_tokens=1024))
-            capabilities = ("chat", "image2text") if factory == "VisionFixture" else ("chat",)
-            identifiers[factory] = register_model(
-                db, tenant_id=owner, provider_name=factory, model_name="same-name", model_types=capabilities, api_key="fixture", base_url="https://fixture.invalid"
-            ).id
+            db.add(LLM(fid=factory, llm_name=model_name, mdl_type="chat", tags=tags, is_tools=False, max_tokens=1024))
+            capabilities = ("chat", "image2text") if factory == vision else ("chat",)
+            identifiers[factory] = register_model(db, tenant_id=owner, provider_name=factory, model_name=model_name, model_types=capabilities, api_key="fixture", base_url="https://fixture.invalid").id
         db.commit()
 
     with Session(bootstrapped_engine) as db:
-        config = get_model_config_by_type_and_name(db, owner, "image2text", identifiers["VisionFixture"])
+        config = get_model_config_by_type_and_name(db, owner, "image2text", identifiers[vision])
         model = TenantLLMService.model_instance(db, owner, config)
-        assert model.describe_with_prompt(b"image", "describe") == ("same-name: describe", 1)
+        assert model.describe_with_prompt(b"image", "describe") == (f"{model_name}: describe", 1)
         assert config["mdl_type"] == "image2text"
-        assert get_model_config_by_type_and_name(db, owner, "chat", identifiers["VisionFixture"])["mdl_type"] == "chat"
+        assert get_model_config_by_type_and_name(db, owner, "chat", identifiers[vision])["mdl_type"] == "chat"
         with pytest.raises(LookupError, match="requested capability"):
-            get_model_config_by_type_and_name(db, owner, "image2text", identifiers["TextFixture"])
+            get_model_config_by_type_and_name(db, owner, "image2text", identifiers[text])
         with pytest.raises(LookupError):
-            get_model_config_by_type_and_name(db, uuid.uuid4().hex, "image2text", identifiers["VisionFixture"])
+            get_model_config_by_type_and_name(db, uuid.uuid4().hex, "image2text", identifiers[vision])
 
     with Session(bootstrapped_engine) as db:
         rows = db.scalars(select(TenantModel).where(model_owner() == owner)).all()
+        assert {row.model_name for row in rows} == {model_name}
         assert len(rows) == 2
         assert {row.model_type for row in rows} == {1, 9}
 
@@ -226,3 +227,21 @@ def test_model_record_metadata_survives_commit_all_resolvers_and_bundle(bootstra
             assert reader.scalar(select(func.count()).select_from(TenantModel).where(model_owner() == owner)) == 0
             assert reader.get(TenantModelInstance, iid) is None and reader.get(TenantModelProvider, pid) is None
         journal.event("cleanup-readback", remaining=0)
+
+
+def test_new_tenant_gets_resume_parser_and_quantized_default(bootstrapped_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.db_models import Tenant
+    from api.db.joint_services.user_account_service import initialize_user_tenant
+
+    owner = uuid.uuid4().hex
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": []}])
+    for field in ("EMBEDDING_CFG", "ASR_CFG", "IMAGE2TEXT_CFG", "RERANK_CFG"):
+        monkeypatch.setattr(settings, field, {})
+    monkeypatch.setattr(settings, "CHAT_CFG", {"model": "model@q8_0@office@OpenAI", "factory": "OpenAI"})
+    with Session(bootstrapped_engine) as db:
+        initialize_user_tenant(db, {"id": owner, "nickname": "Parser Test"})
+        db.commit()
+    with Session(bootstrapped_engine) as reader:
+        tenant = reader.get(Tenant, owner)
+        assert "resume:Resume" in tenant.parser_ids.split(",")
+        assert reader.get(TenantModel, tenant.tenant_llm_id).model_name == "model@q8_0"

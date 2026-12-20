@@ -22,7 +22,7 @@ type skillEmbeddingModel struct {
 
 func NewSkillModelProvider() *SkillModelProvider { return &SkillModelProvider{} }
 func (p *SkillModelProvider) GetEmbeddingModel(tenant, ref string) (*skillEmbeddingModel, error) {
-	if strings.Count(ref, "@") == 2 {
+	if strings.Count(ref, "@") >= 2 {
 		// The existing model service resolves the exact named provider instance;
 		// never strip the instance component or fall back to a same-name legacy row.
 		bound, err := NewModelProviderService().GetEmbeddingModel(tenant, ref)
@@ -32,8 +32,7 @@ func (p *SkillModelProvider) GetEmbeddingModel(tenant, ref string) (*skillEmbedd
 		if _, dummy := bound.ModelDriver.(*models.DummyModel); dummy {
 			return nil, fmt.Errorf("MODEL_DRIVER_UNAVAILABLE")
 		}
-		parts := strings.Split(ref, "@")
-		switch strings.ToLower(parts[2]) {
+		switch strings.ToLower(modelProviderName(ref)) {
 		case "openai-api-compatible", "openai", "siliconflow", "zhipu-ai", "gitee":
 		default:
 			return nil, fmt.Errorf("MODEL_DRIVER_UNAVAILABLE")

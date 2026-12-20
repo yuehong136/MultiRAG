@@ -123,8 +123,9 @@ class TenantLLMService(CommonService):
 
         config = cls.decode_model_config(resolve_model_config(db, model_config))
         if "is_tools" not in config:
-            model_name, factory = cls.split_model_name_and_factory(config["llm_name"])
-            factory = factory or config.get("llm_factory")
+            model_name, factory = config["llm_name"], config.get("llm_factory")
+            if not factory:
+                model_name, factory = cls.split_model_name_and_factory(model_name)
             models = LLMService.query(db, llm_name=model_name, fid=factory) if factory else LLMService.query(db, llm_name=model_name)
             if not models and factory:
                 models = LLMService.query(db, llm_name=model_name)
@@ -150,21 +151,13 @@ class TenantLLMService(CommonService):
 
     @staticmethod
     def split_model_name_and_factory(model_name: str) -> tuple[str, str | None]:
-        arr = model_name.split("@")
-        if len(arr) < 2:
+        # This fallback is for configured defaults only. Registered names
+        # are stored verbatim and resolved by their tenant-scoped opaque ID.
+        if not model_name or model_name == os.getenv("TEI_MODEL"):
             return model_name, None
-        if len(arr) > 2:
-            return "@".join(arr[0:-1]), arr[-1]
-
-        # model name must be xxx@yyy
-        try:
-            model_factories = settings.FACTORY_LLM_INFOS
-            model_providers = {f["name"] for f in model_factories}
-            if arr[-1] not in model_providers:
-                return model_name, None
-            return arr[0], arr[-1]
-        except Exception as e:
-            logging.error("Could not read the model factory catalog (%s)", type(e).__name__)
+        parts = model_name.rsplit("@", 2)
+        if len(parts) > 1 and parts[-1] and (parts[-1] == "Builtin" or any(f.get("name") == parts[-1] for f in settings.FACTORY_LLM_INFOS)):
+            return parts[0], parts[-1]
         return model_name, None
 
     @classmethod

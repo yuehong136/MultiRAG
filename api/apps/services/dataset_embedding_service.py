@@ -51,16 +51,22 @@ def _compare(tenant_id: str, dataset_id: str, dataset_name: str, model: Embeddin
     index = search.index_name_one(tenant_id, dataset_name)
     if not store.index_exist(index, dataset_id):
         return False, "No embedded chunks are available to compare.", RetCode.DATA_ERROR
-    args = {
-        "select_fields": ["id"],
-        "highlight_fields": [],
-        "condition": {"kb_id": dataset_id, "available_int": 1},
-        "match_expressions": [],
-        "order_by": OrderByExpr(),
-        "index_names": [index],
-        "dataset_ids": [dataset_id],
-    }
-    first = store.search(**args, offset=0, limit=1)
+
+    def sample(offset: int) -> Any:
+        # The index may disappear after the existence check, including between samples.
+        try:
+            # The final scope argument is dataset_ids in Milvus and
+            # knowledgebase_ids in ES/Infinity. Pass a fresh filter each time.
+            return store.search(["id"], [], {"kb_id": dataset_id, "available_int": 1}, [], OrderByExpr(), offset, 1, [index], [dataset_id])
+        except Exception as exc:
+            error = getattr(exc, "error", None)
+            if error in ("index_not_found_exception", "not_found_exception") or re.search(r"\b(?:index_)?not_found_exception\b", repr(exc)):
+                return None
+            raise
+
+    first = sample(0)
+    if first is None:
+        return False, "No embedded chunks are available to compare.", RetCode.DATA_ERROR
     total = store.get_total(first)
     if total <= 0:
         return False, "No embedded chunks are available to compare.", RetCode.DATA_ERROR
@@ -69,7 +75,9 @@ def _compare(tenant_id: str, dataset_id: str, dataset_name: str, model: Embeddin
     scores: list[float] = []
     modes: set[str] = set()
     for offset in offsets:
-        found = first if offset == 0 else store.search(**args, offset=offset, limit=1)
+        found = first if offset == 0 else sample(offset)
+        if found is None:
+            return False, "No embedded chunks are available to compare.", RetCode.DATA_ERROR
         ids = store.get_doc_ids(found)
         if not ids:
             continue

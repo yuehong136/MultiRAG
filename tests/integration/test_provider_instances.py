@@ -1854,6 +1854,21 @@ def test_retired_calls_and_aliases_fail_without_writing(http: tuple[Any, ...]) -
         assert db.get(TenantModel, row["id"]).model_name == "catalog-chat"
 
 
+def test_quantized_names_survive_registration_listing_and_default_resolution(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _module = http
+    create(client, "first")
+    for name in ("model@q8_0", "model@a@b|x"):
+        created = client.post("/api/v1/providers/OpenAI/instances/first/models", json={"model_name": name, "model_type": ["chat"], "max_tokens": 8192})
+        assert created.status_code == 200, created.text
+        models = client.get("/api/v1/models").json()["data"]["items"]
+        (target,) = [model for model in models if model["name"] == name and model["instance_name"] == "first"]
+        selection = {"model_type": "chat", "model_provider": "OpenAI", "model_instance": "first", "model_name": name}
+        assert client.patch("/api/v1/models/default", json=selection).status_code == 200
+        with Session(engine) as reader:
+            assert reader.get(Tenant, owner).tenant_llm_id == target["id"]
+            assert reader.get(TenantModel, target["id"]).model_name == name
+
+
 def test_named_default_resolves_only_the_selected_active_registration(http: tuple[Any, ...]) -> None:
     client, owner, engine, _module = http
     create(client, "first")
@@ -1867,7 +1882,7 @@ def test_named_default_resolves_only_the_selected_active_registration(http: tupl
     for invalid, status in [
         ({**selection, "model_id": ids["first"]}, 404),
         ({**selection, "model_type": "embedding"}, 400),
-        ({**selection, "model_name": "catalog@chat"}, 422),
+        ({**selection, "model_name": "catalog@chat"}, 404),
         ({**selection, "model_instance": "second@OpenAI"}, 422),
         ({"model_type": "chat", "model_name": "catalog-chat"}, 422),
     ]:

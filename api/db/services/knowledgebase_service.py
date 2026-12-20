@@ -42,7 +42,7 @@ def embedding_space_keys(db: Session, bindings: Sequence[tuple[str, str | None, 
             name = names.get((owner, identifier))
             keys.add(("embedding", name) if name else ("unavailable", owner, identifier))
         elif reference:
-            keys.add(("embedding", reference.split("@", 1)[0]))
+            keys.add(("embedding", reference.rsplit("@", 2)[0]))
         else:
             keys.add(("default", owner))
     return keys

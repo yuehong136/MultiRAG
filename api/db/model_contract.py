@@ -34,7 +34,7 @@ class ModelRegistration(ModelInput):
 
     @model_validator(mode="after")
     def valid_model(self) -> "ModelRegistration":
-        if self.model_name != self.model_name.strip() or "@" in self.model_name:
+        if self.model_name != self.model_name.strip() or not self.model_name.isprintable():
             raise ValueError("Invalid model name")
         if len(self.model_types) != len(set(self.model_types)):
             raise ValueError("Duplicate model capability")
@@ -180,7 +180,7 @@ class DefaultModelInput(ModelInput):
     @model_validator(mode="after")
     def validate_selection(self) -> "DefaultModelInput":
         names = (self.model_provider, self.model_instance, self.model_name)
-        if any("@" in value or value != value.strip() for value in names):
+        if any("@" in value for value in (self.model_provider, self.model_instance)) or any(value != value.strip() or not value.isprintable() for value in names):
             raise ValueError("Invalid model selection")
         if not self.model_id and any(names) and not all(names):
             raise ValueError("Specify provider, instance and model name together")

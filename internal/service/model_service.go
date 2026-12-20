@@ -1013,20 +1013,20 @@ func modelProviderName(compositeName string) string {
 // splitModelInstance accepts legacy model@provider and current
 // model@instance@provider names written by SetTenantDefaultModels.
 func splitModelInstance(compositeName string) (string, string, string, error) {
-	parts := strings.Split(compositeName, "@")
-	if len(parts) != 2 && len(parts) != 3 {
-		return "", "", "", fmt.Errorf("invalid model name format: %s", compositeName)
+	// Only the two rightmost separators belong to the registry binding.
+	last := strings.LastIndexByte(compositeName, '@')
+	if last < 0 {
+		return "", "", "", fmt.Errorf("invalid model name format")
 	}
-	for _, part := range parts {
-		if strings.TrimSpace(part) == "" {
-			return "", "", "", fmt.Errorf("empty model name component")
-		}
-	}
+	name, provider := compositeName[:last], compositeName[last+1:]
 	instance := "default"
-	if len(parts) == 3 {
-		instance = parts[1]
+	if i := strings.LastIndexByte(name, '@'); i >= 0 {
+		name, instance = name[:i], name[i+1:]
 	}
-	return parts[0], instance, parts[len(parts)-1], nil
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(instance) == "" || strings.TrimSpace(provider) == "" {
+		return "", "", "", fmt.Errorf("empty model name component")
+	}
+	return name, instance, provider, nil
 }
 
 func (m *ModelProviderService) getModelConfig(tenantID, compositeName string, modelType entity.ModelType, chatDefaults ...*modelModule.ChatConfig) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
@@ -1485,7 +1485,7 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 			return common.CodeBadRequest, fmt.Errorf("model declaration does not match route")
 		}
 		types, err := normalizeCustomModelTypes(request.ModelType, request.ModelTypes)
-		if err != nil || request.MaxTokens < 0 || strings.TrimSpace(request.ModelName) == "" || request.ModelName != strings.TrimSpace(request.ModelName) || strings.Contains(request.ModelName, "@") || seen[request.ModelName] {
+		if err != nil || request.MaxTokens < 0 || strings.TrimSpace(request.ModelName) == "" || request.ModelName != strings.TrimSpace(request.ModelName) || seen[request.ModelName] {
 			return common.CodeBadRequest, fmt.Errorf("valid unique model names, types and nonnegative max_tokens are required")
 		}
 		if request.Thinking != nil && !slices.Contains(types, string(entity.ModelTypeChat)) && !slices.Contains(types, string(entity.ModelTypeImage2Text)) {

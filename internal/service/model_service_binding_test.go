@@ -24,6 +24,8 @@ import (
 
 func TestSplitModelInstance(t *testing.T) {
 	for _, test := range []struct{ value, name, instance, provider string }{
+		{"llama@q8_0@office@LMStudio", "llama@q8_0", "office", "LMStudio"},
+		{"model@a@b|x@office@Builtin", "model@a@b|x", "office", "Builtin"},
 		{"BAAI/bge@SiliconFlow", "BAAI/bge", "default", "SiliconFlow"},
 		{"BAAI/bge@fixture@SiliconFlow", "BAAI/bge", "fixture", "SiliconFlow"},
 	} {
@@ -32,7 +34,7 @@ func TestSplitModelInstance(t *testing.T) {
 			t.Fatalf("split %q = %q %q %q, %v", test.value, name, instance, provider, err)
 		}
 	}
-	for _, value := range []string{"model", "@provider", "model@", "model@@provider", "model@instance@provider@extra"} {
+	for _, value := range []string{"model", "@provider", "model@", "model@@provider", "model@q8_0@@provider", "model@q8_0@instance@", "@instance@provider"} {
 		if _, _, _, err := splitModelInstance(value); err == nil {
 			t.Fatalf("accepted %q", value)
 		}

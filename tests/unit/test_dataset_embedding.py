@@ -30,8 +30,8 @@ def test_comparison_uses_dataset_owner_and_collection_and_does_not_write(compari
     success, data, code = svc._compare("owner", "kb", "name", model, "candidate", 5)
     assert success and code == RetCode.SUCCESS and data["summary"]["avg_cos_sim"] == 1
     store.index_exist.assert_called_once_with("multirag_owner_name", "kb")
-    assert store.search.call_args.kwargs["dataset_ids"] == ["kb"]
-    assert store.search.call_args.kwargs["index_names"] == ["multirag_owner_name"]
+    assert store.search.call_args.args[8] == ["kb"]
+    assert store.search.call_args.args[7] == ["multirag_owner_name"]
     store.get.assert_called_once_with("chunk", "multirag_owner_name", ["kb"])
 
 
@@ -121,3 +121,31 @@ def test_legacy_embedding_sample_bounds() -> None:
     for invalid in (0, -1, 101, True, "1"):
         with pytest.raises(ValidationError):
             CheckEmbeddingRequest.model_validate({"kb_id": "kb", "embd_id": "emb", "check_num": invalid})
+
+
+@pytest.mark.parametrize("error", ["index_not_found_exception", "not_found_exception"])
+@pytest.mark.parametrize("later", [False, True])
+def test_index_removed_during_sampling(comparison: tuple[Any, Any], later: bool, error: str) -> None:
+    store, model = comparison
+    store.get_total.return_value = 2
+    missing = RuntimeError(error)
+    store.search.side_effect = ["rows", missing] if later else [missing]
+    success, message, code = svc._compare("owner", "kb", "name", model, "candidate", 2)
+    assert not success and code == RetCode.DATA_ERROR and "No embedded chunks" in message
+    assert store.search.call_count == (2 if later else 1)
+    if not later:
+        model.encode.assert_not_called()
+
+
+def test_comparison_does_not_hide_other_store_failures(comparison: tuple[Any, Any]) -> None:
+    store, model = comparison
+    store.search.side_effect = RuntimeError("permission denied")
+    with pytest.raises(RuntimeError, match="permission denied"):
+        svc._compare("owner", "kb", "name", model, "candidate", 2)
+
+
+def test_embedding_spaces_keep_quantized_names() -> None:
+    from api.db.services.knowledgebase_service import embedding_space_keys
+
+    keys = embedding_space_keys(Mock(), [("a", None, "base@q8@one@provider"), ("a", None, "base@q4@one@provider"), ("b", None, "base@q4@two@provider")])
+    assert keys == {("embedding", "base@q8"), ("embedding", "base@q4")}
