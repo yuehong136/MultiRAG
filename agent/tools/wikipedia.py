@@ -17,12 +17,15 @@ import logging
 import os
 import time
 from abc import ABC
+from threading import Lock
 from typing import Any
 
 import wikipedia
 
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
 from common.connection_utils import timeout
+
+_language_lock = Lock()
 
 
 class WikipediaParam(ToolParamBase):
@@ -138,46 +141,50 @@ class Wikipedia(ToolBase, ABC):
         if self.check_if_canceled("Wikipedia processing"):
             return
 
-        if not kwargs.get("query"):
-            self.set_output("formalized_content", "")
+        self.set_output("json", [])
+        self.set_output("formalized_content", "")
+        query = str(kwargs.get("query") or "").strip()
+        if not query:
             return ""
 
-        last_e = ""
-        for _ in range(self._param.max_retries + 1):
+        for attempt in range(self._param.max_retries + 1):
             if self.check_if_canceled("Wikipedia processing"):
                 return
 
             try:
-                wikipedia.set_lang(self._param.language)
-                wiki_engine = wikipedia
-                pages = []
-                for p in wiki_engine.search(kwargs["query"], results=self._param.top_n):
-                    if self.check_if_canceled("Wikipedia processing"):
-                        return
+                # The SDK keeps a process-wide language and lazily loads
+                # summaries, so collect them before another node changes it.
+                with _language_lock:
+                    wikipedia.set_lang(self._param.language)
+                    pages = []
+                    for p in wikipedia.search(query, results=self._param.top_n):
+                        if self.check_if_canceled("Wikipedia processing"):
+                            return
 
-                    try:
-                        pages.append(wikipedia.page(p))
-                    except wikipedia.exceptions.DisambiguationError as exc:
-                        logging.info("Wikipedia disambiguation for %r, options: %s", p, exc.options[:5])
-                    except wikipedia.exceptions.PageError:
-                        logging.info("Wikipedia page not found: %r", p)
-                    except Exception:
-                        logging.exception("Unexpected error fetching Wikipedia page %r", p)
-                self._retrieve_chunks(pages, get_title=lambda r: r.title, get_url=lambda r: r.url, get_content=lambda r: r.summary)
+                        try:
+                            page = wikipedia.page(p)
+                            if summary := page.summary.strip():
+                                pages.append({"title": page.title, "url": page.url, "content": summary[:10000]})
+                        except wikipedia.exceptions.DisambiguationError as exc:
+                            logging.info("Wikipedia disambiguation for %r, options: %s", p, exc.options[:5])
+                        except wikipedia.exceptions.PageError:
+                            logging.info("Wikipedia page not found: %r", p)
+                        except Exception:
+                            logging.exception("Unexpected error fetching Wikipedia page %r", p)
+                if self.check_if_canceled("Wikipedia processing"):
+                    return
+                self._retrieve_chunks(pages, get_title=lambda r: r["title"], get_url=lambda r: r["url"], get_content=lambda r: r["content"])
+                self.set_output("json", pages)
                 return self.output("formalized_content")
-            except Exception as e:
+            except Exception:
                 if self.check_if_canceled("Wikipedia processing"):
                     return
 
-                last_e = e
-                logging.exception(f"Wikipedia error: {e}")
+                if attempt == self._param.max_retries:
+                    raise
                 time.sleep(self._param.delay_after_error)
 
-        if last_e:
-            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
-            raise last_e
-
-        raise AssertionError(self.output())
+        raise RuntimeError("Search retries exhausted")
 
     def thoughts(self) -> str:
         return """

@@ -139,3 +139,51 @@ def test_deepl_missing_credentials_and_cancellation(tool_canvas: Canvas, monkeyp
     client.return_value.translate_text.side_effect = cancel
     assert tool.invoke(query="hello") is None
     assert tool.output("formalized_content") == "" and "canceled" in tool.error()
+
+
+async def test_reference_nodes_use_canvas_parameters_and_publish_structured_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Canvas, "is_canceled", lambda self: False)
+    monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)
+    xml = b"""<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>7</PMID><Article>
+        <ArticleTitle>The <i>Moon</i></ArticleTitle><Abstract>
+        <AbstractText>First.</AbstractText><AbstractText>Second.</AbstractText></Abstract></Article>
+        </MedlineCitation></PubmedArticle></PubmedArticleSet>"""
+    monkeypatch.setattr(pubmed, "Entrez", SimpleNamespace(email="unchanged", esearch=Mock(), read=Mock(return_value={"IdList": ["7"]}), efetch=Mock(return_value=BytesIO(xml))))
+    wiki = wikipedia.wikipedia
+    monkeypatch.setattr(wiki, "set_lang", Mock())
+    monkeypatch.setattr(wiki, "search", Mock(return_value=["Mond"]))
+    monkeypatch.setattr(wiki, "page", Mock(return_value=SimpleNamespace(title="Mond", url="https://example.org/Mond", summary="Satellite")))
+    nodes = {
+        "begin": {"obj": {"component_name": "Begin", "params": {}}, "upstream": [], "downstream": ["Wikipedia:search"]},
+        "Wikipedia:search": {"obj": {"component_name": "Wikipedia", "params": {"language": "de", "top_n": 2}}, "upstream": ["begin"], "downstream": ["PubMed:search"]},
+        "PubMed:search": {"obj": {"component_name": "PubMed", "params": {"email": "owner@example.org", "top_n": 3}}, "upstream": ["Wikipedia:search"], "downstream": []},
+    }
+    canvas = Canvas(json.dumps({"components": nodes, "history": [], "path": [], "retrieval": []}), tenant_id="owner")
+    try:
+        events = [event async for event in canvas.run(query="moon")]
+        assert not canvas.error and events[-1]["event"] == "workflow_finished"
+        wiki.set_lang.assert_called_once_with("de")
+        wiki.search.assert_called_once_with("moon", results=2)
+        assert canvas.get_variable_value("Wikipedia:search@json") == [{"title": "Mond", "url": "https://example.org/Mond", "content": "Satellite"}]
+        pubmed.Entrez.esearch.assert_called_once_with(db="pubmed", retmax=3, term="moon", email="owner@example.org")
+        pubmed.Entrez.efetch.assert_called_once_with(db="pubmed", id="7", retmode="xml", email="owner@example.org")
+        assert pubmed.Entrez.email == "unchanged"
+        paper = events[-1]["data"]["outputs"]["json"][0]
+        assert paper["title"] == "The Moon" and paper["url"].endswith("/7")
+        assert "Abstract: First. Second." in paper["content"]
+        assert {c["url"] for c in canvas.get_reference()["chunks"].values()} == {"https://example.org/Mond", paper["url"]}
+        for name in ("Wikipedia:search", "PubMed:search"):
+            node = canvas.get_component_obj(name)
+            assert set(node.get_meta()["function"]["parameters"]["properties"]) == {"query"}
+            assert await node.invoke_async(query=" ") == ""
+            assert node.output("json") == [] and node.output("formalized_content") == ""
+    finally:
+        canvas._thread_pool.shutdown(wait=True)
+
+
+def test_empty_pubmed_search_skips_fetch(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pubmed, "Entrez", SimpleNamespace(esearch=Mock(), read=Mock(return_value={"IdList": []}), efetch=Mock()))
+    node = pubmed.PubMed(tool_canvas, "PubMed:tool", pubmed.PubMedParam())
+    assert node.invoke(query="missing") == ""
+    pubmed.Entrez.efetch.assert_not_called()
+    assert node.output("json") == []
