@@ -109,9 +109,9 @@ class TenantLLMService(CommonService):
         from api.db.provider_catalog import normalize_model_transport
 
         config = normalize_model_transport(model_config)
-        for field in ("mdl_type", "model_type"):
-            if isinstance(value := config.get(field), str):
-                config[field] = canonical_model_type(value)
+        for type_key in ("mdl_type", "model_type"):
+            if isinstance(value := config.get(type_key), str):
+                config[type_key] = canonical_model_type(value)
         api_key, is_tools, payload = cls._decode_api_key_config(config.get("api_key"))
         config["api_key"] = api_key
         if payload is not None:

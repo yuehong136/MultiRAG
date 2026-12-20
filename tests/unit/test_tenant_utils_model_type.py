@@ -48,7 +48,19 @@ def test_ensure_tenant_model_id_strictly_rejects_incompatible_chat_model(db: Ses
     lookup.assert_called_once_with(db, "tenant-1", vision_id, LLMType.CHAT)
 
 
-@pytest.mark.parametrize("declared,expected", [("image2text", LLMType.IMAGE2TEXT), ("chat", LLMType.CHAT), ("embedding", LLMType.CHAT), (None, LLMType.CHAT), (["image2text"], LLMType.CHAT)])
+@pytest.mark.parametrize(
+    "declared,expected",
+    [
+        ("image2text", LLMType.IMAGE2TEXT),
+        ("chat", LLMType.CHAT),
+        ("embedding", LLMType.CHAT),
+        (None, LLMType.CHAT),
+        (["image2text"], LLMType.IMAGE2TEXT),
+        (["chat", "vision"], LLMType.VISION),
+        ("vision", LLMType.VISION),
+        (["chat"], LLMType.CHAT),
+    ],
+)
 def test_declared_chat_capability_does_not_change_other_roles(db: Session, monkeypatch: pytest.MonkeyPatch, declared: object, expected: LLMType) -> None:
     chat_id, embedding_id, rerank_id = "a" * 32, "b" * 32, "c" * 32
     lookup = Mock(side_effect=[SimpleNamespace(id=value) for value in (chat_id, embedding_id, rerank_id)])
