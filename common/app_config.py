@@ -1102,11 +1102,12 @@ class ImageArtworkConfig(_Section):
     write: frozenset[str] = frozenset()
     render: frozenset[str] = frozenset()
     layouts: frozenset[str] = frozenset()
+    templates: frozenset[str] = frozenset()
     background: frozenset[str] = frozenset()
 
     edits: frozenset[str] = frozenset()
 
-    @field_validator("read", "write", "render", "layouts", "background", "edits", mode="before")
+    @field_validator("read", "write", "render", "layouts", "templates", "background", "edits", mode="before")
     @classmethod
     def parse_tenants(cls, value: Any) -> Any:
         if value is None:

@@ -2935,6 +2935,25 @@ class ImageLayoutDraft(_ArtworkRecord, Base):
     candidate: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
 
 
+class ImageLayoutTemplate(_ArtworkRecord, Base):
+    """One immutable snapshot per ID. Source drafts may be removed independently."""
+
+    __tablename__ = "t_ai_image_layout_template"
+    __table_args__ = (
+        sa.Index("ix_image_template_work", "tenant_id", "owner_id", "artwork_id", "base_version_id", "created_at", "id"),
+        sa.CheckConstraint("source_revision > 0", name="ck_image_template_revision"),
+        {"schema": "usr_ai"},
+    )
+    artwork_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_artwork.id"))
+    base_version_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_version.id"))
+    source_draft_id: Mapped[str] = mapped_column(String(32))
+    source_revision: Mapped[int] = mapped_column(Integer)
+    background_batch_id: Mapped[str | None] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
 class ImageEditDraft(_ArtworkRecord, Base):
     """A private set of instructions against published, immutable versions of one work."""
 
