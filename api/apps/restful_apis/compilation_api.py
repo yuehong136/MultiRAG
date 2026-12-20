@@ -17,6 +17,8 @@ from api.db.db_models import Document, Knowledgebase, Task, get_async_db
 from api.db.services.compilation_service import dataset, page_payload, page_version
 from api.db.services.file_commit_service import CommitError
 from api.utils.api_utils import async_current_tenant_id
+from common.misc_utils import thread_pool_exec
+from core.utils.compilation_index import CompilationIndex
 
 router = APIRouter(prefix="/datasets/{dataset_id}", route_class=CommitRoute)
 DB = Annotated[AsyncSession, Depends(get_async_db)]
@@ -43,6 +45,14 @@ Read = Annotated[Knowledgebase, Depends(read)]
 Write = Annotated[Knowledgebase, Depends(write)]
 
 
+def _index(kb: Knowledgebase) -> CompilationIndex:
+    return CompilationIndex(kb.tenant_id, kb.id, kb.name)
+
+
+async def _read(kb: Knowledgebase, manifests: list[Data]) -> list[Data]:
+    return await thread_pool_exec(_index(kb).read, manifests)
+
+
 def _scope(kb: Knowledgebase) -> tuple[Any, ...]:
     return Row.tenant_id == kb.tenant_id, Row.kb_id == kb.id
 
@@ -62,12 +72,17 @@ async def skills(db: DB, kb: Read) -> Data:
     row = await db.scalar(select(Row.payload).where(*_scope(kb), Row.kind == "skill_all"))
     if not row:
         return success(None)
-    return success({**row, "skill_with_weight": json.loads(row["skill_with_weight"])})
+    row = (await _read(kb, [row]))[0]
+    return success({**{k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd")}, "skill_with_weight": json.loads(row["skill_with_weight"])})
 
 
 @router.get("/skills/{skill_kwd:path}")
 async def skill(db: DB, kb: Read, skill_kwd: str) -> Data:
-    return success(await db.scalar(select(Row.payload).where(*_scope(kb), Row.kind == "skill", Row.payload["skill_kwd"].astext == skill_kwd)))
+    found = await db.scalar(select(Row.payload).where(*_scope(kb), Row.kind == "skill", Row.payload["skill_kwd"].astext == skill_kwd))
+    if not found:
+        return success(None)
+    row = (await _read(kb, [found]))[0]
+    return success({k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd", "skill_kwd", "depth_int", "children_kwd", "source_doc_ids", "md_with_weight")})
 
 
 @router.get("/artifacts")
@@ -77,7 +92,7 @@ async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int
         query = query.where(Row.payload["page_type_kwd"].astext == page_type)
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     query = query.order_by(Row.payload["page_type_kwd"].astext, Row.payload["title_kwd"].astext, Row.id).offset((page - 1) * page_size).limit(page_size)
-    return success({"total": total, "items": [page_payload(row, detail=False) for row in await db.scalars(query)]})
+    return success({"total": total, "items": [page_payload(row, detail=False) for row in await _read(kb, list(await db.scalars(query)))]})
 
 
 @router.get("/artifacts/graph")
@@ -87,8 +102,10 @@ async def artifact_graph(db: DB, kb: Read, node: str = "") -> Data:
         seed = await db.scalar(query.where(Row.payload["slug_kwd"].astext == node))
         if not seed:
             return success({"entities": [], "relations": []})
+        seed = (await _read(kb, [seed]))[0]
         query = query.where(Row.payload["slug_kwd"].astext.in_([node, *seed.get("outlinks_kwd", [])][:128]))
     rows = list(await db.scalars(query.order_by(Row.payload["outlinks_int"].as_integer().desc(), Row.id).limit(128)))
+    rows = await _read(kb, rows)
     slugs = {r["slug_kwd"] for r in rows}
     return success(
         {
@@ -117,11 +134,14 @@ async def _idle(db: DB, kb: Knowledgebase) -> None:
 @router.delete("/artifacts")
 async def clear_artifacts(db: DB, kb: Write) -> Data:
     await _idle(db, kb)
-    deleted = await db.scalars(delete(Row).where(*_scope(kb), Row.domain == "artifact").returning(Row.kind))
+    index = _index(kb)
+    deleted = list(await db.scalars(delete(Row).where(*_scope(kb), Row.domain == "artifact").returning(Row.payload)))
     counts: dict[str, int] = {}
-    for kind in deleted:
+    for entry in deleted:
+        kind = entry["compile_kwd"]
         counts[kind] = counts.get(kind, 0) + 1
     await db.commit()
+    await thread_pool_exec(index.remove, deleted)
     return success({"deleted": counts})
 
 
@@ -135,7 +155,8 @@ async def _page(db: DB, kb: Knowledgebase, page_type: str, slug: str) -> Row:
 
 @router.get("/artifacts/{page_type}/{slug:path}")
 async def artifact(db: DB, kb: Read, page_type: str, slug: str) -> Data:
-    return success(page_payload((await _page(db, kb, page_type, slug)).payload))
+    row = await _page(db, kb, page_type, slug)
+    return success(page_payload((await _read(kb, [row.payload]))[0]))
 
 
 class PageEdit(BaseModel):
@@ -151,20 +172,46 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
 
     await _idle(db, kb)
     row = await _page(db, kb, page_type, slug)
-    old = row.payload["content_with_weight"]
+    index = _index(kb)
+    prior = row.payload
+    page = (await _read(kb, [prior]))[0]
+    old = page["content_with_weight"]
     rendered, links = _wiki_transform_links(body.content_md, kb.id)
     if old != rendered:
         links = list(dict.fromkeys([*links, *re.findall(r"\]\(artifact/" + re.escape(kb.id) + r"/([^)]+)\)", rendered)]))
-        row.payload = {
-            **{k: v for k, v in row.payload.items() if not k.endswith("_vec")},
+        page = {
+            **{k: v for k, v in page.items() if not k.endswith("_vec")},
             "content_with_weight": rendered,
             "summary_with_weight": _wiki_extract_summary(rendered),
             "outlinks_kwd": links,
             "outlinks_int": len(links),
         }
-        db.add(page_version(kb.tenant_id, kb.id, old, row.payload, user, body.title or "Edit artifact", body.comments or ""))
-        await db.commit()
-    return success(page_payload(row.payload))
+        from api.db.joint_services.tenant_model_service import build_default_bundle_async, build_named_bundle_async
+        from api.db.services.llm_service import llm_bundle_scope
+        from core.advanced_rag.knowlege_compile._common import encode
+
+        async with llm_bundle_scope():
+            reference = kb.tenant_embd_id or kb.embd_id
+            model = await build_named_bundle_async(kb.tenant_id, "embedding", reference) if reference else await build_default_bundle_async(kb.tenant_id, "embedding")
+            vector = (await encode(model, [page["title_kwd"] + " " + page["summary_with_weight"]]))[0]
+        if not len(vector):
+            raise CommitError(503, "No page embedding returned")
+        page[f"q_{len(vector)}_vec"] = [float(x) for x in vector]
+        page["manual_edit"] = True
+        key = (kb.tenant_id, kb.id, row.id)
+        manifests = await thread_pool_exec(index.write, [page])
+        try:
+            row.payload = manifests[0]
+            db.add(page_version(kb.tenant_id, kb.id, old, page, user, body.title or "Edit artifact", body.comments or ""))
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            visible = await db.get(Row, key)
+            if not visible or visible.payload != manifests[0]:
+                await thread_pool_exec(index.remove, manifests)
+            raise
+        await thread_pool_exec(index.remove, [prior])
+    return success(page_payload(page))
 
 
 async def _document(db: DB, kb: Knowledgebase, document_id: str) -> None:
@@ -183,7 +230,8 @@ async def structure(db: DB, kb: Read, document_id: str) -> Data:
     return success(
         {
             "templates": [
-                {"template_id": r["compilation_template_ids"][0], "template_name": r["template_name"], "kind": r["compilation_template_kind_kwd"], **json.loads(r["content_with_weight"])} for r in rows
+                {"template_id": r["compilation_template_ids"][0], "template_name": r["template_name"], "kind": r["compilation_template_kind_kwd"], **json.loads(r["content_with_weight"])}
+                for r in await _read(kb, list(rows))
             ]
         }
     )
@@ -199,7 +247,8 @@ async def remove_structure(db: DB, kb: Write, document_id: str, template_id: str
     key = body.template_id if body else template_id
     if not key or (template_id and key != template_id):
         raise CommitError(400, "Expected one template ID")
-    rows = await db.scalars(delete(Row).where(*_scope(kb), Row.domain == "structure", Row.doc_id == document_id, Row.payload["compilation_template_ids"].contains([key])).returning(Row.id))
-    count = len(rows.all())
+    index = _index(kb)
+    rows = list(await db.scalars(delete(Row).where(*_scope(kb), Row.domain == "structure", Row.doc_id == document_id, Row.payload["compilation_template_ids"].contains([key])).returning(Row.payload)))
     await db.commit()
-    return success({"deleted": count})
+    await thread_pool_exec(index.remove, rows)
+    return success({"deleted": len(rows)})

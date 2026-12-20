@@ -187,8 +187,11 @@ async def run_compilation(db: Session, task: Row, domain: str) -> None:
                 await build_bundle_by_id_async(tenant, ref, model_type="chat", lang=task["language"]) if ref else await build_default_bundle_async(tenant, "chat", lang=task["language"])
             )
     signature = stable_row_id(json.dumps([(s["id"], s["templates"]) for s in sources], sort_keys=True))
-    previous = [r for r in previous if r.get("input_signature") == signature]
-    store = CompilationStore(tenant, kb_id, [chunk for s in sources for chunk in s["chunks"]], previous)
+    from core.utils.compilation_index import CompilationIndex
+
+    index = CompilationIndex(tenant, kb_id, name)
+    previous = await thread_pool_exec(index.read, [r for r in previous if r.get("input_signature") == signature])
+    store = CompilationStore(tenant, kb_id, [chunk for s in sources for chunk in s["chunks"]], previous, index=index)
     with store.activate():
         if domain == "structure":
             await compile_structure(store, sources[0], task, bundles, embedding)
@@ -198,4 +201,5 @@ async def run_compilation(db: Session, task: Row, domain: str) -> None:
         else:
             await compile_artifacts(store, sources, task, bundles, embedding, name, description)
     check_task(task)
-    publish(db, task, domain, [{**row, "input_signature": signature} for row in store.rows.values()], sources)
+    rows = [{**row, "input_signature": signature} for row in store.rows.values()]
+    publish(db, task, domain, rows, sources)
