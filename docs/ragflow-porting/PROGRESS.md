@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-20 · 8bd62573 后二十项本地集成
+
+从 `5de823eab9b68400836e8d50a8b9c664e021edbd` 起核对 20 项、484 条路径变动和 45 个子项。已派与连续本地定向验收均到 `d3177429756506221e4646969dff4841506a1a0d`。受验后端 `8040d4be2640ef06a3ec8ea92b02250a669c2685`，Web pin `317594c29de947b281238909c75f26b8f7be080d`。知识编译、搜索工具、模型授权、摄取恢复与用户流水线的双端适配、差异和验收边界见[逐项记录](batch-after-8bd62573.md)。远程 CI 待运行。下一项 `fb42e5531d687a173bea4c84fd3f5e9ccee43db6` 清理画布选择器和嵌入接线。
+
 ## 2026-12-20 · 8e3bbad4 后二十项本地集成
 
 从 `2c59d07bdbc857c6049f8a403b13eefa33a89dfd` 起核对 20 项、266 条路径变动和 48 个子项。已派与连续本地定向验收均到 `8bd62573eb5f11d3a19f089147c64cc34bbaab9f`。受验后端 `2bc39f6617e5c2af6f898cf45af10cd1342ede55`，Web pin `9ad8504f81bef302048d0711ced619b136abb6c9`。Wiki 主题、编译流水线、模型授权、无向量绑定检索、Go 摄取与 Python 适配、Tavily 及验证边界见[逐项记录](batch-after-8e3bbad4.md)。下一项 `5de823eab9b68400836e8d50a8b9c664e021edbd` 删除未使用的 tenant_llm 测试。
