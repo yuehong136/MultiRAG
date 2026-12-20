@@ -652,6 +652,24 @@ def _persist_task_pdf_outline(bind: Engine | Connection, task_id: str, document_
         return False
 
 
+def apply_built_in_metadata(task: dict[str, Any]) -> dict[str, str]:
+    """Return authoritative document fields for the fenced metadata merge."""
+    config = task.get("parser_config") or {}
+    fields = config.get("built_in_metadata")
+    if not config.get("enable_metadata") or not isinstance(fields, list):
+        return {}
+    values: dict[str, str] = {}
+    for item in fields:
+        if not isinstance(item, dict):
+            continue
+        key = item.get("key", item.get("name"))
+        if key == "file_name":
+            values[key] = task["name"]
+        elif key == "update_time":
+            values[key] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return values
+
+
 @timeout(60 * 80, 1)
 @llm_bundle_scope()
 async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., Any], db: Session) -> list[dict[str, Any]]:
@@ -842,7 +860,19 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
         progress_callback(msg=f"Question generation {len(docs)} chunks completed in {timer() - st:.2f}s")
 
     metadata_conf = build_metadata_config(task["parser_config"]) if task["parser_config"].get("enable_metadata", False) else []
+    built_in = apply_built_in_metadata(task)
+    # Keep custom fields (including legacy "source") in the model schema.
+    # Document facts must not be inferred, cached or overwritten by the model.
+    if built_in:
+        if isinstance(metadata_conf, list):
+            metadata_conf = [item for item in metadata_conf if isinstance(item, dict) and item.get("key", item.get("name")) not in built_in]
+        else:
+            for key in built_in:
+                metadata_conf["properties"].pop(key, None)
+            if isinstance(metadata_conf.get("required"), list):
+                metadata_conf["required"] = [key for key in metadata_conf["required"] if key not in built_in]
     metadata_schema = turn2jsonschema(metadata_conf)
+    metadata: dict[str, Any] = {}
     if metadata_schema.get("properties"):
         st = timer()
         progress_callback(msg="Start to generate meta-data for every chunk ...")
@@ -873,11 +903,13 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-        metadata = {}
         for doc in docs:
             metadata = update_metadata_to(metadata, doc.pop("metadata_obj", None))
-        if metadata:
-            await finish_status_write(asyncio.to_thread(write_task_metadata, db.get_bind(), task["id"], task["doc_id"], task["kb_id"], metadata))
+    if metadata or built_in:
+        if has_canceled(task["id"]):
+            raise TaskCanceledException("Task has been canceled.")
+        await finish_status_write(asyncio.to_thread(write_task_metadata, db.get_bind(), task["id"], task["doc_id"], task["kb_id"], metadata, built_in=built_in))
+    if metadata_schema.get("properties"):
         progress_callback(msg=f"Metadata generation {len(docs)} chunks completed in {timer() - st:.2f}s")
 
     if task["kb_parser_config"].get("tag_kb_ids", []):
@@ -1395,8 +1427,9 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
             add_positions(ck, ck["positions"])
             del ck["positions"]
 
-    if metadata:
-        await finish_status_write(asyncio.to_thread(write_task_metadata, db.get_bind(), task_id, doc_id, task_dataset_id, metadata))
+    built_in = apply_built_in_metadata(task)
+    if metadata or built_in:
+        await finish_status_write(asyncio.to_thread(write_task_metadata, db.get_bind(), task_id, doc_id, task_dataset_id, metadata, built_in=built_in))
 
     await _persist_pdf_outline_from_storage(db, doc_id, task["name"], task_id, task_dataset_id)
 
