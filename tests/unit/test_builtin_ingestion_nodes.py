@@ -54,6 +54,7 @@ async def test_builtin_chunkers_feed_tokenizer(kind: str, fmt: str, source: Any,
 @pytest.mark.parametrize(("source", "expected"), [("audio", "speech2text"), ("video", "image2text")])
 def test_parser_template_uses_tenant_default(monkeypatch: pytest.MonkeyPatch, source: str, expected: str) -> None:
     from contextlib import nullcontext
+
     from core.flow.parser import parser
 
     graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
@@ -79,3 +80,13 @@ def test_parser_template_uses_tenant_default(monkeypatch: pytest.MonkeyPatch, so
     monkeypatch.setattr(parser, "LLMBundle", Bundle)
     getattr(node, "_" + source)("example.mp4", source.encode())
     assert node.output("text") == "transcript"
+
+
+def test_legacy_empty_tokenizer_settings_only() -> None:
+    params = component_class("TokenizerParam")()
+    params.setups = []
+    params.check()
+    assert params.setups == {}
+    params.setups = ["foreign"]
+    with pytest.raises(ValueError, match="embedding model identifier"):
+        params.check()

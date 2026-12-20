@@ -47,6 +47,9 @@ class TokenizerParam(ProcessParamBase):
         self.fields = ["text"]
 
     def check(self) -> None:
+        # Older editor exports used an empty list for a node without settings.
+        if self.setups == []:
+            self.setups = {}
         if not isinstance(self.setups, dict) or not isinstance(self.setups.get("embedding_model", ""), str):
             raise ValueError("Expected a tokenizer embedding model identifier")
         for v in self.search_method:
