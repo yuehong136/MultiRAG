@@ -34,6 +34,7 @@ def enabled_tenants(feature: str) -> frozenset[str] | None:
     scope = get_app_config().image_artwork
     result: frozenset[str] | None = None
     # Independent paid features share the write/render boundary.
+    branch: tuple[tuple[str, frozenset[str]], ...]
     if feature == "edits":
         branch = (("edits", scope.edits),)
     elif feature == "templates":

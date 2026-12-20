@@ -1,5 +1,6 @@
 """Private working copies. The published parent is the only authority for editable sources."""
 
+from datetime import UTC
 from typing import Any
 from uuid import uuid4
 
@@ -104,7 +105,7 @@ async def body(db: AsyncSession, owner: Owner, row: ImageLayoutDraft) -> dict[st
         "id": row.id,
         "base_version_id": row.base_version_id,
         "revision": row.revision,
-        "updated_at": row.updated_at.isoformat(),
+        "updated_at": row.updated_at.astimezone(UTC).isoformat(),
         "state": row.content,
         "candidate": await candidate_info(db, owner, row),
     }
@@ -122,7 +123,7 @@ async def list_drafts(db: AsyncSession, owner: Owner, work: str, base: str) -> d
     if not enabled(owner.tenant_id, "templates"):
         query = query.where(ImageLayoutDraft.content["template"].astext.is_(None))
     rows = (await db.execute(query.limit(50))).mappings().all()
-    return {"items": [dict(item) for item in rows]}
+    return {"items": [{**item, "updated_at": item["updated_at"].astimezone(UTC).isoformat()} for item in rows]}
 
 
 async def template_row(db: AsyncSession, owner: Owner, work: str, template_id: str) -> ImageLayoutTemplate:

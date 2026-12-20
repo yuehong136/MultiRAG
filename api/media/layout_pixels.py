@@ -234,10 +234,11 @@ def layout(state: DraftState, board: Board, base: dict[str, Any], candidate: str
     if canvas is None:
         raise PixelError("invalid_geometry")
     with canvas:
-        alpha = canvas.getextrema()[3]
-        if not alpha[1]:
+        with canvas.getchannel("A") as coverage:
+            alpha = coverage.histogram()
+        if alpha[0] == canvas.width * canvas.height:
             raise PixelError("empty_layout")
-        if alpha[0] < 255:
+        if alpha[255] < canvas.width * canvas.height:
             warnings.add("transparent")
         data = png(canvas)
     overlap = collision(state.template, manifest, lookup) if state.template else None

@@ -17,6 +17,7 @@ from api.db.db_models import (
     ImageEditItem,
     ImageFavorite,
     ImageLayoutDraft,
+    ImageLayoutTemplate,
     ImageRender,
     ImageVersion,
     ImageVersionRef,
@@ -57,6 +58,9 @@ async def _impact(db: AsyncSession, owner: Owner, artwork_id: str, primary: str 
         .select_from(ImageLayoutDraft)
         .where(owner.scope(ImageLayoutDraft), ImageLayoutDraft.artwork_id == artwork_id, ImageLayoutDraft.base_version_id.in_(ids), ImageLayoutDraft.candidate["batch_id"].astext.in_(active_batches))
     )
+    templates = await db.scalar(
+        select(func.count()).select_from(ImageLayoutTemplate).where(owner.scope(ImageLayoutTemplate), ImageLayoutTemplate.artwork_id == artwork_id, ImageLayoutTemplate.base_version_id.in_(ids))
+    )
     editing = await db.scalar(
         select(func.count())
         .select_from(ImageEditItem)
@@ -82,6 +86,7 @@ async def _impact(db: AsyncSession, owner: Owner, artwork_id: str, primary: str 
     )
     return (
         {
+            **({"templates": templates} if templates else {}),
             "related_artworks": works,
             "children": children,
             "chats": (chats or 0) + (agents or 0),
@@ -115,6 +120,8 @@ async def remove(db: AsyncSession, owner: Owner, artwork_id: str, version_id: st
     counts, ids, files = await _impact(db, owner, artwork_id, work.primary_version_id, version_id)
     if counts["affects_primary"]:
         raise ImageGenerationError("primary_in_use", 409)
+    if counts.get("templates"):
+        raise ImageGenerationError("template_in_use", 409)
     if counts["pending_tasks"]:
         raise ImageGenerationError("artwork_busy", 409)
     await remove_versions(db, owner, artwork_id, ids)
@@ -130,7 +137,7 @@ async def remove(db: AsyncSession, owner: Owner, artwork_id: str, version_id: st
             not version_id
             or command.result.get("version_id") == version_id
             or version_id in published
-            or (command.operation in {"render", "patch", "draft"} and command.parent_version_id == version_id)
+            or (command.operation in {"render", "patch", "draft", "new_template"} and command.parent_version_id == version_id)
         ):
             command.state, command.result = "removed", {}
     touch(work)

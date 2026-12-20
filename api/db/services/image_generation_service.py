@@ -11,7 +11,7 @@ from openai import APIConnectionError, APIStatusError
 from sqlalchemy import Select, case, func, literal, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import Conversation, Dialog, ImageArtworkCommand, ImageBatch, ImageEditItem, PlatformImageUsage, async_db_connection
+from api.db.db_models import Conversation, Dialog, ImageArtworkCommand, ImageBatch, ImageEditItem, ImageLayoutDraft, ImageLayoutTemplate, PlatformImageUsage, async_db_connection
 from api.db.services.artwork_links import attach_links, lock_link, publish_link, repair_link, reserve_link
 from api.db.services.artwork_renders import thumbnails
 from api.db.services.artwork_store import Owner, conflict, digest, enabled
@@ -85,6 +85,15 @@ class Gallery(Owner):
         if _state(batch) in ACTIVE_IMAGE_STATES:
             raise ImageGenerationError("generation_in_progress", 409)
         if batch.state == "succeeded":
+            bound = select(ImageLayoutTemplate.id).where(self.scope(ImageLayoutTemplate), ImageLayoutTemplate.background_batch_id == batch_id)
+            applied = select(ImageLayoutDraft.id).where(
+                self.scope(ImageLayoutDraft),
+                ImageLayoutDraft.content["template"].astext.is_not(None),
+                ImageLayoutDraft.candidate["batch_id"].astext == batch_id,
+                ImageLayoutDraft.candidate["accepted"].as_boolean().is_(True),
+            )
+            if await db.scalar(select(bound.exists() | applied.exists())):
+                raise ImageGenerationError("template_in_use", 409)
             commands = await db.scalars(self.rows(ImageArtworkCommand).where(ImageArtworkCommand.batch_id == batch_id).with_for_update())
             for command in commands:
                 if command.state == "pending":

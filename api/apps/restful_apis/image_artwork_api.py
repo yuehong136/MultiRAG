@@ -13,7 +13,7 @@ from api.db.services import artwork_deletion as deletion
 from api.db.services import artwork_queries as queries
 from api.db.services import artwork_renders as renders
 from api.db.services import artwork_suggestions as suggestions
-from api.db.services import edit_decisions, edit_drafts, edit_plans, edit_worker, layout_background, layout_delivery, layout_drafts
+from api.db.services import edit_decisions, edit_drafts, edit_plans, edit_worker, layout_background, layout_delivery, layout_drafts, layout_templates
 from api.db.services.artwork_store import Owner, enabled, version_body
 from api.db.services.image_generation_service import run_reserved
 from api.db.services.image_usage_service import ImageUsageDenied, image_edit_usage
@@ -22,6 +22,7 @@ from api.media.artwork_pixels import fonts
 from api.media.artwork_protocol import MAX_MANIFEST, Compose, Favorite, ImageId, Import, LayerPreview, Patch, Render, RequestId, Search
 from api.media.edit_protocol import ApproveEdits, DecideEdits, NewEdits, PlanEdits, SaveEdits
 from api.media.layout_protocol import Approve, Background, Decide, Derive, ExportPack, NewDraft, Review, SaveDraft
+from api.media.template_protocol import ApplyTemplate, NewTemplate
 from api.utils.api_utils import async_current_user
 
 router = APIRouter(prefix="/image-artworks", route_class=ArtworkRoute)
@@ -59,6 +60,7 @@ async def capabilities(owner: Owner = Depends(_session)) -> dict[str, Any]:
             "write": enabled(owner.tenant_id, "write"),
             "compose": render,
             "layouts": enabled(owner.tenant_id, "layouts"),
+            "templates": enabled(owner.tenant_id, "templates"),
             "background": enabled(owner.tenant_id, "background"),
             "edits": enabled(owner.tenant_id, "edits"),
             "text_suggestions": render and bool(faces),
@@ -162,6 +164,27 @@ async def delete_version(artwork_id: ImageId, version_id: ImageId, owner: Actor,
 async def _draft(db: Database, owner: Actor, row: ImageLayoutDraft, response: Response) -> dict[str, Any]:
     response.headers["ETag"] = layout_drafts.etag(row)
     return _ok(await layout_drafts.body(db, owner, row))
+
+
+@router.get("/{artwork_id}/templates")
+async def templates(artwork_id: ImageId, owner: Actor, db: Database) -> dict[str, Any]:
+    return _ok(await layout_templates.list_templates(db, owner, artwork_id))
+
+
+@router.post("/{artwork_id}/templates", status_code=201)
+async def save_template(artwork_id: ImageId, body: NewTemplate, owner: Actor, db: Database) -> dict[str, Any]:
+    return _ok(await layout_templates.create(db, owner, artwork_id, body))
+
+
+@router.post("/{artwork_id}/templates/{template_id}/drafts", status_code=201)
+async def apply_template(artwork_id: ImageId, template_id: ImageId, body: ApplyTemplate, owner: Actor, db: Database, response: Response) -> dict[str, Any]:
+    return await _draft(db, owner, await layout_templates.apply(db, owner, artwork_id, template_id, body), response)
+
+
+@router.delete("/{artwork_id}/templates/{template_id}")
+async def remove_template(artwork_id: ImageId, template_id: ImageId, key: Key, owner: Actor, db: Database) -> dict[str, Any]:
+    await layout_templates.remove(db, owner, artwork_id, template_id, key)
+    return _ok(True)
 
 
 @router.get("/{artwork_id}/drafts")
