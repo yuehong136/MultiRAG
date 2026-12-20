@@ -13,12 +13,8 @@ type DOCXParser struct {
 	officeParser
 }
 
-func NewDOCXParser(libType string) (*DOCXParser, error) {
-	p, err := newOfficeParser(utility.FileTypeDOCX, libType, parseDOCX)
-	if err != nil {
-		return nil, err
-	}
-	return &DOCXParser{p}, nil
+func NewDOCXParser() *DOCXParser {
+	return &DOCXParser{officeParser{format: utility.FileTypeDOCX, libType: DefaultOfficeBackend, builtin: parseDOCX}}
 }
 
 func parseDOCX(a *officeArchive) (*Result, error) {

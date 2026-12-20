@@ -6,10 +6,6 @@ type XLSParser struct {
 	officeParser
 }
 
-func NewXLSParser(libType string) (*XLSParser, error) {
-	p, err := newOfficeParser(utility.FileTypeXLS, libType, nil)
-	if err != nil {
-		return nil, err
-	}
-	return &XLSParser{p}, nil
+func NewXLSParser() *XLSParser {
+	return &XLSParser{officeParser{format: utility.FileTypeXLS, libType: OfficeOxide, builtin: nil}}
 }

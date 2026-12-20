@@ -1178,7 +1178,7 @@ func parseFileContent(filename string, data []byte) (string, error) {
 	if kind == utility.FileTypeOTHER && utf8.Valid(data) {
 		return string(data), nil
 	}
-	fp, err := parser.GetParser(kind, map[string]string{"lib_type": parser.OfficeOxide})
+	fp, err := parser.GetParser(kind)
 	if err != nil {
 		return "", err
 	}
@@ -1260,12 +1260,7 @@ func parseAgentUploadContent(name string, data []byte) (string, error) {
 	case utility.FileTypePDF:
 		return "", parser.ErrUnsupported
 	}
-	backend := parser.OfficeOxide
-	switch kind {
-	case utility.FileTypeDOCX, utility.FileTypePPTX, utility.FileTypeXLSX:
-		backend = parser.Builtin
-	}
-	fp, err := parser.GetParser(kind, map[string]string{"lib_type": backend})
+	fp, err := parser.GetParser(kind)
 	if err != nil {
 		return "", err
 	}

@@ -23,38 +23,34 @@ type Result struct {
 	Backend  string `json:"backend"`
 }
 
-// GetParser selects the backend for a detected local file type.
-func GetParser(fileType utility.FileType, config map[string]string) (ParseResultProducer, error) {
-	libType, ok := config["lib_type"]
-	if !ok {
-		return nil, fmt.Errorf("missing lib_type config")
-	}
-	for key := range config {
-		if key != "lib_type" {
-			return nil, fmt.Errorf("unknown parser configuration %q", key)
-		}
-	}
+// GetParser returns the ParseResultProducer for the given file type.
+// Each format picks a single backend — the Python dispatcher does
+// not pass any lib_type knob for these families, so the Go side
+// mirrors that with one constructor per format. Constructors mirror
+// the NewPDFParser shape (no error return): none of them have inputs
+// that could fail, so the error slot is dead weight.
+func GetParser(fileType utility.FileType) (ParseResultProducer, error) {
 	switch fileType {
 	case utility.FileTypePPTX:
-		return NewPPTXParser(libType)
+		return NewPPTXParser(), nil
 	case utility.FileTypePPT:
-		return NewPPTParser(libType)
+		return NewPPTParser(), nil
 	case utility.FileTypeXLSX:
-		return NewXLSXParser(libType)
+		return NewXLSXParser(), nil
 	case utility.FileTypeXLS:
-		return NewXLSParser(libType)
+		return NewXLSParser(), nil
 	case utility.FileTypeDOCX:
-		return NewDOCXParser(libType)
+		return NewDOCXParser(), nil
 	case utility.FileTypeDOC:
-		return NewDOCParser(libType)
+		return NewDOCParser(), nil
 	case utility.FileTypePDF:
 		return NewPDFParser(), nil
-	case utility.FileTypeTXT:
-		return NewTextParser(libType)
 	case utility.FileTypeHTML:
-		return NewHTMLParser(Official)
+		return NewHTMLParser(), nil
 	case utility.FileTypeMarkdown:
-		return NewMarkdownParser(GoMarkdown)
+		return NewMarkdownParser(), nil
+	case utility.FileTypeTXT:
+		return NewTextParser(), nil
 	default:
 		return nil, fmt.Errorf("%w: file type %s", ErrUnsupported, fileType)
 	}
@@ -65,13 +61,6 @@ type officeParser struct {
 	format  utility.FileType
 	libType string
 	builtin func(*officeArchive) (*Result, error)
-}
-
-func newOfficeParser(format utility.FileType, libType string, builtin func(*officeArchive) (*Result, error)) (officeParser, error) {
-	if libType != OfficeOxide && !(libType == Builtin && builtin != nil) {
-		return officeParser{}, fmt.Errorf("%w: library %q for %s", ErrUnsupported, libType, format)
-	}
-	return officeParser{format: format, libType: libType, builtin: builtin}, nil
 }
 
 func (p *officeParser) parse(data []byte) (*Result, error) {

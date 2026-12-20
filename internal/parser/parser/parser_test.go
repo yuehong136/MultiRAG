@@ -30,8 +30,8 @@ func officeFixture(t *testing.T, parts map[string]string) []byte {
 	}
 	return buf.Bytes()
 }
-func extractOfficeFixture(filename string, data []byte, config map[string]string) (*Result, error) {
-	fileParser, err := GetParser(utility.GetFileType(filename), config)
+func extractOfficeFixture(filename string, data []byte) (*Result, error) {
+	fileParser, err := GetParser(utility.GetFileType(filename))
 	if err != nil {
 		return nil, err
 	}
@@ -59,34 +59,30 @@ func TestBuiltinOfficeExtractionAndConfiguration(t *testing.T) {
 	}
 	for _, c := range cases {
 		data := officeFixture(t, c.parts)
-		result, err := extractOfficeFixture(c.file, data, map[string]string{"lib_type": Builtin})
+		result, err := extractOfficeFixture(c.file, data)
 		if err != nil || result.Text != c.want || result.Markdown == "" || result.Backend != Builtin {
 			t.Fatalf("%s: %#v %v", c.file, result, err)
 		}
-		for _, config := range []map[string]string{nil, {"lib_type": "unknown"}, {"lib_type": Builtin, "ignored": "true"}} {
-			if result, err := extractOfficeFixture(c.file, data, config); err == nil || result != nil {
-				t.Fatal("ignored config", config, result, err)
-			}
-		}
+
 	}
 }
 func TestParserFailsClosed(t *testing.T) {
 	testsupport.NewCase(t)
 	for _, file := range []string{"x.doc", "x.pdf", "x.xls", "x.ppt", "x.unknown"} {
-		if result, err := extractOfficeFixture(file, []byte("not office"), map[string]string{"lib_type": Builtin}); err == nil || result != nil {
+		if result, err := extractOfficeFixture(file, []byte("not office")); err == nil || result != nil {
 			t.Fatal(file, result, err)
 		}
 	}
-	if _, err := extractOfficeFixture("x.pdf", []byte("bytes"), map[string]string{"lib_type": OfficeOxide}); err == nil {
+	if _, err := extractOfficeFixture("x.pdf", []byte("bytes")); err == nil {
 		t.Fatal("invalid PDF accepted")
 	}
 	for _, data := range [][]byte{nil, []byte("not ZIP"), officeFixture(t, map[string]string{"word/document.xml": "<document>"}), officeFixture(t, map[string]string{"word/document.xml": "<bogus/>"})} {
-		if result, err := extractOfficeFixture("bad.docx", data, map[string]string{"lib_type": Builtin}); err == nil || result != nil {
+		if result, err := extractOfficeFixture("bad.docx", data); err == nil || result != nil {
 			t.Fatal("malformed data succeeded", result, err)
 		}
 	}
 	data := officeFixture(t, map[string]string{"word/document.xml": strings.Repeat("x", maxExpandedBytes+1)})
-	if _, err := extractOfficeFixture("bomb.docx", data, map[string]string{"lib_type": Builtin}); err == nil {
+	if _, err := extractOfficeFixture("bomb.docx", data); err == nil {
 		t.Fatal("expanded ZIP limit ignored")
 	}
 }
@@ -105,7 +101,7 @@ func slideFixture(t *testing.T, slide string, count int) []byte {
 }
 func TestPPTXRejectsWrongSlideRoot(t *testing.T) {
 	testsupport.NewCase(t)
-	if result, err := extractOfficeFixture("bad.pptx", slideFixture(t, `<bogus/>`, 1), map[string]string{"lib_type": Builtin}); err == nil || result != nil {
+	if result, err := extractOfficeFixture("bad.pptx", slideFixture(t, `<bogus/>`, 1)); err == nil || result != nil {
 		t.Fatal("wrong slide root returned success")
 	}
 }
@@ -132,12 +128,12 @@ func TestOfficeRepeatedPartsHaveCumulativeBudget(t *testing.T) {
 		"xl/sharedStrings.xml":       `<sst><si><t>` + strings.Repeat("x", 1<<20) + `</t></si></sst>`,
 	})})
 	for _, c := range cases {
-		if result, err := extractOfficeFixture(c.name, c.data, map[string]string{"lib_type": Builtin}); err == nil || result != nil {
+		if result, err := extractOfficeFixture(c.name, c.data); err == nil || result != nil {
 			t.Errorf("%s amplified output/read returned success", c.name)
 		}
 	}
 	// Repeated references remain legal when their total work is within budget.
-	result, err := extractOfficeFixture("small.pptx", slideFixture(t, `<sld><p><t>hello</t></p></sld>`, 2), map[string]string{"lib_type": Builtin})
+	result, err := extractOfficeFixture("small.pptx", slideFixture(t, `<sld><p><t>hello</t></p></sld>`, 2))
 	if err != nil || result.Text != "hello\n\nhello" {
 		t.Fatal(result, err)
 	}
@@ -146,11 +142,11 @@ func TestOfficeRepeatedPartsHaveCumulativeBudget(t *testing.T) {
 func TestPPTXRejectsTrailingRootAndOutsideText(t *testing.T) {
 	testsupport.NewCase(t)
 	for _, slide := range []string{`<sld/><bogus><p><t>x</t></p></bogus>`, `<sld/>outside`, `outside<sld/>`} {
-		if result, err := extractOfficeFixture("bad.pptx", slideFixture(t, slide, 1), map[string]string{"lib_type": Builtin}); err == nil || result != nil {
+		if result, err := extractOfficeFixture("bad.pptx", slideFixture(t, slide, 1)); err == nil || result != nil {
 			t.Errorf("invalid complete slide succeeded: %s", slide)
 		}
 	}
-	result, err := extractOfficeFixture("valid.pptx", slideFixture(t, " \n<!--before--><p:sld xmlns:p=\"urn:slides\"><p:p><p:t>hello</p:t></p:p></p:sld>\n<!--after-->", 1), map[string]string{"lib_type": Builtin})
+	result, err := extractOfficeFixture("valid.pptx", slideFixture(t, " \n<!--before--><p:sld xmlns:p=\"urn:slides\"><p:p><p:t>hello</p:t></p:p></p:sld>\n<!--after-->", 1))
 	if err != nil || result.Text != "hello" {
 		t.Fatal("valid namespace/comment/whitespace rejected", result, err)
 	}
@@ -159,11 +155,11 @@ func TestPPTXRejectsTrailingRootAndOutsideText(t *testing.T) {
 func TestOfficePartsRequireSingleRoot(t *testing.T) {
 	testsupport.NewCase(t)
 	data := officeFixture(t, map[string]string{"word/document.xml": `<document><body/></document><bogus><p><t>x</t></p></bogus>`})
-	if result, err := extractOfficeFixture("bad.docx", data, map[string]string{"lib_type": Builtin}); err == nil || result != nil {
+	if result, err := extractOfficeFixture("bad.docx", data); err == nil || result != nil {
 		t.Fatal("second DOCX root accepted")
 	}
 	data = officeFixture(t, map[string]string{"xl/workbook.xml": " \n" + `<workbook/><bogus/>`})
-	if result, err := extractOfficeFixture("bad.xlsx", data, map[string]string{"lib_type": Builtin}); err == nil || result != nil {
+	if result, err := extractOfficeFixture("bad.xlsx", data); err == nil || result != nil {
 		t.Fatal("second workbook root accepted")
 	}
 }
@@ -185,13 +181,13 @@ func TestOfficeXMLAcceptsLeadingUTF8BOM(t *testing.T) {
 		}), "Sheet\nA1=hello"},
 	}
 	for _, c := range cases {
-		result, err := extractOfficeFixture(c.name, c.data, map[string]string{"lib_type": Builtin})
+		result, err := extractOfficeFixture(c.name, c.data)
 		if err != nil || result.Text != c.want {
 			t.Errorf("%s BOM rejected: %#v %v", c.name, result, err)
 		}
 	}
 	// A BOM after the root is not XML whitespace and remains invalid.
-	if result, err := extractOfficeFixture("outside.pptx", slideFixture(t, `<sld/>`+bom, 1), map[string]string{"lib_type": Builtin}); err == nil || result != nil {
+	if result, err := extractOfficeFixture("outside.pptx", slideFixture(t, `<sld/>`+bom, 1)); err == nil || result != nil {
 		t.Fatal("non-leading BOM treated as XML whitespace")
 	}
 }
@@ -206,29 +202,15 @@ func TestTreeParserSelection(t *testing.T) {
 		{"fixture.HTM", "HTMLParser"},
 	} {
 		format := utility.GetFileType(fixture.path)
-		if fileParser, err := GetParser(format, nil); err == nil || fileParser != nil {
-			t.Fatalf("%s accepted absent lib_type: %v %v", fixture.path, fileParser, err)
+		fileParser, err := GetParser(format)
+		if err != nil || fmt.Sprint(fileParser) != fixture.name {
+			t.Fatalf("%s: %v %v", fixture.path, fileParser, err)
 		}
-		for _, configured := range []string{OfficeOxide, "", "unused-for-this-format"} {
-			fileParser, err := GetParser(format, map[string]string{"lib_type": configured})
-			if err != nil || fmt.Sprint(fileParser) != fixture.name {
-				t.Fatalf("%s with lib_type %q: %v %v", fixture.path, configured, fileParser, err)
-			}
-		}
-	}
-	if p, err := NewMarkdownParser(Official); err == nil || p != nil {
-		t.Fatal("Markdown constructor accepted the HTML backend")
-	}
-	if p, err := NewHTMLParser(GoMarkdown); err == nil || p != nil {
-		t.Fatal("HTML constructor accepted the Markdown backend")
 	}
 }
 
 func TestBoundedUTF8Text(t *testing.T) {
-	p, err := NewTextParser(Builtin)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := NewTextParser()
 	for _, data := range [][]byte{{0xed, 0xa0, 0x80}, {0xf4, 0x90, 0x80, 0x80}, {0xe0, 0x80, 0x80}} {
 		if p.ParseWithResult("file.txt", data).Err == nil {
 			t.Errorf("accepted invalid UTF-8 %x", data)

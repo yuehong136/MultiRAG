@@ -6,13 +6,36 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"image"
 	"image/png"
+	"multirag/internal/deepdoc/parser/pdf/util"
 	"os"
 	"path/filepath"
 	"testing"
 
 	pdf "multirag/internal/deepdoc/parser/pdf/type"
 )
+
+// The parser now exposes the engine and positions for lazy cropping.
+func cropParsedSection(t *testing.T, result *pdf.ParseResult, s pdf.Section) string {
+	t.Helper()
+	if result.Engine == nil || len(s.Positions) == 0 || s.Image != "" {
+		t.Fatal("expected positions and a live engine for deferred crops")
+	}
+	pages := make(map[int]image.Image)
+	for _, pos := range s.Positions {
+		for _, n := range pos.PageNumbers {
+			if pages[n] == nil {
+				img, err := RenderPageToImage(result.Engine, n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pages[n] = img
+			}
+		}
+	}
+	return util.CropSectionPositions(s.Positions, pages, pdf.DlaScale)
+}
 
 func TestParse_CropSectionImages(t *testing.T) {
 	pdfPath := filepath.Join("testdata", "pdfs", "01_english_simple.pdf")
@@ -36,6 +59,7 @@ func TestParse_CropSectionImages(t *testing.T) {
 
 	withImage, withoutImage := 0, 0
 	for _, s := range result.Sections {
+		s.Image = cropParsedSection(t, result, s)
 		if s.Image == "" {
 			withoutImage++
 			t.Logf("no image: type=%s text=%q", s.LayoutType, s.Text[:min(30, len(s.Text))])
@@ -86,6 +110,7 @@ func TestCrop_Regression_SnapshotPDFs(t *testing.T) {
 				t.Fatalf("Parse: %v", err)
 			}
 			for i, s := range result.Sections {
+				s.Image = cropParsedSection(t, result, s)
 				if s.Image == "" {
 					t.Errorf("section[%d] has no image: type=%s text=%q",
 						i, s.LayoutType, s.Text[:min(40, len(s.Text))])

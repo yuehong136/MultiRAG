@@ -51,6 +51,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"multirag/internal/deepdoc/parser/pdf/pdfsync"
 	"sync"
 	"unicode/utf16"
 	"unsafe"
@@ -65,11 +66,6 @@ type Outline struct {
 
 var initOnce sync.Once
 
-// pdfiumMu serializes all pdfium C API access. pdfium is NOT thread-safe —
-// concurrent calls to FPDF_LoadPage / FPDF_RenderPageBitmap corrupt the
-// global heap, causing SIGSEGV. See TestPdfiumConcurrentSafety.
-var pdfiumMu sync.Mutex
-
 // Init initializes the PDFium library. Safe to call multiple times.
 func Init() { initOnce.Do(func() { C.FPDF_InitLibrary() }) }
 
@@ -79,8 +75,8 @@ func Init() { initOnce.Do(func() { C.FPDF_InitLibrary() }) }
 // document and page, reads dimensions, then closes.
 func PageSize(pdfData []byte, pageIdx int) (width, height float64, err error) {
 	Init()
-	pdfiumMu.Lock()
-	defer pdfiumMu.Unlock()
+	pdfsync.Mu.Lock()
+	defer pdfsync.Mu.Unlock()
 	_, _, pw, ph, closeAll, err := openPage(pdfData, pageIdx)
 	if err != nil {
 		return 0, 0, err
@@ -98,8 +94,8 @@ type Geometry struct {
 
 func PageGeometry(pdfData []byte, pageIdx int) (Geometry, error) {
 	Init()
-	pdfiumMu.Lock()
-	defer pdfiumMu.Unlock()
+	pdfsync.Mu.Lock()
+	defer pdfsync.Mu.Unlock()
 	_, page, _, _, closeAll, err := openPage(pdfData, pageIdx)
 	if err != nil {
 		return Geometry{}, err
@@ -116,8 +112,8 @@ func PageGeometry(pdfData []byte, pageIdx int) (Geometry, error) {
 // pdfData is the raw PDF bytes, pageIdx is 0-based.
 func RenderPage(pdfData []byte, pageIdx int, dpi float64) (*image.RGBA, error) {
 	Init()
-	pdfiumMu.Lock()
-	defer pdfiumMu.Unlock()
+	pdfsync.Mu.Lock()
+	defer pdfsync.Mu.Unlock()
 	_, page, pw, ph, closeAll, err := openPage(pdfData, pageIdx)
 	if err != nil {
 		return nil, err
@@ -228,8 +224,8 @@ func ExtractOutlines(pdfData []byte) []Outline {
 		return nil
 	}
 	Init()
-	pdfiumMu.Lock()
-	defer pdfiumMu.Unlock()
+	pdfsync.Mu.Lock()
+	defer pdfsync.Mu.Unlock()
 
 	cData := C.CBytes(pdfData)
 	defer C.free(cData)

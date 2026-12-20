@@ -262,8 +262,8 @@ func TestVMWhitespaceGapBridge(t *testing.T) {
 	// Verify production NaiveVerticalMerge matches vWithWS (Python behavior).
 	mhMap := map[int]float64{1: mh}
 	mwMap := map[int]float64{1: 5}
-	vmResult := lyt.NaiveVerticalMerge(boxes, mhMap, mwMap, false)
-	t.Logf("NaiveVerticalMerge (production): %d sections", len(vmResult))
+	vmResult := lyt.NaiveVerticalMerge(boxes, mhMap, mwMap, nil)
+	t.Logf("lyt.NaiveVerticalMerge (production): %d sections", len(vmResult))
 	if len(vmResult) != nWS {
 		t.Errorf("NaiveVerticalMerge produced %d sections, want %d (Python-like with gap bridge)", len(vmResult), nWS)
 	}
