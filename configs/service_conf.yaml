@@ -175,6 +175,11 @@ redis:
   password: ''
   host: '127.0.0.1:6379'
 
+# Loopback client endpoint for the optional Go ingestor.
+nats:
+  host: 'localhost'
+  port: 4222
+
 file_syncer:
   max_concurrent_syncs: 4
   sync_interval: 3
