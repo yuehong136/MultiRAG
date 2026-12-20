@@ -232,8 +232,8 @@ func resolveFieldValue(_ string, raw any) any {
 			return nil
 		}
 	}
-	if v, present := m["value"]; present {
-		return v
+	if _, present := m["value"]; present {
+		return runtime.FormValue(m)
 	}
 	return m
 }

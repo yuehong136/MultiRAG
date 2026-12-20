@@ -18,6 +18,7 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -137,5 +138,19 @@ func TestUserFillUp_ParamCheck(t *testing.T) {
 	d := p.AsDict()
 	if d["enable_tips"] != true || d["tips"] != defaultUserFillUpTips || d["layout_recognize"] != "" {
 		t.Errorf("AsDict: %v", d)
+	}
+}
+
+func TestUserFillUpObjectValues(t *testing.T) {
+	field := func(kind string, v any) any {
+		return resolveFieldValue("spec", map[string]any{"type": kind, "value": v})
+	}
+	if m, ok := field("object", `{"id":9007199254740993}`).(map[string]any); !ok || m["id"] != json.Number("9007199254740993") {
+		t.Fatal(m)
+	}
+	for _, v := range []string{"", "text", "{}", "{}{}", "[]x"} {
+		if field("text", v) != v || (v != "{}" && field("object", v) != v) {
+			t.Fatal(v)
+		}
 	}
 }

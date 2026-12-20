@@ -165,6 +165,9 @@ func withNodeEvents(id, name string, body nodeBodyFn) nodeBodyFn {
 		} else if strings.EqualFold(name, "Message") {
 			data["outputs"] = map[string]any{"content": out["content"]}
 		}
+		if err == nil && strings.EqualFold(name, "LLM") && out["structured"] != nil {
+			data["outputs"] = map[string]any{"structured": out["structured"]}
+		}
 		emit("node_finished", data)
 		return out, err
 	}
