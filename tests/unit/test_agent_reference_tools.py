@@ -10,10 +10,11 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 from agent.canvas import Canvas
 from agent.component.agent_with_tools import Agent
-from agent.tools import deepl, pubmed, wikipedia
+from agent.tools import arxiv, deepl, github, pubmed, qweather, searxng, wencai, wikipedia
 from agent.tools.base import LLMToolPluginCallSession
 from core.utils.redis_conn import REDIS_CONN
 
@@ -215,3 +216,153 @@ def test_pubmed_rejects_provider_error_and_closes_handles(tool_canvas: Canvas, m
     node.invoke(query="study")
     assert search.closed and fetch.closed
     assert node.error() and node.output("json") == []
+
+
+def _json_response(data: Any, status: int = 200) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps(data).encode()
+    response._content_consumed = True
+    return response
+
+
+def test_arxiv_publishes_structured_results_and_preserves_first_citation(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    paper = SimpleNamespace(title="Paper", authors=[SimpleNamespace(name="Alice")], pdf_url="https://example.test/p", summary="Summary", entry_id="p")
+    client = Mock()
+    client.results.return_value = [paper]
+    monkeypatch.setattr(arxiv.arxiv, "Client", lambda: client)
+    params = arxiv.ArXivParam()
+    params.sort_by = "lastUpdatedDate"
+    params.top_n = 3
+    node = arxiv.ArXiv(tool_canvas, "ArXiv:test", params)
+    assert "Summary" in node.invoke(query="models")
+    search = client.results.call_args.args[0]
+    assert search.query == "models" and search.max_results == 3 and search.sort_by == arxiv.arxiv.SortCriterion.LastUpdatedDate
+    assert node.output("json") == [{"title": "Paper", "authors": ["Alice"], "pdf_url": "https://example.test/p", "summary": "Summary", "entry_id": "p"}]
+    # Repeated search after a session JSON round-trip must not replace the source.
+    tool_canvas.retrieval = json.loads(json.dumps(tool_canvas.retrieval))
+    paper.pdf_url = "https://example.test/other"
+    node.invoke(query="other")
+    refs = tool_canvas._build_message_end(node)["reference"]
+    assert len(refs["chunks"]) == len(refs["doc_aggs"]) == 1
+    assert next(iter(refs["chunks"].values()))["url"] == refs["doc_aggs"]["Paper"]["url"] == "https://example.test/p"
+    assert node.invoke(query=" ") == "" and node.output("json") == []
+    assert client.results.call_count == 2
+
+
+def test_github_literal_query_retries_and_clears_results(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = {"name": "Project", "description": "A library", "html_url": "https://example.test/g", "watchers": 42, "id": 2**60 + 7}
+    get = Mock(side_effect=[requests.Timeout(), _json_response({"items": [repo]}), _json_response({"message": "bad"}), _json_response({"message": "bad"})])
+    monkeypatch.setattr(requests, "get", get)
+    params = github.GitHubParam()
+    params.max_retries, params.delay_after_error, params.top_n = 1, 0, 1
+    node = github.GitHub(tool_canvas, "GitHub:test", params)
+    query = "C++ #id &per_page=100"
+    assert "stars:42" in node.invoke(query=query)
+    assert get.call_count == 2
+    assert get.call_args.kwargs["params"] == {"q": query, "sort": "stars", "order": "desc", "per_page": 1}
+    assert not get.call_args.kwargs["allow_redirects"] and node.output("json") == [repo]
+    assert "Invalid GitHub" in node.invoke(query=query)
+    assert node.error() and node.output("json") == [] and node.output("formalized_content") == ""
+    assert node.invoke(query="") == "" and not node.error()
+    params.top_n = 101
+    with pytest.raises(ValueError):
+        params.check()
+
+
+def test_searxng_uses_pinned_saved_url_and_raw_data(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = {"title": "Source", "content": "MultiRAG content ![img](data:image/png;base64,AAAA) remains", "url": "https://example.test/s", "score": 0.9}
+    params = searxng.SearXNGParam()
+    params.update({"top_n": "1", "searxng_url": "https://search.example.test/"})
+    params.check()
+    node = searxng.SearXNG(tool_canvas, "SearXNG:test", params)
+    get = Mock(side_effect=[_json_response({"results": [raw, raw]}), _json_response({}, 302)])
+    monkeypatch.setattr(requests, "get", get)
+    with monkeypatch.context() as patched:
+        resolve = Mock(return_value=("search.example.test", "8.8.8.8"))
+        patched.setattr(searxng, "assert_url_is_safe", resolve)
+        assert "MultiRAG content  remains" in node.invoke(query="query", searxng_url="https://other.invalid")
+        assert get.call_args.args[0] == "https://search.example.test/search"
+        resolve.assert_called_once_with("https://search.example.test")
+        assert get.call_args.kwargs["allow_redirects"] is False
+        assert node.output("json") == [raw]
+        assert 94 in tool_canvas.get_reference()["chunks"]
+        assert "Unexpected SearXNG" in node.invoke(query="other") and node.output("json") == []
+    params.searxng_url = "http://127.0.0.1"
+    assert "blocked" in node.invoke(query="blocked")
+    assert get.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "kind,period,endpoint,payload,expected",
+    [
+        ("weather", "now", "weather/now", {"now": {"temp": 10}}, "{'temp': 10}"),
+        ("weather", "3d", "weather/3d", {"daily": [{"temp": 1}, {"temp": 2}]}, "{'temp': 1}\n{'temp': 2}"),
+        ("indices", "now", "indices/1d", {"daily": [{"date": "day", "name": "UV", "category": "low", "text": "fine"}]}, "day\nUV: low, fine"),
+        ("airquality", "now", "air/now", {"now": {"aqi": 1}}, "{'aqi': 1}"),
+    ],
+)
+async def test_qweather_agent_tool_keeps_credentials_out_of_calls(
+    tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str, period: str, endpoint: str, payload: dict[str, Any], expected: str
+) -> None:
+    parent = object.__new__(Agent)
+    parent._canvas = tool_canvas
+    parent._id = "Agent:parent"
+    params = {"web_apikey": "test-credential", "user_type": "paid", "lang": "en", "type": kind, "time_period": period}
+    tool = parent._load_tool_obj({"component_name": "QWeather", "name": "weather", "params": params})
+    meta = tool.get_meta()["function"]
+    assert meta["name"] == "qweather" and list(meta["parameters"]["properties"]) == ["query"]
+    assert tool.get_input_form()["query"]["name"] == "Location"
+    calls: list[dict[str, Any]] = []
+    session = LLMToolPluginCallSession({"qweather": tool}, partial(Mock()), emit=lambda event, data: calls.append(data))
+    get = Mock(side_effect=[requests.ConnectionError("https://test/?key=test-credential"), _json_response({"code": "200", "location": [{"id": "42"}]}), _json_response({"code": "200", **payload})])
+    monkeypatch.setattr(requests, "get", get)
+    query = {"query": "City &key=other + #"}
+    assert await session.tool_call_async("qweather", query) == "QWeather request failed"
+    assert calls[-1]["status"] == "failed" and calls[-1]["error_code"] == "weather_request_failed"
+    assert await session.tool_call_async("qweather", query) == expected
+    assert calls[-1]["status"] == "completed"
+    assert "test-credential" not in caplog.text + str(calls) + str(meta)
+    assert get.call_args_list[1].kwargs["params"] == {"key": "test-credential", "location": query["query"]}
+    req = get.call_args.kwargs
+    assert req["url"] == "https://api.qweather.com/v7/" + endpoint and req["allow_redirects"] is False
+    assert req["params"] == {"key": "test-credential", "location": "42", "lang": "en", **({"type": "0"} if kind == "indices" else {})}
+    assert tool.output("formalized_content") == expected
+    assert tool.invoke(query="") == "" and tool.output("formalized_content") == ""
+
+
+def test_qweather_validates_parameters_retries_and_cancels(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    params = qweather.QWeatherParam()
+    with pytest.raises(ValueError, match="API key"):
+        params.check()
+    params.web_apikey = "fixture"
+    params.max_retries, params.delay_after_error = 1, 0
+    tool = qweather.QWeather(tool_canvas, "QWeather:test", params)
+
+    def cancel(*args: Any, **kwargs: Any) -> requests.Response:
+        monkeypatch.setattr(tool_canvas, "is_canceled", lambda: True)
+        return _json_response({"code": "200", "location": [{"id": "42"}]})
+
+    get = Mock(side_effect=[requests.Timeout(), _json_response({"code": "404"}), _json_response({"code": "200", "location": [{"id": "42"}]}), _json_response({"code": "555"})])
+    monkeypatch.setattr(requests, "get", get)
+    assert tool.invoke(query="unknown") == "**Error** " + params.error_code["404"] and get.call_count == 2
+    assert tool.invoke(query="bad") == "**Error** QWeather API returned code 555."
+    get.side_effect = cancel
+    assert tool.invoke(query="late") is None and "canceled" in tool.error()
+    assert get.call_count == 5 and tool.output("formalized_content") == ""
+
+
+async def test_saved_wencai_does_not_report_a_successful_empty_search(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    get = Mock()
+    monkeypatch.setattr(requests, "get", get)
+    params = wencai.WenCaiParam()
+    params.query_type = "fund"
+    node = wencai.WenCai(tool_canvas, "WenCai:saved", params)
+    assert node.invoke(query="") == "" and not node.error()
+    assert node.invoke(query="funds") == node.error() == "WenCai is unavailable"
+    assert node.output("report") == ""
+    calls: list[dict[str, Any]] = []
+    session = LLMToolPluginCallSession({"iwencai": node}, partial(Mock()), emit=lambda event, data: calls.append(data))
+    assert await session.tool_call_async("iwencai", {"query": "stocks"}) == "WenCai is unavailable"
+    assert calls[-1]["status"] == "failed" and calls[-1]["error_code"] == "tool_unavailable"
+    get.assert_not_called()

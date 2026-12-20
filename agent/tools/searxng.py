@@ -13,7 +13,6 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import logging
 import os
 import time
 from abc import ABC
@@ -31,7 +30,7 @@ class SearXNGParam(ToolParamBase):
     Define the SearXNG component parameters.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.meta: ToolMeta = {
             "name": "searxng_search",
             "description": "SearXNG is a privacy-focused metasearch engine that aggregates results from multiple search engines without tracking users. It provides comprehensive web search capabilities.",
@@ -54,14 +53,11 @@ class SearXNGParam(ToolParamBase):
         self.top_n = 10
         self.searxng_url = ""
 
-    def check(self):
+    def check(self) -> None:
         # Keep validation lenient so opening try-run panel won't fail without URL.
         # Coerce top_n to int if it comes as string from UI.
-        try:
-            if isinstance(self.top_n, str):
-                self.top_n = int(self.top_n.strip())
-        except Exception:
-            pass
+        if isinstance(self.top_n, str):
+            self.top_n = int(self.top_n.strip())
         self.check_positive_integer(self.top_n, "Top N")
 
     def get_input_form(self) -> dict[str, dict]:
@@ -73,53 +69,50 @@ class SearXNG(ToolBase, ABC):
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 12)))
     def _invoke(self, **kwargs: Any) -> str | None:
+        self._param.outputs.pop("_ERROR", None)
+        self.set_output("formalized_content", "")
+        self.set_output("json", [])
         if self.check_if_canceled("SearXNG processing"):
             return
-
-        # Gracefully handle try-run without inputs
         query = kwargs.get("query")
-        if not query or not isinstance(query, str) or not query.strip():
-            self.set_output("formalized_content", "")
+        if not isinstance(query, str) or not query.strip():
             return ""
-
-        searxng_url = (getattr(self._param, "searxng_url", "") or kwargs.get("searxng_url") or "").strip()
-        # In try-run, if no URL configured, just return empty instead of raising
+        searxng_url = (self._param.searxng_url or kwargs.get("searxng_url") or "").strip().rstrip("/")
         if not searxng_url:
-            self.set_output("formalized_content", "")
             return ""
-
         try:
             hostname, ip = assert_url_is_safe(searxng_url)
         except ValueError as e:
             raise ValueError(f"SSRF guard blocked the configured SearXNG URL: {e}") from e
-
-        last_e = ""
-        for _ in range(self._param.max_retries + 1):
+        for attempt in range(self._param.max_retries + 1):
             if self.check_if_canceled("SearXNG processing"):
                 return
 
             try:
                 search_params = {"q": query, "format": "json", "categories": "general", "language": "auto", "safesearch": 1, "pageno": 1}
 
-                with pin_dns(hostname, ip):
-                    response = requests.get(
+                with (
+                    pin_dns(hostname, ip),
+                    requests.get(
                         f"{searxng_url}/search",
                         params=search_params,
                         timeout=10,
                         allow_redirects=False,
-                    )
-                response.raise_for_status()
+                    ) as response,
+                ):
+                    response.raise_for_status()
+                    if response.status_code != 200:
+                        raise ValueError("Unexpected SearXNG response")
+                    data = response.json()
 
                 if self.check_if_canceled("SearXNG processing"):
                     return
-
-                data = response.json()
 
                 if not data or not isinstance(data, dict):
                     raise ValueError("Invalid response from SearXNG")
 
                 results = data.get("results", [])
-                if not isinstance(results, list):
+                if not isinstance(results, list) or not all(isinstance(item, dict) for item in results):
                     raise ValueError("Invalid results format from SearXNG")
 
                 results = results[: self._param.top_n]
@@ -132,26 +125,14 @@ class SearXNG(ToolBase, ABC):
                 self.set_output("json", results)
                 return self.output("formalized_content")
 
-            except requests.RequestException as e:
+            except Exception:
                 if self.check_if_canceled("SearXNG processing"):
                     return
-
-                last_e = e
-                logging.exception(f"SearXNG network error: {e}")
-                time.sleep(self._param.delay_after_error)
-            except Exception as e:
-                if self.check_if_canceled("SearXNG processing"):
-                    return
-
-                last_e = e
-                logging.exception(f"SearXNG error: {e}")
+                if attempt == self._param.max_retries:
+                    raise
                 time.sleep(self._param.delay_after_error)
 
-        if last_e:
-            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
-            raise last_e
-
-        raise AssertionError(self.output())
+        raise RuntimeError("Search retries exhausted")
 
     def thoughts(self) -> str:
         return """

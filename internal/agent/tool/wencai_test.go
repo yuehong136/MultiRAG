@@ -38,14 +38,6 @@ func TestWencai_StubsUnsupported(t *testing.T) {
 			name: "minimal args",
 			args: `{"query":"高股息低估值"}`,
 		},
-		{
-			name: "missing query",
-			args: `{"page":1}`,
-		},
-		{
-			name: "empty payload",
-			args: `{}`,
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,26 +72,32 @@ func TestWencai_RejectsMalformedJSON(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for malformed JSON, got nil")
 	}
-	if !strings.Contains(err.Error(), "同花顺") {
-		t.Errorf("err = %q, want to mention 同花顺", err.Error())
+	if !strings.Contains(err.Error(), "parse arguments") {
+		t.Errorf("err = %q, want malformed arguments error", err.Error())
 	}
 }
 
 func TestWencai_Info(t *testing.T) {
-	t.Parallel()
-
-	tool := NewWencaiTool()
-	info, err := tool.Info(context.Background())
-	if err != nil {
-		t.Fatalf("Info: %v", err)
+	node, err := NewWencaiNodeTool(nil)
+	if err != nil || node.defaults.TopN != 10 || node.defaults.QueryType != "stock" {
+		t.Fatalf("defaults: %v %v", node, err)
 	}
-	if info.Name != "wencai" {
-		t.Errorf("Name = %q, want wencai", info.Name)
+	info, err := node.Info(t.Context())
+	if err != nil || info.Name != "iwencai" {
+		t.Fatalf("metadata: %v %v", info, err)
 	}
-	if !strings.Contains(info.Desc, "Wencai") {
-		t.Errorf("Desc = %q, want to mention Wencai", info.Desc)
+	params, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil || params.Properties.Len() != 1 || len(params.Required) != 1 || params.Required[0] != "query" {
+		t.Fatalf("parameters: %v %v", params, err)
 	}
-	if !strings.Contains(info.Desc, "STUB") && !strings.Contains(info.Desc, "Python") {
-		t.Errorf("Desc = %q, want to flag stub status", info.Desc)
+	for _, args := range []string{`{}`, `{"query":"  "}`} {
+		if result, err := node.InvokableRun(t.Context(), args); err != nil || result != `{"report":""}` {
+			t.Fatalf("empty query %v %v", result, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err = node.InvokableRun(ctx, `{}`); err != context.Canceled {
+		t.Fatal(err)
 	}
 }

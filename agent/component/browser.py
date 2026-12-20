@@ -91,7 +91,7 @@ class Browser(ComponentBase):
     def get_input_form(self) -> dict[str, dict[str, Any]]:
         # Keep template references available alongside the direct debug overrides.
         fields: dict[str, dict[str, Any]] = {key: {"type": "line", "name": value.get("name", key)} for key, value in self.get_input_elements().items()}
-        fields["prompts"] = {"type": "text", "name": "Prompts", "optional": True}
+        fields["prompts"] = {"type": "paragraph", "name": "Prompts", "optional": True}
         fields["upload_sources"] = {"type": "line", "name": "Upload sources", "optional": True}
         return fields
 
@@ -252,8 +252,11 @@ class Browser(ComponentBase):
                 return get_model_config_by_type_and_name(session, tenant, kind, self._param.llm_id)
 
             cfg = await db.run_sync(resolve)
-        model = cfg.get("llm_name") or cfg.get("model_name") or cfg.get("model")
-        base_url = cfg.get("api_base") or cfg.get("base_url") or FACTORY_DEFAULT_BASE_URL.get(cfg.get("llm_factory"), "")
+        model = (cfg.get("llm_name") or cfg.get("model_name") or cfg.get("model") or "").strip()
+        factory = (cfg.get("llm_factory") or "").strip().casefold()
+        base_url = (cfg.get("api_base") or "").strip() or (cfg.get("base_url") or "").strip()
+        if not base_url:
+            base_url = next((url for name, url in FACTORY_DEFAULT_BASE_URL.items() if name.casefold() == factory), "")
         key = cfg.get("api_key")
         if not model or not key or not base_url:
             raise ValueError("Browser requires tenant model credentials and an OpenAI-compatible endpoint")
@@ -263,7 +266,7 @@ class Browser(ComponentBase):
             base_url=base_url,
             temperature=self._param.temperature,
             max_retries=self._param.max_retries,
-            protocol="responses" if cfg.get("llm_factory") == SupportedLiteLLMProvider.OpenAI else "chat_completions",
+            protocol="responses" if factory == SupportedLiteLLMProvider.OpenAI.casefold() else "chat_completions",
         )
 
     def _resolve_persistent_profile_dir(self) -> Path:

@@ -13,16 +13,13 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import logging
 import os
-import time
 from abc import ABC
+from typing import Any
 
-import pandas as pd
-
-# import pywencai
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
 from common.connection_utils import timeout
+from common.exceptions import ToolError
 
 
 class WenCaiParam(ToolParamBase):
@@ -30,21 +27,17 @@ class WenCaiParam(ToolParamBase):
     Define the WenCai component parameters.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.meta: ToolMeta = {
             "name": "iwencai",
-            "description": """
-iwencai search: search platform is committed to providing hundreds of millions of investors with the most timely, accurate and comprehensive information, covering news, announcements, research reports, blogs, forums, Weibo, characters, etc.
-robo-advisor intelligent stock selection platform: through AI technology, is committed to providing investors with intelligent stock selection, quantitative investment, main force tracking, value investment, technical analysis and other types of stock selection technologies.
-fund selection platform: through AI technology, is committed to providing excellent fund, value investment, quantitative analysis and other fund selection technologies for foundation citizens.
-""",
+            "description": "WenCai stock screening is unavailable.",
             "parameters": {"query": {"type": "string", "description": "The question/conditions to select stocks.", "default": "{sys.query}", "required": True}},
         }
         super().__init__()
         self.top_n = 10
         self.query_type = "stock"
 
-    def check(self):
+    def check(self) -> None:
         self.check_positive_integer(self.top_n, "Top N")
         self.check_valid_value(self.query_type, "Query type", ["stock", "zhishu", "fund", "hkstock", "usstock", "threeboard", "conbond", "insurance", "futures", "lccp", "foreign_exchange"])
 
@@ -56,62 +49,15 @@ class WenCai(ToolBase, ABC):
     component_name = "WenCai"
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 12)))
-    def _invoke(self, **kwargs):
+    def _invoke(self, **kwargs: Any) -> str | None:
+        self._param.outputs.pop("_ERROR", None)
+        self.set_output("report", "")
         if self.check_if_canceled("WenCai processing"):
             return
-
-        if not kwargs.get("query"):
-            self.set_output("report", "")
+        if not str(kwargs.get("query") or "").strip():
             return ""
-
-        last_e = ""
-        for _ in range(self._param.max_retries + 1):
-            if self.check_if_canceled("WenCai processing"):
-                return
-
-            try:
-                wencai_res = []
-                # res = pywencai.get(query=kwargs["query"], query_type=self._param.query_type, perpage=self._param.top_n)
-                res = []
-                if self.check_if_canceled("WenCai processing"):
-                    return
-
-                if isinstance(res, pd.DataFrame):
-                    wencai_res.append(res.to_markdown())
-                elif isinstance(res, dict):
-                    for item in res.items():
-                        if self.check_if_canceled("WenCai processing"):
-                            return
-
-                        if isinstance(item[1], list):
-                            wencai_res.append(item[0] + "\n" + pd.DataFrame(item[1]).to_markdown())
-                        elif isinstance(item[1], str):
-                            wencai_res.append(item[0] + "\n" + item[1])
-                        elif isinstance(item[1], dict):
-                            if "meta" in item[1].keys():
-                                continue
-                            wencai_res.append(pd.DataFrame.from_dict(item[1], orient="index").to_markdown())
-                        elif isinstance(item[1], pd.DataFrame):
-                            if "image_url" in item[1].columns:
-                                continue
-                            wencai_res.append(item[1].to_markdown())
-                        else:
-                            wencai_res.append(item[0] + "\n" + str(item[1]))
-                self.set_output("report", "\n\n".join(wencai_res))
-                return self.output("report")
-            except Exception as e:
-                if self.check_if_canceled("WenCai processing"):
-                    return
-
-                last_e = e
-                logging.exception(f"WenCai error: {e}")
-                time.sleep(self._param.delay_after_error)
-
-        if last_e:
-            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
-            raise last_e
-
-        raise AssertionError(self.output())
+        # Existing workflows can still be opened, but no data provider is configured.
+        raise ToolError("WenCai is unavailable", code="tool_unavailable")
 
     def thoughts(self) -> str:
-        return "Pulling live financial data for `{}`.".format(self.get_input().get("query", "-_-!"))
+        return "WenCai is unavailable."

@@ -144,7 +144,7 @@ func TestDocsGenerator_RealBytesNoFakeDownload(t *testing.T) {
 	}
 }
 
-func TestInvoke_SavedConfigurationAndExplicitOverrides(t *testing.T) {
+func TestInvoke_ImmutableSavedConfiguration(t *testing.T) {
 	headers := map[string]any{"X-Saved": "original"}
 	node, err := NewInvokeComponent(map[string]any{"method": "POST", "url": "https://public.example/saved", "body": "saved body", "headers": headers})
 	if err != nil {
@@ -154,11 +154,7 @@ func TestInvoke_SavedConfigurationAndExplicitOverrides(t *testing.T) {
 	calls := 0
 	ctx := context.WithValue(context.Background(), httpExecutorKey{}, httpExecutor(func(_ context.Context, method, target, body, contentType string, headers map[string]string) (*http.Response, error) {
 		calls++
-		if calls == 2 {
-			if method != "GET" || target != "https://public.example/override" || body != "" || headers["X-Saved"] != "override" {
-				t.Fatalf("override ignored: %s %s %q %v", method, target, body, headers)
-			}
-		} else if method != "POST" || target != "https://public.example/saved" || body != "saved body" || headers["X-Saved"] != "original" || contentType != "application/json" {
+		if method != "POST" || target != "https://public.example/saved" || body != "saved body" || headers["X-Saved"] != "original" || contentType != "application/json" {
 			t.Fatalf("saved configuration ignored: %s %s %q %v", method, target, body, headers)
 		}
 		return response(200, "ok"), nil

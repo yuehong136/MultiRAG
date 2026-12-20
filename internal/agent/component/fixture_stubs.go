@@ -65,4 +65,6 @@ func init() {
 	Register(componentNameGenerate, NewGenerateComponent)
 	Register("Wikipedia", newWikipediaComponent)
 	Register("PubMed", newPubMedComponent)
+	Register("ArXiv", newArxivComponent)
+	Register("GitHub", newGitHubComponent)
 }

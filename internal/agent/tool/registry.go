@@ -40,7 +40,7 @@ var unavailableTools = map[string]string{
 
 var registry = map[string]Factory{
 	"akshare":               buildAkShareTool,
-	"arxiv":                 noConfig("arxiv", func() einotool.BaseTool { return NewArxivTool() }),
+	"arxiv":                 buildArxivTool,
 	"bgpt":                  buildBGPTTool,
 	"code_exec":             noConfig("code_exec", func() einotool.BaseTool { return NewCodeExecTool() }),
 	"crawler":               noConfig("crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
@@ -49,7 +49,7 @@ var registry = map[string]Factory{
 	"email":                 noConfig("email", func() einotool.BaseTool { return NewEmailTool() }),
 	"execute_sql":           buildExeSQLTool,
 	"exesql":                buildExeSQLTool,
-	"github":                noConfig("github", func() einotool.BaseTool { return NewGitHubTool() }),
+	"github":                buildGitHubTool,
 	"google":                buildGoogleTool,
 	"google_scholar":        buildGoogleScholarTool,
 	"google_scholar_search": buildGoogleScholarTool,
@@ -60,7 +60,7 @@ var registry = map[string]Factory{
 	"retrieval":             noConfig("retrieval", func() einotool.BaseTool { return NewRetrievalTool() }),
 	"search_my_dataset":     noConfig("search_my_dataset", func() einotool.BaseTool { return NewRetrievalTool() }),
 	"search_my_dateset":     noConfig("search_my_dateset", func() einotool.BaseTool { return NewRetrievalTool() }),
-	"searxng":               noConfig("searxng", func() einotool.BaseTool { return NewSearXNGTool() }),
+	"searxng":               buildSearXNGTool,
 	"tavily":                tavilyFactory(false),
 	"tavily_extract":        tavilyFactory(true),
 	"tushare":               noConfig("tushare", func() einotool.BaseTool { return NewTushareTool() }),
@@ -430,4 +430,81 @@ func boolParam(params map[string]any, key string) (bool, bool) {
 	}
 	b, ok := v.(bool)
 	return b, ok
+}
+
+func buildArxivTool(params map[string]any) (einotool.BaseTool, error) {
+	topN := defaultArxivTopN
+	sortBy := defaultArxivSortBy
+	for key := range params {
+		switch key {
+		case "top_n", "sort_by":
+		default:
+			return nil, fmt.Errorf("agent tool: tool %q does not accept node-level param %s", "arxiv", key)
+		}
+	}
+	if _, ok := params["top_n"]; ok {
+		topN, _ = intParam(params, "top_n")
+	}
+	if topN <= 0 {
+		return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "arxiv")
+	}
+	if v, ok := stringParam(params, "sort_by"); ok {
+		sortBy = v
+	}
+	if !ArxivSortBySupported(sortBy) {
+		return nil, fmt.Errorf("agent tool: tool %q has unsupported sort_by %q", "arxiv", sortBy)
+	}
+	return NewArxivToolWithParams(nil, topN, sortBy), nil
+}
+
+func buildGitHubTool(params map[string]any) (einotool.BaseTool, error) {
+	topN := defaultGitHubTopN
+	for key := range params {
+		if key != "top_n" {
+			return nil, fmt.Errorf("agent tool: tool %q only accepts node-level param top_n", "github")
+		}
+	}
+	if raw, exists := params["top_n"]; exists {
+		value, ok := intParam(params, "top_n")
+		if !ok {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "github")
+		}
+		if decimal, ok := raw.(float64); ok && math.Trunc(decimal) != decimal {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "github")
+		}
+		topN = value
+	}
+	if topN <= 0 {
+		return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "github")
+	}
+	if topN > maxGitHubTopN {
+		return nil, fmt.Errorf("agent tool: tool %q requires node-level param top_n to be at most %d", "github", maxGitHubTopN)
+	}
+	return NewGitHubToolWithDefaults(nil, githubParams{TopN: topN}), nil
+}
+
+func buildSearXNGTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := defaultSearXNGParams()
+	for key := range params {
+		switch key {
+		case "top_n", "searxng_url":
+		default:
+			return nil, fmt.Errorf("agent tool: tool %q does not accept node-level param %s", "searxng", key)
+		}
+	}
+	if value, ok := params["top_n"]; ok {
+		topN, valid := parseSearXNGTopN(value)
+		if !valid || topN <= 0 {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "searxng")
+		}
+		defaults.TopN = topN
+	}
+	if value, ok := params["searxng_url"]; ok {
+		searxngURL, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param searxng_url", "searxng")
+		}
+		defaults.SearXNGURL = searxngURL
+	}
+	return newSearXNGToolWithDefaults(nil, defaults), nil
 }

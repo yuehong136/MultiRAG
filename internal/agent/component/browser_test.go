@@ -44,6 +44,9 @@ func TestBrowser_RegisteredExtraction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if node.(interface{ GetInputForm() map[string]any }).GetInputForm()["prompts"].(map[string]any)["type"] != "paragraph" {
+		t.Fatal("Browser should accept multiline instructions")
+	}
 	ctx := context.WithValue(browserTestContext(t), httpExecutorKey{}, httpExecutor(func(context.Context, string, string, string, string, map[string]string) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("fixed page"))}, nil
 	}))
