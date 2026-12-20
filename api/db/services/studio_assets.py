@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import shutil
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,12 +22,34 @@ from api.media import studio_storage as storage
 from api.media.artwork_pixels import PixelError, render
 from api.media.studio_board import paint
 from api.media.studio_codec import MAX_UPLOAD, Prepared, prepare, sha
-from api.media.studio_protocol import Cut, Freeze, ImportSource, StudioError
+from api.media.studio_protocol import Cut, Freeze, ImportSource, StudioError, Windward
 from api.media.video_jobs import video_content
 from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
 from common.video_protocol import VideoError
 
 _capacity = LoopLocalSemaphore(2)
+_STILLS = tuple(Path(__file__).resolve().parents[2] / "media" / "windward" / f"windward-{i}.jpg" for i in (1, 2, 3))
+
+
+def windward_available() -> bool:
+    return all(path.is_file() for path in _STILLS)
+
+
+async def practice(db: AsyncSession, actor: Actor, pid: str, key: str, body: Windward) -> Json:
+    """A project owns its own copy. No client paths or download/upload round trip."""
+    await actor.project(db, pid)
+    fp = digest(["windward-v1", body.index, body.name])
+    if prev := await _prior(db, actor, pid, key, fp):
+        return asset_view(prev)
+    await db.commit()
+    async with _capacity:
+        with TemporaryDirectory(prefix="studio-demo-") as directory:
+            dest = Path(directory) / "original"
+            try:
+                await finish_owned_work(asyncio.to_thread(shutil.copyfile, _STILLS[body.index], dest))
+            except OSError:
+                raise StudioError("source_missing", 404) from None
+            return await _publish(db, actor, pid, key, fp, dest, body.name, {"kind": "sample", "index": body.index})
 
 
 def _space(actor: Actor) -> str:

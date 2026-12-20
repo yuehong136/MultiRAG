@@ -53,7 +53,9 @@ def test_media_is_private(image_http_api: dict[str, Any], monkeypatch: pytest.Mo
     assert s.data("GET", ROOT, actor="other")["items"] == []
     pixels = s.request("GET", path + "/assets/" + proof["id"] + "/content/original")
     with Image.open(BytesIO(pixels.content)) as result:
-        assert result.size == (1280, 720) and result.getpixel((1, 1))[:3] == (255, 0, 0) and result.getpixel((500, 10))[:3] == (33, 52, 86)
+        assert result.size == (1280, 720)
+        with result.convert("RGB") as rgb:
+            assert rgb.getpixel((1, 1)) == (255, 0, 0) and rgb.getpixel((500, 10)) == (33, 52, 86)
     uses = s.data("GET", path + "/assets/" + image["id"] + "/uses")
     assert len(uses["items"]) == 1 and uses["items"][0]["track"] == "board"
     with Session(s.env["engine"]) as db:
@@ -86,3 +88,27 @@ def test_gallery_copy(image_http_api: dict[str, Any], monkeypatch: pytest.Monkey
     old.request("DELETE", BATCH + "/" + item["id"])
     assert s.request("GET", path + "/assets/" + result["id"] + "/content/original").content == original
     assert len(old.calls) == 1
+
+
+def test_sample_copies_fixed_originals_only(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Workbench(image_http_api, monkeypatch)
+    assert s.data("GET", "/creative/capabilities")["windward"]
+    path = s.start()
+    endpoint = path + "/samples/windward"
+    headers = {"Idempotency-Key": key()}
+    body = {"name": "A sail", "index": 0}
+    s.request("POST", endpoint, 404, actor="other", json=body, headers=headers)
+    for bad in ({"index": -1}, {"index": 3}, {"index": False}, {"url": "/other.jpg"}):
+        s.request("POST", endpoint, 422, json={**body, **bad}, headers=headers)
+    item = s.data("POST", endpoint, 201, json=body, headers=headers)
+    assert s.data("POST", endpoint, 201, json=body, headers=headers) == item
+    s.request("POST", endpoint, 409, json={**body, "index": 2}, headers=headers)
+    for i in (1, 2):
+        s.data("POST", endpoint, 201, json={**body, "index": i}, headers={"Idempotency-Key": key()})
+    assets = s.data("GET", path)["assets"]
+    assert len({a["digest"] for a in assets}) == len(assets) == 3
+    assert item["origin"] == {"kind": "sample", "index": 0}
+    original = path + "/assets/" + item["id"] + "/content/original"
+    s.request("GET", original, 404, actor="other")
+    with Image.open(BytesIO(s.request("GET", original).content)) as source:
+        assert source.format == "JPEG" and source.width >= 1280

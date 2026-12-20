@@ -22,7 +22,7 @@ from api.identity.principal import AuthenticationSource, Principal
 from api.media.artwork_pixels import fonts
 from api.media.studio_codec import MAX_UPLOAD
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
-from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Key, Plan, StudioError
+from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Key, Plan, StudioError, Windward
 from api.utils.api_utils import async_current_user
 
 
@@ -94,6 +94,7 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             "formats": SIZES,
             "planner": actor.allowed(True),
             "shoots": True,
+            "windward": await asyncio.to_thread(assets.windward_available),
             "media": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
             "fonts": [{"key": k, "family": v.family} for k, v in choices.items()],
         }
@@ -154,6 +155,11 @@ async def upload(project_id: Id, key: RequestKey, request: Request, owner: Owner
         if not isinstance(file, UploadFile):
             raise StudioError("invalid_media")
         return _ok(await assets.upload(db, owner, project_id, key, file, replace))
+
+
+@router.post("/projects/{project_id}/samples/windward", status_code=201)
+async def practice(project_id: Id, key: RequestKey, body: Windward, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await assets.practice(db, owner, project_id, key, body))
 
 
 @router.post("/projects/{project_id}/copies", status_code=201)

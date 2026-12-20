@@ -168,6 +168,11 @@ class Freeze(Strict):
     name: Name
 
 
+class Windward(Strict):
+    index: int = Field(ge=0, le=2)
+    name: Name
+
+
 class ImportSource(Strict):
     kind: Literal["gallery", "video", "artwork"]
     source_id: Id
