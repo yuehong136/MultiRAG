@@ -88,8 +88,12 @@ class Browser(ComponentBase):
     def get_input_elements(self) -> dict[str, dict[str, Any]]:
         return self.get_input_elements_from_text(self._param.prompts + "\n" + json.dumps(self._param.upload_sources, ensure_ascii=False))
 
-    def get_input_form(self) -> dict[str, dict[str, str]]:
-        return {key: {"type": "line", "name": value.get("name", key)} for key, value in self.get_input_elements().items()}
+    def get_input_form(self) -> dict[str, dict[str, Any]]:
+        # Keep template references available alongside the direct debug overrides.
+        fields: dict[str, dict[str, Any]] = {key: {"type": "line", "name": value.get("name", key)} for key, value in self.get_input_elements().items()}
+        fields["prompts"] = {"type": "text", "name": "Prompts", "optional": True}
+        fields["upload_sources"] = {"type": "line", "name": "Upload sources", "optional": True}
+        return fields
 
     def _resolve_text(self, value: str, inputs: dict[str, Any] | None = None) -> str:
         supplied = inputs or {}
@@ -405,6 +409,10 @@ class Browser(ComponentBase):
         self._param.outputs.pop("_ERROR", None)
         for key, meta in self.get_input_elements().items():
             self.set_input_value(key, kwargs.get(key, meta.get("value")))
+        for field in ("prompts", "upload_sources"):
+            value = kwargs.get(field)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                kwargs.pop(field, None)
         prompt = self._resolve_text(kwargs.get("prompts", self._param.prompts), kwargs)
         self.set_input_value("prompts", prompt)
         async with asyncio.timeout(int(os.getenv("COMPONENT_EXEC_TIMEOUT", "1200"))):

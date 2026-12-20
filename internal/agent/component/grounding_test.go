@@ -123,17 +123,28 @@ func TestAgent_ToolCallSummaryAndQuestionRewrite(t *testing.T) {
 	}
 }
 
-func TestAgent_MetaFormIsIndependent(t *testing.T) {
-	node := NewAgentComponent(AgentParam{Meta: AgentMeta{
-		Name: "questioner", Parameters: map[string]AgentMetaParam{"question": {Type: "string", Required: true}},
-	}})
-	form := node.GetInputForm()["self"].(AgentMeta)
-	if form.Name != "questioner" || !form.Parameters["question"].Required {
+func TestAgent_GetInputForm_UsesPromptReferences(t *testing.T) {
+	node := NewAgentComponent(AgentParam{
+		SystemPrompt: "Use {sys.query}, {{sys.user_id}}, {sys.tenant_id}",
+		UserPrompt:   "{{sys.query}} {previous@result}",
+		Meta:         AgentMeta{Name: "questioner", Parameters: map[string]AgentMetaParam{"question": {Type: "string", Required: true}}},
+	})
+	form := node.GetInputForm()
+	if len(form) != 3 {
 		t.Fatal(form)
 	}
-	delete(form.Parameters, "question")
-	if _, ok := node.GetInputForm()["self"].(AgentMeta).Parameters["question"]; !ok {
-		t.Fatal("form mutates constructor metadata")
+	for _, key := range []string{"sys.query", "sys.user_id", "previous@result"} {
+		field, ok := form[key].(map[string]any)
+		if !ok || field["type"] != "line" || field["name"] != key || field["optional"] != false {
+			t.Fatal(form)
+		}
+	}
+	delete(form, "sys.query")
+	if len(node.GetInputForm()) != 3 || !node.param.Meta.Parameters["question"].Required || node.param.Meta.Name != "questioner" {
+		t.Fatal("debug fields changed the agent metadata")
+	}
+	if fields := NewAgentComponent(AgentParam{Meta: node.param.Meta}).GetInputForm(); len(fields) != 0 {
+		t.Fatal(fields)
 	}
 	node.Reset()
 }

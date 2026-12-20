@@ -24,6 +24,7 @@ import (
 
 	"gorm.io/gorm"
 	"multirag/internal/agent/canvas"
+	"multirag/internal/agent/component"
 	"multirag/internal/agent/dsl"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
@@ -99,6 +100,11 @@ func componentDebugState(componentID, userID string, inputs map[string]any) *can
 	state := canvas.NewCanvasState("debug-"+componentID, "debug-task")
 	for key, value := range inputs {
 		if field, ok := strings.CutPrefix(key, "sys."); ok {
+			if field == "tenant_id" || field == "user_id" {
+				// Also protect components reading inputs directly.
+				inputs[key] = userID
+				continue
+			}
 			state.SetSys(field, value)
 		} else if field, ok := strings.CutPrefix(key, "env."); ok {
 			state.SetEnv(field, value)
@@ -190,6 +196,7 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 
 	state := componentDebugState(componentID, user.ID, inputs)
 	invokeCtx := runtime.WithState(c.Request.Context(), state)
+	invokeCtx = component.WithAttachmentOwner(invokeCtx, user.ID)
 	if h.agentService != nil {
 		invokeCtx = h.agentService.WithAgentModels(invokeCtx, user.ID)
 	}

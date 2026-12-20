@@ -361,6 +361,10 @@ func (c *exesqlComponent) Inputs() map[string]string {
 	}
 }
 
+func (c *exesqlComponent) GetInputForm() map[string]any {
+	return map[string]any{"sql": map[string]any{"name": "SQL", "type": "line"}}
+}
+
 func (c *exesqlComponent) Outputs() map[string]string {
 	return map[string]string{
 		"columns": "Result-set column names.",
@@ -458,6 +462,84 @@ func toFloatParam(v any) float64 {
 	return 0
 }
 
+// yahooFinanceComponent exposes the quote tool as a workflow node.
+type yahooFinanceComponent struct {
+	inner     *agenttool.YahooFinanceTool
+	stockCode string
+}
+
+func newYahooFinanceComponent(params map[string]any) (Component, error) {
+	code, _ := params["stock_code"].(string)
+	return &yahooFinanceComponent{inner: agenttool.NewYahooFinanceTool(), stockCode: code}, nil
+}
+
+func (c *yahooFinanceComponent) Name() string { return "YahooFinance" }
+
+func (c *yahooFinanceComponent) Inputs() map[string]string {
+	return map[string]string{"stock_code": "Stock symbol to look up."}
+}
+
+func (c *yahooFinanceComponent) Outputs() map[string]string {
+	return map[string]string{"report": "Stock quote data (JSON)."}
+}
+
+func (c *yahooFinanceComponent) GetInputForm() map[string]any {
+	return map[string]any{"stock_code": map[string]any{"type": "line", "name": "Stock code/Company name"}}
+}
+
+func (c *yahooFinanceComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	value, provided := inputs["stock_code"]
+	if !provided {
+		// The stock-market template binds stock_code to the bare sys.query.
+		code := strings.TrimSpace(c.stockCode)
+		ref := strings.Trim(code, "{}")
+		if strings.HasPrefix(ref, "sys.") || strings.HasPrefix(ref, "env.") || strings.Contains(ref, "@") {
+			state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+			if err != nil || state == nil {
+				return nil, fmt.Errorf("YahooFinance: stock_code reference unavailable")
+			}
+			value, err = state.GetVar(ref)
+			if err != nil {
+				return nil, fmt.Errorf("YahooFinance: stock_code: %w", err)
+			}
+		} else {
+			value = code
+		}
+	}
+	code, _ := value.(string)
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return map[string]any{"_ERROR": "stock_code is required"}, nil
+	}
+	args, err := json.Marshal(map[string][]string{"symbols": {code}})
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.inner.InvokableRun(ctx, string(args))
+	if err != nil {
+		if out != "" {
+			return parseToolEnvelope(out)
+		}
+		return nil, fmt.Errorf("YahooFinance: %w", err)
+	}
+	result, err := parseToolEnvelope(out)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"report": result["results"]}, nil
+}
+
+func (c *yahooFinanceComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
+	result, err := c.Invoke(ctx, inputs)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan map[string]any, 1)
+	ch <- result
+	close(ch)
+	return ch, nil
+}
+
 // Compile-time interface checks.
 var (
 	_ Component = (*retrievalComponent)(nil)
@@ -477,6 +559,7 @@ func init() {
 	Register("search_my_dateset", newRetrievalComponent)
 	Register("TavilySearch", newTavilySearchComponent)
 	Register("ExeSQL", newExeSQLComponent)
+	Register("YahooFinance", newYahooFinanceComponent)
 }
 
 type codeExecComponent struct {

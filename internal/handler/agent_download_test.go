@@ -121,3 +121,70 @@ func TestAgentUploadURLControls(t *testing.T) {
 		t.Fatal(got, ok)
 	}
 }
+
+func (s *downloadStore) Put(bucket, key string, data []byte, _ ...string) error {
+	s.objects[bucket+"/"+key] = data
+	return nil
+}
+func (s *downloadStore) Remove(bucket, key string, _ ...string) error {
+	delete(s.objects, bucket+"/"+key)
+	return nil
+}
+
+func TestAgentGeneratedPreviewFromDebug(t *testing.T) {
+	store := &downloadStore{objects: map[string][]byte{}}
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	factory.SetStorage(store)
+	t.Cleanup(func() { factory.SetStorage(previous) })
+	cv := beginCanvas()
+	obj := cv.DSL["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)
+	obj["component_name"] = "DocsGenerator"
+	obj["params"] = map[string]any{"output_format": "markdown", "content": "report", "add_timestamp": false}
+	h := NewAgentHandler(nil)
+	h.loader = &fakeCanvasLoader{canvas: cv}
+	c, w := componentCtx(t, "POST", "/api/v1/agents/c1/components/begin/debug", `{"params":{"sys.user_id":{"value":"foreign"}}}`)
+	c.Params = gin.Params{{Key: "agent_id", Value: "c1"}, {Key: "component_id", Value: "begin"}}
+	h.DebugComponent(c)
+	var result struct {
+		Code int
+		Data struct {
+			ID      string `json:"doc_id"`
+			Preview string `json:"preview_url"`
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Code != 0 {
+		t.Fatal(w.Body.String(), err)
+	}
+	id := result.Data.ID
+	preview, err := url.Parse(result.Data.Preview)
+	if err != nil || len(id) != 32 || preview.Path != "/api/v1/agents/attachments/"+id+"/preview" || preview.Query().Get("ext") != "md" || !strings.Contains(string(store.objects["u-1/"+id]), "report") || len(store.objects) != 1 {
+		t.Fatal(w.Body.String(), err)
+	}
+	for _, tc := range []struct {
+		actor, query, mode string
+		download           bool
+		status             int
+	}{
+		{"u-1", preview.RawQuery, "inline", false, 200},
+		{"u-1", "disposition=inline&ext=.pdf", "inline", true, 200},
+		{"u-1", "ext=.pdf&filename=report.pdf", "attachment", true, 200},
+		{"u-1", "ext=svg&mime_type=image/png", "attachment", false, 200},
+		{"u-1", "ext=txt&mime_type=Text/HTML%3Bcharset=utf-8", "attachment", false, 200},
+		{"u-1", "ext=txt&filename=report.xml", "attachment", false, 200},
+		{"u-1", "mime_type=invalid", "attachment", false, 200},
+		{"other", preview.RawQuery, "", false, 404},
+	} {
+		c, w := componentCtx(t, "GET", preview.Path+"?"+tc.query, "")
+		c.Params = gin.Params{{Key: "attachment_id", Value: id}}
+		c.Set("user", &entity.User{ID: tc.actor})
+		if tc.download {
+			h.DownloadAttachment(c)
+		} else {
+			h.PreviewAttachment(c)
+		}
+		if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), tc.mode) || (w.Code == 200) != strings.Contains(w.Body.String(), "report") {
+			t.Fatalf("%+v %d %v", tc, w.Code, w.Header())
+		}
+	}
+}

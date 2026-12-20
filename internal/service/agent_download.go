@@ -110,7 +110,7 @@ func (s *FileService) DownloadAttachment(ctx context.Context, userID, id string)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	blob, err := reader.GetContext(ctx, userID, id)
-	if errors.Is(err, storage.ErrNotFound) || (err == nil && blob == nil) {
+	if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrBucketNotFound) || (err == nil && blob == nil) {
 		return nil, ErrAgentFileUnavailable
 	}
 	return blob, err

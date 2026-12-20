@@ -131,6 +131,11 @@ def _apply_model_family_policies(
         sanitized_gen_conf.pop("thinking", None)
         sanitized_gen_conf.pop("enable_thinking", None)
 
+    # Canvas mode strings can include future selectors. Only send controls
+    # supported by the driver, preserving native structured options.
+    mode = sanitized_gen_conf.get("thinking")
+    if isinstance(mode, str) and mode not in ("enabled", "disabled"):
+        sanitized_gen_conf.pop("thinking")
     thinking_type = _thinking_type()
     if "qwen3" in model_name_lower and provider != SupportedLiteLLMProvider.SILICONFLOW:
         _pop_thinking_controls()

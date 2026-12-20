@@ -140,7 +140,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		t.Fatal("loopback Redis required")
 	}
 	name := "multirag_after22_a_wire_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	j.Event("reserve-public-agent-database-before-create", map[string]any{"database": name, "schema": "public", "tables": []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_user_canvases", "t_ai_user_canvas_version"}, "sql_endpoint": net.JoinHostPort(pg.Host, fmt.Sprint(pg.Port)), "redis_endpoint": net.JoinHostPort(rc.Host, fmt.Sprint(rc.Port)), "redis_db": rc.DB})
+	j.Event("reserve-public-agent-database-before-create", map[string]any{"database": name, "schema": "public", "tables": []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_user_canvases", "t_ai_user_canvas_version", "t_ai_api4conversations"}, "sql_endpoint": net.JoinHostPort(pg.Host, fmt.Sprint(pg.Port)), "redis_endpoint": net.JoinHostPort(rc.Host, fmt.Sprint(rc.Port)), "redis_db": rc.DB})
 	dsn, err := dao.PostgresDSN(pg)
 	if err != nil {
 		t.Fatal("admin config invalid")
@@ -191,7 +191,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { read.Close() })
-	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}); err != nil {
+	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}, &entity.API4Conversation{}); err != nil {
 		t.Fatal(err)
 	}
 	before := dao.DB
@@ -356,6 +356,21 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	if json.Unmarshal(raw, &rejected) != nil || rejected.Code != common.CodeArgumentError {
 		t.Fatalf("imported session id: %s", raw)
 	}
+	t.Run("session keyword search", func(t *testing.T) {
+		for _, content := range []string{"中文😃 50%_off", `\u4E2D\u6587\ud83d\ude03 50aboff`} {
+			sid := common.GenerateUUID()
+			j.Event("reserve-agent-search-row", map[string]any{"session_id": sid, "agent_id": id})
+			if _, err := pool.ExecContext(t.Context(), `INSERT INTO t_ai_api4conversations(id,dialog_id,user_id,source,message,reference) VALUES ($1,$2,$3,'agent',jsonb_build_array($4::text),'[]')`, sid, id, owner, content); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for keyword, want := range map[string]int64{"中文": 2, "中文😃": 2, "50%_OFF": 1, "%": 1, "_": 1, "没有": 0} {
+			total, records, err := dao.NewChatSessionDAO().ListAgentSessions(t.Context(), dao.ListAgentSessionsParams{AgentID: id, UserID: owner, Page: 1, PageSize: 100, OrderBy: "id", Keywords: keyword})
+			if err != nil || int64(len(records)) != want || total != want {
+				t.Fatalf("keyword %q records=%d total=%d want=%d err=%v", keyword, len(records), total, want, err)
+			}
+		}
+	})
 	t.Run("OpenAI completion, native form and terminal state", func(t *testing.T) {
 		body := func(payload map[string]any) (int, []byte) {
 			t.Helper()
@@ -390,6 +405,34 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		status, raw = body(map[string]any{"session_id": "unknown", "query": "missing"})
 		if status != 404 || !bytes.Contains(raw, []byte("not_found_error")) {
 			t.Fatalf("unknown session %d %s", status, raw)
+		}
+		// A user-supplied session ID can only address that actor's SQL agent row.
+		for _, tc := range []struct {
+			user, source, history string
+			status                int
+		}{
+			{"other", "agent", "[]", 404}, {owner, "chat", "[]", 404}, {owner, "agent", "{}", 500}, {owner, "agent", "[]", 200},
+		} {
+			sid := common.GenerateUUID()
+			j.Event("reserve-agent-session-boundary", map[string]any{"session_id": sid, "agent_id": id})
+			if _, err := pool.ExecContext(t.Context(), `INSERT INTO t_ai_api4conversations(id,dialog_id,user_id,source,message,reference) VALUES ($1,$2,$3,$4,$5::jsonb,'[]')`, sid, id, tc.user, tc.source, tc.history); err != nil {
+				t.Fatal(err)
+			}
+			status, raw := body(map[string]any{"session_id": sid, "query": "question"})
+			if status != tc.status {
+				t.Fatalf("SQL session status %d want %d: %s", status, tc.status, raw)
+			}
+			var history, refs string
+			if err := read.QueryRowContext(t.Context(), `SELECT message::text,reference::text FROM t_ai_api4conversations WHERE id=$1`, sid).Scan(&history, &refs); err != nil {
+				t.Fatal(err)
+			}
+			if tc.status == 200 {
+				if !strings.Contains(history, "Echo question") || refs == "[]" {
+					t.Fatal(history, refs)
+				}
+			} else if history != tc.history || refs != "[]" {
+				t.Fatal("rejected turn changed SQL")
+			}
 		}
 		const draft = `{"components":{"wait":{"obj":{"component_name":"UserFillUp","params":{"inputs":{"approval":{"type":"text"}},"tips":"Approve {{sys.query}}"}},"downstream":["done"],"upstream":[]},"done":{"obj":{"component_name":"Message","params":{"text":"Accepted {{wait@approval}}"}},"downstream":[],"upstream":["wait"]}}}`
 		_, raw = request("PUT", "/agents/"+id, `{"dsl":`+draft+`}`)
@@ -564,7 +607,11 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		}
 		// The completion endpoint resumes the outstanding form through the actor's
 		// session pointer. Its message ID is stable within each SSE response.
-		sessionID := uuid.NewString()
+		sessionID := strings.ReplaceAll(uuid.NewString(), "-", "")
+		j.Event("reserve-agent-turn-before-insert", map[string]any{"session_id": sessionID, "agent_id": id})
+		if _, err := pool.ExecContext(t.Context(), `INSERT INTO t_ai_api4conversations(id,dialog_id,user_id,source,message,reference) VALUES ($1,$2,$3,'agent','[{"role":"assistant","content":"hello"}]','[]')`, sessionID, id, owner); err != nil {
+			t.Fatal(err)
+		}
 		scope, _ := json.Marshal([]string{owner, id, sessionID})
 		sessionKey := fmt.Sprintf("agent:chat:%x", sha256.Sum256(scope))
 		if n, err := redisRead.Exists(t.Context(), sessionKey).Result(); err != nil || n != 0 {
@@ -622,6 +669,12 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 				t.Fatalf("missing %s: %v", kind, result)
 			}
 		}
+		var messages, refs int
+		var userText, storedAnswer, messageID string
+		if err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message),jsonb_array_length(reference),message->1->>'content',message->2->>'content',message->2->>'id' FROM t_ai_api4conversations WHERE id=$1`, sessionID).Scan(&messages, &refs, &userText, &storedAnswer, &messageID); err != nil || messages != 3 || refs != 1 || userText != queryFor(secondChat) || storedAnswer != "form0 and form1" || messageID != result[0].MessageID {
+			t.Fatalf("committed turn mismatch %d %d %q %q %q %v", messages, refs, userText, storedAnswer, messageID, err)
+		}
+		j.Event("agent-session-readback", map[string]any{"messages": messages, "references": refs, "session_id": sessionID})
 		if got, err := redisRead.Get(t.Context(), sessionKey).Result(); err != nil || got != firstChat.RunID {
 			t.Fatal("independent session mapping", err)
 		}

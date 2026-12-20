@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -332,7 +333,11 @@ func TestGetComponentInputFormDynamicAgent(t *testing.T) {
 }
 
 func TestDebugComponentCallerAndVariables(t *testing.T) {
-	state := componentDebugState("agent", "caller", map[string]any{"sys.tenant_id": "foreign", "sys.user_id": "other", "sys.query": "hello", "prev@topic": "subject", "env.name": "alias"})
+	inputs := map[string]any{"sys.tenant_id": "foreign", "sys.user_id": "other", "sys.query": "hello", "prev@topic": "subject", "env.name": "alias"}
+	state := componentDebugState("agent", "caller", inputs)
+	if inputs["sys.user_id"] != "caller" || inputs["sys.tenant_id"] != "caller" {
+		t.Fatal(inputs)
+	}
 	for ref, want := range map[string]string{"sys.tenant_id": "caller", "sys.user_id": "caller", "sys.query": "hello", "prev@topic": "subject", "env.name": "alias"} {
 		if got, err := state.GetVar(ref); err != nil || got != want {
 			t.Fatalf("%s = %v, %v", ref, got, err)
@@ -350,5 +355,54 @@ func TestDebugComponentRejectsIngestionNode(t *testing.T) {
 	code, msg := errBody(t, w.Body.Bytes())
 	if code != 101 || !strings.Contains(msg, "ingestion pipeline") {
 		t.Fatalf("unexpected response: %d %s", code, msg)
+	}
+}
+
+func TestDebugComponent_SeedsSysInputsIntoCanvasState(t *testing.T) {
+	cv := beginCanvas()
+	obj := cv.DSL["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)
+	obj["component_name"] = "Message"
+	obj["params"] = map[string]any{"text": "{sys.query}/{sys.user_id}/{sys.tenant_id}"}
+	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+	c, w := componentCtx(t, "POST", "/api/v1/agents/c1/components/begin/debug", `{"params":{"sys.query":{"value":"question"},"sys.tenant_id":{"value":"foreign"},"sys.user_id":{"value":"spoof"}}}`)
+	c.Params = gin.Params{{Key: "agent_id", Value: "c1"}, {Key: "component_id", Value: "begin"}}
+	h.DebugComponent(c)
+	var env struct {
+		Code int
+		Data map[string]any
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env.Code != 0 || env.Data["content"] != "question/u-1/u-1" {
+		t.Fatalf("debug response %s err=%v", w.Body.String(), err)
+	}
+}
+
+func TestGetComponentInputFormToolNodes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+		fields map[string]map[string]string
+	}{
+		{"ExeSQL", map[string]any{"database": "db", "username": "demo", "host": "db.invalid", "port": float64(3306), "top_n": float64(50)}, map[string]map[string]string{"sql": {"type": "line", "name": "SQL"}}},
+		{"Browser", map[string]any{"llm_id": "model", "prompts": "{sys.query}"}, map[string]map[string]string{"prompts": {"type": "text", "name": "Prompts"}, "upload_sources": {"type": "line", "name": "Upload sources"}}},
+		{"YahooFinance", map[string]any{}, map[string]map[string]string{"stock_code": {"type": "line", "name": "Stock code/Company name"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cv := beginCanvas()
+			obj := cv.DSL["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)
+			delete(obj, "input_form")
+			obj["component_name"] = tc.name
+			obj["params"] = tc.params
+			h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+			c, w := componentCtx(t, "GET", "/api/v1/agents/c1/components/begin/input-form", "")
+			c.Params = gin.Params{{Key: "agent_id", Value: "c1"}, {Key: "component_id", Value: "begin"}}
+			h.GetComponentInputForm(c)
+			var env struct {
+				Code int
+				Data map[string]map[string]string
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || w.Code != 200 || env.Code != 0 || !reflect.DeepEqual(env.Data, tc.fields) {
+				t.Fatal(w.Body.String(), err)
+			}
+		})
 	}
 }

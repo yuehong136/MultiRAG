@@ -79,6 +79,8 @@ def pagination_rows(tmp_path_factory: pytest.TempPathFactory, postgres_service: 
             for index, row in enumerate(rows)
         ],
     }
+    by_model[API4Conversation][0]["message"].append("中文😃 50%_off")
+    by_model[API4Conversation][1]["message"].append(r"\u4E2D\u6587\ud83d\ude03 50aboff")
     for model, records in by_model.items():
         foreign = {**records[0], "id": peer["id"]}
         if model is UserCanvas:
@@ -266,3 +268,13 @@ def test_lists_preserve_tenant_and_parent_namespaces(pagination_rows: dict[str, 
         rows, total = fetch(missing, method, 1, "update_time", True)
         assert rows == [] and total in (None, 0)
     env["journal"].event("assertions", owner_scopes_preserved=True, both_session_parent_filters_preserved=True)
+
+
+def test_agent_session_search_matches_native_and_escaped_unicode(pagination_rows: dict[str, Any]) -> None:
+    env = pagination_rows
+    for keyword, expected in (("中文", 2), ("中文😃", 2), ("50%_OFF", 1), ("%", 1), ("_", 1), ("没有", 0)):
+        matches, total = fetch(env, "agent_sessions", 1, "id", False, keywords=keyword)
+        assert total == expected
+        assert [row["id"] for row in matches] == [row["id"] for row in env["rows"][:expected]]
+    matches, total = fetch(env, "agent_sessions", 1, "id", False, keywords="中文", user_id=env["owner"])
+    assert total == 1 and matches[0]["id"] == env["rows"][0]["id"]

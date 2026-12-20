@@ -316,6 +316,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	}
 	runCtx, cancel := context.WithTimeout(ctx, agentExecutionTimeout)
 	runCtx = tokenizer.WithRunUsage(runCtx)
+	runCtx = component.WithAttachmentOwner(runCtx, actorID)
 	runCtx = tokenizer.WithRunAttrs(runCtx, &tokenizer.RunAttrs{SessionID: record.SessionID, UserID: actorID})
 	// Runs are tracked against the resource owner. An interactive team run
 	// uses the caller's model credentials. A pinned session retains its
@@ -478,7 +479,8 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		record.InterruptIDs = result.InterruptIDs
 		event, data := result.Event, result.Data
 		persistCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
-		status, err := finalizeAgentExecution(persistCtx, client, runID, token, record)
+		ref := state.GetRetrievalReference()
+		status, err := finalizeAgentTurn(persistCtx, client, runID, token, record, req, messageID, result.Messages, ref)
 		if err != nil {
 			common.Warn("RunAgent finalize failed", zap.String("run", runID), zap.String("type", fmt.Sprintf("%T", err)))
 			event = "error"
@@ -489,7 +491,6 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		} else if status == "succeeded" {
 			prompt, completion, total, calls := tokenizer.GetRunUsage(runCtx).Snapshot()
 			data["usage"] = map[string]int{"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total, "calls": calls}
-			ref := state.GetRetrievalReference()
 			for _, message := range result.Messages {
 				if ref != nil {
 					message["reference"] = ref
@@ -590,7 +591,13 @@ func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID strin
 		return nil, common.CodeConnectionError, errors.New("Unable to read agent session.")
 	}
 	if previous == "" && chat.RequireExistingSession {
-		return nil, common.CodeNotFound, errors.New("Agent session not found.")
+		var count int64
+		if err := ownedAgentSession(dao.DB.WithContext(ctx), actorID, canvasID, sessionID).Count(&count).Error; err != nil {
+			return nil, common.CodeServerError, errors.New("Unable to read agent session.")
+		}
+		if count == 0 {
+			return nil, common.CodeNotFound, errors.New("Agent session not found.")
+		}
 	}
 	req := &AgentRunRequest{pinSnapshot: chat.Release != nil || chat.RequireExistingSession, sessionID: sessionID, previousRun: previous, Query: chat.Query, Inputs: chat.Inputs, uploads: chat.Files}
 	if previous != "" {

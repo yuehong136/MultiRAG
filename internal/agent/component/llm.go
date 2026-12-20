@@ -706,7 +706,10 @@ func prependHistory(current []schema.Message, history []map[string]any, window i
 // the e2e compile+invoke path doesn't do.
 func mergeLLMParam(base LLMParam, inputs map[string]any) LLMParam {
 	p := base
-	if v, ok := inputs["thinking"].(string); ok && (v == "enabled" || v == "disabled") {
+	if v, ok := inputs["thinking"].(string); ok && v != "" {
+		if v == "default" {
+			v = ""
+		}
 		p.Thinking = v
 	}
 	if v, ok := stringFrom(inputs, "model_id"); ok {

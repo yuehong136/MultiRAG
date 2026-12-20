@@ -203,7 +203,11 @@ func (b *BrowserComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	if err != nil || state == nil {
 		return nil, errors.New("Browser: missing canvas state")
 	}
-	prompt, err := resolveBrowserTemplate(b.param.Prompts, state)
+	template := b.param.Prompts
+	if override, ok := inputs["prompts"].(string); ok && strings.TrimSpace(override) != "" {
+		template = override
+	}
+	prompt, err := resolveBrowserTemplate(template, state)
 	if err != nil {
 		return nil, fmt.Errorf("Browser: template: %w", err)
 	}
@@ -228,6 +232,17 @@ func (b *BrowserComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	target := b.param.URL
 	if urlInput, ok := inputs["url"].(string); ok && urlInput != "" {
 		target = urlInput
+	}
+	// The Go extractor works with one inert page. A direct debug source
+	// follows the same destination checks, byte limit and redirect policy.
+	if raw, ok := inputs["upload_sources"]; ok && raw != nil {
+		source, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("Browser: upload_sources expects a single HTTP(S) text source")
+		}
+		if source = strings.TrimSpace(source); source != "" {
+			target = source
+		}
 	}
 	status := 0
 	if target != "" {
@@ -259,7 +274,7 @@ func (b *BrowserComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	if err = json.Unmarshal([]byte(contentJSON), &content); err != nil || content == nil {
 		return nil, errors.New("Browser: expected a string extraction")
 	}
-	return map[string]any{"content": *content, "downloaded_files": []map[string]any{}, "url": target, "status": status, "size": len(*content), "model_id": b.param.LLMID, "prompt": b.param.Prompts}, nil
+	return map[string]any{"content": *content, "downloaded_files": []map[string]any{}, "url": target, "status": status, "size": len(*content), "model_id": b.param.LLMID, "prompt": template}, nil
 }
 
 func (b *BrowserComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
@@ -273,8 +288,15 @@ func (b *BrowserComponent) Stream(ctx context.Context, inputs map[string]any) (<
 	return ch, nil
 }
 func (b *BrowserComponent) Inputs() map[string]string {
-	return map[string]string{"llm_id": "Tenant chat model selector (model_id alias).", "prompts": "Extraction instruction (prompt alias).", "url": "Optional HTTP(S) page.", "headless": "Headless browser (default true).", "timeout": "Time limit in seconds (default 30)."}
+	return map[string]string{"llm_id": "Tenant chat model selector (model_id alias).", "prompts": "Extraction instruction (prompt alias).", "upload_sources": "Single HTTP(S) text source.", "url": "Optional HTTP(S) page.", "headless": "Headless browser (default true).", "timeout": "Time limit in seconds (default 30)."}
 }
+func (b *BrowserComponent) GetInputForm() map[string]any {
+	return map[string]any{
+		"prompts":        map[string]any{"type": "text", "name": "Prompts"},
+		"upload_sources": map[string]any{"type": "line", "name": "Upload sources"},
+	}
+}
+
 func (b *BrowserComponent) Outputs() map[string]string {
 	return map[string]string{"content": "Extracted text.", "downloaded_files": "Empty list.", "url": "Requested page.", "status": "Page HTTP status.", "size": "Extracted text size in bytes.", "model_id": "Requested binding.", "prompt": "Configured instruction."}
 }

@@ -17,11 +17,15 @@
 package dao
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"multirag/internal/common"
 	"multirag/internal/entity"
@@ -173,6 +177,38 @@ func (d *ChatSessionDAO) ListAgentSessionNames(ctx context.Context, agentID, exp
 	return rows, err
 }
 
+// A legacy JSON string may contain escaped Unicode, including UTF-16
+// surrogate pairs. Casting it back from JSONB also escapes its backslashes.
+func agentSessionSearchTerms(keywords string) []string {
+	quote := func(value string) string {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(value)
+		raw := buf.String()
+		return raw[1 : len(raw)-2]
+	}
+	term := strings.ToLower(keywords)
+	quoted := quote(term)
+	var ascii strings.Builder
+	for _, r := range quoted {
+		if r < 127 {
+			ascii.WriteRune(r)
+			continue
+		}
+		for _, v := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&ascii, "\\u%04x", v)
+		}
+	}
+	terms := []string{term}
+	for _, v := range []string{quoted, ascii.String(), quote(ascii.String())} {
+		if !slices.Contains(terms, v) {
+			terms = append(terms, v)
+		}
+	}
+	return terms
+}
+
 func (d *ChatSessionDAO) ListAgentSessions(ctx context.Context, params ListAgentSessionsParams) (int64, []*AgentSession, error) {
 	if err := ValidateAgentSessionPagination(params.Page, params.PageSize); err != nil {
 		return 0, nil, err
@@ -188,7 +224,14 @@ func (d *ChatSessionDAO) ListAgentSessions(ctx context.Context, params ListAgent
 		query = query.Where("user_id = ?", params.UserID)
 	}
 	if params.Keywords != "" {
-		query = query.Where("LOWER(CAST(message AS TEXT)) LIKE ?", "%"+strings.ToLower(params.Keywords)+"%")
+		var conditions []string
+		var args []any
+		escape := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+		for _, term := range agentSessionSearchTerms(params.Keywords) {
+			conditions = append(conditions, "LOWER(CAST(message AS TEXT)) LIKE ? ESCAPE '!'")
+			args = append(args, "%"+escape.Replace(term)+"%")
+		}
+		query = query.Where("("+strings.Join(conditions, " OR ")+")", args...)
 	}
 	dateColumn := "create_date"
 	if strings.HasPrefix(params.OrderBy, "update_") {

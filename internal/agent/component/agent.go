@@ -14,7 +14,6 @@ package component
 import (
 	"context"
 	"fmt"
-	"maps"
 	"strings"
 
 	einotool "github.com/cloudwego/eino/components/tool"
@@ -164,17 +163,13 @@ func NewAgentComponent(p AgentParam) *AgentComponent {
 // Name returns the registered component name.
 func (c *AgentComponent) Name() string { return "Agent" }
 
-// GetInputForm returns the Agent schema and any forms provided by its tools.
+// GetInputForm derives debug fields from prompt variables. Agent metadata
+// describes the tool for a supervisor, not a field to send when debugging.
 func (c *AgentComponent) GetInputForm() map[string]any {
-	meta := c.param.Meta
-	meta.Parameters = maps.Clone(meta.Parameters)
 	form := map[string]any{}
-	if meta.Name != "" || len(meta.Parameters) != 0 {
-		form["self"] = meta
-	}
 	for _, prompt := range []string{c.param.SystemPrompt, c.param.UserPrompt} {
 		for _, ref := range runtime.ExtractRefs(prompt) {
-			if ref == "sys.tenant_id" || ref == "sys.user_id" {
+			if ref == "sys.tenant_id" {
 				continue
 			}
 			form[ref] = map[string]any{"name": ref, "type": "line", "optional": false}

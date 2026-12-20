@@ -17,6 +17,8 @@
 package utility
 
 import (
+	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -256,11 +258,11 @@ var FORCE_ATTACHMENT_CONTENT_TYPES = map[string]bool{
 
 // ShouldForceAttachment determines if the file should be forced as attachment
 func ShouldForceAttachment(ext string, contentType string) bool {
-	normalizedExt := strings.ToLower(strings.TrimPrefix(ext, "."))
+	normalizedExt := strings.Trim(strings.ToLower(strings.TrimSpace(ext)), ".")
 	if normalizedExt != "" && FORCE_ATTACHMENT_EXTENSIONS[normalizedExt] {
 		return true
 	}
-	normalizedType := strings.ToLower(contentType)
+	normalizedType := strings.ToLower(stripContentTypeParams(contentType))
 	return FORCE_ATTACHMENT_CONTENT_TYPES[normalizedType]
 }
 
@@ -279,4 +281,87 @@ func GetContentType(ext string, fileType string) string {
 		fallbackPrefix = "image"
 	}
 	return fallbackPrefix + "/" + normalizedExt
+}
+
+func stripContentTypeParams(ct string) string {
+	value, _, _ := strings.Cut(ct, ";")
+	return strings.TrimSpace(value)
+}
+
+// SanitizeContentDispositionFilename removes path components and control characters.
+func SanitizeContentDispositionFilename(filename string) string {
+	name := filepath.Base(strings.ReplaceAll(filename, "\\", "/"))
+	name = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return '_'
+		}
+		return r
+	}, name))
+	if name == "" || name == "." || name == ".." || name == "/" {
+		return "file"
+	}
+	return name
+}
+
+// ResolveAttachmentContentType accepts only known MIME hints. A safe hint
+// cannot override an active extension. Unknown types are downloaded as bytes.
+func ResolveAttachmentContentType(ext, mimeType string) (string, string) {
+	ext = strings.Trim(strings.ToLower(strings.TrimSpace(ext)), ".")
+	mimeType = strings.ToLower(stripContentTypeParams(mimeType))
+	if FORCE_ATTACHMENT_CONTENT_TYPES[mimeType] {
+		return mimeType, ext
+	}
+	if mimeType == "" || FORCE_ATTACHMENT_EXTENSIONS[ext] {
+		if ct := CONTENT_TYPE_MAP[ext]; ct != "" {
+			return ct, ext
+		}
+	} else {
+		if CONTENT_TYPE_MAP[ext] == mimeType {
+			return mimeType, ext
+		}
+		var selected string
+		for key, ct := range CONTENT_TYPE_MAP {
+			if ct == mimeType && (selected == "" || key < selected) {
+				selected = key
+			}
+		}
+		if selected != "" {
+			return mimeType, selected
+		}
+	}
+	return "application/octet-stream", ext
+}
+
+func SetPreviewFileResponseHeaders(h http.Header, contentType, ext, filename string) {
+	if ShouldForceAttachment(ext, contentType) || ShouldForceAttachment(GetFileExtension(filename), "") || strings.EqualFold(stripContentTypeParams(contentType), "application/octet-stream") || contentType == "" {
+		SetDownloadFileResponseHeaders(h, contentType, ext, filename)
+		return
+	}
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Type", contentType)
+	h.Set("Content-Disposition", "inline; filename*=UTF-8''"+strings.ReplaceAll(url.QueryEscape(filename), "+", "%20"))
+}
+
+func SetDownloadFileResponseHeaders(h http.Header, contentType, ext, filename string) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	h.Set("Content-Type", contentType)
+	h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+strings.ReplaceAll(url.QueryEscape(filename), "+", "%20"))
+}
+
+func AgentAttachmentPreviewPath(id, ext, mimeType string) string {
+	path := "/api/v1/agents/attachments/" + url.PathEscape(id) + "/preview"
+	params := url.Values{}
+	if ext != "" {
+		params.Set("ext", ext)
+	}
+	if mimeType != "" {
+		params.Set("mime_type", mimeType)
+	}
+	if len(params) > 0 {
+		path += "?" + params.Encode()
+	}
+	return path
 }
