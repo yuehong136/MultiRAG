@@ -369,6 +369,16 @@ def test_memory_description_retains_name_and_rename_ignores_other_tenants(memory
     with Session(env["engine"]) as db:
         assert MemoryService.update_memory(db, env["tenants"]["foreign"], team, {"name": "ignored"}) == 0
     assert request(env, "GET", f"/memories/{team}/config")["data"]["name"] == "team"
+    for permission in ("me", "team", "me", "team"):
+        result = request(env, "PUT", f"/memories/{team}", json={"name": " team ", "permissions": permission}, actor=0)
+        assert result["retcode"] == 0 and result["data"]["name"] == "team"
+        with Session(env["engine"]) as reader:
+            row = reader.get(Memory, team)
+            assert row.name == "team" and row.permissions == permission
+    with Session(env["engine"]) as db:
+        assert MemoryService.update_memory(db, env["owners"][0], team, {"name": " team ", "description": "same name"}) == 1
+    with Session(env["engine"]) as db:
+        assert db.get(Memory, team).name == "team"
     collision = request(env, "PUT", f"/memories/{team}", json={"name": "private"}, actor=0)
     assert collision["retcode"] == 0 and collision["data"]["name"] == "private(1)"
     assert request(env, "PUT", f"/memories/{team}", json={"name": "private(1)", "description": "edited"}, actor=0)["data"]["name"] == "private(1)"

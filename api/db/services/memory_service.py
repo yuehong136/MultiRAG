@@ -288,7 +288,7 @@ class MemoryService(CommonService):
             return False, str(e)
 
     @classmethod
-    def update_memory(cls, db: Session, tenant_id: str, memory_id: str, update_dict: dict) -> int:
+    def update_memory(cls, db: Session, tenant_id: str, memory_id: str, update_dict: dict[str, Any]) -> int:
         """
         更新Memory
 
@@ -311,7 +311,14 @@ class MemoryService(CommonService):
         if "memory_type" in update_dict and isinstance(update_dict["memory_type"], list):
             update_dict["memory_type"] = calculate_memory_type(update_dict["memory_type"])
 
-        # 处理名称重复
+        if "name" in update_dict:
+            current = db.scalar(select(cls.model.name).where(cls.model.id == memory_id, cls.model.tenant_id == tenant_id))
+            if current is None:
+                return 0
+            if current.strip() == update_dict["name"].strip():
+                update_dict = {k: v for k, v in update_dict.items() if k != "name"}
+                if not update_dict:
+                    return 1
         if "name" in update_dict:
 
             def name_exists(name: str, tenant_id: str) -> bool:
