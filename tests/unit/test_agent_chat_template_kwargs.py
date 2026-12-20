@@ -116,7 +116,7 @@ def bundle(model: Any) -> LLMBundle:
 @pytest.mark.parametrize("backend", ["base", "litellm"])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("value", [{}, {"enable_thinking": False, "limit": 0}])
-@pytest.mark.parametrize("mode", [None, "default", "enabled", "disabled"])
+@pytest.mark.parametrize("mode", [None, "default", "auto", "enabled", "disabled"])
 async def test_real_facade_encodes_template_options_at_sdk_boundary(monkeypatch: pytest.MonkeyPatch, backend: str, stream: bool, tools: bool, value: dict[str, Any], mode: str | None) -> None:
     param = llm.LLMParam()
     if mode is not None:
@@ -267,7 +267,7 @@ async def test_agent_resolves_current_query_without_reusing_a_supervisor_order(w
     assert model.prompts[-1][1][-1]["content"] == expected
 
 
-@pytest.mark.parametrize("mode", ["enabled", "disabled"])
+@pytest.mark.parametrize("mode", ["enabled", "disabled", "auto"])
 def test_agent_inherits_explicit_thinking_and_clears_on_default(mode: str) -> None:
     from agent.component.agent_with_tools import AgentParam
 

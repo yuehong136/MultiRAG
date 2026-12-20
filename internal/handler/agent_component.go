@@ -24,6 +24,7 @@ import (
 
 	"gorm.io/gorm"
 	"multirag/internal/agent/canvas"
+	"multirag/internal/agent/component"
 	"multirag/internal/agent/dsl"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
@@ -194,6 +195,7 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 
 	state := componentDebugState(componentID, user.ID, inputs)
 	invokeCtx := runtime.WithState(c.Request.Context(), state)
+	invokeCtx = component.WithAttachmentOwner(invokeCtx, user.ID)
 	if h.agentService != nil {
 		invokeCtx = h.agentService.WithAgentModels(invokeCtx, user.ID)
 	}

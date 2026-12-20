@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"errors"
-	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -40,27 +39,23 @@ func sendDocumentFile(c *gin.Context, file *service.DocumentFile, download, arti
 		documentFileError(c, service.ErrDocumentFileStorage)
 		return
 	}
-	disposition := "inline"
-	mediaType, _, err := mime.ParseMediaType(file.ContentType)
-	if err != nil {
-		mediaType = "application/octet-stream"
+	ext := utility.GetFileExtension(file.FileName)
+	if download {
+		utility.SetDownloadFileResponseHeaders(c.Writer.Header(), file.ContentType, ext, file.FileName)
+	} else {
+		utility.SetPreviewFileResponseHeaders(c.Writer.Header(), file.ContentType, ext, file.FileName)
 	}
-	if download || utility.ShouldForceAttachment(utility.GetFileExtension(file.FileName), mediaType) {
-		disposition = "attachment"
-	}
-	// QueryEscape is converted to RFC 5987 percent encoding (spaces are not '+').
-	encoded := strings.ReplaceAll(url.QueryEscape(file.FileName), "+", "%20")
-	fallback := strings.Map(func(r rune) rune {
-		if r < 32 || r >= 127 || strings.ContainsRune("\"\\/", r) {
-			return '_'
-		}
-		return r
-	}, file.FileName)
-	header := disposition + "; filename*=UTF-8''" + encoded
 	if artifact {
-		header = disposition + "; filename=" + strconv.Quote(fallback) + "; filename*=UTF-8''" + encoded
+		// The Web artifact client also reads the quoted ASCII fallback.
+		fallback := strings.Map(func(r rune) rune {
+			if r < 32 || r >= 127 || strings.ContainsRune("\"\\/", r) {
+				return '_'
+			}
+			return r
+		}, file.FileName)
+		value := c.Writer.Header().Get("Content-Disposition")
+		c.Header("Content-Disposition", strings.Replace(value, "; filename*=", "; filename="+strconv.Quote(fallback)+"; filename*=", 1))
 	}
-	c.Header("Content-Disposition", header)
 	c.Data(http.StatusOK, file.ContentType, file.Data)
 }
 func (h *DocumentHandler) binaryReader() documentFileReader {

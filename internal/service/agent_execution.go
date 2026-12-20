@@ -316,6 +316,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	}
 	runCtx, cancel := context.WithTimeout(ctx, agentExecutionTimeout)
 	runCtx = tokenizer.WithRunUsage(runCtx)
+	runCtx = component.WithAttachmentOwner(runCtx, actorID)
 	runCtx = tokenizer.WithRunAttrs(runCtx, &tokenizer.RunAttrs{SessionID: record.SessionID, UserID: actorID})
 	// Runs are tracked against the resource owner. An interactive team run
 	// uses the caller's model credentials. A pinned session retains its

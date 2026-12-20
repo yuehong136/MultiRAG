@@ -18,7 +18,6 @@ package handler
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -28,9 +27,32 @@ import (
 	"multirag/internal/utility"
 )
 
+type attachmentRequestMetadata struct {
+	ContentType string
+	Ext         string
+	Filename    string
+}
+
+func attachmentRequestMeta(c *gin.Context) attachmentRequestMetadata {
+	contentType, ext := utility.ResolveAttachmentContentType(c.Query("ext"), c.Query("mime_type"))
+	filename := strings.TrimSpace(c.Query("filename"))
+	if filename == "" {
+		filename = c.Param("attachment_id")
+	}
+	return attachmentRequestMetadata{ContentType: contentType, Ext: ext, Filename: utility.SanitizeContentDispositionFilename(filename)}
+}
+
 // DownloadAttachment reads generated documents. Runtime uploads use
 // DownloadAgentFile and must pass their separate descriptor checks.
 func (h *AgentHandler) DownloadAttachment(c *gin.Context) {
+	h.streamAgentAttachment(c, strings.EqualFold(strings.TrimSpace(c.Query("disposition")), "inline"))
+}
+
+func (h *AgentHandler) PreviewAttachment(c *gin.Context) {
+	h.streamAgentAttachment(c, true)
+}
+
+func (h *AgentHandler) streamAgentAttachment(c *gin.Context, inline bool) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
 	user, code, msg := GetUser(c)
@@ -48,11 +70,11 @@ func (h *AgentHandler) DownloadAttachment(c *gin.Context) {
 		jsonError(c, common.CodeServerError, "Unable to download attachment.")
 		return
 	}
-	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c.DefaultQuery("ext", "markdown"))), ".")
-	contentType := utility.CONTENT_TYPE_MAP[ext]
-	if contentType == "" {
-		contentType = "application/octet-stream"
+	meta := attachmentRequestMeta(c)
+	if inline {
+		utility.SetPreviewFileResponseHeaders(c.Writer.Header(), meta.ContentType, meta.Ext, meta.Filename)
+	} else {
+		utility.SetDownloadFileResponseHeaders(c.Writer.Header(), meta.ContentType, meta.Ext, meta.Filename)
 	}
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, id, id))
-	c.Data(http.StatusOK, contentType, blob)
+	c.Data(http.StatusOK, meta.ContentType, blob)
 }

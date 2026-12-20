@@ -197,3 +197,22 @@ func TestLLM_Registered(t *testing.T) {
 		t.Errorf("Name()=%q, want LLM", c.Name())
 	}
 }
+
+func TestLLM_ThinkingFieldRoundTrip(t *testing.T) {
+	for _, mode := range []string{"enabled", "disabled", "auto", "", "default"} {
+		got := mergeLLMParam(LLMParam{}, map[string]any{"thinking": mode})
+		want := mode
+		if mode == "default" {
+			want = ""
+		}
+		if got.Thinking != want {
+			t.Fatalf("mode=%q got=%q", mode, got.Thinking)
+		}
+		if (len(thinkingOptions(got.Thinking)) != 0) != (mode == "enabled" || mode == "disabled") {
+			t.Fatalf("unexpected provider override for %q", mode)
+		}
+	}
+	if got := mergeLLMParam(LLMParam{Thinking: "enabled"}, map[string]any{"thinking": "default"}); got.Thinking != "" {
+		t.Fatalf("inherited mode not cleared: %q", got.Thinking)
+	}
+}
