@@ -165,6 +165,17 @@ func dispatchParse(ctx context.Context, fileType utility.FileType, filename stri
 	if res.Err != nil {
 		return parserDispatchResult{Err: fmt.Errorf("Parser: %q: %w", fileType, res.Err)}
 	}
+	// Keep native slide boundaries instead of splitting on punctuation in slide text.
+	if (fileType == utility.FileTypePPTX || fileType == utility.FileTypePPT) && res.Office != nil && setups["slides"]["output_format"] == "json" {
+		slides := res.Office.Slides
+		if slides == nil {
+			slides = strings.Split(res.Markdown, "\n\n---\n\n")
+		}
+		res.OutputFormat = "json"
+		for i, text := range slides {
+			res.JSON = append(res.JSON, map[string]any{"text": text, "page_number": i + 1, "doc_type_kwd": "text"})
+		}
+	}
 	// Carry the configured parse_method on the file metadata so
 	// downstream consumers can read which provider ran.
 	if parseMethod != "" && res.File["parse_method"] == nil {
@@ -305,18 +316,18 @@ func pythonFamilyName(raw string) string {
 	case "txt", "py", "js", "java", "c", "cpp", "h", "php",
 		"go", "ts", "sh", "cs", "kt", "sql":
 		return "text&code"
-	case "mp4", "avi", "mkv", "mov", "webm", "flv",
+	case "video", "mp4", "avi", "mkv", "mov", "webm", "flv",
 		"mpeg", "mpg", "wmv", "3gp", "3gpp":
 		return "video"
-	case "eml", "msg":
+	case "email", "eml", "msg":
 		return "email"
-	case "da", "wave", "wav", "mp3", "aac", "flac", "ogg",
+	case "aural", "audio", "da", "wave", "wav", "mp3", "aac", "flac", "ogg",
 		"aiff", "au", "midi", "wma", "ape", "alac", "wv", "opus":
 		return "audio"
 	case "visual", "picture", "image",
 		"png", "jpg", "jpeg", "gif", "bmp", "tiff", "tif",
 		"webp", "svg", "ico", "avif", "heic", "apng":
-		return "picture"
+		return "image"
 	}
 	return ""
 }

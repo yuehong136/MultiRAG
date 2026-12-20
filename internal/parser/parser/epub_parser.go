@@ -29,11 +29,9 @@
 package parser
 
 import (
-	"archive/zip"
-	"bytes"
 	"encoding/xml"
 	"fmt"
-	"io"
+
 	"path"
 	"regexp"
 	"strings"
@@ -66,7 +64,7 @@ func (p *EPUBParser) ParseWithResult(filename string, data []byte) ParseResult {
 		}
 	}
 
-	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	reader, err := openOfficeArchive(data)
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("epub: open zip: %w", err)}
 	}
@@ -104,14 +102,8 @@ type containerXML struct {
 	} `xml:"rootfiles>rootfile"`
 }
 
-func readContainerXML(r *zip.Reader) (string, error) {
-	f, err := r.Open("META-INF/container.xml")
-	if err != nil {
-		return "", fmt.Errorf("open container.xml: %w", err)
-	}
-	defer f.Close()
-
-	raw, err := io.ReadAll(f)
+func readContainerXML(r *officeArchive) (string, error) {
+	raw, err := r.read("META-INF/container.xml")
 	if err != nil {
 		return "", fmt.Errorf("read container.xml: %w", err)
 	}
@@ -142,23 +134,8 @@ type opfPackage struct {
 	} `xml:"spine"`
 }
 
-func readOPFSpine(r *zip.Reader, opfPath string) ([]string, error) {
-	f, err := r.Open(opfPath)
-	if err != nil {
-		// Some EPUBs use a path with a leading slash stripped.
-		clean := strings.TrimPrefix(opfPath, "/")
-		if clean != opfPath {
-			f, err = r.Open(clean)
-			if err != nil {
-				return nil, fmt.Errorf("open opf %q: %w", opfPath, err)
-			}
-		} else {
-			return nil, fmt.Errorf("open opf %q: %w", opfPath, err)
-		}
-	}
-	defer f.Close()
-
-	raw, err := io.ReadAll(f)
+func readOPFSpine(r *officeArchive, opfPath string) ([]string, error) {
+	raw, err := r.read(strings.TrimPrefix(opfPath, "/"))
 	if err != nil {
 		return nil, fmt.Errorf("read opf: %w", err)
 	}
@@ -193,7 +170,7 @@ var (
 	epubWSRe     = regexp.MustCompile(`\s+`)
 )
 
-func extractEPUBTextItems(r *zip.Reader, opfDir string, spineHrefs []string) []map[string]any {
+func extractEPUBTextItems(r *officeArchive, opfDir string, spineHrefs []string) []map[string]any {
 	var items []map[string]any
 	for _, href := range spineHrefs {
 		text := readEPUBContentFile(r, opfDir, href)
@@ -211,29 +188,15 @@ func extractEPUBTextItems(r *zip.Reader, opfDir string, spineHrefs []string) []m
 // readEPUBContentFile resolves a spine href (relative to the OPF
 // directory) inside the ZIP, reads the raw bytes, and strips HTML to
 // return clean text.
-func readEPUBContentFile(r *zip.Reader, opfDir, href string) string {
+func readEPUBContentFile(r *officeArchive, opfDir, href string) string {
 	// Resolve href relative to the directory containing the OPF.
 	// Use path.Join/Dir (slash separator) because ZIP entry paths are always POSIX.
 	resolved := path.Join(path.Dir(opfDir), href)
 
-	var f io.ReadCloser
-	var err error
-	// Try the resolved path first, then raw href.
-	for _, name := range []string{resolved, href} {
-		if strings.TrimSpace(name) == "" {
-			continue
-		}
-		f, err = r.Open(name)
-		if err == nil {
-			break
-		}
+	if r.files[resolved] == nil {
+		resolved = href
 	}
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-
-	raw, err := io.ReadAll(f)
+	raw, err := r.read(resolved)
 	if err != nil {
 		return ""
 	}

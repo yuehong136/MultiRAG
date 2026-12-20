@@ -143,7 +143,7 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 			if p.Setups == nil {
 				p.Setups = make(map[string]schema.ParserSetup)
 			}
-			// Normalise to the canonical family name ("picture",
+			// Normalise to the canonical family name ("image",
 			// "video", …) so downstream lookups via
 			// resolveParserFamily, maybeDispatchImage, etc. find
 			// the entry regardless of what key the template DSL
@@ -167,6 +167,9 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 				if s, ok := item.(string); ok {
 					formats = append(formats, s)
 				}
+			}
+			if family := pythonFamilyName(fileType); family != "" {
+				fileType = family
 			}
 			allowed[fileType] = formats
 		}
@@ -343,6 +346,18 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	}
 	if dispatched.Err != nil {
 		return nil, dispatched.Err
+	}
+	if handledMedia || handledAudio || handledImage {
+		if strings.TrimSpace(dispatched.Text) == "" {
+			return nil, fmt.Errorf("Parser: %s produced no text", fileTypeFam)
+		}
+		switch dispatched.OutputFormat {
+		case "json":
+			dispatched.JSON = []map[string]any{{"text": dispatched.Text, "doc_type_kwd": dispatched.DocType}}
+		case "text":
+		default:
+			return nil, fmt.Errorf("Parser: unsupported media output %q", dispatched.OutputFormat)
+		}
 	}
 	if fileTypeExt == utility.FileTypeTXT {
 		dispatched = hydrateEmptyDispatchPayload(dispatched, binary)

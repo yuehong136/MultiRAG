@@ -17,10 +17,12 @@ var ErrUnsupported = errors.New("unsupported local parser")
 
 // Result carries the extracted Office text and Markdown.
 type Result struct {
-	Format   string `json:"format"`
-	Text     string `json:"text"`
-	Markdown string `json:"markdown"`
-	Backend  string `json:"backend"`
+	Format   string   `json:"format"`
+	Text     string   `json:"text"`
+	Markdown string   `json:"markdown"`
+	Backend  string   `json:"backend"`
+	Slides   []string `json:"-"`
+	sheets   [][][]string
 }
 
 // GetParser returns the ParseResultProducer for the given file type.

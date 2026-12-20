@@ -1015,3 +1015,24 @@ func TestTokenizerTimeoutFromEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// A Web round trip can serialize a missing setup map as an empty list.
+// This must keep the authorized dataset model and both title/body vectors.
+func TestTokenizerEmptyWebSetups(t *testing.T) {
+	requireTokenizerPool(t)
+	stub := newStubEmbedder(2)
+	c, err := NewTokenizerComponentWithResolver(map[string]any{"setups": []any{}}, func(context.Context, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.(*TokenizerComponent).embeddingModel != "" {
+		t.Fatal("empty Web setup replaced the dataset binding")
+	}
+	out, err := c.Invoke(t.Context(), map[string]any{"name": "book.md", "output_format": "chunks", "chunks": []map[string]any{{"text": "book section"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.calls.Load() != 2 || out["chunks"].([]map[string]any)[0]["q_2_vec"] == nil {
+		t.Fatalf("book embeddings missing %v", out)
+	}
+}

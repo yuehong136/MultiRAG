@@ -1,8 +1,13 @@
 package parser
 
 import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -213,5 +218,47 @@ func TestXLSXParser_ConfigureFromSetup_TCADP(t *testing.T) {
 	}
 	if got, want := p.TCADPMarkdownImageResponseType, "2"; got != want {
 		t.Fatalf("TCADPMarkdownImageResponseType = %q, want %q", got, want)
+	}
+}
+
+func TestXLSXTemplateDeepDOC(t *testing.T) {
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for path, body := range map[string]string{
+		"xl/workbook.xml":            `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Questions" r:id="s"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="s" Target="worksheets/s.xml" Type="urn/worksheet"/></Relationships>`,
+		"xl/worksheets/s.xml":        `<worksheet><sheetData><row><c r="A1" t="inlineStr"><is><t>Q</t></is></c><c r="B1" t="inlineStr"><is><t>A</t></is></c></row><row><c r="A2" t="inlineStr"><is><t>x &amp; y</t></is></c><c r="B2"><v>5</v></c></row></sheetData></worksheet>`,
+	} {
+		f, err := w.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p := NewXLSXParser()
+	p.ConfigureFromSetup(map[string]any{"parse_method": "DeepDOC", "output_format": "html"})
+	got := p.ParseWithResult("qa.xlsx", buf.Bytes())
+	if got.Err != nil || got.OutputFormat != "html" || !strings.Contains(got.HTML, "<th>Q</th><th>A</th>") || !strings.Contains(got.HTML, "<td>x &amp; y</td><td>5</td>") {
+		t.Fatalf("unexpected spreadsheet: %+v", got)
+	}
+}
+
+func TestSpreadsheetParserHonorsTaskCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, p := range []interface {
+		ConfigureFromSetup(map[string]any)
+		ParseWithResultContext(context.Context, string, []byte) ParseResult
+	}{NewXLSParser(), NewXLSXParser(), NewCSVParser()} {
+		p.ConfigureFromSetup(map[string]any{"parse_method": "tcadp", "tcadp_apiserver": "http://127.0.0.1:1"})
+		res := p.ParseWithResultContext(ctx, "test", []byte("sample"))
+		if !errors.Is(res.Err, context.Canceled) {
+			t.Errorf("%T: %v", p, res.Err)
+		}
 	}
 }

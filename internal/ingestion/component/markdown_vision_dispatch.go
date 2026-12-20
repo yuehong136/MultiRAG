@@ -91,7 +91,7 @@ func maybeDispatchMarkdownVision(ctx context.Context,
 		return dispatched, false, nil
 	}
 
-	tenantID := mediaTenantID(ctx,inputs)
+	tenantID := mediaTenantID(ctx, inputs)
 	if tenantID == "" {
 		return dispatched, false, nil
 	}
