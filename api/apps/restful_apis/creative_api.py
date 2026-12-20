@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
 from api.db.db_models import get_async_db
+from api.db.services import studio_adapters, studio_inputs, studio_runner, studio_shoots
 from api.db.services import studio_assets as assets
 from api.db.services import studio_jobs as jobs
 from api.db.services import studio_planner as planner
@@ -20,6 +21,7 @@ from api.db.services import studio_store as store
 from api.identity.principal import AuthenticationSource, Principal
 from api.media.artwork_pixels import fonts
 from api.media.studio_codec import MAX_UPLOAD
+from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
 from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Key, Plan, StudioError
 from api.utils.api_utils import async_current_user
 
@@ -91,6 +93,7 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             "fps": FPS,
             "formats": SIZES,
             "planner": actor.allowed(True),
+            "shoots": True,
             "media": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
             "fonts": [{"key": k, "family": v.family} for k, v in choices.items()],
         }
@@ -218,3 +221,49 @@ async def resume(project_id: Id, job_id: Id, owner: Owner, db: Database, tasks: 
 @router.get("/projects/{project_id}/jobs/{job_id}/content")
 async def delivery(project_id: Id, job_id: Id, owner: Owner, db: Database, request: Request) -> Response:
     return await jobs.content(db, owner, project_id, job_id, request.headers.get("range"), request.method == "HEAD")
+
+
+@router.get("/shoots")
+async def shoot_catalog(owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok({"items": await studio_adapters.catalog(db, owner), "max_variants": MAX_ALTERNATIVES, "max_frames": MAX_SECONDS * FPS})
+
+
+@router.get("/projects/{project_id}/revisions/{revision_id}/frames/{target_id}")
+async def source_frame(project_id: Id, revision_id: Id, target_id: Id, frame: int, owner: Owner, db: Database) -> Response:
+    return Response(await studio_inputs.extract(db, owner, project_id, revision_id, target_id, frame), media_type="image/png")
+
+
+@router.get("/projects/{project_id}/shoots")
+async def shoots(project_id: Id, branch_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await studio_shoots.recent(db, owner, project_id, branch_id))
+
+
+@router.get("/projects/{project_id}/shoots/{shoot_id}")
+async def shoot_status(project_id: Id, shoot_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(studio_shoots.view(await studio_shoots.find(db, owner, project_id, shoot_id)))
+
+
+@router.post("/projects/{project_id}/shoots", status_code=201)
+async def shoot_quote(project_id: Id, body: Direction, key: RequestKey, owner: Owner, db: Database, match: Match = None) -> dict[str, Any]:
+    return _ok(await studio_shoots.quote(db, owner, project_id, match or "", key, body))
+
+
+@router.post("/projects/{project_id}/shoots/{shoot_id}/approve", status_code=202)
+async def shoot_approve(project_id: Id, shoot_id: Id, body: Approval, key: RequestKey, owner: Owner, db: Database, tasks: BackgroundTasks, match: Match = None) -> dict[str, Any]:
+    item, start = await studio_shoots.approve(db, owner, project_id, shoot_id, match or "", key, body)
+    if start:
+        tasks.add_task(studio_runner.run, owner, project_id, shoot_id, body.direction)
+    return _ok(item)
+
+
+@router.post("/projects/{project_id}/shoots/{shoot_id}/stop")
+async def shoot_stop(project_id: Id, shoot_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await studio_shoots.stop(db, owner, project_id, shoot_id))
+
+
+@router.post("/projects/{project_id}/shoots/{shoot_id}/collect", status_code=202)
+async def shoot_collect(project_id: Id, shoot_id: Id, owner: Owner, db: Database, tasks: BackgroundTasks) -> dict[str, Any]:
+    item, start = await studio_shoots.collect(db, owner, project_id, shoot_id)
+    if start:
+        tasks.add_task(studio_runner.run, owner, project_id, shoot_id)
+    return _ok(item)
