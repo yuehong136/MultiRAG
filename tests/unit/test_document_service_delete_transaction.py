@@ -128,6 +128,7 @@ def _successful_delete_side_effects(*, remaining_refs: int = 0, delete_file_rowc
                     "parent_id": "bucket-1",
                     "location": "doc-1.pdf",
                     "source_type": "knowledgebase",
+                    "shared_object": bool(remaining_refs),
                 }
             ]
         ),

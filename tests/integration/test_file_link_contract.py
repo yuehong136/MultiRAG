@@ -408,3 +408,45 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
         assert replaced["objects"] == {f"{ids['nested']}/{ids['leaf']}": b"owned source bytes"}
         assert replaced["queue"] == initial["queue"] and replaced["cancel"] == "x"
         evidence.update(source_bytes_preserved=True, authorized_thumbnail_removed=True, authorized_task_canceled=True, scheduled_batches=len(scheduled))
+
+        # A dataset-sourced link must serve real bytes from the new namespace.
+        # Deleting the original document must not break the remaining consumer.
+        source_file, source_doc = uuid4().hex, uuid4().hex
+        files.append(source_file)
+        source, target = ids["target"], ids["extra"]
+        content = b"source stored in the dataset"
+        journal.event("reserve-copy", source_file=source_file, source_doc=source_doc)
+        with Session(env["engine"]) as db:
+            db.add(
+                File(id=source_file, parent_id=ids["root"], tenant_id=owner, created_by=owner, name="example.txt", location="source.txt", type="doc", source_type="knowledgebase", size=len(content))
+            )
+            db.add(Document(id=source_doc, kb_id=source, created_by=owner, name="example.txt", location="source.txt", type="doc", parser_id="naive", size=len(content)))
+            db.add(File2Document(id=uuid4().hex, file_id=source_file, document_id=source_doc))
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == source).values(doc_num=Knowledgebase.doc_num + 1))
+            db.commit()
+        storage.put(source, "source.txt", content)
+        before_copy = snapshot()
+
+        def fail_link(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+            if context.isinsert and context.compiled.statement.table.name == File2Document.__tablename__:
+                raise RuntimeError("Controlled copy link failure")
+
+        sa.event.listen(env["engine"], "before_cursor_execute", fail_link)
+        try:
+            with Session(env["engine"]) as db, pytest.raises(RuntimeError, match="Controlled copy link failure"):
+                original_convert(db, [source_file], [target], owner)
+        finally:
+            sa.event.remove(env["engine"], "before_cursor_execute", fail_link)
+        assert snapshot() == before_copy
+        allow([source_file], [target], "add")
+        with Session(env["engine"]) as db:
+            copied = db.scalars(sa.select(Document).join(File2Document, File2Document.document_id == Document.id).where(File2Document.file_id == source_file, Document.kb_id == target)).one()
+            copied_id, copied_key = copied.id, copied.location
+        assert storage.get_bytes(target, copied_key) == storage.get_bytes(source, "source.txt") == content
+        allow([source_file], [target], "replace")
+        assert storage.get_bytes(source, "source.txt") is None
+        response = env["client"].get(f"{env['base']}/api/v1/documents/{copied_id}/download", headers={"Authorization": f"Bearer {env['jwts'][0]}"}, timeout=30)
+        assert response.status_code == 200 and response.content == content, response.text
+        allow([source_file], [], "replace")
+        assert storage.get_bytes(target, copied_key) is None
+        evidence.update(verified_copy=True, download_after_original_removal=True, failed_copy_compensated=True)
