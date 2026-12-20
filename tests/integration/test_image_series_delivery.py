@@ -203,3 +203,54 @@ def test_reclaim_abandoned_lease_select_two_and_guard_export(image_http_api: dic
     s.request("POST", pack, 409, json=args)
     s.request("POST", pack, json={**args, "version_ids": [second["version_id"]]})
     assert len(s.calls) == count
+
+
+def test_cross_work_product_and_background_are_verified_before_and_after_use(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.app_config import get_app_config
+
+    s, w, path, series = create_series(image_http_api, monkeypatch)
+    source = s.generate(s.payload(n=2))
+    artwork = source["artwork"]
+    count = len(s.calls)
+
+    def pin(index: int, role: str) -> str:
+        entry = {"request_id": key(), "artwork_id": artwork["id"], "version_id": artwork["version_ids"][index], "role": role}
+        return str(s.data("POST", w + "/project-assets", 201, json=entry)["id"])
+
+    product = pin(0, "product")
+    background = pin(1, "background")
+    row, extra = series["sheet"]["rows"]
+    row["background_id"] = background
+    layer = series["objects"][0]["id"]
+    row["products"] = {layer: product}
+    row["selected"] = ["square"]
+    extra["selected"] = []
+    edited = s.data("PATCH", path, headers=match(1), json={"sheet": series["sheet"]})
+    command = plans(s, path, edited)
+    received = s.data("POST", path + "/runs", 202, json=command)
+    run = path + "/runs/" + received["id"]
+    result = s.wait(run)
+    (output,) = outputs(result)
+    version = s.data("GET", w + "/versions/" + output["version_id"])
+    VERSION.validate(version)
+    target = next(i for i in version["output"]["layers"] if i["layer_id"] == layer)
+    assert target["source_file_id"] == source["images"][0]["id"]
+    assert s.image(target["source_file_id"])
+    s.image(target["source_file_id"], 404, "other")
+    archive = run + "/export-packs"
+    pack = {"version_ids": [output["version_id"]], "manifest_digest": result["manifest_digest"], "format": "png"}
+    with monkeypatch.context() as local:
+        local.setattr(get_app_config().image_artwork, "project_assets", frozenset())
+        s.request("POST", archive, 403, json=pack)
+        s.request("GET", run, 403)
+    with Image.open(BytesIO(s.request("POST", archive, json=pack).content)) as png:
+        assert png.getpixel((5, 5))[:3] == (255, 255, 0)
+    render = s.data("POST", w + "/versions/" + output["version_id"] + "/renders", 202, json={"request_id": key(), "purpose": "video_frame", "format": "png"})
+    ready = s.wait(w + "/renders/" + render["id"])
+    s.image(ready["file_id"], 404, "other")
+    assert ready["state"] == "ready" and len(s.calls) == count
+    s.request("DELETE", w + "/project-assets/" + product, 409, headers={"Idempotency-Key": key()})
+    s.request("DELETE", path, headers={**match(2), "Idempotency-Key": key()})
+    for asset in (product, background):
+        s.request("DELETE", w + "/project-assets/" + asset, headers={"Idempotency-Key": key()})
+    assert s.image(target["source_file_id"])
