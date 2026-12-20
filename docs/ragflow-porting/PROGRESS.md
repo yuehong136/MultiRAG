@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-20 · 8ee3f097 后二十项本地集成
+
+从 `3044283442b952b514d0109c4573c262c4fe6746` 起核对 20 项、127 条路径变动与 43 个子项，已派与连续本地定向验收末项均为 `3660b98ae9dfd2f47d3eb5ece15e6024db4c8e2f`。联调后端 `7b439819a955039f49186e442b2a3bd1605b855b`，本地集成 `a03457faba78203c90740ee7b8f46c54ba393472`，Web pin `c67ec8db44f91569426f1b3fc4628db3a960976d`。PDF、Harness、荷兰语检索、模型名称、模板、Agent 与 Go 对应的生产 Python 适配，以及验证边界和初测记录见[逐项账本](batch-after-8ee3f097.md)。下一项 `5aa3e81a9381762a5b3d02de4aad2f738b371eb9` 修复记忆更新失败时的重复错误提示。未推送，远程 CI 待运行。
+
 ## 2026-12-20 · 09eb9dbd 后二十项本地集成
 
 从 `3d2f60c34fe85f9afe84164a22c5618cb365fc13` 起核对 20 项、101 条路径变动与 49 个子项。已派与连续本地定向验收末项均为 `8ee3f097b94a862f81aded193f7c6894d7dfd42e`。受验后端 `61345def4f973dbb5725cc2721f98a683847fba3`，Web pin `dc96ca4fecb1a91550425cea1c9cdc54f9c014f5`。Go 功能在生产 Python 的适配、补接 `62f94cd59` 的自动 RAPTOR、同库检索与树图、既有检查限制和后续防漏步骤见[逐项账本](batch-after-09eb9dbd.md)。下一项 `3044283442b952b514d0109c4573c262c4fe6746` 涉及 Go 新租户的 resume 分块方式。未推送，远程 CI 待运行。
