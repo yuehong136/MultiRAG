@@ -1,0 +1,175 @@
+package storage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"multirag/internal/server"
+)
+
+// Test the actual cloud storage client and factory against a controlled JSON
+// endpoint. The handler keeps physical keys so namespace errors are observable.
+func TestGCSFactoryObjectLifecycle(t *testing.T) {
+	var mu sync.Mutex
+	objects := map[string]string{"stage/tenant2/same": "foreign", "stage/tenant/extra": "nested"}
+	const root = "/storage/v1/b/physical"
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		path := r.URL.Path
+		if r.Header.Get("Authorization") != "" {
+			t.Error("emulator received credentials")
+		}
+		switch {
+		case r.Method == "GET" && path == root:
+			fmt.Fprint(w, `{"name":"physical"}`)
+		case r.Method == "POST" && path == "/upload"+root+"/o":
+			_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			parts := multipart.NewReader(r.Body, params["boundary"])
+			meta, err := parts.NextPart()
+			var item struct{ Name string }
+			if err != nil || json.NewDecoder(meta).Decode(&item) != nil || item.Name != "stage/tenant/folder/same" {
+				t.Error("bad upload metadata", err, item)
+				w.WriteHeader(400)
+				return
+			}
+			body, err := parts.NextPart()
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			data, err := io.ReadAll(body)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			objects[item.Name] = string(data)
+			fmt.Fprintf(w, `{"name":%q,"size":"%d"}`, item.Name, len(data))
+		case r.Method == "GET" && path == root+"/o":
+			prefix := r.URL.Query().Get("prefix")
+			if prefix != "stage/tenant/" {
+				t.Error("unscoped list", prefix)
+				w.WriteHeader(400)
+				return
+			}
+			items := []map[string]string{}
+			for key := range objects {
+				if strings.HasPrefix(key, prefix) {
+					items = append(items, map[string]string{"name": key})
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"items": items})
+		case strings.HasPrefix(path, root+"/o/"):
+			key := strings.TrimPrefix(path, root+"/o/")
+			src, dst, copying := strings.Cut(key, "/rewriteTo/b/physical/o/")
+			if src == "stage/tenant/denied" {
+				w.WriteHeader(403)
+				fmt.Fprint(w, `{"error":{"code":403}}`)
+				return
+			}
+			value, ok := objects[src]
+			if !ok {
+				w.WriteHeader(404)
+				fmt.Fprint(w, `{"error":{"code":404}}`)
+				return
+			}
+			if copying && r.Method == "POST" {
+				objects[dst] = value
+				fmt.Fprintf(w, `{"done":true,"resource":{"name":%q}}`, dst)
+			} else if r.Method == "DELETE" {
+				delete(objects, key)
+				w.WriteHeader(204)
+			} else if r.URL.Query().Get("alt") == "media" {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				fmt.Fprint(w, value)
+			} else {
+				fmt.Fprintf(w, `{"name":%q}`, key)
+			}
+		default:
+			t.Error("unexpected GCS request", r.Method, path)
+			w.WriteHeader(400)
+		}
+	}))
+	defer endpoint.Close()
+	t.Setenv("STORAGE_IMPL", "gcs")
+	t.Setenv("GCS_BUCKET", "physical")
+	t.Setenv("GCS_PREFIX_PATH", "/stage/")
+	t.Setenv("GCS_ENDPOINT", endpoint.URL)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfg, []byte("gcs:\n  bucket: ignored\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Init(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitStorageFactory(); err != nil {
+		t.Fatal(err)
+	}
+	defer CloseStorage()
+	store := GetStorageFactory().GetStorage()
+	if !store.Health() || Readiness(t.Context()) != nil || GetStorageFactory().GetStorageType() != StorageGCS {
+		t.Fatal("factory readiness")
+	}
+	duplicate, err := GetStorageFactory().Create(StorageGCS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer duplicate.Close()
+	if err = store.Put("tenant", "folder/same", []byte("payload")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := duplicate.Get("tenant", "folder/same")
+	if err != nil || string(data) != "payload" {
+		t.Fatal(string(data), err)
+	}
+	names, err := store.ListObjects("tenant")
+	if err != nil || len(names) != 2 {
+		t.Fatal(names, err)
+	}
+	if store.Move("tenant", "missing", "tenant", "no") || !store.Move("tenant", "folder/same", "tenant", "moved") || store.ObjExist("tenant", "folder/same") || !store.ObjExist("tenant", "moved") {
+		t.Fatal("move failed")
+	}
+	if err = store.RemoveBucket(""); err == nil {
+		t.Fatal("unscoped removal")
+	}
+	if err = store.RemoveBucket("tenant"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Get("tenant", "moved"); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	concrete := store.(*GCSStorage)
+	if _, err = concrete.ObjectExistsContext(t.Context(), "tenant", "denied"); err == nil {
+		t.Fatal("403 treated as absent")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err = concrete.RemoveContext(ctx, "tenant2", "same"); err == nil {
+		t.Fatal("canceled delete")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(objects) != 1 || objects["stage/tenant2/same"] != "foreign" {
+		t.Fatal(objects)
+	}
+}

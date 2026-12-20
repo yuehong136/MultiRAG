@@ -60,15 +60,42 @@ func InitStorageFactory() error {
 	return nil
 }
 
-// initStorage initializes the specific storage implementation
+// CloseStorage closes the storage connection
+func CloseStorage() error {
+	factory := GetStorageFactory()
+	factory.mu.Lock()
+	defer factory.mu.Unlock()
+	if factory.storage == nil {
+		return nil
+	}
+	store := factory.storage
+	factory.storage = nil
+	factory.storageType = 0
+	return store.Close()
+}
+
 func (f *StorageFactory) initStorage() error {
+	if f.config == nil {
+		return fmt.Errorf("storage configuration missing")
+	}
 	switch f.config.Type {
 	case "minio":
+		if f.config.Minio == nil {
+			return fmt.Errorf("Minio configuration missing")
+		}
 		return f.initMinio(f.config.Minio)
 	case "s3":
+		if f.config.S3 == nil {
+			return fmt.Errorf("S3 configuration missing")
+		}
 		return f.initS3(f.config.S3)
 	case "oss":
+		if f.config.OSS == nil {
+			return fmt.Errorf("OSS configuration missing")
+		}
 		return f.initOSS(f.config.OSS)
+	case "gcs":
+		return f.initGCS(f.config.GCS)
 	default:
 		return fmt.Errorf("unsupported storage type: %s", f.config.Type)
 	}
@@ -120,6 +147,22 @@ func (f *StorageFactory) initOSS(ossConfig *server.OSSConfig) error {
 	return nil
 }
 
+func (f *StorageFactory) initGCS(gcsConfig *server.GCSConfig) error {
+
+	storage, err := NewGCSStorage(gcsConfig)
+	if err != nil {
+		return fmt.Errorf("failed to create GCS storage: %w", err)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.storageType = StorageGCS
+	f.storage = storage
+	f.config.GCS = gcsConfig
+
+	return nil
+}
+
 // GetStorage returns the current storage instance
 func (f *StorageFactory) GetStorage() Storage {
 	f.mu.RLock()
@@ -140,7 +183,12 @@ func (f *StorageFactory) Create(storageType StorageType) (Storage, error) {
 	var storage Storage
 	var err error
 
+	if f.config == nil {
+		return nil, fmt.Errorf("storage configuration missing")
+	}
 	switch storageType {
+	case StorageGCS:
+		storage, err = NewGCSStorage(f.config.GCS)
 	case StorageMinio:
 		if f.config.Minio != nil {
 			storage, err = NewMinioStorage(f.config.Minio)

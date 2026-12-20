@@ -388,6 +388,9 @@ func (p *Parser) parseBenchmarkCommand(admin bool) (*Command, error) {
 			return nil, fmt.Errorf("admin benchmarks require PING")
 		}
 		nestedCmd, err = p.parseAdminPingServer()
+		if err == nil && nestedCmd.Type != "admin_ping_server" {
+			return nil, fmt.Errorf("admin benchmarks require server PING")
+		}
 	} else {
 		nestedCmd, err = p.parseUserStatement()
 	}

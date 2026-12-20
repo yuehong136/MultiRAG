@@ -682,3 +682,42 @@ func TestMinioTestConfigIsolation(t *testing.T) {
 		}
 	})
 }
+
+func TestListObjectsScopedAcrossStores(t *testing.T) {
+	root := newTestMinioStorage(t)
+	physical := testMinioBucket(t, root)
+	if err := root.Put(physical, "stage/tenant/folder/key", []byte("owned")); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Put(physical, "stage/tenant2/other", []byte("foreign")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := *root.config
+	cfg.Bucket, cfg.PrefixPath = physical, "stage"
+	store, err := NewMinioStorage(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "http://" + cfg.Host
+	if cfg.Secure {
+		endpoint = "https://" + cfg.Host
+	}
+	region := cfg.Region
+	if region == "" {
+		region = "us-east-1"
+	}
+	awsStore, err := NewS3Storage(&server.S3Config{AccessKey: cfg.User, SecretKey: cfg.Password, EndpointURL: endpoint, Region: region, Bucket: physical, PrefixPath: "stage", AddressingStyle: "path"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ossStore, err := NewOSSStorage(&server.OSSConfig{AccessKey: cfg.User, SecretKey: cfg.Password, EndpointURL: endpoint, Region: region, Bucket: physical, PrefixPath: "stage", AddressingStyle: "path"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []Storage{store, awsStore, ossStore} {
+		names, err := s.ListObjects("tenant")
+		if err != nil || len(names) != 1 || names[0] != "folder/key" {
+			t.Fatalf("%T names %v err %v", s, names, err)
+		}
+	}
+}

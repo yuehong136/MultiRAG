@@ -24,6 +24,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/server"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -280,6 +281,29 @@ func (m *MinioStorage) BucketExists(bucket string) bool {
 	return exists
 }
 
+func (m *MinioStorage) ListObjects(bucket string, tenantID ...string) ([]string, error) {
+	if !validLogicalBucket(bucket) {
+		return nil, fmt.Errorf("invalid logical bucket")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	objects := []string{}
+	actual, prefix := m.resolveBucketAndPath(bucket, "")
+	for obj := range m.client.ListObjects(ctx, actual, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+		if obj.Err != nil {
+			return nil, obj.Err
+		}
+		name, ok := strings.CutPrefix(obj.Key, prefix)
+		if !ok {
+			return nil, fmt.Errorf("object outside requested prefix")
+		}
+		if name != "" {
+			objects = append(objects, name)
+		}
+	}
+	return objects, ctx.Err()
+}
+
 // RemoveBucket removes a bucket and all its objects
 func (m *MinioStorage) RemoveBucket(bucket string) error {
 	actualBucket := bucket
@@ -391,3 +415,5 @@ func (m *MinioStorage) Move(srcBucket, srcPath, destBucket, destPath string) boo
 	}
 	return false
 }
+
+func (m *MinioStorage) Close() error { return nil }

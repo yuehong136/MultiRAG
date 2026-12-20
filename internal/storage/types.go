@@ -18,6 +18,7 @@ package storage
 
 import (
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -84,6 +85,9 @@ type Storage interface {
 	// ObjExist checks if an object exists
 	ObjExist(bucket, fnm string, tenantID ...string) bool
 
+	// ListObjects list all objects of the bucket
+	ListObjects(bucket string, tenantID ...string) ([]string, error)
+
 	// GetPresignedURL generates a presigned URL for accessing an object
 	// expires: duration until the URL expires
 	GetPresignedURL(bucket, fnm string, expires time.Duration, tenantID ...string) (string, error)
@@ -99,4 +103,11 @@ type Storage interface {
 
 	// Move moves an object from source to destination
 	Move(srcBucket, srcPath, destBucket, destPath string) bool
+
+	// Close closes the storage connection
+	Close() error
+}
+
+func validLogicalBucket(bucket string) bool {
+	return strings.TrimSpace(bucket) != "" && bucket != "." && bucket != ".." && !strings.ContainsAny(bucket, "/\\\x00")
 }

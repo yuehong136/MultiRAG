@@ -17,6 +17,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,11 +26,14 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/engine/redis"
 	"multirag/internal/entity/models"
 	"multirag/internal/server"
 	"multirag/internal/service"
+	"multirag/internal/storage"
 	"multirag/internal/utility"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1017,6 +1021,56 @@ func (h *Handler) ListIngestionTasks(c *gin.Context) {
 		return
 	}
 	common.SuccessWithData(c, tasks, "")
+}
+
+func (h *Handler) PingStore(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	if err := storage.Readiness(ctx); err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "storage health check failed")
+		return
+	}
+	common.SuccessNoMessage(c, "SUCCESS")
+}
+
+func (h *Handler) PingCache(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	if client := redis.Get(); client == nil || client.PingContext(ctx) != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "cache health check failed")
+		return
+	}
+	common.SuccessNoMessage(c, "SUCCESS")
+}
+
+func (h *Handler) PingEngine(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	if doc := engine.Get(); doc == nil || doc.Ping(ctx) != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "document engine health check failed")
+		return
+	}
+	common.SuccessNoMessage(c, "SUCCESS")
+}
+
+func (h *Handler) ListBucketObjects(c *gin.Context) {
+	id := c.Param("bucket_id")
+	if strings.TrimSpace(id) == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\\x00") {
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 400, nil, "invalid bucket")
+		return
+	}
+	store := storage.GetStorageFactory().GetStorage()
+	if store == nil {
+		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "storage unavailable")
+		return
+	}
+	names, err := store.ListObjects(id)
+	if err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "failed to list bucket objects")
+		return
+	}
+	sort.Strings(names)
+	common.SuccessNoMessage(c, names)
 }
 
 func (h *Handler) ShowMessageQueue(c *gin.Context) {

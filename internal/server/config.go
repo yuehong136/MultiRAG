@@ -165,6 +165,7 @@ const (
 
 // ElasticsearchConfig Elasticsearch configuration
 type ElasticsearchConfig struct {
+	CACerts  string `mapstructure:"ca_certs"`
 	Hosts    string `mapstructure:"hosts"`
 	Username string `mapstructure:"username"`
 	Password string `mapstructure:"password"`
@@ -196,12 +197,14 @@ type StorageConfig struct {
 	Minio *MinioConfig `mapstructure:"minio"`
 	S3    *S3Config    `mapstructure:"s3"`
 	OSS   *OSSConfig   `mapstructure:"oss"`
+	GCS   *GCSConfig   `mapstructure:"gcs"`
 }
 
 const (
 	StorageOSS   StorageType = "oss"
 	StorageS3    StorageType = "s3"
 	StorageMinio StorageType = "minio"
+	StorageGCS   StorageType = "gcs"
 )
 
 // OSSConfig holds Aliyun OSS storage configuration
@@ -215,6 +218,12 @@ type OSSConfig struct {
 	PrefixPath       string `mapstructure:"prefix_path"`       // Path prefix (optional)
 	SignatureVersion string `mapstructure:"signature_version"` // Signature version
 	AddressingStyle  string `mapstructure:"addressing_style"`  // Addressing style
+}
+
+type GCSConfig struct {
+	Bucket      string `mapstructure:"bucket"`       // Physical bucket
+	PrefixPath  string `mapstructure:"prefix_path"`  // Path prefix (optional)
+	EndpointURL string `mapstructure:"endpoint_url"` // Custom endpoint (optional)
 }
 
 // MinioConfig holds MinIO storage configuration
@@ -549,6 +558,8 @@ func FromEnvironments() error {
 		globalConfig.StorageEngine.Type = StorageS3
 	case "oss":
 		globalConfig.StorageEngine.Type = StorageOSS
+	case "gcs":
+		globalConfig.StorageEngine.Type = StorageGCS
 	case "":
 		// Default
 		if globalConfig.StorageEngine.Type == "" {
@@ -558,7 +569,18 @@ func FromEnvironments() error {
 		return fmt.Errorf("invalid storage type: %s", storageType)
 	}
 
-	// Minio
+	// GCS
+	if globalConfig.StorageEngine.Type == StorageGCS {
+		if globalConfig.StorageEngine.GCS == nil {
+			globalConfig.StorageEngine.GCS = &GCSConfig{}
+		}
+		cfg := globalConfig.StorageEngine.GCS
+		for key, field := range map[string]*string{"GCS_BUCKET": &cfg.Bucket, "GCS_PREFIX_PATH": &cfg.PrefixPath, "GCS_ENDPOINT": &cfg.EndpointURL} {
+			if value, ok := os.LookupEnv(key); ok {
+				*field = value
+			}
+		}
+	}
 	minioIP := strings.ToLower(os.Getenv("MINIO_IP"))
 	if minioIP != "" {
 		if globalConfig.StorageEngine.Minio == nil {
@@ -785,6 +807,7 @@ func FromConfigFile(configPath string) error {
 				if globalConfig.DocEngine.ES == nil {
 					globalConfig.DocEngine.ES = &ElasticsearchConfig{
 						Hosts:    esConfig.GetString("hosts"),
+						CACerts:  esConfig.GetString("ca_certs"),
 						Username: esConfig.GetString("username"),
 						Password: esConfig.GetString("password"),
 					}
@@ -808,7 +831,7 @@ func FromConfigFile(configPath string) error {
 		}
 	}
 
-	if globalConfig != nil && globalConfig.StorageEngine.Type == "" {
+	if globalConfig != nil {
 		// Also check legacy es section for backward compatibility
 		if v.IsSet("minio") {
 			minioConfig := v.Sub("minio")
@@ -823,6 +846,19 @@ func FromConfigFile(configPath string) error {
 						Verify:     minioConfig.GetBool("verify"),
 						Region:     minioConfig.GetString("region"),
 						Bucket:     minioConfig.GetString("bucket"),
+					}
+				}
+			}
+		}
+
+		if v.IsSet("gcs") {
+			gcsConfig := v.Sub("gcs")
+			if gcsConfig != nil {
+				if globalConfig.StorageEngine.GCS == nil {
+					globalConfig.StorageEngine.GCS = &GCSConfig{
+						Bucket:      gcsConfig.GetString("bucket"),
+						PrefixPath:  gcsConfig.GetString("prefix_path"),
+						EndpointURL: gcsConfig.GetString("endpoint_url"),
 					}
 				}
 			}
@@ -851,9 +887,14 @@ func FromConfigFile(configPath string) error {
 			if s3Config != nil {
 				if globalConfig.StorageEngine.S3 == nil {
 					globalConfig.StorageEngine.S3 = &S3Config{
-						AccessKey: s3Config.GetString("access_key"),
-						SecretKey: s3Config.GetString("secret_key"),
-						Region:    s3Config.GetString("region"),
+						AccessKey:       s3Config.GetString("access_key"),
+						SecretKey:       s3Config.GetString("secret_key"),
+						Region:          s3Config.GetString("region"),
+						Bucket:          s3Config.GetString("bucket"),
+						PrefixPath:      s3Config.GetString("prefix_path"),
+						EndpointURL:     s3Config.GetString("endpoint_url"),
+						AddressingStyle: s3Config.GetString("addressing_style"),
+						SessionToken:    s3Config.GetString("session_token"),
 					}
 				}
 			}
@@ -869,6 +910,7 @@ func FromConfigFile(configPath string) error {
 						EndpointURL:      ossConfig.GetString("endpoint_url"),
 						Region:           ossConfig.GetString("region"),
 						Bucket:           ossConfig.GetString("bucket"),
+						PrefixPath:       ossConfig.GetString("prefix_path"),
 						SignatureVersion: ossConfig.GetString("signature_version"),
 						AddressingStyle:  ossConfig.GetString("addressing_style"),
 					}
