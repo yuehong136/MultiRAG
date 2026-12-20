@@ -144,3 +144,34 @@ func TestAgentSessionSparseListCitationsKeepSourcePositions(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentSessionAppendPreservesHistoryAndReferences(t *testing.T) {
+	session := entity.API4Conversation{Message: json.RawMessage(`[{"role":"assistant","content":"hi","n":9007199254740993}]`), Reference: json.RawMessage(`{}`)}
+	question, err := agentTurnQuestion(&AgentRunRequest{Resume: map[string]any{"answer": "yes"}})
+	if err != nil || question != `{"answer":"yes"}` {
+		t.Fatal(question, err)
+	}
+	messages := []map[string]any{{"start_to_think": true}, {"content": "plan", "end_to_think": true}, {"content": "answer"}}
+	if err = appendAgentTurn(&session, question, "mid", messages, map[string]any{"chunks": []any{map[string]any{"id": "chunk"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = appendAgentTurn(&session, "next", "m2", []map[string]any{{"content": "ok"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	result, err := normalizeAgentSession(&dao.AgentSession{API4Conversation: session}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := result["messages"].([]map[string]any)
+	if len(current) != 5 || current[0]["n"] != json.Number("9007199254740993") || current[1]["content"] != question || current[2]["id"] != "mid" || current[2]["content"] != "<think>plan</think>answer" || current[4]["content"] != "ok" {
+		t.Fatal(current)
+	}
+	var refs []map[string]any
+	if err = json.Unmarshal(session.Reference, &refs); err != nil || len(refs) != 2 || len(refs[0]["chunks"].([]any)) != 1 || len(refs[1]["chunks"].([]any)) != 0 {
+		t.Fatal(refs, err)
+	}
+	session.Reference = json.RawMessage(`"malformed"`)
+	if err = appendAgentTurn(&session, "next", "m3", messages, nil); err == nil {
+		t.Fatal("overwrote malformed session")
+	}
+}
