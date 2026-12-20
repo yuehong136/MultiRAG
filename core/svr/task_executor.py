@@ -1077,7 +1077,7 @@ async def _create_milvus_collection(collection_name: str, vector_dim: int):
     await thread_pool_exec(settings.docStoreConn.create_collection_with_mapping, collection_name, mapping, auto_dimensions)
 
 
-def convert_data_types(data, schema):
+def convert_data_types(data: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
     """
     转换数据类型以匹配向量数据库模式，确保所有必要字段都有值
 
@@ -1101,6 +1101,14 @@ def convert_data_types(data, schema):
 
     # 确保所有必要字段都有值
     for field_name, field_info in schema_fields.items():
+        # Only the compiler writes these fields. A source row must keep
+        # compile_kwd NULL for filtered search, history and SQL accounting.
+        if field_name in {"compile_kwd", "compile_tenant", "compile_payload"}:
+            result.pop(field_name, None)
+            continue
+        if field_info.get("nullable") and field_info["type"] == DataType.FLOAT_VECTOR and result.get(field_name) is None:
+            result.pop(field_name, None)
+            continue
         # 如果字段不在数据中，添加默认值
         if field_name not in result:
             field_type = field_info["type"]

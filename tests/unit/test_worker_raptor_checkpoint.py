@@ -40,3 +40,20 @@ async def test_matching_tree_checkpoint_is_message_only_and_preserves_history(mo
     assert "prog" not in progress[0]
     model.assert_not_called()
     assert rows == before
+
+
+@pytest.mark.parametrize("marker", [{}, {"compile_kwd": None}, {"compile_kwd": "artifact_page", "compile_tenant": "foreign", "compile_payload": "{}"}])
+def test_ingested_source_preserves_null_marker_and_absent_vector(marker: dict[str, Any]) -> None:
+    from pymilvus import DataType
+
+    schema = {
+        "fields": [
+            *({"name": n, "type": DataType.VARCHAR, "nullable": True} for n in ("compile_kwd", "compile_tenant", "compile_payload")),
+            {"name": "q_2_vec", "type": DataType.FLOAT_VECTOR, "nullable": True, "params": {"dim": 2}},
+            {"name": "vector", "type": DataType.FLOAT_VECTOR, "nullable": True, "params": {"dim": 2}},
+            {"name": "available_int", "type": DataType.INT64, "nullable": True},
+        ]
+    }
+    original = {"id": "chunk", "q_2_vec": [0.0, 1.0], **marker}
+    assert task_executor.convert_data_types(original, schema) == {"id": "chunk", "q_2_vec": [0.0, 1.0], "available_int": 1}
+    assert all(key in original for key in marker)
