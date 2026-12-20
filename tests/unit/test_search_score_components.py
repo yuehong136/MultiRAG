@@ -7,7 +7,7 @@ while application reranking and rerank models keep their computed values.
 
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import MethodType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -166,16 +166,39 @@ def test_merged_parent_averages_a_component_only_when_every_child_has_it(monkeyp
 async def test_toc_relevance_raises_similarity_and_added_chunks_have_no_components(monkeypatch: pytest.MonkeyPatch) -> None:
     dealer = Dealer.__new__(Dealer)
     toc = [{"level": 1, "title": "Section", "ids": ["hit", "toc-only"]}]
-    added = {"content_ltks": "toc", "content_with_weight": "toc text", "kb_id": "kb", "docnm_kwd": "doc.txt"}
-    dealer.dataStore = SimpleNamespace(search=lambda *_args, **_kwargs: object(), get_fields=lambda *_: {"toc": {"content_with_weight": json.dumps(toc)}}, get=lambda *_: dict(added))
-    monkeypatch.setattr(search, "db_connection", no_sql)
-    monkeypatch.setattr(KnowledgebaseService, "get_by_ids", lambda *_args, **_kwargs: [SimpleNamespace(tenant_id="tenant", name="kb-name")])
+    added = {"doc_id": "doc", "content_ltks": "toc", "content_with_weight": "toc text", "kb_id": "kb", "docnm_kwd": "doc.txt"}
+    stored = {"toc": {"kb_id": "kb", "doc_id": "doc", "content_with_weight": json.dumps(toc)}}
+    dealer.dataStore = SimpleNamespace(search=lambda *_args, **_kwargs: object(), get_fields=lambda *_: stored, get=lambda *_: dict(added))
+    session = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(tenant_id="tenant", name="kb-name")))
+    monkeypatch.setattr(search, "async_db_connection", lambda: nullcontext(session))
     monkeypatch.setattr(generator, "relevant_chunks_with_toc", AsyncMock(return_value=[("hit", 0.8), ("toc-only", 0.6)]))
     hit = {"chunk_id": "hit", "doc_id": "doc", "kb_id": "kb", "similarity": 0.5, "vector_similarity": 0.5, "term_similarity": 0.0}
     ranked = {row["chunk_id"]: row for row in await dealer.retrieval_by_toc("question", [hit], ["tenant"], ["kb-name"], object())}
     # TOC relevance is added to the ranking score, which can therefore exceed 1.
     assert (ranked["hit"]["similarity"], ranked["hit"]["vector_similarity"], ranked["hit"]["term_similarity"]) == (pytest.approx(1.3), 0.5, 0.0)
     assert (ranked["toc-only"]["similarity"], ranked["toc-only"]["vector_similarity"], ranked["toc-only"]["term_similarity"]) == (0.6, None, None)
+
+
+@pytest.mark.parametrize("override", [{"doc_id": "outside"}, {"kb_id": "foreign"}, {"available_int": 0}, {"toc_kwd": "toc"}, {"raptor_kwd": "raptor"}, {"compile_kwd": "tree"}])
+async def test_toc_links_cannot_expand_the_winning_document_scope(monkeypatch: pytest.MonkeyPatch, override: dict[str, Any]) -> None:
+    dealer = Dealer.__new__(Dealer)
+    hit = {"chunk_id": "hit", "doc_id": "doc", "kb_id": "kb", "similarity": 0.5}
+    stored = {"toc": {"kb_id": "kb", "doc_id": "doc", "content_with_weight": json.dumps([{"level": 1, "title": "Section", "ids": ["other"]}])}}
+    expected_index = search.index_name_one("tenant", "kb-name")
+
+    def get(cid: str, index: str, datasets: list[str]) -> dict[str, Any]:
+        assert (cid, index, datasets) == ("other", expected_index, ["kb"])
+        return {**hit, "chunk_id": "other", "content_with_weight": "outside", **override}
+
+    dealer.dataStore = SimpleNamespace(search=lambda *_args: object(), get_fields=lambda *_: stored, get=get)
+    session = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(tenant_id="tenant", name="kb-name")))
+    monkeypatch.setattr(search, "async_db_connection", lambda: nullcontext(session))
+    score = AsyncMock(return_value=[("other", 0.9)])
+    monkeypatch.setattr(generator, "relevant_chunks_with_toc", score)
+    assert await dealer.retrieval_by_toc("question", [hit], ["tenant"], ["unselected"], object()) == [hit]
+    score.assert_not_awaited()
+    assert await dealer.retrieval_by_toc("question", [hit], ["tenant"], ["first", "kb-name"], object()) == [hit]
+    score.assert_awaited_once()
 
 
 async def test_knowledge_graph_summary_has_no_components(monkeypatch: pytest.MonkeyPatch) -> None:

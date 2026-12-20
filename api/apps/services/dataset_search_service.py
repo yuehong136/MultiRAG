@@ -151,6 +151,9 @@ async def search_datasets(db: AsyncSession, tenant_id: str, request: SearchDatas
         else request.get_search_mode_dict(),
         kb_ids=dataset_ids,
     )
+    if request.toc_enhance and ranks["chunks"]:
+        chat = await _bundle(db, tenant_id, LLMType.CHAT)
+        ranks["chunks"] = await settings.retriever.retrieval_by_toc(question, ranks["chunks"], tenant_ids, [item.name for item in kbs], chat, request.size)
     if request.use_kg:
         chat = await _bundle(db, kb.tenant_id, LLMType.CHAT)
         chunk = await settings.kg_retriever.retrieval(question, tenant_ids, dataset_ids, embedding, chat)

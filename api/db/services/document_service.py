@@ -10,7 +10,7 @@ import xxhash
 from sqlalchemy import and_, asc, func, or_, select, update
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import desc as sa_desc
-from sqlalchemy.exc import NoResultFound, OperationalError
+from sqlalchemy.exc import NoResultFound, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, aliased
 
@@ -2736,7 +2736,7 @@ class DocumentService(CommonService):
                 status = doc.run  # TaskStatus.RUNNING.value
                 doc_progress = doc.progress if doc and doc.progress else 0.0
                 special_task_running = False
-                priority = 0
+                queued: dict[int, int] = {}
 
                 for t in tsks:
                     task_type = (t.task_type or "").lower()
@@ -2750,7 +2750,8 @@ class DocumentService(CommonService):
                     prg += t.progress if t.progress >= 0 else 0
                     if (t.progress_msg or "").strip():
                         msg.append(t.progress_msg)
-                    priority = max(priority, t.priority)
+                    if t.progress == 0:
+                        queued[t.priority] = queued.get(t.priority, 0) + 1
 
                 prg /= len(tsks)
                 if finished and bad:
@@ -2774,13 +2775,11 @@ class DocumentService(CommonService):
                 info = {"process_duration": max(datetime.timestamp(datetime.now()) - begin_at.timestamp(), 0), "run": status}
                 if prg != 0 and not freeze_progress:
                     info["progress"] = prg
-                if msg:
-                    info["progress_msg"] = msg
-                    if msg.endswith("created task graphrag") or msg.endswith("created task raptor") or msg.endswith("created task mindmap"):
-                        info["progress_msg"] += "\n%d tasks are ahead in the queue..." % get_queue_length(priority)
-                else:
-                    info["progress_msg"] = "%d tasks are ahead in the queue..." % get_queue_length(priority)
-                info["progress_msg"] = trim_header_by_lines(info["progress_msg"], TASK_LOG_MAX_BYTES)
+                if not msg or msg.endswith(("created task graphrag", "created task raptor", "created task mindmap")):
+                    priority = max(queued) if queued else max(t.priority for t in tsks)
+                    ahead = max(0, get_queue_length(db, priority) - queued.get(priority, 0))
+                    msg = (msg + "\n" if msg else "") + f"{ahead} tasks are ahead in the queue..."
+                info["progress_msg"] = trim_header_by_lines(msg, TASK_LOG_MAX_BYTES)
                 info["update_time"] = current_timestamp()
                 info["update_date"] = get_format_time()
                 db.execute(update(cls.model).where(cls.model.id == d["id"], or_(cls.model.run.is_(None), cls.model.run != TaskStatus.CANCEL.value)).values(info))
@@ -3137,8 +3136,41 @@ async def queue_analyze_v2_task(db: Session, doc_id: str | None, kb_id: str | No
     return task_id
 
 
-def get_queue_length(priority):
+def get_pending_task_count(db: Session, priority: int | None = None) -> int | None:
+    """Bound stale stream lag by live pending tasks, including parsed docs with queued special tasks."""
+    # One poll can cover many documents. Keep this short cache local to
+    # the polling session so unrelated databases never share their backlog.
+    cache = db.info.setdefault("pending_task_count", {})
+    now = time.monotonic()
+    if priority in cache and cache[priority][0] > now:
+        return cache[priority][1]
+    stmt = (
+        select(func.count(Task.id))
+        .join(Document, Document.id == Task.doc_id)
+        .where(
+            Task.progress == 0,
+            or_(Document.run.is_(None), Document.run.not_in([TaskStatus.CANCEL.value, TaskStatus.FAIL.value])),
+            Document.progress >= 0,
+            Document.status == StatusEnum.VALID.value,
+        )
+    )
+    if priority is not None:
+        stmt = stmt.where(Task.priority == priority)
+    try:
+        # A failed estimate must not abort the document progress update.
+        with db.begin_nested():
+            pending = int(db.scalar(stmt) or 0)
+    except SQLAlchemyError:
+        logging.exception("Pending task count unavailable")
+        return None
+    cache[priority] = (now + 3, pending)
+    return pending
+
+
+def get_queue_length(db: Session, priority: int) -> int:
     group_info = REDIS_CONN.queue_info(settings.get_svr_queue_name(priority), SVR_CONSUMER_GROUP_NAME)
-    if not group_info:
+    lag = int((group_info or {}).get("lag") or 0)
+    if lag <= 0:
         return 0
-    return int(group_info.get("lag", 0) or 0)
+    pending = get_pending_task_count(db, priority)
+    return lag if pending is None else min(pending, lag)

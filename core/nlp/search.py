@@ -1260,40 +1260,38 @@ class Dealer:
         if not chunks:
             return []
 
-        # 从 chunks 中提取实际的 kb_id，查询对应的知识库名称
-        from api.db.services.knowledgebase_service import KnowledgebaseService
+        from sqlalchemy import select
 
-        kb_id_set = {ck.get("kb_id") for ck in chunks if ck.get("kb_id")}
-        with db_connection() as db:
-            kbs = KnowledgebaseService.get_by_ids(db, list(kb_id_set))
+        from api.db.db_models import Document, Knowledgebase
 
-        # 构建 tenant_id -> kb_names 的映射
-        tenant_kb_dict = {}
-        for kb in kbs:
-            tid = kb.tenant_id
-            if tid not in tenant_kb_dict:
-                tenant_kb_dict[tid] = []
-            tenant_kb_dict[tid].append(kb.name)
-
-        # 为每个 tenant_id 生成对应的索引名称
-        idx_nms = []
-        for tid in tenant_ids:
-            if tid in tenant_kb_dict:
-                idx_nms.extend(index_name(tid, tenant_kb_dict[tid]))
-
-        ranks, doc_id2kb_id = {}, {}
+        # Resolve exactly the winning document's live index. An ID can recur
+        # across collections and the first collection need not be the winner.
+        ranks: dict[tuple[str, str], float] = defaultdict(float)
         for ck in chunks:
-            if ck["doc_id"] not in ranks:
-                ranks[ck["doc_id"]] = 0
-            ranks[ck["doc_id"]] += ck["similarity"]
-            doc_id2kb_id[ck["doc_id"]] = ck["kb_id"]
-        doc_id = sorted(ranks.items(), key=lambda x: x[1] * -1.0)[0][0]
-        kb_ids = [doc_id2kb_id[doc_id]]
-        es_res = self.dataStore.search(["content_with_weight"], [], {"doc_id": doc_id, "toc_kwd": "toc"}, [], OrderByExpr(), 0, 128, idx_nms, kb_ids)
+            key = (_chunk_scalar(ck.get("kb_id")), _chunk_scalar(ck.get("doc_id")))
+            if all(key):
+                ranks[key] += ck["similarity"]
+        if not ranks:
+            return chunks
+        kb_id, doc_id = max(ranks, key=ranks.__getitem__)
+        async with async_db_connection() as db:
+            kb = await db.scalar(
+                select(Knowledgebase)
+                .join(Document, Document.kb_id == Knowledgebase.id)
+                .where(Knowledgebase.id == kb_id, Knowledgebase.tenant_id.in_(tenant_ids), Knowledgebase.status == "1", Document.id == doc_id, Document.status == "1")
+            )
+            if kb is None or kb.name not in kb_names:
+                return chunks
+            index = index_name_one(kb.tenant_id, kb.name)
+        condition = {"kb_id": kb_id, "doc_id": doc_id, "toc_kwd": "toc"}
+        fields = ["id", "kb_id", "doc_id", "content_with_weight"]
+        es_res = await thread_pool_exec(self.dataStore.search, fields, [], condition, [], OrderByExpr(), 0, 128, [index], [kb_id])
         toc = []
-        dict_chunks = self.dataStore.get_fields(es_res, ["content_with_weight"])
+        dict_chunks = self.dataStore.get_fields(es_res, fields)
         dict_chunks.pop("distance", None)
-        for _, doc in dict_chunks.items():
+        for doc in dict_chunks.values():
+            if _chunk_scalar(doc.get("kb_id")) != kb_id or _chunk_scalar(doc.get("doc_id")) != doc_id:
+                continue
             try:
                 toc.extend(json.loads(doc["content_with_weight"]))
             except Exception as e:
@@ -1305,23 +1303,30 @@ class Dealer:
         if not ids:
             return chunks
 
-        vector_size = 1024
-        id2idx = {ck["chunk_id"]: i for i, ck in enumerate(chunks)}
+        vector_size = next((len(hit["vector"]) for hit in chunks if hit.get("vector") is not None), 1024)
+        id2idx = {ck["chunk_id"]: i for i, ck in enumerate(chunks) if _chunk_scalar(ck.get("kb_id")) == kb_id and _chunk_scalar(ck.get("doc_id")) == doc_id}
         for cid, sim in ids:
+            if not isinstance(cid, str) or not cid:
+                continue
             if cid in id2idx:
                 chunks[id2idx[cid]]["similarity"] += sim
                 continue
-            chunk = self.dataStore.get(cid, idx_nms[0], kb_ids)
-            if not chunk:
+            chunk = await thread_pool_exec(self.dataStore.get, cid, index, [kb_id])
+            if not chunk or _chunk_scalar(chunk.get("kb_id")) != kb_id or _chunk_scalar(chunk.get("doc_id")) != doc_id:
+                continue
+            if chunk.get("available_int", 1) in (0, "0") or any(chunk.get(k) for k in ("toc_kwd", "compile_kwd", "knowledge_graph_kwd", "raptor_kwd")):
                 continue
             d = {
                 "chunk_id": cid,
-                "content_ltks": chunk["content_ltks"],
+                "content_ltks": chunk.get("content_ltks") or "",
                 "content_with_weight": chunk["content_with_weight"],
+                "text": chunk["content_with_weight"],
                 "doc_id": doc_id,
                 "docnm_kwd": chunk.get("docnm_kwd", ""),
-                "kb_id": chunk["kb_id"],
+                "kb_id": kb_id,
                 "important_kwd": chunk.get("important_kwd", []),
+                "mom_id": chunk.get("mom_id"),
+                "img_id": chunk.get("img_id", ""),
                 "image_id": chunk.get("img_id", ""),
                 "similarity": sim,
                 # TOC 相关度来自聊天模型，不是词项或向量匹配
@@ -1331,10 +1336,9 @@ class Dealer:
                 "positions": chunk.get("position_int", []),
                 "doc_type_kwd": chunk.get("doc_type_kwd", ""),
             }
-            for k in chunk.keys():
-                if k[-4:] == "_vec":
+            for k in (f"q_{vector_size}_vec", "vector"):
+                if chunk.get(k) is not None and len(chunk[k]) == vector_size:
                     d["vector"] = chunk[k]
-                    vector_size = len(chunk[k])
                     break
             chunks.append(d)
 

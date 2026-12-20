@@ -90,9 +90,9 @@ def replace_raptor_summaries(
                     elif backend == "infinity" and isinstance(value, float):
                         # Infinity's mapping uses float32 scalar columns too.
                         if not np.isfinite(value) or np.float32(actual_value) != np.float32(value):
-                            raise RuntimeError("RAPTOR inserted content could not be confirmed")
+                            raise RuntimeError(f"RAPTOR inserted content could not be confirmed for {key}")
                     elif actual_value != value:
-                        raise RuntimeError("RAPTOR inserted content could not be confirmed")
+                        raise RuntimeError(f"RAPTOR inserted content could not be confirmed for {key}")
         if canceled():
             raise TaskCanceledException("RAPTOR replacement canceled")
         for doc, old in previous.items():
