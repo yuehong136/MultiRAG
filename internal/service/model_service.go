@@ -1103,11 +1103,15 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 	if instance.Status != "active" {
 		return nil, "", nil, errModelInstanceDisabled
 	}
-	model, err := m.instanceModelDefinitionWithContext(ctx, providerInfo, provider.ID, instance.ID, name)
+	model, registeredID, err := m.instanceModelDefinitionWithContext(ctx, providerInfo, provider.ID, instance.ID, name)
 	if err != nil {
 		return nil, "", nil, err
 	}
-	return m.getModelConfigFromProviderInstance(ctx, providerInfo, &instance, name, model, modelType, identity, chatDefaults...)
+	driver, resolved, config, err := m.getModelConfigFromProviderInstance(ctx, providerInfo, &instance, name, model, modelType, identity, chatDefaults...)
+	if config != nil {
+		config.RegisteredModelID = registeredID
+	}
+	return driver, resolved, config, err
 }
 
 // getModelConfigFromProviderInstance binds the resolved model and credentials for both selectors.

@@ -104,7 +104,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantLLM{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+	if err := db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantLLM{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.Chat{}, &entity.Memory{}, &entity.Knowledgebase{}, &entity.Connector{}, &entity.Connector2Kb{}); err != nil {
 		t.Fatal(err)
 	}
 	active := "1"
@@ -114,7 +114,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 	name := "gpt-4o"
 	key := "numeric-key"
 	for _, id := range []string{"owner", "other"} {
-		if err := db.Create(&entity.Tenant{ID: id, Status: &active}).Error; err != nil {
+		if err := db.Create(&entity.Tenant{ID: id, Name: ptrString("Team " + id), Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := db.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id, Role: "owner", Status: &active}).Error; err != nil {
@@ -219,6 +219,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 	router.POST("/api/v1/audio/speech", h.AudioSpeech)
 	router.POST("/api/v1/audio/transcriptions", h.TranscribeAudio)
 	router.GET("/api/v1/models", h.ListTenantModels)
+	router.GET("/tenant/info", tenant.TenantInfo)
 	router.PATCH("/api/v1/models/default", tenant.SetModels)
 	router.GET("/api/v1/models/default", tenant.GetModels)
 	api := modelIDHTTPServer(t, router, 100*time.Millisecond)
@@ -238,6 +239,47 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		}
 		return res.StatusCode, string(data)
 	}
+	t.Run("shared inventory requires active membership and never grants inference", func(t *testing.T) {
+		path := "/api/v1/models?owner_tenant_id=owner&type=chat"
+		denied := func(query string) {
+			t.Helper()
+			_, raw := request("GET", query, "", "other")
+			if strings.Contains(raw, `"code":0`) || strings.Contains(raw, multiID) {
+				t.Fatal("shared selection accepted", raw)
+			}
+		}
+		denied(path)
+		denied("/api/v1/models?owner_tenant_id=")
+		denied(path + "&owner_tenant_id=other")
+		relation := entity.UserTenant{ID: "invitation", TenantID: "owner", UserID: "other", Role: "invite", Status: &active}
+		if err := db.Create(&relation).Error; err != nil {
+			t.Fatal(err)
+		}
+		denied(path)
+		if err := db.Model(&relation).Update("role", "normal").Error; err != nil {
+			t.Fatal(err)
+		}
+		_, raw := request("GET", path, "", "other")
+		var inventory struct {
+			Data []struct {
+				ModelID    string `json:"model_id"`
+				TenantID   string `json:"tenant_id"`
+				TenantName string `json:"tenant_name"`
+			}
+		}
+		if err := json.Unmarshal([]byte(raw), &inventory); err != nil || len(inventory.Data) != 1 || inventory.Data[0].ModelID != multiID || inventory.Data[0].TenantID != "owner" || inventory.Data[0].TenantName != "Team owner" || strings.Contains(raw, key) || strings.Contains(raw, fixture.URL) {
+			t.Fatal("shared registration projection", raw, err)
+		}
+		before := calls.Load()
+		_, raw = request("POST", "/api/v1/chat/to_model", fmt.Sprintf(`{"model_id":%q,"message":"hi"}`, multiID), "other")
+		if strings.Contains(raw, `"code":0`) || calls.Load() != before {
+			t.Fatal("inventory grants inference", raw)
+		}
+		if err := db.Model(&relation).Update("status", "0").Error; err != nil {
+			t.Fatal(err)
+		}
+		denied(path)
+	})
 	registeredSpeech := fmt.Sprintf(`{"model_id":%q,"text":"hello","voice":"alloy"}`, ttsID)
 	for _, selection := range []string{registeredSpeech, `{"provider_name":"OpenAI","instance_name":"m-speech","model_name":"m-tts","text":"hello","voice":"alloy"}`} {
 		_, data := request("POST", "/api/v1/audio/speech", selection, "owner")
@@ -344,6 +386,11 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 				t.Fatalf("select %s %s: %s", actor, kind, raw)
 			}
 		}
+		_, raw := request("PATCH", "/api/v1/models/default", `{"model_type":"chat","model_provider":"OpenAI","model_instance":"m-speech","model_name":"gpt-4o"}`, "owner")
+		var namedID string
+		if err := read.QueryRow("SELECT tenant_llm_id FROM t_ai_tenants WHERE id='owner'").Scan(&namedID); err != nil || namedID != multiID || !strings.Contains(raw, `"code":0`) {
+			t.Fatal("named registration lost identity", err, raw, namedID)
+		}
 		selectID("owner", "chat", true)
 		selectID("owner", "embedding", true)
 		selectID("other", "embedding", false)
@@ -353,11 +400,16 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		if err := read.QueryRow("SELECT tenant_llm_id,tenant_embd_id,tenant_rerank_id FROM t_ai_tenants WHERE id='owner'").Scan(&chatID, &embeddingID, &wrong); err != nil || chatID != multiID || embeddingID != multiID || wrong.Valid {
 			t.Fatal(err, chatID, embeddingID, wrong)
 		}
-		_, raw := request("GET", "/api/v1/models/default", "", "owner")
+		_, raw = request("GET", "/api/v1/models/default", "", "owner")
 		if strings.Count(raw, multiID) != 2 {
 			t.Fatalf("registered defaults %s", raw)
 		}
-		for _, selector := range []string{"", "model:" + multiID} {
+		_, raw = request("GET", "/tenant/info", "", "owner")
+		if !strings.Contains(raw, `"tenant_llm_id":"`+multiID+`"`) || !strings.Contains(raw, `"tenant_embd_id":"`+multiID+`"`) {
+			t.Fatal("registered tenant projection", raw)
+		}
+		const byName = "gpt-4o@m-speech@OpenAI"
+		for _, selector := range []string{"", "model:" + multiID, byName} {
 			model, err := svc.GetChatModelWithContext(t.Context(), "owner", selector)
 			if err != nil || model.APIConfig.RegisteredModelID != multiID {
 				t.Fatal("chat registry identity", err)
@@ -374,6 +426,47 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		if data, err := bound.Embed([]string{"test"}); err != nil || len(data) != 1 || len(data[0].Embedding) != 2 {
 			t.Fatal("registered embedding", err)
 		}
+		if err := db.Model(&entity.Tenant{}).Where("id=?", "owner").Updates(map[string]any{"llm_id": "stale", "embd_id": "stale"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		chats := service.NewChatService()
+		chat, code, err := chats.Create("owner", map[string]any{"name": "default-chat", "tenant_llm_id": "102"})
+		if err != nil || code != common.CodeSuccess || chat["llm_id"] != multiID {
+			t.Fatal("chat default identity", chat, err)
+		}
+		if _, err := chats.PatchChat("owner", chat["id"].(string), map[string]any{"llm_id": byName}); err != nil {
+			t.Fatal("chat named selection", err)
+		}
+		datasets := service.NewDatasetService()
+		dataset, code, err := datasets.CreateDataset(&service.CreateDatasetRequest{Name: "default-kb"}, "owner")
+		if err != nil || code != common.CodeSuccess {
+			t.Fatal("dataset default identity", dataset, err)
+		}
+		for _, selector := range []string{byName, multiID} {
+			_, code, err := datasets.UpdateDataset(t.Context(), dataset["id"].(string), "owner", service.UpdateDatasetRequest{EmbeddingModel: &selector}, nil)
+			if err != nil || code != common.CodeSuccess {
+				t.Fatal("dataset update identity", selector, err)
+			}
+			var name, registered string
+			if err := read.QueryRow("SELECT embd_id,tenant_embd_id FROM t_ai_knowledgebases WHERE id=$1", dataset["id"]).Scan(&name, &registered); err != nil || name != selector || registered != multiID {
+				t.Fatal("dataset update readback", name, registered, err)
+			}
+		}
+		memory, err := service.NewMemoryService().CreateMemory("owner", &service.CreateMemoryRequest{Name: "named-memory", MemoryType: []string{"semantic"}, LLMID: byName, EmbdID: byName})
+		if err != nil {
+			t.Fatal("create named memory", err)
+		}
+		for query, id := range map[string]string{
+			"SELECT tenant_llm_id FROM t_ai_dialogs WHERE id=$1":         chat["id"].(string),
+			"SELECT tenant_embd_id FROM t_ai_knowledgebases WHERE id=$1": dataset["id"].(string),
+			"SELECT tenant_llm_id FROM t_ai_memories WHERE id=$1":        memory.ID,
+			"SELECT tenant_embd_id FROM t_ai_memories WHERE id=$1":       memory.ID,
+		} {
+			var got string
+			if err := read.QueryRow(query, id).Scan(&got); err != nil || got != multiID {
+				t.Fatal("consumer identity", query, got, err)
+			}
+		}
 		if err := db.Model(&entity.TenantModel{}).Where("id=?", multiID).Update("status", "inactive").Error; err != nil {
 			t.Fatal(err)
 		}
@@ -382,6 +475,12 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		}
 		if _, err := svc.GetEmbeddingModelByIDWithContext(t.Context(), "owner", multiID); err == nil {
 			t.Fatal("disabled model accepted")
+		}
+		if _, _, err := chats.Create("owner", map[string]any{"name": "disabled"}); err == nil {
+			t.Fatal("disabled chat default accepted")
+		}
+		if _, err := service.NewMemoryService().CreateMemory("owner", &service.CreateMemoryRequest{Name: "disabled", MemoryType: []string{"semantic"}, LLMID: byName, EmbdID: multiID}); err == nil {
+			t.Fatal("disabled memory default accepted")
 		}
 		j.Event("registered-readback", map[string]any{"chat_id": chatID, "embedding_id": embeddingID, "wrong_type_denied": !wrong.Valid})
 	})

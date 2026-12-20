@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -21,30 +22,71 @@ type TenantModelItem struct {
 	Type     string `json:"model_type"`
 }
 
-func (m *ModelProviderService) ListTenantModels(ctx context.Context, user string, filters ...string) ([]map[string]any, error) {
-	tenant, err := activeOwnedModelTenant(ctx, user)
+var ErrModelInventoryDenied = errors.New("model inventory unavailable")
+
+// A shared inventory grants read-only access to active registrations, never
+// access to inference, default writes, or the owner's legacy credential rows.
+func resolveModelListTenant(ctx context.Context, user, owner string) (entity.Tenant, bool, error) {
+	var tenant entity.Tenant
+	query := dao.DB.WithContext(ctx).Model(&entity.Tenant{}).
+		Select("t_ai_tenants.id, t_ai_tenants.name, t_ai_user_tenants.role").
+		Joins("INNER JOIN t_ai_user_tenants ON t_ai_user_tenants.tenant_id = t_ai_tenants.id").
+		Where("t_ai_tenants.status = ? AND t_ai_user_tenants.status = ? AND t_ai_user_tenants.user_id = ?", "1", "1", user)
+	if owner == "" {
+		query = query.Where("t_ai_user_tenants.role = ?", "owner")
+	} else {
+		query = query.Where("t_ai_tenants.id = ? AND t_ai_user_tenants.role IN ?", owner, []string{"owner", "admin", "normal"})
+	}
+	var row struct {
+		ID   string
+		Name *string
+		Role string
+	}
+	err := query.Order("t_ai_user_tenants.id").Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return tenant, false, ErrModelInventoryDenied
+	}
+	tenant.ID, tenant.Name = row.ID, row.Name
+	return tenant, row.Role != "owner", err
+}
+
+func modelTypesForAPI(types []string) []string {
+	result := slices.Clone(types)
+	for i, typ := range result {
+		if typ == "image2text" {
+			result[i] = "vision"
+		}
+	}
+	return result
+}
+
+func (m *ModelProviderService) ListTenantModels(ctx context.Context, user, modelType, owner string) ([]map[string]any, error) {
+	info, shared, err := resolveModelListTenant(ctx, user, owner)
 	if err != nil {
 		return nil, err
 	}
+	tenant := info.ID
 	filter := ""
-	if len(filters) > 0 && filters[0] != "" {
-		typ, err := normalizeCustomModelType(filters[0])
+	if modelType != "" {
+		typ, err := normalizeCustomModelType(modelType)
 		if err != nil {
 			return nil, err
 		}
 		filter = typ.String()
 	}
 	bindings := []TenantModelItem{}
-	err = dao.DB.WithContext(ctx).Model(&entity.TenantLLM{}).Select("id, llm_factory AS provider, llm_name AS name, mdl_type AS type").Where("tenant_id = ? AND status = ? AND mdl_type IS NOT NULL AND llm_name IS NOT NULL", tenant, "1").Order("id").Scan(&bindings).Error
-	if err != nil {
-		return nil, err
+	if !shared {
+		err = dao.DB.WithContext(ctx).Model(&entity.TenantLLM{}).Select("id, llm_factory AS provider, llm_name AS name, mdl_type AS type").Where("tenant_id = ? AND status = ? AND mdl_type IS NOT NULL AND llm_name IS NOT NULL", tenant, "1").Order("id").Scan(&bindings).Error
+		if err != nil {
+			return nil, err
+		}
 	}
 	rows := []map[string]any{}
 	for _, b := range bindings {
 		if filter != "" && !modelTypeMatches(b.Type, entity.ModelTypeFromString(filter)) {
 			continue
 		}
-		rows = append(rows, map[string]any{"id": b.ID, "model_id": b.ID, "provider_name": b.Provider, "llm_factory": b.Provider, "model_name": b.Name, "llm_name": b.Name, "model_type": []string{b.Type}, "model_types": []string{b.Type}})
+		rows = append(rows, map[string]any{"id": b.ID, "model_id": b.ID, "provider_name": b.Provider, "llm_factory": b.Provider, "model_name": b.Name, "llm_name": b.Name, "model_type": modelTypesForAPI([]string{b.Type}), "model_types": []string{b.Type}})
 	}
 	providers, err := m.modelProviderDAO.GetByTenantIDWithContext(ctx, tenant)
 	if err != nil {
@@ -114,12 +156,17 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user string
 			if filter != "" && !slices.Contains(types, filter) {
 				continue
 			}
-			item := map[string]any{"provider_name": provider.ProviderName, "llm_factory": provider.ProviderName, "instance_name": instance.InstanceName, "model_name": name, "llm_name": name, "model_type": types, "model_types": types}
+			item := map[string]any{"provider_name": provider.ProviderName, "llm_factory": provider.ProviderName, "instance_name": instance.InstanceName, "model_name": name, "llm_name": name, "model_type": modelTypesForAPI(types), "model_types": types}
 			if id := registeredIDs[name]; modelsPackage.IsRegisteredModelID(id) {
 				item["id"], item["model_id"] = id, id
+			} else if shared {
+				continue
 			}
 			rows = append(rows, item)
 		}
+	}
+	for _, row := range rows {
+		row["tenant_id"], row["tenant_name"] = info.ID, info.Name
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
 		key := func(row map[string]any) string {

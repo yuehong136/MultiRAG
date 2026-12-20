@@ -356,19 +356,34 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 		delete(req, "dataset_ids")
 	}
 
-	if llmIDValue, ok := req["llm_id"]; ok {
-		llmID := stringFromValue(llmIDValue)
-		llmSetting, _ := mapFromValue(req["llm_setting"])
-		if err = validateCreateLLMID(llmID, userID, llmSetting); err != nil {
-			return nil, common.CodeDataError, err
+	llmID := stringFromValue(req["llm_id"])
+	if llmID == "" {
+		llmID = tenant.LLMID
+		if tenant.TenantLLMID != nil {
+			if id, ok := registeredSelector(*tenant.TenantLLMID); ok {
+				llmID = id
+			} else {
+				req["tenant_llm_id"] = tenant.TenantLLMID
+			}
 		}
+		req["llm_id"] = llmID
 	}
-
-	if rerankIDValue, ok := req["rerank_id"]; ok {
-		rerankID := stringFromValue(rerankIDValue)
-		if err = validateCreateRerankID(rerankID, userID); err != nil {
+	// Preserve an explicit legacy numeric default. Its display name must not
+	// silently rebind it to a same-named provider registration.
+	if req["tenant_llm_id"] == nil {
+		llmSetting, _ := mapFromValue(req["llm_setting"])
+		id, err := resolveCreateLLMID(llmID, userID, llmSetting)
+		if err != nil {
 			return nil, common.CodeDataError, err
 		}
+		req["tenant_llm_id"] = id
+	}
+	if rerankIDValue, ok := req["rerank_id"]; ok {
+		id, err := resolveCreateRerankID(stringFromValue(rerankIDValue), userID)
+		if err != nil {
+			return nil, common.CodeDataError, err
+		}
+		req["tenant_rerank_id"] = id
 	}
 
 	if promptConfigValue, ok := req["prompt_config"]; ok && promptConfigValue != nil {
@@ -385,10 +400,6 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 
 	if _, ok := req["kb_ids"]; !ok {
 		req["kb_ids"] = []string{}
-	}
-	if _, ok := req["llm_id"]; !ok || !isTruthy(req["llm_id"]) {
-		req["llm_id"] = tenant.LLMID
-		req["tenant_llm_id"] = tenant.TenantLLMID
 	}
 	if _, ok := req["llm_setting"]; !ok || req["llm_setting"] == nil {
 		req["llm_setting"] = map[string]interface{}{}
@@ -500,49 +511,59 @@ func (s *ChatService) validateCreateDatasetIDs(value interface{}, tenantID strin
 	return normalizedIDs, nil
 }
 
-func validateCreateLLMID(llmID, tenantID string, llmSetting map[string]interface{}) error {
+func resolveCreateLLMID(llmID, tenantID string, llmSetting map[string]interface{}) (*string, error) {
 	if llmID == "" {
-		return nil
+		return nil, nil
 	}
 	modelType := entity.ModelTypeChat
 	switch confModelType := llmSetting["model_type"].(type) {
 	case string:
-		if confModelType == entity.ModelTypeImage2Text.String() {
+		if entity.ModelTypeFromString(confModelType) == entity.ModelTypeImage2Text {
 			modelType = entity.ModelTypeImage2Text
 		}
 	case []interface{}:
 		for _, item := range confModelType {
-			if item == entity.ModelTypeImage2Text.String() {
+			if item == entity.ModelTypeImage2Text.String() || item == "vision" {
 				modelType = entity.ModelTypeImage2Text
 				break
 			}
 		}
 	case []string:
 		for _, item := range confModelType {
-			if item == entity.ModelTypeImage2Text.String() {
+			if item == entity.ModelTypeImage2Text.String() || item == "vision" {
 				modelType = entity.ModelTypeImage2Text
 				break
 			}
 		}
 	}
-	if _, _, _, err := NewModelProviderService().getModelConfig(tenantID, llmID, modelType); err != nil {
-		return fmt.Errorf("`llm_id` %s doesn't exist", llmID)
+	_, _, config, err := NewModelProviderService().getModelConfig(tenantID, llmID, modelType)
+	if err != nil {
+		return nil, fmt.Errorf("`llm_id` %s doesn't exist", llmID)
 	}
-	return nil
+	if config == nil || config.RegisteredModelID == "" {
+		return nil, nil
+	}
+	id := config.RegisteredModelID
+	return &id, nil
 }
 
-func validateCreateRerankID(rerankID, tenantID string) error {
+func resolveCreateRerankID(rerankID, tenantID string) (*string, error) {
 	if rerankID == "" {
-		return nil
+		return nil, nil
 	}
 	llmName := strings.Split(rerankID, "@")[0]
 	if _, ok := DefaultRerankModels[llmName]; ok && llmName == rerankID {
-		return nil
+		return nil, nil
 	}
-	if _, _, _, err := NewModelProviderService().getModelConfig(tenantID, rerankID, entity.ModelTypeRerank); err != nil {
-		return fmt.Errorf("`rerank_id` %s doesn't exist", rerankID)
+	_, _, config, err := NewModelProviderService().getModelConfig(tenantID, rerankID, entity.ModelTypeRerank)
+	if err != nil {
+		return nil, fmt.Errorf("`rerank_id` %s doesn't exist", rerankID)
 	}
-	return nil
+	if config == nil || config.RegisteredModelID == "" {
+		return nil, nil
+	}
+	id := config.RegisteredModelID
+	return &id, nil
 }
 
 func applyCreatePromptDefaults(req map[string]interface{}) {
@@ -630,12 +651,7 @@ func buildCreateChatEntity(req map[string]interface{}, tenantID string) *entity.
 		Status:                 &statusValue,
 	}
 	chat.TenantLLMID, _ = req["tenant_llm_id"].(*string)
-	if id, ok := registeredSelector(llmID); ok {
-		chat.TenantLLMID = &id
-	}
-	if id, ok := registeredSelector(rerankID); ok {
-		chat.TenantRerankID = &id
-	}
+	chat.TenantRerankID, _ = req["tenant_rerank_id"].(*string)
 	if chat.PromptType == "" {
 		chat.PromptType = "simple"
 	}
@@ -894,24 +910,26 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 	if value, ok := req["llm_id"]; ok {
 		llmID := stringFromValue(value)
 		req["llm_id"] = llmID
-		req["tenant_llm_id"] = nil
-		if id, ok := registeredSelector(llmID); ok {
-			req["tenant_llm_id"] = id
-		}
-		if err := s.validateRESTLLMID(llmID, userID, llmSetting); err != nil {
+		id, err := resolveCreateLLMID(llmID, userID, llmSetting)
+		if err != nil {
 			return nil, err
+		}
+		req["tenant_llm_id"] = nil
+		if id != nil {
+			req["tenant_llm_id"] = *id
 		}
 	}
 
 	if value, ok := req["rerank_id"]; ok {
 		rerankID := stringFromValue(value)
 		req["rerank_id"] = rerankID
-		req["tenant_rerank_id"] = nil
-		if id, ok := registeredSelector(rerankID); ok {
-			req["tenant_rerank_id"] = id
-		}
-		if err := s.validateRESTRerankID(rerankID, userID); err != nil {
+		id, err := resolveCreateRerankID(rerankID, userID)
+		if err != nil {
 			return nil, err
+		}
+		req["tenant_rerank_id"] = nil
+		if id != nil {
+			req["tenant_rerank_id"] = *id
 		}
 	}
 
@@ -1016,14 +1034,6 @@ func (s *ChatService) validateRESTDatasetIDs(value interface{}, userID string) (
 	}
 	items, _ := listFromValue(ids)
 	return entity.JSONSlice(items), nil
-}
-
-func (s *ChatService) validateRESTLLMID(llmID, tenantID string, llmSetting map[string]interface{}) error {
-	return validateCreateLLMID(llmID, tenantID, llmSetting)
-}
-
-func (s *ChatService) validateRESTRerankID(rerankID, tenantID string) error {
-	return validateCreateRerankID(rerankID, tenantID)
 }
 
 func filterRESTChatUpdates(req map[string]interface{}) map[string]interface{} {

@@ -411,6 +411,30 @@ func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *str
 		return "", errMemoryModelUnavailable
 	}
 	id, registered := registeredSelector(selector)
+	if !registered && explicitID == nil && strings.Contains(selector, "@") {
+		name, instance, provider, err := splitModelInstance(selector)
+		if err != nil {
+			return "", errMemoryModelUnavailable
+		}
+		// Resolve the same provider and instance as inference. A disabled or
+		// mistyped registration must never fall through to a numeric namesake.
+		owners := dao.TenantProviderByName(tx.Model(&entity.TenantModelProvider{}), tenantID, provider).Select("id")
+		var row entity.TenantModel
+		err = tx.Model(&entity.TenantModel{}).Select("tenant_model.id").
+			Joins("JOIN tenant_model_instance i ON i.id = tenant_model.instance_id AND i.provider_id = tenant_model.provider_id").
+			Where("tenant_model.provider_id IN (?) AND i.instance_name = ? AND tenant_model.model_name = ?", owners, instance, name).
+			Clauses(clause.Locking{Strength: "SHARE"}).Take(&row).Error
+		if err == nil {
+			if !models.IsRegisteredModelID(row.ID) {
+				return "", errMemoryModelUnavailable
+			}
+			id, registered = row.ID, true
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", err
+		} else if strings.Count(selector, "@") > 1 {
+			return "", errMemoryModelUnavailable
+		}
+	}
 	if explicitID != nil && models.IsRegisteredModelID(*explicitID) {
 		if registered && id != *explicitID {
 			return "", errMemoryModelUnavailable
