@@ -226,9 +226,16 @@ def test_admin_variables_cli_routes_and_committed_sql(bootstrapped_engine: Engin
                 assert [row[name_column] for row in table[1:]] == ordered_names
             if not success:
                 assert snapshot() == before
-        # Live HTTP readback is separate from the CLI process and its login session.
-        with httpx.Client() as client:
-            rows = client.get(f"http://127.0.0.1:{port}" + _variable_path(prefix + "mail.server"), headers=headers).json()["data"]
+        # Every CLI login rotates the marker. Reject the stale token and
+        # sign in again through the actual password-encryption path.
+        monkeypatch.syspath_prepend(str(repo / "admin/client"))
+        encrypt_password = importlib.import_module("user").encrypt_password
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}") as client:
+            path = _variable_path(prefix + "mail.server")
+            assert client.get(path, headers=headers).status_code in (401, 403)
+            login = client.post("/api/v1/admin/login", json={"email": email, "password": encrypt_password(password)})
+            assert login.json()["code"] == 0
+            rows = client.get(path, headers={"Authorization": login.headers["Authorization"]}).json()["data"]
             assert rows[0]["value"] == ""
     finally:
         server.should_exit = True
