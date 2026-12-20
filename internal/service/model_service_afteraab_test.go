@@ -458,6 +458,29 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	slow.Store(false)
 
 	beforeIdentityHTTP := calls.Load()
+	// Resolve a registered ID and a composite selector independently. Sharing
+	// a query vector is safe only when both active bindings point to one space.
+	t.Run("dataset embedding selection", func(t *testing.T) {
+		id := "23456789abcdef0123456789abcdef01"
+		update(&entity.TenantModel{}, "m-model-owner", "id", id)
+		defer update(&entity.TenantModel{}, id, "id", "m-model-owner")
+		kbs := []*entity.Knowledgebase{{TenantID: owner, TenantEmbdID: &id, EmbdID: "stale@name"}, {TenantID: other, EmbdID: modernComposite}}
+		for _, retrieval := range []bool{false, true} {
+			if got, err := validateDatasetEmbeddingModels(t.Context(), kbs, service, retrieval); err != nil || got != "model:"+id {
+				t.Fatal("matching registered and composite selections", got, err)
+			}
+		}
+		kbs[0].TenantID = other
+		if _, err := validateDatasetEmbeddingModels(t.Context(), kbs, service, true); err == nil {
+			t.Fatal("foreign registered ID reused")
+		}
+		kbs[0].TenantID = owner
+		update(&entity.TenantModel{}, id, "status", "disabled")
+		defer update(&entity.TenantModel{}, id, "status", "active")
+		if _, err := validateDatasetEmbeddingModels(t.Context(), kbs, service, true); err == nil {
+			t.Fatal("disabled registered ID resolved via stale name")
+		}
+	})
 	identity := func(tenant, name string) EmbeddingModelIdentity {
 		t.Helper()
 		result, err := service.ResolvedEmbeddingIdentity(t.Context(), tenant, name)
@@ -479,6 +502,10 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 		update(&entity.TenantModelInstance{}, "m-instance-other", "extra", extra)
+		selected := []*entity.Knowledgebase{{TenantID: owner, EmbdID: modernComposite}, {TenantID: other, EmbdID: modernComposite}}
+		if _, err := validateDatasetEmbeddingModels(t.Context(), selected, service, true); !errors.Is(err, errMixedEmbeddingModels) {
+			t.Fatal("mismatched dataset endpoints", err)
+		}
 		if identity(other, modernComposite) == ownerIdentity {
 			t.Fatal("different endpoint/region shared embedding identity")
 		}
