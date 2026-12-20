@@ -107,6 +107,9 @@ func (s *FileService) ListFiles(tenantID, pfID string, page, pageSize int, order
 		if err := s.initDatasetDocs(pfID, tenantID); err != nil {
 			return nil, fmt.Errorf("failed to initialize dataset docs: %w", err)
 		}
+		if _, err := s.fileDAO.InitSkillsFolder(pfID, tenantID); err != nil {
+			return nil, fmt.Errorf("failed to initialize skills folder: %w", err)
+		}
 	}
 
 	// Check if parent folder exists
@@ -123,22 +126,27 @@ func (s *FileService) ListFiles(tenantID, pfID string, page, pageSize int, order
 
 	// Get parent folder
 	parentFolder, err := s.fileDAO.GetParentFolder(pfID)
-	if err != nil {
+	if err != nil || parentFolder.TenantID != tenantID {
 		return nil, fmt.Errorf("File not found!")
 	}
 
 	// Process files to add additional info
 	fileResponses := make([]map[string]interface{}, 0, len(files))
+	seen := make(map[string]bool, len(files))
 	for _, file := range files {
+		if seen[file.ID] {
+			continue
+		}
+		seen[file.ID] = true
 		fileInfo := s.toFileInfo(file)
 
 		// If folder, calculate size and check for child folders
 		if file.Type == FileTypeFolder {
-			folderSize, err := s.fileDAO.GetFolderSize(file.ID)
+			folderSize, err := s.fileDAO.GetFolderSize(file.ID, tenantID)
 			if err == nil {
 				fileInfo.Size = folderSize
 			}
-			hasChild, err := s.fileDAO.HasChildFolder(file.ID)
+			hasChild, err := s.fileDAO.HasChildFolder(file.ID, tenantID)
 			if err == nil {
 				fileInfo.HasChildFolder = hasChild
 			}

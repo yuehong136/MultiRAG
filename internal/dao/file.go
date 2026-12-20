@@ -74,7 +74,7 @@ func (dao *FileDAO) GetByPfID(tenantID, pfID string, page, pageSize int, orderby
 	if desc {
 		orderDirection = "DESC"
 	}
-	query = query.Order(orderby + " " + orderDirection)
+	query = query.Order(orderby + " " + orderDirection).Order("id " + orderDirection)
 
 	// Apply pagination
 	if page > 0 && pageSize > 0 {
@@ -93,29 +93,8 @@ func (dao *FileDAO) GetByPfID(tenantID, pfID string, page, pageSize int, orderby
 
 // GetRootFolder gets or creates root folder for tenant
 func (dao *FileDAO) GetRootFolder(tenantID string) (*entity.File, error) {
-	var file entity.File
-	err := ExcludeSkillFiles(DB).Where("tenant_id = ? AND parent_id = id", tenantID).First(&file).Error
-	if err == nil {
-		return &file, nil
-	}
-
-	// Create root folder if not exists
-	fileID := generateUUID()
-	file = entity.File{
-		ID:        fileID,
-		ParentID:  fileID,
-		TenantID:  tenantID,
-		CreatedBy: tenantID,
-		Name:      "/",
-		Type:      "folder",
-		Size:      0,
-	}
-	file.SourceType = ""
-
-	if err := DB.Create(&file).Error; err != nil {
-		return nil, err
-	}
-	return &file, nil
+	file, _, err := dao.ensureFolder(tenantID, "", "/", "")
+	return file, err
 }
 
 // GetParentFolder gets parent folder of a file
@@ -142,14 +121,14 @@ func (dao *FileDAO) ListByParentID(parentID string) ([]*entity.File, error) {
 }
 
 // GetFolderSize calculates folder size recursively
-func (dao *FileDAO) GetFolderSize(folderID string) (int64, error) {
+func (dao *FileDAO) GetFolderSize(folderID, tenantID string) (int64, error) {
 	var size int64
 
 	var dfs func(parentID string) error
 	dfs = func(parentID string) error {
 		var files []*entity.File
 		if err := ExcludeSkillFiles(DB).Select("id", "size", "type").
-			Where("parent_id = ? AND id != ?", parentID, parentID).
+			Where("parent_id = ? AND id != ? AND tenant_id=?", parentID, parentID, tenantID).
 			Find(&files).Error; err != nil {
 			return err
 		}
@@ -172,10 +151,10 @@ func (dao *FileDAO) GetFolderSize(folderID string) (int64, error) {
 }
 
 // HasChildFolder checks if folder has child folders
-func (dao *FileDAO) HasChildFolder(folderID string) (bool, error) {
+func (dao *FileDAO) HasChildFolder(folderID, tenantID string) (bool, error) {
 	var count int64
 	err := ExcludeSkillFiles(DB.Model(&entity.File{})).
-		Where("parent_id = ? AND id != ? AND type = ?", folderID, folderID, "folder").
+		Where("parent_id = ? AND id != ? AND type = ? AND tenant_id=?", folderID, folderID, "folder", tenantID).
 		Count(&count).Error
 	return count > 0, err
 }
@@ -377,21 +356,10 @@ const DatasetFolderName = ".knowledgebase"
 // documents into it (one folder per dataset, one file + file2document mapping
 // per document).
 func (dao *FileDAO) InitDatasetDocs(rootID, tenantID string) error {
-	var count int64
-	if err := DB.Model(&entity.File{}).
-		Where("name = ? AND parent_id = ?", DatasetFolderName, rootID).
-		Count(&count).Error; err != nil {
+	datasetFolder, created, err := dao.newAFileFromDataset(tenantID, DatasetFolderName, rootID)
+	if err != nil || !created {
 		return err
 	}
-	if count > 0 {
-		return nil
-	}
-
-	datasetFolder, err := dao.newAFileFromDataset(tenantID, DatasetFolderName, rootID)
-	if err != nil {
-		return err
-	}
-
 	var datasets []entity.Knowledgebase
 	if err := DB.Select("id", "name").
 		Where("tenant_id = ?", tenantID).
@@ -400,14 +368,14 @@ func (dao *FileDAO) InitDatasetDocs(rootID, tenantID string) error {
 	}
 
 	for _, ds := range datasets {
-		datasetFolderForDataset, err := dao.newAFileFromDataset(tenantID, ds.Name, datasetFolder.ID)
+		datasetFolderForDataset, _, err := dao.newAFileFromDataset(tenantID, ds.Name, datasetFolder.ID)
 		if err != nil {
-			continue
+			return err
 		}
 
 		var documents []entity.Document
 		if err := DB.Where("kb_id = ?", ds.ID).Find(&documents).Error; err != nil {
-			continue
+			return err
 		}
 
 		for i := range documents {
@@ -420,33 +388,96 @@ func (dao *FileDAO) InitDatasetDocs(rootID, tenantID string) error {
 	return nil
 }
 
-// newAFileFromDataset returns the existing folder/file under (tenant, parent, name)
-// or creates a new knowledgebase-sourced folder record.
-// Mirrors Python FileService.new_a_file_from_kb.
-func (dao *FileDAO) newAFileFromDataset(tenantID, name, parentID string) (*entity.File, error) {
-	var existingFiles []*entity.File
-	if err := DB.Where("tenant_id = ? AND parent_id = ? AND name = ?", tenantID, parentID, name).
-		Find(&existingFiles).Error; err != nil {
-		return nil, err
-	}
-	if len(existingFiles) > 0 {
-		return existingFiles[0], nil
-	}
+func (dao *FileDAO) newAFileFromDataset(tenantID, name, parentID string) (*entity.File, bool, error) {
+	return dao.ensureFolder(tenantID, parentID, name, "knowledgebase")
+}
 
-	file := &entity.File{
-		ID:         generateUUID(),
-		ParentID:   parentID,
-		TenantID:   tenantID,
-		CreatedBy:  tenantID,
-		Name:       name,
-		Type:       "folder",
-		Size:       0,
-		SourceType: "knowledgebase",
+// InitSkillsFolder is shared by file listings and Skill Space creation.
+func (dao *FileDAO) InitSkillsFolder(rootID, tenantID string) (*entity.File, error) {
+	folder, _, err := dao.ensureFolder(tenantID, rootID, "skills", "system")
+	return folder, err
+}
+
+func (dao *FileDAO) ensureFolder(tenantID, parentID, name, source string) (*entity.File, bool, error) {
+	if tenantID == "" || (parentID == "" && source != "") {
+		return nil, false, gorm.ErrRecordNotFound
 	}
-	if err := DB.Create(file).Error; err != nil {
-		return nil, err
+	selectFolders := func(tx *gorm.DB) *gorm.DB {
+		q := tx.Where("tenant_id=? AND type='folder' AND source_type IN ?", tenantID, []string{"", "local", "system", "knowledgebase"}).Order("create_time,id")
+		if parentID == "" {
+			return q.Where("id=parent_id")
+		}
+		return q.Where("parent_id=? AND id<>parent_id AND name=?", parentID, name)
 	}
-	return file, nil
+	var candidates []entity.File
+	if err := selectFolders(DB).Limit(2).Find(&candidates).Error; err != nil {
+		return nil, false, err
+	}
+	if len(candidates) == 1 || (parentID == "" && len(candidates) > 0) {
+		return &candidates[0], false, nil
+	}
+	var result entity.File
+	created := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		// The namespace is shared with Python. No parent exists for a new root.
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", "multirag:file-folder:"+tenantID).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id=?", tenantID).Take(&entity.Tenant{}).Error; err != nil {
+			return err
+		}
+		if parentID != "" {
+			if err := tx.Select("id").Where("tenant_id=? AND id=? AND type='folder'", tenantID, parentID).Take(&entity.File{}).Error; err != nil {
+				return err
+			}
+		}
+		var folders []entity.File
+		if err := selectFolders(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Find(&folders).Error; err != nil {
+			return err
+		}
+		if len(folders) > 0 {
+			result = folders[0]
+			if parentID != "" {
+				for _, duplicate := range folders[1:] {
+					if err := reparentAndDeleteFolder(tx, tenantID, duplicate.ID, result.ID); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		id := generateUUID()
+		result = entity.File{ID: id, ParentID: parentID, TenantID: tenantID, CreatedBy: tenantID, Name: name, Type: "folder", SourceType: source}
+		if parentID == "" {
+			result.ParentID = id
+		}
+		created = true
+		return tx.Create(&result).Error
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return &result, created, nil
+}
+
+func reparentAndDeleteFolder(tx *gorm.DB, tenantID, dupID, keepID string) error {
+	// Local blobs live under their parent ID. Retain that namespace and
+	// never reparent another tenant's children or drop a registered source.
+	var unsafe, links int64
+	if err := tx.Model(&entity.File{}).Where("parent_id=? AND (tenant_id<>? OR (type<>'folder' AND source_type<>'knowledgebase' AND location<>''))", dupID, tenantID).Count(&unsafe).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&entity.File2Document{}).Where("file_id=?", dupID).Count(&links).Error; err != nil {
+		return err
+	}
+	if unsafe+links > 0 {
+		return tx.Model(&entity.File{}).Where("id=? AND tenant_id=?", dupID, tenantID).Update("name", "Recovered folder "+dupID).Error
+	}
+	if err := tx.Model(&entity.File{}).Where("parent_id=? AND tenant_id=?", dupID, tenantID).Update("parent_id", keepID).Error; err != nil {
+		return err
+	}
+	return tx.Unscoped().Where("id=? AND tenant_id=?", dupID, tenantID).Delete(&entity.File{}).Error
 }
 
 // addFileFromKB mirrors a single KB document into the file tree and records the
