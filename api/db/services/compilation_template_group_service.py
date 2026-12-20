@@ -30,7 +30,7 @@ class Template(BaseModel):
     id: str | None = None
     name: Name
     description: str = Field(default="", max_length=1024)
-    kind: Literal["artifacts", "tree", "mind_map", "page_index", "timeline", "knowledge_graph", "empty", "hypergraph", "list", "set"]
+    kind: Literal["artifacts", "tree", "mind_map", "page_index", "timeline", "knowledge_graph", "session_graph", "session_essence", "empty", "hypergraph", "list", "set"]
     config: dict[str, Any]
 
     @model_validator(mode="after")
@@ -38,8 +38,18 @@ class Template(BaseModel):
         cfg = self.config
         if len(self.name.encode()) > 128 or len(json.dumps(cfg, ensure_ascii=False, allow_nan=False)) > 65535:
             raise ValueError("Template name or configuration is too long")
-        if cfg.get("kind", self.kind) != self.kind or len(str(cfg.get("global_rules", ""))) > 4096:
+        kind = "knowledge_graph" if self.kind in {"session_graph", "session_essence"} else self.kind
+        if cfg.get("kind", self.kind) != kind or len(str(cfg.get("global_rules", ""))) > 4096:
             raise ValueError("Invalid template kind or rules")
+        synthesis = cfg.get("synthesis", {})
+        if not isinstance(synthesis, dict) or not isinstance(synthesis.get("enabled", False), bool):
+            raise ValueError("Invalid synthesis settings")
+        if synthesis.get("enabled"):
+            example = synthesis.get("example")
+            if kind != "knowledge_graph" or synthesis.get("compile_kwd", "artifact_page") not in ("essence", "artifact_page"):
+                raise ValueError("Invalid synthesis output")
+            if not isinstance(example, str) or not example.strip() or len(example) > 4096:
+                raise ValueError("Invalid synthesis example")
         if cfg.get("llm_id") and not parse_model_id(cfg["llm_id"]):
             raise ValueError("Expected a registered chat model ID")
         if not isinstance(cfg.get("raptor", {}), dict):
