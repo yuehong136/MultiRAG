@@ -25,7 +25,7 @@ from api.db.services.system_settings_service import SystemSettingsService
 from api.db.services.user_service import UserTenantService
 from api.identity.principal import AuthenticationSource
 from api.system_settings import VariableSet, read_variable_update, reject_legacy_selector
-from api.utils.api_utils import Principal, async_current_user, generate_confirmation_token, get_data_error_result, get_json_result, server_error_response
+from api.utils.api_utils import Principal, async_current_user, generate_beta_api_token, generate_confirmation_token, get_data_error_result, get_json_result, server_error_response
 from api.utils.health_utils import get_oceanbase_status, is_health_result_ok, run_health_checks_async
 from common import settings
 from common.log_utils import get_log_levels, set_log_level
@@ -54,10 +54,6 @@ def _owner_tenant_id(db: Session, user: Principal) -> str | None:
     tenants = UserTenantService.query(db, user_id=user.id)
     owner = next((tenant for tenant in tenants if tenant.role == "owner"), None)
     return owner.tenant_id if owner else None
-
-
-def _new_beta_token() -> str:
-    return generate_confirmation_token().replace("multirag-", "")[:32]
 
 
 @router.get("/system/ping", summary="连通测试")
@@ -238,7 +234,7 @@ async def token_list(db: AsyncSession = Depends(get_async_db), user: Principal =
             tokens = [o.to_dict() for o in objs if getattr(o, "source", None) != "search_detail"]
             for token_payload in tokens:
                 if not token_payload.get("beta"):
-                    token_payload["beta"] = _new_beta_token()
+                    token_payload["beta"] = generate_beta_api_token()
                     APITokenService.filter_update(
                         s,
                         [APIToken.tenant_id == tenant_id, APIToken.token == token_payload["token"]],
@@ -274,7 +270,7 @@ async def new_token(
             obj = {
                 "tenant_id": tenant_id,
                 "token": generate_confirmation_token(),
-                "beta": _new_beta_token(),
+                "beta": generate_beta_api_token(),
                 "name": (request.name if request and request.name else name) or "API Token",
                 "description": request.description if request else None,
                 "create_time": current_ts,

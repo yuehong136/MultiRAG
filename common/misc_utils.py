@@ -24,8 +24,8 @@ _OAUTH_AVATAR_MAX_REDIRECTS = 5
 _REDIRECT_STATUS = frozenset({301, 302, 303, 307, 308})
 
 
-def get_uuid():
-    return uuid.uuid1().hex
+def get_uuid() -> str:
+    return uuid.uuid4().hex
 
 
 async def download_img(url: str | None) -> str:

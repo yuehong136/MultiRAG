@@ -17,7 +17,7 @@ from api.db.db_models import User, get_db
 from api.db.services.system_settings_service import SystemSettingsService
 from api.model_catalog import router as catalog_router
 from api.system_settings import VariableSet, read_variable_update, reject_legacy_selector
-from api.utils.api_utils import generate_confirmation_token
+from api.utils.api_utils import generate_beta_api_token, generate_confirmation_token
 from api.web_login.enterprise_connections import EnterpriseConnectionError, list_enterprise_connections, set_web_login
 from api.web_login.feishu_settings import FeishuSettingsError, load_feishu_settings_sync, save_admin_settings
 from api.web_login.registration_review import RegistrationReviewError, approve_request, list_requests, reject_request
@@ -534,7 +534,7 @@ def generate_user_api_key(username: str, user=Depends(admin_manager), db: Sessio
             "tenant_id": tenant_id,
             "token": key,
             "name": "admin-generated",
-            "beta": generate_confirmation_token().replace("multirag-", "")[:32],
+            "beta": generate_beta_api_token(),
             "create_time": current_timestamp(),
             "create_date": datetime_format(datetime.now()),
             "update_time": None,

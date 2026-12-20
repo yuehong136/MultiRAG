@@ -11,6 +11,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 from fastapi import Response
@@ -54,6 +55,20 @@ def _assert_sync_facade(sessions):
     assert sessions
     for s in sessions:
         assert isinstance(s, Session), f"同步 service 收到 {type(s).__name__}，应为 sqlalchemy.orm.Session"
+
+
+def test_record_ids_are_random_hex_and_beta_tokens_are_independent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils import api_utils
+    from common.misc_utils import get_uuid
+
+    identifier = get_uuid()
+    assert UUID(hex=identifier).version == 4 and len(identifier) == 32
+    assert get_uuid() != identifier
+    monkeypatch.setattr(api_utils, "generate_confirmation_token", lambda: "multirag-" + "x" * 32)
+    first = api_utils.generate_beta_api_token()
+    second = api_utils.generate_beta_api_token()
+    assert len(first) == len(second) == 32 and first != second
+    assert first != "x" * 32 and second != "x" * 32
 
 
 def test_system_restful_ping_returns_pong():

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import secrets
 import time
 from copy import deepcopy
 from datetime import datetime
@@ -683,10 +684,13 @@ def get_error_operating_result(message="Operating error"):
     return get_result(retcode=RetCode.OPERATING_ERROR, retmsg=message)
 
 
-def generate_confirmation_token():
-    import secrets
-
+def generate_confirmation_token() -> str:
     return "multirag-" + secrets.token_urlsafe(32)
+
+
+def generate_beta_api_token() -> str:
+    """Issue an independent 32-character URL-safe credential for beta clients."""
+    return secrets.token_urlsafe(24)
 
 
 def valid(permission, valid_permission, language, valid_language, chunk_method, valid_chunk_method):
