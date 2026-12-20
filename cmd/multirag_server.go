@@ -517,11 +517,25 @@ func configureTTSSynthesizer(provider *service.ModelProviderService, tenants *se
 	}))
 }
 
-func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) {
-	common.Info("Server mode", zap.String("mode", cfg.Server.Mode))
+func setAdminGinMode(mode string) {
+	if mode != gin.DebugMode {
+		gin.SetMode(gin.ReleaseMode)
+		return
+	}
+	// Gin redirect diagnostics interpolate the full request URI, including
+	// credentials. Keep route diagnostics but never forward request values.
+	gin.DebugPrintFunc = func(format string, values ...any) {
+		if strings.HasPrefix(format, "redirecting request") {
+			return
+		}
+		fmt.Fprintf(gin.DefaultWriter, format, values...)
+	}
+	gin.SetMode(gin.DebugMode)
+}
 
-	// Gin debug redirects print raw URLs. The application level is controlled by zap.
-	gin.SetMode(gin.ReleaseMode)
+func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) {
+	setAdminGinMode(cfg.Server.Mode)
+	common.Info("Server mode", zap.String("mode", gin.Mode()))
 
 	// Initialize database
 	if err := dao.InitDB(migrateDB); err != nil {
