@@ -1,4 +1,5 @@
 {
+  "rank": 999,
   "name": "OpenAI",
   "tags": "LLM,TEXT EMBEDDING,TTS,SPEECH2TEXT",
   "url": {

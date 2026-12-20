@@ -1,4 +1,5 @@
 {
+  "rank": 990,
   "name": "CoHere",
   "url": {
     "default": "https://api.cohere.com"
