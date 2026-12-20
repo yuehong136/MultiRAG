@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-20 · a7ef7be0 后二十项本地集成
+
+从 `347a45967ec5912247dac2336335c6464fa10027` 起复核 20 项、426 条路径变动与 51 个子项，已派与连续本地定向验收均到 `844e3ea64dcc3d2f942ccec4d780eebf695380a4`。受验后端 `6e72fa1bdcc068f100f1393557b4edc539b0effc`，Web pin `b040f80e58be08ecde613ef9f6bf6b02ae57a28f`。覆盖摄取与重投、模型实例、会话编译、工具与引用、管理及搜索授权。详见[批次账本](batch-after-a7ef7be0.md)。远程 CI 待运行。下一项 `d48fd37ff1fa52d76b37b1880eda8802fef2a65f` 处理变量引用中的组件 ID 下划线。
+
 ## 2026-12-20 · d3177429 后二十项本地集成
 
 从 `fb42e5531d687a173bea4c84fd3f5e9ccee43db6` 起核对 20 项、156 条路径变动和 59 个子项。已派与连续本地定向验收均到 `a7ef7be0565fd5b463aabb1b9cc1d35bfc22099c`。受验后端 `11ce7577a43b91fa1c0b585f2db3346727ab1aff`，Web pin `0b685518309a232062f0394cc072b3bbedd2b6f5`。覆盖两端嵌入模型、任务重试、检索工具、Milvus 分层导航、模板切换和循环恢复。详见[批次账本](batch-after-d3177429.md)。远程 CI 待运行。下一项 `347a45967ec5912247dac2336335c6464fa10027` 是 ArXiv 组件注册与请求对齐。
