@@ -308,6 +308,99 @@ func TestAddChunkScratch(t *testing.T) {
 			}
 			verifyStats()
 			f.Journal.Event("add-chunk-readback", map[string]any{"engine": kind, "chunk": id, "logical_chunks": 1, "image_height": 6, "sql_and_index_failures": true})
+			remove := &service.RemoveChunksRequest{DatasetID: kb, DocID: doc, ChunkIDs: []string{id, "missing"}}
+			if n, err := svc.RemoveChunks(ctx, remove, owner); n != 1 || err != nil {
+				t.Fatal(n, err)
+			}
+			if data, err := store.GetChunk(ctx, base, id, []string{kb}); err != nil || data != nil {
+				t.Fatal("deleted chunk survived", data, err)
+			}
+			if n, err := svc.RemoveChunks(ctx, remove, owner); n != 0 || err != nil {
+				t.Fatal(n, err)
+			}
+			var d, k, dt, kt int
+			if err := f.Read.QueryRow("SELECT d.chunk_num,k.chunk_num,d.token_num,k.token_num FROM t_ai_documents d JOIN t_ai_knowledgebases k ON k.id=d.kb_id WHERE d.id=$1", doc).Scan(&d, &k, &dt, &kt); err != nil || d != 0 || k != 0 || dt != wantTokens || kt != wantTokens {
+				t.Fatal(d, k, dt, kt, err)
+			}
 		})
 	}
+}
+
+type deleteChunkEngine struct {
+	engine.DocEngine
+	deleted int64
+	err     error
+}
+
+func (e *deleteChunkEngine) DeleteChunks(_ context.Context, cond map[string]any, base, kb string) (int64, error) {
+	if cond["doc_id"] != "doc" || kb != "kb" || !strings.HasPrefix(base, "multirag_") {
+		return 0, errors.New("incorrect deletion scope")
+	}
+	return e.deleted, e.err
+}
+
+func TestRemoveChunksDecrementsStatsAfterDelete(t *testing.T) {
+	f := scratch.New(t)
+	oldDB := dao.DB
+	dao.DB = f.DB
+	t.Cleanup(func() { dao.DB = oldDB })
+	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	actor, valid := f.Prefix, "1"
+	for _, row := range []any{
+		&entity.User{ID: actor, Email: actor + "@example.invalid", IsActive: true, Status: &valid},
+		&entity.Tenant{ID: actor, Status: &valid},
+		&entity.UserTenant{ID: common.GenerateUUID(), UserID: actor, TenantID: actor, Role: "owner", Status: &valid},
+		&entity.Knowledgebase{ID: "kb", TenantID: actor, CreatedBy: actor, Status: &valid, Name: "reports", ParserID: "manual", EmbdID: "embed", ParserConfig: entity.JSONMap{}, TokenNum: 100, ChunkNum: 10},
+		&entity.Document{ID: "doc", KbID: "kb", CreatedBy: actor, Status: &valid, ParserID: "manual", ParserConfig: entity.JSONMap{}, TokenNum: 70, ChunkNum: 7},
+	} {
+		if err := f.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine := &deleteChunkEngine{}
+	svc := NewChunkService(engine)
+	req := &service.RemoveChunksRequest{DocID: "doc", DatasetID: "kb", ChunkIDs: []string{"1", "2", "3", "4"}}
+	check := func(wantDoc, wantKB int) {
+		t.Helper()
+		var d, k, dt, kt int
+		if err := f.Read.QueryRow("SELECT d.chunk_num,k.chunk_num,d.token_num,k.token_num FROM t_ai_documents d JOIN t_ai_knowledgebases k ON k.id=d.kb_id WHERE d.id='doc'").Scan(&d, &k, &dt, &kt); err != nil || d != wantDoc || k != wantKB || dt != 70 || kt != 100 {
+			t.Fatal(d, k, dt, kt, err)
+		}
+	}
+	engine.deleted = 3
+	if n, err := svc.RemoveChunks(t.Context(), req, actor); n != 3 || err != nil {
+		t.Fatal(n, err)
+	}
+	check(4, 7)
+	engine.err = errors.New("deletion failed")
+	if _, err := svc.RemoveChunks(t.Context(), req, actor); !errors.Is(err, engine.err) {
+		t.Fatal(err)
+	}
+	check(4, 7)
+	engine.err = nil
+	engine.deleted = 0
+	req.ChunkIDs = nil
+	req.DeleteAll = true
+	if n, err := svc.RemoveChunks(t.Context(), req, actor); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+	check(4, 7)
+	if err := f.DB.Exec("ALTER TABLE t_ai_knowledgebases ADD CONSTRAINT reject_decrement CHECK (chunk_num >= 7)").Error; err != nil {
+		t.Fatal(err)
+	}
+	engine.deleted = 2
+	if n, err := svc.RemoveChunks(t.Context(), req, actor); n != 2 || err == nil || !strings.Contains(err.Error(), "reject_decrement") {
+		t.Fatal(n, err)
+	}
+	check(4, 7)
+	if err := f.DB.Exec("ALTER TABLE t_ai_knowledgebases DROP CONSTRAINT reject_decrement").Error; err != nil {
+		t.Fatal(err)
+	}
+	engine.deleted = 9
+	if n, err := svc.RemoveChunks(t.Context(), req, actor); n != 9 || err != nil {
+		t.Fatal(n, err)
+	}
+	check(0, 0)
 }
