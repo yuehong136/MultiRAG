@@ -150,6 +150,32 @@ def test_go_only_source_requires_python_decision(case: Case) -> None:
         case.check()
 
 
+def test_parent_review_uses_first_parent_and_existing_paths(tmp_path: Path) -> None:
+    repo = repository(tmp_path / "repo")
+    base = change(repo, "introduce worker", "worker.py", 'if cfg["use_raptor"]: run_raptor()')
+    renamed = change(repo, "rename flag", "worker.py", 'if cfg["do_raptor"]: run_raptor()')
+    git(repo, "mv", "worker.py", "finalizer.py")
+    moved = change(repo, "move worker", "README.md", "initial")
+    (repo / "finalizer.py").unlink()
+    removed = change(repo, "remove worker", "README.md", "updated")
+    (repo / "other.py").write_text("pass", encoding="utf-8")
+    upper = change(repo, "docs and new file", "README.md", "new docs")
+    (repo / "worker.py").write_text("uncommitted", encoding="utf-8")
+
+    plan = batch.brief(batch.plan(repo, repo, tmp_path / "absent", base, upper, 20))
+    assert plan["parentReviewItems"] == [1, 2, 3]
+    assert [item["parent"] for item in plan["items"]] == [base, renamed, moved, removed]
+    assert b"use_raptor" in git(repo, "show", f"{plan['items'][0]['parent']}:worker.py")
+
+
+def test_older_plan_without_parent_review_hints_still_checks(case: Case) -> None:
+    path = case.folder / "scope.json"
+    frozen = read_object(path)
+    assert frozen.pop("parentReviewItems") == [2]
+    save(path, frozen)
+    assert case.check()["continuousCount"] == 3
+
+
 def test_backend_only_plan_prompts_web_review(tmp_path: Path) -> None:
     repo = repository(tmp_path / "repo")
     base = change(repo, "base", "README", "initial")

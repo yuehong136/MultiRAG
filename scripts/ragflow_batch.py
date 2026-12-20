@@ -33,6 +33,8 @@ def filled(value: object) -> bool:
 
 def plan(repo: Path, backend: Path, web: Path, after: str, upper: str, count: int, *, all_later: bool = False) -> Record:
     frozen = source(repo, after, upper, count)
+    # Keep review hints outside source(), whose exact records are compared with historical schema 1 plans.
+    frozen["parentReviewItems"] = [item["n"] for item in frozen["items"] if any(status != "A" and not old.endswith((".md", ".mdx")) for status, old, *_ in item["paths"])]
     frozen["webReviewItems"] = [item["n"] for item in frozen["items"] if "web" in review_stacks(item)]
     frozen["versions"] = versions(backend, web)
     frozen["history"] = {key: hits for key, hits in history(backend, [item["sha"] for item in frozen["items"]]).items() if hits}
@@ -52,7 +54,7 @@ def review_stacks(item: Record) -> set[str]:
 
 def brief(frozen: Record) -> Record:
     result = {key: value for key, value in frozen.items() if key not in {"items", "later"}}
-    result["items"] = [{**{key: item[key] for key in ("n", "sha", "title", "stacks", "reviewPythonFromGo", "reviewSplit")}, "pathCount": len(item["paths"])} for item in frozen["items"]]
+    result["items"] = [{**{key: item[key] for key in ("n", "sha", "parent", "title", "stacks", "reviewPythonFromGo", "reviewSplit")}, "pathCount": len(item["paths"])} for item in frozen["items"]]
     return result
 
 
