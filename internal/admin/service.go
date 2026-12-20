@@ -952,37 +952,46 @@ func (s *Service) DeleteUserAPIToken(username, key string) error {
 	return nil
 }
 
-// ListServices get all services
-func (s *Service) ListServices() ([]map[string]interface{}, error) {
-	allConfigs := server.GetAllConfigs()
-
-	result := make([]map[string]interface{}, 0)
-	for _, config := range allConfigs {
-		configDict := maps.Clone(config)
-		serviceType := configDict["service_type"]
-		if serviceType != "multirag_server" {
-			// Get service details to check status
-			serviceDetail, err := s.GetServiceDetails(configDict)
-			if err == nil {
-				if status, ok := serviceDetail["status"]; ok {
-					configDict["status"] = status
-				} else {
-					configDict["status"] = "timeout"
-				}
-			} else {
-				configDict["status"] = "timeout"
-			}
-			result = append(result, publicServiceConfig(configDict))
+// visibleServiceConfigs assigns the same public IDs for list and detail.
+// Runtime heartbeats replace the static API and executor placeholders.
+func visibleServiceConfigs(configs []map[string]any) []map[string]any {
+	result := make([]map[string]any, 0, len(configs))
+	for _, config := range configs {
+		switch config["service_type"] {
+		case "message_queue", "meta_data", "retrieval", "file_store":
+			item := maps.Clone(config)
+			item["id"] = len(result)
+			result = append(result, item)
 		}
-
 	}
-
-	return append(result, heartbeatServices(len(allConfigs))...), nil
+	return result
 }
 
-// GetServicesByType get services by type
+func (s *Service) ListServices() ([]map[string]interface{}, error) {
+	result := visibleServiceConfigs(server.GetAllConfigs())
+	for i, config := range result {
+		detail, err := s.GetServiceDetails(config)
+		config["status"] = "timeout"
+		if err == nil && detail["status"] != nil {
+			config["status"] = detail["status"]
+		}
+		result[i] = publicServiceConfig(config)
+	}
+	return append(result, heartbeatServices(len(result))...), nil
+}
+
 func (s *Service) GetServicesByType(serviceType string) ([]map[string]interface{}, error) {
-	return nil, errors.New("get_services_by_type: not implemented")
+	all, err := s.ListServices()
+	if err != nil {
+		return nil, err
+	}
+	result := make([]map[string]any, 0)
+	for _, item := range all {
+		if fmt.Sprint(item["service_type"]) == serviceType {
+			result = append(result, item)
+		}
+	}
+	return result, nil
 }
 
 // GetServiceDetails get service details
@@ -995,18 +1004,18 @@ func (s *Service) GetServiceDetails(configDict map[string]interface{}) (map[stri
 	case "meta_data":
 		return s.getMySQLStatus(name)
 	case "message_queue":
-		if name == "nats" {
-			queue := engine.GetMessageQueueEngine()
-			if queue == nil {
-				return map[string]interface{}{"service_name": name, "status": "unknown", "message": "NATS queue not initialized"}, nil
+		switch name {
+		case "redis":
+			return s.getRedisInfo(name)
+		case "nats":
+			status := "unknown"
+			if queue := engine.GetMessageQueueEngine(); queue != nil {
+				status = queue.CheckStatus()
 			}
-			stats, err := queue.ShowMessageQueue()
-			if err != nil {
-				return map[string]interface{}{"service_name": name, "status": "unknown", "message": err.Error()}, nil
-			}
-			return map[string]interface{}{"service_name": name, "status": "alive", "queue": stats}, nil
+			return map[string]any{"service_name": name, "status": status}, nil
+		default:
+			return map[string]any{"service_name": name, "status": "unknown", "message": "Unsupported message queue"}, nil
 		}
-		return s.getRedisInfo(name)
 	case "retrieval":
 		// Check the extra.retrieval_type to determine which retrieval service
 		if extra, ok := configDict["extra"].(map[string]interface{}); ok {

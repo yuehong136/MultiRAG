@@ -37,7 +37,7 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/router"
 	"multirag/internal/service"
-	"multirag/internal/service/kg"
+	"multirag/internal/service/graph"
 	"multirag/internal/service/nlp"
 	"multirag/internal/tokenizer"
 )
@@ -299,7 +299,7 @@ func startServer(config *server.Config, name string) {
 	userService := service.NewUserService()
 	documentService := service.NewDocumentService()
 	datasetsService := service.NewDatasetService()
-	kbService := service.NewKnowledgebaseService()
+
 	modelProviderService := service.NewModelProviderService()
 	chunkService := chunk.NewChunkServiceWithModels(modelProviderService)
 	datasetsService.Retrieval = chunkService.ChunkService
@@ -324,7 +324,7 @@ func startServer(config *server.Config, name string) {
 	documentHandler := handler.NewDocumentHandler(documentService)
 	datasetsHandler := handler.NewDatasetsHandler(datasetsService)
 	systemHandler := handler.NewSystemHandler(systemService)
-	kbHandler := handler.NewKnowledgebaseHandler(kbService, userService, documentService)
+	chunkStoreHandler := handler.NewChunkStoreHandler(service.NewChunkStoreService())
 	chunkHandler := handler.NewChunkHandler(chunkService, userService)
 	chatHandler := handler.NewChatHandler(chatService, userService)
 	chatChannelHandler := handler.NewChatChannelHandler(chatChannelService)
@@ -353,14 +353,14 @@ func startServer(config *server.Config, name string) {
 		Children: func(ctx context.Context, chunks []map[string]interface{}, owner string) ([]map[string]interface{}, error) {
 			return nlp.RetrievalByChildrenChecked(ctx, chunks, []string{owner}, store)
 		},
-		KG: kg.NewPipeline(store),
+		KG: graph.NewPipeline(store),
 	})
 
 	// Initialize router
 	agentService := service.NewAgentService()
 	agentHandler := handler.NewAgentHandler(agentService)
 	botHandler := handler.NewBotHandler(service.NewBotService(agentService, chatSessionService))
-	r := router.NewRouter(authHandler, userHandler, tenantHandler, documentHandler, datasetsHandler, systemHandler, kbHandler, chunkHandler, chatHandler, chatChannelHandler, langfuseHandler, chatSessionHandler, connectorHandler, searchHandler, fileHandler, memoryHandler, providerHandler, taskHandler, openaiChatHandler, agentHandler, botHandler)
+	r := router.NewRouter(authHandler, userHandler, tenantHandler, documentHandler, datasetsHandler, systemHandler, chunkStoreHandler, chunkHandler, chatHandler, chatChannelHandler, langfuseHandler, chatSessionHandler, connectorHandler, searchHandler, fileHandler, memoryHandler, providerHandler, taskHandler, openaiChatHandler, agentHandler, botHandler)
 	r.SetMCPServerHandler(handler.NewMCPServerHandler(datasetsService.ListMCPDatasets, chatService.ListMCPChats, datasetsService.MCPRetrieval))
 	r.SetSearchbotHandler(searchbotHandler)
 	r.SetModelHandler(handler.NewModelHandler(modelProviderService))

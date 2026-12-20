@@ -738,3 +738,29 @@ async def test_python_assets_never_read_legacy_go_owned_rows(bootstrapped_async_
         assert hidden_operation.value.status == 404
         assert (await db.get(SkillSpace, identity)).state == "active"
         assert (await db.get(SkillOperation, operation_id)).state == "pending"
+
+
+async def test_file_and_skill_creation_share_the_tenant_root(bootstrapped_async_engine: Any) -> None:
+    import asyncio
+
+    from api.db.db_models import File
+    from api.db.services.file_service import FileService
+
+    tenant = uuid.uuid4().hex
+    sessions = async_sessionmaker(bootstrapped_async_engine, expire_on_commit=False)
+
+    async def create_space() -> str:
+        async with sessions() as db:
+            space = await SkillService(db, SkillStorage(MemoryObjects()), NoModels()).create_space(tenant, CreateSpace(name="Shared root"))
+            return space["root_folder_id"]
+
+    async def open_files() -> str:
+        async with sessions() as db:
+            root = await db.run_sync(lambda session: FileService.get_root_folder(session, tenant))
+            return root["id"]
+
+    managed, root = await asyncio.gather(create_space(), open_files())
+    async with sessions() as reader:
+        root_ids = list(await reader.scalars(sa.select(File.id).where(File.tenant_id == tenant, File.id == File.parent_id)))
+        assert root_ids == [root]
+        assert (await reader.get(File, managed)).parent_id == root

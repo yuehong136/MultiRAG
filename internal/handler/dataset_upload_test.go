@@ -73,7 +73,7 @@ func TestUploadDatasetFile(t *testing.T) {
 		}
 	})
 	const prefix = "/api/v1/tenant/insert_"
-	app.POST(prefix+"chunks_from_file", NewKnowledgebaseHandler(service.NewKnowledgebaseService(sink), nil, nil).InsertChunksFromFile)
+	app.POST(prefix+"chunks_from_file", NewChunkStoreHandler(service.NewChunkStoreService(sink)).InsertChunksFromFile)
 	app.POST(prefix+"metadata_from_file", NewTenantHandler(service.NewTenantService(sink), nil).InsertMetadataFromFile)
 	request := func(kind, user, body string) int {
 		req := httptest.NewRequest("POST", prefix+kind+"_from_file", strings.NewReader(body))

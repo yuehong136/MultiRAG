@@ -23,21 +23,21 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        cmake -S internal/cpp/tests -B .test-results/go/opencc-native -DENABLE_SANITIZERS=ON
+        cmake -S internal/binding/cpp/tests -B .test-results/go/opencc-native -DENABLE_SANITIZERS=ON
         cmake --build .test-results/go/opencc-native --parallel 2
         ctest --test-dir .test-results/go/opencc-native --output-on-failure --output-junit opencc-junit.xml
     - uses: actions/cache@v4
       id: native
       with:
-        path: internal/cpp/cmake-build-release/librag_tokenizer_c_api.a
-        key: native-${{ runner.os }}-${{ runner.arch }}-gcc13-cmake4.0.3-${{ hashFiles('internal/cpp/**', '.github/actions/setup-go-native/action.yml') }}
+        path: internal/binding/cpp/cmake-build-release/librag_tokenizer_c_api.a
+        key: native-${{ runner.os }}-${{ runner.arch }}-gcc13-cmake4.0.3-${{ hashFiles('internal/binding/cpp/**', '.github/actions/setup-go-native/action.yml') }}
     - if: steps.native.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        cmake -S internal/cpp -B internal/cpp/cmake-build-release -DCMAKE_BUILD_TYPE=Release
-        cmake --build internal/cpp/cmake-build-release --target rag_tokenizer_c_api --parallel 2
+        cmake -S internal/binding/cpp -B internal/binding/cpp/cmake-build-release -DCMAKE_BUILD_TYPE=Release
+        cmake --build internal/binding/cpp/cmake-build-release --target rag_tokenizer_c_api --parallel 2
     - shell: bash
-      run: test -s internal/cpp/cmake-build-release/librag_tokenizer_c_api.a
+      run: test -s internal/binding/cpp/cmake-build-release/librag_tokenizer_c_api.a
     - uses: actions/checkout@v5
       with:
         repository: infiniflow/resource

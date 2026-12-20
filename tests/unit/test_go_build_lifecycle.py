@@ -27,7 +27,7 @@ def test_go_launcher_returns_child_failure_and_stops_sibling(tmp_path: Path, fir
             action = "trap 'exit 0' TERM\n" + record_pid + "while true; do sleep 0.1; done\n"
         path.write_text("#!/bin/bash\n" + action)
         path.chmod(0o700)
-    launcher = tmp_path / "multirag_main"
+    launcher = tmp_path / "multirag_server"
     journal.event("reserve-file", path=str(launcher), purpose="controlled Go service dispatcher")
     launcher.write_text('#!/bin/bash\ncd "$(dirname "$0")" || exit 9\nexec "./${1#--}"\n')
     launcher.chmod(0o700)
@@ -98,7 +98,7 @@ main -t
 """
     result = subprocess.run(["bash", "-c", command], cwd=tmp_path, env={**os.environ, "MULTIRAG_GO_BUILD_TAGS": ""}, capture_output=True, text=True, check=True, timeout=5)
     assert [line for line in result.stdout.splitlines() if line.startswith("args=")] == [
-        "args=test -count=1 -tags  ./cmd/multirag_main.go ./cmd/multirag_main_test.go ./cmd/server_shutdown_test.go",
+        "args=test -count=1 -tags  ./cmd/multirag_server.go ./cmd/multirag_server_test.go ./cmd/server_shutdown_test.go",
         "args=test -count=1 -tags  ./internal/... ./tools/... ./tests/...",
     ]
 

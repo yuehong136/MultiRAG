@@ -116,3 +116,22 @@ func TestSyncerHeartbeatIsDistinctFromIngestion(t *testing.T) {
 		t.Fatal("unexpected syncer registration")
 	}
 }
+
+func TestVisibleServiceIDsAndQueueTypes(t *testing.T) {
+	configs := []map[string]any{
+		{"service_type": "multirag_server", "id": 0},
+		{"service_type": "message_queue", "name": "nats", "id": 1, "password": "private"},
+		{"service_type": "task_executor", "id": 2},
+		{"service_type": "message_queue", "name": "other", "id": 3},
+	}
+	visible := visibleServiceConfigs(configs)
+	if len(visible) != 2 || visible[0]["id"] != 0 || visible[1]["id"] != 1 || configs[1]["id"] != 1 || publicServiceConfig(visible[0])["password"] != nil {
+		t.Fatal(visible)
+	}
+	for _, row := range visible {
+		detail, err := (&Service{}).GetServiceDetails(row)
+		if err != nil || detail["status"] != "unknown" || detail["service_name"] != row["name"] {
+			t.Fatal(detail, err)
+		}
+	}
+}

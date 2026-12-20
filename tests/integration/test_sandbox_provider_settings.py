@@ -528,3 +528,40 @@ def test_actual_web_sandbox_admin_client(sandbox_admin_runtime: tuple[Any, dict[
         assert probe.connect_ex(("127.0.0.1", port)) != 0
         probe.close()
         resource.write_text(json.dumps({"host": "127.0.0.1", "port": port, "pid": os.getpid(), "closed": True}))
+
+
+def test_admin_service_list_and_details_share_public_ids(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine], monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    from api.utils import health_utils
+
+    http, headers, _, _ = sandbox_admin_runtime
+    config = sys.modules["config"]
+    monkeypatch.setenv("DOC_ENGINE", "milvus")
+    monkeypatch.setattr(health_utils, "get_redis_info", lambda: {"status": "alive"})
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(6)
+
+        def broker() -> None:
+            for _ in range(2):
+                with listener.accept()[0] as conn:
+                    conn.sendall(b'INFO {"server_id":"scratch"}\r\n')
+
+        first = config.RetrievalConfig(id=0, name="es", host="-", port=0, service_type="retrieval", retrieval_type="elasticsearch", detail_func_name="unused")
+        monkeypatch.setattr(config, "read_config", lambda _: {"nats": {"host": "127.0.0.1", "port": listener.getsockname()[1]}, "redis": {"host": "localhost:6379", "password": "hidden"}})
+        monkeypatch.setattr(config.SERVICE_CONFIGS, "configs", [first, *config.load_configurations("scratch")])
+        path = "/api/v1/admin/services"
+        for denied in ({}, headers["user"]):
+            assert http.get(path, headers=denied).status_code in {401, 403}
+        serving = pool.submit(broker)
+        response = http.get(path, headers=headers["admin"])
+        rows = response.json()["data"]
+        assert [(r["id"], r["name"], r["status"]) for r in rows] == [(0, "nats", "alive"), (1, "redis", "alive")]
+        assert "hidden" not in response.text
+        for row in rows:
+            detail = http.get(f"{path}/{row['id']}", headers=headers["admin"])
+            assert detail.json()["data"]["name"] == row["name"] and "hidden" not in detail.text
+        serving.result()

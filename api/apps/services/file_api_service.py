@@ -178,17 +178,18 @@ def list_files(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
         root_folder = FileService.get_root_folder(db, tenant_id)
         pf_id = root_folder["id"]
         FileService.init_knowledgebase_docs(db, pf_id, tenant_id)
+        FileService.init_skills_folder(db, pf_id, tenant_id)
 
     if is_skill_managed(db, pf_id):
         raise ManagedFileHiddenError
     file = FileService.get_by_id(db, pf_id)
-    if not file:
+    if not file or file.tenant_id != tenant_id:
         return False, "Folder not found!"
 
     files, total = FileService.get_by_pf_id(db, tenant_id, pf_id, page_number, items_per_page, orderby, desc, keywords)
 
     parent_folder = FileService.get_parent_folder(db, pf_id)
-    if not parent_folder:
+    if not parent_folder or parent_folder.tenant_id != tenant_id:
         return False, "File not found!"
 
     return True, {"total": total, "files": files, "parent_folder": parent_folder.to_dict()}

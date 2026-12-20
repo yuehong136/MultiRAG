@@ -93,6 +93,13 @@ func (n *NatsEngine) PublishTask(subject string, payload []byte) error {
 	return nil
 }
 
+func (n *NatsEngine) CheckStatus() string {
+	if n == nil || n.nc == nil {
+		return "unknown"
+	}
+	return n.nc.Status().String()
+}
+
 func (n *NatsEngine) ShowMessageQueue() (map[string]string, error) {
 	if n.jetStream == nil || n.stream == nil {
 		return nil, fmt.Errorf("message queue is not initialized")

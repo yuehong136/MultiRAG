@@ -1391,3 +1391,60 @@ def test_mcp_download_preserves_name_and_tenant_boundary(runtime_upload_api: dic
         with Session(env["engine"]) as db:
             db.execute(sa.delete(MCPServer).where(MCPServer.id.in_(list(names))))
             db.commit()
+
+
+def test_mcp_import_refresh_and_name_claim(runtime_upload_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    from api.db.db_models import MCPServer
+    from common.mcp_outbound import MCPFailure
+
+    env = runtime_upload_api
+    owner, foreign = env["owners"][:2]
+    route = sys.modules["api.apps.restful_apis.mcp"]
+    probe = Mock(side_effect=lambda servers, timeout: ({servers[0].id: [{"name": "search"}]}, None))
+    monkeypatch.setattr(route, "validate_mcp_url", AsyncMock())
+    monkeypatch.setattr(route, "get_mcp_tools", probe)
+    headers = {"Authorization": "Bearer " + env["jwt"]}
+    base = env["base"] + "/api/v1/mcp/servers"
+    config = {"type": "sse", "url": "https://public.example/mcp", "authorization_token": "example"}
+    servers = {"one": config, "two": {**config, "headers": {}}, "three": {**config, "headers": {"authorization": "Custom"}}}
+
+    def update(identifier: str, **body: Any) -> dict[str, Any]:
+        return requests.put(base + "/" + identifier, headers=headers, json=body, timeout=30).json()
+
+    try:
+        with Session(env["engine"]) as db:
+            db.add(MCPServer(id=uuid4().hex, tenant_id=foreign, name="shared", url=config["url"], server_type="sse"))
+            db.commit()
+        response = requests.post(base + "/import", headers=headers, json={"mcpServers": servers}, timeout=30).json()
+        assert all(r["success"] for r in response["data"]["results"])
+        with Session(env["engine"]) as db:
+            rows = {r.name: r for r in db.scalars(sa.select(MCPServer).where(MCPServer.tenant_id == owner))}
+            assert rows["one"].headers == {"Authorization": "Bearer ${authorization_token}"}
+            assert rows["two"].headers == {} and rows["three"].headers == {"authorization": "Custom"}
+            assert all(r.variables == {"authorization_token": "example", "tools": {"search": {"name": "search"}}} for r in rows.values())
+        one = rows["one"].id
+        probe.reset_mock()
+        assert update(one, name="one")["retcode"] == 0
+        duplicate = update(one, name="two")
+        assert duplicate["error_code"] == "MCP_DUPLICATE_NAME" and "Duplicated" in duplicate["retmsg"]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda row: update(row.id, name="shared"), (rows["one"], rows["two"])))
+        assert sum(r["retcode"] == 0 for r in results) == 1 and sum("Duplicated" in r.get("retmsg", "") for r in results) == 1
+        assert update(one, url="https://other.example/mcp")["retcode"] != 0
+        probe.assert_not_called()
+        assert update(one, timeout=0, url="https://public.example/new")["retcode"] == 0
+        assert probe.call_args.args[1] == 10
+        probe.side_effect = lambda *_: ({}, MCPFailure.MCP_INVALID_URL)
+        assert update(one, headers={"Authorization": "rejected"})["retcode"] != 0
+        with Session(env["engine"]) as db:
+            stored = db.get(MCPServer, one)
+            assert stored.headers == rows["one"].headers and stored.url.endswith("/new")
+            assert stored.variables["tools"] == {"search": {"name": "search"}}
+            assert db.scalar(sa.select(sa.func.count()).select_from(MCPServer).where(MCPServer.tenant_id == owner, MCPServer.name == "shared")) == 1
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(sa.delete(MCPServer).where(MCPServer.tenant_id.in_([owner, foreign])))
+            db.commit()

@@ -533,7 +533,7 @@ func (h *Handler) GetService(c *gin.Context) {
 	}
 
 	// Get all services and find the one with matching ID
-	allConfigs := server.GetAllConfigs()
+	allConfigs := visibleServiceConfigs(server.GetAllConfigs())
 
 	var targetService map[string]interface{}
 	for _, config := range allConfigs {

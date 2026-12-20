@@ -34,13 +34,12 @@ type Factory func(params map[string]any) (einotool.BaseTool, error)
 var ErrToolUnavailable = errors.New("agent tool is unavailable")
 
 var unavailableTools = map[string]string{
-	"akshare": "AkShare runtime is not implemented",
-	"jin10":   "WebSocket subscription is not implemented",
-	"wencai":  "Wencai runtime is not implemented",
+	"jin10":  "WebSocket subscription is not implemented",
+	"wencai": "Wencai runtime is not implemented",
 }
 
 var registry = map[string]Factory{
-	"akshare":           noConfig("akshare", func() einotool.BaseTool { return NewAkShareTool() }),
+	"akshare":           buildAkShareTool,
 	"arxiv":             noConfig("arxiv", func() einotool.BaseTool { return NewArxivTool() }),
 	"bgpt":              buildBGPTTool,
 	"code_exec":         noConfig("code_exec", func() einotool.BaseTool { return NewCodeExecTool() }),
@@ -64,6 +63,7 @@ var registry = map[string]Factory{
 	"tavily":            noConfig("tavily", func() einotool.BaseTool { return NewTavilyTool() }),
 	"tushare":           noConfig("tushare", func() einotool.BaseTool { return NewTushareTool() }),
 	"wencai":            noConfig("wencai", func() einotool.BaseTool { return NewWencaiTool() }),
+	"web_crawler":       noConfig("web_crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
 	"wikipedia":         noConfig("wikipedia", func() einotool.BaseTool { return NewWikipediaTool() }),
 	"yahoo_finance":     noConfig("yahoo_finance", func() einotool.BaseTool { return NewYahooFinanceTool() }),
 }
@@ -118,6 +118,23 @@ func BuildAll(names []string, perToolParams map[string]map[string]any) ([]einoto
 		tools = append(tools, t)
 	}
 	return tools, nil
+}
+
+func buildAkShareTool(params map[string]any) (einotool.BaseTool, error) {
+	topN := defaultAkShareTopN
+	if len(params) != 0 {
+		for key := range params {
+			if key != "top_n" {
+				return nil, fmt.Errorf("agent tool: tool %q only accepts node-level param top_n", "akshare")
+			}
+		}
+		var ok bool
+		topN, ok = intParam(params, "top_n")
+		if !ok || topN <= 0 {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "akshare")
+		}
+	}
+	return NewAkShareToolWithTopN(nil, topN), nil
 }
 
 func buildExeSQLTool(params map[string]any) (einotool.BaseTool, error) {

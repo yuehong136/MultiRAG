@@ -42,8 +42,9 @@ func TestBuildAll_UnknownTool(t *testing.T) {
 }
 
 func TestBuildAll_AllRegisteredTools(t *testing.T) {
+	// Build the tools that do not require a live service binding.
 	names := []string{
-		"arxiv", "crawler", "deepl", "duckduckgo",
+		"akshare", "arxiv", "crawler", "web_crawler", "deepl", "duckduckgo",
 		"email", "github", "google", "google_scholar", "keenable", "pubmed",
 		"qweather", "searxng", "tavily", "tushare",
 		"wikipedia", "yahoo_finance", "execute_sql",
@@ -57,6 +58,18 @@ func TestBuildAll_AllRegisteredTools(t *testing.T) {
 			"username":    "u",
 			"password":    "p",
 			"max_records": 10,
+		},
+		"exesql": {
+			"db_type":     "mysql",
+			"host":        "127.0.0.1",
+			"port":        3306,
+			"database":    "demo",
+			"username":    "u",
+			"password":    "p",
+			"max_records": 10,
+		},
+		"keenable": {
+			"api_key": "key-test",
 		},
 	}
 	tools, err := BuildAll(names, params)
@@ -90,11 +103,9 @@ func TestBuildAll_ExeSQLRequiresNodeParams(t *testing.T) {
 func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 	t.Parallel()
 
-	// Every entry the registry advertises. 23 names, 22 unique
-	// canonical tools (execute_sql == exesql, retrieval ==
-	// search_my_dateset).
+	// Both crawler aliases must expose the same model-facing name.
 	names := []string{
-		"arxiv", "crawler", "deepl", "duckduckgo",
+		"akshare", "arxiv", "crawler", "web_crawler", "deepl", "duckduckgo",
 		"email", "execute_sql", "exesql", "github", "google",
 		"google_scholar", "keenable", "pubmed", "qweather",
 		"searxng", "tavily", "tushare",
@@ -147,14 +158,17 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 	}
 
 	// Alias consistency: execute_sql and exesql must surface the
-	// same canonical Info().Name; same for retrieval and
-	// search_my_dateset. A bug here would mean an alias was
-	// accidentally pointed at a different tool.
+	// same canonical Info().Name; same for retrieval/search_my_dataset/
+	// search_my_dateset and crawler/web_crawler. A bug here would mean
+	// an alias was accidentally pointed at a different tool.
 	canonicalByAlias := map[string]string{
 		"execute_sql":       "execute_sql",
 		"exesql":            "execute_sql",
 		"retrieval":         "search_my_dateset",
+		"search_my_dataset": "search_my_dateset",
 		"search_my_dateset": "search_my_dateset",
+		"crawler":           "web_crawler",
+		"web_crawler":       "web_crawler",
 	}
 	for _, name := range names {
 		canonical, ok := canonicalByAlias[name]

@@ -153,12 +153,18 @@ func TestBatchGoAPI(t *testing.T) {
 	app := gin.New()
 	app.Use(gin.Recovery())
 	us := service.NewUserService()
-	ks := service.NewKnowledgebaseService()
+
 	ts := service.NewTenantService()
 	cs := service.NewConnectorService()
 	readEngine := &batchGReadEngine{}
 	chunkService := chunkservice.NewChunkService(readEngine)
-	routes := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(us), handler.NewTenantHandler(ts, us), nil, nil, handler.NewSystemHandler(service.NewSystemService()), handler.NewKnowledgebaseHandler(ks, us, nil), handler.NewChunkHandler(chunkService, us), handler.NewChatHandler(service.NewChatService(), us), nil, nil, nil, handler.NewConnectorHandler(cs, us), handler.NewSearchHandler(service.NewSearchService(), us), nil, nil, nil, nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(us), handler.NewTenantHandler(ts, us), nil, handler.NewDatasetsHandler(service.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), handler.NewChunkStoreHandler(service.NewChunkStoreService()), handler.NewChunkHandler(chunkService, us), handler.NewChatHandler(service.NewChatService(), us), nil, nil, nil, handler.NewConnectorHandler(cs, us), handler.NewSearchHandler(service.NewSearchService(), us), nil, nil, nil, nil, nil, nil, nil)
+	routes.SetMCPHandler(handler.NewMCPHandler(service.NewMCPServiceWithDiscovery(func(ctx context.Context, opts utility.FetchOptions) ([]utility.Tool, error) {
+		if opts.URL != "https://example.invalid/mcp" || opts.Headers["Authorization"] != "secret-header" || opts.ServerType != "sse" {
+			return nil, fmt.Errorf("unexpected MCP discovery request")
+		}
+		return []utility.Tool{{Name: "test"}}, nil
+	})))
 	routes.Setup(app)
 	api := newOwnedOptInHTTPServer(t, "batch-api", app)
 	client := &http.Client{Timeout: 20 * time.Second}
@@ -512,12 +518,15 @@ func TestBatchGoAPI(t *testing.T) {
 		if before != snapshot("t_ai_mcp_server") {
 			t.Fatal("cross tenant delete wrote")
 		}
-		execSQL("UPDATE t_ai_user_canvases SET dsl=jsonb_build_object('tools',jsonb_build_array(jsonb_build_object('mcp_id',$1::text))) WHERE id='g-a'", id)
+		title := "g-mcp-canvas"
+		if err := dao.DB.Create(&entity.UserCanvas{ID: title, UserID: "g-owner", Title: &title, Permission: "me", CanvasCategory: "agent_canvas", DSL: entity.JSONMap{"tools": []any{map[string]any{"mcp_id": id}}}}).Error; err != nil {
+			t.Fatal(err)
+		}
 		check("DELETE", "/api/v1/mcp/servers/"+id, "g-owner", "", common.CodeOperatingError)
 		if before != snapshot("t_ai_mcp_server") {
 			t.Fatal("reference rejection deleted")
 		}
-		execSQL("UPDATE t_ai_user_canvases SET dsl='{}' WHERE id='g-a'")
+		execSQL("DELETE FROM t_ai_user_canvases WHERE id='g-mcp-canvas'")
 		execSQL("CREATE TABLE g_mcp_ref (mcp_id text REFERENCES t_ai_mcp_server(id))")
 		execSQL("INSERT INTO g_mcp_ref VALUES ($1)", id)
 		check("DELETE", "/api/v1/mcp/servers/"+id, "g-owner", "", common.CodeServerError)
