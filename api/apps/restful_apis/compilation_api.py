@@ -103,11 +103,22 @@ async def skill(db: DB, kb: Read, skill_kwd: str) -> Data:
     return success({k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd", "skill_kwd", "depth_int", "children_kwd", "source_doc_ids", "md_with_weight")})
 
 
+@router.get("/artifacts_topics")
+async def list_wiki_topics(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000)) -> Data:
+    query = select(Row.payload).where(*_scope(kb), Row.kind == "artifact_page_topic")
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    query = query.order_by(Row.payload["topic_kwd"].astext, Row.id).offset((page - 1) * page_size).limit(page_size)
+    rows = await _read(kb, list(await db.scalars(query)))
+    return success({"total": total, "items": [{"topic": r["topic_kwd"], "title": r["title_kwd"], "slug": r["slug_kwd"]} for r in rows]})
+
+
 @router.get("/artifacts")
-async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000), page_type: str | None = None) -> Data:
+async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000), page_type: str | None = None, topic: str | None = None) -> Data:
     query = select(Row.payload).where(*_scope(kb), Row.kind == "artifact_page")
-    if page_type:
-        query = query.where(Row.payload["page_type_kwd"].astext == page_type)
+    if page_type and page_type.strip():
+        query = query.where(Row.payload["page_type_kwd"].astext == page_type.strip())
+    if topic and topic.strip():
+        query = query.where(Row.payload["topic_kwd"].astext == topic.strip())
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     query = query.order_by(Row.payload["page_type_kwd"].astext, Row.payload["title_kwd"].astext, Row.id).offset((page - 1) * page_size).limit(page_size)
     return success({"total": total, "items": [page_payload(row, detail=False) for row in await _read(kb, list(await db.scalars(query)))]})

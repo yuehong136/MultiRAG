@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
+import xxhash
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -207,6 +209,24 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
                 row.update(template_name=template["name"], template_order=order, compilation_template_kind_kwd=template["kind"])
 
 
+WIKI_PAGE_TOPIC_COMPILE_KWD = "artifact_page_topic"
+
+
+def _wiki_topic_from_page(page: Row, fallback: str = "") -> str:
+    for key in ("topic", "title", "page_type"):
+        value = page.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return fallback.strip()
+
+
+def _wiki_topic_slug(topic: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", topic.lower()).strip("-")
+    if not slug:
+        slug = xxhash.xxh64(topic.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    return f"topic/{slug[:80]}"
+
+
 def artifact_template(doc: Row) -> Row:
     return next(t for t in doc["templates"] if t["kind"] == "artifacts")
 
@@ -243,6 +263,8 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
         raise ValueError("Incomplete artifact compilation")
     vectors = await encode(embedding, [p["title"] + " " + p.get("summary", "") for p in pages])
     store.delete({"compile_kwd": "artifact_page"}, store.kb_id, store.kb_id)
+    store.delete({"compile_kwd": WIKI_PAGE_TOPIC_COMPILE_KWD}, store.kb_id, store.kb_id)
+    topics: set[str] = set()
     for page, vector in zip(pages, vectors, strict=True):
         slug = page["slug"]
         if not slug or not page["content_md_rendered"] or not len(vector):
@@ -265,7 +287,22 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
             "source_doc_ids": page.get("source_doc_ids", []),
             f"q_{len(vector)}_vec": [float(x) for x in vector],
         }
-        store.insert([retained.get(slug, row)], store.kb_id, store.kb_id)
+        row = retained.get(slug, row)
+        row["topic_kwd"] = _wiki_topic_from_page(page, slug)
+        topics.add(row["topic_kwd"])
+        store.insert([row], store.kb_id, store.kb_id)
+    # Publish folders and their pages together, dropping folders with no remaining pages.
+    for topic in sorted(topics):
+        folder = {
+            "id": stable_row_id(store.kb_id, WIKI_PAGE_TOPIC_COMPILE_KWD, topic),
+            "doc_id": store.kb_id,
+            "compile_kwd": WIKI_PAGE_TOPIC_COMPILE_KWD,
+            "topic_kwd": topic,
+            "title_kwd": topic,
+            "slug_kwd": _wiki_topic_slug(topic),
+            "content_with_weight": topic,
+        }
+        store.insert([folder], store.kb_id, store.kb_id)
 
 
 async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templates: list[Row] | None = None, shard_ready: bool = False) -> None:

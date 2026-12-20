@@ -110,6 +110,8 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     assert chat.async_chat.await_count == 1
     pages = [r for r in store.rows.values() if r["compile_kwd"] == "artifact_page"]
     assert len(pages) == 1
+    assert pages[0]["topic_kwd"] == "Mars"
+    assert [r["slug_kwd"] for r in store.rows.values() if r["compile_kwd"] == "artifact_page_topic"] == ["topic/mars"]
     assert pages[0]["content_with_weight"].endswith(" edited")
     assert pages[0]["outlinks_kwd"] == ["concept/space"]
     assert pages[0]["source_doc_ids"] == ["document"]
@@ -185,3 +187,12 @@ def test_wiki_presets_are_file_backed_and_isolate_invalid_entries(tmp_path: Path
     assert service.load_wiki_presets_from_files() == [{"id": "new", "topic": "space", "instruction": "First\n", "page_example": ""}]
     source.write_text("page_example: updated")
     assert service.load_wiki_presets_from_files()[0]["page_example"] == "updated"
+
+
+def test_wiki_topic_names_and_slugs() -> None:
+    assert worker._wiki_topic_from_page({"topic": " ", "title": "  中文  "}) == "中文"
+    assert worker._wiki_topic_from_page({"topic": 42, "page_type": "concept"}) == "concept"
+    assert worker._wiki_topic_from_page({}, " fallback ") == "fallback"
+    assert worker._wiki_topic_slug("Earth & Mars") == "topic/earth-mars"
+    assert worker._wiki_topic_slug("中文") == worker._wiki_topic_slug("中文") != worker._wiki_topic_slug("星球")
+    assert worker._wiki_topic_slug("x" * 90) == "topic/" + "x" * 80

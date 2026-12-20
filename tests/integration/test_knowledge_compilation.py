@@ -204,7 +204,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     extract = AsyncMock(
         side_effect=[
             {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": "A planet"}]},
-            {"pages": [{"slug": "concept/mars", "page_type": "concept", "title": "Mars", "entity_names": ["Mars"]}]},
+            {"pages": [{"slug": "concept/mars", "page_type": "concept", "title": "Mars", "topic": "  Solar System  ", "entity_names": ["Mars"]}]},
         ]
     )
     monkeypatch.setattr(wiki, "gen_json", extract)
@@ -233,6 +233,13 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         index = CompilationIndex(tenant, kb, name)
         assert not index.rank(old, [0.0, 1.0], 1)
         (page,) = index.read(index.rank(live, [0.0, 1.0], 1, 0.9))
+        assert page["topic_kwd"] == "Solar System"
+        (folder_manifest,) = [m for m in live if m["compile_kwd"] == "artifact_page_topic"]
+        (folder,) = index.read([folder_manifest])
+        assert folder["content_with_weight"] == folder["topic_kwd"] == "Solar System"
+        assert folder["slug_kwd"] == "topic/solar-system" and not folder_manifest.get("vector_field")
+        if old:
+            assert [m["id"] for m in old if m["compile_kwd"] == "artifact_page_topic"] == [folder["id"]]
         assert page["compile_kwd"] == "artifact_page" and page["source_chunk_ids"] == [chunk] and "A planet" in page["content_with_weight"]
         physical = env["reader"].query(env["collection"], filter=f'kb_id == "{kb}"', output_fields=["pk"], consistency_level="Strong")
         assert {r["pk"] for r in physical} == {chunk, *(part for row in live for part in row["parts"])}

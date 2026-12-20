@@ -28,6 +28,7 @@ _MANIFEST = frozenset(
         "slug_kwd",
         "title_kwd",
         "page_type_kwd",
+        "topic_kwd",
         "outlinks_int",
         "template_order",
         "compilation_template_ids",

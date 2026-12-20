@@ -35,6 +35,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
             "title_kwd": "Apple",
             "page_type_kwd": "topic",
             "slug_kwd": "topic/apple",
+            "topic_kwd": "Solar System",
             "content_with_weight": "## Apple\n\nOld body",
             "source_doc_ids": [env["doc"]],
             "outlinks_int": 0,
@@ -42,6 +43,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         },
         {"id": uuid4().hex, "compile_kwd": "skill", "skill_kwd": label, "md_with_weight": "## Apple", "children_kwd": [], "depth_int": 0, "source_doc_ids": [env["doc"]]},
         {"id": uuid4().hex, "compile_kwd": "skill_all", "skill_with_weight": json.dumps(tree)},
+        {"id": uuid4().hex, "compile_kwd": "artifact_page_topic", "topic_kwd": "Solar System", "slug_kwd": "topic/solar-system", "title_kwd": "Solar System", "content_with_weight": "Solar System"},
     ]
 
     class Embedding:
@@ -85,6 +87,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
                 "DATASET_ACCEPTANCE_TOKEN": env["jwt"],
                 "DATASET_ACCEPTANCE_IDS": json.dumps([kb, env["foreign"]]),
                 "DATASET_ACCEPTANCE_DOC": env["doc"],
+                "DATASET_ACCEPTANCE_TOPIC": "Solar System",
             },
         )
         assert result.returncode == 0, (result.stdout + result.stderr).replace(env["jwt"], "[redacted]")
