@@ -55,7 +55,8 @@ def test_object_input_reaches_real_workflow_and_saved_trace(release_api: dict[st
     session_id = response.json()["data"]["session_id"]
     with Session(env["engine"]) as reader:
         trace = reader.get(API4Conversation, session_id).message[-1]["trace"]
-        assert trace[0]["outputs"]["payload"] == value
+        begin = next(step for step in trace if step["component_id"] == "begin")
+        assert begin["trace"][0]["outputs"]["payload"] == value
 
 
 @pytest.mark.parametrize("stream", [False, True, None])
