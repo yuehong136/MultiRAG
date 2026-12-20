@@ -2,6 +2,8 @@
 
 排版以一个已经发布的版本为起点。工作中的改动归草稿。保存选中的画板时，每张画板得到一个新的、仍可编辑的[图层版本](PROTOCOL.md)。原版、主图与收藏保持原样。预览、排版、导出、选择参考图和准备视频首帧均不调用生成模型。
 
+已发布的排版版本可继续[多点标注和批量 AI 编辑](EDITS.md)。编辑草稿单独授权，采用结果会追加平面子版。
+
 ## 启用与回退
 
 [迁移 ea3280bf6217](../../configs/alembic/versions/ea3280bf6217_image_layout_draft.py) 接续 `da679b141f03`，新增 `usr_ai.t_ai_image_layout_draft` 和 `ix_image_layout_draft_base`，无回填。先迁移，再运行读取新表的 API。检查 [image_artwork](../../common/app_config.py) 下的租户集合，`read → write → render → layouts → background` 逐级取交集。新增的两个集合默认为空。`GET /api/v1/image-artworks/capabilities` 返回当前用户的有效能力。每次付费请求另行检查租户注册模型和 [layout_background](../../api/db/services/image_capabilities.py) 能力。
