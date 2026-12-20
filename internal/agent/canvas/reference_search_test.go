@@ -4,8 +4,8 @@ import (
 	"testing"
 )
 
-func TestWikipediaPubMedCompiledCanvas(t *testing.T) {
-	for _, name := range []string{"Wikipedia", "PubMed"} {
+func TestArticleSearchCompiledCanvas(t *testing.T) {
+	for _, name := range []string{"Wikipedia", "PubMed", "ArXiv", "GitHub", "SearXNG"} {
 		t.Run(name, func(t *testing.T) {
 			graph := &Canvas{Version: 1, Components: map[string]CanvasComponent{
 				"begin":  {Obj: CanvasComponentObj{ComponentName: "Begin"}, Downstream: []string{"search"}},

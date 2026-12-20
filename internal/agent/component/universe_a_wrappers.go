@@ -890,6 +890,9 @@ func newArxivComponent(params map[string]any) (Component, error) {
 	topN := 12
 	if v, ok := params["top_n"]; ok {
 		topN = toIntParam(v)
+		if f, ok := v.(float64); ok && float64(topN) != f {
+			topN = 0
+		}
 	}
 	if topN <= 0 {
 		return nil, fmt.Errorf("canvas: ArXiv: top_n must be a positive integer")

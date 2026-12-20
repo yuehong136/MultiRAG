@@ -60,7 +60,7 @@ var registry = map[string]Factory{
 	"retrieval":             noConfig("retrieval", func() einotool.BaseTool { return NewRetrievalTool() }),
 	"search_my_dataset":     noConfig("search_my_dataset", func() einotool.BaseTool { return NewRetrievalTool() }),
 	"search_my_dateset":     noConfig("search_my_dateset", func() einotool.BaseTool { return NewRetrievalTool() }),
-	"searxng":               noConfig("searxng", func() einotool.BaseTool { return NewSearXNGTool() }),
+	"searxng":               buildSearXNGTool,
 	"tavily":                tavilyFactory(false),
 	"tavily_extract":        tavilyFactory(true),
 	"tushare":               noConfig("tushare", func() einotool.BaseTool { return NewTushareTool() }),
@@ -481,4 +481,30 @@ func buildGitHubTool(params map[string]any) (einotool.BaseTool, error) {
 		return nil, fmt.Errorf("agent tool: tool %q requires node-level param top_n to be at most %d", "github", maxGitHubTopN)
 	}
 	return NewGitHubToolWithDefaults(nil, githubParams{TopN: topN}), nil
+}
+
+func buildSearXNGTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := defaultSearXNGParams()
+	for key := range params {
+		switch key {
+		case "top_n", "searxng_url":
+		default:
+			return nil, fmt.Errorf("agent tool: tool %q does not accept node-level param %s", "searxng", key)
+		}
+	}
+	if value, ok := params["top_n"]; ok {
+		topN, valid := parseSearXNGTopN(value)
+		if !valid || topN <= 0 {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "searxng")
+		}
+		defaults.TopN = topN
+	}
+	if value, ok := params["searxng_url"]; ok {
+		searxngURL, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param searxng_url", "searxng")
+		}
+		defaults.SearXNGURL = searxngURL
+	}
+	return newSearXNGToolWithDefaults(nil, defaults), nil
 }

@@ -120,9 +120,6 @@ func (c *githubComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 		return map[string]any{"formalized_content": "", "json": items, "_ERROR": existing}, nil
 	}
 	if err != nil {
-		if len(decoded) > 0 {
-			return map[string]any{"formalized_content": "", "json": items, "_ERROR": decoded["_ERROR"]}, nil
-		}
 		return nil, fmt.Errorf("canvas: GitHub: %w", err)
 	}
 	chunks, docAggs := buildGitHubReferences(items)
