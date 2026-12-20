@@ -226,3 +226,66 @@ def test_lost_lease_cannot_reissue_paid_work(image_http_api: Json, monkeypatch: 
     t.command(paused)
     assert t.wait(row["id"], "partial")["steps"][1]["state"] == "ready"
     assert calls == ["Second"]
+
+
+def test_stable_history_and_archived_receipt_are_branch_scoped(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = Scenes(image_http_api, monkeypatch)
+    url = t.path + "/history?branch_id=" + t.rev["branch_id"]
+    s = t.s
+    calls: list[int] = []
+
+    async def model(*args: Any) -> tuple[str, Json]:
+        calls.append(1)
+        return json.dumps({"summary": "Private notes", "attention": [], "suggestions": []}), {}
+
+    monkeypatch.setattr(studio_planner, "structured", model)
+    row = t.wait(t.start(t.plan())["id"], "paused")
+    with Session(s.env["engine"]) as db:
+        item = db.get(StudioSceneRun, row["id"])
+        assert item
+        # Same creation timestamp tests the ID tie breaker. Updating a record
+        # later must not invalidate the immutable chronological boundary.
+        stamp = item.created_at + timedelta(seconds=5)
+        ids = sorted([key() for _ in range(28)], reverse=True)
+        for rid in ids:
+            db.add(
+                StudioSceneRun(
+                    id=rid,
+                    request_id=key(),
+                    fingerprint=item.fingerprint,
+                    tenant_id=item.tenant_id,
+                    owner_id=item.owner_id,
+                    project_id=item.project_id,
+                    revision_id=item.revision_id,
+                    model_id=item.model_id,
+                    state="stopped",
+                    epoch=1,
+                    stored_bytes=0,
+                    scope=item.scope,
+                    receipt=item.receipt,
+                    created_at=stamp,
+                    updated_at=stamp,
+                )
+            )
+        db.commit()
+    first = s.data("GET", url)
+    assert first["next"] == ids[15] and [x["id"] for x in first["items"]] == ids[:16]
+    assert all(x["number"] == t.rev["number"] for x in first["items"])
+    assert all(k not in str(first) for k in ("Private notes", "proof", "target_id", "steps", "media_key"))
+    assert row["id"] not in [r["id"] for r in s.data("GET", t.url)["items"]]
+    one = s.data("GET", t.url + "&run_id=" + row["id"])
+    assert len(one["items"]) == 1 and one["items"][0]["steps"][0]["notes"]["summary"] == "Private notes"
+    assert s.data("GET", url + "&mode=voice")["items"] == []
+    assert s.data("GET", url + "&mode=script&attention=true")["items"][0]["id"] == row["id"]
+    assert s.data("GET", url + "&revision_id=" + key())["items"] == []
+    s.request("GET", url, 404, actor="other")
+    s.request("GET", url + "&mode=unknown", 422)
+    alt = s.data("POST", t.pid + "/branches", 201, json={"revision_id": t.rev["id"], "title": "Other"}, headers={"Idempotency-Key": key()})
+    s.request("GET", t.path + "?branch_id=" + alt["id"] + "&run_id=" + row["id"], 404)
+    s.request("GET", t.path + "/history?branch_id=" + alt["id"] + "&before=" + ids[15], 404)
+    assert calls == [1]
+    t.command(row, "stop")
+    assert s.data("GET", url + "&attention=true")["items"] == []
+    last = s.data("GET", url + "&before=" + first["next"])
+    assert last["next"] is None and [x["id"] for x in last["items"]] == [*ids[16:], row["id"]]
+    assert last["items"][-1]["state"] == "stopped" and calls == [1]

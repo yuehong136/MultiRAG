@@ -4,7 +4,7 @@ from copy import deepcopy
 from datetime import UTC, timedelta
 from uuid import uuid4
 
-from sqlalchemy import func
+from sqlalchemy import func, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
@@ -14,7 +14,7 @@ from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view, etag_match, replay, required
 from api.media import studio_storage as storage
 from api.media.model_use import hold_registration
-from api.media.studio_batch import Authorize, Control, Selection, Start, tasks
+from api.media.studio_batch import Authorize, Control, Mode, Selection, Start, tasks
 from api.media.studio_protocol import Cut, StudioError
 
 ACTIVE = ("queued", "running", "pausing", "stopping")
@@ -80,16 +80,77 @@ async def find(db: AsyncSession, actor: Actor, pid: str, run_id: str, *, lock: b
     return await required(db, actor.rows(StudioSceneRun).where(StudioSceneRun.project_id == pid, StudioSceneRun.id == run_id), lock=lock)
 
 
-async def recent(db: AsyncSession, actor: Actor, pid: str, bid: str) -> Json:
+async def recent(db: AsyncSession, actor: Actor, pid: str, bid: str, run_id: str | None = None) -> Json:
     models.require(actor)
     await actor.branch(db, pid, bid)
     ids = actor.rows(StudioRevision).with_only_columns(StudioRevision.id).where(StudioRevision.branch_id == bid)
     query = actor.rows(StudioSceneRun).where(StudioSceneRun.project_id == pid, StudioSceneRun.revision_id.in_(ids))
     active = StudioSceneRun.state.in_(ACTIVE) & (StudioSceneRun.due_at > now())
-    rows = [view(row) for row in await db.scalars(query.order_by(active.desc(), StudioSceneRun.updated_at.desc(), StudioSceneRun.id).limit(24))]
+    if run_id:
+        rows = [view(await required(db, query.where(StudioSceneRun.id == run_id)))]
+    else:
+        rows = [view(row) for row in await db.scalars(query.order_by(active.desc(), StudioSceneRun.updated_at.desc(), StudioSceneRun.id).limit(24))]
     voices = {step["asset_id"] for row in rows for step in row["steps"] if step.get("asset_id")}
     assets = await actor.assets(db, pid, voices)
     return {"items": rows, "assets": [asset_view(a) for a in assets.values()]}
+
+
+def _summary(row: StudioSceneRun, number: int) -> Json:
+    status, receipt = recover(row)
+    steps = receipt["steps"]
+    spec = row.scope["selection"]
+    return {
+        "id": row.id,
+        "revision_id": row.revision_id,
+        "number": number,
+        "state": status,
+        "mode": spec["mode"],
+        "voice": spec.get("voice"),
+        "model": row.scope["model"],
+        "ready": sum(s["state"] == "ready" for s in steps),
+        "total": len(steps),
+        "uncertain": sum(s["state"] == "uncertain" for s in steps),
+        "created_at": row.created_at.astimezone(UTC),
+    }
+
+
+async def history(
+    db: AsyncSession,
+    actor: Actor,
+    pid: str,
+    bid: str,
+    before: str | None,
+    mode: Mode | None,
+    revision_id: str | None,
+    attention: bool,
+) -> Json:
+    """Browse completed and suspended work without polling full transcripts or file metadata.
+
+    Only immutable creation order is used as a cursor. A pause/resume may change
+    membership of the attention filter but cannot reorder previously seen tasks.
+    """
+    models.require(actor)
+    await actor.branch(db, pid, bid)
+    run, revision = StudioSceneRun, StudioRevision
+    query = (
+        actor.rows(run)
+        .join(revision, run.revision_id == revision.id)
+        .where(run.project_id == pid, revision.tenant_id == actor.tenant_id, revision.owner_id == actor.owner_id, revision.branch_id == bid)
+    )
+    if revision_id:
+        query = query.where(run.revision_id == revision_id)
+    if mode:
+        query = query.where(run.scope["selection"]["mode"].as_string() == mode)
+    if before:
+        anchor = await required(db, query.where(run.id == before))
+        query = query.where(tuple_(run.created_at, run.id) < (anchor.created_at, anchor.id))
+    if attention:
+        interrupted = run.state.in_(ACTIVE) & (run.due_at.is_(None) | (run.due_at <= now()))
+        query = query.where(run.state.in_(("paused", "partial")) | interrupted)
+    size = 16
+    page = (await db.execute(query.add_columns(revision.number).order_by(run.created_at.desc(), run.id.desc()).limit(size + 1))).all()
+    entries = [_summary(row, number) for row, number in page[:size]]
+    return {"items": entries, "next": entries[-1]["id"] if len(page) > size else None}
 
 
 async def content(db: AsyncSession, actor: Actor, pid: str, rid: str, target: str, header: str | None, head: bool) -> Response:

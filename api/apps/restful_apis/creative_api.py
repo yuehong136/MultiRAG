@@ -20,7 +20,7 @@ from api.db.services import studio_planner as planner
 from api.db.services import studio_store as store
 from api.identity.principal import AuthenticationSource, Principal
 from api.media.artwork_pixels import fonts
-from api.media.studio_batch import Control, Selection, Start
+from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_codec import MAX_UPLOAD
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
 from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Key, Plan, StudioError, Windward
@@ -283,8 +283,22 @@ async def scene_models(owner: Owner, db: Database) -> dict[str, Any]:
 
 
 @router.get("/projects/{project_id}/scene-runs")
-async def scene_runs(project_id: Id, branch_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
-    return _ok(await studio_runs.recent(db, owner, project_id, branch_id))
+async def scene_runs(project_id: Id, branch_id: Id, owner: Owner, db: Database, run_id: Id | None = None) -> dict[str, Any]:
+    return _ok(await studio_runs.recent(db, owner, project_id, branch_id, run_id))
+
+
+@router.get("/projects/{project_id}/scene-runs/history")
+async def scene_history(
+    project_id: Id,
+    branch_id: Id,
+    owner: Owner,
+    db: Database,
+    before: Id | None = None,
+    mode: Mode | None = None,
+    revision_id: Id | None = None,
+    attention: bool = False,
+) -> dict[str, Any]:
+    return _ok(await studio_runs.history(db, owner, project_id, branch_id, before, mode, revision_id, attention))
 
 
 @router.post("/projects/{project_id}/scene-runs/quote")
