@@ -2387,3 +2387,19 @@ def test_owner_model_inventory_requires_active_membership_and_is_read_only(http:
         assert db.get(TenantModel, visible) is not None
         db.execute(update(UserTenant).where(UserTenant.id == membership_id).values(status="0"))
     assert client.get(url).status_code == 403
+
+
+def test_same_embedding_name_requires_active_matching_dataset_registrations(owned_engine: Engine) -> None:
+    from api.db.db_models import Knowledgebase
+    from api.db.services.knowledgebase_service import EmbeddingModelMismatchError, KnowledgebaseService
+
+    owner = uuid4().hex
+    with Session(owned_engine) as db, db.begin():
+        db.add(tenant(owner))
+        bindings = [register_model(db, tenant_id=owner, provider_name="OpenAI", instance_name=name, model_name="same", model_types=("embedding",)).id for name in ("one", "two")]
+    kbs = [Knowledgebase(tenant_id=owner, tenant_embd_id=identifier, embd_id="") for identifier in bindings]
+    with Session(owned_engine) as db, db.begin():
+        KnowledgebaseService.ensure_same_embedding_model(kbs, db=db)
+        db.execute(update(TenantModelInstance).where(TenantModelInstance.instance_name == "two").values(status="inactive"))
+    with Session(owned_engine) as reader, pytest.raises(EmbeddingModelMismatchError):
+        KnowledgebaseService.ensure_same_embedding_model(kbs, db=reader)

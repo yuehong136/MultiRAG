@@ -900,9 +900,10 @@ async def retrieval_test_embedded(
         if langs:
             question = await cross_languages(kb.tenant_id, None, question, langs)
 
+        embd_mdl = None
         if kb.tenant_embd_id:
             embd_mdl = await build_bundle_by_id_async(kb.tenant_id, kb.tenant_embd_id, model_type="embedding")
-        else:
+        elif kb.embd_id:
             embd_mdl = await build_named_bundle_async(kb.tenant_id, LLMType.EMBEDDING.value, kb.embd_id)
 
         rerank_mdl = None

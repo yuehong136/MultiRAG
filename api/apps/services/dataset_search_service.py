@@ -123,7 +123,9 @@ async def search_datasets(db: AsyncSession, tenant_id: str, request: SearchDatas
         )
     if request.cross_languages:
         question = await cross_languages(kb.tenant_id, None, question, request.cross_languages)
-    embedding = await _bundle(db, kb.tenant_id, LLMType.EMBEDDING, model_id=kb.tenant_embd_id, name=kb.embd_id)
+    embedding = None
+    if kb.tenant_embd_id or kb.embd_id:
+        embedding = await _bundle(db, kb.tenant_id, LLMType.EMBEDDING, model_id=kb.tenant_embd_id, name=kb.embd_id)
     reranker = None
     if request.tenant_rerank_id or request.rerank_id:
         reranker = await _bundle(db, kb.tenant_id, LLMType.RERANK, model_id=request.tenant_rerank_id, name=request.rerank_id, allowed_tenant_ids={tenant_id, *tenant_ids})
@@ -131,6 +133,9 @@ async def search_datasets(db: AsyncSession, tenant_id: str, request: SearchDatas
         chat = await _bundle(db, kb.tenant_id, LLMType.CHAT)
         question += "," + await keyword_extraction(chat, question)
     labels = await db.run_sync(lambda s: label_question(s, question, kbs))  # TODO(async-phase4)
+    mode = request.get_search_mode_dict()
+    if request.search_mode is None and (request.search_id or "vector_similarity_weight" in request.model_fields_set):
+        mode = saved_search_mode(request.model_dump())
     ranks = await settings.retriever.retrieval(
         question,
         "",
@@ -146,9 +151,7 @@ async def search_datasets(db: AsyncSession, tenant_id: str, request: SearchDatas
         rerank_mdl=reranker,
         highlight=request.highlight,
         rank_feature=labels,
-        search_mode=saved_search_mode(request.model_dump())
-        if request.search_mode is None and (request.search_id or "vector_similarity_weight" in request.model_fields_set)
-        else request.get_search_mode_dict(),
+        search_mode=mode if embedding is not None else {"sparse": {}},
         kb_ids=dataset_ids,
     )
     if request.toc_enhance and ranks["chunks"]:

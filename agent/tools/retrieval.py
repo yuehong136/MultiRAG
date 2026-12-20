@@ -233,9 +233,10 @@ class Retrieval(ToolBase, ABC):
         """
         kb_ids, filtered_kb_ids, kbs = await asyncio.to_thread(self._resolve_kbs)
 
+        embd_mdl = None
         if kbs[0].tenant_embd_id:
             embd_mdl = await build_bundle_by_id_async(kbs[0].tenant_id, kbs[0].tenant_embd_id, model_type="embedding")
-        else:
+        elif kbs[0].embd_id:
             embd_mdl = await build_named_bundle_async(kbs[0].tenant_id, LLMType.EMBEDDING.value, kbs[0].embd_id)
 
         rerank_mdl = None
