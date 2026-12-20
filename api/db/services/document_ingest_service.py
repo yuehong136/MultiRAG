@@ -2,7 +2,6 @@
 
 import asyncio
 import copy
-import hashlib
 import json
 import logging
 from collections import Counter
@@ -27,7 +26,7 @@ from api.db.services.document_task_service import accounted_tokens, base_task_di
 from api.db.services.document_update_effects import apply_update_sql, apply_update_store, restore_update_effects, sql_row_version
 from api.db.services.file2document_service import File2DocumentService
 from api.db.services.task_service import _task_queue_payload, prepare_parse_tasks, reuse_prev_task_chunks
-from api.utils.document_parser_mode import resolve_pipeline_id
+from api.utils.document_parser_mode import document_pipeline_digest, resolve_pipeline_id
 from api.utils.document_update_contract import DocumentUpdateError
 from common import settings
 from common.constants import MAXIMUM_TASK_PAGE_NUMBER, RetCode
@@ -313,7 +312,7 @@ def _plan(db: Session, doc: Document, kb: Knowledgebase, old_tasks: list[Task]) 
         pipeline = db.scalar(select(UserCanvas).where(UserCanvas.id == pipeline_id, UserCanvas.user_id == kb.tenant_id, UserCanvas.canvas_category == "dataflow_canvas").with_for_update(read=True))
         if pipeline is None:
             raise IngestError("Document pipeline is unavailable.")
-        digest = hashlib.sha256(json.dumps([pipeline_id, pipeline.dsl, doc.parser_config, doc.name], sort_keys=True, default=str).encode()).hexdigest()
+        digest = document_pipeline_digest(pipeline_id, pipeline.dsl, doc.parser_config, doc.name)
         tasks = [{"digest": digest, "id": uuid4().hex, "doc_id": doc.id, "from_page": 0, "to_page": MAXIMUM_TASK_PAGE_NUMBER, "task_type": "dataflow", "priority": 0, "begin_at": datetime.now()}]
         previous = _rows(Task, old_tasks)
         reuse_prev_task_chunks(tasks[0], previous, {})

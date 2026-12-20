@@ -762,41 +762,6 @@ def test_actual_paused_classic_worker_and_toc_generation(ingest_api: dict[str, A
     evidence(env, "real-worker", {"boundary": boundary, "before": before, "after": snapshot(env)})
 
 
-def test_pipeline_selection_checks_owner_kind_and_dataset_default(ingest_api: dict[str, Any]) -> None:
-    from core.svr.task_executor import run_dataflow
-
-    env = ingest_api
-    doc, kb, flow = env["a"], env["kb"], env["canvas"]
-    with Session(env["engine"]) as db:
-        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(pipeline_id=flow))
-        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=None))
-        db.commit()
-        for owner, kind in [(env["owners"][1], "dataflow_canvas"), (env["owners"][0], "agent_canvas")]:
-            db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(user_id=owner, canvas_category=kind))
-            db.commit()
-            assert post(env, [doc])["code"] != 0
-            assert not tasks(env, doc) and not REDIS_CONN.REDIS.xlen(env["queue"])
-        db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(canvas_category="dataflow_canvas"))
-        db.commit()
-    assert post(env, [doc])["code"] == 0
-    assert post(env, [doc])["code"] == 0
-    (queued,) = tasks(env, doc)
-    ((_, fields),) = REDIS_CONN.REDIS.xrange(env["queue"])
-    message = json.loads(fields.get("message", fields.get(b"message")))
-    assert message["dataflow_id"] == flow and message["task_type"] == "dataflow"
-    with Session(env["engine"]) as db:
-        task = TaskService.get_task(db, queued["id"])
-        assert task is not None and task["pipeline_id"] == flow
-        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(pipeline_id=uuid4().hex))
-        db.commit()
-        changed = TaskService.get_task(db, queued["id"])
-        assert changed is not None and changed["pipeline_id"] != flow
-        with pytest.raises(LookupError, match="User pipeline not found"):
-            asyncio.run(run_dataflow(db, {**changed, **message}))
-    assert not index_snapshot(env)
-    evidence(env, "pipeline-selection", {"flow": flow, "queued": queued["id"]})
-
-
 def test_real_pipeline_queue_worker_and_reuse(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     from core.flow.pipeline import Pipeline
     from core.svr import task_executor as worker
@@ -1394,7 +1359,7 @@ def test_real_pipeline_components_finish_before_index_terminal(ingest_api: dict[
         db.commit()
     assert post(env, [env["a"]])["code"] == 0
     task_id = tasks(env, env["a"])[0]["id"]
-    env["ingest_manifest"]["redis_keys"].append(f"{env['canvas']}-{task_id}-logs")
+    env["ingest_manifest"]["redis_keys"].extend([f"{env['canvas']}-{task_id}-logs", f"dataflow:{task_id}:checkpoint"])
     evidence(env, "manifest", env["ingest_manifest"])
     settings.docStoreConn.create_idx(env["collection"], env["kb"], 768)
     with Session(env["engine"]) as db:

@@ -17,7 +17,6 @@ import asyncio
 import datetime
 import json
 import logging
-import random
 from timeit import default_timer as timer
 from typing import Any
 
@@ -25,12 +24,23 @@ from agent.canvas import Graph
 from api.db.db_models import db_connection
 from api.db.services.document_service import DocumentService
 from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, TaskService, has_canceled
+from core.flow.checkpoint import FlowCheckpoint
 from core.utils.redis_conn import REDIS_CONN
 from core.utils.task_runtime import require_runtime_finish
 
 
 class Pipeline(Graph):
-    def __init__(self, dsl: str | dict, tenant_id: str | None = None, doc_id: str | None = None, task_id: str | None = None, flow_id: str | None = None, language: str | None = None) -> None:
+    def __init__(
+        self,
+        dsl: str | dict,
+        tenant_id: str | None = None,
+        doc_id: str | None = None,
+        task_id: str | None = None,
+        flow_id: str | None = None,
+        language: str | None = None,
+        *,
+        require_resume: bool = False,
+    ) -> None:
         if isinstance(dsl, dict):
             dsl = json.dumps(dsl, ensure_ascii=False)
         super().__init__(dsl, tenant_id, task_id)
@@ -49,6 +59,15 @@ class Pipeline(Graph):
             if not self._kb_id:
                 self._doc_id = None
 
+        self._indices = {name: i for i, name in enumerate(sorted(self.components))}
+        self._progress: dict[str, float] = {}
+        self._checkpoint = None
+        if self._doc_id and task_id and tenant_id and flow_id and not self.path:
+            scope = [tenant_id, self._kb_id, doc_id, flow_id, task_id, language, json.loads(dsl)]
+            self._checkpoint = FlowCheckpoint(task_id, scope, require_resume)
+        elif require_resume:
+            raise ValueError("Resume requires a document task with an empty execution path.")
+
     def callback(self, component_name: str, progress: float | int | None = None, message: str = "") -> None:
         from common.exceptions import TaskCanceledException
 
@@ -61,134 +80,108 @@ class Pipeline(Graph):
         if has_canceled(self.task_id):
             progress = -1
             message += "[CANCEL]"
-        try:
-            bin = REDIS_CONN.get(log_key)
-            obj = json.loads(bin) if bin else []
-            if obj:
-                if obj[-1]["component_id"] == component_name:
-                    obj[-1]["trace"].append(
-                        {
-                            "progress": progress,
-                            "message": message,
-                            "datetime": datetime.datetime.now().strftime("%H:%M:%S"),
-                            "timestamp": timestamp,
-                            "elapsed_time": timestamp - obj[-1]["trace"][-1]["timestamp"],
-                        }
-                    )
-                else:
-                    obj.append(
-                        {
-                            "component_id": component_name,
-                            "trace": [{"progress": progress, "message": message, "datetime": datetime.datetime.now().strftime("%H:%M:%S"), "timestamp": timestamp, "elapsed_time": 0}],
-                        }
-                    )
-            else:
-                obj = [
-                    {
-                        "component_id": component_name,
-                        "trace": [{"progress": progress, "message": message, "datetime": datetime.datetime.now().strftime("%H:%M:%S"), "timestamp": timestamp, "elapsed_time": 0}],
-                    }
-                ]
-            if component_name != "END" and self._doc_id and self.task_id:
-                percentage = 1.0 / len(self.components.items())
-                finished = 0.0
-                for o in obj:
-                    for t in o["trace"]:
-                        if t["progress"] < 0:
-                            finished = -1
-                            break
-                    if finished < 0:
-                        break
-                    finished += o["trace"][-1]["progress"] * percentage
-
-                msg = ""
-                if len(obj[-1]["trace"]) == 1:
-                    msg += f"\n-------------------------------------\n[{self.get_component_name(o['component_id'])}]:\n"
-                t = obj[-1]["trace"][-1]
-                msg += "%s: %s\n" % (t["datetime"], t["message"])
-                with db_connection() as db:
-                    # Component completion precedes indexing and SQL ledger
-                    # commit. Only the worker's final indexing step is terminal.
-                    indexing_progress = finished * 0.8 if finished >= 0 else finished
-                    TaskService.update_progress(db, self.task_id, {"progress": indexing_progress, "progress_msg": msg})
-                    db.commit()
-            elif component_name == "END" and self._debug:
-                obj[-1]["trace"][-1]["dsl"] = json.loads(str(self))
-            if not REDIS_CONN.set_obj(log_key, obj, 60 * 30) and self._debug:
-                raise ConnectionError("Dataflow preview could not be stored.")
-
-        except Exception as e:
-            if self._debug:
-                raise
-            logging.exception(e)
-
+        phase = "progress"
+        if progress is not None:
+            phase = "error" if progress < 0 else "enter" if progress == 0 else "exit" if progress >= 1 else "progress"
+        obj = self.fetch_logs()
+        if not obj or obj[-1]["component_id"] != component_name:
+            obj.append({"component_id": component_name, "component_index": getattr(self, "_indices", {}).get(component_name), "trace": []})
+        trace = obj[-1]["trace"]
+        now = datetime.datetime.now().strftime("%H:%M:%S")
+        trace.append({"progress": progress, "phase": phase, "message": message, "datetime": now, "timestamp": timestamp, "elapsed_time": timestamp - trace[-1]["timestamp"] if trace else 0})
+        if component_name != "END" and self._doc_id and self.task_id:
+            # Count each component once, including those restored from Redis.
+            # Indexing and the SQL ledger own the final 20 percent.
+            if component_name in self._indices:
+                self._progress[component_name] = max(self._progress.get(component_name, 0.0), min(1.0, float(progress or 0)))
+            value = -1.0 if phase == "error" else 0.8 * sum(self._progress.values()) / max(1, len(self.components))
+            name = self.get_component_name(component_name) or component_name
+            with db_connection() as db:
+                TaskService.update_progress(db, self.task_id, {"progress": value, "progress_msg": f"{now} [{name}] {message}"})
+                db.commit()
+        elif component_name == "END" and self._debug:
+            trace[-1]["dsl"] = json.loads(str(self))
+        if not REDIS_CONN.set_obj(log_key, obj, 60 * 30) and self._debug:
+            raise ConnectionError("Dataflow preview could not be stored.")
         if has_canceled(self.task_id):
             raise TaskCanceledException(message)
 
-    def fetch_logs(self):
+    def fetch_logs(self) -> list[dict[str, Any]]:
         log_key = f"{self._flow_id}-{self.task_id}-logs"
         try:
             bin = REDIS_CONN.get(log_key)
             if bin:
-                return json.loads(bin.encode("utf-8"))
+                return json.loads(bin)
         except Exception as e:
             logging.exception(e)
         return []
 
     async def run(self, **kwargs: Any) -> dict[str, Any]:
-        log_key = f"{self._flow_id}-{self.task_id}-logs"
         try:
-            REDIS_CONN.set_obj(log_key, [], 60 * 10)
-        except Exception as e:
-            logging.exception(e)
+            result = await self._execute(**kwargs)
+        except (Exception, asyncio.CancelledError):
+            if self._checkpoint:
+                self._checkpoint.clear()
+            raise
+        if self._checkpoint:
+            self._checkpoint.clear()
+        return result
+
+    async def _execute(self, **kwargs: Any) -> dict[str, Any]:
+        from common.exceptions import TaskCanceledException
+
         self.error = ""
-        if not self.path:
-            self.path.append("File")
-            cpn_obj = self.get_component_obj(self.path[0])
-            if self._debug and not kwargs.get("file"):
-                cpn_obj.set_output("_ERROR", "A file is required for Dataflow preview.")
-            else:
-                await cpn_obj.invoke(**kwargs)
-            if cpn_obj.error():
-                self.error = "[ERROR]" + cpn_obj.error()
-                self.callback(cpn_obj.component_name, -1, self.error)
+        self._progress.clear()
+        REDIS_CONN.set_obj(f"{self._flow_id}-{self.task_id}-logs", [], 60 * 10)
+        if has_canceled(self.task_id):
+            raise TaskCanceledException("Dataflow cancelled.")
+        if self._debug and not kwargs.get("file"):
+            self.error = "[ERROR]A file is required for Dataflow preview."
+            self.callback("File", -1, self.error)
+        if any(self.get_component_type(name).lower() == "userfillup" for name in self.components):
+            raise ValueError("Document pipelines cannot resume interactive components.")
 
-        if self._doc_id:
-            with db_connection() as db:
-                TaskService.update_progress(
-                    db, self.task_id, {"progress": random.randint(0, 5) / 100.0, "progress_msg": "Start the pipeline...", "begin_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
-                )
-                db.commit()
+        # Follow the existing queue order. Only a complete prefix of this SQL
+        # definition may be restored, never edges supplied by a checkpoint.
+        queue = list(self.path) or ["File"]
+        if self.path:
+            queue.extend(self.get_component_obj(self.path[-1]).get_downstream())
+        seen = set(self.path)
+        cursor = len(self.path)
+        while cursor < len(queue):
+            name = queue[cursor]
+            cursor += 1
+            if name in seen:
+                raise ValueError("Repeated component in document pipeline.")
+            seen.add(name)
+            queue.extend(self.get_component_obj(name).get_downstream())
+        outputs: list[dict[str, Any]] = []
+        checkpoint = self._checkpoint if not kwargs and not self.path else None
+        if checkpoint:
+            outputs, self.compilation_templates = checkpoint.load(queue)
+            for name, values in zip(queue, outputs, strict=False):
+                self.path.append(name)
+                for key, value in values.items():
+                    self.get_component_obj(name).set_output(key, value)
+                self.callback(name, 1, "Restored from checkpoint.")
 
-        idx = len(self.path) - 1
-        cpn_obj = self.get_component_obj(self.path[idx])
-        idx += 1
-        self.path.extend(cpn_obj.get_downstream())
-
-        while idx < len(self.path) and not self.error:
-            last_cpn = self.get_component_obj(self.path[idx - 1])
-            cpn_obj = self.get_component_obj(self.path[idx])
-
-            async def invoke() -> None:
-                nonlocal last_cpn, cpn_obj
-                await cpn_obj.invoke(**last_cpn.output())
-                # if inspect.iscoroutinefunction(cpn_obj.invoke):
-                #    await cpn_obj.invoke(**last_cpn.output())
-                # else:
-                #    cpn_obj.invoke(**last_cpn.output())
-
-            tasks = []
-            tasks.append(asyncio.create_task(invoke()))
-            await asyncio.gather(*tasks)
-
-            if cpn_obj.error():
-                self.error = "[ERROR]" + cpn_obj.error()
-                self.callback(cpn_obj._id, -1, self.error)
+        output = self.get_component_obj(self.path[-1]).output() if self.path else kwargs
+        for name in queue[len(self.path) :]:
+            if self.error:
                 break
-            idx += 1
-            self.path.extend(cpn_obj.get_downstream())
+            self.path.append(name)
+            component = self.get_component_obj(name)
+            self.callback(name, 0, "Started.")
+            await component.invoke(**output)
+            output = component.output()
+            if component.error():
+                self.error = "[ERROR]" + component.error()
+                self.callback(name, -1, self.error)
+                break
+            if checkpoint and len(self.path) < len(queue):
+                outputs.append(output)
+                checkpoint.save(self.path, outputs, self.compilation_templates)
 
-        output = self.get_component_obj(self.path[-1]).output()
         message = ""
         if self._debug:
             # Resolve cancellation and commit the task before advertising success.
