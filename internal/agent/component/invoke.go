@@ -18,6 +18,7 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -65,6 +66,8 @@ func readHTTPBody(resp *http.Response) ([]byte, error) {
 	}
 	return body, nil
 }
+
+var invokeClockOrigin = time.Now()
 
 type InvokeComponent struct {
 	name     string
@@ -136,10 +139,27 @@ func validateInvokeOptions(values map[string]any) error {
 }
 
 func NewInvokeComponent(params map[string]any) (Component, error) {
+	params = cloneInvokeParams(params)
+	if raw, ok := params["headers"].(string); ok {
+		headers, err := invokeHeaders(raw)
+		if err != nil {
+			return nil, err
+		}
+		params["headers"] = headers
+	}
 	if err := validateInvokeOptions(params); err != nil {
 		return nil, err
 	}
-	defaults := map[string]any{"method": http.MethodGet}
+	defaults := map[string]any{}
+	if variables, ok := params["variables"].([]any); ok {
+		owned := make([]any, 0, len(variables))
+		for _, raw := range variables {
+			if variable, ok := raw.(map[string]any); ok {
+				owned = append(owned, cloneInvokeParams(variable))
+			}
+		}
+		defaults["variables"] = owned
+	}
 	for _, key := range invokeKeys {
 		if value, present := params[key]; present {
 			defaults[key] = value
@@ -163,15 +183,26 @@ func NewInvokeComponent(params map[string]any) (Component, error) {
 	return &InvokeComponent{name: componentNameInvoke, defaults: defaults}, nil
 }
 func (i *InvokeComponent) Name() string { return i.name }
-func (i *InvokeComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
-	merged := make(map[string]any, len(i.defaults)+len(inputs))
-	for key, value := range i.defaults {
-		merged[key] = value
-	}
-	for _, key := range invokeKeys {
-		if value, present := inputs[key]; present {
-			merged[key] = value
+func (i *InvokeComponent) Invoke(ctx context.Context, inputs map[string]any) (output map[string]any, invokeErr error) {
+	startedAt := time.Now()
+	defer func() {
+		if output == nil {
+			return
 		}
+		output["_created_time"] = startedAt.Sub(invokeClockOrigin).Seconds()
+		output["_elapsed_time"] = time.Since(startedAt).Seconds()
+	}()
+
+	merged := i.mergeInputs(inputs)
+	if _, ok := merged["method"]; !ok {
+		merged["method"] = http.MethodGet
+	}
+	if raw, ok := merged["headers"].(string); ok {
+		headers, err := invokeHeaders(raw)
+		if err != nil {
+			return nil, err
+		}
+		merged["headers"] = headers
 	}
 	if err := validateInvokeOptions(merged); err != nil {
 		return nil, err
@@ -248,38 +279,74 @@ func (i *InvokeComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	if err != nil {
 		return nil, fmt.Errorf("Invoke: %w", err)
 	}
-	outHeaders := make(map[string]string, len(resp.Header))
-	for key, values := range resp.Header {
-		if len(values) > 0 {
-			outHeaders[key] = values[0]
-		}
-	}
-
 	bodyStr := string(payload)
-
-	// Clean HTML from response body when clean_html input is set.
 	if cleanHTML, _ := inputs["clean_html"].(bool); cleanHTML {
 		bodyStr = stripHTMLTags(bodyStr)
 	}
+	return map[string]any{"result": bodyStr}, nil
+}
 
-	// Parse body according to the requested datatype.
-	datatype, _ := inputs["datatype"].(string)
-	if datatype == "" {
-		// Infer from Content-Type header.
-		ct := resp.Header.Get("Content-Type")
-		if strings.Contains(ct, "application/json") {
-			datatype = "json"
-		} else {
-			datatype = "text"
+// GetInputForm returns the variables an Invoke node accepts from the
+// surrounding canvas. The HTTP method, URL, headers, and timeout are node
+// configuration, while variables are supplied at run time.
+func (i *InvokeComponent) GetInputForm() map[string]any {
+	form := make(map[string]any)
+	variables, _ := i.defaults["variables"].([]any)
+	for _, raw := range variables {
+		variable, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		ref := strings.TrimSpace(stringParam(variable["ref"]))
+		if ref == "" {
+			continue
+		}
+		name := strings.TrimSpace(stringParam(variable["key"]))
+		if name == "" {
+			name = ref
+		}
+		form[ref] = map[string]any{"type": "line", "name": name}
+	}
+	return form
+}
+
+func (i *InvokeComponent) mergeInputs(inputs map[string]any) map[string]any {
+	merged := cloneInvokeParams(i.defaults)
+	for key, value := range inputs {
+		if _, configured := merged[key]; !configured {
+			merged[key] = value
 		}
 	}
+	return merged
+}
 
-	return map[string]any{
-		"status":   resp.StatusCode,
-		"body":     bodyStr,
-		"headers":  outHeaders,
-		"datatype": datatype,
-	}, nil
+func cloneInvokeParams(params map[string]any) map[string]any {
+	cloned := make(map[string]any, len(params))
+	for key, value := range params {
+		cloned[key] = value
+	}
+	return cloned
+}
+
+func invokeHeaders(raw any) (map[string]any, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if headers, ok := raw.(map[string]any); ok {
+		return headers, nil
+	}
+	text, ok := raw.(string)
+	if !ok || strings.TrimSpace(text) == "" {
+		return nil, nil
+	}
+	var headers map[string]any
+	if err := json.Unmarshal([]byte(text), &headers); err != nil {
+		return nil, fmt.Errorf("Invoke: headers must be a JSON object: %w", err)
+	}
+	if headers == nil {
+		return nil, errors.New("Invoke: headers must be a JSON object")
+	}
+	return headers, nil
 }
 func (i *InvokeComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
 	out, err := i.Invoke(ctx, inputs)
@@ -295,7 +362,7 @@ func (i *InvokeComponent) Inputs() map[string]string {
 	return map[string]string{"method": "GET, POST, PUT or DELETE", "url": "Public HTTP(S) URL; redirects are disabled", "proxy": "Optional public HTTP(S) proxy; destination must be a public IP literal", "body": "Request body", "headers": "String request headers", "timeout": "Maximum 30 seconds", "content_type": "Request Content-Type", "clean_html": "Strip markup from the response text", "datatype": "Requested response datatype"}
 }
 func (i *InvokeComponent) Outputs() map[string]string {
-	return map[string]string{"status": "HTTP status code", "body": "Response body, maximum 8 MiB", "headers": "Response headers", "datatype": "Requested or inferred response datatype"}
+	return map[string]string{"result": "Response body, maximum 8 MiB"}
 }
 func init() { Register(componentNameInvoke, NewInvokeComponent) }
 

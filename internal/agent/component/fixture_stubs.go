@@ -66,4 +66,5 @@ func init() {
 	Register("Wikipedia", newWikipediaComponent)
 	Register("PubMed", newPubMedComponent)
 	Register("ArXiv", newArxivComponent)
+	Register("GitHub", newGitHubComponent)
 }

@@ -48,10 +48,10 @@ func TestInvoke_RequestAndResponse(t *testing.T) {
 			ctx := context.WithValue(context.Background(), httpExecutorKey{}, execute)
 			c, _ := NewInvokeComponent(nil)
 			out, err := c.Invoke(ctx, map[string]any{"method": method, "url": "https://public.example/path", "body": "payload", "headers": map[string]any{"Authorization": "token"}})
-			if err != nil || !called || out["body"] != "body" || out["status"] != 201 {
+			if err != nil || !called || out["result"] != "body" || len(out) != 3 {
 				t.Fatalf("result %v,%v", out, err)
 			}
-			if out["headers"].(map[string]string)["X-Test"] != "ok" {
+			if out["_created_time"].(float64) < 0 || out["_elapsed_time"].(float64) < 0 {
 				t.Fatal(out)
 			}
 		})
@@ -89,7 +89,7 @@ func TestInvoke_ExplicitProxyBoundaries(t *testing.T) {
 			t.Errorf("invalid proxy accepted: %q", proxy)
 		}
 	}
-	node, err := NewInvokeComponent(map[string]any{"url": "https://93.184.216.34", "proxy": "https://8.8.8.8"})
+	node, err := NewInvokeComponent(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +99,58 @@ func TestInvoke_ExplicitProxyBoundaries(t *testing.T) {
 		{"proxy": "http://127.0.0.1:8080"},
 		{"proxy": "https://metadata.google.internal"},
 	} {
+		if input["proxy"] == nil {
+			input["proxy"] = "https://8.8.8.8"
+		}
+		if input["url"] == nil {
+			input["url"] = "https://93.184.216.34"
+		}
 		if out, err := node.Invoke(context.Background(), input); err == nil || out != nil {
 			t.Fatalf("accepted unsafe proxy configuration: %v", input)
+		}
+	}
+}
+
+func TestInvoke_GetInputForm(t *testing.T) {
+	c, err := NewInvokeComponent(map[string]any{
+		"variables": []any{
+			map[string]any{"key": "Search query", "ref": "sys.query"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewInvokeComponent: %v", err)
+	}
+	getter, ok := c.(interface{ GetInputForm() map[string]any })
+	if !ok {
+		t.Fatal("Invoke does not expose GetInputForm")
+	}
+	field, ok := getter.GetInputForm()["sys.query"].(map[string]any)
+	if !ok {
+		t.Fatalf("GetInputForm()[sys.query] = %#v, want field", getter.GetInputForm()["sys.query"])
+	}
+	if field["type"] != "line" || field["name"] != "Search query" {
+		t.Errorf("field = %#v, want line Search query", field)
+	}
+}
+
+func TestInvoke_JSONHeadersAndResponse(t *testing.T) {
+	c, err := NewInvokeComponent(map[string]any{"url": "https://example.test", "headers": `{"X-Test":"saved"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(t.Context(), httpExecutorKey{}, httpExecutor(func(_ context.Context, _, target, _, _ string, headers map[string]string) (*http.Response, error) {
+		if target != "https://example.test" || headers["X-Test"] != "saved" {
+			t.Fatalf("configured request changed: %s %v", target, headers)
+		}
+		return response(200, "hello"), nil
+	}))
+	out, err := c.Invoke(ctx, map[string]any{"headers": `{"X-Test":"ignored"}`, "url": "https://override.test"})
+	if err != nil || out["result"] != "hello" || len(out) != 3 {
+		t.Fatalf("result %v %v", out, err)
+	}
+	for _, bad := range []string{"[1]", "null", `{"X-Test":123}`} {
+		if _, err := NewInvokeComponent(map[string]any{"headers": bad}); err == nil {
+			t.Fatalf("accepted %q", bad)
 		}
 	}
 }
