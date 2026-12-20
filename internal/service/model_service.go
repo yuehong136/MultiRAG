@@ -1677,6 +1677,9 @@ func (m *ModelProviderService) newEmbeddingModel(driver modelModule.ModelDriver,
 		bound.Dimensions = config.ModelInfo.Dimensions
 	} else if m.providerManager != nil {
 		row := m.providerManager.DescribeSupportedModels(driver.Name(), []string{name})[0]
+		if row.MaxTokens != nil {
+			bound.MaxTokens = *row.MaxTokens
+		}
 		bound.MaxDimension = row.MaxDimension
 		if row.Dimensions != nil {
 			bound.Dimensions = *row.Dimensions

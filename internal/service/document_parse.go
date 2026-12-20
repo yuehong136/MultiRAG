@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -35,6 +36,7 @@ import (
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
+	"multirag/internal/engine"
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
@@ -555,9 +557,12 @@ type documentRunBatch struct {
 }
 
 type parsePublication struct {
-	tasks    []*entity.Task
-	messages []map[string]any
-	streams  []string
+	queue     engine.MessageQueue
+	actor     string
+	ingestion []*entity.IngestionTask
+	tasks     []*entity.Task
+	messages  []map[string]any
+	streams   []string
 }
 
 func (p *parsePublication) append(doc *entity.Document, task *entity.Task, msg map[string]any) {
@@ -568,6 +573,63 @@ func (p *parsePublication) append(doc *entity.Document, task *entity.Task, msg m
 }
 
 func (p *parsePublication) prepare(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, parseChunks bool) error {
+	if p.queue != nil {
+		if _, _, err := NewDocumentFileService(tx).GetDocumentStorageAddress(ctx, doc); err != nil {
+			return err
+		}
+		schema := entity.JSONMap{}
+		if doc.PipelineID != nil && strings.TrimSpace(*doc.PipelineID) != "" {
+			var flow entity.UserCanvas
+			if err := tx.Select("id").Where("id=? AND user_id=?", *doc.PipelineID, kb.TenantID).Take(&flow).Error; err != nil {
+				return err
+			}
+			schema["pipeline_id"] = *doc.PipelineID
+		} else {
+			family := doc.ParserID
+			switch family {
+			case "naive", "general", "":
+				family = "general"
+			case "book", "laws", "manual", "one", "paper", "resume":
+			default:
+				return fmt.Errorf("no Go ingestion template for parser %q", doc.ParserID)
+			}
+			raw, err := os.ReadFile(filepath.Join(utility.GetProjectRoot(), "agent", "templates", "ingestion_pipeline_"+family+".json"))
+			if err != nil {
+				return err
+			}
+			var tpl map[string]any
+			if err = json.Unmarshal(raw, &tpl); err != nil {
+				return err
+			}
+			dsl, ok := tpl["dsl"].(map[string]any)
+			if !ok {
+				return errors.New("missing ingestion template DSL")
+			}
+			nodes, ok := dsl["components"].(map[string]any)
+			if !ok {
+				return errors.New("invalid ingestion template components")
+			}
+			for _, n := range nodes {
+				node, _ := n.(map[string]any)
+				obj, _ := node["obj"].(map[string]any)
+				if obj["component_name"] != "TokenChunker" {
+					continue
+				}
+				params, ok := obj["params"].(map[string]any)
+				if !ok {
+					return errors.New("invalid chunker parameters")
+				}
+				for key, target := range map[string]string{"chunk_token_num": "chunk_token_size", "overlapped_percent": "overlapped_percent", "table_context_size": "table_context_size", "image_context_size": "image_context_size"} {
+					if value, ok := doc.ParserConfig[key]; ok {
+						params[target] = value
+					}
+				}
+			}
+			schema["dsl"] = dsl
+		}
+		p.ingestion = append(p.ingestion, &entity.IngestionTask{ID: utility.GenerateUUID(), DocumentID: doc.ID, UserID: p.actor, DatasetID: kb.ID, Schema: schema, Status: common.IngestionTaskCreated})
+		return nil
+	}
 	if !parseChunks && doc.PipelineID != nil && strings.TrimSpace(*doc.PipelineID) != "" {
 		flowID := strings.TrimSpace(*doc.PipelineID)
 		var flow entity.UserCanvas
@@ -603,7 +665,13 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 	sort.Strings(datasets)
 	batches := make([]*documentRunBatch, 0, len(datasets))
 	var receipts []documentCancelReceipt
-	var publication parsePublication
+	publication := parsePublication{actor: userID}
+	if !op.parseChunks && engine.GetMessageQueueEngine() != nil {
+		if s.engineType == server.EngineMilvus {
+			return common.CodeServerError, fmt.Errorf("Go ingestion requires a writable document engine")
+		}
+		publication.queue = engine.GetMessageQueueEngine()
+	}
 	var client *redis.Client
 	if r := redisengine.Get(); r != nil {
 		client = r.GetClient()
@@ -662,7 +730,23 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 					return err
 				}
 			}
+			if publication.queue != nil {
+				if op.run == "2" {
+					if err := tx.Model(&entity.IngestionTask{}).Where("dataset_id=? AND document_id IN ? AND status IN ?", batch.kb.ID, batch.ids, []string{common.IngestionTaskCreated, common.IngestionTaskRunning, common.IngestionTaskStopping}).Update("status", common.IngestionTaskStopped).Error; err != nil {
+						return err
+					}
+				} else if op.clear {
+					if _, err := dao.NewTaskDAO().DeleteIngestionTasksByDocIDs(tx, batch.ids); err != nil {
+						return err
+					}
+				}
+			}
 			if err := op.updateDocuments(ctx, tx, batch, &publication); err != nil {
+				return err
+			}
+		}
+		if len(publication.ingestion) > 0 {
+			if err := s.IngestDocuments(tx, publication.queue, publication.ingestion); err != nil {
 				return err
 			}
 		}
@@ -704,7 +788,13 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 			return common.CodeServerError, errors.New("Document reparse commit could not be confirmed")
 		}
 	}
-	if commitAttempted && len(publication.tasks) == 0 {
+	if commitAttempted && len(publication.ingestion) > 0 {
+		var count int64
+		if err := s.db.WithContext(context.WithoutCancel(ctx)).Model(&entity.IngestionTask{}).Where("id=?", publication.ingestion[0].ID).Count(&count).Error; err != nil || count != 0 {
+			return common.CodeServerError, errors.New("Document ingestion commit could not be confirmed")
+		}
+	}
+	if commitAttempted && len(publication.tasks) == 0 && len(publication.ingestion) == 0 {
 		if op.run == "2" {
 			return common.CodeServerError, ErrDocumentStopUncertain
 		}
@@ -898,4 +988,82 @@ func (op documentRun) replacedTaskTypes() []string {
 		return []string{""}
 	}
 	return []string{"", "dataflow", "dataflow_rerun"}
+}
+
+// IngestDocuments publishes a previously authorized, locked document batch.
+// A failed publish rolls back the SQL batch. Consumers wait for the dataset
+// lock and discard any deliveries whose task rows did not commit.
+func (s *DocumentService) IngestDocuments(tx *gorm.DB, queue engine.MessageQueue, tasks []*entity.IngestionTask) error {
+	if err := tx.CreateInBatches(tasks, 200).Error; err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		payload, err := json.Marshal(common.TaskMessage{TaskID: task.ID, TaskType: common.TaskTypeIngestionTask, DatasetCommitID: task.DatasetID})
+		if err != nil {
+			return err
+		}
+		if err = queue.PublishTask(common.IngestionTaskSubject, payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PersistIngestion runs under the locked document and task transaction. Restore
+// only this task's rows if a bulk request or a later metadata write fails.
+func (s *DocumentService) PersistIngestion(ctx context.Context, kb *entity.Knowledgebase, doc *entity.Document, dim int, ids map[string]bool, write func(int, func()) error) error {
+	if len(ids) == 0 {
+		return write(int(doc.ChunkNum), func() {})
+	}
+	base := "multirag_" + kb.TenantID
+	if s.engineType == server.EngineInfinity {
+		base += "_" + kb.Name
+	}
+	exists, err := s.docEngine.ChunkStoreExists(ctx, base, kb.ID)
+	if err != nil {
+		return err
+	}
+	var before []map[string]any
+	if exists {
+		before, err = s.parseChunkHistory(ctx, base, kb.ID, []string{doc.ID})
+		if err != nil {
+			return err
+		}
+	} else if err = s.docEngine.CreateChunkStore(ctx, base, kb.ID, dim, doc.ParserID); err != nil {
+		return err
+	}
+	var replaced []map[string]any
+	for _, row := range before {
+		if ids[row["id"].(string)] {
+			replaced = append(replaced, row)
+		}
+	}
+	total := len(before) + len(ids) - len(replaced)
+	attempted := false
+	if err = write(total, func() { attempted = true }); err == nil || !attempted {
+		return err
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	keys := make([]string, 0, len(ids))
+	for id := range ids {
+		keys = append(keys, id)
+	}
+	_, removeErr := s.docEngine.DeleteChunks(cleanup, map[string]any{"doc_id": doc.ID, "id": keys}, base, kb.ID)
+	if removeErr != nil {
+		return errors.Join(err, removeErr)
+	}
+	if len(replaced) > 0 {
+		if restorer, ok := s.docEngine.(interface {
+			RestoreChunkHistory(context.Context, []map[string]any, string, string) error
+		}); ok {
+			return errors.Join(err, restorer.RestoreChunkHistory(cleanup, replaced, base, kb.ID))
+		}
+		failed, restoreErr := s.docEngine.InsertChunks(cleanup, replaced, base, kb.ID)
+		if len(failed) > 0 {
+			return errors.Join(err, restoreErr, errors.New("failed to restore ingestion history"))
+		}
+		return errors.Join(err, restoreErr)
+	}
+	return err
 }

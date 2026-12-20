@@ -789,6 +789,15 @@ func (h *DocumentHandler) handleBatchUpdateDocumentMetadatas(c *gin.Context) {
 	common.SuccessWithData(c, resp, "success")
 }
 
+// Ingest submits parsing actions for documents the caller may manage.
+// @Summary Ingest documents
+// @Tags documents
+// @Accept json
+// @Produce json
+// @Security ApiKeyAuth
+// @Param request body service.IngestDocumentRequest true "Document IDs and action"
+// @Success 200 {object} map[string]interface{}
+// @Router /api/v1/documents/ingest [post]
 func (h *DocumentHandler) Ingest(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {

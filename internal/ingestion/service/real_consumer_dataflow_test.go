@@ -1,0 +1,320 @@
+//go:build integration && cgo && pdf_native
+
+package service
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+
+	"multirag/internal/common"
+	"multirag/internal/dao"
+	"multirag/internal/engine"
+	"multirag/internal/engine/types"
+	"multirag/internal/entity"
+	taskpkg "multirag/internal/ingestion/task"
+	"multirag/internal/parser/testpdf"
+	"multirag/internal/server"
+	app "multirag/internal/service"
+	"multirag/internal/storage"
+	"multirag/internal/testsupport"
+	"multirag/internal/tokenizer"
+	"multirag/internal/utility"
+)
+
+// TestIngestorJetStreamDocument uses exclusive, disposable SQL, JetStream,
+// MinIO and Elasticsearch services. The TEI HTTP endpoint is controlled.
+func TestIngestorJetStreamDocument(t *testing.T) {
+	cfgFile, endpoint := os.Getenv("MULTIRAG_GO_INGESTOR_CONFIG"), os.Getenv("MULTIRAG_GO_INGESTOR_ES")
+	if cfgFile == "" || endpoint == "" {
+		if os.Getenv("REQUIRE_SERVICES") == "1" {
+			t.Fatal("owned ingestion fixtures required")
+		}
+		t.Skip("requires owned PostgreSQL, JetStream, Elasticsearch")
+	}
+	t.Chdir(filepath.Join("..", "..", ".."))
+	if err := server.FromConfigFile(cfgFile); err != nil {
+		t.Fatal(err)
+	}
+	cfg := server.GetConfig()
+	if cfg.Nats.Host != "127.0.0.1" || cfg.Database.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database.Database, "multirag_batch_g_") || !strings.HasPrefix(endpoint, "http://127.0.0.1:") {
+		t.Fatal("unowned fixture")
+	}
+	dsn, err := dao.PostgresDSN(cfg.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := gorm.Open(postgres.Open(dsn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if db.Migrator().HasTable(&entity.Document{}) {
+		t.Fatal("requires a fresh, disposable database")
+	}
+	saved := dao.DB
+	dao.DB = db
+	defer func() { dao.DB = saved }()
+	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.IngestionTask{}, &entity.IngestionTaskLog{}, &entity.File2Document{}, &entity.PipelineOperationLog{}, &entity.UserCanvas{}, &entity.TenantLLM{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg.DocEngine = server.DocEngineConfig{Type: server.EngineElasticsearch, ES: &server.ElasticsearchConfig{Hosts: endpoint}}
+	if err := engine.Init(&cfg.DocEngine); err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	if err := engine.InitMessageQueueEngine("nats"); err != nil {
+		t.Fatal(err)
+	}
+	queue := engine.GetMessageQueueEngine()
+	defer queue.Close()
+	old := storage.GetStorageFactory().GetStorage()
+	minioCfg := cfg.StorageEngine.Minio
+	if minioCfg == nil || !strings.HasPrefix(minioCfg.Host, "127.0.0.1:") || minioCfg.Bucket != "" || minioCfg.PrefixPath != "" {
+		t.Fatal("owned MinIO required")
+	}
+	store, err := storage.NewMinioStorage(minioCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage.GetStorageFactory().SetStorage(store)
+	t.Setenv("DEEPDOC_URL", "")
+	t.Setenv("OSSDEEPDOC_URL", "")
+	defer storage.GetStorageFactory().SetStorage(old)
+	active, owner, kb, id, canvas := "1", utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()
+	name, loc, text := "report.txt", "saved", "authorized document content"
+	if err := tokenizer.Init(&tokenizer.PoolConfig{DictPath: filepath.Join(utility.GetProjectRoot(), "resource")}); err != nil {
+		t.Fatal(err)
+	}
+	defer tokenizer.Close()
+	tokens := int64(tokenizer.NumTokensFromString(text))
+	embedding, model := "embedding", "owned-tei"
+	tei := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Inputs []string `json:"inputs"`
+		}
+		if r.Method != "POST" || r.URL.Path != "/embed" || r.Header.Get("Authorization") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Inputs) != 1 || body.Inputs[0] != text {
+			t.Error("bad embedding request", r.URL.Path, body.Inputs)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte("[[0,1]]"))
+	}))
+
+	t.Setenv("COMPOSE_PROFILES", "postgres,tei-cpu")
+	t.Setenv("TEI_MODEL", model)
+	t.Setenv("TEI_BASE_URL", tei.URL)
+	journal := testsupport.NewCase(t)
+	if store.BucketExists(kb) {
+		t.Fatal("bucket collision")
+	}
+	pdfName, pdfLoc := "report.pdf", "uploaded"
+	journal.Event("reserve-ingestion", map[string]any{"owner": owner, "bucket": kb, "keys": []string{loc, pdfLoc}, "db": cfg.Database.Database, "es": endpoint})
+	defer func() {
+		if err := store.RemoveBucket(kb); err != nil || store.BucketExists(kb) {
+			t.Error("bucket cleanup", err)
+		}
+		journal.Event("cleanup-ingestion-bucket", map[string]any{"bucket": kb, "absent": !store.BucketExists(kb)})
+	}()
+	if err := store.Put(kb, pdfLoc, testpdf.Build(text)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(kb, loc, []byte(text)); err != nil {
+		t.Fatal(err)
+	}
+	const raw = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"]}},"path":["file","parse"]}`
+	var dsl entity.JSONMap
+	if err := json.Unmarshal([]byte(raw), &dsl); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&entity.User{ID: owner, Email: "user@example.org", Nickname: "fixture", Status: &active, IsActive: true},
+		&entity.Tenant{ID: owner, Status: &active, EmbdID: model + "@Builtin"},
+		&entity.TenantLLM{TenantID: owner, LLMFactory: "Builtin", LLMName: &model, ModelType: &embedding, Status: active},
+		&entity.UserTenant{ID: utility.GenerateUUID(), TenantID: owner, UserID: owner, Role: "owner", Status: &active},
+		&entity.Knowledgebase{ID: kb, TenantID: owner, CreatedBy: owner, Name: "fixture", EmbdID: model + "@Builtin", Status: &active, ParserConfig: entity.JSONMap{}},
+		&entity.Document{ID: id, KbID: kb, Name: &name, Location: &loc, Type: "doc", ParserID: "naive", PipelineID: &canvas, Status: &active, ParserConfig: entity.JSONMap{"enable_metadata": true, "built_in_metadata": []any{map[string]any{"key": "file_name"}, map[string]any{"key": "update_time"}}}},
+		&entity.UserCanvas{ID: canvas, UserID: owner, DSL: dsl, Permission: "me", CanvasCategory: "agent_canvas"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	worker := NewIngestor("fixture", 1)
+	done := make(chan error, 1)
+	go func() { done <- worker.Start() }()
+	defer func() {
+		worker.Stop()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	docs := app.NewDocumentService()
+	request := &app.IngestDocumentRequest{DocIDs: []string{id}, Run: "1"}
+	if _, err := docs.Ingest(t.Context(), "another", request); err == nil {
+		t.Fatal("unauthorized dispatch accepted")
+	}
+	if code, err := docs.Ingest(t.Context(), owner, request); err != nil || code != 0 {
+		t.Fatal(code, err)
+	}
+	var task entity.IngestionTask
+	if err := db.Where("document_id=?", id).Take(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	wait := func() {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			current, err := queue.ShowMessageQueue()
+			if err == nil && current["ack_pending_count"] == "0" && current["pending_count"] == "0" {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("deliveries still pending")
+	}
+	wait()
+	var logs []entity.IngestionTaskLog
+	if err := db.Where("task_id=?", task.ID).Find(&logs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("id=?", task.ID).Take(&task).Error; err != nil || task.Status != common.IngestionTaskCompleted {
+		t.Fatalf("status=%s err=%v logs=%v", task.Status, err, logs)
+	}
+	payload, err := json.Marshal(common.TaskMessage{TaskID: task.ID, TaskType: common.TaskTypeIngestionTask, DatasetCommitID: kb})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.PublishTask(common.IngestionTaskSubject, payload); err != nil {
+		t.Fatal(err)
+	}
+	wait()
+	var doc entity.Document
+	if err := db.Where("id=?", id).Take(&doc).Error; err != nil || doc.Run == nil || *doc.Run != "3" || doc.ChunkNum != 1 || doc.TokenNum != tokens || doc.Progress != 1 {
+		t.Fatalf("document counts %d %d err=%v", doc.ChunkNum, doc.TokenNum, err)
+	}
+	var dataset entity.Knowledgebase
+	if err := db.Where("id=?", kb).Take(&dataset).Error; err != nil || dataset.ChunkNum != 1 || dataset.TokenNum != tokens {
+		t.Fatal("dataset counts", err)
+	}
+	var recorded []entity.PipelineOperationLog
+	if err := db.Where("document_id=?", id).Find(&recorded).Error; err != nil || len(recorded) != 1 || recorded[0].OperationStatus != "done" {
+		t.Fatal("pipeline log", err)
+	}
+	metadata, err := docs.GetDocumentMetadataByID(t.Context(), id, owner)
+	if err != nil || metadata["file_name"] != name || metadata["update_time"] == nil {
+		t.Fatal(metadata, err)
+	}
+	rawChunk, err := engine.Get().GetChunk(t.Context(), "multirag_"+owner, taskpkg.ChunkID(text, id), []string{kb})
+	chunk, ok := rawChunk.(map[string]any)
+	if err != nil || !ok || chunk["doc_id"] != id || chunk["content_with_weight"] != text || chunk["q_2_vec"] == nil {
+		t.Fatalf("chunk=%v err=%v", rawChunk, err)
+	}
+	t.Logf("task %s acked twice, one operation, one indexed chunk with vector, document and dataset tokens=%d, metadata=%v", task.ID, doc.TokenNum, metadata)
+	// A separate manual run has a new task id. Its output replaces the same
+	// indexed row, so neither the chunk count nor token total may double.
+	if code, err := docs.Ingest(t.Context(), owner, request); err != nil || code != 0 {
+		t.Fatal(code, err)
+	}
+	wait()
+	if err := db.Where("id=?", id).Take(&doc).Error; err != nil || doc.Run == nil || *doc.Run != "3" || doc.ChunkNum != 1 || doc.TokenNum != tokens {
+		t.Fatal("manual rerun document counters", err)
+	}
+	if err := db.Where("id=?", kb).Take(&dataset).Error; err != nil || dataset.ChunkNum != 1 || dataset.TokenNum != tokens {
+		t.Fatal("manual rerun aggregate counters", err)
+	}
+	var runs int64
+	if err := db.Model(&entity.PipelineOperationLog{}).Where("document_id=?", id).Count(&runs).Error; err != nil || runs != 2 {
+		t.Fatal("expected two distinct runs", runs, err)
+	}
+	t.Log("manual reparse completed with one indexed row and stable token totals")
+	plain := utility.GenerateUUID()
+	if err := db.Create(&entity.Document{ID: plain, KbID: kb, Name: &pdfName, Location: &pdfLoc, Type: "pdf", ParserID: "one", Status: &active, ParserConfig: entity.JSONMap{"chunk_token_num": 128}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	request.DocIDs = []string{plain}
+	// Force the last SQL write to fail. The document must be retryable and
+	// the counts, index and operation log must still describe only the first.
+	if err := db.Exec("ALTER TABLE t_pipeline_operation_log ADD CONSTRAINT fixture_reject CHECK (FALSE) NOT VALID").Error; err != nil {
+		t.Fatal(err)
+	}
+	ingest := func(expected string) {
+		t.Helper()
+		if code, err := docs.Ingest(t.Context(), owner, request); err != nil || code != 0 {
+			t.Fatal(code, err)
+		}
+		wait()
+		var entry entity.IngestionTask
+		if err := db.Where("document_id=? AND status=?", plain, expected).Take(&entry).Error; err != nil {
+			var rows []entity.IngestionTaskLog
+			db.Find(&rows)
+			for _, row := range rows {
+				t.Log(row.Checkpoint)
+			}
+			t.Fatal(expected, err)
+		}
+	}
+	ingest(common.IngestionTaskFailed)
+	var failed entity.Document
+	if err := db.Where("id=?", plain).Take(&failed).Error; err != nil || failed.Run == nil || *failed.Run != string(entity.TaskStatusFail) || failed.ChunkNum != 0 || failed.TokenNum != 0 {
+		t.Fatal("failed document not rolled back", err)
+	}
+	if err := db.Where("id=?", kb).Take(&dataset).Error; err != nil || dataset.ChunkNum != 1 || dataset.TokenNum != tokens {
+		t.Fatal("dataset counts after failure", err)
+	}
+	var rejection int64
+	if err := db.Model(&entity.IngestionTaskLog{}).Where("checkpoint::text LIKE ?", "%fixture_reject%").Count(&rejection).Error; err != nil || rejection != 1 {
+		var rows []entity.IngestionTaskLog
+		db.Find(&rows)
+		for _, row := range rows {
+			t.Log(row.Checkpoint)
+		}
+		t.Fatal("expected operation log constraint failure", err)
+	}
+	if err := db.Exec("ALTER TABLE t_pipeline_operation_log DROP CONSTRAINT fixture_reject").Error; err != nil {
+		t.Fatal(err)
+	}
+	ingest(common.IngestionTaskCompleted)
+	var retried entity.Document
+	if err := db.Where("id=?", plain).Take(&retried).Error; err != nil || retried.ChunkNum != 1 || retried.TokenNum <= 0 {
+		t.Fatal("template counts", retried.ChunkNum, retried.TokenNum, err)
+	}
+	if err := db.Where("id=?", kb).Take(&dataset).Error; err != nil || dataset.ChunkNum != 2 || dataset.TokenNum != tokens+retried.TokenNum {
+		t.Fatal("dataset counts on retry", err)
+	}
+	rawChunk, err = engine.Get().GetChunk(t.Context(), "multirag_"+owner, taskpkg.ChunkID(text, plain), []string{kb})
+	chunk, ok = rawChunk.(map[string]any)
+	if err != nil || !ok || chunk["doc_id"] != plain || chunk["content_with_weight"] != text || chunk["q_2_vec"] == nil {
+		t.Fatalf("template chunk=%v err=%v", rawChunk, err)
+	}
+	for _, scope := range []struct {
+		id   string
+		want int64
+	}{{kb, 2}, {utility.GenerateUUID(), 0}} {
+		page, err := engine.Get().Search(t.Context(), &types.SearchRequest{
+			IndexNames: []string{"multirag_" + owner}, KbIDs: []string{scope.id},
+			Filter: map[string]any{"doc_id": []string{id, plain}}, SelectFields: []string{"*"}, Limit: 10,
+		})
+		if err != nil || page == nil || page.Total != scope.want || len(page.Chunks) != int(scope.want) {
+			t.Fatal("scoped search", scope, page, err)
+		}
+		for _, hit := range page.Chunks {
+			if hit["kb_id"] != kb || hit["content_with_weight"] != text || hit["q_2_vec"] == nil {
+				t.Fatal("retrieved invalid document", hit)
+			}
+		}
+	}
+	t.Log("search retrieved two vector chunks for the dataset and zero for a different dataset")
+	t.Logf("bundled PDF template SQL failure rolled back, retry persisted one chunk, dataset tokens=%d", dataset.TokenNum)
+}

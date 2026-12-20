@@ -1,8 +1,7 @@
-package ingestion
+package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -10,15 +9,17 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
-	"multirag/internal/ingestion/component"
-	"multirag/internal/ingestion/pipeline"
+	taskpkg "multirag/internal/ingestion/task"
+
 	_ "multirag/internal/ingestion/wire"
 	"multirag/internal/service"
+
 	"multirag/internal/utility"
 )
 
@@ -29,25 +30,27 @@ type Ingestor struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
 	workers          sync.WaitGroup
-	taskChan         chan *TaskContext
+	runDocumentTask  func(context.Context, *entity.IngestionTask) error
+	taskChan         chan *taskpkg.TaskContext
 	ingestionTaskDAO *dao.IngestionTaskDAO
-}
-
-type TaskContext struct {
-	Ctx        context.Context
-	Task       *entity.IngestionTask
-	TaskHandle common.TaskHandle
 }
 
 func NewIngestor(name string, maxConcurrency int) *Ingestor {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Ingestor{
+	if maxConcurrency < 1 {
+		maxConcurrency = 1
+	}
+	ing := &Ingestor{
 		id:   utility.GenerateUUID(),
 		name: name, maxConcurrency: maxConcurrency, ctx: ctx, cancel: cancel,
-		taskChan:         make(chan *TaskContext, maxConcurrency),
+		taskChan:         make(chan *taskpkg.TaskContext, maxConcurrency),
 		ingestionTaskDAO: dao.NewIngestionTaskDAO(),
 	}
+	ing.runDocumentTask = ing.defaultRunDocumentTask
+	return ing
 }
+
+func (e *Ingestor) ID() string { return e.id }
 
 func (e *Ingestor) Start() error {
 	queue := engine.GetMessageQueueEngine()
@@ -57,7 +60,7 @@ func (e *Ingestor) Start() error {
 	if err := queue.InitConsumer(common.IngestionTaskSubject); err != nil {
 		return err
 	}
-	common.Info(fmt.Sprintf("Ingestor %s consuming %s", e.name, common.IngestionTaskSubject), zap.String("ingestor_id", e.id))
+	common.Info(fmt.Sprintf("Ingestor %s consuming %s", e.name, common.IngestionTaskSubject), zap.String("ingestor_id", e.ID()))
 
 	e.startWorkerPool()
 	defer e.workers.Wait()
@@ -76,7 +79,7 @@ func (e *Ingestor) Start() error {
 				}
 				continue
 			}
-			record, err := e.ingestionTaskDAO.SetRunningByIngestor(e.ctx, message.TaskID)
+			record, err := e.ingestionTaskDAO.SetRunningByIngestor(e.ctx, message.TaskID, message.DatasetCommitID)
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				if err := handle.Ack(); err != nil {
 					return err
@@ -97,7 +100,7 @@ func (e *Ingestor) Start() error {
 				}
 			case common.IngestionTaskRunning:
 				select {
-				case e.taskChan <- &TaskContext{Ctx: e.ctx, Task: record, TaskHandle: handle}:
+				case e.taskChan <- taskpkg.NewTaskContextForScheduling(e.ctx, record, handle):
 				case <-e.ctx.Done():
 					return handle.Nack()
 				}
@@ -126,95 +129,85 @@ func (e *Ingestor) workerLoop() {
 	}
 }
 
-func (e *Ingestor) executeTask(taskCtx *TaskContext) {
-	ctx, task := taskCtx.Ctx, taskCtx.Task
+func (e *Ingestor) executeTask(taskCtx *taskpkg.TaskContext) {
+	ctx, task := taskCtx.Ctx, taskCtx.IngestionTask
 	if ctx == nil {
 		ctx = e.ctx
 	}
-	raw := defaultPipelineDSL(task)
-	if len(raw) == 0 {
-		e.failTask(taskCtx, errors.New("missing canonical ingestion DSL in schema.pipeline or schema.dsl"))
-		return
-	}
-	pl, err := pipeline.NewPipelineFromDSL(raw, task.ID)
-	if err != nil {
-		e.failTask(taskCtx, err)
-		return
-	}
-	ctx = component.WithTaskDocument(ctx, task.UserID, task.DatasetID, task.DocumentID, service.ResolveIngestionModel, service.EmbedIngestionChunks)
-	ctx = component.WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
-	_, err = pl.Run(ctx, map[string]any{"doc_id": task.DocumentID})
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if err := ctx.Err(); err != nil {
 		e.finishTask(taskCtx, common.IngestionTaskStopped, nil)
 		return
 	}
-	if err != nil {
+	err := e.runDocumentTask(ctx, task)
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		e.finishTask(taskCtx, common.IngestionTaskStopped, nil)
+	case err != nil:
 		e.failTask(taskCtx, err)
-		return
+	case task.Status == common.IngestionTaskCompleted:
+		// The executor committed indexing receipts, counts and status together.
+		if err := e.ackOrNack(taskCtx, true); err != nil {
+			common.Error("acknowledge ingestion task", err)
+		}
+	default:
+		e.finishTask(taskCtx, common.IngestionTaskCompleted, nil)
 	}
-	e.finishTask(taskCtx, common.IngestionTaskCompleted, nil)
 }
 
-func defaultPipelineDSL(task *entity.IngestionTask) []byte {
-	if task != nil && task.Schema != nil {
-		if raw, ok := task.Schema["pipeline"]; ok {
-			switch v := raw.(type) {
-			case map[string]any, entity.JSONMap:
-				if encoded, err := json.Marshal(v); err == nil {
-					return encoded
-				}
-			case []byte:
-				if len(v) > 0 {
-					return v
-				}
-			case string:
-				if v != "" {
-					return []byte(v)
-				}
-			}
-		}
-		if raw, ok := task.Schema["dsl"]; ok {
-			switch v := raw.(type) {
-			case map[string]any, entity.JSONMap:
-				if encoded, err := json.Marshal(v); err == nil {
-					return encoded
-				}
-			case []byte:
-				if len(v) > 0 {
-					return v
-				}
-			case string:
-				if v != "" {
-					return []byte(v)
-				}
-			}
-		}
+func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, record *entity.IngestionTask) error {
+	task, err := taskpkg.LoadFromIngestionTask(record)
+	if err != nil {
+		return err
 	}
-	return nil
+	task.Ctx = ctx
+	return taskpkg.NewTaskHandler(task).Handle()
 }
 
-// failTask updates the task to FAILED and Acks the message
-// (terminal-failure path: even on error, the message must be
-// removed from the queue, otherwise the broker redelivers it
-// indefinitely). This fixes the pre-existing bug that the
-// placeholder sleep loop never called Ack at all (plan §8 Q3).
-func (e *Ingestor) failTask(tc *TaskContext, cause error) {
+// failTask acknowledges a permanent error only after persisting it.
+func (e *Ingestor) failTask(tc *taskpkg.TaskContext, cause error) {
 	e.finishTask(tc, common.IngestionTaskFailed, cause)
 }
 
 // Commit a terminal status and its failure record together. A failed commit
 // must leave the delivery available for a retry, including during shutdown.
-func (e *Ingestor) finishTask(tc *TaskContext, status string, cause error) {
+func (e *Ingestor) finishTask(tc *taskpkg.TaskContext, status string, cause error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Keep the same document, dataset, task lock order as the producer.
+		// A rejected or stale delivery must never mutate another tenant's row.
+		record := tc.IngestionTask
+		if status != common.IngestionTaskCompleted && record.Schema != nil && record.UserID != "" {
+			var doc entity.Document
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND kb_id=? AND run=? AND status=?", record.DocumentID, record.DatasetID, entity.TaskStatusRunning, "1").Take(&doc).Error
+			if err == nil {
+				_, accessErr := service.AuthorizeDocumentDelete(tx, record.DatasetID, record.UserID, true)
+				if accessErr == nil {
+					run := entity.TaskStatusFail
+					if status == common.IngestionTaskStopped {
+						run = entity.TaskStatusCancel
+					}
+					if err := tx.Model(&doc).Updates(map[string]any{"run": run, "progress": -1, "progress_msg": "Document ingestion " + status}).Error; err != nil {
+						return err
+					}
+				} else if !errors.Is(accessErr, service.ErrDocumentDeleteForbidden) {
+					return accessErr
+				}
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
 		if cause != nil {
-			log := &entity.IngestionTaskLog{TaskID: tc.Task.ID, Checkpoint: entity.JSONMap{"error": cause.Error()}}
+			log := &entity.IngestionTaskLog{TaskID: tc.IngestionTask.ID, Checkpoint: entity.JSONMap{"error": cause.Error()}}
 			if err := tx.Create(log).Error; err != nil {
 				return err
 			}
 		}
-		result := tx.Model(&entity.IngestionTask{}).Where("id = ? AND status = ?", tc.Task.ID, common.IngestionTaskRunning).Update("status", status)
+		allowed := []string{common.IngestionTaskRunning}
+		if status == common.IngestionTaskStopped {
+			allowed = append(allowed, common.IngestionTaskStopping)
+		}
+		result := tx.Model(&entity.IngestionTask{}).Where("id = ? AND status IN ?", tc.IngestionTask.ID, allowed).Update("status", status)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -232,7 +225,7 @@ func (e *Ingestor) finishTask(tc *TaskContext, status string, cause error) {
 	}
 }
 
-func (e *Ingestor) ackOrNack(taskCtx *TaskContext, ack bool) error {
+func (e *Ingestor) ackOrNack(taskCtx *taskpkg.TaskContext, ack bool) error {
 	if taskCtx == nil || taskCtx.TaskHandle == nil {
 		return nil
 	}
@@ -243,7 +236,7 @@ func (e *Ingestor) ackOrNack(taskCtx *TaskContext, ack bool) error {
 		err = taskCtx.TaskHandle.Nack()
 	}
 	if err != nil {
-		common.Error(fmt.Sprintf("Task %s ack/nack error", taskCtx.Task.ID), err)
+		common.Error(fmt.Sprintf("Task %s ack/nack error", taskCtx.IngestionTask.ID), err)
 	}
 	return err
 }

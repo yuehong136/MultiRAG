@@ -1,0 +1,136 @@
+package task
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"multirag/internal/entity/models"
+)
+
+// stubDriver records the texts passed to Embed for verification.
+type stubDriver struct {
+	models.ModelDriver
+	capturedTexts []string
+}
+
+func (d *stubDriver) Embed(modelName *string, texts []string, apiConfig *models.APIConfig, embeddingConfig *models.EmbeddingConfig) ([]models.EmbeddingData, error) {
+	d.capturedTexts = texts
+	result := make([]models.EmbeddingData, len(texts))
+	for i := range texts {
+		result[i] = models.EmbeddingData{
+			Embedding:  []float64{float64(i), 0.1},
+			Index:      i,
+			TokenCount: len(texts[i]),
+		}
+	}
+	return result, nil
+}
+func makeTestEmbeddingModel(stub *stubDriver, maxTokens int) *models.EmbeddingModel {
+	return &models.EmbeddingModel{
+		ModelDriver: stub,
+		ModelName:   strPtr("test-model"),
+		APIConfig:   &models.APIConfig{},
+		MaxTokens:   maxTokens,
+	}
+}
+
+// =============================================================================
+// encodeTexts — must truncate texts before passing to ModelDriver.Embed
+// Python: truncated = truncate_texts(txts, model.max_length); model.encode(truncated)
+// =============================================================================
+
+func TestEncodeTexts_TruncatesBeforeEmbed(t *testing.T) {
+	stub := &stubDriver{}
+	model := makeTestEmbeddingModel(stub, 12)
+	// "hello world" is 2 tokens, safeMax = 12-10 = 2, fits
+	texts := []string{"hello world"}
+	_, _, err := encodeTexts(model, texts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(stub.capturedTexts) != 1 {
+		t.Fatalf("captured %d texts, want 1", len(stub.capturedTexts))
+	}
+	if stub.capturedTexts[0] != "hello world" {
+		t.Errorf("texts should pass through when within limit, got %q", stub.capturedTexts[0])
+	}
+}
+
+func TestEncodeTexts_TruncatesLongText(t *testing.T) {
+	stub := &stubDriver{}
+	model := makeTestEmbeddingModel(stub, 12)
+	// safeMax = 12-10 = 2 tokens. Text > 2 tokens should be truncated.
+	longText := strings.Repeat("hello world ", 20) // 40 tokens
+	texts := []string{longText}
+	_, _, err := encodeTexts(model, texts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(stub.capturedTexts) != 1 {
+		t.Fatalf("captured %d texts, want 1", len(stub.capturedTexts))
+	}
+	// The text passed to Embed must be SHORTER than the original
+	if len(stub.capturedTexts[0]) >= len(longText) {
+		t.Errorf("text should be truncated before embed: original=%d, truncated=%d",
+			len(longText), len(stub.capturedTexts[0]))
+	}
+}
+
+func TestEncodeTexts_TokenCountSum(t *testing.T) {
+	stub := &stubDriver{}
+	model := makeTestEmbeddingModel(stub, 100)
+	texts := []string{"hello", "world"}
+	_, totalTokens, err := encodeTexts(model, texts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if totalTokens <= 0 {
+		t.Errorf("expected positive token count, got %d", totalTokens)
+	}
+}
+
+func TestEncodeTexts_ReturnsVectors(t *testing.T) {
+	stub := &stubDriver{}
+	model := makeTestEmbeddingModel(stub, 100)
+	texts := []string{"a", "b", "c"}
+	vecs, _, err := encodeTexts(model, texts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(vecs) != 3 {
+		t.Fatalf("expected 3 vectors, got %d", len(vecs))
+	}
+}
+
+// =============================================================================
+// GetEmbeddingDimension
+// =============================================================================
+
+func TestTestEncodeForDim_ReturnsDimension(t *testing.T) {
+	stub := &stubDriver{}
+	model := makeTestEmbeddingModel(stub, 100)
+	dim, err := getEmbeddingDimension(model)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dim != 2 {
+		t.Errorf("dim = %d, want 2 (stubDriver returns 2-element vectors)", dim)
+	}
+}
+
+func TestTestEncodeForDim_ModelError(t *testing.T) {
+	stub := &stubDriver{}
+	model := makeTestEmbeddingModel(stub, 100)
+	model.ModelDriver = &errDriver{}
+	_, err := getEmbeddingDimension(model)
+	if err == nil {
+		t.Error("expected error from failing driver")
+	}
+}
+
+type errDriver struct{ models.ModelDriver }
+
+func (d *errDriver) Embed(modelName *string, texts []string, apiConfig *models.APIConfig, embeddingConfig *models.EmbeddingConfig) ([]models.EmbeddingData, error) {
+	return nil, errors.New("embed error")
+}

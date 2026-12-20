@@ -20,7 +20,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
-	"multirag/internal/ingestion"
+	ingestion "multirag/internal/ingestion/service"
 	"multirag/internal/server"
 )
 

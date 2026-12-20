@@ -8,7 +8,7 @@ import (
 	"io"
 	"multirag/internal/admin"
 	"multirag/internal/common"
-	"multirag/internal/ingestion"
+	ingestion "multirag/internal/ingestion/service"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
 	"multirag/internal/service/chunk"
@@ -290,6 +290,12 @@ func runAPI(config *server.Config, name string, migrateDB bool) {
 		common.Fatal("Failed to initialize query builder", zap.Error(err))
 	}
 
+	if config.TaskExecutor.MessageQueueType == "nats" {
+		if err := engine.InitMessageQueueEngine("nats"); err != nil {
+			common.Fatal("Failed to initialize document queue", zap.Error(err))
+		}
+		defer engine.GetMessageQueueEngine().Close()
+	}
 	startServer(config, name)
 
 	common.Info("Server exited")
@@ -645,6 +651,23 @@ func runIngestor(cfg *server.Config, name string, migrateDB bool) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
 	defer stop()
+	if err := tokenizer.Init(&tokenizer.PoolConfig{}); err != nil {
+		return errors.Join(err, queue.Close(), db.Close())
+	}
+	defer tokenizer.Close()
+	if err := storage.InitStorageFactory(); err != nil {
+		return errors.Join(err, queue.Close(), db.Close())
+	}
+	if err := loadModelCatalog(); err != nil {
+		return errors.Join(err, queue.Close(), db.Close())
+	}
+	if cfg.DocEngine.Type == server.EngineMilvus {
+		return errors.Join(fmt.Errorf("Go ingestion requires a writable document engine"), queue.Close(), db.Close())
+	}
+	if err := engine.Init(&cfg.DocEngine); err != nil {
+		return errors.Join(err, queue.Close(), db.Close())
+	}
+	defer engine.Close()
 	ingestor := ingestion.NewIngestor(name, 2)
 
 	reporter := startHeartbeat(common.ServerTypeWorker, name)

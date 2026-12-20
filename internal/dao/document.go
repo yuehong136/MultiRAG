@@ -463,3 +463,18 @@ func (dao *DocumentDAO) GetByIDsAndTenantIDs(ctx context.Context, ids []string, 
 	err := query.Where("kb_id IN (?)", datasets).Find(&documents).Error
 	return documents, err
 }
+
+// SetIngestionCounts stores the current run's absolute totals in the
+// transaction holding the document, dataset and ingestion task locks.
+func (d *DocumentDAO) SetIngestionCounts(tx *gorm.DB, doc *entity.Document, chunks, tokens int64, duration float64) error {
+	result := tx.Model(&entity.Document{}).Where("id=? AND kb_id=? AND status=?", doc.ID, doc.KbID, "1").Updates(map[string]any{
+		"chunk_num": chunks, "token_num": tokens, "process_duration": duration,
+	})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
