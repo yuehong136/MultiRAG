@@ -66,7 +66,7 @@ func TestNVIDIASiliconFlowEmbeddingLiveCLIHTTPAndSQL(t *testing.T) {
 		}
 	}
 	var calls atomic.Int32
-	for _, providerName := range []string{"NVIDIA", "SiliconFlow"} {
+	for _, providerName := range []string{"NVIDIA", "SILICONFLOW"} {
 		provider := &entity.TenantModelProvider{ID: providerName, ProviderName: providerName, TenantID: "owner-tenant"}
 		if err := dao.DB.Create(provider).Error; err != nil {
 			t.Fatal(err)
@@ -137,9 +137,9 @@ func TestNVIDIASiliconFlowEmbeddingLiveCLIHTTPAndSQL(t *testing.T) {
 		return digest
 	}
 	before := snapshot()
-	for _, provider := range []string{"NVIDIA", "SiliconFlow"} {
+	for _, provider := range []string{"NVIDIA", "SILICONFLOW"} {
 		name := "baai/bge-m3"
-		if provider == "SiliconFlow" {
+		if provider == "SILICONFLOW" {
 			name = "Qwen/Qwen3-Embedding-0.6B"
 		}
 		for _, instance := range []string{"one", "two"} {

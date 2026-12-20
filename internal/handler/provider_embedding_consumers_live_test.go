@@ -31,7 +31,7 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 	if err := dao.DB.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_tenant_model_instance_api_key ON tenant_model_instance(api_key)").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := dao.DB.Migrator().DropIndex(&entity.TenantModelInstance{}, "idx_tenant_model_instance_api_key_nonempty"); err != nil {
+	if err := dao.DB.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_tenant_model_instance_api_key_nonempty ON tenant_model_instance(api_key) WHERE api_key <> ''").Error; err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -50,14 +50,14 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 	}
 	t.Cleanup(func() { current.Close() })
 	var uniqueCredentials int
-	if err := readback.QueryRow("SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_tenant_model_instance_api_key'").Scan(&uniqueCredentials); err != nil || uniqueCredentials != 0 {
+	if err := readback.QueryRow("SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN ('idx_tenant_model_instance_api_key', 'idx_tenant_model_instance_api_key_nonempty')").Scan(&uniqueCredentials); err != nil || uniqueCredentials != 0 {
 		t.Fatal("legacy credential uniqueness remains", uniqueCredentials, err)
 	}
 	var indexDefinition string
-	if err := readback.QueryRow("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_tenant_model_instance_api_key_nonempty'").Scan(&indexDefinition); err != nil || !strings.Contains(indexDefinition, "WHERE") {
-		t.Fatal("conditional unique index missing", indexDefinition, err)
+	if err := readback.QueryRow("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_tenant_model_instance_provider_name'").Scan(&indexDefinition); err != nil || !strings.Contains(indexDefinition, "UNIQUE INDEX") || !strings.Contains(indexDefinition, "(provider_id, instance_name)") {
+		t.Fatal("provider-scoped instance names no longer unique", indexDefinition, err)
 	}
-	for _, provider := range []string{"GiteeAI", "vllm", "ollama", "LM-Studio", "OpenRouter"} {
+	for _, provider := range []string{"GiteeAI", "VLLM", "Ollama", "LM-Studio", "OpenRouter"} {
 		t.Run(provider, func(t *testing.T) {
 			providerID := "g-" + provider
 			if err := dao.DB.Create(&entity.TenantModelProvider{ID: providerID, ProviderName: provider, TenantID: "owner-tenant"}).Error; err != nil {
@@ -71,8 +71,9 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 				}
 				path := "/instance/v1/embeddings"
 				basePath := "/instance/v1/"
-				if provider == "ollama" {
+				if provider == "Ollama" {
 					basePath = "/instance/"
+					path = "/instance/api/embed"
 				}
 				listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					calls.Add(1)
@@ -94,6 +95,18 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 					}
 					if body.Dimensions != 2 || body.Query != nil || body.Model == "" {
 						t.Error(body)
+					}
+					if provider == "Ollama" {
+						if len(body.Input) == 1 && body.Input[0] == "bad" {
+							fmt.Fprint(w, `{"embeddings":[[null,1]]}`)
+							return
+						}
+						vectors := make([][]float64, len(body.Input))
+						for j := range vectors {
+							vectors[j] = []float64{0, float64(i + 1)}
+						}
+						json.NewEncoder(w).Encode(map[string]any{"embeddings": vectors})
+						return
 					}
 					if len(body.Input) == 1 && body.Input[0] == "bad" {
 						fmt.Fprint(w, `{"data":[{"index":0,"embedding":[null,1]}]}`)
@@ -125,10 +138,15 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 				}
 				return value
 			}
-			// Nonempty credentials retain their existing uniqueness contract.
+			// Credentials can be reused across named instances. Repeating an instance name is invalid.
 			duplicate := &entity.TenantModelInstance{ID: "duplicate-" + provider, ProviderID: providerID, InstanceName: "duplicate", APIKey: fmt.Sprintf("g-%s-1", provider), Status: "active"}
+			if err := dao.DB.Create(duplicate).Error; err != nil {
+				t.Fatal("shared credential denied", err)
+			}
+			duplicate.ID += "-again"
+			duplicate.APIKey = "distinct-" + provider
 			if err := dao.DB.Create(duplicate).Error; !errors.Is(err, gorm.ErrDuplicatedKey) {
-				t.Fatal("nonempty duplicate key was not denied", err)
+				t.Fatal("duplicate provider instance name was not denied", err)
 			}
 			before := snapshot()
 			parsed, _ := url.Parse(endpoint)
@@ -167,7 +185,11 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 			if calls.Load() != 5 {
 				t.Fatal("bad response not exercised")
 			}
-			if err := dao.DB.Model(&entity.TenantModelInstance{}).Where("id = ?", "g-"+provider+"-0").Update("status", "inactive").Error; err != nil {
+			if after := snapshot(); after != before {
+				t.Fatal("inference changed SQL before status toggle", before, after)
+			}
+			// Preserve timestamps during the fixture toggle so the full independent row hash stays comparable.
+			if err := dao.DB.Model(&entity.TenantModelInstance{}).Where("id = ?", "g-"+provider+"-0").UpdateColumn("status", "inactive").Error; err != nil {
 				t.Fatal(err)
 			}
 			deniedBefore := snapshot()
@@ -177,7 +199,7 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 			if snapshot() != deniedBefore {
 				t.Fatal("disabled inference wrote SQL")
 			}
-			if err := dao.DB.Model(&entity.TenantModelInstance{}).Where("id = ?", "g-"+provider+"-0").Update("status", "active").Error; err != nil {
+			if err := dao.DB.Model(&entity.TenantModelInstance{}).Where("id = ?", "g-"+provider+"-0").UpdateColumn("status", "active").Error; err != nil {
 				t.Fatal(err)
 			}
 			client.HTTPClient.APIKey = "other"
