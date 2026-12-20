@@ -6,12 +6,14 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import ImageBatch, ImageLayoutDraft, ImageVersion
-from api.db.services.artwork_store import Owner, digest, missing, now
+from api.db.db_models import ImageBatch, ImageLayoutDraft, ImageLayoutTemplate, ImageVersion
+from api.db.services.artwork_store import Owner, digest, enabled, missing, now
 from api.db.services.image_generation_service import _state
 from api.db.services.image_request import ImageGenerationError
+from api.media.artwork_pixels import PixelError
 from api.media.artwork_protocol import Layers
 from api.media.layout_protocol import Decide, DraftState, NewDraft, SaveDraft
+from api.media.template_binding import check_size, validate_fill
 
 
 def etag(row: ImageLayoutDraft) -> str:
@@ -44,12 +46,24 @@ async def get(db: AsyncSession, owner: Owner, work: str, draft_id: str, *, lock:
     row = await db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
     if row is None:
         raise missing()
+    if row.content.get("template"):
+        owner.require("templates")
     await owner.version(db, work, row.base_version_id, lock=lock)
     return row
 
 
-def _state_from_parent(parent: ImageVersion, state: DraftState) -> dict[str, Any]:
+def _state_from_parent(parent: ImageVersion, state: DraftState, *, bound: dict[str, Any] | None = None) -> dict[str, Any]:
     body = state.model_dump()
+    if bound is not None:
+        try:
+            validate_fill(DraftState.model_validate(bound), state)
+            check_size(body)
+        except PixelError as exc:
+            raise ImageGenerationError(str(exc)) from None
+    elif state.template:
+        raise ImageGenerationError("template_locked")
+    else:
+        body.pop("template", None)
     if parent.output["kind"] == "flat" and state.output is None:
         return body
     if parent.output["kind"] != "layers" or not state.output or not state.output.preserves(Layers.model_validate(parent.output)):
@@ -105,13 +119,30 @@ async def list_drafts(db: AsyncSession, owner: Owner, work: str, base: str) -> d
         .where(owner.scope(ImageLayoutDraft), ImageLayoutDraft.artwork_id == work, ImageLayoutDraft.base_version_id == base)
         .order_by(ImageLayoutDraft.updated_at.desc(), ImageLayoutDraft.id.desc())
     )
+    if not enabled(owner.tenant_id, "templates"):
+        query = query.where(ImageLayoutDraft.content["template"].astext.is_(None))
     rows = (await db.execute(query.limit(50))).mappings().all()
     return {"items": [dict(item) for item in rows]}
 
 
-async def create(db: AsyncSession, owner: Owner, work: str, command: NewDraft) -> ImageLayoutDraft:
+async def template_row(db: AsyncSession, owner: Owner, work: str, template_id: str) -> ImageLayoutTemplate:
+    owner.require("templates")
+    query = owner.rows(ImageLayoutTemplate).where(ImageLayoutTemplate.artwork_id == work, ImageLayoutTemplate.id == template_id)
+    row = await db.scalar(query.execution_options(populate_existing=True))
+    if row is None:
+        raise missing()
+    return row
+
+
+async def create(db: AsyncSession, owner: Owner, work: str, command: NewDraft, *, apply: bool = False) -> ImageLayoutDraft:
     owner.require("layouts")
-    fingerprint = digest(["draft", work, command.model_dump()])
+    binding = command.state.template
+    if binding:
+        owner.require("templates")
+    payload = command.model_dump()
+    if not binding:
+        payload["state"].pop("template", None)
+    fingerprint = digest(["apply_template" if apply else "draft", work, payload])
     if previous := await owner.replay(db, command.request_id, fingerprint):
         return await get(db, owner, work, previous.result["draft_id"])
     await owner.work(db, work, lock=True)
@@ -121,7 +152,20 @@ async def create(db: AsyncSession, owner: Owner, work: str, command: NewDraft) -
         raise changed()
     if len(ids) >= 50:
         raise ImageGenerationError("draft_limit", 409)
-    row = ImageLayoutDraft(id=uuid4().hex, **owner.keys(), artwork_id=work, base_version_id=parent.id, updated_at=now(), content=_state_from_parent(parent, command.state))
+    candidate: dict[str, Any] = {}
+    bound = None
+    if binding:
+        if not command.fork:
+            raise ImageGenerationError("template_locked")
+        saved = await template_row(db, owner, work, binding.id)
+        if saved.base_version_id != parent.id:
+            raise missing()
+        bound = saved.content
+        if apply and saved.background_batch_id:
+            candidate = {"id": uuid4().hex, "batch_id": saved.background_batch_id, "revision": 1, "accepted": True}
+    row = ImageLayoutDraft(
+        id=uuid4().hex, **owner.keys(), artwork_id=work, base_version_id=parent.id, updated_at=now(), content=_state_from_parent(parent, command.state, bound=bound), candidate=candidate
+    )
     db.add(row)
     owner.command(db, work, command.request_id, fingerprint, "draft", parent=parent.id, result={"draft_id": row.id})
     await db.commit()
@@ -132,7 +176,7 @@ async def save(db: AsyncSession, owner: Owner, work: str, draft: str, command: S
     row = await get(db, owner, work, draft, lock=True)
     check(row, match)
     parent = await owner.version(db, work, row.base_version_id)
-    content = _state_from_parent(parent, command.state)
+    content = _state_from_parent(parent, command.state, bound=row.content if row.content.get("template") else None)
     if content != row.content:
         row.content = content
         touch(row)

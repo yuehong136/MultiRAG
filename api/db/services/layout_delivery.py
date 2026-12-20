@@ -21,6 +21,7 @@ from api.db.services.image_request import ImageGenerationError
 from api.media.artwork_pixels import MAX_BYTES, RENDERER, Load, PixelError, decode
 from api.media.layout_pixels import LAYOUT_ENGINE, BoardResult, layout
 from api.media.layout_protocol import SIZES, Derive, DraftState, ExportPack, Review
+from api.media.template_pixels import OVERLAP
 from common.asyncio_utils import finish_owned_work
 
 
@@ -76,7 +77,9 @@ def _review(owner: Owner, source: Source) -> list[dict[str, Any]]:
         info: dict[str, Any] = {"id": board.id, "width": SIZES[board.id][0], "height": SIZES[board.id][1], "selected": board.selected}
         try:
             proof = layout(source.content, board, source.base, source.candidate, read, preview=True)
-            info.update(png=base64.b64encode(proof.result).decode("ascii"), warnings=proof.warnings, positions=proof.placements, error=None)
+            info.update(png=base64.b64encode(proof.result).decode("ascii"), warnings=proof.warnings, positions=proof.placements, error=OVERLAP if proof.overlap else None)
+            if proof.overlap:
+                info["issue_layer_id"] = proof.overlap
         except PixelError as exc:
             info.update(png=None, warnings=[], positions=[], error=str(exc))
         except RuntimeAttachmentError:
@@ -151,14 +154,20 @@ def _prepare(owner: Owner, source: Source, staged: list[str]) -> list[Ready]:
         if time.monotonic() > deadline:
             raise PixelError("render_timeout")
         result: BoardResult = layout(source.content, board, source.base, source.candidate, read)
-        total += len(result.background) + len(result.result)
+        if result.overlap:
+            raise PixelError(OVERLAP)
+        total += len(result.background) + len(result.result) + sum(map(len, result.extra_sources.values()))
         if total > MAX_BYTES:
             raise PixelError("over_budget")
         manifest = result.layers.model_dump(exclude_none=True)
         manifest["layers"][0]["source_file_id"] = _put(owner, result.background, "layout_source", staged)
+        for layer in manifest["layers"]:
+            if layer["layer_id"] in result.extra_sources:
+                layer["source_file_id"] = _put(owner, result.extra_sources[layer["layer_id"]], "layout_source", staged)
         if source.content.output:
             by_id = {item["layer_id"]: item for item in manifest["layers"]}
-            manifest["layers"] = [by_id[item["layer_id"]] for item in source.base["layers"]]
+            original = [by_id[item["layer_id"]] for item in source.base["layers"]]
+            manifest["layers"] = original + [by_id[k] for k in result.extra_sources]
         prepared.append(Ready(board.id, manifest, _put(owner, result.result, "export", staged)))
     if not prepared:
         raise PixelError("no_boards")
@@ -211,6 +220,8 @@ async def _commit(db: AsyncSession, owner: Owner, work: str, command: Derive, fi
         "version_ids": list(mapping.values()),
         "background_batch_id": source.batch_id,
     }
+    if source.content.template:
+        result["template_id"] = source.content.template.id
     owner.command(db, work, command.request_id, fingerprint, "derive_layout", parent=row.base_version_id, result=result)
     await db.commit()
     staged.clear()

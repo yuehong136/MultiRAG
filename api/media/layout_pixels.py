@@ -12,6 +12,8 @@ from api.media.artwork_pixels import Load, PixelError, composite, decode, png
 from api.media.artwork_protocol import IDENTITY, Canvas, Layer, Layers, Transform
 from api.media.layout_backdrop import follow_subject
 from api.media.layout_protocol import SIZES, Board, BoardId, DraftState
+from api.media.template_pixels import TEMPLATE_ENGINE, collision, extra_layer
+from api.media.template_protocol import TargetBox
 
 LAYOUT_ENGINE = "layout-2"
 SAFE = 0.05
@@ -25,6 +27,8 @@ class BoardResult:
     result: bytes
     placements: list[dict[str, Any]]
     warnings: list[str]
+    extra_sources: dict[str, bytes]
+    overlap: str | None
 
 
 def _key(value: str) -> str:
@@ -117,7 +121,17 @@ def _place(state: DraftState, board: Board, item: Layer, pair: bool) -> tuple[La
     c, s = abs(math.cos(angle)), abs(math.sin(angle))
     w, h = original_w * t.scale_x, original_h * t.scale_y
     extent_x, extent_y = w * c + h * s, w * s + h * c
-    if not state.output:
+    if state.template and state.output:
+        # The saved box is absolute in this board. Never reflow a protected
+        # product when a different caption is added or a visibility changes.
+        anchor = state.template.boxes.get(board.id, {}).get(item.layer_id)
+        if not anchor:
+            raise PixelError("template_changed")
+        x, y = anchor.x, anchor.y
+        k = anchor.width * width / extent_x
+        if abs(k * extent_y - anchor.height * height) > 0.01:
+            raise PixelError("template_changed")
+    elif not state.output:
         fit = max if board.fit == "cover" else min
         k = fit(width / w, height / h)
         x = (w * k / 2 + (width - w * k) * board.focus_x) / width
@@ -143,6 +157,10 @@ def _place(state: DraftState, board: Board, item: Layer, pair: bool) -> tuple[La
         output.text.line_height_px = max(1, round(output.text.line_height_px * cap))
         if board.title is not None and item.layer_id == state.headline_id:
             output.text.value = board.title
+        if state.template:
+            field = next((f for f in state.template.fields if f.layer_id == item.layer_id), None)
+            if field:
+                output.text.value = field.overrides.get(board.id, field.caption.value)
     rx, ry = extent_x * k / width / 2, extent_y * k / height / 2
     margin = min(x - rx, y - ry, 1 - x - rx, 1 - y - ry)
     issues = []
@@ -154,27 +172,63 @@ def _place(state: DraftState, board: Board, item: Layer, pair: bool) -> tuple[La
     return output, {"layer_id": item.layer_id, "x": x, "y": y, "scale": scale, "width": 2 * rx, "height": 2 * ry}, issues
 
 
+def _pair(items: list[Layer], state: DraftState) -> set[str]:
+    visible = [item for item in items if item.visible and item.opacity > 0]
+    if len(visible) == 2 and any(item.layer_id == state.headline_id for item in visible) and sum(item.mode == "raster" for item in visible) == 1:
+        return {item.layer_id for item in visible}
+    return set()
+
+
+def target_boxes(state: DraftState) -> dict[BoardId, dict[str, TargetBox]]:
+    """Capture all positions before editable fields are added, including explicit overrides."""
+    items = state.output.layers[1:] if state.output else []
+    paired = _pair(items, state)
+    result: dict[BoardId, dict[str, TargetBox]] = {}
+    for board in state.boards:
+        result[board.id] = {}
+        for item in items:
+            _, p, _ = _place(state, board, item, item.layer_id in paired)
+            result[board.id][item.layer_id] = TargetBox(x=p["x"], y=p["y"], width=p["width"], height=p["height"])
+    return result
+
+
 def layout(state: DraftState, board: Board, base: dict[str, Any], candidate: str | None, load: Load, *, preview: bool = False) -> BoardResult:
     width, height = SIZES[board.id]
     try:
         bg, items, raw, expected = _base(state, board, base, candidate, load)
-        visible = [item for item in items if item.visible and item.opacity > 0]
-        pair = len(visible) == 2 and any(item.layer_id == state.headline_id for item in visible) and sum(item.mode == "raster" for item in visible) == 1
+        paired = _pair(items, state)
         layers = [bg]
         placements = []
         warnings: set[str] = set()
         for item in items:
-            result, position, issues = _place(state, board, item, pair and item in visible)
+            result, position, issues = _place(state, board, item, item.layer_id in paired)
             layers.append(result)
             placements.append(position)
             warnings.update(issues)
         background = _background(board, raw, expected, items, layers[1:])
+        extras: dict[str, bytes] = {}
+        if state.template:
+            if state.template.engine != TEMPLATE_ENGINE:
+                raise PixelError("template_changed")
+            free = sorted(set(range(1, 100)) - {layer.z_index for layer in layers})
+            for field in state.template.extras():
+                if not free:
+                    raise PixelError("over_budget")
+                layer, pos, blank = extra_layer(field, board, free.pop())
+                layers.append(layer)
+                placements.append(pos)
+                extras[layer.layer_id] = blank
+                if min(pos["x"] - pos["width"] / 2, 1 - pos["x"] - pos["width"] / 2, pos["y"] - pos["height"] / 2, 1 - pos["y"] - pos["height"] / 2) < SAFE:
+                    warnings.add("safe_area")
         manifest = Layers(kind="layers", canvas=Canvas(width=width, height=height, unit="px", color_space="srgb"), layers=layers)
     except ValidationError:
         raise PixelError("invalid_geometry") from None
 
+    temporary = {layer.source_file_id: extras[layer.layer_id] for layer in layers if layer.layer_id in extras}
+    temporary[bg.source_file_id] = background
+
     def lookup(file: str) -> tuple[bytes, str]:
-        return (background, "image/png") if file == bg.source_file_id else load(file)
+        return (temporary[file], "image/png") if file in temporary else load(file)
 
     canvas = composite(manifest, lookup, "thumbnail" if preview else "export")
     if canvas is None:
@@ -186,4 +240,5 @@ def layout(state: DraftState, board: Board, base: dict[str, Any], candidate: str
         if alpha[0] < 255:
             warnings.add("transparent")
         data = png(canvas)
-    return BoardResult(board.id, manifest, background, data, placements, sorted(warnings))
+    overlap = collision(state.template, manifest, lookup) if state.template else None
+    return BoardResult(board.id, manifest, background, data, placements, sorted(warnings), extras, overlap)

@@ -5,8 +5,9 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, field_validator, model_validator
 
 from api.media.artwork_protocol import ImageId, Layers, RequestId, StrictModel, _printable
+from api.media.template_protocol import Slot, TemplateBinding
 
-BoardId = Literal["square", "wide", "story"]
+BoardId = Slot
 SIZES: dict[BoardId, tuple[int, int]] = {"square": (1080, 1080), "wide": (1920, 1080), "story": (1080, 1920)}
 Fraction = Annotated[float, Field(ge=0, le=1)]
 Revision = Annotated[int, Field(gt=0, le=2147483647)]
@@ -40,6 +41,7 @@ class DraftState(StrictModel):
     output: Layers | None
     locked: list[ImageId] = Field(default_factory=list, max_length=100)
     headline_id: ImageId | None = None
+    template: TemplateBinding | None = None
     boards: list[Board] = Field(min_length=3, max_length=3)
 
     @model_validator(mode="after")
@@ -51,9 +53,12 @@ class DraftState(StrictModel):
             raise ValueError("Invalid lock")
         if self.headline_id and (self.headline_id not in layers or not layers[self.headline_id].text):
             raise ValueError("Invalid headline")
+        positions = {key for key, layer in layers.items() if layer.z_index}
+        if self.template:
+            positions.update(field.layer_id for field in self.template.extras())
         for board in self.boards:
             keys = {p.layer_id for p in board.positions}
-            if len(keys) != len(board.positions) or any(k not in layers or not layers[k].z_index for k in keys):
+            if len(keys) != len(board.positions) or not keys <= positions:
                 raise ValueError("Invalid position")
             if (board.title is not None and not self.headline_id) or (not layers and board.fit in ("solid", "follow")):
                 raise ValueError("Invalid board option")
