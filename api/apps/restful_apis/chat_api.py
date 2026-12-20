@@ -49,7 +49,7 @@ from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
-from api.utils.tenant_utils import ensure_tenant_model_id_for_params
+from api.utils.tenant_utils import chat_model_type, ensure_tenant_model_id_for_params
 from common.constants import LLMType, RetCode, StatusEnum
 from common.misc_utils import get_uuid
 from core.prompts.generator import chunks_format
@@ -388,10 +388,7 @@ def _normalize_search_mode_field(req: dict[str, Any]) -> str | None:
 def _validate_llm_id(db: Session, tenant_id: str, llm_id: str | None, llm_setting: dict[str, Any] | None) -> str | None:
     if not llm_id:
         return None
-    model_type = (llm_setting or {}).get("model_type")
-    if model_type not in {"chat", "image2text"}:
-        model_type = "chat"
-    if TenantLLMService.get_api_key(db, tenant_id, llm_id, model_type):
+    if TenantLLMService.get_api_key(db, tenant_id, llm_id, chat_model_type(llm_setting)):
         return None
     return f"`llm_id` {llm_id} doesn't exist"
 
@@ -485,7 +482,7 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
         return False, err
 
     if not req.get("llm_id"):
-        req["llm_id"] = tenant.tenant_llm_id
+        req["llm_id"] = tenant.tenant_llm_id or ""
     if err := _validate_llm_id(db, tenant_id, req.get("llm_id"), req.get("llm_setting")):
         return False, err
 
