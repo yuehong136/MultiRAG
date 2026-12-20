@@ -140,3 +140,40 @@ async def test_empty_or_failed_source_is_not_a_completed_subgraph(batch_env: dic
     with pytest.raises(RuntimeError, match="failed to build"):
         await _run(batch_env, ["failure"], {})
     batch_env["generated"].assert_not_awaited()
+
+
+async def test_subgraph_drops_only_explicitly_invalid_relations_before_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    entities = [{"entity_name": name, "description": name, "entity_type": "person"} for name in ("Alice", "Bob", "Eve")]
+    relations = [
+        {"src_id": "Alice", "tgt_id": "Bob", "description": "There is no clear relationship.", "weight": 1},
+        {"src_id": "Bob", "tgt_id": "Eve", "description": "Dr. Alice is a professor.", "weight": 1},
+        {"src_id": "Alice", "tgt_id": "Eve", "description": "John works here.<SEP>Alice is Eve's colleague.", "weight": 1},
+        {"src_id": "Alice", "tgt_id": "Absent", "description": "Unclear.", "weight": 1},
+    ]
+    save = AsyncMock()
+    monkeypatch.setattr(index, "does_graph_contains", AsyncMock(return_value=False))
+    monkeypatch.setattr(index, "db_connection", nullcontext)
+    monkeypatch.setattr(index.KnowledgebaseService, "get_by_id", Mock(return_value=SimpleNamespace(name="dataset")))
+    monkeypatch.setattr(index, "graph_rows", lambda *args: [])
+    monkeypatch.setattr(index, "delete_rows", Mock())
+    monkeypatch.setattr(index, "insert_chunks_bounded", save)
+    callback = Mock()
+
+    class FixtureExtractor(index.Extractor):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            return entities, relations
+
+    graph = await index.generate_subgraph(FixtureExtractor, "t", "k", "d", ["text"], "English", [], None, None, callback)
+    assert graph is not None and list(graph.edges) == [("Alice", "Eve")]
+    stored = json.loads(save.await_args.args[0][0]["content_with_weight"])
+    assert len(stored["edges"]) == 1 and stored["edges"][0]["source_id"] == ["d"]
+    callback.assert_any_call(msg="ignored 1 relations due to missing entities.")
+    callback.assert_any_call(msg="ignored 2 relations due to negative-judgment or misattributed description text.")
+    assert index._relationship_looks_valid({"description": "双方共同签署文件。"})

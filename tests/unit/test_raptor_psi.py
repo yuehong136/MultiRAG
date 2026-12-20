@@ -125,7 +125,7 @@ def test_gmm_inclusive_upper_bound(monkeypatch: pytest.MonkeyPatch, count: int, 
 
 @pytest.mark.parametrize(("limit", "widths"), [(1, [4, 1]), (2, [4, 2, 1]), (64, [4, 1])])
 async def test_gmm_layers_reach_one_summary(monkeypatch: pytest.MonkeyPatch, limit: int, widths: list[int]) -> None:
-    raptor = Raptor(limit, SimpleNamespace(max_length=4096), None, "{cluster_content}")
+    raptor = Raptor(limit, SimpleNamespace(max_length=4096), None, "{cluster_content}", small_layer_collapse=2)
     fits = []
     mixture = module.GaussianMixture
 
@@ -156,7 +156,7 @@ async def test_gmm_layers_reach_one_summary(monkeypatch: pytest.MonkeyPatch, lim
 
 
 async def test_gmm_cancel_during_selection_stops_before_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    raptor = Raptor(3, None, None, "")
+    raptor = Raptor(3, None, None, "", small_layer_collapse=2)
     checks = iter([False, False, True])
     monkeypatch.setattr(module, "has_canceled", lambda task_id: next(checks))
     monkeypatch.setattr(module.umap.UMAP, "fit_transform", lambda self, vectors: np.asarray(vectors))
@@ -165,7 +165,7 @@ async def test_gmm_cancel_during_selection_stops_before_summary(monkeypatch: pyt
 
 
 async def test_gmm_cancel_during_dispatch_drains_scheduled_summaries(monkeypatch: pytest.MonkeyPatch) -> None:
-    raptor = Raptor(2, None, None, "")
+    raptor = Raptor(2, None, None, "", small_layer_collapse=2)
     reduced = np.array([[0.0], [0.001], [10.0], [10.001]])
     monkeypatch.setattr(module.umap.UMAP, "fit_transform", lambda self, vectors: reduced)
     # Layer start, BIC 1 and 2, first and second cluster.
@@ -210,3 +210,22 @@ def test_umap_neighborhood_is_bounded(monkeypatch: pytest.MonkeyPatch, size: int
     monkeypatch.setattr(module.umap.UMAP, "fit_transform", reduce)
     monkeypatch.setattr(raptor, "_get_optimal_clusters", lambda *a, **kw: 1)
     assert raptor.clustering(np.ones((size, 2)), 42) == (1, [0] * size)
+
+
+@pytest.mark.parametrize("size", [2, 3, 8, 9])
+async def test_small_layer_collapses_once_with_sources(monkeypatch: pytest.MonkeyPatch, size: int) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    raptor = Raptor(4, None, None, "")
+    cluster = Mock(return_value=(2, [i % 2 for i in range(size)]))
+    summarize = AsyncMock(return_value=("parent", np.array([0.5, 0.5])))
+    monkeypatch.setattr(raptor, "clustering", cluster)
+    monkeypatch.setattr(raptor, "_summarize_texts", summarize)
+    chunks = [(str(i), np.array([i, 1]), [f"doc-{i}"]) for i in range(size)]
+    rows, layers = await raptor(chunks, 0)
+    assert set(rows[-1][2]) == {f"doc-{i}" for i in range(size)}
+    assert [end - start for start, end in layers] == ([9, 2, 1] if size == 9 else [size, 1])
+    assert cluster.call_count == int(size == 9)
+    assert summarize.await_count == (3 if size == 9 else 1)
+    if size <= 8:
+        assert summarize.await_args.args[0] == [str(i) for i in range(size)]

@@ -169,6 +169,7 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         prompt: str,
         max_token: int = 512,
         threshold: float = 0.1,
+        small_layer_collapse: int = 8,
         max_errors: int = 3,
         tree_builder: str = RAPTOR_TREE_BUILDER,
         clustering_method: str = GMM_CLUSTERING_METHOD,
@@ -177,6 +178,7 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
     ) -> None:
         """Configure RAPTOR summarization, clustering, and Psi limits."""
         self._max_cluster = max_cluster
+        self._small_layer_collapse = small_layer_collapse
         self._llm_model = llm_model
         self._embd_model = embd_model
         self._threshold = threshold
@@ -753,20 +755,19 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         while end - start > 1:
             self._check_task_canceled(task_id, "layer processing")
 
-            embeddings = [embd for _, embd in chunks[start:end]]
-            if len(embeddings) == 2:
-                await summarize([start, start + 1])
+            if end - start <= self._small_layer_collapse:
+                await summarize(list(range(start, end)))
                 produced = len(chunks) - end
                 if produced == 0:
                     logging.warning("RAPTOR layer produced no summaries; stopping materialization")
                     break
-                if callback:
-                    callback(msg=f"Cluster one layer: {end - start} -> {produced}")
+                logging.info("RAPTOR small layer collapsed from %d to %d", end - start, produced)
                 layers.append((end, len(chunks)))
-                start = end
-                end = len(chunks)
-                continue
+                if callback:
+                    callback(msg=f"Cluster one layer: {end - start} -> {produced} (small-N collapse)")
+                break
 
+            embeddings = [embd for _, embd in chunks[start:end]]
             n_clusters, lbls = self.clustering(np.asarray(embeddings), random_state, task_id)
 
             tasks = []
