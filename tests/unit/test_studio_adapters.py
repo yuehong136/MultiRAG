@@ -24,7 +24,8 @@ def test_consent_cannot_be_inferred_or_expanded() -> None:
         shoots.budget(offer, body)
     body.accept_metered = True
     shoots.budget(offer, body)
-    for update in [{"max_calls": 2}, {"currency": "USD"}, {"budget_micros": 1}, {"budget_micros": None}]:
+    changes: list[dict[str, Any]] = [{"max_calls": 2}, {"currency": "USD"}, {"budget_micros": 1}, {"budget_micros": None}]
+    for update in changes:
         with pytest.raises(StudioError, match="budget_changed"):
             shoots.budget(offer, body.model_copy(update=update))
     body.currency = None
@@ -39,7 +40,7 @@ def test_consent_cannot_be_inferred_or_expanded() -> None:
 
 def test_operation_gates_are_on_registration_and_capability(monkeypatch: pytest.MonkeyPatch) -> None:
     actor = Actor("tenant", "member")
-    flags = CreativeStudioConfig(enabled={"tenant"}, trial_models={MODEL: {"mask", "whole", "pair", "ideas"}})
+    flags = CreativeStudioConfig(enabled=frozenset(["tenant"]), trial_models={MODEL: frozenset(["mask", "whole", "pair", "ideas"])})
     monkeypatch.setattr(get_app_config(), "creative_studio", flags)
     assert adapters.routes(actor, MODEL, "VolcEngine", FLASH, ["video_generation"]) == ["pair"]
     assert adapters.routes(actor, MODEL, "OpenAI", "gpt-5.4-mini", ["chat"]) == []
@@ -57,6 +58,9 @@ def test_operation_gates_are_on_registration_and_capability(monkeypatch: pytest.
         ([{"state": "complete"}, {"state": "stopped"}], "partial"),
         ([{"state": "complete"}, {"state": "sending"}], "uncertain"),
         ([{"state": "copying", "staged": {"key": "abc"}}], "recoverable"),
+        ([{"state": "copying", "submitted": True, "tokens": 550}, {"state": "waiting"}], "uncertain"),
+        ([{"state": "complete"}, {"state": "copying", "submitted": True}], "uncertain"),
+        ([{"state": "copying", "submitted": False}], "stopped"),
         ([{"state": "submitted", "operation": "job"}], "recoverable"),
         ([{"state": "complete", "raw_id": "a"}], "complete"),
         ([{"state": "failed", "operation": "job"}], "failed"),

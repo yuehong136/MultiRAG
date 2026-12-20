@@ -200,6 +200,8 @@ async def _failed(lease: Lease, i: int, exc: Exception) -> None:
     state = "failed"
     if studio_shoots.recoverable(item):
         state = "recoverable"
+    elif item["state"] == "copying" and item.get("submitted"):
+        state, code = "uncertain", "trial_copy_failed"
     elif code == "stopped":
         state = "stopped"
     elif item["state"] == "sending" and code not in ("refused", "invalid_parameters", "provider_rejected", "video_upstream_rejected", "invalid_first_frame", "invalid_video_request"):

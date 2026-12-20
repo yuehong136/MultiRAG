@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import StudioShoot, TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import MODEL_TYPE_BITS
-from api.db.services import studio_adapters, studio_assets
+from api.db.services import studio_adapters, studio_assets, studio_runner
 from api.media.studio_protocol import StudioError
 from common.app_config import get_app_config
 from common.image_providers import GeneratedImage, ImageResult
@@ -212,6 +212,58 @@ def test_stop_and_recover_copy(image_http_api: Json, monkeypatch: pytest.MonkeyP
     b.data("POST", b.runs + "/" + job["id"] + "/collect", 202)
     assert b.wait(job)["state"] == "complete" and len(calls) == 2
     assert len(b.recent()["assets"]) == 2
+
+    # A result that never reached durable storage cannot be retrieved.
+    with monkeypatch.context() as patch:
+        patch.setattr(studio_runner, "_stage", missing)
+        job = b.wait(b.approve(b.quote(one), one))
+    assert job["state"] == "uncertain" and job["items"][0]["error"] == "trial_copy_failed"
+    b.request("POST", b.runs + "/" + job["id"] + "/collect", 409)
+    assert b.quote(one)["scope"]["previous_unknown"] and len(calls) == 3
+
+
+def test_late_approval_remains_visible_and_expires_conservatively(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Bench(image_http_api, monkeypatch)
+    spec = {**b.initial, "action": "edit", "model_id": b.model(), "variants": [{"prompt": "private"}]}
+    offer = b.quote(spec)
+    with Session(b.env["engine"]) as db:
+        row = db.get(StudioShoot, offer["id"])
+        assert row
+        now = datetime.now(UTC)
+        row.approval_id = key()
+        row.state = "running"
+        row.due_at = now + timedelta(minutes=1)
+        row.receipt = {"approved_at": now.isoformat(), "items": [{"state": "copying", "submitted": True, "tokens": 123}]}
+        row.created_at = now - timedelta(minutes=10)
+        for i in range(32):
+            stamp = now - timedelta(seconds=i + 1)
+            db.add(
+                StudioShoot(
+                    tenant_id=row.tenant_id,
+                    owner_id=row.owner_id,
+                    project_id=row.project_id,
+                    revision_id=row.revision_id,
+                    model_id=row.model_id,
+                    request_id=key(),
+                    approval_id=key(),
+                    fingerprint=row.fingerprint,
+                    scope=row.scope,
+                    state="failed",
+                    expires_at=row.expires_at,
+                    created_at=stamp,
+                    receipt={"approved_at": stamp.isoformat(), "items": [{"state": "failed"}]},
+                )
+            )
+        db.commit()
+        items = b.recent()["items"]
+        assert len(items) == 32 and items[0]["id"] == offer["id"] and items[0]["state"] == "running"
+        row.due_at = now - timedelta(seconds=1)
+        db.commit()
+    expired = b.data("GET", b.runs + "/" + offer["id"])
+    assert expired["state"] == expired["items"][0]["state"] == "uncertain"
+    assert expired["items"][0]["tokens"] == 123
+    again = b.quote(spec)
+    assert again["scope"]["previous_unknown"] and b.approve(again, spec, 409)["detail"] == "check_previous"
 
 
 def test_submitted_video_and_repeated_collection(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

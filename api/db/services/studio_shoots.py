@@ -23,16 +23,28 @@ def recoverable(item: Json) -> bool:
     return item["state"] not in ("complete", "failed", "stopped") and bool(item.get("operation") or item.get("raw_id") or item.get("staged"))
 
 
-def closed(items: list[Json]) -> str:
-    if any(recoverable(i) for i in items):
+def _terminal(item: Json) -> str:
+    # A process may die after metering but before the first durable copy.
+    # Only a saved provider operation or local source is safe to collect.
+    state = str(item["state"])
+    if state in ("complete", "failed", "stopped"):
+        return state
+    if recoverable(item):
         return "recoverable"
-    if any(i["state"] in ("sending", "uncertain") for i in items):
+    if item.get("submitted") or state in ("sending", "submitted", "uncertain"):
         return "uncertain"
-    if all(i["state"] == "complete" for i in items):
-        return "complete"
-    if any(i["state"] == "complete" for i in items):
-        return "partial"
-    return "failed" if any(i["state"] == "failed" for i in items) else "stopped"
+    return "stopped"
+
+
+def closed(items: list[Json]) -> str:
+    states = {_terminal(item) for item in items}
+    if "recoverable" in states:
+        return "recoverable"
+    if "uncertain" in states:
+        return "uncertain"
+    if "complete" in states:
+        return "complete" if len(states) == 1 else "partial"
+    return "failed" if "failed" in states else "stopped"
 
 
 def status(job: StudioShoot) -> str:
@@ -48,8 +60,8 @@ def view(job: StudioShoot) -> Json:
     items = []
     for item in job.receipt["items"]:
         entry = {k: item[k] for k in _PUBLISHED if k in item}
-        if state not in (*ACTIVE, "quoted", "expired") and item["state"] in ("waiting", "sending", "running", "copying", "submitted"):
-            entry["state"] = "recoverable" if recoverable(item) else "uncertain" if item.get("submitted") else "stopped"
+        if state not in (*ACTIVE, "quoted", "expired"):
+            entry["state"] = _terminal(item)
         items.append(entry)
     return {
         "id": job.id,
@@ -71,7 +83,9 @@ async def recent(db: AsyncSession, actor: Actor, pid: str, bid: str) -> Json:
     await actor.branch(db, pid, bid)
     revisions = actor.rows(StudioRevision).with_only_columns(StudioRevision.id).where(StudioRevision.branch_id == bid)
     query = actor.rows(StudioShoot).where(StudioShoot.project_id == pid, StudioShoot.approval_id.is_not(None), StudioShoot.revision_id.in_(revisions))
-    rows = list(await db.scalars(query.order_by(StudioShoot.created_at.desc(), StudioShoot.id.desc()).limit(32)))
+    # A long-running collection of an older take must remain visible to polling.
+    live = StudioShoot.state.in_(ACTIVE) & (StudioShoot.due_at > now())
+    rows = list(await db.scalars(query.order_by(live.desc().nulls_last(), StudioShoot.created_at.desc(), StudioShoot.id.desc()).limit(32)))
     ids = {i[k] for r in rows for i in r.receipt["items"] for k in ("asset_id", "raw_id") if i.get(k)}
     return {"items": [view(j) for j in rows], "assets": [asset_view(a) for a in (await actor.assets(db, pid, ids)).values()]}
 
@@ -81,9 +95,10 @@ def fingerprint(spec: Direction, match: str) -> str:
 
 
 async def unresolved(db: AsyncSession, actor: Actor, pid: str, fp: str) -> bool:
-    query = (
-        actor.rows(StudioShoot).where(StudioShoot.project_id == pid, StudioShoot.fingerprint == fp, StudioShoot.approval_id.is_not(None)).order_by(StudioShoot.created_at.desc(), StudioShoot.id.desc())
-    )
+    # Two tabs can accept quotes in the opposite order from their creation.
+    approved = StudioShoot.receipt["approved_at"].astext
+    query = actor.rows(StudioShoot).where(StudioShoot.project_id == pid, StudioShoot.fingerprint == fp, StudioShoot.approval_id.is_not(None))
+    query = query.order_by(approved.desc().nulls_last(), StudioShoot.created_at.desc(), StudioShoot.id.desc())
     last = await db.scalar(query.limit(1))
     return bool(last and status(last) in ("uncertain", "recoverable"))
 
