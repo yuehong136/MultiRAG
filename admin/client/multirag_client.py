@@ -323,6 +323,16 @@ class MultiRAGClient:
         print(f"Starting up service {service_id}...")
         print("Note: STARTUP SERVICE is not yet implemented on the server side")
 
+    def ingestion_tasks(self, command: dict[str, Any]) -> None:
+        if self.server_type != "admin" or not self.http_client.login_token:
+            raise RuntimeError("This command requires an admin login")
+        body = {"tasks": command["tasks"]} if "tasks" in command else None
+        response = self.http_client.request(command["method"], "admin/ingestion/tasks", auth_kind="admin", json_body=body)
+        payload = response.json()
+        if response.status_code != 200 or payload.get("code") != 0 or not isinstance(payload.get("data"), list):
+            raise RuntimeError(payload.get("message") or "Ingestion task operation failed")
+        print(json.dumps(payload["data"], ensure_ascii=False))
+
     def list_users(self, command: dict):
         if self.server_type != "admin":
             print("This command is only allowed in ADMIN mode")
@@ -2046,6 +2056,8 @@ def run_command(client: MultiRAGClient, command_dict: dict[str, Any]) -> dict[st
             client.shutdown_service(command_dict)
         case "startup_service":
             client.startup_service(command_dict)
+        case "ingestion_tasks":
+            client.ingestion_tasks(command_dict)
         case "list_users":
             client.list_users(command_dict)
         case "show_user":

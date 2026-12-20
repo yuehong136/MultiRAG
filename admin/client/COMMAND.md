@@ -964,6 +964,20 @@ multirag> LIST CHUNKS OF DOCUMENT 'doc_123' PAGE 1 SIZE 20 KEYWORDS 'invoice' AV
 
 ---
 
+### Manage ingestion tasks
+
+Log in as an administrator. Select up to 100 distinct task IDs from the list,
+separated by spaces inside a single quoted string. Stop running tasks before
+removing their records. Removing a record keeps the document and its chunks.
+
+```text
+multirag> LIST INGESTION TASKS;
+multirag> STOP INGESTION TASKS 'task_1 task_2';
+multirag> REMOVE INGESTION TASKS 'task_1 task_2';
+```
+
+---
+
 **Notes**  
 - All string parameters (such as names, IDs, paths) must be enclosed in single quotes (`'`) or double quotes (`"`).
 - Commands must end with a semicolon (`;`).

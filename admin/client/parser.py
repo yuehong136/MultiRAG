@@ -14,6 +14,7 @@ sql_command: login_user
            | shutdown_service
            | restart_service
            | list_users
+           | ingestion_tasks
            | show_user
            | drop_user
            | alter_user
@@ -180,6 +181,7 @@ ASR: "ASR"i
 TTS: "TTS"i
 IMPORT: "IMPORT"i
 UPDATE: "UPDATE"i
+STOP: "STOP"i
 REMOVE: "REMOVE"i
 TAGS: "TAGS"i
 INTO: "INTO"i
@@ -211,6 +213,8 @@ shutdown_service: SHUTDOWN SERVICE NUMBER ";"
 restart_service: RESTART SERVICE NUMBER ";"
 
 list_users: LIST USERS ";"
+ingestion_tasks: LIST "INGESTION"i "TASKS"i ";"
+               | (STOP | REMOVE) "INGESTION"i "TASKS"i QUOTED_STRING ";"
 drop_user: DROP USER quoted_string ";"
 alter_user: ALTER USER PASSWORD quoted_string quoted_string ";"
 show_user: SHOW USER quoted_string ";"
@@ -354,6 +358,14 @@ class MultiRAGCLITransformer(Transformer):
     def restart_service(self, items):
         service_id = int(items[2])
         return {"type": "restart_service", "number": service_id}
+
+    def ingestion_tasks(self, items: list[Any]) -> dict[str, Any]:
+        if str(items[0]).upper() == "LIST":
+            return {"type": "ingestion_tasks", "method": "GET"}
+        tasks = str(items[-1])[1:-1].split()
+        if not 1 <= len(tasks) <= 100 or any(len(task) > 32 for task in tasks) or len(set(tasks)) != len(tasks):
+            raise ValueError("Expected unique ingestion task IDs")
+        return {"type": "ingestion_tasks", "method": "DELETE" if str(items[0]).upper() == "REMOVE" else "PUT", "tasks": tasks}
 
     def list_users(self, items):
         return {"type": "list_users"}

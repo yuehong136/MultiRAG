@@ -1,9 +1,15 @@
 """The user CLI lists ingestion jobs only for its own accessible documents."""
 
+import importlib
+import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
+import pytest
+import requests
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
@@ -163,7 +169,9 @@ def test_stop_selected_tasks_preserves_siblings_and_rejects_mixed_ownership(mana
         journal.event("cleanup-readback", remaining=0)
 
 
-def test_admin_ingestion_actions_and_terminal_fences(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, sa.Engine]) -> None:
+def test_admin_ingestion_actions_and_terminal_fences(
+    sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, sa.Engine], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     http, headers, sessions, engine = sandbox_admin_runtime
     async_engine = create_async_engine(engine.url, poolclass=sa.pool.NullPool)
     factory = async_sessionmaker(async_engine, expire_on_commit=False)
@@ -197,18 +205,43 @@ def test_admin_ingestion_actions_and_terminal_fences(sandbox_admin_runtime: tupl
         assert http.request("GET", path, headers=admin, json={"email": "user@sandbox.invalid"}).status_code == 501
         listing = http.get(path, headers=admin)
         assert "secret" not in listing.text
+        # Exercise grammar, request serialization, JWT and the registered routes.
+        # Only the socket transport is replaced by the ASGI test client.
+        monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "admin/client"))
+        cli = importlib.import_module("multirag_cli")
+        client = cli.HttpClient(host="127.0.0.1", port=1)
+        client.login_token = admin["Authorization"]
+        shell = cli.MultiRAGCLI()
+        shell.multirag_client = cli.MultiRAGClient(client, "admin")
+
+        def send(session: requests.Session, prepared: requests.PreparedRequest, **kwargs: Any) -> Any:
+            assert urlsplit(prepared.url).path == path
+            return http.request(prepared.method, path, headers=prepared.headers, content=prepared.body)
+
+        monkeypatch.setattr(requests.Session, "send", send)
+
+        def run(command: str) -> list[dict[str, Any]]:
+            capsys.readouterr()
+            shell.execute_command(shell.parse_command(command))
+            return json.loads(capsys.readouterr().out)
+
+        assert run("LIST INGESTION TASKS;") == listing.json()["data"]
+        with pytest.raises(ValueError):
+            run(f"STOP INGESTION TASKS '{task} {task}';")
+        with pytest.raises(RuntimeError, match="state"):
+            run(f"REMOVE INGESTION TASKS '{task}';")
         row = next(r for r in listing.json()["data"] if r["id"] == task)
         assert row == {"id": task, "user_id": owner, "user": "user@sandbox.invalid", "document_id": doc, "status": "RUNNING", "step": 2}
         assert http.request("DELETE", path, headers=admin, json=payload).status_code == 409
         assert http.put(path, headers=admin, json={"tasks": [task, uuid4().hex]}).status_code == 404
         assert http.put(path, headers=admin, json={"tasks": [task, other]}).status_code == 409
         assert redis.exists(*keys) == 1
-        for _ in range(2):
-            assert http.put(path, headers=admin, json=payload).json()["data"] == [{"task_id": task, "status": "STOPPED"}]
+        assert run(f"STOP INGESTION TASKS '{task}';") == [{"task_id": task, "status": "STOPPED"}]
+        assert http.put(path, headers=admin, json=payload).json()["data"] == [{"task_id": task, "status": "STOPPED"}]
         assert not redis.exists(checkpoint) and redis.exists(keys[1])
         with sessions() as reader:
             assert reader.get(Task, task).progress == -1 and reader.get(Document, doc).run == TaskStatus.CANCEL.value
-        assert http.request("DELETE", path, headers=admin, json=payload).json()["data"] == [{"task_id": task, "remove": "success"}]
+        assert run(f"REMOVE INGESTION TASKS '{task}';") == [{"task_id": task, "remove": "success"}]
         assert http.request("DELETE", path, headers=admin, json=payload).status_code == 404
         with sessions() as reader:
             assert reader.get(Task, task) is None and reader.get(Task, other).chunk_ids == "in-use"
