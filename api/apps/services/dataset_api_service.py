@@ -24,7 +24,7 @@ from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.db.db_models import CompilationRow, Connector, Connector2Kb, Document, File, Knowledgebase, Task, db_connection
+from api.db.db_models import CompilationRow, Connector, Connector2Kb, Document, File, Knowledgebase, Task, UserCanvas, db_connection
 from api.db.services.compilation_template_group_service import GROUP_FIELD, compilation_group_ids, resolve_templates
 from api.db.services.connector_service import Connector2KbService
 from api.db.services.doc_metadata_service import DocMetadataService
@@ -35,6 +35,7 @@ from api.db.services.pipeline_operation_log_service import PipelineOperationLogS
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
 from api.db.services.user_service import TenantService, UserService
 from api.utils.api_utils import deep_merge, flatten_parent_child_config, get_parser_config, remap_dictionary_keys, verify_embedding_availability
+from api.utils.document_pipeline_validation import validate_document_pipeline
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common import settings
 from common.constants import PAGERANK_FLD, FileSource, StatusEnum, TaskStatus
@@ -86,6 +87,22 @@ def _tag_chunk_method_guard(parser_id: str | None) -> str | None:
     return None
 
 
+def _validate_dataset_pipeline(db: Session, tenant_id: str, req: dict[str, Any]) -> None:
+    value = req.get("pipeline_id")
+    if value is None or value == "":
+        return
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Invalid dataset pipeline.")
+    req["pipeline_id"] = value.strip()
+    canvas = db.scalar(select(UserCanvas).where(UserCanvas.id == req["pipeline_id"], UserCanvas.user_id == tenant_id, UserCanvas.canvas_category == "dataflow_canvas").with_for_update(read=True))
+    if canvas is None:
+        raise ValueError("Dataset pipeline is unavailable.")
+    try:
+        validate_document_pipeline(canvas.dsl)
+    except Exception:
+        raise ValueError("Dataset pipeline definition is invalid.") from None
+
+
 def _validate_compilation_groups(db: Session, tenant_id: str, config: dict[str, Any]) -> None:
     """Pin the tenant-owned groups until the dataset transaction commits."""
     ext = config.get("ext")
@@ -124,6 +141,7 @@ def create_dataset(db: Session, tenant_id: str, req: dict) -> tuple[bool, Any]:
         return False, f"Dataset name '{req['name']}' already exists"
 
     try:
+        _validate_dataset_pipeline(db, tenant_id, req)
         parser_config = get_parser_config(final_parser_id, req.pop("parser_config", None))
         _validate_compilation_groups(db, tenant_id, parser_config)
 
@@ -277,6 +295,11 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     kb = KnowledgebaseService.get_or_none(db, id=dataset_id, tenant_id=tenant_id)
     if kb is None:
         return False, f"User '{tenant_id}' lacks permission for dataset '{dataset_id}'"
+
+    try:
+        _validate_dataset_pipeline(db, tenant_id, req)
+    except ValueError as exc:
+        return False, str(exc)
 
     # tag 守卫（parser_id 可能来自 chunk_method 或 ext）
     if (pid := req.get("parser_id")) and (err := _tag_chunk_method_guard(pid)):

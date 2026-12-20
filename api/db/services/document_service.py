@@ -21,6 +21,7 @@ from api.db.services.common_service import CommonService, retry_transient_tx_con
 from api.db.services.doc_metadata_service import DocMetadataService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.utils.db_utils import bulk_insert_into_db
+from api.utils.document_parser_mode import resolve_pipeline_id
 from common import settings
 from common.constants import (
     MAXIMUM_PAGE_NUMBER,
@@ -3003,8 +3004,13 @@ class DocumentService(CommonService):
                 kb_table_num_map[kb_id] = count
                 if kb_table_num_map[kb_id] <= 0:
                     KnowledgebaseService.delete_field_map(db, kb_id)
-        if doc.get("pipeline_id", ""):
-            queued, _ = queue_dataflow(db, tenant_id, flow_id=doc["pipeline_id"], task_id=get_uuid(), doc_id=doc["id"])
+        pipeline_id = doc.get("pipeline_id")
+        if pipeline_id is None or (pipeline_id and not pipeline_id.strip()):
+            dataset_flow = db.scalar(select(Knowledgebase.pipeline_id).where(Knowledgebase.id == doc["kb_id"], Knowledgebase.tenant_id == tenant_id))
+        else:
+            dataset_flow = None
+        if flow_id := resolve_pipeline_id(pipeline_id, dataset_flow):
+            queued, _ = queue_dataflow(db, tenant_id, flow_id=flow_id, task_id=get_uuid(), doc_id=doc["id"])
             if not queued:
                 raise ConnectionError("Failed to queue document pipeline.")
         else:

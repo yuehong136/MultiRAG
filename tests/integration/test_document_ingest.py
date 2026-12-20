@@ -83,7 +83,7 @@ def ingest_api(parse_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> It
         kb = db.get(Knowledgebase, env["kb"])
         assert kb is not None
         kb.parser_config = {"llm_id": "kb-chat", "enable_metadata": True, "metadata": {"origin": "kb"}, "built_in_metadata": [{"key": "source", "type": "string"}]}
-        db.add(UserCanvas(id=env["canvas"], user_id=env["owners"][0], title="Ingest pipeline", dsl={"components": {}, "path": []}))
+        db.add(UserCanvas(id=env["canvas"], user_id=env["owners"][0], title="Ingest pipeline", canvas_category="dataflow_canvas", dsl={"components": {}, "path": []}))
         for key in ["a", "b", "c", "foreign"]:
             doc_id = env[key]
             dataset = env["other_kb"] if key == "foreign" else env["kb"]
@@ -760,6 +760,41 @@ def test_actual_paused_classic_worker_and_toc_generation(ingest_api: dict[str, A
     assert len(rows) == 2 and all(row["available_int"] == 0 for row in rows)
     assert {row["content_with_weight"] for row in rows} == {"New same-ID child", "New same-ID mother"}
     evidence(env, "real-worker", {"boundary": boundary, "before": before, "after": snapshot(env)})
+
+
+def test_pipeline_selection_checks_owner_kind_and_dataset_default(ingest_api: dict[str, Any]) -> None:
+    from core.svr.task_executor import run_dataflow
+
+    env = ingest_api
+    doc, kb, flow = env["a"], env["kb"], env["canvas"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(pipeline_id=flow))
+        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=None))
+        db.commit()
+        for owner, kind in [(env["owners"][1], "dataflow_canvas"), (env["owners"][0], "agent_canvas")]:
+            db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(user_id=owner, canvas_category=kind))
+            db.commit()
+            assert post(env, [doc])["code"] != 0
+            assert not tasks(env, doc) and not REDIS_CONN.REDIS.xlen(env["queue"])
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(canvas_category="dataflow_canvas"))
+        db.commit()
+    assert post(env, [doc])["code"] == 0
+    assert post(env, [doc])["code"] == 0
+    (queued,) = tasks(env, doc)
+    ((_, fields),) = REDIS_CONN.REDIS.xrange(env["queue"])
+    message = json.loads(fields.get("message", fields.get(b"message")))
+    assert message["dataflow_id"] == flow and message["task_type"] == "dataflow"
+    with Session(env["engine"]) as db:
+        task = TaskService.get_task(db, queued["id"])
+        assert task is not None and task["pipeline_id"] == flow
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(pipeline_id=uuid4().hex))
+        db.commit()
+        changed = TaskService.get_task(db, queued["id"])
+        assert changed is not None and changed["pipeline_id"] != flow
+        with pytest.raises(LookupError, match="User pipeline not found"):
+            asyncio.run(run_dataflow(db, {**changed, **message}))
+    assert not index_snapshot(env)
+    evidence(env, "pipeline-selection", {"flow": flow, "queued": queued["id"]})
 
 
 def test_real_pipeline_queue_worker_and_reuse(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

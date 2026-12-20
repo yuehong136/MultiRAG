@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from api.apps.services import dataset_api_service
 from api.db import FileType
-from api.db.db_models import LLM, CompilationTemplateGroup, Document, DocumentMetadata, File, File2Document, Knowledgebase, LLMFactories, Tenant, TenantModel
+from api.db.db_models import LLM, CompilationTemplateGroup, Document, DocumentMetadata, File, File2Document, Knowledgebase, LLMFactories, Tenant, TenantModel, UserCanvas
 from api.db.services import document_ingest_service, knowledgebase_service
 from common import settings
 from common.constants import FileSource
@@ -98,6 +98,37 @@ def create(env: dict[str, Any], **fields: Any) -> dict[str, Any]:
 
 def stored(env: dict[str, Any], identifier: str) -> dict[str, Any]:
     return sql_state(env)[Knowledgebase.__tablename__][identifier]
+
+
+def test_dataset_pipeline_checks_owner_kind_and_definition(contracts: dict[str, Any]) -> None:
+    from tests.support.document_parser_update import definition
+
+    env = contracts
+    keys = [uuid4().hex for _ in range(4)]
+    env["contract_record"]["canvases"] = keys
+    env["save_record"]()
+    try:
+        with Session(env["engine"]) as db:
+            for i, key in enumerate(keys):
+                db.add(UserCanvas(id=key, user_id=env["users"][int(i == 1)], title=key, canvas_category="agent_canvas" if i == 2 else "dataflow_canvas", dsl={} if i == 3 else definition()))
+            db.commit()
+        data = create(env, parse_type=2, pipeline_id=keys[0])
+        path = "/datasets/" + data["id"]
+        for key in keys[1:]:
+            for method, endpoint, body in [
+                ("POST", "/datasets", {"name": "denied-" + key, "parse_type": 2, "pipeline_id": key}),
+                ("PUT", path, {"ext": {"pipeline_id": key}}),
+            ]:
+                response = request_api(env, method, endpoint, credential=env["keys"][0], payload=body)
+                assert response.json()["code"] != 0 and "Dataset pipeline" in response.text
+                assert stored(env, data["id"])["pipeline_id"] == keys[0]
+        api(env, "PUT", path, {"ext": {"pipeline_id": ""}})
+        assert not stored(env, data["id"])["pipeline_id"]
+    finally:
+        with env["engine"].begin() as conn:
+            conn.execute(sa.delete(UserCanvas).where(UserCanvas.id.in_(keys)))
+        with env["engine"].connect() as conn:
+            assert conn.scalar(sa.select(UserCanvas.id).where(UserCanvas.id.in_(keys))) is None
 
 
 def test_dataset_compilation_defaults_are_scoped_and_replaceable(contracts: dict[str, Any]) -> None:

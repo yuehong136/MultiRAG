@@ -25,6 +25,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentService
 from api.db.services.document_task_service import accounted_tokens, base_task_digest, token_digest
 from api.utils.db_utils import bulk_insert_into_db
+from api.utils.document_parser_mode import resolve_pipeline_id
 from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER, MAXIMUM_TASK_PAGE_NUMBER, StatusEnum, TaskStatus
 from common.misc_utils import get_uuid
@@ -146,6 +147,7 @@ class TaskService(CommonService):
             cls.model.retry_count,
             Document.kb_id,
             Document.pipeline_id,
+            Knowledgebase.pipeline_id.label("dataset_pipeline_id"),
             Document.parser_id,
             Document.parser_config,
             Document.name,
@@ -193,6 +195,7 @@ class TaskService(CommonService):
             return None
 
         task = dict(result)
+        task["pipeline_id"] = resolve_pipeline_id(task.get("pipeline_id"), task.pop("dataset_pipeline_id", None))
 
         msg = f"\n{datetime.now().strftime('%H:%M:%S')} Task has been received."
         prog = random.random() / 10.0

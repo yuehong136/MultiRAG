@@ -550,7 +550,7 @@ async def collect(db: Session) -> tuple[Any, Any]:
         # reads or writes into a different tenant, document or dataset.
         if task.get("doc_id") != CANVAS_DEBUG_DOC_ID:
             mismatch = any(msg.get(key) and msg[key] != task[key] for key in ("tenant_id", "kb_id", "doc_id"))
-            if mismatch or (task_type == "dataflow" and task.get("pipeline_id") and task["pipeline_id"] != msg.get("dataflow_id")):
+            if mismatch or (task_type == "dataflow" and (not task.get("pipeline_id") or task["pipeline_id"] != msg.get("dataflow_id"))):
                 set_progress(db, task["id"], prog=-1, msg="Dataflow task scope changed.")
                 redis_msg.ack()
                 return None, None
@@ -1336,7 +1336,11 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
 
     if task["task_type"] == "dataflow":
         cvs = UserCanvasService.get_by_id(db, dataflow_id)
-        if not cvs or (cvs.user_id != task["tenant_id"] and not UserCanvasService.accessible(db, dataflow_id, task["tenant_id"])):
+        if doc_id == CANVAS_DEBUG_DOC_ID:
+            allowed = cvs and (cvs.user_id == task["tenant_id"] or UserCanvasService.accessible(db, dataflow_id, task["tenant_id"]))
+        else:
+            allowed = cvs and cvs.user_id == task["tenant_id"] and cvs.canvas_category == "dataflow_canvas" and task.get("pipeline_id") == dataflow_id
+        if not allowed:
             raise LookupError("User pipeline not found.")
         dsl = cvs.dsl
     else:

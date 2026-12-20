@@ -64,6 +64,13 @@ def _required_parser(file_type: str, filename: str) -> str | None:
     return None
 
 
+def resolve_pipeline_id(document_pipeline_id: str | None, dataset_pipeline_id: str | None) -> str:
+    """NULL inherits the dataset. The document PATCH contract uses "" to force builtin."""
+    if document_pipeline_id == "":
+        return ""
+    return (document_pipeline_id or "").strip() or (dataset_pipeline_id or "").strip()
+
+
 def resolve_parser_mode(
     current_builtin: str | None,
     current_pipeline: str | None,

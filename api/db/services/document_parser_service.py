@@ -17,7 +17,7 @@ from api.db.services.document_ingest_service import DocumentMutationPlan, Select
 from api.db.services.document_status_service import finish_status_write
 from api.db.services.document_update_effects import prepare_update_effects
 from api.utils.document_parser_config import merge_document_parser_config
-from api.utils.document_parser_mode import UNSET, resolve_parser_mode
+from api.utils.document_parser_mode import UNSET, resolve_parser_mode, resolve_pipeline_id
 from api.utils.document_pipeline_validation import validate_document_pipeline
 from api.utils.document_update_contract import DocumentUpdateError, DocumentUpdatePatch
 from common.constants import FileSource
@@ -83,9 +83,12 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
     # optional File link must not prevent renaming the document itself.
     source_required = bool({"chunk_method", "pipeline_id", "parser_config"} & provided.keys())
     file_type, filename = _source(db, doc) if source_required else ("", "")
+    current_flow = doc.pipeline_id
+    if "pipeline_id" in provided or "chunk_method" in provided:
+        current_flow = resolve_pipeline_id(doc.pipeline_id, getattr(kb, "pipeline_id", None))
     try:
         plan = resolve_parser_mode(
-            doc.parser_id, doc.pipeline_id, chunk_method=provided.get("chunk_method", UNSET), pipeline_id=provided.get("pipeline_id", UNSET), file_type=file_type, filename=filename
+            doc.parser_id, current_flow, chunk_method=provided.get("chunk_method", UNSET), pipeline_id=provided.get("pipeline_id", UNSET), file_type=file_type, filename=filename
         )
         if "parser_config" in provided:
             if not isinstance(doc.parser_config, dict):
@@ -101,7 +104,7 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
         _canvas(db, plan.pipeline_id, kb, principal_id, lock=lock)
     if "chunk_method" in provided:
         values["parser_id"] = plan.parser_id
-    if "pipeline_id" in provided or ("chunk_method" in provided and doc.pipeline_id):
+    if "pipeline_id" in provided or ("chunk_method" in provided and current_flow):
         values["pipeline_id"] = plan.pipeline_id
     if "enabled" in provided:
         values["status"] = str(int(provided["enabled"]))

@@ -219,7 +219,8 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     with Session(env["engine"]) as db:
         db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name=group, scope="file", templates=[template]))
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
-        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=env["canvas"]))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(pipeline_id=env["canvas"]))
+        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=None))
         name = db.get(Knowledgebase, kb).name
         db.commit()
 
