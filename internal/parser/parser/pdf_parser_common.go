@@ -17,9 +17,6 @@
 package parser
 
 import (
- deepdocpdf "multirag/internal/deepdoc/parser/pdf"
-	"multirag/internal/common"
-
 	"context"
 	"encoding/base64"
 	"errors"
@@ -30,6 +27,8 @@ import (
 	"strings"
 	"time"
 
+	"multirag/internal/common"
+	deepdocpdf "multirag/internal/deepdoc/parser/pdf"
 	"multirag/internal/deepdoc/parser/pdf/inference"
 	pdflayout "multirag/internal/deepdoc/parser/pdf/layout"
 	"multirag/internal/deepdoc/parser/pdf/util"
@@ -295,7 +294,7 @@ func emptyPDFResult(filename string) ParseResult {
 	}
 }
 
-func deepDocAnalyzerFromEnv() (deepdoctype.DocAnalyzer, error) {
+func deepDocAnalyzerFromEnv(ctx context.Context) (deepdoctype.DocAnalyzer, error) {
 	baseURL := strings.TrimSpace(common.GetEnv(common.EnvDeepDocURL))
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(common.GetEnv(common.EnvOSSDeepDocURL))
@@ -311,7 +310,7 @@ func deepDocAnalyzerFromEnv() (deepdoctype.DocAnalyzer, error) {
 	if !client.Health() {
 		return nil, fmt.Errorf("%w: DeepDOC health check failed", ErrPDFEngineUnavailable)
 	}
-	return inference.NewDocAnalyzerCache(client, inference.DefaultCacheTTL), nil
+	return inference.NewDocAnalyzerCache(ctx, baseURL, client, inference.DefaultCacheTTL), nil
 }
 
 func pdfParseResultToJSON(filename string, parsed *deepdoctype.ParseResult) ParseResult {
@@ -655,7 +654,7 @@ func parsePDFWithDeepDocOptions(ctx context.Context, filename string, data []byt
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
 	}
-	analyzer, err := deepDocAnalyzerFromEnv()
+	analyzer, err := deepDocAnalyzerFromEnv(ctx)
 	if err != nil {
 		return ParseResult{Err: err}
 	}

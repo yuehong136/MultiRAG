@@ -373,3 +373,23 @@ func TestDocAnalyzerCache_DifferentImagesBypassCache(t *testing.T) {
 		t.Fatalf("inner called %d times for 2 different images, want 2", got)
 	}
 }
+
+func TestDocAnalyzerCacheDatasetAndEndpoint(t *testing.T) {
+	ctx := t.Context()
+	inner := &fakeAnalyzer{}
+	store := newFakeStore()
+	if got := NewDocAnalyzerCache(ctx, "service-a", inner, DefaultCacheTTL); got != inner {
+		t.Fatal("unscoped requests must bypass the shared store")
+	}
+	img := newImage(0x10)
+	for _, pair := range [][2]string{{"a", "service-a"}, {"a", "service-a"}, {"b", "service-a"}, {"a", "service-b"}} {
+		cached := NewDocAnalyzerCache(WithCacheScope(ctx, pair[0]), pair[1], inner, DefaultCacheTTL).(*DocAnalyzerCache)
+		cached.store = store
+		if _, err := cached.DLA(ctx, img); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := atomic.LoadInt32(&inner.dlaCount); got != 3 {
+		t.Fatalf("inner calls=%d, want 3", got)
+	}
+}

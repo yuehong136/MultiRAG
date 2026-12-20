@@ -62,12 +62,14 @@ func (redisCacheStore) Enabled() bool { return redis.IsEnabled() }
 // Errors are logged inside the engine; we treat any failure
 // (including connectivity) as a cache miss for safety.
 func (redisCacheStore) GetObj(key string, dest any) bool {
-	return redis.Get().GetObj(key, dest)
+	client := redis.Get()
+	return client != nil && client.GetObj(key, dest)
 }
 
 // SetObj forwards to the package-level Redis singleton.
 func (redisCacheStore) SetObj(key string, value any, ttl time.Duration) bool {
-	return redis.Get().SetObj(key, value, ttl)
+	client := redis.Get()
+	return client != nil && client.SetObj(key, value, ttl)
 }
 
 // DocAnalyzerCache wraps an inner doctype.DocAnalyzer and
@@ -91,24 +93,31 @@ func (redisCacheStore) SetObj(key string, value any, ttl time.Duration) bool {
 // can route per-image OCR through OCRRecognize from multiple
 // page workers without additional locking.
 type DocAnalyzerCache struct {
-	inner doctype.DocAnalyzer
-	store cacheStore
-	ttl   time.Duration
+	inner     doctype.DocAnalyzer
+	store     cacheStore
+	ttl       time.Duration
+	namespace string
 }
 
-// NewDocAnalyzerCache wraps inner with a Redis-backed cache
-// using the supplied TTL (use DefaultCacheTTL for 1h). When
-// Redis is not configured, the wrapper transparently degrades
-// to a pass-through.
-func NewDocAnalyzerCache(inner doctype.DocAnalyzer, ttl time.Duration) *DocAnalyzerCache {
+type cacheScopeKey struct{}
+
+// WithCacheScope binds OCR and layout reuse to the authenticated dataset.
+func WithCacheScope(ctx context.Context, datasetID string) context.Context {
+	return context.WithValue(ctx, cacheScopeKey{}, datasetID)
+}
+
+// NewDocAnalyzerCache caches only scoped requests. Endpoint changes invalidate
+// the namespace even when the page bytes and the dataset stay unchanged.
+func NewDocAnalyzerCache(ctx context.Context, endpoint string, inner doctype.DocAnalyzer, ttl time.Duration) doctype.DocAnalyzer {
+	datasetID, _ := ctx.Value(cacheScopeKey{}).(string)
+	if datasetID == "" || endpoint == "" {
+		return inner
+	}
+	namespace := sha256.Sum256([]byte(datasetID + "\x00" + endpoint))
 	if ttl <= 0 {
 		ttl = DefaultCacheTTL
 	}
-	return &DocAnalyzerCache{
-		inner: inner,
-		store: redisCacheStore{},
-		ttl:   ttl,
-	}
+	return &DocAnalyzerCache{inner: inner, store: redisCacheStore{}, ttl: ttl, namespace: hex.EncodeToString(namespace[:]) + ":"}
 }
 
 // newDocAnalyzerCacheWithStore is the test seam. Production
@@ -140,88 +149,44 @@ func cacheKey(method string, img image.Image) (string, error) {
 	return fmt.Sprintf("%s%s:%s", cacheKeyPrefix, method, hex.EncodeToString(sum[:])), nil
 }
 
-// cacheKeyOrEmpty returns the cache key for img, or "" if the
-// image should bypass caching (nil image, encode failure). The
-// empty string is the "no key" sentinel — callers must skip
-// the cache and call inner directly in that case.
-func cacheKeyOrEmpty(method string, img image.Image) string {
-	k, err := cacheKey(method, img)
+// cachedInference hashes each page at most once. Without Redis, no JPEG
+// copy is needed. A failed inference never replaces the last good value.
+func cachedInference[T any](ctx context.Context, c *DocAnalyzerCache, method string, img image.Image, invoke func(context.Context, image.Image) ([]T, error)) ([]T, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if img == nil || !c.store.Enabled() {
+		return invoke(ctx, img)
+	}
+	key, err := cacheKey(c.namespace+method, img)
 	if err != nil {
-		return ""
+		return invoke(ctx, img)
 	}
-	return k
+	var cached []T
+	if c.store.GetObj(key, &cached) {
+		return cached, nil
+	}
+	out, err := invoke(ctx, img)
+	if err == nil {
+		c.store.SetObj(key, out, c.ttl)
+	}
+	return out, err
 }
 
-// DLA see doctype.DocAnalyzer.
 func (c *DocAnalyzerCache) DLA(ctx context.Context, img image.Image) ([]doctype.DLARegion, error) {
-	if key := cacheKeyOrEmpty("dla", img); key != "" && c.store.Enabled() {
-		var cached []doctype.DLARegion
-		if c.store.GetObj(key, &cached) {
-			return cached, nil
-		}
-	}
-	out, err := c.inner.DLA(ctx, img)
-	if err != nil || img == nil {
-		return out, err
-	}
-	if key := cacheKeyOrEmpty("dla", img); key != "" && c.store.Enabled() {
-		c.store.SetObj(key, out, c.ttl)
-	}
-	return out, nil
+	return cachedInference(ctx, c, "dla", img, c.inner.DLA)
 }
 
-// TSR see doctype.DocAnalyzer.
 func (c *DocAnalyzerCache) TSR(ctx context.Context, img image.Image) ([]doctype.TSRCell, error) {
-	if key := cacheKeyOrEmpty("tsr", img); key != "" && c.store.Enabled() {
-		var cached []doctype.TSRCell
-		if c.store.GetObj(key, &cached) {
-			return cached, nil
-		}
-	}
-	out, err := c.inner.TSR(ctx, img)
-	if err != nil || img == nil {
-		return out, err
-	}
-	if key := cacheKeyOrEmpty("tsr", img); key != "" && c.store.Enabled() {
-		c.store.SetObj(key, out, c.ttl)
-	}
-	return out, nil
+	return cachedInference(ctx, c, "tsr", img, c.inner.TSR)
 }
 
-// OCRDetect see doctype.DocAnalyzer.
 func (c *DocAnalyzerCache) OCRDetect(ctx context.Context, img image.Image) ([]doctype.OCRBox, error) {
-	if key := cacheKeyOrEmpty("ocr_detect", img); key != "" && c.store.Enabled() {
-		var cached []doctype.OCRBox
-		if c.store.GetObj(key, &cached) {
-			return cached, nil
-		}
-	}
-	out, err := c.inner.OCRDetect(ctx, img)
-	if err != nil || img == nil {
-		return out, err
-	}
-	if key := cacheKeyOrEmpty("ocr_detect", img); key != "" && c.store.Enabled() {
-		c.store.SetObj(key, out, c.ttl)
-	}
-	return out, nil
+	return cachedInference(ctx, c, "ocr_detect", img, c.inner.OCRDetect)
 }
 
-// OCRRecognize see doctype.DocAnalyzer.
 func (c *DocAnalyzerCache) OCRRecognize(ctx context.Context, img image.Image) ([]doctype.OCRText, error) {
-	if key := cacheKeyOrEmpty("ocr_recognize", img); key != "" && c.store.Enabled() {
-		var cached []doctype.OCRText
-		if c.store.GetObj(key, &cached) {
-			return cached, nil
-		}
-	}
-	out, err := c.inner.OCRRecognize(ctx, img)
-	if err != nil || img == nil {
-		return out, err
-	}
-	if key := cacheKeyOrEmpty("ocr_recognize", img); key != "" && c.store.Enabled() {
-		c.store.SetObj(key, out, c.ttl)
-	}
-	return out, nil
+	return cachedInference(ctx, c, "ocr_recognize", img, c.inner.OCRRecognize)
 }
 
 // Health see doctype.DocAnalyzer. Health probes are
