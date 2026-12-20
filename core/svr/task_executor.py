@@ -550,7 +550,7 @@ async def collect(db: Session) -> tuple[Any, Any]:
         # reads or writes into a different tenant, document or dataset.
         if task.get("doc_id") != CANVAS_DEBUG_DOC_ID:
             mismatch = any(msg.get(key) and msg[key] != task[key] for key in ("tenant_id", "kb_id", "doc_id"))
-            if mismatch or (task_type == "dataflow" and task.get("pipeline_id") and task["pipeline_id"] != msg.get("dataflow_id")):
+            if mismatch or (task_type == "dataflow" and (not task.get("pipeline_id") or task["pipeline_id"] != msg.get("dataflow_id"))):
                 set_progress(db, task["id"], prog=-1, msg="Dataflow task scope changed.")
                 redis_msg.ack()
                 return None, None
@@ -1325,7 +1325,10 @@ class _PipelineEncoder(Protocol):
 
 @llm_bundle_scope()
 async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineEncoder | None = None, expected_dim: int | None = None) -> Any:
+    from api.db.db_models import Document, Knowledgebase
     from api.db.services.canvas_service import UserCanvasService
+    from api.db.services.document_task_service import base_task_digest
+    from api.utils.document_parser_mode import document_pipeline_digest, resolve_pipeline_id
     from core.flow.pipeline import Pipeline
 
     task_start_ts = timer()
@@ -1336,9 +1339,24 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
 
     if task["task_type"] == "dataflow":
         cvs = UserCanvasService.get_by_id(db, dataflow_id)
-        if not cvs or (cvs.user_id != task["tenant_id"] and not UserCanvasService.accessible(db, dataflow_id, task["tenant_id"])):
+        if doc_id == CANVAS_DEBUG_DOC_ID:
+            allowed = cvs and (cvs.user_id == task["tenant_id"] or UserCanvasService.accessible(db, dataflow_id, task["tenant_id"]))
+        else:
+            allowed = cvs and cvs.user_id == task["tenant_id"] and cvs.canvas_category == "dataflow_canvas" and task.get("pipeline_id") == dataflow_id
+        if not allowed:
             raise LookupError("User pipeline not found.")
         dsl = cvs.dsl
+        if doc_id != CANVAS_DEBUG_DOC_ID:
+            binding = db.execute(
+                select(Task.digest, Document.pipeline_id, Knowledgebase.pipeline_id.label("default_flow"), Document.parser_config, Document.name)
+                .join(Document, Document.id == Task.doc_id)
+                .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
+                .where(Task.id == task_id, Document.id == doc_id, Knowledgebase.id == task_dataset_id, Knowledgebase.tenant_id == task["tenant_id"])
+            ).one_or_none()
+            if binding is None or resolve_pipeline_id(binding.pipeline_id, binding.default_flow) != dataflow_id:
+                raise LookupError("Document pipeline binding changed.")
+            if binding.digest and base_task_digest(binding.digest) != document_pipeline_digest(dataflow_id, dsl, binding.parser_config, binding.name):
+                raise LookupError("Document pipeline definition changed.")
     else:
         pipeline_log = PipelineOperationLogService.get_by_id(db, dataflow_id)
         if not pipeline_log or (pipeline_log.tenant_id, pipeline_log.kb_id, pipeline_log.document_id) != (task["tenant_id"], task_dataset_id, doc_id):

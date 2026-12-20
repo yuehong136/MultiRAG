@@ -17,12 +17,13 @@
 package tool
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	neturl "net/url"
-	"os"
 	"strings"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -137,7 +138,7 @@ func NewKeenableToolWithEnvBaseURL(h *HTTPHelper, envBaseURL func() string) *Kee
 // Pulled out as a named function (not a var) so tests cannot
 // accidentally mutate it via package-var assignment.
 func defaultKeenableEnvBaseURL() string {
-	if v := strings.TrimSpace(os.Getenv("KEENABLE_API_URL")); v != "" {
+	if v := strings.TrimSpace(common.GetEnv(common.EnvKeenableAPIURL)); v != "" {
 		return v
 	}
 	return "https://api.keenable.ai"

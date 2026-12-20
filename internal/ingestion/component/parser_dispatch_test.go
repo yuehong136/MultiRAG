@@ -687,45 +687,6 @@ func tcadpZipFixtureForComponent(t *testing.T) []byte {
 	}
 	return buf.Bytes()
 }
-
-func TestResolveLibType_UsesOwningFamilySetup(t *testing.T) {
-	setups := schema.ParserParam{}.Defaults().Setups
-	setups["slides"]["lib_type"] = "office_oxide"
-	setups["slides"]["parse_method"] = "deepdoc"
-	setups["spreadsheet"]["lib_type"] = "office_oxide"
-	setups["spreadsheet"]["parse_method"] = "deepdoc"
-
-	cases := []struct {
-		name            string
-		fileType        utility.FileType
-		wantLibType     string
-		wantParseMethod string
-	}{
-		{
-			name:            "pptx resolves from slides family",
-			fileType:        utility.FileTypePPTX,
-			wantLibType:     "office_oxide",
-			wantParseMethod: "deepdoc",
-		},
-		{
-			name:            "xlsx resolves from spreadsheet family",
-			fileType:        utility.FileTypeXLSX,
-			wantLibType:     "office_oxide",
-			wantParseMethod: "deepdoc",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			gotLibType, gotParseMethod := resolveLibType(tc.fileType, setups)
-			if gotLibType != tc.wantLibType || gotParseMethod != tc.wantParseMethod {
-				t.Fatalf("resolveLibType(%q) = (%q, %q), want (%q, %q)",
-					tc.fileType, gotLibType, gotParseMethod, tc.wantLibType, tc.wantParseMethod)
-			}
-		})
-	}
-}
-
-// Recognized binary formats must never send raw bytes to the chunker.
 func TestDispatch_InvalidBinaryFails(t *testing.T) {
 	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
 	for _, format := range []string{"pdf", "docx", "pptx", "xlsx"} {

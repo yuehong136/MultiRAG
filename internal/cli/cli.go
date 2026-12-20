@@ -17,6 +17,8 @@
 package cli
 
 import (
+	"multirag/internal/common"
+
 	"bytes"
 	"context"
 	"errors"
@@ -34,10 +36,10 @@ import (
 
 // HistoryFile returns the path to the history file
 func HistoryFile() string {
-	if path := os.Getenv("MULTIRAG_CLI_HISTORY"); path != "" {
+	if path := common.GetEnv(common.EnvMultiRAGCLIHistory); path != "" {
 		return path
 	}
-	return os.Getenv("HOME") + "/" + historyFileName
+	return common.GetEnv(common.EnvHome) + "/" + historyFileName
 }
 
 const historyFileName = ".multirag_cli_history"

@@ -49,7 +49,7 @@ from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
-from api.utils.tenant_utils import ensure_tenant_model_id_for_params
+from api.utils.tenant_utils import chat_model_type, ensure_tenant_model_id_for_params
 from common.constants import LLMType, RetCode, StatusEnum
 from common.misc_utils import get_uuid
 from core.prompts.generator import chunks_format
@@ -349,15 +349,15 @@ def _has_knowledge_placeholder(prompt_config: dict[str, Any] | None) -> bool:
 def _normalize_name(name: Any, *, required: bool) -> tuple[str | None, str | None]:
     if name is None:
         if required:
-            return None, "`name` is required."
+            return None, "`name` is required"
         return None, None
     if not isinstance(name, str):
-        return None, "Chat name must be a string."
+        return None, "chat name must be a string"
     name = name.strip()
     if not name:
-        return None, "`name` is required." if required else "`name` cannot be empty."
+        return None, "`name` is required" if required else "`name` cannot be empty"
     if len(name.encode("utf-8")) > 255:
-        return None, f"Chat name length is {len(name.encode('utf-8'))} which is larger than 255."
+        return None, f"chat name length is {len(name.encode('utf-8'))} which is larger than 255"
     return name, None
 
 
@@ -388,10 +388,7 @@ def _normalize_search_mode_field(req: dict[str, Any]) -> str | None:
 def _validate_llm_id(db: Session, tenant_id: str, llm_id: str | None, llm_setting: dict[str, Any] | None) -> str | None:
     if not llm_id:
         return None
-    model_type = (llm_setting or {}).get("model_type")
-    if model_type not in {"chat", "image2text"}:
-        model_type = "chat"
-    if TenantLLMService.get_api_key(db, tenant_id, llm_id, model_type):
+    if TenantLLMService.get_api_key(db, tenant_id, llm_id, chat_model_type(llm_setting)):
         return None
     return f"`llm_id` {llm_id} doesn't exist"
 
@@ -408,19 +405,19 @@ def _validate_dataset_ids(db: Session, tenant_id: str, dataset_ids: list[str] | 
     if dataset_ids is None:
         return []
     if not isinstance(dataset_ids, list):
-        return "`dataset_ids` should be a list."
+        return "`dataset_ids` should be a list"
 
     normalized_ids = [dataset_id for dataset_id in dataset_ids if dataset_id]
     kbs = []
     for dataset_id in normalized_ids:
         if not KnowledgebaseService.accessible(db, kb_id=dataset_id, user_id=tenant_id):
-            return f"You don't own the dataset {dataset_id}"
+            return f"you don't own the dataset {dataset_id}"
         matches = KnowledgebaseService.query(db, id=dataset_id)
         if not matches:
-            return f"You don't own the dataset {dataset_id}"
+            return f"you don't own the dataset {dataset_id}"
         kb = matches[0]
         if kb.chunk_num == 0:
-            return f"The dataset {dataset_id} doesn't own parsed file"
+            return f"the dataset {dataset_id} doesn't own parsed file"
         kbs.append(kb)
 
     try:
@@ -456,10 +453,10 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if req.get("meta_data_filter") is None:
         req["meta_data_filter"] = {}
     elif not isinstance(req["meta_data_filter"], dict):
-        return False, "`meta_data_filter` should be an object."
+        return False, "`meta_data_filter` should be an object"
 
     if req.get("tenant_id"):
-        return False, "`tenant_id` must not be provided."
+        return False, "`tenant_id` must not be provided"
 
     name, err = _normalize_name(req.get("name"), required=True)
     if err:
@@ -468,7 +465,7 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
 
     tenant = TenantService.get_by_id(db, tenant_id)
     if not tenant:
-        return False, "Tenant not found!"
+        return False, "tenant not found"
 
     dataset_ids = req.pop("dataset_ids", req.get("kb_ids", []))
     kb_ids = _validate_dataset_ids(db, tenant_id, dataset_ids)
@@ -480,17 +477,14 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if llm_setting is None:
         req["llm_setting"] = {}
     elif not isinstance(llm_setting, dict):
-        return False, "`llm_setting` should be an object."
+        return False, "`llm_setting` should be an object"
     if err := _normalize_search_mode_field(req):
         return False, err
 
-    llm_id_provided = bool(req.get("llm_id"))
     if not req.get("llm_id"):
-        req["llm_id"] = tenant.llm_id
-    if llm_id_provided:
-        err = _validate_llm_id(db, tenant_id, req.get("llm_id"), req.get("llm_setting"))
-        if err:
-            return False, err
+        req["llm_id"] = tenant.tenant_llm_id or ""
+    if err := _validate_llm_id(db, tenant_id, req.get("llm_id"), req.get("llm_setting")):
+        return False, err
 
     req.setdefault("description", "A helpful Assistant")
     req.setdefault("icon", "")
@@ -507,7 +501,7 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
             return False, err
 
     if req.get("prompt_config") is not None and not isinstance(req["prompt_config"], dict):
-        return False, "`prompt_config` should be an object."
+        return False, "`prompt_config` should be an object"
     try:
         resolve_reference_metadata_preferences(None, req.get("prompt_config"))
     except ValueError as exc:
@@ -515,7 +509,7 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     _apply_prompt_defaults(req)
 
     if DialogService.query(db, name=req["name"], tenant_id=tenant_id, status=StatusEnum.VALID.value):
-        return False, "Duplicated chat name in creating chat."
+        return False, "duplicated chat name in creating chat"
 
     _normalize_do_refer(req)
     req = ensure_tenant_model_id_for_params(db, tenant_id, req)
@@ -538,12 +532,12 @@ def _prepare_update_payload(
 
     current_chat = DialogService.get_by_id(db, chat_id)
     if not current_chat:
-        return False, "Chat not found!"
+        return False, "chat not found"
     current = current_chat.to_dict()
     if req.get("meta_data_filter", current.get("meta_data_filter")) is None:
         req["meta_data_filter"] = {}
     elif "meta_data_filter" in req and not isinstance(req["meta_data_filter"], dict):
-        return False, "`meta_data_filter` should be an object."
+        return False, "`meta_data_filter` should be an object"
     if "top_k" in req and not valid_chat_top_k(req["top_k"]):
         value = req["top_k"]
         if type(value) is not int or not 2048 < value <= 10000 or value != current.get("top_k"):
@@ -574,7 +568,7 @@ def _prepare_update_payload(
             # Same as create: null means no overrides, and chat generation reads a dict.
             req["llm_setting"] = {}
         elif not isinstance(req["llm_setting"], dict):
-            return False, "`llm_setting` should be an object."
+            return False, "`llm_setting` should be an object"
     if err := _normalize_search_mode_field(req):
         return False, err
     if "llm_id" in req:
@@ -589,7 +583,7 @@ def _prepare_update_payload(
 
     if "prompt_config" in req:
         if req["prompt_config"] is not None and not isinstance(req["prompt_config"], dict):
-            return False, "`prompt_config` should be an object."
+            return False, "`prompt_config` should be an object"
         try:
             resolve_reference_metadata_preferences(None, req["prompt_config"])
         except ValueError as exc:
@@ -610,7 +604,7 @@ def _prepare_update_payload(
         and req["name"].lower() != (current.get("name") or "").lower()
         and DialogService.query(db, name=req["name"], tenant_id=tenant_id, status=StatusEnum.VALID.value)
     ):
-        return False, "Duplicated chat name."
+        return False, "duplicated chat name"
 
     _normalize_do_refer(req)
     req = ensure_tenant_model_id_for_params(db, tenant_id, req)
@@ -675,10 +669,10 @@ async def create_chat(
             if not ok:
                 return _error(payload)  # type: ignore[arg-type]
             if not DialogService.save(s, **payload):  # type: ignore[arg-type]
-                return _error("Failed to create chat.")
+                return _error("failed to create chat")
             chat = DialogService.get_by_id(s, payload["id"])  # type: ignore[index]
             if not chat:
-                return _error("Failed to retrieve created chat.")
+                return _error("failed to retrieve created chat")
             return get_result(data=build_chat_response(s, chat))
         except Exception as e:
             logger.exception(e)
@@ -738,7 +732,7 @@ async def get_chat(
 
             chat = DialogService.get_by_id(s, chat_id)
             if not chat:
-                return _error("Chat not found!")
+                return _error("chat not found")
             return get_result(data=build_chat_response(s, chat))
         except Exception as e:
             logger.exception(e)
@@ -762,10 +756,10 @@ async def update_chat(
             if not ok:
                 return _error(payload)  # type: ignore[arg-type]
             if not DialogService.update_by_id(s, chat_id, payload):  # type: ignore[arg-type]
-                return _error("Chat not found!")
+                return _error("chat not found")
             chat = DialogService.get_by_id(s, chat_id)
             if not chat:
-                return _error("Failed to retrieve updated chat.")
+                return _error("failed to retrieve updated chat")
             return get_result(data=build_chat_response(s, chat))
         except Exception as e:
             logger.exception(e)
@@ -789,10 +783,10 @@ async def patch_chat(
             if not ok:
                 return _error(payload)  # type: ignore[arg-type]
             if not DialogService.update_by_id(s, chat_id, payload):  # type: ignore[arg-type]
-                return _error("Failed to update chat.")
+                return _error("failed to update chat")
             chat = DialogService.get_by_id(s, chat_id)
             if not chat:
-                return _error("Failed to retrieve updated chat.")
+                return _error("failed to retrieve updated chat")
             return get_result(data=build_chat_response(s, chat))
         except Exception as e:
             logger.exception(e)
@@ -1090,7 +1084,7 @@ async def create_session(
             req = request.model_dump(exclude_unset=True)
             dialog = DialogService.get_by_id(s, chat_id)
             if not dialog:
-                return _error("Chat not found!")
+                return _error("chat not found")
 
             name = req.get("name", "New session")
             if not isinstance(name, str) or not name.strip():
@@ -1437,7 +1431,7 @@ async def session_completion(
                 return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
             dialog = await db.run_sync(lambda s: DialogService.get_by_id(s, chat_id))  # TODO(async-phase4)
             if not dialog:
-                return _error("Chat not found!")
+                return _error("chat not found")
             if session_id:
                 conv = await db.run_sync(lambda s: ConversationService.get_by_id(s, session_id))  # TODO(async-phase4)
                 if not conv:

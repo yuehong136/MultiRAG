@@ -4,11 +4,13 @@ A pipeline ID here proves syntax only. Callers must check its existence,
 DataFlow category, DSL and write authorization before mutation.
 """
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import PurePath
-from typing import Literal
+from typing import Any, Literal
 
 from common.constants import ParserType
 
@@ -62,6 +64,17 @@ def _required_parser(file_type: str, filename: str) -> str | None:
     if suffix in {".eml", ".msg"}:
         return "email"
     return None
+
+
+def document_pipeline_digest(pipeline_id: str, dsl: Any, config: dict[str, Any] | None, name: str | None) -> str:
+    return hashlib.sha256(json.dumps([pipeline_id, dsl, config, name], sort_keys=True, default=str).encode()).hexdigest()
+
+
+def resolve_pipeline_id(document_pipeline_id: str | None, dataset_pipeline_id: str | None) -> str:
+    """NULL inherits the dataset. The document PATCH contract uses "" to force builtin."""
+    if document_pipeline_id == "":
+        return ""
+    return (document_pipeline_id or "").strip() or (dataset_pipeline_id or "").strip()
 
 
 def resolve_parser_mode(

@@ -1,6 +1,7 @@
 """Trusted, expiring ownership of one execution attempt, shared with Go."""
 
 import json
+import logging
 from typing import Literal, TypedDict, cast
 
 from redis import Redis
@@ -12,6 +13,16 @@ TASK_RUNTIME_TTL = 24 * 60 * 60
 TASK_CANCEL_MARKER = "[cancel_requested]"
 TASK_RUNTIME_PREFIX = "task-runtime:v1:"
 RuntimeFinish = Literal["unbound", "finished", "cancel_requested"]
+
+
+def checkpoint_key(task_id: str) -> str:
+    return f"dataflow:{task_id}:checkpoint"
+
+
+def discard_checkpoints(task_ids: list[str]) -> None:
+    for task_id in task_ids:
+        if not REDIS_CONN.delete(checkpoint_key(task_id)):
+            logging.warning("Dataflow checkpoint cleanup pending expiry.")
 
 
 class TaskBinding(TypedDict):

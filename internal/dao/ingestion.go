@@ -184,7 +184,7 @@ func (dao *IngestionTaskDAO) RemoveOwned(ctx context.Context, userID string, tas
 	})
 }
 
-func (dao *IngestionTaskDAO) RemoveByAPIServerOrAdminServer(taskID string, userID *string) (*TaskInfo, error) {
+func (dao *IngestionTaskDAO) Delete(taskID string, userID *string) (*TaskInfo, error) {
 	info := TaskInfo{TaskID: taskID}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var task entity.IngestionTask
@@ -252,7 +252,7 @@ func NewIngestionTaskLogDAO() *IngestionTaskLogDAO {
 
 func (dao *IngestionTaskLogDAO) LatestLogByTaskID(taskID string) (*entity.IngestionTaskLog, error) {
 	var task *entity.IngestionTaskLog
-	err := DB.Where("task_id = ?", taskID).Order("create_time DESC, id DESC").First(&task).Error
+	err := DB.Where("task_id = ? AND (component IS NULL OR component = '')", taskID).Order("create_time DESC, id DESC").First(&task).Error
 	return task, err
 }
 
@@ -262,4 +262,122 @@ func (dao *IngestionTaskLogDAO) Create(log *entity.IngestionTaskLog) error {
 
 func (dao *IngestionTaskLogDAO) Update(log *entity.IngestionTaskLog) error {
 	return DB.Model(log).Where("id = ? AND task_id = ?", log.ID, log.TaskID).Update("checkpoint", log.Checkpoint).Error
+}
+
+// UpdateComponentTotal records the number of components in the task's DSL
+// graph. It is the authoritative denominator for progress percentage.
+func (dao *IngestionTaskDAO) UpdateComponentTotal(taskID string, total int) error {
+	return DB.Model(&entity.IngestionTask{}).Where("id = ?", taskID).Update("component_total", total).Error
+}
+
+// TaskProgress summarizes the latest event for each component.
+type TaskProgress struct {
+	Total   int     `json:"total"`
+	Done    int     `json:"done"`
+	Failed  int     `json:"failed"`
+	Running int     `json:"running"`
+	Percent float64 `json:"percent"`
+}
+
+// AggregateProgress computes {total, done, failed, running, percent} for a
+// task purely in SQL. It takes each component's latest row (max id per
+// component) and classifies by its phase:
+//
+//	done    = latest phase is exit/success   (1)
+//	failed  = latest phase is error/failure  (-1 legacy, or 2 after 1c)
+//	running = anything else (started, 0)
+//
+// `total` is the authoritative denominator from ingestion_task.component_total.
+// The classification is forward-compatible with the §5.1 ProgressPhase
+// renumbering (exit=1 stays; error moves -1 -> 2).
+func (dao *IngestionTaskLogDAO) AggregateProgress(taskID string, total int) (*TaskProgress, error) {
+	// Latest row id per component for this task.
+	latestIDs := DB.Model(&entity.IngestionTaskLog{}).
+		Select("MAX(id)").
+		Where("task_id = ? AND component <> ''", taskID).
+		Group("component")
+
+	type phaseRow struct {
+		Phase int
+	}
+	var rows []phaseRow
+	err := DB.Model(&entity.IngestionTaskLog{}).
+		Select("phase").
+		Where("id IN (?)", latestIDs).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	progress := &TaskProgress{Total: total}
+	for _, r := range rows {
+		switch {
+		case r.Phase == 1:
+			progress.Done++
+		case r.Phase < 0 || r.Phase == 2:
+			progress.Failed++
+		default:
+			progress.Running++
+		}
+	}
+	if total > 0 {
+		progress.Percent = float64(min(progress.Done, total)) / float64(total) * 100
+	}
+	return progress, nil
+}
+
+// MirrorProgress only updates a running document owned by this running
+// task. Committing the indexed chunks owns the final 100% and run state.
+func (dao *IngestionTaskLogDAO) MirrorProgress(taskID, documentID string, total int, message string) error {
+	progress, err := dao.AggregateProgress(taskID, total)
+	if err != nil {
+		return err
+	}
+	active := DB.Model(&entity.IngestionTask{}).Select("dataset_id").Where("id=? AND document_id=? AND status=?", taskID, documentID, common.IngestionTaskRunning)
+	return DB.Model(&entity.Document{}).
+		Where("id=? AND status=? AND run=? AND kb_id IN (?)", documentID, "1", entity.TaskStatusRunning, active).
+		Updates(map[string]any{"progress": min(0.99, progress.Percent/100), "progress_msg": message}).Error
+}
+
+// LockDocumentIngestions protects the document deletion from active Go
+// consumers. The caller holds the dataset and document locks; job logs
+// follow the existing audit retention policy. Python-only deployments may
+// have no Go ingestion table.
+func LockDocumentIngestions(tx *gorm.DB, datasetID string, docIDs []string, retire bool) error {
+	var present bool
+	switch tx.Dialector.Name() {
+	case "postgres":
+		if err := tx.Raw("SELECT to_regclass('ingestion_task') IS NOT NULL").Scan(&present).Error; err != nil {
+			return err
+		}
+	case "mysql":
+		if err := tx.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='ingestion_task')").Scan(&present).Error; err != nil {
+			return err
+		}
+	default:
+		return errors.New("ingestion task authority probe unavailable")
+	}
+	if !present {
+		return nil
+	}
+	var jobs []entity.IngestionTask
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status").Where("dataset_id=? AND document_id IN ?", datasetID, docIDs).Order("id").Find(&jobs).Error; err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if !slices.Contains(removableIngestionStatuses(), job.Status) {
+			return errors.New("document ingestion is still active")
+		}
+	}
+	if !retire || len(jobs) == 0 {
+		return nil
+	}
+	result := tx.Where("dataset_id=? AND document_id IN ? AND status IN ?", datasetID, docIDs, removableIngestionStatuses()).Delete(&entity.IngestionTask{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != int64(len(jobs)) {
+		return errors.New("document ingestion task count changed")
+	}
+	return nil
 }

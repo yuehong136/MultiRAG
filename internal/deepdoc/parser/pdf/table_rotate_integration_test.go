@@ -3,6 +3,8 @@
 package pdf
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"os"
 	"path/filepath"
@@ -30,7 +32,7 @@ func TestTableRotation_Integration(t *testing.T) {
 		t.Skipf("test PDF not found: %s (run tools/generate_rotated_table_pdf.py first)", pdfPath)
 	}
 
-	baseURL := os.Getenv("DEEPDOC_URL")
+	baseURL := common.GetEnv(common.EnvDeepDocURL)
 	if baseURL == "" {
 		baseURL = "http://localhost:9390"
 	}
@@ -48,21 +50,20 @@ func TestTableRotation_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := NewEngine(data)
+	cfg := pdf.DefaultParserConfig()
+	autoRotate := true
+	cfg.AutoRotateTables = &autoRotate
+	result, err := NewParser(cfg).Parse(t.Context(), data, dd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer eng.Close()
-
-	pageCount, _ := eng.PageCount()
+	defer result.Close()
+	eng := result.Engine
+	pageCount, err := eng.PageCount()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("PDF: %d pages", pageCount)
-
-	cfg := pdf.DefaultParserConfig()
-	cfg.ToPage = pageCount - 1
-	autoRotate := true
-	cfg.AutoRotateTables = &autoRotate
-	_ = NewParser(cfg).withAnalyzer(dd) // verify construction does not panic
-
 	for pg := 0; pg < pageCount; pg++ {
 		pageImg, err := RenderPageToImage(eng, pg)
 		if err != nil {
@@ -128,7 +129,7 @@ func TestTableRotation_Integration(t *testing.T) {
 // TestTableRotation_Stability runs rotation detection on a sample real PDF
 // and verifies the pipeline doesn't crash. Set BATCH_COUNT to limit.
 func TestTableRotation_Stability(t *testing.T) {
-	baseURL := os.Getenv("DEEPDOC_URL")
+	baseURL := common.GetEnv(common.EnvDeepDocURL)
 	if baseURL == "" {
 		baseURL = "http://localhost:9390"
 	}

@@ -17,6 +17,8 @@
 package component
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -109,17 +111,17 @@ type stagehandRuntime struct {
 }
 
 func envDuration(key string, fallback time.Duration) time.Duration {
-	if v, err := time.ParseDuration(os.Getenv(key)); err == nil && v > 0 {
+	if v, err := time.ParseDuration(common.GetEnv(key)); err == nil && v > 0 {
 		return v
 	}
 	return fallback
 }
 func newStagehandRuntimeFromEnv() *stagehandRuntime {
-	capacity, err := strconv.Atoi(os.Getenv("STAGEHAND_CACHE_CAP"))
+	capacity, err := strconv.Atoi(common.GetEnv(common.EnvStageHandCacheCap))
 	if err != nil || capacity < 0 {
 		capacity = 64
 	}
-	return newStagehandRuntime(envDuration("STAGEHAND_CACHE_TTL", 30*time.Minute), capacity, envDuration("STAGEHAND_CACHE_SWEEP", 5*time.Minute))
+	return newStagehandRuntime(envDuration(common.EnvStagehandCacheTTL, 30*time.Minute), capacity, envDuration("STAGEHAND_CACHE_SWEEP", 5*time.Minute))
 }
 func newStagehandRuntime(ttl time.Duration, capacity int, sweep time.Duration) *stagehandRuntime {
 	r := &stagehandRuntime{cache: make(map[stagehandCacheKey]*stagehandClientEntry), ttl: ttl, cap: capacity, stop: make(chan struct{}), done: make(chan struct{}), start: startStagehandClient}
@@ -260,7 +262,7 @@ func (r *stagehandRuntime) Close() error {
 // manager can block its own mutex when readiness fails; the owner must be able
 // to reap the child even when the caller's deadline expires during startup.
 func startStagehandClient(ctx context.Context, m BrowserModel) (*stagehandClientEntry, error) {
-	binary := os.Getenv("STAGEHAND_SERVER_BINARY")
+	binary := common.GetEnv(common.EnvStagehandServerBinary)
 	if binary == "" {
 		dir, err := os.UserCacheDir()
 		if err != nil {
@@ -350,7 +352,7 @@ func browserLaunchOptions(headless *bool) stagehand.SessionStartParamsBrowserLau
 		AcceptDownloads: stagehand.Bool(false),
 		ChromiumSandbox: stagehand.Bool(true),
 	}
-	if path := os.Getenv("STAGEHAND_CHROME_PATH"); path != "" {
+	if path := common.GetEnv(common.EnvStagehandChromePath); path != "" {
 		launch.ExecutablePath = stagehand.String(path)
 	}
 	return launch

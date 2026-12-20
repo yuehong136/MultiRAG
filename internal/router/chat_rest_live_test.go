@@ -45,13 +45,13 @@ func newChatRESTFixture(t *testing.T) *chatRESTFixture {
 		local.SetAdminStatus(prevAdmin.Status, prevAdmin.Reason)
 		storage.GetStorageFactory().SetStorage(prevStorage)
 	})
-	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Chat{}, &entity.ChatSession{}, &entity.API4Conversation{}, &entity.Knowledgebase{}); err != nil {
+	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Chat{}, &entity.ChatSession{}, &entity.API4Conversation{}, &entity.Knowledgebase{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
 	x := &chatRESTFixture{Services: f, owner: f.Prefix + "owner", key: utility.GenerateUUID(), beta: utility.GenerateUUID()}
 	for _, id := range []string{x.owner, f.Prefix + "other"} {
 		active, token := "1", utility.GenerateUUID()
-		for _, row := range []any{&entity.User{ID: id, Email: id + "@example.test", Nickname: id, AccessToken: &token, Status: &active, AccountKind: "local"}, &entity.Tenant{ID: id, LLMID: "chat-example", Status: &active}, &entity.UserTenant{ID: id, TenantID: id, UserID: id, Role: "owner", Status: &active}} {
+		for _, row := range []any{&entity.User{ID: id, Email: id + "@example.test", Nickname: id, AccessToken: &token, Status: &active, AccountKind: "local"}, &entity.Tenant{ID: id, LLMID: "chat-example@test@OpenAI", Status: &active}, &entity.UserTenant{ID: id, TenantID: id, UserID: id, Role: "owner", Status: &active}} {
 			if err := f.DB.Create(row).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -118,8 +118,20 @@ func TestChatRESTSessionLifecycleScratch(t *testing.T) {
 		call("POST", "chats", f.jwt, body, false)
 	}
 	call("POST", "chats", "", `{"name":"unauthorized"}`, false)
+	// A legacy display name alone must never grant model access.
+	call("POST", "chats", f.key, `{"name":"first"}`, false)
+	provider, instance, model := utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()
+	for _, record := range []any{
+		&entity.TenantModelProvider{ID: provider, TenantID: f.owner, ProviderName: "OpenAI"},
+		&entity.TenantModelInstance{ID: instance, ProviderID: provider, InstanceName: "test", APIKey: "fixture", Status: "active", Extra: "{}"},
+		&entity.TenantModel{ID: model, ProviderID: provider, InstanceID: instance, ModelName: "chat-example", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"},
+	} {
+		if err := f.DB.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	row := call("POST", "chats", f.key, `{"name":" first ","prompt_config":{"prologue":"hello"},"similarity_threshold":0,"vector_similarity_weight":0}`, true).(map[string]any)
-	if row["name"] != "first" || row["tenant_id"] != f.owner || row["llm_id"] != "chat-example" || row["similarity_threshold"] != 0.0 || row["vector_similarity_weight"] != 0.0 {
+	if row["name"] != "first" || row["tenant_id"] != f.owner || row["llm_id"] != "chat-example@test@OpenAI" || row["similarity_threshold"] != 0.0 || row["vector_similarity_weight"] != 0.0 {
 		t.Fatal("chat default or explicit zero lost")
 	}
 	call("POST", "chats", f.jwt, `{"name":"first"}`, false)
@@ -128,8 +140,8 @@ func TestChatRESTSessionLifecycleScratch(t *testing.T) {
 	call("PATCH", base, f.key, `{"kb_ids":["missing"]}`, false)
 	call("PUT", base, f.jwt, `{"prompt_config":{"prologue":"updated"},"name":"updated"}`, true)
 	call("PATCH", base, f.jwt, `{"prompt_config":{"quote":false}}`, true)
-	var name, prologue string
-	if err := f.Read.QueryRow("SELECT name,prompt_config->>'prologue' FROM t_ai_dialogs WHERE id=$1 AND tenant_id=$2", row["id"], f.owner).Scan(&name, &prologue); err != nil || name != "updated" || prologue != "updated" {
+	var name, prologue, binding string
+	if err := f.Read.QueryRow("SELECT name,tenant_llm_id,prompt_config->>'prologue' FROM t_ai_dialogs WHERE id=$1 AND tenant_id=$2", row["id"], f.owner).Scan(&name, &binding, &prologue); err != nil || binding != model || name != "updated" || prologue != "updated" {
 		t.Fatal("independent SQL update readback", err)
 	}
 	path := base + "/sessions"

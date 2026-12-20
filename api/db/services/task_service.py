@@ -25,13 +25,14 @@ from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentService
 from api.db.services.document_task_service import accounted_tokens, base_task_digest, token_digest
 from api.utils.db_utils import bulk_insert_into_db
+from api.utils.document_parser_mode import resolve_pipeline_id
 from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER, MAXIMUM_TASK_PAGE_NUMBER, StatusEnum, TaskStatus
 from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, get_format_time
 from core.nlp import search
 from core.utils.redis_conn import REDIS_CONN
-from core.utils.task_runtime import TASK_CANCEL_MARKER, read_binding
+from core.utils.task_runtime import TASK_CANCEL_MARKER, discard_checkpoints, read_binding
 from deepdoc.parser import PdfParser
 from deepdoc.parser.excel_parser import RAGFlowExcelParser
 
@@ -146,6 +147,7 @@ class TaskService(CommonService):
             cls.model.retry_count,
             Document.kb_id,
             Document.pipeline_id,
+            Knowledgebase.pipeline_id.label("dataset_pipeline_id"),
             Document.parser_id,
             Document.parser_config,
             Document.name,
@@ -193,6 +195,7 @@ class TaskService(CommonService):
             return None
 
         task = dict(result)
+        task["pipeline_id"] = resolve_pipeline_id(task.get("pipeline_id"), task.pop("dataset_pipeline_id", None))
 
         msg = f"\n{datetime.now().strftime('%H:%M:%S')} Task has been received."
         prog = random.random() / 10.0
@@ -208,6 +211,8 @@ class TaskService(CommonService):
         locked_task = db.scalar(select(cls.model).where(cls.model.id == task["id"]).with_for_update().execution_options(populate_existing=True))
         if locked_task is None:
             return None
+        if locked_task.task_type in ("dataflow", "dataflow_rerun") and prog >= 0:
+            prog = max(prog, locked_task.progress or 0)
         progress_msg = trim_header_by_lines((locked_task.progress_msg or "") + msg, TASK_MAX_LOG_LENGTH)
         stmt = update(cls.model).where(cls.model.id == task["id"], ~func.coalesce(cls.model.progress_msg, "").contains(TASK_CANCEL_MARKER)).values(progress_msg=progress_msg, progress=prog)
         written = db.execute(stmt).rowcount
@@ -377,6 +382,12 @@ class TaskService(CommonService):
                     if prog != -1:
                         progress_filters.append(cls.model.progress < prog)
                 written = db.execute(update(cls.model).where(*progress_filters).values(progress=prog)).rowcount
+                if written and 0 < prog < 1 and task.task_type in ("dataflow", "dataflow_rerun"):
+                    db.execute(
+                        update(Document)
+                        .where(Document.id == task.doc_id, Document.run == TaskStatus.RUNNING.value, Document.progress < prog)
+                        .values(progress=prog, progress_msg=task.progress_msg, update_time=current_timestamp(), update_date=get_format_time())
+                    )
                 if written and prog == -1:
                     # Project only a failure accepted by the task cancellation guard.
                     failure: dict[str, Any] = {"progress": -1, "run": TaskStatus.FAIL.value, "update_time": current_timestamp(), "update_date": get_format_time()}
@@ -624,6 +635,8 @@ def cancel_all_task_of(db: Session, doc_id: str, *, task_ids: tuple[str, ...] | 
             REDIS_CONN.set(f"{task_id}-cancel", "x")
         except Exception as e:
             logging.exception(e)
+
+    discard_checkpoints(list(task_ids))
 
 
 def has_canceled(task_id: str) -> bool:

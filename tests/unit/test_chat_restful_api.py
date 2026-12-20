@@ -29,7 +29,7 @@ class Obj(SimpleNamespace):
 def _install_common_fakes(monkeypatch):
     monkeypatch.setattr(chat_api, "get_uuid", lambda: "chat-new")
     monkeypatch.setattr(chat_api.KnowledgebaseService, "ensure_same_embedding_model", lambda *args, **kwargs: None)
-    monkeypatch.setattr(chat_api.TenantService, "get_by_id", lambda _db, _tenant_id: Obj(llm_id="chat-model"))
+    monkeypatch.setattr(chat_api.TenantService, "get_by_id", lambda _db, _tenant_id: Obj(llm_id="old-name", tenant_llm_id="chat-model"))
     monkeypatch.setattr(chat_api.TenantLLMService, "get_api_key", lambda *_args, **_kwargs: Obj(id=7))
     monkeypatch.setattr(chat_api.KnowledgebaseService, "accessible", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
@@ -45,6 +45,24 @@ def _install_common_fakes(monkeypatch):
         lambda _db, kb_id: Obj(id=kb_id, name="Dataset One", status=StatusEnum.VALID.value),
     )
     monkeypatch.setattr(chat_api, "ensure_tenant_model_id_for_params", lambda _db, _tenant_id, req: req)
+
+
+def test_create_without_registered_default_does_not_store_a_display_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_common_fakes(monkeypatch)
+    monkeypatch.setattr(chat_api.TenantService, "get_by_id", lambda *_: Obj(llm_id="stale", tenant_llm_id=None))
+    monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kwargs: [])
+    ok, payload = chat_api._prepare_create_payload(object(), "owner", {"name": "Empty"})
+    assert ok and payload["llm_id"] == ""
+
+
+@pytest.mark.parametrize("capabilities", ["vision", "image2text", ["chat", "vision"], ["image2text"]])
+def test_vision_capability_matches_for_validation_and_binding(monkeypatch: pytest.MonkeyPatch, capabilities: str | list[str]) -> None:
+    model_id = "1" * 32
+    monkeypatch.setattr(chat_api.TenantLLMService, "get_api_key", lambda _db, owner, identifier, kind: Obj(id=model_id) if (owner, identifier, kind) == ("owner", model_id, "image2text") else None)
+    params = {"llm_id": model_id, "llm_setting": {"model_type": capabilities}}
+    with Session() as db:
+        assert chat_api._validate_llm_id(db, "owner", model_id, params["llm_setting"]) is None
+        assert chat_api.ensure_tenant_model_id_for_params(db, "owner", params)["tenant_llm_id"] == model_id
 
 
 def test_prepare_create_payload_accepts_restful_shape(monkeypatch):
@@ -111,7 +129,7 @@ def test_prepare_create_payload_rejects_legacy_sdk_shape(monkeypatch):
     assert "prompt" in message
 
 
-def test_prepare_create_payload_treats_blank_name_as_required(monkeypatch):
+def test_prepare_create_payload_treats_blank_name_as_required(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_common_fakes(monkeypatch)
 
     ok, message = chat_api._prepare_create_payload(
@@ -124,7 +142,16 @@ def test_prepare_create_payload_treats_blank_name_as_required(monkeypatch):
     )
 
     assert ok is False
-    assert message == "`name` is required."
+    assert message == "`name` is required"
+
+
+@pytest.mark.parametrize(("body", "message"), [({"name": "   "}, "`name` is required"), ({"name": "星" * 86}, "chat name length is 258 which is larger than 255")])
+def test_chat_creation_returns_a_single_validation_response(client: Any, monkeypatch: pytest.MonkeyPatch, body: dict[str, str], message: str) -> None:
+    monkeypatch.setattr(chat_api.DialogService, "save", lambda *_a, **_kw: pytest.fail("invalid chat persisted"))
+    response = client.post("/api/v1/chats", json=body)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["code"] == 102 and result["message"] == message
 
 
 def test_prepare_create_payload_allows_prompt_parameter_not_in_system(monkeypatch):

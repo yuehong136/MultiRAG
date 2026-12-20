@@ -1,11 +1,12 @@
 package parser
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 )
 
@@ -39,14 +40,14 @@ func parsePDFWithDocling(ctx context.Context, filename string, data []byte, pars
 	}
 	serverURL := strings.TrimSpace(parser.DoclingServerURL)
 	if serverURL == "" {
-		serverURL = strings.TrimSpace(os.Getenv("DOCLING_SERVER_URL"))
+		serverURL = strings.TrimSpace(common.GetEnv(common.EnvDoclingServerURL))
 	}
 	if serverURL == "" {
 		return ParseResult{Err: fmt.Errorf("parser: Docling requires docling_server_url or DOCLING_SERVER_URL")}
 	}
 	apiKey := strings.TrimSpace(parser.DoclingAPIKey)
 	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(parser.DoclingServerURL) == "" {
-		apiKey = strings.TrimSpace(os.Getenv("DOCLING_API_KEY"))
+		apiKey = strings.TrimSpace(common.GetEnv(common.EnvDoclingAPIKey))
 	}
 
 	baseURL := strings.TrimRight(serverURL, "/")

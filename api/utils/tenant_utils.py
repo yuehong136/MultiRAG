@@ -17,6 +17,13 @@ _KEY_TO_MODEL_TYPE = {
 }
 
 
+def chat_model_type(llm_setting: dict[str, Any] | None) -> LLMType:
+    """Accept either a single capability or the model picker capability list."""
+    value = (llm_setting or {}).get("model_type")
+    types = value if isinstance(value, list) else [value]
+    return LLMType.IMAGE2TEXT if any(kind in ("vision", LLMType.IMAGE2TEXT.value) for kind in types) else LLMType.CHAT
+
+
 def ensure_tenant_model_id_for_params(
     db: Session,
     tenant_id: str,
@@ -30,8 +37,8 @@ def ensure_tenant_model_id_for_params(
             continue
         if param_dict[key]:
             llm_setting = param_dict.get("llm_setting")
-            if key == "llm_id" and isinstance(llm_setting, dict) and llm_setting.get("model_type") == LLMType.IMAGE2TEXT.value:
-                model_type = LLMType.IMAGE2TEXT
+            if key == "llm_id" and isinstance(llm_setting, dict):
+                model_type = chat_model_type(llm_setting)
             tenant_model = TenantLLMService.get_api_key(db, tenant_id, param_dict[key], model_type)
             if strict and not tenant_model:
                 raise ArgumentException(f"Tenant model {param_dict[key]} of type {model_type.value} not found.")

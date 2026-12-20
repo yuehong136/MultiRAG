@@ -1,9 +1,10 @@
 package parser
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -19,18 +20,18 @@ func parsePDFWithMinerU(ctx context.Context, filename string, data []byte, parse
 	}
 	apiServer := strings.TrimSpace(parser.MinerUAPIServer)
 	if apiServer == "" {
-		apiServer = strings.TrimSpace(os.Getenv("MINERU_APISERVER"))
+		apiServer = strings.TrimSpace(common.GetEnv(common.EnvMineruAPIServer))
 	}
 	if apiServer == "" {
 		return ParseResult{Err: fmt.Errorf("parser: MinerU requires mineru_apiserver or MINERU_APISERVER")}
 	}
 	apiKey := parser.MinerUAPIKey
 	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(parser.MinerUAPIServer) == "" {
-		apiKey = strings.TrimSpace(os.Getenv("MINERU_API_KEY"))
+		apiKey = strings.TrimSpace(common.GetEnv(common.EnvMineruAPIKey))
 	}
 	backend := strings.TrimSpace(parser.MinerUBackend)
 	if backend == "" {
-		backend = strings.TrimSpace(os.Getenv("MINERU_BACKEND"))
+		backend = strings.TrimSpace(common.GetEnv(common.EnvMineruBackend))
 	}
 	if backend == "" {
 		backend = "pipeline"
@@ -102,10 +103,7 @@ func parseMinerUMarkdownResult(filename, markdown, outputFormat string, pageCoun
 	fileMeta := pdfFileMeta(filename, pageCount)
 	switch strings.ToLower(strings.TrimSpace(outputFormat)) {
 	case "", "json":
-		mp, err := NewMarkdownParser(GoMarkdown)
-		if err != nil {
-			return ParseResult{Err: err}
-		}
+		mp := NewMarkdownParser()
 		res := mp.ParseWithResult(filename, []byte(markdown))
 		if res.Err != nil {
 			return res

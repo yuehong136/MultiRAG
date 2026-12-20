@@ -48,7 +48,10 @@ def test_rest_create_dataset_request_rejects_invalid_mixed_parser_and_pipeline()
         CreateDatasetRequest(name="ds", chunk_method="naive", parse_type=2, pipeline_id=PIPELINE_ID)
 
 
-def test_create_dataset_service_drops_parse_type_before_save(monkeypatch):
+def test_create_dataset_service_drops_parse_type_before_save(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.support.document_parser_update import definition
+
+    monkeypatch.setattr(Session, "scalar", lambda *args: SimpleNamespace(dsl=definition()))
     saved = {}
 
     monkeypatch.setattr(dataset_service.KnowledgebaseService, "get_or_none", lambda db, **kwargs: None)

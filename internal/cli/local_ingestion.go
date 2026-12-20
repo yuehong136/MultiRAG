@@ -92,18 +92,17 @@ func (c *MultiRAGClient) APIParseLocalFileCommand(cmd *Command) (ResponseIf, err
 	if !ok || filename == "" {
 		return nil, fmt.Errorf("filename not provided")
 	}
-	config := map[string]string{"lib_type": parser.DefaultOfficeBackend}
+	var config map[string]string
 	if path, ok := cmd.Params["config"].(string); ok {
 		data, err := readLocalInput(path, 1<<20)
 		if err != nil {
 			return nil, err
 		}
-		config = nil
-		if err := json.Unmarshal(data, &config); err != nil || config == nil {
-			return nil, fmt.Errorf("parser config must be a JSON string map")
+		if err := json.Unmarshal(data, &config); err != nil || config == nil || len(config) != 0 {
+			return nil, fmt.Errorf("local parsing uses the build-selected backend, expected an empty config object")
 		}
 	}
-	fileParser, err := parser.GetParser(utility.GetFileType(filename), config)
+	fileParser, err := parser.GetParser(utility.GetFileType(filename))
 	if err != nil {
 		return nil, err
 	}

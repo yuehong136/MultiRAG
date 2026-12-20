@@ -105,20 +105,20 @@ func (h *Handler) Login(c *gin.Context) {
 	// This allows default admin account to login admin system
 	user, code, err := h.userService.LoginAdmin(&req)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
 	// Check if user is superuser (admin)
 	if user.IsSuperuser == nil || !*user.IsSuperuser {
-		common.ErrorWithCode(c, int(common.CodeForbidden), "Only superuser can login admin system")
+		common.ErrorWithCode(c, common.CodeForbidden, "Only superuser can login admin system")
 		return
 	}
 
 	secretKey := server.GetSecretKey()
 	authToken, err := utility.SignUserJWT(user.ID, secretKey, user.AccessToken)
 	if err != nil {
-		common.ErrorWithCode(c, int(common.CodeServerError), fmt.Sprintf("Failed to generate auth token: %s", err.Error()))
+		common.ErrorWithCode(c, common.CodeServerError, fmt.Sprintf("Failed to generate auth token: %s", err.Error()))
 		return
 	}
 
@@ -873,7 +873,7 @@ func (h *Handler) Reports(c *gin.Context) {
 		return
 	}
 
-	common.ErrorWithCode(c, int(errCode), message)
+	common.ErrorWithCode(c, errCode, message)
 }
 
 // decodeIngestionRequest accepts exactly one JSON object. An absent body is

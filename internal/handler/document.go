@@ -116,7 +116,7 @@ func documentMetadataReadError(c *gin.Context, err error) {
 func (h *DocumentHandler) CreateDocument(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -152,7 +152,7 @@ func (h *DocumentHandler) CreateDocument(c *gin.Context) {
 func (h *DocumentHandler) GetDocumentByID(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -190,7 +190,7 @@ func (h *DocumentHandler) GetDocumentByID(c *gin.Context) {
 func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -357,7 +357,7 @@ func (h *DocumentHandler) ListDocumentsByKB(c *gin.Context) {
 func (h *DocumentHandler) MetadataSummary(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 	if user == nil || user.ID == "" {
@@ -411,7 +411,7 @@ type SetMetaRequest struct {
 func (h *DocumentHandler) SetMeta(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -597,7 +597,7 @@ func (h *DocumentHandler) MetadataSummaryByDataset(c *gin.Context) {
 func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -641,7 +641,7 @@ func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 
 	data, code, err := h.documentService.UpdateDatasetDocument(c.Request.Context(), user.ID, datasetID, documentID, &req, present)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -695,7 +695,7 @@ func (h *DocumentHandler) BatchUpdateDocumentStatus(c *gin.Context) {
 func (h *DocumentHandler) UploadInfo(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -727,7 +727,7 @@ func (h *DocumentHandler) UploadInfo(c *gin.Context) {
 	if rawURL != "" {
 		data, code, err := h.documentService.UploadDocumentInfoByURL(c.Request.Context(), user.ID, rawURL)
 		if err != nil {
-			common.ErrorWithCode(c, int(code), err.Error())
+			common.ErrorWithCode(c, code, err.Error())
 			return
 		}
 		common.SuccessWithData(c, data, "success")
@@ -736,7 +736,7 @@ func (h *DocumentHandler) UploadInfo(c *gin.Context) {
 
 	data, code, err := h.documentService.UploadDocumentInfos(c.Request.Context(), user.ID, fileHeaders)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -766,7 +766,7 @@ func (h *DocumentHandler) UpdateDocumentMetadatas(c *gin.Context) {
 func (h *DocumentHandler) handleBatchUpdateDocumentMetadatas(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -782,7 +782,7 @@ func (h *DocumentHandler) handleBatchUpdateDocumentMetadatas(c *gin.Context) {
 	}
 	resp, code, err := h.documentService.BatchUpdateDocumentMetadatas(c.Request.Context(), user.ID, datasetID, req.Selector, req.Updates, req.Deletes)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -801,7 +801,7 @@ func (h *DocumentHandler) handleBatchUpdateDocumentMetadatas(c *gin.Context) {
 func (h *DocumentHandler) Ingest(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -813,12 +813,12 @@ func (h *DocumentHandler) Ingest(c *gin.Context) {
 
 	var req service.IngestDocumentRequest
 	if err := bindObjectJSON(c, &req); err != nil {
-		common.ErrorWithCode(c, int(common.CodeBadRequest), err.Error())
+		common.ErrorWithCode(c, common.CodeBadRequest, err.Error())
 		return
 	}
 
 	if code, err := h.documentService.Ingest(c.Request.Context(), userID, &req); err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -905,7 +905,7 @@ func (h *DocumentHandler) RemoveIngestionTasks(c *gin.Context) {
 func (h *DocumentHandler) UploadDocuments(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 	tenantID := user.ID
@@ -1015,7 +1015,7 @@ func (h *DocumentHandler) uploadEmptyDocument(c *gin.Context, kb *entity.Knowled
 	}
 	data, code, err := h.documentService.UploadEmptyDocument(c.Request.Context(), kb, tenantID, name)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessNoMessage(c, mapDocKeysWithRunStatus(data))
@@ -1042,7 +1042,7 @@ func (h *DocumentHandler) uploadWebDocument(c *gin.Context, kb *entity.Knowledge
 	}
 	data, code, err := h.documentService.UploadWebDocument(c.Request.Context(), kb, tenantID, name, rawURL)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessNoMessage(c, mapDocKeysWithRunStatus(data))

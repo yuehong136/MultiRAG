@@ -55,7 +55,7 @@ func NewChatSessionHandler(chatSessionService *service.ChatSessionService, userS
 func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 	userID := user.ID
@@ -205,7 +205,7 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 func (h *ChatSessionHandler) GetSession(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -214,7 +214,7 @@ func (h *ChatSessionHandler) GetSession(c *gin.Context) {
 
 	result, code, err := h.chatSessionService.GetSession(c.Request.Context(), userID, chatID, sessionID)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessWithData(c, result, "success")
@@ -223,7 +223,7 @@ func (h *ChatSessionHandler) GetSession(c *gin.Context) {
 func (h *ChatSessionHandler) UpdateSession(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -246,7 +246,7 @@ func (h *ChatSessionHandler) UpdateSession(c *gin.Context) {
 
 	result, code, err := h.chatSessionService.UpdateSession(c.Request.Context(), userID, chatID, sessionID, req)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessWithData(c, result, "success")
@@ -255,7 +255,7 @@ func (h *ChatSessionHandler) UpdateSession(c *gin.Context) {
 func (h *ChatSessionHandler) CreateSession(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -289,7 +289,7 @@ func (h *ChatSessionHandler) CreateSession(c *gin.Context) {
 			common.ResponseWithCodeData(c, code, nil, "Session operation failed.")
 			return
 		}
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -299,7 +299,7 @@ func (h *ChatSessionHandler) CreateSession(c *gin.Context) {
 func (h *ChatSessionHandler) DeleteSessions(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -333,7 +333,7 @@ func (h *ChatSessionHandler) DeleteSessions(c *gin.Context) {
 			common.ResponseWithCodeData(c, code, nil, "Session operation failed.")
 			return
 		}
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -343,7 +343,7 @@ func (h *ChatSessionHandler) DeleteSessions(c *gin.Context) {
 func (h *ChatSessionHandler) DeleteSessionMessage(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 	userID := user.ID
@@ -355,7 +355,7 @@ func (h *ChatSessionHandler) DeleteSessionMessage(c *gin.Context) {
 			common.ResponseWithCodeData(c, code, false, err.Error())
 			return
 		}
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessWithData(c, result, "success")
@@ -364,7 +364,7 @@ func (h *ChatSessionHandler) DeleteSessionMessage(c *gin.Context) {
 func (h *ChatSessionHandler) UpdateMessageFeedback(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -391,7 +391,7 @@ func (h *ChatSessionHandler) UpdateMessageFeedback(c *gin.Context) {
 			common.ResponseWithCodeData(c, code, false, err.Error())
 			return
 		}
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessWithData(c, result, "success")

@@ -21,6 +21,7 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/service"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -183,5 +184,37 @@ func TestLoadTaskContext_DocNotFound(t *testing.T) {
 	_, err := LoadTaskContext("task-1")
 	if err == nil {
 		t.Fatal("expected error when document not found")
+	}
+}
+
+func TestResolvePipelineID(t *testing.T) {
+	kb := &entity.Knowledgebase{PipelineID: ptr("  inherited  ")}
+	for _, tc := range []struct {
+		value *string
+		want  string
+	}{{nil, "inherited"}, {ptr("   "), ""}, {ptr(""), ""}, {ptr(" doc "), "doc"}} {
+		doc := &entity.Document{ParserID: "naive", PipelineID: tc.value}
+		if got := service.ResolveIngestionPipelineID(doc, kb); got != tc.want {
+			t.Fatalf("got=%q want=%q", got, tc.want)
+		}
+	}
+	if got := service.ResolveIngestionPipelineID(nil, nil); got != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestTaskHandlerRequiresPipeline(t *testing.T) {
+	if err := NewTaskHandler(nil).Handle(); err == nil {
+		t.Fatal("nil context accepted")
+	}
+	c := makeTaskHandlerTestContext("dataflow")
+	c.PipelineID = " "
+	if err := newNoopTaskHandler(c).Handle(); err == nil {
+		t.Fatal("unconfigured pipeline accepted")
+	}
+	c.PipelineID = "canvas"
+	c.TaskType = ""
+	if err := newNoopTaskHandler(c).Handle(); err != nil {
+		t.Fatal(err)
 	}
 }

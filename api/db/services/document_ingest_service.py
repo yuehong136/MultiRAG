@@ -2,7 +2,6 @@
 
 import asyncio
 import copy
-import hashlib
 import json
 import logging
 from collections import Counter
@@ -19,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import Document, Knowledgebase, Task, UserCanvas, UserTenant, db_connection
 from api.db.services.compilation_service import detach_compilation, restore_compilation
-from api.db.services.compilation_template_group_service import compilation_group_ids
+from api.db.services.compilation_template_group_service import GROUP_FIELD, compilation_group_ids, resolve_templates
 from api.db.services.document_image_lock import image_reference_key, image_write_locks, retire_task_image_reservations
 from api.db.services.document_ingest_recovery import RecoveryOwner, StoredRecovery, recovery_owner_active
 from api.db.services.document_status_service import finish_status_write
@@ -27,6 +26,7 @@ from api.db.services.document_task_service import accounted_tokens, base_task_di
 from api.db.services.document_update_effects import apply_update_sql, apply_update_store, restore_update_effects, sql_row_version
 from api.db.services.file2document_service import File2DocumentService
 from api.db.services.task_service import _task_queue_payload, prepare_parse_tasks, reuse_prev_task_chunks
+from api.utils.document_parser_mode import document_pipeline_digest, resolve_pipeline_id
 from api.utils.document_update_contract import DocumentUpdateError
 from common import settings
 from common.constants import MAXIMUM_TASK_PAGE_NUMBER, RetCode
@@ -308,11 +308,11 @@ def _cancel_flags(tasks: list[Task], flags: list[tuple[str, str, bytes | str | N
 def _plan(db: Session, doc: Document, kb: Knowledgebase, old_tasks: list[Task]) -> tuple[list[dict[str, Any]], list[str]]:
     # Analyzer tasks store JSON in chunk_ids, not document chunk identifiers.
     old_tasks = [task for task in old_tasks if (task.task_type or "") in {"", "dataflow", "dataflow_rerun"}]
-    if doc.pipeline_id:
-        pipeline = db.scalar(select(UserCanvas).where(UserCanvas.id == doc.pipeline_id, UserCanvas.user_id == kb.tenant_id))
+    if pipeline_id := resolve_pipeline_id(doc.pipeline_id, kb.pipeline_id):
+        pipeline = db.scalar(select(UserCanvas).where(UserCanvas.id == pipeline_id, UserCanvas.user_id == kb.tenant_id, UserCanvas.canvas_category == "dataflow_canvas").with_for_update(read=True))
         if pipeline is None:
             raise IngestError("Document pipeline is unavailable.")
-        digest = hashlib.sha256(json.dumps([pipeline.dsl, doc.parser_config, doc.name], sort_keys=True, default=str).encode()).hexdigest()
+        digest = document_pipeline_digest(pipeline_id, pipeline.dsl, doc.parser_config, doc.name)
         tasks = [{"digest": digest, "id": uuid4().hex, "doc_id": doc.id, "from_page": 0, "to_page": MAXIMUM_TASK_PAGE_NUMBER, "task_type": "dataflow", "priority": 0, "begin_at": datetime.now()}]
         previous = _rows(Task, old_tasks)
         reuse_prev_task_chunks(tasks[0], previous, {})
@@ -481,6 +481,9 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                         "built_in_metadata": copy.deepcopy(kb.parser_config.get("built_in_metadata", [])),
                     }
                 )
+                if GROUP_FIELD in kb.parser_config or compilation_group_ids(kb.parser_config):
+                    config[GROUP_FIELD] = compilation_group_ids(kb.parser_config)
+                    resolve_templates(db, kb.tenant_id, config, lock=True)
                 doc.parser_config = config
                 values["parser_config"] = config
                 db.flush()
@@ -495,6 +498,7 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                     raise IngestError("Document history is unavailable; restore the index before retrying.")
             obsolete: list[str] = []
             if run == "1":
+                planned_flow = resolve_pipeline_id(doc.pipeline_id, kb.pipeline_id)
                 owned_tasks, obsolete = _plan(db, doc, kb, [] if clear else old_tasks)
                 if doc.run == "1" and doc.parser_config == original_doc["parser_config"] and (not clear or (not snapshot and not doc.chunk_num and not doc.token_num)):
                     existing = _existing_submission(old_tasks, owned_tasks)
@@ -615,6 +619,7 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                 if (
                     current is None
                     or kb is None
+                    or resolve_pipeline_id(current.pipeline_id, kb.pipeline_id) != planned_flow
                     or not _same_document(_rows(Document, [current])[0], applied_doc)
                     or _rows(Task, current_tasks) != applied_tasks
                     or any(REDIS_CONN.REDIS.get(task.id + "-cancel") for task in current_tasks if (task.progress or 0) < 1)
@@ -625,8 +630,8 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                         continue
                     payload = _task_queue_payload(task)
                     payload.update(kb_id=kb.id, tenant_id=kb.tenant_id)
-                    if doc.pipeline_id:
-                        payload.update(kb_id=kb.id, tenant_id=kb.tenant_id, dataflow_id=doc.pipeline_id, file=None)
+                    if planned_flow:
+                        payload.update(dataflow_id=planned_flow, file=None)
                     try:
                         submitted = submit_task(settings.get_svr_queue_name(0), payload)
                     except EnqueueUncertain:

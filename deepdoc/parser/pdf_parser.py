@@ -18,7 +18,6 @@ import asyncio
 import logging
 import math
 import os
-import random
 import re
 import sys
 import threading
@@ -43,7 +42,6 @@ from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER
 from common.deepdoc_config import get_deepdoc_config
 from common.file_utils import get_project_base_directory
-from common.misc_utils import thread_pool_exec
 from core.nlp import rag_tokenizer
 from core.prompts.generator import vision_llm_describe_prompt
 from deepdoc.parser.utils import extract_pdf_outlines
@@ -737,13 +735,21 @@ class RAGFlowPdfParser:
 
             logging.info(f"Added {added} OCR results from rotated table {table_index}")
 
-    def __ocr(self, pagenum, img, chars, ZM=3, device_id: int | None = None):
+    def __ocr(self, pagenum: int, img: Image.Image | np.ndarray, chars: list[dict[str, Any]], ZM: int | float = 3, device_id: int | None = None) -> None:
+        boxes, unused = self._recognize_page(pagenum, img, chars, ZM, device_id)
+        self._append_page(boxes, unused)
+
+    def _append_page(self, boxes: list[dict[str, Any]], unused: list[dict[str, Any]]) -> None:
+        self._refresh_page_metrics(len(self.boxes), boxes)
+        self.lefted_chars.extend(unused)
+        self.boxes.append(boxes)
+
+    def _recognize_page(self, pagenum: int, img: Image.Image | np.ndarray, chars: list[dict[str, Any]], ZM: int | float, device_id: int | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        unused: list[dict[str, Any]] = []
         bxs = self.ocr.detect(np.array(img), device_id)
 
         if not bxs:
-            self._refresh_page_metrics(pagenum - 1, [])
-            self.boxes.append([])
-            return
+            return [], unused
         bxs = [(line[0], line[1][0]) for line in bxs]
         normalized_boxes = []
         for b, t in bxs:
@@ -772,12 +778,12 @@ class RAGFlowPdfParser:
         for c in chars:
             ii = Recognizer.find_overlapped(c, bxs)
             if ii is None:
-                self.lefted_chars.append(c)
+                unused.append(c)
                 continue
             ch = c["bottom"] - c["top"]
             bh = bxs[ii]["bottom"] - bxs[ii]["top"]
             if abs(ch - bh) / max(ch, bh) >= 0.7 and c["text"] != " ":
-                self.lefted_chars.append(c)
+                unused.append(c)
                 continue
             bxs[ii]["chars"].append(c)
 
@@ -851,8 +857,7 @@ class RAGFlowPdfParser:
         for b in bxs:
             b.pop("quad", None)
         bxs = [b for b in bxs if b["text"]]
-        self._refresh_page_metrics(pagenum - 1, bxs)
-        self.boxes.append(bxs)
+        return bxs, unused
 
     def _layouts_rec(self, ZM, drop=True):
         assert len(self.page_images) == len(self.boxes)
@@ -1602,7 +1607,8 @@ class RAGFlowPdfParser:
             with sys.modules[LOCK_KEY_pdfplumber]:
                 with pdfplumber.open(fnm) if isinstance(fnm, str) else pdfplumber.open(BytesIO(fnm)) as pdf:
                     self.pdf = pdf
-                    self.page_images = [p.to_image(resolution=72 * zoomin, antialias=True).annotated for i, p in enumerate(self.pdf.pages[page_from:page_to])]
+                    for page in self.pdf.pages[page_from:page_to]:
+                        self.page_images.append(page.to_image(resolution=72 * zoomin, antialias=True).annotated)
 
                     try:
                         self.page_chars = [[c for c in page.dedupe_chars().chars if self._has_color(c)] for page in self.pdf.pages[page_from:page_to]]
@@ -1637,21 +1643,23 @@ class RAGFlowPdfParser:
 
                     self.total_page = len(self.pdf.pages)
 
-        except Exception as e:
-            logging.exception(f"RAGFlowPdfParser __images__, exception: {e}")
+        except Exception:
+            self._release_loaded_window()
+            raise
         logging.info(f"__images__ dedupe_chars cost {timer() - start}s")
 
         logging.debug("Images converted.")
-        self.is_english = [
-            re.search(r"[ a-zA-Z0-9,/¸;:'\[\]\(\)!@#$%^&*\"?<>._-]{30,}", "".join(random.choices([c["text"] for c in self.page_chars[i]], k=min(100, len(self.page_chars[i])))))
-            for i in range(len(self.page_chars))
-        ]
+        self.is_english = [re.search(r"[ a-zA-Z0-9,/¸;:'\[\]\(\)!@#$%^&*\"?<>._-]{30,}", "".join(c["text"] for c in self.page_chars[i][:100])) for i in range(len(self.page_chars))]
         if sum([1 if e else 0 for e in self.is_english]) > len(self.page_images) / 2:
             self.is_english = True
         else:
             self.is_english = False
 
-        async def __img_ocr(i, id, img, chars, limiter):
+        def prepare(i: int) -> list[dict[str, Any]]:
+            chars = self.page_chars[i] if not self.is_english else []
+            self.mean_height.append(np.median([c["height"] for c in chars]) if chars else 0)
+            self.mean_width.append(np.median([c["width"] for c in chars]) if chars else 8)
+            self.page_cum_height.append(self.page_images[i].size[1] / zoomin)
             j = 0
             while j + 1 < len(chars):
                 if (
@@ -1663,66 +1671,56 @@ class RAGFlowPdfParser:
                     chars[j]["text"] += " "
                 j += 1
 
-            if limiter:
-                async with limiter:
-                    await thread_pool_exec(self.__ocr, i + 1, img, chars, zoomin, id)
-            else:
-                self.__ocr(i + 1, img, chars, zoomin, id)
-
-            if callback and i % 6 == 5:
-                callback((i + 1) * 0.6 / len(self.page_images))
-
-        async def __img_ocr_launcher():
-            def __ocr_preprocess():
-                chars = self.page_chars[i] if not self.is_english else []
-                self.mean_height.append(np.median(sorted([c["height"] for c in chars])) if chars else 0)
-                self.mean_width.append(np.median(sorted([c["width"] for c in chars])) if chars else 8)
-                self.page_cum_height.append(img.size[1] / zoomin)
-                return chars
-
-            if self.parallel_limiter:
-                tasks = []
-
-                for i, img in enumerate(self.page_images):
-                    chars = __ocr_preprocess()
-
-                    semaphore = self.parallel_limiter[i % settings.PARALLEL_DEVICES]
-
-                    async def wrapper(i=i, img=img, chars=chars, semaphore=semaphore):
-                        await __img_ocr(
-                            i,
-                            i % settings.PARALLEL_DEVICES,
-                            img,
-                            chars,
-                            semaphore,
-                        )
-
-                    tasks.append(asyncio.create_task(wrapper()))
-                    await asyncio.sleep(0)
-
-                try:
-                    await asyncio.gather(*tasks, return_exceptions=False)
-                except Exception as e:
-                    logging.error(f"Error in OCR: {e}")
-                    for t in tasks:
-                        t.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                    raise
-
-            else:
-                for i, img in enumerate(self.page_images):
-                    chars = __ocr_preprocess()
-                    await __img_ocr(i, 0, img, chars, None)
+            return chars
 
         start = timer()
+        pages = len(self.page_images)
+        completed = 0
 
-        asyncio.run(__img_ocr_launcher())
+        def report() -> None:
+            nonlocal completed
+            completed += 1
+            if callback and completed % 6 == 0:
+                callback(completed * 0.6 / pages)
+
+        async def parallel_ocr(devices: int) -> None:
+            inputs = [prepare(i) for i in range(pages)]
+            results: dict[int, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+
+            async def worker(device: int) -> None:
+                for i in range(device, pages, devices):
+                    pending = asyncio.create_task(asyncio.to_thread(self._recognize_page, i + 1, self.page_images[i], inputs[i], zoomin, device))
+                    try:
+                        results[i] = await asyncio.shield(pending)
+                    except asyncio.CancelledError:
+                        await pending
+                        raise
+                    report()
+
+            # Drain the current page on cancellation before releasing images.
+            # The caller can be running in a reused event loop.
+            async with asyncio.TaskGroup() as group:
+                for device in range(min(pages, devices)):
+                    group.create_task(worker(device))
+            for i in range(pages):
+                self._append_page(*results[i])
+
+        try:
+            if self.parallel_limiter:
+                asyncio.run(parallel_ocr(len(self.parallel_limiter)))
+            else:
+                for i, img in enumerate(self.page_images):
+                    self.__ocr(i + 1, img, prepare(i), zoomin, 0)
+                    report()
+        except BaseException:
+            self._release_loaded_window()
+            raise
 
         logging.info(f"__images__ {len(self.page_images)} pages cost {timer() - start}s")
 
         if not self.is_english and not any(c for c in self.page_chars) and self.boxes:
             bxes = [b for bxs in self.boxes for b in bxs]
-            self.is_english = re.search(r"[ \na-zA-Z0-9,/¸;:'\[\]\(\)!@#$%^&*\"?<>._-]{30,}", "".join([b["text"] for b in random.choices(bxes, k=min(30, len(bxes)))]))
+            self.is_english = re.search(r"[ \na-zA-Z0-9,/¸;:'\[\]\(\)!@#$%^&*\"?<>._-]{30,}", "".join([b["text"] for b in bxes[:30]]))
 
         logging.debug(f"Is it English: {self.is_english}")
 

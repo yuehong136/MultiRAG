@@ -104,3 +104,13 @@ def test_explicit_unset_and_frozen_result() -> None:
 def test_current_parser_never_silently_becomes_none(builtin: Any) -> None:
     with pytest.raises(ValueError):
         resolve_parser_mode(builtin, A, pipeline_id=B)
+
+
+def test_pipeline_resolution_distinguishes_builtin_override_and_inheritance() -> None:
+    from api.utils.document_parser_mode import resolve_pipeline_id
+
+    assert resolve_pipeline_id("  doc ", "kb") == "doc"
+    assert resolve_pipeline_id(None, " kb  ") == "kb"
+    assert resolve_pipeline_id("   ", "kb") == "kb"
+    assert resolve_pipeline_id("", "kb") == ""
+    assert resolve_pipeline_id(None, None) == ""

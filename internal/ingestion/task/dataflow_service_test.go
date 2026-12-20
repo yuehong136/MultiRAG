@@ -496,7 +496,7 @@ func TestIncrementChunkNum_ProcessDuration(t *testing.T) {
 
 func TestRunDataflow_NilOutput(t *testing.T) {
 	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0)
-	err := svc.RunDataflow(context.Background(), nil)
+	err := svc.processOutput(context.Background(), nil)
 	if err == nil {
 		t.Error("nil output is not a successful parse")
 	}
@@ -506,7 +506,7 @@ func TestRunDataflow_EmptyOutput(t *testing.T) {
 	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithLogCreateFunc(
 		func(log *entity.PipelineOperationLog) error { return nil },
 	)
-	err := svc.RunDataflow(context.Background(), map[string]any{})
+	err := svc.processOutput(context.Background(), map[string]any{})
 	if err == nil {
 		t.Error("missing output is not a successful parse")
 	}
@@ -516,7 +516,7 @@ func TestRunDataflow_NormalizedEmpty(t *testing.T) {
 	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithLogCreateFunc(
 		func(log *entity.PipelineOperationLog) error { return nil },
 	)
-	err := svc.RunDataflow(context.Background(), map[string]any{"markdown": ""})
+	err := svc.processOutput(context.Background(), map[string]any{"markdown": ""})
 	if err != nil {
 		t.Errorf("expected nil error for empty normalized output, got %v", err)
 	}
@@ -547,7 +547,7 @@ func TestRunDataflow_FullFlow(t *testing.T) {
 			{"text": "world"},
 		},
 	}
-	err := svc.RunDataflow(context.Background(), output)
+	err := svc.processOutput(context.Background(), output)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -578,7 +578,7 @@ func TestRunDataflow_AlreadyHasVectors(t *testing.T) {
 			{"text": "hello", "q_2_vec": []float64{0.1, 0.2}},
 		},
 	}
-	err := svc.RunDataflow(context.Background(), output)
+	err := svc.processOutput(context.Background(), output)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -589,7 +589,7 @@ func TestRunDataflow_ContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := svc.RunDataflow(ctx, map[string]any{
+	err := svc.processOutput(ctx, map[string]any{
 		"chunks": []map[string]any{{"text": "hello"}},
 	})
 	if err == nil {
@@ -676,7 +676,7 @@ func TestDataflowService_Run_MainFlowWithStubs(t *testing.T) {
 			return nil
 		})
 
-	err := svc.Run(context.Background())
+	err := svc.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

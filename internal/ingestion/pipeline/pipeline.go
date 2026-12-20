@@ -19,31 +19,72 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
+	"sync"
 	"time"
 
 	"multirag/internal/agent/canvas"
 	_ "multirag/internal/agent/component"
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
+	"multirag/internal/dao"
+	redis2 "multirag/internal/engine/redis"
+	"multirag/internal/entity"
+
+	"github.com/cloudwego/eino/compose"
 )
 
 // Pipeline is a compiled ingestion canvas plus task-scoped metadata.
 type Pipeline struct {
-	taskID  string
-	factory runtime.ComponentFactory
-	canvas  *canvas.Canvas
+	taskID        string
+	documentID    string
+	canvas        *canvas.Canvas
+	store         canvas.CheckPointStore // optional injected; nil -> resolve at Run
+	tracker       *canvas.RunTracker     // optional injected; nil -> resolve at Run
+	requireResume bool
+	factory       runtime.ComponentFactory // optional instance-scoped component factory
 }
 
-// WithComponentFactory selects the constructor for this pipeline only.
-func (p *Pipeline) WithComponentFactory(factory runtime.ComponentFactory) *Pipeline {
-	p.factory = factory
-	return p
+// ErrResumeUnavailable signals a missing checkpoint store in strict mode.
+var ErrResumeUnavailable = errors.New("resume unavailable: no checkpoint store (Redis down or not configured)")
+
+// PipelineOption mutates a Pipeline before Run. Used to inject test doubles
+// (in-memory store / miniredis tracker) or dedicated Redis pools.
+type PipelineOption func(*Pipeline)
+
+// WithCheckPointStore injects a checkpoint store. When unset, Run resolves
+// one from the global Redis client (and degrades to a non-resumable run when
+// Redis is unavailable).
+func WithCheckPointStore(s canvas.CheckPointStore) PipelineOption {
+	return func(p *Pipeline) { p.store = s }
+}
+
+// WithRunTracker injects a RunTracker for interrupt-id persistence / crash
+// recovery. When unset, Run resolves one from the global Redis client.
+func WithRunTracker(t *canvas.RunTracker) PipelineOption {
+	return func(p *Pipeline) { p.tracker = t }
+}
+
+// WithRequireResume disables the checkpoint-free fallback.
+func WithRequireResume() PipelineOption {
+	return func(p *Pipeline) { p.requireResume = true }
+}
+
+// WithDocumentID binds the pipeline's owning document so progress can be
+// mirrored back into the document table (document.progress / run /
+// progress_msg) — the canonical store the document-list endpoint serves.
+// Pass the empty string to disable the mirror (e.g. headless/test runs where
+// the document row is not materialized).
+func WithDocumentID(docID string) PipelineOption {
+	return func(p *Pipeline) { p.documentID = docID }
 }
 
 // NewPipelineFromDSL compiles the canonical ingestion canvas DSL.
 // It accepts either the inner canvas DSL or the template wrapper whose
 // top-level `dsl` field carries that canvas.
-func NewPipelineFromDSL(dsl []byte, taskID string) (*Pipeline, error) {
+func NewPipelineFromDSL(dsl []byte, taskID string, opts ...PipelineOption) (*Pipeline, error) {
 	var raw map[string]any
 	if err := json.Unmarshal(dsl, &raw); err != nil {
 		return nil, fmt.Errorf("pipeline: decode DSL: %w", err)
@@ -56,10 +97,25 @@ func NewPipelineFromDSL(dsl []byte, taskID string) (*Pipeline, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: decode canvas DSL: %w", err)
 	}
-	return &Pipeline{
+	p := &Pipeline{
 		taskID: taskID,
 		canvas: cnv,
-	}, nil
+	}
+	for _, o := range opts {
+		o(p)
+	}
+	return p, nil
+}
+
+// WithComponentFactory installs an instance-scoped factory override for this
+// pipeline. It is used during canvas compilation so one pipeline run can
+// construct task-specific component instances without mutating the process-wide
+// runtime default factory.
+func (p *Pipeline) WithComponentFactory(factory runtime.ComponentFactory) *Pipeline {
+	if p != nil {
+		p.factory = factory
+	}
+	return p
 }
 
 func unwrapCanvasDSL(raw map[string]any) (map[string]any, error) {
@@ -106,10 +162,12 @@ func stageTimeout() time.Duration {
 
 var defaultStageTimeout = 60 * time.Second
 
-// Run executes the full ingestion graph described by the canonical DSL.
-// There is no pipeline-layer partial resume entry point: execution always
-// starts from the graph entry and component-level replay decisions belong to
-// the components themselves.
+// defaultCheckpointTTL is the expiry applied to the eino checkpoint payload
+// and the RunTracker hash. A finished run's checkpoint is deleted on success;
+// the TTL only guards against leaks from crashed runs that never clean up.
+var defaultCheckpointTTL = 24 * time.Hour
+
+// Run executes the ingestion graph, resuming an existing checkpoint if present.
 func (p *Pipeline) Run(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	if p == nil {
 		return nil, fmt.Errorf("pipeline: Run on nil pipeline")
@@ -131,26 +189,265 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any) (map[string]a
 			return nil, fmt.Errorf("pipeline: component %q is not an ingestion component", id)
 		}
 	}
-	ctx = canvas.WithComponentFactory(canvas.WithIngestion(ctx), p.factory)
-	compiled, err := canvas.Compile(ctx, p.canvas)
+	ctx = canvas.WithIngestion(ctx)
+	compileCtx := ctx
+	if p.factory != nil {
+		compileCtx = canvas.WithComponentFactory(compileCtx, p.factory)
+	}
+
+	store := p.resolveStore()
+	tracker := p.resolveTracker()
+
+	if p.requireResume && store == nil {
+		return nil, fmt.Errorf("pipeline: Run: %w", ErrResumeUnavailable)
+	}
+	resumable := store != nil
+
+	var compileOpts []canvas.CompileOption
+	if resumable {
+		compileOpts = append(compileOpts,
+			canvas.WithCheckPointStore(store),
+			canvas.WithCheckPointID(p.taskID),
+			canvas.WithInterruptAfterNonTerminalCpn(),
+		)
+	}
+	compiled, err := canvas.Compile(compileCtx, p.canvas, compileOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: Run: compile canvas: %w", err)
+	}
+
+	// Record the component count as the authoritative denominator for
+	// progress percentage. Best-effort: a DB failure (or headless run
+	// with no DB) must not abort the pipeline — progress is observability.
+	if dao.DB != nil && p.documentID != "" {
+		total := len(p.canvas.Components)
+		if err := dao.NewIngestionTaskDAO().UpdateComponentTotal(p.taskID, total); err != nil {
+			common.Error(fmt.Sprintf("pipeline: update component_total for task %s failed: %v", p.taskID, err), err)
+		}
 	}
 
 	runState := canvas.NewCanvasState("", p.taskID)
 	runCtx := canvas.WithState(ctx, runState)
 	runCtx = canvas.WithComponentTimeoutOverride(runCtx, stageTimeout())
+	// Framework-level progress fan-out: the canvas framework
+	// (realComponentBody) pulls this callback from ctx via
+	// runtime.ProgressCallbackFromContext and records every component
+	// start/done/fail event as an ingestion_task_log row. The callback
+	// is nil when the DB is not initialized (unit tests, headless
+	// runs), in which case TrackProgress is a no-op — progress is an
+	// observability concern, not a data dependency.
+	runCtx = runtime.WithProgressCallback(runCtx, p.taskLogProgressCallback())
 
 	current := cloneMapOrEmpty(inputs)
+
+	if !resumable {
+		return p.runPlain(runCtx, current, compiled, tracker, runState)
+	}
+
+	// Resumable path: record the run, then loop Invoke until the graph
+	// completes or a non-resumable error surfaces.
+	if tracker != nil {
+		tenantID, _ := inputs["tenant_id"].(string)
+		if err := tracker.Start(ctx, p.taskID, "", tenantID, ""); err != nil {
+			common.Error(fmt.Sprintf("pipeline: RunTracker.Start for task %s failed: %v", p.taskID, err), err)
+		}
+	}
+	return p.runResumable(ctx, runCtx, current, compiled, store, tracker, runState)
+}
+
+// resolveStore returns the injected store, or a Redis-backed one when the
+// global Redis client is available. Returns nil (degraded, non-resumable)
+// when neither is present.
+func (p *Pipeline) resolveStore() canvas.CheckPointStore {
+	if p.store != nil {
+		return p.store
+	}
+	if redis2.Get() != nil {
+		return canvas.NewRedisCheckPointStore(defaultCheckpointTTL)
+	}
+	return nil
+}
+
+// resolveTracker mirrors resolveStore for the RunTracker.
+func (p *Pipeline) resolveTracker() *canvas.RunTracker {
+	if p.tracker != nil {
+		return p.tracker
+	}
+	if redis2.Get() != nil {
+		return canvas.NewRunTracker(defaultCheckpointTTL)
+	}
+	return nil
+}
+
+// runPlain executes a single Invoke with no checkpoint/resume. Used when no
+// checkpoint store is available; progress is still recorded via the sink.
+func (p *Pipeline) runPlain(runCtx context.Context, current map[string]any, compiled *canvas.CompiledCanvas, tracker *canvas.RunTracker, runState *canvas.CanvasState) (map[string]any, error) {
 	out, err := compiled.Workflow.Invoke(runCtx, current)
 	if err != nil {
+		if errors.Is(runCtx.Err(), context.Canceled) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			if tracker != nil {
+				_ = tracker.MarkCancelled(runCtx, p.taskID)
+			}
+			return current, fmt.Errorf("pipeline: run cancelled: %w", runCtx.Err())
+		}
+		if tracker != nil {
+			_ = tracker.MarkFailed(runCtx, p.taskID, "pipeline failed")
+		}
 		return current, fmt.Errorf("pipeline: run canvas workflow: %w", err)
 	}
+	if tracker != nil {
+		_ = tracker.MarkSucceeded(runCtx, p.taskID)
+	}
+	return finalizeResult(current, out, runState), nil
+}
+
+// runResumable checkpoints non-terminal nodes and resumes without user input.
+func (p *Pipeline) runResumable(ctx context.Context, runCtx context.Context, current map[string]any, compiled *canvas.CompiledCanvas, store canvas.CheckPointStore, tracker *canvas.RunTracker, runState *canvas.CanvasState) (map[string]any, error) {
+	cpID := compiled.CheckPointID
+	var localInterruptID string // in-process resume fallback when tracker is nil
+	invokeInput := current
+
+	const maxResumeRounds = 1000
+	for round := 0; round < maxResumeRounds; round++ {
+		// TOP: recover the pending interrupt (crash recovery or in-process).
+		resumeID := ""
+		if tracker != nil {
+			if id, ok, err := tracker.GetInterruptID(ctx, cpID); err != nil && ctx.Err() == nil {
+				return current, fmt.Errorf("read interrupt: %w", err)
+			} else if ok && id != "" {
+				resumeID = id
+			}
+		}
+		if resumeID == "" {
+			resumeID = localInterruptID
+		}
+		invokeCtx := runCtx
+		if resumeID != "" {
+			invokeCtx = compose.ResumeWithData(runCtx, resumeID, nil)
+			invokeInput = nil // resume restores the graph input from checkpoint
+		}
+
+		out, invokeErr := compiled.Workflow.Invoke(invokeCtx, invokeInput, compose.WithCheckPointID(cpID))
+		if invokeErr == nil {
+			p.cleanupCheckpoint(ctx, store, tracker, cpID)
+			if tracker != nil {
+				_ = tracker.MarkSucceeded(ctx, cpID)
+			}
+			return finalizeResult(current, out, runState), nil
+		}
+
+		// Cancellation: wipe the checkpoint and mark cancelled.
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			p.cleanupCheckpoint(cleanupCtx, store, tracker, cpID)
+			if tracker != nil {
+				_ = tracker.MarkCancelled(cleanupCtx, cpID)
+			}
+			return current, fmt.Errorf("pipeline: run cancelled: %w", ctx.Err())
+		}
+
+		if !canvas.IsInterruptError(invokeErr) {
+			if tracker != nil {
+				_ = tracker.MarkFailed(ctx, cpID, "pipeline failed")
+			}
+			return current, fmt.Errorf("pipeline: run canvas workflow: %w", invokeErr)
+		}
+
+		// Paused at a non-terminal node: persist for crash recovery, then
+		// resume on the next loop iteration's TOP.
+		ctxs := canvas.ExtractInterruptContexts(invokeErr)
+		id := canvas.FirstInterruptID(ctxs)
+		if id == "" {
+			return current, errors.New("pipeline: empty interrupt id")
+		}
+		localInterruptID = id
+		if tracker != nil {
+			if err := tracker.AttachInterrupt(ctx, cpID, id); err != nil {
+				common.Error(fmt.Sprintf("pipeline: AttachInterrupt for task %s failed: %v", p.taskID, err), err)
+			}
+		}
+	}
+	return current, fmt.Errorf("pipeline: run exceeded max resume rounds (%d) for task %s", maxResumeRounds, p.taskID)
+}
+
+// cleanupCheckpoint wipes the eino checkpoint payload and the persisted
+// interrupt id.
+func (p *Pipeline) cleanupCheckpoint(ctx context.Context, store canvas.CheckPointStore, tracker *canvas.RunTracker, cpID string) {
+	if store != nil {
+		if err := store.Delete(ctx, cpID); err != nil {
+			common.Error(fmt.Sprintf("pipeline: delete checkpoint %s failed: %v", cpID, err), err)
+		}
+	}
+	if tracker != nil {
+		_ = tracker.ClearInterruptID(ctx, cpID)
+	}
+}
+
+// finalizeResult merges the graph output into the input map and attaches the
+// canvas state snapshot — the shared success payload for both run paths.
+func finalizeResult(current, out map[string]any, runState *canvas.CanvasState) map[string]any {
 	if out == nil {
 		current["state"] = runState.Snapshot()
-		return current, nil
+		return current
 	}
 	merged := mergeInto(current, out)
 	merged["state"] = runState.Snapshot()
-	return merged, nil
+	return merged
+}
+
+// componentIndexMap builds a deterministic cpnID → 0-based-index map for
+// the task's canvas. Map iteration order is non-deterministic in Go, so
+// the cpnIDs are sorted to keep the index stable across runs. The index is
+// ingestion-proprietary and computed here at the sink,
+// never carried on the shared runtime.ProgressEvent.
+func (p *Pipeline) componentIndexMap() map[string]int {
+	ids := make([]string, 0, len(p.canvas.Components))
+	for id := range p.canvas.Components {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	m := make(map[string]int, len(ids))
+	for i, id := range ids {
+		m[id] = i
+	}
+	return m
+}
+
+// taskLogProgressCallback records lifecycle events and mirrors progress to the document.
+func (p *Pipeline) taskLogProgressCallback() runtime.ProgressCallback {
+	if dao.DB == nil || p.documentID == "" {
+		return nil
+	}
+	logDAO := dao.NewIngestionTaskLogDAO()
+	var mu sync.Mutex
+	indexMap := p.componentIndexMap()
+	total := len(p.canvas.Components)
+	return func(ev runtime.ProgressEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		var msg string
+		switch ev.Phase {
+		case runtime.PhaseEnter:
+			msg = ev.Component + " Started"
+		case runtime.PhaseExit:
+			msg = ev.Component + " Done"
+		case runtime.PhaseError:
+			msg = ev.Component + " Error" // Keep provider data out of document responses.
+		}
+		entry := &entity.IngestionTaskLog{
+			TaskID:         p.taskID,
+			Checkpoint:     entity.JSONMap{},
+			ComponentIndex: indexMap[ev.Component],
+			Phase:          int(ev.Phase),
+			Component:      ev.Component,
+			Message:        msg,
+		}
+		if err := logDAO.Create(entry); err != nil {
+			common.Error(fmt.Sprintf("pipeline: write ingestion_task_log for task %s failed: %v", p.taskID, err), err)
+		}
+		if err := logDAO.MirrorProgress(p.taskID, p.documentID, total, msg); err != nil {
+			common.Error(fmt.Sprintf("mirror progress for task %s", p.taskID), err)
+		}
+	}
 }

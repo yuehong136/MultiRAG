@@ -936,27 +936,41 @@ async def completion_openai(
         return {"error": {"message": str(error) or "Agent completion failed.", "type": "server_error", "code": 100}}
 
     if stream:
-        completion_tokens = 0
+        created = int(time.time())
+        response_id = session_id or str(uuid4())
+        pieces: list[str] = []
+        references: dict[str, Any] = {}
         try:
             async with aclosing(responses()) as response_events:
                 async for ans in response_events:
-                    # 检查是否有答案内容
-                    if ans.get("event") not in ["message", "message_end"]:
+                    if ans.get("event") not in ("message", "message_end"):
                         continue
-
-                    content_piece = ""
-                    if ans["event"] == "message":
-                        content_piece = ans["data"]["content"]
-
-                    completion_tokens += len(tiktoken_encoder.encode(content_piece))
-
-                    openai_data = get_data_openai(id=session_id or str(uuid4()), model=agent_id, content=content_piece, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, stream=True)
-
-                    if ans.get("data", {}).get("reference", None):
-                        openai_data["choices"][0]["delta"]["reference"] = ans["data"]["reference"]
-
+                    data = ans["data"]
+                    if ans["event"] == "message_end":
+                        if data.get("reference"):
+                            references.update(data["reference"])
+                        continue
+                    pieces.append(data["content"])
+                    openai_data = get_data_openai(id=response_id, created=created, model=agent_id, content=data["content"], stream=True)
+                    if data.get("reference"):
+                        openai_data["choices"][0]["delta"]["reference"] = data["reference"]
                     yield "data: " + json.dumps(openai_data, ensure_ascii=False) + "\n\n"
 
+            # Only the successfully exhausted stream may publish usage. A workflow
+            # can emit more than one message_end or fail after an interim message.
+            terminal = get_data_openai(
+                id=response_id,
+                created=created,
+                model=agent_id,
+                content="",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=len(tiktoken_encoder.encode("".join(pieces))),
+                finish_reason="stop",
+                stream=True,
+            )
+            if references:
+                terminal["choices"][0]["delta"]["reference"] = references
+            yield "data: " + json.dumps(terminal, ensure_ascii=False) + "\n\n"
             yield "data: [DONE]\n\n"
 
         except Exception as e:

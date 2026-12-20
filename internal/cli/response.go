@@ -534,7 +534,7 @@ func (r *UserQuotaResponse) Type() string   { return "user_quota" }
 
 // Respect the supplied order and keep remaining scalar metrics deterministic.
 // Detail arrays must never appear a second time in the summary.
-func (r *CommonDataResponse) metricTable() []map[string]any {
+func (r *CommonDataResponse) orderedMetricTable() []map[string]any {
 	rows := make([]map[string]any, 0)
 	names := make([]string, 0, len(r.Data))
 	for name, value := range r.Data {
@@ -576,7 +576,7 @@ func (r *CommonDataResponse) printUsage(key, title, empty string, columns []stri
 		r.PrintOut()
 		return
 	}
-	summary := r.metricTable()
+	summary := r.orderedMetricTable()
 	details := r.metricDetails(key, columns)
 	if r.outputFormat == OutputFormatJSON {
 		data := map[string]any{}

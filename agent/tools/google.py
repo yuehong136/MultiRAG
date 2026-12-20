@@ -13,10 +13,10 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import logging
 import os
 import time
 from abc import ABC
+from typing import Any
 
 from serpapi import GoogleSearch
 
@@ -29,7 +29,7 @@ class GoogleParam(ToolParamBase):
     Define the Google component parameters.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.meta: ToolMeta = {
             "name": "google_search",
             "description": """Search the world's information, including webpages, images, videos and more. Google has many special features to help you find exactly what you're looking ...""",
@@ -58,11 +58,10 @@ class GoogleParam(ToolParamBase):
         self.start = 0
         self.num = 6
         self.api_key = ""
-        self.country = "cn"
+        self.country = "us"
         self.language = "en"
 
-    def check(self):
-        self.check_empty(self.api_key, "SerpApi API key")
+    def check(self) -> None:
         self.check_valid_value(
             self.country,
             "Google Country",
@@ -480,50 +479,61 @@ class Google(ToolBase, ABC):
     component_name = "Google"
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 12)))
-    def _invoke(self, **kwargs):
+    def _invoke(self, **kwargs: Any) -> str | None:
         if self.check_if_canceled("Google processing"):
             return
 
-        if not kwargs.get("q"):
-            self.set_output("formalized_content", "")
+        self.set_output("json", [])
+        self.set_output("formalized_content", "")
+        query = str(kwargs.get("q", kwargs.get("query")) or "").strip()
+        if not query:
             return ""
-
-        params = {"api_key": self._param.api_key, "engine": "google", "q": kwargs["q"], "google_domain": "google.com", "gl": self._param.country, "hl": self._param.language}
-        last_e = ""
-        for _ in range(self._param.max_retries + 1):
+        key = kwargs.get("api_key") or self._param.api_key
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("Google search requires a SerpApi API key")
+        offset = kwargs.get("start", self._param.start)
+        limit = kwargs.get("num", kwargs.get("max_results", self._param.num))
+        if type(offset) is not int or offset < 0:
+            raise ValueError("Google start must be a non-negative integer")
+        self._param.check_positive_integer(limit, "Google num")
+        params = {
+            "api_key": key.strip(),
+            "engine": "google",
+            "q": query,
+            "google_domain": "google.com",
+            "gl": kwargs.get("country") or self._param.country,
+            "hl": kwargs.get("language") or self._param.language,
+            "start": offset,
+            "num": limit,
+        }
+        for attempt in range(self._param.max_retries + 1):
             if self.check_if_canceled("Google processing"):
                 return
-
             try:
-                search = GoogleSearch(params).get_dict()
-
+                search = GoogleSearch(dict(params)).get_dict()
                 if self.check_if_canceled("Google processing"):
                     return
-
+                if search.get("error"):
+                    raise RuntimeError("Google rejected the search request")
+                results = search.get("organic_results", [])
                 self._retrieve_chunks(
-                    search["organic_results"],
-                    get_title=lambda r: r["title"],
-                    get_url=lambda r: r["link"],
-                    get_content=lambda r: r.get("about_this_result", {}).get("source", {}).get("description", r["snippet"]),
+                    results,
+                    get_title=lambda r: r.get("title", ""),
+                    get_url=lambda r: r.get("link", ""),
+                    get_content=lambda r: r.get("snippet") or r.get("about_this_result", {}).get("source", {}).get("description", ""),
                 )
-                self.set_output("json", search["organic_results"])
+                self.set_output("json", results)
                 return self.output("formalized_content")
-            except Exception as e:
+            except Exception:
                 if self.check_if_canceled("Google processing"):
                     return
-
-                last_e = e
-                logging.exception(f"Google error: {e}")
-                time.sleep(self._param.delay_after_error)
-
-        if last_e:
-            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
-            raise last_e
-
-        raise AssertionError(self.output())
+                if attempt < self._param.max_retries:
+                    time.sleep(self._param.delay_after_error)
+        # Provider errors can contain the full URL including the API key.
+        raise RuntimeError("Google search failed")
 
     def thoughts(self) -> str:
         return """
 Keywords: {}
 Looking for the most relevant articles.
-        """.format(self.get_input().get("query", "-_-!"))
+        """.format(self.get_input().get("q", "-_-!"))

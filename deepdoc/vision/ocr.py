@@ -19,6 +19,7 @@ import logging
 import math
 import os
 import time
+from typing import Any
 
 import cv2
 import numpy as np
@@ -30,6 +31,7 @@ from common.file_utils import get_project_base_directory
 from common.misc_utils import pip_install_torch
 
 from . import operators
+from .inference_cache import InferenceCache
 from .operators import *
 from .postprocess import build_post_process
 
@@ -491,7 +493,7 @@ class TextDetector:
 
 
 class OCR:
-    def __init__(self, model_dir=None):
+    def __init__(self, model_dir: str | None = None) -> None:
         """
         If you have trouble downloading HuggingFace models, -_^ this might help!!
 
@@ -503,6 +505,7 @@ class OCR:
         ^_-
 
         """
+        self._cache = InferenceCache()
         if not model_dir:
             try:
                 model_dir = os.path.join(get_project_base_directory(), "core/res/deepdoc")
@@ -601,14 +604,15 @@ class OCR:
                     break
         return _boxes
 
-    def detect(self, img, device_id: int | None = None):
+    def detect(self, img: np.ndarray | None, device_id: int | None = None) -> Any:
         if device_id is None:
             device_id = 0
 
         if img is None:
             return None
 
-        dt_boxes, _ = self.text_detector[device_id](img)
+        detector = self.text_detector[device_id]
+        dt_boxes = self._cache.predict(f"detect:{device_id}", [img], lambda: detector(img)[0])
 
         if dt_boxes is None:
             return None
@@ -627,10 +631,11 @@ class OCR:
             return ""
         return text
 
-    def recognize_batch(self, img_list, device_id: int | None = None):
+    def recognize_batch(self, img_list: list[np.ndarray], device_id: int | None = None) -> list[str]:
         if device_id is None:
             device_id = 0
-        rec_res, elapse = self.text_recognizer[device_id](img_list)
+        recognize = self.text_recognizer[device_id]
+        rec_res = self._cache.predict(f"recognize:{device_id}", img_list, lambda: recognize(img_list)[0])
         texts = []
         for i in range(len(rec_res)):
             text, score = rec_res[i]

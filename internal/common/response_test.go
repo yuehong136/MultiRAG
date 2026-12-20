@@ -21,7 +21,7 @@ func TestResponseEnvelopes(t *testing.T) {
 		{"no message", func(c *gin.Context) { SuccessNoMessage(c, []string{}) }, 200, `{"code":0,"message":null,"data":[]}`},
 		{"no data", func(c *gin.Context) { SuccessNoData(c, []string{"ready"}) }, 200, `{"code":0,"message":["ready"],"data":null}`},
 		{"message", func(c *gin.Context) { SuccessWithMessage(c, "updated") }, 200, `{"code":0,"message":"updated","data":null}`},
-		{"business error without data key", func(c *gin.Context) { ErrorWithCode(c, int(CodeDataError), "invalid") }, 200, `{"code":102,"message":"invalid"}`},
+		{"business error without data key", func(c *gin.Context) { ErrorWithCode(c, CodeDataError, "invalid") }, 200, `{"code":102,"message":"invalid"}`},
 		{"partial result", func(c *gin.Context) { ResponseWithCodeData(c, CodeServerError, []string{"saved"}, "failed") }, 200, `{"code":500,"data":["saved"],"message":"failed"}`},
 		{"independent HTTP and business codes", func(c *gin.Context) {
 			ResponseWithHttpCodeData(c, http.StatusBadRequest, CodeArgumentError, nil, "invalid")
