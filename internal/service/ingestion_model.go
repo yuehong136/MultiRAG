@@ -10,33 +10,11 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/tokenizer"
 )
 
 // ResolveIngestionModel enforces the same tenant model bindings as agent runs.
 func ResolveIngestionModel(ctx context.Context, tenantID, modelID string) (model.ToolCallingChatModel, error) {
 	return resolveAgentModel(ctx, tenantID, modelID)
-}
-
-// EmbedIngestionChunks uses the dataset's persisted embedding selection,
-// even when a pipeline input supplies a different model or tenant.
-func EmbedIngestionChunks(ctx context.Context, kb *entity.Knowledgebase, texts []string) ([][]float64, error) {
-	bound, err := IngestionEmbeddingModel(ctx, kb)
-	if err != nil {
-		return nil, err
-	}
-	if bound.MaxTokens > 0 {
-		trimmed := make([]string, len(texts))
-		for i, text := range texts {
-			trimmed[i] = tokenizer.TrimContentToTokenLimit(text, bound.MaxTokens)
-		}
-		texts = trimmed
-	}
-	data, err := bound.Embed(texts)
-	if err != nil {
-		return nil, errors.New("dataset embedding failed")
-	}
-	return models.EmbeddingVectors(data, len(texts))
 }
 
 // IngestionEmbeddingModel binds the dataset model using the same active tenant

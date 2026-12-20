@@ -82,7 +82,7 @@ var _ runtime.Component = (*captureCtxComponent)(nil)
 //
 //  1. Register a factory that returns a captureCtxComponent for
 //     the class "ExeSQL".
-//  2. Call buildNodeBody("cpn", "ExeSQL", nil) — must NOT take
+//  2. Call buildNodeBody(t.Context(),"cpn", "ExeSQL", nil) — must NOT take
 //     the legacyNoOp / placeholder / UserFillUp branch.
 //  3. Invoke the body with a fresh context, capture the
 //     component-observed deadline via the captureCtxComponent.
@@ -112,7 +112,7 @@ func TestBuildNodeBody_PerClassTimeout_ExeSQL_3s(t *testing.T) {
 		}
 	})
 
-	body, err := buildNodeBody("cpn-exe", "ExeSQL", nil)
+	body, err := buildNodeBody(t.Context(), "cpn-exe", "ExeSQL", nil)
 	if err != nil {
 		t.Fatalf("buildNodeBody: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestBuildNodeBody_PerClassTimeout_TavilySearch_12s(t *testing.T) {
 		}
 	})
 
-	body, err := buildNodeBody("cpn-tav", "TavilySearch", nil)
+	body, err := buildNodeBody(t.Context(), "cpn-tav", "TavilySearch", nil)
 	if err != nil {
 		t.Fatalf("buildNodeBody: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestBuildNodeBody_PerClassTimeout_UnknownClass_UniformFallback(t *testing.T
 		}
 	})
 
-	body, err := buildNodeBody("cpn-cust", "CustomComponent", nil)
+	body, err := buildNodeBody(t.Context(), "cpn-cust", "CustomComponent", nil)
 	if err != nil {
 		t.Fatalf("buildNodeBody: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestBuildNodeBody_PerClassTimeout_PerClassEnvOverride(t *testing.T) {
 		}
 	})
 
-	body, err := buildNodeBody("cpn-exe-ovr", "ExeSQL", nil)
+	body, err := buildNodeBody(t.Context(), "cpn-exe-ovr", "ExeSQL", nil)
 	if err != nil {
 		t.Fatalf("buildNodeBody: %v", err)
 	}

@@ -380,7 +380,7 @@ func TestAutoDiscoverUserFillUpIDs_CaseInsensitive(t *testing.T) {
 func TestUserFillUpWaitsForFileDescriptors(t *testing.T) {
 	for _, inputs := range []any{map[string]any{"upload": map[string]any{"type": "file"}}, []any{map[string]any{"name": "upload", "type": "file[]"}}} {
 		params := map[string]any{"inputs": inputs}
-		body, err := buildNodeBody("wait", "UserFillUp", params)
+		body, err := buildNodeBody(t.Context(), "wait", "UserFillUp", params)
 		if err != nil {
 			t.Fatal(err)
 		}

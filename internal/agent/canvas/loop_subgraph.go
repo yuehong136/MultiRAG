@@ -262,7 +262,7 @@ func buildSubWorkflow(
 				return map[string]any{"__cpn_id__": cpnID, "item": item, "index": index}, nil
 			}
 		default:
-			body, err = buildNodeBody(cpnID, name, c.Components[cpnID].Obj.Params)
+			body, err = buildNodeBody(ctx, cpnID, name, c.Components[cpnID].Obj.Params)
 		}
 		if err != nil {
 			return nil, err

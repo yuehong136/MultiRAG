@@ -29,8 +29,15 @@ import (
 
 // Pipeline is a compiled ingestion canvas plus task-scoped metadata.
 type Pipeline struct {
-	taskID string
-	canvas *canvas.Canvas
+	taskID  string
+	factory runtime.ComponentFactory
+	canvas  *canvas.Canvas
+}
+
+// WithComponentFactory selects the constructor for this pipeline only.
+func (p *Pipeline) WithComponentFactory(factory runtime.ComponentFactory) *Pipeline {
+	p.factory = factory
+	return p
 }
 
 // NewPipelineFromDSL compiles the canonical ingestion canvas DSL.
@@ -124,7 +131,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any) (map[string]a
 			return nil, fmt.Errorf("pipeline: component %q is not an ingestion component", id)
 		}
 	}
-	ctx = canvas.WithIngestion(ctx)
+	ctx = canvas.WithComponentFactory(canvas.WithIngestion(ctx), p.factory)
 	compiled, err := canvas.Compile(ctx, p.canvas)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: Run: compile canvas: %w", err)

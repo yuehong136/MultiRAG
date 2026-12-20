@@ -130,7 +130,7 @@ func TestCompile_RequiresFactory(t *testing.T) {
 	original := runtime.DefaultFactory()
 	runtime.SetDefaultFactory(nil)
 	t.Cleanup(func() { runtime.SetDefaultFactory(original) })
-	_, err := buildNodeBody("begin", "Begin", nil)
+	_, err := buildNodeBody(t.Context(), "begin", "Begin", nil)
 	if err == nil {
 		t.Fatal("missing factory returned fake success")
 	}
@@ -162,7 +162,7 @@ func TestLoop_ListNestedValueComparison(t *testing.T) {
 	if reflect.DeepEqual(value, map[string]any{"items": []any{"two"}}) {
 		t.Fatal("test values invalid")
 	}
-	if _, err := buildNodeBody("exit", "ExitLoop", nil); !errors.Is(err, runtime.ErrNotImplemented) {
+	if _, err := buildNodeBody(t.Context(), "exit", "ExitLoop", nil); !errors.Is(err, runtime.ErrNotImplemented) {
 		t.Fatalf("exit error=%v", err)
 	}
 }

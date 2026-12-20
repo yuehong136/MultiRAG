@@ -14,7 +14,7 @@ import (
 
 type nodeBodyFn = func(ctx context.Context, in map[string]any) (map[string]any, error)
 
-func buildNodeBody(cpnID, name string, params map[string]any) (nodeBodyFn, error) {
+func buildNodeBody(ctx context.Context, cpnID, name string, params map[string]any) (nodeBodyFn, error) {
 	switch strings.ToLower(name) {
 	case "parallel", "loopitem", "iterationitem", "iteration":
 		return nil, fmt.Errorf("canvas: component %q (%s): %w", cpnID, name, runtime.ErrNotImplemented)
@@ -25,7 +25,10 @@ func buildNodeBody(cpnID, name string, params map[string]any) (nodeBodyFn, error
 	if strings.EqualFold(name, "UserFillUp") {
 		return UserFillUpNodeBody(cpnID, params), nil
 	}
-	factory := runtime.DefaultFactory()
+	factory := componentFactoryFromContext(ctx)
+	if factory == nil {
+		factory = runtime.DefaultFactory()
+	}
 	if factory == nil {
 		return nil, fmt.Errorf("canvas: no component factory registered for %q (%s)", cpnID, name)
 	}

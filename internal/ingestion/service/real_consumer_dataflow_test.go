@@ -104,9 +104,13 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		var body struct {
 			Inputs []string `json:"inputs"`
 		}
-		if r.Method != "POST" || r.URL.Path != "/embed" || r.Header.Get("Authorization") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Inputs) != 1 || body.Inputs[0] != text {
+		if r.Method != "POST" || r.URL.Path != "/embed" || r.Header.Get("Authorization") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Inputs) != 1 || body.Inputs[0] != text && body.Inputs[0] != name {
 			t.Error("bad embedding request", r.URL.Path, body.Inputs)
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body.Inputs[0] == name {
+			_, _ = w.Write([]byte("[[1,0]]"))
 			return
 		}
 		_, _ = w.Write([]byte("[[0,1]]"))
@@ -223,11 +227,26 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	}
 	t.Logf("task %s acked twice, one operation, one indexed chunk with vector, document and dataset tokens=%d, metadata=%v", task.ID, doc.TokenNum, metadata)
 	// A separate manual run has a new task id. Its output replaces the same
-	// indexed row, so neither the chunk count nor token total may double.
+	// indexed row. Switch to a real tokenizer terminal to check its own
+	// dataset binding, token usage and vector persistence on the same data.
+	const tokenized = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"],"downstream":["tok"]},"tok":{"obj":{"component_name":"Tokenizer","params":{"search_method":["full_text","embedding"]}},"upstream":["parse"]}},"path":["file","parse","tok"]}`
+	if err := db.Model(&entity.UserCanvas{}).Where("id=?", canvas).Update("dsl", tokenized).Error; err != nil {
+		t.Fatal(err)
+	}
 	if code, err := docs.Ingest(t.Context(), owner, request); err != nil || code != 0 {
 		t.Fatal(code, err)
 	}
 	wait()
+	tokens += int64(tokenizer.NumTokensFromString(name))
+	rawChunk, err = engine.Get().GetChunk(t.Context(), "multirag_"+owner, taskpkg.ChunkID(text, id), []string{kb})
+	chunk, ok = rawChunk.(map[string]any)
+	if err != nil || !ok {
+		t.Fatal("read tokenizer output", err)
+	}
+	rawVector, err := json.Marshal(chunk["q_2_vec"])
+	if err != nil || string(rawVector) != "[0.1,0.9]" {
+		t.Fatalf("weighted title/content vector = %s, %v", rawVector, err)
+	}
 	if err := db.Where("id=?", id).Take(&doc).Error; err != nil || doc.Run == nil || *doc.Run != "3" || doc.ChunkNum != 1 || doc.TokenNum != tokens {
 		t.Fatal("manual rerun document counters", err)
 	}
@@ -238,7 +257,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if err := db.Model(&entity.PipelineOperationLog{}).Where("document_id=?", id).Count(&runs).Error; err != nil || runs != 2 {
 		t.Fatal("expected two distinct runs", runs, err)
 	}
-	t.Log("manual reparse completed with one indexed row and stable token totals")
+	t.Log("manual reparse replaced the indexed row with a weighted title/content vector and updated token totals")
 	plain := utility.GenerateUUID()
 	if err := db.Create(&entity.Document{ID: plain, KbID: kb, Name: &pdfName, Location: &pdfLoc, Type: "pdf", ParserID: "one", Status: &active, ParserConfig: entity.JSONMap{"chunk_token_num": 128}}).Error; err != nil {
 		t.Fatal(err)
@@ -315,6 +334,13 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 			}
 		}
 	}
-	t.Log("search retrieved two vector chunks for the dataset and zero for a different dataset")
+	page, err := engine.Get().Search(t.Context(), &types.SearchRequest{
+		IndexNames: []string{"multirag_" + owner}, KbIDs: []string{kb}, SelectFields: []string{"*"}, Limit: 10,
+		MatchExprs: []any{&types.MatchDenseExpr{VectorColumnName: "q_2_vec", EmbeddingData: []float64{0, 1}, EmbeddingDataType: "float", DistanceType: "cosine", TopN: 5}},
+	})
+	if err != nil || page == nil || len(page.Chunks) != 2 {
+		t.Fatal("dense retrieval", err, page)
+	}
+	t.Log("dense retrieval returned both documents and filtered search excluded another dataset")
 	t.Logf("bundled PDF template SQL failure rolled back, retry persisted one chunk, dataset tokens=%d", dataset.TokenNum)
 }
