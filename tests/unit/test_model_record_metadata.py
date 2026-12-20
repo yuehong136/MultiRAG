@@ -1,4 +1,4 @@
-"""Persisted model metadata reaches the actual bundle without truthy defaults."""
+"""Keep zero-valued registration metadata separate from the runtime prompt budget."""
 
 import json
 from typing import Any
@@ -12,9 +12,9 @@ from api.db.services import provider_model_resolution
 from api.db.services.tenant_llm_service import LLM4Tenant, TenantLangfuseService, TenantLLMService
 
 
-@pytest.mark.parametrize("limit", [0, 32768])
+@pytest.mark.parametrize(("limit", "budget"), [(0, 8192), (32768, 32768)])
 @pytest.mark.parametrize("tools", [False, True])
-def test_registered_record_metadata_reaches_bundle(monkeypatch: pytest.MonkeyPatch, db: Session, limit: int, tools: bool) -> None:
+def test_registered_record_metadata_reaches_bundle(monkeypatch: pytest.MonkeyPatch, db: Session, limit: int, budget: int, tools: bool) -> None:
     provider = TenantModelProvider(id="b" * 32, tenant_id="owner", provider_name="OpenAI", status="active")
     instance = TenantModelInstance(
         id="c" * 32,
@@ -51,7 +51,8 @@ def test_registered_record_metadata_reaches_bundle(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(TenantLLMService, "model_instance", lambda _db, _owner, value, **_kw: seen.append(value) or object())
     monkeypatch.setattr(TenantLangfuseService, "filter_by_tenant", lambda *_args, **_kw: None)
     bundle = LLM4Tenant(db, "owner", config)
-    assert bundle.max_length == limit and bundle.is_tools is tools
+    assert bundle.model_config["max_tokens"] == limit
+    assert bundle.max_length == budget and bundle.is_tools is tools
     assert seen[0]["max_tokens"] == limit and seen[0]["is_tools"] is tools
 
 
