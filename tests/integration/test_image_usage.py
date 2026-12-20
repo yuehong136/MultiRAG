@@ -15,8 +15,9 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from api.db import db_models
-from api.db.db_models import GatewayModelSetting, PlatformImageUsage, UserCanvas, UserTenant
-from api.db.services.image_usage_service import ImageUsageContext, ImageUsageDenied, image_usage_summary, record_image_usage
+from api.db.db_models import GatewayModelSetting, ImageBatch, PlatformImageUsage, UserCanvas, UserTenant
+from api.db.services import image_usage_service, seedream
+from api.db.services.image_usage_service import ImageUsageContext, ImageUsageDenied, image_batch_usage, image_usage_summary, record_image_usage
 from api.db.services.llm_service import LLMBundle
 from api.model_gateway import pricing
 from core.llm.image_generation import GeneratedImage, ImageResult, InputImage
@@ -53,6 +54,7 @@ def test_image_usage_revision_is_repeatable(bootstrapped_engine: Engine, monkeyp
 
 
 async def test_platform_image_usage_isolation_and_cost(bootstrapped_async_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(image_usage_service, "refresher_of", lambda _: None)
     sessions = async_sessionmaker(bootstrapped_async_engine, expire_on_commit=False)
     monkeypatch.setattr(db_models, "async_session_factory", sessions)
     monkeypatch.setattr(
@@ -135,12 +137,123 @@ async def test_platform_image_usage_isolation_and_cost(bootstrapped_async_engine
             assert next(item for item in all_images["items"] if item["model_name"] == "unknown")["cost_usd"] is None
         empty = await image_usage_summary(reader, tenant_id=tenant, actor_id=admin, days=1, scope="mine", now=now)
         assert empty["items"] == [] and empty["totals"]["requests"] == 0 and empty["totals"]["cost_usd"] is None
+    # Match the run, tenant, actor and surface together. Known totals remain partial.
+    batch = ImageBatch(id=uuid4().hex, tenant_id=tenant, owner_id=member, source="studio")
+    async with sessions.begin() as db:
+        for who, account, source, key, cost in [
+            (member, tenant, "studio", batch.id, Decimal("0.12")),
+            (member, tenant, "studio", batch.id, None),
+            (member, tenant, "chat", batch.id, Decimal("5")),
+            (member, other, "studio", batch.id, Decimal("6")),
+            (owner, tenant, "studio", batch.id, Decimal("7")),
+            (member, tenant, "studio", uuid4().hex, Decimal("8")),
+        ]:
+            db.add(
+                PlatformImageUsage(
+                    id=uuid4().hex,
+                    tenant_id=account,
+                    actor_id=who,
+                    run_id=key,
+                    source=source,
+                    operation="edit",
+                    provider="OpenAI",
+                    model_name="image",
+                    started_at=now,
+                    duration_ms=20,
+                    outcome="success",
+                    input_images=1,
+                    generated_images=2,
+                    usage_details={},
+                    cost_usd=cost,
+                )
+            )
+    async with sessions() as reader:
+        assert await image_batch_usage(reader, batch) == {"batch_id": batch.id, "requests": 2, "successful": 2, "generated_images": 4, "unknown_costs": 1, "cost_usd": 0.12}
+        batch.tenant_id = other
+        with pytest.raises(ImageUsageDenied):
+            await image_batch_usage(reader, batch)
     # Remove only rows reserved by this test before another module uses the session-scoped scratch database.
     async with sessions.begin() as db:
         await db.execute(sa.delete(PlatformImageUsage).where(PlatformImageUsage.tenant_id.in_([tenant, other])))
         await db.execute(sa.delete(UserTenant).where(UserTenant.tenant_id == tenant))
         await db.execute(sa.delete(GatewayModelSetting).where(GatewayModelSetting.tenant_id == tenant))
         await db.execute(sa.delete(UserCanvas).where(UserCanvas.id == agent))
+
+
+async def test_missing_ark_costs_are_quoted_in_the_same_authorized_scope_without_rewriting_history(bootstrapped_async_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = async_sessionmaker(bootstrapped_async_engine, expire_on_commit=False)
+    monkeypatch.setattr(image_usage_service, "refresher_of", lambda _: None)
+    monkeypatch.setattr(pricing, "_installed", pricing.PriceTable({}))
+    tenant, other, owner, member = (uuid4().hex for _ in range(4))
+    batch = ImageBatch(id=uuid4().hex, tenant_id=tenant, owner_id=owner, source="studio")
+    now = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    details = {"billable_images": 3, "image_sizes": ["1024x1024", "1183x886", "1722x609"]}
+
+    def attempt(**values: Any) -> PlatformImageUsage:
+        fields = {
+            "id": uuid4().hex,
+            "tenant_id": tenant,
+            "actor_id": owner,
+            "run_id": batch.id,
+            "provider": "VolcEngine",
+            "source": "studio",
+            "operation": "layers",
+            "model_name": seedream.V55,
+            "started_at": now - timedelta(hours=1),
+            "duration_ms": 50,
+            "outcome": "success",
+            "input_images": 1,
+            "generated_images": 3,
+            "usage_details": details,
+        }
+        return PlatformImageUsage(**{**fields, **values})
+
+    missing = attempt()
+    async with sessions.begin() as db:
+        db.add(UserTenant(id=uuid4().hex, user_id=owner, tenant_id=tenant, role="owner", invited_by=owner))
+        db.add_all(
+            [
+                missing,
+                attempt(cost_usd=Decimal("0.25"), price_source="custom"),
+                attempt(price_source="custom"),
+                attempt(usage_details={"billable_images": 3}),
+                attempt(outcome="failed"),
+                attempt(tenant_id=other),
+                attempt(actor_id=member),
+                attempt(run_id="second"),
+                attempt(source="chat"),
+                attempt(started_at=now, run_id="later"),
+                attempt(provider="OpenAI", run_id="different"),
+            ]
+        )
+
+    async with sessions() as reader:
+        reported = await image_batch_usage(reader, batch)
+        assert reported["requests"] == 5 and reported["cost_usd"] == 0.25 and reported["unknown_costs"] == 4
+        assert reported["estimate"] == {"requests": 1, "cost_cny": 0.44, "input_cny": 0.05, "output_cny": 0.39, "cost_usd": None}
+        rates = {"litellm_provider": "volcengine", "input_cost_per_image": 0.007142857, "output_cost_per_image": 0.032857143, "output_cost_per_image_1K": 0.018571429}
+        monkeypatch.setattr(pricing, "_installed", pricing.PriceTable({f"volcengine/{seedream.V55}": rates}))
+        reported = await image_batch_usage(reader, batch)
+        assert reported["estimate"]["cost_usd"] == 0.062857144 and reported["cost_usd"] == 0.25
+        mine = await image_usage_summary(reader, tenant_id=tenant, actor_id=owner, days=1, scope="mine", now=now)
+        assert mine["totals"]["estimate"] == {"requests": 3, "cost_cny": 1.32, "input_cny": 0.15, "output_cny": 1.17, "cost_usd": 0.188571432}
+        assert mine["totals"]["cost_usd"] == 0.25
+        assert mine["items"][0]["estimate"]["requests"] == 2
+        assert "estimate" not in next(row for row in mine["items"] if row["provider"] == "OpenAI")
+        all_rows = await image_usage_summary(reader, tenant_id=tenant, actor_id=owner, days=1, scope="tenant", now=now)
+        assert all_rows["totals"]["estimate"]["requests"] == 4 and member not in str(all_rows)
+        original = await reader.get(PlatformImageUsage, missing.id)
+        assert original is not None and original.cost_usd is None and original.price_source is None
+        # The summary still includes a quote when higher-cost groups push it off the first page.
+        reader.add_all(attempt(provider="OpenAI", model_name=f"group-{index}", cost_usd=Decimal("1")) for index in range(101))
+        await reader.flush()
+        long_report = await image_usage_summary(reader, tenant_id=tenant, actor_id=owner, days=1, scope="mine", now=now)
+        assert long_report["groups"] == 104 and len(long_report["items"]) == 100
+        assert all("estimate" not in item for item in long_report["items"])
+        assert long_report["totals"]["estimate"] == mine["totals"]["estimate"]
+    async with sessions.begin() as db:
+        await db.execute(sa.delete(PlatformImageUsage).where(PlatformImageUsage.tenant_id.in_([tenant, other])))
+        await db.execute(sa.delete(UserTenant).where(UserTenant.tenant_id == tenant))
 
 
 async def test_native_generation_and_edits_preserve_price_sources(bootstrapped_async_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:

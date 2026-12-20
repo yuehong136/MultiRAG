@@ -1,5 +1,6 @@
 """Prices from LiteLLM's cost map and the arithmetic applied to a call's usage."""
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -9,6 +10,8 @@ from api.model_gateway import management, pricing
 from api.model_gateway.directory import DirectoryModel
 from api.model_gateway.limits import Limits
 from api.model_gateway.pricing import CUSTOM, LITELLM, ImageRates, ModelPrice, PriceTable, Rates, custom_price, default_table, price_from_entry, resolve_price
+from api.model_gateway.store import RequestLogEntry
+from api.model_gateway.usage import image_usage_from_payload
 
 D = Decimal
 TABLE = PriceTable(
@@ -237,6 +240,44 @@ def test_a_model_priced_by_the_image_is_charged_for_the_images_it_was_given_and_
     # The tokens Ark reports are not what it charges; without a count of images the cost is unknown, not zero.
     assert price.cost(None, 4096) is None
     assert price.cost(None, None, generated_images=0) == D(0)
+
+
+def test_ark_pro_free_reference_and_layer_rates_reach_the_gateway_log():
+    price = price_from_entry(
+        {
+            "litellm_provider": "volcengine",
+            "input_cost_per_image": 0.002857143,
+            "output_cost_per_image": 0.085714286,
+            "output_cost_per_image_1K": 0.042857143,
+            "output_cost_per_image_2K": 0.085714286,
+            "provider_specific_entry": {
+                "volcengine_image": {
+                    "free_input_images": 1,
+                    "layer_output_cost_per_image_1K": 0.021428571,
+                    "layer_output_cost_per_image_2K": 0.042857143,
+                }
+            },
+        }
+    )
+    assert price is not None
+    normal = price.cost(None, None, input_images=1, generated_images=2, image_pixels=(1024**2, 2048**2))
+    assert normal == D("0.128571429")
+    entry = RequestLogEntry("id", "tenant", "key", "name", "images.generations", datetime.now(UTC), price=price)
+    entry.usage = image_usage_from_payload(
+        {
+            "usage": {"input_images": 2, "generated_images": 2},
+            "data": [{"size": "2048x2048", "z_index": 0}, {"size": "512x512", "z_index": 1}],
+        }
+    )
+    assert entry.cost == entry.image_cost == D("0.067142857")
+    assert price.cost(None, None, input_images=0, generated_images=1, layer_decomposition=True) == D("0.085714286")
+
+
+def test_partial_ark_tiers_are_safe_for_a_free_or_missing_rate():
+    ark = {"free_input_images": True, "layer_output_cost_per_image_1K": 0, "layer_output_cost_per_image_2K": -1}
+    price = price_from_entry({**_SEEDREAM, "provider_specific_entry": {"volcengine_image": ark}})
+    assert price is not None
+    assert price.cost(None, None, input_images=1, generated_images=2, image_pixels=(1024**2, 2048**2), layer_decomposition=True) == _LARGE + _GIVEN
 
 
 # Seedream 5.5 on BytePlus as the cost map lists it since LiteLLM's change of 2026-12-16: a third step above

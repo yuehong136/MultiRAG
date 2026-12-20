@@ -8,7 +8,7 @@ from sqlalchemy import cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import AgentExecutionOrigin, API4Conversation, Conversation, Dialog, ImageBatch, VideoJob
+from api.db.db_models import AgentExecutionOrigin, API4Conversation, Conversation, Dialog, ImageBatch, ImageEditItem, ImageVersionRef, VideoJob
 from api.db.services.file_service import FileService
 
 # Where an Agent session keeps the note of what its tools made in a run: beside the answer, or beside the user
@@ -50,7 +50,60 @@ class RuntimeAttachmentService:
         return list(locations)
 
     @staticmethod
+    async def can_read_render(db: AsyncSession, tenant_id: str, owner_id: str, file_id: str, purpose: str, *, review_batch: str | None = None) -> bool:
+        """A storage descriptor can outlive its database publication during cleanup."""
+        if purpose not in {"thumbnail", "export", "video_frame", "layout_source", "edit_candidate"}:
+            return False
+        refs = select(ImageVersionRef.id).where(ImageVersionRef.tenant_id == tenant_id, ImageVersionRef.owner_id == owner_id, ImageVersionRef.file_id == file_id)
+        if purpose in {"thumbnail", "layout_source"}:
+            role = "thumbnail" if purpose == "thumbnail" else "source"
+            return bool(await db.scalar(refs.where(ImageVersionRef.role == role).limit(1)))
+        if await db.scalar(refs.limit(1)):
+            return True
+        if purpose == "edit_candidate":
+            # A private review read is distinct from granting use as a model
+            # reference or video frame. Only acceptance creates a version ref.
+            if not review_batch:
+                return False
+            trial = (
+                select(ImageEditItem.id)
+                .join_from(ImageEditItem, ImageBatch, ImageBatch.id == ImageEditItem.batch_id)
+                .where(
+                    ImageEditItem.tenant_id == tenant_id,
+                    ImageEditItem.owner_id == owner_id,
+                    ImageEditItem.state == "ready",
+                    ImageEditItem.batch_id == review_batch,
+                    ImageBatch.tenant_id == tenant_id,
+                    ImageBatch.owner_id == owner_id,
+                    ImageBatch.state == "succeeded",
+                    ImageBatch.images.contains([{"id": file_id}]),
+                )
+            )
+            return bool(await db.scalar(trial))
+        # Video jobs and downstream batches own independent copies of the
+        # reference. A user's saved chat can also keep an export alive.
+        if await db.scalar(select(VideoJob.id).where(VideoJob.tenant_id == tenant_id, VideoJob.scope == "platform", VideoJob.owner_id == owner_id, VideoJob.frame_id == file_id).limit(1)):
+            return True
+        if await db.scalar(
+            select(ImageBatch.id)
+            .where(ImageBatch.tenant_id == tenant_id, ImageBatch.owner_id == owner_id, ImageBatch.state != "removed", or_(ImageBatch.input_ids.contains([file_id]), ImageBatch.mask_file_id == file_id))
+            .limit(1)
+        ):
+            return True
+        path = cast("$.** ? (@.id == $attachment || @.file_id == $attachment)", JSONPATH)
+        variables = cast({"attachment": file_id}, JSONB)
+        chat = select(Conversation.id).where(Conversation.user_id == owner_id, func.jsonb_path_exists(Conversation.message, path, variables))
+        agent = select(API4Conversation.id).where(
+            API4Conversation.user_id == owner_id, or_(func.jsonb_path_exists(API4Conversation.message, path, variables), func.jsonb_path_exists(API4Conversation.dsl, path, variables))
+        )
+        return bool(await db.scalar(select(or_(chat.exists(), agent.exists()))))
+
+    @staticmethod
     async def _has_other_reference(db: AsyncSession, session_id: str, location: str, owner_id: str) -> bool:
+        # Includes reservations, originals, thumbnails, exports and video frames.
+        # Never gate retention on rollout flags or the acting tenant.
+        if await db.scalar(select(ImageVersionRef.id).where(ImageVersionRef.owner_id == owner_id, ImageVersionRef.file_id == location).limit(1)):
+            return True
         # Look at identifiers only, including nested Agent file inputs. Do not
         # infer namespace authority from another session's client-written JSON.
         path = cast("$.** ? (@.id == $attachment || @.file_id == $attachment)", JSONPATH)
@@ -84,11 +137,16 @@ class RuntimeAttachmentService:
         await cls.remove_unreferenced(db, owner_id, cls.upload_locations(messages, owner_id), session_id)
 
     @classmethod
-    async def remove_unreferenced(cls, db: AsyncSession, owner_id: str, candidates: list[str], session_id: str = "") -> None:
+    async def unreferenced(cls, db: AsyncSession, owner_id: str, candidates: list[str], session_id: str = "") -> list[str]:
         locations = []
         for location in dict.fromkeys(candidates):
             if not await cls._has_other_reference(db, session_id, location, owner_id):
                 locations.append(location)
+        return locations
+
+    @classmethod
+    async def remove_unreferenced(cls, db: AsyncSession, owner_id: str, candidates: list[str], session_id: str = "") -> None:
+        locations = await cls.unreferenced(db, owner_id, candidates, session_id)
         cleanup = asyncio.create_task(asyncio.to_thread(FileService.remove_runtime_uploads, owner_id, locations))
         try:
             await asyncio.shield(cleanup)

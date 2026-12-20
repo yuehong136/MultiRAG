@@ -142,6 +142,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     from api.apps.services.agent_background_tasks import stop_agent_tasks
     from api.db import db_models
+    from api.db.services.artwork_recovery import recover_artworks
+    from api.db.services.edit_worker import recover_edits
     from api.db.services.image_generation_service import recover_flux
     from api.db.services.platform_videos import platform_jobs
 
@@ -149,6 +151,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if db_models.async_session_factory:
         media_tasks.append(asyncio.create_task(platform_jobs().run(), name="platform-video-poll"))
         media_tasks.append(asyncio.create_task(recover_flux(), name="platform-flux-poll"))
+        media_tasks.append(asyncio.create_task(recover_artworks(), name="platform-artwork-recovery"))
+        media_tasks.append(asyncio.create_task(recover_edits(), name="platform-edit-recovery"))
     try:
         yield  # 这里暂停执行，等待应用程序运行
     finally:

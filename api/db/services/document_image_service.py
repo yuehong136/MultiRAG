@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import API4Conversation, Document, Knowledgebase, UserCanvas, UserTenant
 from api.db.services.file_service import FileService, RuntimeAttachmentError
+from api.db.services.runtime_attachment_service import RuntimeAttachmentService
 from api.db.services.user_service import UserTenantService
 from api.identity.document_reader import DocumentReader, SharedDocumentReader
 from api.identity.principal import Principal
@@ -223,13 +224,20 @@ async def _runtime_raster(owner: str, descriptor: dict[str, Any]) -> ImageBytes:
     return await asyncio.to_thread(_raster, data)
 
 
-async def read_runtime_image(principal: Principal, file_id: str) -> ImageBytes:
+async def read_runtime_image(principal: Principal, file_id: str, db: AsyncSession | None = None) -> ImageBytes:
     if not isinstance(principal, Principal):
         raise ImageUnavailable()
     if not isinstance(file_id, str) or re.fullmatch(r"[0-9a-f]{32}", file_id) is None:
         raise InvalidImageInput()
     owner = principal.platform_user_id
-    return await _runtime_raster(owner, await _runtime_descriptor(owner, file_id))
+    descriptor = await _runtime_descriptor(owner, file_id)
+    origin = descriptor.get("origin") or {}
+    if "artwork_tenant_id" in origin:
+        if origin["artwork_tenant_id"] != principal.tenant_id or db is None:
+            raise ImageUnavailable()
+        if not await RuntimeAttachmentService.can_read_render(db, principal.tenant_id, owner, file_id, origin.get("artwork_purpose", ""), review_batch=origin.get("artwork_batch_id")):
+            raise ImageUnavailable()
+    return await _runtime_raster(owner, descriptor)
 
 
 async def read_generated_image(owner: str, agent_id: str, session_id: str, file_id: str, *, has_principal: bool, max_bytes: int | None = None) -> ImageBytes:

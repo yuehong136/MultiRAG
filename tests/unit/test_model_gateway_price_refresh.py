@@ -79,6 +79,13 @@ async def test_a_map_far_smaller_than_the_one_in_use_is_rejected():
     assert pricing.default_table() is before
 
 
+async def test_invalid_mirror_address_preserves_last_good_table_and_omits_the_url(caplog: pytest.LogCaptureFixture):
+    before = pricing.default_table()
+    refresher = PriceMapRefresher("https://prices.test:invalid/map?sig=private-query", 3600.0)
+    assert not await refresher.refresh_once()
+    assert pricing.default_table() is before and "private-query" not in caplog.text
+
+
 def test_validation_follows_litellm_thresholds():
     assert validate_cost_map(_map(49), 0) == "it lists 49 models, fewer than 50"
     assert validate_cost_map(_map(50), 0) is None
@@ -105,11 +112,42 @@ async def test_kicking_refreshes_in_the_background_and_not_again_until_due():
 
     refresher.kick()
     refresher.kick()
-    await asyncio.sleep(0.05)
+    assert refresher.refreshing
+    await refresher.wait_for_refresh(1.0)
     refresher.kick()
-    await asyncio.sleep(0.05)
-
+    assert not refresher.refreshing
     assert len(seen) == 1
+
+
+async def test_a_cancelled_fetch_can_be_restarted_and_a_failed_fetch_backs_off():
+    refresher, seen = _refresher(httpx.ConnectError("offline"))
+    refresher.kick()
+    task = refresher._task
+    assert task is not None
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    refresher.kick()
+    await refresher.wait_for_refresh(1.0)
+    refresher.kick()
+    assert not refresher.refreshing and len(seen) == 1
+
+
+async def test_slow_refresh_survives_a_waiting_caller_timing_out():
+    ready = asyncio.Event()
+    payload = _map(len(pricing.default_table()), **{"openai/brand-new": {"litellm_provider": "openai", "input_cost_per_token": 3e-6}})
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await ready.wait()
+        return httpx.Response(200, json=payload)
+
+    refresher = PriceMapRefresher(URL, 3600.0, transport=httpx.MockTransport(handler))
+    refresher.kick()
+    await refresher.wait_for_refresh(0.001)
+    assert refresher.refreshing and _newest_price() is None
+    ready.set()
+    await refresher.wait_for_refresh(1.0)
+    assert not refresher.refreshing and _newest_price() == Decimal("0.000003")
 
 
 def test_refreshing_is_on_by_default_and_zero_hours_switch_it_off():

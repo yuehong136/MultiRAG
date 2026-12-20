@@ -1095,6 +1095,27 @@ class ModelGatewayConfig(_Section):
 # ---------------------------------------------------------------------------
 
 
+class ImageArtworkConfig(_Section):
+    """Per-tenant rollout. Empty lists disable each stage by default."""
+
+    read: frozenset[str] = frozenset()
+    write: frozenset[str] = frozenset()
+    render: frozenset[str] = frozenset()
+    layouts: frozenset[str] = frozenset()
+    background: frozenset[str] = frozenset()
+
+    edits: frozenset[str] = frozenset()
+
+    @field_validator("read", "write", "render", "layouts", "background", "edits", mode="before")
+    @classmethod
+    def parse_tenants(cls, value: Any) -> Any:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
+
+
 class AppConfig(BaseModel):
     """service_conf.yaml（含 local 覆盖与 env 覆盖）的类型化视图。"""
 
@@ -1127,6 +1148,7 @@ class AppConfig(BaseModel):
     channels: ChannelsConfig = Field(default_factory=ChannelsConfig)
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
     model_gateway: ModelGatewayConfig = Field(default_factory=ModelGatewayConfig)
+    image_artwork: ImageArtworkConfig = Field(default_factory=ImageArtworkConfig)
     mcp_outbound: McpOutboundConfig = Field(default_factory=McpOutboundConfig)
 
     _raw: dict[str, Any] = PrivateAttr(default_factory=dict)

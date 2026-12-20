@@ -1,8 +1,11 @@
 """Real login, provider resolution, SQL, runtime blobs, job dispatch and chat lifetime. Only the vendor is replaced."""
 
+import json
 import threading
 import time
 from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -94,6 +97,9 @@ def test_generation_and_masked_chat_with_shared_references(image_http_api: dict[
     body = {"model_id": model, "request_id": uuid4().hex, "prompt": "kite", "params": {"n": 2}}
     assert http("POST", prefix, "other", json=body).status_code == 404
     assert http("POST", prefix, json={**body, "params": {"extra_headers": {"Authorization": "x"}}}).status_code == 422
+    assert http("POST", prefix, json={**body, "params": {"size": "1010x1024"}}).status_code == 422
+    with Session(env["engine"]) as db:
+        assert db.scalar(select(ImageBatch).where(ImageBatch.request_id == body["request_id"])) is None
     first = submit(body)
     try:
         assert first["state"] == "queued" and started.wait(10)
@@ -103,12 +109,21 @@ def test_generation_and_masked_chat_with_shared_references(image_http_api: dict[
         assert http("GET", prefix + "/" + first["id"], "other").status_code == 404
         assert http("DELETE", prefix + "/" + first["id"], "other").status_code == 404
         assert http("GET", prefix, "other").json()["data"]["items"] == []
+        usage_url = f"{prefix}/{first['id']}/usage"
+        assert http("GET", usage_url, "").status_code == 401
+        assert http("GET", usage_url, "api").status_code == 403
+        assert http("GET", usage_url, "other").status_code == 404
+        pending = http("GET", usage_url)
+        assert pending.headers["Cache-Control"] == "private, no-store"
+        assert pending.json()["data"] == {"batch_id": first["id"], "requests": 0, "successful": 0, "generated_images": 0, "unknown_costs": 0, "cost_usd": None}
     finally:
         release.set()
     first = completed(first["id"])
     assert first["state"] == "succeeded" and calls == ["kite"]
     assert [item["mime_type"] for item in first["images"]] == ["image/png", "image/jpeg"]
     base, unused = first["images"]
+    assert (base["width"], base["height"]) == (3, 3)
+    assert (unused["width"], unused["height"]) == (3, 3)
     assert http("GET", base["url"]).content == _image("PNG")
     assert http("GET", base["url"], "other").status_code == 404
 
@@ -128,13 +143,18 @@ def test_generation_and_masked_chat_with_shared_references(image_http_api: dict[
         assert conversation.message[1]["id"] == conversation.message[2]["id"] == edit["request_id"]
         assert edited["url"] in conversation.message[2]["content"]
         assert conversation.message[2]["generated_files"][0]["created_by"] == owner
+        assert "width" not in conversation.message[2]["generated_files"][0]
         uses = db.scalars(select(PlatformImageUsage).where(PlatformImageUsage.tenant_id == owner)).all()
         assert {(use.source, use.operation) for use in uses} == {("chat", "mask"), ("studio", "generate")}
+        assert all(use.id != use.run_id for use in uses)
+    assert http("GET", usage_url).json()["data"] == {"batch_id": first["id"], "requests": 1, "successful": 1, "generated_images": 2, "unknown_costs": 1, "cost_usd": None}
+    assert http("GET", f"{prefix}/{changed['id']}/usage").json()["data"]["generated_images"] == 1
 
     page = http("GET", prefix, params={"limit": 1}).json()["data"]
     assert page["items"][0]["id"] == page["next_cursor"] == changed["id"]
     assert http("GET", prefix, params={"cursor": page["next_cursor"]}).json()["data"]["items"] == [first]
     assert http("DELETE", prefix + "/" + first["id"]).status_code == 200
+    assert http("GET", usage_url).status_code == 404
     assert http("POST", prefix, json=body).status_code == 409
     assert http("GET", base["url"]).status_code == 200
     assert http("GET", unused["url"]).status_code == 404
@@ -164,4 +184,106 @@ def test_generation_and_masked_chat_with_shared_references(image_http_api: dict[
     lost = {"request_id": uuid4().hex, "model_id": model, "prompt": "lost"}
     unknown = completed(submit(lost)["id"])
     assert unknown["state"] == "unknown" and submit(lost)["id"] == unknown["id"]
+    lost_report = http("GET", f"{prefix}/{unknown['id']}/usage").json()["data"]
+    assert lost_report["requests"] == lost_report["unknown_costs"] == 1 and lost_report["successful"] == 0 and lost_report["cost_usd"] is None
     assert calls == ["kite", "change", "keep", "preserve", "lost"]
+
+
+def test_split_capabilities_dispatch_and_private_layer_readback(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """One charged split is one gallery entry, even when service responses are not in layer order."""
+    from api.db.services import image_usage_service
+    from api.model_gateway import price_refresh, pricing
+    from common.app_config import ModelGatewayConfig
+    from core.llm.image_generation import VolcEngineImage
+
+    # Exercise a real cold refresh through the Web process, without a gateway request or outside network.
+    monkeypatch.setattr(pricing, "_installed", pricing.PriceTable({}))
+    mirror = tmp_path / "prices.json"
+    rates = {"litellm_provider": "volcengine", "input_cost_per_image": 0.007142857, "output_cost_per_image": 0.032857143, "output_cost_per_image_1K": 0.018571429}
+    mirror.write_text(json.dumps({**{f"fixture/{i}": {} for i in range(50)}, "volcengine/doubao-seedream-5-5-261028": rates}))
+    settings = SimpleNamespace(model_gateway=ModelGatewayConfig(price_map_url=str(mirror), price_map_refresh_hours=1.0))
+    monkeypatch.setattr(image_usage_service, "get_app_config", lambda: settings)
+    monkeypatch.setattr(price_refresh, "_shared", None)
+
+    env = image_http_api
+    monkeypatch.setattr(db_models, "async_session_factory", async_sessionmaker(env["async_engine"], expire_on_commit=False))
+    owner = env["ids"]["owner"]
+    provider, instance, old, standard, latest = (uuid4().hex for _ in range(5))
+    with Session(env["engine"]) as db:
+        db.add(TenantModelProvider(id=provider, tenant_id=owner, provider_name="VolcEngine"))
+        db.flush()
+        db.add(TenantModelInstance(id=instance, provider_id=provider, instance_name="test", api_key="test-only-secret", base_url="https://example.invalid/v1"))
+        db.flush()
+        for mid, name in [(old, "doubao-seedream-4-0-20260415"), (standard, "doubao-seedream-5-0-pro-260628"), (latest, "doubao-seedream-5-5-261028")]:
+            db.add(TenantModel(id=mid, provider_id=provider, instance_id=instance, model_name=name, model_type=MODEL_TYPE_BITS["image_generation"]))
+        db.commit()
+
+    def http(method: str, url: str, actor: str = "owner", **kwargs: Any) -> requests.Response:
+        response = requests.request(method, env["base"] + url, headers={"Authorization": "Bearer " + env["tokens"][actor]}, timeout=30, **kwargs)
+        assert b"test-only-secret" not in response.content and b"private-upstream-field" not in response.content
+        return response
+
+    def png(width: int, height: int) -> bytes:
+        out = BytesIO()
+        Image.new("RGB", (width, height), "green").save(out, format="PNG")
+        return out.getvalue()
+
+    def upload(data: bytes) -> str:
+        return str(http("POST", "/api/v1/documents/upload", files={"file": ("base.png", data, "image/png")}).json()["data"]["id"])
+
+    prefix = "/api/v1/image-generations"
+
+    def run(body: dict[str, Any]) -> dict[str, Any]:
+        response = http("POST", prefix, json=body)
+        assert response.status_code == 202
+        target = response.json()["data"]["id"]
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            row: dict[str, Any] = http("GET", f"{prefix}/{target}").json()["data"]
+            if row["state"] not in ("queued", "running"):
+                return row
+            time.sleep(0.1)
+        raise AssertionError("Job did not finish")
+
+    source = png(768, 512)
+    arg = {"layer_decomposition": True, "size": "1K", "layer_decomposition_options": {"max_images": 2, "text_recognition": True}}
+    calls = []
+
+    async def vendor(self: VolcEngineImage, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
+        calls.append(self.model_name)
+        assert not prompt and images and images[0].data == source and params == arg
+        return ImageResult(
+            [
+                GeneratedImage(png(512, 360), "image/png", {"size": "512x360", "z_index": 1, "bounding_box": {"absolute": [36, 80, 292, 260]}, "text_recognition": {"text": "private-upstream-field"}}),
+                GeneratedImage(png(1536, 1024), "image/png", {"size": "1536x1024", "z_index": 0}),
+            ]
+        )
+
+    monkeypatch.setattr(VolcEngineImage, "async_generate", vendor)
+    body = {"request_id": uuid4().hex, "model_id": latest, "params": arg, "image_ids": [upload(source)]}
+    for model in (old, standard):
+        assert http("POST", prefix, json={**body, "model_id": model}).status_code == 422
+    assert not http("GET", prefix).json()["data"]["items"]
+    small = run({**body, "request_id": uuid4().hex, "image_ids": [upload(png(240, 320))]})
+    assert small["state"] == "failed" and small["error_code"] == "invalid_reference"
+    opaque = run({**body, "request_id": uuid4().hex, "model_id": standard, "prompt": "alpha", "params": {"background": "transparent", "output_format": "png"}})
+    assert opaque["state"] == "failed" and opaque["error_code"] == "invalid_reference" and not calls
+    row = run(body)
+    assert row["state"] == "succeeded" and run(body) == row
+    assert calls == ["doubao-seedream-5-5-261028"]
+    part, base = row["images"]
+    assert (part["width"], part["height"]) == (512, 360)
+    assert part["layer"] == {"z_index": 1, "bounds": [36, 80, 292, 260]}
+    assert base["layer"] == {"z_index": 0, "bounds": [0, 0, 1536, 1024]}
+    assert http("GET", prefix).json()["data"]["items"][0] == row
+    assert http("GET", part["url"], "other").status_code == 404
+    assert http("GET", part["url"]).content == png(512, 360)
+    report = http("GET", f"{prefix}/{row['id']}/usage").json()["data"]
+    assert report["requests"] == 1 and report["generated_images"] == 2
+    assert report["cost_usd"] == 0.044285715 and report["unknown_costs"] == 0 and "estimate" not in report
+    with Session(env["engine"]) as db:
+        saved = db.get(ImageBatch, row["id"])
+        assert saved and saved.images == row["images"]
+        usage = db.scalars(select(PlatformImageUsage).where(PlatformImageUsage.tenant_id == owner)).all()
+        assert [(item.operation, item.input_images, item.generated_images) for item in usage] == [("layers", 1, 2)]
+        assert usage[0].price_source == "litellm"

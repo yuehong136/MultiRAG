@@ -13,11 +13,21 @@
 
 ## 如何看费用
 
-金额来自上游调用完成时的估算，单位为美元。优先使用该租户在模型网关设置的登记模型单价。
+已记录的金额来自上游调用完成时的估算，单位为美元。优先使用该租户在模型网关设置的登记模型单价。
 没有自定价格时，下列三个原生模型使用[平台和网关共用的计价规则](../../common/image_pricing.py)，其他模型使用平台进程的 LiteLLM 价格表。
 按张计价时考虑参考图和返回尺寸，未报告尺寸按厂商价格表的默认档估算。按 token 计价时区分文字和图像 token。
 只报告总 token、缺少必要计量或无价格时，对应金额未知。按张计价不依赖 token。界面单列未知次数，费用合计只包含已知部分。
 改价不会重算已有记录。对账以厂商账单为准。
+
+### 火山方舟的价表和缺价记录
+
+主 API 和独立网关各自持有一份 LiteLLM 价表。图库中有火山方舟作品、模型即将被调用或用量查询发现可补估的记录时，主 API 会按需在后台更新价表。同一进程共用一次下载，无需先打开网关目录。首个请求如果返回很快且本地缺价，记账前最多额外等 1.5 秒，期间不打开计量事务。超时后下载继续，生图不会重试。
+
+使用 `model_gateway.price_map_refresh_hours` 设置刷新间隔，默认 24 小时，设为 0 可关闭。留空的 `model_gateway.price_map_url` 使用 [LiteLLM 官方价表](https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json)。仅当服务进程访问该地址有困难时，才需要配置相同格式的内部镜像或本地文件。下载失败保留上次可用价格，首次失败回用依赖附带的价表。详见[网关计价规则](../model-gateway/README.md)。
+
+对没有记下单价的成功请求，平台按保存的型号、参考图数、计费张数和输出尺寸补充参考估算。只支持[已识别的大陆站 Seedream 版本](../../api/db/services/seedream.py)。已记录费用、已有自定单价、失败请求、部署别名、张数矛盾或缺少必要分档尺寸时不补估。人民币取自[火山方舟公开价](https://console.volcengine.com/ark/region%3Acn-beijing/docs/model-pricing)，美元取自查询时可用的 LiteLLM 价表。两者描述同一批请求，不相加，不回写历史金额，也不改变预算或已知费用合计。
+
+以 2026 年 12 月 19 日核对的 Seedream 5.5 价格为例，拆分 1 张输入图，返回 1 张底图和 2 张图层，每张输出均不超过 261 万像素，公开价估算为 0.05 + 3 × 0.13 = 0.44 元。每张输出按自身像素分档。5.0 Pro 首张参考图免费，拆层有独立单价。LiteLLM 的像素阈值和最高档覆盖可能与方舟公开价不同，人民币估算不依赖美元汇率。
 
 ### 原生厂商的计价依据
 
@@ -38,10 +48,16 @@
 
 ## 接口与运维
 
+`GET /api/v1/image-generations/{batch_id}/usage` 只供交互登录用户查看本人仍可见的单个批次，响应标记为 `private, no-store`。服务端校验批次归属与有效成员身份，用租户、操作者、来源和 `run_id = batch_id` 汇总该次平台调用。明细行的主键与批次 ID 无关。请求不触发生图，也不访问厂商或叠加网关账单。
+
+`data` 包含 `batch_id`、`requests`、`successful`、`generated_images`、`unknown_costs` 和 `cost_usd`。金额只汇总已知部分。无记录时四个计数均为 0，金额为 null。全部费用未知时金额也为 null。请求成功仅描述上游调用，不能据此判定文件交付成功。其他用户或已删除的批次返回 404。
+
 `GET /api/v1/image-usage?days=7&scope=mine`。可选 `days` 为 1、7、30，`scope` 为 `mine` 或 `tenant`。
 响应的 `data.totals` 包含请求数、成功数、出图张数、已知美元金额及费用未知次数。
 `items` 按厂商、模型名、Agent、来源及操作分组，按已知费用降序最多列出 100 组。总计涵盖全部 `groups`。
 没有已知价格的分组返回 `cost_usd: null`。
+
+批次、`totals` 和每个分组可带 `estimate`。其中 `requests` 是已补估的请求数，`cost_cny` 是 `input_cny` 和 `output_cny` 之和。只有价表能覆盖本组全部补估请求时才返回数值 `estimate.cost_usd`，否则该字段为 null。原 `unknown_costs` 仍按记账时的缺失数量返回。界面显示的未能估价次数为 `unknown_costs - (estimate?.requests ?? 0)`。旧客户端可忽略可选字段。
 
 数据库迁移 [c8e79f41b650](../../configs/alembic/versions/c8e79f41b650_platform_image_usage.py) 为存量部署增加独立表。
 从部署生效时开始记录，无法从历史累计 token 还原费用。当前不自动清理历史用量行，删除模型或会话也不会删除计量。

@@ -72,8 +72,8 @@ async def dataset_image(image_id: str, db: AsyncSession = Depends(get_async_db),
 
 
 @image_router.get("/documents/runtime/{file_id}/image", summary="读取本人的运行时附件图片")
-async def runtime_image(file_id: str, principal: Principal = Depends(async_current_user)) -> Response:
-    result = await read_runtime_image(principal, file_id)
+async def runtime_image(file_id: str, principal: Principal = Depends(async_current_user), db: AsyncSession = Depends(get_async_db)) -> Response:
+    result = await read_runtime_image(principal, file_id, db)
     return Response(content=result.data, media_type=result.media_type)
 
 

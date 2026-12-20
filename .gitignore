@@ -249,6 +249,7 @@ docs/*
 !docs/references/
 !docs/channel-program/
 !docs/enterprise-identity-mcp/
+!docs/image-studio/
 !docs/model-gateway/
 !docs/ragflow-porting/
 !docs/run-platform/

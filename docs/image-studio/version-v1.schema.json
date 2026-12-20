@@ -1,0 +1,260 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:multirag:image-studio:version:1",
+  "title": "Private artwork version v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "artwork_id", "version_id", "parent_version_id", "created_at",
+    "operation", "batch_id", "output_index", "inputs", "mask_file_id", "output"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "artwork_id": { "$ref": "#/$defs/id" },
+    "version_id": { "$ref": "#/$defs/id" },
+    "parent_version_id": { "$ref": "#/$defs/optionalId" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "operation": { "enum": ["generate", "edit", "mask", "split", "compose", "import"] },
+    "batch_id": { "$ref": "#/$defs/optionalId" },
+    "output_index": { "type": ["integer", "null"], "minimum": 0 },
+    "inputs": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/input" }
+    },
+    "mask_file_id": { "$ref": "#/$defs/optionalId" },
+    "output": {
+      "oneOf": [
+        { "$ref": "#/$defs/flat" },
+        { "$ref": "#/$defs/layers" },
+        { "$ref": "#/$defs/files" }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "operation": { "const": "compose" } } },
+      "then": {
+        "properties": {
+          "batch_id": { "type": "null" },
+          "output_index": { "type": "null" },
+          "inputs": { "maxItems": 0 },
+          "parent_version_id": { "$ref": "#/$defs/id" },
+          "output": { "$ref": "#/$defs/layers" }
+        }
+      },
+      "else": {
+        "properties": {
+          "batch_id": { "$ref": "#/$defs/id" },
+          "output_index": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "mask" } } },
+      "then": { "properties": { "mask_file_id": { "$ref": "#/$defs/id" } } },
+      "else": { "properties": { "mask_file_id": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "split" } } },
+      "then": {
+        "properties": {
+          "output": { "properties": { "kind": { "enum": ["layers", "files"] } } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "operation": { "enum": ["generate", "edit", "mask"] } } },
+      "then": { "properties": { "output": { "$ref": "#/$defs/flat" } } }
+    },
+    { "$ref": "#/$defs/inputRules" },
+    {
+      "if": { "properties": { "output": { "properties": { "kind": { "enum": ["layers", "files"] } } } } },
+      "then": { "properties": { "output_index": { "enum": [0, null] } } }
+    }
+  ],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[0-9a-f]{32}$", "maxLength": 32 },
+    "optionalId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+    "input": {
+      "type": "object", "additionalProperties": false,
+      "required": ["role", "file_id", "version_id"],
+      "properties": {
+        "role": { "enum": ["base", "reference"] },
+        "file_id": { "$ref": "#/$defs/id" },
+        "version_id": { "$ref": "#/$defs/optionalId" }
+      }
+    },
+    "inputRules": {
+      "allOf": [
+        {
+          "if": { "properties": { "operation": { "enum": ["edit", "mask", "split"] } } },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 1,
+                "prefixItems": [{ "properties": { "role": { "const": "base" } } }],
+                "items": { "properties": { "role": { "const": "reference" } } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "operation": { "enum": ["generate", "import"] } } },
+          "then": {
+            "properties": {
+              "parent_version_id": { "type": "null" },
+              "inputs": { "items": { "properties": { "role": { "const": "reference" } } } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "operation": { "const": "split" } } },
+          "then": { "properties": { "inputs": { "maxItems": 1 } } }
+        },
+        {
+          "if": { "properties": { "parent_version_id": { "type": "string" } } },
+          "then": {
+            "properties": {
+              "artwork_id": { "$ref": "#/$defs/id" },
+              "inputs": { "prefixItems": [{ "properties": { "version_id": { "$ref": "#/$defs/id" } } }] }
+            }
+          }
+        }
+      ]
+    },
+    "compose": {
+      "type": "object", "additionalProperties": false,
+      "required": ["request_id", "parent_version_id", "operation", "output"],
+      "properties": {
+        "request_id": { "type": "string", "minLength": 8, "maxLength": 96, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "parent_version_id": { "$ref": "#/$defs/id" },
+        "operation": { "const": "compose" },
+        "output": { "$ref": "#/$defs/layers" }
+      }
+    },
+    "context": {
+      "allOf": [{ "$ref": "#/$defs/inputRules" }],
+      "type": "object", "additionalProperties": false,
+      "required": ["schema_version", "operation", "artwork_id", "parent_version_id", "inputs"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "operation": { "enum": ["generate", "edit", "mask", "split"] },
+        "artwork_id": { "$ref": "#/$defs/optionalId" },
+        "parent_version_id": { "$ref": "#/$defs/optionalId" },
+        "inputs": {
+          "type": "array", "maxItems": 16,
+          "items": { "$ref": "#/$defs/input" }
+        }
+      }
+    },
+    "flat": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "file_id"],
+      "properties": {
+        "kind": { "const": "flat" },
+        "file_id": { "$ref": "#/$defs/id" }
+      }
+    },
+    "files": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "file_ids", "reason"],
+      "properties": {
+        "kind": { "const": "files" },
+        "file_ids": {
+          "type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true,
+          "items": { "$ref": "#/$defs/id" }
+        },
+        "reason": { "enum": ["missing_geometry", "invalid_geometry", "unsupported_format", "over_budget"] }
+      }
+    },
+    "dimension": { "type": "integer", "minimum": 1, "maximum": 32768 },
+    "canvas": {
+      "type": "object", "additionalProperties": false,
+      "required": ["width", "height", "unit", "color_space"],
+      "properties": {
+        "width": { "$ref": "#/$defs/dimension" },
+        "height": { "$ref": "#/$defs/dimension" },
+        "unit": { "const": "px" },
+        "color_space": { "const": "srgb" }
+      }
+    },
+    "layers": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "canvas", "layers"],
+      "properties": {
+        "kind": { "const": "layers" },
+        "canvas": { "$ref": "#/$defs/canvas" },
+        "layers": {
+          "type": "array", "minItems": 2, "maxItems": 100,
+          "contains": { "properties": { "z_index": { "const": 0 } } },
+          "minContains": 1, "maxContains": 1,
+          "items": { "$ref": "#/$defs/layer" }
+        }
+      }
+    },
+    "layer": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "layer_id", "z_index", "source_file_id", "source_width", "source_height",
+        "bounds", "visible", "opacity", "transform", "mode"
+      ],
+      "properties": {
+        "layer_id": { "$ref": "#/$defs/id" },
+        "z_index": { "type": "integer", "minimum": 0, "maximum": 99 },
+        "source_file_id": { "$ref": "#/$defs/id" },
+        "source_width": { "$ref": "#/$defs/dimension" },
+        "source_height": { "$ref": "#/$defs/dimension" },
+        "bounds": {
+          "type": "array", "minItems": 4, "maxItems": 4,
+          "items": { "type": "integer", "minimum": 0, "maximum": 32768 }
+        },
+        "visible": { "type": "boolean" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "transform": { "$ref": "#/$defs/transform" },
+        "mode": { "enum": ["raster", "text"] },
+        "text": { "$ref": "#/$defs/text" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "z_index": { "const": 0 } } },
+          "then": {
+            "properties": {
+              "mode": { "const": "raster" },
+              "bounds": { "prefixItems": [{ "const": 0 }, { "const": 0 }] },
+              "transform": { "const": { "dx": 0, "dy": 0, "scale_x": 1, "scale_y": 1, "rotate_deg": 0 } }
+            }
+          }
+        }
+      ],
+      "if": { "properties": { "mode": { "const": "text" } } },
+      "then": { "required": ["text"], "properties": { "z_index": { "minimum": 1 } } },
+      "else": { "not": { "required": ["text"] } }
+    },
+    "offset": { "type": "number", "minimum": -32768, "maximum": 32768 },
+    "scale": { "type": "number", "minimum": 0.01, "maximum": 16 },
+    "transform": {
+      "type": "object", "additionalProperties": false,
+      "required": ["dx", "dy", "scale_x", "scale_y", "rotate_deg"],
+      "properties": {
+        "dx": { "$ref": "#/$defs/offset" },
+        "dy": { "$ref": "#/$defs/offset" },
+        "scale_x": { "$ref": "#/$defs/scale" },
+        "scale_y": { "$ref": "#/$defs/scale" },
+        "rotate_deg": { "type": "number", "minimum": -180, "maximum": 180 }
+      }
+    },
+    "text": {
+      "type": "object", "additionalProperties": false,
+      "required": ["value", "font_key", "size_px", "line_height_px", "color", "align"],
+      "properties": {
+        "value": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "font_key": { "type": "string", "pattern": "^[a-z0-9_-]{1,64}$" },
+        "size_px": { "type": "integer", "minimum": 1, "maximum": 2048 },
+        "line_height_px": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "maxLength": 7 },
+        "align": { "enum": ["left", "center", "right"] }
+      }
+    }
+  }
+}

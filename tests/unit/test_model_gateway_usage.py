@@ -214,6 +214,9 @@ def test_volcengine_image_usage_says_the_images_given_and_the_size_of_each_image
     assert layers.details == {GENERATED_IMAGES: 3, INPUT_IMAGES: 1, IMAGE_SIZES: ["2048x2048", "612x408", "300x280"]}
     assert (layers.input_images, layers.generated_images, layers.image_pixels) == (1, 3, (4194304, 249696, 84000))
     assert (layers.completion_tokens, layers.output_image_tokens, layers.source) == (12288, 12288, "reported")
+    assert layers.layer_decomposition and not made.layer_decomposition and not edited.layer_decomposition
+    for invalid in (0, True, -1, 0.5, "1"):
+        assert not image_usage_from_payload(_ark_answer({"z_index": invalid})).layer_decomposition
 
 
 @pytest.mark.parametrize("size", ["auto", "2K", "1024", "0x1024", "1024x", "1024x1024x3", "-1x5", 1024, None, ["1024x1024"]])

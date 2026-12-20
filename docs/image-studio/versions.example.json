@@ -1,0 +1,281 @@
+[
+  {
+    "schema_version": 1,
+    "artwork_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "version_id": "00000000000000000000000000000001",
+    "parent_version_id": null,
+    "created_at": "2026-01-01T09:01:00Z",
+    "operation": "generate",
+    "batch_id": "0000000000000000000000000000012d",
+    "output_index": 0,
+    "inputs": [],
+    "mask_file_id": null,
+    "output": {
+      "kind": "flat",
+      "file_id": "00000000000000000000000000000065"
+    }
+  },
+  {
+    "schema_version": 1,
+    "artwork_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "version_id": "00000000000000000000000000000002",
+    "parent_version_id": null,
+    "created_at": "2026-01-01T09:02:00Z",
+    "operation": "generate",
+    "batch_id": "0000000000000000000000000000012d",
+    "output_index": 1,
+    "inputs": [],
+    "mask_file_id": null,
+    "output": {
+      "kind": "flat",
+      "file_id": "00000000000000000000000000000066"
+    }
+  },
+  {
+    "schema_version": 1,
+    "artwork_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "version_id": "00000000000000000000000000000003",
+    "parent_version_id": "00000000000000000000000000000002",
+    "created_at": "2026-01-01T09:03:00Z",
+    "operation": "mask",
+    "batch_id": "0000000000000000000000000000012e",
+    "output_index": 0,
+    "inputs": [
+      {
+        "role": "base",
+        "file_id": "00000000000000000000000000000066",
+        "version_id": "00000000000000000000000000000002"
+      },
+      {
+        "role": "reference",
+        "file_id": "00000000000000000000000000000065",
+        "version_id": "00000000000000000000000000000001"
+      }
+    ],
+    "mask_file_id": "0000000000000000000000000000019a",
+    "output": {
+      "kind": "flat",
+      "file_id": "00000000000000000000000000000067"
+    }
+  },
+  {
+    "schema_version": 1,
+    "artwork_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "version_id": "00000000000000000000000000000004",
+    "parent_version_id": "00000000000000000000000000000002",
+    "created_at": "2026-01-01T09:04:00Z",
+    "operation": "edit",
+    "batch_id": "0000000000000000000000000000012f",
+    "output_index": 0,
+    "inputs": [
+      {
+        "role": "base",
+        "file_id": "00000000000000000000000000000066",
+        "version_id": "00000000000000000000000000000002"
+      }
+    ],
+    "mask_file_id": null,
+    "output": {
+      "kind": "flat",
+      "file_id": "00000000000000000000000000000068"
+    }
+  },
+  {
+    "schema_version": 1,
+    "artwork_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "version_id": "00000000000000000000000000000005",
+    "parent_version_id": "00000000000000000000000000000003",
+    "created_at": "2026-01-01T09:05:00Z",
+    "operation": "split",
+    "batch_id": "00000000000000000000000000000130",
+    "output_index": 0,
+    "inputs": [
+      {
+        "role": "base",
+        "file_id": "00000000000000000000000000000067",
+        "version_id": "00000000000000000000000000000003"
+      }
+    ],
+    "mask_file_id": null,
+    "output": {
+      "kind": "layers",
+      "canvas": {
+        "width": 1024,
+        "height": 1024,
+        "unit": "px",
+        "color_space": "srgb"
+      },
+      "layers": [
+        {
+          "layer_id": "000000000000000000000000000000cd",
+          "z_index": 0,
+          "source_file_id": "00000000000000000000000000000069",
+          "source_width": 1024,
+          "source_height": 1024,
+          "bounds": [
+            0,
+            0,
+            1024,
+            1024
+          ],
+          "visible": true,
+          "opacity": 1,
+          "transform": {
+            "dx": 0,
+            "dy": 0,
+            "scale_x": 1,
+            "scale_y": 1,
+            "rotate_deg": 0
+          },
+          "mode": "raster"
+        },
+        {
+          "layer_id": "000000000000000000000000000000ce",
+          "z_index": 1,
+          "source_file_id": "0000000000000000000000000000006a",
+          "source_width": 1183,
+          "source_height": 886,
+          "bounds": [
+            127,
+            357,
+            1004,
+            1014
+          ],
+          "visible": true,
+          "opacity": 1,
+          "transform": {
+            "dx": 0,
+            "dy": 0,
+            "scale_x": 1,
+            "scale_y": 1,
+            "rotate_deg": 0
+          },
+          "mode": "raster"
+        },
+        {
+          "layer_id": "000000000000000000000000000000cf",
+          "z_index": 2,
+          "source_file_id": "0000000000000000000000000000006b",
+          "source_width": 1722,
+          "source_height": 609,
+          "bounds": [
+            157,
+            0,
+            867,
+            251
+          ],
+          "visible": true,
+          "opacity": 1,
+          "transform": {
+            "dx": 0,
+            "dy": 0,
+            "scale_x": 1,
+            "scale_y": 1,
+            "rotate_deg": 0
+          },
+          "mode": "raster"
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": 1,
+    "artwork_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "version_id": "00000000000000000000000000000006",
+    "parent_version_id": "00000000000000000000000000000005",
+    "created_at": "2026-01-01T09:06:00Z",
+    "operation": "compose",
+    "batch_id": null,
+    "output_index": null,
+    "inputs": [],
+    "mask_file_id": null,
+    "output": {
+      "kind": "layers",
+      "canvas": {
+        "width": 1024,
+        "height": 1024,
+        "unit": "px",
+        "color_space": "srgb"
+      },
+      "layers": [
+        {
+          "layer_id": "000000000000000000000000000000cd",
+          "z_index": 0,
+          "source_file_id": "00000000000000000000000000000069",
+          "source_width": 1024,
+          "source_height": 1024,
+          "bounds": [
+            0,
+            0,
+            1024,
+            1024
+          ],
+          "visible": true,
+          "opacity": 1,
+          "transform": {
+            "dx": 0,
+            "dy": 0,
+            "scale_x": 1,
+            "scale_y": 1,
+            "rotate_deg": 0
+          },
+          "mode": "raster"
+        },
+        {
+          "layer_id": "000000000000000000000000000000ce",
+          "z_index": 1,
+          "source_file_id": "0000000000000000000000000000006a",
+          "source_width": 1183,
+          "source_height": 886,
+          "bounds": [
+            127,
+            357,
+            1004,
+            1014
+          ],
+          "visible": true,
+          "opacity": 1,
+          "transform": {
+            "dx": 0,
+            "dy": 0,
+            "scale_x": 1,
+            "scale_y": 1,
+            "rotate_deg": 0
+          },
+          "mode": "raster"
+        },
+        {
+          "layer_id": "000000000000000000000000000000cf",
+          "z_index": 2,
+          "source_file_id": "0000000000000000000000000000006b",
+          "source_width": 1722,
+          "source_height": 609,
+          "bounds": [
+            157,
+            0,
+            867,
+            251
+          ],
+          "visible": true,
+          "opacity": 1,
+          "transform": {
+            "dx": 0,
+            "dy": 32,
+            "scale_x": 1,
+            "scale_y": 1,
+            "rotate_deg": 0
+          },
+          "mode": "text",
+          "text": {
+            "value": "夏日茶歇",
+            "font_key": "sans_zh_regular_1",
+            "size_px": 112,
+            "line_height_px": 154,
+            "color": "#194543",
+            "align": "center"
+          }
+        }
+      ]
+    }
+  }
+]

@@ -121,7 +121,7 @@ class VideoJobs:
         settle: SettleVideo | None = None,
         notify: NotifyVideo | None = None,
         client: Callable[[VideoTarget], VideoClient] = _client,
-        hold_frame: FrameHook | None = None,
+        hold_frame: Callable[[AsyncSession, VideoOwner, str], Awaitable[None]] | None = None,
         release_frame: FrameHook | None = None,
     ) -> None:
         self.sessions = sessions
@@ -188,7 +188,7 @@ class VideoJobs:
                 if (await db.execute(active)).scalar_one() >= limits.model:
                     raise VideoError("video_queue_full", 429)
             if frame_id and self.hold_frame:
-                await self.hold_frame(db, owner.owner_id, frame_id)
+                await self.hold_frame(db, owner, frame_id)
             if not await hold_registration(db, model_id):
                 raise VideoError("video_model_unavailable", 404)
             now = datetime.now(UTC)

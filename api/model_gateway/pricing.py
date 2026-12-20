@@ -101,12 +101,15 @@ class ImageRates:
     largest: Decimal | None = None
     # An image given to work from (``input_cost_per_image``); ``None`` charges nothing for it.
     input: Decimal | None = None
+    free_inputs: int = 0
+    # Ark can price each returned layer (including the base) differently from an ordinary image.
+    layers: "ImageRates | None" = None
 
     def cost(self, input_images: int, generated_images: int, image_pixels: Sequence[int]) -> Decimal:
         largest = self.largest if self.largest is not None else self.output
         sized = sum((next((rate for upper, rate in self.by_pixels if pixels <= upper), largest) for pixels in image_pixels[:generated_images]), Decimal(0))
         unsized = max(generated_images - len(image_pixels), 0) * self.output
-        return sized + unsized + input_images * (self.input or Decimal(0))
+        return sized + unsized + max(input_images - self.free_inputs, 0) * (self.input or Decimal(0))
 
     def span(self) -> tuple[Decimal, Decimal]:
         """The lowest and the highest price of an image it makes."""
@@ -151,6 +154,7 @@ class ModelPrice:
         input_images: int | None = None,
         generated_images: int | None = None,
         image_pixels: Sequence[int] = (),
+        layer_decomposition: bool = False,
     ) -> Decimal | None:
         """The price of one call, or ``None`` when its usage is unknown.
 
@@ -161,7 +165,8 @@ class ModelPrice:
         if self.images is not None:
             if input_images is None and generated_images is None:
                 return None
-            return self.images.cost(input_images or 0, generated_images or 0, image_pixels)
+            image_rates = self.images.layers if layer_decomposition and self.images.layers else self.images
+            return image_rates.cost(input_images or 0, generated_images or 0, image_pixels)
         if prompt_tokens is None and completion_tokens is None:
             return None
         prompt, completion = prompt_tokens or 0, completion_tokens or 0
@@ -218,22 +223,23 @@ def _image_rates(entry: Mapping[str, Any]) -> ImageRates | None:
     given = _decimal(entry.get("input_cost_per_image"))
     if entry.get("litellm_provider") != "volcengine":
         return ImageRates(output=output, input=given)
-    # A step's price is read as LiteLLM reads it: from Ark's own part of the entry first, then from the entry. That
-    # part also prices the layers of a split apart and lets some images in for free, for models before Seedream 5.5;
-    # neither is read here.
     nested = entry.get("provider_specific_entry")
-    own = nested.get("volcengine_image") if isinstance(nested, Mapping) else None
-    sources = (own if isinstance(own, Mapping) else {}, entry)
+    ark = nested.get("volcengine_image") if isinstance(nested, Mapping) else None
+    own = ark if isinstance(ark, Mapping) else {}
+    free = _limit(own.get("free_input_images")) or 0
 
-    def step(name: str) -> Decimal | None:
-        return next((price for source in sources if (price := _decimal(source.get(f"output_cost_per_image_{name}"))) is not None), None)
+    def rates(*sources: tuple[Mapping[str, Any], str], layers: ImageRates | None = None) -> ImageRates:
+        # LiteLLM checks the layer tiers before regular tiers. For a large image each source
+        # tries 4K and then 2K, before proceeding to the next source.
+        def step(*names: str) -> Decimal | None:
+            return next((price for source, prefix in sources for name in names if (price := _decimal(source.get(f"{prefix}output_cost_per_image_{name}"))) is not None), None)
 
-    if all(step(name) is None for name in ("1K", "2K", "4K")):
-        return ImageRates(output=output, input=given)
-    # A step the map has no price for charges the listed price.
-    steps = tuple((upper, price if (price := step(name)) is not None else output) for name, upper in _VOLCENGINE_STEPS)
-    largest = next((price for name in _VOLCENGINE_TOP_STEPS if (price := step(name)) is not None), None)
-    return ImageRates(output=output, by_pixels=steps, largest=largest, input=given)
+        steps = tuple((upper, price if (price := step(name)) is not None else output) for name, upper in _VOLCENGINE_STEPS) if step("1K", "2K", "4K") is not None else ()
+        return ImageRates(output=output, by_pixels=steps, largest=step(*_VOLCENGINE_TOP_STEPS), input=given, free_inputs=free, layers=layers)
+
+    ordinary = ((own, ""), (entry, ""))
+    layers = rates((own, "layer_"), *ordinary) if any(_decimal(own.get(f"layer_output_cost_per_image_{step}")) is not None for step in ("1K", "2K", "4K")) else None
+    return rates(*ordinary, layers=layers)
 
 
 def price_from_entry(entry: Mapping[str, Any]) -> ModelPrice | None:

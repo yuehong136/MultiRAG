@@ -42,6 +42,7 @@ class Usage:
     image_pixels: tuple[int, ...] = ()
     # A hosted tool's price is additional to the base model's price.
     hosted_image_cost: Decimal | None = None
+    layer_decomposition: bool = False
 
 
 UNAVAILABLE = Usage()
@@ -421,10 +422,12 @@ def image_usage_from_payload(payload: Any, *, images: int | None = None) -> Usag
     if sizes:
         details[IMAGE_SIZES] = sizes
     pixels = tuple(int(width) * int(height) for width, height in (size.split("x") for size in sizes))
+    # Like LiteLLM, apply the layer price to the entire stack only on evidence of a split.
+    layers = isinstance(data, list) and any(isinstance(item, dict) and type(item.get("z_index")) is int and item["z_index"] > 0 for item in data)
     details.update({name: payload[name] for name in _IMAGE_FACTS if isinstance(payload.get(name), str)})
     prompt, completion, total = _count(usage.get("input_tokens")), _count(usage.get("output_tokens")), _count(usage.get("total_tokens"))
     if prompt is None and completion is None and total is None:
-        return Usage(details=details, input_images=given, generated_images=count, image_pixels=pixels) if details else UNAVAILABLE
+        return Usage(details=details, input_images=given, generated_images=count, image_pixels=pixels, layer_decomposition=layers) if details else UNAVAILABLE
     made = details.get("output_tokens_details", {})
     # As LiteLLM prices it: output the service does not split into kinds is image output when images came back.
     output_image = _count(made.get("image_tokens")) if any(kind in made for kind in _OUTPUT_KINDS) else completion if count else None
@@ -439,6 +442,7 @@ def image_usage_from_payload(payload: Any, *, images: int | None = None) -> Usag
         input_images=given,
         generated_images=count,
         image_pixels=pixels,
+        layer_decomposition=layers,
     )
 
 
@@ -543,4 +547,5 @@ class ImageUsageTap(SSEUsageTap):
             input_images=_added(earlier.input_images, usage.input_images),
             generated_images=_added(earlier.generated_images, usage.generated_images),
             image_pixels=earlier.image_pixels + usage.image_pixels,
+            layer_decomposition=earlier.layer_decomposition or usage.layer_decomposition,
         )

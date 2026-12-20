@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import LLM, Tenant, TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import DEFAULT_MODEL_FIELDS, MODEL_TYPE_BITS
 from api.db.services.common_service import CommonService
-from api.db.services.image_usage_service import ImageUsageContext, record_image_usage
+from api.db.services.image_usage_service import ImageUsageContext, prefetch_image_prices, record_image_usage
 from api.db.services.tenant_llm_service import LLM4Tenant, PreparedTenantLLM, TenantLLMService, start_langfuse_observation
 from common.asyncio_utils import finish_owned_work
 from common.token_utils import ChatTokens, agent_run_usage, num_tokens_from_string
@@ -537,6 +537,8 @@ class LLMBundle(LLM4Tenant):
         try:
             # 避免在外部模型调用期间持有 idle-in-transaction
             self._release_db_before_long_io()
+            if self.model_config["llm_factory"] == "VolcEngine":
+                prefetch_image_prices()
             attempt_id = uuid4().hex
             started_at, started = datetime.now(UTC), time.monotonic()
             result: ImageResult | None = None

@@ -2815,6 +2815,178 @@ class ImageBatch(Base):
     next_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class _ArtworkRecord:
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    owner_id: Mapped[str] = mapped_column(String(32))
+
+
+class ImageArtwork(_ArtworkRecord, Base):
+    __tablename__ = "t_ai_image_artwork"
+    __table_args__ = (
+        sa.Index("ix_image_artwork_owner", "tenant_id", "owner_id", "updated_at", "id"),
+        sa.CheckConstraint("revision > 0 AND state IN ('pending','active','removed')", name="ck_image_artwork_state"),
+        {"schema": "usr_ai"},
+    )
+    title: Mapped[str] = mapped_column(String(160), default="")
+    primary_version_id: Mapped[str | None] = mapped_column(String(32))
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    state: Mapped[str] = mapped_column(String(16))
+
+
+class ImageVersion(_ArtworkRecord, Base):
+    __tablename__ = "t_ai_image_version"
+    __table_args__ = (
+        sa.UniqueConstraint("tenant_id", "owner_id", "batch_id", "output_index", name="uq_image_version_candidate"),
+        sa.Index("ix_image_version_work", "artwork_id", "created_at", "id"),
+        sa.Index("ix_image_version_parent", "parent_version_id", "created_at", "id"),
+        sa.CheckConstraint("state IN ('active','removed')", name="ck_image_version_state"),
+        sa.CheckConstraint(
+            "(operation = 'compose' AND parent_version_id IS NOT NULL AND batch_id IS NULL AND output_index IS NULL) OR "
+            "(operation IN ('import','generate','edit','mask','split') AND batch_id IS NOT NULL AND output_index IS NOT NULL AND output_index >= 0)",
+            name="ck_image_version_source",
+        ),
+        {"schema": "usr_ai"},
+    )
+    artwork_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_artwork.id"))
+    parent_version_id: Mapped[str | None] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_version.id"))
+    operation: Mapped[str] = mapped_column(String(16))
+    batch_id: Mapped[str | None] = mapped_column(String(32))
+    output_index: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    output: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    state: Mapped[str] = mapped_column(String(16), default="active")
+
+
+class ImageArtworkCommand(_ArtworkRecord, Base):
+    __tablename__ = "t_ai_image_artwork_command"
+    __table_args__ = (
+        sa.UniqueConstraint("tenant_id", "owner_id", "request_id", name="uq_image_artwork_request"),
+        sa.Index("ix_image_artwork_command_batch", "batch_id"),
+        sa.Index("ix_image_artwork_command_work", "artwork_id", "state"),
+        sa.Index("ix_image_artwork_command_due", "state", "updated_at", postgresql_where=sa.text("state IN ('pending','cleanup')")),
+        {"schema": "usr_ai"},
+    )
+    request_id: Mapped[str] = mapped_column(String(96))
+    operation: Mapped[str] = mapped_column(String(16))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    artwork_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_artwork.id"))
+    parent_version_id: Mapped[str | None] = mapped_column(String(32))
+    batch_id: Mapped[str | None] = mapped_column(String(32))
+    state: Mapped[str] = mapped_column(String(16))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    result: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+
+
+class ImageVersionRef(_ArtworkRecord, Base):
+    __tablename__ = "t_ai_image_version_ref"
+    __table_args__ = (
+        sa.CheckConstraint("(version_id IS NULL) <> (command_id IS NULL)", name="ck_image_ref_target"),
+        sa.UniqueConstraint("version_id", "role", "ordinal", name="uq_image_version_ref"),
+        sa.UniqueConstraint("command_id", "role", "ordinal", name="uq_image_command_ref"),
+        sa.Index("ix_image_ref_file", "owner_id", "file_id"),
+        sa.Index("ix_image_ref_source", "source_version_id"),
+        {"schema": "usr_ai"},
+    )
+    version_id: Mapped[str | None] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_version.id"))
+    command_id: Mapped[str | None] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_artwork_command.id"))
+    role: Mapped[str] = mapped_column(String(16))
+    ordinal: Mapped[int] = mapped_column(Integer)
+    file_id: Mapped[str] = mapped_column(String(32))
+    source_version_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class ImageRender(_ArtworkRecord, Base):
+    __tablename__ = "t_ai_image_render"
+    __table_args__ = (
+        sa.UniqueConstraint("version_id", "purpose", "renderer_version", "spec_digest", name="uq_image_render_spec"),
+        sa.Index("ix_image_render_queue", "state", "updated_at", postgresql_where=sa.text("state IN ('queued','running')")),
+        sa.CheckConstraint("state IN ('queued','running','ready','failed')", name="ck_image_render_state"),
+        {"schema": "usr_ai"},
+    )
+    version_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_version.id"))
+    purpose: Mapped[str] = mapped_column(String(16))
+    renderer_version: Mapped[str] = mapped_column(String(64))
+    spec_digest: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(16))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    file_id: Mapped[str | None] = mapped_column(String(32))
+    width: Mapped[int | None] = mapped_column(Integer)
+    height: Mapped[int | None] = mapped_column(Integer)
+    error_code: Mapped[str | None] = mapped_column(String(48))
+
+
+class ImageLayoutDraft(_ArtworkRecord, Base):
+    """An editable working copy bound to one immutable version. Offers never contain prompts."""
+
+    __tablename__ = "t_ai_image_layout_draft"
+    __table_args__ = (
+        sa.Index("ix_image_layout_draft_base", "tenant_id", "owner_id", "artwork_id", "base_version_id", "updated_at", "id"),
+        sa.CheckConstraint("revision > 0", name="ck_image_layout_draft_revision"),
+        {"schema": "usr_ai"},
+    )
+    artwork_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_artwork.id"))
+    base_version_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_version.id"))
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    offer: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    candidate: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+
+
+class ImageEditDraft(_ArtworkRecord, Base):
+    """A private set of instructions against published, immutable versions of one work."""
+
+    __tablename__ = "t_ai_image_edit_draft"
+    __table_args__ = (
+        sa.Index("ix_image_edit_draft_base", "tenant_id", "owner_id", "artwork_id", "base_version_id", "updated_at", "id"),
+        sa.CheckConstraint("revision > 0", name="ck_image_edit_revision"),
+        {"schema": "usr_ai"},
+    )
+    artwork_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_artwork.id"))
+    base_version_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_version.id"))
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    offer: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+
+
+class ImageEditItem(_ArtworkRecord, Base):
+    """One approved attempt. A run is an idempotent artwork command, its payment is an ImageBatch."""
+
+    __tablename__ = "t_ai_image_edit_item"
+    __table_args__ = (
+        sa.UniqueConstraint("run_id", "task_id", name="uq_image_edit_run_task"),
+        sa.UniqueConstraint("batch_id", name="uq_image_edit_batch"),
+        sa.Index("ix_image_edit_history", "draft_id", "task_id", "created_at", "id"),
+        sa.Index("ix_image_edit_due", "state", "created_at", "position", postgresql_where=sa.text("state IN ('waiting','running')")),
+        sa.Index("uq_image_edit_active_owner", "tenant_id", "owner_id", unique=True, postgresql_where=sa.text("state = 'running'")),
+        sa.CheckConstraint("state IN ('waiting','running','ready','accepted','discarded','failed','unknown','cancelled','removed')", name="ck_image_edit_state"),
+        sa.CheckConstraint("revision > 0 AND position BETWEEN 0 AND 5", name="ck_image_edit_position"),
+        {"schema": "usr_ai"},
+    )
+    draft_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_edit_draft.id", ondelete="CASCADE"))
+    run_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_artwork_command.id"))
+    task_id: Mapped[str] = mapped_column(String(32))
+    version_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_version.id"))
+    batch_id: Mapped[str | None] = mapped_column(String(32))
+    accepted_version_id: Mapped[str | None] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_version.id"))
+    revision: Mapped[int] = mapped_column(Integer)
+    position: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(String(16))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class ImageFavorite(_ArtworkRecord, Base):
+    __tablename__ = "t_ai_image_favorite"
+    __table_args__ = (sa.UniqueConstraint("tenant_id", "owner_id", "version_id", name="uq_image_favorite"), {"schema": "usr_ai"})
+    version_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_version.id"))
+
+
 class VideoJob(Base):
     """A durable upstream operation. Results are stored as private, bounded chunks."""
 

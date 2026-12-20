@@ -187,6 +187,7 @@ class RequestLogEntry:
             input_images=usage.input_images,
             generated_images=usage.generated_images,
             image_pixels=usage.image_pixels,
+            layer_decomposition=usage.layer_decomposition,
         )
 
 

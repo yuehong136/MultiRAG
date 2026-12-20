@@ -11,7 +11,7 @@ from api.db.services.file_service import FileService, RuntimeAttachmentError
 from api.db.services.model_provider_service import resolve_config
 from api.db.services.runtime_attachment_service import RuntimeAttachmentService
 from api.media.video_frames import video_frame
-from api.media.video_jobs import VideoJobs
+from api.media.video_jobs import VideoJobs, VideoOwner
 from common.video_protocol import MAX_FRAME_BYTES, FirstFrame, VideoError, VideoTarget
 
 
@@ -28,10 +28,17 @@ async def _resolve(job: VideoJob) -> VideoTarget:
         return await platform_target(db, job.tenant_id, job.model_id)
 
 
-async def _hold(db: AsyncSession, owner_id: str, file_id: str) -> None:
-    await RuntimeAttachmentService.lock_owner(db, owner_id)
+async def _hold(db: AsyncSession, owner: VideoOwner, file_id: str) -> None:
+    await RuntimeAttachmentService.lock_owner(db, owner.owner_id)
     try:
-        await FileService.resolve_runtime_uploads(owner_id, [file_id])
+        (file,) = await FileService.resolve_runtime_uploads(owner.owner_id, [file_id])
+        origin = file.get("origin") or {}
+        if "artwork_tenant_id" in origin:
+            purpose = origin.get("artwork_purpose", "")
+            if origin["artwork_tenant_id"] != owner.tenant_id or purpose not in {"edit_candidate", "export", "video_frame"}:
+                raise VideoError("invalid_video_frame")
+            if not await RuntimeAttachmentService.can_read_render(db, owner.tenant_id, owner.owner_id, file_id, purpose):
+                raise VideoError("invalid_video_frame")
     except RuntimeAttachmentError:
         raise VideoError("invalid_video_frame") from None
 

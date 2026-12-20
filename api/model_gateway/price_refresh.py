@@ -61,15 +61,16 @@ class PriceMapRefresher:
         """Fetch, check and install the map; ``False`` leaves the current table in place."""
         try:
             fetched = await self._fetch()
-        except (httpx.HTTPError, OSError, ValueError) as error:
-            logger.warning("model gateway: could not fetch the price map from %s (%s); keeping the current prices", self._source, type(error).__name__)
+        except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as error:
+            # A configured mirror may contain a signed path or query string.
+            logger.warning("model gateway: could not fetch the price map (%s); keeping the current prices", type(error).__name__)
             return False
         rejected = validate_cost_map(fetched, len(pricing.default_table()))
         if rejected is not None:
-            logger.warning("model gateway: the price map from %s was rejected: %s; keeping the current prices", self._source, rejected)
+            logger.warning("model gateway: the price map was rejected: %s; keeping the current prices", rejected)
             return False
         pricing.install_table(fetched)
-        logger.info("model gateway: price map refreshed from %s: %s models", self._source, len(pricing.default_table()))
+        logger.info("model gateway: price map refreshed (%s): %s models", "LiteLLM" if self._source == MODEL_COST_MAP_URL else "configured source", len(pricing.default_table()))
         return True
 
     async def run_forever(self) -> None:
@@ -77,10 +78,20 @@ class PriceMapRefresher:
             refreshed = await self.refresh_once()
             await asyncio.sleep(self._interval if refreshed else min(self._interval, _RETRY_SECONDS))
 
+    @property
+    def refreshing(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    async def wait_for_refresh(self, timeout: float) -> None:
+        """Bound a cold caller's wait without giving it ownership of the shared download."""
+        task = self._task
+        if task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop():
+            await asyncio.wait({task}, timeout=timeout)
+
     def kick(self) -> None:
         """Start a refresh in the background when one is due; for processes without a refresh loop."""
         now = time.monotonic()
-        if now < self._next_at or (self._task is not None and not self._task.done()):
+        if self.refreshing or (now < self._next_at and not (self._task and self._task.cancelled())):
             return
         self._next_at = now + min(self._interval, _RETRY_SECONDS)
         self._task = asyncio.get_running_loop().create_task(self._kicked())

@@ -28,11 +28,12 @@ from api.db.db_models import db_connection
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name
 from api.db.services.file_service import FileService, RuntimeAttachmentError
 from api.db.services.image_assets import EXTENSIONS, input_images, runtime_image_url, selection, store_runtime_image
-from api.db.services.image_request import ImageGenerationError, validate_parameters
+from api.db.services.image_capabilities import ImageCapabilities, image_capabilities
 from api.db.services.image_usage_service import ImageUsageContext
 from api.db.services.llm_service import LLMBundle
 from common.constants import LLMType
 from common.exceptions import ToolError
+from common.image_selection import validate_image_parameters
 from core.llm import ImageGenerationModel
 from core.llm.image_generation import ImageRefusedError, ImageRequestError, ImageResult, InputImage
 
@@ -143,22 +144,34 @@ class ImageGeneration(ToolBase, ABC):
         """Per-run context for the Agent's system prompt, as LibreChat's ``toolContextMap`` gives its image tools."""
         return await runtime_images_context(self._owner_id(), getattr(self._canvas, "globals", {}).get("sys.file_refs"))
 
-    def _provider(self) -> str:
+    def _resolve_image_model(self) -> tuple[str, str]:
         with db_connection() as db:
-            return get_model_config_by_type_and_name(db, self._tenant_id(), LLMType.IMAGE_GENERATION.value, self._param.llm_id)["llm_factory"]
+            config = get_model_config_by_type_and_name(db, self._tenant_id(), LLMType.IMAGE_GENERATION.value, self._param.llm_id)
+            return config["llm_factory"], config["llm_name"]
+
+    @cached_property
+    def _image_identity(self) -> tuple[str, str]:
+        try:
+            return self._resolve_image_model()
+        except (LookupError, ValueError):
+            # Without a usable model there is nothing to choose; the call itself reports the model.
+            return "", ""
 
     @cached_property
     def _driver(self) -> Any:
-        try:
-            return ImageGenerationModel.get(self._provider())
-        except (LookupError, ValueError):
-            # Without a usable model there is nothing to choose; the call itself reports the model.
-            return None
+        return ImageGenerationModel.get(self._image_identity[0])
+
+    @cached_property
+    def _image_spec(self) -> ImageCapabilities:
+        return image_capabilities(self._driver, self._image_identity[1])
 
     @cached_property
     def _request_parameters(self) -> dict[str, dict[str, Any]]:
         """The driver's per-request parameters this tool's configuration leaves unset: the chat model decides them."""
-        return self._driver.request_parameters(self._param.fixed_params()) if self._driver is not None else {}
+        if self._driver is None:
+            return {}
+        offered = self._driver.request_parameters(self._param.fixed_params())
+        return {key: self._image_spec.parameters[key] for key in offered if key in self._image_spec.parameters}
 
     @cached_property
     def _needs_prompt(self) -> bool:
@@ -231,12 +244,14 @@ class ImageGeneration(ToolBase, ABC):
         chosen = {name: kwargs[name] for name in self._request_parameters if kwargs.get(name) not in ("", None)}
         fixed = self._param.fixed_params()
         if self._driver:
+            # Match the builder's model-specific parameter names and enums.
+            # As before, let the provider explain a bad pixel size to the agent.
             try:
-                validate_parameters(self._driver, {**chosen, **fixed})
-            except ImageGenerationError:
+                validate_image_parameters(self._image_spec.parameters, {**chosen, **fixed})
+            except ImageRequestError:
                 raise ToolError("Invalid image generation parameters for this model.", code="invalid_arguments") from None
         images = await self._input_images(kwargs.get("image_ids"))
-        if self._driver and len(images) > self._driver.MAX_REFERENCES:
+        if self._driver and len(images) > self._image_spec.max_references:
             raise ToolError("Too many reference images for this model.", code="invalid_arguments")
         if mask := kwargs.get("mask_file_id"):
             if not isinstance(mask, str) or not _FILE_ID.fullmatch(mask) or mask in (kwargs.get("image_ids") or []):

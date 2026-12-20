@@ -32,6 +32,7 @@ from api.db.model_contract import (
 )
 from api.db.provider_catalog import provider_order, provider_urls, public_factories
 from api.db.services import model_provider_service as service
+from api.db.services.image_capabilities import image_capabilities
 from api.db.services.provider_model_resolution import model_records
 from api.model_catalog import all_models_router, show_provider_model
 from api.utils.api_utils import Principal, async_current_user
@@ -95,13 +96,7 @@ def listed_model(model: TenantModel, instance: TenantModelInstance, provider: Te
     item = service.model_projection(model, instance, provider)
     if "image_generation" in item["model_types"]:
         driver = ImageGenerationModel.get(provider.provider_name)
-        item["image_generation"] = {
-            "parameters": driver.PARAMETERS if driver else {},
-            "per_request": list(driver.PER_REQUEST) if driver else [],
-            "per_request_unless": list(driver.PER_REQUEST_UNLESS) if driver else [],
-            "max_references": driver.MAX_REFERENCES if driver else 0,
-            **({"mask_encoding": driver.MASK_ENCODING} if driver and driver.MASK_ENCODING else {}),
-        }
+        item["image_generation"] = image_capabilities(driver, model.model_name).describe(driver)
     return item
 
 

@@ -1,6 +1,7 @@
 """Platform image usage. One attempt per provider invocation, no upload, prompt, or output content."""
 
 import asyncio
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -13,8 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db import UserTenantRole, db_models
 from api.db.db_models import GatewayModelSetting, PlatformImageUsage, UserCanvas, UserTenant
+from api.db.services import seedream
+from api.model_gateway import pricing
+from api.model_gateway.price_refresh import PriceMapRefresher, refresher_of
 from api.model_gateway.pricing import ModelPrice, custom_price, resolve_price
 from api.model_gateway.usage import IMAGE_SIZES, Usage, image_usage_from_payload
+from common.app_config import get_app_config
 from common.image_pricing import native_image_cost
 from common.image_providers import MODELS
 from core.llm.image_generation import ImageResult
@@ -31,6 +36,29 @@ class ImageUsageContext:
     tool_call_id: str | None = None
 
 
+def prefetch_image_prices() -> PriceMapRefresher | None:
+    """The Web API and the standalone gateway each have their own in-memory LiteLLM table."""
+    try:
+        refresher = refresher_of(get_app_config().model_gateway)
+        if refresher:
+            refresher.kick()
+        return refresher
+    except Exception as error:
+        # Pricing must not prevent submitting a job or returning a paid result.
+        logging.warning("Unable to start image price refresh (%s)", type(error).__name__)
+        return None
+
+
+async def _wait_for_missing_price(name: str) -> None:
+    refresher = prefetch_image_prices()
+    if refresher is None or not refresher.refreshing:
+        return
+    if await asyncio.to_thread(resolve_price, "VolcEngine", name) is None:
+        # Only a fast, cold invocation can get here. Do not hold a database transaction
+        # or cancel the shared download when the grace period elapses.
+        await refresher.wait_for_refresh(1.5)
+
+
 async def _price(db: AsyncSession, tenant_id: str, model_id: str | None, provider: str, name: str) -> ModelPrice | None:
     custom = None
     if model_id is not None:
@@ -43,7 +71,7 @@ async def _price(db: AsyncSession, tenant_id: str, model_id: str | None, provide
     return await asyncio.to_thread(resolve_price, provider, name, custom)
 
 
-def _cost(price: ModelPrice | None, usage: Usage, given: int) -> Decimal | None:
+def _cost(price: ModelPrice | None, usage: Usage, given: int, *, layers: bool = False) -> Decimal | None:
     if price is None:
         return None
     # A token-priced request with only a total or a partial breakdown has no reliable dollar amount.
@@ -57,6 +85,7 @@ def _cost(price: ModelPrice | None, usage: Usage, given: int) -> Decimal | None:
         input_images=given,
         generated_images=usage.generated_images,
         image_pixels=usage.image_pixels,
+        layer_decomposition=layers,
     )
 
 
@@ -110,10 +139,12 @@ async def record_image_usage(
         usage = _image_usage(result) if result else Usage()
         generated = len(result.images) if result else 0
         reported = result.usage if result else None
+    if provider == "VolcEngine" and reported is not None:
+        await _wait_for_missing_price(model_name)
     async with db_models.async_session_factory.begin() as db:
         given = usage.input_images if usage.input_images is not None else input_images
         price = await _price(db, tenant_id, model_id, provider, model_name) if reported is not None else None
-        cost = _cost(price, usage, given)
+        cost = _cost(price, usage, given, layers=operation == "layers")
         source = price.source if price else None
         details = _details(usage)
         if reported is not None and price is None and MODELS.get(provider) == model_name:
@@ -148,7 +179,39 @@ async def record_image_usage(
 
 
 class ImageUsageDenied(PermissionError):
-    """Tenant-wide reporting requires an active owner or administrator membership."""
+    """Personal and tenant reporting both require an active membership."""
+
+
+async def _can_manage(db: AsyncSession, tenant_id: str, actor_id: str) -> bool:
+    role = await db.scalar(select(UserTenant.role).where(UserTenant.tenant_id == tenant_id, UserTenant.user_id == actor_id, UserTenant.status == "1"))
+    if role in {UserTenantRole.OWNER, UserTenantRole.ADMIN}:
+        return True
+    if role != UserTenantRole.NORMAL:
+        raise ImageUsageDenied
+    return False
+
+
+def _quotable() -> ColumnElement[bool]:
+    usage = PlatformImageUsage
+    return and_(
+        usage.cost_usd.is_(None),
+        usage.price_source.is_(None),
+        usage.outcome == "success",
+        usage.provider == "VolcEngine",
+        usage.model_name.in_(seedream.MODELS),
+    )
+
+
+def _counters() -> dict[str, ColumnElement[Any]]:
+    usage = PlatformImageUsage
+    return {
+        "requests": func.count(),
+        "successful": func.count().filter(usage.outcome == "success"),
+        "generated_images": func.sum(usage.generated_images),
+        "unknown_costs": func.count().filter(usage.cost_usd.is_(None)),
+        "cost_usd": func.sum(usage.cost_usd),
+        "quotable": func.count().filter(_quotable()),
+    }
 
 
 def _metrics(values: Mapping[Any, Any], prefix: str = "") -> dict[str, int | float | None]:
@@ -157,6 +220,92 @@ def _metrics(values: Mapping[Any, Any], prefix: str = "") -> dict[str, int | flo
         **{name: int(values.get(prefix + name) or 0) for name in ("requests", "successful", "generated_images", "unknown_costs")},
         "cost_usd": float(spend) if spend is not None else None,
     }
+
+
+_GROUP_KEYS = ("provider", "model_name", "agent_id", "source", "operation")
+
+
+def _group(row: Mapping[Any, Any]) -> tuple[Any, ...]:
+    return tuple(row[field] for field in _GROUP_KEYS)
+
+
+async def _estimates(db: AsyncSession, filters: list[ColumnElement[bool]], expected: int, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """One extra read only for missing Ark prices. Group identical usage and bound client memory."""
+    if not expected:
+        return {}
+    prefetch_image_prices()
+    table = await asyncio.to_thread(pricing.default_table)
+    usage = PlatformImageUsage
+    facts = [
+        *(getattr(usage, name) for name in _GROUP_KEYS),
+        usage.input_images,
+        usage.generated_images,
+        usage.usage_details["billable_images"].label("billed"),
+        usage.usage_details[IMAGE_SIZES].label("sizes"),
+    ]
+    query = select(*facts, func.count().label("requests")).where(*filters, _quotable()).group_by(*facts)
+    grouped = {_group(item): seedream.Estimate() for item in items}
+    total = seedream.Estimate()
+    seen = 0
+    rows = await db.stream(query.execution_options(yield_per=128))
+    async for row in rows.mappings():
+        seen += row["requests"]
+        quote = seedream.quote(
+            table,
+            model=row["model_name"],
+            operation=row["operation"],
+            inputs=row["input_images"],
+            outputs=row["generated_images"],
+            billed=row["billed"],
+            sizes=row["sizes"],
+            requests=row["requests"],
+        )
+        if quote is not None:
+            total.add(quote)
+            if (group := grouped.get(_group(row))) is not None:
+                group.add(quote)
+    # A concurrent append between the two reads must not leak into an earlier report.
+    if seen != expected:
+        return {}
+    for item in items:
+        item.update(grouped[_group(item)].payload())
+    return total.payload()
+
+
+async def image_edit_usage(db: AsyncSession, draft: db_models.ImageEditDraft) -> dict[str, Any]:
+    """Count each ledger attempt once, including superseded attempts but never the source image."""
+    await _can_manage(db, draft.tenant_id, draft.owner_id)
+    usage, item = PlatformImageUsage, db_models.ImageEditItem
+    batches = select(item.batch_id).where(
+        item.tenant_id == draft.tenant_id,
+        item.owner_id == draft.owner_id,
+        item.draft_id == draft.id,
+        item.batch_id.is_not(None),
+    )
+    filters = [
+        usage.tenant_id == draft.tenant_id,
+        usage.actor_id == draft.owner_id,
+        usage.source == "studio",
+        usage.run_id.in_(batches),
+    ]
+    query = select(*(expr.label(name) for name, expr in _counters().items())).where(*filters)
+    row = (await db.execute(query)).mappings().one()
+    return {"draft_id": draft.id, **_metrics(row), **await _estimates(db, filters, row["quotable"], [])}
+
+
+async def image_batch_usage(db: AsyncSession, batch: db_models.ImageBatch) -> dict[str, Any]:
+    """Read only attempts linked to an already authorized, non-removed personal batch."""
+    await _can_manage(db, batch.tenant_id, batch.owner_id)
+    usage = PlatformImageUsage
+    filters = [
+        usage.tenant_id == batch.tenant_id,
+        usage.actor_id == batch.owner_id,
+        usage.source == batch.source,
+        usage.run_id == batch.id,
+    ]
+    query = select(*(expr.label(name) for name, expr in _counters().items())).where(*filters)
+    row = (await db.execute(query)).mappings().one()
+    return {"batch_id": batch.id, **_metrics(row), **await _estimates(db, filters, row["quotable"], [])}
 
 
 async def image_usage_summary(
@@ -169,20 +318,16 @@ async def image_usage_summary(
     now: datetime,
 ) -> dict[str, Any]:
     """Return the largest groups and complete totals in one snapshot. Never identify other actors."""
-    role = await db.scalar(select(UserTenant.role).where(UserTenant.tenant_id == tenant_id, UserTenant.user_id == actor_id, UserTenant.status == "1"))
-    can_manage = role in {UserTenantRole.OWNER, UserTenantRole.ADMIN}
-    if not can_manage and (scope == "tenant" or role != UserTenantRole.NORMAL):
+    can_manage = await _can_manage(db, tenant_id, actor_id)
+    if not can_manage and scope == "tenant":
         raise ImageUsageDenied
     since = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
     usage = PlatformImageUsage
-    dimensions = [usage.provider, usage.model_name, usage.agent_id, usage.source, usage.operation]
-    counters: dict[str, ColumnElement[Any]] = {
-        "requests": func.count(),
-        "successful": func.count().filter(usage.outcome == "success"),
-        "generated_images": func.sum(usage.generated_images),
-        "unknown_costs": func.count().filter(usage.cost_usd.is_(None)),
-        "cost_usd": func.sum(usage.cost_usd),
-    }
+    dimensions = [getattr(usage, key) for key in _GROUP_KEYS]
+    filters = [usage.tenant_id == tenant_id, usage.started_at >= since, usage.started_at < now]
+    if scope == "mine":
+        filters.append(usage.actor_id == actor_id)
+    counters = _counters()
     query = (
         select(
             *dimensions,
@@ -192,26 +337,16 @@ async def image_usage_summary(
             func.count().over().label("groups"),
         )
         .outerjoin(UserCanvas, and_(UserCanvas.id == usage.agent_id, UserCanvas.user_id == tenant_id))
-        .where(
-            usage.tenant_id == tenant_id,
-            usage.started_at >= since,
-            usage.started_at < now,
-        )
+        .where(*filters)
     )
-    if scope == "mine":
-        query = query.where(usage.actor_id == actor_id)
     rows = (await db.execute(query.group_by(*dimensions, UserCanvas.title).order_by(counters["cost_usd"].desc().nulls_last(), counters["requests"].desc(), *dimensions).limit(100))).mappings().all()
+    items = [{**{key: row[key] for key in (*_GROUP_KEYS, "agent_name")}, **_metrics(row)} for row in rows]
+    estimates = await _estimates(db, filters, int(rows[0]["all_quotable"]), items) if rows else {}
     return {
         "days": days,
         "scope": scope,
         "can_view_tenant": can_manage,
-        "totals": _metrics(rows[0] if rows else {}, "all_"),
+        "totals": {**_metrics(rows[0] if rows else {}, "all_"), **estimates},
         "groups": rows[0]["groups"] if rows else 0,
-        "items": [
-            {
-                **{key: row[key] for key in ("provider", "model_name", "source", "operation", "agent_id", "agent_name")},
-                **_metrics(row),
-            }
-            for row in rows
-        ],
+        "items": items,
     }

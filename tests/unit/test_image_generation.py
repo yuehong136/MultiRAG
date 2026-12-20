@@ -247,7 +247,7 @@ def _tool(monkeypatch: pytest.MonkeyPatch, bundle: _Bundle, params: dict[str, An
     tool._param.params = params or {}
     tool._canvas = _RunCanvas(artifact_owner_id=OWNER, run_files=[], globals={"sys.file_refs": file_refs or []}, is_canceled=lambda: False, get_tenant_id=lambda: "tenant")
     monkeypatch.setattr(tool, "_load_model", lambda: bundle)
-    monkeypatch.setattr(tool, "_provider", lambda: "OpenAI")
+    monkeypatch.setattr(tool, "_resolve_image_model", lambda: ("OpenAI", "gpt-image-2.6-sunburst"))
     return tool
 
 
@@ -290,12 +290,12 @@ async def test_what_the_model_chose_is_sent_and_what_the_tool_sets_is_not_overri
 def test_without_a_model_with_a_driver_the_tool_offers_nothing_to_decide(monkeypatch: pytest.MonkeyPatch, provider: Exception | str) -> None:
     tool = _tool(monkeypatch, _Bundle(ImageResult([])))
 
-    def resolve() -> str:
+    def resolve() -> tuple[str, str]:
         if isinstance(provider, Exception):
             raise provider
-        return provider
+        return provider, "painter"
 
-    monkeypatch.setattr(tool, "_provider", resolve)
+    monkeypatch.setattr(tool, "_resolve_image_model", resolve)
 
     assert set(tool.get_meta()["function"]["parameters"]["properties"]) == {"prompt", "image_ids"}
 
@@ -313,6 +313,10 @@ def test_a_listed_image_generation_model_says_which_parameters_its_driver_takes(
         row(2, "gpt-6-luna", "chat", "OpenAI"),
         row(3, "painter", "image_generation", "Anthropic"),
         row(4, "doubao-seedream-5-5-261028", "image_generation", "VolcEngine"),
+        row(5, "doubao-seedream-4-0-20260415", "image_generation", "VolcEngine"),
+        row(6, "doubao-seedream-5-0-pro-260628", "image_generation", "VolcEngine"),
+        row(7, "doubao-seedream-5-0-flash-260915", "image_generation", "VolcEngine"),
+        row(8, "ep-alias", "image_generation", "VolcEngine"),
     ]
     monkeypatch.setattr(model_provider_service, "models_for_owner", AsyncMock(return_value=rows))
 
@@ -321,22 +325,46 @@ def test_a_listed_image_generation_model_says_which_parameters_its_driver_takes(
     assert response.status_code == 200, response.text
     items = {item["name"]: item for item in response.json()["data"]["items"]}
     assert items["gpt-image-2.6-sunburst"]["image_generation"] == {
+        "layout_background": True,
+        "edit_modes": ["whole", "markup", "mask"],
         "parameters": OpenAIImage.PARAMETERS,
         "per_request": ["size", "quality", "background"],
         "per_request_unless": [],
         "mask_encoding": "alpha",
         "max_references": 16,
+        "size_limits": {"presets": ["auto"], "min_pixels": 655360, "max_pixels": 8294400, "max_ratio": 3, "step": 16, "max_edge": 3840},
     }
     assert "image_generation" not in items["gpt-6-luna"]
     # A provider no driver serves yet still lists its model, with nothing to set.
     assert items["painter"]["image_generation"] == {"parameters": {}, "per_request": [], "per_request_unless": [], "max_references": 0}
     # Seedream's switch to another kind of call is listed, for a form to say what then stays the builder's.
+    references = {"mime_types": ["image/png", "image/jpeg", "image/webp"], "max_bytes": 30 * 1024 * 1024, "min_pixels": 196, "min_edge": 15, "max_pixels": 36_000_000, "max_ratio": 16}
     assert items["doubao-seedream-5-5-261028"]["image_generation"] == {
+        "layout_background": True,
+        "edit_modes": ["whole"],
+        "reference_limits": references,
         "parameters": VolcEngineImage.PARAMETERS,
         "per_request": ["size", "background"],
         "per_request_unless": ["layer_decomposition"],
         "max_references": 10,
+        "size_limits": {"presets": ["1K", "1.5K", "2K"], "min_pixels": 921600, "max_pixels": 8294400, "max_ratio": 16, "step": 1, "max_edge": None},
+        "layer_limits": {
+            "sizes": ["1K", "1.5K", "2K", "auto"],
+            "max_outputs": 100,
+            "default_max_outputs": 30,
+            "reference": {**references, "mime_types": ["image/png", "image/jpeg"], "min_pixels": 262144},
+        },
     }
+    legacy = items["doubao-seedream-4-0-20260415"]["image_generation"]
+    assert legacy["max_references"] == 14 and legacy["per_request"] == ["size"] and not legacy["per_request_unless"]
+    assert not (legacy["parameters"].keys() & {"layer_decomposition", "layer_decomposition_options", "background", "output_format"})
+    for name in ("doubao-seedream-5-0-flash-260915", "doubao-seedream-5-0-pro-260628"):
+        spec = items[name]["image_generation"]
+        assert spec["layer_limits"]["max_outputs"] == 17 and "layer_decomposition" in spec["parameters"]
+        assert "layer_decomposition_options" not in spec["parameters"] and spec["transparent_requires_reference"]
+        assert spec["size_limits"]["max_pixels"] == 4624220
+    assert "layer_decomposition" not in items["ep-alias"]["image_generation"]["parameters"]
+    assert all("layout_background" not in items[name]["image_generation"] for name in ("ep-alias", "doubao-seedream-4-0-20260415", "doubao-seedream-5-0-pro-260628"))
 
 
 async def test_a_generated_image_becomes_a_file_of_the_user_and_the_model_gets_only_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -893,8 +921,28 @@ async def test_the_connection_check_of_seedream_is_one_image_of_the_lowest_price
 
 def _ark_tool(monkeypatch: pytest.MonkeyPatch, bundle: _Bundle, params: dict[str, Any] | None = None) -> ImageGeneration:
     tool = _tool(monkeypatch, bundle, params)
-    monkeypatch.setattr(tool, "_provider", lambda: "VolcEngine")
+    monkeypatch.setattr(tool, "_resolve_image_model", lambda: ("VolcEngine", SEEDREAM))
     return tool
+
+
+async def test_tool_and_gallery_use_the_same_seedream_revision_for_the_form_and_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Files(monkeypatch, {})
+    fast = {"optimize_prompt_options": {"mode": "fast"}}
+    bundle = _Bundle(ImageResult([GeneratedImage(PNG, "image/png")]))
+    legacy = _tool(monkeypatch, bundle, fast)
+    monkeypatch.setattr(legacy, "_resolve_image_model", lambda: ("VolcEngine", "doubao-seedream-4-0-20260415"))
+    assert set(legacy.get_meta()["function"]["parameters"]["properties"]) == {"prompt", "image_ids", "size"}
+    await legacy.invoke_async(prompt="a kite", size="1K", background="transparent")
+    assert bundle.calls == [("a kite", [], {**fast, "size": "1K"})]
+
+    blocked = _Bundle(ImageResult([]))
+    other = _ark_tool(monkeypatch, blocked, fast)
+    assert "Invalid image generation parameters" in await other.invoke_async(prompt="a kite")
+    assert blocked.calls == []
+    split = _tool(monkeypatch, blocked, {"layer_decomposition": True})
+    monkeypatch.setattr(split, "_resolve_image_model", lambda: ("VolcEngine", "doubao-seedream-4-0-20260415"))
+    assert "Invalid image generation parameters" in await split.invoke_async(prompt="split", image_ids=["b" * 32])
+    assert blocked.calls == []
 
 
 def test_the_model_decides_seedreams_size_and_background_unless_the_tool_sets_them(monkeypatch: pytest.MonkeyPatch) -> None:
