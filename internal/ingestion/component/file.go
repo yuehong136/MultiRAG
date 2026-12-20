@@ -43,6 +43,7 @@ import (
 	"fmt"
 
 	"multirag/internal/agent/runtime"
+	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/storage"
 )
@@ -151,6 +152,12 @@ func (c *FileComponent) Invoke(ctx context.Context, inputs map[string]any) (map[
 	if in.fileDesc != nil {
 		out["file"] = in.fileDesc
 	}
+	// Publish the resolved run-level metadata into the workflow-wide
+	// CanvasState.Globals bag so downstream components (Tokenizer,
+	// Chunker, ...) read it from ctx instead of relying on this output
+	// re-emitting it. The Go runtime forwards only this explicit output
+	// to the next node, so shared fields must live in Globals.
+	globals.PublishGlobals(ctx, out)
 	return runtime.TrackElapsed("File", func() (map[string]any, error) {
 		return out, nil
 	})

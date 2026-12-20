@@ -618,6 +618,14 @@ func (s *CanvasState) SetEnv(key string, value any) {
 	s.Env[key] = cloneValue(value)
 }
 
+// GetGlobal returns an independent snapshot, including nested maps.
+func (s *CanvasState) GetGlobal(key string) (any, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	value, ok := s.Globals[key]
+	return cloneValue(value), ok
+}
+
 // SetGlobal writes a canvas global under the same state lock as reads.
 func (s *CanvasState) SetGlobal(key string, value any) {
 	s.mu.Lock()

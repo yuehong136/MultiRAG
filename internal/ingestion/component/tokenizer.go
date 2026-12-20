@@ -15,7 +15,7 @@
 //
 
 // The tokenizer enriches chunks with full-text tokens and per-dataset vectors.
-// Each pipeline injects its own resolver. Only the authorized queue task can
+// The task package installs the model resolver. Only the authorized queue task can
 // select a dataset. Title and content batches share one model binding.
 package component
 
@@ -32,6 +32,8 @@ import (
 
 	"multirag/internal/agent/runtime"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
+	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
 )
@@ -68,6 +70,9 @@ type Embedder interface {
 // EmbedderResolver resolves the embedder for one tokenizer invocation.
 type EmbedderResolver func(context.Context, *entity.Knowledgebase) (Embedder, error)
 
+// DefaultEmbedderResolver is installed at initialization by the task package.
+var DefaultEmbedderResolver EmbedderResolver
+
 // TokenizerComponent computes token counts and (optionally) embedding
 // vectors for an upstream chunk list. Mirrors python
 // rag/flow/tokenizer/tokenizer.py:Tokenizer.
@@ -89,24 +94,23 @@ type EmbedderResolver func(context.Context, *entity.Knowledgebase) (Embedder, er
 //	output_format                — always "chunks" (matches python set_output)
 //	_created_time / _elapsed_time — TrackElapsed bookkeeping
 type TokenizerComponent struct {
-	param     schema.TokenizerParam
-	resolver  EmbedderResolver
-	batchSize int
+	embeddingModel string
+	param          schema.TokenizerParam
+	resolver       EmbedderResolver
 }
 
 // NewTokenizerComponent constructs a TokenizerComponent from DSL
 // params. Mirrors python `TokenizerParam` defaults (search_method =
 // ["full_text","embedding"], filename_embd_weight=0.1, fields=["text"]).
 func NewTokenizerComponent(params map[string]any) (runtime.Component, error) {
-	return NewTokenizerComponentWithResolver(params, nil)
+	return newTokenizerComponent(params, nil)
 }
 
 func NewTokenizerComponentWithResolver(params map[string]any, resolver EmbedderResolver) (runtime.Component, error) {
-	return NewTokenizerComponentWithBatchSize(params, resolver, defaultTokenizerBatchSize)
+	return newTokenizerComponent(params, resolver)
 }
 
-// NewTokenizerComponentWithBatchSize keeps the executor's batch limit local to its pipeline.
-func NewTokenizerComponentWithBatchSize(params map[string]any, resolver EmbedderResolver, batchSize int) (runtime.Component, error) {
+func newTokenizerComponent(params map[string]any, resolver EmbedderResolver) (runtime.Component, error) {
 	p := schema.TokenizerParam{}.Defaults()
 	if params != nil {
 		if v, ok := params["search_method"]; ok {
@@ -153,7 +157,30 @@ func NewTokenizerComponentWithBatchSize(params map[string]any, resolver Embedder
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("Tokenizer: param check: %w", err)
 	}
-	return &TokenizerComponent{param: p, resolver: resolver, batchSize: batchSize}, nil
+	return &TokenizerComponent{param: p, resolver: resolver, embeddingModel: embeddingModelFromSetups(params)}, nil
+}
+
+type embeddingBatchSizeKey struct{}
+
+// WithEmbeddingBatchSize bounds each run independently.
+func WithEmbeddingBatchSize(ctx context.Context, n int) context.Context {
+	return context.WithValue(ctx, embeddingBatchSizeKey{}, n)
+}
+
+// embeddingModelFromSetups extracts the embedding-model identifier from the
+// component's setups map (params["setups"]["embedding_model"]). The embedding
+// model id is a Tokenizer-scoped setup rather than a run-level global so it is
+// never mistaken for, e.g., a chat model id shared across components. Empty
+// when unset — the resolver then falls back to the dataset's configured model.
+func embeddingModelFromSetups(params map[string]any) string {
+	setups, ok := params["setups"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	if v, ok := setups["embedding_model"].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
 }
 
 // Inputs returns the parameter metadata.
@@ -200,12 +227,17 @@ func (c *TokenizerComponent) Parallelism() int { return 1 }
 //     continue`), but the chunk still carries tokenized fields if
 //     `full_text` is in `search_method`.
 func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	name := globals.GlobalOrInput(ctx, inputs, "name", "")
+	if name != "" {
+		inputs = cloneInputs(inputs)
+		inputs["name"] = name
+	}
 	upstream, err := decodeTokenizerFromUpstream(inputs)
 	if err != nil {
 		return nil, err
 	}
 	chunks := chunksFromTokenizerUpstream(upstream)
-	name := upstream.Name
+	name = upstream.Name
 	titleStem := titleExtRE.ReplaceAllString(name, "")
 
 	return runtime.TrackElapsed("Tokenizer", func() (map[string]any, error) {
@@ -243,7 +275,11 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunk
 	if len(chunks) == 0 {
 		return chunks, 0, nil
 	}
-	if c.resolver == nil {
+	resolver := c.resolver
+	if resolver == nil {
+		resolver = DefaultEmbedderResolver
+	}
+	if resolver == nil {
 		return nil, 0, fmt.Errorf("Tokenizer: embedding requested but resolver is unset")
 	}
 	// Model selectors supplied by the DSL cannot replace the authorized task dataset.
@@ -255,7 +291,20 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunk
 			return nil, 0, err
 		}
 	}
-	embedder, err := c.resolver(ctx, kb)
+	if c.embeddingModel != "" && kb != nil {
+		selected := *kb
+		selected.TenantEmbdID = nil
+		selected.EmbdID = c.embeddingModel
+		if id, registered := strings.CutPrefix(c.embeddingModel, "model:"); registered {
+			if !models.IsRegisteredModelID(id) {
+				return nil, 0, fmt.Errorf("Tokenizer: invalid registered embedding model")
+			}
+			selected.TenantEmbdID = &id
+			selected.EmbdID = ""
+		}
+		kb = &selected
+	}
+	embedder, err := resolver(ctx, kb)
 	if err != nil {
 		return nil, 0, fmt.Errorf("Tokenizer: resolve embedder: %w", err)
 	}
@@ -304,7 +353,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunk
 	}
 
 	contentResults := make([]EmbeddingResult, 0, len(texts))
-	batchSize := c.batchSize
+	batchSize, _ := ctx.Value(embeddingBatchSizeKey{}).(int)
 	if batchSize <= 0 {
 		batchSize = defaultTokenizerBatchSize
 	}
@@ -695,4 +744,15 @@ func init() {
 			Inputs:  c.Inputs(),
 			Outputs: c.Outputs(),
 		})
+}
+
+func cloneInputs(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	cp := make(map[string]any, len(m)+1)
+	for k, v := range m {
+		cp[k] = v
+	}
+	return cp
 }

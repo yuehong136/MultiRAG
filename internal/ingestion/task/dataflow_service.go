@@ -31,7 +31,6 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -765,32 +764,26 @@ func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]compon
 	return out, nil
 }
 
-func (s *PipelineExecutor) taskScopedComponentFactory() runtime.ComponentFactory {
-	return func(name string, params map[string]any) (runtime.Component, error) {
-		if strings.EqualFold(name, componentpkg.ComponentNameTokenizer) {
-			return componentpkg.NewTokenizerComponentWithBatchSize(params, func(ctx context.Context, kb *entity.Knowledgebase) (componentpkg.Embedder, error) {
-				if kb == nil && s.taskCtx.IngestionTask == nil {
-					kb = &s.taskCtx.KB
-				}
-				if kb == nil || kb.ID != s.KB().ID || kb.TenantID != s.Tenant().ID || kb.EmbdID == "" && kb.TenantEmbdID == nil {
-					return nil, errors.New("task dataset embedding unavailable")
-				}
-				model, err := service.IngestionEmbeddingModel(ctx, kb)
-				if err != nil {
-					return nil, err
-				}
-				if model.APIConfig == nil {
-					return nil, errors.New("missing embedding configuration")
-				}
-				return tokenizerEmbedder{model}, nil
-			}, s.embeddingBatchSize)
+// newEmbedderResolver only accepts a dataset authorized by lookupDocument.
+// A DSL may select its embedding model, never the authorizing tenant or dataset.
+func newEmbedderResolver(getEmbeddingModel func(context.Context, *entity.Knowledgebase) (*models.EmbeddingModel, error)) componentpkg.EmbedderResolver {
+	return func(ctx context.Context, kb *entity.Knowledgebase) (componentpkg.Embedder, error) {
+		if kb == nil || kb.ID == "" || kb.TenantID == "" {
+			return nil, errors.New("task dataset embedding unavailable")
 		}
-		factory, domain, _, ok := runtime.DefaultRegistry.Lookup(name)
-		if !ok || domain != runtime.CategoryIngestion && domain != runtime.CategoryShared {
-			return nil, fmt.Errorf("invalid ingestion component %q", name)
+		model, err := getEmbeddingModel(ctx, kb)
+		if err != nil {
+			return nil, err
 		}
-		return factory(name, params)
+		if model == nil || model.APIConfig == nil || model.ModelDriver == nil {
+			return nil, errors.New("missing embedding configuration")
+		}
+		return tokenizerEmbedder{model}, nil
 	}
+}
+
+func init() {
+	componentpkg.DefaultEmbedderResolver = newEmbedderResolver(service.IngestionEmbeddingModel)
 }
 
 func (s *PipelineExecutor) defaultRunPipeline(ctx context.Context, dsl string) (map[string]any, string, error) {
@@ -822,7 +815,7 @@ func (s *PipelineExecutor) defaultRunPipeline(ctx context.Context, dsl string) (
 	}
 	inputs["tenant_id"] = s.taskCtx.Tenant.ID
 	inputs["kb_id"] = s.taskCtx.KB.ID
-	pipe.WithComponentFactory(s.taskScopedComponentFactory())
+	ctx = componentpkg.WithEmbeddingBatchSize(ctx, s.embeddingBatchSize)
 
 	output, err := pipe.Run(ctx, inputs)
 	if err != nil {

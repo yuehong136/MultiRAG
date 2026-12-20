@@ -104,7 +104,7 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 	if len(chunks) != len(wantChunkTexts) {
 		t.Fatalf("len(chunks) = %d, want %d", len(chunks), len(wantChunkTexts))
 	}
-	totalTokens := 0
+	totalTokens := len(filename)
 	for i, wantText := range wantChunkTexts {
 		if got := chunks[i]["text"]; got != wantText {
 			t.Fatalf("chunks[%d].text = %v, want %q", i, got, wantText)
@@ -116,8 +116,8 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 			t.Fatalf("chunks[%d].content_sm_ltks missing or empty: %v", i, chunks[i]["content_sm_ltks"])
 		}
 		vec := floatSliceFromAny(t, chunks[i]["q_4_vec"])
-		if len(vec) != 4 || vec[0] != float64(len(wantText)) {
-			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, float64(len(wantText)))
+		if len(vec) != 4 || vec[0] != weightedVectorFirst(filename, wantText) {
+			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, weightedVectorFirst(filename, wantText))
 		}
 		totalTokens += len(strings.TrimSpace(wantText))
 	}
@@ -185,7 +185,7 @@ func TestPipelineRun_TemplateOne_RealComponents(t *testing.T) {
 
 	wantTexts := []string{"Alpha paragraph.", "Beta paragraph."}
 	wantMergedText := "Alpha paragraph.\nBeta paragraph."
-	assertTokenizerTerminalChunk(t, payload, wantMergedText)
+	assertTokenizerTerminalChunk(t, payload, filename, wantMergedText)
 
 	state := stateFromRunOutput(t, out)
 	fileState, ok := state["File"]
@@ -282,7 +282,7 @@ func TestPipelineRun_TemplateManual_RealComponents(t *testing.T) {
 	if len(chunks) != len(wantChunkTexts) {
 		t.Fatalf("len(chunks) = %d, want %d; chunks=%v", len(chunks), len(wantChunkTexts), chunks)
 	}
-	totalTokens := 0
+	totalTokens := len(filename)
 	for i, wantText := range wantChunkTexts {
 		if got := chunks[i]["text"]; got != wantText {
 			t.Fatalf("chunks[%d].text = %v, want %q", i, got, wantText)
@@ -292,8 +292,8 @@ func TestPipelineRun_TemplateManual_RealComponents(t *testing.T) {
 		}
 		vec := floatSliceFromAny(t, chunks[i]["q_4_vec"])
 		wantEmbedText := strings.TrimSpace(wantText)
-		if len(vec) != 4 || vec[0] != float64(len(wantEmbedText)) {
-			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, float64(len(wantEmbedText)))
+		if len(vec) != 4 || vec[0] != weightedVectorFirst(filename, wantEmbedText) {
+			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, weightedVectorFirst(filename, wantEmbedText))
 		}
 		totalTokens += len(strings.TrimSpace(wantText))
 	}
@@ -380,15 +380,15 @@ func TestPipelineRun_TemplateLaws_RealComponents(t *testing.T) {
 	if len(chunks) != len(wantChunkTexts) {
 		t.Fatalf("len(chunks) = %d, want %d", len(chunks), len(wantChunkTexts))
 	}
-	totalTokens := 0
+	totalTokens := len(filename)
 	for i, wantText := range wantChunkTexts {
 		if got := chunks[i]["text"]; got != wantText {
 			t.Fatalf("chunks[%d].text = %v, want %q", i, got, wantText)
 		}
 		vec := floatSliceFromAny(t, chunks[i]["q_4_vec"])
 		wantEmbedText := strings.TrimSpace(wantText)
-		if len(vec) != 4 || vec[0] != float64(len(wantEmbedText)) {
-			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, float64(len(wantEmbedText)))
+		if len(vec) != 4 || vec[0] != weightedVectorFirst(filename, wantEmbedText) {
+			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, weightedVectorFirst(filename, wantEmbedText))
 		}
 		totalTokens += len(strings.TrimSpace(wantText))
 	}
@@ -459,15 +459,15 @@ func TestPipelineRun_TemplatePaper_RealComponents(t *testing.T) {
 	if len(chunks) != len(wantChunkTexts) {
 		t.Fatalf("len(chunks) = %d, want %d; chunks=%v", len(chunks), len(wantChunkTexts), chunks)
 	}
-	totalTokens := 0
+	totalTokens := len(filename)
 	for i, wantText := range wantChunkTexts {
 		if got := chunks[i]["text"]; got != wantText {
 			t.Fatalf("chunks[%d].text = %v, want %q", i, got, wantText)
 		}
 		wantEmbedText := strings.TrimSpace(wantText)
 		vec := floatSliceFromAny(t, chunks[i]["q_4_vec"])
-		if len(vec) != 4 || vec[0] != float64(len(wantEmbedText)) {
-			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, float64(len(wantEmbedText)))
+		if len(vec) != 4 || vec[0] != weightedVectorFirst(filename, wantEmbedText) {
+			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, weightedVectorFirst(filename, wantEmbedText))
 		}
 		totalTokens += len(strings.TrimSpace(wantText))
 	}
@@ -543,15 +543,15 @@ func TestPipelineRun_TemplateBook_RealComponents(t *testing.T) {
 	if len(chunks) != len(wantChunkTexts) {
 		t.Fatalf("len(chunks) = %d, want %d; chunks=%v", len(chunks), len(wantChunkTexts), chunks)
 	}
-	totalTokens := 0
+	totalTokens := len(filename)
 	for i, wantText := range wantChunkTexts {
 		if got := chunks[i]["text"]; got != wantText {
 			t.Fatalf("chunks[%d].text = %v, want %q", i, got, wantText)
 		}
 		wantEmbedText := strings.TrimSpace(wantText)
 		vec := floatSliceFromAny(t, chunks[i]["q_4_vec"])
-		if len(vec) != 4 || vec[0] != float64(len(wantEmbedText)) {
-			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, float64(len(wantEmbedText)))
+		if len(vec) != 4 || vec[0] != weightedVectorFirst(filename, wantEmbedText) {
+			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, weightedVectorFirst(filename, wantEmbedText))
 		}
 		totalTokens += len(strings.TrimSpace(wantText))
 	}
@@ -860,7 +860,7 @@ func assertExtractedMetadataContains(t *testing.T, raw any, key, want string) {
 	}
 }
 
-func assertTokenizerTerminalChunk(t *testing.T, payload map[string]any, wantMergedText string) {
+func assertTokenizerTerminalChunk(t *testing.T, payload map[string]any, filename, wantMergedText string) {
 	t.Helper()
 
 	if got := payload["output_format"]; got != "chunks" {
@@ -886,10 +886,10 @@ func assertTokenizerTerminalChunk(t *testing.T, payload map[string]any, wantMerg
 	if len(vec) != 4 {
 		t.Fatalf("chunks[0].q_4_vec len = %d, want 4", len(vec))
 	}
-	if got := vec[0]; got != float64(len(wantMergedText)) {
-		t.Fatalf("chunks[0].q_4_vec[0] = %v, want %v", got, float64(len(wantMergedText)))
+	if got := vec[0]; got != weightedVectorFirst(filename, wantMergedText) {
+		t.Fatalf("chunks[0].q_4_vec[0] = %v, want %v", got, weightedVectorFirst(filename, wantMergedText))
 	}
-	wantTokens := len(wantMergedText)
+	wantTokens := len(filename) + len(wantMergedText)
 	if got := payload["embedding_token_consumption"]; got != wantTokens {
 		t.Fatalf("embedding_token_consumption = %v, want %d", got, wantTokens)
 	}
@@ -1062,4 +1062,10 @@ func attachFixedEmbedderFactory(t *testing.T, pipe *Pipeline) {
 		}
 		return factory(name, params)
 	})
+}
+
+// The fixed encoder returns the byte length in its first dimension.
+// Templates blend one title embedding with each content embedding.
+func weightedVectorFirst(filename, content string) float64 {
+	return 0.1*float64(len(filename)) + 0.9*float64(len(content))
 }
