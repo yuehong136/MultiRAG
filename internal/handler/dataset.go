@@ -81,7 +81,7 @@ func NewDatasetsHandler(datasetsService *service.DatasetService, documentEngines
 func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -138,7 +138,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		user.ID,
 	)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -153,7 +153,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -165,7 +165,7 @@ func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 
 	result, code, err := h.datasetsService.CreateDataset(&req, user.ID)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -176,7 +176,7 @@ func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 func (h *DatasetsHandler) DeleteDatasets(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -198,7 +198,7 @@ func (h *DatasetsHandler) DeleteDatasets(c *gin.Context) {
 
 	result, code, err := h.datasetsService.DeleteDatasets(ids, req.DeleteAll, user.ID)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -214,7 +214,7 @@ func (h *DatasetsHandler) GetDataset(c *gin.Context) {
 	}
 	data, code, err := h.datasetsService.GetDataset(c.Request.Context(), c.Param("dataset_id"), user.ID)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessNoMessage(c, data)
@@ -224,7 +224,7 @@ func (h *DatasetsHandler) GetDataset(c *gin.Context) {
 func (h *DatasetsHandler) GetKnowledgeGraph(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -236,7 +236,7 @@ func (h *DatasetsHandler) GetKnowledgeGraph(c *gin.Context) {
 
 	dataset, code, err := h.datasetsService.GetDataset(c.Request.Context(), datasetID, user.ID)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -482,7 +482,7 @@ func graphChunkBelongs(value interface{}, datasetID string) bool {
 func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -506,7 +506,7 @@ func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {
 
 	result, code, err := h.datasetsService.UpdateDataset(c.Request.Context(), datasetID, userID, req, h.documentEngine())
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	if code != common.CodeSuccess {
@@ -521,7 +521,7 @@ func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {
 func (h *DatasetsHandler) RunIndex(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -540,7 +540,7 @@ func (h *DatasetsHandler) RunIndex(c *gin.Context) {
 	indexType := strings.ToLower(strings.TrimSpace(c.Query("type")))
 	data, code, err := h.datasetsService.RunIndex(c.Request.Context(), userID, datasetID, indexType)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -551,7 +551,7 @@ func (h *DatasetsHandler) RunIndex(c *gin.Context) {
 func (h *DatasetsHandler) TraceIndex(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -570,7 +570,7 @@ func (h *DatasetsHandler) TraceIndex(c *gin.Context) {
 	indexType := strings.ToLower(strings.TrimSpace(c.Query("type")))
 	result, code, err := h.datasetsService.TraceIndex(c.Request.Context(), datasetID, userID, indexType)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	if result == nil {
@@ -603,7 +603,7 @@ func (h *DatasetsHandler) AggregateTags(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.ResponseWithCodeData(c, code, result, "success")
@@ -650,7 +650,7 @@ func (h *DatasetsHandler) DeleteIndex(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessWithData(c, map[string]interface{}{}, "success")
@@ -668,7 +668,7 @@ func (h *DatasetsHandler) DeleteIndex(c *gin.Context) {
 func (h *DatasetsHandler) ListTags(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -679,7 +679,7 @@ func (h *DatasetsHandler) ListTags(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -694,7 +694,7 @@ type renameTagRequest struct {
 func (h *DatasetsHandler) RenameTag(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
@@ -728,7 +728,7 @@ func (h *DatasetsHandler) RenameTag(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 
@@ -740,7 +740,7 @@ func (h *DatasetsHandler) RenameTag(c *gin.Context) {
 func (h *DatasetsHandler) CheckEmbedding(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -772,7 +772,7 @@ func (h *DatasetsHandler) CheckEmbedding(c *gin.Context) {
 			common.ResponseWithCodeData(c, code, data, err.Error())
 			return
 		}
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessWithData(c, data, "success")
@@ -790,7 +790,7 @@ func (h *DatasetsHandler) CheckEmbedding(c *gin.Context) {
 func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -874,7 +874,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 

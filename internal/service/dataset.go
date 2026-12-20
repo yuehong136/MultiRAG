@@ -2420,7 +2420,7 @@ func validateDatasetEmbeddingModels(ctx context.Context, kbs []*entity.Knowledge
 	return first, nil
 }
 
-var errMixedEmbeddingModels = errors.New("Datasets use different embedding models.")
+var errMixedEmbeddingModels = errors.New("datasets use different embedding models")
 var errInvalidSearchID = errors.New("Invalid search_id")
 
 // SearchDatasets searches chunks across one or more knowledge bases based on a question.

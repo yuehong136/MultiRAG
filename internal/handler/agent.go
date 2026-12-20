@@ -142,7 +142,7 @@ func (h *AgentHandler) UpdateAgentTags(c *gin.Context) {
 func (h *AgentHandler) ListAgents(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -299,7 +299,7 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 			common.ResponseWithCodeData(c, code, nil, err.Error())
 			return
 		}
-		common.SuccessWithData(c, result, "")
+		common.SuccessWithData(c, result, "success")
 		return
 	}
 	result, code, err := h.agentService.UploadFiles(c.Request.Context(), user.ID, c.Param("agent_id"), form.File["file"])
@@ -307,7 +307,7 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	common.SuccessWithData(c, result, "")
+	common.SuccessWithData(c, result, "success")
 }
 
 // parseAgentSessionQuery rejects malformed escapes and repeated controls before DB access.
@@ -368,7 +368,7 @@ func (h *AgentHandler) ListAgentSessions(c *gin.Context) {
 	}
 	result, code, err := h.agentService.ListAgentSessions(c.Request.Context(), user.ID, c.Param("agent_id"), req)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessWithData(c, result, "success")
@@ -382,7 +382,7 @@ func (h *AgentHandler) GetAgentSession(c *gin.Context) {
 	}
 	result, code, err := h.agentService.GetAgentSession(c.Request.Context(), user.ID, c.Param("agent_id"), c.Param("session_id"))
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessWithData(c, result, "success")
