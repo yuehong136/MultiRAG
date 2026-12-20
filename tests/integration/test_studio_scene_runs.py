@@ -169,6 +169,26 @@ def test_one_line_audio_and_no_auto_adoption(image_http_api: Json, monkeypatch: 
     assert audio["properties"]["audio_samples"] > audio["properties"]["frames"] * 2000
     assert t.start(body)["state"] == "complete" and len(spoken) == 1
 
+    def quote(voice: str = "nova") -> Json:
+        spec = {**body["selection"], "revision_id": t.rev["id"], "voice": voice}
+        result = t.s.data("POST", t.path + "/quote", headers={"Idempotency-Key": key(), "If-Match": '"' + t.rev["id"] + '"'}, json=spec)
+        assert result["dispatches"] == 0
+        return dict(result["steps"][0])
+
+    expected = {"asset_id": audio["id"], "version": t.rev["number"]}
+    assert quote()["alternative"] == expected
+    assert "alternative" not in quote("alloy")
+    t.rev["document"]["clips"][0]["script"]["lines"][0]["start"] = 1000
+    t.rev = t.s.save(t.pid, t.rev)
+    assert quote()["alternative"] == expected
+    t.rev["document"]["clips"][0]["script"]["lines"][0]["speaker"] = "Bob"
+    t.rev = t.s.save(t.pid, t.rev)
+    assert "alternative" not in quote()
+    t.rev["document"]["clips"][0]["script"]["lines"][0].update(speaker="", text="Changed")
+    t.rev = t.s.save(t.pid, t.rev)
+    assert "alternative" not in quote()
+    assert len(spoken) == 1
+
 
 def test_pause_during_provider_then_change_revision(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     t = Scenes(image_http_api, monkeypatch)
@@ -226,6 +246,17 @@ def test_lost_lease_cannot_reissue_paid_work(image_http_api: Json, monkeypatch: 
     t.command(paused)
     assert t.wait(row["id"], "partial")["steps"][1]["state"] == "ready"
     assert calls == ["Second"]
+    # A fresh quote for the exact uncertain step cannot silently pay a second time.
+    fresh = t.plan()
+    preview = t.s.data("POST", t.path + "/quote", json=fresh["selection"], headers=t.headers)
+    assert [step.get("previous_unknown", False) for step in preview["steps"]] == [True, False]
+    t.s.request("POST", t.path, 409, headers=t.headers, json=fresh)
+    assert calls == ["Second"]
+    retry = t.start({**fresh, "acknowledge_previous": True})
+    t.wait(retry["id"], "paused")
+    assert calls == ["Second", "First"]
+    committed = t.s.data("POST", t.path + "/quote", json=fresh["selection"], headers=t.headers)
+    assert not any("previous_unknown" in unit for unit in committed["steps"])
 
 
 def test_stable_history_and_archived_receipt_are_branch_scoped(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

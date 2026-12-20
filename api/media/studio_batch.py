@@ -38,6 +38,7 @@ class Selection(Strict):
 
 
 class Authorize(Strict):
+    acknowledge_previous: bool = False
     count: int = Field(ge=1, le=32)
     calls: int = Field(ge=0, le=MAX_CALLS)
     proof: str = Field(pattern=r"^[a-f0-9]{64}$")

@@ -4,11 +4,12 @@ from copy import deepcopy
 from datetime import UTC, timedelta
 from uuid import uuid4
 
-from sqlalchemy import func, tuple_
+from sqlalchemy import Text, func, literal, or_, tuple_
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
-from api.db.db_models import StudioRevision, StudioSceneRun
+from api.db.db_models import StudioAsset, StudioRevision, StudioSceneRun
 from api.db.services import studio_dailies as models
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view, etag_match, replay, required
@@ -184,6 +185,83 @@ async def current(db: AsyncSession, actor: Actor, pid: str, revision_id: str, ma
     return Cut.model_validate(ref.document)
 
 
+async def _prior_unknown(db: AsyncSession, actor: Actor, pid: str, spec: Selection) -> set[str]:
+    """Require an explicit decision for the latest unresolved attempt on this exact target."""
+    run = StudioSceneRun
+    scope = run.scope["selection"]
+    query = actor.rows(run).where(
+        run.project_id == pid,
+        run.revision_id == spec.revision_id,
+        run.model_id == spec.model_id,
+        scope["mode"].astext == spec.mode,
+        scope["targets"].has_any(array(spec.targets, type_=Text)),
+    )
+    if spec.mode == "voice":
+        query = query.where(scope["voice"].astext == spec.voice)
+    query = query.order_by(run.updated_at.desc(), run.id.desc())
+    pending_ids = set(spec.targets)
+    unresolved = set()
+    rows = await db.stream_scalars(query.execution_options(yield_per=8))
+    try:
+        async for row in rows:
+            for step in recover(row)[1]["steps"]:
+                target = step["target_id"]
+                if target not in pending_ids or step["state"] not in ("ready", "uncertain"):
+                    continue
+                pending_ids.remove(target)
+                if step["state"] == "uncertain":
+                    unresolved.add(target)
+            if not pending_ids:
+                break
+    finally:
+        await rows.close()
+    return unresolved
+
+
+async def _voice_alternates(db: AsyncSession, actor: Actor, pid: str, doc: Cut, spec: Selection, registration: str) -> dict[str, Json]:
+    """Suggest a take only when both the frozen line and the actual voice route match.
+
+    The lookup reads only IDs and version numbers and never adds dialog text
+    or provider configuration to the receipt. Timing is reviewed on adoption.
+    """
+    asset, rev, run = StudioAsset, StudioRevision, StudioSceneRun
+    source = asset.origin["source_id"].astext
+    requested = set(spec.targets)
+    cues = [c for clip in doc.clips if clip.script for c in clip.script.lines if c.id in requested]
+    if not cues:
+        return {}
+    current = await actor.revision(db, pid, spec.revision_id)
+    match = or_(*[(source == cue.id) & rev.document.contains({"clips": [{"script": {"lines": [{"id": cue.id, "text": cue.text, "speaker": cue.speaker}]}}]}) for cue in cues])
+    owned_take = func.jsonb_build_array(func.jsonb_build_object(literal("asset_id", type_=Text), asset.id))
+    query = (
+        actor.rows(asset)
+        .join(rev, rev.id == asset.origin["revision_id"].astext)
+        .join(run, run.revision_id == rev.id)
+        .where(
+            asset.project_id == pid,
+            asset.kind == "audio",
+            asset.origin["kind"].astext == "voice",
+            rev.tenant_id == actor.tenant_id,
+            rev.owner_id == actor.owner_id,
+            rev.branch_id == current.branch_id,
+            run.project_id == pid,
+            run.tenant_id == actor.tenant_id,
+            run.owner_id == actor.owner_id,
+            run.model_id == spec.model_id,
+            run.scope["registration"].astext == registration,
+            run.scope["selection"]["voice"].astext == spec.voice,
+            run.receipt["steps"].contains(owned_take),
+            match,
+        )
+        .with_only_columns(asset.id, source, rev.number)
+        .order_by(asset.created_at.desc(), asset.id.desc())
+    )
+    results: dict[str, Json] = {}
+    for asset_id, cue_id, number in await db.execute(query):
+        results.setdefault(cue_id, {"asset_id": asset_id, "version": number})
+    return results
+
+
 async def plan(db: AsyncSession, actor: Actor, pid: str, spec: Selection, key: str, match: str | None) -> Json:
     models.require(actor)
     if not match:
@@ -192,7 +270,13 @@ async def plan(db: AsyncSession, actor: Actor, pid: str, spec: Selection, key: s
     steps = tasks(doc, spec)
     route = await models.resolve(db, actor, spec)
     known = await cache(db, actor, pid) if not route else {}
+    previous = await _prior_unknown(db, actor, pid, spec) if route else set()
+    candidates = await _voice_alternates(db, actor, pid, doc, spec, route.fingerprint) if route and spec.mode == "voice" else {}
     for unit in steps:
+        if unit["target_id"] in previous:
+            unit["previous_unknown"] = True
+        if unit["target_id"] in candidates:
+            unit["alternative"] = candidates[unit["target_id"]]
         unit["estimate_micros"] = route.estimate(unit) if route else 0
         unit["cached"] = not route and unit["media_key"] in known
         unit["state"] = "pending"
@@ -218,7 +302,15 @@ async def _reserve(db: AsyncSession, actor: Actor, row: StudioSceneRun, approval
     if first + approval.count > len(steps) or approval.proof != row.scope["proof"] or approval.calls != (approval.count if row.model_id else 0):
         raise StudioError("plan_changed", 409)
     if row.model_id:
-        route = await models.resolve(db, actor, Selection.model_validate(row.scope["selection"]))
+        spec = Selection.model_validate(row.scope["selection"])
+        approved = steps[first : first + approval.count]
+        if row.epoch:
+            previous = await _prior_unknown(db, actor, row.project_id, spec)
+            if any(s["target_id"] in previous and not s.get("previous_unknown") for s in approved):
+                raise StudioError("plan_changed", 409)
+        if not approval.acknowledge_previous and any(s.get("previous_unknown") for s in approved):
+            raise StudioError("dispatch_unknown", 409)
+        route = await models.resolve(db, actor, spec)
         if not route or route.fingerprint != row.scope["registration"] or not await hold_registration(db, row.model_id):
             raise StudioError("model_unavailable", 409)
     query = actor.rows(StudioSceneRun).where(StudioSceneRun.project_id == row.project_id, StudioSceneRun.state.in_(ACTIVE), StudioSceneRun.due_at > now())
@@ -234,9 +326,19 @@ async def _reserve(db: AsyncSession, actor: Actor, row: StudioSceneRun, approval
     return token
 
 
+def _command_digest(body: Start | Control, match: str | None) -> str:
+    # The absence of an acknowledgement has the same meaning for in-flight
+    # requests issued before the optional field was introduced.
+    data = body.model_dump()
+    consent = data if isinstance(body, Start) else data.get("approval")
+    if consent and not consent.get("acknowledge_previous"):
+        consent.pop("acknowledge_previous", None)
+    return digest([match, data])
+
+
 async def start(db: AsyncSession, actor: Actor, pid: str, body: Start, key: str, match: str | None) -> tuple[Json, str | None]:
     models.require(actor)
-    fp = digest([match, body.model_dump()])
+    fp = _command_digest(body, match)
     await actor.project(db, pid, lock=True)
     prior = await db.scalar(actor.rows(StudioSceneRun).where(StudioSceneRun.project_id == pid, StudioSceneRun.request_id == key))
     if prior:
@@ -264,7 +366,7 @@ async def control(db: AsyncSession, actor: Actor, pid: str, run_id: str, body: C
     models.require(actor)
     await actor.project(db, pid, lock=True)
     row = await find(db, actor, pid, run_id, lock=True)
-    fp = digest([match, body.model_dump()])
+    fp = _command_digest(body, match)
     prior = row.receipt["commands"].get(key)
     if prior:
         if prior != fp:
