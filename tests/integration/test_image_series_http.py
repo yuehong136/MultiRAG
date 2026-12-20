@@ -111,3 +111,31 @@ def test_pinned_assets_remain_private_and_require_release(image_http_api: dict[s
     s.request("DELETE", remove, headers={"Idempotency-Key": key()})
     s.request("DELETE", source + "/versions/" + chosen, headers=headers)
     assert not s.data("GET", shelf)["items"]
+
+
+def test_preview_six_sizes_and_report_one_missing_value(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    s, w, path, series = create_series(image_http_api, monkeypatch)
+    start = s.data("GET", w)
+    count = len(s.calls)
+    rows = series["sheet"]["rows"]
+    field = series["fields"][0]["id"]
+    rows[0]["values"][field] = "SOL"
+    rows[0]["overrides"]["wide"] = {"values": {field: ""}}
+    rows[1]["values"][field] = "ART"
+    s.request("PATCH", path, headers=match(1), json={"sheet": series["sheet"]})
+    plan = path + "/plans"
+    check = {"row_id": rows[0]["id"], "revision": 2}
+    s.request("POST", plan, 412, json={**check, "revision": 1})
+    s.request("POST", plan, 404, json={**check, "row_id": key()})
+    a, b = [s.data("POST", plan, json={**check, "row_id": row["id"]}) for row in rows]
+    assert a["ticket"] != b["ticket"] and a["provider_calls"] == b["provider_calls"] == 0
+    assert [cell["error"] for cell in a["boards"]] == [None, "field_required", None]
+    assert a["boards"][1]["issue_layer_id"] == field
+    assert [cell["error"] for cell in b["boards"]] == [None, "text_overlap", None]
+    assert b["boards"][1]["issue_layer_id"] == field
+    rows[1]["overrides"]["wide"] = {"positions": {field: {"x": 0.28, "y": 0.1, "scale": 1}}}
+    s.request("PATCH", path, headers=match(2), json={"sheet": series["sheet"]})
+    corrected = s.data("POST", plan, json={"revision": 3, "row_id": rows[1]["id"]})
+    assert [cell["error"] for cell in corrected["boards"]] == [None, None, None]
+    assert all(cell["png"] for cell in corrected["boards"])
+    assert len(s.calls) == count and s.data("GET", w)["version_count"] == start["version_count"]

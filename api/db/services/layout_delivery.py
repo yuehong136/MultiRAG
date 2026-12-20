@@ -11,7 +11,7 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import ImageArtworkCommand, ImageLayoutDraft, ImageRender, ImageVersionRef, async_db_connection
+from api.db.db_models import ImageArtwork, ImageArtworkCommand, ImageLayoutDraft, ImageRender, ImageVersionRef, async_db_connection
 from api.db.services import layout_drafts as drafts
 from api.db.services.artwork_renders import _capacity, _load
 from api.db.services.artwork_store import Owner, conflict, digest, missing, touch
@@ -143,6 +143,28 @@ class Ready:
     file_id: str
 
 
+def stage_board(owner: Owner, source: Source, result: BoardResult, staged: list[str]) -> Ready:
+    manifest = result.layers.model_dump(exclude_none=True)
+    manifest["layers"][0]["source_file_id"] = _put(owner, result.background, "layout_source", staged)
+    for layer in manifest["layers"]:
+        if layer["layer_id"] in result.extra_sources:
+            layer["source_file_id"] = _put(owner, result.extra_sources[layer["layer_id"]], "layout_source", staged)
+    if source.content.output:
+        by_id = {item["layer_id"]: item for item in manifest["layers"]}
+        original = [by_id[item["layer_id"]] for item in source.base["layers"]]
+        manifest["layers"] = original + [by_id[k] for k in result.extra_sources]
+    return Ready(result.id, manifest, _put(owner, result.result, "export", staged))
+
+
+async def publish_board(db: AsyncSession, owner: Owner, artwork: ImageArtwork, parent: str, item: Ready) -> str:
+    child = await owner.append(db, artwork, "compose", item.output, parent=parent)
+    job = owner.enqueue(db, child, "export")
+    job.state, job.file_id = "ready", item.file_id
+    job.width, job.height = item.output["canvas"]["width"], item.output["canvas"]["height"]
+    owner.ref(db, "export", item.file_id, version=child.id)
+    return child.id
+
+
 def _prepare(owner: Owner, source: Source, staged: list[str]) -> list[Ready]:
     deadline = time.monotonic() + 90
     read = _reader(owner)
@@ -159,16 +181,7 @@ def _prepare(owner: Owner, source: Source, staged: list[str]) -> list[Ready]:
         total += len(result.background) + len(result.result) + sum(map(len, result.extra_sources.values()))
         if total > MAX_BYTES:
             raise PixelError("over_budget")
-        manifest = result.layers.model_dump(exclude_none=True)
-        manifest["layers"][0]["source_file_id"] = _put(owner, result.background, "layout_source", staged)
-        for layer in manifest["layers"]:
-            if layer["layer_id"] in result.extra_sources:
-                layer["source_file_id"] = _put(owner, result.extra_sources[layer["layer_id"]], "layout_source", staged)
-        if source.content.output:
-            by_id = {item["layer_id"]: item for item in manifest["layers"]}
-            original = [by_id[item["layer_id"]] for item in source.base["layers"]]
-            manifest["layers"] = original + [by_id[k] for k in result.extra_sources]
-        prepared.append(Ready(board.id, manifest, _put(owner, result.result, "export", staged)))
+        prepared.append(stage_board(owner, source, result, staged))
     if not prepared:
         raise PixelError("no_boards")
     return prepared
@@ -204,12 +217,7 @@ async def _commit(db: AsyncSession, owner: Owner, work: str, command: Derive, fi
         raise drafts.changed()
     mapping = {}
     for item in prepared:
-        child = await owner.append(db, artwork, "compose", item.output, parent=row.base_version_id)
-        job = owner.enqueue(db, child, "export")
-        job.state, job.file_id = "ready", item.file_id
-        job.width, job.height = item.output["canvas"]["width"], item.output["canvas"]["height"]
-        owner.ref(db, "export", item.file_id, version=child.id)
-        mapping[item.board_id] = child.id
+        mapping[item.board_id] = await publish_board(db, owner, artwork, row.base_version_id, item)
     touch(artwork)
     result = {
         "artwork_id": work,

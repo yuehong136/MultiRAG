@@ -80,7 +80,7 @@ def bind(template: DraftState, row: DataRow, slot: Slot, products: dict[str, Pro
     for field in state.template.fields:
         value = effective.values[field.layer_id]
         if not value.strip():
-            raise PixelError("field_required")
+            raise PixelError("field_required", field.layer_id)
         field.caption.value = value
         field.overrides = {}
     if state.output:
