@@ -29,6 +29,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -36,10 +37,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
-	"multirag/internal/common"
 	"multirag/internal/dao"
-	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/parser"
 	"multirag/internal/storage"
@@ -53,6 +54,7 @@ var ErrFileNoAuthorization = errors.New("No authorization.")
 type FileService struct {
 	fileDAO          *dao.FileDAO
 	file2DocumentDAO *dao.File2DocumentDAO
+	documentService  fileDocumentRetirer
 }
 
 // NewFileService create file service
@@ -596,7 +598,7 @@ func (s *FileService) DeleteFiles(ctx context.Context, uid string, fileIDs []str
 				return false, fmt.Sprintf("Failed to delete folder: %v", err)
 			}
 		} else {
-			if err := s.deleteSingleFile(ctx, file); err != nil {
+			if err := s.deleteSingleFile(ctx, file, uid); err != nil {
 				return false, fmt.Sprintf("Failed to delete file: %v", err)
 			}
 		}
@@ -641,92 +643,67 @@ func (s *FileService) checkDatasetTeamPermission(ds *entity.Knowledgebase, uid s
 	return hasKBTeamPermission(dao.DB, ds, uid) == nil
 }
 
-// deleteSingleFile deletes a single file (not folder)
-// Matches Python's _delete_single_file function
-func (s *FileService) deleteSingleFile(ctx context.Context, file *entity.File) error {
+// deleteSingleFile uses the same authorized, serialized document retirement as
+// explicit unlink. Keep the source until all linked documents are retired.
+func (s *FileService) deleteSingleFile(ctx context.Context, file *entity.File, uid string) error {
 	if err := dao.GuardSkillFile(file.ID); err != nil {
 		return err
 	}
-	// 1. Delete storage object
-	if file.Location != nil && *file.Location != "" {
-		storageImpl := storage.GetStorageFactory().GetStorage()
-		if storageImpl != nil {
-			if err := storageImpl.Remove(file.ParentID, *file.Location); err != nil {
-				common.Error(fmt.Sprintf("Fail to remove object: %s/%s", file.ParentID, *file.Location), err)
-			}
-		}
+	if file.SourceType == string(entity.FileSourceKnowledgebase) || file.Type == FileTypeFolder {
+		return ErrFileNoAuthorization
 	}
-
-	// 2. Handle associated documents
-	informs, err := s.file2DocumentDAO.GetByFileID(file.ID)
+	links, err := s.file2DocumentDAO.GetByFileID(file.ID)
 	if err != nil {
-		return fmt.Errorf("failed to get file2document mappings: %w", err)
-	}
-	if len(informs) > 0 {
-		documentDAO := dao.NewDocumentDAO()
-		datasetDAO := dao.NewKnowledgebaseDAO()
-
-		for _, inform := range informs {
-			if inform.DocumentID == nil {
-				continue
-			}
-			docID := *inform.DocumentID
-
-			doc, err := documentDAO.GetByID(docID)
-			if err == nil && doc != nil {
-				// Get tenant ID from KB
-				ds, err := datasetDAO.GetByID(doc.KbID)
-				if err == nil && ds != nil {
-					tenantID := ds.TenantID
-					if tenantID != "" {
-						// Delete from document engine
-						if err := s.deleteDocumentFromEngine(ctx, doc, tenantID); err != nil {
-							common.Error(fmt.Sprintf("Fail to delete document from engine: %s", doc.ID), err)
-						}
-					}
-				}
-
-				// Delete document record
-				if err := documentDAO.Delete(docID); err != nil {
-					common.Error(fmt.Sprintf("Fail to delete document: %s", docID), err)
-				}
-			}
-
-		}
-
-		// Delete file2document mapping (outside the loop, called once - matching Python behavior)
-		if err := s.file2DocumentDAO.DeleteByFileID(file.ID); err != nil {
-			return fmt.Errorf("failed to delete file2document mapping: %w", err)
-		}
-	}
-
-	// 3. Delete file record
-	if err := s.fileDAO.Delete(file.ID); err != nil {
 		return err
 	}
-
-	return nil
-}
-
-// deleteDocumentFromEngine deletes a document from the document engine
-func (s *FileService) deleteDocumentFromEngine(ctx context.Context, doc *entity.Document, tenantID string) error {
-	// Get document engine
-	docEngine := engine.Get()
-	if docEngine == nil {
-		return nil
+	if len(links) > 0 {
+		unlink := NewFile2DocumentService()
+		unlink.deletion = s.documentService
+		req := LinkToDatasetsRequest{FileIDs: []string{file.ID}, KBIDs: []string{}}
+		if err := unlink.LinkToDatasets(ctx, uid, req, "replace"); err != nil {
+			return err
+		}
 	}
-
-	// Build index name: multirag_<tenant_id>
-	indexName := fmt.Sprintf("multirag_%s", tenantID)
-
-	// Delete document from engine with timeout
-	reqCtx, cancel := context.WithTimeout(ctx, 300*time.Second)
-	defer cancel()
-	condition := map[string]interface{}{"doc_id": doc.ID}
-	if _, err := docEngine.DeleteChunks(reqCtx, condition, indexName, doc.KbID); err != nil {
-		return fmt.Errorf("delete document from engine: %w", err)
-	}
-	return nil
+	// Follow the attachment writer's File lock. A concurrent link must
+	// survive or lose its race before its document and counter commit.
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current entity.File
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND tenant_id=?", file.ID, file.TenantID).Take(&current).Error; err != nil {
+			return err
+		}
+		if current.ParentID != file.ParentID || current.Type != file.Type || current.SourceType != file.SourceType || !reflect.DeepEqual(current.Location, file.Location) {
+			return ErrLinkChanged
+		}
+		var remaining int64
+		if err := tx.Model(&entity.File2Document{}).Where("file_id=?", file.ID).Count(&remaining).Error; err != nil {
+			return err
+		}
+		if remaining != 0 {
+			return ErrLinkChanged
+		}
+		if current.Location != nil && *current.Location != "" {
+			if !safeStorageAddress(current.ParentID, *current.Location) {
+				return ErrFileNoAuthorization
+			}
+			if err := tx.Select("id").Where("id=? AND type='folder' AND tenant_id=?", current.ParentID, current.TenantID).Take(&entity.File{}).Error; err != nil {
+				return ErrFileNoAuthorization
+			}
+			var shared int64
+			if err := tx.Model(&entity.File{}).Where("id<>? AND parent_id=? AND location=?", current.ID, current.ParentID, *current.Location).Count(&shared).Error; err != nil {
+				return err
+			}
+			if shared == 0 {
+				remover, ok := storage.GetStorageFactory().GetStorage().(documentContextRemover)
+				if !ok {
+					return errors.New("file storage removal unavailable")
+				}
+				if err := remover.RemoveContext(ctx, current.ParentID, *current.Location); err != nil {
+					return errors.New("file storage removal failed")
+				}
+			}
+		}
+		return tx.Where("id=? AND tenant_id=?", file.ID, file.TenantID).Delete(&entity.File{}).Error
+	})
 }
 
 // deleteFolderRecursive recursively deletes a folder and its contents
@@ -742,6 +719,9 @@ func (s *FileService) deleteFolderRecursive(ctx context.Context, folder *entity.
 	}
 
 	for _, subFile := range subFiles {
+		if subFile.TenantID != folder.TenantID || subFile.SourceType == string(entity.FileSourceKnowledgebase) || !s.checkFileTeamPermission(subFile, uid) {
+			return ErrFileNoAuthorization
+		}
 		if subFile.Type == FileTypeFolder {
 			// Recursively delete subfolder
 			if err := s.deleteFolderRecursive(ctx, subFile, uid); err != nil {
@@ -749,7 +729,7 @@ func (s *FileService) deleteFolderRecursive(ctx context.Context, folder *entity.
 			}
 		} else {
 			// Delete single file
-			if err := s.deleteSingleFile(ctx, subFile); err != nil {
+			if err := s.deleteSingleFile(ctx, subFile, uid); err != nil {
 				return err
 			}
 		}
