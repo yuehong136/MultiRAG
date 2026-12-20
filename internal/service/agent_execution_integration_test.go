@@ -32,6 +32,7 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/server"
 	"multirag/internal/testsupport"
+	"multirag/internal/tokenizer"
 )
 
 // SQL diagnostics retain only the server's SQLSTATE and primary message. The
@@ -341,7 +342,8 @@ func agentWaitingDSL() json.RawMessage {
 
 type agentIntegrationModel struct{}
 
-func (*agentIntegrationModel) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+func (*agentIntegrationModel) Generate(ctx context.Context, _ []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+	tokenizer.RecordRunTokenUsage(ctx, 7, 10, 17)
 	return &schema.Message{Role: schema.Assistant, Content: "controlled model output"}, nil
 }
 func (m *agentIntegrationModel) Stream(ctx context.Context, messages []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
@@ -632,6 +634,10 @@ func TestAgentExecutionIntegrationCancelAndSecurityOrdering(t *testing.T) {
 	events = f.run(t, s, f.team, modelRow.ID, &AgentRunRequest{Query: "controlled request"})
 	if message := agentEvent(t, events, "message"); message.Data["content"] != "controlled model output" {
 		t.Fatalf("LLM chain did not return controlled boundary response: %v", message)
+	}
+	usage, ok := agentEvent(t, events, "workflow_finished").Data["usage"].(map[string]int)
+	if !ok || usage["prompt_tokens"] != 7 || usage["completion_tokens"] != 10 || usage["total_tokens"] != 17 || usage["calls"] != 1 {
+		t.Fatal("workflow usage mismatch", usage)
 	}
 	if f.modelCalls.Load() != 1 || f.record(t, modelRun).ActorID != f.team || f.record(t, modelRun).TenantID != f.owner {
 		t.Fatal("model resolution or actor/owner isolation changed")

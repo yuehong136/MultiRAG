@@ -3,7 +3,10 @@
 package canvas
 
 import (
+	"io"
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
+	"reflect"
 )
 
 var legacyNoOpNames = map[string]bool{
@@ -48,4 +51,53 @@ type ComponentFactory = runtime.ComponentFactory
 
 func SetDefaultFactory(f ComponentFactory) {
 	runtime.SetDefaultFactory(f)
+}
+
+// Close releases component resources injected by the runtime. MCP clients
+// created for a single invocation are already closed by utility.CallTool.
+func (c *Canvas) Close() {
+	if c == nil {
+		return
+	}
+	seen := make(map[any]bool)
+	for _, node := range c.Components {
+		walkAndClose(node.Obj.Params, seen)
+	}
+}
+
+func walkAndClose(v any, seen map[any]bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		for _, child := range x {
+			walkAndClose(child, seen)
+		}
+	case []any:
+		for _, child := range x {
+			walkAndClose(child, seen)
+		}
+	case io.Closer, interface{ Close() }:
+		if reflect.ValueOf(v).Comparable() {
+			if seen[v] {
+				return
+			}
+			seen[v] = true
+		}
+		safeClose(v)
+	}
+}
+
+func safeClose(v any) {
+	defer func() {
+		if recover() != nil {
+			common.Warn("canvas: resource cleanup panicked")
+		}
+	}()
+	switch x := v.(type) {
+	case io.Closer:
+		if err := x.Close(); err != nil {
+			common.Warn("canvas: resource cleanup failed")
+		}
+	case interface{ Close() }:
+		x.Close()
+	}
 }

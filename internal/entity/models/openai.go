@@ -14,6 +14,9 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 		if err != nil {
 			return nil, err
 		}
+		if stream {
+			body["stream_options"] = map[string]any{"include_usage": true}
+		}
 		if cfg != nil {
 			if cfg.Tools != nil {
 				body["tools"] = cfg.Tools

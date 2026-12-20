@@ -26,6 +26,7 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"multirag/internal/ingestion/parser"
+	"multirag/internal/tokenizer"
 
 	"go.uber.org/zap"
 )
@@ -302,6 +303,8 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		return nil, common.CodeArgumentError, err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, agentExecutionTimeout)
+	runCtx = tokenizer.WithRunUsage(runCtx)
+	runCtx = tokenizer.WithRunAttrs(runCtx, &tokenizer.RunAttrs{SessionID: record.SessionID, UserID: actorID})
 	tenantID := record.TenantID
 	runCtx = component.WithBrowserModelResolver(runCtx, func(callCtx context.Context, id string) (component.BrowserModel, error) {
 		return resolveAgentBrowserModel(callCtx, tenantID, id)
@@ -467,6 +470,8 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 			event = "cancelled"
 			data = nil
 		} else if status == "succeeded" {
+			prompt, completion, total, calls := tokenizer.GetRunUsage(runCtx).Snapshot()
+			data["usage"] = map[string]int{"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total, "calls": calls}
 			ref := state.GetRetrievalReference()
 			for _, message := range result.Messages {
 				if ref != nil {
