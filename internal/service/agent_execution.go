@@ -25,7 +25,7 @@ import (
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/ingestion/parser"
+	"multirag/internal/parser/parser"
 	"multirag/internal/tokenizer"
 
 	"go.uber.org/zap"

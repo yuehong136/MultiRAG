@@ -42,7 +42,7 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/ingestion/parser"
+	"multirag/internal/parser/parser"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
 )
@@ -1187,10 +1187,34 @@ func parseFileContent(filename string, data []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := fp.Parse(filename, data); err != nil {
-		return "", err
+	return parsedFileContent(fp.ParseWithResult(filename, data))
+}
+
+func parsedFileContent(result parser.ParseResult) (string, error) {
+	if result.Err != nil {
+		return "", result.Err
 	}
-	return fp.String(), nil
+	if result.Office != nil {
+		return result.Office.Text, nil
+	}
+	switch result.OutputFormat {
+	case "text":
+		return result.Text, nil
+	case "markdown":
+		return result.Markdown, nil
+	case "html":
+		return result.HTML, nil
+	case "json":
+		var items []string
+		for _, item := range result.JSON {
+			if txt, ok := item["text"].(string); ok {
+				items = append(items, txt)
+			}
+		}
+		return strings.Join(items, "\n"), nil
+	default:
+		return "", parser.ErrUnsupported
+	}
 }
 
 // ParseAgentUploads resolves chat attachment references into sys.files in wire order.
@@ -1250,18 +1274,7 @@ func parseAgentUploadContent(name string, data []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := fp.Parse(name, data); err != nil {
-		return "", err
-	}
-	office, ok := fp.(interface{ Result() *parser.Result })
-	if !ok {
-		return "", parser.ErrUnsupported
-	}
-	result := office.Result()
-	if result == nil {
-		return "", errors.New("agent attachment parser yielded no result")
-	}
-	return result.Text, nil
+	return parsedFileContent(fp.ParseWithResult(name, data))
 }
 
 var (

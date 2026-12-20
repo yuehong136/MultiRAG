@@ -27,6 +27,7 @@ import (
 
 // Router router
 type Router struct {
+	componentsHandler    *handler.ComponentsHandler
 	authHandler          *handler.AuthHandler
 	userHandler          *handler.UserHandler
 	tenantHandler        *handler.TenantHandler
@@ -82,6 +83,7 @@ func NewRouter(
 	botHandler *handler.BotHandler,
 ) *Router {
 	return &Router{
+		componentsHandler:  handler.NewComponentsHandler(service.NewComponentsService()),
 		agentHandler:       agentHandler,
 		botHandler:         botHandler,
 		openaiChatHandler:  openaiChatHandler,
@@ -303,6 +305,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 		// API v1 route group
 		v1 := authorized.Group("/api/v1")
+		if r.componentsHandler != nil {
+			v1.GET("/components", r.componentsHandler.Get)
+		}
 		{
 			v1.POST("/chat/completions", r.chatSessionHandler.ChatCompletions)
 			v1.POST("/chat/recommendation", r.chatHandler.Recommendation)
