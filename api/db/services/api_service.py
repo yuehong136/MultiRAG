@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from datetime import datetime
 
@@ -9,6 +10,7 @@ from sqlalchemy import Text as SAText
 from sqlalchemy import (
     asc,
     func,
+    or_,
     select,
     update,
 )
@@ -138,8 +140,13 @@ class API4ConversationService(CommonService):
             base = base.where(cls.model.user_id == user_id)
 
         if keywords:
-            # message 若为 JSON/Text，这里统一转 text 处理再 lower
-            base = base.where(func.lower(func.cast(cls.model.message, SAText)).contains(keywords.lower()))
+            # Older exports can contain literal Unicode escapes, which
+            # acquire another backslash when the JSONB is cast to text.
+            term = keywords.lower()
+            escaped = json.dumps(term, ensure_ascii=True)[1:-1]
+            terms = dict.fromkeys((term, json.dumps(term, ensure_ascii=False)[1:-1], escaped, json.dumps(escaped)[1:-1]))
+            message = func.lower(func.cast(cls.model.message, SAText))
+            base = base.where(or_(*(message.contains(value, autoescape=True) for value in terms)))
 
         date_field = cls.model.update_date if orderby.startswith("update_") else cls.model.create_date
         if from_date:

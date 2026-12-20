@@ -2,6 +2,7 @@ package dao
 
 import (
 	"math"
+	"slices"
 	"testing"
 )
 
@@ -25,5 +26,16 @@ func TestAgentSessionQueryBounds(t *testing.T) {
 		if ValidAgentSessionOrderBy(key) {
 			t.Fatal(key)
 		}
+	}
+}
+
+func TestAgentSessionEscapedSearchTerms(t *testing.T) {
+	if terms := agentSessionSearchTerms("ABC"); !slices.Equal(terms, []string{"abc"}) {
+		t.Fatal(terms)
+	}
+	terms := agentSessionSearchTerms("中文😃")
+	expected := []string{"中文😃", `\u4e2d\u6587\ud83d\ude03`, `\\u4e2d\\u6587\\ud83d\\ude03`}
+	if !slices.Equal(terms, expected) {
+		t.Fatal(terms)
 	}
 }
