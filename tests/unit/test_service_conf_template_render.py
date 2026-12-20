@@ -83,3 +83,8 @@ def test_values_are_not_re_interpreted(tmp_path: Path) -> None:
 
     assert data["smtp"]["mail_username"] == "a$(whoami)b"
     assert data["minio"]["prefix_path"] == "p`id`q"
+
+
+def test_gcs_namespace_and_endpoint_reach_storage_config(tmp_path: Path) -> None:
+    values = {"GCS_BUCKET": "my-bucket", "GCS_PREFIX_PATH": "isolated", "GCS_ENDPOINT": "https://storage.invalid"}
+    assert AppConfig.model_validate(_render(tmp_path, values)).gcs.model_dump() == {"bucket": "my-bucket", "prefix_path": "isolated", "endpoint_url": "https://storage.invalid"}

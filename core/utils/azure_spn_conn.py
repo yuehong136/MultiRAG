@@ -50,6 +50,14 @@ class MultiRAGAzureSpnBlob:
         del self.conn
         self.conn = None
 
+    def list_objects(self, bucket: str) -> list[str]:
+        prefix = f"{bucket}/"
+        return [p.name[len(prefix) :] for p in self.conn.get_paths(path=bucket, recursive=True) if not p.is_directory and p.name.startswith(prefix)]
+
+    def probe(self) -> bool:
+        self.conn.get_file_system_properties()
+        return True
+
     def health(self) -> Any:
         return self.put("txtxtxtxt1", "txtxtxtxt1", b"_t@@@1")
 

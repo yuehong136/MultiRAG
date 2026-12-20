@@ -1,3 +1,5 @@
+from typing import Any
+
 from lark import Transformer
 
 GRAMMAR = r"""
@@ -50,6 +52,8 @@ sql_command: login_user
            | list_user_model_providers
            | list_user_default_models
            | ping_server
+           | ping_dependency
+           | list_bucket_objects
            | register_user
            | show_current_user
            | set_default_llm
@@ -263,6 +267,9 @@ list_user_default_models: LIST DEFAULT MODELS ";"
 
 login_user: LOGIN USER quoted_string ";"
 ping_server: PING ";"
+ping_dependency: PING DEPENDENCY ";"
+DEPENDENCY: "STORE"i | "CACHE"i | "ENGINE"i | "MQ"i
+list_bucket_objects: LIST "BUCKET"i quoted_string "OBJECTS"i ";"
 show_current_user: SHOW CURRENT USER ";"
 register_user: REGISTER USER quoted_string AS quoted_string PASSWORD quoted_string ";"
 create_model_provider: CREATE MODEL PROVIDER quoted_string quoted_string ";"
@@ -536,6 +543,12 @@ class MultiRAGCLITransformer(Transformer):
     def login_user(self, items):
         email = items[2].children[0].strip("'\"")
         return {"type": "login_user", "email": email}
+
+    def ping_dependency(self, items: list[object]) -> dict[str, str]:
+        return {"type": "ping_dependency", "target": str(items[1]).lower()}
+
+    def list_bucket_objects(self, items: list[Any]) -> dict[str, str]:
+        return {"type": "list_bucket_objects", "bucket": str(items[1].children[0])[1:-1]}
 
     def ping_server(self, items):
         return {"type": "ping_server"}

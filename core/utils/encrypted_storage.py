@@ -126,6 +126,9 @@ class EncryptedStorageWrapper:
         """
         return self.storage_impl.obj_exist(bucket, fnm, tenant_id)
 
+    def probe(self) -> bool:
+        return getattr(self.storage_impl, "probe", self.storage_impl.health)() is True
+
     def health(self):
         """
         Health check (uses the original storage implementation's method)
@@ -134,6 +137,9 @@ class EncryptedStorageWrapper:
             Health check result
         """
         return self.storage_impl.health()
+
+    def list_objects(self, bucket: str) -> list[str]:
+        return self.storage_impl.list_objects(bucket)
 
     def bucket_exists(self, bucket):
         """

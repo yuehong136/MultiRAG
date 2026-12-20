@@ -35,6 +35,14 @@ class MultiRAGAzureSasBlob:
         del self.conn
         self.conn = None
 
+    def list_objects(self, bucket: str) -> list[str]:
+        prefix = f"{bucket}/"
+        return [b.name[len(prefix) :] for b in self.conn.list_blobs(name_starts_with=prefix) if b.name.startswith(prefix) and b.name != prefix]
+
+    def probe(self) -> bool:
+        self.conn.get_container_properties()
+        return True
+
     def health(self) -> Any:
         return self.put("txtxtxtxt1", "txtxtxtxt1", b"_t@@@1")
 

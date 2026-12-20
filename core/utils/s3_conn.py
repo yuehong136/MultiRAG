@@ -98,6 +98,12 @@ class MultiRAGS3:
             exists = False
         return exists
 
+    def probe(self) -> bool:
+        if self.bucket:
+            return self.bucket_exists(self.bucket)
+        self.conn[0].list_buckets()
+        return True
+
     def health(self):
         bucket = self.bucket
         fnm = "txtxtxtxt1"
@@ -108,6 +114,14 @@ class MultiRAGS3:
 
         r = self.conn[0].upload_fileobj(BytesIO(binary), bucket, fnm)
         return r
+
+    def list_objects(self, bucket: str) -> list[str]:
+        # A shared bucket without a logical namespace cannot be enumerated safely.
+        if self.bucket and not self.prefix_path and bucket != self.bucket:
+            raise ValueError("No isolated prefix for this bucket")
+        prefix = f"{self.prefix_path}/{bucket}/" if self.prefix_path else ""
+        pages = self.conn[0].get_paginator("list_objects_v2").paginate(Bucket=self.bucket or bucket, Prefix=prefix)
+        return [item["Key"][len(prefix) :] for page in pages for item in page.get("Contents", []) if item["Key"].startswith(prefix) and item["Key"] != prefix]
 
     def get_properties(self, bucket, key):
         return {}

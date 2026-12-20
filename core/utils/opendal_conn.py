@@ -74,6 +74,14 @@ class OpenDALStorage:
 
         logging.info("OpenDALStorage initialized successfully")
 
+    def list_objects(self, bucket: str) -> list[str]:
+        prefix = f"{bucket}/"
+        return [entry.path[len(prefix) :] for entry in self._operator.scan(prefix) if entry.path.startswith(prefix) and not entry.path.endswith("/")]
+
+    def probe(self) -> bool:
+        self._operator.check()
+        return True
+
     def health(self):
         bucket, fnm, binary = "txtxtxtxt1", "txtxtxtxt1", b"_t@@@1"
         return self._operator.write(f"{bucket}/{fnm}", binary)

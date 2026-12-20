@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from auth import AdminAuth, admin_manager, login_admin, logout_admin
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi import Path as PathParam
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from responses import APIResponse, error_response, success_response
@@ -21,6 +21,7 @@ from api.utils.api_utils import generate_beta_api_token, generate_confirmation_t
 from api.web_login.enterprise_connections import EnterpriseConnectionError, list_enterprise_connections, set_web_login
 from api.web_login.feishu_settings import FeishuSettingsError, load_feishu_settings_sync, save_admin_settings
 from api.web_login.registration_review import RegistrationReviewError, approve_request, list_requests, reject_request
+from common import settings
 from common.log_utils import get_log_levels, set_log_level
 from common.time_utils import current_timestamp, datetime_format
 from common.versions import get_multirag_version
@@ -109,6 +110,42 @@ admin_router.include_router(catalog_router, dependencies=[Depends(admin_manager)
 def ping():
     """健康检查端点"""
     return success_response(message="pong")
+
+
+@admin_router.get("/store")
+@admin_router.get("/cache")
+@admin_router.get("/queue")
+@admin_router.get("/engine")
+def ping_dependency(request: Request, _user: User = Depends(admin_manager)) -> APIResponse[str]:
+    target = request.url.path.rstrip("/").rsplit("/", 1)[-1]
+    try:
+        if target == "engine":
+            health = settings.docStoreConn.health()
+            ready = health.get("status") in {"green", "yellow"} and not health.get("timed_out")
+        elif target == "store":
+            storage = settings.STORAGE_IMPL
+            ready = getattr(storage, "probe", storage.health)() is True
+        else:
+            # The production task queue and cache share the Redis connection.
+            from core.utils.redis_conn import REDIS_CONN
+
+            ready = REDIS_CONN.REDIS.ping() is True
+            if ready and target == "queue":
+                REDIS_CONN.REDIS.xlen(settings.get_svr_queue_name(0))
+        if ready:
+            return success_response(data="SUCCESS")
+    except Exception as error:
+        logging.warning("Admin %s probe failed (%s)", target, type(error).__name__)
+    return error_response("Service unavailable", 503)
+
+
+@admin_router.get("/bucket/{bucket}/objects")
+def list_bucket_objects(bucket: Annotated[str, PathParam(pattern=r"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,254}$")], _user: User = Depends(admin_manager)) -> APIResponse[list[str]]:
+    try:
+        return success_response(data=sorted(settings.STORAGE_IMPL.list_objects(bucket)))
+    except Exception as error:
+        logging.warning("Admin object listing failed (%s)", type(error).__name__)
+        return error_response("Object listing unavailable", 503)
 
 
 @admin_router.post("/login", summary="管理员登录", description="管理员登录接口，返回JWT token用于后续请求认证")

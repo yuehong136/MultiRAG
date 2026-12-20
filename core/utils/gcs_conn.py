@@ -27,45 +27,30 @@ from common.decorator import singleton
 
 @singleton
 class MultiRAGGCS:
-    def __init__(self):
-        self.client = None
-        self.bucket_name = None
+    def __init__(self) -> None:
+        self.bucket_name: str = settings.GCS["bucket"]
+        self.prefix_path: str = (settings.GCS.get("prefix_path") or "").strip("/")
+        self.endpoint_url: str = settings.GCS.get("endpoint_url") or ""
+        if not self.bucket_name:
+            raise ValueError("GCS bucket is required")
         self.__open__()
 
-    def __open__(self):
-        try:
-            if self.client:
-                self.client = None
-        except Exception:
-            pass
+    def __open__(self) -> None:
+        options = {"api_endpoint": self.endpoint_url} if self.endpoint_url else None
+        self.client = storage.Client(client_options=options)
 
-        try:
-            self.client = storage.Client()
-            self.bucket_name = settings.GCS["bucket"]
-        except Exception:
-            logging.exception("Fail to connect to GCS")
+    def _get_blob_path(self, folder: str, filename: str) -> str:
+        key = f"{folder}/{filename}" if folder else filename
+        return f"{self.prefix_path}/{key}" if self.prefix_path else key
 
-    def _get_blob_path(self, folder, filename):
-        """Helper to construct the path: folder/filename"""
-        if not folder:
-            return filename
-        return f"{folder}/{filename}"
+    def health(self) -> bool:
+        return bool(self.client.bucket(self.bucket_name).exists())
 
-    def health(self):
-        folder, fnm, binary = "ragflow-health", "health_check", b"_t@@@1"
-        try:
-            bucket_obj = self.client.bucket(self.bucket_name)
-            if not bucket_obj.exists():
-                logging.error(f"Health check failed: Main bucket '{self.bucket_name}' does not exist.")
-                return False
-
-            blob_path = self._get_blob_path(folder, fnm)
-            blob = bucket_obj.blob(blob_path)
-            blob.upload_from_file(BytesIO(binary), content_type="application/octet-stream")
-            return True
-        except Exception as e:
-            logging.exception(f"Health check failed: {e}")
-            return False
+    def list_objects(self, bucket: str) -> list[str]:
+        if not bucket or "/" in bucket:
+            raise ValueError("Expected one logical bucket")
+        prefix = self._get_blob_path(bucket, "")
+        return [blob.name[len(prefix) :] for blob in self.client.list_blobs(self.bucket_name, prefix=prefix) if blob.name.startswith(prefix) and blob.name != prefix]
 
     def put(self, bucket, fnm, binary, tenant_id=None):
         # RENAMED PARAMETER: bucket_name -> bucket (to match interface)
@@ -163,18 +148,13 @@ class MultiRAGGCS:
                 time.sleep(1)
         return None
 
-    def remove_bucket(self, bucket):
-        # RENAMED PARAMETER: bucket_name -> bucket
-        try:
-            bucket_obj = self.client.bucket(self.bucket_name)
-            prefix = f"{bucket}/"
-
-            blobs = list(self.client.list_blobs(self.bucket_name, prefix=prefix))
-
-            if blobs:
-                bucket_obj.delete_blobs(blobs)
-        except Exception:
-            logging.exception(f"Fail to remove virtual bucket (folder) {bucket}")
+    def remove_bucket(self, bucket: str) -> None:
+        if not bucket or "/" in bucket:
+            raise ValueError("Expected one logical bucket")
+        prefix = self._get_blob_path(bucket, "")
+        for blob in self.client.list_blobs(self.bucket_name, prefix=prefix):
+            if blob.name.startswith(prefix):
+                blob.delete(if_generation_match=blob.generation)
 
     def copy(self, src_bucket, src_path, dest_bucket, dest_path):
         # RENAMED PARAMETERS to match original interface

@@ -280,6 +280,11 @@ class MultiRAGMinio:
         except Exception:
             logging.exception(f"Fail to remove bucket {bucket}")
 
+    def list_objects(self, bucket: str) -> list[str]:
+        physical, prefix = self._resolve_bucket_and_path(bucket, "")
+        objects = self.conn.list_objects(physical, prefix=prefix, recursive=True)
+        return [obj.object_name[len(prefix) :] for obj in objects if obj.object_name.startswith(prefix) and obj.object_name != prefix]
+
     def _resolve_bucket_and_path(self, bucket, fnm):
         if self.bucket:
             if self.prefix_path:

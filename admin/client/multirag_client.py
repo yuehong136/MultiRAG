@@ -92,6 +92,8 @@ LIST CHATS
 LIST MODEL PROVIDERS
 LIST DEFAULT MODELS
 PING
+PING STORE | ENGINE | CACHE | MQ
+LIST BUCKET '<id>' OBJECTS
 SHOW CURRENT USER
 REGISTER USER <email> AS <nickname> PASSWORD <password>
 CREATE MODEL PROVIDER <provider_name> <api_key>
@@ -1079,6 +1081,35 @@ class MultiRAGClient:
             print(f"Logged in as {email}")
         except Exception as e:
             print(f"Login failed: {e}")
+
+    def storage_command(self, command: dict[str, Any]) -> dict[str, Any] | None:
+        if self.server_type != "admin":
+            raise RuntimeError("This command is only allowed in ADMIN mode")
+        listing = command["type"] == "list_bucket_objects"
+        if listing:
+            bucket = command["bucket"]
+            if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,254}", bucket):
+                raise ValueError("Invalid bucket identifier")
+            path = f"admin/bucket/{bucket}/objects"
+        else:
+            target = {"store": "store", "cache": "cache", "engine": "engine", "mq": "queue"}[command["target"]]
+            path = f"admin/{target}"
+        if "iterations" in command:
+            return self.http_client.request("GET", path, use_api_base=True, auth_kind="admin", iterations=command["iterations"])
+        response = self.http_client.request("GET", path, use_api_base=True, auth_kind="admin")
+        payload = response.json()
+        data = payload.get("data")
+        if response.status_code != 200 or payload.get("code") != 0:
+            raise RuntimeError(payload.get("message") or "Admin request failed")
+        if listing:
+            if not isinstance(data, list) or not all(isinstance(key, str) for key in data):
+                raise RuntimeError("Invalid object listing")
+            print(json.dumps(data, ensure_ascii=False))
+        elif data == "SUCCESS":
+            print(data)
+        else:
+            raise RuntimeError("Invalid health check response")
+        return None
 
     def ping_server(self, command: dict[str, Any]) -> dict[str, Any] | None:
         path = "admin/ping" if self.server_type == "admin" else "system/ping"
@@ -2103,6 +2134,8 @@ def run_command(client: MultiRAGClient, command_dict: dict[str, Any]) -> dict[st
             client.list_user_default_models(command_dict)
         case "login_user":
             client.login_user(command_dict)
+        case "ping_dependency" | "list_bucket_objects":
+            return client.storage_command(command_dict)
         case "ping_server":
             return client.ping_server(command_dict)
         case "register_user":

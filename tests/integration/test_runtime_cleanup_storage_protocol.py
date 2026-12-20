@@ -5,7 +5,7 @@ import json
 from io import BytesIO
 from secrets import token_hex
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import boto3
 import opendal
@@ -143,6 +143,7 @@ def adapter_for(kind: str) -> tuple[Any, Any, str]:
     adapter = object.__new__(inspect.getclosurevars(MultiRAGGCS).nonlocals["cls"])
     adapter.client = gcs.Client(project="controlled-project", credentials=AnonymousCredentials(), _http=transport)
     adapter.bucket_name = "physical"
+    adapter.prefix_path = ""
     return adapter, transport, f"{NAMESPACE}/"
 
 
@@ -194,7 +195,47 @@ def test_opendal_native_operator_and_encryption_cleanup(monkeypatch: pytest.Monk
     monkeypatch.setitem(resources._state, "storage", storage)
     assert storage.get_bytes(NAMESPACE, LOCATION) == b""
     assert storage.get_bytes(NAMESPACE, "missing") is None
+    assert sorted(storage.list_objects(NAMESPACE)) == sorted([LOCATION, LOCATION + ".upload.json", "unrelated"])
     storage.rm(NAMESPACE, "missing")
     FileService.remove_runtime_uploads(OWNER, [LOCATION])
     assert storage.get_bytes(NAMESPACE, LOCATION) is None and storage.get_bytes(NAMESPACE, LOCATION + ".upload.json") is None
     assert storage.get_bytes(NAMESPACE, "unrelated") == b"keep"
+
+
+def test_gcs_namespaced_inventory_and_delete_with_real_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    from common import settings
+
+    class Inventory(GCSTransport):
+        def request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+            if "/o/" in url:
+                assert url.startswith("https://storage.invalid/")
+                return super().request(method, url, **kwargs)
+            assert method == "GET" and url.startswith("https://storage.invalid/storage/v1/b/physical")
+            reply = requests.Response()
+            reply.status_code = 200
+            reply.url = url
+            data: dict[str, Any] = {"name": "physical"}
+            if urlsplit(url).path.endswith("/o"):
+                assert parse_qs(urlsplit(url).query)["prefix"] == ["root/first/"]
+                data = {"items": [{"name": key, "generation": "1"} for key in self.objects]}
+            reply._content = json.dumps(data).encode()
+            return reply
+
+    transport = Inventory()
+    transport.objects.update({"root/first/nested/a": b"a", "root/first-other/b": b"b", "other/first/c": b"c"})
+    client = gcs.Client
+
+    def controlled(**kwargs: Any) -> Any:
+        return client(project="controlled-project", credentials=AnonymousCredentials(), _http=transport, **kwargs)
+
+    monkeypatch.setattr(gcs, "Client", controlled)
+    monkeypatch.setattr(settings, "GCS", {"bucket": "physical", "prefix_path": "/root/", "endpoint_url": "https://storage.invalid"})
+    adapter = inspect.getclosurevars(MultiRAGGCS).nonlocals["cls"]()
+    assert adapter.health()
+    assert adapter.get_bytes("first", "nested/a") == b"a"
+    assert adapter.list_objects("first") == ["nested/a"]
+    for unsafe in ("", "first/nested"):
+        with pytest.raises(ValueError):
+            adapter.remove_bucket(unsafe)
+    adapter.remove_bucket("first")
+    assert transport.objects == {"root/first-other/b": b"b", "other/first/c": b"c"}

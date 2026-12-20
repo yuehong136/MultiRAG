@@ -126,7 +126,7 @@ def _doc_engine() -> str:
 
 
 def _storage_type() -> str:
-    return os.getenv("STORAGE_IMPL", "MINIO")
+    return os.getenv("STORAGE_IMPL", "MINIO").strip().upper()
 
 
 def _engine_gated(section: str, engines: set[str], default: Any = None) -> Any:

@@ -101,6 +101,8 @@ s3:
 
 gcs:
   bucket: 'bridgtl-edm-d-bucket-multirag'
+  prefix_path: '${GCS_PREFIX_PATH:-}'
+  endpoint_url: '${GCS_ENDPOINT:-}'
 
 oss:
   access_key: 'access_key'

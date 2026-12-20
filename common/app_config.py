@@ -150,6 +150,8 @@ class AzureConfig(_Section):
 
 class GcsConfig(_Section):
     bucket: str = ""
+    prefix_path: str = ""
+    endpoint_url: str = ""
 
 
 class EsLikeConfig(_Section):

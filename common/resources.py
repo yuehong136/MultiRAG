@@ -54,7 +54,7 @@ def _doc_engine() -> str:
 
 
 def _storage_type() -> str:
-    return os.getenv("STORAGE_IMPL", "MINIO")
+    return os.getenv("STORAGE_IMPL", "MINIO").strip().upper()
 
 
 class StorageFactory:

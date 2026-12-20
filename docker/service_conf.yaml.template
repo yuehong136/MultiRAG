@@ -73,6 +73,8 @@ s3:
 
 gcs:
   bucket: '${GCS_BUCKET:-bridgtl-edm-d-bucket-multirag}'
+  prefix_path: '${GCS_PREFIX_PATH:-}'
+  endpoint_url: '${GCS_ENDPOINT:-}'
 
 oss:
   access_key: '${OSS_ACCESS_KEY:-access_key}'
