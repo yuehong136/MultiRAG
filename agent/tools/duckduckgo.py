@@ -13,10 +13,10 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import logging
 import os
 import time
 from abc import ABC
+from typing import Any
 
 from duckduckgo_search import DDGS
 
@@ -29,7 +29,7 @@ class DuckDuckGoParam(ToolParamBase):
     Define the DuckDuckGo component parameters.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.meta: ToolMeta = {
             "name": "duckduckgo_search",
             "description": "DuckDuckGo is a search engine focused on privacy. It offers search capabilities for web pages, images, and provides translation services. DuckDuckGo also features a private AI chat interface, providing users with an AI assistant that prioritizes data protection.",
@@ -51,11 +51,11 @@ class DuckDuckGoParam(ToolParamBase):
         }
         super().__init__()
         self.top_n = 10
-        self.channel = "text"
+        self.channel = "general"
 
-    def check(self):
+    def check(self) -> None:
         self.check_positive_integer(self.top_n, "Top N")
-        self.check_valid_value(self.channel, "Web Search or News", ["text", "news"])
+        self.check_valid_value(self.channel, "Web Search or News", ["text", "general", "news"])
 
     def get_input_form(self) -> dict[str, dict]:
         return {"query": {"name": "Query", "type": "line"}, "channel": {"name": "Channel", "type": "options", "value": "general", "options": ["general", "news"]}}
@@ -65,61 +65,40 @@ class DuckDuckGo(ToolBase, ABC):
     component_name = "DuckDuckGo"
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 12)))
-    def _invoke(self, **kwargs):
+    def _invoke(self, **kwargs: Any) -> str | None:
         if self.check_if_canceled("DuckDuckGo processing"):
             return
 
-        if not kwargs.get("query"):
-            self.set_output("formalized_content", "")
+        self.set_output("json", [])
+        self.set_output("formalized_content", "")
+        query = str(kwargs.get("query") or "").strip()
+        if not query:
             return ""
-
-        last_e = ""
-        for _ in range(self._param.max_retries + 1):
+        channel = str(kwargs.get("channel") or self._param.channel).strip().lower()
+        limit = kwargs.get("top_n", self._param.top_n)
+        self._param.check_positive_integer(limit, "Top N")
+        for attempt in range(self._param.max_retries + 1):
             if self.check_if_canceled("DuckDuckGo processing"):
                 return
-
             try:
-                if kwargs.get("topic", "general") == "general":
-                    with DDGS() as ddgs:
-                        if self.check_if_canceled("DuckDuckGo processing"):
-                            return
-
-                        # {'title': '', 'href': '', 'body': ''}
-                        duck_res = ddgs.text(kwargs["query"], max_results=self._param.top_n)
-
-                        if self.check_if_canceled("DuckDuckGo processing"):
-                            return
-
-                        self._retrieve_chunks(duck_res, get_title=lambda r: r["title"], get_url=lambda r: r.get("href", r.get("url")), get_content=lambda r: r["body"])
-                        self.set_output("json", duck_res)
-                        return self.output("formalized_content")
-                else:
-                    with DDGS() as ddgs:
-                        if self.check_if_canceled("DuckDuckGo processing"):
-                            return
-
-                        # {'date': '', 'title': '', 'body': '', 'url': '', 'image': '', 'source': ''}
-                        duck_res = ddgs.news(kwargs["query"], max_results=self._param.top_n)
-
-                        if self.check_if_canceled("DuckDuckGo processing"):
-                            return
-
-                        self._retrieve_chunks(duck_res, get_title=lambda r: r["title"], get_url=lambda r: r.get("href", r.get("url")), get_content=lambda r: r["body"])
-                        self.set_output("json", duck_res)
-                        return self.output("formalized_content")
-            except Exception as e:
+                with DDGS() as ddgs:
+                    if self.check_if_canceled("DuckDuckGo processing"):
+                        return
+                    search = ddgs.news if channel == "news" else ddgs.text
+                    results = search(query, max_results=limit)
+                    if self.check_if_canceled("DuckDuckGo processing"):
+                        return
+                    self._retrieve_chunks(results, get_title=lambda r: r["title"], get_url=lambda r: r.get("href", r.get("url")), get_content=lambda r: r["body"])
+                    self.set_output("json", results)
+                    return self.output("formalized_content")
+            except Exception:
                 if self.check_if_canceled("DuckDuckGo processing"):
                     return
-
-                last_e = e
-                logging.exception(f"DuckDuckGo error: {e}")
-                time.sleep(self._param.delay_after_error)
-
-        if last_e:
-            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
-            raise last_e
-
-        raise AssertionError(self.output())
+                if attempt < self._param.max_retries:
+                    time.sleep(self._param.delay_after_error)
+                else:
+                    raise
+        raise RuntimeError("DuckDuckGo search failed")
 
     def thoughts(self) -> str:
         return """
