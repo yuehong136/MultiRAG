@@ -18,6 +18,7 @@ import socket
 import sys
 import threading
 from collections.abc import Awaitable, Callable
+from contextlib import ExitStack
 from datetime import datetime
 from functools import partial
 from multiprocessing.context import TimeoutError as ProcessTimeoutError
@@ -28,6 +29,7 @@ import numpy as np
 import xxhash
 from pymilvus import DataType
 from sqlalchemy import select
+from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import NoResultFound
@@ -322,7 +324,18 @@ def _fail_dataflow_preview(task: dict[str, Any], *, cancelled: bool) -> None:
         raise ConnectionError("Dataflow failure could not be stored.")
 
 
-async def collect(db: Session) -> tuple[Any, Any]:
+class _DocumentClaim(ExitStack):
+    task_id: str | None = None
+
+    def acquire(self, db: Session, task_id: str) -> bool:
+        guard = self.enter_context(Session(db.get_bind().engine))
+        if not guard.scalar(sql_text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"document-delivery:{task_id}"}):
+            return False
+        self.task_id = task_id
+        return True
+
+
+async def collect(db: Session, *, claims: _DocumentClaim | None = None) -> tuple[Any, Any]:
     global CONSUMER_NAME, DONE_TASKS, FAILED_TASKS
     global UNACKED_ITERATOR, _MEMORY_RETRY_PENDING
 
@@ -380,6 +393,17 @@ async def collect(db: Session) -> tuple[Any, Any]:
             redis_msg.ack()
             return None, None
 
+    # A delivery can be reclaimed while its worker is still writing. Keep
+    # ownership across all of get_task's and the pipeline's independent
+    # commits. PostgreSQL releases the guard if the worker disconnects.
+    document_job = task_type in ("", "dataflow", "dataflow_rerun") and msg.get("doc_id") not in (GRAPH_RAPTOR_FAKE_DOC_ID, CANVAS_DEBUG_DOC_ID)
+    if document_job and claims is not None:
+        if not claims.acquire(db, msg["id"]):
+            # It may be the same stream entry. Never ACK another worker's
+            # attempt. Revisit after the active task has committed.
+            _MEMORY_RETRY_PENDING = True
+            return None, None
+
     # A worker can die after committing its result but before XACK. Reading a
     # completed document task through get_task() would reset progress and run
     # parsing/index writes again. Preserve the committed result on redelivery.
@@ -387,6 +411,10 @@ async def collect(db: Session) -> tuple[Any, Any]:
         completed = TaskService.get_by_id(db, msg["id"])
         if task_type == "dataflow" and completed is not None and completed.doc_id == CANVAS_DEBUG_DOC_ID and completed.progress < 0:
             _fail_dataflow_preview(msg, cancelled=has_canceled(msg["id"]))
+            redis_msg.ack()
+            FAILED_TASKS += 1
+            return None, None
+        if document_job and completed is not None and completed.progress < 0:
             redis_msg.ack()
             FAILED_TASKS += 1
             return None, None
@@ -3453,11 +3481,12 @@ async def do_handle_task(db: Session, task: Any) -> None:
 async def handle_task() -> None:
 
     global DONE_TASKS, FAILED_TASKS, _MEMORY_RETRY_PENDING
-    with db_connection() as db:
+    with db_connection() as db, _DocumentClaim() as claims:
         task_dict = None  # 确保变量初始化
         try:
-            redis_msg, task = await collect(db)
+            redis_msg, task = await collect(db, claims=claims)
             if not task:
+                claims.close()
                 await asyncio.sleep(5)
                 return
 
@@ -3537,6 +3566,7 @@ async def handle_task() -> None:
                     _fail_dataflow_preview(task, cancelled=has_canceled(task_id))
                 else:
                     try:
+                        db.rollback()
                         err_msg = str(e)
                         # py3.11+ 内置 ExceptionGroup（exceptiongroup 回填包已随
                         # requires-python>=3.12 移除；回填包的同名类即内置别名，行为等价）
@@ -3564,6 +3594,10 @@ async def handle_task() -> None:
                     if task_type in PIPELINE_SPECIAL_PROGRESS_FREEZE_TASK_TYPES:
                         referred_document_id = task["doc_ids"][0]
                     if not task.get("dataflow_id", ""):
+                        # record_task_pipeline takes fresh document/task locks.
+                        # Release any progress row locks before opening it.
+                        if claims.task_id is not None:
+                            db.commit()
                         if task["doc_id"] == "graph_raptor_x":
                             PipelineOperationLogService.record_pipeline_operation(
                                 db, document_id=task["doc_id"], pipeline_id="", task_type=pipeline_task_type, task_id=task_id, referred_document_id=referred_document_id
@@ -3572,19 +3606,25 @@ async def handle_task() -> None:
                             await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, task["doc_id"], task["kb_id"], "", "{}", task_type=pipeline_task_type))
                 clear_log_context()
 
-            if task_type == PipelineTaskType.MEMORY.lower():
-                # A failed legacy SQL commit must leave the queue message unacked.
-                # Coordinated work persists its operation in its own async session.
-                db.commit()
-            if acknowledge:
-                redis_msg.ack()
-        except Exception:
-            logging.exception("Error in main loop")
-            db.rollback()  # 回滚事务
+            # Never acknowledge before SQL commits. Progress callbacks can
+            # fail independently, so re-read the terminal state of page jobs.
+            db.commit()
+            if acknowledge and claims.task_id is not None:
+                progress = db.scalar(select(Task.progress).where(Task.id == task_id))
+                if progress is not None and 0 <= progress < 1:
+                    raise RuntimeError("Document task has no durable result")
+            if acknowledge and redis_msg.ack() is False:
+                _MEMORY_RETRY_PENDING = True
+        except asyncio.CancelledError:
+            if claims.task_id is not None:
+                _MEMORY_RETRY_PENDING = True
             raise
-        else:
-            if task_type != PipelineTaskType.MEMORY.lower():
-                db.commit()  # 提交事务
+        except Exception:
+            if claims.task_id is not None:
+                _MEMORY_RETRY_PENDING = True
+            logging.exception("Error in main loop")
+            db.rollback()
+            raise
 
 
 async def get_server_ip() -> str:

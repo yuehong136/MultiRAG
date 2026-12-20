@@ -382,3 +382,38 @@ def test_pipeline_checkpoint_is_scoped_and_progress_survives_restart(ingest_api:
             assert row and row.run == "1" and row.progress == pytest.approx(0.8)
     assert not REDIS_CONN.REDIS.exists(key)
     evidence(env, "checkpoint-" + mode, {"calls": calls})
+
+
+def test_document_delivery_claim_survives_commits_and_replays_unconfirmed_result(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.svr import task_executor as worker
+
+    env = ingest_api
+    assert post(env, [env["a"]])["code"] == 0
+    task_id = tasks(env, env["a"])[0]["id"]
+    monkeypatch.setattr(worker, "UNACKED_ITERATOR", None)
+    monkeypatch.setattr(worker, "CONSUMER_NAME", env["queue"])
+    monkeypatch.setattr(worker, "_MEMORY_RETRY_PENDING", False)
+    monkeypatch.setattr(worker.settings, "get_svr_queue_names", lambda: [env["queue"]])
+    queue, group = env["queue"], worker.SVR_CONSUMER_GROUP_NAME
+    attempts = []
+
+    async def process(db: Session, task: dict[str, Any]) -> None:
+        attempts.append(task["id"])
+        db.commit()
+        with Session(env["engine"]) as concurrent, worker._DocumentClaim() as lease:
+            monkeypatch.setattr(worker, "UNACKED_ITERATOR", None)
+            assert await worker.collect(concurrent, claims=lease) == (None, None)
+            assert lease.task_id is None
+        assert REDIS_CONN.REDIS.xpending(queue, group)["pending"] == 1
+        if len(attempts) > 1:
+            TaskService.update_progress(db, task_id, {"progress": 1.0})
+
+    monkeypatch.setattr(worker, "do_handle_task", process)
+    with pytest.raises(RuntimeError, match="no durable result"):
+        asyncio.run(worker.handle_task())
+    assert REDIS_CONN.REDIS.xpending(queue, group)["pending"] == 1
+    asyncio.run(worker.handle_task())
+    assert attempts == [task_id, task_id]
+    assert REDIS_CONN.REDIS.xpending(queue, group)["pending"] == 0
+    with Session(env["engine"]) as db:
+        assert db.get(Task, task_id).progress == 1
