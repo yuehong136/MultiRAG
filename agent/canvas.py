@@ -41,6 +41,7 @@ from agent.persondata_input import redact_persondata_inputs
 from api.db.joint_services.tenant_model_service import build_default_bundle_async
 from api.db.services.file_service import FileService
 from api.db.services.task_service import has_canceled
+from api.utils.agent_completion import message_downloads
 from common.asyncio_utils import finish_owned_work
 from common.constants import LLMType
 from common.exceptions import TaskCanceledException
@@ -1078,12 +1079,14 @@ class Canvas(Graph):
             return False
         return bool(ref.get("chunks") or ref.get("doc_aggs"))
 
-    def _build_message_end(self, cpn_obj) -> dict:
+    def _build_message_end(self, cpn_obj: ComponentBase) -> dict[str, Any]:
         message_end = {}
         if cpn_obj.get_param("status"):
             message_end["status"] = cpn_obj.get_param("status")
         if isinstance(cpn_obj.output("attachment"), dict):
             message_end["attachment"] = cpn_obj.output("attachment")
+        if downloads := message_downloads(cpn_obj.output("downloads")):
+            message_end["downloads"] = downloads
         if self._has_reference():
             message_end["reference"] = self.get_reference()
         return message_end

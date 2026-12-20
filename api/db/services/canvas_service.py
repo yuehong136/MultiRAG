@@ -832,6 +832,10 @@ async def completion(
         assistant_message = {"role": "assistant", "content": txt, "created_at": time.time(), "id": message_id}
         if canvas.run_files:
             assistant_message[GENERATED_FILES] = copy.deepcopy(canvas.run_files)
+        if aggregate.downloads:
+            assistant_message["downloads"] = list(aggregate.downloads.values())
+        if aggregate.attachment:
+            assistant_message["attachment"] = copy.deepcopy(aggregate.attachment)
         if aggregate.structured:
             assistant_message["structured"] = copy.deepcopy(aggregate.structured)
         if aggregate.return_trace:

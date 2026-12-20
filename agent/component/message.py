@@ -549,7 +549,7 @@ class Message(ComponentBase):
                     if os.path.exists(tmp_name):
                         os.remove(tmp_name)
 
-            settings.STORAGE_IMPL.put(self._canvas._tenant_id, doc_id, binary_content)
+            settings.STORAGE_IMPL.put(self._canvas.artifact_owner_id, doc_id, binary_content)
             self.set_output("attachment", {"doc_id": doc_id, "format": self._param.output_format, "file_name": f"{doc_id[:8]}.{self._param.output_format}"})
 
             logging.info(f"Converted content uploaded as {doc_id} (format={self._param.output_format})")

@@ -14,13 +14,25 @@ def canvas_json_default(value: Any) -> None:
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
+def message_downloads(items: Any) -> list[dict[str, Any]]:
+    """Project generated files to references. Inline bodies stay in the component."""
+    if not isinstance(items, list):
+        return []
+    keys = ("doc_id", "filename", "mime_type", "size", "preview_url")
+    return [{key: item[key] for key in keys if isinstance(item.get(key), (str, int))} for item in items if isinstance(item, dict) and isinstance(item.get("doc_id"), str) and item["doc_id"]]
+
+
 def normalize_agent_event(event: Any) -> dict[str, Any]:
     if not isinstance(event, dict):
         raise ValueError("Invalid agent completion event.")
     normalized = json.loads(json.dumps(event, ensure_ascii=False, default=canvas_json_default, allow_nan=False))
     if not isinstance(normalized.get("data", {}), dict):
         raise ValueError("Invalid agent completion event data.")
-    normalized.setdefault("data", {})
+    data = normalized.setdefault("data", {})
+    if normalized.get("event") == "message_end" and "downloads" in data:
+        data["downloads"] = message_downloads(data["downloads"])
+    if normalized.get("event") in {"node_finished", "workflow_finished"} and isinstance(outputs := data.get("outputs"), dict) and "downloads" in outputs:
+        outputs["downloads"] = message_downloads(outputs["downloads"])
     return normalized
 
 
@@ -88,6 +100,8 @@ class AgentCompletionAccumulator:
         self.content = ""
         self.reference: dict[str, Any] = {}
         self.structured: dict[str, Any] = {}
+        self.downloads: dict[str, dict[str, Any]] = {}
+        self.attachment: dict[str, Any] = {}
         self.trace: list[dict[str, Any]] = []
         self.final: dict[str, Any] = {}
         self.terminal: dict[str, Any] = {}
@@ -129,7 +143,12 @@ class AgentCompletionAccumulator:
                 self.has_output |= any(not key.startswith("_") and value not in (None, "", [], {}) for key, value in outputs.items())
             if kind == "user_inputs":
                 self.has_output |= bool(data.get("inputs") or data.get("tips"))
-            self.has_output |= bool(data.get("attachment"))
+            if kind == "message_end":
+                for item in message_downloads(data.get("downloads")):
+                    self.downloads[item["doc_id"]] = item
+                if isinstance(attachment := data.get("attachment"), dict):
+                    self.attachment = copy.deepcopy(attachment)
+            self.has_output |= bool(self.downloads or data.get("attachment"))
         if kind == "a2ui_command":
             self.has_output |= bool(data.get("commands"))
         self.final = copy.deepcopy(event)
@@ -144,6 +163,10 @@ class AgentCompletionAccumulator:
         answer = copy.deepcopy(self.terminal or self.final)
         data = answer.setdefault("data", {})
         data.update(content=self.content, reference=copy.deepcopy(self.reference))
+        if self.downloads:
+            data["downloads"] = list(self.downloads.values())
+        if self.attachment:
+            data["attachment"] = copy.deepcopy(self.attachment)
         if self.usage is not None:
             data["usage"] = self.usage.copy()
         if self.structured:

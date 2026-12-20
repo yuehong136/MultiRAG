@@ -114,7 +114,7 @@ async def test_generator_base64_matches_file_and_message_downloads(monkeypatch: 
     generator._param = DocGeneratorParam()
     generator._param.output_format = output_format
     generator._param.content = "Private content marker"
-    generator._canvas = SimpleNamespace(get_tenant_id=lambda: "owner")
+    generator._canvas = SimpleNamespace(get_tenant_id=lambda: "resource-tenant", artifact_owner_id="owner")
     monkeypatch.setattr(generator, f"_generate_{output_format}", lambda content: (str(generated), generated.read_bytes()))
 
     with caplog.at_level(logging.INFO):
@@ -139,6 +139,13 @@ async def test_generator_base64_matches_file_and_message_downloads(monkeypatch: 
     rendered = "".join([part async for part in message._stream("Ready[{DocGenerator:one@download}].")])
     assert rendered == "Ready[]."
     assert message.output("downloads") == [Message._normalize_download_info(info)]
+    from agent.canvas import Canvas
+
+    canvas = object.__new__(Canvas)
+    monkeypatch.setattr(canvas, "_has_reference", lambda: False)
+    end = canvas._build_message_end(message)
+    assert end["downloads"] == [{k: info[k] for k in ("doc_id", "filename", "mime_type", "size", "preview_url")}]
+    assert info["base64"] not in json.dumps(end)
 
 
 def test_generator_storage_failure_has_no_download_and_cleans_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -146,7 +153,7 @@ def test_generator_storage_failure_has_no_download_and_cleans_file(monkeypatch: 
     generator._param = DocGeneratorParam()
     generator._param.output_format = "txt"
     generator._param.content = "private content"
-    generator._canvas = SimpleNamespace(get_tenant_id=lambda: "owner")
+    generator._canvas = SimpleNamespace(get_tenant_id=lambda: "resource-tenant", artifact_owner_id="owner")
     path = tmp_path / "report.txt"
     path.write_bytes(b"private content")
     monkeypatch.setattr(generator, "_generate_txt", lambda content: (str(path), path.read_bytes()))
