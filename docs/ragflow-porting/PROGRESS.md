@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-20 · 226d0ff7 后二十项本地集成
+
+从 `dde8b6d54c581042c73eb99e7df0cdd63b65d5db` 起核对 20 项、217 条路径变动与 50 个子项。已派与连续本地定向验收末项均为 `09eb9dbd2188c1b8470af915989f32b56ba3bcd4`。受验后端 `b24f62497b20e3fa50c6fc9fef248a4d54094b0a`，Web pin `ebaa89acb92df0d554d8c1fb63a4ea12512c0883`。团队搜索、Agent 文件与调试、摄取、DeepDoc、知识编译和生产 Python 适配见[逐项账本](batch-after-226d0ff7.md)。下一项 `3d2f60c34fe85f9afe84164a22c5618cb365fc13` 跟进 Go Agent 生成附件预览、文档访问和变量引用，复核本批 Python 与 Web 已有实现。未推送，远程 CI 待运行。
+
 ## 2026-12-20 · 83540185 后二十项本地集成
 
 从 `918229613ae8d013920c91a758c7b18639f2a27d` 起核对 20 项、854 条路径变动与 51 个子项。已派与连续本地定向验收末项均为 `226d0ff77c47799669402ba5026b5bc32dff3dac`。受验后端 `fcbb51f9e328280662690e21bb5b2a3c7ad68bd4`，Web pin `cbc6b3415e56d6275d0e5649d5858f169df8ed91`。Go 行为在生产 Python 的适配、会话编译与 Milvus 检索、Web 体验和本地验收限制见[逐项账本](batch-after-83540185.md)。下一项 `dde8b6d54c581042c73eb99e7df0cdd63b65d5db` 修复个人搜索列表中的团队搜索可见性。未推送，远程 CI 待运行。
