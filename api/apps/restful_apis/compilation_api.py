@@ -60,19 +60,27 @@ def _scope(kb: Knowledgebase) -> tuple[Any, ...]:
 
 @router.get("/navigation")
 async def navigation(db: DB, kb: Read) -> Data:
-    from core.advanced_rag.knowlege_compile.dataset_nav import MAX_DATASET_NAV_DOCS, _render_md
-
-    # Select one summary per document. Reading the current manifests avoids
-    # lost updates from independent document workers finishing concurrently.
-    query = (
-        select(Row.payload)
-        .where(*_scope(kb), Row.kind == "dataset_nav", Row.domain == "structure")
-        .distinct(Row.doc_id)
-        .order_by(Row.doc_id, Row.payload["template_order"].as_integer(), Row.id)
-        .limit(MAX_DATASET_NAV_DOCS)
-    )
-    rows = await _read(kb, list(await db.scalars(query)))
-    return success({"doc_count_int": len(rows), "doc_ids_kwd": [r["doc_id"] for r in rows], "md_with_weight": _render_md([(r["doc_id"], r["md_with_weight"]) for r in rows])})
+    query = select(Row.payload).where(*_scope(kb), Row.kind == "dataset_nav", Row.domain == "structure").order_by(Row.doc_id, Row.payload["template_order"].as_integer(), Row.id)
+    manifests = list(await db.scalars(query))
+    names = dict((await db.execute(select(Document.id, Document.name).where(Document.kb_id == kb.id, Document.status == "1"))).tuples().all())
+    clusters = []
+    documents: dict[str, Data] = {}
+    for row in await _read(kb, manifests):
+        doc_id = row["doc_id"]
+        item = {"parent_kwd": row.get("parent_kwd", "root"), "depth_int": row.get("depth_int", 0)}
+        if row.get("type_kwd") == "nav_cluster":
+            members = row["doc_ids_kwd"]
+            if members and set(members) <= names.keys():
+                clusters.append({**item, "name": row["name"], "doc_ids_kwd": members, "md_with_weight": json.loads(row["content_with_weight"])["description"]})
+        elif doc_id in names and doc_id not in documents:
+            summary = json.loads(row["content_with_weight"])["description"] if row.get("type_kwd") == "nav_doc" else row["md_with_weight"].removeprefix(f"- **{doc_id}**: ")
+            documents[doc_id] = {**item, "doc_id": doc_id, "name": names[doc_id], "md_with_weight": summary}
+    parents = {c["name"] for c in clusters}
+    for node in [*clusters, *documents.values()]:
+        if node["parent_kwd"] not in parents:
+            node.update(parent_kwd="root", depth_int=0)
+    markdown = "\n".join(f"- **{key}**: {' '.join(value['md_with_weight'].splitlines())}" for key, value in documents.items())
+    return success({"doc_count_int": len(documents), "doc_ids_kwd": list(documents), "md_with_weight": markdown, "clusters": clusters, "documents": list(documents.values())})
 
 
 @router.get("/any_artifact")
@@ -286,6 +294,9 @@ async def remove_structure(db: DB, kb: Write, document_id: str, template_id: str
     else:
         match = and_(Row.domain == "structure", Row.payload["compilation_template_ids"].contains([key]))
     rows = list(await db.scalars(delete(Row).where(*_scope(kb), Row.doc_id == document_id, match).returning(Row.payload)))
+    if any(r["compile_kwd"] == "dataset_nav" for r in rows):
+        ancestors = delete(Row).where(*_scope(kb), Row.domain == "structure", Row.kind == "dataset_nav", Row.payload["doc_ids_kwd"].contains([document_id]))
+        rows.extend(await db.scalars(ancestors.returning(Row.payload)))
     await db.commit()
     await thread_pool_exec(index.remove, rows)
     return success({"deleted": len(rows)})

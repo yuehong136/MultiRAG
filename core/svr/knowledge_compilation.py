@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, Document, Knowledgebase
 from api.db.joint_services.tenant_model_service import build_default_bundle_async, build_named_bundle_async
-from api.db.services.compilation_task_service import last_shard, publish
+from api.db.services.compilation_task_service import NavigationConflict, last_shard, publish
 from api.db.services.compilation_template_group_service import resolve_templates
 from api.db.services.task_service import has_canceled
 from common import settings
@@ -70,16 +70,12 @@ def tree_graph(tree: Row) -> Row:
 
 
 async def tree_derivatives(store: CompilationStore, source: Row, tree: Row, key: str, rechunk: bool, embedding: Any) -> None:
-    """Keep original IDs available for citations and ingestion rollback.
-
-    Navigation lines and merged leaves use the graph's template binding, so
-    the same atomic replacement also retires old summaries and vectors.
-    """
+    """Retain original source IDs and use the first tree for document navigation."""
     doc = source["id"]
     binding = {"doc_id": doc, "compilation_template_ids": [key]}
-    summary = dataset_nav._truncate_summary(dataset_nav._extract_root_summary_from_tree(tree))
+    summary = dataset_nav._extract_root_summary_from_tree(tree)
     if summary:
-        store.insert([{**binding, "id": stable_row_id("dataset_nav", doc, key), "compile_kwd": "dataset_nav", "md_with_weight": dataset_nav._format_line(doc, summary)}], store.kb_id, store.kb_id)
+        source.setdefault("navigation", (key, summary))
     if not rechunk:
         return
     merged = []
@@ -198,7 +194,7 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
             inputs = [(text, vector, [cid]) for (cid, text), vector in zip(texts.items(), vectors, strict=True)]
             tree = await raptor(inputs, cfg.get("random_seed", 0), task_id=task["id"], is_tree=True)
             if len(inputs) == 1:
-                tree = {"title": source["name"], "description": inputs[0][0], "source_chunk_ids": [inputs[0][2][0]]}
+                tree = {"title": inputs[0][0], "description": inputs[0][0], "source_chunk_ids": [inputs[0][2][0]]}
             if not isinstance(tree, dict):
                 raise ValueError("Tree compilation did not produce a root")
             await tree_derivatives(store, source, tree, key, bool(cfg.get("rechunk")), embedding)
@@ -369,4 +365,42 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
             await compile_artifacts(store, sources, task, bundles, embedding, name, description)
     check_task(task)
     rows = [{**row, "input_signature": signature} for row in store.rows.values()]
-    publish(db, task, domain, rows, sources)
+    if domain != "structure" or "navigation" not in sources[0]:
+        publish(db, task, domain, rows, sources)
+        return
+
+    source = sources[0]
+    key, summary = source["navigation"]
+    # Embedding and LLM calls stay outside the SQL publication lock. On a
+    # concurrent change retry only the navigation delta, never the RAPTOR job.
+    scope = (CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == "structure", CompilationRow.kind == "dataset_nav")
+    for attempt in range(4):
+        check_task(task)
+        manifests = list(db.scalars(select(CompilationRow.payload).where(*scope)))
+        db.commit()
+        nav_index = CompilationIndex(tenant, kb_id, name)
+        try:
+            old = await thread_pool_exec(nav_index.read, manifests)
+        except KeyError:
+            if attempt == 3 or {m["id"]: m for m in manifests} == {m["id"]: m for m in db.scalars(select(CompilationRow.payload).where(*scope))}:
+                raise
+            db.rollback()
+            continue
+        source["nav_snapshot"] = {m["id"]: m for m in manifests}
+        previous_rows = {r["id"]: r for r in old}
+        nav = CompilationStore(tenant, kb_id, [], old, index=nav_index)
+        with nav.activate():
+            await dataset_nav.upsert_dataset_nav_doc(tenant, kb_id, source["id"], summary, embedding, bundles[key])
+            leaf = nav.rows[dataset_nav._nav_doc_id(source["id"])]
+            nav.rows[leaf["id"]] = {**leaf, "compilation_template_ids": [key]}
+            changed = {k for k in previous_rows.keys() | nav.rows.keys() if previous_rows.get(k) != nav.rows.get(k)}
+            source["nav_changed"] = sorted(changed)
+            delta = [r for k, r in nav.rows.items() if k in changed or r["doc_id"] == source["id"]]
+        check_task(task)
+        try:
+            publish(db, task, domain, [*rows, *delta], sources)
+            return
+        except NavigationConflict:
+            db.rollback()
+            if attempt == 3:
+                raise

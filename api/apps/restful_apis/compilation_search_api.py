@@ -1,5 +1,6 @@
 """Search the current, authorized publication, independently of source chunks."""
 
+import json
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -47,7 +48,11 @@ async def search_compilation(db: DB, kb: Read, q: str = Query(min_length=1, max_
             "id": row["id"],
             "compile_kwd": row["compile_kwd"],
             "title": row.get("title_kwd") or row.get("template_name") or row["compile_kwd"],
-            "content": row.get("content_with_weight", "") if row["compile_kwd"] == "essence" else row.get("content_with_weight", "")[:4096],
+            "content": json.loads(row["content_with_weight"])["description"]
+            if row.get("type_kwd") == "nav_doc"
+            else row.get("content_with_weight", "")
+            if row["compile_kwd"] == "essence"
+            else row.get("content_with_weight", "")[:4096],
             "score": match["_score"],
             "doc_id": row.get("doc_id") or "",
             "source_chunk_ids": row.get("source_chunk_ids") or [],

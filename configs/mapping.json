@@ -33,6 +33,15 @@
         }
       },
       {
+        "parent_kwd_template": {
+          "match": "parent_kwd",
+          "mapping": {
+            "type": "VARCHAR",
+            "max_length": 128
+          }
+        }
+      },
+      {
         "compile_payload_template": {
           "match": "compile_payload",
           "mapping": {

@@ -398,3 +398,112 @@ def test_group_selection_preserves_order_and_tenant_boundary(raptor_storage: dic
         assert resolve_templates(db, tenant, {"compilation_template_ids": [a]}) == []
         with pytest.raises(ValueError, match="Unknown compilation group"):
             resolve_templates(db, uuid4().hex, {field: a})
+
+
+async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conflict(raptor_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    import xxhash
+
+    from api.db.db_models import CompilationTemplateGroup
+    from core.flow import pipeline as flow
+    from core.flow.compiler import compiler
+    from core.svr import knowledge_compilation as worker
+    from core.svr import task_executor
+    from core.utils.compilation_index import CompilationIndex
+
+    env = raptor_storage
+    tenant, kb, group, template, model_id = (uuid4().hex for _ in range(5))
+    name = "tree_nav"
+    docs = [uuid4().hex for _ in range(3)]
+    chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="fruit"))
+    monkeypatch.setattr(search, "index_name_one", lambda *args: env["collection"])
+    for module in (task_executor, worker, tasks):
+        monkeypatch.setattr(module, "has_canceled", lambda _: False)
+    for layer in (flow, compiler, search):
+        monkeypatch.setattr(layer, "db_connection", lambda: Session(env["engine"]))
+    monkeypatch.setitem(vars(settings), "docStoreConn", env["store"])
+    monkeypatch.setitem(vars(settings), "retriever", search.Dealer(env["store"]))
+
+    async def bundle(owner: str, kind: str, ref: str, **kwargs: Any) -> Any:
+        assert tenant == owner
+        if kind == "embedding":
+            assert ref == "dataset-vector"
+            return Embedding()
+        assert ref == model_id
+        return chat
+
+    monkeypatch.setattr(worker, "build_named_bundle_async", bundle)
+    with Session(env["engine"]) as db:
+        db.add(Knowledgebase(id=kb, name=name, tenant_id=tenant, created_by=tenant, embd_id="dataset-vector"))
+        db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name="Trees", scope="file", templates=[{"name": "Tree", "id": template, "kind": "tree", "config": {}}]))
+        for doc in docs:
+            db.add(Document(id=doc, kb_id=kb, name=doc + ".txt", type="txt", parser_id="naive", parser_config={}, created_by=tenant))
+        db.commit()
+
+    def manifests() -> list[dict[str, Any]]:
+        with Session(env["engine"]) as session:
+            return list(session.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
+
+    async def compile_doc(doc: str, text: str) -> None:
+        params = {"llm_id": model_id, "compilation_template_group_ids": [group], "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+        node = {"obj": {"component_name": "Compiler", "params": params}, "upstream": [], "downstream": []}
+        canvas = flow.Pipeline({"components": {"Compiler:tree": node}}, tenant_id=tenant, doc_id=doc, language="en")
+        component = canvas.get_component_obj("Compiler:tree")
+        component.callback = Mock()
+        result = await component.invoke(upstream=[{"text": text}])
+        chunk = xxhash.xxh64((text + doc).encode()).hexdigest()
+        assert result["chunks"] == [{"id": chunk, "doc_id": doc, "text": text}]
+        assert list(canvas.compilation_templates) == [template]
+        row = {"id": chunk, "doc_id": doc, "kb_id": kb, "content_with_weight": text, "available_int": 1, "q_2_vec": [0.0, 1.0], "extra": {}}
+        # A concurrent unrelated chunk must never enter this node's tree.
+        assert not env["store"].insert([row, {**row, "id": uuid4().hex, "content_with_weight": "other"}], env["collection"], kb)
+        task = {"id": uuid4().hex, "doc_id": doc, "tenant_id": tenant, "kb_id": kb, "language": "en"}
+        with Session(env["engine"]) as db:
+            db.add(Task(id=task["id"], doc_id=doc))
+            db.commit()
+            await task_executor._compile_document(db, task, env["collection"], pipeline_templates=list(canvas.compilation_templates.values()))
+            db.get(Task, task["id"]).progress = 1
+            db.commit()
+
+    await compile_doc(docs[0], "apple")
+    first = manifests()
+    assert len(first) == 3
+    assert all("content_with_weight" not in m and "q_2_vec" not in m for m in first)
+    publish = worker.publish
+
+    def stale(db: Session, task: dict[str, Any], domain: str, rows: list[dict[str, Any]], sources: list[dict[str, Any]]) -> None:
+        sources[0]["nav_snapshot"] = {}
+        monkeypatch.setattr(worker, "publish", publish)
+        publish(db, task, domain, rows, sources)
+
+    monkeypatch.setattr(worker, "publish", stale)
+    await compile_doc(docs[1], "pear")
+    assert chat.async_chat.await_count == 2
+    second = manifests()
+    assert len(second) == 5
+    index = CompilationIndex(tenant, kb, name)
+    nav = [m for m in second if m["compile_kwd"] == "dataset_nav"]
+    assert len(index.rank(nav, [0.0, 1.0], 5, 0.9)) == 3
+    assert not index.rank(nav, [1.0, 0.0], 5, 0.9)
+    rows = index.read(nav)
+    (parent,) = [r for r in rows if r["type_kwd"] == "nav_cluster"]
+    assert set(parent["doc_ids_kwd"]) == set(docs[:2])
+    leaves = [r for r in rows if r["type_kwd"] == "nav_doc"]
+    assert {r["parent_kwd"] for r in leaves} == {parent["name"]}
+    assert {r["doc_id"] for r in leaves} == set(docs[:2])
+    assert all(r["compilation_template_ids"] == [template] for r in leaves)
+    raw = env["reader"].query(env["collection"], filter=f'kb_id == "{kb}" and compile_kwd == "dataset_nav"', output_fields=["parent_kwd", "q_2_vec"], consistency_level="Strong")
+    assert len(raw) == 3 and {r["parent_kwd"] for r in raw} == {"root", parent["name"]}
+    chat.async_chat.side_effect = RuntimeError("merge failure")
+    with pytest.raises(RuntimeError, match="merge failure"):
+        await compile_doc(docs[2], "melon")
+    assert sorted(manifests(), key=lambda m: m["id"]) == sorted(second, key=lambda m: m["id"])
+    with Session(env["engine"]) as db:
+        retired = detach_compilation(db, tenant, kb, docs[0])
+        assert len(retired) == 3
+        db.commit()
+        assert {m["doc_id"] for m in manifests()} == {docs[1]}
+        restore_compilation(db, db.get(Knowledgebase, kb), docs[0], retired)
+        db.commit()
+    assert sorted(manifests(), key=lambda m: m["id"]) == sorted(second, key=lambda m: m["id"])

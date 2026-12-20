@@ -74,7 +74,10 @@ def detach_compilation(db: Session, tenant: str, kb_id: str, document_id: str) -
     row = CompilationRow.__table__
     scope = (row.c.tenant_id == tenant, row.c.kb_id == kb_id)
     linked = select(row.c.domain).where(*scope, row.c.domain.in_(("artifact", "skill")), or_(row.c.doc_id == document_id, row.c.payload["input_document_ids"].contains([document_id])))
-    stmt = delete(row).where(*scope, or_(and_(row.c.domain.in_(("structure", "raptor")), row.c.doc_id == document_id), row.c.domain.in_(linked))).returning(row)
+    # Retire summaries that include this document with its graph. Unaffected
+    # leaves remain readable even when their former parent is retired.
+    ancestors = and_(row.c.domain == "structure", row.c.kind == "dataset_nav", row.c.payload["doc_ids_kwd"].contains([document_id]))
+    stmt = delete(row).where(*scope, or_(ancestors, and_(row.c.domain.in_(("structure", "raptor")), row.c.doc_id == document_id), row.c.domain.in_(linked))).returning(row)
     return [dict(item) for item in db.execute(stmt).mappings().all()]
 
 
@@ -85,10 +88,18 @@ def restore_compilation(db: Session, kb: Knowledgebase, document_id: str, retire
         if domain not in {"structure", "raptor", "artifact", "skill"}:
             raise ValueError("Unexpected compilation domain")
         rows = [r for r in retired if r["domain"] == domain]
-        if any(r["tenant_id"] != kb.tenant_id or r["kb_id"] != kb.id or (domain in {"structure", "raptor"} and r["doc_id"] != document_id) for r in rows):
+
+        def owned(r: Row) -> bool:
+            if r["tenant_id"] != kb.tenant_id or r["kb_id"] != kb.id:
+                return False
+            if domain not in {"structure", "raptor"} or r["doc_id"] == document_id:
+                return True
+            return domain == "structure" and r["kind"] == "dataset_nav" and r["doc_id"] == kb.id and document_id in r["payload"].get("doc_ids_kwd", [])
+
+        if not all(owned(r) for r in rows):
             raise ValueError("Mismatched compilation recovery scope")
         query = select(row.c.id).where(row.c.tenant_id == kb.tenant_id, row.c.kb_id == kb.id, row.c.domain == domain)
         if domain in {"structure", "raptor"}:
-            query = query.where(row.c.doc_id == document_id)
+            query = query.where(or_(row.c.doc_id == document_id, row.c.id.in_([r["id"] for r in rows])))
         if db.scalar(query.limit(1)) is None:
             db.execute(row.insert(), rows)

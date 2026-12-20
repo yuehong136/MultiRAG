@@ -130,7 +130,7 @@ async def test_tree_navigation_and_cluster_vectors_share_the_template_binding(mo
     with store.activate():
         await worker.compile_structure(store, doc, {"id": "task", "language": "en"}, {"t": SimpleNamespace(max_length=8192)}, Embedding())
     rows = {row["compile_kwd"]: row for row in store.rows.values()}
-    assert rows["dataset_nav"]["md_with_weight"] == "- **document**: Solar system"
+    assert doc["navigation"] == ("t", "Solar system")
     merged = rows["tree_chunk"]
     assert merged["q_2_vec"] == [1.0, 0.0] and merged["source_chunk_ids"] == ["c1", "c2"]
     assert merged["content_with_weight"] == "Mars is a planet.\n\nIt has moons."

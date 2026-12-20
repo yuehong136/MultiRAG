@@ -25,6 +25,8 @@ _MANIFEST = frozenset(
         "doc_id",
         "kb_id",
         "compile_kwd",
+        "type_kwd",
+        "doc_ids_kwd",
         "slug_kwd",
         "title_kwd",
         "page_type_kwd",
@@ -37,7 +39,7 @@ _MANIFEST = frozenset(
         "input_signature",
     }
 )
-_FIELDS = {"compile_kwd": 128, "compile_tenant": 128, "compile_payload": 65535}
+_FIELDS = {"compile_kwd": 128, "compile_tenant": 128, "compile_payload": 65535, "parent_kwd": 128}
 _VECTOR = re.compile(r"q_(\d+)_vec")
 
 
@@ -122,6 +124,7 @@ class CompilationIndex:
                         "kb_id": self.kb_id,
                         "compile_tenant": self.tenant_id,
                         "compile_kwd": doc["compile_kwd"],
+                        **({"parent_kwd": doc["parent_kwd"]} if doc.get("parent_kwd") else {}),
                         "compile_payload": encoded[start : start + 16000],
                         "available_int": 0,
                         "content_with_weight": str(doc.get("content_with_weight") or doc.get("md_with_weight") or "")[:16000] if not start else "",

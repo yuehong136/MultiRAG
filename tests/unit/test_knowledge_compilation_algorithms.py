@@ -35,9 +35,48 @@ def test_wiki_rejects_unknown_chunk_references_and_scaffolding() -> None:
     assert rows["real-2"]["entities"] == []
 
 
-def test_nav_round_trip_preserves_document_identity() -> None:
-    rows = [(doc_id, dataset_nav._format_line(doc_id, text)) for doc_id, text in [("a" * 32, "甲"), ("b" * 32, "乙")]]
-    assert dataset_nav._parse_existing_lines(dataset_nav._render_md(rows)) == rows
+async def test_nav_round_trip_preserves_document_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from core.utils.compilation_store import CompilationStore
+
+    class Embedding:
+        def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
+            vectors = {"unrelated": [0.0, 1.0], "branch": [0.6, 0.8]}
+            return [vectors.get(text, [1.0, 0.0]) for text in texts], 0
+
+    store = CompilationStore("tenant", "kb", [], [])
+    model = Embedding()
+    chat = SimpleNamespace(async_chat=AsyncMock(return_value="topic"))
+
+    async def put(doc: str, text: str) -> None:
+        await dataset_nav.upsert_dataset_nav_doc("tenant", "kb", doc, text, model, chat)
+
+    with store.activate():
+        await put("a", "甲")
+        await put("a", "甲")
+        chat.async_chat.assert_not_awaited()
+        await put("branch", "branch")
+        branch = store.rows[dataset_nav._nav_doc_id("branch")]
+        assert branch["depth_int"] == 2
+        await put("branch", "unrelated")
+        assert store.rows[branch["id"]]["depth_int"] == 1
+        await dataset_nav.remove_dataset_nav_doc("tenant", "kb", "branch", model, chat)
+        assert len(store.rows) == 2
+        monkeypatch.setattr(dataset_nav, "_MAX_DOCS_PER_CLUSTER", 2)
+        for key in ("b", "c", "d"):
+            await put(key, key)
+        docs = [r for r in store.rows.values() if r["type_kwd"] == "nav_doc"]
+        assert sorted(r["doc_id"] for r in docs) == list("abcd")
+        for row in docs:
+            parent = store.rows[dataset_nav._nav_cluster_id("kb", row["parent_kwd"])]
+            assert row["depth_int"] == parent["depth_int"] + 1 and row["doc_id"] in parent["doc_ids_kwd"]
+        assert len({r["parent_kwd"] for r in docs}) >= 2
+        with pytest.raises(ValueError, match="scope"):
+            await dataset_nav.upsert_dataset_nav_doc("foreign", "kb", "a", "new", model, chat)
+        for key in "abcd":
+            await dataset_nav.remove_dataset_nav_doc("tenant", "kb", key, model, chat)
+        assert not store.rows
 
 
 async def test_skill_folders_are_unique_and_link_source_documents(monkeypatch: pytest.MonkeyPatch) -> None:

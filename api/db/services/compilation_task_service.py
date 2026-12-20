@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, Document, Knowledgebase, Task
@@ -143,6 +143,10 @@ def prepare_document_raptor(db: Session, task: Row) -> tuple[Row, list[str], str
     return config, docs, name, embedding
 
 
+class NavigationConflict(Exception):
+    """The navigation snapshot changed while the worker was generating summaries."""
+
+
 def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[Row]) -> None:
     """Validate bindings again under lock. Publish the complete replacement or none."""
     if not rows:
@@ -176,7 +180,14 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
     if domain == "structure":
         if current.doc_id != task["doc_id"] or ids != {task["doc_id"]}:
             raise TaskCanceledException("Source binding changed")
-        scope.append(CompilationRow.doc_id == current.doc_id)
+        source = sources[0]
+        if "nav_snapshot" in source:
+            live = db.scalars(select(CompilationRow.payload).where(*scope, CompilationRow.kind == "dataset_nav"))
+            if {r["id"]: r for r in live} != source["nav_snapshot"]:
+                raise NavigationConflict
+            scope.append(or_(CompilationRow.doc_id == current.doc_id, CompilationRow.id.in_(source["nav_changed"])))
+        else:
+            scope.append(or_(CompilationRow.doc_id == current.doc_id, (CompilationRow.kind == "dataset_nav") & CompilationRow.payload["doc_ids_kwd"].contains([current.doc_id])))
     else:
         if current.doc_id != GRAPH_RAPTOR_FAKE_DOC_ID or current.task_type != domain or getattr(kb, f"{domain}_task_id") != current.id:
             raise TaskCanceledException("Task binding changed")

@@ -14,134 +14,51 @@
 #  limitations under the License.
 #
 
-"""Dataset-level navigation markdown for tree-kind compilations.
-
-After a doc finishes a ``tree``-kind compilation template the helper
-``upsert_dataset_nav_doc`` here appends (or refreshes) one line in the
-KB's nav markdown — one line per doc, each line carrying the doc id +
-a short summary lifted from the per-doc tree's root.
-
-Storage: a single ES row per KB under ``compile_kwd="dataset_nav"``,
-``available_int=0`` (so retrievers never surface it). The markdown
-body lives in ``md_with_weight``; ``doc_count_int`` and ``doc_ids_kwd``
-mirror the markdown's order for fast cap-check and dedup.
-
-Concurrency: every write is wrapped in a ``RedisDistributedLock``
-keyed by ``f"dataset_nav:{kb_id}"`` — multiple task executors
-finishing tree templates for the same KB in parallel must not
-interleave their read-modify-writes.
-
-The router/retrieval side that *consumes* this markdown is
-intentionally out of scope here.
-"""
+"""Incremental document and topic navigation over the active KB publication."""
 
 from __future__ import annotations
 
-import asyncio
-import logging
-import re
-from collections.abc import Iterable
+import json
+import math
 from typing import Any
 
 import xxhash
 
-from common.token_utils import num_tokens_from_string
-from core.utils.redis_conn import RedisDistributedLock
+from common.doc_store.doc_store_base import MatchDenseExpr, OrderByExpr
+from common.misc_utils import thread_pool_exec
+from core.advanced_rag.knowlege_compile._common import encode, tokenize_for_search
+from core.utils.compilation_store import current_store, similarity
 
-# Hard cap on the number of docs we record in the nav markdown.
-# Beyond this we no-op on adds; the next doc to drop out of the KB
-# frees a slot via ``remove_dataset_nav_doc``.
-MAX_DATASET_NAV_DOCS = 128
-
-# Hard cap on the per-doc summary length, in tokens. Long summaries
-# bloat the markdown and slow downstream LLM passes that ingest the
-# whole nav blob; 128 tokens is enough for 1-2 sentences in either
-# Chinese or English text.
-MAX_DOC_SUMMARY_TOKENS = 128
-
+Row = dict[str, Any]
 _COMPILE_KWD = "dataset_nav"
+_MERGE_THRESHOLD = 0.80
+_RECURSE_THRESHOLD = 0.65
+_MIN_SIM = 0.50
+_MAX_FANOUT = 64
+_MAX_DOCS_PER_CLUSTER = 50
 
-# Lock TTL — long enough that an ES round-trip can't expire it mid-write
-# but short enough that a crashed executor doesn't pin the KB.
-_LOCK_TIMEOUT_S = 30
-_LOCK_BLOCKING_TIMEOUT_S = 5
 
-
-def _nav_row_id(kb_id: str) -> str:
-    """Stable per-KB row id. Mirrors the pattern used by ``skill_all``."""
+def _nav_doc_id(doc_id: str) -> str:
+    """Stable row id for a nav_doc (deterministic by doc_id)."""
     return xxhash.xxh64(
-        f"dataset_nav:{kb_id}".encode("utf-8", "surrogatepass"),
+        f"dataset_nav:doc:{doc_id}".encode("utf-8", "surrogatepass"),
     ).hexdigest()
 
 
-def _nav_lock_key(kb_id: str) -> str:
-    return f"dataset_nav:{kb_id}"
-
-
-# Each line of the markdown looks like ``- **<doc_id>**: <summary>``.
-# The ``doc_id`` part is anchored at the start of a bullet so a simple
-# regex can locate the line on remove without touching adjacent lines.
-_LINE_RE = re.compile(r"^- \*\*([^*]+)\*\*:.*$")
-
-
-def _format_line(doc_id: str, summary: str) -> str:
-    # Strip newlines from the summary so each doc stays on a single
-    # markdown line. Multi-line summaries break the dedup regex and
-    # confuse downstream consumers that split on ``\n``.
-    one_line = summary.replace("\n", " ").replace("\r", " ").strip()
-    return f"- **{doc_id}**: {one_line}"
-
-
-def _truncate_summary(text: str) -> str:
-    """Trim ``text`` to ``MAX_DOC_SUMMARY_TOKENS`` tokens.
-
-    Uses the project's tokenizer so the cap matches what the LLM will
-    see. Falls back to a generous character cap if tokenization is
-    unavailable.
-    """
-    if not text:
-        return ""
-    text = text.strip()
-    try:
-        n = num_tokens_from_string(text)
-    except Exception:
-        # Best-effort character cap — 4 chars per token is a safe lower
-        # bound for English; Chinese is closer to 1 char per token but
-        # 4x still keeps the row size sane.
-        return text[: MAX_DOC_SUMMARY_TOKENS * 4]
-    if n <= MAX_DOC_SUMMARY_TOKENS:
-        return text
-    # Binary-search the right character cut so we land at exactly the
-    # token budget. ``num_tokens_from_string`` is cheap enough that a
-    # handful of probes per call is fine.
-    lo, hi = 0, len(text)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        try:
-            tn = num_tokens_from_string(text[:mid])
-        except Exception:
-            tn = mid // 4
-        if tn <= MAX_DOC_SUMMARY_TOKENS:
-            lo = mid
-        else:
-            hi = mid - 1
-    return text[:lo].rstrip()
+def _nav_cluster_id(kb_id: str, name: str) -> str:
+    """Stable row id for a nav_cluster (deterministic by kb_id + name)."""
+    return xxhash.xxh64(
+        f"dataset_nav:{kb_id}:cluster:{name}".encode("utf-8", "surrogatepass"),
+    ).hexdigest()
 
 
 def _extract_root_summary_from_tree(tree: dict | None) -> str:
-    """Pull the doc-level abstract out of a RAPTOR-built tree.
-
-    Convention used by ``_raptor_tree_to_graph``: the root node's
-    ``title`` field carries the LLM summary at the highest layer.
-    Internal nodes lower in the tree carry their own per-cluster
-    summaries. We just take the root.
-    """
+    """Extract the doc-level summary from a RAPTOR tree (or bare string)."""
     if not isinstance(tree, dict):
         return ""
     title = tree.get("title") or ""
     if isinstance(title, str) and title.strip():
         return title.strip()
-    # Some RAPTOR shapes use ``summary`` or ``content`` instead.
     for alt in ("summary", "content_with_weight", "content"):
         v = tree.get(alt)
         if isinstance(v, str) and v.strip():
@@ -149,289 +66,228 @@ def _extract_root_summary_from_tree(tree: dict | None) -> str:
     return ""
 
 
-def _parse_existing_lines(md: str) -> list[tuple[str, str]]:
-    """Return ``(doc_id, raw_line)`` tuples in markdown order.
-
-    We keep the *raw* line so callers that just want to update one
-    doc's line don't have to re-derive the formatting. Lines that
-    don't match the per-doc shape (e.g. headers, blank lines) are
-    skipped — they're never written by this module, but a future
-    schema bump might add them and we shouldn't crash on it.
-    """
-    out: list[tuple[str, str]] = []
-    if not md:
-        return out
-    for line in md.splitlines():
-        m = _LINE_RE.match(line)
-        if not m:
-            continue
-        out.append((m.group(1), line))
-    return out
+def _vec_field(dim: int) -> str:
+    return f"q_{dim}_vec"
 
 
-def _render_md(entries: Iterable[tuple[str, str]]) -> str:
-    return "\n".join(line for _doc_id, line in entries)
-
-
-def _row_id_field(row: dict | None) -> dict:
-    if row and isinstance(row, dict):
-        return row
-    return {}
-
-
-async def _get_existing(tenant_id: str, kb_id: str) -> dict | None:
-    """Read the existing nav row, or ``None`` if it doesn't exist yet."""
-    from common.misc_utils import thread_pool_exec
-    from core.utils.compilation_store import current_store
-
+async def _store_knn(tenant_id: str, kb_id: str, vec: list[float], vec_dim: int, filter_condition: Row, top_k: int = 1) -> list[Row]:
     store = current_store()
-    index = kb_id
-    if not store.index_exist(index, kb_id):
-        return None
-    try:
-        existing = await thread_pool_exec(
-            store.get,
-            _nav_row_id(kb_id),
-            index,
-            [kb_id],
-        )
-    except Exception:
-        logging.exception(
-            "dataset_nav: read failed for kb=%s",
-            kb_id,
-        )
-        return None
-    return _row_id_field(existing) or None
+    if store.tenant_id != tenant_id:
+        raise PermissionError("Navigation outside the active tenant")
+    match = MatchDenseExpr(_vec_field(vec_dim), vec, "float", "cosine", top_k, {"similarity": -1.0})
+    return await thread_pool_exec(store.search, [], [], filter_condition, [match], OrderByExpr(), 0, top_k, kb_id, [kb_id])
 
 
-async def _write_row(tenant_id: str, kb_id: str, payload: dict) -> None:
-    """Upsert the nav row in the doc store."""
-    from common.misc_utils import thread_pool_exec
-    from core.utils.compilation_store import current_store
+async def _embed(embd_mdl: Any, text: str) -> list[float]:
+    (vec,) = await encode(embd_mdl, [text])
+    result = [float(v) for v in vec]
+    if not any(result) or not all(map(math.isfinite, result)):
+        raise ValueError("Invalid navigation embedding")
+    return result
 
-    store = current_store()
-    index = kb_id
-    row_id = _nav_row_id(kb_id)
-    payload = {
-        "id": row_id,
+
+def _make_nav_doc_row(kb_id: str, doc_id: str, summary: str, parent_kwd: str, depth_int: int, embedding: list[float]) -> Row:
+    ltks, fine = tokenize_for_search(summary)
+    return {
+        "id": _nav_doc_id(doc_id),
+        "doc_id": doc_id,
         "kb_id": kb_id,
-        "doc_id": kb_id,
         "compile_kwd": _COMPILE_KWD,
-        "knowledge_graph_kwd": "graph",
+        "knowledge_graph_kwd": "entity",
+        "type_kwd": "nav_doc",
+        "name": doc_id,
+        "parent_kwd": parent_kwd,
+        "depth_int": depth_int,
         "available_int": 0,
-        **payload,
+        "content_with_weight": json.dumps({"type": "nav_doc", "description": summary}, ensure_ascii=False),
+        "content_ltks": ltks,
+        "content_sm_ltks": fine,
+        _vec_field(len(embedding)): embedding,
     }
-    existing = await thread_pool_exec(
-        store.get,
-        row_id,
-        index,
-        [kb_id],
-    )
-    if existing:
-        await thread_pool_exec(
-            store.update,
-            {"id": row_id},
-            {k: v for k, v in payload.items() if k != "id"},
-            index,
-            kb_id,
-        )
-    else:
-        await thread_pool_exec(
-            store.insert,
-            [payload],
-            index,
-            kb_id,
-        )
 
 
-# --------------------------------------------------------------------
-# Public surface
-# --------------------------------------------------------------------
+def _make_nav_cluster_row(kb_id: str, name: str, description: str, parent_kwd: str, depth_int: int, doc_ids: list[str], embedding: list[float]) -> Row:
+    ltks, fine = tokenize_for_search(description)
+    return {
+        "id": _nav_cluster_id(kb_id, name),
+        "doc_id": kb_id,
+        "kb_id": kb_id,
+        "compile_kwd": _COMPILE_KWD,
+        "knowledge_graph_kwd": "entity",
+        "type_kwd": "nav_cluster",
+        "name": name,
+        "parent_kwd": parent_kwd,
+        "depth_int": depth_int,
+        "available_int": 0,
+        "doc_ids_kwd": doc_ids,
+        "doc_count_int": len(doc_ids),
+        "content_with_weight": json.dumps({"type": "nav_cluster", "description": description}, ensure_ascii=False),
+        "content_ltks": ltks,
+        "content_sm_ltks": fine,
+        _vec_field(len(embedding)): embedding,
+    }
 
 
-async def upsert_dataset_nav_doc(
-    tenant_id: str,
-    kb_id: str,
-    doc_id: str,
-    summary_or_tree: Any,
-) -> None:
-    """Add or refresh a doc's line in the KB's nav markdown.
+def _description(row: Row) -> str:
+    return json.loads(row["content_with_weight"])["description"]
 
-    ``summary_or_tree`` can be:
-      - a plain string (taken as-is and truncated to ``MAX_DOC_SUMMARY_TOKENS``)
-      - a tree dict (the root summary is extracted via
-        ``_extract_root_summary_from_tree``)
 
-    The 128-doc cap is enforced here: if the doc isn't already in the
-    markdown and the row is full, the call is a no-op. Existing docs
-    always get their summary updated regardless of count.
+async def _find_best_cluster(tenant_id: str, kb_id: str, doc_embedding: list[float], vec_dim: int) -> tuple[str | None, str | None, float]:
+    condition = {"compile_kwd": _COMPILE_KWD, "type_kwd": "nav_cluster", "parent_kwd": "root"}
+    best: Row | None = None
+    visited: set[str] = set()
+    score = 0.0
+    while True:
+        matches = await _store_knn(tenant_id, kb_id, doc_embedding, vec_dim, condition)
+        if not matches:
+            break
+        child = matches[0]
+        sim = similarity(doc_embedding, child[_vec_field(vec_dim)])
+        if best and sim < _RECURSE_THRESHOLD:
+            break
+        if child["name"] in visited:
+            raise ValueError("Cycle in dataset navigation")
+        best, score = child, sim
+        if score < _RECURSE_THRESHOLD:
+            break
+        visited.add(best["name"])
+        condition["parent_kwd"] = best["name"]
+    return (best["name"], best["parent_kwd"], score) if best else (None, None, 0.0)
 
-    Called from ``_run_tree_templates`` after each successful
-    ``_struct_upsert_graph_json``.
-    """
-    if not doc_id or not kb_id:
-        return
 
-    if isinstance(summary_or_tree, dict):
-        summary = _extract_root_summary_from_tree(summary_or_tree)
-    elif isinstance(summary_or_tree, str):
-        summary = summary_or_tree
-    else:
-        summary = ""
-    summary = _truncate_summary(summary)
+async def _llm_merge(chat_mdl: Any, cluster_desc: str, doc_summary: str) -> str:
+    if cluster_desc == doc_summary:
+        return cluster_desc
+    prompt = f"Merge the following descriptions of the same topic in 1-3 sentences. Return only the merged text.\nExisting: {cluster_desc}\nNew: {doc_summary}"
+    merged = await chat_mdl.async_chat("", [{"role": "user", "content": prompt}], gen_conf={"temperature": 0.1})
+    if not merged or not merged.strip() or merged.startswith("**ERROR**"):
+        raise ValueError("Navigation summary merge failed")
+    return merged.strip()
+
+
+async def _llm_create_summary(chat_mdl: Any, doc_summaries: list[str]) -> str:
+    if len(doc_summaries) == 1:
+        return doc_summaries[0]
+    prompt = "Summarize the common topic of these excerpts in 1-3 sentences. Return only the summary.\n" + "\n---\n".join(doc_summaries)
+    summary = await chat_mdl.async_chat("", [{"role": "user", "content": prompt}], gen_conf={"temperature": 0.1})
+    if not summary or not summary.strip() or summary.startswith("**ERROR**"):
+        raise ValueError("Navigation summary generation failed")
+    return summary.strip()
+
+
+async def upsert_dataset_nav_doc(tenant_id: str, kb_id: str, doc_id: str, summary_or_tree: str | Row, embd_mdl: Any, chat_mdl: Any) -> None:
+    """Stage a leaf and its ancestors. Publication checks the snapshot again under the KB lock."""
+    store = current_store()
+    if tenant_id != store.tenant_id or kb_id != store.kb_id or not doc_id:
+        raise ValueError("Invalid navigation scope")
+    summary = _extract_root_summary_from_tree(summary_or_tree) if isinstance(summary_or_tree, dict) else summary_or_tree.strip()
     if not summary:
-        # Nothing to record — a tree with no root summary means the
-        # RAPTOR pass produced a degenerate result; safer to skip than
-        # to write an empty line.
-        logging.info(
-            "dataset_nav: skipping doc=%s (kb=%s) — no usable summary",
-            doc_id,
-            kb_id,
-        )
-        return
-
-    new_line = _format_line(doc_id, summary)
-    lock = RedisDistributedLock(
-        _nav_lock_key(kb_id),
-        timeout=_LOCK_TIMEOUT_S,
-        blocking_timeout=_LOCK_BLOCKING_TIMEOUT_S,
-    )
-    try:
-        await lock.spin_acquire()
-    except Exception:
-        logging.exception(
-            "dataset_nav: lock acquire failed for kb=%s; proceeding lock-free",
-            kb_id,
-        )
-
-    try:
-        existing = await _get_existing(tenant_id, kb_id)
-        md = (existing or {}).get("md_with_weight") or ""
-        entries = _parse_existing_lines(md)
-
-        replaced = False
-        for i, (existing_doc_id, _) in enumerate(entries):
-            if existing_doc_id == doc_id:
-                entries[i] = (doc_id, new_line)
-                replaced = True
-                break
-        if not replaced:
-            if len(entries) >= MAX_DATASET_NAV_DOCS:
-                logging.info(
-                    "dataset_nav: kb=%s already at cap (%d); skipping doc=%s",
-                    kb_id,
-                    MAX_DATASET_NAV_DOCS,
-                    doc_id,
-                )
-                return
-            entries.append((doc_id, new_line))
-
-        payload = {
-            "md_with_weight": _render_md(entries),
-            "doc_count_int": len(entries),
-            "doc_ids_kwd": [doc_id for doc_id, _ in entries],
-        }
-        try:
-            await _write_row(tenant_id, kb_id, payload)
-        except Exception:
-            logging.exception(
-                "dataset_nav: write failed for kb=%s doc=%s",
-                kb_id,
-                doc_id,
-            )
-    finally:
-        try:
-            lock.release()
-        except Exception:
-            logging.exception("dataset_nav: lock release failed for kb=%s", kb_id)
-
-
-async def remove_dataset_nav_doc(
-    tenant_id: str,
-    kb_id: str,
-    doc_id: str,
-) -> None:
-    """Remove ``doc_id``'s line from the KB's nav markdown.
-
-    Called from ``DocumentService.remove_document`` so the markdown
-    stays in sync with the KB's doc set. No-op if the row doesn't
-    exist or the doc isn't represented in it.
-    """
-    if not doc_id or not kb_id:
-        return
-
-    lock = RedisDistributedLock(
-        _nav_lock_key(kb_id),
-        timeout=_LOCK_TIMEOUT_S,
-        blocking_timeout=_LOCK_BLOCKING_TIMEOUT_S,
-    )
-    try:
-        await lock.spin_acquire()
-    except Exception:
-        logging.exception(
-            "dataset_nav: lock acquire failed for kb=%s; proceeding lock-free",
-            kb_id,
-        )
-
-    try:
-        existing = await _get_existing(tenant_id, kb_id)
-        if not existing:
+        raise ValueError("Empty document summary")
+    # Removal retires every summary containing a deleted source. Promote the
+    # surviving subtrees and reattach their orphan leaves before ranking.
+    clusters = {r["name"]: r for r in store.rows.values() if r.get("type_kwd") == "nav_cluster"}
+    orphans = []
+    for row in list(store.rows.values()):
+        if row["compile_kwd"] != _COMPILE_KWD or "parent_kwd" not in row:
+            continue
+        if row["parent_kwd"] != "root" and row["parent_kwd"] not in clusters:
+            if row["type_kwd"] == "nav_doc":
+                orphans.append(row)
+                store.delete({"id": row["id"]}, kb_id, kb_id)
+            else:
+                store.insert([{**row, "parent_kwd": "root", "depth_int": 0}], kb_id, kb_id)
+                promoted = set(row["doc_ids_kwd"])
+                for descendant in list(store.rows.values()):
+                    if descendant.get("depth_int", 0) > row["depth_int"] and descendant["compile_kwd"] == _COMPILE_KWD and promoted.issuperset(descendant.get("doc_ids_kwd", [descendant["doc_id"]])):
+                        store.insert([{**descendant, "depth_int": descendant["depth_int"] - row["depth_int"]}], kb_id, kb_id)
+    for orphan in orphans:
+        if orphan["doc_id"] == doc_id:
+            continue
+        await upsert_dataset_nav_doc(tenant_id, kb_id, orphan["doc_id"], _description(orphan), embd_mdl, chat_mdl)
+        store.rows[orphan["id"]]["compilation_template_ids"] = orphan.get("compilation_template_ids", [])
+    existing = store.get(_nav_doc_id(doc_id), kb_id, [kb_id])
+    if existing:
+        if _description(existing) == summary:
             return
-        md = existing.get("md_with_weight") or ""
-        entries = _parse_existing_lines(md)
-        before = len(entries)
-        entries = [(d, line) for (d, line) in entries if d != doc_id]
-        if len(entries) == before:
-            return
+        await remove_dataset_nav_doc(tenant_id, kb_id, doc_id, embd_mdl, chat_mdl)
 
-        payload = {
-            "md_with_weight": _render_md(entries),
-            "doc_count_int": len(entries),
-            "doc_ids_kwd": [d for d, _ in entries],
-        }
-        try:
-            await _write_row(tenant_id, kb_id, payload)
-        except Exception:
-            logging.exception(
-                "dataset_nav: remove-write failed for kb=%s doc=%s",
-                kb_id,
-                doc_id,
-            )
-    finally:
-        try:
-            lock.release()
-        except Exception:
-            logging.exception("dataset_nav: lock release failed for kb=%s", kb_id)
+    vector = await _embed(embd_mdl, summary)
+    dim = len(vector)
+    best, parent, sim = await _find_best_cluster(tenant_id, kb_id, vector, dim)
+    if best and sim >= _MERGE_THRESHOLD:
+        name = best
+    else:
+        parent = (parent if parent and parent != "root" else best) if best and sim >= _MIN_SIM else "root"
+        ancestor = store.rows.get(_nav_cluster_id(kb_id, parent))
+        depth = ancestor["depth_int"] + 1 if ancestor else 0
+        name = "navc_" + xxhash.xxh64((summary + ":" + doc_id).encode()).hexdigest()[:12]
+        store.insert([_make_nav_cluster_row(kb_id, name, summary, parent, depth, [], vector)], kb_id, kb_id)
+
+    cluster = store.rows[_nav_cluster_id(kb_id, name)]
+    leaf = _make_nav_doc_row(kb_id, doc_id, summary, name, cluster["depth_int"] + 1, vector)
+    store.insert([leaf], kb_id, kb_id)
+    while name != "root":
+        cluster = store.rows[_nav_cluster_id(kb_id, name)]
+        old = _description(cluster)
+        merged = await _llm_merge(chat_mdl, old, summary)
+        embedding = await _embed(embd_mdl, merged) if merged != old else cluster[_vec_field(dim)]
+        members = [*cluster["doc_ids_kwd"], doc_id]
+        store.insert([_make_nav_cluster_row(kb_id, name, merged, cluster["parent_kwd"], cluster["depth_int"], members, embedding)], kb_id, kb_id)
+        await _maybe_split_cluster(tenant_id, kb_id, name, embd_mdl, chat_mdl, dim)
+        name = cluster["parent_kwd"]
 
 
-def remove_dataset_nav_doc_sync(
-    tenant_id: str,
-    kb_id: str,
-    doc_id: str,
-) -> None:
-    """Sync wrapper around ``remove_dataset_nav_doc``.
+async def remove_dataset_nav_doc(tenant_id: str, kb_id: str, doc_id: str, embd_mdl: Any, chat_mdl: Any) -> None:
+    store = current_store()
+    if tenant_id != store.tenant_id or kb_id != store.kb_id:
+        raise ValueError("Invalid navigation scope")
+    leaf = store.get(_nav_doc_id(doc_id), kb_id, [kb_id])
+    if not leaf:
+        return
+    store.delete({"id": leaf["id"], "compile_kwd": _COMPILE_KWD}, kb_id, kb_id)
+    name = leaf["parent_kwd"]
+    while name != "root":
+        cluster = store.rows[_nav_cluster_id(kb_id, name)]
+        children = [r for r in store.rows.values() if r.get("parent_kwd") == name and r["compile_kwd"] == _COMPILE_KWD]
+        if not children:
+            store.delete({"id": cluster["id"]}, kb_id, kb_id)
+        else:
+            desc = await _llm_create_summary(chat_mdl, [_description(r) for r in children])
+            members = [d for d in cluster["doc_ids_kwd"] if d != doc_id]
+            store.insert([_make_nav_cluster_row(kb_id, name, desc, cluster["parent_kwd"], cluster["depth_int"], members, await _embed(embd_mdl, desc))], kb_id, kb_id)
+        name = cluster["parent_kwd"]
 
-    ``DocumentService.remove_document`` is synchronous (Peewee-driven)
-    and the doc-store helpers it calls are sync too. We need a sync
-    bridge so the delete path can invoke this without spinning up an
-    event loop.
 
-    Strategy: run the async helper on the current loop if one is
-    available; otherwise spin a fresh loop for the duration of the
-    call. Any failure is logged and swallowed — the doc-delete path
-    must never fail because of nav-md cleanup.
-    """
-    try:
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(
-                remove_dataset_nav_doc(tenant_id, kb_id, doc_id),
-            )
-        finally:
-            loop.close()
-    except Exception:
-        logging.exception(
-            "dataset_nav: sync remove failed for kb=%s doc=%s",
-            kb_id,
-            doc_id,
-        )
+async def _maybe_split_cluster(tenant_id: str, kb_id: str, cluster_name: str, embd_mdl: Any, chat_mdl: Any, dim: int) -> None:
+    """Bisect the immediate children. Ties must also yield two non-empty groups."""
+    store = current_store()
+    children = [r for r in store.rows.values() if r.get("parent_kwd") == cluster_name and r["compile_kwd"] == _COMPILE_KWD]
+    if len(children) <= _MAX_FANOUT and sum(r["type_kwd"] == "nav_doc" for r in children) <= _MAX_DOCS_PER_CLUSTER:
+        return
+    vectors = [r[_vec_field(dim)] for r in children]
+    centroids = [vectors[0], vectors[len(vectors) // 2]]
+    for _ in range(10):
+        groups: list[list[int]] = [[], []]
+        for i, vector in enumerate(vectors):
+            groups[int(math.dist(vector, centroids[0]) > math.dist(vector, centroids[1]))].append(i)
+        if not all(groups):
+            groups = [list(range(0, len(vectors), 2)), list(range(1, len(vectors), 2))]
+            break
+        centroids = [[sum(axis) / len(group) for axis in zip(*(vectors[i] for i in group), strict=True)] for group in groups]
+
+    depth = store.rows[_nav_cluster_id(kb_id, cluster_name)]["depth_int"] + 1
+    for group in groups:
+        kids = [children[i] for i in group]
+        members = [d for r in kids for d in r.get("doc_ids_kwd", [r["doc_id"]])]
+        desc = await _llm_create_summary(chat_mdl, [_description(r) for r in kids])
+        name = "navc_split_" + xxhash.xxh64(json.dumps([cluster_name, sorted(members)]).encode()).hexdigest()[:12]
+        store.insert([_make_nav_cluster_row(kb_id, name, desc, cluster_name, depth, members, await _embed(embd_mdl, desc))], kb_id, kb_id)
+        for child in kids:
+            store.insert([{**child, "parent_kwd": name, "depth_int": depth + 1}], kb_id, kb_id)
+            if child["type_kwd"] == "nav_cluster":
+                descendants = set(child["doc_ids_kwd"])
+                for row in list(store.rows.values()):
+                    if row.get("depth_int", 0) <= depth or row["compile_kwd"] != _COMPILE_KWD or row["id"] == child["id"]:
+                        continue
+                    if descendants.issuperset(row.get("doc_ids_kwd", [row["doc_id"]])):
+                        store.insert([{**row, "depth_int": row["depth_int"] + 1}], kb_id, kb_id)

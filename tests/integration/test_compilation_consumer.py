@@ -41,6 +41,25 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
             "outlinks_int": 0,
             "q_768_vec": [1.0] * 768,
         },
+        {
+            "id": uuid4().hex,
+            "compile_kwd": "dataset_nav",
+            "type_kwd": "nav_cluster",
+            "name": "navc_apple",
+            "parent_kwd": "root",
+            "depth_int": 0,
+            "doc_ids_kwd": [env["doc"]],
+            "content_with_weight": json.dumps({"description": "Orchard"}),
+        },
+        {
+            "id": uuid4().hex,
+            "compile_kwd": "dataset_nav",
+            "type_kwd": "nav_doc",
+            "doc_id": env["doc"],
+            "parent_kwd": "navc_apple",
+            "depth_int": 1,
+            "content_with_weight": json.dumps({"description": "Apple trees"}),
+        },
         {"id": uuid4().hex, "compile_kwd": "skill", "skill_kwd": label, "md_with_weight": "## Apple", "children_kwd": [], "depth_int": 0, "source_doc_ids": [env["doc"]]},
         {"id": uuid4().hex, "compile_kwd": "skill_all", "skill_with_weight": json.dumps(tree)},
         {"id": uuid4().hex, "compile_kwd": "artifact_page_topic", "topic_kwd": "Solar System", "slug_kwd": "topic/solar-system", "title_kwd": "Solar System", "content_with_weight": "Solar System"},
@@ -72,8 +91,8 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
     try:
         with Session(env["engine"]) as db:
             for m in manifests:
-                domain = "structure" if m["compile_kwd"] == "essence" else "skill" if m["compile_kwd"].startswith("skill") else "artifact"
-                db.add(CompilationRow(id=m["id"], kb_id=kb, tenant_id=owner, doc_id=env["doc"] if domain == "structure" else kb, kind=m["compile_kwd"], domain=domain, payload=m))
+                domain = "structure" if m["compile_kwd"] in {"essence", "dataset_nav"} else "skill" if m["compile_kwd"].startswith("skill") else "artifact"
+                db.add(CompilationRow(id=m["id"], kb_id=kb, tenant_id=owner, doc_id=m["doc_id"], kind=m["compile_kwd"], domain=domain, payload=m))
             db.commit()
         result = subprocess.run(
             [str(tsx_runner(root)), "--tsconfig", str(root / "tsconfig.app.json"), str(root / "scripts/verify-knowledge-compilation.ts")],
