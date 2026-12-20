@@ -263,6 +263,18 @@ def test_message_resolves_variable_user_id_before_saving_to_memory(monkeypatch) 
     assert captured["message_dict"]["user_id"] == "user-1"
 
 
+def test_retrieval_rejects_mixed_embedding_spaces_before_memory_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = object.__new__(Retrieval)
+    tool._canvas = SimpleNamespace()
+    tool._param = SimpleNamespace(memory_ids=["one", "two"])
+    memories = [SimpleNamespace(tenant_id="owner", tenant_embd_id=None, embd_id=ref) for ref in ("model@first@provider", "model@q4@second@provider")]
+    monkeypatch.setattr(retrieval_module, "db_connection", Session)
+    monkeypatch.setattr(MemoryService, "get_by_ids", classmethod(lambda cls, db, ids: memories))
+    monkeypatch.setattr(retrieval_module.memory_message_service, "query_message", lambda *args, **kwargs: pytest.fail("must reject before querying"))
+    with pytest.raises(ValueError, match="different embedding models"):
+        asyncio.run(tool._retrieve_memory("hello"))
+
+
 def test_retrieval_resolves_variable_user_id_before_querying_memory(monkeypatch) -> None:
     captured: dict[str, object] = {}
     canvas = SimpleNamespace(

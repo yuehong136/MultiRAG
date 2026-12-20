@@ -140,7 +140,7 @@ def test_memory_type_normalization_preserves_wire_boundary(db: Session, configur
 def test_empty_memory_can_replace_its_model_binding(db: Session, configured_memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
     changed: list[dict[str, Any]] = []
     monkeypatch.setattr(api, "get_memory_size_cache", lambda *args: 0)
-    monkeypatch.setattr(api.MemoryService, "update_memory", lambda db, tenant, mid, values: changed.append(values))
+    monkeypatch.setattr(api.MemoryService, "update_memory", lambda db, tenant, mid, values: changed.append(values) or 1)
     monkeypatch.setattr(api.MemoryService, "get_by_memory_id", lambda db, mid: configured_memory)
     assert api.update_memory(db, "memory", {"embd_id": "c" * 32}, user_id="owner")[0]
     assert changed == [{"embd_id": "c" * 32, "tenant_embd_id": "c" * 32}]

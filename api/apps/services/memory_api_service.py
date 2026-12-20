@@ -7,6 +7,8 @@
 """
 
 import asyncio
+import hashlib
+import json
 from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
@@ -24,6 +26,7 @@ from api.db.joint_services.memory_message_service import (
     queue_save_to_memory_task,
 )
 from api.db.services.canvas_service import UserCanvasService
+from api.db.services.knowledgebase_service import resolve_embedding_spaces
 from api.db.services.memory_service import MemoryService
 from api.db.services.task_service import TaskService
 from api.utils.memory_utils import format_ret_data_from_memory, get_memory_type_human
@@ -224,7 +227,8 @@ def update_memory(db: Session, memory_id: str, new_settings: dict, *, user_id: s
         if "system_prompt" not in to_update and judge_system_prompt_is_default(current_memory.system_prompt, current_memory.memory_type):
             to_update["system_prompt"] = PromptAssembler.assemble_system_prompt({"memory_type": to_update["memory_type"]})
 
-    MemoryService.update_memory(db, current_memory.tenant_id, memory_id, to_update)
+    if MemoryService.update_memory(db, current_memory.tenant_id, memory_id, to_update) != 1:
+        raise NotFoundException("Memory not found.")
     updated_memory = MemoryService.get_by_memory_id(db, memory_id)
     return True, format_ret_data_from_memory(updated_memory)
 
@@ -265,8 +269,12 @@ def list_memory(db: Session, user_id: str, filter_params: dict, keywords: str, p
     filter_dict["tenant_id"] = list(allowed_tenant_ids)
     filter_dict["memory_type"] = _split_filter_values(filter_params.get("memory_type"))
     memory_list, count = MemoryService.get_by_filter(db, filter_dict, keywords, page, page_size, user_id=user_id)
-    for memory in memory_list:
+    # Opaque model IDs differ across registrations. Use exactly the comparison
+    # used by Agent retrieval, without publishing private model/instance names.
+    spaces = resolve_embedding_spaces(db, [(row["tenant_id"], row["tenant_embd_id"], row["embd_id"]) for row in memory_list])
+    for memory, space in zip(memory_list, spaces, strict=True):
         memory["memory_type"] = get_memory_type_human(memory["memory_type"])
+        memory["embedding_space"] = hashlib.sha256(json.dumps(space, separators=(",", ":")).encode()).hexdigest()
 
     return {"memory_list": memory_list, "total_count": count}
 

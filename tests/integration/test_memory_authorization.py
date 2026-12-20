@@ -325,6 +325,55 @@ def test_membership_state_readback(memory_api: dict[str, Any]) -> None:
         assert snapshot(env) == before
 
 
+def test_memory_selector_shares_retrieval_space_and_distinguishes_quantization(memory_api: dict[str, Any]) -> None:
+    from api.db.db_models import TenantModel
+    from api.db.services.knowledgebase_service import embedding_space_keys
+
+    env = memory_api
+    team, personal = env["memories"]["team"], env["memories"]["personal"]
+
+    def visible() -> dict[str, str]:
+        data = request(env, "GET", "/memories")["data"]
+        assert data["total_count"] == 2
+        rows = data["memory_list"]
+        assert len({row["embd_id"] for row in rows}) == 2
+        assert {row["id"] for row in rows} == {team, personal}
+        with Session(env["engine"]) as db:
+            keys = embedding_space_keys(db, [(row["tenant_id"], row["tenant_embd_id"], row["embd_id"]) for row in rows])
+        assert len(keys) == len({row["embedding_space"] for row in rows})
+        assert all(len(row["embedding_space"]) == 64 for row in rows)
+        return {row["id"]: row["embedding_space"] for row in rows}
+
+    same = visible()
+    assert same[team] == same[personal]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(TenantModel).where(TenantModel.id == env["model_ids"]["member-embedding"]).values(model_name="auth-embedding@q4"))
+        db.commit()
+    different = visible()
+    assert different[team] == same[team] != different[personal]
+
+
+def test_memory_description_retains_name_and_rename_ignores_other_tenants(memory_api: dict[str, Any]) -> None:
+    from api.db.services.memory_service import MemoryService
+
+    env = memory_api
+    team, personal = env["memories"]["team"], env["memories"]["personal"]
+    for mid, name in [(team, "team"), (personal, "team")]:
+        for description in ("first", "again"):
+            result = request(env, "PUT", f"/memories/{mid}", json={"name": name, "description": description})
+            assert result["retcode"] == 0 and result["data"]["name"] == name
+            assert request(env, "GET", f"/memories/{mid}/config")["data"]["name"] == name
+            with Session(env["engine"]) as reader:
+                row = reader.get(Memory, mid)
+                assert row.name == name and row.description == description
+    with Session(env["engine"]) as db:
+        assert MemoryService.update_memory(db, env["tenants"]["foreign"], team, {"name": "ignored"}) == 0
+    assert request(env, "GET", f"/memories/{team}/config")["data"]["name"] == "team"
+    collision = request(env, "PUT", f"/memories/{team}", json={"name": "private"}, actor=0)
+    assert collision["retcode"] == 0 and collision["data"]["name"] == "private(1)"
+    assert request(env, "PUT", f"/memories/{team}", json={"name": "private(1)", "description": "edited"}, actor=0)["data"]["name"] == "private(1)"
+
+
 def test_create_binds_actor_and_config_models_bind_owner(memory_api: dict[str, Any]) -> None:
     env = memory_api
     result = request(
@@ -440,6 +489,12 @@ def test_web_memory_messages_require_acknowledgement_and_scope(memory_api: dict[
         """import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 const input = JSON.parse(process.env.MEMORY_TEST!)
+const nativeFetch = globalThis.fetch
+globalThis.fetch = (url, init) => {
+  const { pathname, search } = new URL(String(url), input.base)
+  return nativeFetch(input.base + pathname + search, init)
+}
+const { memoryAPI } = await import(pathToFileURL(input.checkout + '/src/api/memory.ts').href)
 const { apiClient } = await import(pathToFileURL(input.checkout + '/src/api/client.ts').href)
 const { createMemoryMessagesAPI } = await import(pathToFileURL(input.checkout + '/src/api/memory-messages.ts').href)
 apiClient.setAuthToken(input.token)
@@ -450,6 +505,14 @@ if (input.adopted) {
 } else {
   const memory_id = [team, personal, hidden, foreign]
   const visible = [team, personal].sort()
+  const { memory_list } = await memoryAPI.memory.list()
+  assert.deepEqual(memory_list.map(row => row.id).sort(), visible)
+  assert.notEqual(memory_list[0].embd_id, memory_list[1].embd_id)
+  assert.match(memory_list[0].embedding_space, /^[a-f0-9]{64}$/)
+  assert.equal(memory_list[0].embedding_space, memory_list[1].embedding_space)
+  const saved = await memoryAPI.memory.update(personal, { name: 'personal', description: 'web edit' })
+  assert.equal(saved.name, 'personal')
+  assert.equal(saved.id, personal)
   const listed = await messages.list({ memory_id })
   assert.deepEqual(listed.map(row => row.memory_id).sort(), visible)
   const found = await messages.search({ memory_id, query: 'personal', similarity_threshold: 0 })
@@ -473,6 +536,9 @@ if (input.adopted) {
             timeout=60,
         )
         assert result.returncode == 0, result.stderr
+        with Session(env["engine"]) as reader:
+            edited = reader.get(Memory, ids["personal"])
+            assert edited.name == "personal" and edited.description == "web edit"
         stored = MessageService.get_by_message_id(ids["team"], 900, env["tenants"]["team"])
         if adopted:
             assert stored is None

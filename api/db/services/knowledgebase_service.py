@@ -24,6 +24,11 @@ class EmbeddingModelMismatchError(ValueError):
 
 def embedding_space_keys(db: Session, bindings: Sequence[tuple[str, str | None, str]]) -> set[tuple[str, ...]]:
     """Compare resolved base names across instances without loading credentials."""
+    return set(resolve_embedding_spaces(db, bindings))
+
+
+def resolve_embedding_spaces(db: Session, bindings: Sequence[tuple[str, str | None, str]]) -> list[tuple[str, ...]]:
+    """Resolve one comparison key per input, preserving order and duplicate bindings."""
     registrations = [(owner, model_id or parse_model_id(reference)) for owner, model_id, reference in bindings]
     selected = {(owner, model_id) for owner, model_id in registrations if model_id}
     names: dict[tuple[str, str], str] = {}
@@ -36,15 +41,15 @@ def embedding_space_keys(db: Session, bindings: Sequence[tuple[str, str | None, 
             .where(tuple_(TenantModelProvider.tenant_id, TenantModel.id).in_(selected), TenantModel.model_type.bitwise_and(MODEL_TYPE_BITS["embedding"]) != 0)
         )
         names = {(owner, identifier): name for owner, identifier, name in rows}
-    keys: set[tuple[str, ...]] = set()
+    keys: list[tuple[str, ...]] = []
     for (owner, identifier), (_, _, reference) in zip(registrations, bindings, strict=True):
         if identifier:
             name = names.get((owner, identifier))
-            keys.add(("embedding", name) if name else ("unavailable", owner, identifier))
+            keys.append(("embedding", name) if name else ("unavailable", owner, identifier))
         elif reference:
-            keys.add(("embedding", reference.rsplit("@", 2)[0]))
+            keys.append(("embedding", reference.rsplit("@", 2)[0]))
         else:
-            keys.add(("default", owner))
+            keys.append(("default", owner))
     return keys
 
 
