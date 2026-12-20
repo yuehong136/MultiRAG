@@ -214,6 +214,7 @@ def suite_paths(suite: str) -> list[Path]:
                 "test_memory_authorization.py",
                 "test_app_list_web_consumers.py",
                 "test_dataset_search_http.py",
+                "test_worker_document_features.py",
                 "test_dataset_management_http.py",
                 "test_dataset_embedding_http.py",
                 "test_connector_web_sync.py",

@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import os
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,6 +21,7 @@ from tests.integration.test_document_ingest import evidence, index_snapshot, pos
 from tests.integration.test_document_ingest import ingest_api as ingest_api
 from tests.support.document_parse_retirement import parse_api as parse_api
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
+from tests.support.web_consumer import pinned_web_checkout, tsx_runner
 
 
 def test_manual_raptor_runs_from_dataset_queue_and_publishes_graph(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -113,7 +117,8 @@ def test_manual_raptor_runs_from_dataset_queue_and_publishes_graph(ingest_api: d
             db.commit()
 
 
-def test_pageindex_http_configuration_worker_and_search(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("web", [False, pytest.param(True, marks=pytest.mark.external_consumer)])
+def test_pageindex_http_configuration_worker_and_search(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, web: bool) -> None:
     from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock
 
@@ -189,6 +194,19 @@ def test_pageindex_http_configuration_worker_and_search(ingest_api: dict[str, An
         db.commit()
     monkeypatch.setattr(dataset_search_service, "_bundle", AsyncMock(return_value=model))
     monkeypatch.setattr(dataset_search_service, "label_question", lambda *args: {})
+    if web:
+        checkout, _ = pinned_web_checkout()
+        result = subprocess.run(
+            [str(tsx_runner(checkout)), "--tsconfig", str(checkout / "tsconfig.app.json"), str(Path(__file__).resolve().parents[1] / "support/pageindex_web_consumer.mts")],
+            cwd=checkout,
+            env={**os.environ, "PAGEINDEX_TEST": json.dumps({"root": str(checkout), "base": env["base"], "token": env["jwt"], "kb": dataset, "doc": doc_id})},
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert next(replies, None) is None
+        return
     for route in ("/api/v1/datasets/search", f"/api/v1/datasets/{dataset}/search"):
         for selected, value in ((doc_id, "match"), (doc_id, "missing"), (env["c"], "match")):
             criteria = {"method": "manual", "manual": [{"key": "section", "op": "=", "value": value}]}
