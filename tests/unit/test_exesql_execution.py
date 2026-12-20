@@ -83,6 +83,7 @@ def attach(monkeypatch: pytest.MonkeyPatch, tool: SQLTool) -> Connection:
 
 def test_statement_error_and_empty_result_keep_surrounding_results(monkeypatch: pytest.MonkeyPatch) -> None:
     tool = SQLTool()
+    assert tool.get_input_form() == {"sql": {"name": "SQL", "type": "line"}}
     connection = attach(monkeypatch, tool)
     tool._invoke(sql="first;bad;empty;last")
     results = tool.output("json")

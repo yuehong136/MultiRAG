@@ -218,12 +218,20 @@ async def test_resolved_debug_inputs_and_output_reset(monkeypatch: pytest.Monkey
     monkeypatch.setattr(obj, "_save_downloads", AsyncMock(return_value=[]))
     obj.set_output("_ERROR", "stale error")
     obj.set_output("downloaded_files", [{"file_id": "stale"}])
-    result = await obj._invoke_async(**{"sys.query": "debug override"})
+    fields = obj.get_input_form()
+    assert fields["sys.query"]["type"] == "line"
+    assert fields["prompts"] == {"type": "text", "name": "Prompts", "optional": True}
+    assert fields["upload_sources"] == {"type": "line", "name": "Upload sources", "optional": True}
+    result = await obj._invoke_async(**{"sys.query": "debug override", "prompts": " ", "upload_sources": ""})
     assert result["content"] == "reply" and result["downloaded_files"] == [] and "_ERROR" not in result
     assert obj.get_input_value("sys.query") == "debug override"
     assert obj.get_input_value("prompts") == "Task: debug override"
     assert run.call_args.args[0] == "Task: debug override"
     assert prepare.call_args.kwargs["inputs"]["sys.query"] == "debug override"
+    assert "upload_sources" not in prepare.call_args.kwargs["inputs"]
+    await obj._invoke_async(prompts="Direct task", upload_sources="owned-id")
+    assert run.call_args.args[0] == "Direct task"
+    assert prepare.call_args.kwargs["inputs"]["upload_sources"] == "owned-id"
     assert obj._upload_values(["{Begin:x@files}"], inputs={"Begin:x@files": [{"id": "upload"}]}) == [{"id": "upload"}]
 
 

@@ -58,6 +58,14 @@ func TestBrowser_RegisteredExtraction(t *testing.T) {
 	if _, more := <-ch; more {
 		t.Fatal("multiple results")
 	}
+	debug, err := New("Browser", map[string]any{"model_id": "42", "prompts": "configured"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = debug.Invoke(ctx, map[string]any{"prompts": "extract {sys.query}", "upload_sources": "https://upload.invalid/source.txt"})
+	if err != nil || out["url"] != "https://upload.invalid/source.txt" || out["prompt"] != "extract {sys.query}" || out["content"] != "fixed answer" {
+		t.Fatal(out, err)
+	}
 }
 func TestBrowser_PermissionAndErrors(t *testing.T) {
 	old := getDefaultStagehandInvoker()
@@ -72,7 +80,7 @@ func TestBrowser_PermissionAndErrors(t *testing.T) {
 	if _, err = node.Invoke(ctx, nil); !errors.Is(err, fail) {
 		t.Fatal(err)
 	}
-	for _, in := range []map[string]any{{"base_url": "untrusted"}, {"url": "http://127.0.0.1/"}} {
+	for _, in := range []map[string]any{{"base_url": "untrusted"}, {"url": "http://127.0.0.1/"}, {"upload_sources": "http://127.0.0.1/"}, {"upload_sources": "relative-path"}} {
 		if result, err := node.Invoke(ctx, in); err == nil || errors.Is(err, fail) || result != nil {
 			t.Fatal(result, err)
 		}

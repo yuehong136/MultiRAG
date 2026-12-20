@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -372,5 +373,36 @@ func TestDebugComponent_SeedsSysInputsIntoCanvasState(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env.Code != 0 || env.Data["content"] != "question/u-1/u-1" {
 		t.Fatalf("debug response %s err=%v", w.Body.String(), err)
+	}
+}
+
+func TestGetComponentInputFormToolNodes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+		fields map[string]map[string]string
+	}{
+		{"ExeSQL", map[string]any{"database": "db", "username": "demo", "host": "db.invalid", "port": float64(3306), "top_n": float64(50)}, map[string]map[string]string{"sql": {"type": "line", "name": "SQL"}}},
+		{"Browser", map[string]any{"llm_id": "model", "prompts": "{sys.query}"}, map[string]map[string]string{"prompts": {"type": "text", "name": "Prompts"}, "upload_sources": {"type": "line", "name": "Upload sources"}}},
+		{"YahooFinance", map[string]any{}, map[string]map[string]string{"stock_code": {"type": "line", "name": "Stock code/Company name"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cv := beginCanvas()
+			obj := cv.DSL["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)
+			delete(obj, "input_form")
+			obj["component_name"] = tc.name
+			obj["params"] = tc.params
+			h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+			c, w := componentCtx(t, "GET", "/api/v1/agents/c1/components/begin/input-form", "")
+			c.Params = gin.Params{{Key: "agent_id", Value: "c1"}, {Key: "component_id", Value: "begin"}}
+			h.GetComponentInputForm(c)
+			var env struct {
+				Code int
+				Data map[string]map[string]string
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || w.Code != 200 || env.Code != 0 || !reflect.DeepEqual(env.Data, tc.fields) {
+				t.Fatal(w.Body.String(), err)
+			}
+		})
 	}
 }
