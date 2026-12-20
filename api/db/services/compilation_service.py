@@ -5,10 +5,11 @@ from __future__ import annotations
 import difflib
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
-from api.db.db_models import CompilationVersion, Knowledgebase, UserTenant
+from api.db.db_models import CompilationRow, CompilationVersion, Knowledgebase, UserTenant
 from api.db.services.knowledgebase_service import KnowledgebaseService
 
 Row = dict[str, Any]
@@ -61,3 +62,32 @@ def public_version(version: CompilationVersion, *, detail: bool = False) -> Row:
         "create_time": version.create_time,
         **{key: value for key, value in version.snapshot.items() if detail or key not in {"content_after", "diff"}},
     }
+
+
+def detach_compilation(db: Session, tenant: str, kb_id: str, document_id: str) -> list[Row]:
+    """Invalidate all stages of a derived dataset and only this document's graphs.
+
+    The source row and its dataset are already locked. Reusing a plan or a
+    draft after any of its inputs disappears would reintroduce stale content.
+    """
+    row = CompilationRow.__table__
+    scope = (row.c.tenant_id == tenant, row.c.kb_id == kb_id)
+    linked = select(row.c.domain).where(*scope, row.c.domain.in_(("artifact", "skill")), or_(row.c.doc_id == document_id, row.c.payload["input_document_ids"].contains([document_id])))
+    stmt = delete(row).where(*scope, or_(and_(row.c.domain == "structure", row.c.doc_id == document_id), row.c.domain.in_(linked))).returning(row)
+    return [dict(item) for item in db.execute(stmt).mappings().all()]
+
+
+def restore_compilation(db: Session, kb: Knowledgebase, document_id: str, retired: list[Row]) -> None:
+    """Restore a compensated write without overwriting a newer publication."""
+    row = CompilationRow.__table__
+    for domain in {r["domain"] for r in retired}:
+        if domain not in {"structure", "artifact", "skill"}:
+            raise ValueError("Unexpected compilation domain")
+        rows = [r for r in retired if r["domain"] == domain]
+        if any(r["tenant_id"] != kb.tenant_id or r["kb_id"] != kb.id or (domain == "structure" and r["doc_id"] != document_id) for r in rows):
+            raise ValueError("Mismatched compilation recovery scope")
+        query = select(row.c.id).where(row.c.tenant_id == kb.tenant_id, row.c.kb_id == kb.id, row.c.domain == domain)
+        if domain == "structure":
+            query = query.where(row.c.doc_id == document_id)
+        if db.scalar(query.limit(1)) is None:
+            db.execute(row.insert(), rows)

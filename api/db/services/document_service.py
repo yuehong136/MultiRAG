@@ -66,6 +66,7 @@ class DeleteDocumentSnapshot:
     candidate_file_ids: tuple[str, ...] = ()
     orphan_file_payloads: tuple[OrphanFilePayload, ...] = ()
     task_ids: tuple[str, ...] = ()
+    compiled: tuple[dict[str, Any], ...] = ()
 
     @property
     def id(self) -> str:
@@ -2204,6 +2205,9 @@ class DocumentService(CommonService):
                 )
             )
 
+            from api.db.services.compilation_service import detach_compilation
+
+            retired = detach_compilation(db, kb_row["tenant_id"], doc_row["kb_id"], doc_id)
             return DeleteDocumentSnapshot(
                 doc_id=doc_row["id"],
                 kb_id=doc_row["kb_id"],
@@ -2214,6 +2218,7 @@ class DocumentService(CommonService):
                 candidate_file_ids=candidate_file_ids,
                 orphan_file_payloads=tuple(orphan_file_payloads),
                 task_ids=task_ids,
+                compiled=tuple(item["payload"] for item in retired),
             )
 
     @classmethod
@@ -2251,6 +2256,15 @@ class DocumentService(CommonService):
                 chunk_index_exists = settings.docStoreConn.has_collection(collection_name)
         except Exception:
             logging.warning("Failed to check chunk index for document %s", doc_id, exc_info=True)
+
+        if snapshot.compiled and chunk_index_exists is not False:
+            from core.utils.compilation_index import CompilationIndex
+
+            try:
+                CompilationIndex(tenant_id, snapshot.kb_id, snapshot.kb_name).remove(list(snapshot.compiled))
+            except Exception:
+                cleanup_ok = False
+                logging.warning("Failed to remove retired compilation for document %s", doc_id, exc_info=True)
 
         # Delete chunk images (non-critical, log and continue)
         try:

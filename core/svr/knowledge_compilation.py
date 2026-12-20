@@ -118,7 +118,11 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
     first = artifact_template(sources[0])
     args = (bundles[first["id"]], embedding, store.tenant_id, store.kb_id)
     check_task(task)
+    prior_hash = await wiki._wiki_load_reduce_input_hash(store.tenant_id, store.kb_id)
     await wiki.wiki_reduce_from_extracts(*args)
+    retained = {}
+    if prior_hash and prior_hash == await wiki._wiki_load_reduce_input_hash(store.tenant_id, store.kb_id):
+        retained = {r["slug_kwd"]: r for r in store.rows.values() if r.get("manual_edit") and r["compile_kwd"] == "artifact_page"}
     check_task(task)
     plan = await wiki.wiki_plan_from_reduction(*args, kb_name=name, kb_description=description)
     check_task(task)
@@ -149,7 +153,7 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
             "source_doc_ids": page.get("source_doc_ids", []),
             f"q_{len(vector)}_vec": [float(x) for x in vector],
         }
-        store.insert([row], store.kb_id, store.kb_id)
+        store.insert([retained.get(slug, row)], store.kb_id, store.kb_id)
 
 
 async def run_compilation(db: Session, task: Row, domain: str) -> None:
@@ -162,7 +166,10 @@ async def run_compilation(db: Session, task: Row, domain: str) -> None:
         raise TaskCanceledException("Dataset binding no longer valid")
     ids = [task["doc_id"]] if domain == "structure" else task["doc_ids"]
     docs = db.scalars(select(Document).where(Document.kb_id == kb_id, Document.id.in_(ids), Document.status == "1").order_by(Document.id))
-    sources = [{"id": d.id, "name": d.name, "templates": resolve_templates(db, tenant, d.parser_config) if domain != "skill" else [], "llm_id": d.parser_config.get("llm_id")} for d in docs]
+    sources = [
+        {"id": d.id, "name": d.name, "update_time": d.update_time, "templates": resolve_templates(db, tenant, d.parser_config) if domain != "skill" else [], "llm_id": d.parser_config.get("llm_id")}
+        for d in docs
+    ]
     if len(sources) != len(ids) or not ids:
         raise ValueError("Invalid or unavailable document selection")
     name, description, embedding_id = kb.name, kb.description or "", kb.tenant_embd_id or kb.embd_id
@@ -186,7 +193,7 @@ async def run_compilation(db: Session, task: Row, domain: str) -> None:
             bundles[template["id"]] = (
                 await build_bundle_by_id_async(tenant, ref, model_type="chat", lang=task["language"]) if ref else await build_default_bundle_async(tenant, "chat", lang=task["language"])
             )
-    signature = stable_row_id(json.dumps([(s["id"], s["templates"]) for s in sources], sort_keys=True))
+    signature = stable_row_id(json.dumps([task["language"], embedding_id, name, description, [(s["id"], s["llm_id"], s["templates"]) for s in sources]], sort_keys=True))
     from core.utils.compilation_index import CompilationIndex
 
     index = CompilationIndex(tenant, kb_id, name)
