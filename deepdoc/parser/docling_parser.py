@@ -35,9 +35,11 @@ from PIL import Image
 from common.constants import MAXIMUM_PAGE_NUMBER
 
 try:
-    from docling.document_converter import DocumentConverter
+    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import PdfPipelineOptions
+    from docling.document_converter import DocumentConverter, PdfFormatOption
 except Exception:
-    DocumentConverter = None
+    DocumentConverter = InputFormat = PdfFormatOption = PdfPipelineOptions = None
 
 try:
     from deepdoc.parser.pdf_parser import RAGFlowPdfParser
@@ -66,7 +68,7 @@ class _BBox:
     y1: float
 
 
-def _extract_bbox_from_prov(item, prov_attr: str = "prov") -> _BBox | None:
+def _extract_bbox_from_prov(item: Any, prov_attr: str = "prov") -> _BBox | None:
     prov = getattr(item, prov_attr, None)
     if not prov:
         return None
@@ -81,7 +83,7 @@ def _extract_bbox_from_prov(item, prov_attr: str = "prov") -> _BBox | None:
     if None in coords:
         return None
 
-    return _BBox(page_no=int(pn), x0=coords[0], y0=coords[1], x1=coords[2], y1=coords[3])
+    return _BBox(page_no=int(pn), x0=float(coords[0]), y0=float(coords[1]), x1=float(coords[2]), y1=float(coords[3]))
 
 
 class DoclingParser(RAGFlowPdfParser):
@@ -231,32 +233,25 @@ class DoclingParser(RAGFlowPdfParser):
 
         return (pic, positions) if need_position else pic
 
-    def _iter_doc_items(self, doc) -> Iterable[tuple[str, Any, _BBox | None]]:
+    def _iter_doc_items(self, doc: Any) -> Iterable[tuple[str, Any, _BBox | None]]:
         for t in getattr(doc, "texts", []):
+            label = getattr(t, "label", "")
+            if label in ("formula", "FORMULA"):
+                text = (getattr(t, "text", "") or "").strip() or getattr(t, "orig", "") or ""
+                yield DoclingContentType.EQUATION.value, text, _extract_bbox_from_prov(t)
+                continue
             parent = getattr(t, "parent", "")
             ref = getattr(parent, "cref", "")
-            label = getattr(t, "label", "")
             if (label in ("section_header", "text") and ref in ("#/body",)) or label in ("list_item",):
                 text = getattr(t, "text", "") or ""
                 bbox = _extract_bbox_from_prov(t)
                 yield (DoclingContentType.TEXT.value, text, bbox)
 
-        for item in getattr(doc, "texts", []):
-            if getattr(item, "label", "") in ("FORMULA",):
-                text = getattr(item, "text", "") or ""
-                bbox = _extract_bbox_from_prov(item)
-                yield (DoclingContentType.EQUATION.value, text, bbox)
-
-    def _transfer_to_sections(self, doc, parse_method: str) -> list[tuple[str, ...]]:
+    def _transfer_to_sections(self, doc: Any, parse_method: str) -> list[tuple[str, ...]]:
         sections: list[tuple[str, ...]] = []
         for typ, payload, bbox in self._iter_doc_items(doc):
-            if typ == DoclingContentType.TEXT.value:
-                section = payload.strip()
-                if not section:
-                    continue
-            elif typ == DoclingContentType.EQUATION.value:
-                section = payload.strip()
-            else:
+            section = payload.strip()
+            if not section:
                 continue
 
             tag = self._make_line_tag(bbox) if isinstance(bbox, _BBox) else ""
@@ -604,7 +599,10 @@ class DoclingParser(RAGFlowPdfParser):
             self.__images__(str(src_path), zoomin=1)
             self.page_from = page_from
 
-            conv = DocumentConverter()
+            pipeline_options = PdfPipelineOptions()
+            pipeline_options.do_formula_enrichment = os.environ.get("DOCLING_FORMULA_ENRICHMENT", "0").strip().lower() in {"1", "true", "yes", "on"}
+            self.logger.info("[Docling] Local conversion (formula_enrichment=%s)", pipeline_options.do_formula_enrichment)
+            conv = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options)})
             doc = conv.convert(str(src_path)).document
             if callback:
                 callback(0.7, f"[Docling] Parsed doc: {getattr(doc, 'num_pages', 'n/a')} pages")
