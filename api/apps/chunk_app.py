@@ -1024,7 +1024,7 @@ def rm(request: RmChunkRequest, db: Session = Depends(get_db), user: Any = Depen
                 except Exception:
                     return get_data_error_result(retmsg="Chunk deleting failure")
                 if deleted_count > 0:
-                    DocumentService.decrement_chunk_num(db, doc.id, doc.kb_id, 1, deleted_count, 0)
+                    DocumentService.decrement_chunk_num(db, doc.id, doc.kb_id, 0, deleted_count, 0, clamp=True)
                 return get_json_result(data=True)
             return get_json_result(data=True)
 
@@ -1037,7 +1037,7 @@ def rm(request: RmChunkRequest, db: Session = Depends(get_db), user: Any = Depen
 
         collection_name = search.index_name_one(kb.tenant_id, kb.name)
         db_type = settings.docStoreConn.db_type()
-        condition = {"id": req["chunk_ids"], "doc_id": req["doc_id"]}
+        condition = {"id": unique_chunk_ids, "doc_id": req["doc_id"]}
         try:
             if db_type == "milvus":
                 deleted_count = settings.docStoreConn.delete(condition=condition, index_name=collection_name, dataset_id=kb.id)
@@ -1047,9 +1047,9 @@ def rm(request: RmChunkRequest, db: Session = Depends(get_db), user: Any = Depen
             return get_data_error_result(retmsg="Chunk deleting failure")
         if has_ids and deleted_count == 0:
             return get_data_error_result(retmsg="Index updating failure")
-        chunk_number = deleted_count if deleted_count else 0
-        DocumentService.decrement_chunk_num(db, doc.id, doc.kb_id, 1, chunk_number, 0)
-        for cid in deleted_chunk_ids:
+        if deleted_count > 0:
+            DocumentService.decrement_chunk_num(db, doc.id, doc.kb_id, 0, deleted_count, 0, clamp=True)
+        for cid in unique_chunk_ids:
             if settings.STORAGE_IMPL.obj_exist(doc.kb_id, cid):
                 settings.STORAGE_IMPL.rm(doc.kb_id, cid)
         return get_json_result(data=True)

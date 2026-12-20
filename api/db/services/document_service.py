@@ -2408,7 +2408,7 @@ class DocumentService(CommonService):
         return [dict(row._mapping) for row in rows]
 
     @classmethod
-    def increment_chunk_num(cls, db: Session, doc_id: str, kb_id: str, token_num: int, chunk_num: int, duration: float | int) -> int:
+    def increment_chunk_num(cls, db: Session, doc_id: str, kb_id: str, token_num: int, chunk_num: int, duration: float | int, *, clamp: bool = False) -> int:
         """Commit both scoped counter deltas, leaving modification times unchanged.
 
         Legacy callers own an autobegun request Session and expect this helper
@@ -2416,28 +2416,38 @@ class DocumentService(CommonService):
         even if the caller catches the exception and later commits that Session.
         Work preceding the savepoint remains owned by the caller.
         """
+        from sqlalchemy import case
+
+        def adjusted(column: Any, delta: float | int) -> Any:
+            # Index deletions are irreversible and may encounter drift. Ordinary
+            # signed accounting must remain commutative under concurrent writes.
+            value = column + delta
+            return case((value >= 0, value), else_=0) if clamp and delta < 0 else value
+
         with db.begin_nested():
             doc_result = db.execute(
                 update(cls.model)
                 .where(cls.model.id == doc_id, cls.model.kb_id == kb_id)
                 .values(
-                    token_num=cls.model.token_num + token_num,
-                    chunk_num=cls.model.chunk_num + chunk_num,
-                    process_duration=cls.model.process_duration + duration,
+                    token_num=adjusted(cls.model.token_num, token_num),
+                    chunk_num=adjusted(cls.model.chunk_num, chunk_num),
+                    process_duration=adjusted(cls.model.process_duration, duration),
                 )
             )
             if doc_result.rowcount != 1:
                 raise LookupError("Document not found which is supposed to be there")
-            kb_result = db.execute(update(Knowledgebase).where(Knowledgebase.id == kb_id).values(token_num=Knowledgebase.token_num + token_num, chunk_num=Knowledgebase.chunk_num + chunk_num))
+            kb_result = db.execute(
+                update(Knowledgebase).where(Knowledgebase.id == kb_id).values(token_num=adjusted(Knowledgebase.token_num, token_num), chunk_num=adjusted(Knowledgebase.chunk_num, chunk_num))
+            )
             if kb_result.rowcount != 1:
                 raise LookupError("Knowledgebase not found which is supposed to be there")
         db.commit()
         return kb_result.rowcount
 
     @classmethod
-    def decrement_chunk_num(cls, db: Session, doc_id: str, kb_id: str, token_num: int, chunk_num: int, duration: float | int) -> int:
+    def decrement_chunk_num(cls, db: Session, doc_id: str, kb_id: str, token_num: int, chunk_num: int, duration: float | int, *, clamp: bool = False) -> int:
         """Subtract scoped document/KB counters and add elapsed processing time."""
-        return cls.increment_chunk_num(db, doc_id, kb_id, -token_num, -chunk_num, duration)
+        return cls.increment_chunk_num(db, doc_id, kb_id, -token_num, -chunk_num, duration, clamp=clamp)
 
     @classmethod
     def delete_document_and_update_kb_counts(cls, db: Session, doc_id: str) -> bool:
