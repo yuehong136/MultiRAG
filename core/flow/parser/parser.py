@@ -323,15 +323,12 @@ class ParserParam(ProcessParamBase):
             html_output_format = html_config.get("output_format", "")
             self.check_valid_value(html_output_format, "HTML output format abnormal.", self.allowed_output_format["html"])
 
-        audio_config = self.setups.get("audio", "")
-        if audio_config:
-            audio_vlm = audio_config.get("vlm") or {}
-            self.check_empty(audio_vlm.get("llm_id"), "Audio VLM")
-
-        video_config = self.setups.get("video", "")
-        if video_config:
-            video_vlm = video_config.get("vlm") or {}
-            self.check_empty(video_vlm.get("llm_id"), "Video VLM")
+        for kind in ("audio", "video"):
+            media = self.setups.get(kind)
+            if media:
+                vlm = media.get("vlm") or {}
+                if not isinstance(vlm, dict) or not isinstance(vlm.get("llm_id", ""), str):
+                    raise ValueError(f"Invalid {kind} model binding")
 
         email_config = self.setups.get("email", "")
         if email_config:
@@ -1287,7 +1284,7 @@ class Parser(ProcessBase):
         self.callback(random.randint(1, 5) / 100.0, "Start to work on an audio.")
 
         conf = self._param.setups["audio"]
-        vlm = conf.get("vlm")
+        model = (conf.get("vlm") or {}).get("llm_id", "")
         self.set_output("output_format", conf["output_format"])
         _, ext = os.path.splitext(name)
         with tempfile.NamedTemporaryFile(suffix=ext) as tmpf:
@@ -1295,7 +1292,11 @@ class Parser(ProcessBase):
             tmpf.flush()
             tmp_path = os.path.abspath(tmpf.name)
             with db_connection() as db:
-                seq2txt_config = get_model_config_by_type_and_name(db, self._canvas.get_tenant_id(), LLMType.SPEECH2TEXT.value, vlm["llm_id"])
+                seq2txt_config = (
+                    get_model_config_by_type_and_name(db, self._canvas.get_tenant_id(), LLMType.SPEECH2TEXT.value, model)
+                    if model
+                    else get_tenant_default_model_by_type(db, self._canvas.get_tenant_id(), LLMType.SPEECH2TEXT.value)
+                )
                 seq2txt_mdl = LLMBundle(db, self._canvas.get_tenant_id(), seq2txt_config)
             txt = seq2txt_mdl.transcription(tmp_path)
 
@@ -1305,10 +1306,14 @@ class Parser(ProcessBase):
         self.callback(random.randint(1, 5) / 100.0, "Start to work on an video.")
 
         conf = self._param.setups["video"]
-        vlm = conf.get("vlm")
+        model = (conf.get("vlm") or {}).get("llm_id", "")
         self.set_output("output_format", conf["output_format"])
         with db_connection() as db:
-            cv_config = get_model_config_by_type_and_name(db, self._canvas.get_tenant_id(), LLMType.IMAGE2TEXT.value, vlm["llm_id"])
+            cv_config = (
+                get_model_config_by_type_and_name(db, self._canvas.get_tenant_id(), LLMType.IMAGE2TEXT.value, model)
+                if model
+                else get_tenant_default_model_by_type(db, self._canvas.get_tenant_id(), LLMType.IMAGE2TEXT.value)
+            )
             cv_mdl = LLMBundle(db, self._canvas.get_tenant_id(), cv_config)
         video_prompt = str(conf.get("prompt", "") or "")
         txt = asyncio.run(cv_mdl.async_chat(system="", history=[], gen_conf={}, video_bytes=blob, filename=name, video_prompt=video_prompt))

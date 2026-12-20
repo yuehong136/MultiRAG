@@ -1,0 +1,161 @@
+"""Chunkers used by the saved ingestion templates."""
+
+import csv
+import re
+from collections.abc import Iterator
+from typing import Any
+
+from bs4 import BeautifulSoup
+
+from core.flow.base import ProcessBase, ProcessParamBase
+from core.flow.chunker.schema import TokenChunkerFromUpstream
+
+_Row = dict[str, Any]
+
+
+def _text(item: _Row) -> str:
+    return str(item.get("text") or item.get("content_with_weight") or item.get("content") or "")
+
+
+def _pairs(text: str, *, tags: bool) -> Iterator[tuple[str, str]]:
+    lines = [line for line in text.splitlines() if line.strip()]
+    delimiter = max(("\t", ","), key=lambda char: sum(line.count(char) == 1 for line in lines))
+    prefix: list[str] = []
+    question = ""
+    for line in lines:
+        parts = line.split("\t") if delimiter == "\t" else next(csv.reader([line]))
+        if len(parts) != 2:
+            if tags or question:
+                prefix.append(line)
+        elif tags:
+            yield "\n".join([*prefix, parts[0]]).strip(), parts[1]
+            prefix.clear()
+        else:
+            if question:
+                yield question, "\n".join(prefix).strip()
+            question, prefix = parts[0].strip(), [parts[1]]
+    if question:
+        yield question, "\n".join(prefix).strip()
+
+
+def _markdown_pairs(text: str) -> Iterator[tuple[str, str]]:
+    path: list[tuple[int, str]] = []
+    answer: list[str] = []
+    fenced = False
+    for line in text.splitlines():
+        if line.strip().startswith("```"):
+            fenced = not fenced
+        heading = None if fenced else re.match(r"^(#{1,6})\s+(.+)", line.strip())
+        if not heading:
+            answer.append(line)
+            continue
+        if path and (content := "\n".join(answer).strip()):
+            yield "\n".join(title for _, title in path), content
+        answer.clear()
+        depth = len(heading[1])
+        while path and path[-1][0] >= depth:
+            path.pop()
+        path.append((depth, heading[2]))
+    if path and (content := "\n".join(answer).strip()):
+        yield "\n".join(title for _, title in path), content
+
+
+def _records(data: TokenChunkerFromUpstream, *, tags: bool) -> Iterator[tuple[str, str]]:
+    if data.output_format == "html":
+        for row in BeautifulSoup(data.html_result or "", "html.parser").find_all("tr"):
+            fields = [s for cell in row.find_all(["td", "th"]) if (s := cell.get_text().strip())]
+            if len(fields) >= 2:
+                yield fields[0], fields[1]
+    elif data.output_format == "markdown" and not tags:
+        yield from _markdown_pairs(data.markdown_result or "")
+    elif data.output_format in ("text", "markdown"):
+        yield from _pairs(data.markdown_result or data.text_result or "", tags=tags)
+    else:
+        for item in data.json_result or data.chunks or []:
+            yield from _pairs(_text(item), tags=tags)
+
+
+class _BuiltinParam(ProcessParamBase):
+    def check(self) -> None:
+        # The file format and parser settings belong to the preceding Parser.
+        return None
+
+
+class OneChunkerParam(_BuiltinParam):
+    pass
+
+
+class PresentationChunkerParam(_BuiltinParam):
+    pass
+
+
+class TableChunkerParam(_BuiltinParam):
+    pass
+
+
+class QAChunkerParam(_BuiltinParam):
+    pass
+
+
+class TagChunkerParam(_BuiltinParam):
+    pass
+
+
+class _Builtin(ProcessBase):
+    async def _invoke(self, **kwargs: Any) -> None:
+        data = TokenChunkerFromUpstream.model_validate(kwargs)
+        self.set_output("output_format", "chunks")
+        self.set_output("chunks", self.split(data))
+
+    def split(self, data: TokenChunkerFromUpstream) -> list[_Row]:
+        raise NotImplementedError
+
+
+class OneChunker(_Builtin):
+    component_name = "OneChunker"
+
+    def split(self, data: TokenChunkerFromUpstream) -> list[_Row]:
+        rows = data.json_result or data.chunks or []
+        flat = data.output_format in {"text", "markdown", "html"}
+        body = getattr(data, f"{data.output_format}_result") or "" if flat else "\n".join(filter(None, map(_text, rows)))
+        image = None if flat else next((row["image"] for row in rows if row.get("image")), None)
+        if not body.strip() and not image:
+            return []
+        kind = "text"
+        if not flat and len(rows) == 1:
+            kind = rows[0].get("doc_type_kwd") or rows[0].get("ck_type") or rows[0].get("type") or "text"
+        return [{"text": body, "ck_type": kind, "doc_type_kwd": kind, **({"image": image} if image else {})}]
+
+
+class PresentationChunker(_Builtin):
+    component_name = "PresentationChunker"
+
+    def split(self, data: TokenChunkerFromUpstream) -> list[_Row]:
+        return data.json_result or data.chunks or []
+
+
+class TableChunker(OneChunker):
+    component_name = "TableChunker"
+
+    def split(self, data: TokenChunkerFromUpstream) -> list[_Row]:
+        if data.output_format in {"text", "markdown", "html"}:
+            return super().split(data)
+        return data.json_result or data.chunks or []
+
+
+class QAChunker(_Builtin):
+    component_name = "QAChunker"
+
+    def split(self, data: TokenChunkerFromUpstream) -> list[_Row]:
+        from core.app.qa import beAdoc
+
+        return [beAdoc({"doc_type_kwd": "text"}, q, a, True, language=getattr(self._canvas, "_language", None)) for q, a in _records(data, tags=False) if q]
+
+
+class TagChunker(_Builtin):
+    component_name = "TagChunker"
+
+    def split(self, data: TokenChunkerFromUpstream) -> list[_Row]:
+        from core.app.tag import beAdoc
+
+        return [beAdoc({"doc_type_kwd": "text"}, q, a, True, language=getattr(self._canvas, "_language", None)) for q, a in _records(data, tags=True) if q]

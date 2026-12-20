@@ -31,8 +31,8 @@ class ExtractorParam(ProcessParamBase, LLMParam):
         self.field_name = ""
         self.knowledge_compilation: dict[str, Any] = {}
 
-    def check(self):
-        super().check()
+    def check(self) -> None:
+        super().check(require_model=False)
         self.check_empty(self.field_name, "Result Destination")
 
 
@@ -117,6 +117,7 @@ class Extractor(ProcessBase, LLM):
                 self.set_output("chunks", chunks)
                 return
 
+            await self._prepare_chat_model()
             prog = 0
             for i, ck in enumerate(chunks):
                 args[chunks_key] = ck["text"]
@@ -128,6 +129,7 @@ class Extractor(ProcessBase, LLM):
                     self.callback(prog, f"{i + 1} / {len(chunks)}")
             self.set_output("chunks", chunks)
         else:
+            await self._prepare_chat_model()
             msg, sys_prompt = self._sys_prompt_and_msg([], args)
             msg.insert(0, {"role": "system", "content": sys_prompt})
             self.set_output("chunks", [{self._param.field_name: await self._generate_async(msg)}])

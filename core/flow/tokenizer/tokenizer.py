@@ -168,6 +168,9 @@ class Tokenizer(ProcessBase):
             chunks = [{"text": content}] if content else []
         else:
             chunks = from_upstream.json_result or []
+        for chunk in chunks:
+            if not chunk.get("text") and chunk.get("content_with_weight"):
+                chunk["text"] = chunk["content_with_weight"]
         parts = sum(["full_text" in self._param.search_method, "embedding" in self._param.search_method])
         if "full_text" in self._param.search_method:
             self.callback(random.randint(1, 5) / 100.0, "Start to tokenize.")
@@ -189,7 +192,7 @@ class Tokenizer(ProcessBase):
                 if str(ck.get("summary") or "").strip():
                     ck["content_ltks"] = rag_tokenizer.tokenize(str(ck["summary"]))
                     ck["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(ck["content_ltks"])
-                elif ck.get("text"):
+                elif ck.get("text") and not (ck.get("content_ltks") and ck.get("content_sm_ltks")):
                     ck["content_ltks"] = rag_tokenizer.tokenize(ck["text"])
                     ck["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(ck["content_ltks"])
                 if i % 100 == 99:

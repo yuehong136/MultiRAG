@@ -41,6 +41,11 @@ def _normalize_chunks(chunks: list[dict]) -> list[dict]:
     return normalized
 
 
+class _DirectExtractor(Extractor):
+    async def _prepare_chat_model(self) -> None:
+        """The caller supplies a live model and manages its lifetime."""
+
+
 def _make_process(
     chunks: list[dict],
     field_name: str,
@@ -60,7 +65,7 @@ def _make_process(
     param.temperatureEnabled = True
     param.maxTokensEnabled = True
 
-    process = Extractor.__new__(Extractor)
+    process = _DirectExtractor.__new__(_DirectExtractor)
     process._param = param
     process._id = "extractor-utils"
     process._canvas = _ExtractorCanvas(chunks)

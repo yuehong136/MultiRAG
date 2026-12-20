@@ -27,7 +27,7 @@ import json_repair
 
 from agent.component.base import ComponentBase, ComponentParamBase
 from api.db.db_models import db_connection
-from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name, resolve_model_type
+from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name, get_tenant_default_model_by_type, resolve_model_type
 from api.db.services.dialog_service import _stream_with_think_delta
 from api.db.services.llm_service import LLMBundle
 from common.asyncio_utils import finish_owned_work
@@ -56,13 +56,14 @@ class LLMParam(ComponentParamBase):
         self.visual_files_var = None
         self.thinking = ""
 
-    def check(self):
+    def check(self, *, require_model: bool = True) -> None:
         self.check_decimal_float(float(self.temperature), "[Agent] Temperature")
         self.check_decimal_float(float(self.presence_penalty), "[Agent] Presence penalty")
         self.check_decimal_float(float(self.frequency_penalty), "[Agent] Frequency penalty")
         self.check_nonnegative_number(int(self.max_tokens), "[Agent] Max tokens")
         self.check_decimal_float(float(self.top_p), "[Agent] Top P")
-        self.check_empty(self.llm_id, "[Agent] LLM")
+        if require_model:
+            self.check_empty(self.llm_id, "[Agent] LLM")
         self.check_empty(self.prompts, "[Agent] User prompt")
 
     def gen_conf(self) -> dict[str, Any]:
@@ -97,6 +98,8 @@ class LLM(ComponentBase):
         self.chat_mdl = None
         self.imgs: list[str] = []
         self._model_selection: tuple[str, str, str, dict[str, Any]] | None = None
+        if self.component_name == "Extractor" and not self._param.llm_id:
+            return
         try:
             self.chat_mdl, self._model_selection = self._load_chat_model()
         except LookupError as e:
@@ -113,16 +116,20 @@ class LLM(ComponentBase):
         with db_connection() as db:
             # Resolve on every invocation, even when reusing a provider, so a
             # disabled or foreign registration cannot keep using a cached key.
-            model_types = resolve_model_type(db, tenant_id, reference)
-            if self.imgs and LLMType.IMAGE2TEXT.value in model_types:
-                model_type = LLMType.IMAGE2TEXT.value
-            elif LLMType.CHAT.value in model_types:
+            if self.component_name == "Extractor" and not reference:
                 model_type = LLMType.CHAT.value
-            elif LLMType.IMAGE2TEXT.value in model_types:
-                model_type = LLMType.IMAGE2TEXT.value
+                config = get_tenant_default_model_by_type(db, tenant_id, model_type)
             else:
-                raise LookupError("A chat or vision model is required")
-            config = get_model_config_by_type_and_name(db, tenant_id, model_type, reference)
+                model_types = resolve_model_type(db, tenant_id, reference)
+                if self.imgs and LLMType.IMAGE2TEXT.value in model_types:
+                    model_type = LLMType.IMAGE2TEXT.value
+                elif LLMType.CHAT.value in model_types:
+                    model_type = LLMType.CHAT.value
+                elif LLMType.IMAGE2TEXT.value in model_types:
+                    model_type = LLMType.IMAGE2TEXT.value
+                else:
+                    raise LookupError("A chat or vision model is required")
+                config = get_model_config_by_type_and_name(db, tenant_id, model_type, reference)
             # Token accounting changes every call. Runtime configuration,
             # including rotated credentials and tool capability, must refresh.
             runtime_config = {key: value for key, value in config.items() if key not in {"used_tokens", "create_time", "create_date", "update_time", "update_date"}}
