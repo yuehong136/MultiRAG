@@ -222,7 +222,7 @@ func TestLoadFieldMapping_EmptyNameDefaultsToInfinityMappingJSON(t *testing.T) {
 
 func TestSelectFieldsAlwaysIncludesOneID(t *testing.T) {
 	for _, fields := range [][]string{{"content_ltks", "content_with_weight"}, {"id", "id", "content_ltks"}} {
-		out := convertSelectFields(fields)
+		out := convertSelectFields(fields, false)
 		if len(out) != 2 || out[0] != "id" || out[1] != "content" {
 			t.Fatal(out)
 		}
