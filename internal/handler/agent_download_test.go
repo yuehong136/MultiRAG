@@ -149,8 +149,9 @@ func TestAgentGeneratedPreviewFromDebug(t *testing.T) {
 	var result struct {
 		Code int
 		Data struct {
-			ID      string `json:"doc_id"`
-			Preview string `json:"preview_url"`
+			ID       string         `json:"doc_id"`
+			Preview  string         `json:"preview_url"`
+			Download map[string]any `json:"download"`
 		}
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Code != 0 {
@@ -161,12 +162,32 @@ func TestAgentGeneratedPreviewFromDebug(t *testing.T) {
 	if err != nil || len(id) != 32 || preview.Path != "/api/v1/agents/attachments/"+id+"/preview" || preview.Query().Get("ext") != "md" || !strings.Contains(string(store.objects["u-1/"+id]), "report") || len(store.objects) != 1 {
 		t.Fatal(w.Body.String(), err)
 	}
+	obj["component_name"] = "Message"
+	obj["params"] = map[string]any{"text": "Ready {generator@download} {generator@name@host}"}
+	params, _ := json.Marshal(map[string]any{"params": map[string]any{"generator@download": map[string]any{"value": result.Data.Download}, "generator@name@host": map[string]any{"value": "complete"}}})
+	c, w = componentCtx(t, "POST", "/api/v1/agents/c1/components/begin/debug", string(params))
+	c.Params = gin.Params{{Key: "agent_id", Value: "c1"}, {Key: "component_id", Value: "begin"}}
+	h.DebugComponent(c)
+	var message struct {
+		Data struct {
+			Content   string
+			Downloads []map[string]any
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &message); err != nil || len(message.Data.Downloads) != 1 || message.Data.Downloads[0]["preview_url"] != result.Data.Preview || !strings.Contains(message.Data.Content, "complete") || strings.Contains(message.Data.Content, "map[") {
+		t.Fatalf("Message lost generated download: %s", w.Body.String())
+	}
+	download, err := url.Parse(message.Data.Downloads[0]["url"].(string))
+	if err != nil || download.Path != "/api/v1/agents/attachments/"+id+"/download" || download.Query().Get("filename") == "" {
+		t.Fatal(download, err)
+	}
 	for _, tc := range []struct {
 		actor, query, mode string
 		download           bool
 		status             int
 	}{
 		{"u-1", preview.RawQuery, "inline", false, 200},
+		{"u-1", download.RawQuery, "attachment", true, 200},
 		{"u-1", "disposition=inline&ext=.pdf", "inline", true, 200},
 		{"u-1", "ext=.pdf&filename=report.pdf", "attachment", true, 200},
 		{"u-1", "ext=svg&mime_type=image/png", "attachment", false, 200},
@@ -186,5 +207,30 @@ func TestAgentGeneratedPreviewFromDebug(t *testing.T) {
 		if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), tc.mode) || (w.Code == 200) != strings.Contains(w.Body.String(), "report") {
 			t.Fatalf("%+v %d %v", tc, w.Code, w.Header())
 		}
+	}
+}
+
+type corruptGeneratedStore struct{ *downloadStore }
+
+func (s corruptGeneratedStore) GetContext(context.Context, string, string, ...string) ([]byte, error) {
+	return []byte("wrong contents"), nil
+}
+
+func TestAgentGeneratedPreviewRejectsCorruptWrite(t *testing.T) {
+	store := corruptGeneratedStore{&downloadStore{objects: map[string][]byte{}}}
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	factory.SetStorage(store)
+	t.Cleanup(func() { factory.SetStorage(previous) })
+	cv := beginCanvas()
+	obj := cv.DSL["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)
+	obj["component_name"] = "DocsGenerator"
+	obj["params"] = map[string]any{"output_format": "markdown", "content": "report"}
+	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+	c, w := componentCtx(t, "POST", "/api/v1/agents/c1/components/begin/debug", `{"params":{}}`)
+	c.Params = gin.Params{{Key: "agent_id", Value: "c1"}, {Key: "component_id", Value: "begin"}}
+	h.DebugComponent(c)
+	if code, _ := errBody(t, w.Body.Bytes()); code != 500 || strings.Contains(w.Body.String(), "preview_url") || len(store.objects) != 0 {
+		t.Fatal(w.Body.String(), len(store.objects))
 	}
 }

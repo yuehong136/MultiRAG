@@ -352,8 +352,19 @@ func SetDownloadFileResponseHeaders(h http.Header, contentType, ext, filename st
 }
 
 func AgentAttachmentPreviewPath(id, ext, mimeType string) string {
-	path := "/api/v1/agents/attachments/" + url.PathEscape(id) + "/preview"
+	return agentAttachmentPath(id, "preview", ext, mimeType, "")
+}
+
+func AgentAttachmentDownloadPath(id, ext, mimeType, filename string) string {
+	return agentAttachmentPath(id, "download", ext, mimeType, filename)
+}
+
+func agentAttachmentPath(id, action, ext, mimeType, filename string) string {
+	path := "/api/v1/agents/attachments/" + url.PathEscape(id) + "/" + action
 	params := url.Values{}
+	if filename != "" {
+		params.Set("filename", filename)
+	}
 	if ext != "" {
 		params.Set("ext", ext)
 	}

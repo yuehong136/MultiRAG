@@ -39,6 +39,7 @@ import (
 
 	"go.uber.org/zap"
 	"multirag/internal/common"
+	"multirag/internal/utility"
 )
 
 const componentNameMessage = "Message"
@@ -155,6 +156,22 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	if text == "" {
 		text = m.text
 	}
+	// Resolve download references separately so descriptor maps and bytes
+	// never become the visible message text.
+	var downloads []DownloadInfo
+	text = runtime.VarRefPattern.ReplaceAllStringFunc(text, func(match string) string {
+		ref := runtime.VarRefPattern.FindStringSubmatch(match)[1]
+		if !strings.HasSuffix(ref, "@download") {
+			return match
+		}
+		value, _ := state.GetVar(ref)
+		items := ExtractDownloads(value)
+		if len(items) == 0 {
+			return match
+		}
+		downloads = append(downloads, items...)
+		return ""
+	})
 	var resolved string
 	if runtime.ContainsJinjaSyntax(text) {
 		resolved, err = runtime.ResolveTemplateJinja(text, state)
@@ -166,22 +183,33 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	}
 
 	format := m.outputFormat(inputs)
-	var downloads []DownloadInfo
 	for _, key := range slices.Sorted(maps.Keys(inputs)) {
 		if key != "state" {
 			downloads = append(downloads, ExtractDownloads(inputs[key])...)
 		}
 	}
-	downloads = validDownloads(downloads)
+	valid := validDownloads(downloads)
+	downloads = valid[:0]
+	seen := make(map[[2]string]bool)
+	for _, item := range valid {
+		key := [2]string{item.DocID, item.URL}
+		if !seen[key] {
+			downloads = append(downloads, item)
+			seen[key] = true
+		}
+	}
 	rendered := renderMessage(RenderRequest{Format: format, Text: resolved, Downloads: downloads})
 	out := map[string]any{"content": rendered}
 	if len(downloads) > 0 {
 		// Keep only descriptor metadata in the checkpoint and SSE payload.
 		metadata := make([]map[string]any, 0, len(downloads))
 		for _, download := range downloads {
-			metadata = append(metadata, map[string]any{
-				"doc_id": download.DocID, "filename": download.Filename, "mime_type": download.MimeType, "url": download.URL,
-			})
+			item := map[string]any{"doc_id": download.DocID, "filename": download.Filename, "mime_type": download.MimeType, "url": download.URL}
+			ext := utility.GetFileExtension(download.Filename)
+			if download.URL == utility.AgentAttachmentDownloadPath(download.DocID, ext, download.MimeType, download.Filename) {
+				item["preview_url"] = utility.AgentAttachmentPreviewPath(download.DocID, ext, download.MimeType)
+			}
+			metadata = append(metadata, item)
 		}
 		out["downloads"] = metadata
 	}

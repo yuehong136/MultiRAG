@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from agent.canvas import Canvas
 from agent.component.iterationitem import IterationItem
+from agent.component.message import Message
 
 
 def test_at_in_output_key_preserved_for_lookup_and_assignment() -> None:
@@ -15,6 +16,13 @@ def test_at_in_output_key_preserved_for_lookup_and_assignment() -> None:
     canvas.set_variable_value(ref, 42)
     assert values == {"name@host": {"part": 42}}
     assert canvas.get_variable_value(ref) == 42
+    assert canvas.get_value_with_variable(f"Value {ref} units") == "Value 42 units"
+    assert canvas.get_value_with_variable(f"Value {{ {ref} }} units") == "Value 42 units"
+    canvas.dsl = {"graph": {"nodes": [{"id": "node", "data": {"name": "Source"}}]}}
+    message = object.__new__(Message)
+    message._canvas = canvas
+    element = message.get_input_elements_from_text(f"Value {ref}")["node@name@host.part"]
+    assert element["name"] == "Source@name@host.part" and element["value"] == 42
     canvas.set_variable_value("node@key@one@two", False)
     assert canvas.get_variable_value("node@key@one@two") is False
 

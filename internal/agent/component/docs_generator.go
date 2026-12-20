@@ -29,13 +29,13 @@
 package component
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"bytes"
-	"errors"
 	"multirag/internal/common"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
@@ -312,7 +312,14 @@ func (d *DocsGenerator) Invoke(ctx context.Context, inputs map[string]any) (map[
 		return nil, fmt.Errorf("DocsGenerator: store attachment: %w", err)
 	}
 	if stored {
-		output["preview_url"] = utility.AgentAttachmentPreviewPath(docID, strings.TrimPrefix(ext, "."), mime)
+		extension := strings.TrimPrefix(ext, ".")
+		preview := utility.AgentAttachmentPreviewPath(docID, extension, mime)
+		output["preview_url"] = preview
+		output["download"] = map[string]any{
+			"doc_id": docID, "filename": safeName, "mime_type": mime, "size": size,
+			"url":         utility.AgentAttachmentDownloadPath(docID, extension, mime, safeName),
+			"preview_url": preview,
+		}
 	}
 	return output, nil
 }
@@ -391,6 +398,7 @@ func (d *DocsGenerator) Outputs() map[string]string {
 		"size":        "Payload size in bytes.",
 		"bytes":       "Raw document bytes.",
 		"preview_url": "Authenticated URL for a stored attachment.",
+		"download":    "Attachment descriptor for a Message node.",
 		"created":     "RFC3339 timestamp of the generation.",
 	}
 }
