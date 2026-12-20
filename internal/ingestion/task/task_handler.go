@@ -25,8 +25,7 @@ import (
 	"multirag/internal/service"
 )
 
-// TaskHandler dispatches document processing tasks by task_type.
-// Mirrors Python task_handler.py:handle().
+// TaskHandler runs a selected document pipeline in the scheduling context.
 type TaskHandler struct {
 	ctx                *TaskContext
 	newDataflowService func(ctx *TaskContext, dataflowID string) (*PipelineExecutor, error)
@@ -47,27 +46,14 @@ func (h *TaskHandler) WithDataflowServiceFactory(factory func(ctx *TaskContext, 
 	return h
 }
 
-// Handle routes the task by type and executes the appropriate handler.
+// Handle runs the configured ingestion pipeline.
 func (h *TaskHandler) Handle() error {
 	if h.ctx == nil {
 		return fmt.Errorf("task handler: nil context")
 	}
-	taskType := h.ctx.TaskType
-	if taskType == "" {
-		// Determine task type - use PipelineID presence as indicator for dataflow
-		taskType = "dataflow" // Default to dataflow for now
-		if h.ctx.PipelineID == "" {
-			taskType = "standard"
-		}
+	if strings.TrimSpace(h.ctx.PipelineID) == "" {
+		return fmt.Errorf("task handler: missing ingestion pipeline")
 	}
-
-	if taskType == "dataflow" || strings.HasPrefix(taskType, "dataflow_") {
-		return h.handleDataflow()
-	}
-	return fmt.Errorf("unsupported ingestion task type %q", taskType)
-}
-
-func (h *TaskHandler) handleDataflow() error {
 	svc, err := h.newDataflowService(h.ctx, strings.TrimSpace(h.ctx.PipelineID))
 	if err != nil {
 		return err
@@ -76,7 +62,7 @@ func (h *TaskHandler) handleDataflow() error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return svc.Run(ctx)
+	return svc.Execute(ctx)
 }
 
 // BindEmbeddingModel creates an embedding model for the task's tenant.

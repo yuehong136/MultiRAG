@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
@@ -1063,4 +1064,55 @@ func TestDocumentDeleteLiveMinioStorage(t *testing.T) {
 	f.objects.bytes = map[string]string{}
 	f.assertDeleted()
 	f.journal.Event("minio-business-readback", map[string]any{"bucket": f.kb, "keys_absent": keys, "reader_independent": true, "index_boundary": "controlled"})
+}
+
+func TestDocumentDeleteLiveIngestionTasks(t *testing.T) {
+	f := documentDeleteLiveFixture(t)
+	f.journal.Event("reserve-schema", map[string]any{"tables": []string{"ingestion_task"}})
+	if err := f.db.AutoMigrate(&entity.IngestionTask{}); err != nil {
+		t.Fatal(err)
+	}
+	active, other := f.prefix+"act", f.prefix+"other"
+	f.journal.Event("reserve-ingestions", map[string]any{"ids": []string{active, other}})
+	t.Cleanup(func() {
+		if err := f.db.Where("id IN ?", []string{active, other}).Delete(&entity.IngestionTask{}).Error; err != nil {
+			t.Error(err)
+		}
+	})
+	for _, job := range []*entity.IngestionTask{
+		{ID: active, UserID: f.owner, DocumentID: f.a, DatasetID: f.kb, Status: common.IngestionTaskRunning},
+		{ID: other, UserID: f.owner, DocumentID: f.b, DatasetID: f.kb, Status: common.IngestionTaskCompleted},
+	} {
+		if err := f.db.Create(job).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func() (int, error) {
+		return f.service.DeleteDocuments(t.Context(), f.kb, f.owner, []string{f.a}, false)
+	}
+	if n, err := remove(); n != 0 || err == nil {
+		t.Fatalf("deleted active ingestion: %d %v", n, err)
+	}
+	if err := f.db.Model(&entity.IngestionTask{}).Where("id=?", active).Update("status", common.IngestionTaskCompleted).Error; err != nil {
+		t.Fatal(err)
+	}
+	if n, err := remove(); n != 1 || err != nil {
+		t.Fatalf("retry after completion: %d %v", n, err)
+	}
+	var remaining []string
+	rows, err := f.read.Query("SELECT id FROM ingestion_task WHERE id IN ($1,$2)", active, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		remaining = append(remaining, id)
+	}
+	if err := rows.Err(); err != nil || !reflect.DeepEqual(remaining, []string{other}) {
+		t.Fatal(remaining, err)
+	}
 }

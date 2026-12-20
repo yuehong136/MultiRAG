@@ -1084,14 +1084,28 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		config := req.ParserConfig
 		reset := false
 		switch {
-		case present["pipeline_id"] && req.PipelineID != nil && *req.PipelineID != "":
-			updates["pipeline_id"] = *req.PipelineID
+		case present["pipeline_id"] && req.PipelineID != nil && strings.TrimSpace(*req.PipelineID) != "":
+			updates["pipeline_id"] = strings.TrimSpace(*req.PipelineID)
 			reset = true
 		case present["parser_id"] && req.ParserID != nil && strings.TrimSpace(*req.ParserID) != "":
 			updates["parser_id"] = strings.TrimSpace(*req.ParserID)
+			updates["pipeline_id"] = ""
 			reset = true
 		case present["chunk_method"] && req.ChunkMethod != nil:
 			reset, config = s.updateChunkMethod(doc, req, present, updates)
+			reset = reset || ResolveIngestionPipelineID(doc, &kb) != ""
+			updates["pipeline_id"] = ""
+		case present["pipeline_id"]:
+			var next *string
+			if req.PipelineID != nil {
+				empty := ""
+				next = &empty
+			}
+			before := ResolveIngestionPipelineID(doc, &kb)
+			selected := *doc
+			selected.PipelineID = next
+			reset = before != ResolveIngestionPipelineID(&selected, &kb)
+			updates["pipeline_id"] = next
 		}
 		if len(config) > 0 {
 			updates["parser_config"] = s.updateDocumentParserConfig(doc, config)
