@@ -1550,7 +1550,7 @@ def test_after298_fixed_web_regions_and_ocr(http: tuple[Any, ...], monkeypatch: 
     from contextlib import ExitStack
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    import httpx
+    import httpx2
 
     from tests.support.model_discovery_web import run_web_discovery
 
@@ -1678,17 +1678,18 @@ def test_after298_fixed_web_regions_and_ocr(http: tuple[Any, ...], monkeypatch: 
 
         cleanup.callback(stop)
         origin = f"http://{address[0]}:{address[1]}"
-        original_send = httpx.AsyncClient.send
+        original_send = httpx2.AsyncClient.send
 
-        async def redirect(client: httpx.AsyncClient, request: httpx.Request, *args: Any, **kwargs: Any) -> httpx.Response:
+        async def redirect(client: httpx2.AsyncClient, request: httpx2.Request, *args: Any, **kwargs: Any) -> httpx2.Response:
             if request.url.host in {"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"}:
                 expected_host = "dashscope-intl.aliyuncs.com" if case in {"intl", "mixed"} else "dashscope.aliyuncs.com"
                 assert request.url.host == expected_host
+                assert request.url.path == "/compatible-mode/v1/chat/completions"
                 journal.event("controlled-official-request", host=request.url.host, path=request.url.path)
                 request.url = request.url.copy_with(scheme="http", host=address[0], port=address[1])
             return await original_send(client, request, *args, **kwargs)
 
-        monkeypatch.setattr(httpx.AsyncClient, "send", redirect)
+        monkeypatch.setattr(httpx2.AsyncClient, "send", redirect)
         key = json.dumps({"api_key": {"mineru_apiserver": origin, "mineru_delete_output": 1}}) if case == "mineru" else "fixture-after298"
         base = origin + "/custom/v1" if case == "explicit" else ""
         region = "intl" if case in {"intl", "explicit", "mixed"} else "cn" if case == "cn" else ""
