@@ -64,7 +64,7 @@ func NewComponentsHandler(svc *service.ComponentsService) *ComponentsHandler {
 // envelope (gin.H{code, message, data}) with HTTP 400. Service
 // failures bubble up as HTTP 500 with the same envelope shape.
 func (h *ComponentsHandler) Get(c *gin.Context) {
-	raw := c.Query("category")
+	raw := strings.Join(c.QueryArray("category"), ",")
 	cats, err := parseCategories(raw)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{

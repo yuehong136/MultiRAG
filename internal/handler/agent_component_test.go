@@ -29,6 +29,7 @@ import (
 	_ "multirag/internal/agent/component" // registers the production factory
 	"multirag/internal/agent/dsl"
 	"multirag/internal/entity"
+	_ "multirag/internal/ingestion/component"
 )
 
 // componentCtx builds a Gin context for one of the
@@ -336,5 +337,18 @@ func TestDebugComponentCallerAndVariables(t *testing.T) {
 		if got, err := state.GetVar(ref); err != nil || got != want {
 			t.Fatalf("%s = %v, %v", ref, got, err)
 		}
+	}
+}
+
+func TestDebugComponentRejectsIngestionNode(t *testing.T) {
+	cv := beginCanvas()
+	cv.DSL = map[string]any{"components": map[string]any{"p": map[string]any{"obj": map[string]any{"component_name": "Parser", "params": map[string]any{}}}}}
+	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+	c, w := componentCtx(t, "POST", "/api/v1/agents/c1/components/p/debug", `{"params":{}}`)
+	c.Params = gin.Params{{Key: "agent_id", Value: "c1"}, {Key: "component_id", Value: "p"}}
+	h.DebugComponent(c)
+	code, msg := errBody(t, w.Body.Bytes())
+	if code != 101 || !strings.Contains(msg, "ingestion pipeline") {
+		t.Fatalf("unexpected response: %d %s", code, msg)
 	}
 }

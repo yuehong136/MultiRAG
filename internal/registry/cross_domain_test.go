@@ -32,7 +32,6 @@ package registry
 import (
 	"testing"
 
-	"multirag/internal/agent/component"
 	_ "multirag/internal/agent/component" // blank import: registers agent factories
 	"multirag/internal/agent/runtime"
 	_ "multirag/internal/ingestion/component"         // blank import: registers ingestion factories
@@ -68,7 +67,4 @@ func TestRegistry_CrossDomain(t *testing.T) {
 		t.Errorf("expected agent Begin registered; Names=%v", agentNames)
 	}
 
-	// Use a couple of component symbols so the imports are
-	// non-vacuous; the compiler enforces referenceability.
-	_ = component.NewBeginComponent
 }

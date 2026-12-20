@@ -155,6 +155,12 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		mapDSLError(c, componentID, err)
 		return
 	}
+	// Debug invokes nodes directly, bypassing canvas.realComponentBody.
+	// Ingestion nodes require the document scope bound by the task runner.
+	if _, category, _, ok := runtime.DefaultRegistry.Lookup(name); ok && category == runtime.CategoryIngestion {
+		jsonError(c, common.CodeArgumentError, "Component requires an ingestion pipeline.")
+		return
+	}
 	dslParams, err := dsl.ExtractComponentParams(cv.DSL, componentID)
 	if err != nil {
 		mapDSLError(c, componentID, err)

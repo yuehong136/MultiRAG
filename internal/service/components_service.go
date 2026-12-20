@@ -67,7 +67,7 @@ func NewComponentsService() *ComponentsService {
 // rendering.
 func (s *ComponentsService) List(categories ...runtime.Category) ([]ComponentDescriptor, error) {
 	seen := make(map[string]struct{})
-	var out []ComponentDescriptor
+	out := make([]ComponentDescriptor, 0)
 	add := func(n string, cat runtime.Category, meta runtime.Metadata) {
 		key := string(cat) + "\x00" + n
 		if _, dup := seen[key]; dup {

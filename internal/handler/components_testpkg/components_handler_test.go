@@ -28,13 +28,7 @@
 // the registry is the source of truth, so any future registration
 // change just moves the expected values with it.
 //
-// This file lives in its own subpackage (components_testpkg) so
-// its test binary does not co-compile with the rest of the
-// internal/handler tests, whose build is currently broken on the
-// agent-go-port branch (pre-existing
-// `interface{}` vs `string` mismatch in chat_test.go /
-// searchbot_test.go). When the upstream build is fixed this
-// package can be folded back into the main handler test binary.
+// Use a separate registry test binary to control which init hooks register nodes.
 package handler_test
 
 import (
@@ -326,5 +320,23 @@ func assertNameSet(t *testing.T, label string, got []service.ComponentDescriptor
 		if gotNames[i] != wantSorted[i] {
 			t.Errorf("%s: name[%d] = %q, want %q (full got=%v want=%v)", label, i, gotNames[i], wantSorted[i], gotNames, wantSorted)
 		}
+	}
+}
+
+func TestComponentsHandlerRepeatedCategories(t *testing.T) {
+	eng := newComponentsTestRig(t)
+	w := doRequest(t, eng, "/api/v1/components?category=agent&category=INGESTION,shared")
+	code, _, data := decodeEnvelope(t, w.Body.Bytes())
+	if code != 0 || len(data) != len(runtime.DefaultRegistry.Names()) {
+		t.Fatalf("not all categories were returned: %s", w.Body.String())
+	}
+	w = doRequest(t, eng, "/api/v1/components?category=shared")
+	code, _, data = decodeEnvelope(t, w.Body.Bytes())
+	if code != 0 || data == nil {
+		t.Fatalf("expected a JSON array: %s", w.Body.String())
+	}
+	w = doRequest(t, eng, "/api/v1/components?category=shared&category=unknown")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid second category: %s", w.Body.String())
 	}
 }
