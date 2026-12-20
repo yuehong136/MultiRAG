@@ -99,14 +99,18 @@ class ChatTokens(int):
 
     prompt: int
     completion: int
+    calls: int
 
     def __new__(cls, total: int, prompt: int = 0, completion: int = 0) -> "ChatTokens":
         result = super().__new__(cls, total)
+        result.calls = int(total > 0)
         result.prompt, result.completion = (prompt, completion) if prompt + completion == total else (0, 0)
         return result
 
     def plus(self, other: int) -> "ChatTokens":
-        return ChatTokens(self + other, self.prompt + getattr(other, "prompt", 0), self.completion + getattr(other, "completion", 0))
+        result = ChatTokens(self + other, self.prompt + getattr(other, "prompt", 0), self.completion + getattr(other, "completion", 0))
+        result.calls = self.calls + (other.calls if isinstance(other, ChatTokens) else int(other > 0))
+        return result
 
 
 def chat_tokens_from_response(response: Any) -> ChatTokens:
@@ -137,13 +141,13 @@ class AgentRunUsage:
     _counts: dict[str, int] = field(default_factory=lambda: {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0})
     _lock: Lock = field(default_factory=Lock)
 
-    def record(self, prompt: int, completion: int, total: int) -> None:
+    def record(self, prompt: int, completion: int, total: int, *, calls: int = 1) -> None:
         # Parallel tools can run in different threads sharing the same copied context.
         with self._lock:
             self._counts["prompt_tokens"] += prompt
             self._counts["completion_tokens"] += completion
             self._counts["total_tokens"] += total
-            self._counts["calls"] += 1
+            self._counts["calls"] += calls
 
     def snapshot(self) -> dict[str, int]:
         with self._lock:

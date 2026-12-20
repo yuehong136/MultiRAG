@@ -16,7 +16,7 @@ from agent.component.llm import LLM
 from agent.component.message import Message
 from api.db.services import llm_service
 from api.db.services.llm_service import LLMBundle
-from common.token_utils import ChatTokens, agent_run_usage, chat_tokens_from_response
+from common.token_utils import AgentRunUsage, ChatTokens, agent_run_usage, chat_tokens_from_response
 from core.llm import chat
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.agent_update_release import message_dsl
@@ -91,6 +91,14 @@ async def test_driver_totals_count_one_snapshot_per_round(monkeypatch: pytest.Mo
         assert "answer" in answer
     assert len(requests) == (2 if tools else 1)
     assert isinstance(tokens, ChatTokens)
+    usage = AgentRunUsage("owner", "session", "user")
+    marker = agent_run_usage.set(usage)
+    try:
+        LLMBundle._report_chat_usage(tokens)
+        LLMBundle._report_chat_usage(ChatTokens(0))
+    finally:
+        agent_run_usage.reset(marker)
+    assert usage.snapshot()["calls"] == len(requests)
     assert (tokens.prompt, tokens.completion, int(tokens)) == ((10, 6, 16) if tools else (5, 3, 8))
 
 
