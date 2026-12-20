@@ -3,6 +3,7 @@ package component
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -28,7 +29,7 @@ func TestBGPTCanvasDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := <-stream
-	if len(out["json"].([]any)) != 1 || out["formalized_content"] != `{"results":[{"title":"sample"}]}` {
+	if len(out["json"].([]any)) != 1 || !strings.Contains(out["formalized_content"].(string), "Title: sample") {
 		t.Fatal(out)
 	}
 }

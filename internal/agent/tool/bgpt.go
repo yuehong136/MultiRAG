@@ -182,13 +182,13 @@ func (b *BGPTTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.
 			URL:                strVal(r["url"]),
 			Abstract:           strVal(r["abstract"]),
 			Methods:            firstStr(r, "methods_and_experimental_techniques", "methods"),
-			SampleSize:         firstStr(r, "sample_size_and_population_characteristics", "sample_size_and_population"),
+			SampleSize:         firstStr(r, "sample_size_and_population_characteristics", "sample_size_and_population", "sample_size"),
 			Results:            firstStr(r, "results_and_conclusions", "results"),
 			Limitations:        firstStr(r, "paper_limitations_and_biases", "limitations"),
 			ConflictOfInterest: firstStr(r, "conflict_of_interest_statements", "conflict_of_interest"),
 			DataAvailability:   firstStr(r, "data_availability_statements", "data_availability"),
-			BlindSpots:         strVal(r["study_blindspots"]),
-			Falsify:            strVal(r["how_to_falsify"]),
+			BlindSpots:         firstStr(r, "study_blindspots", "blind_spots"),
+			Falsify:            firstStr(r, "how_to_falsify", "falsify"),
 		})
 	}
 
