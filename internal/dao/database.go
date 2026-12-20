@@ -177,6 +177,9 @@ func InitDB() error {
 		return fmt.Errorf("failed to run manual migrations: %w", err)
 	}
 
+	if err := SeedCanvasTemplates(DB); err != nil {
+		return fmt.Errorf("seed canvas templates: %w", err)
+	}
 	common.Info("Database connected and migrated successfully")
 
 	_, err := loadModelProviderManager()

@@ -4,18 +4,18 @@ import logging
 import os
 import time
 import uuid
+from typing import Any
 
-from fastapi import HTTPException
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from api.db import UserTenantRole
-from api.db.db_models import LLM, GuardDimension, LLMFactories, db_connection
+from api.db.db_models import LLM, CanvasTemplate, GuardDimension, LLMFactories, db_connection
 from api.db.joint_services.memory_message_service import fix_missing_tokenized_memory, init_memory_size_cache, init_message_id_sequence
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name
 from api.db.schema_bootstrap import bootstrap_database_schema
 from api.db.services import UserService
-from api.db.services.canvas_service import CanvasTemplateService
 from api.db.services.document_service import DocumentService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.llm_service import LLMBundle
@@ -118,57 +118,43 @@ def update_document_number_in_init(db: Session) -> None:
         KnowledgebaseService.update_document_number_in_init(db, kb_id=kb_id, doc_num=doc_count.get(kb_id, 0))
 
 
-def add_graph_templates(db: Session):
-    dir = os.path.join(get_project_base_directory(), "agent", "templates")
-    CanvasTemplateService.filter_delete(db, [1 == 1])
-    if not os.path.exists(dir):
+def _read_graph_templates(directory: str) -> list[dict[str, Any]]:
+    """Validate the whole catalogue before writing any of its IDs."""
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for filename in sorted(os.listdir(directory)):
+        if not filename.endswith(".json"):
+            continue
+        with open(os.path.join(directory, filename), encoding="utf-8") as source:
+            row = normalize_canvas_template_categories(json.load(source))
+        key = row.get("id")
+        if type(key) not in (int, str) or not str(key).strip() or len(str(key)) > 32 or str(key) in seen:
+            raise ValueError(f"Invalid or duplicate template ID in {filename}")
+        if not isinstance(row.get("dsl"), dict) or not isinstance(row.get("title"), dict):
+            raise ValueError(f"Invalid canvas template in {filename}")
+        seen.add(str(key))
+        row["id"] = str(key)
+        row.setdefault("avatar", None)
+        row.setdefault("description", None)
+        row["canvas_category"] = row.get("canvas_category") or "agent_canvas"
+        rows.append(row)
+    return rows
+
+
+def add_graph_templates(db: Session) -> None:
+    directory = os.path.join(get_project_base_directory(), "agent", "templates")
+    if not os.path.isdir(directory):
         logging.warning("Missing agent templates!")
         return
+    rows = _read_graph_templates(directory)
+    if not rows:
+        return
 
-    for fnm in sorted(os.listdir(dir)):
-        if not fnm.endswith(".json"):
-            logging.debug("Skipping non-json template file in %s: %s", dir, fnm)
-            continue
-        template_path = os.path.join(dir, fnm)
-        try:
-            with open(template_path, encoding="utf-8") as f:
-                cnvs = normalize_canvas_template_categories(json.load(f))
-            logging.info("Loaded and normalized template file: %s", template_path)
-
-            # 将 ID 转换为字符串以确保一致性
-            cnvs["id"] = str(cnvs["id"])
-
-            # 在插入前检查记录是否已存在
-            existing_template = None
-            try:
-                existing_template = CanvasTemplateService.get_by_id(db, cnvs["id"])
-            except HTTPException as e:
-                if e.status_code == 404:
-                    # 记录不存在，继续执行插入逻辑
-                    logging.debug("Template %s not found, will insert.", cnvs["id"])
-                else:
-                    raise  # 其他异常重新抛出
-            if existing_template:
-                # 如果记录存在，则更新
-                try:
-                    CanvasTemplateService.update_by_id(db, cnvs["id"], cnvs)
-                except Exception as e:
-                    # print(f"Error updating template {cnvs['id']}: {e}")
-                    logging.exception(f"Error updating template {cnvs['id']}: {e}")
-                    db.rollback()  # 回滚事务
-            else:
-                # 如果记录不存在，则插入
-                try:
-                    CanvasTemplateService.save(db, **cnvs)
-                except Exception as e:
-                    # print(f"Error saving template {cnvs['id']}: {e}")
-                    logging.exception(f"Error saving template {cnvs['id']}: {e}")
-                    db.rollback()  # 回滚事务
-
-        except Exception as e:
-            logging.exception(f"Add agent templates error for {template_path}: {e}")
-
-            db.rollback()  # 回滚事务
+    # One atomic upsert preserves creation times and any locally installed templates.
+    statement = insert(CanvasTemplate).values(rows)
+    fields = ("avatar", "title", "description", "canvas_type", "canvas_types", "canvas_category", "dsl", "update_time", "update_date")
+    db.execute(statement.on_conflict_do_update(index_elements=[CanvasTemplate.id], set_={field: statement.excluded[field] for field in fields}))
+    db.commit()
 
 
 def init_guard_system_wrapper(db: Session, tenant_id: str, user_id: str):

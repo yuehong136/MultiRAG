@@ -54,15 +54,11 @@ def test_template_graph_and_runtime_share_selectors_and_require_local_binding() 
         Canvas(json.dumps(dsl), tenant_id="template-owner")
 
 
-def test_active_template_loader_reads_the_same_graph(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+def test_active_template_loader_reads_the_same_graph(monkeypatch: pytest.MonkeyPatch) -> None:
     from api.db import init_data
 
-    loaded: list[dict[str, Any]] = []
     monkeypatch.setattr(init_data.os, "listdir", lambda path: [TEMPLATE.name])
-    monkeypatch.setattr(init_data.CanvasTemplateService, "filter_delete", lambda *args: None)
-    monkeypatch.setattr(init_data.CanvasTemplateService, "get_by_id", lambda *args: None)
-    monkeypatch.setattr(init_data.CanvasTemplateService, "save", lambda session, **row: loaded.append(row))
-    init_data.add_graph_templates(db)
+    loaded = init_data._read_graph_templates(str(TEMPLATE.parent))
     assert len(loaded) == 1 and loaded[0]["dsl"] == template_dsl()
 
 

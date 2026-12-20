@@ -62,6 +62,18 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 	if err := dao.InitDB(); err != nil {
 		t.Fatal(err)
 	}
+	templates, err := dao.NewCanvasTemplateDAO().GetAll(t.Context())
+	if err != nil || len(templates) == 0 {
+		t.Fatal("empty seeded template catalogue", err)
+	}
+	for _, row := range templates {
+		if len(row.Title) == 0 || len(row.DSL) == 0 || (row.CanvasType != nil && (len(row.CanvasTypes) == 0 || *row.CanvasType != row.CanvasTypes[0])) {
+			t.Fatal("incomplete template", row.ID)
+		}
+	}
+	if err := dao.SeedCanvasTemplates(dao.DB); err != nil {
+		t.Fatal(err)
+	}
 	pool, _ := dao.DB.DB()
 	defer pool.Close()
 	dsn, err := dao.PostgresDSN(cfg.Database)
@@ -117,7 +129,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			t.Error("invented ASR token budget")
 		}
 		switch r.FormValue("model") {
-		case "whisper-large-v3", "whisper-large-v3-turbo", "explicit-zero-asr":
+		case "whisper-large-v3", "whisper-large-v3-turbo", "explicit-zero-asr@a@q8_0":
 		default:
 			t.Error("wrong ASR model")
 		}
@@ -186,6 +198,14 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if err != nil || code != 0 {
 				t.Fatal("legitimate zero catalog registration rejected", code, err)
 			}
+			var parsers string
+			if err := read.QueryRow("SELECT parser_ids FROM t_ai_tenants WHERE id=$1", user.ID).Scan(&parsers); err != nil || !strings.Contains(","+parsers+",", ",resume:Resume,") {
+				t.Fatal("resume parser not registered", parsers, err)
+			}
+			var count int
+			if err := read.QueryRow("SELECT count(*) FROM t_ai_canvas_templates").Scan(&count); err != nil || count != len(templates) {
+				t.Fatal("template reseeding changed catalogue size", err)
+			}
 			var ref string
 			var overrides int
 			if err := read.QueryRow("SELECT asr_id FROM t_ai_tenants WHERE id=$1", user.ID).Scan(&ref); err != nil || ref != name+"@default-asr@Groq" {
@@ -226,8 +246,8 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				t.Fatal("catalog re-enable failed", err)
 			}
 			if index == 0 {
-				journal.Event("reserve-explicit-zero-model", map[string]any{"tenant": user.ID, "provider": "Groq", "instance": "default-asr", "model": "explicit-zero-asr", "maxTokens": 0})
-				request := &ModelRequest{ProviderName: "Groq", InstanceName: "default-asr", ModelName: "explicit-zero-asr", ModelTypes: []string{"asr"}, MaxTokens: 0}
+				journal.Event("reserve-explicit-zero-model", map[string]any{"tenant": user.ID, "provider": "Groq", "instance": "default-asr", "model": "explicit-zero-asr@a@q8_0", "maxTokens": 0})
+				request := &ModelRequest{ProviderName: "Groq", InstanceName: "default-asr", ModelName: "explicit-zero-asr@a@q8_0", ModelTypes: []string{"asr"}, MaxTokens: 0}
 				if code, err := resolver.AddCustomModel(request, user.ID); err != nil || code != 0 {
 					t.Fatal("explicit zero custom model rejected", code, err)
 				}

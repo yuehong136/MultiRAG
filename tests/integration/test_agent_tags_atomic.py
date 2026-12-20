@@ -1,8 +1,10 @@
 """Real PostgreSQL checks for owner-scoped atomic tag updates and timestamps."""
 
+import json
 import os
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -240,3 +242,35 @@ def test_template_catalog_preserves_locale_dsl_and_stable_order(catalog_engine: 
             with Session(catalog_engine) as reader:
                 assert CanvasTemplateService.list_templates(reader) == []
             journal.event("sql-cleanup-readback", database=catalog_engine.url.database, table=CanvasTemplate.__tablename__, ids=list(TEMPLATE_IDS), absent=True)
+
+
+def test_template_seed_is_atomic_and_preserves_local_rows(pg_scratch_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db import init_data
+
+    engine = pg_scratch_engine
+    Base.metadata.create_all(engine, tables=[CanvasTemplate.__table__])
+    monkeypatch.setattr(init_data, "get_project_base_directory", lambda: str(tmp_path))
+    folder = tmp_path / "agent" / "templates"
+    with Session(engine) as writer:
+        writer.add(CanvasTemplate(id="local", dsl={"custom": True}))
+        writer.commit()
+        init_data.add_graph_templates(writer)
+        folder.mkdir(parents=True)
+        row = {"id": 42, "title": {"en": "Test"}, "dsl": {"version": 1}, "canvas_type": " One ", "canvas_types": ["One", "Two"]}
+        template = folder / "one.json"
+        template.write_text(json.dumps(row))
+        init_data.add_graph_templates(writer)
+        row["dsl"] = {"version": 2}
+        template.write_text(json.dumps(row))
+        broken = folder / "two.json"
+        broken.write_text("{")
+        with pytest.raises(ValueError):
+            init_data.add_graph_templates(writer)
+        with Session(engine) as reader:
+            assert reader.get(CanvasTemplate, "42").dsl == {"version": 1}
+        broken.unlink()
+        init_data.add_graph_templates(writer)
+    with Session(engine) as reader:
+        assert reader.get(CanvasTemplate, "local").dsl == {"custom": True}
+        stored = reader.get(CanvasTemplate, "42")
+        assert stored.dsl == {"version": 2} and stored.canvas_types == ["One", "Two"] and stored.canvas_type == "One"
