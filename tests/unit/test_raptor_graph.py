@@ -34,3 +34,10 @@ def test_malformed_layers_and_leaves_never_form_summary_nodes() -> None:
     rows = [{"content_with_weight": "source", "raptor_layer_int": layer} for layer in (None, "", "bad", [], -2, 0, float("inf"))]
     rows += [{"content_with_weight": content, "raptor_layer_int": 1} for content in (None, "  ", 123)]
     assert build_raptor_graph(rows) == {"entities": [], "relations": []}
+
+
+def test_infinity_graph_reads_native_content_and_json_extra() -> None:
+    graph = build_raptor_graph([{"content": "中文摘要", "raptor_layer_int": 1, "extra": '{"source_chunk_ids":["leaf"]}'}])
+    (node,) = graph["entities"]
+    assert node["description"] == "中文摘要"
+    assert node["source_chunk_ids"] == ["leaf"]
