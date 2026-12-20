@@ -3,10 +3,11 @@ import json
 import logging
 import os
 import time
+from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import delete, literal, select
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session
 
 from api.db import UserTenantRole
@@ -141,6 +142,25 @@ def _read_graph_templates(directory: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _retired_templates(directory: str) -> list[dict[str, Any]]:
+    """Only retire historical built-ins with their original identity."""
+    path = Path(directory).parent / "retired_templates.json"
+    if not path.is_file():
+        return []
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(entries, list):
+        raise ValueError("Invalid retired template list")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid retired template")
+        key, title, category = entry.get("id"), entry.get("title"), entry.get("canvas_category")
+        if not isinstance(key, str) or not 0 < len(key) <= 32 or not isinstance(category, str) or not category:
+            raise ValueError("Invalid retired template identity")
+        if not isinstance(title, str | dict) or not title:
+            raise ValueError("Invalid retired template title")
+    return entries
+
+
 def add_graph_templates(db: Session) -> None:
     directory = os.path.join(get_project_base_directory(), "agent", "templates")
     if not os.path.isdir(directory):
@@ -150,10 +170,21 @@ def add_graph_templates(db: Session) -> None:
     if not rows:
         return
 
-    # One atomic upsert preserves creation times and any locally installed templates.
+    # Never infer ownership of a local installation from missing files.
+    retired = _retired_templates(directory)
+    current = {row["id"] for row in rows}
     statement = insert(CanvasTemplate).values(rows)
     fields = ("avatar", "title", "description", "canvas_type", "canvas_types", "canvas_category", "dsl", "update_time", "update_date")
     db.execute(statement.on_conflict_do_update(index_elements=[CanvasTemplate.id], set_={field: statement.excluded[field] for field in fields}))
+    for entry in retired:
+        if entry["id"] not in current:
+            db.execute(
+                delete(CanvasTemplate).where(
+                    CanvasTemplate.id == entry["id"],
+                    CanvasTemplate.canvas_category == entry["canvas_category"],
+                    CanvasTemplate.title == literal(entry["title"], type_=JSONB),
+                )
+            )
     db.commit()
 
 
