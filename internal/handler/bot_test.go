@@ -834,7 +834,7 @@ func TestAgentbotCompletionInterruptedAndWaiting(t *testing.T) {
 	for _, event := range []string{"message", "waiting_for_user"} {
 		stub := &stubBotService{agentbotCompleteFn: func(ctx context.Context, tenantID, agentID string, req service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error) {
 			ch := make(chan service.AgentRunEvent, 1)
-			ch <- service.AgentRunEvent{Event: event, SessionID: "s1", Data: map[string]any{"content": "partial", "input_spec": map[string]any{"component_id": "form", "tips": "continue", "private": "hidden"}}}
+			ch <- service.AgentRunEvent{Event: event, SessionID: "s1", Data: map[string]any{"content": "partial", "input_spec": map[string]any{"component_id": "form", "tips": "continue", "inputs": map[string]any{"name": map[string]any{"type": "text"}}, "private": "hidden"}}}
 			close(ch)
 			return ch, common.CodeSuccess, nil
 		}}
@@ -845,8 +845,21 @@ func TestAgentbotCompletionInterruptedAndWaiting(t *testing.T) {
 			if event == "message" && (strings.Contains(body, "[DONE]") || !strings.Contains(body, "failed") && !strings.Contains(body, "internal error")) {
 				t.Errorf("unexpected success %s", body)
 			}
-			if event == "waiting_for_user" && (!strings.Contains(body, "waiting_for_user") || !strings.Contains(body, "continue") || strings.Contains(body, "hidden") || !strings.Contains(body, "s1")) {
-				t.Errorf("unexpected form %s", body)
+			if event == "waiting_for_user" {
+				if !strings.Contains(body, "continue") || strings.Contains(body, "hidden") || !strings.Contains(body, "s1") {
+					t.Errorf("unexpected form %s", body)
+				}
+				if strings.Contains(request, `"stream":false`) {
+					if !strings.Contains(body, `"waiting_for_user"`) {
+						t.Fatal("missing non-stream form", body)
+					}
+				} else {
+					frames := parseBotSSEFrames(t, response.Body.Bytes())
+					var form service.AgentRunEvent
+					if len(frames) != 2 || frames[1] != "[DONE]" || json.Unmarshal([]byte(frames[0]), &form) != nil || form.Event != "user_inputs" || form.Data["tips"] != "continue" || form.Data["inputs"] == nil || form.Data["component_id"] != "form" || len(form.Data) != 3 {
+						t.Fatalf("invalid public form: %q", frames)
+					}
+				}
 			}
 		}
 	}

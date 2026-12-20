@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -186,6 +187,22 @@ func (h *AgentHandler) RunAgent(c *gin.Context) {
 	writeAgentEventStream(c, events, "")
 }
 
+// The Web input form reads tips and inputs directly from event.data. Only
+// an authenticated runner may also receive the native interruption details.
+func agentInputEventData(ev service.AgentRunEvent) map[string]any {
+	spec, ok := ev.Data["input_spec"].(map[string]any)
+	if !ok {
+		spec = ev.Data
+	}
+	fields := make(map[string]any)
+	for _, key := range []string{"component_id", "tips", "inputs"} {
+		if value, ok := spec[key]; ok {
+			fields[key] = value
+		}
+	}
+	return fields
+}
+
 func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, completionSession string) {
 	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache, no-store")
@@ -194,6 +211,12 @@ func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, 
 	writeEvent := func(event service.AgentRunEvent) error {
 		if err := controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return err
+		}
+		if event.Event == "waiting_for_user" || event.Event == "user_inputs" {
+			if _, ok := event.Data["input_spec"]; ok {
+				event.Data = maps.Clone(event.Data)
+				maps.Copy(event.Data, agentInputEventData(event))
+			}
 		}
 		if completionSession != "" {
 			return service.WriteChatbotRunEvent(c.Writer, event)
