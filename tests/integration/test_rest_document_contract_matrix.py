@@ -508,6 +508,7 @@ def test_partial_upload_committed_inventory_and_failed_only_retry(rest_documents
     rows = documents(env)
     assert len(rows) == 1 and set(rows) == {confirmed[0]["id"]}
     stored = next(iter(rows.values()))
+    assert stored["status"] == "1" and stored["run"] == "0"
     assert read_object(env["storage"], env["bucket"], f"{stored['kb_id']}/{stored['location']}") == b"confirmed upload"
     before = snapshot(env)
     assert len(before["objects"]) == 1
@@ -556,3 +557,36 @@ def test_upload_link_failure_rolls_back_only_failed_document(rest_documents: dic
     assert not any(row["name"] == "broken.txt" for row in state["sql"][File.__tablename__])
     assert next(row["doc_num"] for row in state["sql"][Knowledgebase.__tablename__] if row["id"] == dataset) == 2
     assert state["objects"] == {f"{dataset}/first.txt": b"abc", f"{dataset}/last.txt": b"abc"}
+
+
+@pytest.mark.external_consumer
+def test_web_partial_upload_retries_only_unconfirmed_files(rest_documents: dict[str, Any]) -> None:
+    import json
+    import os
+    import subprocess
+    from pathlib import Path
+
+    from tests.support.web_consumer import pinned_web_checkout, tsx_runner
+
+    env = rest_documents
+    checkout, sha = pinned_web_checkout()
+    script = Path(__file__).resolve().parents[1] / "support/document_upload_web_consumer.mts"
+    env["journal"].event("borrow-web-consumer", checkout=str(checkout), script=str(script), sha=sha)
+    token = env["jwt"][0]
+    result = subprocess.run(
+        [str(tsx_runner(checkout)), "--tsconfig", str(checkout / "tsconfig.app.json"), str(script)],
+        cwd=checkout,
+        env=os.environ,
+        input=json.dumps({"base": env["base"], "token": token, "dataset": env["datasets"][0]}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr.replace(token, "[redacted]")[-1500:]
+    receipt = json.loads(result.stdout.splitlines()[-1])
+    rows = documents(env)
+    assert set(rows) == {receipt["id"]}
+    stored = rows[receipt["id"]]
+    assert stored["name"] == "valid.txt" and stored["run"] == "0" and stored["status"] == "1"
+    assert read_object(env["storage"], env["bucket"], f"{stored['kb_id']}/{stored['location']}") == b"confirmed"
+    assert len(snapshot(env)["objects"]) == 1
