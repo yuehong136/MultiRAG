@@ -3,6 +3,7 @@
 **v1 已实现，默认关闭，按租户启用。** [HTTP 入口](../../api/apps/restful_apis/image_artwork_api.py)、[写入约束](../../api/media/artwork_protocol.py)、[合成器](../../api/media/artwork_pixels.py)与[增量迁移](../../configs/alembic/versions/da679b141f03_image_artwork_versions.py)在本仓维护。下列示例中的标识、时间和分支为虚构数据，图层几何取自实际输出。
 
 - [第三期私有草稿与多尺寸交付](LAYOUTS.md)说明新版能力开关、条件写入、单次换景、版本映射和跨仓验收。发布的成品仍符合 v1。
+- [个人可编辑模板](TEMPLATES.md)使用私有草稿保存字段与固定布局。派生回执关联模板，已发布版本继续使用 v1 图层清单。
 - [不可变版本和命令 JSON Schema](version-v1.schema.json) 使用 Draft 2020-12。版本用根节点校验，生图请求的上下文用 `#/$defs/context`，排版保存命令用 `#/$defs/compose`。跨记录相等、权限、引用唯一性、真实尺寸和总像素预算由服务端校验。
 - [六个版本的完整 JSON](versions.example.json) 可直接作为 Web 夹具，包括同轮两张候选、两条分支、拆层、改字。其中 `inputs` 顺序、`parent_version_id`、`output_index` 和 `z_index` 各自独立。
 - [示例合同测试](../../tests/unit/test_image_artwork_protocol.py)验证样例与清单形状。[像素测试](../../tests/unit/test_artwork_pixels.py)检查源文件、几何与像素。[HTTP 集成测试](../../tests/integration/test_image_artworks.py)使用隔离存储，覆盖并发、权限、幂等、修复、渲染、清理和迁移。
