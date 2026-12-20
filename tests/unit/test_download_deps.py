@@ -117,3 +117,44 @@ def test_go_native_component_downloads_only_the_requested_archive(tmp_path: Path
     with pytest.raises(RuntimeError, match="SHA256 mismatch for office_oxide"):
         download_deps.main(["--go-native-linux-amd64", str(tmp_path), *component])
     assert not list(tmp_path.iterdir())
+
+
+def test_go_only_downloader_verifies_mirror_and_installs_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tarfile
+    from collections.abc import Callable
+
+    from ragflow_deps import download_go_deps
+
+    original = download_go_deps.get_urls()
+    assert len(original) == 5
+    assert [name for _, name, _ in original[:2]] == ["stagehand-server-v3-linux-x64", "stagehand-server-v3-linux-arm64"]
+    assert download_go_deps.get_urls(True) == [("https://gh-proxy.com/" + url, name, sha) for url, name, sha in original]
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "deps"
+    root.mkdir()
+    monkeypatch.setattr(download_go_deps, "__file__", str(root / "download_go_deps.py"))
+    monkeypatch.chdir(tmp_path)
+    binary = tmp_path / "file"
+    binary.write_bytes(b"fixture")
+    archive = tmp_path / "native.tar.gz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        bundle.add(binary, arcname="lib/libpdfium.a")
+    monkeypatch.setattr(download_deps, "GO_NATIVE_LINUX_AMD64", {"pdfium-static": ("https://example.test/archive.tgz", download_deps.calculate_sha256(archive), ("lib/libpdfium.a",))})
+    calls = []
+
+    def retrieve(url: str, target: Path, reporthook: Callable[[int, int, int], None]) -> None:
+        calls.append(url)
+        reporthook(1, 5, 5)
+        target.write_bytes(archive.read_bytes() if url.endswith(".tgz") else binary.read_bytes())
+
+    monkeypatch.setattr(download_go_deps.urllib.request, "urlretrieve", retrieve)
+    with pytest.raises(RuntimeError, match="SHA256 mismatch"):
+        download_go_deps.main([])
+    assert not list(root.iterdir())
+    for _, name, _ in original[:2]:
+        monkeypatch.setitem(download_deps.ARTIFACT_SHA256, name, download_deps.calculate_sha256(binary))
+    download_go_deps.main(["--china-mirrors"])
+    download_go_deps.main([])
+    assert len(calls) == 4 and all(url.startswith("https://gh-proxy.com/") for url in calls[1:])
+    assert (tmp_path / "multirag-native-libs/pdfium-static/lib/libpdfium.a").read_bytes() == binary.read_bytes()
+    assert (root / original[0][1]).read_bytes() == binary.read_bytes()

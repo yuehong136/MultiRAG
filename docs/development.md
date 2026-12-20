@@ -98,7 +98,10 @@ export GOFLAGS=-mod=readonly
 
 CGO 需要真实的 `internal/binding/cpp/cmake-build-release/librag_tokenizer_c_api.a`，
 以及与目标平台一致的 C/C++ 编译器和 PCRE2 开发库。当前 native 构建以 Linux amd64
-为 CI 验证平台，要求 CMake 4、PCRE2 和 SIMDe 开发头文件。依赖应预先安装。
+为 CI 验证平台，要求 CMake 4、PCRE2 和 SIMDe 开发头文件。
+在 Ubuntu 上预先安装 clang、libpcre2-dev 和 libsimde-dev，需要静态 PDFium 时另装 lld。
+`build.sh` 默认检测并使用 `clang++`，版本化安装可指定 `CXX=clang++-20`。
+使用其他支持 C++23 的编译器时显式设置 `CXX` 并在空的 CMake 构建目录中配置。
 Go 构建阶段缺少 PCRE2 时直接报错，不自动调用系统包管理器。CLI 也依赖原生分词库，
 构建时须启用 CGO。Linux 的 `build.sh` 优先通过 `pkg-config` 探测 `libpcre2-8`，
 也检查常见的静态库和共享库路径。Go 通过 `-lpcre2-8` 链接。Linux 的 C++ 测试程序
@@ -122,7 +125,10 @@ Linux 也支持已有的 `.so` 安装。macOS 的 0.1.2 动态库带有构建机
 `PDFIUM_STATIC_PREFIX` 下需有 `lib/libpdfium.a`，Linux 另需同目录的 `libc++.a`、
 `libc++abi.a` 和 PATH 中的 `ld.lld`。`PDF_OXIDE_PREFIX` 下需有
 `lib/<GOOS>_<GOARCH>/libpdf_oxide.a`。两个构建标签可用逗号组合。
-Linux x86-64 可运行
+Linux x86-64 可在仓库根目录用 Python 3.12 及以上运行
+`python3 ragflow_deps/download_go_deps.py`，同时准备两种 Linux 架构的 Stagehand 服务程序和
+三份 x86-64 原生库。加 `--china-mirrors` 可改走镜像。文件缓存在 `ragflow_deps/`，
+校验通过后将原生库解包到 `~/multirag-native-libs/`。仅需静态库时可运行
 `uv run --no-sync python ragflow_deps/download_deps.py --go-native-linux-amd64 ~/multirag-native-libs`
 单独准备这三组依赖。下载器核验发布包 SHA-256，复用已备齐的目录，遇到不完整的目录会停止并报出路径。
 未指定 prefix 时，构建脚本依次从 `/opt/multirag-native-libs/` 和

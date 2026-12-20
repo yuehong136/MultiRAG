@@ -50,7 +50,8 @@ check_cpp_deps() {
     print_section "Checking c++ dependencies"
 
     command -v cmake >/dev/null 2>&1 || { echo -e "${RED}Error: cmake is required but not installed.${NC}"; exit 1; }
-    command -v g++ >/dev/null 2>&1 || { echo -e "${RED}Error: g++ is required but not installed.${NC}"; exit 1; }
+    export CXX="${CXX:-clang++}"
+    command -v "$CXX" >/dev/null 2>&1 || { echo -e "${RED}Error: $CXX is required but not installed.${NC}"; exit 1; }
 
     # Check for pcre2 library
     if check_pcre2; then
@@ -328,9 +329,9 @@ EXAMPLES:
 DEPENDENCIES:
     - cmake >= 4.0
     - go (see go.mod and the pinned CI toolchain)
-    - g++ with C++17/23 support
+    - clang++ with C++23 support (or set CXX)
     - libpcre2-dev
-    - prepare Linux amd64 archives: uv run --script ragflow_deps/download_deps.py --go-native-linux-amd64 DIR
+    - prepare Stagehand and Linux amd64 archives: python3 ragflow_deps/download_go_deps.py
     - optional static pdf_native: PDFIUM_STATIC_PREFIX and PDF_OXIDE_PREFIX
     - optional office_oxide 0.1.2: MULTIRAG_GO_BUILD_TAGS=office_oxide and OFFICE_OXIDE_PREFIX
 EOF

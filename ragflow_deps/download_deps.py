@@ -18,9 +18,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import nltk
-from huggingface_hub import snapshot_download
-
 UV_VERSION = "0.13.10"
 UV_RELEASE_BASE_URL = f"https://releases.astral.sh/github/uv/releases/download/{UV_VERSION}"
 STAGEHAND_RELEASE = "https://github.com/browserbase/stagehand/releases/download/stagehand-server-v3/v3.7.2"
@@ -65,7 +62,7 @@ GO_NATIVE_LINUX_AMD64 = {
 }
 
 
-def download_go_native(directory: Path, component: str | None = None) -> None:
+def download_go_native(directory: Path, component: str | None = None, *, archives: dict[str, Path] | None = None) -> None:
     """Populate a Linux amd64 build cache without replacing an existing installation."""
     directory.mkdir(parents=True, exist_ok=True)
     for name, (url, digest, required) in GO_NATIVE_LINUX_AMD64.items():
@@ -77,8 +74,11 @@ def download_go_native(directory: Path, component: str | None = None) -> None:
                 continue
             raise RuntimeError(f"Incomplete native installation at {target}")
         with TemporaryDirectory(dir=directory) as tmp:
-            archive = Path(tmp) / "download.tar.gz"
-            urllib.request.urlretrieve(url, archive)
+            if archives is None:
+                archive = Path(tmp) / "download.tar.gz"
+                urllib.request.urlretrieve(url, archive)
+            else:
+                archive = archives[name]
             if calculate_sha256(archive) != digest:
                 raise RuntimeError(f"SHA256 mismatch for {name}")
             staging = Path(tmp) / "unpacked"
@@ -155,12 +155,16 @@ def download_file(download_url: str, filename: str) -> None:
 
 
 def download_model(repository_id: str, local_directory: Path) -> None:
+    from huggingface_hub import snapshot_download
+
     resolved_directory = local_directory.expanduser().resolve()
     resolved_directory.mkdir(parents=True, exist_ok=True)
     snapshot_download(repo_id=repository_id, local_dir=str(resolved_directory))
 
 
 def download_nltk_resources(local_dir: Path) -> None:
+    import nltk
+
     for resource, relative_path in NLTK_RESOURCES.items():
         print(f"Downloading nltk {resource}...")
         if (local_dir / relative_path).is_file():
