@@ -20,7 +20,7 @@ func TestAgentExecutionRoutesRequireIdentity(t *testing.T) {
 	h := handler.NewAgentHandler(service.NewAgentService())
 	RegisterAgentExecutionRoutes(e.Group("/api/v1"), h)
 	for _, tc := range []struct{ method, path string }{{"POST", "/agents"}, {"GET", "/agents/id"}, {"PUT", "/agents/id"}, {"DELETE", "/agents/id"}, {"POST", "/agents/id/publish"}, {"DELETE", "/agents/id/versions/v"}, {"POST", "/agents/id/run"}, {"DELETE", "/agents/id/run"},
-		{"GET", "/agents/attachments/id/download"}, {"GET", "/agents/id/components/id/input-form"}, {"POST", "/agents/id/components/id/debug"},
+		{"GET", "/agents/attachments/id/download"}, {"GET", "/agents/attachments/id/preview"}, {"GET", "/agents/id/components/id/input-form"}, {"POST", "/agents/id/components/id/debug"},
 		{"GET", "/agents/id/webhook"}, {"POST", "/agents/id/webhook"}, {"PUT", "/agents/id/webhook"}, {"PATCH", "/agents/id/webhook"}, {"DELETE", "/agents/id/webhook"},
 		{"GET", "/agents/id/webhook/test"}, {"POST", "/agents/id/webhook/test"}, {"PUT", "/agents/id/webhook/test"}, {"PATCH", "/agents/id/webhook/test"}, {"DELETE", "/agents/id/webhook/test"},
 	} {

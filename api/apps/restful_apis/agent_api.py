@@ -1354,7 +1354,7 @@ async def debug(
     request_body: DebugRequest,
     db: AsyncSession = Depends(get_async_db),
     user: Principal = Depends(async_current_user),
-):
+) -> JSONResponse:
     """
     调试单个Canvas组件
 
