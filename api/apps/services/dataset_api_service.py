@@ -720,12 +720,18 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
 
     index_name = search.index_name_one(kb.tenant_id, kb.name)
     if index_type in {"artifact", "skill"}:
-        db.execute(delete(CompilationRow).where(CompilationRow.tenant_id == kb.tenant_id, CompilationRow.kb_id == kb.id, CompilationRow.domain == index_type))
+        from core.utils.compilation_index import CompilationIndex
+
+        index = CompilationIndex(kb.tenant_id, kb.id, kb.name)
+        manifests = list(
+            db.scalars(delete(CompilationRow).where(CompilationRow.tenant_id == kb.tenant_id, CompilationRow.kb_id == kb.id, CompilationRow.domain == index_type).returning(CompilationRow.payload))
+        )
         if task_id:
             db.execute(delete(Task).where(Task.id == task_id, Task.doc_id == GRAPH_RAPTOR_FAKE_DOC_ID, Task.task_type == index_type))
         setattr(kb, task_id_field, "")
         setattr(kb, task_finish_at_field, None)
         db.commit()
+        index.remove(manifests)
         return True, {}
     if index_type == "graph":
         wipe_graph(kb.tenant_id, dataset_id, index_name)

@@ -109,12 +109,27 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
         if current.doc_id != GRAPH_RAPTOR_FAKE_DOC_ID or current.task_type != domain or getattr(kb, f"{domain}_task_id") != current.id:
             raise TaskCanceledException("Task binding changed")
         setattr(kb, f"{domain}_task_finish_at", datetime.now())
-    previous = {r.id: r.payload for r in db.scalars(select(CompilationRow).where(*scope, CompilationRow.kind == "artifact_page"))}
-    db.execute(delete(CompilationRow).where(*scope))
-    for row in rows:
-        if row["compile_kwd"] == "artifact_page":
-            old = previous.get(row["id"], {}).get("content_with_weight", "")
-            if old != row["content_with_weight"]:
-                db.add(page_version(tenant, kb_id, old, row, "", "Generate artifact", ""))
-        db.add(CompilationRow(tenant_id=tenant, kb_id=kb_id, domain=domain, id=row["id"], doc_id=row.get("doc_id") or kb_id, kind=row["compile_kwd"], payload=row))
-    db.commit()
+    from core.utils.compilation_index import CompilationIndex
+
+    index = CompilationIndex(tenant, kb_id, kb.name)
+    old_manifests = list(db.scalars(select(CompilationRow.payload).where(*scope)))
+    previous = {row["id"]: row for row in index.read([r for r in old_manifests if r["compile_kwd"] == "artifact_page"])}
+    manifest = index.write(rows)
+    try:
+        if has_canceled(current.id):
+            raise TaskCanceledException("Compilation cancelled during publication")
+        db.execute(delete(CompilationRow).where(*scope))
+        for row, entry in zip(rows, manifest, strict=True):
+            if row["compile_kwd"] == "artifact_page":
+                old = previous.get(row["id"], {}).get("content_with_weight", "")
+                if old != row["content_with_weight"]:
+                    db.add(page_version(tenant, kb_id, old, row, "", "Generate artifact", ""))
+            db.add(CompilationRow(tenant_id=tenant, kb_id=kb_id, domain=domain, id=row["id"], doc_id=row.get("doc_id") or kb_id, kind=row["compile_kwd"], payload=entry))
+        db.commit()
+    except BaseException:
+        db.rollback()
+        visible = list(db.scalars(select(CompilationRow.payload).where(*scope)))
+        if not visible or visible == old_manifests or not any(entry in visible for entry in manifest):
+            index.remove(manifest)
+        raise
+    index.remove(old_manifests)

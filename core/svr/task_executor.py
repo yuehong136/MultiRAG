@@ -2851,8 +2851,6 @@ async def _shutdown_toc_executor(executor: concurrent.futures.ThreadPoolExecutor
     await finish_status_write(asyncio.create_task(drain()))
 
 
-@timeout(60 * 60 * 3, 1)
-@llm_bundle_scope()
 async def _compile_document(db: Session, task: dict[str, Any]) -> None:
     config = task.get("parser_config") or {}
     if config.get("compilation_template_group_id") or (isinstance(config.get("ext"), dict) and config["ext"].get("compilation_template_group_id")):
@@ -2861,6 +2859,8 @@ async def _compile_document(db: Session, task: dict[str, Any]) -> None:
         await run_compilation(db, task, "structure")
 
 
+@timeout(60 * 60 * 3, 1)
+@llm_bundle_scope()
 async def do_handle_task(db: Session, task: Any) -> None:
     # 将 Row 转换为字典，确保可以修改字段
     task = task._asdict() if hasattr(task, "_asdict") else dict(task)
