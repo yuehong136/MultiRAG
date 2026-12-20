@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-20 · ce8941de 后二十项本地集成
+
+从 `3e7e5f4f6a55ce7a702dd3c6eba881e6d6bf5711` 起核对 20 项、162 条路径变动与 47 个子项。已派与连续本地定向验收末项均为 `83540185e137ea9d61af08ac7cbb28fc747fa05d`。受验后端 `dd136aabb41bef0b2c18cac0633d4fc2b39d7253`，Web pin `d2a357b54cc64c1264dec411b1d134a9e56fd63b`。Go 功能的生产 Python 适配、Milvus 同库编译与向量召回、Web 体验和本地验收限制见[逐项账本](batch-after-ce8941de.md)。下一项 `918229613ae8d013920c91a758c7b18639f2a27d` 修复并发创建 skills 和 .knowledgebase 目录时的重复问题。未推送，远程 CI 待运行。
+
 ## 2026-12-20 · ee45c97b 后二十项本地集成
 
 从 `d6b1c5937bb971e2d15e11697672054854f4cc78` 起核对 20 项、86 条路径变动与 51 个子项。已派与连续本地定向验收末项均为 `ce8941ded48ca8375aa468cf54915845412a6682`。受验后端 `f7415efb544f227505f405ce48ba5a8c7831dc8c`，Web pin `a206d646c84151ebd422aa062ca69c1cf03ff4b9`。Go 功能的生产 Python 适配、会话轮换、文档过滤及 DOCX、Web 引用与导出、复验和韩语基线限制见[逐项账本](batch-after-ee45c97b.md)。下一项 `3e7e5f4f6a55ce7a702dd3c6eba881e6d6bf5711` 增加 Web 变动检测和构建启动步骤。未推送，远程 CI 待运行。
