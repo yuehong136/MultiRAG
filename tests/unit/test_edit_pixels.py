@@ -23,6 +23,12 @@ def _source(w: int = 1080, h: int = 1080) -> InputImage:
         return InputImage(png(canvas), "image/png", "secret.png")
 
 
+def _pixel(image: Image.Image, x: int, y: int) -> tuple[int, ...]:
+    value = image.getpixel((x, y))
+    assert isinstance(value, tuple) and len(value) == 4
+    return value
+
+
 def _result(size: tuple[int, int]) -> ImageResult:
     with Image.new("RGB", size, "red") as canvas:
         return ImageResult([GeneratedImage(png(canvas), "image/png")], {"total_tokens": 42})
@@ -31,7 +37,7 @@ def _result(size: tuple[int, int]) -> ImageResult:
 PIN = {"kind": "pin", "points": [{"x": 2500, "y": 2000}], "note": "blue"}
 BOX = {"kind": "box", "points": [{"x": 2500, "y": 2500}, {"x": 7500, "y": 7500}], "note": "white"}
 ARROW = {"kind": "arrow", "points": [{"x": 200, "y": 300}, {"x": 500, "y": 700}], "note": "green"}
-BRUSH = {"kind": "brush", "points": [{"x": 5000, "y": 5000}, {"x": 7000, "y": 7000}], "width": 600, "note": "blue"}
+BRUSH: dict[str, Any] = {"kind": "brush", "points": [{"x": 5000, "y": 5000}, {"x": 7000, "y": 7000}], "width": 600, "note": "blue"}
 
 
 def test_group_notes_as_one_distinct_transparent_part_and_strip_metadata() -> None:
@@ -41,7 +47,7 @@ def test_group_notes_as_one_distinct_transparent_part_and_strip_metadata() -> No
     assert edit.base.name == "source.png" and set(edit.params()) == {"markup"}
     with Image.open(BytesIO(edit.params()["markup"][1])) as image:
         assert image.size == (1080, 1080) and image.getchannel("A").getextrema() == (0, 255)
-        assert image.getpixel((270, 216))[3] == 255 and image.getpixel((1050, 1000))[3] == 0
+        assert _pixel(image, 270, 216)[3] == 255 and _pixel(image, 1050, 1000)[3] == 0
     assert proof(edit).startswith("iVBOR")
     text = instructions(task)
     assert "1. pin" in text and "2. arrow" in text and "4. brush" in text and "blue" in text
@@ -56,9 +62,9 @@ def test_protect_all_rgba_outside_half_open_box_and_erased_stroke_with_padding()
     parts = prepare(task, "OpenAI", _source(1080, 1920))
     assert parts.target == (1088, 1920) and set(parts.params()) == {"mask"}
     with Image.open(BytesIO(parts.params()["mask"][1])) as alpha:
-        assert alpha.getpixel((270, 480))[3] == 0
-        assert alpha.getpixel((810, 1450))[3] == 255 and alpha.getpixel((540, 960))[3] == 255
-        assert alpha.getpixel((1084, 800))[3] == 255
+        assert _pixel(alpha, 270, 480)[3] == 0
+        assert _pixel(alpha, 810, 1450)[3] == 255 and _pixel(alpha, 540, 960)[3] == 255
+        assert _pixel(alpha, 1084, 800)[3] == 255
     result = finish(parts, _result(parts.target))
     assert result.total_tokens == 42
     with Image.open(BytesIO(result.images[0].data)) as image:
@@ -86,7 +92,7 @@ def test_display_orientation(orientation: int) -> None:
     size = (768, 960) if orientation >= 5 else (960, 768)
     with Image.open(BytesIO(parts.base.data)) as base, Image.open(BytesIO(parts.params()["markup"][1])) as overlay:
         assert base.size == overlay.size == size and not base.getexif()
-        assert overlay.getpixel((size[0] // 4, size[1] // 5))[3] == 255
+        assert _pixel(overlay, size[0] // 4, size[1] // 5)[3] == 255
 
 
 @pytest.mark.parametrize(
@@ -133,7 +139,7 @@ def test_inward_feather_uses_binary_provider_mask_and_preserves_rgba_edges() -> 
     assert parts.selected_pixels and parts.selected_pixels < 540 * 540
     result = finish(parts, _result(parts.target))
     with Image.open(BytesIO(result.images[0].data)) as edited:
-        ramp = [edited.getpixel((x, 320)) for x in range(269, 295)]
+        ramp = [_pixel(edited, x, 320) for x in range(269, 295)]
         assert ramp[0] == ramp[1] == (15, 29, 81, 185)
         assert ramp[-1] == (255, 0, 0, 255)
         assert all(a[3] <= b[3] for a, b in pairwise(ramp))
@@ -158,3 +164,38 @@ def test_feather_preserves_narrow_ink_and_does_not_bleed_padding_into_output() -
 def test_reject_non_mask_or_out_of_range_feather(mode: str, radius: Any) -> None:
     with pytest.raises(ValidationError):
         EditTask.model_validate({**_task(BOX, mode=mode).model_dump(), "feather_px": radius})
+
+
+@pytest.mark.parametrize("radius", [0, 24])
+def test_opaque_photo_keeps_its_background_under_a_transparent_provider_cutout(radius: int) -> None:
+    task = _task(BOX, mode="strict").model_copy(update={"feather_px": radius})
+    mint = (156, 221, 200, 255)
+    with Image.new("RGBA", (1080, 1080), mint) as photo:
+        parts = prepare(task, "OpenAI", InputImage(png(photo), "image/png"))
+    with Image.new("RGBA", parts.target, (255, 255, 255, 0)) as patch:
+        patch.putpixel((400, 600), (255, 120, 15, 255))
+        patch.putpixel((400, 601), (0, 0, 0, 128))
+        patch.putpixel((269, 600), (11, 43, 81, 255))
+        patch.putpixel((282, 600), (0, 0, 0, 128))
+        result = finish(parts, ImageResult([GeneratedImage(png(patch), "image/png")]))
+    with Image.open(BytesIO(result.images[0].data)) as out:
+        assert out.size == (1080, 1080) and out.getchannel("A").getextrema() == (255, 255)
+        assert out.getpixel((399, 600)) == out.getpixel((269, 600)) == mint
+        assert out.getpixel((400, 600)) == (255, 120, 15, 255)
+        assert out.getpixel((400, 601)) == (78, 110, 100, 255)
+        edge = _pixel(out, 282, 600)
+        if radius:
+            assert 78 < edge[0] < 156
+        else:
+            assert edge == (78, 110, 100, 255)
+
+
+def test_transparent_original_retains_editable_alpha_and_hidden_rgb() -> None:
+    task = _task(BOX, mode="strict").model_copy(update={"feather_px": 24})
+    parts = prepare(task, "OpenAI", _source())
+    with Image.new("RGBA", parts.target, (11, 43, 81, 0)) as patch:
+        result = finish(parts, ImageResult([GeneratedImage(png(patch), "image/png")]))
+    with Image.open(BytesIO(result.images[0].data)) as out:
+        assert out.getpixel((269, 600)) == (15, 29, 81, 185)
+        assert out.getpixel((400, 600)) == (11, 43, 81, 0)
+        assert 0 < _pixel(out, 282, 600)[3] < 185

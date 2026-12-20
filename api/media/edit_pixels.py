@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+from contextlib import nullcontext
 from dataclasses import dataclass
 from io import BytesIO
 from typing import Any
@@ -244,11 +245,16 @@ def _inner_fade(area: Image.Image, radius: int) -> Image.Image:
 
 
 def _composite(base: Image.Image, changed: Image.Image, area: Image.Image, radius: int) -> None:
-    if not radius:
-        base.paste(changed, (0, 0), area)
-        return
-    with _inner_fade(area, radius) as fade:
-        if base.getchannel("A").getextrema() == changed.getchannel("A").getextrema() == (255, 255):
+    # A mask response can contain just a foreground cutout and a translucent
+    # shadow. On an opaque source this is a patch, not a request to punch a
+    # hole in the background. Apply the coverage exactly once, before feathering.
+    with _inner_fade(area, radius) if radius else nullcontext(area) as fade:
+        opaque = base.getchannel("A").getextrema() == (255, 255)
+        if opaque and changed.getchannel("A").getextrema() != (255, 255):
+            with Image.alpha_composite(base, changed) as patch:
+                base.paste(patch, (0, 0), fade)
+            return
+        if not radius or opaque:
             base.paste(changed, (0, 0), fade)
             return
         # Premultiply only for the transition. At both ends preserve even
