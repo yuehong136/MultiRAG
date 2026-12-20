@@ -950,12 +950,12 @@ def test_actual_pipeline_late_generation_cannot_mutate_new_rows(ingest_api: dict
             assert await asyncio.to_thread(release.wait, 15)
         return await original_insert(db, task_id, *args)
 
-    def fenced(name: str, bind: Any, task_id: str, *args: Any) -> Any:
+    def fenced(name: str, bind: Any, task_id: str, *args: Any, **kwargs: Any) -> Any:
         selected = {"metadata": "write_task_metadata", "count": "increment_task_document", "log": "record_task_pipeline"}[boundary] if boundary != "insert" else None
         if name == selected and task_id == old_id:
             entered.set()
             assert release.wait(15)
-        return originals[name](bind, task_id, *args)
+        return originals[name](bind, task_id, *args, **kwargs)
 
     monkeypatch.setattr(Pipeline, "run", output)
     monkeypatch.setattr(worker, "insert_chunks", insert)
