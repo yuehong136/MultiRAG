@@ -682,7 +682,9 @@ def trace_mindmap(kb_id: str = Query(..., description="知识库ID"), db: Sessio
 
 
 @router.delete("/unbind_task", summary="解绑知识库任务", response_description="成功解绑任务", deprecated=True)
-def delete_kb_task(kb_id: str = Query(..., description="知识库ID"), pipeline_task_type: str = Query(..., description="Pipeline任务类型"), db: Session = Depends(get_db), user=Depends(manager)):
+def delete_kb_task(
+    kb_id: str = Query(..., description="知识库ID"), pipeline_task_type: str = Query(..., description="Pipeline任务类型"), db: Session = Depends(get_db), user: User = Depends(manager)
+) -> Response:
     """
     解绑知识库与Pipeline任务的关联关系，并清理相关数据
 
@@ -722,7 +724,7 @@ def delete_kb_task(kb_id: str = Query(..., description="知识库ID"), pipeline_
 
     清理范围：
     - **GraphRAG**: 删除图谱数据（graph、subgraph、entity、relation）
-    - **RAPTOR**: 只清除任务绑定，摘要数据作为普通chunks保留
+    - **RAPTOR**: 清除任务绑定、摘要及其结构图
     - **MINDMAP**: 只清除任务绑定，思维导图数据保留在知识图谱中
 
     权限要求：
@@ -770,11 +772,10 @@ def delete_kb_task(kb_id: str = Query(..., description="知识库ID"), pipeline_
             cancel_task(task_id)
             settings.docStoreConn.delete({"knowledge_graph_kwd": ["graph", "subgraph", "entity", "relation"]}, search.index_name(kb.tenant_id, [kb.name]), kb_id)
         case PipelineTaskType.RAPTOR:
-            kb_task_id_field = "raptor_task_id"
-            task_id = kb.raptor_task_id
-            kb_task_finish_at = "raptor_task_finish_at"
-            cancel_task(task_id)
-            settings.docStoreConn.delete({"raptor_kwd": ["raptor"]}, search.index_name(kb.tenant_id, [kb.name]), kb_id)
+            from api.apps.services.dataset_api_service import delete_index
+
+            ok, result = delete_index(db, user.id, kb_id, "raptor")
+            return get_json_result(data=True) if ok else get_error_data_result(retmsg=str(result))
         case PipelineTaskType.MINDMAP:
             kb_task_id_field = "mindmap_task_id"
             task_id = kb.mindmap_task_id
