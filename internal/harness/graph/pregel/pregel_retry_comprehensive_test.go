@@ -69,7 +69,7 @@ func TestRetry_NodePolicyOverridesEnginePolicy(t *testing.T) {
 	sg.AddNodeWithOptions("work", func(context.Context, any) (any, error) {
 		attempts.Add(1)
 		return nil, fmt.Errorf("fail")
-	}, graphPkg.NodeOptions{RetryPolicy: &nodePolicy})
+	}, types.NodeOptions{RetryPolicy: &nodePolicy})
 	_ = sg.AddEdge(constants.Start, "work")
 	_ = sg.AddEdge("work", constants.End)
 

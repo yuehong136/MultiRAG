@@ -52,8 +52,6 @@ import (
 // rendered as a python-style {code:500, message:str(e),
 // data:{answer:"**ERROR**..."}} frame.
 type ChatbotSSEFrame struct {
-	Event     string
-	MessageID string
 	Data      string         `json:"-"`
 	Reference map[string]any `json:"-"`
 	SessionID string         `json:"-"`
@@ -97,11 +95,10 @@ func WriteChatbotFrame(w http.ResponseWriter, f ChatbotSSEFrame) error {
 			},
 		}
 	}
-	if f.Err == nil && f.Event != "" {
-		data := payload["data"].(map[string]any)
-		data["event"] = f.Event
-		data["message_id"] = f.MessageID
-	}
+	return writeSSEJSON(w, payload)
+}
+
+func writeSSEJSON(w http.ResponseWriter, payload any) error {
 	b, err := runtime.SafeJSONMarshal(payload)
 	if err != nil {
 		return err
@@ -138,33 +135,25 @@ func WriteDoneFrame(w http.ResponseWriter) error {
 	return nil
 }
 
-// WriteChatbotRunEvent exposes the event type and visible answer, never raw workflow data.
+// WriteChatbotRunEvent emits a typed canvas event. Shared bots must project
+// public fields before calling this writer, since workflow data is private.
 func WriteChatbotRunEvent(w http.ResponseWriter, ev AgentRunEvent) error {
 	switch ev.Event {
-	case "message":
-		content, _ := ev.Data["content"].(string)
-		return WriteAgentbotFrame(w, ChatbotSSEFrame{Event: ev.Event, MessageID: ev.MessageID, Data: content, Reference: map[string]any{}, SessionID: ev.SessionID})
-	case "workflow_finished", "done":
-		if err := WriteAgentbotFrame(w, ChatbotSSEFrame{Event: "workflow_finished", MessageID: ev.MessageID, SessionID: ev.SessionID, Reference: map[string]any{}}); err != nil {
+	case "done":
+		if _, err := w.Write([]byte("data: [DONE]\n\n")); err != nil {
 			return err
 		}
-		return WriteDoneFrame(w)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		return nil
 	case "error", "cancelled":
-		return WriteAgentbotFrame(w, ChatbotSSEFrame{Err: errors.New("Agent request failed.")})
+		return writeSSEJSON(w, map[string]any{"code": 500, "message": "an internal error occurred", "data": false})
 	}
-	return nil
-}
-
-// AgentbotSSEFrame mirrors ChatbotSSEFrame for the agentbot
-// completion path. The envelope shape is the same; the only
-// difference is that the LLM call goes through the canvas runner
-// (AgentService.RunAgent) instead of the legacy dialog async_chat.
-type AgentbotSSEFrame = ChatbotSSEFrame
-
-// WriteAgentbotFrame is an alias for WriteChatbotFrame — both bot
-// completion paths emit the same python wire shape.
-func WriteAgentbotFrame(w http.ResponseWriter, f ChatbotSSEFrame) error {
-	return WriteChatbotFrame(w, f)
+	if ev.Data == nil {
+		ev.Data = map[string]any{}
+	}
+	return writeSSEJSON(w, ev)
 }
 
 // ChatbotCompletion streams an SSE response for

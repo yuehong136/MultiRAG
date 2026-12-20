@@ -24,6 +24,8 @@ package service
 
 import (
 	"encoding/json"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	modelModule "multirag/internal/entity/models"
@@ -159,6 +161,31 @@ func TestHistoryRoundTrip_PreservesPriorTurns(t *testing.T) {
 		if got[i]["role"] != want.role || got[i]["content"] != want.content {
 			t.Errorf("turn %d: got role=%v content=%v, want role=%q content=%q",
 				i, got[i]["role"], got[i]["content"], want.role, want.content)
+		}
+	}
+}
+
+func TestWriteChatbotRunEvent(t *testing.T) {
+	for _, ev := range []AgentRunEvent{
+		{Event: "user_inputs", Data: map[string]any{"tips": "please confirm"}},
+		{Event: "message", Data: map[string]any{"content": "hello"}},
+		{Event: "workflow_finished", Data: map[string]any{"outputs": "done"}},
+	} {
+		ev.SessionID = "session"
+		ev.MessageID = "msg"
+		ev.TaskID = "task"
+		ev.CreatedAt = 123
+		rec := httptest.NewRecorder()
+		if err := WriteChatbotRunEvent(rec, ev); err != nil {
+			t.Fatal(err)
+		}
+		frame := rec.Body.String()
+		want, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !rec.Flushed || frame != "data: "+string(want)+"\n\n" || strings.Contains(frame, `"answer"`) {
+			t.Fatal(frame)
 		}
 	}
 }

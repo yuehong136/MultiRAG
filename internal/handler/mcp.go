@@ -46,6 +46,14 @@ func NewMCPHandler(mcpService *service.MCPService) *MCPHandler {
 	}
 }
 
+func mcpWriteError(c *gin.Context, code common.ErrorCode, err error) {
+	if errors.Is(err, service.ErrMCPDuplicateName) {
+		c.JSON(http.StatusOK, gin.H{"code": code, "message": err.Error(), "data": nil, "error_code": "MCP_DUPLICATE_NAME"})
+		return
+	}
+	jsonError(c, code, err.Error())
+}
+
 // CreateMCPServer creates an MCP server for the current user.
 func (h *MCPHandler) CreateMCPServer(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
@@ -62,7 +70,7 @@ func (h *MCPHandler) CreateMCPServer(c *gin.Context) {
 
 	result, code, err := h.mcpService.CreateMCPServer(c.Request.Context(), user.ID, req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		mcpWriteError(c, code, err)
 		return
 	}
 
@@ -208,7 +216,7 @@ func (h *MCPHandler) UpdateMCPServer(c *gin.Context) {
 	}
 	result, code, err := h.mcpService.UpdateMCPServer(c.Request.Context(), user.ID, c.Param("mcp_id"), req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		mcpWriteError(c, code, err)
 		return
 	}
 	jsonResponse(c, code, result, "success")

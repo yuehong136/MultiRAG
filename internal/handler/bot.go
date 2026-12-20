@@ -178,12 +178,18 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 			content, _ := ev.Data["content"].(string)
 			answer.WriteString(content)
 
+			// The public stream must never include raw workflow data.
+			ev.Data = map[string]any{"content": content}
 			if body.Stream && service.WriteChatbotRunEvent(c.Writer, ev) != nil {
 				return
 			}
 		case "workflow_finished", "done":
 			if body.Stream {
-				_ = service.WriteChatbotRunEvent(c.Writer, ev)
+				ev.Data = nil
+				if ev.Event != "done" && service.WriteChatbotRunEvent(c.Writer, ev) != nil {
+					return
+				}
+				_ = service.WriteChatbotRunEvent(c.Writer, service.AgentRunEvent{Event: "done"})
 			} else {
 				jsonResponse(c, common.CodeSuccess, gin.H{"answer": answer.String(), "session_id": ev.SessionID, "reference": gin.H{}}, "success")
 			}
@@ -191,18 +197,30 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 		case "waiting_for_user", "user_inputs":
 			data := gin.H{"session_id": ev.SessionID, "event": "user_inputs", "message_id": ev.MessageID, "waiting_for_user": agentWaitingForUser(ev)}
 			if body.Stream {
-				c.SSEvent("", gin.H{"code": common.CodeSuccess, "message": "", "data": data})
-				_ = service.WriteDoneFrame(c.Writer)
+				ev.Event = "user_inputs"
+				ev.Data = map[string]any{"waiting_for_user": data["waiting_for_user"]}
+				if service.WriteChatbotRunEvent(c.Writer, ev) != nil {
+					return
+				}
+				_ = service.WriteChatbotRunEvent(c.Writer, service.AgentRunEvent{Event: "done"})
 			} else {
 				jsonResponse(c, common.CodeSuccess, data, "success")
 			}
 			return
 		case "error", "cancelled":
-			botCompletionError(c, body.Stream)
+			agentbotCompletionError(c, body.Stream)
 			return
 		}
 	}
-	botCompletionError(c, body.Stream)
+	agentbotCompletionError(c, body.Stream)
+}
+
+func agentbotCompletionError(c *gin.Context, stream bool) {
+	if stream {
+		_ = service.WriteChatbotRunEvent(c.Writer, service.AgentRunEvent{Event: "error"})
+		return
+	}
+	jsonError(c, common.CodeServerError, "Completion failed.")
 }
 
 func botCompletionError(c *gin.Context, stream bool) {

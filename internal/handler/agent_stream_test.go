@@ -43,4 +43,18 @@ func TestAgentStreamSessionAndCallbacks(t *testing.T) {
 	if strings.Count(raw, "session_id") != 1 || !strings.Contains(raw, `"fn":null`) || !strings.Contains(raw, `"question":"q"`) || strings.Count(raw, "[DONE]") != 1 || !strings.HasSuffix(raw, "\n\ndata: [DONE]\n\n") {
 		t.Fatal(raw)
 	}
+
+	raw = render("session", false, service.AgentRunEvent{Event: "message", SessionID: "session", MessageID: "msg-1", TaskID: "task-1", CreatedAt: 123, Data: map[string]any{"content": "hi back"}}, service.AgentRunEvent{Event: "done"})
+	for _, part := range []string{`"event":"message"`, `"session_id":"session"`, `"message_id":"msg-1"`, `"task_id":"task-1"`, `"data":{"content":"hi back"}`, `"created_at":123`} {
+		if !strings.Contains(raw, part) {
+			t.Fatalf("missing %q in %s", part, raw)
+		}
+	}
+	if strings.Count(raw, "[DONE]") != 1 || strings.Contains(raw, `"answer":`) {
+		t.Fatal(raw)
+	}
+	raw = render("session", false, service.AgentRunEvent{Event: "error", Data: map[string]any{"message": "private-err"}})
+	if strings.Contains(raw, "private-err") || strings.Contains(raw, "[DONE]") || !strings.Contains(raw, `"code":500`) || !strings.Contains(raw, `"data":false`) {
+		t.Fatal(raw)
+	}
 }

@@ -29,25 +29,28 @@ type MCPServerDAO struct{}
 
 func NewMCPServerDAO() *MCPServerDAO { return &MCPServerDAO{} }
 
-// CreateMCPServer serializes duplicate-name checks on the existing tenant row.
-func (dao *MCPServerDAO) CreateMCPServer(ctx context.Context, server *entity.MCPServer) error {
-	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var tenant entity.Tenant
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", server.TenantID).Take(&tenant).Error; err != nil {
-			return errors.New("Tenant unavailable.")
+// LockAndCheckName serializes name allocation across the Go and Python writers.
+// The caller must hold the tenant lock and use the same transaction to write.
+func (dao *MCPServerDAO) LockAndCheckName(tx *gorm.DB, tenantID, name, exceptID string) (bool, error) {
+	if tx.Dialector.Name() == "postgres" {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "mcp:"+tenantID+":"+name).Error; err != nil {
+			return false, err
 		}
-		var count int64
-		if err := tx.Model(&entity.MCPServer{}).Where("tenant_id = ? AND name = ?", server.TenantID, server.Name).Count(&count).Error; err != nil {
-			return errors.New("Unable to read MCP servers.")
-		}
-		if count != 0 {
-			return errors.New("Duplicated MCP server name.")
-		}
-		if err := tx.Create(server).Error; err != nil {
-			return errors.New("Failed to create MCP server.")
-		}
-		return nil
-	})
+	}
+	return dao.NameTaken(tx, tenantID, name, exceptID)
+}
+
+// NameTaken is the unlocked preflight check before network I/O.
+func (dao *MCPServerDAO) NameTaken(tx *gorm.DB, tenantID, name, exceptID string) (bool, error) {
+	query := tx.Model(&entity.MCPServer{}).Where("tenant_id = ? AND name = ?", tenantID, name)
+	if exceptID != "" {
+		query = query.Where("id <> ?", exceptID)
+	}
+	var count int64
+	if err := query.Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count != 0, nil
 }
 
 // MCPListQuery keeps an absent ID filter (nil) distinct from an empty one.

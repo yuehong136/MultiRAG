@@ -106,6 +106,9 @@ func NewRouter(
 	}
 }
 
+// SetMCPHandler configures the remote MCP management routes before Setup.
+func (r *Router) SetMCPHandler(h *handler.MCPHandler) { r.mcpHandler = h }
+
 // SetMCPServerHandler connects the embedded tools to the configured search service.
 func (r *Router) SetMCPServerHandler(h *handler.MCPServerHandler) { r.mcpServerHandler = h }
 
