@@ -15,6 +15,7 @@ description: 规划 MultiRAG 跟进 RAGFlow 的下一批或剩余提交，复核
 
 ## 安排工作
 
+- 查看 plan 的 `disk`。每轮派工前按[磁盘和缓存](../port-ragflow-commit/references/batch.md#磁盘和缓存)复查实际工作卷，给执行人分配独占验证目录。空间不足时先收尾闲置资源、复测余量，再启动新构建。只规划时报告风险，不清理。
 - 按[移植准则](../port-ragflow-commit/SKILL.md)核对每项完整差异、前置、调用方和删除项。按[双端规则](../port-ragflow-commit/references/dual-stack.md)分别列 Go 路线、生产 Python 新增或已有覆盖、跨仓消费者及验证。Go 原始路径按[逐提交规则](../port-ragflow-commit/references/go.md#逐提交派工与验收)追到符号，Python 需自行映射本地落点。
 - 改字段、默认值或重构时，先[核对父提交的原有能力](../port-ragflow-commit/SKILL.md#核对父提交的原有能力)。派工列明本地入口、引入提交及缺失依赖，补接与回归归原编号。仅规划时列待核实项和验证样例。
 - 按 [Web 体验规则](../port-ragflow-commit/references/web.md)评估后端新能力影响的用户任务。需要 Web 时同项安排体验调研、交互设计、接口接入和浏览器验收。前端可在接口稳定前先调研和设计。
@@ -30,7 +31,8 @@ description: 规划 MultiRAG 跟进 RAGFlow 的下一批或剩余提交，复核
 改字段或重构先查第一父提交的触发路径，追溯引入提交与依赖，补齐本地漏接并加入口回归。
 核对 Go 实现路线和生产 Python 落点，迁移调用方，验证删除与失败路径，单列未验证行为。
 检查用户如何用上这项能力。需要 Web 时参考当前领先 AI 产品与组件实践自主设计，同项对接并验证完整用户流程，不照搬 RAGFlow 前端。
-按已分配范围交付独立证据、候选 SHA 和保留差异。保留其他任务改动，不 push。
+重型验证先检查磁盘，Go 编译和测试用 run_registered.py 隔离缓存。交接附清理结果，保留其他任务改动，不 push。
+按已分配范围交付独立证据、候选 SHA 和保留差异。
 ```
 
 各项再补实际业务目标、依赖、责任边界和验收样例。集成人使用 [accept-ragflow-batch](../accept-ragflow-batch/SKILL.md)。仅规划时不创建目录、派发、提交或修改协调板。用户要求执行时按授权使用交接模板。

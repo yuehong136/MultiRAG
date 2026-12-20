@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from functools import lru_cache
@@ -16,6 +17,7 @@ from scripts.ragflow_source import PIN, Record, commit, git, history, later_chan
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 DECISIONS = {"implemented", "verified-existing", "not-applicable", "out-of-scope", "upstream-placeholder"}
+DEFAULT_FREE_GIB = 20
 
 
 def encode(obj: object) -> str:
@@ -29,6 +31,23 @@ def require(ok: object, message: str) -> None:
 
 def filled(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def disk_report(directory: Path, minimum: int = DEFAULT_FREE_GIB) -> Record:
+    """Check the destination volume even before a new batch directory exists."""
+    require(minimum > 0, "--min-free-gib must be positive")
+    target = directory.resolve()
+    probe = target
+    while True:
+        try:
+            free = shutil.disk_usage(probe).free
+            break
+        except FileNotFoundError:
+            if probe == probe.parent:
+                raise
+            probe = probe.parent
+    require(probe.is_dir(), f"not a directory: {probe}")
+    return {"path": str(target), "freeBytes": free, "minFreeGiB": minimum, "low": free < minimum * 2**30}
 
 
 def plan(repo: Path, backend: Path, web: Path, after: str, upper: str, count: int, *, all_later: bool = False) -> Record:
@@ -238,6 +257,10 @@ def main() -> int:
     detail.add_argument("--all-later", action="store_true", help="include all later path and SHA matches in first-parent order")
     detail.add_argument("--brief", action="store_true", help="omit per-item paths and follow-up details from stdout")
     planning.add_argument("--init", type=Path, help="create templates only in a new directory")
+    space = commands.add_parser("space", help="check free space before starting new work; exit 1 if low")
+    space.add_argument("directories", type=Path, nargs="+")
+    for command in (planning, space):
+        command.add_argument("--min-free-gib", type=int, default=DEFAULT_FREE_GIB, help="minimum free GiB per volume (default: %(default)s)")
     commands.add_parser("history").add_argument("sha", nargs="+")
     commands.add_parser("replay").add_argument("directories", nargs="+", type=Path)
     template = commands.add_parser("handoff")
@@ -248,13 +271,20 @@ def main() -> int:
     repo = args.upstream
     try:
         result: object
+        if args.command == "space":
+            reports = [disk_report(path, args.min_free_gib) for path in args.directories]
+            print(encode(reports), end="")
+            return 1 if any(report["low"] for report in reports) else 0
         if args.command == "plan":
+            disk = disk_report(args.init or ROOT, args.min_free_gib)
             result = plan(repo, ROOT, args.web, args.after, args.upper, args.count, all_later=args.all_later)
             if args.init:
                 require(not any(args.init.resolve().is_relative_to(root.resolve()) for root in (repo, ROOT, args.web)), "choose a new evidence directory outside the three repositories")
                 initialize(args.init, result)
             if args.brief:
                 result = brief(result)
+            # Live capacity belongs in command output, never in the frozen Git record.
+            result["disk"] = disk
         elif args.command == "history":
             result = history(ROOT, [commit(repo, sha) for sha in args.sha])
         elif args.command == "replay":

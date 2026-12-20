@@ -78,7 +78,7 @@ facade、Protocol、driver 抽象来替代上游做法。“本地已有等价�
 ## 验证与交付
 
 按 [AGENTS.md 验证表](../../../AGENTS.md#验证) 及所选栈验证，修复本次引入的失败；只读评估与纯文档不触发全套 Python 门禁。
-批次按[交接格式](references/batch.md)提交自有证据，集成使用 [accept-ragflow-batch](../accept-ragflow-batch/SKILL.md)。
+批次验证前按[磁盘和缓存](references/batch.md#磁盘和缓存)检查余量和隔离 Go 构建，按[交接格式](references/batch.md#执行与交接)提交证据，集成使用 [accept-ragflow-batch](../accept-ragflow-batch/SKILL.md)。
 报告采用的上游 SHA、实际行为变化、保留的本地适配、跳过项理由和本次验证证据。
 逐项区分已评估、部分实现、结构不同、上游自身未完成与已验证对齐；记录具体问题修复和
 提前采用改进的例外。不能只用“本地已有／已等价”、路径计数或旧批次完成记录作为完成证据。

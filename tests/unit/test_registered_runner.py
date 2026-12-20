@@ -94,6 +94,21 @@ class RegisteredRunnerTest(CaseRootTest):
             self.assert_clean(events)
         self.assertEqual({event["raw_exit"] for event in self.events() if event["event"] == "finished"}, {0, 7})
 
+    def test_go_build_cache_is_private_and_removed_even_on_failure(self) -> None:
+        shared = self.root / "shared-go-cache"
+        shared.mkdir()
+        (shared / "keep").write_text("borrowed")
+        command = self.command('import os,pathlib; p=pathlib.Path(os.environ["GOCACHE"]); (p/"compiled").write_text("data"); print(p); raise SystemExit(7)')
+        result = subprocess.run(command, env={**os.environ, "GOCACHE": str(shared)}, capture_output=True)
+        self.assertEqual(result.returncode, 7, result.stderr)
+        run_id = json.loads(result.stdout)["run_id"]
+        private = Path((self.root / (run_id + ".output")).read_text().strip())
+        self.assertEqual(private, self.root.resolve() / run_id / "go-cache")
+        self.assertFalse(private.exists())
+        self.assertEqual(list(shared.iterdir()), [shared / "keep"])
+        self.assertEqual((shared / "keep").read_text(), "borrowed")
+        self.assert_clean(self.events())
+
     def test_cancel_kills_descendant_and_removes_partial_model(self) -> None:
         ready = self.root / "ready"
         program = f'import os,pathlib,subprocess,sys,time; subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"]); pathlib.Path(os.environ["HF_HOME"]).joinpath("partial").write_text("x"); pathlib.Path({str(ready)!r}).touch(); time.sleep(60)'

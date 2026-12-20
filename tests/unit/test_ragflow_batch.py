@@ -6,6 +6,7 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -336,17 +337,54 @@ def test_plan_is_read_only_and_init_uses_new_local_directory(case: Case, monkeyp
     frozen = read_object(case.folder / "scope.json")
     monkeypatch.setattr(batch, "ROOT", case.backend)
     argv = ["ragflow_batch", "--upstream", str(case.upstream), "--web", str(case.web), "plan", "--after", frozen["afterExclusive"], "--upper", frozen["upperFrozen"]]
-    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(sys, "argv", [*argv, "--min-free-gib", "1000000000"])
     assert batch.main() == 0
-    assert json.loads(capsys.readouterr().out) == frozen
+    report = json.loads(capsys.readouterr().out)
+    assert report.pop("disk")["low"]
+    assert report == frozen
     assert not git(case.backend, "status", "--porcelain")
     for repo in (case.backend, case.web, case.upstream):
         monkeypatch.setattr(sys, "argv", [*argv, "--init", str(repo / "receipts")])
         assert batch.main() == 2
         assert not (repo / "receipts").exists()
     directory = case.folder.parent / "new"
-    monkeypatch.setattr(sys, "argv", [*argv, "--init", str(directory)])
+    monkeypatch.setattr(sys, "argv", [*argv, "--brief", "--init", str(directory)])
     assert batch.main() == 0
+    assert json.loads(capsys.readouterr().out)["disk"]["path"] == str(directory.resolve())
+    assert read_object(directory / "scope.json") == frozen
     result = batch.check(case.upstream, case.backend, case.web, directory)
     assert result["continuousCount"] == 0 and result["gaps"] == [1, 2, 3]
     assert result["dispatchedLast"] == frozen["afterExclusive"]
+
+
+def test_space_checks_each_destination_without_creating_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    nested = other / "new" / "batch"
+    argv = ["ragflow_batch", "space", str(tmp_path), str(nested)]
+    monkeypatch.setattr(sys, "argv", argv)
+    limit = batch.DEFAULT_FREE_GIB * 2**30
+
+    def capacity(path: Path) -> SimpleNamespace:
+        if not path.exists():
+            raise FileNotFoundError(path)
+        return SimpleNamespace(free=limit - int(path == other.resolve()))
+
+    monkeypatch.setattr(batch.shutil, "disk_usage", capacity)
+    assert batch.main() == 1
+    reports = json.loads(capsys.readouterr().out)
+    assert [item["low"] for item in reports] == [False, True]
+    assert reports[1]["freeBytes"] == limit - 1
+    assert not nested.parent.exists()
+    monkeypatch.setattr(sys, "argv", [*argv, "--min-free-gib", "1"])
+    assert batch.main() == 0
+    monkeypatch.setattr(sys, "argv", [*argv, "--min-free-gib", "0"])
+    assert batch.main() == 2
+    assert "must be positive" in capsys.readouterr().err
+
+
+def test_space_rejects_file_as_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    file = tmp_path / "file"
+    file.touch()
+    monkeypatch.setattr(sys, "argv", ["ragflow_batch", "space", str(file)])
+    assert batch.main() == 2

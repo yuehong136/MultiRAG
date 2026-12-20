@@ -19,6 +19,25 @@ uv run --no-sync python -B -m scripts.ragflow_batch replay "$OLD_BATCH"
 - `webReviewItems` 提醒复核包含 Go、Python 或 Web 文件的提交。按[用户任务](web.md)判断哪些需要改 Web。配置、协议或其他路径也可能改变用户行为，按实际影响补查。
 - `replay` 可接多个已有 `scope.json` 和 `delivery-complete.json` 的旧批目录，兼容历史字段变体。核对第一父顺序、逐路径状态和游标范围，不重判原业务验收。
 
+## 磁盘和缓存
+
+`plan` 和 `--brief` 在输出的 `disk` 中报告目标路径、可用字节、最低 GiB 和 `low`。有 `--init` 时检查目标卷，否则检查后端仓库卷。缺失目录按最近已存在的父目录计。读数不写入冻结的 scope，也不阻止只读规划或保存模板。
+
+每批派工前、并行加开重型验证前及收尾后执行 `space`，列出实际批次目录、工作树和另用的临时卷。默认预留 20 GiB 供一轮构建和验证周转，可按冷缓存和并发峰值给 plan 与 space 传同一 `--min-free-gib` 正整数。同卷余量不能重复分配。退出 1 表示有卷不足，2 表示参数或探测失败。先暂停新增重型工作，保留在途任务，回收已结束任务的自有临时资源或调整并发和目标卷，再复查。只读请求不做清理。
+
+所有批次 Go 构建、测试、race 和跨平台命令通过[登记入口](../../../../docs/development.md#事前登记验证命令)运行，包括间接调用 Go 的脚本。下面用已登记、已创建的本任务证据目录和一个 Go 包示例，按实际范围补齐输入和参数。
+
+```sh
+python3 -B -m scripts.ragflow_batch space "$BATCH" "$EVIDENCE" "$PWD" &&
+  python3 -B scripts/run_registered.py --evidence-root "$EVIDENCE" --label go-test \
+    --input go.mod --input go.sum --input "$SOURCE_FILE" \
+    -- "$(command -v go)" test "$GO_PACKAGE"
+```
+
+同一验证组可由一个登记脚本顺序执行并复用组内缓存。子命令继承独占的 `GOCACHE` 和 `GOTMPDIR`，不能改回全局路径。将需要保留的报告、二进制和交接证据写在临时目录外。成功、失败或取消后核对 journal 末条 `finished` 的 `process_group_absent`、`owned_absent` 均为真且 `cleanup_errors` 为空，分别保留原始退出码和清理结果。异常退出若无收尾记录，按登记路径、进程和借用关系复核，不能按名称批量删除。
+
+集成人汇总清理前后读数。回收前确认已结束、归本批独占、没有其他引用，工作树还要核对交付提交、未提交改动和忽略文件。保留原始失败、证据和在用资源。不得常规执行全局 `go clean -cache`、清模块缓存或批量清 Docker。共享缓存异常增长时报告实际路径、大小和使用者，按单独授权处理。
+
 ## 执行与交接
 
 用户要求执行或保存时，给 plan 增加 `--init "$BATCH"`，只向新的项目外目录写入 schema 1 模板。多条执行线共用同一冻结结果，旧目录不覆盖。按需使用[事前登记验证命令](../../../../docs/development.md#事前登记验证命令)。
