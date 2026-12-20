@@ -17,7 +17,7 @@ func TestVerifyRegistration_P1(t *testing.T) {
 
 	// Always-present P0+P1 (12 names — ExitLoop removed).
 	requiredP0P1 := []string{
-		"agent", "begin", "categorize", "dataoperations",
+		"google", "agent", "begin", "categorize", "dataoperations",
 		"invoke", "listoperations", "llm", "message", "stringtransform",
 		"switch", "variableaggregator", "variableassigner",
 	}
