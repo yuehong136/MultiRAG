@@ -12,6 +12,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
+import asyncio
 import logging
 import random
 import re
@@ -66,6 +67,8 @@ class Tokenizer(ProcessBase):
         with db_connection() as db:
             if self._canvas._kb_id:
                 kb = KnowledgebaseService.get_by_id(db, self._canvas._kb_id)
+                if not kb or kb.tenant_id != self._canvas._tenant_id or not (kb.tenant_embd_id or kb.embd_id):
+                    raise ValueError("Dataset embedding model is unavailable")
                 if kb.tenant_embd_id:
                     embd_config = get_model_config_by_id(db, kb.tenant_embd_id, tenant_id=kb.tenant_id, model_type="embedding")
                 else:
@@ -94,11 +97,15 @@ class Tokenizer(ProcessBase):
         if not texts:
             return chunks, token_count
 
-        async with embed_limiter:
-            vts, c = await finish_owned_work(thread_pool_exec(embedding_model.encode, [name]))
-        token_count += c
-        # Keep the existing flattened title layout and weighting behavior.
-        tts = np.tile(vts[0], len(texts))
+        title = None
+        if name.strip():
+            async with embed_limiter:
+                async with asyncio.timeout(60):
+                    vts, c = await finish_owned_work(thread_pool_exec(embedding_model.encode, [name.strip()]))
+            token_count += c
+            title = np.asarray(vts)
+            if title.ndim != 2 or title.shape[0] != 1 or not title.size or not np.isfinite(title).all():
+                raise ValueError("Invalid title embedding")
 
         @timeout(60)
         def batch_encode(txts: list[str]) -> tuple[np.ndarray, int]:
@@ -112,6 +119,9 @@ class Tokenizer(ProcessBase):
                     batch_encode,
                     texts[i : i + settings.EMBEDDING_BATCH_SIZE],
                 )
+            vts = np.asarray(vts)
+            if vts.ndim != 2 or not vts.size or len(vts) != min(settings.EMBEDDING_BATCH_SIZE, len(texts) - i) or not np.isfinite(vts).all():
+                raise ValueError("Invalid content embedding batch")
             cnts_batches.append(vts)
             token_count += c
             if i % 33 == 32:
@@ -119,15 +129,19 @@ class Tokenizer(ProcessBase):
 
         cnts = np.concatenate(cnts_batches, axis=0) if len(cnts_batches) > 1 else cnts_batches[0]
         title_w = float(self._param.filename_embd_weight)
-        vects = (title_w * tts + (1 - title_w) * cnts) if len(tts) == len(cnts) else cnts
+        if not 0 <= title_w <= 1:
+            raise ValueError("Filename weight must be between zero and one")
+        if title is not None and title.shape[1] != cnts.shape[1]:
+            raise ValueError("Title and content embedding dimensions differ")
+        # Broadcast one title row across batches without flattening the feature dimension.
+        vects = title_w * title + (1 - title_w) * cnts if title is not None else cnts
 
-        assert len(vects) == len(valid_pairs)
         for i, (_, ck) in enumerate(valid_pairs):
             v = vects[i].tolist()
             ck["q_%d_vec" % len(v)] = v
         return chunks, token_count
 
-    async def _invoke(self, **kwargs):
+    async def _invoke(self, **kwargs: Any) -> None:
         try:
             chunks = kwargs.get("chunks")
             if chunks is not None:
@@ -139,67 +153,43 @@ class Tokenizer(ProcessBase):
             return
 
         self.set_output("output_format", "chunks")
+        if from_upstream.chunks is not None:
+            chunks = from_upstream.chunks
+        elif from_upstream.output_format in {"text", "html", "markdown"}:
+            content = getattr(from_upstream, f"{from_upstream.output_format}_result")
+            chunks = [{"text": content}] if content else []
+        else:
+            chunks = from_upstream.json_result or []
         parts = sum(["full_text" in self._param.search_method, "embedding" in self._param.search_method])
         if "full_text" in self._param.search_method:
             self.callback(random.randint(1, 5) / 100.0, "Start to tokenize.")
-            # Branch on declared format or present chunks so empty chunk lists stay on the chunk path.
-            if from_upstream.output_format == "chunks" or from_upstream.chunks is not None:
-                chunks = from_upstream.chunks or []
-                for i, ck in enumerate(chunks):
-                    ck["chunk_order_int"] = i
-                    ck["title_tks"] = rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", from_upstream.name))
-                    ck["title_sm_tks"] = rag_tokenizer.fine_grained_tokenize(ck["title_tks"])
-                    if ck.get("questions"):
-                        ck["question_kwd"] = ck["questions"].split("\n")
-                        ck["question_tks"] = rag_tokenizer.tokenize(str(ck["questions"]))
-                    if ck.get("keywords"):
-                        ck["important_kwd"] = split_and_sanitize_terms(
-                            ck["keywords"],
-                            split_pattern=r"[,，;；、\n\r|]+",
-                            max_term_bytes=256,
-                            max_terms=4096,
-                        )
-                        ck["important_tks"] = rag_tokenizer.tokenize(" ".join(ck["important_kwd"]))
-                    if ck.get("summary"):
-                        ck["content_ltks"] = rag_tokenizer.tokenize(str(ck["summary"]))
-                        ck["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(ck["content_ltks"])
-                    elif ck.get("text"):
-                        ck["content_ltks"] = rag_tokenizer.tokenize(ck["text"])
-                        ck["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(ck["content_ltks"])
-                    if i % 100 == 99:
-                        self.callback(i * 1.0 / len(chunks) / parts)
-
-            elif from_upstream.output_format in ["markdown", "text", "html"]:
-                if from_upstream.output_format == "markdown":
-                    payload = from_upstream.markdown_result
-                elif from_upstream.output_format == "text":
-                    payload = from_upstream.text_result
-                else:
-                    payload = from_upstream.html_result
-
-                if not payload:
-                    return ""
-
-                ck = {"text": payload}
-                if "full_text" in self._param.search_method:
-                    ck["title_tks"] = rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", from_upstream.name))
-                    ck["title_sm_tks"] = rag_tokenizer.fine_grained_tokenize(ck["title_tks"])
-                    ck["content_ltks"] = rag_tokenizer.tokenize(payload)
+            for i, ck in enumerate(chunks):
+                ck["chunk_order_int"] = i
+                ck["title_tks"] = rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", from_upstream.name))
+                ck["title_sm_tks"] = rag_tokenizer.fine_grained_tokenize(ck["title_tks"])
+                if ck.get("questions"):
+                    ck["question_kwd"] = ck["questions"].split("\n")
+                    ck["question_tks"] = rag_tokenizer.tokenize(str(ck["questions"]))
+                if ck.get("keywords"):
+                    ck["important_kwd"] = split_and_sanitize_terms(
+                        ck["keywords"],
+                        split_pattern=r"[,，;；、\n\r|]+",
+                        max_term_bytes=256,
+                        max_terms=4096,
+                    )
+                    ck["important_tks"] = rag_tokenizer.tokenize(" ".join(ck["important_kwd"]))
+                if str(ck.get("summary") or "").strip():
+                    ck["content_ltks"] = rag_tokenizer.tokenize(str(ck["summary"]))
                     ck["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(ck["content_ltks"])
-                chunks = [ck]
-            else:
-                # Empty JSON payloads are valid and should remain empty downstream.
-                chunks = from_upstream.json_result or []
-                for i, ck in enumerate(chunks):
-                    ck["title_tks"] = rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", from_upstream.name))
-                    ck["title_sm_tks"] = rag_tokenizer.fine_grained_tokenize(ck["title_tks"])
-                    if not ck.get("text"):
-                        continue
+                elif ck.get("text"):
                     ck["content_ltks"] = rag_tokenizer.tokenize(ck["text"])
                     ck["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(ck["content_ltks"])
-                    if i % 100 == 99:
-                        self.callback(i * 1.0 / len(chunks) / parts)
+                if i % 100 == 99:
+                    self.callback(i * 1.0 / len(chunks) / parts)
 
+            for index, chunk in enumerate(chunks):
+                if (str(chunk.get("summary") or "").strip() or str(chunk.get("text") or "").strip()) and not (chunk.get("content_ltks", "").strip() and chunk.get("content_sm_ltks", "").strip()):
+                    raise ValueError(f"Missing full-text tokens for chunk {index}")
             self.callback(1.0 / parts, "Finish tokenizing.")
 
         if "embedding" in self._param.search_method:

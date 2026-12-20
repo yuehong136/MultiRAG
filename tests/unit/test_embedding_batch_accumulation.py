@@ -72,7 +72,7 @@ def test_model_batches_preserve_values_shape_dtype_tokens_and_empty(monkeypatch:
 @pytest.mark.parametrize("size", [0, 1, 2, 5])
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
 @pytest.mark.parametrize("dim", [1, 3])
-async def test_tokenizer_preserves_existing_title_layout_and_chunk_order(monkeypatch: pytest.MonkeyPatch, db: Session, size: int, dtype: str, dim: int) -> None:
+async def test_tokenizer_weights_title_per_row_and_preserves_chunk_order(monkeypatch: pytest.MonkeyPatch, db: Session, size: int, dtype: str, dim: int) -> None:
     encoder = Encoder(dtype, dim)
     monkeypatch.setattr(tokenizer_module, "db_connection", lambda: nullcontext(db))
     monkeypatch.setattr(tokenizer_module, "get_tenant_default_model_by_type", lambda *a: {})
@@ -89,9 +89,7 @@ async def test_tokenizer_preserves_existing_title_layout_and_chunk_order(monkeyp
     assert tokens == (size + 1) * 3 if size else tokens == 0
     assert "q_3_vec" not in chunks[-1] and "q_1_vec" not in chunks[-1]
     for i, chunk in enumerate(chunks[:-1]):
-        # Existing flattened titles blend only for dimension 1, where NumPy
-        # broadcasts to (size, size). Dimension >1 previously bypassed blending.
-        expected = [10 + 0.9 * i] * size if dim == 1 else [i] * dim
+        expected = [10 + 0.9 * i] * dim
         np.testing.assert_allclose(chunk[f"q_{len(expected)}_vec"], expected)
     assert copies == ([(size * dim, dtype)] if size > 2 else [])
     assert encoder.calls == ([["title"]] + [[str(i) for i in range(j, min(size, j + 2))] for j in range(0, size, 2)] if size else [])
@@ -210,3 +208,20 @@ async def test_invalid_or_conflicting_vectors_stop_before_index(monkeypatch: pyt
     await task_executor.run_dataflow(db, {"id": "task", "dataflow_id": "flow", "doc_id": "doc", "kb_id": "kb", "tenant_id": "tenant", "task_type": "dataflow", "name": "document"})
     assert progress[-1]["prog"] == -1 and progress[-1]["msg"].startswith("Embedding failed")
     inserted.assert_not_called()
+
+
+@pytest.mark.parametrize("payload", [{"json": [{"text": "2"}]}, {"output_format": "text", "text": "2"}, {"chunks": [{"text": "2"}]}])
+async def test_embedding_only_accepts_parser_payload_without_a_filename(monkeypatch: pytest.MonkeyPatch, db: Session, payload: dict[str, Any]) -> None:
+    encoder = Encoder("float32")
+    monkeypatch.setattr(tokenizer_module, "db_connection", lambda: nullcontext(db))
+    monkeypatch.setattr(tokenizer_module, "get_tenant_default_model_by_type", lambda *a: {})
+    monkeypatch.setattr(tokenizer_module, "LLMBundle", lambda *a: encoder)
+    tokenizer = tokenizer_module.Tokenizer.__new__(tokenizer_module.Tokenizer)
+    tokenizer._param = tokenizer_module.TokenizerParam()
+    tokenizer._param.search_method = ["embedding"]
+    tokenizer._canvas = SimpleNamespace(_tenant_id="tenant", _kb_id=None)
+    tokenizer.callback = lambda *a, **k: None
+    await tokenizer._invoke(name=" ", **payload)
+    assert encoder.calls == [["2"]]
+    assert tokenizer.output("chunks") == [{"text": "2", "q_3_vec": [2.0] * 3}]
+    assert tokenizer.output("embedding_token_consumption") == 3
