@@ -8,7 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.apps.restful_apis.file_commit_api import CommitRoute, success
@@ -16,6 +16,7 @@ from api.db.db_models import CompilationRow as Row
 from api.db.db_models import Document, Knowledgebase, Task, get_async_db
 from api.db.services.compilation_service import dataset, page_payload, page_version
 from api.db.services.file_commit_service import CommitError
+from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from api.utils.api_utils import async_current_tenant_id
 from common.misc_utils import thread_pool_exec
 from core.utils.compilation_index import CompilationIndex
@@ -234,26 +235,25 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
 
 
 async def _document(db: DB, kb: Knowledgebase, document_id: str) -> None:
-    if not await db.scalar(select(Document.id).where(Document.id == document_id, Document.kb_id == kb.id)):
+    if not await db.scalar(select(Document.id).where(Document.id == document_id, Document.kb_id == kb.id, Document.status == "1")):
         raise CommitError(404, "Document not found")
 
 
 @router.get("/documents/{document_id}/structure/graph")
 async def structure(db: DB, kb: Read, document_id: str) -> Data:
-    await _document(db, kb, document_id)
-    rows = await db.scalars(
-        select(Row.payload)
-        .where(*_scope(kb), Row.domain == "structure", Row.doc_id == document_id, Row.payload["knowledge_graph_kwd"].astext == "graph")
-        .order_by(Row.payload["template_order"].as_integer(), Row.id)
-    )
-    return success(
-        {
-            "templates": [
-                {"template_id": r["compilation_template_ids"][0], "template_name": r["template_name"], "kind": r["compilation_template_kind_kwd"], **json.loads(r["content_with_weight"])}
-                for r in await _read(kb, list(rows))
-            ]
-        }
-    )
+    match = and_(Row.domain == "raptor", Row.kind == "raptor_graph")
+    if document_id != GRAPH_RAPTOR_FAKE_DOC_ID:
+        await _document(db, kb, document_id)
+        match = or_(match, and_(Row.domain == "structure", Row.payload["knowledge_graph_kwd"].astext == "graph"))
+    rows = await db.scalars(select(Row.payload).where(*_scope(kb), Row.doc_id == document_id, match).order_by(Row.domain == "raptor", Row.payload["template_order"].as_integer(), Row.id))
+    templates = []
+    for row in await _read(kb, list(rows)):
+        graph = json.loads(row["content_with_weight"])
+        if row["compile_kwd"] == "raptor_graph":
+            templates.append({"template_id": "raptor", "template_name": "RAPTOR Summary", "kind": "raptor", **graph})
+        else:
+            templates.append({"template_id": row["compilation_template_ids"][0], "template_name": row["template_name"], "kind": row["compilation_template_kind_kwd"], **graph})
+    return success({"templates": templates})
 
 
 class DeleteStructure(BaseModel):
@@ -262,12 +262,19 @@ class DeleteStructure(BaseModel):
 
 @router.delete("/documents/{document_id}/structure/graph")
 async def remove_structure(db: DB, kb: Write, document_id: str, template_id: str | None = None, body: DeleteStructure | None = None) -> Data:
-    await _document(db, kb, document_id)
     key = body.template_id if body else template_id
+    if document_id != GRAPH_RAPTOR_FAKE_DOC_ID:
+        await _document(db, kb, document_id)
+    elif key != "raptor":
+        raise CommitError(404, "Document not found")
     if not key or (template_id and key != template_id):
         raise CommitError(400, "Expected one template ID")
     index = _index(kb)
-    rows = list(await db.scalars(delete(Row).where(*_scope(kb), Row.domain == "structure", Row.doc_id == document_id, Row.payload["compilation_template_ids"].contains([key])).returning(Row.payload)))
+    if key == "raptor":
+        match = and_(Row.domain == "raptor", Row.kind == "raptor_graph")
+    else:
+        match = and_(Row.domain == "structure", Row.payload["compilation_template_ids"].contains([key]))
+    rows = list(await db.scalars(delete(Row).where(*_scope(kb), Row.doc_id == document_id, match).returning(Row.payload)))
     await db.commit()
     await thread_pool_exec(index.remove, rows)
     return success({"deleted": len(rows)})

@@ -690,12 +690,13 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         return False, "Invalid Dataset ID"
 
     task_id_field = _INDEX_TYPE_TO_TASK_ID_FIELD[index_type]
-    if index_type in {"artifact", "skill"}:
+    if index_type in {"artifact", "skill"} or (index_type == "raptor" and wipe):
         from api.db.services.document_ingest_service import writable_kb
 
         if not writable_kb(db, kb.id, tenant_id, lock=True):
             return False, "No authorization."
-        db.refresh(kb, with_for_update=True)
+        if index_type != "raptor":
+            db.refresh(kb, with_for_update=True)
     task_finish_at_field = task_id_field.replace("_task_id", "_task_finish_at")
     task_id = getattr(kb, task_id_field, None)
     if expected_task_id is not None and task_id != expected_task_id:
@@ -750,6 +751,8 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         db.commit()
         return True, {}
     elif index_type == "raptor":
+        from core.utils.compilation_index import CompilationIndex
+
         receipt = settings.docStoreConn.delete({"raptor_kwd": ["raptor"]}, index_name, dataset_id)
         if type(receipt) is not int or receipt < 0:
             db.rollback()
@@ -764,7 +767,12 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         if changed.rowcount != 1:
             db.rollback()
             return False, "RAPTOR task binding changed during clear."
+        index = CompilationIndex(kb.tenant_id, kb.id, kb.name)
+        manifests = list(
+            db.scalars(delete(CompilationRow).where(CompilationRow.tenant_id == kb.tenant_id, CompilationRow.kb_id == kb.id, CompilationRow.domain == "raptor").returning(CompilationRow.payload))
+        )
         db.commit()
+        index.remove(manifests)
         return True, {}
     if task_id:
         TaskService.delete_by_id(db, task_id)
