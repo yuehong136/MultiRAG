@@ -2355,7 +2355,12 @@ def test_model_rank_applies_before_paging_and_empty_inventory_is_valid(http: tup
     for route, key in (("/models", "name"), ("/providers/OpenAI/instances/fixture/models", "name"), ("/providers/OpenAI/models", "model_name")):
         data = client.get("/api/v1" + route, params={"page_size": 2}).json()["data"]
         assert [(row[key], row["rank"]) for row in data["items"]] == [("z", 998), ("a", 500)]
-    assert client.get("/api/v1/models").json()["data"]["items"][0]["tenant_name"] == "Provider fixture"
+    model = client.get("/api/v1/models").json()["data"]["items"][0]
+    assert model["tenant_name"] == "Provider fixture"
+    endpoint = "/api/v1/providers/OpenAI/instances/fixture/models"
+    assert client.get(endpoint).json()["data"]["items"][0] == model
+    changed = client.patch(endpoint + "/z", json={"max_tokens": 4096}).json()["data"]
+    assert changed == {**model, "max_tokens": 4096} == client.get("/api/v1/models").json()["data"]["items"][0]
     assert client.get("/api/v1/providers/Static/models").json()["data"]["items"] == []
     assert client.post("/api/v1/providers/Static/models/discovery", json={}).json()["data"]["items"] == []
     assert client.get("/api/v1/providers/not-known/models").status_code == 404

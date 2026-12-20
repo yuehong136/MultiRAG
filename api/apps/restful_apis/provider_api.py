@@ -99,13 +99,20 @@ def catalog_page(provider: str, declarations: Sequence[ModelRegistration], reque
     return page(sorted(items, key=lambda item: (-item["rank"], item["model_name"])), request)
 
 
-def listed_model(model: TenantModel, instance: TenantModelInstance, provider: TenantModelProvider, *, ranks: dict[tuple[str, str], int]) -> dict[str, Any]:
-    """A model as a list shows it; an image generation model also says which parameters its driver takes."""
-    item = service.model_projection(model, instance, provider)
-    item["rank"] = ranks.get((provider.provider_name, model.model_name), 500)
+async def model_owner_name(db: AsyncSession, actor: str, owner: str) -> str:
+    try:
+        return await service.inventory_owner_name(db, actor, owner)
+    except PermissionError:
+        raise failure(403, "Permission denied") from None
+
+
+def listed_model(item: dict[str, Any], owner: str, owner_name: str, ranks: dict[tuple[str, str], int]) -> dict[str, Any]:
+    """Use the same public registration shape for writes and subsequent reads."""
+    provider, name = item["provider_name"], item["name"]
+    item.update(rank=ranks.get((provider, name), 500), tenant_id=owner, tenant_name=owner_name)
     if "image_generation" in item["model_types"]:
-        driver = ImageGenerationModel.get(provider.provider_name)
-        item["image_generation"] = image_capabilities(driver, model.model_name).describe(driver)
+        driver = ImageGenerationModel.get(provider)
+        item["image_generation"] = image_capabilities(driver, name).describe(driver)
     return item
 
 
@@ -325,7 +332,8 @@ async def instance_models(provider_name: str, instance_name: str, request: Reque
         region = service.instance_projection(instance, _provider)["region"]
         return catalog_page(regional_provider(_provider.provider_name, region), service.catalog(_provider.provider_name, region), request)
     ranks = model_ranks()
-    return page([listed_model(*row, ranks=ranks) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id], request)
+    owner_name = await model_owner_name(db, user.id, user.id)
+    return page([listed_model(service.model_projection(*row), user.id, owner_name, ranks) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id], request)
 
 
 @router.put("/providers/{provider_name}/instances/{instance_name}/models")
@@ -337,7 +345,12 @@ async def update_instance_models(
 
 @router.post("/providers/{provider_name}/instances/{instance_name}/models")
 async def add_model(provider_name: str, instance_name: str, body: InstanceModelInput, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
-    return await write(db, lambda: service.add_model(db, user.id, provider_name, instance_name, body.registration(), extra=body.extra))
+    async def operation() -> dict[str, Any]:
+        owner_name = await model_owner_name(db, user.id, user.id)
+        item = await service.add_model(db, user.id, provider_name, instance_name, body.registration(), extra=body.extra)
+        return listed_model(item, user.id, owner_name, model_ranks())
+
+    return await write(db, operation)
 
 
 @router.patch("/providers/{provider_name}/instances/{instance_name}/models/{model_name:path}")
@@ -345,7 +358,7 @@ async def patch_model(
     provider_name: str, instance_name: str, model_name: str, body: ModelPatch, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
 ) -> dict[str, Any]:
     async def operation() -> dict[str, Any]:
-        await service.lock_owner(db, user.id)
+        owner = await service.lock_owner(db, user.id)
         _, instance = await service.instance_for_owner(db, user.id, provider_name, instance_name)
         query = model_records().where(TenantModel.instance_id == instance.id, TenantModel.model_name == model_name)
         if body.model_id:
@@ -366,7 +379,7 @@ async def patch_model(
         if body.max_tokens is not None or body.extra:
             model.extra = {**model.extra, **(body.extra or {}), **({"max_tokens": body.max_tokens} if body.max_tokens is not None else {})}
         await db.flush()
-        return service.model_projection(*row)
+        return listed_model(service.model_projection(*row), user.id, owner.name or "", model_ranks())
 
     return await write(db, operation)
 
@@ -472,11 +485,8 @@ async def models(request: Request, db: AsyncSession = Depends(get_async_db), use
     if len(owners) > 1 or (owners and not owners[0].strip()):
         raise failure(422, "Invalid owner tenant")
     owner = owners[0] if owners else user.id
-    try:
-        owner_name = await service.inventory_owner_name(db, user.id, owner)
-    except PermissionError:
-        raise failure(403, "Permission denied") from None
+    owner_name = await model_owner_name(db, user.id, owner)
     active = active or owner != user.id
     ranks = model_ranks()
-    items = [{**listed_model(*row, ranks=ranks), "tenant_id": owner, "tenant_name": owner_name} for row in await service.models_for_owner(db, owner)]
+    items = [listed_model(service.model_projection(*row), owner, owner_name, ranks) for row in await service.models_for_owner(db, owner)]
     return page([item for item in items if (not active or item["effective_status"] == "active") and (not capabilities or capabilities[0] in item["model_types"])], request)
