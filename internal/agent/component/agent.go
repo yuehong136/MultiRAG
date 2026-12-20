@@ -151,7 +151,18 @@ func (c *AgentComponent) Name() string { return "Agent" }
 func (c *AgentComponent) GetInputForm() map[string]any {
 	meta := c.param.Meta
 	meta.Parameters = maps.Clone(meta.Parameters)
-	form := map[string]any{"self": meta}
+	form := map[string]any{}
+	if meta.Name != "" || len(meta.Parameters) != 0 {
+		form["self"] = meta
+	}
+	for _, prompt := range []string{c.param.SystemPrompt, c.param.UserPrompt} {
+		for _, ref := range runtime.ExtractRefs(prompt) {
+			if ref == "sys.tenant_id" || ref == "sys.user_id" {
+				continue
+			}
+			form[ref] = map[string]any{"name": ref, "type": "line", "optional": false}
+		}
+	}
 	tools, err := buildAgentTools(c.param)
 	if err != nil {
 		return form
