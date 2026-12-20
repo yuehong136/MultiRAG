@@ -185,7 +185,9 @@ def test_edit_migration_repeatable_and_guarded(bootstrapped_engine: Any, monkeyp
             columns = sa.inspect(db).get_columns(model.__tablename__, schema=schema)
             assert {c["name"] for c in columns} == set(model.__table__.c.keys())
             indexes = {i["name"] for i in sa.inspect(db).get_indexes(model.__tablename__, schema=schema)}
-            assert all(index.name in indexes for index in model.__table__.indexes)
+            table = model.__table__
+            assert isinstance(table, sa.Table)
+            assert all(index.name in indexes for index in table.indexes)
         rev.module.downgrade()
         assert len(sa.inspect(db).get_table_names(schema=schema)) == 7
         rev.module.upgrade()
@@ -428,7 +430,9 @@ def test_independent_editor_and_compilation_branches_merge_without_rewriting_his
     graph = ScriptDirectory.from_config(cfg)
     assert len(graph.get_heads()) == 1
     joined = "9fc732adf816"
-    assert set(graph.get_revision(joined).down_revision) == {"f38edc4b716a", "b2e8c43d610a"}
+    parents = graph.get_revision(joined).down_revision
+    assert isinstance(parents, (list, tuple)) and len(parents) == 2
+    assert set(parents) == {"f38edc4b716a", "b2e8c43d610a"}
     with scratch_database(tmp_path, bootstrap=False) as isolated, isolated.begin() as db:
         cfg.attributes["connection"] = db
         db.execute(sa.schema.CreateSchema("usr_ai"))

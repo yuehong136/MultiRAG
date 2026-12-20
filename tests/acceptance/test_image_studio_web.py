@@ -93,12 +93,12 @@ def test_image_studio_web(image_http_api: dict[str, Any], monkeypatch: pytest.Mo
         if scenario == "batch":
             assert [first["state"], second["state"]] == ["accepted", "accepted"]
             assert after["version_count"] == 5
-            children = {v["id"]: v for v in after["versions"]["items"] if v["number"] > 3}
+            children_by_id = {v["id"]: v for v in after["versions"]["items"] if v["number"] > 3}
             for item in (first, second):
-                child = children[item["accepted_version_id"]]
+                child = children_by_id[item["accepted_version_id"]]
                 assert child["kind"] == "flat" and child["operation"] == "edit" and child["parent_version_id"] == item["version_id"]
             source = Image.open(BytesIO(exported)).convert("RGBA")
-            clipped = Image.open(BytesIO(studio.image(children[second["accepted_version_id"]]["file_id"]))).convert("RGBA")
+            clipped = Image.open(BytesIO(studio.image(children_by_id[second["accepted_version_id"]]["file_id"]))).convert("RGBA")
             assert source.size == clipped.size == (1024, 768)
             assert clipped.getpixel((40, 40)) == source.getpixel((40, 40))
             assert clipped.getpixel((730, 490)) != source.getpixel((730, 490))
