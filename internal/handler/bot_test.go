@@ -402,8 +402,8 @@ func TestAgentbotCompletion_StreamsSSE(t *testing.T) {
 			ch := make(chan service.AgentRunEvent, 4)
 			go func() {
 				defer close(ch)
-				ch <- service.AgentRunEvent{Event: "message", Data: map[string]any{"content": "hello"}, SessionID: "s1"}
-				ch <- service.AgentRunEvent{Event: "workflow_finished", Data: nil, SessionID: "s1"}
+				ch <- service.AgentRunEvent{Event: "message", MessageID: "msg", TaskID: "task", Data: map[string]any{"content": "hello", "private": "hidden"}, SessionID: "s1"}
+				ch <- service.AgentRunEvent{Event: "workflow_finished", Data: map[string]any{"outputs": "hidden"}, SessionID: "s1"}
 			}()
 			return ch, common.CodeSuccess, nil
 		},
@@ -429,8 +429,8 @@ func TestAgentbotCompletion_StreamsSSE(t *testing.T) {
 	if err := json.Unmarshal([]byte(frames[0]), &env); err != nil {
 		t.Fatalf("bad JSON: %v", err)
 	}
-	if env["code"].(float64) != 0 {
-		t.Errorf("frame code = %v, want 0", env["code"])
+	if env["event"] != "message" || env["message_id"] != "msg" || env["task_id"] != "task" || env["session_id"] != "s1" || env["data"].(map[string]any)["content"] != "hello" || strings.Contains(w.Body.String(), "hidden") || strings.Contains(w.Body.String(), `"answer"`) {
+		t.Errorf("invalid public agent frames: %v", frames)
 	}
 }
 
