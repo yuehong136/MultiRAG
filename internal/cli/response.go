@@ -711,6 +711,16 @@ func HandleSimpleResponse(response *Response, command string) (ResponseIf, error
 	if json.Unmarshal(response.Body, &result) != nil || string(result.Data) == "false" {
 		return nil, fmt.Errorf("%s failed", command)
 	}
+	if strings.HasPrefix(command, "admin_ping_") {
+		if command == "admin_ping_mq" {
+			var queue map[string]any
+			if json.Unmarshal(result.Data, &queue) != nil || len(queue) == 0 {
+				return nil, fmt.Errorf("missing message queue status")
+			}
+		} else if string(result.Data) != `"SUCCESS"` {
+			return nil, fmt.Errorf("missing health check result")
+		}
+	}
 	if strings.HasPrefix(command, "api_drop_") {
 		if command == "api_drop_dataset" {
 			var deleted struct {

@@ -14,6 +14,14 @@ func Readiness(ctx context.Context) error {
 
 func readinessFor(ctx context.Context, store Storage) error {
 	switch s := store.(type) {
+	case *GCSStorage:
+		if s == nil || s.client == nil {
+			return fmt.Errorf("storage is not initialized")
+		}
+		_, err := s.client.Bucket(s.config.Bucket).Attrs(ctx)
+		return err
+	case *MemoryStorage:
+		return nil
 	case *MinioStorage:
 		if s.client == nil {
 			return fmt.Errorf("storage is not initialized")

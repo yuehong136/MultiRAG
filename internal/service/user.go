@@ -610,6 +610,7 @@ type SetTenantInfoRequest struct {
 	LLMID     *string `json:"llm_id,omitempty"`
 	RerankID  *string `json:"rerank_id,omitempty"`
 	TTSID     *string `json:"tts_id,omitempty"`
+	OCRID     *string `json:"ocr_id,omitempty"`
 }
 
 // SetTenantInfo updates only the caller's managed tenant and resolves model ownership atomically.
@@ -633,7 +634,7 @@ func (s *UserService) SetTenantInfo(userID string, req *SetTenantInfoRequest) er
 		fields := []struct {
 			key, kind string
 			value     *string
-		}{{"llm_id", "chat", req.LLMID}, {"embd_id", "embedding", req.EmbdID}, {"asr_id", "speech2text", req.ASRID}, {"img2txt_id", "image2text", req.Img2TxtID}, {"rerank_id", "rerank", req.RerankID}, {"tts_id", "tts", req.TTSID}}
+		}{{"llm_id", "chat", req.LLMID}, {"embd_id", "embedding", req.EmbdID}, {"asr_id", "speech2text", req.ASRID}, {"img2txt_id", "image2text", req.Img2TxtID}, {"rerank_id", "rerank", req.RerankID}, {"tts_id", "tts", req.TTSID}, {"ocr_id", "ocr", req.OCRID}}
 		for _, f := range fields {
 			if f.value == nil {
 				continue
@@ -642,6 +643,15 @@ func (s *UserService) SetTenantInfo(userID string, req *SetTenantInfoRequest) er
 			if value == "" {
 				updates[f.key] = ""
 				updates["tenant_"+f.key] = nil
+				continue
+			}
+			if id, ok := registeredSelector(value); ok {
+				model, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenantID, id, entity.ModelTypeFromString(f.kind))
+				if err != nil {
+					return fmt.Errorf("model is unavailable for this tenant and capability")
+				}
+				updates[f.key] = model.ModelName + "@" + instance.InstanceName + "@" + provider.ProviderName
+				updates["tenant_"+f.key] = id
 				continue
 			}
 			name, factory := NewTenantLLMService().SplitModelNameAndFactory(value)
@@ -657,7 +667,7 @@ func (s *UserService) SetTenantInfo(userID string, req *SetTenantInfoRequest) er
 				return fmt.Errorf("Model is unavailable for this tenant and capability.")
 			}
 			updates[f.key] = value
-			updates["tenant_"+f.key] = rows[0].ID
+			updates["tenant_"+f.key] = fmt.Sprint(rows[0].ID)
 		}
 		if len(updates) == 0 {
 			return nil

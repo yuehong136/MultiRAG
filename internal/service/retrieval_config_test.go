@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+
 	"math"
 	"reflect"
 	"testing"
@@ -12,17 +13,17 @@ func TestSavedRetrievalConfigPreservesPresenceAndNumericID(t *testing.T) {
 	one := 1.0
 	yes := true
 	n := 1024
-	id := int64(1)
+	id := ModelReference("1")
 	original := &RetrievalTestRequest{DatasetIDs: []string{"kb"}, Question: "q", SimilarityThreshold: &one, VectorSimilarityWeight: &one, Keyword: &yes, UseKG: &yes, TopK: &n, CrossLanguages: []string{"en"}, DocIDs: []string{"doc"}, TenantRerankID: &id}
 	config := map[string]interface{}{"similarity_threshold": json.Number("0"), "vector_similarity_weight": json.Number("0"), "keyword": false, "use_kg": false, "top_k": json.Number("0"), "cross_languages": []string{}, "doc_ids": []string{}, "tenant_rerank_id": json.Number("9007199254740993")}
 	got, err := savedRetrievalRequest(original, config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *got.SimilarityThreshold != 0 || *got.VectorSimilarityWeight != 0 || *got.Keyword || *got.UseKG || *got.TopK != 0 || got.DocIDs == nil || len(got.DocIDs) != 0 || got.CrossLanguages == nil || len(got.CrossLanguages) != 0 || *got.TenantRerankID != 9007199254740993 {
+	if *got.SimilarityThreshold != 0 || *got.VectorSimilarityWeight != 0 || *got.Keyword || *got.UseKG || *got.TopK != 0 || got.DocIDs == nil || len(got.DocIDs) != 0 || got.CrossLanguages == nil || len(got.CrossLanguages) != 0 || *got.TenantRerankID != "9007199254740993" {
 		t.Fatalf("presence lost: %#v", got)
 	}
-	if *original.SimilarityThreshold != 1 || *original.Keyword != true || !reflect.DeepEqual(original.DocIDs, []string{"doc"}) || *original.TenantRerankID != 1 {
+	if *original.SimilarityThreshold != 1 || *original.Keyword != true || !reflect.DeepEqual(original.DocIDs, []string{"doc"}) || *original.TenantRerankID != "1" {
 		t.Fatal("request mutated")
 	}
 }
@@ -51,7 +52,7 @@ func TestRetrievalRequestRejectsInvalidNumbers(t *testing.T) {
 		}
 	}
 	var req RetrievalTestRequest
-	if err := json.Unmarshal([]byte(`{"dataset_ids":["kb"],"question":"q","tenant_rerank_id":9007199254740993}`), &req); err != nil || *req.TenantRerankID != 9007199254740993 {
+	if err := json.Unmarshal([]byte(`{"dataset_ids":["kb"],"question":"q","tenant_rerank_id":9007199254740993}`), &req); err != nil || *req.TenantRerankID != "9007199254740993" {
 		t.Fatalf("numeric ID: %v", err)
 	}
 	if err := json.Unmarshal([]byte(`{"tenant_rerank_id":"1"}`), &req); err == nil {
@@ -90,5 +91,22 @@ func TestRetrievalJSONRetainsKnownWebFieldsAndRejectsTypos(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"question":"q","dataset_ids":["kb"],"keywrod":true}`), &req); err == nil {
 		t.Fatal("unknown flag accepted")
+	}
+}
+
+func TestRegisteredRetrievalModelReference(t *testing.T) {
+	const id = "00000000000000000000000000000101"
+	saved, err := savedRetrievalRequest(&RetrievalTestRequest{DatasetIDs: []string{"kb"}, Question: "q"}, map[string]any{"tenant_rerank_id": id})
+	if err != nil || saved.TenantRerankID == nil || *saved.TenantRerankID != id {
+		t.Fatal(err)
+	}
+	for _, wire := range []string{`"00000000000000000000000000000101"`, `9007199254740993`} {
+		var ref ModelReference
+		if err := json.Unmarshal([]byte(wire), &ref); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := json.Marshal(ref); err != nil || string(raw) != wire {
+			t.Fatal(wire, string(raw), err)
+		}
 	}
 }

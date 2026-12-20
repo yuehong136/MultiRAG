@@ -1713,3 +1713,74 @@ func (c *CLI) AdminShowUsersPlanCommand(cmd *Command) (ResponseIf, error) {
 	resp, err := c.AdminServerClient.Request("GET", "/admin/users/plan/summary", "admin", nil, nil)
 	return decodeAdminObject(cmd, resp, err)
 }
+
+func (c *CLI) AdminPingStoreCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/store", "admin", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return HandleSimpleResponse(resp, cmd.Type)
+}
+func (c *CLI) AdminPingEngineCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/engine", "admin", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return HandleSimpleResponse(resp, cmd.Type)
+}
+func (c *CLI) AdminPingCacheCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/cache", "admin", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return HandleSimpleResponse(resp, cmd.Type)
+}
+func (c *CLI) AdminPingMQCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/queue", "admin", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return HandleSimpleResponse(resp, cmd.Type)
+}
+func (c *CLI) AdminListBucketObjects(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	id, _ := cmd.Params["bucket_id"].(string)
+	if strings.TrimSpace(id) == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\\x00") {
+		return nil, fmt.Errorf("invalid bucket ID")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/bucket/"+url.PathEscape(id)+"/objects", "admin", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err = checkAuthResponse(cmd.Type, resp); err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Data []string `json:"data"`
+	}
+	if json.Unmarshal(resp.Body, &payload) != nil || payload.Data == nil {
+		return nil, fmt.Errorf("invalid object list")
+	}
+	result := &CommonResponse{Data: make([]map[string]any, len(payload.Data)), Duration: resp.Duration}
+	for i, key := range payload.Data {
+		if key == "" {
+			return nil, fmt.Errorf("empty object key")
+		}
+		result.Data[i] = map[string]any{"object": key}
+	}
+	return result, nil
+}

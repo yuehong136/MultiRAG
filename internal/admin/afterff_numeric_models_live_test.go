@@ -272,7 +272,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		t.Fatal("admin initialization rewrote existing numeric rows or selectors")
 	}
 	legacyMemory, err := memories.CreateMemory(ownerID, &service.CreateMemoryRequest{Name: "existing-default-" + suffix, MemoryType: []string{"raw"}, LLMID: legacySelector, EmbdID: embedSelector})
-	if err != nil || legacyMemory == nil || legacyMemory.TenantLLMID == nil || *legacyMemory.TenantLLMID != legacy.ID {
+	if err != nil || legacyMemory == nil || legacyMemory.TenantLLMID == nil || *legacyMemory.TenantLLMID != fmt.Sprint(legacy.ID) {
 		t.Fatal("existing numeric selector no longer resolves in memory consumer")
 	}
 	foreignName, inactiveName := "foreign-only@legacy-instance", "inactive-only@legacy-instance"

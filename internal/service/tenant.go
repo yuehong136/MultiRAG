@@ -296,12 +296,12 @@ func (s *TenantService) InsertMetadataFromFile(ctx context.Context, tenantID str
 
 // ModelItem describes one tenant default-model selection.
 type ModelItem struct {
-	ModelID       *int64  `json:"model_id,omitempty"`
-	ModelProvider *string `json:"model_provider"`
-	ModelInstance *string `json:"model_instance"`
-	ModelName     *string `json:"model_name"`
-	ModelType     string  `json:"model_type"`
-	Enable        bool    `json:"enable"`
+	ModelID       *ModelReference `json:"model_id,omitempty"`
+	ModelProvider *string         `json:"model_provider"`
+	ModelInstance *string         `json:"model_instance"`
+	ModelName     *string         `json:"model_name"`
+	ModelType     string          `json:"model_type"`
+	Enable        bool            `json:"enable"`
 }
 
 // GetDefaultModelName returns the stored reference unchanged, or empty when unset.
@@ -435,7 +435,7 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 			return err
 		}
 		if modelID != "" {
-			stored, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenant.ID, modelID)
+			stored, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenant.ID, modelID, typ)
 			if err != nil {
 				return err
 			}
@@ -474,8 +474,9 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 			defaultModel = fmt.Sprintf("%s@%s@%s", modelName, modelInstance, modelProvider)
 		}
 		updates := map[string]interface{}{column: defaultModel}
-		if typ != entity.ModelTypeOCR {
-			updates["tenant_"+column] = nil
+		updates["tenant_"+column] = nil
+		if modelID != "" {
+			updates["tenant_"+column] = modelID
 		}
 		return tx.Model(&tenant).Updates(updates).Error
 	})

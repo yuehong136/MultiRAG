@@ -462,6 +462,14 @@ func (l *Lexer) lookupIdent(ident string) Token {
 			return Token{Type: TokenChunkStore, Value: "CHUNK STORE"}
 		}
 		return Token{Type: TokenChunk, Value: ident}
+	case "CACHE":
+		return Token{Type: TokenCache, Value: ident}
+	case "ENGINE":
+		return Token{Type: TokenEngine, Value: ident}
+	case "BUCKET":
+		return Token{Type: TokenBucket, Value: ident}
+	case "OBJECTS":
+		return Token{Type: TokenObjects, Value: ident}
 	case "STORE":
 		return Token{Type: TokenStore, Value: ident}
 	case "IN":

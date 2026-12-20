@@ -61,8 +61,16 @@ func (p *Parser) parseAdminLogout() (*Command, error) {
 }
 
 func (p *Parser) parseAdminPingServer() (*Command, error) {
-	cmd := NewCommand("admin_ping_server")
 	p.nextToken()
+	cmd := NewCommand("admin_ping_server")
+	switch p.curToken.Type {
+	case TokenStore, TokenEngine, TokenCache, TokenMQ:
+		cmd = NewCommand("admin_ping_" + strings.ToLower(p.curToken.Value))
+		p.nextToken()
+	case TokenSemicolon:
+	default:
+		return nil, fmt.Errorf("expected STORE, ENGINE, CACHE, MQ or semicolon after PING")
+	}
 	return cmd, p.finishParseCommand()
 }
 
@@ -72,6 +80,20 @@ func (p *Parser) parseAdminListCommands() (*Command, error) {
 	p.nextToken() // consume LIST
 
 	switch p.curToken.Type {
+	case TokenBucket:
+		p.nextToken()
+		id, err := p.parseQuotedString()
+		if err != nil || strings.TrimSpace(id) == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\") {
+			return nil, fmt.Errorf("expected quoted bucket ID")
+		}
+		p.nextToken()
+		if p.curToken.Type != TokenObjects {
+			return nil, fmt.Errorf("expected OBJECTS")
+		}
+		p.nextToken()
+		cmd := NewCommand("admin_list_bucket_objects")
+		cmd.Params["bucket_id"] = id
+		return cmd, p.finishParseCommand()
 	case TokenTasks:
 		p.nextToken()
 		if p.curToken.Type != TokenSemicolon {

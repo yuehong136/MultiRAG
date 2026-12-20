@@ -112,7 +112,7 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 					t.Fatal(err)
 				}
 				if provider != "Gitee" {
-					if err := dao.DB.Create(&entity.TenantModel{ID: id, ProviderID: providerID, InstanceID: id, ModelName: "local-embed", ModelType: "embedding", Status: "active", Extra: `{"max_tokens":8192,"model_types":["embedding"]}`}).Error; err != nil {
+					if err := dao.DB.Create(&entity.TenantModel{ID: id, ProviderID: providerID, InstanceID: id, ModelName: "local-embed", ModelType: int(entity.ModelTypeFromString("embedding")), Status: "active", Extra: `{"max_tokens":8192,"model_types":["embedding"]}`}).Error; err != nil {
 						t.Fatal(err)
 					}
 				}

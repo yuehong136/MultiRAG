@@ -163,7 +163,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if _, err := svc.GetChatModel("other-tenant", name); err == nil {
 		t.Fatal("foreign tenant credentials resolved")
 	}
-	blocked := &entity.TenantModel{ID: "disabled", ProviderID: "VolcEngine", InstanceID: "VolcEngine-instance", ModelName: "doubao-seed-2-0-pro-260215", ModelType: "chat", Status: "disabled"}
+	blocked := &entity.TenantModel{ID: "disabled", ProviderID: "VolcEngine", InstanceID: "VolcEngine-instance", ModelName: "doubao-seed-2-0-pro-260215", ModelType: int(entity.ModelTypeChat), Status: "disabled"}
 	if err := db.Create(blocked).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 		t.Fatal("disabled model reached provider")
 	}
 	// Legacy credentials and a custom URL remain callable after retiring the old factory.
-	legacyName, key, base, typ := "legacy-embedding", "fixture-key", server.URL+"/legacy", string(entity.ModelTypeEmbedding)
+	legacyName, key, base, typ := "legacy-embedding", "fixture-key", server.URL+"/legacy", entity.ModelTypeEmbedding.String()
 	if err := db.Create(&entity.TenantLLM{TenantID: "legacy", LLMFactory: "OpenAI", LLMName: &legacyName, APIKey: &key, APIBase: &base, ModelType: &typ, Status: "1"}).Error; err != nil {
 		t.Fatal(err)
 	}

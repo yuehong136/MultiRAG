@@ -374,8 +374,8 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	}
 	for name, field := range req.Inputs {
 		if desc, ok := field.(map[string]any); ok {
-			if value, exists := desc["value"]; exists {
-				req.Inputs[name] = value
+			if _, exists := desc["value"]; exists {
+				req.Inputs[name] = runtime.FormValue(desc)
 			} else if _, typed := desc["type"]; typed {
 				req.Inputs[name] = nil
 			}
@@ -390,5 +390,67 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	writeAgentEventStream(c, events, run.SessionID)
+	if req.Stream {
+		writeAgentEventStream(c, events, run.SessionID)
+		return
+	}
+	writeAgentAnswer(c, events, run.SessionID)
+}
+
+// Only public answer events can supply the final data. Never return workflow
+// or node inputs as a fallback when a run produces no message.
+func writeAgentAnswer(c *gin.Context, events <-chan service.AgentRunEvent, sessionID string) {
+	var content strings.Builder
+	refs, structured := map[string]any{}, map[string]any{}
+	var usage any
+	var final service.AgentRunEvent
+	for event := range events {
+		if ref, ok := event.Data["reference"].(map[string]any); ok {
+			maps.Copy(refs, ref)
+		}
+		switch event.Event {
+		case "error", "cancelled":
+			common.ResponseWithCodeData(c, common.CodeServerError, nil, "Agent execution did not complete.")
+			return
+		case "message":
+			text, _ := event.Data["content"].(string)
+			content.WriteString(text)
+			if final.Event == "" {
+				final = event
+			}
+		case "message_end":
+			final = event
+		case "waiting_for_user", "user_inputs":
+			if final.Event != "message_end" {
+				final = event
+				final.Event = "user_inputs"
+				final.Data = agentInputEventData(event)
+			}
+		case "node_finished":
+			outputs, _ := event.Data["outputs"].(map[string]any)
+			id, _ := event.Data["component_id"].(string)
+			if value, ok := outputs["structured"]; ok && id != "" {
+				structured[id] = value
+			}
+		case "workflow_finished":
+			usage = event.Data["usage"]
+		}
+	}
+	if final.Event == "" {
+		common.SuccessWithData(c, gin.H{"session_id": sessionID}, "success")
+		return
+	}
+	data := make(map[string]any)
+	maps.Copy(data, final.Data)
+	data["content"] = content.String()
+	if len(refs) > 0 {
+		data["reference"] = refs
+	}
+	if len(structured) > 0 {
+		data["structured"] = structured
+	}
+	if usage != nil {
+		data["usage"] = usage
+	}
+	common.SuccessWithData(c, gin.H{"event": final.Event, "data": data, "session_id": sessionID, "task_id": final.TaskID, "message_id": final.MessageID, "created_at": final.CreatedAt}, "success")
 }

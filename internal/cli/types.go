@@ -48,6 +48,10 @@ const (
 	TokenDatasets
 	TokenChunkStore
 	TokenStore
+	TokenCache
+	TokenEngine
+	TokenBucket
+	TokenObjects
 	TokenIn
 	TokenOf
 	TokenAgents

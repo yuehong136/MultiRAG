@@ -114,7 +114,7 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 	}
 	for i, name := range names {
 		id := fmt.Sprintf("%032x", i+1)
-		row := &entity.TenantModel{ID: id, ProviderID: "provider", InstanceID: "instance", ModelName: name, ModelType: "image2text", Status: "active", Extra: `{"max_tokens":100,"model_types":["image2text"]}`}
+		row := &entity.TenantModel{ID: id, ProviderID: "provider", InstanceID: "instance", ModelName: name, ModelType: int(entity.ModelTypeImage2Text), Status: "active", Extra: `{"max_tokens":100,"model_types":["image2text"]}`}
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}

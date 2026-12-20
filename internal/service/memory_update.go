@@ -16,7 +16,7 @@ func memoryUpdateDiff(memory *entity.Memory, updates map[string]any) map[string]
 		"llm_id": strings.TrimSpace(memory.LLMID), "embd_id": strings.TrimSpace(memory.EmbdID),
 		"memory_size": memory.MemorySize, "forgetting_policy": strings.ToUpper(strings.TrimSpace(memory.ForgettingPolicy)), "temperature": memory.Temperature,
 	}
-	for key, value := range map[string]*int64{"tenant_llm_id": memory.TenantLLMID, "tenant_embd_id": memory.TenantEmbdID} {
+	for key, value := range map[string]*string{"tenant_llm_id": memory.TenantLLMID, "tenant_embd_id": memory.TenantEmbdID} {
 		if value != nil {
 			current[key] = *value
 		} else {

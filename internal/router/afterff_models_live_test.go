@@ -358,7 +358,8 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	}
 
 	check(owner, path, `{"models":[{"model_name":"multi","model_types":["chat","vision","embedding"],"max_tokens":0,"thinking":false},{"model_name":"second","model_type":"embedding","max_tokens":1024}]}`, common.CodeSuccess)
-	var primary, raw string
+	var primary int
+	var raw string
 	if err := read.QueryRow("SELECT model_type,extra FROM tenant_model WHERE instance_id=$1 AND model_name='multi'", instanceID).Scan(&primary, &raw); err != nil {
 		t.Fatal("model SQL readback failed")
 	}
@@ -367,7 +368,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 		ModelTypes []string `json:"model_types"`
 		Thinking   *bool    `json:"thinking"`
 	}
-	if json.Unmarshal([]byte(raw), &extra) != nil || primary != "chat" || extra.MaxTokens != 0 || !reflect.DeepEqual(extra.ModelTypes, []string{"chat", "image2text", "embedding"}) || extra.Thinking == nil || *extra.Thinking {
+	if json.Unmarshal([]byte(raw), &extra) != nil || primary != int(entity.ModelTypeChat|entity.ModelTypeEmbedding|entity.ModelTypeImage2Text) || extra.MaxTokens != 0 || !reflect.DeepEqual(extra.ModelTypes, []string{"chat", "image2text", "embedding"}) || extra.Thinking == nil || *extra.Thinking {
 		t.Fatal("batch lost zero, capability order, or explicit false")
 	}
 	before = snapshot()

@@ -152,6 +152,10 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 		t.Fatalf("registration failed: %v", code)
 	}
 	id := readDefaults(email, tts, ocr)
+	var mask int
+	if err := query("SELECT m.model_type FROM t_ai_tenants t JOIN tenant_model m ON t.tenant_ocr_id=m.id WHERE t.id=$1 AND t.tenant_tts_id IS NULL", id).Scan(&mask); err != nil || !entity.ModelType(mask).Has(entity.ModelTypeOCR) {
+		t.Fatal("OCR registration and catalog-only TTS defaults", mask, err)
+	}
 	tenants := service.NewTenantService()
 	for modelType, want := range map[entity.ModelType]string{entity.ModelTypeTTS: tts, entity.ModelTypeOCR: ocr} {
 		got, err := tenants.GetDefaultModelName(id, modelType)
@@ -159,7 +163,7 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 			t.Fatalf("%s default = %q: %v", modelType, got, err)
 		}
 		name := strings.Split(want, "@")[0]
-		_, _, model, active, err := tenants.GetModelInfo(id, want, string(modelType))
+		_, _, model, active, err := tenants.GetModelInfo(id, want, modelType.String())
 		if err != nil || !active || model == nil || *model != name {
 			t.Fatalf("%s configured provider instance did not resolve: %v", modelType, err)
 		}

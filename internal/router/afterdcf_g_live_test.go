@@ -404,7 +404,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 			if err := f.DB.Create(model).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := f.DB.Model(&entity.Memory{}).Where("id=?", memoryID).Update("tenant_embd_id", model.ID).Error; err != nil {
+			if err := f.DB.Model(&entity.Memory{}).Where("id=?", memoryID).Update("tenant_embd_id", fmt.Sprint(model.ID)).Error; err != nil {
 				t.Fatal(err)
 			}
 			if tenant == foreign {

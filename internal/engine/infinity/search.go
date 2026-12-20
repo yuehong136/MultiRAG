@@ -118,7 +118,14 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 		offset = 0
 	}
 
+	isSkillIndex := false
 	for _, name := range req.IndexNames {
+		if strings.HasPrefix(name, "skill_") {
+			if len(req.IndexNames) != 1 || len(req.KbIDs) > 0 || req.Kind != types.SearchKindDefault {
+				return nil, fmt.Errorf("skill search requires one dedicated index")
+			}
+			isSkillIndex = true
+		}
 		if strings.HasPrefix(name, "multirag_doc_meta_") {
 			return e.SearchMetadata(ctx, req)
 		}
@@ -130,8 +137,11 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 		"create_timestamp_flt", "knowledge_graph_kwd", "question_kwd", "question_tks",
 		"doc_type_kwd", "mom_id", "tag_kwd", "pagerank_fea", "tag_feas", "raptor_kwd",
 	}
+	if isSkillIndex {
+		outputColumns = []string{"skill_id", "space_id", "folder_id", "name", "tags", "description", "content", "version", "status", "create_time", "update_time"}
+	}
 	if len(req.SelectFields) > 0 {
-		outputColumns = convertSelectFields(append([]string(nil), req.SelectFields...))
+		outputColumns = slices.Clone(req.SelectFields)
 	}
 	hasTextMatch := false
 	hasVectorMatch := false
@@ -159,16 +169,19 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 		return nil, err
 	}
 
+	// Two MATCH clauses require a FUSION expression. Without fusion the
+	// skill query is a dense match with a lexical prefilter, scored by similarity.
+	lexicalPrefilter := isSkillIndex && hasTextMatch && hasVectorMatch && fusionExpr == nil
 	if hasTextMatch || hasVectorMatch {
-		if hasTextMatch {
+		if hasTextMatch && !lexicalPrefilter {
 			outputColumns = append(outputColumns, "score()")
 		} else if hasVectorMatch {
 			outputColumns = append(outputColumns, "similarity()")
 		}
-		if memory == "" && !slices.Contains(outputColumns, common.PAGERANK_FLD) {
+		if memory == "" && !isSkillIndex && !slices.Contains(outputColumns, common.PAGERANK_FLD) {
 			outputColumns = append(outputColumns, common.PAGERANK_FLD)
 		}
-		if memory == "" && !slices.Contains(outputColumns, common.TAG_FLD) {
+		if memory == "" && !isSkillIndex && !slices.Contains(outputColumns, common.TAG_FLD) {
 			outputColumns = append(outputColumns, common.TAG_FLD)
 		}
 	}
@@ -177,14 +190,14 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 		outputColumns = append(outputColumns, "row_id()")
 	}
 
-	outputColumns = convertSelectFields(outputColumns)
+	outputColumns = convertSelectFields(outputColumns, isSkillIndex)
 	if hasVectorMatch && matchDense != nil && matchDense.VectorColumnName != "" {
 		outputColumns = append(outputColumns, matchDense.VectorColumnName)
 	}
 
 	var filterParts []string
 
-	if memory == "" && !explicitVisibility {
+	if memory == "" && !isSkillIndex && !explicitVisibility {
 		filterParts = append(filterParts, "available_int=1")
 	}
 	if len(req.Filter) > 0 {
@@ -275,6 +288,8 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			var textFields []string
 			if matchText != nil && len(matchText.Fields) > 0 {
 				textFields = matchText.Fields
+			} else if isSkillIndex {
+				textFields = []string{"name^10", "tags^5", "description^3", "content^1"}
 			} else {
 				textFields = []string{
 					"title_tks^10",
@@ -298,7 +313,7 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			hasTextMatch := questionText != ""
 			hasVectorMatch := len(vectorData) > 0
 			// Add text match if question is provided
-			if hasTextMatch {
+			if hasTextMatch && !lexicalPrefilter {
 				extraOptions := map[string]string{
 					"minimum_should_match": fmt.Sprintf("%d%%", int(minMatch*100)),
 				}
@@ -359,7 +374,7 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 					vectorTopN = int(matchDense.TopN)
 				}
 
-				extraOptions, err := infinityDenseOptions(filterStr, convertedFields, questionText, matchDense, fusionExpr != nil)
+				extraOptions, err := infinityDenseOptions(filterStr, convertedFields, questionText, matchDense, fusionExpr != nil, isSkillIndex)
 				if err != nil {
 					return nil, err
 				}
@@ -458,6 +473,13 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			// Apply field name mapping and row_id handling
 			if memory != "" {
 				normalizeMemoryMessageChunks(chunks)
+			} else if isSkillIndex {
+				for _, chunk := range chunks {
+					if row, ok := chunk["ROW_ID"]; ok {
+						chunk["row_id()"] = row
+						delete(chunk, "ROW_ID")
+					}
+				}
 			} else {
 				GetFields(chunks, nil)
 			}
@@ -479,7 +501,7 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 
 	if hasTextMatch || hasVectorMatch {
 		scoreColumn := ""
-		if hasTextMatch {
+		if hasTextMatch && !lexicalPrefilter {
 			scoreColumn = "SCORE"
 		} else if hasVectorMatch {
 			scoreColumn = "SIMILARITY"
@@ -503,12 +525,12 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 // infinityDenseOptions keeps explicit fusion's dense candidates independent of
 // lexical matches. Without fusion, retain the legacy lexical prefilter and use
 // the pinned SDK's exact string-literal rules rather than SQL quote doubling.
-func infinityDenseOptions(filter string, fields []string, question string, dense *types.MatchDenseExpr, explicitFusion bool) (map[string]string, error) {
+func infinityDenseOptions(filter string, fields []string, question string, dense *types.MatchDenseExpr, explicitFusion, isSkillIndex bool) (map[string]string, error) {
 	threshold, err := infinityDenseThreshold(dense)
 	if err != nil {
 		return nil, err
 	}
-	if filter == "" {
+	if filter == "" && !isSkillIndex {
 		filter = "available_int=1"
 	}
 	if question != "" && !explicitFusion {
@@ -520,9 +542,17 @@ func infinityDenseOptions(filter string, fields []string, question string, dense
 		if err != nil {
 			return nil, err
 		}
-		filter = fmt.Sprintf("(%s) AND filter_fulltext(%s, %s)", filter, fieldLiteral, questionLiteral)
+		lexical := fmt.Sprintf("filter_fulltext(%s, %s)", fieldLiteral, questionLiteral)
+		if filter != "" {
+			lexical = fmt.Sprintf("(%s) AND %s", filter, lexical)
+		}
+		filter = lexical
 	}
-	return map[string]string{"threshold": threshold, "filter": filter}, nil
+	options := map[string]string{"threshold": threshold}
+	if filter != "" {
+		options["filter"] = filter
+	}
+	return options, nil
 }
 
 // Validate before obtaining any SDK database/table, and share that conversion
@@ -543,7 +573,7 @@ func infinityDenseThreshold(dense *types.MatchDenseExpr) (string, error) {
 
 // convertSelectFields converts RAG field names to Infinity column names for SELECT (output_columns).
 // Example: docnm_kwd → docnm, content_ltks → content
-func convertSelectFields(output []string) []string {
+func convertSelectFields(output []string, isSkillIndex bool) []string {
 	fieldMapping := map[string]string{
 		"docnm_kwd":           "docnm",
 		"title_tks":           "docnm",
@@ -580,8 +610,12 @@ func convertSelectFields(output []string) []string {
 	}
 
 	// Add id and empty count if needed
-	if !slices.Contains(result, "id") {
-		result = append([]string{"id"}, result...)
+	idField := "id"
+	if isSkillIndex {
+		idField = "skill_id"
+	}
+	if !slices.Contains(result, idField) {
+		result = append([]string{idField}, result...)
 	}
 
 	if needEmptyCount {

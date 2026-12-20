@@ -89,6 +89,16 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.client.LoginUserByCommand(cmd)
 	case "admin_logout":
 		return c.client.Logout()
+	case "admin_ping_store":
+		return c.AdminPingStoreCommand(cmd)
+	case "admin_ping_engine":
+		return c.AdminPingEngineCommand(cmd)
+	case "admin_ping_cache":
+		return c.AdminPingCacheCommand(cmd)
+	case "admin_ping_mq":
+		return c.AdminPingMQCommand(cmd)
+	case "admin_list_bucket_objects":
+		return c.AdminListBucketObjects(cmd)
 	case "admin_ping_server":
 		return c.client.PingServer(cmd)
 	case "admin_show_version_command":

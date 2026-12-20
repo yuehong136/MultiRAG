@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"multirag/internal/server"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -77,6 +78,7 @@ func (o *OSSStorage) connect() error {
 
 	// Create S3 client with OSS endpoint
 	o.client = s3.NewFromConfig(cfg, func(opts *s3.Options) {
+		opts.UsePathStyle = o.config.AddressingStyle == "path"
 		opts.BaseEndpoint = aws.String(o.config.EndpointURL)
 	})
 
@@ -263,7 +265,36 @@ func (o *OSSStorage) ObjExist(bucket, fnm string, tenantID ...string) bool {
 	return true
 }
 
-// GetPresignedURL generates a presigned URL for accessing an object
+func (o *OSSStorage) ListObjects(bucket string, tenantID ...string) ([]string, error) {
+	if !validLogicalBucket(bucket) {
+		return nil, fmt.Errorf("invalid logical bucket")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	objects := []string{}
+	actual, prefix := o.resolveBucketAndPath(bucket, "")
+	if o.bucket != "" {
+		prefix += bucket + "/"
+	}
+	pages := s3.NewListObjectsV2Paginator(o.client, &s3.ListObjectsV2Input{Bucket: aws.String(actual), Prefix: aws.String(prefix)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, obj := range page.Contents {
+			name, ok := strings.CutPrefix(aws.ToString(obj.Key), prefix)
+			if !ok {
+				return nil, fmt.Errorf("object outside requested prefix")
+			}
+			if name != "" {
+				objects = append(objects, name)
+			}
+		}
+	}
+	return objects, nil
+}
+
 func (o *OSSStorage) GetPresignedURL(bucket, fnm string, expires time.Duration, tenantID ...string) (string, error) {
 	bucket, fnm = o.resolveBucketAndPath(bucket, fnm)
 
@@ -396,6 +427,8 @@ func (o *OSSStorage) Move(srcBucket, srcPath, destBucket, destPath string) bool 
 	}
 	return false
 }
+
+func (o *OSSStorage) Close() error { return nil }
 
 // Helper functions
 func isOSSNotFound(err error) bool {

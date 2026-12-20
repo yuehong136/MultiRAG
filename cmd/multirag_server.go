@@ -267,6 +267,7 @@ func runAPI(config *server.Config, name string, migrateDB bool) {
 	if err := storage.InitStorageFactory(); err != nil {
 		common.Fatal("Failed to initialize storage factory", zap.Error(err))
 	}
+	defer storage.CloseStorage()
 
 	// Initialize server variables (runtime variables that can change during operation)
 	// This must be done after Cache is initialized
@@ -499,8 +500,8 @@ func configureTTSSynthesizer(provider *service.ModelProviderService, tenants *se
 			if item.ModelType != "tts" || !item.Enable {
 				continue
 			}
-			if item.ModelID != nil && *item.ModelID > 0 {
-				return strconv.FormatInt(*item.ModelID, 10), nil
+			if item.ModelID != nil && *item.ModelID != "" {
+				return string(*item.ModelID), nil
 			}
 			if item.ModelName != nil && item.ModelInstance != nil && item.ModelProvider != nil {
 				return strings.Join([]string{*item.ModelName, *item.ModelInstance, *item.ModelProvider}, "@"), nil
@@ -539,6 +540,11 @@ func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) {
 	}
 	defer redisengine.Close()
 
+	if err := storage.InitStorageFactory(); err != nil {
+		common.Warn("Admin storage unavailable", zap.Error(err))
+	} else {
+		defer storage.CloseStorage()
+	}
 	// The admin server can still serve reads when the ingestion queue is unavailable.
 	if err := engine.InitMessageQueueEngine(cfg.TaskExecutor.MessageQueueType); err != nil {
 		common.Warn("Ingestion message queue unavailable", zap.Error(err))

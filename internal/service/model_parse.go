@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const documentParseType entity.ModelType = "doc_parse"
+const documentParseType = entity.ModelTypeDocumentParse
 
 func (m *ModelProviderService) ParseFile(provider, instance, name, user string, content []byte, documentURL string, api *models.APIConfig) (*models.ParseTask, common.ErrorCode, error) {
 	if err := models.ValidateParseInput(content, documentURL); err != nil {

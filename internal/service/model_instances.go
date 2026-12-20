@@ -112,17 +112,11 @@ func decodeCustomModelExtra(raw string) (*customModelExtra, error) {
 	return extra, nil
 }
 func normalizeCustomModelType(raw string) (entity.ModelType, error) {
-	switch raw {
-	case "vision":
-		raw = string(entity.ModelTypeImage2Text)
-	case "asr":
-		raw = string(entity.ModelTypeSpeech2Text)
-	}
-	switch entity.ModelType(raw) {
+	switch entity.ModelTypeFromString(raw) {
 	case entity.ModelTypeChat, entity.ModelTypeImage2Text, entity.ModelTypeSpeech2Text, entity.ModelTypeEmbedding, entity.ModelTypeRerank, entity.ModelTypeTTS, entity.ModelTypeOCR, documentParseType:
-		return entity.ModelType(raw), nil
+		return entity.ModelTypeFromString(raw), nil
 	default:
-		return "", fmt.Errorf("invalid model type")
+		return 0, fmt.Errorf("invalid model type")
 	}
 }
 
@@ -171,19 +165,6 @@ func (m *ModelProviderService) registeredModelDefinition(provider *models.Provid
 		return nil, errModelDisabled
 	}
 	definition, _ := m.catalogModelDefinition(provider, stored.ModelName)
-	// Status-only catalog rows inherit all capabilities. Older custom rows
-	// without Extra retain the single capability stored in model_type.
-	if stored.Extra == "" || stored.Extra == "{}" {
-		if definition != nil {
-			return definition, nil
-		}
-		types, err := normalizeCustomModelTypes(stored.ModelType, nil)
-		if err != nil {
-			return nil, err
-		}
-		class := provider.Class
-		return &models.Model{Name: stored.ModelName, Class: &class, ModelTypes: types, ModelTypeMap: map[string]bool{types[0]: true}}, nil
-	}
 	if definition == nil {
 		class := provider.Class
 		definition = &models.Model{Name: stored.ModelName, Class: &class}
@@ -213,7 +194,7 @@ func (m *ModelProviderService) userInstanceChatModel(providerName, instanceName,
 		if err != nil {
 			return nil, common.CodeNotFound, err
 		}
-		bound, err := m.GetChatModelByIDWithContext(mediaContext(apiConfig), tenantID, *apiConfig.ModelID)
+		bound, err := m.GetChatModelByIDWithContext(mediaContext(apiConfig), tenantID, fmt.Sprint(*apiConfig.ModelID))
 		if err != nil {
 			return nil, common.CodeNotFound, err
 		}
@@ -286,7 +267,7 @@ func normalizeCustomModelTypes(primary string, declared []string) ([]string, err
 		if err != nil {
 			return nil, err
 		}
-		return []string{string(typ)}, nil
+		return []string{typ.String()}, nil
 	}
 	if len(declared) == 0 {
 		return nil, fmt.Errorf("model_types must not be empty")
@@ -297,14 +278,14 @@ func normalizeCustomModelTypes(primary string, declared []string) ([]string, err
 		if err != nil {
 			return nil, err
 		}
-		if slices.Contains(result, string(typ)) {
+		if slices.Contains(result, typ.String()) {
 			return nil, fmt.Errorf("duplicate model capability")
 		}
-		result = append(result, string(typ))
+		result = append(result, typ.String())
 	}
 	if primary != "" {
 		typ, err := normalizeCustomModelType(primary)
-		if err != nil || string(typ) != result[0] {
+		if err != nil || typ.String() != result[0] {
 			return nil, fmt.Errorf("model_type must match first model_types capability")
 		}
 	}

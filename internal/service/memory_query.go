@@ -429,7 +429,7 @@ func (s *MemoryService) GetMemoryMessages(ctx context.Context, userID, memoryID 
 		return nil, err
 	}
 
-	messages, err := s.listMemoryMessages(ctx, memory, agentIDs, keywords, page, pageSize)
+	messages, err := s.listMemoryMessages(ctx, memory, agentIDs, keywords, page, pageSize, false)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +478,7 @@ func (s *MemoryService) GetMemoryMessages(ctx context.Context, userID, memoryID 
 	}, nil
 }
 
-func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.Memory, agentIDs []string, keywords string, page int, pageSize int) (map[string]interface{}, error) {
+func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.Memory, agentIDs []string, keywords string, page int, pageSize int, checkEmpty bool) (map[string]interface{}, error) {
 	if s.docEngine == nil {
 		return nil, errors.New("message store is not initialized")
 	}
@@ -495,6 +495,11 @@ func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.M
 	selectFields := memoryMessageListFields()
 	filter := map[string]interface{}{
 		"message_type": "raw",
+	}
+	if checkEmpty {
+		// An extracted message without its raw parent still occupies the index.
+		delete(filter, "message_type")
+		selectFields = []string{"id"}
 	}
 	if len(agentIDs) > 0 {
 		filter["agent_id"] = agentIDs
@@ -523,10 +528,13 @@ func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.M
 		"message_list": []map[string]interface{}{},
 		"total_count":  int64(0),
 	}
+	if checkEmpty && (rawResult == nil || rawResult.Total < 0 || rawResult.Total == 0 && len(rawResult.Chunks) > 0) {
+		return nil, errors.New("invalid memory message count")
+	}
 	if rawResult != nil {
 		messages["total_count"] = rawResult.Total
 	}
-	if rawResult == nil || rawResult.Total == 0 {
+	if checkEmpty || rawResult == nil || rawResult.Total == 0 {
 		return messages, nil
 	}
 
@@ -705,7 +713,7 @@ func memoryMessageNotForgottenCondition() map[string]any {
 
 func memorySearchEmbeddingKey(memory *entity.Memory) string {
 	if memory.TenantEmbdID != nil {
-		return fmt.Sprintf("binding:%s:%d", memory.TenantID, *memory.TenantEmbdID)
+		return fmt.Sprintf("binding:%s:%s", memory.TenantID, *memory.TenantEmbdID)
 	}
 	return "embedding:" + strings.TrimSpace(memory.EmbdID)
 }

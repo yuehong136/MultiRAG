@@ -173,7 +173,7 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 //
 // Business Rules:
 //   - name length <= 128 characters
-//   - Cannot update tenant_embd_id, embd_id, memory_type when memory_size > 0
+//   - Cannot update tenant_embd_id, embd_id, memory_type when the message index contains data
 //   - When updating memory_type, system_prompt is automatically regenerated if it's the default
 func (h *MemoryHandler) UpdateMemory(c *gin.Context) {
 	// Get memory_id from URL path
@@ -199,7 +199,7 @@ func (h *MemoryHandler) UpdateMemory(c *gin.Context) {
 	}
 
 	// Call service layer to update memory
-	result, err := h.memoryService.UpdateMemory(userID, memoryID, &req)
+	result, err := h.memoryService.UpdateMemory(c.Request.Context(), userID, memoryID, &req)
 	if err != nil {
 		if errors.Is(err, service.ErrMemoryAccessDenied) {
 			common.ResponseWithCodeData(c, common.CodeForbidden, nil, err.Error())

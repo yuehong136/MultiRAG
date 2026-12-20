@@ -691,7 +691,7 @@ SQL dataset search (end interactive statements with a semicolon):
     similarity_threshold <number>, vector_similarity_weight <number> (0..1)
     keyword true|false, use_kg true|false
     doc_ids ['id', ...], cross_languages ['Chinese', ...] (empty [] preserved)
-    tenant_rerank_id <positive integer>, rerank_id 'model selector' (choose one)
+    tenant_rerank_id <positive integer or quoted registered ID>, rerank_id 'model selector' (choose one)
     meta_data_filter '{...}', search_id 'saved search ID'
   DOC_IDS [] returns no chunks. Omit DOC_IDS to leave the document scope unrestricted.
   Saved-search and knowledge-graph combinations follow the server contract.`
@@ -891,6 +891,8 @@ SQL Commands (Admin Mode):
   REVOKE ADMIN 'email';                                  - Revoke admin role
   LIST SERVICES;                                         - List services
   SHOW SERVICE <id>;                                     - Show service details
+  PING STORE|CACHE|ENGINE|MQ;                            - Check an admin service
+  LIST BUCKET 'id' OBJECTS;                              - List object keys
   PING;                                                  - Ping server
   LIST CONFIGS;  LIST VARS;  LIST ENVS;
   LIST USER 'email' DATASETS|AGENTS|CHATS|SEARCHES|MODELS|FILES|KEYS|PROVIDERS;

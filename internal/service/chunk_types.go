@@ -87,7 +87,7 @@ type RetrievalTestRequest struct {
 	CrossLanguages         []string               `json:"cross_languages,omitempty"`
 	SearchID               *string                `json:"search_id,omitempty"`
 	Filter                 map[string]interface{} `json:"meta_data_filter,omitempty"`
-	TenantRerankID         *int64                 `json:"tenant_rerank_id,omitempty"`
+	TenantRerankID         *ModelReference        `json:"tenant_rerank_id,omitempty"`
 	RerankID               *string                `json:"rerank_id,omitempty"`
 	Keyword                *bool                  `json:"keyword,omitempty"`
 	SimilarityThreshold    *float64               `json:"similarity_threshold,omitempty"`
@@ -245,12 +245,12 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 		if req.RerankID != nil {
 			selector = *req.RerankID
 		}
-		rerankCompositeName, err = retrievalModelSelector(ctx, rerankTenantID, entity.ModelTypeRerank, req.TenantRerankID, selector)
+		rerankCompositeName, err = retrievalModelSelector(ctx, rerankTenantID, entity.ModelTypeRerank, (*string)(req.TenantRerankID), selector)
 		if err != nil {
 			return nil, fmt.Errorf("selected rerank model unavailable: %w", err)
 		}
 		if req.TenantRerankID != nil {
-			rerankModel, err = modelProvider.GetRerankModelByIDWithContext(ctx, rerankTenantID, *req.TenantRerankID)
+			rerankModel, err = modelProvider.GetRerankModelByIDWithContext(ctx, rerankTenantID, string(*req.TenantRerankID))
 		} else {
 			rerankModel, err = modelProvider.GetRerankModelWithContext(ctx, rerankTenantID, rerankCompositeName)
 		}
@@ -490,16 +490,27 @@ func emptyRetrievalTestResponse() *RetrievalTestResponse {
 	return &RetrievalTestResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &labels}
 }
 
-func retrievalModelSelector(ctx context.Context, tenantID string, modelType entity.ModelType, numericID *int64, selector string) (string, error) {
-	if numericID == nil && (selector == "" || strings.Contains(selector, "@")) {
-		return selector, nil
+func retrievalModelSelector(ctx context.Context, tenantID string, modelType entity.ModelType, reference *string, selector string) (string, error) {
+	if reference == nil {
+		if id, ok := registeredSelector(selector); ok {
+			reference = &id
+		} else if selector == "" || strings.Contains(selector, "@") {
+			return selector, nil
+		}
 	}
 	query := dao.DB.WithContext(ctx).Where("tenant_id = ? AND status = ?", tenantID, "1")
-	if numericID != nil {
-		if *numericID <= 0 {
-			return "", fmt.Errorf("model binding must be positive")
+	if reference != nil {
+		if id, ok := registeredSelector(*reference); ok {
+			if _, _, _, err := getModelInstanceAndProviderByID(dao.DB.WithContext(ctx), tenantID, id, modelType); err != nil {
+				return "", err
+			}
+			return "model:" + id, nil
 		}
-		query = query.Where("id = ?", *numericID)
+		numeric, err := legacyBindingID(*reference)
+		if err != nil {
+			return "", err
+		}
+		query = query.Where("id = ?", numeric)
 	} else {
 		query = query.Where("llm_name = ?", selector)
 	}

@@ -286,7 +286,7 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 	if err != nil || resolvedDefault != selector {
 		t.Fatal("admin ASR default could not be selected")
 	}
-	provider, instance, name, enabled, err := tenants.GetModelInfo(userID, selector, string(entity.ModelTypeSpeech2Text))
+	provider, instance, name, enabled, err := tenants.GetModelInfo(userID, selector, entity.ModelTypeSpeech2Text.String())
 	if err != nil || !enabled || provider == nil || instance == nil || name == nil || *provider != "Groq" || *instance != "default-asr" || *name != "whisper-large-v3" {
 		t.Fatal("catalog-backed zero ASR resolution failed")
 	}

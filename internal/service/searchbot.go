@@ -102,7 +102,7 @@ func (s *SearchbotService) chatModel(ctx context.Context, tenantID string, selec
 	}
 	if reference == "" {
 		if tenant.TenantLLMID != nil {
-			reference, err = searchbotSelector(strconv.FormatInt(*tenant.TenantLLMID, 10))
+			reference, err = searchbotSelector(*tenant.TenantLLMID)
 		} else {
 			reference, err = searchbotSelector(tenant.LLMID)
 		}
@@ -112,6 +112,9 @@ func (s *SearchbotService) chatModel(ctx context.Context, tenantID string, selec
 	}
 	if s.provider == nil {
 		return nil, errors.New("model providers are unavailable")
+	}
+	if models.IsRegisteredModelID(reference) {
+		return s.provider.GetChatModelByIDWithContext(ctx, tenantID, reference)
 	}
 	if id, err := strconv.ParseInt(reference, 10, 64); err == nil {
 		row, err := s.loadLegacy(ctx, tenantID, id)
@@ -209,6 +212,12 @@ func searchbotSelector(value any) (string, error) {
 	}
 	if reference != strings.TrimSpace(reference) || len(reference) > 512 {
 		return "", ErrSearchbotArgument
+	}
+	if id, ok := registeredSelector(reference); ok {
+		if _, text := value.(string); !text {
+			return "", ErrSearchbotArgument
+		}
+		return id, nil
 	}
 	if id, err := strconv.ParseInt(reference, 10, 64); err == nil {
 		if id <= 0 {

@@ -121,7 +121,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	const registeredName = "BAAI/bge-m3"
 	if err := db.Create(&entity.TenantModel{
 		ID: "registered-embedding", ProviderID: "gitee", InstanceID: "primary",
-		ModelName: registeredName, ModelType: "embedding", Status: "active", Extra: `{"max_tokens":4000}`,
+		ModelName: registeredName, ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: `{"max_tokens":4000}`,
 	}).Error; err != nil {
 		t.Fatal("fixture model registration failed")
 	}

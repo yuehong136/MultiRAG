@@ -269,7 +269,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 		success(t, status, raw, &defaults)
 		found := false
 		for _, item := range defaults.Models {
-			if item.ModelType == "llm" && item.ModelID != nil && *item.ModelID == 1001 && item.ModelName != nil && *item.ModelName == modelName && item.Enable {
+			if item.ModelType == "llm" && item.ModelID != nil && *item.ModelID == "1001" && item.ModelName != nil && *item.ModelName == modelName && item.Enable {
 				found = true
 			}
 		}

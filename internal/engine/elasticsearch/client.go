@@ -18,10 +18,13 @@ package elasticsearch
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"multirag/internal/server"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -42,13 +45,26 @@ func NewEngine(cfg interface{}) (*elasticsearchEngine, error) {
 		return nil, fmt.Errorf("invalid Elasticsearch config type, expected *config.ElasticsearchConfig")
 	}
 
-	// Create ES client
+	// Trust the configured private CA without disabling host verification.
+	var tlsConfig *tls.Config
+	if esConfig.CACerts != "" {
+		pem, err := os.ReadFile(esConfig.CACerts)
+		if err != nil {
+			return nil, fmt.Errorf("read Elasticsearch CA: %w", err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("invalid Elasticsearch CA certificate")
+		}
+		tlsConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	}
 	client, err := elasticsearch.NewClient(elasticsearch.Config{
 		Addresses: []string{esConfig.Hosts},
 		Username:  esConfig.Username,
 		Password:  esConfig.Password,
 		Transport: &http.Transport{
 			MaxIdleConnsPerHost:   10,
+			TLSClientConfig:       tlsConfig,
 			ResponseHeaderTimeout: 30 * time.Second,
 		},
 	})

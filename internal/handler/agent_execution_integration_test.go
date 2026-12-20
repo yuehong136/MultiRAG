@@ -372,6 +372,18 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			}
 		}
 	})
+	t.Run("Agent JSON completion with implicit and explicit nonstream", func(t *testing.T) {
+		for _, field := range []string{"", `,"stream":false`} {
+			status, raw := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"fresh"%s}`, id, field))
+			var reply struct {
+				Code int
+				Data service.AgentRunEvent
+			}
+			if status != 200 || json.Unmarshal(raw, &reply) != nil || reply.Code != 0 || reply.Data.Event != "message_end" || reply.Data.Data["content"] != "Echo fresh" || reply.Data.Data["usage"] == nil || reply.Data.MessageID == "" || reply.Data.SessionID == "" || reply.Data.TaskID == "" || reply.Data.CreatedAt == 0 {
+				t.Fatalf("agent JSON completion %d %s", status, raw)
+			}
+		}
+	})
 	t.Run("OpenAI completion, native form and terminal state", func(t *testing.T) {
 		body := func(payload map[string]any) (int, []byte) {
 			t.Helper()
@@ -439,6 +451,19 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		_, raw = request("PUT", "/agents/"+id, `{"dsl":`+draft+`}`)
 		if !bytes.Contains(raw, []byte(`"code":0`)) {
 			t.Fatal(string(raw))
+		}
+
+		_, waitBody := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"native"}`, id))
+		var native struct {
+			Code int
+			Data service.AgentRunEvent
+		}
+		if json.Unmarshal(waitBody, &native) != nil || native.Code != 0 || native.Data.Event != "user_inputs" || native.Data.Data["tips"] != "Approve native" || native.Data.Data["inputs"] == nil || native.Data.SessionID == "" {
+			t.Fatalf("agent JSON form %s", waitBody)
+		}
+		_, answerBody := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"session_id":%q,"inputs":{"approval":{"type":"object","value":"\"approved\""}}}`, id, native.Data.SessionID))
+		if json.Unmarshal(answerBody, &native) != nil || native.Code != 0 || native.Data.Event != "message_end" || native.Data.Data["content"] != "Accepted approved" {
+			t.Fatalf("agent JSON answer %s", answerBody)
 		}
 		status, raw = body(map[string]any{"stream": true, "question": "initial"})
 		var session string
@@ -636,7 +661,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		hook.mu.Unlock()
 		chat := func(text string) []service.AgentRunEvent {
 			t.Helper()
-			data, _ := json.Marshal(map[string]any{"agent_id": id, "session_id": sessionID, "messages": []map[string]string{{"role": "user", "content": text}}})
+			data, _ := json.Marshal(map[string]any{"agent_id": id, "session_id": sessionID, "stream": true, "messages": []map[string]string{{"role": "user", "content": text}}})
 			_, frames := request("POST", "/agents/chat/completions", string(data))
 			if !strings.HasSuffix(string(frames), "data: [DONE]\n\n") {
 				t.Fatalf("chat did not close SSE: %s", frames)

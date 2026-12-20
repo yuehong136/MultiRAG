@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"multirag/internal/server"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -83,6 +84,7 @@ func (s *S3Storage) connect() error {
 	clientOpts := []func(*s3.Options){}
 	if s.config.EndpointURL != "" {
 		clientOpts = append(clientOpts, func(o *s3.Options) {
+			o.UsePathStyle = s.config.AddressingStyle == "path"
 			o.BaseEndpoint = aws.String(s.config.EndpointURL)
 		})
 	}
@@ -271,6 +273,42 @@ func (s *S3Storage) ObjExist(bucket, fnm string, tenantID ...string) bool {
 	return true
 }
 
+func (s *S3Storage) ListObjects(bucket string, tenantID ...string) ([]string, error) {
+	if !validLogicalBucket(bucket) {
+		return nil, fmt.Errorf("invalid logical bucket")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	objects := []string{}
+	actual, prefix := s.resolveBucketAndPath(bucket, "")
+	if s.config != nil && s.config.Bucket != "" {
+		actual = s.config.Bucket
+		prefix = bucket + "/"
+		if s.config.PrefixPath != "" {
+			prefix = s.config.PrefixPath + "/" + prefix
+		}
+	} else if s.bucket != "" && s.prefixPath == "" {
+		prefix = bucket + "/"
+	}
+	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{Bucket: aws.String(actual), Prefix: aws.String(prefix)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, obj := range page.Contents {
+			name, ok := strings.CutPrefix(aws.ToString(obj.Key), prefix)
+			if !ok {
+				return nil, fmt.Errorf("object outside requested prefix")
+			}
+			if name != "" {
+				objects = append(objects, name)
+			}
+		}
+	}
+	return objects, nil
+}
+
 // GetPresignedURL generates a presigned URL for accessing an object
 func (s *S3Storage) GetPresignedURL(bucket, fnm string, expires time.Duration, tenantID ...string) (string, error) {
 	bucket, fnm = s.resolveBucketAndPath(bucket, fnm)
@@ -404,6 +442,8 @@ func (s *S3Storage) Move(srcBucket, srcPath, destBucket, destPath string) bool {
 	}
 	return false
 }
+
+func (s *S3Storage) Close() error { return nil }
 
 // isNotFound checks if the error is a not found error
 func isS3NotFound(err error) bool {

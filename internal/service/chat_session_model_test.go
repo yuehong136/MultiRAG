@@ -224,7 +224,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	if _, err := svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "kimi-k2.5@fixture@Other", config, true, false, nil); err == nil {
 		t.Fatal("foreign provider silently accepted")
 	}
-	if err := db.Create(&entity.TenantModel{ID: "session-disabled", ProviderID: "session-provider", InstanceID: "session-instance", ModelName: "kimi-k2.5", ModelType: "chat", Status: "disabled"}).Error; err != nil {
+	if err := db.Create(&entity.TenantModel{ID: "session-disabled", ProviderID: "session-provider", InstanceID: "session-instance", ModelName: "kimi-k2.5", ModelType: int(entity.ModelTypeChat), Status: "disabled"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "", config, true, false, nil); err == nil {

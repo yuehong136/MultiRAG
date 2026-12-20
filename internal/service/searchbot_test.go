@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
@@ -160,7 +161,7 @@ func TestSearchbotNumericIdentityAndDefaults(t *testing.T) {
 	s := NewSearchbotService(NewModelProviderServiceWithCatalog(catalog, factory))
 	s.loadTenant = func(context.Context, string) (*entity.Tenant, error) {
 		active := "1"
-		return &entity.Tenant{ID: "owner", Status: &active, TenantLLMID: &id, LLMID: "wrong@instance@OpenAI"}, nil
+		return &entity.Tenant{ID: "owner", Status: &active, TenantLLMID: new(fmt.Sprint(id)), LLMID: "wrong@instance@OpenAI"}, nil
 	}
 	row := &entity.TenantLLM{ID: id, TenantID: "owner", Status: "1", LLMFactory: "OpenAI", LLMName: &modelName, ModelType: &kind, APIKey: &key, APIBase: &base, MaxTokens: 0}
 	s.loadLegacy = func(_ context.Context, tenant string, gotID int64) (*entity.TenantLLM, error) {

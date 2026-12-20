@@ -51,6 +51,20 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
 		VALUES ('legacy', 'existing', 'provider', 'instance', 'chat', 'disabled')`).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Exec(`INSERT INTO tenant_model(id,model_name,provider_id,instance_id,model_type)
+        VALUES ('unsupported','bad','provider','instance','unknown')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := autoMigrateSafely(db, &entity.TenantModel{}); err == nil {
+		t.Fatal("unsupported capability erased")
+	}
+	var old string
+	if err := pool.QueryRow("SELECT model_type FROM tenant_model WHERE id='legacy'").Scan(&old); err != nil || old != "chat" {
+		t.Fatal("failed upgrade mutated legacy row", old, err)
+	}
+	if err := db.Exec("DELETE FROM tenant_model WHERE id='unsupported'").Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, model := range []any{&entity.TenantModel{}, &entity.TenantModelInstance{}} {
 		if err := autoMigrateSafely(db, model); err != nil {
 			t.Fatal(err)
@@ -59,9 +73,29 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
 	checkModelInstanceCredentialMigration(t, db)
 	t.Run("scoped model mutations", func(t *testing.T) { checkScopedModelMutations(t, db) })
 	t.Run("tenant soft deletion and status", func(t *testing.T) { checkTenantStatus(t, db) })
+	t.Run("numeric reference upgrade", func(t *testing.T) {
+		// Simulate the old schema on the owned fixture after seeding a tenant.
+		for _, statement := range []string{
+			"ALTER TABLE t_ai_tenants ALTER COLUMN tenant_llm_id TYPE bigint USING tenant_llm_id::bigint",
+			"UPDATE t_ai_tenants SET tenant_llm_id=9007199254740993 WHERE id='tenant-status'",
+		} {
+			if err := db.Exec(statement).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if err := autoMigrateSafely(db, &entity.Tenant{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var id, typ string
+		if err := pool.QueryRow("SELECT tenant_llm_id,pg_typeof(tenant_llm_id)::text FROM t_ai_tenants WHERE id='tenant-status'").Scan(&id, &typ); err != nil || id != "9007199254740993" || typ != "character varying" {
+			t.Fatal(id, typ, err)
+		}
+	})
 	modelDAO, instanceDAO := NewTenantModelDAO(), NewTenantModelInstanceDAO()
 	legacy, err := modelDAO.GetByID("legacy")
-	if err != nil || legacy.Extra != "{}" || legacy.ModelName != "existing" || legacy.Status != "disabled" || legacy.ModelType != "chat" {
+	if err != nil || legacy.Extra != "{}" || legacy.ModelName != "existing" || legacy.Status != "disabled" || legacy.ModelType != int(entity.ModelTypeChat) {
 		t.Fatalf("legacy row was not preserved: model=%+v, error=%v", legacy, err)
 	}
 
@@ -84,7 +118,7 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
 				t.Fatalf("physical extra column: size=%d, default=%q", size, defaultValue)
 			}
 			insert := `INSERT INTO tenant_model (id, provider_id, instance_id, model_type)
-				VALUES ('sql-default', 'provider', 'sql-default', 'chat')`
+				VALUES ('sql-default', 'provider', 'sql-default', 1)`
 			if test.table == "tenant_model_instance" {
 				insert = `INSERT INTO tenant_model_instance (id, provider_id, instance_name, api_key)
 					VALUES ('sql-default', 'provider', 'sql-default', 'fixture-sql-default')`
@@ -108,7 +142,7 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
 				}
 				var got any
 				if test.table == "tenant_model" {
-					model := &entity.TenantModel{ID: id, ModelName: id, ProviderID: "provider", InstanceID: id, ModelType: "chat", Extra: extra}
+					model := &entity.TenantModel{ID: id, ModelName: id, ProviderID: "provider", InstanceID: id, ModelType: int(entity.ModelTypeChat), Extra: extra}
 					if err := modelDAO.Create(model); err != nil {
 						t.Fatal(err)
 					}
@@ -160,5 +194,24 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLegacyModelMask(t *testing.T) {
+	for _, tc := range []struct {
+		primary, extra string
+		want           entity.ModelType
+	}{
+		{"chat", `{"model_types":["chat","vision","embedding"]}`, entity.ModelTypeChat | entity.ModelTypeImage2Text | entity.ModelTypeEmbedding},
+		{"asr", "{}", entity.ModelTypeSpeech2Text},
+		{"11", "{}", 11},
+		{"unknown", "", 0},
+		{"chat", `{"model_types":["unknown"]}`, 0},
+		{"chat", "invalid JSON", 0},
+	} {
+		got, err := legacyModelMask(tc.primary, tc.extra)
+		if got != tc.want || (err == nil) != (tc.want != 0) {
+			t.Fatal(tc, got, err)
+		}
 	}
 }

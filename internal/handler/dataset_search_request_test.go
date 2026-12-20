@@ -270,7 +270,7 @@ func TestDatasetsHandlerSearchDatasetScopeAndModelSelectors(t *testing.T) {
 		t.Fatal(rec.Body.String())
 	}
 	r := fake.req.ToSearchDatasetsRequest(fake.datasetID).RetrievalRequest()
-	if r.Question != "q" || r.DocIDs == nil || len(r.DocIDs) != 0 || r.TenantRerankID == nil || *r.TenantRerankID != 49 || r.SearchID == nil || *r.SearchID != "saved" || r.Filter["n"] != json.Number("9007199254740993") {
+	if r.Question != "q" || r.DocIDs == nil || len(r.DocIDs) != 0 || r.TenantRerankID == nil || *r.TenantRerankID != "49" || r.SearchID == nil || *r.SearchID != "saved" || r.Filter["n"] != json.Number("9007199254740993") {
 		t.Fatalf("lost retrieval fields: %+v", r)
 	}
 }

@@ -1,8 +1,12 @@
 package router
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"multirag/internal/engine"
+	"multirag/internal/engine/types"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -21,6 +25,27 @@ import (
 	"multirag/internal/service"
 )
 
+type updateMemoryIndex struct {
+	engine.DocEngine
+	types.MemoryMessageStore
+	calls   int
+	failure bool
+}
+
+func (m *updateMemoryIndex) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	m.calls++
+	id, err := req.MemoryScope()
+	if err != nil || req.IndexNames[0] != "memory_memory-owner" || len(req.Filter) != 1 || req.Limit != 1 {
+		return nil, errors.New("invalid scope")
+	}
+	if m.failure {
+		return nil, errors.New("index unavailable")
+	}
+	if id == "filled" {
+		return &types.SearchResult{Total: 1}, nil
+	}
+	return &types.SearchResult{}, nil
+}
 func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 	dsn := os.Getenv("MULTIRAG_AFTER9D_B_MEMORY_DSN")
 	if dsn == "" {
@@ -53,7 +78,7 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 	previousAdmin := local.GetAdminStatus()
 	local.SetAdminStatus(0, "owned memory test")
 	t.Cleanup(func() { local.SetAdminStatus(previousAdmin.Status, previousAdmin.Reason) })
-	if err := db.AutoMigrate(&entity.User{}, &entity.APIToken{}, &entity.Memory{}); err != nil {
+	if err := db.AutoMigrate(&entity.Tenant{}, &entity.User{}, &entity.APIToken{}, &entity.Memory{}); err != nil {
 		t.Fatal(err)
 	}
 	active, access := "1", "active-memory-session"
@@ -61,11 +86,14 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 		if err := db.Create(&entity.User{ID: id, Email: id + "@example.invalid", Nickname: id, AccessToken: &access, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
+		if err := db.Create(&entity.Tenant{ID: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
 		if err := db.Create(&entity.APIToken{TenantID: id, Token: "memory-token-" + id}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	zero, embd := int64(0), int64(20)
+	zero, embd := "0", "20"
 	description := "before"
 	prompt := service.PromptAssembler{}.AssembleSystemPrompt([]string{"raw"})
 	for _, m := range []*entity.Memory{{ID: "filled", Name: "memory", TenantID: "memory-owner", MemoryType: dao.CalculateMemoryType([]string{"raw", "semantic"}), MemorySize: 100, EmbdID: "embd", LLMID: "llm", TenantEmbdID: &embd, TenantLLMID: &zero, Permissions: "me", ForgettingPolicy: "FIFO", Temperature: 0.5, Description: &description, SystemPrompt: &prompt}, {ID: "empty", Name: "empty", TenantID: "memory-owner", MemorySize: 1, MemoryType: dao.CalculateMemoryType([]string{"raw"}), EmbdID: "embd", LLMID: "llm", Permissions: "me", ForgettingPolicy: "FIFO", SystemPrompt: &prompt}} {
@@ -73,12 +101,10 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := db.Model(&entity.Memory{}).Where("id = ?", "empty").Update("memory_size", 0).Error; err != nil {
-		t.Fatal(err)
-	}
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), memoryHandler: handler.NewMemoryHandler(service.NewMemoryService())}).Setup(app)
+	index := &updateMemoryIndex{}
+	(&Router{authHandler: handler.NewAuthHandler(), memoryHandler: handler.NewMemoryHandler(service.NewMemoryService(index))}).Setup(app)
 	request := func(id, body, actor string) map[string]any {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -112,6 +138,13 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 			t.Fatal("same config changed SQL/timestamps or prompts", body)
 		}
 	}
+	if err := db.Model(&entity.Memory{}).Where("id = ?", "filled").Update("memory_size", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	before = snapshot()
+	if index.calls != 0 {
+		t.Fatal("identical update queried the index")
+	}
 	for _, body := range []string{`{"memory_type":["episodic"]}`, `{"embd_id":"different"}`, `{"tenant_embd_id":"21"}`, `{"forgetting_policy":"invalid"}`, `{"tenant_llm_id":"invalid"}`, `{"memory_type":[]}`} {
 		out := request("filled", body, "memory-owner")
 		if out["code"] == float64(0) {
@@ -144,6 +177,15 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 	if out["code"] != float64(0) || snapshot() != before {
 		t.Fatal("second identical update was not a no-op")
 	}
+	if index.calls != 3 {
+		t.Fatalf("protected update probes = %d", index.calls)
+	}
+	index.failure = true
+	out = request("empty", `{"memory_type":["semantic"]}`, "memory-owner")
+	if out["code"] == float64(0) || snapshot() != before {
+		t.Fatal("index failure allowed update", out)
+	}
+	index.failure = false
 	out = request("empty", `{"memory_type":["semantic","semantic"],"tenant_embd_id":"0"}`, "memory-owner")
 	if out["code"] != float64(0) {
 		t.Fatal("empty memory configuration update failed", out)

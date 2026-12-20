@@ -174,14 +174,17 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 	if err := db.Create(&entity.TenantModelInstance{ID: "modern-instance", ProviderID: "modern-provider", InstanceName: "modern", Status: "active", APIKey: "", Extra: modernExtra}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&entity.TenantModel{ID: "modern-model", ProviderID: "modern-provider", InstanceID: "modern-instance", ModelName: "modern-chat", ModelType: "chat", Status: "active", Extra: `{"max_tokens":0,"model_types":["chat"]}`}).Error; err != nil {
+	if err := db.Create(&entity.TenantModel{ID: "modern-model", ProviderID: "modern-provider", InstanceID: "modern-instance", ModelName: "modern-chat", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: `{"max_tokens":0,"model_types":["chat"]}`}).Error; err != nil {
 		t.Fatal(err)
 	}
+	// This registered ID would collide with legacy binding 101 if parsed as an integer.
+	const multiID = "00000000000000000000000000000101"
 	const ttsID = "54cf7fa31a8214ee32a2f01ef9e071ab"
 	for _, row := range []any{
 		&entity.TenantModelProvider{ID: "registered-openai", TenantID: "owner", ProviderName: "OpenAI"},
 		&entity.TenantModelInstance{ID: "registered-openai-instance", ProviderID: "registered-openai", InstanceName: "m-speech", Status: "active", APIKey: key, Extra: modernExtra},
-		&entity.TenantModel{ID: ttsID, ProviderID: "registered-openai", InstanceID: "registered-openai-instance", ModelName: "m-tts", ModelType: "tts", Status: "active", Extra: `{"max_tokens":0,"model_types":["tts"]}`},
+		&entity.TenantModel{ID: multiID, ProviderID: "registered-openai", InstanceID: "registered-openai-instance", ModelName: "gpt-4o", ModelType: int(entity.ModelTypeChat | entity.ModelTypeEmbedding), Status: "active", Extra: `{"max_tokens":8192,"model_types":["rerank"]}`},
+		&entity.TenantModel{ID: ttsID, ProviderID: "registered-openai", InstanceID: "registered-openai-instance", ModelName: "m-tts", ModelType: int(entity.ModelTypeTTS), Status: "active", Extra: `{"max_tokens":0,"model_types":["tts"]}`},
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -317,7 +320,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 			t.Fatal("CLI execution", input, err)
 		}
 	}
-	if bound, err := svc.GetChatModelByIDWithContext(context.Background(), "owner", 106); err != nil || bound == nil {
+	if bound, err := svc.GetChatModelByIDWithContext(context.Background(), "owner", "106"); err != nil || bound == nil {
 		t.Fatal("keyless local numeric binding", err)
 	}
 	_, data = request("GET", "/api/v1/models?type=chat", "", "owner")
@@ -333,10 +336,59 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 	if err := read.QueryRow("SELECT tenant_llm_id,llm_id FROM t_ai_tenants WHERE id='owner'").Scan(&numericDefault, &namedDefault); err != nil || numericDefault.Valid || namedDefault != "modern-chat@modern@vllm" {
 		t.Fatal("numeric default shadowed name update", err, numericDefault, namedDefault)
 	}
+	t.Run("opaque default and multi-capability resolution", func(t *testing.T) {
+		selectID := func(actor, kind string, want bool) {
+			t.Helper()
+			_, raw := request("PATCH", "/api/v1/models/default", fmt.Sprintf(`{"model_id":%q,"model_type":%q}`, multiID, kind), actor)
+			if strings.Contains(raw, `"code":0`) != want {
+				t.Fatalf("select %s %s: %s", actor, kind, raw)
+			}
+		}
+		selectID("owner", "chat", true)
+		selectID("owner", "embedding", true)
+		selectID("other", "embedding", false)
+		selectID("owner", "rerank", false)
+		var chatID, embeddingID string
+		var wrong sql.NullString
+		if err := read.QueryRow("SELECT tenant_llm_id,tenant_embd_id,tenant_rerank_id FROM t_ai_tenants WHERE id='owner'").Scan(&chatID, &embeddingID, &wrong); err != nil || chatID != multiID || embeddingID != multiID || wrong.Valid {
+			t.Fatal(err, chatID, embeddingID, wrong)
+		}
+		_, raw := request("GET", "/api/v1/models/default", "", "owner")
+		if strings.Count(raw, multiID) != 2 {
+			t.Fatalf("registered defaults %s", raw)
+		}
+		for _, selector := range []string{"", "model:" + multiID} {
+			model, err := svc.GetChatModelWithContext(t.Context(), "owner", selector)
+			if err != nil || model.APIConfig.RegisteredModelID != multiID {
+				t.Fatal("chat registry identity", err)
+			}
+		}
+		selector, err := service.ResolveRetrievalModelSelector(t.Context(), "owner", entity.ModelTypeEmbedding, &embeddingID, "")
+		if err != nil || selector != "model:"+multiID {
+			t.Fatal(selector, err)
+		}
+		bound, err := svc.GetEmbeddingModelWithContext(t.Context(), "owner", selector)
+		if err != nil || bound.APIConfig.RegisteredModelID != multiID {
+			t.Fatal("embedding registry identity", err)
+		}
+		if data, err := bound.Embed([]string{"test"}); err != nil || len(data) != 1 || len(data[0].Embedding) != 2 {
+			t.Fatal("registered embedding", err)
+		}
+		if err := db.Model(&entity.TenantModel{}).Where("id=?", multiID).Update("status", "inactive").Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.GetChatModelWithContext(t.Context(), "owner", ""); err == nil {
+			t.Fatal("disabled default fell back to numeric model")
+		}
+		if _, err := svc.GetEmbeddingModelByIDWithContext(t.Context(), "owner", multiID); err == nil {
+			t.Fatal("disabled model accepted")
+		}
+		j.Event("registered-readback", map[string]any{"chat_id": chatID, "embedding_id": embeddingID, "wrong_type_denied": !wrong.Valid})
+	})
 	before := calls.Load()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := svc.GetChatModelByIDWithContext(ctx, "owner", 101); err == nil || calls.Load() != before {
+	if _, err := svc.GetChatModelByIDWithContext(ctx, "owner", "101"); err == nil || calls.Load() != before {
 		t.Fatal("cancelled resolution performed IO")
 	}
 	j.Event("independent-default-readback", map[string]any{"id": selected, "denied_side_effects": false})

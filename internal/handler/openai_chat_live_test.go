@@ -157,7 +157,7 @@ func TestOpenAIChatRealRoute(t *testing.T) {
 	base := provider.URL
 	binding := &entity.TenantLLM{TenantID: owner, LLMFactory: "OpenAI", LLMName: &name, ModelType: &kind, APIKey: &key, APIBase: &base, Status: active}
 	create(binding)
-	create(&entity.Chat{ID: "h-chat", TenantID: owner, LLMID: "inactive-name", TenantLLMID: &binding.ID, LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{"system": "Use {knowledge}"}, KBIDs: entity.JSONSlice{}, Status: &active})
+	create(&entity.Chat{ID: "h-chat", TenantID: owner, LLMID: "inactive-name", TenantLLMID: new(fmt.Sprint(binding.ID)), LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{"system": "Use {knowledge}"}, KBIDs: entity.JSONSlice{}, Status: &active})
 	catalog, err := models.NewProviderManager(filepath.Join("..", "..", "configs", "models"))
 	if err != nil {
 		t.Fatal(err)
