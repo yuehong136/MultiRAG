@@ -43,14 +43,18 @@ def slates(doc: Cut, root: Path) -> dict[str, Path]:
     return frames
 
 
-def _video(file: Path, out: Path, size: tuple[int, int], start: int, frames: int, fit: str) -> None:
+def framing(size: tuple[int, int], fit: str) -> str:
     w, h = size
+    layout = "increase:force_divisible_by=2,crop=" + f"{w}:{h}" if fit == "cover" else f"decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
+    return f"scale={w}:{h}:force_original_aspect_ratio={layout},setsar=1"
+
+
+def _video(file: Path, out: Path, size: tuple[int, int], start: int, frames: int, fit: str) -> None:
     if file.suffix == ".png":
         args = ["-loop", "1", "-framerate", str(FPS), *local_input(file, "png_pipe")]
     else:
         args = ["-ss", f"{start / FPS:.9f}", *local_input(file, "mov")]
-    layout = "increase:force_divisible_by=2,crop=" + f"{w}:{h}" if fit == "cover" else f"decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
-    filters = f"scale={w}:{h}:force_original_aspect_ratio={layout},setsar=1,format=yuv420p"
+    filters = framing(size, fit) + ",format=yuv420p"
     ffmpeg(
         [*args, "-an", "-vf", filters, "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "19", "-g", "24", "-bf", "0", "-frames:v", str(frames), "-fs", str(MAX_RESULT), str(out)],
         timeout=300,
