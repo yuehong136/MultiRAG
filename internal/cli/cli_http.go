@@ -99,6 +99,10 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.AdminPingMQCommand(cmd)
 	case "admin_list_bucket_objects":
 		return c.AdminListBucketObjects(cmd)
+	case "admin_live_server":
+		return c.AdminLiveServerCommand(cmd)
+	case "admin_health_server":
+		return c.AdminHealthServerCommand(cmd)
 	case "admin_ping_server":
 		return c.client.PingServer(cmd)
 	case "admin_show_version_command":

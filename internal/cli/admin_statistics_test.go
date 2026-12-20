@@ -293,3 +293,37 @@ func TestAdminSortedSummariesAndQuota(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminDependencyCommands(t *testing.T) {
+	for _, stmt := range []string{"LIVE;", "health"} {
+		client := NewMultiRAGClient("admin")
+		client.HTTPClient = skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.Header.Get("Authorization") != "" {
+				t.Error("unexpected credentials on health probe")
+			}
+			switch r.URL.Path {
+			case "/live":
+				fmt.Fprint(w, `{"code":0}`)
+			case "/healthz":
+				fmt.Fprint(w, `{"code":0,"data":{"status":"ok","message_queue":"ok"}}`)
+			default:
+				t.Error("unexpected path", r.URL.Path)
+			}
+		})
+		client.HTTPClient.LoginToken = "fixture"
+		app := newTestCLIWithClient(t, client)
+		cmd, err := NewParser(stmt).Parse(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.ExecuteCommand(cmd); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = NewParser(stmt).Parse(false); err == nil {
+			t.Fatal("user mode permitted", stmt)
+		}
+		if _, err = NewParser(stmt + " extra").Parse(true); err == nil {
+			t.Fatal("accepted trailing input", stmt)
+		}
+	}
+}

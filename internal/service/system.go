@@ -78,15 +78,20 @@ type HealthzMeta struct {
 	Error   string `json:"error,omitempty"`
 }
 type HealthzResponse struct {
-	DB        string                 `json:"db"`
-	Redis     string                 `json:"redis"`
-	DocEngine string                 `json:"doc_engine"`
-	Storage   string                 `json:"storage"`
-	Status    string                 `json:"status"`
-	Meta      map[string]HealthzMeta `json:"_meta,omitempty"`
+	DB           string                 `json:"db"`
+	Redis        string                 `json:"redis"`
+	DocEngine    string                 `json:"doc_engine"`
+	MessageQueue string                 `json:"message_queue"`
+	Storage      string                 `json:"storage"`
+	Status       string                 `json:"status"`
+	Meta         map[string]HealthzMeta `json:"_meta,omitempty"`
 }
 
-// Healthz reports every required dependency; /health remains a liveness endpoint.
+// GetComponentsHealthz runs the same bounded, sanitized probes on both servers.
+func GetComponentsHealthz(ctx context.Context) (*HealthzResponse, bool) {
+	return (&SystemService{}).Healthz(ctx)
+}
+
 func (s *SystemService) Healthz(ctx context.Context) (*HealthzResponse, bool) {
 	checks := s.healthChecks
 	if checks == nil {
@@ -108,6 +113,16 @@ func (s *SystemService) Healthz(ctx context.Context) (*HealthzResponse, bool) {
 				return redisengine.Get().PingContext(ctx)
 			},
 			"doc_engine": func(ctx context.Context) error { return documentEngineHealth(ctx, engine.Get()) },
+			"message_queue": func(ctx context.Context) error {
+				queue := engine.GetMessageQueueEngine()
+				if queue == nil {
+					return errHealthUninitialized
+				}
+				if queue.CheckStatus() != "CONNECTED" {
+					return errors.New("message queue disconnected")
+				}
+				return nil
+			},
 			"storage": func(ctx context.Context) error {
 				if storage.GetStorageFactory().GetStorage() == nil {
 					return errHealthUninitialized
@@ -119,7 +134,7 @@ func (s *SystemService) Healthz(ctx context.Context) (*HealthzResponse, bool) {
 	states := map[string]string{}
 	meta := map[string]HealthzMeta{}
 	allOK := true
-	for _, key := range []string{"db", "redis", "doc_engine", "storage"} {
+	for _, key := range []string{"db", "redis", "doc_engine", "storage", "message_queue"} {
 		start := time.Now()
 		bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 		check := checks[key]
@@ -155,7 +170,7 @@ func (s *SystemService) Healthz(ctx context.Context) (*HealthzResponse, bool) {
 	if !allOK {
 		status = "nok"
 	}
-	return &HealthzResponse{DB: states["db"], Redis: states["redis"], DocEngine: states["doc_engine"], Storage: states["storage"], Status: status, Meta: meta}, allOK
+	return &HealthzResponse{DB: states["db"], Redis: states["redis"], DocEngine: states["doc_engine"], Storage: states["storage"], MessageQueue: states["message_queue"], Status: status, Meta: meta}, allOK
 }
 
 var errHealthUnsupported = errors.New("active health probe unavailable")

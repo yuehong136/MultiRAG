@@ -894,6 +894,7 @@ SQL Commands (Admin Mode):
   REVOKE ADMIN 'email';                                  - Revoke admin role
   LIST SERVICES;                                         - List services
   SHOW SERVICE <id>;                                     - Show service details
+  LIVE; HEALTH;                                          - Admin liveness and dependency readiness
   PING STORE|CACHE|ENGINE|MQ;                            - Check an admin service
   LIST BUCKET 'id' OBJECTS;                              - List object keys
   PING;                                                  - Ping server

@@ -185,6 +185,8 @@ const (
 	TokenPanic
 	TokenServer
 	TokenAPI
+	TokenLive
+	TokenHealth
 	TokenHost
 	TokenConfig
 	TokenRetrieve

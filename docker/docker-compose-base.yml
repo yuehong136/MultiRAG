@@ -398,7 +398,6 @@ services:
       timeout: 10s
       retries: 120
 
-  # ========== TEI 服务 (CPU 版本) ==========
   nats:
     profiles:
       - multirag-go
@@ -412,7 +411,13 @@ services:
     networks:
       - multirag
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "nats-server", "--health-check"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
 
+  # ========== TEI 服务 (CPU 版本) ==========
   tei-cpu:
     profiles:
       - tei-cpu

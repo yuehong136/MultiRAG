@@ -12,12 +12,12 @@ import (
 )
 
 func TestAfter7fbHealthzStates(t *testing.T) {
-	for _, failed := range []string{"", "db", "redis", "doc_engine", "storage", "all"} {
+	for _, failed := range []string{"", "db", "redis", "doc_engine", "storage", "message_queue", "all"} {
 		t.Run(failed, func(t *testing.T) {
 			testsupport.NewCase(t)
 			calls := 0
 			checks := map[string]func(context.Context) error{}
-			for _, key := range []string{"db", "redis", "doc_engine", "storage"} {
+			for _, key := range []string{"db", "redis", "doc_engine", "storage", "message_queue"} {
 				key := key
 				checks[key] = func(ctx context.Context) error {
 					calls++
@@ -31,7 +31,7 @@ func TestAfter7fbHealthzStates(t *testing.T) {
 				}
 			}
 			result, ok := (&SystemService{healthChecks: checks}).Healthz(t.Context())
-			if ok != (failed == "") || calls != 4 {
+			if ok != (failed == "") || calls != 5 || (result.MessageQueue == "nok") != (failed == "message_queue" || failed == "all") {
 				t.Fatal(ok, calls, result)
 			}
 			for key, meta := range result.Meta {

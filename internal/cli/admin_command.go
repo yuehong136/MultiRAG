@@ -1796,3 +1796,16 @@ func (c *CLI) AdminListBucketObjects(cmd *Command) (ResponseIf, error) {
 	}
 	return result, nil
 }
+
+func (c *CLI) AdminLiveServerCommand(cmd *Command) (ResponseIf, error) {
+	resp, err := c.AdminServerClient.Request("GET", "/live", "none", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return HandleSimpleResponse(resp, cmd.Type)
+}
+
+func (c *CLI) AdminHealthServerCommand(cmd *Command) (ResponseIf, error) {
+	resp, err := c.AdminServerClient.Request("GET", "/healthz", "none", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
+}
