@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from api.apps.services import dataset_embedding_service as svc
 from api.db.services.knowledgebase_service import KnowledgebaseService
@@ -144,8 +145,8 @@ def test_comparison_does_not_hide_other_store_failures(comparison: tuple[Any, An
         svc._compare("owner", "kb", "name", model, "candidate", 2)
 
 
-def test_embedding_spaces_keep_quantized_names() -> None:
+def test_embedding_spaces_keep_quantized_names(db: Session) -> None:
     from api.db.services.knowledgebase_service import embedding_space_keys
 
-    keys = embedding_space_keys(Mock(), [("a", None, "base@q8@one@provider"), ("a", None, "base@q4@one@provider"), ("b", None, "base@q4@two@provider")])
+    keys = embedding_space_keys(db, [("a", None, "base@q8@one@provider"), ("a", None, "base@q4@one@provider"), ("b", None, "base@q4@two@provider")])
     assert keys == {("embedding", "base@q8"), ("embedding", "base@q4")}
