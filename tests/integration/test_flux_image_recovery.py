@@ -136,11 +136,12 @@ def test_recover_without_repeating_paid_posts(image_http_api: dict[str, Any], mo
     original = service.store_runtime_image
     writes: list[str] = []
 
-    def store(owner_id: str, data: bytes, mime: str, name: str) -> dict[str, Any]:
+    def store(owner_id: str, data: bytes, mime: str, name: str, origin: dict[str, Any] | None) -> dict[str, Any]:
+        assert origin is None
         if not writes:
             writes.append("failed")
             raise OSError("downstream unavailable")
-        result = original(owner_id, data, mime, name)
+        result = original(owner_id, data, mime, name, origin)
         writes.append(result["id"])
         return result
 

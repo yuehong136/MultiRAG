@@ -106,11 +106,16 @@ def test_stale_job_gets_no_automatic_resubmission() -> None:
     assert not {"fingerprint", "tenant_id", "owner_id"} & response.keys()
 
 
-async def test_cleanup_only_partially_stored_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("edit_candidate", [False, True])
+async def test_cleanup_only_partially_stored_outputs(monkeypatch: pytest.MonkeyPatch, edit_candidate: bool) -> None:
+    batch = ImageBatch(id="d" * 32, owner_id="owner", tenant_id="tenant")
+    expected_origin = {"artwork_tenant_id": "tenant", "artwork_purpose": "edit_candidate", "artwork_batch_id": batch.id} if edit_candidate else None
     stored: list[str] = []
     deleted: list[tuple[str, list[str]]] = []
 
-    def store(owner: str, data: bytes, mime: str, name: str) -> dict[str, str]:
+    def store(owner: str, data: bytes, mime: str, name: str, origin: dict[str, Any] | None) -> dict[str, str]:
+        assert owner == batch.owner_id
+        assert origin == expected_origin
         if stored:
             raise RuntimeError("storage error")
         stored.append(name)
@@ -119,7 +124,7 @@ async def test_cleanup_only_partially_stored_outputs(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(service, "store_runtime_image", store)
     monkeypatch.setattr(service.FileService, "remove_runtime_uploads", lambda owner, ids: deleted.append((owner, ids)))
     with pytest.raises(RuntimeError, match="storage error"):
-        await service._save(ImageBatch(owner_id="owner"), ImageResult([GeneratedImage(b"png", "image/png")] * 2))
+        await service._save(batch, ImageResult([GeneratedImage(b"png", "image/png")] * 2), edit_candidate=edit_candidate)
     assert deleted == [("owner", [BASE])]
 
 
