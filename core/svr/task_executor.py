@@ -1403,6 +1403,7 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
     collection_name = search.index_name_one(task["tenant_id"], kb_name)
     schema = await get_schema(collection_name)
 
+    vector_size = next((int(k[2:-4]) for k in chunks[0] if re.fullmatch(r"q_\d+_vec", k)), 0)
     chunks[0]["ingest_tokens_int"] = embedding_token_consumption
     e = await insert_chunks(db, task_id, task["tenant_id"], task["kb_id"], chunks, partial(set_progress, db, task_id, 0, MAXIMUM_TASK_PAGE_NUMBER), collection_name, schema)
     if not e:
@@ -1413,7 +1414,7 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
     task_time_cost = timer() - task_start_ts
     await finish_status_write(asyncio.to_thread(increment_task_document, db.get_bind(), task_id, doc_id, task_dataset_id, embedding_token_consumption, len(chunks), task_time_cost))
     templates = getattr(pipeline, "compilation_templates", None)
-    await _compile_document(db, task, collection_name, schema, list(templates.values()) if isinstance(templates, dict) else [])
+    await _compile_document(db, task, collection_name, schema, vector_size, list(templates.values()) if isinstance(templates, dict) else [])
     set_progress(db, task_id, prog=1.0, msg=f"Indexing done ({time_cost:.2f}s). Task done ({task_time_cost:.2f}s)")
     logging.info(f"[Done], chunks({len(chunks)}), token({embedding_token_consumption}), elapsed:{task_time_cost:.2f}")
     await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
@@ -2877,7 +2878,7 @@ async def _shutdown_toc_executor(executor: concurrent.futures.ThreadPoolExecutor
     await finish_status_write(asyncio.create_task(drain()))
 
 
-async def _compile_document(db: Session, task: dict[str, Any], index: str, schema: dict[str, Any], pipeline_templates: list[dict[str, Any]] | None = None) -> None:
+async def _compile_document(db: Session, task: dict[str, Any], index: str, schema: dict[str, Any], vector_size: int, pipeline_templates: list[dict[str, Any]] | None = None) -> None:
     from api.db.services.compilation_template_group_service import compilation_group_ids
 
     config = task.get("parser_config") or {}
@@ -2887,19 +2888,20 @@ async def _compile_document(db: Session, task: dict[str, Any], index: str, schem
 
         if not last_shard(db, task):
             return
-        await _run_document_raptor(db, task, index, schema, raptor)
+        await _run_document_raptor(db, task, index, schema, vector_size, raptor)
     if pipeline_templates or compilation_group_ids(config):
         from core.svr.knowledge_compilation import run_compilation
 
         await run_compilation(db, task, "structure", pipeline_templates=pipeline_templates)
 
 
-async def _run_document_raptor(db: Session, task: dict[str, Any], index: str, schema: dict[str, Any], raptor: dict[str, Any]) -> None:
+async def _run_document_raptor(db: Session, task: dict[str, Any], index: str, schema: dict[str, Any], dim: int, raptor: dict[str, Any]) -> None:
     """Only replace this document's summaries. Dataset trees belong to explicit RAPTOR jobs."""
     from api.db.joint_services.tenant_model_service import build_default_bundle_async, build_named_bundle_async
 
     tenant, doc = task["tenant_id"], task["doc_id"]
-    dim = next(int(f["params"]["dim"]) for f in schema["fields"] if f["name"] == "vector" or re.fullmatch(r"q_\d+_vec", f["name"]))
+    if dim <= 0:
+        raise ValueError("Missing document vector dimension")
 
     async def bundle(kind: str, model_id: str | None) -> LLMBundle:
         lang = task.get("language") or "Chinese"
@@ -3237,7 +3239,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
             progress_callback(-1, msg="Task has been canceled.")
             return
 
-        await _compile_document(db, task, collection_name, schema)
+        await _compile_document(db, task, collection_name, schema, vector_size)
         task_time_cost = timer() - task_start_ts
         progress_callback(prog=1.0, msg=f"Task done ({task_time_cost:.2f}s)")
         logging.info(f"Chunk doc({task_document_name}), page({task_from_page}-{task_to_page}), chunks({len(chunks)}), token({token_count}), elapsed:{task_time_cost:.2f}")

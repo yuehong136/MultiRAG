@@ -318,14 +318,14 @@ async def test_clear_invalid_receipt_keeps_task_binding(migration: dict[str, Any
 
 
 async def test_auto_raptor_is_opt_in_last_shard_and_keeps_dataset_tree(migration: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, Mock
 
     from api.db.joint_services import tenant_model_service
     from api.db.services import compilation_task_service
 
     env = migration
     monkeypatch.setattr(compilation_task_service, "has_canceled", lambda _: False)
-    factory = AsyncMock(return_value=SimpleNamespace(max_length=4096))
+    factory = AsyncMock(return_value=Mock(spec=task_executor.LLMBundle, max_length=4096))
     monkeypatch.setattr(tenant_model_service, "build_default_bundle_async", factory)
     doc = env["doc"]
     _insert(env, {"id": "dataset-tree", "doc_id": "graph_raptor_x", "kb_id": env["dataset"], "content_with_weight": "dataset", "raptor_kwd": "raptor", "q_2_vec": [0.0, 1.0]})
@@ -340,13 +340,13 @@ async def test_auto_raptor_is_opt_in_last_shard_and_keeps_dataset_tree(migration
         for i, key in enumerate((first, last)):
             db.add(Task(id=key, doc_id=doc, progress=0.5, chunk_ids=f"{doc}-{i}"))
         db.commit()
-        await task_executor._compile_document(db, {**task, "id": first}, env["collection"], schema)
+        await task_executor._compile_document(db, {**task, "id": first}, env["collection"], schema, 2)
         assert db.get(Task, first).progress == 0.5
         cfg["do_raptor"] = True
-        await task_executor._compile_document(db, {**task, "id": first}, env["collection"], schema)
+        await task_executor._compile_document(db, {**task, "id": first}, env["collection"], schema, 2)
         factory.assert_not_awaited()
         assert _read(env) == before
-        await task_executor._compile_document(db, {**task, "id": last}, env["collection"], schema)
+        await task_executor._compile_document(db, {**task, "id": last}, env["collection"], schema, 2)
     after = _read(env)
     summaries = [row for row in after if row["raptor_kwd"]]
     assert len(summaries) == 1 and summaries[0]["extra"]["raptor_method"] == "psi"

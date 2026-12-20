@@ -527,6 +527,10 @@ def test_real_http_save_same_config_and_reset_exact_images(parser_api: dict[str,
         current = snapshot(env)
         assert current["index"] == original["index"] and current["objects"] == original["objects"] and current["queue"] == original["queue"]
         assert current["sql"][Task.__tablename__] == original["sql"][Task.__tablename__]
+    for enabled in (True, False):
+        data = patch(env, {"parser_config": {"raptor": {"do_raptor": enabled}}})["data"]
+        cfg = data["parser_config"]["raptor"]
+        assert cfg["do_raptor"] is enabled and cfg["use_raptor"] is False and cfg["future"] is None
     data = patch(env, {"pipeline_id": env["canvas"]})["data"]
     assert data["pipeline_id"] == env["canvas"] and data["chunk_method"] == "naive"
     assert data["state"] == data["run"] == "UNSTART" and data["enabled"] is False and data["chunk_count"] == data["token_count"] == 0
