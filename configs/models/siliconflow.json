@@ -1,6 +1,6 @@
 {
   "rank": 980,
-  "name": "SiliconFlow",
+  "name": "SILICONFLOW",
   "tags": "LLM,TEXT EMBEDDING,TEXT RE-RANK,IMAGE2TEXT",
   "url": {
     "default": "https://api.siliconflow.cn/v1"

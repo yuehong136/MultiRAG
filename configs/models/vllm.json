@@ -1,6 +1,6 @@
 {
   "rank": 975,
-  "name": "vllm",
+  "name": "VLLM",
   "url_suffix": {
     "chat": "chat/completions",
     "models": "models",
