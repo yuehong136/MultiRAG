@@ -58,3 +58,18 @@ func TestPublishedMinioPortDoesNotReplaceServicePort(t *testing.T) {
 		t.Fatal(globalConfig.FileSyncer)
 	}
 }
+
+func TestMinioEndpointDefaults(t *testing.T) {
+	for _, tt := range []struct{ host, configured, want string }{
+		{"minio", "", "minio:9000"},
+		{"minio", "minio:9100", "minio:9100"},
+		{"minio:9200", "old:9100", "minio:9200"},
+		{"[::1]", "old:9100", "[::1]:9100"},
+		{"::1", "", "[::1]:9000"},
+		{"[::1]:8123", "old:9100", "[::1]:8123"},
+	} {
+		if got := minioEndpoint(tt.host, tt.configured); got != tt.want {
+			t.Errorf("%q/%q = %q, want %q", tt.host, tt.configured, got, tt.want)
+		}
+	}
+}

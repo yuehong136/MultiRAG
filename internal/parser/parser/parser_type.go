@@ -39,6 +39,8 @@ func GetParser(fileType utility.FileType) (ParseResultProducer, error) {
 		return NewXLSXParser(), nil
 	case utility.FileTypeXLS:
 		return NewXLSParser(), nil
+	case utility.FileTypeCSV:
+		return NewCSVParser(), nil
 	case utility.FileTypeDOCX:
 		return NewDOCXParser(), nil
 	case utility.FileTypeDOC:
@@ -48,9 +50,19 @@ func GetParser(fileType utility.FileType) (ParseResultProducer, error) {
 	case utility.FileTypeHTML:
 		return NewHTMLParser(), nil
 	case utility.FileTypeMarkdown:
-		return NewMarkdownParser(), nil
+		return NewMarkdownParser(GoMarkdown)
 	case utility.FileTypeTXT:
 		return NewTextParser(), nil
+	case utility.FileTypeEPUB:
+		return NewEPUBParser(), nil
+	case utility.FileTypeJSON:
+		return NewJSONParser(), nil
+	case utility.FileTypeEMAIL:
+		return NewEmailParser(), nil
+	case utility.FileTypeVISUAL:
+		return NewPictureParser(), nil
+	case utility.FileTypeAURAL:
+		return NewAudioParser(), nil
 	default:
 		return nil, fmt.Errorf("%w: file type %s", ErrUnsupported, fileType)
 	}

@@ -25,7 +25,7 @@ import (
 // not change the physical file type read by the registered local backend.
 func GetParserByID(parserID string) (ParseResultProducer, error) {
 	switch parserID {
-	case "naive", "general", "paper", "book", "presentation", "manual", "laws", "qa", "table", "resume", "picture", "one", "audio", "email", "tag", "knowledge_graph":
+	case "naive", "general", "paper", "book", "presentation", "manual", "laws", "qa", "table", "resume", "picture", "one", "audio", "email", "tag":
 		return documentParser{parserID}, nil
 	default:
 		return nil, fmt.Errorf("unknown parser_id: %s", parserID)

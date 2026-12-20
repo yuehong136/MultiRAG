@@ -25,8 +25,10 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,7 +42,16 @@ import (
 
 const ComponentNameTokenizer = "Tokenizer"
 
-const tokenizerTimeout = 60 * time.Second
+const defaultTokenizerTimeout = 600 * time.Second
+
+func tokenizerTimeout() time.Duration {
+	secs, err := strconv.ParseInt(os.Getenv("COMPONENT_EXEC_TIMEOUT_TOKENIZER"), 10, 64)
+	if err != nil || secs <= 0 || secs > (1<<63-1)/int64(time.Second) {
+		return defaultTokenizerTimeout
+	}
+	return time.Duration(secs) * time.Second
+}
+
 const defaultTokenizerBatchSize = 16
 
 // titleExtRE strips a trailing file-extension (e.g. ".pdf") from the
@@ -92,7 +103,6 @@ var DefaultEmbedderResolver EmbedderResolver
 //	embedding_token_consumption  — non-negative int (matches the python
 //	                              `embedding_token_consumption` output)
 //	output_format                — always "chunks" (matches python set_output)
-//	_created_time / _elapsed_time — TrackElapsed bookkeeping
 type TokenizerComponent struct {
 	embeddingModel string
 	param          schema.TokenizerParam
@@ -203,29 +213,9 @@ func (c *TokenizerComponent) Outputs() map[string]string {
 		"chunks":                      "Tokenized chunk list (each entry gains content_ltks / content_sm_ltks / title_tks and, when embedding is requested, q_<n>_vec).",
 		"embedding_token_consumption": "Non-negative token count consumed by the embedding call. Omitted when no embedding ran.",
 		"output_format":               "Always \"chunks\" (matches python set_output).",
-		"_created_time":               "RFC3339Nano creation timestamp (TrackElapsed).",
-		"_elapsed_time":               "Wall-clock seconds (TrackElapsed).",
 	}
 }
 
-// Parallelism is fixed at 1 — embedding calls are batched in one
-// round-trip (plan §2 AD-5a "Tokenizer: 1 (embedding calls batched,
-// not fanned)").
-func (c *TokenizerComponent) Parallelism() int { return 1 }
-
-// Invoke computes tokens + embeddings for the upstream chunks.
-//
-// Failure modes:
-//
-//   - "embedding" requested but resolver is nil → returns an
-//     error (fail-loud: same contract as python when LLMBundle is
-//     unconstructable).
-//   - Empty chunks list → returns an empty chunks output without
-//     panicking (python tokenizer.py:121 treats this as valid).
-//   - Per-chunk empty cleaned text → chunk is skipped from the
-//     embedding batch (python tokenizer.py:80-82 `if not cleaned_txt:
-//     continue`), but the chunk still carries tokenized fields if
-//     `full_text` is in `search_method`.
 func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	name := globals.GlobalOrInput(ctx, inputs, "name", "")
 	if name != "" {
@@ -240,35 +230,33 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	name = upstream.Name
 	titleStem := titleExtRE.ReplaceAllString(name, "")
 
-	return runtime.TrackElapsed("Tokenizer", func() (map[string]any, error) {
-		normalizeChunkTextFallback(chunks)
+	normalizeChunkTextFallback(chunks)
 
-		if contains(c.param.SearchMethod, "full_text") {
-			if err := tokenizeChunks(chunks, titleStem); err != nil {
-				return nil, err
-			}
-		}
-
-		out := map[string]any{
-			"output_format": "chunks",
-			"chunks":        schema.ChunkDocsToMaps(chunks),
-		}
-
-		if contains(c.param.SearchMethod, "embedding") {
-			var tokenCount int
-			chunks, tokenCount, err = c.embedChunks(ctx, name, chunks)
-			if err != nil {
-				return nil, err
-			}
-			out["embedding_token_consumption"] = tokenCount
-			out["chunks"] = schema.ChunkDocsToMaps(chunks)
-		}
-		if err := validateTokenizerOutputs(chunks, c.param.SearchMethod, c.param.Fields); err != nil {
+	if contains(c.param.SearchMethod, "full_text") {
+		if err := tokenizeChunks(chunks, titleStem); err != nil {
 			return nil, err
 		}
+	}
 
-		return out, nil
-	})
+	out := map[string]any{
+		"output_format": "chunks",
+		"chunks":        schema.ChunkDocsToMaps(chunks),
+	}
+
+	if contains(c.param.SearchMethod, "embedding") {
+		var tokenCount int
+		chunks, tokenCount, err = c.embedChunks(ctx, name, chunks)
+		if err != nil {
+			return nil, err
+		}
+		out["embedding_token_consumption"] = tokenCount
+		out["chunks"] = schema.ChunkDocsToMaps(chunks)
+	}
+	if err := validateTokenizerOutputs(chunks, c.param.SearchMethod, c.param.Fields); err != nil {
+		return nil, err
+	}
+
+	return out, nil
 }
 
 func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunks []schema.ChunkDoc) ([]schema.ChunkDoc, int, error) {
@@ -403,7 +391,7 @@ func encodeWithTimeout(ctx context.Context, embedder Embedder, texts []string) (
 		results []EmbeddingResult
 		encErr  error
 	)
-	timeoutErr := runtime.WithTimeout(ctx, tokenizerTimeout, func(timeoutCtx context.Context) error {
+	timeoutErr := runtime.WithTimeout(ctx, tokenizerTimeout(), func(timeoutCtx context.Context) error {
 		results, encErr = embedder.Encode(timeoutCtx, texts)
 		return encErr
 	})
@@ -590,26 +578,38 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string) error {
 				return fmt.Errorf("Tokenizer: keyword tokens marshal: %w", err)
 			}
 		}
-		if s := ck.Summary; s != "" {
+		if s := ck.Summary; strings.TrimSpace(s) != "" {
 			st, err := tokenizer.Tokenize(s)
 			if err != nil {
 				return fmt.Errorf("Tokenizer: summary tokenize: %w", err)
+			}
+			if st == "" {
+				st = s
 			}
 			ck.ContentLtks = st
 			smt, err := tokenizer.FineGrainedTokenize(st)
 			if err != nil {
 				return fmt.Errorf("Tokenizer: summary fine-grain: %w", err)
 			}
+			if smt == "" {
+				smt = st
+			}
 			ck.ContentSmLtks = smt
-		} else if t := ck.Text; t != "" {
+		} else if t := ck.Text; strings.TrimSpace(t) != "" {
 			tt, err := tokenizer.Tokenize(t)
 			if err != nil {
 				return fmt.Errorf("Tokenizer: text tokenize: %w", err)
+			}
+			if tt == "" {
+				tt = t
 			}
 			ck.ContentLtks = tt
 			smt, err := tokenizer.FineGrainedTokenize(tt)
 			if err != nil {
 				return fmt.Errorf("Tokenizer: text fine-grain: %w", err)
+			}
+			if smt == "" {
+				smt = tt
 			}
 			ck.ContentSmLtks = smt
 		}

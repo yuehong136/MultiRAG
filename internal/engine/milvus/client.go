@@ -62,6 +62,8 @@ func NewEngine(cfg interface{}) (*milvusEngine, error) {
 }
 
 // Type returns the engine type
+func (e *milvusEngine) SupportsPageRank() bool { return false }
+
 func (e *milvusEngine) Type() string {
 	return "milvus"
 }

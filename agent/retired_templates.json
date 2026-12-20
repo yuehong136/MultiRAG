@@ -1,0 +1,85 @@
+[
+  {
+    "id": "0",
+    "title": "WebSearch Assistant",
+    "canvas_category": "agent_canvas"
+  },
+  {
+    "id": "2",
+    "title": {
+      "en": "Multi-Agent Customer Support",
+      "de": "Multi Agenten Kundensupport",
+      "zh": "多智能体客服"
+    },
+    "canvas_category": "agent_canvas"
+  },
+  {
+    "id": "3",
+    "title": "Customer service",
+    "canvas_category": "agent_canvas"
+  },
+  {
+    "id": "4",
+    "title": {
+      "en": "SEO article writer",
+      "de": "SEO-Blog-Magnetiseur",
+      "zh": "SEO 博客写手"
+    },
+    "canvas_category": "agent_canvas"
+  },
+  {
+    "id": "5",
+    "title": "Text To SQL",
+    "canvas_category": "agent_canvas"
+  },
+  {
+    "id": "6",
+    "title": {
+      "en": "Deep research",
+      "de": "Tiefgehende Recherche",
+      "zh": "Deep research"
+    },
+    "canvas_category": "agent_canvas"
+  },
+  {
+    "id": "7",
+    "title": "Medical consultation",
+    "canvas_category": "agent_canvas"
+  },
+  {
+    "id": "10",
+    "title": {
+      "en": "Customer Support",
+      "de": "Kundensupport",
+      "zh": "客户支持"
+    },
+    "canvas_category": "agent_canvas"
+  },
+  {
+    "id": "18",
+    "title": {
+      "en": "Choose Your Knowledge Base Workflow",
+      "de": "Wählen Sie Ihren Wissensdatenbank Workflow",
+      "zh": "选择知识库工作流"
+    },
+    "canvas_category": "agent_canvas"
+  },
+  {
+    "id": "19",
+    "title": {
+      "en": "Choose Your Knowledge Base Agent",
+      "de": "Wählen Sie Ihren Wissensdatenbank Agenten",
+      "zh": "选择知识库智能体"
+    },
+    "canvas_category": "agent_canvas"
+  },
+  {
+    "id": "21",
+    "title": {
+      "en": "Reflective academic paper generator",
+      "de": "Schreibhilfe für Reflexionspapiere",
+      "zh": "学术论文生成助手"
+    },
+    "canvas_category": "agent_canvas"
+  }
+]

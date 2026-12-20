@@ -66,3 +66,14 @@ func ResolveIngestionPDFModel(ctx context.Context, tenantID, modelID string) (mo
 	}
 	return provider.getModelConfigWithContext(ctx, tenantID, modelID, entity.ModelTypeImage2Text)
 }
+
+// ResolveIngestionMediaModel uses the active tenant's registered default.
+func ResolveIngestionMediaModel(ctx context.Context, tenantID string, t entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+	if t != entity.ModelTypeImage2Text && t != entity.ModelTypeSpeech2Text {
+		return nil, "", nil, errors.New("invalid media model type")
+	}
+	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
+		return nil, "", nil, err
+	}
+	return NewModelProviderService().getModelConfigWithContext(ctx, tenantID, "", t)
+}

@@ -700,7 +700,11 @@ func runIngestor(cfg *server.Config, name string, migrateDB bool) (err error) {
 	select {
 	case err = <-workerErrors:
 	case <-ctx.Done():
-		ingestor.Stop()
+		stop, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if stopErr := ingestor.Stop(stop); stopErr != nil {
+			return stopErr
+		}
 		err = <-workerErrors
 	}
 	return errors.Join(err, queue.Close(), db.Close())

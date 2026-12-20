@@ -15,7 +15,7 @@ import (
 	"multirag/internal/utility"
 )
 
-// SeedCanvasTemplates updates only the IDs shipped by this installation.
+// SeedCanvasTemplates updates catalog entries and retires known built-ins.
 // A missing catalogue (for example in a standalone binary) is non-destructive.
 func SeedCanvasTemplates(db *gorm.DB) error {
 	return seedCanvasTemplates(db, filepath.Join(utility.GetProjectRoot(), "agent", "templates"))
@@ -52,10 +52,79 @@ func seedCanvasTemplates(db *gorm.DB, dir string) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	return db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"avatar", "title", "description", "canvas_type", "canvas_types", "canvas_category", "dsl", "update_time", "update_date"}),
-	}).Create(&rows).Error
+	retired, err := readRetiredTemplates(filepath.Join(filepath.Dir(dir), "retired_templates.json"))
+	if err != nil {
+		return err
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"avatar", "title", "description", "canvas_type", "canvas_types", "canvas_category", "dsl", "update_time", "update_date"}),
+		}).Create(&rows).Error; err != nil {
+			return err
+		}
+		// This is a shared installation. Absence from the files on disk does
+		// not establish ownership of an arbitrary database row.
+		for _, entry := range retired {
+			if seen[entry.ID] {
+				continue
+			}
+			var title any = []byte(entry.Title)
+			if tx.Dialector.Name() == "postgres" {
+				title = string(entry.Title)
+			}
+			if err := tx.Where("id = ? AND canvas_category = ? AND title = ?", entry.ID, entry.Category, title).Delete(&entity.CanvasTemplate{}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+type retiredTemplate struct {
+	ID       string          `json:"id"`
+	Category string          `json:"canvas_category"`
+	Title    json.RawMessage `json:"title"`
+}
+
+func readRetiredTemplates(name string) ([]retiredTemplate, error) {
+	raw, err := os.ReadFile(name)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var entries []retiredTemplate
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, err
+	}
+	if entries == nil {
+		return nil, fmt.Errorf("invalid retired template list")
+	}
+	for i, entry := range entries {
+		var value any
+		if entry.ID == "" || len(entry.ID) > 32 || entry.Category == "" || json.Unmarshal(entry.Title, &value) != nil {
+			return nil, fmt.Errorf("invalid retired template identity")
+		}
+		switch v := value.(type) {
+		case string:
+			if v == "" {
+				return nil, fmt.Errorf("empty retired template title")
+			}
+		case map[string]any:
+			if len(v) == 0 {
+				return nil, fmt.Errorf("empty retired template title")
+			}
+		default:
+			return nil, fmt.Errorf("invalid retired template title")
+		}
+		entries[i].Title, err = json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return entries, nil
 }
 
 func parseCanvasTemplateFile(raw []byte) (*entity.CanvasTemplate, error) {

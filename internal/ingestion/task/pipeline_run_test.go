@@ -11,7 +11,7 @@ import (
 
 func testStrPtr(s string) *string { return &s }
 
-func makeTaskHandlerTestContext(taskType string) *TaskContext {
+func makePipelineRunTestContext(taskType string) *TaskContext {
 	var progressCalls []float64
 	pipelineID := ""
 	if strings.HasPrefix(taskType, "dataflow") {
@@ -46,11 +46,9 @@ func makeTaskHandlerTestContext(taskType string) *TaskContext {
 	}
 }
 
-func newNoopDataflowService(ctx *TaskContext, dataflowID string) (*PipelineExecutor, error) {
-	if strings.TrimSpace(dataflowID) == "" {
-		dataflowID = "flow-1"
-	}
-	svc, err := NewDataflowService(ctx, dataflowID, 0, 0)
+func newNoopPipelineExecutor(ctx *TaskContext, dataflowID string) (*PipelineExecutor, error) {
+
+	svc, err := NewPipelineExecutor(ctx, dataflowID, 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -79,11 +77,15 @@ func newNoopDataflowService(ctx *TaskContext, dataflowID string) (*PipelineExecu
 	return svc, nil
 }
 
-func newNoopTaskHandler(ctx *TaskContext) *TaskHandler {
-	return NewTaskHandler(ctx).WithDataflowServiceFactory(newNoopDataflowService)
+func executeFixture(ctx *TaskContext, factory func(*TaskContext, string) (*PipelineExecutor, error)) error {
+	svc, err := factory(ctx, ctx.PipelineID)
+	if err != nil {
+		return err
+	}
+	return svc.Execute(ctx.Ctx)
 }
 
-func TestTaskHandler_Dispatch(t *testing.T) {
+func TestPipelineRun_Dispatch(t *testing.T) {
 	tests := []struct {
 		name      string
 		taskType  string
@@ -105,9 +107,8 @@ func TestTaskHandler_Dispatch(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := makeTaskHandlerTestContext(tt.taskType)
-			handler := newNoopTaskHandler(ctx)
-			err := handler.Handle()
+			ctx := makePipelineRunTestContext(tt.taskType)
+			err := executeFixture(ctx, newNoopPipelineExecutor)
 
 			if tt.wantErr && err == nil {
 				t.Error("expected error, got nil")
@@ -119,25 +120,25 @@ func TestTaskHandler_Dispatch(t *testing.T) {
 	}
 }
 
-func TestTaskHandler_DefaultDataflowServiceInjectsProgress(t *testing.T) {
-	ctx := makeTaskHandlerTestContext("dataflow")
-	handler := NewTaskHandler(ctx).WithDataflowServiceFactory(func(ctx *TaskContext, dataflowID string) (*PipelineExecutor, error) {
-		svc, err := NewDataflowService(ctx, dataflowID, 0, 0)
+func TestPipelineRun_DefaultPipelineExecutorInjectsProgress(t *testing.T) {
+	ctx := makePipelineRunTestContext("dataflow")
+	err := executeFixture(ctx, func(ctx *TaskContext, dataflowID string) (*PipelineExecutor, error) {
+		svc, err := NewPipelineExecutor(ctx, dataflowID, 0, 0)
 		if err != nil {
-			t.Fatalf("NewDataflowService: %v", err)
+			t.Fatalf("NewPipelineExecutor: %v", err)
 		}
 		if svc.progressFunc == nil {
 			t.Fatal("expected default progress func to be injected")
 		}
-		return newNoopDataflowService(ctx, dataflowID)
+		return newNoopPipelineExecutor(ctx, dataflowID)
 	})
-	if err := handler.Handle(); err != nil {
+	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
-func TestTaskHandler_Dataflow_ShowsProgressAndPipelineLog(t *testing.T) {
-	ctx := makeTaskHandlerTestContext("dataflow")
+func TestPipelineRun_Dataflow_ShowsProgressAndPipelineLog(t *testing.T) {
+	ctx := makePipelineRunTestContext("dataflow")
 	ctx.Doc.PipelineID = testStrPtr("flow-1")
 	ctx.Doc.Name = testStrPtr("verify-dataflow.pdf")
 
@@ -154,8 +155,8 @@ func TestTaskHandler_Dataflow_ShowsProgressAndPipelineLog(t *testing.T) {
 		t.Logf("progress: prog=%.2f msg=%q", prog, msg)
 	}
 
-	handler := NewTaskHandler(ctx).WithDataflowServiceFactory(func(ctx *TaskContext, dataflowID string) (*PipelineExecutor, error) {
-		svc := mustNewDataflowService(t, ctx, dataflowID, 0, 0).
+	err := executeFixture(ctx, func(ctx *TaskContext, dataflowID string) (*PipelineExecutor, error) {
+		svc := mustNewPipelineExecutor(t, ctx, dataflowID, 0, 0).
 			WithLoadDSLFunc(func(ctx context.Context, dataflowID string) (string, string, error) {
 				return `{"nodes":[{"id":"stub-node"}],"edges":[]}`, dataflowID, nil
 			}).
@@ -189,7 +190,7 @@ func TestTaskHandler_Dataflow_ShowsProgressAndPipelineLog(t *testing.T) {
 		return svc, nil
 	})
 
-	if err := handler.Handle(); err != nil {
+	if err != nil {
 		t.Fatalf("handler.Handle() error: %v", err)
 	}
 

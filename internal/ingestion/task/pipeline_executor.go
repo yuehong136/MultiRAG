@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -36,11 +35,9 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	componentpkg "multirag/internal/ingestion/component"
 	pipelinepkg "multirag/internal/ingestion/pipeline"
 	"multirag/internal/service"
 	"multirag/internal/storage"
-	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
 
@@ -77,34 +74,8 @@ func (d *defaultChunkCounter) IncrementChunkNum(docID, kbID string, chunkNum, to
 	return service.NewDocumentService().ApplyDocumentCounts(d.tx, d.doc, int64(chunkNum), int64(tokenConsumption), duration)
 }
 
-func encodeTexts(model *models.EmbeddingModel, texts []string) ([][]float64, int, error) {
-	if model == nil || model.ModelDriver == nil {
-		return nil, 0, fmt.Errorf("embedding model unavailable")
-	}
-	if model.MaxTokens > 0 {
-		texts = TruncateTexts(texts, model.MaxTokens)
-	}
-	embeds, err := model.Embed(texts)
-	if err != nil {
-		return nil, 0, err
-	}
-	vecs := make([][]float64, len(embeds))
-	totalTokens := 0
-	for i, v := range embeds {
-		vecs[i] = v.Embedding
-		count := v.TokenCount
-		if count == 0 {
-			count = tokenizer.NumTokensFromString(texts[i])
-		}
-		if count > math.MaxInt-totalTokens {
-			return nil, 0, errors.New("embedding token count overflow")
-		}
-		totalTokens += count
-	}
-	return vecs, totalTokens, nil
-}
-
 type PipelineExecutor struct {
+	sink               pipelinepkg.ProgressSink
 	pipelineDSL        string
 	taskCtx            *TaskContext
 	dataflowID         string
@@ -122,45 +93,45 @@ type PipelineExecutor struct {
 	runPipelineFunc       func(ctx context.Context, dsl string) (map[string]any, string, error)
 }
 
-func validateDataflowTaskContext(taskCtx *TaskContext) error {
+func validatePipelineTaskContext(taskCtx *TaskContext) error {
 	if taskCtx == nil {
-		return fmt.Errorf("dataflow service: nil task context")
+		return fmt.Errorf("pipeline executor: nil task context")
 	}
 	if taskCtx.Doc.ID == "" {
-		return fmt.Errorf("dataflow service: empty document id")
+		return fmt.Errorf("pipeline executor: empty document id")
 	}
 	if taskCtx.Doc.KbID == "" {
-		return fmt.Errorf("dataflow service: empty document knowledgebase id")
+		return fmt.Errorf("pipeline executor: empty document knowledgebase id")
 	}
 	if taskCtx.Doc.Name == nil || *taskCtx.Doc.Name == "" {
-		return fmt.Errorf("dataflow service: empty document name")
+		return fmt.Errorf("pipeline executor: empty document name")
 	}
 	if taskCtx.KB.ID == "" || taskCtx.KB.ID != taskCtx.Doc.KbID {
-		return fmt.Errorf("dataflow service: empty knowledgebase id")
+		return fmt.Errorf("pipeline executor: empty knowledgebase id")
 	}
 	if taskCtx.KB.EmbdID == "" && taskCtx.KB.TenantEmbdID == nil && taskCtx.Tenant.EmbdID == "" && taskCtx.Tenant.TenantEmbdID == nil {
-		return fmt.Errorf("dataflow service: empty embedding model id")
+		return fmt.Errorf("pipeline executor: empty embedding model id")
 	}
 	if taskCtx.Tenant.ID == "" || taskCtx.KB.TenantID != taskCtx.Tenant.ID {
-		return fmt.Errorf("dataflow service: empty tenant id")
+		return fmt.Errorf("pipeline executor: empty tenant id")
 	}
 	return nil
 }
 
-func NewDataflowService(
+func NewPipelineExecutor(
 	taskCtx *TaskContext,
 	dataflowID string,
 	embeddingBatchSize int,
 	docBulkSize int,
 ) (*PipelineExecutor, error) {
-	if err := validateDataflowTaskContext(taskCtx); err != nil {
+	if err := validatePipelineTaskContext(taskCtx); err != nil {
 		return nil, err
 	}
 	if taskCtx.Ctx == nil {
 		taskCtx.Ctx = context.Background()
 	}
 	if strings.TrimSpace(dataflowID) == "" {
-		return nil, fmt.Errorf("dataflow service: empty dataflow id")
+		return nil, fmt.Errorf("pipeline executor: empty dataflow id")
 	}
 	progressFn := func(prog float64, msg string) {}
 	if taskCtx != nil && taskCtx.ProgressFunc != nil {
@@ -458,7 +429,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 		s.progress(-1, fmt.Sprintf("[ERROR]: %v", err))
 		return nil, tokenConsumption, err
 	}
-	texts := PrepareTextsForDataflowEmbedding(chunks)
+	texts := PrepareTextsForPipelineEmbedding(chunks)
 	batchSize := s.embeddingBatchSize
 	if batchSize <= 0 {
 		batchSize = 16
@@ -510,54 +481,13 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 }
 
 func (s *PipelineExecutor) processChunks(chunks []map[string]any) map[string]any {
-	return ProcessChunksForDataflow(
+	return ProcessChunksForPipeline(
 		chunks,
 		s.taskCtx.Doc.ID,
 		s.taskCtx.Doc.KbID,
 		*s.taskCtx.Doc.Name,
 		time.Now(),
 	)
-}
-
-func (s *PipelineExecutor) insertChunks(ctx context.Context, chunks []map[string]any) error {
-	baseName := fmt.Sprintf("multirag_%s", s.taskCtx.Tenant.ID)
-	if engine.GetEngineType() == engine.EngineInfinity {
-		baseName += "_" + s.KB().Name
-	}
-	for _, ck := range chunks {
-		ck["kb_id"] = s.KB().ID
-		if _, ok := ck["available_int"]; !ok {
-			ck["available_int"] = 1
-		}
-	}
-	if len(chunks) == 0 {
-		_, err := s.insertChunksFunc(ctx, chunks, baseName, s.taskCtx.Doc.KbID)
-		return err
-	}
-	bulkSize := s.docBulkSize
-	if bulkSize <= 0 {
-		bulkSize = len(chunks)
-	}
-	for b := 0; b < len(chunks); b += bulkSize {
-		end := b + bulkSize
-		if end > len(chunks) {
-			end = len(chunks)
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		failures, err := s.insertChunksFunc(ctx, chunks[b:end], baseName, s.taskCtx.Doc.KbID)
-		if err != nil {
-			return err
-		}
-		if len(failures) > 0 {
-			return fmt.Errorf("failed to index %d chunks", len(failures))
-		}
-		if (b/bulkSize)%128 == 0 {
-			s.progress(0.8+0.1*float64(b+1)/float64(len(chunks)), "")
-		}
-	}
-	return nil
 }
 
 func (s *PipelineExecutor) updateDocumentMetadata(docID string, metadata map[string]any) error {
@@ -642,7 +572,7 @@ func (s *PipelineExecutor) recordPipelineLog(docID, dsl, status string) error {
 
 func (s *PipelineExecutor) incrementChunkNum(docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
 	if s.chunkCounter == nil {
-		return fmt.Errorf("dataflow service: chunk counter is nil")
+		return fmt.Errorf("pipeline executor: chunk counter is nil")
 	}
 	return s.chunkCounter.IncrementChunkNum(docID, kbID, chunkNum, tokenConsumption, duration)
 }
@@ -659,269 +589,8 @@ func (s *PipelineExecutor) getEmbeddingModel(tenantID, embdID string) (*models.E
 
 var matchQVec = regexp.MustCompile(`^q_\d+_vec$`)
 
-func (s *PipelineExecutor) defaultLoadDSL(ctx context.Context, dataflowID string) (string, string, error) {
-	if s == nil || s.taskCtx == nil {
-		return "", "", fmt.Errorf("dataflow service: nil task context")
-	}
-	if dataflowID == "" {
-		return "", "", fmt.Errorf("dataflow service: empty dataflow id")
-	}
-	if t := s.taskCtx.IngestionTask; t != nil {
-		for _, key := range []string{"pipeline", "dsl"} {
-			value, ok := t.Schema[key]
-			if !ok {
-				continue
-			}
-			var raw []byte
-			switch v := value.(type) {
-			case []byte:
-				raw = v
-			case string:
-				raw = []byte(v)
-			default:
-				var err error
-				raw, err = json.Marshal(v)
-				if err != nil {
-					return "", "", err
-				}
-			}
-			if !json.Valid(raw) {
-				return "", "", errors.New("invalid ingestion DSL")
-			}
-			return string(raw), dataflowID, nil
-		}
-	}
-	if s.taskCtx.TaskType != "replay" && s.taskCtx.TaskType != "dataflow_rerun" {
-		var canvas entity.UserCanvas
-		err := dao.DB.WithContext(ctx).Where("id=? AND user_id=?", dataflowID, s.Tenant().ID).Take(&canvas).Error
-		if err != nil {
-			return "", "", fmt.Errorf("load dataflow canvas %s: %w", dataflowID, err)
-		}
-		if canvas.Title != nil {
-			title := []rune(*canvas.Title)
-			value := string(title[:min(32, len(title))])
-			s.pipelineTitle = &value
-		}
-		raw, err := json.Marshal(canvas.DSL)
-		if err != nil {
-			return "", "", fmt.Errorf("marshal canvas dsl %s: %w", dataflowID, err)
-		}
-		return string(raw), dataflowID, nil
-	}
-	var pipelineLog entity.PipelineOperationLog
-	if err := dao.DB.WithContext(ctx).Where("id=? AND tenant_id=? AND kb_id=? AND document_id=?", dataflowID, s.Tenant().ID, s.KB().ID, s.Doc().ID).First(&pipelineLog).Error; err != nil {
-		return "", "", fmt.Errorf("load pipeline log %s: %w", dataflowID, err)
-	}
-	raw, err := json.Marshal(pipelineLog.DSL)
-	if err != nil {
-		return "", "", fmt.Errorf("marshal pipeline log dsl %s: %w", dataflowID, err)
-	}
-	correctedID := dataflowID
-	if pipelineLog.PipelineID != nil && *pipelineLog.PipelineID != "" {
-		correctedID = *pipelineLog.PipelineID
-	}
-	return string(raw), correctedID, nil
-}
-
-type tokenizerEmbedder struct{ model *models.EmbeddingModel }
-
-func (e tokenizerEmbedder) MaxTokens() int { return e.model.MaxTokens }
-func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]componentpkg.EmbeddingResult, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	bound := *e.model
-	config := *bound.APIConfig
-	config.Context = ctx
-	bound.APIConfig = &config
-	data, err := bound.Embed(texts)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil || len(data) != len(texts) {
-		return nil, errors.New("dataset embedding failed")
-	}
-	out := make([]componentpkg.EmbeddingResult, len(data))
-	for i, item := range data {
-		count := item.TokenCount
-		// Local TEI has no usage field. Match the fallback for non-tokenizer terminals.
-		if count == 0 {
-			count = tokenizer.NumTokensFromString(texts[i])
-		}
-		out[i] = componentpkg.EmbeddingResult{Vector: item.Embedding, TokenCount: count}
-	}
-	return out, nil
-}
-
-// newEmbedderResolver only accepts a dataset authorized by lookupDocument.
-// A DSL may select its embedding model, never the authorizing tenant or dataset.
-func newEmbedderResolver(getEmbeddingModel func(context.Context, *entity.Knowledgebase) (*models.EmbeddingModel, error)) componentpkg.EmbedderResolver {
-	return func(ctx context.Context, kb *entity.Knowledgebase) (componentpkg.Embedder, error) {
-		if kb == nil || kb.ID == "" || kb.TenantID == "" {
-			return nil, errors.New("task dataset embedding unavailable")
-		}
-		model, err := getEmbeddingModel(ctx, kb)
-		if err != nil {
-			return nil, err
-		}
-		if model == nil || model.APIConfig == nil || model.ModelDriver == nil {
-			return nil, errors.New("missing embedding configuration")
-		}
-		return tokenizerEmbedder{model}, nil
-	}
-}
-
-func init() {
-	componentpkg.DefaultEmbedderResolver = newEmbedderResolver(service.IngestionEmbeddingModel)
-}
-
-func (s *PipelineExecutor) defaultRunPipeline(ctx context.Context, dsl string) (map[string]any, string, error) {
-	if s == nil || s.taskCtx == nil {
-		return nil, dsl, fmt.Errorf("dataflow service: nil task context")
-	}
-
-	if t := s.taskCtx.IngestionTask; t != nil {
-		ctx = componentpkg.WithTaskDocument(ctx, t.UserID, t.DatasetID, t.DocumentID, service.ResolveIngestionModel)
-		ctx = componentpkg.WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
-	}
-	// Use doc ID as pipeline ID if available, otherwise a placeholder
-	var options []pipelinepkg.PipelineOption
-	pipelineID := "pipeline_" + s.taskCtx.Doc.ID
-	if s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.ID != "" {
-		pipelineID = s.taskCtx.IngestionTask.ID
-		options = append(options, pipelinepkg.WithDocumentAttempt(s.taskCtx.Doc.ID, s.taskCtx.IngestionTask.AttemptID))
-	}
-	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID, options...)
-	if err != nil {
-		return nil, dsl, fmt.Errorf("compile pipeline dsl: %w", err)
-	}
-	inputs := map[string]any{}
-	if s.taskCtx.Doc.ID != "" {
-		inputs["doc_id"] = s.taskCtx.Doc.ID
-	}
-	if s.taskCtx.File != nil {
-		inputs["file"] = s.taskCtx.File
-	}
-	inputs["tenant_id"] = s.taskCtx.Tenant.ID
-	inputs["kb_id"] = s.taskCtx.KB.ID
-	ctx = componentpkg.WithEmbeddingBatchSize(ctx, s.embeddingBatchSize)
-
-	output, err := pipe.Run(ctx, inputs)
-	if err != nil {
-		return nil, dsl, err
-	}
-	payload, err := extractDataflowPipelinePayload(dsl, output)
-	if err != nil {
-		return nil, dsl, err
-	}
-	return payload, dsl, nil
-}
-
-func extractDataflowPipelinePayload(dsl string, out map[string]any) (map[string]any, error) {
-	if out == nil {
-		return nil, nil
-	}
-	if _, ok := out["output_format"]; ok {
-		return out, nil
-	}
-	terminalIDs, err := terminalComponentIDsFromDSL([]byte(dsl))
-	if err != nil {
-		return nil, err
-	}
-	if len(terminalIDs) != 1 {
-		return nil, fmt.Errorf("dataflow pipeline requires exactly 1 terminal, got %d: %v", len(terminalIDs), terminalIDs)
-	}
-	payload, ok := out[terminalIDs[0]].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("run output missing terminal payload %q", terminalIDs[0])
-	}
-	return payload, nil
-}
-
-// terminalComponentIDsFromDSL walks the execution graph from its entry component(s)
-// and returns the sorted ids of reachable components that have no downstream
-// connections (terminals / sinks). Disconnected canvas components are not part
-// of a run and therefore must not affect terminal selection.
-func terminalComponentIDsFromDSL(raw []byte) ([]string, error) {
-	var tpl map[string]any
-	if err := json.Unmarshal(raw, &tpl); err != nil {
-		return nil, fmt.Errorf("unmarshal canvas dsl: %w", err)
-	}
-	root := tpl
-	if nested, ok := tpl["dsl"].(map[string]any); ok {
-		root = nested
-	}
-	components, ok := root["components"].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("canvas dsl missing components map")
-	}
-	roots := make([]string, 0, 2)
-	for id, rawComp := range components {
-		comp, ok := rawComp.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("component %q has invalid type %T", id, rawComp)
-		}
-		if componentName(comp) == "file" || componentName(comp) == "begin" {
-			roots = append(roots, id)
-		}
-	}
-	// Minimal/raw DSLs used by older callers may omit component metadata. Keep
-	// their historical sink scan rather than inventing an entry point.
-	if len(roots) == 0 {
-		roots = make([]string, 0, len(components))
-		for id := range components {
-			roots = append(roots, id)
-		}
-	}
-
-	reachable := make(map[string]bool, len(components))
-	queue := append([]string(nil), roots...)
-	for len(queue) > 0 {
-		id := queue[0]
-		queue = queue[1:]
-		if reachable[id] {
-			continue
-		}
-		if _, ok := components[id]; !ok {
-			continue
-		}
-		reachable[id] = true
-		comp := components[id].(map[string]any)
-		if downstream, ok := comp["downstream"].([]any); ok {
-			for _, rawChild := range downstream {
-				if child, ok := rawChild.(string); ok {
-					queue = append(queue, child)
-				}
-			}
-		}
-	}
-
-	terminals := make([]string, 0, len(reachable))
-	for id := range reachable {
-		comp := components[id].(map[string]any)
-		switch downstream := comp["downstream"].(type) {
-		case nil:
-			terminals = append(terminals, id)
-		case []any:
-			if len(downstream) == 0 {
-				terminals = append(terminals, id)
-			}
-		default:
-			// Non-slice downstream means the component is connected; ignore it here.
-		}
-	}
-	sort.Strings(terminals)
-	return terminals, nil
-}
-
-func componentName(comp map[string]any) string {
-	if obj, ok := comp["obj"].(map[string]any); ok {
-		if name, ok := obj["component_name"].(string); ok {
-			return strings.ToLower(name)
-		}
-	}
-	if name, ok := comp["name"].(string); ok {
-		return strings.ToLower(name)
-	}
-	return ""
+// WithProgressSink attaches a per-run observer to the compiled pipeline.
+func (s *PipelineExecutor) WithProgressSink(sink pipelinepkg.ProgressSink) *PipelineExecutor {
+	s.sink = sink
+	return s
 }

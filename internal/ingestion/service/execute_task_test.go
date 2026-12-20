@@ -11,7 +11,7 @@ import (
 	"multirag/internal/ingestion/testutil"
 )
 
-func TestExecuteTask_DataflowRoutesToTaskHandler(t *testing.T) {
+func TestExecuteTask_RoutesToPipelineExecutor(t *testing.T) {
 	db := testutil.SetupTestDB(t)
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()

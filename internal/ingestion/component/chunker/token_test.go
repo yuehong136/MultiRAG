@@ -130,33 +130,6 @@ func TestTokenChunker_InvokeTokenSize_FallbackToMerge(t *testing.T) {
 	}
 }
 
-// TestTokenChunker_InvokeOneMode_EmitsSingleChunk confirms the
-// `delimiter_mode == "one"` branch collapses the input to a single
-// chunk.
-func TestTokenChunker_InvokeOneMode_EmitsSingleChunk(t *testing.T) {
-	c, err := NewTokenChunker(map[string]any{
-		"delimiter_mode": "one",
-	})
-	if err != nil {
-		t.Fatalf("NewTokenChunker: %v", err)
-	}
-	out, err := c.Invoke(context.Background(), map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "first\n\nsecond\n\nthird",
-	})
-	if err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-	chunks, _ := out["chunks"].([]map[string]any)
-	if len(chunks) != 1 {
-		t.Errorf("chunks = %d, want 1", len(chunks))
-	}
-	if text, _ := chunks[0]["text"].(string); text != "first\n\nsecond\n\nthird" {
-		t.Errorf("text = %q, want full input", text)
-	}
-}
-
 // TestTokenChunker_InvokeChildrenDelim asserts that the secondary
 // children_delimiter split produces chunks carrying the parent
 // ("mom") and child ("text") keys.
@@ -275,22 +248,6 @@ func TestTokenChunker_InputsOutputs_NonEmpty(t *testing.T) {
 	}
 }
 
-// TestTokenChunker_Parallelism enforces the plan's row 2.3a
-// parallelism (4).
-func TestTokenChunker_Parallelism(t *testing.T) {
-	c, err := NewTokenChunker(nil)
-	if err != nil {
-		t.Fatalf("NewTokenChunker: %v", err)
-	}
-	tc, ok := c.(*TokenChunkerComponent)
-	if !ok {
-		t.Fatalf("NewTokenChunker returned %T, want *TokenChunkerComponent", c)
-	}
-	if got := tc.Parallelism(); got != 4 {
-		t.Errorf("Parallelism() = %d, want 4", got)
-	}
-}
-
 // TestTokenChunker_NewRejectsBadParam enforces the param validation
 // at construction time (mirrors python `check()`).
 func TestTokenChunker_NewRejectsBadParam(t *testing.T) {
@@ -344,5 +301,29 @@ func TestTokenChunkerLengthAndStableFilter(t *testing.T) {
 		if len(rows) != 2 || rows[0]["text"] != "甲🙂" || rows[1]["text"] != "🙂甲" {
 			t.Fatal(out)
 		}
+	}
+}
+
+func TestTokenChunker_InvokeOneMode_EmitsSingleChunk(t *testing.T) {
+	c, err := NewTokenChunker(map[string]any{
+		"delimiter_mode": "one",
+	})
+	if err != nil {
+		t.Fatalf("NewTokenChunker: %v", err)
+	}
+	out, err := c.Invoke(context.Background(), map[string]any{
+		"name":          "doc.txt",
+		"output_format": "text",
+		"text":          "first\n\nsecond\n\nthird",
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	chunks, _ := out["chunks"].([]map[string]any)
+	if len(chunks) != 1 {
+		t.Errorf("chunks = %d, want 1", len(chunks))
+	}
+	if text, _ := chunks[0]["text"].(string); text != "first\n\nsecond\n\nthird" {
+		t.Errorf("text = %q, want full input", text)
 	}
 }

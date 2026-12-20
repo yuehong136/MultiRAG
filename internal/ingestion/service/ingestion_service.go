@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -23,7 +24,18 @@ import (
 	"multirag/internal/utility"
 )
 
+const defaultHeartbeatInterval = 10 * time.Second
+
 type Ingestor struct {
+	heartbeatInterval time.Duration
+	started           atomic.Bool
+	startOnce         sync.Once
+	done              chan struct{}
+	tasksMu           sync.Mutex
+	currentTasks      map[string]struct{}
+	activeWorkers     atomic.Int32
+	cancelCheck       func(context.Context, *entity.IngestionTask) (bool, error)
+
 	id                   string
 	name                 string
 	maxConcurrency       int
@@ -41,18 +53,31 @@ func NewIngestor(name string, maxConcurrency int) *Ingestor {
 		maxConcurrency = 1
 	}
 	ing := &Ingestor{
+		done:              make(chan struct{}),
+		currentTasks:      make(map[string]struct{}),
+		heartbeatInterval: defaultHeartbeatInterval,
+
 		id:   utility.GenerateUUID(),
 		name: name, maxConcurrency: maxConcurrency, ctx: ctx, cancel: cancel,
 		taskChan:             make(chan *taskpkg.TaskContext, maxConcurrency),
 		ingestionTaskService: service.NewIngestionTaskService(),
 	}
 	ing.runDocumentTask = ing.defaultRunDocumentTask
+	ing.cancelCheck = ing.ingestionTaskService.CancelRequested
 	return ing
 }
 
 func (e *Ingestor) ID() string { return e.id }
 
 func (e *Ingestor) Start() error {
+	if !e.started.CompareAndSwap(false, true) {
+		return errors.New("ingestor already started")
+	}
+	defer close(e.done)
+	defer e.cancel()
+	if e.ctx.Err() != nil {
+		return nil
+	}
 	queue := engine.GetMessageQueueEngine()
 	if queue == nil {
 		return fmt.Errorf("message queue is not initialized")
@@ -62,95 +87,179 @@ func (e *Ingestor) Start() error {
 	}
 	common.Info(fmt.Sprintf("Ingestor %s consuming %s", e.name, common.IngestionTaskSubject), zap.String("ingestor_id", e.ID()))
 
+	return e.consume(queue)
+}
+
+func (e *Ingestor) consume(queue engine.MessageQueue) error {
 	e.startWorkerPool()
-	defer e.workers.Wait()
-	defer e.cancel()
+	defer func() {
+		close(e.taskChan)
+		e.workers.Wait()
+	}()
 	for e.ctx.Err() == nil {
 		tasks, err := queue.GetMessages(e.maxConcurrency)
 		if err != nil {
-			return err
+			common.Error("consume ingestion messages", err)
+			select {
+			case <-time.After(time.Second):
+			case <-e.ctx.Done():
+				return nil
+			}
+			continue
 		}
 		for _, handle := range tasks {
-			message := handle.GetMessage()
-			if message.TaskType != common.TaskTypeIngestionTask {
-				common.Warn(fmt.Sprintf("Unsupported ingestion task type: %s", message.TaskType))
-				if err := handle.Ack(); err != nil {
-					return err
-				}
-				continue
-			}
-			record, err := e.ingestionTaskService.StartRunning(e.ctx, message)
-			if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, common.ErrTaskNotFound) {
-				if err := handle.Ack(); err != nil {
-					return err
-				}
-				continue
-			}
-			if err != nil {
-				nackErr := handle.Nack()
-				if e.ctx.Err() != nil {
-					return nackErr
-				}
-				return errors.Join(fmt.Errorf("claim ingestion task: %w", err), nackErr)
-			}
-			switch record.Status {
-			case common.IngestionTaskCompleted, common.IngestionTaskStopped, common.IngestionTaskFailed:
-				if err := handle.Ack(); err != nil {
-					return err
-				}
-			case common.IngestionTaskRunning:
-				select {
-				case e.taskChan <- taskpkg.NewTaskContextForScheduling(e.ctx, record, handle):
-				case <-e.ctx.Done():
-					return handle.Nack()
-				}
-			default:
-				return errors.Join(fmt.Errorf("unexpected ingestion task status: %s", record.Status), handle.Nack())
-			}
+			e.processMessage(handle)
 		}
 	}
 	return nil
 }
 
-func (e *Ingestor) startWorkerPool() {
-	for range e.maxConcurrency {
-		e.workers.Go(e.workerLoop)
-	}
-}
+// Use both IDs. A delayed delivery for an old attempt cannot suppress an
+// explicitly retried task with the same persistent ID.
+func claimID(task *entity.IngestionTask) string { return task.ID + "\x00" + task.AttemptID }
 
-func (e *Ingestor) workerLoop() {
-	for {
-		select {
-		case <-e.ctx.Done():
-			return
-		case task := <-e.taskChan:
-			e.executeTask(task)
+func (e *Ingestor) processMessage(handle common.TaskHandle) {
+	msg := handle.GetMessage()
+	resolve := func(terminal bool) {
+		var err error
+		if terminal {
+			err = handle.Ack()
+		} else {
+			err = handle.Nack()
+		}
+		if err != nil {
+			common.Error(fmt.Sprintf("settle ingestion message %s", msg.TaskID), err)
 		}
 	}
-}
-
-func (e *Ingestor) executeTask(taskCtx *taskpkg.TaskContext) {
-	ctx, task := taskCtx.Ctx, taskCtx.IngestionTask
-	if ctx == nil {
-		ctx = e.ctx
-	}
-	if err := ctx.Err(); err != nil {
-		e.finishTask(taskCtx, common.IngestionTaskStopped, nil)
+	if msg.TaskType != common.TaskTypeIngestionTask {
+		resolve(true)
 		return
 	}
-	err := e.runDocumentTask(ctx, task)
+	if e.ctx.Err() != nil {
+		resolve(false)
+		return
+	}
+	task, err := e.ingestionTaskService.StartRunning(e.ctx, msg)
+	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, common.ErrTaskNotFound) {
+		resolve(true)
+		return
+	}
+	if err != nil {
+		common.Error("claim ingestion task", err)
+		resolve(false)
+		return
+	}
+	if task == nil || task.Status == common.IngestionTaskCompleted || task.Status == common.IngestionTaskStopped || task.Status == common.IngestionTaskFailed {
+		resolve(true)
+		return
+	}
+	if task.Status != common.IngestionTaskRunning {
+		resolve(false)
+		return
+	}
+	key := claimID(task)
+	if !e.claimTask(key) {
+		resolve(true)
+		return
+	}
+	select {
+	case e.taskChan <- taskpkg.NewTaskContextForScheduling(e.ctx, task, handle):
+	default:
+		e.releaseTask(key)
+		resolve(false)
+	}
+}
+
+func (e *Ingestor) startWorkerPool() {
+	e.startOnce.Do(func() {
+		for range e.maxConcurrency {
+			e.workers.Go(e.workerLoop)
+		}
+	})
+}
+func (e *Ingestor) workerLoop() {
+	e.activeWorkers.Add(1)
+	defer e.activeWorkers.Add(-1)
+	for tc := range e.taskChan {
+		e.executeTask(tc)
+	}
+}
+
+func (e *Ingestor) executeTask(tc *taskpkg.TaskContext) {
+	defer e.releaseTask(claimID(tc.IngestionTask))
+	if tc.Ctx == nil {
+		tc.Ctx = e.ctx
+	}
+	e.settleMessage(tc, func(ctx context.Context) bool { return e.runTask(ctx, tc) })
+}
+
+func (e *Ingestor) runTask(parent context.Context, tc *taskpkg.TaskContext) bool {
+	task := tc.IngestionTask
+	if e.ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(parent.Err(), context.Canceled) {
+		return e.finishTask(tc, common.IngestionTaskStopped, nil)
+	}
+	if err := parent.Err(); err != nil {
+		return e.finishTask(tc, common.IngestionTaskFailed, err)
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	stopped, err := e.cancelCheck(ctx, task)
+	if err != nil {
+		common.Error("check task cancellation", err)
+		return false
+	}
+	if stopped {
+		return e.finishTask(tc, common.IngestionTaskStopped, nil)
+	}
+	if err := e.ingestionTaskService.IncrementRunCount(ctx, task); err != nil {
+		common.Error("record ingestion run count", err)
+		return false
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); e.pollCancel(ctx, task, cancel) }()
+	defer func() { cancel(); <-done }()
+	err = e.runDocumentTask(ctx, task)
 	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		e.finishTask(taskCtx, common.IngestionTaskStopped, nil)
-	case err != nil:
-		e.failTask(taskCtx, err)
 	case task.Status == common.IngestionTaskCompleted:
 		// The executor committed indexing receipts, counts and status together.
-		if err := e.ackOrNack(taskCtx, true); err != nil {
-			common.Error("acknowledge ingestion task", err)
-		}
+		return true
+	case e.ctx.Err() != nil:
+		// Shutdown is not a user cancellation. Leave this attempt resumable.
+		return false
+	case errors.Is(err, context.DeadlineExceeded):
+		return e.finishTask(tc, common.IngestionTaskFailed, err)
+	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
+		return e.finishTask(tc, common.IngestionTaskStopped, nil)
+	case err != nil:
+		return e.finishTask(tc, common.IngestionTaskFailed, err)
 	default:
-		e.finishTask(taskCtx, common.IngestionTaskCompleted, nil)
+		return e.finishTask(tc, common.IngestionTaskCompleted, nil)
+	}
+}
+
+func (e *Ingestor) pollCancel(ctx context.Context, task *entity.IngestionTask, cancel context.CancelFunc) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			stopped, err := e.cancelCheck(ctx, task)
+			if err != nil {
+				if ctx.Err() == nil {
+					common.Error("poll ingestion cancellation", err)
+				}
+				continue
+			}
+			if stopped {
+				cancel()
+				return
+			}
+		}
 	}
 }
 
@@ -160,17 +269,16 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, record *entity.In
 		return err
 	}
 	task.Ctx = ctx
-	return taskpkg.NewTaskHandler(task).Handle()
-}
-
-// failTask acknowledges a permanent error only after persisting it.
-func (e *Ingestor) failTask(tc *taskpkg.TaskContext, cause error) {
-	e.finishTask(tc, common.IngestionTaskFailed, cause)
+	executor, err := taskpkg.NewPipelineExecutor(task, task.PipelineID, 0, 0)
+	if err != nil {
+		return err
+	}
+	return executor.WithProgressSink(newProgressSink(e.ingestionTaskService, record.AttemptID)).Execute(ctx)
 }
 
 // Commit a terminal status and its failure record together. A failed commit
 // must leave the delivery available for a retry, including during shutdown.
-func (e *Ingestor) finishTask(tc *taskpkg.TaskContext, status string, cause error) {
+func (e *Ingestor) finishTask(tc *taskpkg.TaskContext, status string, cause error) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -187,7 +295,17 @@ func (e *Ingestor) finishTask(tc *taskpkg.TaskContext, status string, cause erro
 					if status == common.IngestionTaskStopped {
 						run = entity.TaskStatusCancel
 					}
-					if err := tx.Model(&doc).Updates(map[string]any{"run": run, "progress": -1, "progress_msg": "Document ingestion " + status}).Error; err != nil {
+					msg := "Document ingestion " + status
+					if status == common.IngestionTaskStopped {
+						msg = "Task stopped by user."
+					}
+					if errors.Is(cause, context.DeadlineExceeded) {
+						msg = "Task timed out."
+					}
+					if doc.ProgressMsg != nil && *doc.ProgressMsg != "" {
+						msg = *doc.ProgressMsg + "\n" + msg
+					}
+					if err := tx.Model(&doc).Updates(map[string]any{"run": run, "progress": -1, "progress_msg": msg}).Error; err != nil {
 						return err
 					}
 				} else if !errors.Is(accessErr, service.ErrDocumentDeleteForbidden) {
@@ -220,12 +338,9 @@ func (e *Ingestor) finishTask(tc *taskpkg.TaskContext, status string, cause erro
 		}
 	})
 	if err != nil {
-		common.Error("persist ingestion task", errors.Join(err, e.ackOrNack(tc, false)))
-		return
+		common.Error("persist ingestion task", err)
 	}
-	if err = e.ackOrNack(tc, true); err != nil {
-		common.Error("acknowledge ingestion task", err)
-	}
+	return err == nil
 }
 
 func (e *Ingestor) ackOrNack(taskCtx *taskpkg.TaskContext, ack bool) error {
@@ -244,6 +359,77 @@ func (e *Ingestor) ackOrNack(taskCtx *taskpkg.TaskContext, ack bool) error {
 	return err
 }
 
-func (e *Ingestor) Stop() {
+func (e *Ingestor) settleMessage(taskCtx *taskpkg.TaskContext, body func(context.Context) bool) (terminal bool) {
+	stop := e.startHeartbeat(taskCtx)
+	defer func() {
+		stop() // stop heartbeat (and wait) before ack/nack
+		e.ackOrNack(taskCtx, terminal)
+	}()
+	terminal = body(taskCtx.Ctx)
+	return
+}
+
+func (e *Ingestor) startHeartbeat(taskCtx *taskpkg.TaskContext) func() {
+	if taskCtx.TaskHandle == nil || e.heartbeatInterval <= 0 {
+		return func() {}
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	done := make(chan struct{})
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(e.heartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if err := taskCtx.TaskHandle.InProgress(); err != nil {
+					common.Error(fmt.Sprintf("heartbeat task %s", taskCtx.IngestionTask.ID), err)
+				}
+			case <-done:
+				return
+			case <-taskCtx.Ctx.Done():
+				return
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		wg.Wait()
+	}
+}
+
+func (e *Ingestor) claimTask(taskID string) bool {
+	e.tasksMu.Lock()
+	defer e.tasksMu.Unlock()
+	if _, ok := e.currentTasks[taskID]; ok {
+		return false
+	}
+	e.currentTasks[taskID] = struct{}{}
+	return true
+}
+
+// releaseTask removes the claim so a future redelivery (after process restart)
+// can re-claim the task.
+func (e *Ingestor) releaseTask(taskID string) {
+	e.tasksMu.Lock()
+	delete(e.currentTasks, taskID)
+	e.tasksMu.Unlock()
+}
+
+// Stop cancels active runs and waits until queued deliveries have been
+// returned to the broker, subject to the caller's shutdown budget.
+func (e *Ingestor) Stop(ctx context.Context) error {
 	e.cancel()
+	if !e.started.Load() {
+		return nil
+	}
+	select {
+	case <-e.done:
+		return nil
+	case <-ctx.Done():
+		e.tasksMu.Lock()
+		defer e.tasksMu.Unlock()
+		return fmt.Errorf("stop with %d ingestion tasks in flight: %w", len(e.currentTasks), ctx.Err())
+	}
 }

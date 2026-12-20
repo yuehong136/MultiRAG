@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -171,7 +172,11 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- worker.Start() }()
 	defer func() {
-		worker.Stop()
+		stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := worker.Stop(stop); err != nil {
+			t.Error(err)
+		}
 		if err := <-done; err != nil {
 			t.Error(err)
 		}

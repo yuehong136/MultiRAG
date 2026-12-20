@@ -18,6 +18,7 @@ package service
 
 import (
 	"fmt"
+	"multirag/internal/utility"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,40 +36,10 @@ var (
 var thinkBlockRE = regexp.MustCompile(`^[\s\S]*</think>`)
 
 func init() {
-	// Strategy 1: Check working directory first (most reliable during development/tests)
-	cwd, err := os.Getwd()
-	if err == nil {
-		// Check if CWD has core/prompts directly
-		if _, err := os.Stat(filepath.Join(cwd, "core", "prompts")); err == nil {
-			promptsBaseDir = cwd
-			return
-		}
-		// Walk up from CWD looking for core/prompts
-		dir := cwd
-		for dir != "/" && dir != "" {
-			if _, err := os.Stat(filepath.Join(dir, "core", "prompts")); err == nil {
-				promptsBaseDir = dir
-				return
-			}
-			dir = filepath.Dir(dir)
-		}
+	promptsBaseDir = utility.GetProjectRoot()
+	if _, err := os.Stat(filepath.Join(promptsBaseDir, "core", "prompts")); err != nil {
+		promptsBaseDir = "/multirag"
 	}
-
-	// Strategy 2: Walk up from executable (for production Docker where binary is in /multirag/bin/)
-	exe, err := os.Executable()
-	if err == nil {
-		dir := filepath.Dir(exe)
-		for dir != "/" && dir != "" {
-			if _, err := os.Stat(filepath.Join(dir, "core", "prompts")); err == nil {
-				promptsBaseDir = dir
-				return
-			}
-			dir = filepath.Dir(dir)
-		}
-	}
-
-	// Final fallback
-	promptsBaseDir = "/multirag"
 }
 
 // LoadPrompt loads a prompt by name from the core/prompts/ directory.

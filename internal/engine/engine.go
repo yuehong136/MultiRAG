@@ -78,13 +78,19 @@ type ManagementChunkReader interface {
 	GetChunkForManagement(ctx context.Context, baseName, chunkID string, datasetIDs []string) (interface{}, error)
 }
 
-// Type returns the engine type (helper method for runtime type checking)
-// This is a workaround since we can't import elasticsearch or infinity packages directly
-func Type(docEngine DocEngine) EngineType {
-	// Type checking through interface methods is not straightforward
-	// This is a placeholder that should be implemented differently
-	// or rely on configuration to know the type
+// Type reports the injected backend, even when no server configuration
+// has been loaded (for example a standalone ingestion worker).
+func Type(store DocEngine) EngineType {
+	if e, ok := store.(interface{ Type() string }); ok {
+		return EngineType(e.Type())
+	}
 	return EngineType("unknown")
+}
+
+// SupportsPageRank requires explicit support from the selected store.
+func SupportsPageRank(store DocEngine) bool {
+	e, ok := store.(interface{ SupportsPageRank() bool })
+	return ok && e.SupportsPageRank()
 }
 
 // MetadataScanner optionally streams a complete, scoped metadata snapshot.

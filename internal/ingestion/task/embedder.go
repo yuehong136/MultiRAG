@@ -1,0 +1,120 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package task
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+
+	"multirag/internal/entity"
+	"multirag/internal/entity/models"
+	componentpkg "multirag/internal/ingestion/component"
+	"multirag/internal/service"
+	"multirag/internal/tokenizer"
+)
+
+type tokenizerEmbedder struct{ model *models.EmbeddingModel }
+
+func (e tokenizerEmbedder) MaxTokens() int { return e.model.MaxTokens }
+func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]componentpkg.EmbeddingResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	bound := *e.model
+	config := *bound.APIConfig
+	config.Context = ctx
+	bound.APIConfig = &config
+	data, err := bound.Embed(texts)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil || len(data) != len(texts) {
+		return nil, errors.New("dataset embedding failed")
+	}
+	out := make([]componentpkg.EmbeddingResult, len(data))
+	for i, item := range data {
+		count := item.TokenCount
+		// Local TEI has no usage field. Match the fallback for non-tokenizer terminals.
+		if count == 0 {
+			count = tokenizer.NumTokensFromString(texts[i])
+		}
+		out[i] = componentpkg.EmbeddingResult{Vector: item.Embedding, TokenCount: count}
+	}
+	return out, nil
+}
+
+// newEmbedderResolver only accepts a dataset authorized by lookupDocument.
+// A DSL may select its embedding model, never the authorizing tenant or dataset.
+func newEmbedderResolver(getEmbeddingModel func(context.Context, *entity.Knowledgebase) (*models.EmbeddingModel, error)) componentpkg.EmbedderResolver {
+	return func(ctx context.Context, kb *entity.Knowledgebase) (componentpkg.Embedder, error) {
+		if kb == nil || kb.ID == "" || kb.TenantID == "" {
+			return nil, errors.New("task dataset embedding unavailable")
+		}
+		model, err := getEmbeddingModel(ctx, kb)
+		if err != nil {
+			return nil, err
+		}
+		if model == nil || model.APIConfig == nil || model.ModelDriver == nil {
+			return nil, errors.New("missing embedding configuration")
+		}
+		return tokenizerEmbedder{model}, nil
+	}
+}
+
+func init() {
+	componentpkg.DefaultEmbedderResolver = newEmbedderResolver(service.IngestionEmbeddingModel)
+}
+
+// getEmbeddingDimension encodes a test string to determine vector dimension.
+func getEmbeddingDimension(model *models.EmbeddingModel) (int, error) {
+	embeds, err := model.Embed([]string{"ok"})
+	if err != nil {
+		return 0, fmt.Errorf("test encode failed: %w", err)
+	}
+	if len(embeds) == 0 {
+		return 0, fmt.Errorf("test encode returned no embeddings")
+	}
+	return len(embeds[0].Embedding), nil
+}
+func encodeTexts(model *models.EmbeddingModel, texts []string) ([][]float64, int, error) {
+	if model == nil || model.ModelDriver == nil {
+		return nil, 0, fmt.Errorf("embedding model unavailable")
+	}
+	if model.MaxTokens > 0 {
+		texts = TruncateTexts(texts, model.MaxTokens)
+	}
+	embeds, err := model.Embed(texts)
+	if err != nil {
+		return nil, 0, err
+	}
+	vecs := make([][]float64, len(embeds))
+	totalTokens := 0
+	for i, v := range embeds {
+		vecs[i] = v.Embedding
+		count := v.TokenCount
+		if count == 0 {
+			count = tokenizer.NumTokensFromString(texts[i])
+		}
+		if count > math.MaxInt-totalTokens {
+			return nil, 0, errors.New("embedding token count overflow")
+		}
+		totalTokens += count
+	}
+	return vecs, totalTokens, nil
+}

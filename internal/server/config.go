@@ -588,13 +588,7 @@ func FromEnvironments() error {
 		if cfg == nil {
 			return fmt.Errorf("Minio config not found")
 		}
-		if !strings.Contains(address, ":") || net.ParseIP(address) != nil {
-			_, port, err := net.SplitHostPort(cfg.Host)
-			if err != nil {
-				return fmt.Errorf("invalid configured MinIO host: %w", err)
-			}
-			address = net.JoinHostPort(address, port)
-		}
+		address = minioEndpoint(address, cfg.Host)
 		host, port, err := net.SplitHostPort(address)
 		num, parseErr := strconv.ParseUint(port, 10, 16)
 		if err != nil || host == "" || strings.ContainsAny(host, " /?#@") || parseErr != nil || num == 0 {
@@ -1080,4 +1074,23 @@ func parseAuthSwitch(value string) (bool, error) {
 	default:
 		return false, fmt.Errorf("invalid boolean")
 	}
+}
+
+// minioEndpoint accepts a bare Compose DNS name or IPv6 host while keeping
+// an explicit port, including an internal port different from the published one.
+func minioEndpoint(host, configured string) string {
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") && net.ParseIP(host[1:len(host)-1]) != nil {
+		host = host[1 : len(host)-1]
+	}
+	if strings.Contains(host, ":") && net.ParseIP(host) == nil {
+		return host
+	}
+	_, port, err := net.SplitHostPort(configured)
+	if err != nil || port == "" {
+		port = "9000"
+	}
+	return net.JoinHostPort(host, port)
 }
