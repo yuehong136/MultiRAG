@@ -3005,7 +3005,7 @@ class DocumentService(CommonService):
                 if kb_table_num_map[kb_id] <= 0:
                     KnowledgebaseService.delete_field_map(db, kb_id)
         pipeline_id = doc.get("pipeline_id")
-        if pipeline_id is None or (pipeline_id and not pipeline_id.strip()):
+        if pipeline_id is None:
             dataset_flow = db.scalar(select(Knowledgebase.pipeline_id).where(Knowledgebase.id == doc["kb_id"], Knowledgebase.tenant_id == tenant_id))
         else:
             dataset_flow = None

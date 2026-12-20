@@ -111,6 +111,6 @@ def test_pipeline_resolution_distinguishes_builtin_override_and_inheritance() ->
 
     assert resolve_pipeline_id("  doc ", "kb") == "doc"
     assert resolve_pipeline_id(None, " kb  ") == "kb"
-    assert resolve_pipeline_id("   ", "kb") == "kb"
+    assert resolve_pipeline_id("   ", "kb") == ""
     assert resolve_pipeline_id("", "kb") == ""
     assert resolve_pipeline_id(None, None) == ""
