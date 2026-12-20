@@ -1,0 +1,205 @@
+"""Dataset-scoped compiled views. No output row can mutate a native source chunk."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from api.apps.restful_apis.file_commit_api import CommitRoute, success
+from api.db.db_models import CompilationRow as Row
+from api.db.db_models import Document, Knowledgebase, Task, get_async_db
+from api.db.services.compilation_service import dataset, page_payload, page_version
+from api.db.services.file_commit_service import CommitError
+from api.utils.api_utils import async_current_tenant_id
+
+router = APIRouter(prefix="/datasets/{dataset_id}", route_class=CommitRoute)
+DB = Annotated[AsyncSession, Depends(get_async_db)]
+User = Annotated[str, Depends(async_current_tenant_id)]
+Data = dict[str, Any]
+
+
+async def _dataset(dataset_id: str, user: User, db: DB, *, write: bool = False) -> Knowledgebase:
+    kb = await dataset(db, dataset_id, user, write=write)
+    if kb is None:
+        raise CommitError(404, "Dataset not found")
+    return kb
+
+
+async def read(dataset_id: str, user: User, db: DB) -> Knowledgebase:
+    return await _dataset(dataset_id, user, db)
+
+
+async def write(dataset_id: str, user: User, db: DB) -> Knowledgebase:
+    return await _dataset(dataset_id, user, db, write=True)
+
+
+Read = Annotated[Knowledgebase, Depends(read)]
+Write = Annotated[Knowledgebase, Depends(write)]
+
+
+def _scope(kb: Knowledgebase) -> tuple[Any, ...]:
+    return Row.tenant_id == kb.tenant_id, Row.kb_id == kb.id
+
+
+@router.get("/any_artifact")
+async def has_artifact(db: DB, kb: Read) -> Data:
+    return success({"has": bool(await db.scalar(select(Row.id).where(*_scope(kb), Row.kind == "artifact_page").limit(1)))})
+
+
+@router.get("/any_skill")
+async def has_skill(db: DB, kb: Read) -> Data:
+    return success({"has": bool(await db.scalar(select(Row.id).where(*_scope(kb), Row.kind == "skill_all").limit(1)))})
+
+
+@router.get("/skills")
+async def skills(db: DB, kb: Read) -> Data:
+    row = await db.scalar(select(Row.payload).where(*_scope(kb), Row.kind == "skill_all"))
+    if not row:
+        return success(None)
+    return success({**row, "skill_with_weight": json.loads(row["skill_with_weight"])})
+
+
+@router.get("/skills/{skill_kwd:path}")
+async def skill(db: DB, kb: Read, skill_kwd: str) -> Data:
+    return success(await db.scalar(select(Row.payload).where(*_scope(kb), Row.kind == "skill", Row.payload["skill_kwd"].astext == skill_kwd)))
+
+
+@router.get("/artifacts")
+async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000), page_type: str | None = None) -> Data:
+    query = select(Row.payload).where(*_scope(kb), Row.kind == "artifact_page")
+    if page_type:
+        query = query.where(Row.payload["page_type_kwd"].astext == page_type)
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    query = query.order_by(Row.payload["page_type_kwd"].astext, Row.payload["title_kwd"].astext, Row.id).offset((page - 1) * page_size).limit(page_size)
+    return success({"total": total, "items": [page_payload(row, detail=False) for row in await db.scalars(query)]})
+
+
+@router.get("/artifacts/graph")
+async def artifact_graph(db: DB, kb: Read, node: str = "") -> Data:
+    query = select(Row.payload).where(*_scope(kb), Row.kind == "artifact_page")
+    if node:
+        seed = await db.scalar(query.where(Row.payload["slug_kwd"].astext == node))
+        if not seed:
+            return success({"entities": [], "relations": []})
+        query = query.where(Row.payload["slug_kwd"].astext.in_([node, *seed.get("outlinks_kwd", [])][:128]))
+    rows = list(await db.scalars(query.order_by(Row.payload["outlinks_int"].as_integer().desc(), Row.id).limit(128)))
+    slugs = {r["slug_kwd"] for r in rows}
+    return success(
+        {
+            "entities": [
+                {
+                    "slug": r["slug_kwd"],
+                    "name": r["title_kwd"],
+                    "aliases": r.get("entity_names_kwd", []),
+                    "description": r.get("summary_with_weight", ""),
+                    "type": r["page_type_kwd"],
+                    "weight": r.get("outlinks_int", 0),
+                    "source_chunk_ids": r.get("source_chunk_ids", []),
+                }
+                for r in rows
+            ],
+            "relations": [{"from": r["slug_kwd"], "to": target} for r in rows for target in r.get("outlinks_kwd", []) if target in slugs and target != r["slug_kwd"]],
+        }
+    )
+
+
+async def _idle(db: DB, kb: Knowledgebase) -> None:
+    if kb.artifact_task_id and await db.scalar(select(Task.id).where(Task.id == kb.artifact_task_id, Task.progress >= 0, Task.progress < 1)):
+        raise CommitError(409, "Artifact compilation in progress")
+
+
+@router.delete("/artifacts")
+async def clear_artifacts(db: DB, kb: Write) -> Data:
+    await _idle(db, kb)
+    deleted = await db.scalars(delete(Row).where(*_scope(kb), Row.domain == "artifact").returning(Row.kind))
+    counts: dict[str, int] = {}
+    for kind in deleted:
+        counts[kind] = counts.get(kind, 0) + 1
+    await db.commit()
+    return success({"deleted": counts})
+
+
+async def _page(db: DB, kb: Knowledgebase, page_type: str, slug: str) -> Row:
+    full = slug if slug.startswith(page_type + "/") else f"{page_type}/{slug}"
+    row = await db.scalar(select(Row).where(*_scope(kb), Row.kind == "artifact_page", Row.payload["page_type_kwd"].astext == page_type, Row.payload["slug_kwd"].astext.in_([full, slug])))
+    if not row:
+        raise CommitError(404, "Artifact not found")
+    return row
+
+
+@router.get("/artifacts/{page_type}/{slug:path}")
+async def artifact(db: DB, kb: Read, page_type: str, slug: str) -> Data:
+    return success(page_payload((await _page(db, kb, page_type, slug)).payload))
+
+
+class PageEdit(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    content_md: str = Field(max_length=2_000_000)
+    title: str | None = Field(default=None, max_length=512)
+    comments: str | None = Field(default=None, max_length=4096)
+
+
+@router.put("/artifacts/{page_type}/{slug:path}")
+async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str, body: PageEdit) -> Data:
+    from core.advanced_rag.knowlege_compile.wiki import _wiki_extract_summary, _wiki_transform_links
+
+    await _idle(db, kb)
+    row = await _page(db, kb, page_type, slug)
+    old = row.payload["content_with_weight"]
+    rendered, links = _wiki_transform_links(body.content_md, kb.id)
+    if old != rendered:
+        links = list(dict.fromkeys([*links, *re.findall(r"\]\(artifact/" + re.escape(kb.id) + r"/([^)]+)\)", rendered)]))
+        row.payload = {
+            **{k: v for k, v in row.payload.items() if not k.endswith("_vec")},
+            "content_with_weight": rendered,
+            "summary_with_weight": _wiki_extract_summary(rendered),
+            "outlinks_kwd": links,
+            "outlinks_int": len(links),
+        }
+        db.add(page_version(kb.tenant_id, kb.id, old, row.payload, user, body.title or "Edit artifact", body.comments or ""))
+        await db.commit()
+    return success(page_payload(row.payload))
+
+
+async def _document(db: DB, kb: Knowledgebase, document_id: str) -> None:
+    if not await db.scalar(select(Document.id).where(Document.id == document_id, Document.kb_id == kb.id)):
+        raise CommitError(404, "Document not found")
+
+
+@router.get("/documents/{document_id}/structure/graph")
+async def structure(db: DB, kb: Read, document_id: str) -> Data:
+    await _document(db, kb, document_id)
+    rows = await db.scalars(
+        select(Row.payload)
+        .where(*_scope(kb), Row.domain == "structure", Row.doc_id == document_id, Row.payload["knowledge_graph_kwd"].astext == "graph")
+        .order_by(Row.payload["template_order"].as_integer(), Row.id)
+    )
+    return success(
+        {
+            "templates": [
+                {"template_id": r["compilation_template_ids"][0], "template_name": r["template_name"], "kind": r["compilation_template_kind_kwd"], **json.loads(r["content_with_weight"])} for r in rows
+            ]
+        }
+    )
+
+
+class DeleteStructure(BaseModel):
+    template_id: str = Field(min_length=1, max_length=128)
+
+
+@router.delete("/documents/{document_id}/structure/graph")
+async def remove_structure(db: DB, kb: Write, document_id: str, template_id: str | None = None, body: DeleteStructure | None = None) -> Data:
+    await _document(db, kb, document_id)
+    key = body.template_id if body else template_id
+    if not key or (template_id and key != template_id):
+        raise CommitError(400, "Expected one template ID")
+    rows = await db.scalars(delete(Row).where(*_scope(kb), Row.domain == "structure", Row.doc_id == document_id, Row.payload["compilation_template_ids"].contains([key])).returning(Row.id))
+    count = len(rows.all())
+    await db.commit()
+    return success({"deleted": count})

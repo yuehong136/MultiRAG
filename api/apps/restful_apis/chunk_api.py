@@ -115,7 +115,7 @@ class SwitchChunksRequest(BaseModel):
 
 
 def _chunk_in_scope(row: dict[str, Any] | None, dataset_id: str, document_id: str, chunk_id: str) -> bool:
-    if not row or row.get("doc_id", row.get("document_id")) != document_id or row.get("id", chunk_id) != chunk_id:
+    if not row or row.get("compile_kwd") or row.get("doc_id", row.get("document_id")) != document_id or row.get("id", chunk_id) != chunk_id:
         return False
     dataset = row.get("kb_id", row.get("dataset_id"))
     return dataset == dataset_id or dataset == [dataset_id]
@@ -206,6 +206,7 @@ async def list_chunks(
     keywords: str | None = Query(None),
     id: str | None = Query(None, description="Chunk ID to retrieve a specific chunk"),
     available: bool | None = Query(None),
+    chunk_ids: list[str] | None = Query(None),
     db: AsyncSession = Depends(get_async_db),
     user_id: str = Depends(async_current_tenant_id),
 ) -> JSONResponse:
@@ -234,6 +235,8 @@ async def list_chunks(
         "question": keywords or "",
         "sort": True,
     }
+    if isinstance(chunk_ids, list):
+        query["id"] = list(dict.fromkeys(key.strip() for raw in chunk_ids for key in raw.split(",") if key.strip()))
     if available is not None:
         query["available_int"] = int(available)
     search_result = await settings.retriever.search(query, index_name, [dataset_id], emb_mdl=None, highlight=True)
@@ -391,12 +394,12 @@ def _remove_chunks(user_id: str, dataset_id: str, document_id: str, request: Del
             DocumentService.delete_chunk_images(doc, index_name[0])
             deleted = settings.docStoreConn.delete({"doc_id": document_id}, index_name, dataset_id)
             if deleted:
-                DocumentService.decrement_chunk_num(db, document_id, dataset_id, 1, deleted, 0)
+                DocumentService.decrement_chunk_num(db, document_id, dataset_id, 0, deleted, 0, clamp=True)
             return get_result(retmsg=f"deleted {deleted} chunks")
         unique_ids, duplicate_messages = check_duplicate_ids(request.chunk_ids, "chunk")
         deleted = settings.docStoreConn.delete({"doc_id": document_id, "id": unique_ids}, index_name, dataset_id)
         if deleted:
-            DocumentService.decrement_chunk_num(db, document_id, dataset_id, 1, deleted, 0)
+            DocumentService.decrement_chunk_num(db, document_id, dataset_id, 0, deleted, 0, clamp=True)
         if deleted != len(unique_ids):
             return get_error_data_result(retmsg=f"rm_chunk deleted chunks {deleted}, expect {len(unique_ids)}")
         if duplicate_messages:

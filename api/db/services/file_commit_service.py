@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import Document, File, File2Document, FileCommit, FileCommitItem, Knowledgebase, PythonSkillCoreSpace, UserTenant
+from api.db.db_models import CompilationVersion, Document, File, File2Document, FileCommit, FileCommitItem, Knowledgebase, PythonSkillCoreSpace, UserTenant
 from api.db.services.knowledgebase_service import KnowledgebaseService
 
 MAX_FILES = 1000
@@ -445,6 +445,26 @@ class FileCommitService:
         return data
 
     async def versions(self, tenant: str, user: str, file_id: str) -> list[dict[str, Any]]:
+        versions = list(
+            await self.db.scalars(
+                select(CompilationVersion)
+                .join(Knowledgebase, (CompilationVersion.kb_id == Knowledgebase.id) & (CompilationVersion.tenant_id == Knowledgebase.tenant_id))
+                .where(CompilationVersion.file_id == file_id, KnowledgebaseService._visibility_and_status_filter(user))
+                .order_by(CompilationVersion.create_time.desc(), CompilationVersion.id.desc())
+            )
+        )
+        if versions:
+            return [
+                {
+                    "commit_id": v.id,
+                    "folder_id": v.kb_id,
+                    "operation": "modify",
+                    "hash": hashlib.sha256(v.snapshot["content_after"].encode()).hexdigest(),
+                    "message": v.message,
+                    "create_time": v.create_time,
+                }
+                for v in versions
+            ]
         # Query history via tenant-scoped commits; works after File row deletion.
         records = (
             await self.db.execute(

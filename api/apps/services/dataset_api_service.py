@@ -24,7 +24,7 @@ from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Connector, Connector2Kb, Document, File, Knowledgebase, Task, db_connection
+from api.db.db_models import CompilationRow, Connector, Connector2Kb, Document, File, Knowledgebase, Task, db_connection
 from api.db.services.connector_service import Connector2KbService
 from api.db.services.doc_metadata_service import DocMetadataService
 from api.db.services.document_service import DocumentService, queue_raptor_o_graphrag_tasks
@@ -47,24 +47,30 @@ logger = logging.getLogger(__name__)
 
 # 统一索引任务（graph/raptor/mindmap）的类型表。graph 对外用 "graph"，
 # 内部任务类型与 KB 列名仍是历史的 "graphrag"。
-VALID_INDEX_TYPES = ("graph", "raptor", "mindmap")
+VALID_INDEX_TYPES = ("graph", "raptor", "mindmap", "artifact", "skill")
 
 _INDEX_TYPE_TO_TASK_TYPE = {
     "graph": "graphrag",
     "raptor": "raptor",
     "mindmap": "mindmap",
+    "artifact": "artifact",
+    "skill": "skill",
 }
 
 _INDEX_TYPE_TO_TASK_ID_FIELD = {
     "graph": "graphrag_task_id",
     "raptor": "raptor_task_id",
     "mindmap": "mindmap_task_id",
+    "artifact": "artifact_task_id",
+    "skill": "skill_task_id",
 }
 
 _INDEX_TYPE_TO_DISPLAY_NAME = {
     "graph": "Graph",
     "raptor": "RAPTOR",
     "mindmap": "Mindmap",
+    "artifact": "Artifact",
+    "skill": "Skill",
 }
 
 
@@ -574,6 +580,11 @@ def _run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) ->
     if not kb:
         return False, "Invalid Dataset ID"
 
+    if index_type in {"artifact", "skill"}:
+        from api.db.services.compilation_task_service import queue_compilation
+
+        return queue_compilation(db, kb, tenant_id, index_type)
+
     task_type = _INDEX_TYPE_TO_TASK_TYPE[index_type]
     task_id_field = _INDEX_TYPE_TO_TASK_ID_FIELD[index_type]
     display_name = _INDEX_TYPE_TO_DISPLAY_NAME[index_type]
@@ -679,6 +690,12 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         return False, "Invalid Dataset ID"
 
     task_id_field = _INDEX_TYPE_TO_TASK_ID_FIELD[index_type]
+    if index_type in {"artifact", "skill"}:
+        from api.db.services.document_ingest_service import writable_kb
+
+        if not writable_kb(db, kb.id, tenant_id, lock=True):
+            return False, "No authorization."
+        db.refresh(kb, with_for_update=True)
     task_finish_at_field = task_id_field.replace("_task_id", "_task_finish_at")
     task_id = getattr(kb, task_id_field, None)
     if expected_task_id is not None and task_id != expected_task_id:
@@ -702,6 +719,14 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         return True, {}
 
     index_name = search.index_name_one(kb.tenant_id, kb.name)
+    if index_type in {"artifact", "skill"}:
+        db.execute(delete(CompilationRow).where(CompilationRow.tenant_id == kb.tenant_id, CompilationRow.kb_id == kb.id, CompilationRow.domain == index_type))
+        if task_id:
+            db.execute(delete(Task).where(Task.id == task_id, Task.doc_id == GRAPH_RAPTOR_FAKE_DOC_ID, Task.task_type == index_type))
+        setattr(kb, task_id_field, "")
+        setattr(kb, task_finish_at_field, None)
+        db.commit()
+        return True, {}
     if index_type == "graph":
         wipe_graph(kb.tenant_id, dataset_id, index_name)
         # Keep the trace and KB binding atomic. CommonService CRUD helpers each

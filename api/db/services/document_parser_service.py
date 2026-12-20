@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from api.constants import FILE_NAME_LEN_LIMIT
 from api.db.db_models import Document, File, File2Document, Knowledgebase, Task, UserCanvas, UserTenant
+from api.db.services.compilation_template_group_service import GROUP_FIELD, resolve_templates
 from api.db.services.document_ingest_service import DocumentMutationPlan, Selection, _operate, writable_kb
 from api.db.services.document_status_service import finish_status_write
 from api.db.services.document_update_effects import prepare_update_effects
@@ -92,6 +93,8 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
             if request.parser_config is None:
                 raise ValueError("Document parser configuration is required.")
             values["parser_config"] = merge_document_parser_config(doc.parser_config, request.parser_config)
+            if GROUP_FIELD in provided["parser_config"]:
+                resolve_templates(db, kb.tenant_id, values["parser_config"], lock=lock)
     except ValueError:
         raise DocumentUpdateError("Document parser selection or configuration is invalid.") from None
     if plan.pipeline_id:

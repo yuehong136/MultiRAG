@@ -1,0 +1,173 @@
+"""Tenant-owned compilation groups. Saved child IDs survive renames and reordering."""
+
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Any, Literal
+from uuid import uuid4
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+
+from api.db.db_models import CompilationTemplateGroup as Group
+from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider
+from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
+from api.db.services.provider_model_resolution import model_records
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+GROUP_FIELD = "compilation_template_group_id"
+
+
+class Template(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    id: str | None = None
+    name: Name
+    description: str = Field(default="", max_length=1024)
+    kind: Literal["artifacts", "tree", "mind_map", "page_index", "timeline", "knowledge_graph", "empty", "hypergraph", "list", "set"]
+    config: dict[str, Any]
+
+    @model_validator(mode="after")
+    def validate_config(self) -> Template:
+        cfg = self.config
+        if len(self.name.encode()) > 128 or len(json.dumps(cfg, ensure_ascii=False, allow_nan=False)) > 65535:
+            raise ValueError("Template name or configuration is too long")
+        if cfg.get("kind", self.kind) != self.kind or len(str(cfg.get("global_rules", ""))) > 4096:
+            raise ValueError("Invalid template kind or rules")
+        if cfg.get("llm_id") and not parse_model_id(cfg["llm_id"]):
+            raise ValueError("Expected a registered chat model ID")
+        if not isinstance(cfg.get("raptor", {}), dict):
+            raise ValueError("Invalid RAPTOR configuration")
+        for section, keys in (("entity", ("type", "description")), ("relation", ("type", "description")), ("claim", ("statement", "subject")), ("concept", ("term", "definition_excerpt"))):
+            block = cfg.get(section, {})
+            if not isinstance(block, dict) or not isinstance(block.get("fields", []), list):
+                raise ValueError("Invalid template fields")
+            seen = set()
+            for item in block.get("fields", []):
+                if isinstance(item, dict) and self.kind == "tree" and not any(item.values()):
+                    continue
+                if not isinstance(item, dict) or any(not isinstance(item.get(key), str) or not item[key].strip() or len(item[key]) > 1024 for key in keys) or len(str(item.get("rule", ""))) > 1024:
+                    raise ValueError(f"Invalid {section} field")
+                if keys[0] == "type":
+                    if item["type"].strip() in seen:
+                        raise ValueError("Duplicate field type")
+                    seen.add(item["type"].strip())
+        return self
+
+
+class GroupPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: Name | None = None
+    description: str | None = Field(default=None, max_length=1024)
+    templates: list[Template] | None = Field(default=None, min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def validate_group(self) -> GroupPatch:
+        if any(getattr(self, k) is None for k in self.model_fields_set) or (self.name and len(self.name.encode()) > 128):
+            raise ValueError("Invalid group fields")
+        if self.templates:
+            if len({t.name for t in self.templates}) != len(self.templates):
+                raise ValueError("Duplicate template name within group")
+            validate_combination([t.model_dump() for t in self.templates], single_group=True)
+        return self
+
+
+class GroupCreate(GroupPatch):
+    name: Name
+    templates: list[Template] = Field(min_length=1, max_length=64)
+
+
+def validate_combination(templates: list[dict[str, Any]], *, single_group: bool = False) -> None:
+    artifacts = sum(t["kind"] == "artifacts" for t in templates)
+    if artifacts > 1 or (single_group and artifacts and len(templates) != 1):
+        raise ValueError("An artifacts template must have its own group and can be selected only once")
+    if sum(t["kind"] == "tree" and bool(t["config"].get("raptor", {}).get("rechunk")) for t in templates) > 1:
+        raise ValueError("Only one tree may enable rechunking")
+
+
+def resolve_templates(db: Session, tenant_id: str, config: dict[str, Any], *, lock: bool = False) -> list[dict[str, Any]]:
+    ids = config.get(GROUP_FIELD, (config.get("ext") or {}).get(GROUP_FIELD) if isinstance(config.get("ext"), dict) else None)
+    if not ids:
+        return []
+    if isinstance(ids, str):
+        ids = [ids]
+    query = select(Group).where(Group.tenant_id == tenant_id, Group.id.in_(ids)).order_by(Group.id)
+    if lock:
+        query = query.with_for_update(read=True)
+    groups = {g.id: g for g in db.scalars(query)}
+    if set(ids) != set(groups):
+        raise ValueError("Unknown compilation group")
+    templates = [tpl for group_id in dict.fromkeys(ids) for tpl in groups[group_id].templates]
+    validate_combination(templates)
+    return deepcopy(templates)
+
+
+@lru_cache(maxsize=1)
+def builtin_templates() -> list[dict[str, Any]]:
+    directory = Path(__file__).parents[1] / "init_data" / "compilation_templates"
+    templates = [{"id": file.stem, "description": "", **yaml.safe_load(file.read_text(encoding="utf-8"))} for file in directory.glob("*.yaml")]
+    return sorted(templates, key=lambda t: (t["kind"] == "empty", t["display_name"]))
+
+
+async def default_model(db: AsyncSession, tenant: str) -> str:
+    return await db.scalar(select(Tenant.tenant_llm_id).where(Tenant.id == tenant)) or ""
+
+
+def render_templates(templates: list[dict[str, Any]], model: str) -> list[dict[str, Any]]:
+    return [{**t, "config": {**t["config"], "llm_id": t["config"].get("llm_id") or model}} for t in templates]
+
+
+def render_group(group: Group, model: str) -> dict[str, Any]:
+    return {**{k: getattr(group, k) for k in ("id", "name", "description", "scope", "create_time", "update_time")}, "templates": render_templates(group.templates, model)}
+
+
+async def save_group(db: AsyncSession, tenant: str, group: Group, body: GroupPatch) -> dict[str, Any]:
+    if body.name is not None:
+        group.name = body.name
+    if body.description is not None:
+        group.description = body.description
+    if body.templates:
+        model_ids = {t.config["llm_id"] for t in body.templates if t.config.get("llm_id")}
+        if model_ids:
+            stmt = model_records().where(
+                TenantModel.id.in_(model_ids),
+                TenantModelProvider.tenant_id == tenant,
+                TenantModel.status == "active",
+                TenantModelInstance.status == "active",
+                TenantModelProvider.status == "active",
+                TenantModel.model_type.bitwise_and(MODEL_TYPE_BITS["chat"]) != 0,
+            )
+            if {row.id for row in await db.scalars(stmt)} != model_ids:
+                raise ValueError("Unknown or unavailable chat model")
+        old = {t["id"]: t for t in group.templates or []}
+        by_name = {t["name"]: t["id"] for t in old.values()}
+        seen = set()
+        children = []
+        for child in body.templates:
+            key = child.id
+            if key and key not in old and key not in {t["id"] for t in builtin_templates()}:
+                raise ValueError("Template does not belong to this group")
+            key = key if key in old else by_name.get(child.name, uuid4().hex)
+            if key in seen:
+                raise ValueError("Duplicate template ID")
+            seen.add(key)
+            children.append({**child.model_dump(), "id": key, "config": {**child.config, "kind": child.kind}})
+        group.scope = "dataset" if children[0]["kind"] == "artifacts" else "file"
+        group.templates = children
+    db.add(group)
+    try:
+        await db.flush()
+        result = render_group(group, await default_model(db, tenant))
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if getattr(exc.orig, "sqlstate", None) == "23505":
+            raise ValueError("Duplicated compilation template group name") from exc
+        raise
+    return result

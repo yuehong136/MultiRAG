@@ -3134,6 +3134,48 @@ class GuardDimension(BaseModel):
     status: Mapped[str | None] = mapped_column(String(1), index=True, nullable=True, default="1")
 
 
+class CompilationTemplateGroup(BaseModel):
+    """Ordered template children change atomically with their group, keeping stable child IDs."""
+
+    __tablename__ = "t_ai_compilation_template_groups"
+    __table_args__ = (sa.UniqueConstraint("tenant_id", "name", name="uq_compilation_group_name"), {"schema": "usr_ai"})
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, index=False, default=lambda: uuid.uuid4().hex)
+    tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    scope: Mapped[str] = mapped_column(String(16), nullable=False)
+    templates: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+
+
+class CompilationRow(Base):
+    """Compiled graphs, pages and intermediate rows live outside the source vector index."""
+
+    __tablename__ = "t_ai_compilation_rows"
+    __table_args__ = (sa.Index("ix_compilation_scope", "tenant_id", "kb_id", "domain", "doc_id"), {"schema": "usr_ai"})
+    tenant_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    kb_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    domain: Mapped[str] = mapped_column(String(16), nullable=False)
+    doc_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+
+class CompilationVersion(Base):
+    """Immutable revisions of a generated or manually edited artifact."""
+
+    __tablename__ = "t_ai_compilation_versions"
+    __table_args__ = (sa.Index("ix_compilation_version_file", "tenant_id", "kb_id", "file_id", "create_time"), {"schema": "usr_ai"})
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
+    tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    kb_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    file_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    author_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    message: Mapped[str] = mapped_column(String(512), nullable=False)
+    create_time: Mapped[int] = mapped_column(BigInteger, nullable=False, default=get_timestamp_ms)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+
 class Knowledgebase(BaseModel):
     __tablename__ = "t_ai_knowledgebases"
     __table_args__ = {"schema": "usr_ai"}
@@ -3163,6 +3205,10 @@ class Knowledgebase(BaseModel):
     raptor_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, index=True, nullable=True)
     mindmap_task_id: Mapped[str | None] = mapped_column(String(32), index=True, nullable=True, doc="Mindmap task ID")
     mindmap_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, index=True, nullable=True)
+    artifact_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    artifact_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    skill_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    skill_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     status: Mapped[str | None] = mapped_column(String(1), index=True, nullable=True, default="1", doc="is it validate(0: wasted，1: validate)")
 

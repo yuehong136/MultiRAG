@@ -180,6 +180,8 @@ TASK_TYPE_TO_PIPELINE_TASK_TYPE = {
     "raptor": PipelineTaskType.RAPTOR,
     "graphrag": PipelineTaskType.GRAPH_RAG,
     "mindmap": PipelineTaskType.MINDMAP,
+    "skill": PipelineTaskType.SKILL,
+    "artifact": PipelineTaskType.ARTIFACT,
     "memory": PipelineTaskType.MEMORY,
     # analyze_v2 不需要记录 pipeline 操作日志（直传文件，无 Document 记录）
 }
@@ -357,6 +359,15 @@ async def collect(db: Session) -> tuple[Any, Any]:
     canceled = False
     task_type = msg.get("task_type", "")
 
+    if task_type in {"skill", "artifact"}:
+        from api.db.services.compilation_task_service import admit_compilation
+
+        admitted = admit_compilation(db, msg)
+        db.commit()
+        if not admitted:
+            redis_msg.ack()
+            return None, None
+
     if dataset_id := msg.get("dataset_commit_id"):
         # The producer publishes while holding this dataset row FOR UPDATE.
         # Wait for its commit before admitting the task (or ACK its rollback).
@@ -402,7 +413,7 @@ async def collect(db: Session) -> tuple[Any, Any]:
                 task["doc_id"] = msg["doc_id"]  # 保持使用fake_doc_id
                 task["doc_ids"] = msg.get("doc_ids", []) or []  # 文档列表
                 logging.info(f"Task {msg['id']}: merged DB config with Redis message (doc_id={task['doc_id']}, doc_ids count={len(task['doc_ids'])})")
-            elif dataset_id:
+            elif dataset_id or task_type in {"skill", "artifact"}:
                 redis_msg.ack()
                 return None, None
             else:
@@ -1393,6 +1404,7 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
     time_cost = timer() - start_ts
     task_time_cost = timer() - task_start_ts
     await finish_status_write(asyncio.to_thread(increment_task_document, db.get_bind(), task_id, doc_id, task_dataset_id, embedding_token_consumption, len(chunks), task_time_cost))
+    await _compile_document(db, task)
     set_progress(db, task_id, prog=1.0, msg=f"Indexing done ({time_cost:.2f}s). Task done ({task_time_cost:.2f}s)")
     logging.info(f"[Done], chunks({len(chunks)}), token({embedding_token_consumption}), elapsed:{task_time_cost:.2f}")
     await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
@@ -2841,6 +2853,14 @@ async def _shutdown_toc_executor(executor: concurrent.futures.ThreadPoolExecutor
 
 @timeout(60 * 60 * 3, 1)
 @llm_bundle_scope()
+async def _compile_document(db: Session, task: dict[str, Any]) -> None:
+    config = task.get("parser_config") or {}
+    if config.get("compilation_template_group_id") or (isinstance(config.get("ext"), dict) and config["ext"].get("compilation_template_group_id")):
+        from core.svr.knowledge_compilation import run_compilation
+
+        await run_compilation(db, task, "structure")
+
+
 async def do_handle_task(db: Session, task: Any) -> None:
     # 将 Row 转换为字典，确保可以修改字段
     task = task._asdict() if hasattr(task, "_asdict") else dict(task)
@@ -2942,6 +2962,14 @@ async def do_handle_task(db: Session, task: Any) -> None:
     # Read and parse ordinary sources before probing an embedding provider or
     # creating an index. Missing content must have no model/index side effects.
     chunks: list[dict[str, Any]] = []
+    if task_type in {"artifact", "skill"}:
+        from core.svr.knowledge_compilation import run_compilation
+
+        progress_callback(prog=0.1, msg=f"Compiling {task_type}")
+        await run_compilation(db, task, task_type)
+        progress_callback(prog=1.0, msg=f"Compiled {task_type}")
+        return
+
     if task_type not in {"raptor", "graphrag", "mindmap"} and not task_type.startswith("dataflow"):
         task["llm_id"] = doc_task_llm_id
         start_ts = timer()
@@ -3152,6 +3180,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
             progress_callback(-1, msg="Task has been canceled.")
             return
 
+        await _compile_document(db, task)
         task_time_cost = timer() - task_start_ts
         progress_callback(prog=1.0, msg=f"Task done ({task_time_cost:.2f}s)")
         logging.info(f"Chunk doc({task_document_name}), page({task_from_page}-{task_to_page}), chunks({len(chunks)}), token({token_count}), elapsed:{task_time_cost:.2f}")

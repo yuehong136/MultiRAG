@@ -166,6 +166,8 @@ class PipelineOperationLogService(CommonService):
             PipelineTaskType.GRAPH_RAG,
             PipelineTaskType.RAPTOR,
             PipelineTaskType.MINDMAP,
+            PipelineTaskType.ARTIFACT,
+            PipelineTaskType.SKILL,
         }
         if task_type not in special_task_types:
             document = DocumentService.get_by_id(db, referred_document_id)
