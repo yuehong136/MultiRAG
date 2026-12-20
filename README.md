@@ -265,10 +265,10 @@ docker compose -f docker/docker-compose-base.yml --profile milvus up -d
 确认数据库、Valkey、MinIO 和 Milvus 已就绪，本机连接使用宿主机地址和映射端口。将差异写入 Git 忽略的 `configs/local.service_conf.yaml`。文件按顶层配置段整体替换，单字段可用 `MULTIRAG_<SECTION>__<FIELD>` 覆盖，详见[配置与资源](./docs/development.md#配置与资源)。
 
 ```bash
-./docker/launch_backend_service.sh
+./docker/launch_backend_service.sh --migrate
 ```
 
-[启动脚本](./docker/launch_backend_service.sh)默认先初始化数据库结构，再启动 Python API 和一个 worker。需要数据源同步和管理服务时可传入 `all`。生产后端使用 [Python / FastAPI](./api/apps/__init__.py)。`cmd/` 和 `internal/` 是独立的 [Go 实现](./cmd/README.md)，`server/` 已停止维护。
+首次启动或升级时，由一个实例使用 `--migrate` 创建或升级数据库表。日常重启可省略该参数，[启动脚本](./docker/launch_backend_service.sh)会先检查表和迁移版本，再启动 Python API 和一个 worker。需要数据源同步和管理服务时可传入 `all`。生产后端使用 [Python / FastAPI](./api/apps/__init__.py)。`cmd/` 和 `internal/` 是独立的 [Go 实现](./cmd/README.md)，`server/` 已停止维护。
 
 <a id="documentation"></a>
 

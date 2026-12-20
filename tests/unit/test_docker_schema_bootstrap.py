@@ -17,7 +17,7 @@ from tests.support.resource_journal import ResourceJournal
 ENTRYPOINT = Path(__file__).resolve().parents[2] / "docker" / "entrypoint.sh"
 
 
-def _run_entrypoint(tmp_path: Path, *, fail: bool, strict: bool) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+def _run_entrypoint(tmp_path: Path, *, fail: bool, strict: bool, migrate: bool) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     journal = ResourceJournal("docker-schema-bootstrap")
     shim = tmp_path / "python-shim"
     calls_file = tmp_path / "python-calls.jsonl"
@@ -27,7 +27,7 @@ def _run_entrypoint(tmp_path: Path, *, fail: bool, strict: bool) -> tuple[subpro
         "import json, os, sys, time\n"
         "with open(os.environ['BOOTSTRAP_CALLS'], 'a') as output:\n"
         "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        "if sys.argv[1] == '-c':\n"
+        "if sys.argv[1:3] == ['-m', 'api.db.schema_bootstrap']:\n"
         "    sys.exit(41 if os.environ['BOOTSTRAP_FAIL'] == '1' else 0)\n"
         "time.sleep(30)\n",
     )
@@ -45,7 +45,7 @@ def _run_entrypoint(tmp_path: Path, *, fail: bool, strict: bool) -> tuple[subpro
         "API_PROXY_SCHEME": "python",
     }
     process = subprocess.Popen(
-        ["bash", str(ENTRYPOINT), "--disable-redis", "--disable-server", "--disable-datasync", "--disable-taskexecutor"],
+        ["bash", str(ENTRYPOINT), "--disable-redis", "--disable-server", "--disable-datasync", "--disable-taskexecutor", *(["--migrate"] if migrate else [])],
         env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -83,21 +83,42 @@ def _run_entrypoint(tmp_path: Path, *, fail: bool, strict: bool) -> tuple[subpro
     return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr), calls
 
 
+@pytest.mark.parametrize("migrate", [False, True])
 @pytest.mark.parametrize("strict", [False, True], ids=["default", "strict"])
-def test_schema_failure_stops_container_before_any_consumer(tmp_path: Path, strict: bool) -> None:
-    result, calls = _run_entrypoint(tmp_path, fail=True, strict=strict)
+def test_schema_failure_stops_container_before_any_consumer(tmp_path: Path, strict: bool, migrate: bool) -> None:
+    result, calls = _run_entrypoint(tmp_path, fail=True, strict=strict, migrate=migrate)
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert len(calls) == 1, calls
-    assert calls[0][0] == "-c"
-    assert "bootstrap_database_schema" in calls[0][1]
+    assert calls[0] == ["-m", "api.db.schema_bootstrap", *(["--migrate"] if migrate else [])]
     assert "数据库引导完成" not in result.stdout
 
 
-def test_successful_schema_bootstrap_precedes_container_consumers(tmp_path: Path) -> None:
-    result, calls = _run_entrypoint(tmp_path, fail=False, strict=False)
+@pytest.mark.parametrize("migrate", [False, True])
+def test_successful_schema_bootstrap_precedes_container_consumers(tmp_path: Path, migrate: bool) -> None:
+    result, calls = _run_entrypoint(tmp_path, fail=False, strict=False, migrate=migrate)
 
     assert len(calls) == 2, (calls, result.stdout, result.stderr)
-    assert calls[0][0] == "-c"
-    assert "bootstrap_database_schema" in calls[0][1]
+    assert calls[0] == ["-m", "api.db.schema_bootstrap", *(["--migrate"] if migrate else [])]
     assert calls[1] == ["admin/server/admin_server.py"]
+
+
+@pytest.mark.parametrize("migrate", [False, True])
+def test_development_launcher_checks_schema_before_starting_workers(tmp_path: Path, migrate: bool) -> None:
+    # Stop the launcher at the real preflight boundary. No API or worker may
+    # run after a failed check, even if only a worker was requested.
+    shim = tmp_path / "uv"
+    python = tmp_path / "python"
+    shim.write_text('#!/bin/sh\necho "$SCHEMA_TEST_PYTHON"\n')
+    python.write_text('#!/bin/sh\necho "$@"\nexit 41\n')
+    shim.chmod(0o700)
+    python.chmod(0o700)
+    result = subprocess.run(
+        ["bash", str(ENTRYPOINT.with_name("launch_backend_service.sh")), *(["--migrate"] if migrate else []), "task_executor"],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "API_PROXY_SCHEME": "python", "SCHEMA_TEST_PYTHON": str(python)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 41, (result.stdout, result.stderr)
+    assert result.stdout.strip() == "-m api.db.schema_bootstrap" + (" --migrate" if migrate else "")

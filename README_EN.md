@@ -264,10 +264,10 @@ docker compose -f docker/docker-compose-base.yml --profile milvus up -d
 Wait for PostgreSQL, Valkey, MinIO and Milvus to be ready. Use host addresses and published ports for local processes. Put overrides in the Git-ignored `configs/local.service_conf.yaml`. File overrides replace entire top-level sections. To override one field, use `MULTIRAG_<SECTION>__<FIELD>` as described in [configuration and resources](./docs/development.md#配置与资源).
 
 ```bash
-./docker/launch_backend_service.sh
+./docker/launch_backend_service.sh --migrate
 ```
 
-By default, the [launcher](./docker/launch_backend_service.sh) initializes the database schema, then starts the Python API and one worker. Pass `all` to include data sync and the admin service. The production backend uses [Python and FastAPI](./api/apps/__init__.py). The [Go implementation](./cmd/README.md) in `cmd/` and `internal/` is independent. The older `server/` tree is inactive.
+On first use or upgrade, run one instance with `--migrate` to create or upgrade the database tables. On routine restarts, omit the flag. The [launcher](./docker/launch_backend_service.sh) checks tables and migration revision before starting the Python API and one worker. Pass `all` to include data sync and the admin service. The production backend uses [Python and FastAPI](./api/apps/__init__.py). The [Go implementation](./cmd/README.md) in `cmd/` and `internal/` is independent. The older `server/` tree is inactive.
 
 ## Documentation
 

@@ -113,8 +113,7 @@ services:
       # - ../common:/multirag/common
 
     # 默认命令：启动所有服务（Redis、API Server、TaskExecutor）
-    # 不启动 Admin Server
-    command: []
+    command: ["--migrate"]
 
     # 网络配置
     networks:

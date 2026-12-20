@@ -18,7 +18,10 @@
 ## 启动会自动做什么
 
 应用表使用 `usr_ai` schema，版本记录为 `usr_ai.alembic_version`。
-[schema 引导](../api/db/schema_bootstrap.py) 根据该 schema 是否存在表区分两条路径：
+普通启动仅检查版本是否处于当前 head、模型对应的表是否齐全。检查失败时先确认目标库和备份，
+再由单个实例执行 `uv run --no-sync python -m api.db.schema_bootstrap --migrate`。也可在
+`python -m api.multirag_server` 或开发启动器命令中加 `--migrate`。
+显式迁移时，[schema 引导](../api/db/schema_bootstrap.py) 根据该 schema 是否存在表区分两条路径。
 
 1. **空 schema**：`init_database_tables()` 按当前模型和外键依赖顺序建表，随后
    `upgrade_database_tables(is_fresh_install=True)` 在没有 revision 时 stamp 到 head。
@@ -43,11 +46,10 @@ schema 缺失或连接检查失败时，建表函数抛错并阻断启动；仍�
 直接使用其他 ASGI 启动方式时，应检查是否经过上述进程入口，不能假定导入 `app`
 就完成了同样的迁移。
 
-容器的 [entrypoint](../docker/entrypoint.sh) 在拉起任何服务前调用相同的
-`bootstrap_database_schema()`：存量环境先迁移，再补建缺表；全新环境先建表再 stamp。
-引导失败时显式退出，即使默认宽容 shell 模式也不会启动 admin、同步服务、worker 或 API。
-API 进程随后仍执行幂等引导，并初始化默认数据。
-`--disable-server` 不跳过这一步；当前没有专门的跳过数据库初始化/升级参数。
+[容器入口](../docker/entrypoint.sh) 在拉起子进程前执行相同的检查。仓库的 Compose 配置在
+应用服务上显式传入 `--migrate`，保留单实例安装时的初始化行为。多副本部署请先单独迁移，
+再从各副本的 command 移除此参数。即使设置 `--disable-server`，检查或迁移失败也会阻止
+admin、同步服务和 worker 启动。API 进程会再次检查结构并初始化默认数据。
 `SKIP_CONFIG_GENERATE` 只控制配置生成，`MULTIRAG_RENDER_CONFIG_ONLY` 只生成配置后退出，
 均不能用作正常运行服务时的迁移开关。
 
@@ -290,11 +292,11 @@ schema 引导。以下命令使用应用配置，必须独立核对其数据库�
 `ALEMBIC_DATABASE_URL`：
 
 ```bash
-uv run --no-sync python -c 'from api.db.schema_bootstrap import bootstrap_database_schema; bootstrap_database_schema()'
+uv run --no-sync python -m api.db.schema_bootstrap --migrate
 ```
 
 schema 准备后，按 [服务与运行](development.md#服务与运行) 在隔离环境启动目标 API，
-验证数据初始化及实际受影响业务。提前执行 CLI 升级只完成其迁移链，不替代启动时
+验证数据初始化及实际受影响业务。提前执行 CLI 升级只完成其迁移链，不替代显式引导时的
 补表、默认数据写入或验收；当前 API 正常入口仍会再次检查 schema 并运行数据初始化。
 
 生产切换方案应使用演练得到的停写范围、耗时和恢复步骤，指定单一迁移执行者，避免

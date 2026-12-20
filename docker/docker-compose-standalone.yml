@@ -51,6 +51,7 @@ services:
         mode: 0444
 
     command:
+      - --migrate
       - --enable-adminserver
 
     healthcheck:

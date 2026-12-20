@@ -9,9 +9,12 @@
 因此这里验证"fresh-install 引导 + 迁移链结构完整性"，而非空库全量上行。
 """
 
+import runpy
+import sys
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import sqlalchemy as sa
@@ -298,6 +301,50 @@ def test_model_first_existing_database_can_upgrade_candidate_revision(
         )
 
 
+def test_schema_cli_checks_without_ddl_until_migration_requested(postgres_service: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db import db_models
+
+    with scratch_database(tmp_path, bootstrap=False) as engine:
+        with engine.begin() as connection:
+            connection.execute(sa.text("CREATE SCHEMA usr_ai"))
+        monkeypatch.setattr(db_models, "engine", engine)
+        script = Path(db_models.__file__).with_name("schema_bootstrap.py")
+
+        def invoke(*args: str) -> None:
+            monkeypatch.setattr(sys, "argv", [str(script), *args])
+            runpy.run_path(str(script), run_name="__main__")
+
+        with pytest.raises(RuntimeError, match="--migrate"):
+            invoke()
+        with pytest.raises(SystemExit) as invalid:
+            invoke("--mig")
+        assert invalid.value.code == 2
+        assert not sa.inspect(engine).get_table_names(schema="usr_ai")
+
+        invoke("--migrate")
+        after = sa.inspect(engine).get_table_names(schema="usr_ai")
+        assert "alembic_version" in after and User.__tablename__ in after
+        with engine.begin() as connection:
+            # A stamped database may still be incomplete after an interrupted repair.
+            connection.execute(sa.text("DROP TABLE usr_ai.t_ai_user_canvas_version"))
+        with pytest.raises(RuntimeError, match="t_ai_user_canvas_version"):
+            invoke()
+        assert "t_ai_user_canvas_version" not in sa.inspect(engine).get_table_names(schema="usr_ai")
+        invoke("--migrate")
+        assert "t_ai_user_canvas_version" in sa.inspect(engine).get_table_names(schema="usr_ai")
+        statements: list[str] = []
+
+        def capture(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+            statements.append(statement.strip().split(maxsplit=1)[0].upper())
+
+        sa.event.listen(engine, "before_cursor_execute", capture)
+        try:
+            invoke()
+        finally:
+            sa.event.remove(engine, "before_cursor_execute", capture)
+        assert set(statements) == {"SELECT"}
+
+
 def test_stored_database_bootstrap_migrates_parents_before_model_first_children(
     stored_schema_bootstrap_engine: sa.Engine,
     alembic_cfg: Config,
@@ -328,6 +375,10 @@ def test_stored_database_bootstrap_migrates_parents_before_model_first_children(
     monkeypatch.setattr(schema_bootstrap, "engine", stored_schema_bootstrap_engine)
     monkeypatch.setattr(db_models, "engine", stored_schema_bootstrap_engine)
 
+    with pytest.raises(RuntimeError, match="--migrate"):
+        schema_bootstrap.bootstrap_database_schema()
+    assert not sa.inspect(stored_schema_bootstrap_engine).has_table("t_ai_identity_provider_channel_links", schema="usr_ai")
+    schema_bootstrap.bootstrap_database_schema(migrate=True)
     schema_bootstrap.bootstrap_database_schema()
 
     head = ScriptDirectory.from_config(alembic_cfg).get_current_head()

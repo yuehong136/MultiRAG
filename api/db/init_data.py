@@ -288,5 +288,5 @@ def init_web_data(db: Session | None = None):
 
 
 if __name__ == "__main__":
-    bootstrap_database_schema()
+    bootstrap_database_schema(migrate=True)
     init_web_data()

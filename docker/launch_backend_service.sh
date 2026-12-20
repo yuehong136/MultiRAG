@@ -3,7 +3,7 @@ set -e
 
 usage() {
     cat <<USAGE
-Usage: $0 [multirag|task_executor|admin|data_sync|all]...
+Usage: $0 [--migrate] [multirag|task_executor|admin|data_sync|all]...
 
 Without arguments, starts multirag and task_executor.
   multirag       Start the API (also: ragflow, server, webserver)
@@ -11,6 +11,7 @@ Without arguments, starts multirag and task_executor.
   admin          Start the admin API
   data_sync      Start the data source sync service
   all            Start all four services
+  --migrate      Create or migrate the Python database schema before launching services
 
 API_PROXY_SCHEME selects Python (default), Go, or both (hybrid) for API and admin.
 Go binaries: bin/multirag_server --api and --admin.
@@ -24,9 +25,7 @@ start_workers=0
 start_admin=0
 start_sync=0
 
-if [[ $# -eq 0 ]]; then
-    set -- multirag task_executor
-fi
+schema_args=()
 
 for service in "$@"; do
     case "$service" in
@@ -35,6 +34,7 @@ for service in "$@"; do
         admin|admin_server|admin-server) start_admin=1 ;;
         data_sync|data-sync|datasync) start_sync=1 ;;
         all) start_api=1; start_workers=1; start_admin=1; start_sync=1 ;;
+        --migrate) schema_args=(--migrate) ;;
         -h|--help) usage; exit 0 ;;
         *)
             echo "Unknown service type: $service" >&2
@@ -44,10 +44,20 @@ for service in "$@"; do
     esac
 done
 
+if (( ! (start_api || start_workers || start_sync || start_admin) )); then
+    start_api=1
+    start_workers=1
+fi
+
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 export NLTK_DATA="${NLTK_DATA:-$PWD/nltk_data}"
 scheme="${API_PROXY_SCHEME:-python}"
+if [[ "$scheme" == go && ${#schema_args[@]} -gt 0 ]]; then
+    echo "For a Go-only API, use bin/multirag_server --api --migrate against its own database." >&2
+    exit 2
+fi
+
 case "$scheme" in
     python|go|hybrid) ;;
     *) echo "Unknown API_PROXY_SCHEME: $scheme" >&2; exit 2 ;;
@@ -196,17 +206,16 @@ if [[ "$scheme" != python ]] && (( start_api || start_admin )); then
     prepare_for_go
 fi
 
-# Resolve the interpreter only when at least one Python process will start.
 if [[ "$scheme" != go ]] || (( start_workers || start_sync )); then
     python=$(uv run --no-sync python -c 'import sys; print(sys.executable)')
-fi
-
-if (( start_api )) && [[ "$scheme" != go ]]; then
-    # Other services may query the schema as soon as they start.
-    "$python" -c 'from api.db.schema_bootstrap import bootstrap_database_schema; bootstrap_database_schema()' &
+    # Admin and workers must not start against a stale or empty schema.
+    "$python" -m api.db.schema_bootstrap "${schema_args[@]}" &
     pids=("$!")
     wait "${pids[0]}"
     pids=()
+fi
+
+if (( start_api )) && [[ "$scheme" != go ]]; then
     run_service "API" "$python" -m api.multirag_server &
     pids+=("$!")
 fi

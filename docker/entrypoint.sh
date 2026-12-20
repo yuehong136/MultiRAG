@@ -28,6 +28,7 @@ ENABLE_TASKEXECUTOR=1          # 是否启动 TaskExecutor
 ENABLE_DATASYNC=1              # 是否启动数据源同步服务
 ENABLE_ADMINSERVER=1           # 是否启动 admin server（默认启动）
 ENABLE_WEBSERVER="${ENABLE_WEBSERVER:-1}"  # 是否启动 Nginx（默认启动）
+MIGRATION_FLAG=""
 INIT_SUPERUSER_ARGS=""         # 超级用户初始化参数（默认不初始化）
 WORKERS="${WS:-1}"            # TaskExecutor 数量，默认取 WS 环境变量，否则 1
 CONSUMER_NO_BEG=0              # 消费者 ID 起始（含）
@@ -57,6 +58,7 @@ Usage: $0 [options]
   --disable-webserver             不启动 Nginx（Web Server）
   --enable-adminserver            启动 Admin Server（默认启动）
   --init-superuser                初始化超级用户
+  --migrate                       在启动各服务前创建或迁移 PostgreSQL 表结构
   --workers=<num>                 TaskExecutor 数量（默认读取 WS 或 1）
   --consumer-no-beg=<num>         消费者 ID 起始（含）
   --consumer-no-end=<num>         消费者 ID 结束（不含）
@@ -80,6 +82,7 @@ for arg in "$@"; do
     --disable-datasync)     ENABLE_DATASYNC=0 ; shift ;;
     --disable-webserver)    ENABLE_WEBSERVER=0 ; shift ;;
     --enable-adminserver)   ENABLE_ADMINSERVER=1 ; shift ;;
+    --migrate)              MIGRATION_FLAG=--migrate ; shift ;;
     --init-superuser)       INIT_SUPERUSER_ARGS="--init-superuser" ; shift ;;
     --workers=*)            WORKERS="${arg#*=}" ; shift ;;
     --consumer-no-beg=*)    CONSUMER_NO_BEG="${arg#*=}" ; shift ;;
@@ -214,8 +217,8 @@ ensure_docling() {
 }
 
 ensure_db_init() {
-  echo "[entrypoint] 引导数据库 schema..."
-  if ! "${PY}" -c "from api.db.schema_bootstrap import bootstrap_database_schema; bootstrap_database_schema()"; then
+  echo "[entrypoint] 检查数据库 schema ${MIGRATION_FLAG}"
+  if ! "${PY}" -m api.db.schema_bootstrap ${MIGRATION_FLAG:+"$MIGRATION_FLAG"}; then
     echo "[entrypoint] 数据库引导失败，停止启动服务" >&2
     return 1
   fi

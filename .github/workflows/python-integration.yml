@@ -138,7 +138,7 @@ jobs:
         if: inputs.lane == 'smoke'
         run: |
           set -euo pipefail
-          uv run --no-sync python -m api.multirag_server > .test-results/server.log 2>&1 &
+          uv run --no-sync python -m api.multirag_server --migrate > .test-results/server.log 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
           if ! uv run --no-sync python scripts/smoke.py --wait 180 2>&1 | tee .test-results/smoke.json; then

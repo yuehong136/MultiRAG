@@ -44,7 +44,7 @@ def test_fresh_database_creates_models_before_stamping_head(
 ) -> None:
     calls = _arrange(monkeypatch, existing_tables=[])
 
-    schema_bootstrap.bootstrap_database_schema()
+    schema_bootstrap.bootstrap_database_schema(migrate=True)
 
     assert calls == [("create", None), ("migrate", True)]
 
@@ -54,7 +54,7 @@ def test_stored_database_migrates_before_model_first_creation(
 ) -> None:
     calls = _arrange(monkeypatch, existing_tables=["t_ai_chat_channels"])
 
-    schema_bootstrap.bootstrap_database_schema()
+    schema_bootstrap.bootstrap_database_schema(migrate=True)
 
     assert calls == [("migrate", False), ("create", None)]
 
@@ -75,7 +75,7 @@ def test_stored_database_does_not_create_models_after_failed_migration(
     )
 
     with pytest.raises(RuntimeError, match="migration failed"):
-        schema_bootstrap.bootstrap_database_schema()
+        schema_bootstrap.bootstrap_database_schema(migrate=True)
 
     assert calls == [("migrate", False)]
 
@@ -99,6 +99,6 @@ def test_table_initialization_failure_stops_bootstrap(
     monkeypatch.setattr(schema_bootstrap, "init_database_tables", db_models.init_database_tables)
 
     with pytest.raises(RuntimeError, match=r"[Ss]chema|database schema"):
-        schema_bootstrap.bootstrap_database_schema()
+        schema_bootstrap.bootstrap_database_schema(migrate=True)
 
     assert calls == ([("migrate", False)] if existing_tables else [])

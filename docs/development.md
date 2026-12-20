@@ -46,12 +46,13 @@ make install  # uv sync --group dev --frozen
 uv run --no-sync python scripts/provision_test_assets.py  # 首次准备 OCR 启动资产
 
 docker compose -f docker/docker-compose-base.yml up -d
-docker/launch_backend_service.sh
+docker/launch_backend_service.sh --migrate
 ```
 
 开发启动器无参时运行 Python API 和一个 worker。用 `WS=2` 增加 worker，
 或用 `multirag`、`task_executor`、`admin`、`data_sync` 与 `all` 选择进程。
-选中 API 时先引导数据库 schema，再启动子进程。单独启动其他服务时需已完成 schema 引导。
+首次安装或升级时由一个实例显式传入 `--migrate`。常规启动省略该参数，Python 服务启动前只检查表和 Alembic 版本。
+也可先单独运行 `uv run --no-sync python -m api.db.schema_bootstrap --migrate`，随后启动各实例。
 启动器读取 MultiRAG 的本地配置及当前环境。需要从文件加载 Channel API 密钥时，仍使用
 [`scripts/run_api.example.sh`](../scripts/run_api.example.sh)。容器启动见
 [`docker/entrypoint.sh`](../docker/entrypoint.sh)。
