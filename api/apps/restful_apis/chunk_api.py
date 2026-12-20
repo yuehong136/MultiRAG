@@ -394,12 +394,12 @@ def _remove_chunks(user_id: str, dataset_id: str, document_id: str, request: Del
             DocumentService.delete_chunk_images(doc, index_name[0])
             deleted = settings.docStoreConn.delete({"doc_id": document_id}, index_name, dataset_id)
             if deleted:
-                DocumentService.decrement_chunk_num(db, document_id, dataset_id, 0, deleted, 0)
+                DocumentService.decrement_chunk_num(db, document_id, dataset_id, 0, deleted, 0, clamp=True)
             return get_result(retmsg=f"deleted {deleted} chunks")
         unique_ids, duplicate_messages = check_duplicate_ids(request.chunk_ids, "chunk")
         deleted = settings.docStoreConn.delete({"doc_id": document_id, "id": unique_ids}, index_name, dataset_id)
         if deleted:
-            DocumentService.decrement_chunk_num(db, document_id, dataset_id, 0, deleted, 0)
+            DocumentService.decrement_chunk_num(db, document_id, dataset_id, 0, deleted, 0, clamp=True)
         if deleted != len(unique_ids):
             return get_error_data_result(retmsg=f"rm_chunk deleted chunks {deleted}, expect {len(unique_ids)}")
         if duplicate_messages:
