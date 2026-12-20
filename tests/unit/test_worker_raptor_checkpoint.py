@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from core import raptor as raptor_module
+from core.advanced_rag.knowlege_compile import raptor as raptor_module
 from core.svr import task_executor
 
 

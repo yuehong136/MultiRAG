@@ -232,7 +232,7 @@ async def test_actual_raptor_generation_writes_native_history(extra_store: tuple
     # This consumer seam bypasses unrelated API bootstrap, SQL ownership and paid
     # models; all history reads and summary writes below use real Infinity RPCs.
     monkeypatch.setitem(resources._state, "secret_key", "infinity-raptor-test-secret")
-    from core import raptor as raptor_module
+    from core.advanced_rag.knowlege_compile import raptor as raptor_module
     from core.svr import task_executor
 
     store, reader = extra_store

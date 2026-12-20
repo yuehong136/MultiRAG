@@ -5,8 +5,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from core import raptor as raptor_module
-from core.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
+from core.advanced_rag.knowlege_compile import raptor as raptor_module
+from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.svr import task_executor
 
 

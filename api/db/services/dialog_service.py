@@ -36,8 +36,8 @@ from common.text_utils import normalize_arabic_digits
 from common.time_utils import current_timestamp, datetime_format
 from common.token_utils import num_tokens_from_string
 from core.advanced_rag import DeepResearcher
+from core.advanced_rag.knowlege_compile.mind_map_extractor import MindMapExtractor
 from core.app.tag import label_question
-from core.graphrag.general.mind_map_extractor import MindMapExtractor
 from core.nlp.search import index_name
 from core.prompts.generator import ASK_SUMMARY, PROMPT_JINJA_ENV, chunks_format, citation_prompt, cross_languages, full_question, kb_prompt, keyword_extraction, message_fit_in
 from core.utils.tavily_conn import Tavily

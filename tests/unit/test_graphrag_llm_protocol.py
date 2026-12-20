@@ -2,7 +2,7 @@ import asyncio
 import collections
 
 import core.graphrag.general.extractor as extractor_module
-from core.graphrag.general.mind_map_extractor import MindMapExtractor
+from core.advanced_rag.knowlege_compile.mind_map_extractor import MindMapExtractor
 
 
 class FakeLLM:

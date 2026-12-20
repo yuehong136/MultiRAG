@@ -20,11 +20,11 @@ from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER, LLMType
 from common.misc_utils import thread_pool_exec
 from common.token_utils import truncate
+from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.graphrag.utils import get_embed_cache, get_llm_cache, set_embed_cache, set_llm_cache
 from core.nlp import rag_tokenizer
 from core.nlp.term_weight import Dealer as TermWeightDealer
 from core.prompts.generator import cluster_keyword_prompt, global_summary_prompt, global_tag_prompt
-from core.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
 _MAX_CONCURRENT_CHATS = int(os.environ.get("MAX_CONCURRENT_CHATS", 10))
 _asyncio_chat_limiter = asyncio.Semaphore(_MAX_CONCURRENT_CHATS)

@@ -7,8 +7,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from core import raptor as module
-from core.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
+from core.advanced_rag.knowlege_compile import raptor as module
+from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
 
 def builder(**kwargs: Any) -> Raptor:

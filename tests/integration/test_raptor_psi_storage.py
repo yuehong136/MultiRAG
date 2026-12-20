@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import Document, Knowledgebase, Task, UserTenant
 from common.doc_store.document_history import document_history
 from common.exceptions import TaskCanceledException
-from core.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
+from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.svr import task_executor
 from core.utils.raptor_migration import summary_rows
 from tests.support.raptor_storage import raptor_storage as raptor_storage

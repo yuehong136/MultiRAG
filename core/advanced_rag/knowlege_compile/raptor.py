@@ -323,7 +323,7 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
                     [
                         {
                             "role": "user",
-                            "content": self._prompt.format(cluster_content=cluster_content),
+                            "content": self._prompt.format(cluster_content=cluster_content) + "\nGive the summary a title on its first line in the language of the source.",
                         }
                     ],
                     {"max_tokens": max(self._max_token, 512)},  # fix issue:  #10235
@@ -593,11 +593,14 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         height(root)
         return layers
 
-    async def _build_psi_layers(self, chunks: list[tuple[str, Any]], callback: Callable[..., Any] | None = None, task_id: str = "") -> tuple[list[tuple[str, Any]], list[tuple[int, int]]]:
+    async def _build_psi_layers(
+        self, chunks: list[tuple[str, Any]], children: dict[int, list[int]], callback: Callable[..., Any] | None = None, task_id: str = ""
+    ) -> tuple[list[tuple[str, Any]], list[tuple[int, int]]]:
         """Materialize Psi tree layers as summary chunks."""
         layers = [(0, len(chunks))]
         root, _ = self._build_psi_structure(chunks, task_id=task_id)
 
+        positions = {i: i for i in range(len(chunks))}
         for layer_idx, (_, nodes) in enumerate(sorted(self._psi_layers(root).items()), start=1):
             layer_start = len(chunks)
 
@@ -626,6 +629,8 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
 
             summarized_nodes = [node for node in summarized_nodes if node is not None]
             for node in summarized_nodes:
+                positions[node.index] = len(chunks)
+                children[len(chunks)] = [positions[c.index] for c in node.children]
                 chunks.append((node.text, node.embedding))
 
             if len(chunks) > layer_start:
@@ -644,19 +649,46 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
 
         return chunks, layers
 
-    async def __call__(self, chunks: list[tuple[str, Any]], random_state: int, callback: Callable[..., Any] | None = None, task_id: str = "") -> tuple[list[tuple[str, Any]], list[tuple[int, int]]]:
-        """Build summary chunks and layer boundaries for RAPTOR retrieval."""
+    async def __call__(
+        self,
+        chunks: list[tuple[Any, ...]],
+        random_state: int,
+        callback: Callable[..., Any] | None = None,
+        task_id: str = "",
+        is_tree: bool = False,
+    ) -> tuple[list[tuple[Any, ...]], list[tuple[int, int]]] | dict[str, Any] | None:
+        """Preserve flat pairs for ingestion and carry source ids for compilation."""
         if len(chunks) <= 1:
-            return [], []
-        chunks = [(s, a) for s, a in chunks if s and a is not None and len(a) > 0]
+            return None if is_tree else ([], [])
+        with_sources = is_tree or any(len(c) > 2 for c in chunks)
+        originals = [c for c in chunks if c[0] and c[1] is not None and len(c[1]) > 0]
+        sources = []
+        for c in originals:
+            ids = c[2] if len(c) > 2 else []
+            sources.append([s for s in (ids if isinstance(ids, (list, tuple)) else [ids]) if s])
+        chunks = [(c[0], c[1]) for c in originals]
+        children: dict[int, list[int]] = {}
+
+        def materialize(layers: list[tuple[int, int]]) -> tuple[list[tuple[Any, ...]], list[tuple[int, int]]] | dict[str, Any] | None:
+            if not with_sources:
+                return chunks, layers
+            rows = []
+            for i, (text, vec) in enumerate(chunks):
+                if i >= len(originals):
+                    sources.append(list(dict.fromkeys(src for j in children[i] for src in sources[j])))
+                rows.append((text, vec, sources[i], text.partition("\n")[0] if i >= len(originals) else ""))
+            if is_tree:
+                return self._materialize_tree(rows, layers, children, len(originals)) if children else None
+            return rows, layers
+
         if len(chunks) <= 1:
-            return chunks, [(0, len(chunks))]
+            return materialize([(0, len(chunks))])
         if self._tree_builder == PSI_TREE_BUILDER:
             logging.info("RAPTOR: using %s tree builder for %d chunks", self._tree_builder, len(chunks))
-            result = await self._build_psi_layers(chunks, callback, task_id)
+            _, layers = await self._build_psi_layers(chunks, children, callback, task_id)
             if self._error_count:
                 raise RuntimeError("RAPTOR tree is incomplete after summary failures")
-            return result
+            return materialize(layers)
 
         layers = [(0, len(chunks))]
         start, end = 0, len(chunks)
@@ -669,6 +701,7 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
             texts = [chunks[i][0] for i in ck_idx]
             result = await self._summarize_texts(texts, callback, task_id)
             if result is not None:
+                children[len(chunks)] = list(ck_idx)
                 chunks.append(result)
 
         while end - start > 1:
@@ -766,4 +799,50 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
 
         if self._error_count:
             raise RuntimeError("RAPTOR tree is incomplete after summary failures")
-        return chunks, layers
+        return materialize(layers)
+
+    @staticmethod
+    def _materialize_tree(chunks: list[tuple[Any, ...]], layers: list[tuple[int, int]], parent_child_map: dict[int, list[int]], n_originals: int) -> dict[str, Any] | None:
+        """Walk ``parent_child_map`` from the top layer down to layer-1
+        and emit the user-facing tree dict. See ``__call__``'s
+        ``is_tree=True`` contract for the shape.
+        chunks: [(summary_text, summary_vec, merged_ids, summary_ti)]"""
+        if not layers or len(chunks) == 0:
+            return None
+        top_start, top_end = layers[-1]
+        if top_end <= top_start:
+            return None
+
+        def _title_at(idx: int) -> str:
+            # Summary tuples are (text, vec, merged_ids, summary_ti)
+            # — title is the 4th slot. Layer-0 originals are 3-tuples
+            # and don't appear as tree nodes themselves (they collapse
+            # into source_chunk_ids on their layer-1 parent).
+            return chunks[idx][3] if len(chunks[idx]) >= 4 else ""
+
+        def _desc_at(idx: int) -> str:
+            return chunks[idx][0] if chunks[idx] else ""
+
+        def _build_node(idx: int) -> dict:
+            children_idx = parent_child_map.get(idx, [])
+            # If every immediate child is a layer-0 original, this
+            # node is a "leaf" in the tree contract — collapse to
+            # source_chunk_ids.
+            if children_idx and all(c < n_originals for c in children_idx):
+                ids: list[str] = []
+                seen: set[str] = set()
+                for c in children_idx:
+                    for s in chunks[c][2]:
+                        if s and s not in seen:
+                            seen.add(s)
+                            ids.append(s)
+                return {"title": _title_at(idx), "source_chunk_ids": ids, "description": _desc_at(idx)}
+            return {"children": [_build_node(c) for c in children_idx], "title": _title_at(idx), "description": _desc_at(idx)}
+
+        top_nodes = [_build_node(i) for i in range(top_start, top_end)]
+        if len(top_nodes) == 1:
+            return top_nodes[0]
+        # Multiple top-layer summaries — clustering didn't collapse to
+        # a single root. Wrap in a synthetic root so the caller always
+        # sees one dict.
+        return {"title": "(root)", "children": top_nodes}

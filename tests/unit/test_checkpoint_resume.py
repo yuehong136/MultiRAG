@@ -24,7 +24,7 @@ import pytest
 import core.graphrag.general.index as kg_index
 from common import settings
 from common.doc_store import document_history
-from core import raptor as raptor_module
+from core.advanced_rag.knowlege_compile import raptor as raptor_module
 from core.svr import task_executor
 
 

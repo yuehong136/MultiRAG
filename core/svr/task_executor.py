@@ -1431,7 +1431,7 @@ async def run_raptor_for_kb(
     doc_ids: list[str] | None = None,
     db: Session | None = None,
 ) -> tuple[list[dict[str, Any]], int, dict[str, dict[str, dict[str, Any]]]]:
-    from core.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
+    from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
     config = kb_parser_config.get("raptor", {})
     ext = config.get("ext") or {}
@@ -2440,7 +2440,7 @@ async def run_analyze_v2_task(
                             chunk_metadata.append({"positions": positions, "image": chunk.get("image"), "page_nums": sorted({p[0] for p in positions}) if positions else []})
 
                     raptor_prompt = raptor_config.get("prompt") or "Please summarize the following content:\n{cluster_content}"
-                    from core.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
+                    from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
                     raptor = Raptor(
                         max_cluster=raptor_config.get("max_cluster", 64),
@@ -2531,7 +2531,7 @@ async def run_analyze_v2_task(
                         raptor_inputs.append((text, embd))
 
                 raptor_prompt = raptor_config.get("prompt") or "Please summarize the following content:\n{cluster_content}"
-                from core.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
+                from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
                 raptor = Raptor(
                     max_cluster=raptor_config.get("max_cluster", 64),

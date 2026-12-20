@@ -14,8 +14,8 @@ from api.db.services.metadata_extractor import BatchMetadataExtractor
 from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER, LLMType
 from common.misc_utils import thread_pool_exec
+from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.nlp.term_weight import Dealer as TermWeightDealer
-from core.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
 logger = logging.getLogger(__name__)
 
