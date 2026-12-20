@@ -3,6 +3,7 @@
 Build the Web checkout first. Only the vendor transport uses synthetic responses.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -66,7 +67,7 @@ def _seed(studio: Studio, patch: pytest.MonkeyPatch, edits: bool = False) -> tup
     return work, final, studio.image(file_id)
 
 
-@pytest.mark.parametrize("scenario", ["delivery", "editing", "batch", "recovery", "templates"])
+@pytest.mark.parametrize("scenario", ["delivery", "editing", "batch", "recovery", "templates", "series"])
 def test_image_studio_web(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scenario: str) -> None:
     root = Path(os.environ["WEB_COMPLETION_CHECKOUT"]).resolve()
     script = root / "scripts/browser/verify-image-studio.mjs"
@@ -78,6 +79,10 @@ def test_image_studio_web(image_http_api: dict[str, Any], monkeypatch: pytest.Mo
     if scenario == "templates":
         access = get_app_config().image_artwork
         monkeypatch.setattr(access, "templates", access.read)
+    if scenario == "series":
+        access = get_app_config().image_artwork
+        for flag in ("templates", "series", "project_assets"):
+            monkeypatch.setattr(access, flag, access.read)
     spec = {"base": studio.env["base"], "token": studio.env["tokens"]["owner"], "dir": str(directory), "scenario": scenario}
     subprocess.run(["node", str(script)], cwd=root, input=json.dumps(spec), text=True, timeout=180, check=True)
     result = json.loads((directory / "result.json").read_text())
@@ -111,6 +116,9 @@ def test_image_studio_web(image_http_api: dict[str, Any], monkeypatch: pytest.Mo
             assert first["state"] == "accepted" and second["state"] == "discarded"
             assert sum(event["status"] == 412 for event in result["events"]) == 1
             assert len(drafts) == 2
+    elif scenario == "series":
+        assert result["attempts"] == 0 and after["version_count"] == 9
+        _verify_series(studio, work, base, directory)
     elif scenario == "templates":
         assert result["attempts"] == 0 and after["version_count"] == 5
         (template,) = studio.data("GET", work + "/templates")["items"]
@@ -146,3 +154,42 @@ def test_image_studio_web(image_http_api: dict[str, Any], monkeypatch: pytest.Mo
                 assert pack.testzip() is None
                 for name, child in zip(pack.namelist(), pair, strict=True):
                     assert pack.read(name) == studio.image(child["file_id"])
+
+
+def _verify_series(studio: Studio, work: str, base: str, directory: Path) -> None:
+    (summary,) = studio.data("GET", work + "/series")["items"]
+    path = work + "/series/" + summary["id"]
+    saved = studio.data("GET", path)
+    assert saved["base_version_id"] == base
+    (run,) = saved["runs"]
+    result = studio.data("GET", path + "/runs/" + run["id"])
+    assert result["state"] == "complete" and result["provider_calls"] == 0
+    assert [item["alias"] for item in result["items"]] == ["North", "South"]
+    original = studio.data("GET", work + "/versions/" + base)["output"]["layers"]
+    assert original[1]["text"]["value"] == "FORGE"
+    files = {}
+    for row in result["items"]:
+        assert row["selected"] == ["square", "wide", "story"]
+        for out in row["outputs"]:
+            version = studio.data("GET", work + "/versions/" + out["version_id"])
+            assert version["operation"] == "compose" and version["parent_version_id"] == base
+            assert not version["inputs"]
+            layers = version["output"]["layers"]
+            assert {layer["source_file_id"] for layer in original[1:]} <= {layer["source_file_id"] for layer in layers}
+            title = "NOVA" if out["id"] == "wide" else "GOLD"
+            expected = {title, "10.01"} if row["alias"] == "North" else {"SAGE", "10.02"}
+            assert {layer["text"]["value"] for layer in layers if "text" in layer} == expected
+            files[out["number"]] = (out["sha256"], row["alias"])
+    assert len(files) == 6
+    with ZipFile(directory / "series.zip") as package:
+        assert package.testzip() is None and len(package.namelist()) == 7
+        manifest = json.loads(package.read("manifest.json"))
+        assert len(manifest) == 6
+        for index, item in enumerate(manifest, 1):
+            assert set(item) == {"alias", "format", "width", "height", "version", "sha256", "status"}
+            assert files[item["version"]] == (item["sha256"], item["alias"])
+            content = package.read(f"{index:02d}-{item['format']}-V{item['version']}.png")
+            assert hashlib.sha256(content).hexdigest() == item["sha256"]
+            with Image.open(BytesIO(content)) as frame:
+                assert frame.size == (item["width"], item["height"])
+    assert hashlib.sha256((directory / "single.png").read_bytes()).hexdigest() == manifest[0]["sha256"]
