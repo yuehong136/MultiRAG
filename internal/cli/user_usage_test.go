@@ -75,6 +75,9 @@ func TestUserUsageCommands(t *testing.T) {
 				if !strings.Contains(out, "9007199254740993") || strings.Contains(out, "_order") {
 					t.Fatal(out)
 				}
+				if tc.name == "storage" && strings.Count(out, "文档.pdf") != 1 {
+					t.Fatalf("files missing from detail or repeated in summary: %s", out)
+				}
 				if format == OutputFormatJSON {
 					if !json.Valid([]byte(out)) {
 						t.Fatal(out)
