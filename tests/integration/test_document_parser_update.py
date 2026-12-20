@@ -1865,3 +1865,39 @@ def test_orphan_list_keeps_dataset_filters_counts_sort_and_pages(parser_api: dic
     assert snapshot(env) == before
     env["parser_record"]["orphan_list_pages"] = observations
     save(env["parser_record_path"], env["parser_record"])
+
+
+def test_template_switch_without_counts_retires_navigation_and_pipeline(parser_api: dict[str, Any]) -> None:
+    from uuid import uuid4
+
+    from pymilvus import MilvusClient
+
+    from api.db.db_models import CompilationRow, CompilationTemplateGroup
+    from api.db.services.compilation_template_group_service import GROUP_FIELD
+    from core.utils.compilation_index import CompilationIndex
+
+    env = parser_api
+    tenant, kb, doc = env["ids"]["owner"], env["ids"]["kb"], env["docs"]["a"]
+    group, template, nav = uuid4().hex, uuid4().hex, uuid4().hex
+    assert patch(env, {"pipeline_id": env["canvas"]})["data"]["pipeline_id"] == env["canvas"]
+    with Session(env["engine"]) as db:
+        source = db.get(Document, doc)
+        assert source.chunk_num == source.token_num == 0
+        index = CompilationIndex(tenant, kb, db.get(Knowledgebase, kb).name)
+        assert index.native and index.collection == env["collections"]["kb"]
+        db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name="Trees", scope="file", templates=[{"name": "Tree", "id": template, "kind": "tree", "config": {}}]))
+        (manifest,) = index.write([{"id": nav, "doc_id": kb, "compile_kwd": "dataset_nav", "doc_ids_kwd": [doc], "parent_kwd": "root", "q_768_vec": [0.1] * 768}])
+        db.add(CompilationRow(id=nav, tenant_id=tenant, kb_id=kb, doc_id=kb, domain="structure", kind="dataset_nav", payload=manifest))
+        db.commit()
+    cfg = CONFIGS["milvus"]
+    reader = MilvusClient(uri=cfg["hosts"], user=cfg.get("username", ""), password=cfg.get("password", ""), db_name=cfg.get("db_name") or "default")
+    try:
+        assert reader.get(index.collection, ids=manifest["parts"], output_fields=["parent_kwd"], consistency_level="Strong")[0]["parent_kwd"] == "root"
+        patch(env, {"parser_config": {GROUP_FIELD: [group]}})
+        with Session(env["engine"]) as db:
+            source = db.get(Document, doc)
+            assert source.pipeline_id == "" and source.parser_config[GROUP_FIELD] == [group]
+            assert db.get(CompilationRow, (tenant, kb, nav)) is None
+        assert not reader.get(index.collection, ids=manifest["parts"], output_fields=["parent_kwd"], consistency_level="Strong")
+    finally:
+        reader.close()
