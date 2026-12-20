@@ -212,3 +212,100 @@ def test_stop_and_recover_copy(image_http_api: Json, monkeypatch: pytest.MonkeyP
     b.data("POST", b.runs + "/" + job["id"] + "/collect", 202)
     assert b.wait(job)["state"] == "complete" and len(calls) == 2
     assert len(b.recent()["assets"]) == 2
+
+
+def test_submitted_video_and_repeated_collection(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One submission, a failed poll, a failed transfer and a successful re-copy."""
+    from collections.abc import AsyncIterator
+
+    from api.media.studio_codec import ffmpeg
+    from common import video_providers
+    from common.video_protocol import VideoProgress, VideoSpec
+
+    b = Bench(image_http_api, monkeypatch)
+    model = b.model(video=True)
+    spec = {
+        **b.initial,
+        "action": "motion",
+        "model_id": model,
+        "end": 50,
+        "last_id": b.upload("blue"),
+        "variants": [{"prompt": "private shot"}],
+        "mode": "mask",
+        "marks": [{"kind": "box", "points": [{"x": 2000, "y": 2000}, {"x": 8000, "y": 8000}]}],
+    }
+    movie = ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=4", "-an", "-c:v", "libx264", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"])
+    submits: list[VideoSpec] = []
+    polls: list[str] = []
+
+    async def stream() -> AsyncIterator[bytes]:
+        if len(polls) == 2:
+            raise TimeoutError("private download")
+        yield movie
+
+    class Client:
+        async def submit(self, data: VideoSpec) -> VideoProgress:
+            submits.append(data)
+            assert data.seconds == 4 and data.first_frame and data.last_frame and not data.references and data.resolution == "480p"
+            return VideoProgress("vendor-key", "queued")
+
+        async def poll(self, op: str) -> VideoProgress:
+            assert op == "vendor-key"
+            polls.append(op)
+            if len(polls) == 1:
+                raise TimeoutError("private failure")
+            return VideoProgress(op, "succeeded", stream=stream, total_tokens=38430)
+
+        async def aclose(self) -> None:
+            pass
+
+    monkeypatch.setattr(video_providers, "get_client", lambda _: Client())
+    offer = b.quote(spec)
+    assert offer["scope"]["cost"]["amount_micros"] == 38430 * 46
+    assert b.approve(offer, spec, 409, budget_micros=1)["detail"] == "budget_changed"
+    receipt = b.wait(b.approve(offer, spec))
+    url = b.runs + "/" + receipt["id"] + "/collect"
+    for _ in range(2):
+        assert receipt["state"] == "recoverable" and "vendor-key" not in str(receipt) and "private" not in str(receipt), receipt
+        b.request("POST", url, 404, actor="other")
+        receipt = b.wait(b.data("POST", url, 202))
+    assert receipt["state"] == "complete", receipt
+    assert len(submits) == 1 and len(polls) == 3
+    (item,) = receipt["items"]
+    assert item["cost_micros"] == 38430 * 46 and item["currency"] == "CNY"
+    assert {a["id"]: a["properties"]["frames"] for a in b.recent()["assets"]} == {item["raw_id"]: 96, item["asset_id"]: 30}
+    assert b.data("GET", b.path)["revision"] == b.rev
+    b.request("POST", url, 409)
+    with Session(b.env["engine"]) as db:
+        registered = db.get(TenantModel, model)
+        assert registered and registered.used_tokens == 38430
+
+
+def test_parallel_approval_and_revocation_between_calls(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    b = Bench(image_http_api, monkeypatch)
+    model = b.model()
+    spec = {**b.initial, "action": "edit", "model_id": model, "variants": [{"prompt": "one"}, {"prompt": "two"}]}
+    offer = b.quote(spec)
+    approval_key = key()
+    calls = []
+    barrier = Barrier(2)
+
+    async def revoke(*args: Any) -> ImageResult:
+        calls.append(1)
+        get_app_config().creative_studio.trial_models.pop(model)
+        return ImageResult([GeneratedImage(picture("blue"), "image/png")])
+
+    def send() -> Json:
+        barrier.wait(8)
+        return b.approve(offer, spec, request=approval_key)
+
+    monkeypatch.setattr(studio_adapters, "edit", revoke)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = [pool.submit(send) for _ in range(2)]
+        assert {a.result()["id"] for a in attempts} == {offer["id"]}
+    result = b.wait(offer)
+    assert result["state"] == "partial" and result["items"][1]["error"] == "route_unavailable", result
+    assert len(calls) == 1 and len(b.recent()["assets"]) == 1
