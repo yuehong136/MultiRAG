@@ -37,7 +37,10 @@ import (
 func withAgentRunner(t *testing.T, fn func(context.Context, AgentParam) (*schema.Message, error)) {
 	t.Helper()
 	prev := agentRunner
-	agentRunner = fn
+	agentRunner = func(ctx context.Context, p AgentParam) (*schema.Message, []map[string]any, error) {
+		msg, err := fn(ctx, p)
+		return msg, []map[string]any{}, err
+	}
 	t.Cleanup(func() { agentRunner = prev })
 }
 

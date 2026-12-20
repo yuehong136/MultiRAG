@@ -1,4 +1,5 @@
 {
+  "rank": 991,
   "name": "HuggingFace",
   "url": {
     "default": "https://router.huggingface.co/v1"

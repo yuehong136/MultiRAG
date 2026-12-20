@@ -35,6 +35,7 @@ import (
 	"multirag/internal/engine"
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/handler"
+	_ "multirag/internal/ingestion/wire"
 	"multirag/internal/router"
 	"multirag/internal/service"
 	"multirag/internal/service/graph"

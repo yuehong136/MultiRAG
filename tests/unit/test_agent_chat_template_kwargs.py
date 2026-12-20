@@ -265,3 +265,30 @@ async def test_agent_resolves_current_query_without_reusing_a_supervisor_order(w
     assert "REASONING:\nwhy" in model.prompts[-1][1][-1]["content"] and "QUERY:\none-off" in model.prompts[-1][1][-1]["content"]
     await node._invoke_async(user_prompt="This is the order you need to send to the agent.")
     assert model.prompts[-1][1][-1]["content"] == expected
+
+
+@pytest.mark.parametrize("mode", ["enabled", "disabled"])
+def test_agent_inherits_explicit_thinking_and_clears_on_default(mode: str) -> None:
+    from agent.component.agent_with_tools import AgentParam
+
+    param = AgentParam()
+    param.update({"thinking": mode})
+    assert param.gen_conf()["thinking"] == mode
+    param.update({"thinking": "default"})
+    assert "thinking" not in param.gen_conf()
+
+
+async def test_agent_single_step_resolves_dynamic_prompt_form(workflow: tuple[list[Canvas], Model]) -> None:
+    canvases, model = workflow
+    params = {"llm_id": "model", "sys_prompt": "Owner prompt", "prompts": [{"role": "user", "content": "Ask {sys.query}"}], "max_retries": 0}
+    nodes = {
+        "begin": {"obj": {"component_name": "Begin", "params": {"prologue": ""}}, "upstream": [], "downstream": ["Agent:test"]},
+        "Agent:test": {"obj": {"component_name": "Agent", "params": params}, "upstream": ["begin"], "downstream": []},
+    }
+    canvas = load(canvases, "normal", json.dumps({"components": nodes, "path": [], "history": [], "retrieval": []}))
+    node = canvas.get_component_obj("Agent:test")
+    assert isinstance(node, llm.LLM)
+    assert canvas.get_component_input_form("Agent:test") == {"sys.query": {"type": "line", "name": "sys.query"}}
+    node.set_debug_inputs({"sys.query": {"value": "question"}})
+    await node.invoke_async(**{"sys.query": "question"})
+    assert model.prompts[-1][1][-1]["content"] == "Ask question"

@@ -64,7 +64,7 @@ class IterationItem(ComponentBase, ABC):
 
         self._idx += 1
 
-    def output_collation(self):
+    def output_collation(self) -> None:
         pid = self.get_parent()._id
         for cid in self._canvas.components.keys():
             obj = self._canvas.get_component_obj(cid)
@@ -80,7 +80,7 @@ class IterationItem(ComponentBase, ABC):
             for k, o in p._param.outputs.items():
                 if "ref" not in o:
                     continue
-                _cid, var = o["ref"].split("@")
+                _cid, var = o["ref"].split("@", 1)
                 if _cid != cid:
                     continue
                 res = p.output(k)

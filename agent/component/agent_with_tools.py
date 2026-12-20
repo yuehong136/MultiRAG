@@ -498,17 +498,26 @@ class Agent(LLM, ToolBase):
             artifacts = artifacts_meta.get("value") if isinstance(artifacts_meta, dict) else None
             if artifacts:
                 artifact_lists.append(artifacts)
+        seen: set[str] = set()
         for artifacts in artifact_lists:
+            if not isinstance(artifacts, (list, tuple)):
+                continue
             for art in artifacts:
                 if not isinstance(art, dict):
                     continue
-                url = art.get("url", "")
-                if url and (f"![]({url})" in existing_text or f"![{art.get('name', '')}]({url})" in existing_text):
+                url, name = art.get("url"), art.get("name")
+                if not isinstance(name, str) or not name.strip() or not isinstance(url, str) or url in seen or url in existing_text:
                     continue
-                if art.get("mime_type", "").startswith("image/"):
-                    md_parts.append(f"![{art['name']}]({url})")
+                if not url.startswith("/") or url.startswith("//") or re.search(r"[\s\\()<>]", url):
+                    continue
+                seen.add(url)
+                label = re.sub(r"([\\\[\]])", r"\\\1", " ".join(name.splitlines()))
+                mime = art.get("mime_type")
+                image = isinstance(mime, str) and mime.startswith("image/")
+                if image or (not mime and url.partition("?")[0].lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp"))):
+                    md_parts.append(f"![{label}]({url})")
                 else:
-                    md_parts.append(f"[Download {art['name']}]({url})")
+                    md_parts.append(f"[Download {label}]({url})")
         return "\n\n".join(md_parts)
 
     def reset(self, only_output=False):

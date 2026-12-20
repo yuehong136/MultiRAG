@@ -102,7 +102,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.GET("/users/:username/providers/:provider_name/instances", r.handler.ListUserProviderInstances)
 			protected.GET("/users/:username/providers/:provider_name/instances/:instance_name/models", r.handler.ListUserProviderInstanceModels)
 			protected.GET("/users/:username/default-models", r.handler.ListUserDefaultModels)
-			// For enterprise edition
+			// Unsupported operations
 			protected.GET("/users/:username/activity", r.handler.ShowUserActivity)
 			protected.GET("/users/:username/dataset", r.handler.ShowUserDatasetSummary)
 			protected.GET("/users/:username/summary", r.handler.ShowUserSummary)

@@ -57,9 +57,9 @@ type documentServiceIface interface {
 	UploadDocumentInfos(context.Context, string, []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error)
 	UploadDocumentInfoByURL(context.Context, string, string) (*service.AgentUploadDescriptor, common.ErrorCode, error)
 	CreateDocument(context.Context, *service.CreateDocumentRequest) (*entity.Document, error)
-	GetDocumentByID(string) (*service.DocumentResponse, error)
-	UpdateDocument(string, *service.UpdateDocumentRequest) error
-	ListDocuments(int, int) ([]*service.DocumentResponse, int64, error)
+	GetDocumentByID(context.Context, string, string) (*service.DocumentResponse, error)
+	UpdateDocument(context.Context, string, string, *service.UpdateDocumentRequest) error
+	ListDocuments(context.Context, string, int, int) ([]*service.DocumentResponse, int64, error)
 	SetDocumentMetadata(context.Context, string, string, map[string]interface{}) error
 	DeleteDocumentMetadata(context.Context, string, string, []string) error
 	GetMetadataByKBs(context.Context, string, []string) (map[string]interface{}, error)
@@ -153,7 +153,7 @@ func (h *DocumentHandler) CreateDocument(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/documents/{id} [get]
 func (h *DocumentHandler) GetDocumentByID(c *gin.Context) {
-	_, errorCode, errorMessage := GetUser(c)
+	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
 		jsonError(c, errorCode, errorMessage)
 		return
@@ -167,7 +167,7 @@ func (h *DocumentHandler) GetDocumentByID(c *gin.Context) {
 		return
 	}
 
-	document, err := h.documentService.GetDocumentByID(id)
+	document, err := h.documentService.GetDocumentByID(c.Request.Context(), user.ID, id)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"error": "document not found",
@@ -191,7 +191,7 @@ func (h *DocumentHandler) GetDocumentByID(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/documents/{id} [put]
 func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
-	_, errorCode, errorMessage := GetUser(c)
+	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
 		jsonError(c, errorCode, errorMessage)
 		return
@@ -213,10 +213,15 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 		return
 	}
 
-	if err := h.documentService.UpdateDocument(id, &req); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+	if err := h.documentService.UpdateDocument(c.Request.Context(), user.ID, id, &req); err != nil {
+		switch {
+		case errors.Is(err, service.ErrDatasetAccessDenied):
+			jsonError(c, common.CodeForbidden, "No authorization.")
+		case errors.Is(err, service.ErrInvalidChunkScope):
+			jsonError(c, common.CodeArgumentError, "No document changes.")
+		default:
+			jsonInternalError(c, err)
+		}
 		return
 	}
 
@@ -236,7 +241,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/documents [get]
 func (h *DocumentHandler) ListDocuments(c *gin.Context) {
-	_, errorCode, errorMessage := GetUser(c)
+	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
 		jsonError(c, errorCode, errorMessage)
 		return
@@ -252,7 +257,7 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 		pageSize = 10
 	}
 
-	documents, total, err := h.documentService.ListDocuments(page, pageSize)
+	documents, total, err := h.documentService.ListDocuments(c.Request.Context(), user.ID, page, pageSize)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "failed to get documents",

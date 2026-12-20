@@ -2,9 +2,11 @@ package ingestion
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -12,6 +14,10 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/component"
+	"multirag/internal/ingestion/pipeline"
+	_ "multirag/internal/ingestion/wire"
+	"multirag/internal/service"
 )
 
 type Ingestor struct {
@@ -25,6 +31,7 @@ type Ingestor struct {
 }
 
 type TaskContext struct {
+	Ctx        context.Context
 	Task       *entity.IngestionTask
 	TaskHandle common.TaskHandle
 }
@@ -86,7 +93,7 @@ func (e *Ingestor) Start() error {
 				}
 			case common.IngestionTaskRunning:
 				select {
-				case e.taskChan <- &TaskContext{Task: record, TaskHandle: handle}:
+				case e.taskChan <- &TaskContext{Ctx: e.ctx, Task: record, TaskHandle: handle}:
 				case <-e.ctx.Done():
 					return handle.Nack()
 				}
@@ -116,32 +123,126 @@ func (e *Ingestor) workerLoop() {
 }
 
 func (e *Ingestor) executeTask(taskCtx *TaskContext) {
-	record := taskCtx.Task
-	const failure = "ingestion task execution is not implemented"
-	err := dao.DB.WithContext(e.ctx).Transaction(func(tx *gorm.DB) error {
-		log := &entity.IngestionTaskLog{TaskID: record.ID, Checkpoint: entity.JSONMap{"error": failure}}
-		if err := tx.Create(log).Error; err != nil {
-			return err
+	ctx, task := taskCtx.Ctx, taskCtx.Task
+	if ctx == nil {
+		ctx = e.ctx
+	}
+	raw := defaultPipelineDSL(task)
+	if len(raw) == 0 {
+		e.failTask(taskCtx, errors.New("missing canonical ingestion DSL in schema.pipeline or schema.dsl"))
+		return
+	}
+	pl, err := pipeline.NewPipelineFromDSL(raw, task.ID)
+	if err != nil {
+		e.failTask(taskCtx, err)
+		return
+	}
+	ctx = component.WithTaskDocument(ctx, task.UserID, task.DatasetID, task.DocumentID, service.ResolveIngestionModel, service.EmbedIngestionChunks)
+	_, err = pl.Run(ctx, map[string]any{"doc_id": task.DocumentID})
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		e.finishTask(taskCtx, common.IngestionTaskStopped, nil)
+		return
+	}
+	if err != nil {
+		e.failTask(taskCtx, err)
+		return
+	}
+	e.finishTask(taskCtx, common.IngestionTaskCompleted, nil)
+}
+
+func defaultPipelineDSL(task *entity.IngestionTask) []byte {
+	if task != nil && task.Schema != nil {
+		if raw, ok := task.Schema["pipeline"]; ok {
+			switch v := raw.(type) {
+			case map[string]any, entity.JSONMap:
+				if encoded, err := json.Marshal(v); err == nil {
+					return encoded
+				}
+			case []byte:
+				if len(v) > 0 {
+					return v
+				}
+			case string:
+				if v != "" {
+					return []byte(v)
+				}
+			}
 		}
-		result := tx.Model(&entity.IngestionTask{}).Where("id = ? AND status = ?", record.ID, common.IngestionTaskRunning).Update("status", common.IngestionTaskFailed)
+		if raw, ok := task.Schema["dsl"]; ok {
+			switch v := raw.(type) {
+			case map[string]any, entity.JSONMap:
+				if encoded, err := json.Marshal(v); err == nil {
+					return encoded
+				}
+			case []byte:
+				if len(v) > 0 {
+					return v
+				}
+			case string:
+				if v != "" {
+					return []byte(v)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// failTask updates the task to FAILED and Acks the message
+// (terminal-failure path: even on error, the message must be
+// removed from the queue, otherwise the broker redelivers it
+// indefinitely). This fixes the pre-existing bug that the
+// placeholder sleep loop never called Ack at all (plan §8 Q3).
+func (e *Ingestor) failTask(tc *TaskContext, cause error) {
+	e.finishTask(tc, common.IngestionTaskFailed, cause)
+}
+
+// Commit a terminal status and its failure record together. A failed commit
+// must leave the delivery available for a retry, including during shutdown.
+func (e *Ingestor) finishTask(tc *TaskContext, status string, cause error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if cause != nil {
+			log := &entity.IngestionTaskLog{TaskID: tc.Task.ID, Checkpoint: entity.JSONMap{"error": cause.Error()}}
+			if err := tx.Create(log).Error; err != nil {
+				return err
+			}
+		}
+		result := tx.Model(&entity.IngestionTask{}).Where("id = ? AND status = ?", tc.Task.ID, common.IngestionTaskRunning).Update("status", status)
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected != 1 {
-			return fmt.Errorf("ingestion task state changed before failure was committed")
+			return fmt.Errorf("ingestion task state changed before completion")
 		}
 		return nil
 	})
 	if err != nil {
-		common.Error("Persist ingestion task failure", errors.Join(err, taskCtx.TaskHandle.Nack()))
+		common.Error("persist ingestion task", errors.Join(err, e.ackOrNack(tc, false)))
 		return
 	}
-	if err := taskCtx.TaskHandle.Ack(); err != nil {
-		common.Error("Acknowledge ingestion task failure", err)
+	if err = e.ackOrNack(tc, true); err != nil {
+		common.Error("acknowledge ingestion task", err)
 	}
 }
 
-// Stop cancels intake. Start waits for the workers to exit before it returns.
+func (e *Ingestor) ackOrNack(taskCtx *TaskContext, ack bool) error {
+	if taskCtx == nil || taskCtx.TaskHandle == nil {
+		return nil
+	}
+	var err error
+	if ack {
+		err = taskCtx.TaskHandle.Ack()
+	} else {
+		err = taskCtx.TaskHandle.Nack()
+	}
+	if err != nil {
+		common.Error(fmt.Sprintf("Task %s ack/nack error", taskCtx.Task.ID), err)
+	}
+	return err
+}
+
 func (e *Ingestor) Stop() {
 	e.cancel()
 }

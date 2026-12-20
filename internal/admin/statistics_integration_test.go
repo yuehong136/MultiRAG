@@ -158,7 +158,7 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 	f.request(t, "GET", "/users/plan/summary", "", "", 401)
 	f.request(t, "GET", "/users/plan/summary", "", f.userToken, 403)
 	f.request(t, "GET", "/users/plan/summary", "", token, 501)
-	if _, err := f.command(t, "SHOW USERS PLAN SUMMARY;"); err == nil || !strings.Contains(err.Error(), "not implemented") {
+	if _, err := f.command(t, "SHOW USERS PLAN SUMMARY;"); err == nil || !strings.Contains(err.Error(), "not supported") {
 		t.Fatal("plan summary dispatch", err)
 	}
 	resp, err := f.command(t, "LIST USERS;")
@@ -183,13 +183,13 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 		"SHOW USERS SUMMARY", "SHOW USERS ACTIVITY DAYS 3 WINDOW 2", "LIST USERS STORAGE TOP 3", "SHOW QUOTA SUMMARY", "SHOW DATA SUMMARY", "SHOW DATA ORPHAN", "SHOW DATA STORAGE", "SHOW DATA INDEX", "PURGE ORPHAN", "PURGE USER 'member@example.invalid'", "PURGE PREVIEW USERS INACTIVE",
 	} {
 		_, err = f.command(t, command)
-		if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
+		if err == nil || !strings.Contains(err.Error(), "not supported") {
 			t.Fatalf("%s: %v", command, err)
 		}
 	}
 	for _, command := range []string{"LIST ROLES;", "SHOW ROLE 'staff';", "CREATE ROLE 'staff';", "ALTER ROLE 'staff' SET DESCRIPTION 'x';", "DROP ROLE 'staff';", "GRANT 'read' ON 'docs' TO ROLE 'staff';", "REVOKE 'read' ON 'docs' FROM ROLE 'staff';"} {
 		_, err = f.command(t, command)
-		if err == nil || !(strings.Contains(err.Error(), "not implemented") || strings.Contains(err.Error(), "enterprise edition")) {
+		if err == nil || !strings.Contains(err.Error(), "not supported") {
 			t.Fatalf("%s: %v", command, err)
 		}
 	}
@@ -200,7 +200,7 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 	for _, route := range []struct{ path, body string }{{"reports", "{}"}, {"storage", ""}, {"index", ""}, {"documents", ""}, {"quota", "{}"}} {
 		result := f.request(t, "GET", "/users/"+route.path+"?page=2&page_size=3&top=4", route.body, token, 200)
 		data := result["data"].(map[string]any)
-		if data["page_index"] != 2.0 || data["page_size"] != 3.0 || !strings.Contains(fmt.Sprint(data["error"]), "enterprise edition") {
+		if data["page_index"] != 2.0 || data["page_size"] != 3.0 || !strings.Contains(fmt.Sprint(data["error"]), "not supported") {
 			t.Fatal(result)
 		}
 	}
@@ -223,7 +223,7 @@ func TestAdminIngestionSummaryIntegration(t *testing.T) {
 		result := f.request(t, "GET", "/ingestion/tasks/summary", "", test.token, test.status)
 		if test.status == 200 {
 			data := result["data"].(map[string]any)
-			if data["command"] != "show_ingestion_tasks_summary" || !strings.Contains(fmt.Sprint(data["error"]), "enterprise edition") || len(data) != 2 {
+			if data["command"] != "show_ingestion_tasks_summary" || !strings.Contains(fmt.Sprint(data["error"]), "not supported") || len(data) != 2 {
 				t.Fatal(result)
 			}
 		}

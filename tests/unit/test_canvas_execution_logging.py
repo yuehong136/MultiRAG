@@ -18,6 +18,9 @@ async def test_canvas_debug_records_progress_without_content(monkeypatch: pytest
             events = [event async for event in canvas.run(query="private-query")]
         assert events[-1]["event"] == "workflow_finished"
         assert any(event["data"]["content"] == "private-query" for event in events if event["event"] == "message")
+        for event_type in ("node_started", "node_finished"):
+            events_for_node = [event["data"]["inputs"] for event in events if event["event"] == event_type]
+            assert any(inputs.get("sys.query") == "private-query" for inputs in events_for_node)
         logs = [record.getMessage() for record in caplog.records if record.name.startswith("agent.")]
         assert all("private-query" not in line for line in logs)
         for part in ("Workflow started", "Invoking component", "Resolving inputs", "Component finished"):

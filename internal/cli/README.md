@@ -169,24 +169,16 @@ For providers requiring a credential, place `KEY '…'` before `URL`. The existi
 Both modes can read the provider and model catalogs. In admin mode, role defaults
 (`SHOW ROLE 'staff' DEFAULT MODELS;`, `SET ROLE 'staff' DEFAULT CHAT '42';` and
 `RESET ROLE 'staff' DEFAULT CHAT;`), provider changes and instance operations
-require the enterprise edition. The open-source server returns HTTP 501 for them.
-User mode only changes models in the caller's owned tenant.
+are unsupported and return HTTP 501. User mode only changes models in the caller's owned tenant.
 
 ### Admin usage reports
 
-`SHOW USER 'email' SUMMARY;` and `SHOW USERS SUMMARY;` respect the supplied
-`_order` for summary metrics. Filtered lists such as `LIST USERS STORAGE TOP 3;`
-use `_columns` for table and plain output. Additional columns follow alphabetically.
-Rendering hides ordering metadata. An enterprise edition notice is a command error.
-
-`SHOW USER 'email' STORAGE;`, `SHOW USER 'email' INDEX;` and
-`SHOW USER 'email' QUOTA;` require an admin session and enterprise data.
-The open-source server returns an edition notice and the command fails.
-With metric data available, table and plain output follow the supplied
-`_order` and append remaining scalar metrics alphabetically. Index details
-show document counts, dataset size and store size separately. Quota columns
-are Metric, Used and Limit. JSON output contains summary and detail arrays
-when present, or a row array for quota.
+Admin reports require a session. Unsupported operations return a command error.
+When the server provides data, summary metrics and table columns use alphabetical
+order. Filtered lists include columns that appear only in later rows.
+Index details show document counts, dataset size and store size separately.
+Quota rows include Limit, Metric and Used. JSON output for user usage contains
+summary and detail arrays when present, or a row array for quota.
 
 ### Provider credential checks
 
@@ -716,14 +708,16 @@ Local transformations require user mode and work without a login or HTTP server:
 ```sql
 PARSE FILE 'document.docx';
 PARSE FILE 'document.xlsx' WITH 'parser.json';
-CHUNK 'document.txt' WITH 'pipeline.json';
-EXPLAIN CHUNK 'document.txt' WITH 'pipeline.json';
+CHUNK 'document.txt' WITH 'options.json';
+EXPLAIN CHUNK 'document.txt' WITH 'options.json';
 ```
 
 Parser configuration is a JSON string map, for example `{"lib_type":"builtin"}`.
-The default builtin backend extracts DOCX, PPTX and XLSX content. An explicitly
-selected `office_oxide` backend requires its native build. Unsupported formats or
-configuration return an error. `EXPLAIN` compiles the DSL without reading the
-input document. Input documents are bounded at 32 MiB and DSL/config files at
+The builtin backend extracts DOCX, PPTX and XLSX content. Office defaults to
+`office_oxide`, which requires its native build. Unsupported formats and
+invalid options return an error. For `CHUNK`, use a JSON options object such
+as `{"SplitStrategy":"paragraph"}`. `EXPLAIN` validates and prints the
+[chunk options](../ingestion/README.md#local-parsing-and-chunking) without
+reading the input document. Documents are bounded at 32 MiB and config files at
 1 MiB. Results use the selected output formatter. Provider parsing uses the
 separate `PARSE WITH '<model reference or numeric ID>' FILE/URL ...` form.

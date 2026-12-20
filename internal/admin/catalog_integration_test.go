@@ -34,10 +34,10 @@ func TestCatalogAdminUserPaths(t *testing.T) {
 	f.request(t, "GET", permission, "", f.userToken, 403)
 	f.request(t, "PUT", path+"/admin", "", f.userToken, 403)
 	row := f.request(t, "GET", permission, "", admin, 200)["data"].(map[string]any)
-	if row["email"] != email || row["nickname"] != "member" || !strings.Contains(fmt.Sprint(row["error"]), "enterprise edition") {
+	if row["email"] != email || row["nickname"] != "member" || !strings.Contains(fmt.Sprint(row["error"]), "not supported") {
 		t.Fatal("permission path resolved to a different user or fabricated permissions")
 	}
-	if _, err = f.command(t, fmt.Sprintf("SHOW USER '%s' PERMISSION;", email)); err == nil || !strings.Contains(err.Error(), "enterprise edition") {
+	if _, err = f.command(t, fmt.Sprintf("SHOW USER '%s' PERMISSION;", email)); err == nil || !strings.Contains(err.Error(), "not supported") {
 		t.Fatalf("permission stub became successful: %v", err)
 	}
 	for _, invalid := range []string{"!!", "YR==", "YQ==%0A", "%2Fw==", "AA==", "IA==", "YWE%252FYWE+"} {

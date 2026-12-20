@@ -103,7 +103,11 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 	// Build filter clauses (default: available=1, meaning available_int >= 1)
 	// Reference: rag/utils/es_conn.py L60-L78
 	filterClauses := buildFilterClauses(req.KbIDs, 1)
-	if explicitVisibility || memory != "" {
+	skill := len(req.IndexNames) == 1 && strings.HasPrefix(req.IndexNames[0], "skill_") && memory == "" && len(req.KbIDs) == 0
+	if skill {
+		// SkillIndexer stores status, not document availability.
+		filterClauses = []map[string]any{{"term": map[string]any{"status": "1"}}}
+	} else if explicitVisibility || memory != "" {
 		filterClauses = nil
 		if len(req.KbIDs) > 0 {
 			filterClauses = append(filterClauses, map[string]interface{}{"terms": map[string]interface{}{"kb_id": req.KbIDs}})
@@ -151,7 +155,9 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 			}
 			matchText = e.MatchingText
 			matchFields = e.Fields
-			if memory != "" {
+			if skill {
+				matchFields = mapSkillSearchFields(e.Fields)
+			} else if memory != "" {
 				matchFields = mapMemoryMessageESFields(e.Fields, true)
 			}
 		case *types.MatchDenseExpr:
@@ -654,4 +660,27 @@ func AddMustNot(query map[string]interface{}, clauses ...map[string]interface{})
 			boolQuery["must_not"] = append(mustNot, clauses...)
 		}
 	}
+}
+
+func mapSkillSearchFields(fields []string) []string {
+	mapped := make([]string, 0, len(fields))
+	for _, field := range fields {
+		name, boost, hasBoost := strings.Cut(field, "^")
+		switch name {
+		case "name":
+			name = "name_tks"
+		case "tags":
+			name = "tags_tks"
+		case "description":
+			name = "description_tks"
+		case "content":
+			name = "content_tks"
+		}
+		if hasBoost {
+			mapped = append(mapped, name+"^"+boost)
+		} else {
+			mapped = append(mapped, name)
+		}
+	}
+	return mapped
 }

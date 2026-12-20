@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 )
 
@@ -284,6 +285,7 @@ func (p *Provider) UnmarshalJSON(data []byte) error {
 
 // Provider represents an LLM provider
 type Provider struct {
+	Rank        int               `json:"rank"`
 	Name        string            `json:"name"`
 	Tags        string            `json:"tags"`
 	URL         map[string]string `json:"url"`
@@ -401,6 +403,7 @@ func (pm *ProviderManager) ListProviders() ([]map[string]interface{}, error) {
 	for _, provider := range pm.Providers {
 		providerData := map[string]interface{}{
 			"name":       provider.Name,
+			"rank":       provider.Rank,
 			"tags":       provider.Tags,
 			"url":        provider.URL,
 			"url_suffix": provider.URLSuffix,
@@ -412,6 +415,13 @@ func (pm *ProviderManager) ListProviders() ([]map[string]interface{}, error) {
 		return nil, fmt.Errorf("no providers found")
 	}
 
+	sort.Slice(providers, func(i, j int) bool {
+		a, b := providers[i]["rank"].(int), providers[j]["rank"].(int)
+		if a == b {
+			return providers[i]["name"].(string) < providers[j]["name"].(string)
+		}
+		return a > b
+	})
 	return providers, nil
 }
 

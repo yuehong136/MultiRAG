@@ -21,11 +21,11 @@ func TestAdminUserResourceRoutes(t *testing.T) {
 		f.request(t, "GET", "/users/"+common.EncodeToBase64("missing@example.invalid")+"/"+resource, "", admin, 404)
 		result := f.request(t, "GET", path, "", admin, 200)
 		row := result["data"].([]any)[0].(map[string]any)
-		if row["email"] != email || row["command"] != "list_user_"+resource || !strings.Contains(fmt.Sprint(row["error"]), "enterprise edition") {
+		if row["email"] != email || row["command"] != "list_user_"+resource || !strings.Contains(fmt.Sprint(row["error"]), "not supported") {
 			t.Fatal(resource, row)
 		}
 		_, err := f.command(t, fmt.Sprintf("LIST USER '%s' %s;", email, resource))
-		if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
+		if err == nil || !strings.Contains(err.Error(), "not supported") {
 			t.Fatal(resource, err)
 		}
 	}

@@ -306,3 +306,7 @@ internal/**/cpp/cmake-build-*/
 internal/deepdoc/parser/pdf/testdata/*
 !internal/deepdoc/parser/pdf/testdata/integration/
 internal/deepdoc/parser/pdf/tools-py/
+
+# Local IDE and build output
+.codebuddy/
+/build/

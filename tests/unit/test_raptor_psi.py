@@ -198,3 +198,15 @@ async def test_empty_model_summary_fails_before_embedding(monkeypatch: pytest.Mo
     monkeypatch.setattr(raptor, "_embedding_encode", no_embedding)
     with pytest.raises(RuntimeError, match="incomplete"):
         await raptor([("a", np.array([1.0, 0.0])), ("b", np.array([0.0, 1.0]))], 0)
+
+
+@pytest.mark.parametrize(("size", "expected"), [(3, 2), (33, 16), (10000, 100)])
+def test_umap_neighborhood_is_bounded(monkeypatch: pytest.MonkeyPatch, size: int, expected: int) -> None:
+    def reduce(reducer: Any, vectors: np.ndarray) -> np.ndarray:
+        assert reducer.n_neighbors == expected
+        return vectors
+
+    raptor = builder()
+    monkeypatch.setattr(module.umap.UMAP, "fit_transform", reduce)
+    monkeypatch.setattr(raptor, "_get_optimal_clusters", lambda *a, **kw: 1)
+    assert raptor.clustering(np.ones((size, 2)), 42) == (1, [0] * size)

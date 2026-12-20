@@ -32,7 +32,7 @@ func (s *Service) ListRoles() ([]map[string]interface{}, error) {
 	result := []map[string]interface{}{
 		{
 			"command": "list_roles",
-			"error":   "'list roles' is implemented in enterprise edition",
+			"error":   "'list roles' is not supported",
 		},
 	}
 
@@ -45,7 +45,7 @@ func (s *Service) CreateRole(roleName, description string) (map[string]interface
 		"command":     "create_role",
 		"role_name":   roleName,
 		"description": description,
-		"error":       "'create role' is implemented in enterprise edition",
+		"error":       "'create role' is not supported",
 	}
 
 	return result, nil
@@ -56,7 +56,7 @@ func (s *Service) ShowRole(roleName string) (map[string]interface{}, error) {
 	result := map[string]interface{}{
 		"command":   "show_role",
 		"role_name": roleName,
-		"error":     "'show role' is implemented in enterprise edition",
+		"error":     "'show role' is not supported",
 	}
 
 	return result, nil
@@ -69,7 +69,7 @@ func (s *Service) UpdateRole(roleName, description string) (map[string]interface
 		"command":     "update_role",
 		"role_name":   roleName,
 		"description": description,
-		"error":       "'update role' is implemented in enterprise edition",
+		"error":       "'update role' is not supported",
 	}
 
 	return result, nil
@@ -80,7 +80,7 @@ func (s *Service) DropRole(roleName string) (map[string]interface{}, error) {
 	result := map[string]interface{}{
 		"command":   "drop_role",
 		"role_name": roleName,
-		"error":     "'drop role' is implemented in enterprise edition",
+		"error":     "'drop role' is not supported",
 	}
 
 	return result, nil
@@ -91,7 +91,7 @@ func (s *Service) ShowRolePermission(roleName string) (map[string]interface{}, e
 	result := map[string]interface{}{
 		"command":   "show_role_permission",
 		"role_name": roleName,
-		"error":     "'show role permissions' is implemented in enterprise edition",
+		"error":     "'show role permissions' is not supported",
 	}
 
 	return result, nil
@@ -104,7 +104,7 @@ func (s *Service) GrantRolePermission(roleName string, actions []string, resourc
 		"role_name": roleName,
 		"actions":   actions,
 		"resource":  resource,
-		"error":     "'grant role permission' is implemented in enterprise edition",
+		"error":     "'grant role permission' is not supported",
 	}
 
 	return result, nil
@@ -117,13 +117,13 @@ func (s *Service) RevokeRolePermission(roleName string, actions []string, resour
 		"role_name": roleName,
 		"actions":   actions,
 		"resource":  resource,
-		"error":     "'revoke role permission' is implemented in enterprise edition",
+		"error":     "'revoke role permission' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowUserActivity show user activity for enterprise edition
+// ShowUserActivity show user activity
 func (s *Service) ShowUserActivity(email string, days int) (map[string]interface{}, error) {
 	user, err := s.enterpriseUser(email)
 	if err != nil {
@@ -134,13 +134,13 @@ func (s *Service) ShowUserActivity(email string, days int) (map[string]interface
 		"email":    user.Email,
 		"nickname": user.Nickname,
 		"days":     days,
-		"error":    "'show user activity' is implemented in enterprise edition",
+		"error":    "'show user activity' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowUserDatasetSummary show user dataset summary for enterprise edition
+// ShowUserDatasetSummary show user dataset summary
 func (s *Service) ShowUserDatasetSummary(email, dataset string) (map[string]interface{}, error) {
 	user, err := s.enterpriseUser(email)
 	if err != nil {
@@ -151,13 +151,13 @@ func (s *Service) ShowUserDatasetSummary(email, dataset string) (map[string]inte
 		"email":    user.Email,
 		"nickname": user.Nickname,
 		"dataset":  dataset,
-		"error":    "'show user dataset summary' is implemented in enterprise edition",
+		"error":    "'show user dataset summary' is not supported",
 	}
 
 	return result, nil
 }
 
-// GetUserSummary get user summary for enterprise edition
+// GetUserSummary get user summary
 func (s *Service) ShowUserSummary(email string) (map[string]interface{}, error) {
 	user, err := s.enterpriseUser(email)
 	if err != nil {
@@ -167,13 +167,13 @@ func (s *Service) ShowUserSummary(email string) (map[string]interface{}, error) 
 	result := map[string]interface{}{
 		"email":    user.Email,
 		"nickname": user.Nickname,
-		"error":    "'show user summary' is implemented in enterprise edition",
+		"error":    "'show user summary' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowUserStorage show user storage for enterprise edition
+// ShowUserStorage show user storage
 func (s *Service) ShowUserStorage(email string) (map[string]interface{}, error) {
 	user, err := s.enterpriseUser(email)
 	if err != nil {
@@ -183,13 +183,13 @@ func (s *Service) ShowUserStorage(email string) (map[string]interface{}, error) 
 	result := map[string]interface{}{
 		"email":    user.Email,
 		"nickname": user.Nickname,
-		"error":    "'show user storage' is implemented in enterprise edition",
+		"error":    "'show user storage' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowUserQuota show user quota for enterprise edition
+// ShowUserQuota show user quota
 func (s *Service) ShowUserQuota(email string) (map[string]interface{}, error) {
 	user, err := s.enterpriseUser(email)
 	if err != nil {
@@ -199,13 +199,13 @@ func (s *Service) ShowUserQuota(email string) (map[string]interface{}, error) {
 	result := map[string]interface{}{
 		"email":    user.Email,
 		"nickname": user.Nickname,
-		"error":    "'show user quota' is implemented in enterprise edition",
+		"error":    "'show user quota' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowUserIndex show user index for enterprise edition
+// ShowUserIndex show user index
 func (s *Service) ShowUserIndex(email string) (map[string]interface{}, error) {
 	user, err := s.enterpriseUser(email)
 	if err != nil {
@@ -215,7 +215,7 @@ func (s *Service) ShowUserIndex(email string) (map[string]interface{}, error) {
 	result := map[string]interface{}{
 		"email":    user.Email,
 		"nickname": user.Nickname,
-		"error":    "'show user index' is implemented in enterprise edition",
+		"error":    "'show user index' is not supported",
 	}
 
 	return result, nil
@@ -233,13 +233,13 @@ func (s *Service) UpdateUserRole(email, roleName string) (map[string]interface{}
 		"role":     roleName,
 		"email":    user.Email,
 		"nickname": user.Nickname,
-		"error":    "'update user role' is implemented in enterprise edition",
+		"error":    "'update user role' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowUserPermission show user permissions for enterprise edition
+// ShowUserPermission show user permissions
 func (s *Service) ShowUserPermission(email string) (map[string]interface{}, error) {
 	user, err := s.enterpriseUser(email)
 	if err != nil {
@@ -250,23 +250,23 @@ func (s *Service) ShowUserPermission(email string) (map[string]interface{}, erro
 		"command":  "show_user_permission",
 		"email":    user.Email,
 		"nickname": user.Nickname,
-		"error":    "'show user permission' is implemented in enterprise edition",
+		"error":    "'show user permission' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowUsersSummary show users summary for enterprise edition
+// ShowUsersSummary show users summary
 func (s *Service) ShowUsersSummary() (map[string]interface{}, error) {
 	result := map[string]interface{}{
 		"command": "show_users_summary",
-		"error":   "'show users summary' is implemented in enterprise edition",
+		"error":   "'show users summary' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowUsersActivity show users activity for enterprise edition
+// ShowUsersActivity show users activity
 func (s *Service) ShowUsersActivity(days, windows *int) (map[string]interface{}, error) {
 	daysInt := 0
 	if days != nil {
@@ -280,14 +280,14 @@ func (s *Service) ShowUsersActivity(days, windows *int) (map[string]interface{},
 		"days":    daysInt,
 		"windows": windowsInt,
 		"command": "show_users_activity",
-		"error":   "'show users activity' is implemented in enterprise edition",
+		"error":   "'show users activity' is not supported",
 	}
 
 	return result, nil
 }
 
 func (s *Service) ListUsersEnterprise(pageIndex, pageSize int, status, orderBy, plan *string, top, days, quota *int) ([]map[string]interface{}, error) {
-	item := map[string]interface{}{"error": "Filtered user listing is implemented in enterprise edition"}
+	item := map[string]interface{}{"error": "Filtered user listing is not supported"}
 	if status != nil {
 		item["status"] = *status
 	}
@@ -312,7 +312,7 @@ func (s *Service) ListUsersEnterprise(pageIndex, pageSize int, status, orderBy, 
 	return result, nil
 }
 
-// ListUsersReports list users reports for enterprise edition
+// ListUsersReports list users reports
 func (s *Service) ListUsersReports(pageIndex, pageSize int, status, plan *string, days *int) (map[string]interface{}, error) {
 
 	statusStr := "all"
@@ -335,13 +335,13 @@ func (s *Service) ListUsersReports(pageIndex, pageSize int, status, plan *string
 		"plan":       planStr,
 		"days":       daysInt,
 		"command":    "list_users_reports",
-		"error":      "'List users reports' is implemented in enterprise edition",
+		"error":      "'List users reports' is not supported",
 	}
 
 	return result, nil
 }
 
-// ListUsersStorage list users storage for enterprise edition
+// ListUsersStorage list users storage
 func (s *Service) ListUsersStorage(pageIndex, pageSize, top int) (map[string]interface{}, error) {
 
 	result := map[string]interface{}{
@@ -349,13 +349,13 @@ func (s *Service) ListUsersStorage(pageIndex, pageSize, top int) (map[string]int
 		"page_size":  pageSize,
 		"top":        top,
 		"command":    "list_users_storage",
-		"error":      "'List users storage' is implemented in enterprise edition",
+		"error":      "'List users storage' is not supported",
 	}
 
 	return result, nil
 }
 
-// ListUsersDocuments list users documents for enterprise edition
+// ListUsersDocuments list users documents
 func (s *Service) ListUsersDocuments(pageIndex, pageSize, top int) (map[string]interface{}, error) {
 
 	result := map[string]interface{}{
@@ -363,13 +363,13 @@ func (s *Service) ListUsersDocuments(pageIndex, pageSize, top int) (map[string]i
 		"page_size":  pageSize,
 		"top":        top,
 		"command":    "list_users_documents",
-		"error":      "'List users documents' is implemented in enterprise edition",
+		"error":      "'List users documents' is not supported",
 	}
 
 	return result, nil
 }
 
-// ListUsersIndex list users index for enterprise edition
+// ListUsersIndex list users index
 func (s *Service) ListUsersIndex(pageIndex, pageSize, top int) (map[string]interface{}, error) {
 
 	result := map[string]interface{}{
@@ -377,13 +377,13 @@ func (s *Service) ListUsersIndex(pageIndex, pageSize, top int) (map[string]inter
 		"page_size":  pageSize,
 		"top":        top,
 		"command":    "list_users_index",
-		"error":      "'List users index' is implemented in enterprise edition",
+		"error":      "'List users index' is not supported",
 	}
 
 	return result, nil
 }
 
-// ListUsersQuota list users quota for enterprise edition
+// ListUsersQuota list users quota
 func (s *Service) ListUsersQuota(pageIndex, pageSize, top int, quotaThreshold *int, plan *string, days *int) (map[string]interface{}, error) {
 
 	quotaThresholdInt := 0
@@ -407,80 +407,80 @@ func (s *Service) ListUsersQuota(pageIndex, pageSize, top int, quotaThreshold *i
 		"plan":            planStr,
 		"days":            daysInt,
 		"command":         "list_users_quota",
-		"error":           "'List users quota' is implemented in enterprise edition",
+		"error":           "'List users quota' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowUsersQuotaSummary show users quota summary for enterprise edition
+// ShowUsersQuotaSummary show users quota summary
 func (s *Service) ShowUsersQuotaSummary() (map[string]interface{}, error) {
 
 	result := map[string]interface{}{
 		"command": "show_users_quota_summary",
-		"error":   "'Show users quota summary' is implemented in enterprise edition",
+		"error":   "'Show users quota summary' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowDataSummary show data summary for enterprise edition
+// ShowDataSummary show data summary
 func (s *Service) ShowDataSummary() (map[string]interface{}, error) {
 
 	result := map[string]interface{}{
 		"command": "show_data_summary",
-		"error":   "'Show data summary' is implemented in enterprise edition",
+		"error":   "'Show data summary' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowDataOrphan show data orphan for enterprise edition
+// ShowDataOrphan show data orphan
 func (s *Service) ShowDataOrphan() (map[string]interface{}, error) {
 
 	result := map[string]interface{}{
 		"command": "show_data_orphan",
-		"error":   "'Show data orphan' is implemented in enterprise edition",
+		"error":   "'Show data orphan' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowDataStorage show data storage for enterprise edition
+// ShowDataStorage show data storage
 func (s *Service) ShowDataStorage() (map[string]interface{}, error) {
 
 	result := map[string]interface{}{
 		"command": "show_data_storage",
-		"error":   "'Show data storage' is implemented in enterprise edition",
+		"error":   "'Show data storage' is not supported",
 	}
 
 	return result, nil
 }
 
-// ShowDataIndex show data index for enterprise edition
+// ShowDataIndex show data index
 func (s *Service) ShowDataIndex() (map[string]interface{}, error) {
 
 	result := map[string]interface{}{
 		"command": "show_data_index",
-		"error":   "'Show data index' is implemented in enterprise edition",
+		"error":   "'Show data index' is not supported",
 	}
 
 	return result, nil
 }
 
-// PurgeOrphanData purge orphan data for enterprise edition
+// PurgeOrphanData purge orphan data
 func (s *Service) PurgeOrphanData(preview bool) (map[string]interface{}, error) {
 
 	result := map[string]interface{}{
 		"command": "purge_orphan_data",
 		"preview": preview,
-		"error":   "'Purge orphan data' is implemented in enterprise edition",
+		"error":   "'Purge orphan data' is not supported",
 	}
 
 	return result, nil
 }
 
-// PurgeUserData purge user data for enterprise edition
+// PurgeUserData purge user data
 func (s *Service) PurgeUserData(email string, preview bool) (map[string]interface{}, error) {
 	user, err := s.enterpriseUser(email)
 	if err != nil {
@@ -491,13 +491,13 @@ func (s *Service) PurgeUserData(email string, preview bool) (map[string]interfac
 		"email":    user.Email,
 		"nickname": user.Nickname,
 		"preview":  preview,
-		"error":    "'Purge user data' is implemented in enterprise edition",
+		"error":    "'Purge user data' is not supported",
 	}
 
 	return result, nil
 }
 
-// PurgeUsersData purge users data for enterprise edition
+// PurgeUsersData purge users data
 func (s *Service) PurgeUsersData(preview bool, days int, userPlan *string, userActivity *string) (map[string]interface{}, error) {
 
 	plan := "all"
@@ -515,7 +515,7 @@ func (s *Service) PurgeUsersData(preview bool, days int, userPlan *string, userA
 		"days":     days,
 		"plan":     plan,
 		"activity": activity,
-		"error":    "'Purge users data' is implemented in enterprise edition",
+		"error":    "'Purge users data' is not supported",
 	}
 
 	return result, nil
@@ -533,7 +533,7 @@ func (s *Service) ShowIngestionTasksSummary() (map[string]interface{}, error) {
 
 	result := map[string]interface{}{
 		"command": "show_ingestion_tasks_summary",
-		"error":   "'Show ingestion tasks summary' is implemented in enterprise edition",
+		"error":   "'Show ingestion tasks summary' is not supported",
 	}
 
 	return result, nil
@@ -547,7 +547,7 @@ func (s *Service) ListIngestionTasksByCondition(email, status *string) ([]map[st
 
 	element := map[string]interface{}{
 		"command": "list_ingestion_tasks_by_condition",
-		"error":   "'List ingestion tasks by condition' is implemented in enterprise edition",
+		"error":   "'List ingestion tasks by condition' is not supported",
 	}
 
 	if email != nil {
@@ -569,7 +569,7 @@ func (s *Service) StopIngestionTasksByCondition(tasks []string, email, status *s
 	element := map[string]interface{}{
 		"command": "stop_ingestion_tasks_by_condition",
 		"tasks":   tasks,
-		"error":   "'Stop ingestion tasks by condition' is implemented in enterprise edition",
+		"error":   "'Stop ingestion tasks by condition' is not supported",
 	}
 
 	if email != nil {
@@ -591,7 +591,7 @@ func (s *Service) RemoveIngestionTasksByCondition(tasks []string, email, status 
 	element := map[string]interface{}{
 		"command": "remove_ingestion_tasks_by_condition",
 		"tasks":   tasks,
-		"error":   "'Remove ingestion tasks by condition' is implemented in enterprise edition",
+		"error":   "'Remove ingestion tasks by condition' is not supported",
 	}
 
 	if email != nil {
@@ -615,7 +615,7 @@ func (s *Service) ListUserDatasets(email string) ([]map[string]interface{}, erro
 			"command":  "list_user_datasets",
 			"email":    user.Email,
 			"nickname": user.Nickname,
-			"error":    "'list user datasets' is implemented in enterprise edition",
+			"error":    "'list user datasets' is not supported",
 		},
 	}
 
@@ -633,7 +633,7 @@ func (s *Service) ListUserAgents(email string) ([]map[string]interface{}, error)
 			"command":  "list_user_agents",
 			"email":    user.Email,
 			"nickname": user.Nickname,
-			"error":    "'list user agents' is implemented in enterprise edition",
+			"error":    "'list user agents' is not supported",
 		},
 	}
 
@@ -651,7 +651,7 @@ func (s *Service) ListUserChats(email string) ([]map[string]interface{}, error) 
 			"command":  "list_user_chats",
 			"email":    user.Email,
 			"nickname": user.Nickname,
-			"error":    "'list user chats' is implemented in enterprise edition",
+			"error":    "'list user chats' is not supported",
 		},
 	}
 
@@ -669,7 +669,7 @@ func (s *Service) ListUserSearches(email string) ([]map[string]interface{}, erro
 			"command":  "list_user_searches",
 			"email":    user.Email,
 			"nickname": user.Nickname,
-			"error":    "'list user searches' is implemented in enterprise edition",
+			"error":    "'list user searches' is not supported",
 		},
 	}
 
@@ -687,7 +687,7 @@ func (s *Service) ListUserModels(email string) ([]map[string]interface{}, error)
 			"command":  "list_user_models",
 			"email":    user.Email,
 			"nickname": user.Nickname,
-			"error":    "'list user models' is implemented in enterprise edition",
+			"error":    "'list user models' is not supported",
 		},
 	}
 
@@ -705,7 +705,7 @@ func (s *Service) ListUserFiles(email string) ([]map[string]interface{}, error) 
 			"command":  "list_user_files",
 			"email":    user.Email,
 			"nickname": user.Nickname,
-			"error":    "'list user files' is implemented in enterprise edition",
+			"error":    "'list user files' is not supported",
 		},
 	}
 
@@ -715,7 +715,7 @@ func (s *Service) ListUserFiles(email string) ([]map[string]interface{}, error) 
 func (s *Service) ListResources() (map[string]interface{}, error) {
 	result := map[string]interface{}{
 		"command": "list_resources",
-		"error":   "'list resources for role' is implemented in enterprise edition",
+		"error":   "'list resources for role' is not supported",
 	}
 
 	return result, nil
@@ -724,14 +724,14 @@ func (s *Service) ListResources() (map[string]interface{}, error) {
 func (s *Service) GetSystemFingerprint() (map[string]interface{}, error) {
 	result := map[string]interface{}{
 		"command": "get_system_fingerprint",
-		"error":   "'get system fingerprint' is implemented in enterprise edition",
+		"error":   "'get system fingerprint' is not supported",
 	}
 
 	return result, nil
 }
 
 func (s *Service) SetSystemLicense(license string) error {
-	return errors.New("'set system license' is implemented in enterprise edition")
+	return errors.New("'set system license' is not supported")
 }
 
 func (s *Service) ShowSystemLicense(check bool) (map[string]interface{}, error) {
@@ -739,13 +739,13 @@ func (s *Service) ShowSystemLicense(check bool) (map[string]interface{}, error) 
 	if check {
 		result = map[string]interface{}{
 			"command": "check_system_license",
-			"error":   "'check system license' is implemented in enterprise edition",
+			"error":   "'check system license' is not supported",
 		}
 
 	} else {
 		result = map[string]interface{}{
 			"command": "show_system_license",
-			"error":   "'show system license' is implemented in enterprise edition",
+			"error":   "'show system license' is not supported",
 		}
 	}
 
@@ -757,7 +757,7 @@ func (s *Service) UpdateSystemLicenseConfig(timeRecordSaveInterval, timeRecordTa
 		"command":                   "update_system_license_config",
 		"time_record_save_interval": timeRecordSaveInterval,
 		"time_record_task_duration": timeRecordTaskDuration,
-		"error":                     "'update system license config' is implemented in enterprise edition",
+		"error":                     "'update system license config' is not supported",
 	}
 
 	return result, nil
@@ -774,7 +774,7 @@ func (s *Service) GenerateUserAPIKey(username string) (map[string]interface{}, e
 		"command":  "create_user_api_key",
 		"email":    user.Email,
 		"nickname": user.Nickname,
-		"error":    "'Create user API key' is implemented in enterprise edition",
+		"error":    "'Create user API key' is not supported",
 	}
 
 	return result, nil
@@ -792,7 +792,7 @@ func (s *Service) ListUserAPIKeys(username string) ([]map[string]interface{}, er
 			"command":  "list_user_api_keys",
 			"email":    user.Email,
 			"nickname": user.Nickname,
-			"error":    "'List user API keys' is implemented in enterprise edition",
+			"error":    "'List user API keys' is not supported",
 		},
 	}
 
@@ -810,7 +810,7 @@ func (s *Service) DeleteUserAPIKey(username, key string) (map[string]interface{}
 		"command":  "delete_user_api_key",
 		"email":    user.Email,
 		"nickname": user.Nickname,
-		"error":    "'Delete user API key' is implemented in enterprise edition",
+		"error":    "'Delete user API key' is not supported",
 	}
 
 	return result, nil
@@ -827,7 +827,7 @@ func (s *Service) ListUserProviders(email string) ([]map[string]interface{}, err
 			"command":  "list_user_providers",
 			"email":    user.Email,
 			"nickname": user.Nickname,
-			"error":    "'list user providers' is implemented in enterprise edition",
+			"error":    "'list user providers' is not supported",
 		},
 	}
 
@@ -846,7 +846,7 @@ func (s *Service) ListUserProviderInstances(email, providerName string) ([]map[s
 			"email":         user.Email,
 			"nickname":      user.Nickname,
 			"provider_name": providerName,
-			"error":         "'list user provider instances' is implemented in enterprise edition",
+			"error":         "'list user provider instances' is not supported",
 		},
 	}
 
@@ -866,7 +866,7 @@ func (s *Service) ListUserProviderInstanceModels(email, providerName, instanceNa
 			"nickname":      user.Nickname,
 			"provider_name": providerName,
 			"instance_name": instanceName,
-			"error":         "'list user provider instance models' is implemented in enterprise edition",
+			"error":         "'list user provider instance models' is not supported",
 		},
 	}
 
@@ -884,7 +884,7 @@ func (s *Service) ListUserDefaultModels(email string) ([]map[string]interface{},
 			"command":  "list_user_default_models",
 			"email":    user.Email,
 			"nickname": user.Nickname,
-			"error":    "'list user default models' is implemented in enterprise edition",
+			"error":    "'list user default models' is not supported",
 		},
 	}
 
@@ -892,7 +892,7 @@ func (s *Service) ListUserDefaultModels(email string) ([]map[string]interface{},
 }
 
 // Role defaults are not tenant defaults. Never write a tenant model for a role.
-var errEnterpriseModels = errors.New("model administration requires the enterprise edition")
+var errEnterpriseModels = errors.New("model administration is not supported")
 
 func (s *Service) ShowRoleDefaultModels(roleName string) ([]map[string]interface{}, error) {
 	return nil, errEnterpriseModels
@@ -967,5 +967,5 @@ func (s *Service) EnableOrDisableModel(userID, providerName, instanceName, model
 }
 
 func (s *Service) ShowUsersPlanSummary() (map[string]any, error) {
-	return nil, errors.New("user plan summary requires the enterprise edition")
+	return nil, errors.New("user plan summary is not supported")
 }

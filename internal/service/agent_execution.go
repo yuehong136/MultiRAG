@@ -25,7 +25,7 @@ import (
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/ingestion/parser"
+	"multirag/internal/parser/parser"
 	"multirag/internal/tokenizer"
 
 	"go.uber.org/zap"
@@ -229,6 +229,18 @@ func releaseAgentExecution(ctx context.Context, client *redis.Client, runID, tok
 	return client.Eval(ctx, `if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) else return 0 end`, []string{agentRecordKey(runID) + ":lock"}, token).Err()
 }
 
+// WithAgentModels binds model lookup to the already authorized execution
+// tenant for both the full workflow and single-component debug.
+func (s *AgentService) WithAgentModels(ctx context.Context, tenantID string) context.Context {
+	ctx = component.WithBrowserModelResolver(ctx, func(callCtx context.Context, id string) (component.BrowserModel, error) {
+		return resolveAgentBrowserModel(callCtx, tenantID, id)
+	})
+	ctx = component.WithModelResolver(ctx, func(callCtx context.Context, id string) (model.ToolCallingChatModel, error) {
+		return s.modelResolver(callCtx, tenantID, id)
+	})
+	return ctx
+}
+
 // RunAgent authorizes SQL access before touching execution metadata or models.
 // The Redis lease serializes resume across processes; each invocation is bounded.
 func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, req *AgentRunRequest) (<-chan AgentRunEvent, common.ErrorCode, error) {
@@ -272,7 +284,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		}
 		input := map[string]any{}
 		for k, v := range req.Inputs {
-			if k == "state" || strings.HasPrefix(k, "__") || k == "user_id" || k == "webhook_payload" {
+			if k == "state" || strings.HasPrefix(k, "__") || k == "user_id" || k == "tenant_id" || k == "webhook_payload" {
 				return nil, common.CodeArgumentError, fmt.Errorf("Reserved input field.")
 			}
 			input[k] = v
@@ -305,14 +317,16 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	runCtx, cancel := context.WithTimeout(ctx, agentExecutionTimeout)
 	runCtx = tokenizer.WithRunUsage(runCtx)
 	runCtx = tokenizer.WithRunAttrs(runCtx, &tokenizer.RunAttrs{SessionID: record.SessionID, UserID: actorID})
-	tenantID := record.TenantID
-	runCtx = component.WithBrowserModelResolver(runCtx, func(callCtx context.Context, id string) (component.BrowserModel, error) {
-		return resolveAgentBrowserModel(callCtx, tenantID, id)
-	})
-	runCtx = component.WithModelResolver(runCtx, func(callCtx context.Context, id string) (model.ToolCallingChatModel, error) {
-		return s.modelResolver(callCtx, tenantID, id)
-	})
+	// Runs are tracked against the resource owner. An interactive team run
+	// uses the caller's model credentials. A pinned session retains its
+	// published resource tenant across turns and checkpoint resumes.
+	tenantID := actorID
+	if record.PinnedChat {
+		tenantID = record.TenantID
+	}
+	runCtx = s.WithAgentModels(runCtx, tenantID)
 	state := canvas.NewCanvasState(runID, canvasID)
+	state.SetSys("tenant_id", tenantID)
 	state.SetSys("user_id", actorID)
 	state.SetSys("query", record.Input["query"])
 	state.Path = graph.Path
@@ -422,6 +436,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		emit := func(event string, data map[string]any) {
 			if data == nil {
 				data = map[string]any{}
+			}
+			if record.PinnedChat && (event == "node_started" || event == "node_finished") {
+				delete(data, "inputs")
 			}
 			timer := time.NewTimer(time.Second)
 			defer timer.Stop()

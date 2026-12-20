@@ -653,7 +653,7 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         """Run one bounded clustering step for both retrieval and skill trees."""
         if len(embeddings) < 3:
             return int(bool(len(embeddings))), [0] * len(embeddings)
-        n_neighbors = int((len(embeddings) - 1) ** 0.8)
+        n_neighbors = min(int((len(embeddings) - 1) ** 0.8), 100)
         reduced_embeddings = umap.UMAP(
             n_neighbors=max(2, n_neighbors),
             n_components=min(12, len(embeddings) - 2),

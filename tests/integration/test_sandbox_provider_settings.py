@@ -296,6 +296,7 @@ def test_admin_plan_summary_requires_admin_and_reports_unsupported(sandbox_admin
         assert http.get(path, headers=denied).status_code in {401, 403}
     reply = http.get(path, headers=headers["admin"])
     assert reply.status_code == 501 and reply.json()["code"] == 501 and not reply.json().get("data")
+    assert reply.json()["message"] == "User plan summary is not supported"
 
 
 def test_admin_sandbox_identity_strict_types_defaults_and_no_denied_effects(

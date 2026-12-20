@@ -39,6 +39,7 @@
 package canvas
 
 import (
+	"context"
 	"os"
 	"strconv"
 	"strings"
@@ -125,4 +126,25 @@ func parseSecondsEnv(name string) (time.Duration, bool) {
 		return 0, false
 	}
 	return time.Duration(secs) * time.Second, true
+}
+
+type timeoutContextKey struct{}
+
+// WithComponentTimeoutOverride forces all component invokes under ctx to use
+// the provided timeout. This lets callers with stricter execution contracts
+// reuse canvas execution without mutating the global timeout policy.
+func WithComponentTimeoutOverride(ctx context.Context, d time.Duration) context.Context {
+	if d <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, timeoutContextKey{}, d)
+}
+
+func resolveTimeoutFromContext(ctx context.Context, componentClass string) time.Duration {
+	if ctx != nil {
+		if d, ok := ctx.Value(timeoutContextKey{}).(time.Duration); ok && d > 0 {
+			return d
+		}
+	}
+	return resolveTimeout(componentClass)
 }

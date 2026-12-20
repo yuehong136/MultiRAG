@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from agent.component.agent_with_tools import Agent
+from agent.component.agent_with_tools import Agent, AgentParam
 
 _ATTACHMENT_CONTENT = "attachment_count: 1\n\nattachment1 (image): chart.png\nparsed artifact"
 _ARTIFACT_MARKDOWN = "![chart.png](/artifact/chart.png)"
@@ -49,7 +49,8 @@ def _build_agent(*, cite: bool = False, has_references: bool = False) -> tuple[A
     outputs: dict[str, Any] = {}
     agent.chat_mdl = SimpleNamespace(is_tools=True, llm_name="tool-model")
     agent._id = "agent"
-    agent._param = SimpleNamespace(cite=cite)
+    agent._param = AgentParam()
+    agent._param.cite = cite
     agent._canvas = _Canvas(has_references=has_references)
     agent.tools = {"code": _CodeExecTool()}
     agent.check_if_canceled = lambda _context: False
@@ -135,3 +136,17 @@ async def test_streaming_agent_keeps_artifact_link_without_attachment_metadata(
     assert rendered == f"{expected_answer}\n\n{_ARTIFACT_MARKDOWN}"
     assert outputs["content"] == rendered
     assert _ATTACHMENT_CONTENT not in rendered
+
+
+def test_artifacts_deduplicate_by_url_across_tools_and_existing_answer() -> None:
+    agent, _ = _build_agent()
+    agent.tools["second"] = _CodeExecTool()
+    agent.tools["second"]._param.outputs["_ARTIFACTS"]["value"].extend(
+        [
+            {"name": "report", "url": "/artifact/report"},
+            {"url": "/artifact/missing"},
+            {"name": "external", "url": "//other.invalid/plot"},
+            {"name": "another", "url": "/artifact/other.png?run=1"},
+        ]
+    )
+    assert agent._collect_tool_artifact_markdown("[report](/artifact/report)") == _ARTIFACT_MARKDOWN + "\n\n![another](/artifact/other.png?run=1)"
