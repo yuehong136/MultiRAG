@@ -169,7 +169,7 @@ func TestAgent_ToolConfigurationPassesToRunner(t *testing.T) {
 	_, err := c.Invoke(context.Background(), map[string]any{
 		"user_prompt": "x",
 		"tools": []any{
-			"arxiv", "crawler", "deepl", "duckduckgo", "email", "github", "google", "google_scholar", "pubmed",
+			"akshare", "arxiv", "crawler", "deepl", "duckduckgo", "email", "github", "google", "google_scholar", "pubmed",
 			"qweather", "searxng", "tavily", "tushare", "wikipedia", "yahoo_finance", "execute_sql",
 		},
 		"tool_params": map[string]any{
@@ -187,8 +187,8 @@ func TestAgent_ToolConfigurationPassesToRunner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if len(captured.Tools) != 16 {
-		t.Fatalf("captured.Tools len = %d, want 16", len(captured.Tools))
+	if len(captured.Tools) != 17 {
+		t.Fatalf("captured.Tools len = %d, want 17", len(captured.Tools))
 	}
 	if captured.ToolParams == nil || captured.ToolParams["execute_sql"] == nil {
 		t.Fatalf("captured.ToolParams missing execute_sql: %#v", captured.ToolParams)
@@ -221,7 +221,7 @@ func (m *fakeToolCallingChatModel) WithTools(tools []*schema.ToolInfo) (model.To
 func TestAgent_CanCreateReactAgentWithSupportedTools(t *testing.T) {
 	p := AgentParam{
 		Tools: []string{
-			"arxiv", "crawler", "deepl", "duckduckgo", "email", "github", "google", "google_scholar", "pubmed",
+			"akshare", "arxiv", "crawler", "deepl", "duckduckgo", "email", "github", "google", "google_scholar", "pubmed",
 			"qweather", "searxng", "tavily", "tushare", "wikipedia", "yahoo_finance", "execute_sql",
 		},
 		ToolParams: map[string]map[string]any{
@@ -401,7 +401,7 @@ func TestAgent_ReActExhaustsSteps(t *testing.T) {
 }
 
 func TestAgent_UnavailableToolFailsBeforeModel(t *testing.T) {
-	for _, name := range []string{"akshare", "code_exec", "jin10", "retrieval", "search_my_dateset", "wencai"} {
+	for _, name := range []string{"code_exec", "jin10", "retrieval", "search_my_dateset", "wencai"} {
 		calls := 0
 		ctx := WithModelResolver(context.Background(), func(context.Context, string) (model.ToolCallingChatModel, error) {
 			calls++
