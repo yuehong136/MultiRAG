@@ -7,13 +7,13 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.apps.services.artwork_http import ArtworkRoute
-from api.db.db_models import ImageEditDraft, ImageLayoutDraft, get_async_db
+from api.db.db_models import ImageEditDraft, ImageLayoutDraft, ImageSeries, get_async_db
 from api.db.services import artwork_commands as commands
 from api.db.services import artwork_deletion as deletion
 from api.db.services import artwork_queries as queries
 from api.db.services import artwork_renders as renders
 from api.db.services import artwork_suggestions as suggestions
-from api.db.services import edit_decisions, edit_drafts, edit_plans, edit_worker, layout_background, layout_delivery, layout_drafts, layout_templates
+from api.db.services import edit_decisions, edit_drafts, edit_plans, edit_worker, layout_background, layout_delivery, layout_drafts, layout_templates, project_assets, series_drafts
 from api.db.services.artwork_store import Owner, enabled, version_body
 from api.db.services.image_generation_service import run_reserved
 from api.db.services.image_usage_service import ImageUsageDenied, image_edit_usage
@@ -22,6 +22,7 @@ from api.media.artwork_pixels import fonts
 from api.media.artwork_protocol import MAX_MANIFEST, Compose, Favorite, ImageId, Import, LayerPreview, Patch, Render, RequestId, Search
 from api.media.edit_protocol import ApproveEdits, DecideEdits, NewEdits, PlanEdits, SaveEdits
 from api.media.layout_protocol import Approve, Background, Decide, Derive, ExportPack, NewDraft, Review, SaveDraft
+from api.media.series_protocol import AddAsset, NewSeries, SaveSheet
 from api.media.template_protocol import ApplyTemplate, NewTemplate
 from api.utils.api_utils import async_current_user
 
@@ -61,6 +62,8 @@ async def capabilities(owner: Owner = Depends(_session)) -> dict[str, Any]:
             "compose": render,
             "layouts": enabled(owner.tenant_id, "layouts"),
             "templates": enabled(owner.tenant_id, "templates"),
+            "series": enabled(owner.tenant_id, "series"),
+            "project_assets": enabled(owner.tenant_id, "project_assets"),
             "background": enabled(owner.tenant_id, "background"),
             "edits": enabled(owner.tenant_id, "edits"),
             "text_suggestions": render and bool(faces),
@@ -184,6 +187,53 @@ async def apply_template(artwork_id: ImageId, template_id: ImageId, body: ApplyT
 @router.delete("/{artwork_id}/templates/{template_id}")
 async def remove_template(artwork_id: ImageId, template_id: ImageId, key: Key, owner: Actor, db: Database) -> dict[str, Any]:
     await layout_templates.remove(db, owner, artwork_id, template_id, key)
+    return _ok(True)
+
+
+@router.get("/{artwork_id}/project-assets")
+async def assets(artwork_id: ImageId, owner: Actor, db: Database) -> dict[str, Any]:
+    return _ok(await project_assets.list_assets(db, owner, artwork_id))
+
+
+@router.post("/{artwork_id}/project-assets", status_code=201)
+async def pin(artwork_id: ImageId, body: AddAsset, owner: Actor, db: Database) -> dict[str, Any]:
+    return _ok(await project_assets.pin(db, owner, artwork_id, body))
+
+
+@router.delete("/{artwork_id}/project-assets/{asset_id}")
+async def unpin(artwork_id: ImageId, asset_id: ImageId, key: Key, owner: Actor, db: Database) -> dict[str, Any]:
+    await project_assets.remove(db, owner, artwork_id, asset_id, key)
+    return _ok(True)
+
+
+async def _sheet(db: Database, owner: Actor, row: ImageSeries, response: Response) -> dict[str, Any]:
+    response.headers["ETag"] = series_drafts.etag(row)
+    return _ok(await series_drafts.describe(db, owner, row))
+
+
+@router.get("/{artwork_id}/series")
+async def series_list(artwork_id: ImageId, owner: Actor, db: Database) -> dict[str, Any]:
+    return _ok(await series_drafts.list_sheets(db, owner, artwork_id))
+
+
+@router.post("/{artwork_id}/series", status_code=201)
+async def new_sheet(artwork_id: ImageId, body: NewSeries, owner: Actor, db: Database, response: Response) -> dict[str, Any]:
+    return await _sheet(db, owner, await series_drafts.create(db, owner, artwork_id, body), response)
+
+
+@router.get("/{artwork_id}/series/{series_id}")
+async def read_sheet(artwork_id: ImageId, series_id: ImageId, owner: Actor, db: Database, response: Response) -> dict[str, Any]:
+    return await _sheet(db, owner, await series_drafts.get(db, owner, artwork_id, series_id), response)
+
+
+@router.patch("/{artwork_id}/series/{series_id}")
+async def save_sheet(artwork_id: ImageId, series_id: ImageId, body: SaveSheet, owner: Actor, db: Database, response: Response, etag: Match = None) -> dict[str, Any]:
+    return await _sheet(db, owner, await series_drafts.save(db, owner, artwork_id, series_id, body.sheet, etag), response)
+
+
+@router.delete("/{artwork_id}/series/{series_id}")
+async def remove_sheet(artwork_id: ImageId, series_id: ImageId, key: Key, owner: Actor, db: Database, etag: Match = None) -> dict[str, Any]:
+    await series_drafts.remove(db, owner, artwork_id, series_id, etag, key)
     return _ok(True)
 
 

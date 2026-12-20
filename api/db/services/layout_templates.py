@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import ImageLayoutDraft, ImageLayoutTemplate
+from api.db.db_models import ImageLayoutDraft, ImageLayoutTemplate, ImageSeries
 from api.db.services import layout_drafts as drafts
 from api.db.services.artwork_store import Owner, digest, missing, now, touch
 from api.db.services.image_request import ImageGenerationError
@@ -105,6 +105,8 @@ async def remove(db: AsyncSession, owner: Owner, work: str, key: str, request_id
         return
     artwork = await owner.work(db, work, lock=True)
     row = await drafts.template_row(db, owner, work, key)
+    if await db.scalar(select(ImageSeries.id).where(owner.scope(ImageSeries), ImageSeries.template_id == key).limit(1)):
+        raise ImageGenerationError("series_in_use", 409)
     # Filled drafts own their frozen rules and do not require the template to remain listed.
     await db.delete(row)
     touch(artwork)
