@@ -18,7 +18,6 @@ from typing import Any
 from common.doc_store.doc_store_base import MatchDenseExpr, OrderByExpr
 
 Row = dict[str, Any]
-_ACTIVE: ContextVar[CompilationStore] = ContextVar("compilation_store")
 
 
 def current_store() -> CompilationStore:
@@ -131,3 +130,6 @@ class CompilationStore:
 
     def get_fields(self, rows: list[Row], fields: list[str]) -> dict[str, Row]:
         return {r["id"]: {k: deepcopy(r[k]) for k in fields if k in r} for r in rows}
+
+
+_ACTIVE: ContextVar[CompilationStore] = ContextVar("compilation_store")
