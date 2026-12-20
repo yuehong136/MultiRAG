@@ -1,15 +1,18 @@
 """The user CLI lists ingestion jobs only for its own accessible documents."""
 
+from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
 
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Document, Task
+from api.db.db_models import Document, Knowledgebase, Task, get_async_db
 from api.db.services.task_service import TaskService, has_canceled
 from common.constants import TaskStatus
-from core.utils.task_runtime import TASK_CANCEL_MARKER, runtime_redis
+from core.utils.task_runtime import TASK_CANCEL_MARKER, checkpoint_key, runtime_redis
+from tests.integration.test_sandbox_provider_settings import sandbox_admin_runtime as sandbox_admin_runtime
 from tests.support.dataset_management_http import management_api as management_api
 from tests.support.dataset_management_http import request_api, sql_state
 from tests.support.resource_journal import ResourceJournal
@@ -81,7 +84,7 @@ def test_remove_ingestion_tasks_is_owned_state_checked_and_atomic(management_api
                 assert reply.status_code == 422 or reply.json()["code"] != 0
             for other in [tasks[2], tasks[4], tasks[5], tasks[6], uuid4().hex]:
                 reply = request_api(env, "DELETE", path, credential=credential, payload={"tasks": [tasks[0], other]})
-                assert reply.json()["code"] != 0
+                assert reply.json()["code"] == (409 if other in (tasks[2], tasks[6]) else 404)
             for user in [1, 2]:
                 reply = request_api(env, "DELETE", path, credential=env[kind][user], payload={"tasks": tasks[:1]})
                 assert reply.json()["code"] != 0
@@ -130,7 +133,7 @@ def test_stop_selected_tasks_preserves_siblings_and_rejects_mixed_ownership(mana
         # remove somebody else's flag on rollback.
         assert redis.set(keys[1], "competing", nx=True, ex=60)
         conflict = request_api(env, "PUT", path, credential=env["jwt"][0], payload={"tasks": tasks[:2]})
-        assert conflict.json()["code"] != 0 and not redis.exists(keys[0])
+        assert conflict.json()["code"] == 409 and not redis.exists(keys[0])
         assert redis.get(keys[1]) in ("competing", b"competing")
         redis.delete(keys[1])
         assert before == sql_state(env)
@@ -156,5 +159,61 @@ def test_stop_selected_tasks_preserves_siblings_and_rejects_mixed_ownership(mana
         redis.delete(*keys)
         with env["engine"].begin() as db:
             db.execute(sa.delete(Task).where(Task.id.in_(tasks)))
+        assert not redis.exists(*keys)
+        journal.event("cleanup-readback", remaining=0)
+
+
+def test_admin_ingestion_actions_and_terminal_fences(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, sa.Engine]) -> None:
+    http, headers, sessions, engine = sandbox_admin_runtime
+    async_engine = create_async_engine(engine.url, poolclass=sa.pool.NullPool)
+    factory = async_sessionmaker(async_engine, expire_on_commit=False)
+
+    async def session() -> AsyncIterator[AsyncSession]:
+        async with factory() as db:
+            yield db
+
+    http.app.dependency_overrides[get_async_db] = session
+    path = "/api/v1/admin/ingestion/tasks"
+    owner, kb, doc, task, other = "owned-sandbox-user", *(uuid4().hex for _ in range(4))
+    redis = runtime_redis()
+    checkpoint = checkpoint_key(task)
+    keys = [checkpoint, f"{task}-cancel", f"{other}-cancel"]
+    journal = ResourceJournal("admin-ingestion")
+    journal.event("reserve-sql", database=engine.url.database, tasks=[task, other], redis_keys=keys)
+    assert not redis.exists(*keys)
+    try:
+        with sessions() as db:
+            db.add(Knowledgebase(id=kb, name="ingestion", tenant_id=owner, created_by=owner, embd_id="embedding"))
+            db.add(Document(id=doc, name="source.txt", type="txt", parser_id="naive", kb_id=kb, created_by=owner, run=TaskStatus.RUNNING.value))
+            db.add(Task(id=task, doc_id=doc, task_type="dataflow", progress=0.4))
+            db.add(Task(id=other, doc_id=doc, task_type="", progress=1, chunk_ids="in-use"))
+            db.commit()
+        assert redis.set(checkpoint, '{"path":["File","Parser"],"outputs":["secret"]}', ex=300, nx=True)
+        payload = {"tasks": [task]}
+        for denied in ({}, headers["user"]):
+            for verb in ("GET", "PUT", "DELETE"):
+                assert http.request(verb, path, headers=denied, **({"json": payload} if verb != "GET" else {})).status_code in (401, 403)
+        admin = headers["admin"]
+        assert http.request("GET", path, headers=admin, json={"email": "user@sandbox.invalid"}).status_code == 501
+        listing = http.get(path, headers=admin)
+        assert "secret" not in listing.text
+        row = next(r for r in listing.json()["data"] if r["id"] == task)
+        assert row == {"id": task, "user_id": owner, "user": "user@sandbox.invalid", "document_id": doc, "status": "RUNNING", "step": 2}
+        assert http.request("DELETE", path, headers=admin, json=payload).status_code == 409
+        assert http.put(path, headers=admin, json={"tasks": [task, uuid4().hex]}).status_code == 404
+        assert http.put(path, headers=admin, json={"tasks": [task, other]}).status_code == 409
+        assert redis.exists(*keys) == 1
+        for _ in range(2):
+            assert http.put(path, headers=admin, json=payload).json()["data"] == [{"task_id": task, "status": "STOPPED"}]
+        assert not redis.exists(checkpoint) and redis.exists(keys[1])
+        with sessions() as reader:
+            assert reader.get(Task, task).progress == -1 and reader.get(Document, doc).run == TaskStatus.CANCEL.value
+        assert http.request("DELETE", path, headers=admin, json=payload).json()["data"] == [{"task_id": task, "remove": "success"}]
+        assert http.request("DELETE", path, headers=admin, json=payload).status_code == 404
+        with sessions() as reader:
+            assert reader.get(Task, task) is None and reader.get(Task, other).chunk_ids == "in-use"
+    finally:
+        http.app.dependency_overrides.pop(get_async_db)
+        redis.delete(*keys)
         assert not redis.exists(*keys)
         journal.event("cleanup-readback", remaining=0)

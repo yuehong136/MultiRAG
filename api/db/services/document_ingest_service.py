@@ -403,7 +403,7 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
             if frozenset(task.id for task in old_tasks) != selection.task_ids or doc.update_time != selection.revision:
                 if mutation_prepare:
                     raise DocumentUpdateError("Document work changed; retry.", status=409, code="DOCUMENT_UPDATE_CONFLICT")
-                raise IngestError("Document work changed; retry.")
+                raise IngestConflict("Document work changed; retry.", RetCode.CONFLICT)
             if mutation_prepare:
                 # Invalid mixed requests cannot mutate even an older journal.
                 mutation_prepare(db, doc, kb)
@@ -624,7 +624,7 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                     or _rows(Task, current_tasks) != applied_tasks
                     or any(REDIS_CONN.REDIS.get(task.id + "-cancel") for task in current_tasks if (task.progress or 0) < 1)
                 ):
-                    raise IngestError("Document work changed before enqueue; retry.")
+                    raise IngestConflict("Document work changed before enqueue; retry.", RetCode.CONFLICT)
                 for task in owned_tasks:
                     if task.get("progress", 0) >= 1:
                         continue

@@ -1,20 +1,44 @@
 """Manage document ingestion jobs using current dataset access and document ownership."""
 
 import asyncio
+import json
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, delete, or_, select
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import Document, Knowledgebase, Task
+from api.db.db_models import Document, Knowledgebase, Task, User
 from api.db.services.document_status_service import finish_status_write
 from api.db.services.knowledgebase_service import KnowledgebaseService
-from common.constants import TaskStatus
-from core.utils.task_runtime import TASK_CANCEL_MARKER, TASK_RUNTIME_TTL, discard_checkpoints, runtime_redis
+from common.constants import RetCode, TaskStatus
+from core.utils.task_runtime import TASK_CANCEL_MARKER, TASK_RUNTIME_TTL, checkpoint_key, discard_checkpoints, runtime_redis
 
 
-def _owned_jobs(user_id: str) -> tuple[ColumnElement[bool], ...]:
+class RemoveIngestionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    tasks: list[str] = Field(min_length=1, max_length=100)
+
+    @field_validator("tasks")
+    @classmethod
+    def validate_task_ids(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)) or any(not item or len(item) > 32 or "\x00" in item or any(c.isspace() for c in item) for item in value):
+            raise ValueError("Invalid ingestion task IDs")
+        return value
+
+
+class TaskSelectionError(ValueError):
+    def __init__(self, code: RetCode) -> None:
+        self.code = code
+        super().__init__("Ingestion task unavailable." if code == RetCode.NOT_FOUND else "Ingestion task state changed or does not allow this operation.")
+
+
+def _owned_jobs(user_id: str | User) -> tuple[ColumnElement[bool], ...]:
+    if isinstance(user_id, User):
+        if not (user_id.is_superuser and user_id.is_active and user_id.status == "1"):
+            raise PermissionError("Administrator access required")
+        return (Knowledgebase.status == "1", Document.status == "1", Task.task_type.in_(("", "dataflow", "dataflow_rerun")))
     return (
         Document.created_by == user_id,
         Document.status == "1",
@@ -23,8 +47,8 @@ def _owned_jobs(user_id: str) -> tuple[ColumnElement[bool], ...]:
     )
 
 
-async def list_ingestion_tasks(db: AsyncSession, user_id: str, dataset_id: str | None) -> tuple[bool, list[dict[str, Any]] | str]:
-    if dataset_id is not None and not await KnowledgebaseService.accessible_async(db, dataset_id, user_id):
+async def list_ingestion_tasks(db: AsyncSession, user_id: str | User, dataset_id: str | None) -> tuple[bool, list[dict[str, Any]] | str]:
+    if isinstance(user_id, str) and dataset_id is not None and not await KnowledgebaseService.accessible_async(db, dataset_id, user_id):
         return False, "No authorization to access the dataset."
 
     # Python's page jobs have no separate submitter. Only show the caller's own
@@ -36,10 +60,13 @@ async def list_ingestion_tasks(db: AsyncSession, user_id: str, dataset_id: str |
         .where(*_owned_jobs(user_id))
         .order_by(Task.create_time.desc(), Task.id.desc())
     )
+    admin = isinstance(user_id, User)
+    if admin:
+        query = query.add_columns(Document.created_by, User.email).outerjoin(User, User.id == Document.created_by)
     if dataset_id is not None:
         query = query.where(Document.kb_id == dataset_id)
 
-    tasks = []
+    tasks: list[dict[str, Any]] = []
     for row in await db.execute(query):
         if row.progress >= 1:
             status = "COMPLETED"
@@ -51,6 +78,15 @@ async def list_ingestion_tasks(db: AsyncSession, user_id: str, dataset_id: str |
             status = "RUNNING"
         else:
             status = "CREATED"
+        if admin:
+            tasks.append({"id": row.id, "user_id": row.created_by, "user": row.email or "", "document_id": row.doc_id, "status": status})
+            if row.task_type in {"dataflow", "dataflow_rerun"} and status == "RUNNING":
+                raw = await asyncio.to_thread(runtime_redis().get, checkpoint_key(row.id))
+                if raw:
+                    checkpoint = json.loads(raw)
+                    if isinstance(checkpoint.get("path"), list):
+                        tasks[-1]["step"] = len(checkpoint["path"])
+            continue
         tasks.append(
             {
                 "id": row.id,
@@ -67,29 +103,43 @@ async def list_ingestion_tasks(db: AsyncSession, user_id: str, dataset_id: str |
     return True, tasks
 
 
-async def remove_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[str]) -> tuple[bool, list[dict[str, str]] | str]:
+async def _lock_selection(db: AsyncSession, user_id: str | User, task_ids: list[str]) -> tuple[dict[str, Document], list[Task]]:
+    # Use document -> task lock order for both actions and recheck the owner
+    # before disclosing a status conflict. Unknown and foreign IDs look alike.
+    owned = (
+        select(Document)
+        .join(Task, Task.doc_id == Document.id)
+        .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
+        .where(*_owned_jobs(user_id), Task.id.in_(task_ids))
+        .order_by(Document.id)
+        .with_for_update(of=Document)
+        .execution_options(populate_existing=True)
+    )
+    docs = {doc.id: doc for doc in await db.scalars(owned)}
+    jobs = (
+        select(Task)
+        .where(Task.id.in_(task_ids), Task.doc_id.in_(docs), Task.task_type.in_(("", "dataflow", "dataflow_rerun")))
+        .order_by(Task.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    tasks = list(await db.scalars(jobs))
+    if not task_ids or len(tasks) != len(task_ids):
+        raise TaskSelectionError(RetCode.NOT_FOUND)
+    return docs, tasks
+
+
+async def remove_ingestion_tasks(db: AsyncSession, user_id: str | User, task_ids: list[str]) -> list[dict[str, str]]:
     """Remove an entire selection or roll it back, preserving documents and index state."""
     # Python page jobs also carry the chunk IDs needed to clean up and reuse
     # parser output on a rerun. A task record with live references must stay.
-    eligible = (
-        select(Task.id)
-        .join(Document, Document.id == Task.doc_id)
-        .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
-        .where(
-            *_owned_jobs(user_id),
-            Task.id.in_(task_ids),
-            Document.run.in_((TaskStatus.UNSTART, TaskStatus.DONE, TaskStatus.CANCEL, TaskStatus.FAIL)),
-            or_(Task.progress <= 0, Task.progress >= 1, Document.run == TaskStatus.CANCEL),
-            or_(Task.chunk_ids.is_(None), Task.chunk_ids == ""),
-        )
-        .order_by(Task.id)
-        .with_for_update()
-    )
     try:
-        selected = list(await db.scalars(eligible))
-        if not task_ids or len(selected) != len(task_ids):
-            await db.rollback()
-            return False, "One or more ingestion tasks cannot be removed."
+        docs, jobs = await _lock_selection(db, user_id, task_ids)
+        for task in jobs:
+            run = docs[task.doc_id].run
+            if task.chunk_ids or run not in (TaskStatus.UNSTART, TaskStatus.DONE, TaskStatus.CANCEL, TaskStatus.FAIL) or (0 < task.progress < 1 and run != TaskStatus.CANCEL):
+                raise TaskSelectionError(RetCode.CONFLICT)
+        selected = [task.id for task in jobs]
         removed = await db.scalars(delete(Task).where(Task.id.in_(selected)).returning(Task.id))
         if set(removed) != set(task_ids):
             raise RuntimeError("Ingestion task removal was not confirmed")
@@ -98,7 +148,7 @@ async def remove_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[
         await db.rollback()
         raise
     await asyncio.to_thread(discard_checkpoints, task_ids)
-    return True, [{"task_id": identifier, "remove": "success"} for identifier in task_ids]
+    return [{"task_id": identifier, "remove": "success"} for identifier in task_ids]
 
 
 # A worker may act immediately on a flag. Check the entire selection before
@@ -121,30 +171,18 @@ return 1
 """
 
 
-async def stop_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[str]) -> tuple[bool, list[dict[str, str]] | str]:
+async def stop_ingestion_tasks(db: AsyncSession, user_id: str | User, task_ids: list[str]) -> list[dict[str, str]]:
     """Cancel selected page jobs without clearing chunks or stopping sibling jobs."""
     return await finish_status_write(_stop_ingestion_tasks(db, user_id, task_ids))
 
 
-async def _stop_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[str]) -> tuple[bool, list[dict[str, str]] | str]:
+async def _stop_ingestion_tasks(db: AsyncSession, user_id: str | User, task_ids: list[str]) -> list[dict[str, str]]:
     token = uuid4().hex
     pending: list[str] = []
-    unavailable = "One or more ingestion tasks cannot be stopped."
     try:
-        # Match the document -> task lock order of document ingest and cancellation.
-        owned = (
-            select(Document)
-            .join(Task, Task.doc_id == Document.id)
-            .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
-            .where(*_owned_jobs(user_id), Task.id.in_(task_ids))
-            .order_by(Document.id)
-            .with_for_update(of=Document)
-        )
-        docs = {doc.id: doc for doc in await db.scalars(owned)}
-        tasks = list(await db.scalars(select(Task).where(Task.id.in_(task_ids), Task.doc_id.in_(docs), Task.task_type.in_(("", "dataflow", "dataflow_rerun"))).order_by(Task.id).with_for_update()))
-        if not task_ids or len(tasks) != len(task_ids) or any(task.progress >= 1 or (task.progress < 0 and TASK_CANCEL_MARKER not in (task.progress_msg or "")) for task in tasks):
-            await db.rollback()
-            return False, unavailable
+        docs, tasks = await _lock_selection(db, user_id, task_ids)
+        if any(task.progress >= 1 or (task.progress < 0 and TASK_CANCEL_MARKER not in (task.progress_msg or "")) for task in tasks):
+            raise TaskSelectionError(RetCode.CONFLICT)
 
         message = f"\n{TASK_CANCEL_MARKER} Task stopped by user."
         active_ids: list[str] = []
@@ -170,8 +208,7 @@ async def _stop_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[s
             pending = [f"{identifier}-cancel" for identifier in active_ids]
             if not await asyncio.to_thread(runtime_redis().eval, _STOP_TASKS, len(pending), *pending, token, TASK_RUNTIME_TTL):
                 pending = []
-                await db.rollback()
-                return False, unavailable
+                raise TaskSelectionError(RetCode.CONFLICT)
         await db.commit()
     except BaseException:
         try:
@@ -181,4 +218,4 @@ async def _stop_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[s
                 await asyncio.to_thread(runtime_redis().eval, _UNDO_STOP, len(pending), *pending, token)
         raise
     await asyncio.to_thread(discard_checkpoints, task_ids)
-    return True, [{"id": identifier, "status": "STOPPED"} for identifier in task_ids]
+    return [{"id": identifier, "status": "STOPPED"} for identifier in task_ids]

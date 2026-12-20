@@ -211,7 +211,11 @@ class TaskService(CommonService):
         locked_task = db.scalar(select(cls.model).where(cls.model.id == task["id"]).with_for_update().execution_options(populate_existing=True))
         if locked_task is None:
             return None
-        if locked_task.task_type in ("dataflow", "dataflow_rerun") and prog >= 0:
+        if locked_task.task_type in ("", "dataflow", "dataflow_rerun") and locked_task.progress >= 1:
+            # Completion may have committed after collect() checked the message.
+            db.commit()
+            return None
+        if locked_task.task_type in ("", "dataflow", "dataflow_rerun") and prog >= 0:
             prog = max(prog, locked_task.progress or 0)
         progress_msg = trim_header_by_lines((locked_task.progress_msg or "") + msg, TASK_MAX_LOG_LENGTH)
         stmt = update(cls.model).where(cls.model.id == task["id"], ~func.coalesce(cls.model.progress_msg, "").contains(TASK_CANCEL_MARKER)).values(progress_msg=progress_msg, progress=prog)
@@ -368,6 +372,9 @@ class TaskService(CommonService):
                 logging.warning("Update_progress error: task not found")
                 return
 
+            if task.task_type in ("", "dataflow", "dataflow_rerun") and task.progress >= 1 and info.get("progress") == -1:
+                # A late failure must not undo the winning worker's completion.
+                return
             filters = [cls.model.id == id, ~func.coalesce(cls.model.progress_msg, "").contains(TASK_CANCEL_MARKER)]
 
             if info.get("progress_msg"):

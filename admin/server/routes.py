@@ -3,17 +3,19 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from auth import AdminAuth, admin_manager, login_admin, logout_admin
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi import Path as PathParam
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from responses import APIResponse, error_response, success_response
 from roles import RoleMgr
 from services import ConfigMgr, EnvironmentsMgr, SandboxMgr, ServiceMgr, SettingsMgr, UserMgr, UserServiceMgr
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from api.apps.services import ingestion_task_service
 from api.common.exceptions import AdminException
-from api.db.db_models import User, get_db
+from api.db.db_models import User, get_async_db, get_db
 from api.db.services.system_settings_service import SystemSettingsService
 from api.model_catalog import router as catalog_router
 from api.system_settings import VariableSet, read_variable_update, reject_legacy_selector
@@ -869,3 +871,37 @@ def approve_registration_request(request_id: str, user: User = Depends(admin_man
 @admin_router.post("/auth/registration-requests/{request_id}/reject", response_model=APIResponse[dict], summary="拒绝注册申请", description="拒绝后此人仍可关联已有账号")
 def reject_registration_request(request_id: str, user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
     return _review(db, "reject", request_id, user.id)
+
+
+@admin_router.get("/ingestion/tasks")
+async def list_ingestion_tasks(request: Request, response: Response, user: User = Depends(admin_manager), db: AsyncSession = Depends(get_async_db)) -> APIResponse:
+    # The enterprise CLI can send a condition in the body of a GET. Never
+    # silently widen a filtered request to all tenants.
+    if request.query_params or (await request.body()).strip() not in (b"", b"{}"):
+        response.status_code = 501
+        return error_response("Filtered admin ingestion queries are not supported", code=501)
+    _, tasks = await ingestion_task_service.list_ingestion_tasks(db, user, None)
+    return success_response(data=tasks)
+
+
+@admin_router.put("/ingestion/tasks")
+async def stop_ingestion_tasks(
+    request: ingestion_task_service.RemoveIngestionsRequest, response: Response, user: User = Depends(admin_manager), db: AsyncSession = Depends(get_async_db)
+) -> APIResponse:
+    try:
+        stopped = await ingestion_task_service.stop_ingestion_tasks(db, user, request.tasks)
+    except ingestion_task_service.TaskSelectionError as exc:
+        response.status_code = int(exc.code)
+        return error_response(str(exc), code=exc.code)
+    return success_response(data=[{"task_id": job["id"], "status": job["status"]} for job in stopped])
+
+
+@admin_router.delete("/ingestion/tasks")
+async def remove_ingestion_tasks(
+    request: ingestion_task_service.RemoveIngestionsRequest, response: Response, user: User = Depends(admin_manager), db: AsyncSession = Depends(get_async_db)
+) -> APIResponse:
+    try:
+        return success_response(data=await ingestion_task_service.remove_ingestion_tasks(db, user, request.tasks))
+    except ingestion_task_service.TaskSelectionError as exc:
+        response.status_code = int(exc.code)
+        return error_response(str(exc), code=exc.code)

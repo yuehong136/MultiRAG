@@ -161,6 +161,17 @@ def test_failure_projection_is_atomic_and_respects_cancel(bootstrapped_engine: s
                 assert row.progress == db.get(Task, task).progress == (-1 if commit else 0.1)
                 if commit:
                     assert row.progress_msg == "start\nembedding unavailable"
+        with Session(bootstrapped_engine) as db:
+            db.execute(sa.update(Task).where(Task.id == task).values(progress=1, progress_msg="published"))
+            db.execute(sa.update(Document).where(Document.id == doc).values(run=TaskStatus.RUNNING.value, progress=0.9))
+            db.commit()
+            assert TaskService.get_task(db, task) is None
+            TaskService.update_progress(db, task, {"progress": -1, "progress_msg": "stale worker"})
+            db.commit()
+        with Session(bootstrapped_engine) as reader:
+            assert reader.get(Task, task).progress == 1
+            assert reader.get(Task, task).progress_msg == "published"
+            assert reader.get(Document, doc).run == TaskStatus.RUNNING.value
         for state in (TaskStatus.CANCEL, TaskStatus.RUNNING):
             with Session(bootstrapped_engine) as db:
                 db.execute(sa.update(Task).where(Task.id == task).values(retry_count=3, progress=0))

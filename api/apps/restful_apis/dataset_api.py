@@ -149,18 +149,6 @@ class ListIngestionsRequest(BaseModel):
     dataset_id: str | None = Field(default=None, min_length=1)
 
 
-class RemoveIngestionsRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    tasks: list[str] = Field(min_length=1, max_length=100)
-
-    @field_validator("tasks")
-    @classmethod
-    def validate_task_ids(cls, value: list[str]) -> list[str]:
-        if len(value) != len(set(value)) or any(not item or len(item) > 32 or "\x00" in item or any(c.isspace() for c in item) for item in value):
-            raise ValueError("Invalid ingestion task IDs")
-        return value
-
-
 class RenameTagRequest(BaseModel):
     from_tag: str
     to_tag: str
@@ -341,30 +329,32 @@ async def list_ingestion_tasks(
 
 @router.put("/datasets/ingestion/tasks", summary="停止当前用户的文档摄取任务")
 async def stop_ingestion_tasks(
-    request: RemoveIngestionsRequest,
+    request: ingestion_task_service.RemoveIngestionsRequest,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
     try:
-        success, result = await ingestion_task_service.stop_ingestion_tasks(db, tenant_id, request.tasks)
-        return _respond(success, result)
+        return get_result(data=await ingestion_task_service.stop_ingestion_tasks(db, tenant_id, request.tasks))
+    except ingestion_task_service.TaskSelectionError as error:
+        return get_error_data_result(retmsg=str(error), retcode=error.code)
     except Exception:
         logger.exception("Failed to stop ingestion tasks")
-        return get_error_data_result(retmsg="Failed to stop ingestion tasks")
+        return get_error_data_result(retmsg="Failed to stop ingestion tasks", retcode=RetCode.SERVER_ERROR)
 
 
 @router.delete("/datasets/ingestion/tasks", summary="移除当前用户的非运行中文档摄取任务")
 async def remove_ingestion_tasks(
-    request: RemoveIngestionsRequest,
+    request: ingestion_task_service.RemoveIngestionsRequest,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
     try:
-        success, result = await ingestion_task_service.remove_ingestion_tasks(db, tenant_id, request.tasks)
-        return _respond(success, result)
+        return get_result(data=await ingestion_task_service.remove_ingestion_tasks(db, tenant_id, request.tasks))
+    except ingestion_task_service.TaskSelectionError as error:
+        return get_error_data_result(retmsg=str(error), retcode=error.code)
     except Exception:
         logger.exception("Failed to remove ingestion tasks")
-        return get_error_data_result(retmsg="Failed to remove ingestion tasks")
+        return get_error_data_result(retmsg="Failed to remove ingestion tasks", retcode=RetCode.SERVER_ERROR)
 
 
 @router.get("/datasets/tags/aggregation", summary="跨数据集聚合标签")
