@@ -35,7 +35,7 @@ from sqlalchemy.orm.exc import NoResultFound
 from api.db.db_models import Memory, Task, db_connection
 from api.db.joint_services.memory_message_service import handle_save_to_memory_task, memory_for_task
 from api.db.joint_services.memory_write_runtime import MemoryTaskPending, handle_coordinated_task, supports_coordinated_writes
-from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name, get_tenant_default_model_by_type, rebind_model_config
+from api.db.joint_services.tenant_model_service import get_model_config_by_id, get_model_config_by_type_and_name, get_tenant_default_model_by_type, rebind_model_config
 from api.db.memory_writer_models import MemoryWriterAdmission
 from api.db.services.doc_metadata_service import DocMetadataService
 from api.db.services.document_service import DocumentService
@@ -1305,6 +1305,17 @@ async def embedding(docs: list[dict[str, Any]], mdl: Any, parser_config: dict[st
     return tk_count
 
 
+def _worker_embedding_config(db: Session, tenant_id: str, registered_id: str | None, reference: str | None, *, allow_default: bool = True) -> dict[str, Any]:
+    """A registered binding is authoritative. Missing or disabled IDs must never redirect work."""
+    if registered_id:
+        return get_model_config_by_id(db, registered_id, tenant_id=tenant_id, model_type=LLMType.EMBEDDING.value)
+    if reference:
+        return get_model_config_by_type_and_name(db, tenant_id, LLMType.EMBEDDING.value, reference)
+    if not allow_default:
+        raise ValueError("Missing embedding model for analysis")
+    return get_tenant_default_model_by_type(db, tenant_id, LLMType.EMBEDDING.value)
+
+
 @runtime_checkable
 class _PipelineEncoder(Protocol):
     max_length: int
@@ -1390,11 +1401,9 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
             set_progress(db, task_id, prog=0.82, msg="\n-------------------------------------\nStart to embedding...")
             if encoder is None:
                 kb = KnowledgebaseService.get_by_id(db, task_dataset_id)
-                embedding_id = kb.tenant_embd_id or kb.embd_id
-                if embedding_id:
-                    model_config = get_model_config_by_type_and_name(db, task["tenant_id"], LLMType.EMBEDDING.value, embedding_id)
-                else:
-                    model_config = get_tenant_default_model_by_type(db, task["tenant_id"], LLMType.EMBEDDING.value)
+                if not kb or kb.tenant_id != task["tenant_id"]:
+                    raise LookupError("Dataset not available for this task")
+                model_config = _worker_embedding_config(db, task["tenant_id"], kb.tenant_embd_id, kb.embd_id)
                 embedding_model: _PipelineEncoder = LLMBundle(db, task["tenant_id"], model_config)
             else:
                 embedding_model = encoder
@@ -3098,7 +3107,7 @@ async def _run_document_raptor(db: Session, task: dict[str, Any], index: str, sc
 
     async with kg_limiter:
         chat = await bundle("chat", config.get("llm_id") or task.get("kb_llm_id"))
-        embedding = await bundle("embedding", embedding_id or task.get("embd_id"))
+        embedding = await bundle("embedding", embedding_id or task.get("tenant_embd_id") or task.get("embd_id"))
         chunks, _, previous = await run_raptor_for_kb(task, config, chat, embedding, dim, doc_ids=docs, db=db, automatic=True, schema=schema)
     if previous:
         await _write_raptor_summaries(db.get_bind(), task["id"], tenant, task["kb_id"], collection, _prepare_raptor_chunks(chunks, schema), previous, document_id=doc)
@@ -3144,12 +3153,11 @@ async def do_handle_task(db: Session, task: Any) -> None:
     if task_type == "analyze_v2":
         task_id = task["id"]
         task_tenant_id = task["tenant_id"]
-        task_embedding_id = task.get("tenant_embd_id") or task["embd_id"]
         task_language = task["language"]
         task_data = json.loads(task.get("chunk_ids", "{}"))
         config = task_data.get("config", {}) or {}
         task_parser_config = task.get("parser_config") or config.get("parser_config") or {}
-        task_llm_id = task_parser_config.get("llm_id") or config.get("llm_id") or task.get("llm_id")
+        task_llm_id = task_parser_config.get("llm_id") or config.get("llm_id") or task.get("tenant_llm_id") or task.get("llm_id")
         if not task_llm_id:
             raise ValueError(f"analyze_v2 task {task_id} missing llm_id configuration")
 
@@ -3162,7 +3170,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
             # 绑定 LLM 模型
             chat_model_config = get_model_config_by_type_and_name(db, task_tenant_id, LLMType.CHAT.value, task_llm_id)
             chat_model = LLMBundle(db, task_tenant_id, chat_model_config, lang=task_language)
-            embd_model_config = get_model_config_by_type_and_name(db, task_tenant_id, LLMType.EMBEDDING.value, task_embedding_id)
+            embd_model_config = _worker_embedding_config(db, task_tenant_id, task.get("tenant_embd_id"), task.get("embd_id"), allow_default=False)
             embedding_model = LLMBundle(db, task_tenant_id, embd_model_config, lang=task_language)
 
             # 获取向量维度
@@ -3184,7 +3192,6 @@ async def do_handle_task(db: Session, task: Any) -> None:
     task_from_page = task["from_page"]
     task_to_page = task["to_page"]
     task_tenant_id = task["tenant_id"]
-    task_embedding_id = task.get("tenant_embd_id") or task["embd_id"]
     task_language = task["language"]
     tenant_chat = task.get("tenant_llm_id") or task["llm_id"]
     doc_task_llm_id = (task.get("parser_config") or {}).get("llm_id") or tenant_chat
@@ -3231,10 +3238,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
 
     try:
         # bind embedding model
-        if task_embedding_id:
-            embd_model_config = get_model_config_by_type_and_name(db, task_tenant_id, LLMType.EMBEDDING.value, task_embedding_id)
-        else:
-            embd_model_config = get_tenant_default_model_by_type(db, task_tenant_id, LLMType.EMBEDDING.value)
+        embd_model_config = _worker_embedding_config(db, task_tenant_id, task.get("tenant_embd_id"), task.get("embd_id"))
         embedding_model = LLMBundle(db, task_tenant_id, embd_model_config, lang=task_language)
         vts, _ = embedding_model.encode(["ok"])
         vector_size = len(vts[0])
@@ -3270,8 +3274,8 @@ async def do_handle_task(db: Session, task: Any) -> None:
         # concurrent encode()/chat() calls would race on _release_db_before_long_io().
         raptor_chat_config = get_model_config_by_type_and_name(db, task_tenant_id, LLMType.CHAT.value, kb_task_llm_id)
         chat_model = LLMBundle(None, task_tenant_id, raptor_chat_config, lang=task_language)
-        raptor_embd_config = get_model_config_by_type_and_name(db, task_tenant_id, LLMType.EMBEDDING.value, task_embedding_id)
-        raptor_embedding_model = LLMBundle(None, task_tenant_id, raptor_embd_config, lang=task_language)
+        # Reopen the exact registration probed above, even if a default changed meanwhile.
+        raptor_embedding_model = LLMBundle(None, task_tenant_id, rebind_model_config(db, embedding_model, LLMType.EMBEDDING.value), lang=task_language)
         raptor_schema = await get_schema(search.index_name_one(task_tenant_id, kb_name))
         async with kg_limiter:
             chunks, token_count, raptor_previous = await run_raptor_for_kb(
