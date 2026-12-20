@@ -561,3 +561,19 @@ func (dao *KnowledgebaseDAO) ReadableIDByName(ctx context.Context, name, userID 
 	}
 	return ids[0], nil
 }
+
+// CheckReadableIDs checks the entire saved or supplied selection before a stream starts.
+func (dao *KnowledgebaseDAO) CheckReadableIDs(ctx context.Context, ids []string, actor string) error {
+	unique := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		unique[id] = struct{}{}
+	}
+	var count int64
+	if err := readableKnowledgebases(ctx, actor).Where("id IN ?", ids).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 || count != int64(len(unique)) {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}

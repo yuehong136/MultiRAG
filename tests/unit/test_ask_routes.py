@@ -204,6 +204,18 @@ def test_search_completions_rejects_foreign_kb(auth_client, ask_route_stubs, sea
     assert body["message"] == "You don't own the dataset kb1"
 
 
+@pytest.mark.parametrize("use_saved", [True, False])
+def test_search_completions_authorizes_every_dataset_before_stream(
+    auth_client: TestClient, ask_route_stubs: Any, search_app_stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, use_saved: bool
+) -> None:
+    ids = ["kb1", "foreign"]
+    search_app_stubs["search_config"] = {"kb_ids": ids} if use_saved else {}
+    monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda cls, db, kb_id, user_id: kb_id == "kb1"))
+    resp = auth_client.post("/api/v1/searches/s1/completions", json={"question": "q", "kb_ids": ["kb1"] if use_saved else ids})
+    assert resp.headers["content-type"].startswith("application/json")
+    assert resp.json()["message"] == "You don't own the dataset foreign"
+
+
 def test_search_completions_requires_search_ownership(auth_client, ask_route_stubs, search_app_stubs, monkeypatch):
     from api.db.services.search_service import SearchService
     from common.constants import RetCode

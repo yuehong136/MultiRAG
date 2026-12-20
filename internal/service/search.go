@@ -19,7 +19,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -300,7 +302,7 @@ func (s *SearchService) DeleteSearch(userID string, searchID string) error {
 
 	// Step 2: Execute delete (same as Python SearchService.delete_by_id)
 	// Python: cls.model.delete().where(cls.model.id == pid).execute()
-	if err = s.searchDAO.DeleteByID(searchID); err != nil {
+	if err = s.searchDAO.DeleteByID(userID, searchID); err != nil {
 		return fmt.Errorf("failed to delete search App %s: %w", searchID, err)
 	}
 
@@ -458,6 +460,12 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, userID, searchID 
 	plan := &SearchCompletionPlan{UserID: userID, Request: AskRequest{Question: strings.TrimSpace(req.Question), KBIDs: ids, SearchID: searchID,
 		prepared: &answerRetrievalOptions{search: search, config: config}}}
 	if err := ValidateAskRequest(&plan.Request); err != nil {
+		return nil, err
+	}
+	if err := (&dao.KnowledgebaseDAO{}).CheckReadableIDs(ctx, plan.Request.KBIDs, userID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrSearchbotAccessDenied
+		}
 		return nil, err
 	}
 	return plan, nil

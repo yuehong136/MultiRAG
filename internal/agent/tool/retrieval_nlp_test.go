@@ -268,7 +268,7 @@ func TestNLPRetrievalAdapterScopesReadableDatasets(t *testing.T) {
 	denied.SetSys("user_id", "actor-b")
 	const body = `{"query":"budget plan","dataset_ids":["kb-1"]}`
 	const query = `SELECT .*FROM "t_ai_knowledgebases".*membership.user_id.*owner_tenant.id`
-	mock.ExpectQuery(query).WithArgs("kb-1", "1", "actor-a", "team", "actor-a", "1", "1", 1).
+	mock.ExpectQuery(query).WithArgs("1", "actor-a", "team", "actor-a", "1", "1", "kb-1", 1).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id"}).AddRow("kb-1", "tenant-a"))
 	mock.ExpectQuery(`SELECT .*FROM "t_ai_documents".*id IN`).WithArgs("doc-1").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "kb_id"}).AddRow("doc-1", "kb-1"))
@@ -281,7 +281,7 @@ func TestNLPRetrievalAdapterScopesReadableDatasets(t *testing.T) {
 		!slices.Equal(service.requests[0].IndexNames, []string{"multirag_tenant-a"}) {
 		t.Fatalf("document engine scope = %#v", service.requests)
 	}
-	mock.ExpectQuery(query).WithArgs("kb-1", "1", "actor-b", "team", "actor-b", "1", "1", 1).
+	mock.ExpectQuery(query).WithArgs("1", "actor-b", "team", "actor-b", "1", "1", "kb-1", 1).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id"}))
 	if actual, err := NewRetrievalTool().InvokableRun(runtime.WithState(context.Background(), denied), body); err == nil || strings.Contains(actual, "budget plan") || len(service.requests) != 1 {
 		t.Fatalf("foreign actor = %q, %v", actual, err)

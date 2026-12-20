@@ -157,8 +157,12 @@ func (dao *SearchDAO) QueryByTenantIDAndID(tenantID string, searchID string) ([]
 
 // DeleteByID deletes a search by ID (soft delete by setting status to "0")
 // Reference: Python common_service.py::delete_by_id
-func (dao *SearchDAO) DeleteByID(id string) error {
-	return DB.Model(&entity.Search{}).Where("id = ?", id).Update("status", "0").Error
+func (dao *SearchDAO) DeleteByID(tenantID, id string) error {
+	result := DB.Model(&entity.Search{}).Where("tenant_id = ? AND created_by = ? AND id = ? AND status = ?", tenantID, tenantID, id, "1").Update("status", "0")
+	if result.Error == nil && result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 // Accessible4Deletion checks if a search can be deleted by a specific user
