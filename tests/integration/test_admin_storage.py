@@ -170,3 +170,53 @@ def test_admin_enterprise_routes_require_admin_without_echoing_input(sandbox_adm
         reply = http.request(method, path, headers=headers["admin"], json={"password": "private-marker"})
         assert reply.status_code == reply.json()["code"] == 501 and not reply.json().get("data")
         assert "private-marker" not in reply.text
+
+
+def test_admin_user_list_and_version(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine]) -> None:
+    from api.db.db_models import User
+    from common.versions import get_multirag_version
+
+    http, headers, sessions, _ = sandbox_admin_runtime
+    path = "/api/v1/admin/users"
+    for endpoint in (path, "/api/v1/admin/version"):
+        for denied in ({}, headers["user"]):
+            assert http.get(endpoint, headers=denied).status_code in (401, 403)
+    auth = headers["admin"]
+    assert http.get("/api/v1/admin/version", headers=auth).json()["data"] == {"version": get_multirag_version(), "version_type": "open source"}
+    with sessions() as db:
+        member = db.get(User, "owned-sandbox-user")
+        member.is_active = False
+        member.nickname = "SECOND_%!"
+        for n in range(10):
+            db.add(User(id=f"test-order-{n}", email=f"z{n}@example.invalid", nickname="same", is_active=True))
+        db.commit()
+    assert len(http.get(path, headers=auth).json()["data"]) == 12
+    assert len(http.get(path + "?page=0", headers=auth).json()["data"]) == 10
+    for query, want in [
+        ("page=1&page_size=1", "user@sandbox.invalid"),
+        ("keyword=SECOND", "user@sandbox.invalid"),
+        ("keyword=_", "user@sandbox.invalid"),
+        ("keyword=%25%21", "user@sandbox.invalid"),
+        ("keyword=ADMIN%40SANDBOX&status=active", "admin@sandbox.invalid"),
+        ("status=inactive", "user@sandbox.invalid"),
+        ("sort=descending&order=email&page_size=1", "z9@example.invalid"),
+        ("sort=asc&order=nickname&page=1&page_size=1&keyword=same", "z1@example.invalid"),
+        ("status=active&keyword=SECOND", ""),
+    ]:
+        result = http.get(path + "?" + query, headers=auth)
+        assert result.status_code == 200 and result.json()["code"] == 0
+        rows = result.json()["data"]
+        assert [row["email"] for row in rows] == ([want] if want else [])
+        for row in rows:
+            assert row["is_current"] == (want == "admin@sandbox.invalid")
+            assert "password" not in row and "access_token" not in row
+    for code, queries in [
+        (400, ["page=-1", "page_size=0", "page=1&page=1", "page=9223372036854775807&page_size=10", "quota=101", "quota=-1", "days=bad", "top=", "order=email%20desc", "sort=unknown", "status=other"]),
+        (501, ["role=staff", "plan=pro", "top=10", "quota=100", "days=1", "order=documents"]),
+    ]:
+        for query in queries:
+            response = http.get(path + "?" + query, headers=auth)
+            assert response.status_code == code and response.json()["code"] == code and response.json()["data"] is None
+    assert http.request("GET", path, json={"enterprise": True}, headers=auth).status_code == 400
+    with sessions() as reader:
+        assert reader.get(User, "owned-sandbox-user").is_active is False

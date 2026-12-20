@@ -336,33 +336,6 @@ func (s *UserService) GetUserByID(id uint) (*UserResponse, common.ErrorCode, err
 	}, common.CodeSuccess, nil
 }
 
-// ListUsers list users
-func (s *UserService) ListUsers(page, pageSize int) ([]*UserResponse, int64, common.ErrorCode, error) {
-	offset := (page - 1) * pageSize
-	users, total, err := s.userDAO.List(offset, pageSize)
-	if err != nil {
-		return nil, 0, common.CodeServerError, err
-	}
-
-	responses := make([]*UserResponse, len(users))
-	for i, user := range users {
-		responses[i] = &UserResponse{
-			ID:       user.ID,
-			Email:    user.Email,
-			Nickname: user.Nickname,
-			Status:   user.Status,
-			CreatedAt: func() string {
-				if user.CreateTime != nil {
-					return entity.TimeFromTimestamp(*user.CreateTime).Format("2006-01-02 15:04:05")
-				}
-				return ""
-			}(),
-		}
-	}
-
-	return responses, total, common.CodeSuccess, nil
-}
-
 // GetUserByToken gets user by authorization header
 // Current main API JWTs resolve their signed user id subject against current SQL state.
 // Previously issued Go CLI tokens remain valid against their stored access token.

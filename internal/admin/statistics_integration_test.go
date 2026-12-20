@@ -276,3 +276,54 @@ func TestEnterpriseRoutesDoNotEchoCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminUsersAndVersion(t *testing.T) {
+	f := newAdminFixture(t)
+	token := f.client.AdminServerClient.LoginToken
+	for _, path := range []string{"/users", "/version"} {
+		f.request(t, "GET", path, "", "", 401)
+		f.request(t, "GET", path, "", f.userToken, 403)
+	}
+	if err := f.db.Model(&entity.User{}).Where("id = ?", "member").Updates(map[string]any{"is_active": false, "nickname": "SECOND_%!"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	resp, err := f.command(t, "SHOW VERSION;")
+	if err != nil || resp.(*cli.CommonDataResponse).Data["version_type"] != "open source" || resp.(*cli.CommonDataResponse).Data["version"] != common.GetMultiRAGVersion() {
+		t.Fatal(resp, err)
+	}
+	for _, query := range []string{"page=-1", "page_size=0", "page=1&page=1", "page=9223372036854775807&page_size=10", "quota=101", "quota=-1", "days=bad", "top=", "order=email%20desc", "sort=unknown", "status=other"} {
+		f.request(t, "GET", "/users?"+query, "", token, 400)
+	}
+	for _, query := range []string{"role=staff", "plan=pro", "top=10", "quota=100", "days=1", "order=documents"} {
+		f.request(t, "GET", "/users?"+query, "", token, 501)
+	}
+	for query, want := range map[string]string{
+		"keyword=SECOND":                          "member",
+		"keyword=_":                               "member",
+		"keyword=%25%21":                          "member",
+		"keyword=ADMIN%40EXAMPLE&status=active":   "admin",
+		"status=inactive":                         "member",
+		"sort=descending&order=email&page_size=1": "member",
+		"sort=asc&order=email&page=1&page_size=1": "member",
+		"status=active&keyword=member":            "",
+	} {
+		body := f.request(t, "GET", "/users?"+query, "", token, 200)
+		rows := body["data"].([]any)
+		if want == "" {
+			if len(rows) != 0 {
+				t.Fatal(query, rows)
+			}
+			continue
+		}
+		if len(rows) != 1 || rows[0].(map[string]any)["email"] != want+"@example.invalid" {
+			t.Fatal(query, rows)
+		}
+		if len(rows[0].(map[string]any)) != 5 {
+			t.Fatal("unexpected user fields")
+		}
+	}
+	resp, err = f.command(t, "LIST USERS INACTIVE;")
+	if err != nil || len(resp.(*cli.CommonResponse).Data) != 1 || resp.(*cli.CommonResponse).Data[0]["email"] != "member@example.invalid" {
+		t.Fatal(resp, err)
+	}
+}

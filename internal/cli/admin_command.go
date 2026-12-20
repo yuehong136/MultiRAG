@@ -527,12 +527,13 @@ func (c *CLI) AdminListUsersConditionCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("an admin session is required")
 	}
 
-	payload := map[string]any{"enterprise": true}
-	for _, key := range []string{"order_by", "user_status", "top", "plan", "quota", "days"} {
-		payload[key] = cmd.Params[key]
+	query := url.Values{}
+	for name, key := range map[string]string{"order_by": "order", "user_status": "status", "top": "top", "plan": "plan", "quota": "quota", "days": "days"} {
+		if value, ok := cmd.Params[name]; ok {
+			query.Set(key, fmt.Sprint(value))
+		}
 	}
-
-	resp, err := c.AdminServerClient.Request("GET", "/admin/users", "admin", nil, payload)
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users?"+query.Encode(), "admin", nil, nil)
 	return decodeAdminRows(cmd, resp, err)
 }
 

@@ -158,8 +158,8 @@ func generateRandomHex(n int) string {
 }
 
 // ListUsers list all users
-func (s *Service) ListUsers(page, pageSize int) ([]map[string]interface{}, error) {
-	users, _, err := s.userDAO.List(page*pageSize, pageSize)
+func (s *Service) ListUsers(ctx context.Context, filter dao.UserListFilter) ([]map[string]interface{}, error) {
+	users, err := s.userDAO.List(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -1524,8 +1524,8 @@ func (s *Service) ListEnvironments() ([]map[string]interface{}, error) {
 // Version methods
 
 // GetVersion get MultiRAG version
-func (s *Service) GetVersion() string {
-	return utility.GetMultiRAGVersion()
+func (s *Service) GetVersion() (string, string) {
+	return common.GetMultiRAGVersion(), common.GetMultiRAGType()
 }
 
 // Sandbox methods

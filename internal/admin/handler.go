@@ -181,46 +181,95 @@ func (h *Handler) ListTasks(c *gin.Context) {
 	common.SuccessWithData(c, tasks, "Get all tasks")
 }
 
-// ListUsersRequest list users request
-type ListUsersRequest struct {
-	Enterprise *bool   `json:"enterprise"`
-	UserStatus *string `json:"user_status"`
-	OrderBy    *string `json:"order_by"`
-	Top        *int    `json:"top"`
-	Days       *int    `json:"days"`
-	Quota      *int    `json:"quota"`
-	Plan       *string `json:"plan"`
-}
-
-// ListUsers handles the open-source list and enterprise filter notice.
+// ListUsers accepts zero-based pages. The CLI and the administration UI
+// use the complete list when pagination is omitted.
 func (h *Handler) ListUsers(c *gin.Context) {
-	page, err := strconv.Atoi(c.DefaultQuery("page", "0"))
-	if err != nil || page < 0 {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "page must be nonnegative")
+	filter, err := parseUserList(c)
+	if errors.Is(err, errEnterpriseUserFilter) {
+		common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, err.Error())
 		return
-	}
-	size, err := strconv.Atoi(c.DefaultQuery("page_size", "0"))
-	if err != nil || size < 0 || (size > 0 && page > math.MaxInt/size) {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "invalid page size or offset")
-		return
-	}
-	var req ListUsersRequest
-	var users []map[string]interface{}
-	err = c.ShouldBindJSON(&req)
-	switch {
-	case errors.Is(err, io.EOF):
-		users, err = h.service.ListUsers(page, size)
-	case err != nil:
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "invalid list users request")
-		return
-	default:
-		users, err = h.service.ListUsersEnterprise(page, size, req.UserStatus, req.OrderBy, req.Plan, req.Top, req.Days, req.Quota)
 	}
 	if err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
 		return
 	}
-	common.SuccessWithData(c, users, "")
+	users, err := h.service.ListUsers(c.Request.Context(), filter)
+	if err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Could not list users")
+		return
+	}
+	common.SuccessWithData(c, users, "List users")
+}
+
+var errEnterpriseUserFilter = errors.New("enterprise user filtering is not supported")
+
+func parseUserList(c *gin.Context) (dao.UserListFilter, error) {
+	var filter dao.UserListFilter
+	if c.Request.ContentLength != 0 {
+		return filter, errors.New("user filters must be supplied in the query string")
+	}
+	for _, key := range []string{"keyword", "status", "order", "sort", "role", "plan"} {
+		if len(c.QueryArray(key)) > 1 {
+			return filter, fmt.Errorf("duplicate %s", key)
+		}
+	}
+	page, err := common.NonnegativeQueryInt(c, "page", 0)
+	if err != nil {
+		return filter, err
+	}
+	if c.QueryArray("page") != nil || c.QueryArray("page_size") != nil {
+		size, err := common.NonnegativeQueryInt(c, "page_size", 10)
+		if err != nil || size == 0 || page > math.MaxInt/size {
+			return filter, errors.New("invalid page size or offset")
+		}
+		filter.Limit, filter.Offset = size, page*size
+	}
+	enterprise := c.Query("role") != "" || c.Query("plan") != ""
+	for _, key := range []string{"top", "days", "quota"} {
+		value, err := common.NonnegativeQueryInt(c, key, 0)
+		if err != nil {
+			return filter, err
+		}
+		if key == "quota" && value > 100 {
+			return filter, errors.New("quota must be at most 100")
+		}
+		enterprise = enterprise || len(c.QueryArray(key)) > 0
+	}
+	if enterprise {
+		return filter, errEnterpriseUserFilter
+	}
+	filter.Keyword = strings.TrimSpace(c.Query("keyword"))
+	switch strings.ToLower(c.Query("status")) {
+	case "", "all":
+	case "active", "1", "true":
+		active := true
+		filter.Active = &active
+	case "inactive", "0", "false":
+		active := false
+		filter.Active = &active
+	default:
+		return filter, errors.New("invalid user status")
+	}
+	switch strings.ToLower(c.Query("sort")) {
+	case "", "asc", "ascending":
+	case "desc", "descending":
+		filter.Desc = true
+	default:
+		return filter, errors.New("invalid sort direction")
+	}
+	filter.Order = strings.ToLower(c.Query("order"))
+	switch filter.Order {
+	case "":
+		filter.Order = "email"
+	case "email", "nickname", "id", "create_date", "create_time", "last_login_time", "is_active", "is_superuser":
+	case "status":
+		filter.Order = "is_active"
+	case "documents", "storage", "index", "quota":
+		return filter, errEnterpriseUserFilter
+	default:
+		return filter, errors.New("invalid user order")
+	}
+	return filter, nil
 }
 
 // CreateUserHTTPRequest create user request
@@ -661,8 +710,8 @@ func (h *Handler) ListEnvironments(c *gin.Context) {
 
 // GetVersion handle get version
 func (h *Handler) GetVersion(c *gin.Context) {
-	version := h.service.GetVersion()
-	common.SuccessWithData(c, gin.H{"version": version}, "")
+	version, edition := h.service.GetVersion()
+	common.SuccessWithData(c, gin.H{"version": version, "version_type": edition}, "")
 }
 
 // GetFingerprint handle get system fingerprint

@@ -13,7 +13,7 @@
 //  limitations under the License.
 //
 
-package utility
+package common
 
 import (
 	"os"
@@ -23,24 +23,29 @@ import (
 	"sync"
 )
 
+// OpenSourceVersion is the edition implemented by this server.
+const OpenSourceVersion = "open source"
+
+func GetMultiRAGType() string { return OpenSourceVersion }
+
 var (
-	multiragVersionInfo = "unknown"
-	versionOnce         sync.Once
+	versionInfo = "unknown"
+	versionOnce sync.Once
 )
 
 // GetMultiRAGVersion gets the MultiRAG version information
 // It reads from VERSION file or falls back to git describe command
 func GetMultiRAGVersion() string {
 	versionOnce.Do(func() {
-		multiragVersionInfo = getMultiRAGVersionInternal()
+		versionInfo = getVersionInternal()
 	})
-	return multiragVersionInfo
+	return versionInfo
 }
 
-// getMultiRAGVersionInternal internal function to get version
-func getMultiRAGVersionInternal() string {
+// getVersionInternal internal function to get version
+func getVersionInternal() string {
 	// Get the path to VERSION file
-	// Assuming this file is in internal/utility, VERSION is in project root
+	// VERSION is located at the project root.
 	exePath, err := os.Executable()
 	if err != nil {
 		return getClosestTagAndCount()
