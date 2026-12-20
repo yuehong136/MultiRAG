@@ -28,3 +28,22 @@ func TestAgent_GoogleToolDSLParamsLoading(t *testing.T) {
 		t.Fatalf("buildAgentTools with google params: %v", err)
 	}
 }
+
+func TestAgentSearchFormsAndNodeParams(t *testing.T) {
+	c := NewAgentComponent(AgentParam{
+		ModelID: "stub", Tools: []string{"duckduckgo", "google_scholar_search"},
+		ToolParams: map[string]map[string]any{
+			"duckduckgo":            {"channel": "news", "top_n": 8},
+			"google_scholar_search": {"patents": false, "year_low": 2020, "year_high": 2021, "top_n": 5, "sort_by": "date"},
+		}})
+	if _, err := buildAgentTools(c.param); err != nil {
+		t.Fatal(err)
+	}
+	forms := c.GetInputForm()
+	for _, name := range []string{"duckduckgo", "google_scholar"} {
+		f, ok := forms[name].(map[string]any)
+		if !ok || f["query"] == nil || name == "duckduckgo" && f["channel"] == nil {
+			t.Fatalf("bad form for %s: %#v", name, f)
+		}
+	}
+}

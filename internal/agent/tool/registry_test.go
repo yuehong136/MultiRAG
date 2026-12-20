@@ -45,7 +45,7 @@ func TestBuildAll_AllRegisteredTools(t *testing.T) {
 	// Build the tools that do not require a live service binding.
 	names := []string{
 		"akshare", "arxiv", "crawler", "web_crawler", "deepl", "duckduckgo",
-		"email", "github", "google", "google_scholar", "keenable", "pubmed",
+		"email", "github", "google", "google_scholar", "google_scholar_search", "keenable", "pubmed",
 		"qweather", "searxng", "tavily", "tavily_extract", "tushare",
 		"wikipedia", "yahoo_finance", "execute_sql",
 	}
@@ -107,7 +107,7 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 	names := []string{
 		"akshare", "arxiv", "crawler", "web_crawler", "deepl", "duckduckgo",
 		"email", "execute_sql", "exesql", "github", "google",
-		"google_scholar", "keenable", "pubmed", "qweather",
+		"google_scholar", "google_scholar_search", "keenable", "pubmed", "qweather",
 		"searxng", "tavily", "tavily_extract", "tushare",
 		"wikipedia", "yahoo_finance",
 	}
@@ -162,6 +162,7 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 	// search_my_dateset and crawler/web_crawler. A bug here would mean
 	// an alias was accidentally pointed at a different tool.
 	canonicalByAlias := map[string]string{
+		"google_scholar": "google_scholar", "google_scholar_search": "google_scholar",
 		"execute_sql":       "execute_sql",
 		"exesql":            "execute_sql",
 		"retrieval":         "search_my_dateset",
