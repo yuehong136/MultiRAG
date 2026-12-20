@@ -231,7 +231,7 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 		if errors.As(err, &coded) {
 			switch coded.Code() {
 			case common.CodeArgumentError, common.CodeBadRequest, common.CodeDataError:
-				c.JSON(http.StatusBadRequest, gin.H{"code": coded.Code(), "message": err.Error()})
+				common.ResponseWithHttpCodeData(c, http.StatusBadRequest, coded.Code(), nil, err.Error())
 				return
 			}
 		}
