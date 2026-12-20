@@ -14,7 +14,6 @@
 #  limitations under the License.
 #
 import itertools
-import logging
 import os
 import time
 from abc import ABC
@@ -31,7 +30,7 @@ class GoogleScholarParam(ToolParamBase):
     Define the GoogleScholar component parameters.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.meta: ToolMeta = {
             "name": "google_scholar_search",
             "description": """Google Scholar provides a simple way to broadly search for scholarly literature. From one place, you can search across many disciplines and sources: articles, theses, books, abstracts and court opinions, from academic publishers, professional societies, online repositories, universities and other web sites. Google Scholar helps you find relevant work across the world of scholarly research.""",
@@ -51,7 +50,7 @@ class GoogleScholarParam(ToolParamBase):
         self.year_high = None
         self.patents = True
 
-    def check(self):
+    def check(self) -> None:
         self.check_positive_integer(self.top_n, "Top N")
         self.check_valid_value(self.sort_by, "GoogleScholar Sort_by", ["date", "relevance"])
         self.check_boolean(self.patents, "Whether or not to include patents, defaults to True")
@@ -69,43 +68,44 @@ class GoogleScholar(ToolBase, ABC):
             return
 
         self.set_output("json", [])
-        if not kwargs.get("query"):
-            self.set_output("formalized_content", "")
+        self.set_output("formalized_content", "")
+        query = str(kwargs.get("query") or "").strip()
+        if not query:
             return ""
-
-        last_e = ""
-        for _ in range(self._param.max_retries + 1):
+        limit = kwargs.get("top_n", self._param.top_n)
+        options = {key: kwargs.get(key, getattr(self._param, key)) for key in ("patents", "year_low", "year_high", "sort_by")}
+        self._param.check_positive_integer(limit, "Top N")
+        self._param.check_boolean(options["patents"], "Include patents")
+        self._param.check_valid_value(options["sort_by"], "Sort order", ["date", "relevance"])
+        for year in ("year_low", "year_high"):
+            if options[year] is not None:
+                self._param.check_positive_integer(options[year], year)
+        for attempt in range(self._param.max_retries + 1):
             if self.check_if_canceled("GoogleScholar processing"):
                 return
-
             try:
-                scholar_client = scholarly.search_pubs(kwargs["query"], patents=self._param.patents, year_low=self._param.year_low, year_high=self._param.year_high, sort_by=self._param.sort_by)
-
+                scholar_client = scholarly.search_pubs(query, **options)
                 if self.check_if_canceled("GoogleScholar processing"):
                     return
-
-                results = list(itertools.islice(scholar_client, self._param.top_n))
+                results = list(itertools.islice(scholar_client, limit))
+                if self.check_if_canceled("GoogleScholar processing"):
+                    return
                 self._retrieve_chunks(
                     results,
                     get_title=lambda r: r["bib"]["title"],
-                    get_url=lambda r: r["pub_url"],
-                    get_content=lambda r: "\n author: " + ",".join(r["bib"]["author"]) + "\n Abstract: " + r["bib"].get("abstract", "no abstract"),
+                    get_url=lambda r: r.get("pub_url", ""),
+                    get_content=lambda r: "\n author: " + ",".join(r["bib"].get("author", [])) + "\n Abstract: " + r["bib"].get("abstract", "no abstract"),
                 )
                 self.set_output("json", results)
                 return self.output("formalized_content")
-            except Exception as e:
+            except Exception:
                 if self.check_if_canceled("GoogleScholar processing"):
                     return
-
-                last_e = e
-                logging.exception(f"GoogleScholar error: {e}")
-                time.sleep(self._param.delay_after_error)
-
-        if last_e:
-            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
-            raise last_e
-
-        raise AssertionError(self.output())
+                if attempt < self._param.max_retries:
+                    time.sleep(self._param.delay_after_error)
+                else:
+                    raise
+        raise RuntimeError("Google Scholar search failed")
 
     def thoughts(self) -> str:
         return "Looking for scholarly papers on `{}`,” prioritising reputable sources.".format(self.get_input().get("query", "-_-!"))
