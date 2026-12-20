@@ -350,7 +350,7 @@ func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.F
 		fileObjNames := s.parseFilePath(filename)
 		fileLen := len(fileObjNames)
 
-		idList, err := s.fileDAO.GetIDListByID(parentID, fileObjNames, 1, []string{parentID})
+		idList, err := s.fileDAO.GetIDListByID(parentID, tenantID, fileObjNames, 1, []string{parentID})
 		if err != nil {
 			return nil, fmt.Errorf("failed to get file ID list: %w", err)
 		}
@@ -418,7 +418,7 @@ func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.F
 			return nil, fmt.Errorf("failed to store file: %w", err)
 		}
 
-		uniqueName := s.getUniqueFilename(fileObjNames[fileLen-1], lastFolder.ID)
+		uniqueName := s.getUniqueFilename(fileObjNames[fileLen-1], lastFolder.ID, tenantID)
 
 		fileRecord := &entity.File{
 			ID:         s.generateUUID(),
@@ -472,8 +472,8 @@ func (s *FileService) createFolder(file *entity.File, parentID string, names []s
 	return s.createFolder(newFolder, newFolder.ID, names, count+1, tenantID)
 }
 
-func (s *FileService) getUniqueFilename(name, parentID string) string {
-	existingFiles := s.fileDAO.Query(name, parentID)
+func (s *FileService) getUniqueFilename(name, parentID, tenantID string) string {
+	existingFiles := s.fileDAO.Query(name, parentID, tenantID)
 	if len(existingFiles) == 0 {
 		return name
 	}
@@ -485,7 +485,7 @@ func (s *FileService) getUniqueFilename(name, parentID string) string {
 	counter := 1
 	for {
 		newName := fmt.Sprintf("%s_%d%s", nameWithoutExt, counter, ext)
-		existingFiles = s.fileDAO.Query(newName, parentID)
+		existingFiles = s.fileDAO.Query(newName, parentID, tenantID)
 		if len(existingFiles) == 0 {
 			return newName
 		}
@@ -516,11 +516,11 @@ func (s *FileService) CreateFolder(tenantID, name, parentID, fileType string) (m
 		parentID = rootFolder.ID
 	}
 
-	if !s.fileDAO.IsParentFolderExist(parentID) {
+	if !s.fileDAO.IsParentFolderExist(parentID, tenantID) {
 		return nil, fmt.Errorf("Parent Folder Doesn't Exist!")
 	}
 
-	existingFiles := s.fileDAO.Query(name, parentID)
+	existingFiles := s.fileDAO.Query(name, parentID, tenantID)
 	if len(existingFiles) > 0 {
 		return nil, fmt.Errorf("Duplicated folder name in the same folder.")
 	}
@@ -867,7 +867,7 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 		if destFolder != nil {
 			targetParentID = destFolder.ID
 		}
-		existingFiles := s.fileDAO.Query(newName, targetParentID)
+		existingFiles := s.fileDAO.Query(newName, targetParentID, file.TenantID)
 		for _, f := range existingFiles {
 			if f.Name == newName {
 				return false, "Duplicated file name in the same folder."
@@ -876,7 +876,7 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 	} else if destFolder != nil {
 		// Plain move (no rename): check for duplicate names in destination folder
 		for _, file := range files {
-			existingFiles := s.fileDAO.Query(file.Name, destFolder.ID)
+			existingFiles := s.fileDAO.Query(file.Name, destFolder.ID, file.TenantID)
 			for _, f := range existingFiles {
 				// Ignore the source file itself
 				if f.ID != file.ID {
@@ -936,7 +936,7 @@ func (s *FileService) moveEntryRecursive(sourceFile *entity.File, destFolder *en
 
 	if sourceFile.Type == FileTypeFolder {
 		// Handle folder move
-		existingFolders := s.fileDAO.Query(effectiveName, destFolder.ID)
+		existingFolders := s.fileDAO.Query(effectiveName, destFolder.ID, sourceFile.TenantID)
 		var newFolder *entity.File
 		if len(existingFolders) > 0 {
 			// Prevent moving a folder into itself (self-target merge)
@@ -954,7 +954,7 @@ func (s *FileService) moveEntryRecursive(sourceFile *entity.File, destFolder *en
 		}
 
 		// Recursively move sub-files
-		subFiles, err := s.fileDAO.ListAllFilesByParentID(sourceFile.ID)
+		subFiles, err := s.fileDAO.ListAllFilesByParentID(sourceFile.ID, sourceFile.TenantID)
 		if err != nil {
 			return err
 		}

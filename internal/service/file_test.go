@@ -182,3 +182,43 @@ func TestMoveFilesRejectsInvalidTargetBeforeAnyWrite(t *testing.T) {
 		t.Fatal(count, err)
 	}
 }
+
+func TestFileNamesAreTenantScoped(t *testing.T) {
+	f := scratch.New(t)
+	beforeDB := dao.DB
+	dao.DB = f.DB
+	t.Cleanup(func() { dao.DB = beforeDB })
+	if err := f.DB.AutoMigrate(&entity.File{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []entity.File{
+		{ID: "root", ParentID: "root", TenantID: f.Prefix, Name: "/", Type: FileTypeFolder},
+		{ID: "other", ParentID: "root", TenantID: "other", Name: "shared", Type: FileTypeFolder},
+		{ID: "a", ParentID: "root", TenantID: f.Prefix, Name: "note.txt", Type: "txt"},
+		{ID: "b", ParentID: "root", TenantID: "other", Name: "note_1.txt", Type: "txt"},
+	} {
+		if err := f.DB.Create(&file).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewFileService()
+	if got := s.getUniqueFilename("note.txt", "root", f.Prefix); got != "note_1.txt" {
+		t.Fatal(got)
+	}
+	if _, err := s.CreateFolder(f.Prefix, "shared", "root", FileTypeFolder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateFolder(f.Prefix, "shared", "root", FileTypeFolder); err == nil {
+		t.Fatal("same-tenant collision accepted")
+	}
+	if _, err := s.CreateFolder(f.Prefix, "invalid", "other", FileTypeFolder); err == nil {
+		t.Fatal("foreign parent accepted")
+	}
+	var id string
+	if err := f.Read.QueryRow("SELECT id FROM t_ai_files WHERE tenant_id=$1 AND parent_id='root' AND name='shared'", f.Prefix).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := s.fileDAO.GetIDListByID("root", f.Prefix, []string{"", "shared"}, 1, []string{"root"}); err != nil || !reflect.DeepEqual(ids, []string{"root", id}) {
+		t.Fatal(ids, err)
+	}
+}

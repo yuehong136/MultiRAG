@@ -247,16 +247,16 @@ func (dao *FileDAO) GetByIDs(ids []string) ([]*entity.File, error) {
 }
 
 // ListAllFilesByParentID lists all files by parent folder ID
-func (dao *FileDAO) ListAllFilesByParentID(parentID string) ([]*entity.File, error) {
+func (dao *FileDAO) ListAllFilesByParentID(parentID, tenantID string) ([]*entity.File, error) {
 	var files []*entity.File
-	err := DB.Where("parent_id = ? AND id != ?", parentID, parentID).Find(&files).Error
+	err := DB.Where("parent_id = ? AND id != ? AND tenant_id = ?", parentID, parentID, tenantID).Find(&files).Error
 	return files, err
 }
 
 // GetByParentIDAndName gets file by parent folder ID and name
-func (dao *FileDAO) GetByParentIDAndName(parentID, name string) (*entity.File, error) {
+func (dao *FileDAO) GetByParentIDAndName(parentID, name, tenantID string) (*entity.File, error) {
 	var file entity.File
-	err := DB.Where("parent_id = ? AND name = ?", parentID, name).First(&file).Error
+	err := DB.Where("parent_id = ? AND name = ? AND tenant_id = ?", parentID, name, tenantID).First(&file).Error
 	if err != nil {
 		return nil, err
 	}
@@ -264,14 +264,17 @@ func (dao *FileDAO) GetByParentIDAndName(parentID, name string) (*entity.File, e
 }
 
 // GetIDListByID recursively gets list of file IDs by traversing folder structure
-func (dao *FileDAO) GetIDListByID(id string, names []string, count int, res []string) ([]string, error) {
+func (dao *FileDAO) GetIDListByID(id, tenantID string, names []string, count int, res []string) ([]string, error) {
 	if count < len(names) {
-		file, err := dao.GetByParentIDAndName(id, names[count])
-		if err != nil {
+		file, err := dao.GetByParentIDAndName(id, names[count], tenantID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return res, nil
 		}
+		if err != nil {
+			return nil, err
+		}
 		res = append(res, file.ID)
-		return dao.GetIDListByID(file.ID, names, count+1, res)
+		return dao.GetIDListByID(file.ID, tenantID, names, count+1, res)
 	}
 	return res, nil
 }
@@ -300,19 +303,19 @@ func (dao *FileDAO) Insert(file *entity.File) error {
 }
 
 // IsParentFolderExist checks if parent folder exists
-func (dao *FileDAO) IsParentFolderExist(parentID string) bool {
+func (dao *FileDAO) IsParentFolderExist(parentID, tenantID string) bool {
 	var count int64
-	err := DB.Model(&entity.File{}).Where("id = ?", parentID).Count(&count).Error
+	err := DB.Model(&entity.File{}).Where("id = ? AND tenant_id = ? AND type = ?", parentID, tenantID, "folder").Count(&count).Error
 	if err != nil || count == 0 {
 		return false
 	}
 	return true
 }
 
-// Query retrieves files by conditions
-func (dao *FileDAO) Query(name string, parentID string) []*entity.File {
+// Query scopes every sibling lookup to one tenant, even for a shared parent.
+func (dao *FileDAO) Query(name, parentID, tenantID string) []*entity.File {
 	var files []*entity.File
-	query := DB.Model(&entity.File{})
+	query := DB.Model(&entity.File{}).Where("tenant_id = ?", tenantID)
 	if name != "" {
 		query = query.Where("name = ?", name)
 	}
