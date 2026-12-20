@@ -15,7 +15,7 @@ from api.db.services.api_service import APITokenService
 from api.db.services.canvas_service import UserCanvasService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.system_settings_service import SystemSettingsService
-from api.db.services.user_service import TenantService, UserTenantService
+from api.db.services.user_service import TenantService, UserListFilter, UserTenantService
 from api.utils import health_utils
 from api.web_login.feishu_settings import SETTING_PREFIX as FEISHU_SETTING_PREFIX
 from common.constants import ActiveEnum
@@ -23,10 +23,8 @@ from common.constants import ActiveEnum
 
 class UserMgr:
     @staticmethod
-    def get_all_users(db: Session):
-        """获取所有用户"""
-        # 使用 query 方法获取所有用户（query 方法已经返回列表）
-        users = UserService.get_all_users(db)
+    def get_all_users(db: Session, filters: UserListFilter = UserListFilter()) -> list[dict[str, Any]]:
+        users = UserService.get_all_users(db, filters)
         result = []
         for user in users:
             result.append(

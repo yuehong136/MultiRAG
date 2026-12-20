@@ -1,4 +1,5 @@
 import logging
+import sys
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -17,6 +18,7 @@ from api.apps.services import ingestion_task_service
 from api.common.exceptions import AdminException
 from api.db.db_models import User, get_async_db, get_db
 from api.db.services.system_settings_service import SystemSettingsService
+from api.db.services.user_service import UserListFilter
 from api.model_catalog import router as catalog_router
 from api.system_settings import VariableSet, read_variable_update, reject_legacy_selector
 from api.utils.api_utils import generate_beta_api_token, generate_confirmation_token
@@ -27,7 +29,7 @@ from api.web_login.registration_review import RegistrationReviewError, approve_r
 from common import settings
 from common.log_utils import get_log_levels, set_log_level
 from common.time_utils import current_timestamp, datetime_format
-from common.versions import get_multirag_version
+from common.versions import OPEN_SOURCE_VERSION, get_multirag_version
 
 # ========== 请求/响应模型定义 ==========
 
@@ -219,16 +221,71 @@ def verify_admin(user=Depends(admin_manager)) -> APIResponse[None]:
         return error_response(str(e), 500)
 
 
-@admin_router.get("/users", response_model=APIResponse[list[UserResponse]], summary="获取所有用户", description="获取系统中所有用户的列表")
-def list_users(user=Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[list[UserResponse]]:
-    """获取所有用户列表"""
+def _user_list_filter(request: Request) -> UserListFilter:
+    params = request.query_params
+    if request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers:
+        raise AdminException("User filters must be supplied in the query string")
+    for key in params:
+        if len(params.getlist(key)) > 1:
+            raise AdminException("Duplicate user filter")
+
+    def nonnegative(key: str, default: int) -> int:
+        if key not in params:
+            return default
+        raw = params[key]
+        if not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or int(raw) > sys.maxsize:
+            raise AdminException(f"{key} must be a nonnegative integer")
+        return int(raw)
+
+    page = nonnegative("page", 0)
+    limit = nonnegative("page_size", 10) if "page" in params or "page_size" in params else None
+    if limit is not None and (limit == 0 or page * limit > sys.maxsize):
+        raise AdminException("Invalid page size or offset")
+    nonnegative("top", 0)
+    nonnegative("days", 0)
+    if nonnegative("quota", 0) > 100:
+        raise AdminException("Quota must be at most 100")
+    order = params.get("order", "").lower() or "email"
+    if params.get("role") or params.get("plan") or any(key in params for key in ("top", "days", "quota")) or order in {"documents", "storage", "index", "quota"}:
+        raise AdminException("Enterprise user filtering is not supported", 501)
+
+    statuses = {"active": True, "true": True, "1": True, "inactive": False, "false": False, "0": False, "all": None, "": None}
+    status = params.get("status", "").lower()
+    if status not in statuses:
+        raise AdminException("Invalid user status")
+    sort = params.get("sort", "").lower()
+    if sort not in {"", "asc", "ascending", "desc", "descending"}:
+        raise AdminException("Invalid sort direction")
+    return UserListFilter(
+        keyword=params.get("keyword", "").strip(),
+        active=statuses[status],
+        order="is_active" if order == "status" else order,
+        descending=sort in {"desc", "descending"},
+        offset=page * (limit or 0),
+        limit=limit,
+    )
+
+
+@admin_router.get("/users", response_model=APIResponse[list[UserResponse]], summary="查询用户")
+def list_users(request: Request, response: Response, user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[list[UserResponse]]:
+    """不传分页参数时返回全部匹配用户。page 从 0 开始，page_size 默认 10。
+    keyword 搜索邮箱和昵称，status 选择 active 或 inactive，order 指定排序字段，sort 选择 asc 或 desc。
+    """
     try:
-        users = UserMgr.get_all_users(db)
+        users = UserMgr.get_all_users(db, _user_list_filter(request))
         for row in users:
             row["is_current"] = row["email"] == user.email
-        return success_response(users, "Get all users", 0)
-    except Exception as e:
-        return error_response(str(e), 500)
+        return success_response(users, "List users", 0)
+    except AdminException as exc:
+        response.status_code = exc.code
+        return error_response(exc.message, exc.code)
+    except ValueError:
+        response.status_code = 400
+        return error_response("Invalid user order", 400)
+    except Exception:
+        logging.exception("Failed to list users")
+        response.status_code = 500
+        return error_response("Could not list users", 500)
 
 
 @admin_router.post("/users", response_model=APIResponse[dict], summary="创建用户", description="创建一个新用户")
@@ -668,10 +725,10 @@ def delete_user_api_key(username: str, key: str, user=Depends(admin_manager), db
 
 
 @admin_router.get("/version", response_model=APIResponse[dict], summary="获取版本信息", description="获取 MultiRAG 版本信息")
-def show_version(user=Depends(admin_manager)) -> APIResponse[dict]:
+def show_version(user: User = Depends(admin_manager)) -> APIResponse[dict]:
     """获取版本信息"""
     try:
-        res = {"version": get_multirag_version()}
+        res = {"version": get_multirag_version(), "version_type": OPEN_SOURCE_VERSION}
         return success_response(res)
     except Exception as e:
         return error_response(str(e), 500)

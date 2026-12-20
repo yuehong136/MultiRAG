@@ -55,7 +55,7 @@ func NewHeartbeatSender(logger *zap.Logger, serverType common.ServerType, server
 		serverName:   serverName,
 		host:         host,
 		port:         port,
-		version:      utility.GetMultiRAGVersion(),
+		version:      common.GetMultiRAGVersion(),
 		lastSuccess:  false,
 		attemptCount: 0,
 	}

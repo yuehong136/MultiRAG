@@ -9,6 +9,7 @@
 import os
 import subprocess
 
+OPEN_SOURCE_VERSION = "open source"
 MULITIRAG_VERSION_INFO = "unknown"
 
 

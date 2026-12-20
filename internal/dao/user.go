@@ -17,7 +17,11 @@
 package dao
 
 import (
+	"context"
+	"strings"
+
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"multirag/internal/entity"
 )
 
@@ -102,25 +106,32 @@ func (dao *UserDAO) UpdateAccessToken(user *entity.User, token string) error {
 	return DB.Model(user).Where(map[string]any{"access_token": user.AccessToken}).Update("access_token", token).Error
 }
 
-// List list users (only active users with status != "0")
-func (dao *UserDAO) List(offset, limit int) ([]*entity.User, int64, error) {
+// UserListFilter is the validated administrator query. Status refers to
+// account activation, independently of the soft-deletion marker.
+type UserListFilter struct {
+	Offset, Limit  int
+	Keyword, Order string
+	Active         *bool
+	Desc           bool
+}
+
+func (dao *UserDAO) List(ctx context.Context, filter UserListFilter) ([]*entity.User, error) {
 	var users []*entity.User
-	var total int64
-
-	// Only count users with status != "0" (not deleted)
-	if err := DB.Model(&entity.User{}).Count(&total).Error; err != nil {
-		return nil, 0, err
+	query := DB.WithContext(ctx).Model(&entity.User{}).Select("email", "nickname", "create_time", "is_active", "is_superuser")
+	if filter.Keyword != "" {
+		escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(filter.Keyword)
+		pattern := "%" + escaped + "%"
+		query = query.Where("(LOWER(email) LIKE LOWER(?) ESCAPE '!' OR LOWER(nickname) LIKE LOWER(?) ESCAPE '!')", pattern, pattern)
 	}
-
-	query := DB.Model(&entity.User{})
-	if offset > 0 {
-		query = query.Offset(offset)
+	if filter.Active != nil {
+		query = query.Where("is_active = ?", *filter.Active)
 	}
-	if limit > 0 {
-		query = query.Order("id").Limit(limit)
+	if filter.Limit > 0 {
+		query = query.Offset(filter.Offset).Limit(filter.Limit)
 	}
+	query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: filter.Order}, Desc: filter.Desc}).Order("id")
 	err := query.Find(&users).Error
-	return users, total, err
+	return users, err
 }
 
 // Delete delete user

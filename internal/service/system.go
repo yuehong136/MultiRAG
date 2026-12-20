@@ -27,7 +27,6 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/server"
 	"multirag/internal/storage"
-	"multirag/internal/utility"
 	"strings"
 	"time"
 )
@@ -61,13 +60,15 @@ func (s *SystemService) GetConfig() (*ConfigResponse, error) {
 // VersionResponse version response
 type VersionResponse struct {
 	Version string `json:"version"`
+	Type    string `json:"type"`
 }
 
 // GetVersion get MultiRAG version
 func (s *SystemService) GetVersion() (*VersionResponse, error) {
-	version := utility.GetMultiRAGVersion()
+	version := common.GetMultiRAGVersion()
 	return &VersionResponse{
 		Version: version,
+		Type:    common.GetMultiRAGType(),
 	}, nil
 }
 

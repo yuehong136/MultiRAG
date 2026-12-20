@@ -1,12 +1,13 @@
 import hashlib
 import logging
 import secrets
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import bcrypt
 from fastapi import HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,16 @@ from common import settings
 from common.constants import StatusEnum
 from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, datetime_format
+
+
+@dataclass(frozen=True, slots=True)
+class UserListFilter:
+    keyword: str = ""
+    active: bool | None = None
+    order: str = "email"
+    descending: bool = False
+    offset: int = 0
+    limit: int | None = None
 
 
 class UserService(CommonService):
@@ -202,9 +213,29 @@ class UserService(CommonService):
         return db.scalar(stmt) > 0
 
     @classmethod
-    def get_all_users(cls, db: Session):
-        stmt = select(cls.model).order_by(cls.model.email)
-        return db.scalars(stmt).all()
+    def get_all_users(cls, db: Session, filters: UserListFilter = UserListFilter()) -> list[User]:
+        columns = {
+            "email": User.email,
+            "nickname": User.nickname,
+            "id": User.id,
+            "create_date": User.create_date,
+            "create_time": User.create_time,
+            "last_login_time": User.last_login_time,
+            "is_active": User.is_active,
+            "is_superuser": User.is_superuser,
+        }
+        if filters.order not in columns:
+            raise ValueError("Invalid user order")
+        column = columns[filters.order]
+        stmt = select(User)
+        if filters.keyword:
+            stmt = stmt.where(or_(User.email.icontains(filters.keyword, autoescape=True), User.nickname.icontains(filters.keyword, autoescape=True)))
+        if filters.active is not None:
+            stmt = stmt.where(User.is_active.is_(filters.active))
+        stmt = stmt.order_by(column.desc() if filters.descending else column.asc(), User.id)
+        if filters.limit is not None:
+            stmt = stmt.offset(filters.offset).limit(filters.limit)
+        return list(db.scalars(stmt))
 
 
 class TenantService(CommonService):

@@ -17,7 +17,9 @@
 package common
 
 import (
+	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
@@ -90,4 +92,20 @@ func ResponseWithHttpCodeData(c *gin.Context, httpCode int, code ErrorCode, data
 		Data:    data,
 		Message: message,
 	})
+}
+
+// NonnegativeQueryInt accepts one unsigned decimal integer. A present but
+// empty value is an invalid filter, distinct from an omitted parameter.
+func NonnegativeQueryInt(c *gin.Context, key string, fallback int) (int, error) {
+	values := c.QueryArray(key)
+	if len(values) == 0 {
+		return fallback, nil
+	}
+	if len(values) == 1 {
+		value, err := strconv.ParseUint(values[0], 10, strconv.IntSize-1)
+		if err == nil {
+			return int(value), nil
+		}
+	}
+	return 0, fmt.Errorf("%s must be a nonnegative integer", key)
 }
