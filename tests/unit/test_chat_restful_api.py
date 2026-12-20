@@ -29,7 +29,7 @@ class Obj(SimpleNamespace):
 def _install_common_fakes(monkeypatch):
     monkeypatch.setattr(chat_api, "get_uuid", lambda: "chat-new")
     monkeypatch.setattr(chat_api.KnowledgebaseService, "ensure_same_embedding_model", lambda *args, **kwargs: None)
-    monkeypatch.setattr(chat_api.TenantService, "get_by_id", lambda _db, _tenant_id: Obj(llm_id="chat-model"))
+    monkeypatch.setattr(chat_api.TenantService, "get_by_id", lambda _db, _tenant_id: Obj(llm_id="old-name", tenant_llm_id="chat-model"))
     monkeypatch.setattr(chat_api.TenantLLMService, "get_api_key", lambda *_args, **_kwargs: Obj(id=7))
     monkeypatch.setattr(chat_api.KnowledgebaseService, "accessible", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(

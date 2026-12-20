@@ -54,17 +54,24 @@ type TenantWithRole struct {
 
 // TenantInfo tenant information with role (for owner tenant)
 type TenantInfo struct {
-	TenantID  string  `gorm:"column:tenant_id" json:"tenant_id"`
-	Name      *string `gorm:"column:name" json:"name,omitempty"`
-	LLMID     string  `gorm:"column:llm_id" json:"llm_id"`
-	EmbDID    string  `gorm:"column:embd_id" json:"embd_id"`
-	RerankID  string  `gorm:"column:rerank_id" json:"rerank_id"`
-	ASRID     string  `gorm:"column:asr_id" json:"asr_id"`
-	Img2TxtID string  `gorm:"column:img2txt_id" json:"img2txt_id"`
-	TTSID     *string `gorm:"column:tts_id" json:"tts_id,omitempty"`
-	ParserIDs string  `gorm:"column:parser_ids" json:"parser_ids"`
-	Role      string  `gorm:"column:role" json:"role"`
-	OCRID     *string `json:"ocr_id,omitempty"`
+	TenantID        string  `gorm:"column:tenant_id" json:"tenant_id"`
+	Name            *string `gorm:"column:name" json:"name,omitempty"`
+	LLMID           string  `gorm:"column:llm_id" json:"llm_id"`
+	EmbDID          string  `gorm:"column:embd_id" json:"embd_id"`
+	RerankID        string  `gorm:"column:rerank_id" json:"rerank_id"`
+	ASRID           string  `gorm:"column:asr_id" json:"asr_id"`
+	Img2TxtID       string  `gorm:"column:img2txt_id" json:"img2txt_id"`
+	TTSID           *string `gorm:"column:tts_id" json:"tts_id,omitempty"`
+	TenantLLMID     *string `gorm:"column:tenant_llm_id" json:"tenant_llm_id,omitempty"`
+	TenantEmbdID    *string `gorm:"column:tenant_embd_id" json:"tenant_embd_id,omitempty"`
+	TenantRerankID  *string `gorm:"column:tenant_rerank_id" json:"tenant_rerank_id,omitempty"`
+	TenantASRID     *string `gorm:"column:tenant_asr_id" json:"tenant_asr_id,omitempty"`
+	TenantImg2TxtID *string `gorm:"column:tenant_img2txt_id" json:"tenant_img2txt_id,omitempty"`
+	TenantTTSID     *string `gorm:"column:tenant_tts_id" json:"tenant_tts_id,omitempty"`
+	TenantOCRID     *string `gorm:"column:tenant_ocr_id" json:"tenant_ocr_id,omitempty"`
+	ParserIDs       string  `gorm:"column:parser_ids" json:"parser_ids"`
+	Role            string  `gorm:"column:role" json:"role"`
+	OCRID           *string `gorm:"column:ocr_id" json:"ocr_id,omitempty"`
 }
 
 // GetInfoByUserID get tenant information for the owner tenant of a user
@@ -72,7 +79,7 @@ func (dao *TenantDAO) GetInfoByUserID(userID string) ([]*TenantInfo, error) {
 	var results []*TenantInfo
 
 	err := DB.Model(&entity.Tenant{}).
-		Select("t_ai_tenants.id as tenant_id, t_ai_tenants.name, t_ai_tenants.llm_id, t_ai_tenants.embd_id, t_ai_tenants.rerank_id, t_ai_tenants.asr_id, t_ai_tenants.img2txt_id, t_ai_tenants.tts_id, t_ai_tenants.ocr_id, t_ai_tenants.parser_ids, t_ai_user_tenants.role").
+		Select("t_ai_tenants.id as tenant_id, t_ai_tenants.name, t_ai_tenants.llm_id, t_ai_tenants.embd_id, t_ai_tenants.rerank_id, t_ai_tenants.asr_id, t_ai_tenants.img2txt_id, t_ai_tenants.tts_id, t_ai_tenants.ocr_id, t_ai_tenants.tenant_llm_id, t_ai_tenants.tenant_embd_id, t_ai_tenants.tenant_rerank_id, t_ai_tenants.tenant_asr_id, t_ai_tenants.tenant_img2txt_id, t_ai_tenants.tenant_tts_id, t_ai_tenants.tenant_ocr_id, t_ai_tenants.parser_ids, t_ai_user_tenants.role").
 		Joins("INNER JOIN t_ai_user_tenants ON t_ai_user_tenants.tenant_id = t_ai_tenants.id").
 		Where("t_ai_user_tenants.user_id = ? AND t_ai_user_tenants.status = ? AND t_ai_user_tenants.role = ? AND t_ai_tenants.status = ?", userID, "1", "owner", "1").
 		Scan(&results).Error

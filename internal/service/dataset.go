@@ -396,17 +396,28 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 
 	parserConfig = common.GetParserConfig(parserID, parserConfig)
 	parserConfig["llm_id"] = tenant.LLMID
+	if tenant.TenantLLMID != nil && models.IsRegisteredModelID(*tenant.TenantLLMID) {
+		parserConfig["llm_id"] = *tenant.TenantLLMID
+	}
 
 	embdID := tenant.EmbdID
 	tenantEmbdID := tenant.TenantEmbdID
+	if embeddingModel == "" {
+		if tenantEmbdID == nil {
+			embeddingModel = embdID
+		} else if models.IsRegisteredModelID(*tenantEmbdID) {
+			embeddingModel = *tenantEmbdID
+		}
+	}
 	if embeddingModel != "" {
-		ok, message := s.verifyEmbeddingAvailability(embeddingModel, tenantID)
-		if !ok {
-			return nil, common.CodeDataError, errors.New(message)
+		_, _, config, err := NewModelProviderService().getModelConfig(tenantID, embeddingModel, entity.ModelTypeEmbedding)
+		if err != nil {
+			return nil, common.CodeDataError, fmt.Errorf("Unauthorized model: <%s>", embeddingModel)
 		}
 		embdID = embeddingModel
 		tenantEmbdID = nil
-		if id, ok := registeredSelector(embeddingModel); ok {
+		if config != nil && config.RegisteredModelID != "" {
+			id := config.RegisteredModelID
 			tenantEmbdID = &id
 		}
 	}
@@ -715,14 +726,6 @@ func validateDatasetParserConfigSize(parserConfig map[string]interface{}) error 
 	}
 
 	return nil
-}
-
-func (s *DatasetService) verifyEmbeddingAvailability(embdID string, tenantID string) (bool, string) {
-	_, _, _, err := NewModelProviderService().getModelConfig(tenantID, embdID, entity.ModelTypeEmbedding)
-	if err != nil {
-		return false, fmt.Sprintf("Unauthorized model: <%s>", embdID)
-	}
-	return true, ""
 }
 
 func applyAutoMetadataConfig(parserConfig map[string]interface{}, config *AutoMetadataConfig) map[string]interface{} {
@@ -1209,10 +1212,11 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req UpdateData
 		if emb == kb.EmbdID && kb.TenantEmbdID != nil {
 			_, err = models.GetEmbeddingModelByIDWithContext(ctx, kb.TenantID, *kb.TenantEmbdID)
 		} else {
-			_, err = models.GetEmbeddingModelWithContext(ctx, kb.TenantID, emb)
+			model, bindErr := models.GetEmbeddingModelWithContext(ctx, kb.TenantID, emb)
+			err = bindErr
 			updates["tenant_embd_id"] = nil
-			if id, ok := registeredSelector(emb); ok {
-				updates["tenant_embd_id"] = id
+			if model != nil && model.APIConfig != nil && model.APIConfig.RegisteredModelID != "" {
+				updates["tenant_embd_id"] = model.APIConfig.RegisteredModelID
 			}
 		}
 		if err != nil {

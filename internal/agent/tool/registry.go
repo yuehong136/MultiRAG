@@ -39,34 +39,35 @@ var unavailableTools = map[string]string{
 }
 
 var registry = map[string]Factory{
-	"akshare":           buildAkShareTool,
-	"arxiv":             noConfig("arxiv", func() einotool.BaseTool { return NewArxivTool() }),
-	"bgpt":              buildBGPTTool,
-	"code_exec":         noConfig("code_exec", func() einotool.BaseTool { return NewCodeExecTool() }),
-	"crawler":           noConfig("crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
-	"deepl":             noConfig("deepl", func() einotool.BaseTool { return NewDeepLTool() }),
-	"duckduckgo":        noConfig("duckduckgo", func() einotool.BaseTool { return NewDuckDuckGoTool() }),
-	"email":             noConfig("email", func() einotool.BaseTool { return NewEmailTool() }),
-	"execute_sql":       buildExeSQLTool,
-	"exesql":            buildExeSQLTool,
-	"github":            noConfig("github", func() einotool.BaseTool { return NewGitHubTool() }),
-	"google":            noConfig("google", func() einotool.BaseTool { return NewGoogleTool() }),
-	"google_scholar":    noConfig("google_scholar", func() einotool.BaseTool { return NewGoogleScholarTool() }),
-	"jin10":             noConfig("jin10", func() einotool.BaseTool { return NewJin10Tool() }),
-	"keenable":          buildKeenableTool,
-	"pubmed":            noConfig("pubmed", func() einotool.BaseTool { return NewPubMedTool() }),
-	"qweather":          noConfig("qweather", func() einotool.BaseTool { return NewQWeatherTool() }),
-	"retrieval":         noConfig("retrieval", func() einotool.BaseTool { return NewRetrievalTool() }),
-	"search_my_dataset": noConfig("search_my_dataset", func() einotool.BaseTool { return NewRetrievalTool() }),
-	"search_my_dateset": noConfig("search_my_dateset", func() einotool.BaseTool { return NewRetrievalTool() }),
-	"searxng":           noConfig("searxng", func() einotool.BaseTool { return NewSearXNGTool() }),
-	"tavily":            tavilyFactory(false),
-	"tavily_extract":    tavilyFactory(true),
-	"tushare":           noConfig("tushare", func() einotool.BaseTool { return NewTushareTool() }),
-	"wencai":            noConfig("wencai", func() einotool.BaseTool { return NewWencaiTool() }),
-	"web_crawler":       noConfig("web_crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
-	"wikipedia":         noConfig("wikipedia", func() einotool.BaseTool { return NewWikipediaTool() }),
-	"yahoo_finance":     noConfig("yahoo_finance", func() einotool.BaseTool { return NewYahooFinanceTool() }),
+	"akshare":               buildAkShareTool,
+	"arxiv":                 noConfig("arxiv", func() einotool.BaseTool { return NewArxivTool() }),
+	"bgpt":                  buildBGPTTool,
+	"code_exec":             noConfig("code_exec", func() einotool.BaseTool { return NewCodeExecTool() }),
+	"crawler":               noConfig("crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
+	"deepl":                 noConfig("deepl", func() einotool.BaseTool { return NewDeepLTool() }),
+	"duckduckgo":            buildDuckDuckGoTool,
+	"email":                 noConfig("email", func() einotool.BaseTool { return NewEmailTool() }),
+	"execute_sql":           buildExeSQLTool,
+	"exesql":                buildExeSQLTool,
+	"github":                noConfig("github", func() einotool.BaseTool { return NewGitHubTool() }),
+	"google":                buildGoogleTool,
+	"google_scholar":        buildGoogleScholarTool,
+	"google_scholar_search": buildGoogleScholarTool,
+	"jin10":                 noConfig("jin10", func() einotool.BaseTool { return NewJin10Tool() }),
+	"keenable":              buildKeenableTool,
+	"pubmed":                noConfig("pubmed", func() einotool.BaseTool { return NewPubMedTool() }),
+	"qweather":              noConfig("qweather", func() einotool.BaseTool { return NewQWeatherTool() }),
+	"retrieval":             noConfig("retrieval", func() einotool.BaseTool { return NewRetrievalTool() }),
+	"search_my_dataset":     noConfig("search_my_dataset", func() einotool.BaseTool { return NewRetrievalTool() }),
+	"search_my_dateset":     noConfig("search_my_dateset", func() einotool.BaseTool { return NewRetrievalTool() }),
+	"searxng":               noConfig("searxng", func() einotool.BaseTool { return NewSearXNGTool() }),
+	"tavily":                tavilyFactory(false),
+	"tavily_extract":        tavilyFactory(true),
+	"tushare":               noConfig("tushare", func() einotool.BaseTool { return NewTushareTool() }),
+	"wencai":                noConfig("wencai", func() einotool.BaseTool { return NewWencaiTool() }),
+	"web_crawler":           noConfig("web_crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
+	"wikipedia":             noConfig("wikipedia", func() einotool.BaseTool { return NewWikipediaTool() }),
+	"yahoo_finance":         noConfig("yahoo_finance", func() einotool.BaseTool { return NewYahooFinanceTool() }),
 }
 
 func noConfig(name string, fn func() einotool.BaseTool) Factory {
@@ -144,6 +145,72 @@ func buildExeSQLTool(params map[string]any) (einotool.BaseTool, error) {
 		return nil, err
 	}
 	return NewExeSQLTool(conn), nil
+}
+
+func buildGoogleTool(params map[string]any) (einotool.BaseTool, error) {
+	if len(params) == 0 {
+		return NewGoogleTool(), nil
+	}
+	for key := range params {
+		switch key {
+		case "api_key", "country", "language", "q", "start", "num":
+		default:
+			return nil, fmt.Errorf("agent tool: tool %q does not accept node-level param %s", "google", key)
+		}
+	}
+	defaults := googleParams{}
+	if v, ok := stringParam(params, "api_key"); ok {
+		defaults.APIKey = v
+	}
+	if v, ok := stringParam(params, "country"); ok {
+		defaults.Country = v
+	}
+	if v, ok := stringParam(params, "language"); ok {
+		defaults.Language = v
+	}
+	if v, ok := stringParam(params, "q"); ok {
+		defaults.Q = v
+	}
+	if v, ok := intParam(params, "start"); ok {
+		defaults.Start = v
+	}
+	if v, ok := intParam(params, "num"); ok {
+		defaults.Num = v
+	}
+	return NewGoogleToolWithDefaults(nil, defaults), nil
+}
+
+func buildGoogleScholarTool(params map[string]any) (einotool.BaseTool, error) {
+	if len(params) == 0 {
+		return NewGoogleScholarTool(), nil
+	}
+	for key := range params {
+		switch key {
+		case "query", "top_n", "sort_by", "year_low", "year_high", "patents":
+		default:
+			return nil, fmt.Errorf("agent tool: tool %q does not accept node-level param %s", "google_scholar", key)
+		}
+	}
+	defaults := googleScholarParams{}
+	if v, ok := stringParam(params, "query"); ok {
+		defaults.Query = v
+	}
+	if v, ok := intParam(params, "top_n"); ok {
+		defaults.TopN = v
+	}
+	if v, ok := stringParam(params, "sort_by"); ok {
+		defaults.SortBy = v
+	}
+	if v, ok := intParam(params, "year_low"); ok {
+		defaults.YearLow = v
+	}
+	if v, ok := intParam(params, "year_high"); ok {
+		defaults.YearHigh = v
+	}
+	if v, ok := boolParam(params, "patents"); ok {
+		defaults.Patents = &v
+	}
+	return NewGoogleScholarToolWithDefaults(nil, defaults), nil
 }
 
 func buildKeenableTool(params map[string]any) (einotool.BaseTool, error) {
@@ -285,4 +352,28 @@ func tavilyFactory(extract bool) Factory {
 		}
 		return NewTavilyToolWithEnvKey(nil, credential), nil
 	}
+}
+
+func buildDuckDuckGoTool(params map[string]any) (einotool.BaseTool, error) {
+	d := NewDuckDuckGoTool()
+	for key := range params {
+		switch key {
+		case "query", "channel", "top_n":
+		default:
+			return nil, fmt.Errorf("agent tool: tool %q does not accept node-level param %s", "duckduckgo", key)
+		}
+	}
+	d.defaults.Query, _ = stringParam(params, "query")
+	d.defaults.Channel, _ = stringParam(params, "channel")
+	d.defaults.TopN, _ = intParam(params, "top_n")
+	return d, nil
+}
+
+func boolParam(params map[string]any, key string) (bool, bool) {
+	v, ok := params[key]
+	if !ok {
+		return false, false
+	}
+	b, ok := v.(bool)
+	return b, ok
 }

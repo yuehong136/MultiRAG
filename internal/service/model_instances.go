@@ -132,7 +132,8 @@ func (m *ModelProviderService) AddCustomModel(request *ModelRequest, userID stri
 }
 
 func (m *ModelProviderService) instanceModelDefinition(provider *models.Provider, providerID, instanceID, name string) (*models.Model, error) {
-	return m.instanceModelDefinitionWithContext(context.Background(), provider, providerID, instanceID, name)
+	model, _, err := m.instanceModelDefinitionWithContext(context.Background(), provider, providerID, instanceID, name)
+	return model, err
 }
 
 func (m *ModelProviderService) catalogModelDefinition(provider *models.Provider, name string) (*models.Model, error) {
@@ -149,15 +150,20 @@ func (m *ModelProviderService) catalogModelDefinition(provider *models.Provider,
 	return model, nil
 }
 
-func (m *ModelProviderService) instanceModelDefinitionWithContext(ctx context.Context, provider *models.Provider, providerID, instanceID, name string) (*models.Model, error) {
+func (m *ModelProviderService) instanceModelDefinitionWithContext(ctx context.Context, provider *models.Provider, providerID, instanceID, name string) (*models.Model, string, error) {
 	stored, err := m.modelDAO.GetModelByProviderIDAndInstanceIDAndModelNameWithContext(ctx, providerID, instanceID, name)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
+			return nil, "", err
 		}
-		return m.catalogModelDefinition(provider, name)
+		model, err := m.catalogModelDefinition(provider, name)
+		return model, "", err
 	}
-	return m.registeredModelDefinition(provider, stored)
+	model, err := m.registeredModelDefinition(provider, stored)
+	if err != nil || !models.IsRegisteredModelID(stored.ID) {
+		return model, "", err
+	}
+	return model, stored.ID, nil
 }
 
 func (m *ModelProviderService) registeredModelDefinition(provider *models.Provider, stored *entity.TenantModel) (*models.Model, error) {

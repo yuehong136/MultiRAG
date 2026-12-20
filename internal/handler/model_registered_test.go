@@ -172,7 +172,7 @@ func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 	}
 	request(http.MethodPost, instancePath, "m-owner", `{"models":[{"model_name":"m-valid","model_type":"embedding","max_tokens":0,"max_dimension":4},{"model_name":"m-invalid","model_type":"embedding","max_tokens":0,"max_dimension":3,"dimensions":[4]}]}`, false)
 	var modelType, selectorType string
-	if err := read.QueryRow("SELECT pg_typeof(m.model_type)::text, pg_typeof(t.tenant_embd_id)::text FROM tenant_model m CROSS JOIN t_ai_tenants t WHERE m.id=$1 AND t.id='m-owner'", ids["m-embed"]).Scan(&modelType, &selectorType); err != nil || modelType != "character varying" || selectorType != "bigint" {
+	if err := read.QueryRow("SELECT pg_typeof(m.model_type)::text, pg_typeof(t.tenant_embd_id)::text FROM tenant_model m CROSS JOIN t_ai_tenants t WHERE m.id=$1 AND t.id='m-owner'", ids["m-embed"]).Scan(&modelType, &selectorType); err != nil || modelType != "integer" || selectorType != "character varying" {
 		t.Fatalf("unexpected Go model schema: %q %q %v", modelType, selectorType, err)
 	}
 	var added int
@@ -200,9 +200,12 @@ func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 	assertDefault := func(want string) {
 		t.Helper()
 		var name string
-		var numeric *int64
-		if err := read.QueryRow("SELECT embd_id,tenant_embd_id FROM t_ai_tenants WHERE id='m-owner'").Scan(&name, &numeric); err != nil || name != want || numeric != nil {
-			t.Fatalf("default readback = %q %v, %v", name, numeric, err)
+		var registered *string
+		if err := read.QueryRow("SELECT embd_id,tenant_embd_id FROM t_ai_tenants WHERE id='m-owner'").Scan(&name, &registered); err != nil || name != want {
+			t.Fatalf("default readback = %q, %v", name, err)
+		}
+		if want == "" && registered != nil || want != "" && (registered == nil || *registered != ids["m-embed"]) {
+			t.Fatal("registered default ID differs from selected row")
 		}
 	}
 	const expectedDefault = "m-embed@primary@vllm"
