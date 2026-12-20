@@ -26,7 +26,8 @@ def test_private_cuts(image_http_api: dict[str, Any], monkeypatch: pytest.Monkey
     studio.request("GET", ROOT, 403, actor="api")
     body = {"title": "Pilot"}
     headers = {"Idempotency-Key": key()}
-    path = ROOT + "/" + studio.data("POST", ROOT, 201, json=body, headers=headers)["id"]
+    created = studio.data("POST", ROOT, 201, json=body, headers=headers)
+    path = ROOT + "/" + created["id"]
     assert path.endswith(studio.data("POST", ROOT, 201, json=body, headers=headers)["id"])
     studio.request("POST", ROOT, 409, json={"title": "no"}, headers=headers)
     assert len(studio.data("GET", ROOT)["items"]) == 1
@@ -34,6 +35,7 @@ def test_private_cuts(image_http_api: dict[str, Any], monkeypatch: pytest.Monkey
     studio.request("GET", path, 404, actor="other")
     view = studio.data("GET", path)
     rev = view["revision"]
+    assert rev["branch_id"] == created["branch_id"] and rev["impact"] == {}
     doc = rev["document"]
     branch = path + "/branches/" + rev["branch_id"]
     shot_id = key()
@@ -63,11 +65,23 @@ def test_private_cuts(image_http_api: dict[str, Any], monkeypatch: pytest.Monkey
     assert alt["parent_id"] == saved["id"]
     alt["document"]["clips"][0]["frames"] = 72
     studio.save(path, alt)
+    assert studio.data("POST", ROOT, 201, json=body, headers=headers)["branch_id"] == rev["branch_id"]
+    tiles = studio.data("GET", ROOT)["items"]
+    assert len(tiles) == 2 and tiles[0]["id"] == created["id"]
+    branches = tiles[0]["branches"]
+    assert [(b["id"], b["frames"], b["head"]) for b in branches] == [(second["id"], 72, 2), (rev["branch_id"], 48, 2)]
+    assert all(b["cover_id"] is None and b["clips"] == 1 and "document" not in b for b in branches)
+    assert studio.data("GET", ROOT, actor="other")["items"] == []
+    assert saved["impact"] == plan["impact"]
     assert studio.data("GET", path, params={"branch_id": rev["branch_id"]})["revision"] == saved
     assert studio.data("GET", path + "/revisions/" + rev["id"])["document"]["clips"] == []
     with Session(studio.env["engine"]) as db:
         state = db.scalar(select(StudioRevision).where(StudioRevision.id == saved["id"]))
         assert state and state.document == saved["document"] and state.number == 2
+        # A head created before the library index remains readable without any backfill.
+        state.impact = saved["impact"]
+        db.commit()
+    assert studio.data("GET", ROOT)["items"] == tiles
 
 
 def test_concurrent_adoption(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
