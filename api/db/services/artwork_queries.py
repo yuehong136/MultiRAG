@@ -33,7 +33,7 @@ class Page:
         return str(self.codec.dumps([self.snapshot.isoformat(), stamp.isoformat(), key]))
 
 
-def _file(owner: Owner, role: str) -> ScalarSelect[Any]:
+def version_file(owner: Owner, role: str) -> ScalarSelect[Any]:
     return (
         select(ImageVersionRef.file_id)
         .where(owner.scope(ImageVersionRef), ImageVersionRef.version_id == ImageVersion.id, ImageVersionRef.role == role)
@@ -50,7 +50,11 @@ def _favorite(owner: Owner) -> Any:
 
 def _cover(owner: Owner, artwork: ImageArtwork | None = None) -> Any:
     eligible = (
-        select(ImageVersion.id.label("cover_version_id"), func.coalesce(_file(owner, "flat"), _file(owner, "export")).label("cover_file_id"), _file(owner, "thumbnail").label("thumbnail_file_id"))
+        select(
+            ImageVersion.id.label("cover_version_id"),
+            func.coalesce(version_file(owner, "flat"), version_file(owner, "export")).label("cover_file_id"),
+            version_file(owner, "thumbnail").label("thumbnail_file_id"),
+        )
         .where(owner.scope(ImageVersion), ImageVersion.artwork_id == ImageArtwork.id, ImageVersion.state == "active", ImageVersion.output["kind"].astext != "files")
         .order_by(case((ImageArtwork.primary_version_id == ImageVersion.id, 0), else_=1), ImageVersion.created_at.desc(), ImageVersion.id.desc())
         .limit(1)
@@ -145,8 +149,8 @@ async def versions(db: AsyncSession, owner: Owner, work: ImageArtwork, parent: s
         removed.label("parent_removed"),
         children.label("child_count"),
         _favorite(owner).label("favorite"),
-        _file(owner, "thumbnail").label("thumbnail_file_id"),
-        func.coalesce(_file(owner, "flat"), _file(owner, "export")).label("file_id"),
+        version_file(owner, "thumbnail").label("thumbnail_file_id"),
+        func.coalesce(version_file(owner, "flat"), version_file(owner, "export")).label("file_id"),
     ).where(owner.scope(ImageVersion), ImageVersion.artwork_id == work.id, ImageVersion.state == "active", ImageVersion.created_at <= page.snapshot)
     if parent:
         await owner.version(db, work.id, parent)
