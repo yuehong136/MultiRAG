@@ -16,7 +16,7 @@ from common.constants import MAXIMUM_TASK_PAGE_NUMBER
 def _queued_pdf_ranges(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    page_count: int,
+    page_count: int | None,
     selected_pages: list[tuple[int, int]] | None = None,
     parser_id: str = "naive",
     config: dict[str, Any] | None = None,
@@ -95,3 +95,34 @@ def test_mineru_queues_one_native_range_for_disjoint_pages(monkeypatch: pytest.M
     monkeypatch.setattr(tenant_model_service, "resolve_parser_reference", resolve)
     tasks = _queued_pdf_ranges(monkeypatch, page_count=25, selected_pages=[(8, 11), (2, 4)], config={"layout_recognize": reference, "task_page_size": 2})
     assert [(task["from_page"], task["to_page"]) for task in tasks] == [(1, 10)]
+
+
+@pytest.mark.parametrize("count", [None, 0, -1])
+def test_failed_pdf_count_still_queues_one_task_and_honors_ranges(monkeypatch: pytest.MonkeyPatch, count: int | None) -> None:
+    tasks = _queued_pdf_ranges(monkeypatch, page_count=count)
+    assert [(task["from_page"], task["to_page"]) for task in tasks] == [(0, MAXIMUM_TASK_PAGE_NUMBER)]
+    tasks = _queued_pdf_ranges(monkeypatch, page_count=count, selected_pages=[(4, 55)])
+    assert [(task["from_page"], task["to_page"]) for task in tasks] == [(3, 54)]
+
+
+def test_page_count_with_compressed_pdf_page_objects() -> None:
+    import struct
+    import zlib
+
+    pdf = bytearray(b"%PDF-1.5\n")
+    catalog = len(pdf)
+    pdf.extend(b"1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n")
+    pages = len(pdf)
+    pdf.extend(b"2 0 obj\n<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[0 0 100 100]>>\nendobj\n")
+    stream = len(pdf)
+    page = b"<</Type/Page/Parent 2 0 R/Resources<<>>>>\n"
+    header = f"3 0 4 {len(page)} ".encode()
+    compressed = zlib.compress(header + page * 2)
+    pdf.extend(f"5 0 obj\n<</Type/ObjStm/N 2/First {len(header)}/Length {len(compressed)}/Filter/FlateDecode>>\nstream\n".encode())
+    pdf.extend(compressed + b"\nendstream\nendobj\n")
+    xref = len(pdf)
+    entries = [(0, 0, 65535), (1, catalog, 0), (1, pages, 0), (2, 5, 0), (2, 5, 1), (1, stream, 0), (1, xref, 0)]
+    table = b"".join(struct.pack(">BIH", *entry) for entry in entries)
+    pdf.extend(f"6 0 obj\n<</Type/XRef/Size 7/Root 1 0 R/W[1 4 2]/Length {len(table)}>>\nstream\n".encode())
+    pdf.extend(table + f"\nendstream\nendobj\nstartxref\n{xref}\n%%EOF\n".encode())
+    assert task_service.PdfParser.total_page_number("compressed.pdf", bytes(pdf)) == 2

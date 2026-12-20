@@ -479,8 +479,11 @@ def prepare_parse_tasks(db: Session, doc: dict[str, Any], bucket: str, name: str
         parser_config = doc["parser_config"]
         parser_id = doc["parser_id"]
         pages = PdfParser.total_page_number(doc["name"], file_bin)
-        if pages is None:
-            pages = 0
+        # A failed count must still reach the parser, which can either
+        # recover the file or report a real parsing error to the user.
+        if pages is None or pages <= 0:
+            pages = MAXIMUM_TASK_PAGE_NUMBER
+        unknown = pages == MAXIMUM_TASK_PAGE_NUMBER
         page_size = parser_config.get("task_page_size") or (22 if parser_id == "paper" else 12)
         if parser_id in {"general", "naive", "paper", "presentation", "book", "laws", "manual", "one", "knowledge_graph"}:
             layout_recognizer = parser_config.get("layout_recognize", "DeepDOC")
@@ -493,12 +496,13 @@ def prepare_parse_tasks(db: Session, doc: dict[str, Any], bucket: str, name: str
                     pass  # The worker reports unavailable models through its normal error path.
             is_mineru = isinstance(layout_recognizer, str) and layout_recognizer.strip().lower() == "mineru"
 
-        if parser_id in {"one", "knowledge_graph", "resume"} or parser_config.get("toc_extraction", False) or is_mineru:
+        if unknown or parser_id in {"one", "knowledge_graph", "resume"} or parser_config.get("toc_extraction", False) or is_mineru:
             page_size = MAXIMUM_TASK_PAGE_NUMBER
-        page_ranges = parser_config.get("pages") or [(1, MAXIMUM_PAGE_NUMBER)]
+        end_page = pages + 1 if unknown else MAXIMUM_PAGE_NUMBER
+        page_ranges = parser_config.get("pages") or [(1, end_page)]
         if parser_id == "resume":
             # Resume extraction reads the whole file regardless of the task range.
-            page_ranges = [(1, MAXIMUM_PAGE_NUMBER)]
+            page_ranges = [(1, end_page)]
         if is_mineru and len(page_ranges) > 1:
             # Upload the PDF once. MinerU filters blocks in the gaps after parsing.
             page_ranges = [(min(start for start, _ in page_ranges), max(end for _, end in page_ranges))]
