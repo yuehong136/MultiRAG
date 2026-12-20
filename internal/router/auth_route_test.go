@@ -1,7 +1,9 @@
 package router
 
 import (
+	"encoding/json"
 	"github.com/gin-gonic/gin"
+	"multirag/internal/common"
 	"multirag/internal/handler"
 	"net/http"
 	"net/http/httptest"
@@ -53,7 +55,11 @@ func TestCLIAPIRouteScope(t *testing.T) {
 			t.Fatalf("%s %s status %d", entry[0], entry[1], w.Code)
 		}
 	}
-	for _, key := range []string{"POST /v1/user/login", "POST /v1/user/register", "GET /v1/system/ping", "POST /api/v1/chunk/retrieval_test"} {
+	for _, key := range []string{"POST /v1/user/login", "POST /v1/user/register", "GET /v1/system/ping", "POST /api/v1/chunk/retrieval_test",
+		"GET /api/v1/authors/:author_id/documents", "POST /v1/kb/update", "GET /v1/kb/detail",
+		"GET /v1/kb/tags", "GET /v1/kb/get_meta", "GET /v1/kb/basic_info", "GET /v1/kb/:kb_id/tags",
+		"POST /v1/kb/:kb_id/rename_tag", "GET /v1/kb/:kb_id/knowledge_graph", "DELETE /v1/kb/:kb_id/knowledge_graph",
+	} {
 		if routes[key] != "" {
 			t.Fatal("obsolete public route", key)
 		}
@@ -116,5 +122,33 @@ func TestProtectedResourceDispatch(t *testing.T) {
 	app.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/datasets/kb/embedding", nil))
 	if w.Code != http.StatusNotFound {
 		t.Errorf("retired dataset embedding endpoint returned HTTP %d", w.Code)
+	}
+}
+
+func TestRouterSetupRegistersChatbotInfoOnce(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	engine := gin.New()
+	r := &Router{
+		authHandler: handler.NewAuthHandler(),
+		botHandler:  handler.NewBotHandler(nil),
+	}
+	r.Setup(engine)
+
+	resp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/chatbots/dialog-1/info", nil)
+	engine.ServeHTTP(resp, req)
+
+	if resp.Code == http.StatusNotFound {
+		t.Fatalf("GET /api/v1/chatbots/:dialog_id/info returned 404; ChatbotInfo route is not registered")
+	}
+	var body struct {
+		Code common.ErrorCode `json:"code"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("failed to decode response body: %v", err)
+	}
+	if body.Code != common.CodeUnauthorized {
+		t.Fatalf("status=%d body=%s; want beta auth middleware to handle registered ChatbotInfo route", resp.Code, resp.Body.String())
 	}
 }

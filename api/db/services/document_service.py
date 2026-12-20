@@ -2140,6 +2140,7 @@ class DocumentService(CommonService):
                             File.parent_id,
                             File.location,
                             File.source_type,
+                            select(Document.id).where(Document.id != doc_id, Document.kb_id == doc_row["kb_id"], Document.location == doc_row["location"]).exists().label("shared_object"),
                         )
                         .where(File.id.in_(candidate_file_ids))
                         .with_for_update()
@@ -2171,25 +2172,21 @@ class DocumentService(CommonService):
                 file_row = file_rows.get(file_id)
                 if not file_row or file_row["source_type"] != FileSource.KNOWLEDGEBASE:
                     continue
-                if remaining_file_refs.get(file_id, 0):
-                    continue
-
-                file_still_linked = select(File2Document.id).where(File2Document.file_id == file_id).exists()
-                deleted_file = db.execute(
-                    sa_delete(File).where(
-                        File.id == file_id,
-                        File.source_type == FileSource.KNOWLEDGEBASE,
-                        ~file_still_linked,
-                    )
-                )
-                if deleted_file.rowcount:
-                    orphan_file_payloads.append(
-                        OrphanFilePayload(
-                            file_id=file_id,
-                            bucket=doc_row["kb_id"],
-                            location=file_row["location"] or "",
+                if not remaining_file_refs.get(file_id, 0):
+                    file_still_linked = select(File2Document.id).where(File2Document.file_id == file_id).exists()
+                    deleted_file = db.execute(
+                        sa_delete(File).where(
+                            File.id == file_id,
+                            File.source_type == FileSource.KNOWLEDGEBASE,
+                            ~file_still_linked,
                         )
                     )
+                    if not deleted_file.rowcount:
+                        continue
+                # Each KB link can refer to a different physical copy. Only
+                # another document at the same address keeps this object alive.
+                if doc_row["location"] and not file_row["shared_object"]:
+                    orphan_file_payloads.append(OrphanFilePayload(file_id=file_id, bucket=doc_row["kb_id"], location=doc_row["location"]))
 
             deleted_document = db.execute(sa_delete(cls.model).where(cls.model.id == doc_id))
             if not deleted_document.rowcount:

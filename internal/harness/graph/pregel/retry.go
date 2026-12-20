@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"multirag/internal/harness/graph/errors"
-	"multirag/internal/harness/graph/graph"
+
 	"multirag/internal/harness/graph/types"
 )
 
@@ -51,9 +51,9 @@ func (e *RetryExecutor) Execute(ctx context.Context, name string, fn func(contex
 		// Check if this is a non-retryable error
 		// Retrying a macro would also repeat already completed children.
 		if errors.IsGraphInterrupt(err) || stdErrors.Is(err, context.Canceled) || stdErrors.Is(err, context.DeadlineExceeded) ||
-			stdErrors.Is(err, graph.ErrParallelItemFailed) || stdErrors.Is(err, graph.ErrParallelResumeStateInvalid) ||
-			stdErrors.Is(err, graph.ErrLoopExecutionFailed) || stdErrors.Is(err, graph.ErrLoopMaxIterationsExceeded) ||
-			stdErrors.Is(err, graph.ErrLoopResumeStateInvalid) {
+			stdErrors.Is(err, errors.ErrParallelItemFailed) || stdErrors.Is(err, errors.ErrParallelResumeStateInvalid) ||
+			stdErrors.Is(err, errors.ErrLoopExecutionFailed) || stdErrors.Is(err, errors.ErrLoopMaxIterationsExceeded) ||
+			stdErrors.Is(err, errors.ErrLoopResumeStateInvalid) {
 			return nil, err
 		}
 		if e.policy.RetryOn != nil && !e.policy.RetryOn(err) {

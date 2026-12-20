@@ -12,13 +12,14 @@ import (
 
 	"multirag/internal/harness/graph/checkpoint"
 	"multirag/internal/harness/graph/constants"
+	graphErrors "multirag/internal/harness/graph/errors"
 	"multirag/internal/harness/graph/graph"
 	"multirag/internal/harness/graph/interrupt"
 	_ "multirag/internal/harness/graph/pregel"
 	"multirag/internal/harness/graph/types"
 )
 
-func compileMacro(t *testing.T, node types.NodeFunc, saver graph.Checkpointer) *graph.CompiledGraph {
+func compileMacro(t *testing.T, node types.NodeFunc, saver checkpoint.BaseCheckpointer) types.CompiledGraph {
 	t.Helper()
 	g := graph.NewStateGraph(map[string]any{"items": nil, "value": ""})
 	g.AddNode("macro", node)
@@ -55,7 +56,7 @@ func TestParallelRepeatedPause(t *testing.T) {
 			}, map[string]string{"b": "done", "c": "two"})
 			child.AddEdge("two", "done")
 			child.AddEdge("done", constants.End)
-			opts := []graph.CompileOption{graph.WithInterrupts("one", "two")}
+			opts := []any{graph.WithInterrupts("one", "two")}
 			saver := checkpoint.NewMemorySaver()
 			if persistChild {
 				opts = append(opts, graph.WithCheckpointer(saver))
@@ -159,11 +160,11 @@ func TestLoopInterruptThreadsAndLimit(t *testing.T) {
 		t.Fatalf("expected 4 effects, got %d", writes.Load())
 	}
 	limit, _ := graph.NewLoopNodeFunc("limit", sub, condition, graph.WithLoopMaxIterations(0))
-	if _, err := limit(ctx, nil); !errors.Is(err, graph.ErrLoopMaxIterationsExceeded) || writes.Load() != 4 {
+	if _, err := limit(ctx, nil); !errors.Is(err, graphErrors.ErrLoopMaxIterationsExceeded) || writes.Load() != 4 {
 		t.Fatalf("limit: %v", err)
 	}
 	bad := context.WithValue(ctx, interrupt.SubGraphStateCtxKey, []byte("invalid"))
-	if _, err := fn(bad, nil); !errors.Is(err, graph.ErrLoopResumeStateInvalid) {
+	if _, err := fn(bad, nil); !errors.Is(err, graphErrors.ErrLoopResumeStateInvalid) {
 		t.Fatalf("invalid checkpoint: %v", err)
 	}
 }
@@ -193,7 +194,7 @@ func TestParallelFailureAndCancel(t *testing.T) {
 	}
 	parent := compileMacro(t, fn, checkpoint.NewMemorySaver())
 	input := map[string]any{"items": []any{map[string]any{"value": "a"}, map[string]any{"value": "b"}, map[string]any{"value": "c"}}}
-	if _, err := parent.Invoke(ctx, input); !errors.Is(err, graph.ErrParallelItemFailed) || !errors.Is(err, bad) {
+	if _, err := parent.Invoke(ctx, input); !errors.Is(err, graphErrors.ErrParallelItemFailed) || !errors.Is(err, bad) {
 		t.Fatalf("failure: %v", err)
 	}
 	cancel()

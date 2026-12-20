@@ -93,7 +93,7 @@ func TestNATSSaverJetStream(t *testing.T) {
 	review.AddEdge(constants.Start, "commit")
 	review.AddEdge("commit", constants.End)
 	approval := &types.RunnableConfig{ThreadID: "review:checkpoint", Durability: types.DurabilityAsync}
-	compileReview := func(cp graph.Checkpointer) *graph.CompiledGraph {
+	compileReview := func(cp checkpoint.BaseCheckpointer) types.CompiledGraph {
 		cg, err := review.Compile(graph.WithCheckpointer(cp), graph.WithInterrupts("commit"), graph.WithInterruptsAfter("commit"))
 		if err != nil {
 			t.Fatal(err)

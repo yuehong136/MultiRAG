@@ -1,10 +1,9 @@
 import json
-import logging
 import os
 import re
 from typing import Any
 
-from config import SERVICE_CONFIGS
+from config import SERVICE_CONFIGS, BaseConfig
 from sandbox_service import SandboxMgr as SandboxMgr
 from sqlalchemy.orm import Session
 
@@ -305,64 +304,42 @@ class UserServiceMgr:
 
 class ServiceMgr:
     @staticmethod
-    def get_all_services():
-        """获取所有服务配置"""
-        doc_engine = os.getenv("DOC_ENGINE", "milvus")
+    def _visible() -> list[BaseConfig]:
+        engine = os.getenv("DOC_ENGINE", "milvus")
+        return [cfg for cfg in SERVICE_CONFIGS.configs if cfg.service_type != "retrieval" or cfg.to_dict().get("extra", {}).get("retrieval_type") == engine]
 
+    @staticmethod
+    def _public(config: BaseConfig, service_id: int) -> dict[str, Any]:
+        row = config.to_dict()
+        row.update(id=service_id, host=row["host"] or "-", port=row["port"] or "-")
+        if "extra" in row:
+            public = {"database", "db_name", "message_queue_type", "meta_type", "mq_type", "retrieval_type", "store_type"}
+            row["extra"] = {k: v for k, v in row["extra"].items() if k in public}
+        return row
+
+    @staticmethod
+    def get_all_services() -> list[dict[str, Any]]:
         result = []
-        configs = SERVICE_CONFIGS.configs
-        for service_id, config in enumerate(configs):
-            config_dict = config.to_dict()
-            if config_dict["service_type"] == "retrieval":
-                if config_dict["extra"]["retrieval_type"] != doc_engine:
-                    continue
-            try:
-                service_detail = ServiceMgr.get_service_details(service_id)
-                if "status" in service_detail:
-                    config_dict["status"] = service_detail["status"]
-                else:
-                    config_dict["status"] = "timeout"
-            except Exception as e:
-                logging.warning(f"Can't get service details, error: {e}")
-                config_dict["status"] = "timeout"
-            if not config_dict["host"]:
-                config_dict["host"] = "-"
-            if not config_dict["port"]:
-                config_dict["port"] = "-"
-            result.append(config_dict)
+        for service_id, config in enumerate(ServiceMgr._visible()):
+            item = ServiceMgr._public(config, service_id)
+            item["status"] = ServiceMgr._details(config, service_id)["status"]
+            result.append(item)
         return result
 
     @staticmethod
-    def get_services_by_type(service_type_str: str):
-        """按类型获取服务"""
-        result = []
-        configs = SERVICE_CONFIGS.configs
-        for config in configs:
-            if config.service_type == service_type_str:
-                result.append(config.to_dict())
-        return result
+    def get_services_by_type(service_type_str: str) -> list[dict[str, Any]]:
+        return [ServiceMgr._public(config, idx) for idx, config in enumerate(ServiceMgr._visible()) if config.service_type == service_type_str]
 
     @staticmethod
-    def get_service_details(service_id: int):
-        """获取服务详情"""
-        service_idx = int(service_id)
-        configs = SERVICE_CONFIGS.configs
+    def get_service_details(service_id: int) -> dict[str, Any]:
+        configs = ServiceMgr._visible()
+        if not 0 <= service_id < len(configs):
+            raise AdminException(f"invalid service_index: {service_id}")
+        return ServiceMgr._details(configs[service_id], service_id)
 
-        # 检查索引是否有效
-        if service_idx < 0 or service_idx >= len(configs):
-            raise AdminException(f"invalid service_index: {service_idx}")
-
-        service_config = configs[service_idx]
-
-        # exclude retrieval service if retrieval_type is not matched
-        doc_engine = os.getenv("DOC_ENGINE", "milvus")
-        if service_config.service_type == "retrieval":
-            retrieval_type = service_config.to_dict().get("extra", {}).get("retrieval_type")
-            if retrieval_type != doc_engine:
-                raise AdminException(f"invalid service_index: {service_idx}")
-
-        # 获取基本配置信息
-        result = service_config.to_dict()
+    @staticmethod
+    def _details(service_config: BaseConfig, service_id: int) -> dict[str, Any]:
+        result = ServiceMgr._public(service_config, service_id)
 
         # 添加 service_name 字段以兼容客户端
         result["service_name"] = service_config.name
@@ -370,7 +347,7 @@ class ServiceMgr:
         # 调用健康检查函数获取状态和详细信息
         try:
             detail_func = getattr(health_utils, service_config.detail_func_name)
-            health_info = detail_func()
+            health_info = detail_func(service_config.host, service_config.port) if service_config.detail_func_name == "get_nats_info" else detail_func()
 
             # 设置状态
             if "status" in health_info:

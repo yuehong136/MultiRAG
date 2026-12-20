@@ -306,13 +306,12 @@ async def upload_documents(
     if not dataset:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Can't find this dataset")
 
-    # 获取用户根文件夹，用于确定新上传文件的父文件夹
-    root_folder = FileService.get_root_folder(db, user.id)
-    parent_file_id = root_folder["id"] if isinstance(root_folder, dict) else root_folder.id
-    # 初始化知识库文档
-    FileService.init_knowledgebase_docs(db, parent_file_id, user.id)
-    # 获取知识库根文件夹
-    kb_root_folder = FileService.get_kb_folder(db, user.id)
+    if not KnowledgebaseService.accessible(db, dataset_id, user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No authorization.")
+    if user.id == dataset.tenant_id:
+        root_folder = FileService.get_root_folder(db, dataset.tenant_id)
+        FileService.init_knowledgebase_docs(db, root_folder["id"], dataset.tenant_id)
+    kb_root_folder = FileService.get_kb_folder(db, dataset.tenant_id)
     # 创建一个新的文件夹，用于存储上传到该数据集的文件
     kb_folder = FileService.new_a_file_from_kb(db, dataset.tenant_id, dataset.name, kb_root_folder["id"])
 

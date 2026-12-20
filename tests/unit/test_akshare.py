@@ -91,6 +91,7 @@ def test_invoke_returns_content_and_sets_formalized_content(monkeypatch: pytest.
     assert out["formalized_content"] == res
     # top_n is applied via .head(top_n): only 2 articles formatted.
     assert res.count("新闻内容:") == 2
+    assert tool._invoke(symbol="600519") == res
 
 
 def test_invoke_empty_query_returns_empty() -> None:

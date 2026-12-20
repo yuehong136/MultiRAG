@@ -45,7 +45,9 @@ func TestWriteMarkdown_SpotCheck(t *testing.T) {
 		"| llm |",
 		"| message |",
 		"| agent |",
-		"akshare",
+		`| akshare | name="akshare_stock_news"`,
+		`| crawler | name="web_crawler"`,
+		`| web_crawler | name="web_crawler"`,
 		"wikipedia",
 		"search_my_dateset",
 	}

@@ -7,13 +7,13 @@ import time
 from typing import Any
 
 import yaml
-from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import File, File2Document, PythonSkillCoreConfig, PythonSkillCoreSpace
 from api.db.model_contract import parse_model_id
 from api.skills.core_schemas import CoreConfigRequest, CoreCreate, CoreIndexRequest, CoreSearchRequest, CoreUpdate, field_defaults
-from api.skills.file_guard import SKILL_SOURCES
+from api.skills.file_guard import file_folder_lock, ordinary_folders
 from api.skills.package import MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_SIZE, PackageFile, normalize_path
 from api.skills.schemas import SkillError
 from api.skills.search_types import SkillIndexDocument
@@ -95,8 +95,8 @@ class SkillCoreService:
         settings = defaults()
         settings["embd_id"] = await self.model_reference(tenant, request.embd_id, "embedding")
         settings["rerank_id"] = await self.model_reference(tenant, request.rerank_id, "rerank")
-        await self.db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended("python-skill-core-root:" + tenant, 0))))
-        root = await self.db.scalar(select(File).where(File.tenant_id == tenant, File.parent_id == File.id, or_(File.source_type.is_(None), File.source_type.not_in((*SKILL_SOURCES, CORE_SOURCE)))))
+        await self.db.execute(file_folder_lock(tenant))
+        root = await self.db.scalar(ordinary_folders(tenant).where(File.parent_id == File.id).limit(1))
         if root is None:
             root = folder(tenant, "/", None, "")
             self.db.add(root)

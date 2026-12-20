@@ -69,7 +69,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 	previousDB := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = previousDB })
-	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.Tenant{}, &entity.User{}, &entity.UserTenant{}); err != nil {
+	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.Tenant{}, &entity.User{}, &entity.UserTenant{}, &entity.Connector{}, &entity.Connector2Kb{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -117,11 +117,10 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		c.Next()
 	})
 	datasets := handler.NewDatasetsHandler(service.NewDatasetService())
-	kbService := service.NewKnowledgebaseService()
-	kbs := handler.NewKnowledgebaseHandler(kbService, nil, nil)
+	kbDAO := dao.NewKnowledgebaseDAO()
 	app.POST("/api/v1/datasets", datasets.CreateDataset)
 	app.GET("/api/v1/datasets", datasets.ListDatasets)
-	app.POST("/api/v1/kb/update", kbs.UpdateKB)
+	app.PUT("/api/v1/datasets/:dataset_id", datasets.UpdateDataset)
 	address := os.Getenv("MULTIRAG_DATASET_TIME_HTTP_ADDR")
 	if address == "" {
 		address = "127.0.0.1:0"
@@ -226,9 +225,9 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		}
 		return time.Now().Truncate(time.Second)
 	}
-	updateBody := map[string]any{"kb_id": kbID, "name": "renamed", "parser_id": "naive", "pagerank": 0}
+	updateBody := map[string]any{"name": "renamed", "chunk_method": "naive"}
 	beforeUpdate := resetUpdate()
-	updated := call("POST", "/api/v1/kb/update", "owner", updateBody)
+	updated := call("PUT", "/api/v1/datasets/"+kbID, "owner", updateBody)
 	if updated["code"] != float64(common.CodeSuccess) {
 		t.Fatal(updated)
 	}
@@ -239,13 +238,13 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 	}
 	for _, auth := range []string{"", "foreign"} {
 		before := snapshot(kbID)
-		denied := call("POST", "/api/v1/kb/update", auth, updateBody)
+		denied := call("PUT", "/api/v1/datasets/"+kbID, auth, updateBody)
 		if denied["code"] == float64(common.CodeSuccess) || snapshot(kbID) != before {
 			t.Fatal("denied update changed SQL", denied)
 		}
 	}
 	beforeIncrease := resetUpdate()
-	if err := kbService.AtomicIncreaseDocNumByID(kbID); err != nil {
+	if err := kbDAO.AtomicIncreaseDocNumByID(kbID); err != nil {
 		t.Fatal(err)
 	}
 	row = read()
@@ -258,7 +257,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 	failures := make(chan error, workers)
 	for i := 0; i < workers; i++ {
 		wait.Add(1)
-		go func() { defer wait.Done(); failures <- kbService.AtomicIncreaseDocNumByID(kbID) }()
+		go func() { defer wait.Done(); failures <- kbDAO.AtomicIncreaseDocNumByID(kbID) }()
 	}
 	wait.Wait()
 	close(failures)
@@ -275,7 +274,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	beforeDecrease := resetUpdate()
-	if err := kbService.DecreaseDocumentNum(kbID, 1+workers, 5, 13); err != nil {
+	if err := kbDAO.DecreaseDocumentNum(kbID, 1+workers, 5, 13); err != nil {
 		t.Fatal(err)
 	}
 	row = read()
@@ -284,7 +283,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		t.Fatal("decrement to legal zero", row)
 	}
 	beforeZero := resetUpdate()
-	if err := kbService.DecreaseDocumentNum(kbID, 0, 0, 0); err != nil {
+	if err := kbDAO.DecreaseDocumentNum(kbID, 0, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	row = read()
@@ -366,11 +365,11 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 	if failedCreate["code"] != float64(common.CodeServerError) || countRows() != 4 {
 		t.Fatal("failed create changed SQL", failedCreate)
 	}
-	failed := call("POST", "/api/v1/kb/update", "owner", updateBody)
+	failed := call("PUT", "/api/v1/datasets/"+kbID, "owner", updateBody)
 	if failed["code"] != float64(common.CodeServerError) || snapshot(kbID) != beforeFailure {
 		t.Fatal("failed update changed SQL", failed)
 	}
-	for _, operation := range []func() error{func() error { return kbService.AtomicIncreaseDocNumByID(kbID) }, func() error { return kbService.DecreaseDocumentNum(kbID, 1, 1, 1) }} {
+	for _, operation := range []func() error{func() error { return kbDAO.AtomicIncreaseDocNumByID(kbID) }, func() error { return kbDAO.DecreaseDocumentNum(kbID, 1, 1, 1) }} {
 		if err := operation(); err == nil || snapshot(kbID) != beforeFailure {
 			t.Fatal("failed counter update changed SQL", err)
 		}

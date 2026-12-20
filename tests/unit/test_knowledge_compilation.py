@@ -3,7 +3,7 @@
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import ValidationError
@@ -26,7 +26,7 @@ class Embedding:
 
 def test_group_validation_and_partial_patch() -> None:
     builtins = builtin_templates()
-    assert {item["id"] for item in builtins} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "empty", "artifacts"}
+    assert {item["id"] for item in builtins} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "empty", "artifacts", "session_graph", "session_essence"}
     for item in builtins:
         if item["kind"] == "empty":
             continue
@@ -134,3 +134,36 @@ async def test_tree_navigation_and_cluster_vectors_share_the_template_binding(mo
     assert json.loads(rows["tree"]["content_with_weight"])["entities"][0]["rechunked_chunk_id"] == merged["id"]
     assert all(row["doc_id"] == "document" and row["compilation_template_ids"] == ["t"] for row in rows.values())
     assert list(store.sources.values()) == doc["chunks"]
+
+
+async def test_session_synthesis_is_template_scoped_and_cancellable(monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = source("session_graph")
+    builtin = {t["kind"]: t["config"] for t in builtin_templates()}
+    doc["templates"] = [{"kind": kind, "config": builtin[kind], "id": kind, "name": kind} for kind in ("session_graph", "session_essence")]
+    chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="Mars is a planet."))
+    monkeypatch.setattr(worker, "has_canceled", lambda _: False)
+    monkeypatch.setattr(structure, "gen_json", AsyncMock(side_effect=[{"items": [{"name": "Mars", "type": "topic"}]}, {"items": []}] * 2))
+    monkeypatch.setattr(wiki, "gen_json", AsyncMock(return_value={"pages": [{"slug": "topic/mars", "title": "Mars", "page_type": "topic", "entity_names": ["Mars"]}]}))
+    store = CompilationStore("tenant", "kb", doc["chunks"], [])
+    task = {"id": "t", "language": "en"}
+    with store.activate():
+        await worker.compile_structure(store, doc, task, {t["id"]: chat for t in doc["templates"]}, Embedding())
+        assert current_store() is store
+        assert {r["compile_kwd"] for r in store.rows.values()} == {"timeline", "artifact_page", "essence"}
+        (article,) = [r for r in store.rows.values() if r["compile_kwd"] == "artifact_page"]
+        assert article["slug_kwd"].startswith("topic/mars-") and article["compilation_template_ids"] == ["session_graph"]
+        (summary,) = [r for r in store.rows.values() if r["compile_kwd"] == "essence"]
+        assert summary["source_chunk_ids"] == ["c1"] and summary["doc_id"] == "document"
+        assert summary["q_2_vec"] == [1.0, 0.0] and summary["compilation_template_ids"] == ["session_essence"]
+        assert "Mars is a planet." in summary["content_with_weight"]
+        assert "executive summary" in str(chat.async_chat.call_args_list)
+        monkeypatch.setattr(worker, "has_canceled", Mock(side_effect=[False, True]))
+        with pytest.raises(worker.TaskCanceledException):
+            await worker.synthesize_graph(store, doc, task, doc["templates"][1], chat, Embedding())
+        assert current_store() is store and chat.async_chat.await_count == 2
+
+
+@pytest.mark.parametrize("config", [{"enabled": "true"}, {"enabled": True}, {"enabled": True, "compile_kwd": "skill", "example": "brief"}])
+def test_invalid_synthesis_settings(config: Row) -> None:
+    with pytest.raises(ValidationError, match="synthesis"):
+        GroupCreate(name="Test", templates=[{"name": "Test", "kind": "session_essence", "config": {"kind": "knowledge_graph", "synthesis": config}}])

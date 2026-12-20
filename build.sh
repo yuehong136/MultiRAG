@@ -12,9 +12,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$SCRIPT_DIR"
 
 # Build directories
-CPP_DIR="$PROJECT_ROOT/internal/cpp"
+CPP_DIR="$PROJECT_ROOT/internal/binding/cpp"
 BUILD_DIR="$CPP_DIR/cmake-build-release"
-MULTIRAG_SERVER_BINARY="$PROJECT_ROOT/bin/multirag_main"
+MULTIRAG_SERVER_BINARY="$PROJECT_ROOT/bin/multirag_server"
 MULTIRAG_CLI_BINARY="$PROJECT_ROOT/bin/multirag-cli"
 STRIP_SYMBOLS=""
 
@@ -214,7 +214,7 @@ build_go() {
     fi
     mkdir -p "$PROJECT_ROOT/bin"
     echo "Building Go binaries: $MULTIRAG_SERVER_BINARY and $MULTIRAG_CLI_BINARY"
-    go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_SERVER_BINARY" ./cmd/multirag_main.go
+    go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_SERVER_BINARY" ./cmd/multirag_server.go
     go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_CLI_BINARY" ./cmd/multirag-cli.go
 
     if [ ! -f "$MULTIRAG_SERVER_BINARY" ]; then
@@ -227,7 +227,7 @@ build_go() {
         exit 1
     fi
 
-    echo -e "${GREEN}✓ Go multirag_main built successfully: $MULTIRAG_SERVER_BINARY${NC}"
+    echo -e "${GREEN}✓ Go multirag_server built successfully: $MULTIRAG_SERVER_BINARY${NC}"
     echo -e "${GREEN}✓ Go multirag-cli built successfully: $MULTIRAG_CLI_BINARY${NC}"
 }
 
@@ -239,7 +239,7 @@ run_go_tests() {
     if [ "$#" -eq 0 ]; then
         # cmd contains four independent mains. Compile its test with the
         # server entry point, then discover every other package with Go.
-        go test -count=1 -tags "$MULTIRAG_GO_BUILD_TAGS" ./cmd/multirag_main.go ./cmd/multirag_main_test.go ./cmd/server_shutdown_test.go
+        go test -count=1 -tags "$MULTIRAG_GO_BUILD_TAGS" ./cmd/multirag_server.go ./cmd/multirag_server_test.go ./cmd/server_shutdown_test.go
         set -- ./internal/... ./tools/... ./tests/...
     fi
     go test -count=1 -tags "$MULTIRAG_GO_BUILD_TAGS" "$@"

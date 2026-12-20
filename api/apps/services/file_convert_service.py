@@ -14,7 +14,7 @@ from api.skills.file_guard import is_python_core, is_skill_managed
 from common.misc_utils import get_uuid
 
 
-def convert_files(db: Session, file_ids: list[str], kb_ids: list[str], user_id: str, mode: Literal["replace", "add"] = "replace") -> None:
+def convert_files(db: Session, file_ids: list[str], kb_ids: list[str], user_id: str, mode: Literal["replace", "add"] = "add") -> None:
     """Keep selected documents, add missing pairs and optionally remove deselected pairs."""
     targets = list(dict.fromkeys(kb_ids))
     if not file_ids:
@@ -68,7 +68,7 @@ def convert_files(db: Session, file_ids: list[str], kb_ids: list[str], user_id: 
             raise RuntimeError("Document removal failed during conversion.")
 
 
-def convert_files_with_new_session(file_ids: list[str], kb_ids: list[str], user_id: str, mode: Literal["replace", "add"] = "replace") -> None:
+def convert_files_with_new_session(file_ids: list[str], kb_ids: list[str], user_id: str, mode: Literal["replace", "add"] = "add") -> None:
     try:
         with db_connection() as db:
             convert_files(db, file_ids, kb_ids, user_id, mode)

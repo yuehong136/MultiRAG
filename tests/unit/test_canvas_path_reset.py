@@ -1,5 +1,6 @@
 """Exercise real scheduling, components and serialized state across pauses."""
 
+import asyncio
 import json
 from collections.abc import Iterator
 from typing import Any
@@ -130,3 +131,32 @@ def test_initial_query_only_populates_begin_fields(runtime: list[Canvas]) -> Non
     assert begin.output("question") == "explicit"
     canvas.add_user_input({"问题": False})
     assert canvas.globals["sys.history"][-1] == 'user: {"问题": false}'
+
+
+async def test_parallel_siblings_wait_for_both_outputs_before_join(runtime: list[Canvas], monkeypatch: pytest.MonkeyPatch) -> None:
+    slow_started, fast_done = asyncio.Event(), asyncio.Event()
+    completed: list[str] = []
+    original = Message._invoke_async
+
+    async def track(self: Message, **kwargs: Any) -> None:
+        if self._id == "Message:slow":
+            slow_started.set()
+            await asyncio.wait_for(fast_done.wait(), timeout=5)
+        if self._id == "Message:fast":
+            await asyncio.wait_for(slow_started.wait(), timeout=5)
+        await original(self, **kwargs)
+        completed.append(self._id)
+        if self._id == "Message:fast":
+            fast_done.set()
+
+    monkeypatch.setattr(Message, "_invoke_async", track)
+    siblings = ["Message:slow", "Message:fast"]
+    nodes = {"begin": {"obj": {"component_name": "Begin", "params": {"prologue": ""}}, "upstream": [], "downstream": siblings}}
+    for node in siblings:
+        nodes[node] = {"obj": {"component_name": "Message", "params": {"content": [node]}}, "upstream": ["begin"], "downstream": ["Message:join"]}
+    nodes["Message:join"] = {"obj": {"component_name": "Message", "params": {"content": ["{Message:slow@content}+{Message:fast@content}"]}}, "upstream": siblings, "downstream": []}
+    canvas = load(runtime, {"components": nodes, "path": [], "history": [], "retrieval": []})
+    events = [event async for event in canvas.run(query="both")]
+    assert events[-1]["event"] == "workflow_finished" and not canvas.error
+    assert completed == ["Message:fast", "Message:slow", "Message:join"]
+    assert canvas.get_variable_value("Message:join@content") == "Message:slow+Message:fast"

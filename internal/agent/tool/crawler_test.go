@@ -22,7 +22,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 )
@@ -53,17 +52,9 @@ func TestCrawler_FetchesAndExtractsText(t *testing.T) {
 	// mirrors the previous WithSSRFValidator behaviour and keeps the
 	// test exercising the pinned-connect path (DoPinned), which is the
 	// whole point of the M1-rebinding fix.
-	loopbackResolver := func(rawURL string) (string, net.IP, error) {
-		u, err := url.Parse(rawURL)
-		if err != nil {
-			return "", nil, err
-		}
-		host := u.Hostname()
-		return host, net.ParseIP(host), nil
-	}
-	c := NewCrawlerTool().WithResolver(loopbackResolver)
+	c := NewCrawlerTool().WithResolver(toolTestResolver)
 	out, err := c.InvokableRun(context.Background(),
-		`{"url":`+jsonString(srv.URL)+`,"max_depth":0}`)
+		`{"query":`+jsonString(srv.URL)+`,"max_depth":0}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
@@ -106,19 +97,19 @@ func TestCrawler_RejectsMaxDepthGreaterThanZero(t *testing.T) {
 	t.Parallel()
 
 	c := NewCrawlerTool()
-	_, err := c.InvokableRun(context.Background(), `{"url":"https://example.com","max_depth":1}`)
+	_, err := c.InvokableRun(context.Background(), `{"query":"https://example.com","max_depth":1}`)
 	if !errors.Is(err, ErrCrawlerDepthUnsupported) {
 		t.Fatalf("err = %v, want ErrCrawlerDepthUnsupported", err)
 	}
 }
 
-func TestCrawler_RejectsMissingURL(t *testing.T) {
+func TestCrawler_RejectsMissingQuery(t *testing.T) {
 	t.Parallel()
 
 	c := NewCrawlerTool()
-	_, err := c.InvokableRun(context.Background(), `{"url":""}`)
+	_, err := c.InvokableRun(context.Background(), `{"query":""}`)
 	if err == nil {
-		t.Fatal("expected error for empty url")
+		t.Fatal("expected error for empty query")
 	}
 }
 
@@ -126,9 +117,26 @@ func TestCrawler_RejectsNonHTTPScheme(t *testing.T) {
 	t.Parallel()
 
 	c := NewCrawlerTool()
-	_, err := c.InvokableRun(context.Background(), `{"url":"file:///etc/passwd"}`)
+	_, err := c.InvokableRun(context.Background(), `{"query":"file:///etc/passwd"}`)
 	if err == nil || !strings.Contains(err.Error(), "scheme") {
 		t.Fatalf("err = %v, want to reject file:// scheme", err)
+	}
+}
+
+func TestCrawler_AcceptsLegacyURLArgument(t *testing.T) {
+	t.Parallel()
+
+	sentinel := errors.New("stop after legacy url normalization")
+	c := NewCrawlerTool().WithResolver(func(rawURL string) (string, net.IP, error) {
+		if rawURL != "https://example.com" {
+			t.Fatalf("resolver URL = %q, want https://example.com", rawURL)
+		}
+		return "example.com", net.ParseIP("93.184.216.34"), sentinel
+	})
+
+	_, err := c.InvokableRun(context.Background(), `{"url":"https://example.com"}`)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("err = %v, want resolver error after accepting legacy url", err)
 	}
 }
 
@@ -140,12 +148,57 @@ func TestCrawler_Info(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Info: %v", err)
 	}
-	if info.Name != "crawler" {
-		t.Errorf("Name = %q, want crawler", info.Name)
+	if info.Name != "web_crawler" {
+		t.Errorf("Name = %q, want web_crawler", info.Name)
 	}
 	if !strings.Contains(info.Desc, "text") {
 		t.Errorf("Desc = %q, want to mention text extraction", info.Desc)
 	}
+	if info.ParamsOneOf == nil {
+		t.Fatal("ParamsOneOf = nil, want schema definition")
+	}
+	paramsSchema, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatalf("ToJSONSchema: %v", err)
+	}
+	paramsJSON, err := json.Marshal(paramsSchema)
+	if err != nil {
+		t.Fatalf("marshal params schema: %v", err)
+	}
+	params := string(paramsJSON)
+	if !strings.Contains(params, `"query"`) {
+		t.Fatalf("schema missing query parameter: %s", params)
+	}
+	if !strings.Contains(params, `"required":["query"]`) {
+		t.Fatalf("schema does not require query: %s", params)
+	}
+	if strings.Contains(params, `"url"`) {
+		t.Fatalf("schema exposes legacy url parameter: %s", params)
+	}
 }
 
 // jsonString is defined in exesql_test.go (same package).
+
+func TestCrawler_RejectsOversizedResponse(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	srv := toolTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("x", maxCrawlerResponseBytes+1)))
+	}))
+	defer srv.Close()
+
+	c := NewCrawlerTool().WithResolver(toolTestResolver)
+	out, err := c.InvokableRun(ctx, `{"query":`+jsonString(srv.URL)+`}`)
+	if err == nil || !strings.Contains(err.Error(), "response too large") {
+		t.Fatalf("err = %v, want response too large", err)
+	}
+
+	var got crawlerResult
+	if jerr := json.Unmarshal([]byte(out), &got); jerr != nil {
+		t.Fatalf("output is not valid JSON: %v (raw=%s)", jerr, out)
+	}
+	if !strings.Contains(got.Error, "response too large") {
+		t.Fatalf("_ERROR = %q, want response too large", got.Error)
+	}
+}

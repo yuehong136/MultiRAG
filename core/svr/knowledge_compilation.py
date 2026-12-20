@@ -117,6 +117,62 @@ async def tree_derivatives(store: CompilationStore, source: Row, tree: Row, key:
     store.insert(merged, store.kb_id, store.kb_id)
 
 
+async def synthesize_graph(store: CompilationStore, source: Row, task: Row, template: Row, chat: Any, embedding: Any) -> None:
+    """Plan from this template's merged graph. Wiki checkpoints are KB-wide, so keep them private."""
+    key, kb, tenant = template["id"], store.kb_id, store.tenant_id
+    config = template["config"]["synthesis"]
+    (graph,) = (r for r in store.rows.values() if r.get("knowledge_graph_kwd") == "graph" and r.get("compilation_template_ids") == [key] and r["doc_id"] == source["id"])
+    reduced = json.loads(graph["content_with_weight"])
+    for entity in reduced["entities"]:
+        entity["chunk_ids"] = entity.get("source_chunk_ids", [])
+    if not reduced["entities"]:
+        return
+    workspace = CompilationStore(tenant, kb, source["chunks"], [])
+    with workspace.activate():
+        await wiki._wiki_persist_reduce(reduced, tenant, kb)
+        check_task(task)
+        plan = await wiki.wiki_plan_from_reduction(chat, embedding, tenant, kb, kb_name=source["name"])
+        check_task(task)
+        if not plan.get("pages"):
+            raise ValueError("No synthesis pages planned for the compiled entities")
+        pages = await wiki.wiki_refine_from_plan(chat, embedding, tenant, kb, example=config["example"])
+    check_task(task)
+    if sorted(p["slug"] for p in pages) != sorted(p["slug"] for p in plan["pages"]) or len({p["slug"] for p in pages}) != len(pages):
+        raise ValueError("Incomplete synthesis")
+    # Slugs are resolved at KB level. Two sessions can discuss the same entity.
+    suffix = stable_row_id(source["id"], key)
+    slugs = {p["slug"]: f"{p['slug']}-{suffix}" for p in pages}
+    vectors = await encode(embedding, [p["content_md_rendered"] for p in pages])
+    for page, vector in zip(pages, vectors, strict=True):
+        chunks = page.get("source_chunk_ids")
+        if not chunks or not set(chunks).issubset(workspace.sources) or not page["content_md_rendered"].strip() or not len(vector):
+            raise ValueError("Missing synthesis content, vector or source")
+        kind = config.get("compile_kwd", "artifact_page")
+        links = [slugs.get(link, link) for link in page.get("outlinks", [])]
+        content = page["content_md_rendered"]
+        for link in page.get("outlinks", []):
+            if link in slugs:
+                content = content.replace(f"](artifact/{kb}/{link})", f"](artifact/{kb}/{slugs[link]})")
+        row = {
+            "id": stable_row_id(kb, source["id"], key, kind, page["slug"]),
+            "doc_id": source["id"],
+            "compile_kwd": kind,
+            "compilation_template_ids": [key],
+            "slug_kwd": slugs[page["slug"]] if kind == "artifact_page" else page["slug"],
+            "outlinks_kwd": links,
+            "outlinks_int": len(links),
+            "summary_with_weight": page.get("summary", ""),
+            "entity_names_kwd": page.get("entity_names", []),
+            "title_kwd": page["title"],
+            "page_type_kwd": page["page_type"],
+            "content_with_weight": content,
+            "source_chunk_ids": chunks,
+            "source_doc_ids": [source["id"]],
+            f"q_{len(vector)}_vec": [float(x) for x in vector],
+        }
+        store.insert([row], kb, kb)
+
+
 async def compile_structure(store: CompilationStore, source: Row, task: Row, bundles: dict[str, Any], embedding: Any) -> None:
     texts = {row["id"]: row["content_with_weight"] for row in source["chunks"]}
     for order, template in enumerate(source["templates"]):
@@ -140,10 +196,12 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
             await structure._struct_upsert_graph_json(tree_graph(tree), store.tenant_id, store.kb_id, source["id"], "tree", key)
         else:
             docs = await structure.compile_structure_from_text(source["chunks"], config, chat, embedding, source["id"], language=task["language"], compilation_template_id=key)
-            docs = await structure.validate_and_correct_chain(docs, texts, chat, template["kind"])
+            docs = await structure.validate_and_correct_chain(docs, texts, chat, config.get("kind", template["kind"]))
             stats = await structure.merge_compiled_structures(docs, chat, embedding, store.tenant_id, store.kb_id, compilation_template_id=key, cancel_check=lambda: has_canceled(task["id"]))
             if not stats.get("graphs") or stats["inserted"] + stats["updated"] + stats["duplicates_dropped"] != len(docs):
                 raise ValueError("Incomplete structure compilation")
+            if config.get("synthesis", {}).get("enabled"):
+                await synthesize_graph(store, source, task, template, chat, embedding)
         for row in store.rows.values():
             if row.get("compilation_template_ids") == [key]:
                 row.update(template_name=template["name"], template_order=order, compilation_template_kind_kwd=template["kind"])

@@ -55,11 +55,23 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         return Embedding()
 
     monkeypatch.setattr(tenant_model_service, "build_named_bundle_async", model)
-    manifests = index.write([{**r, "kb_id": kb, "doc_id": kb} for r in inputs])
+    inputs.append(
+        {
+            "id": uuid4().hex,
+            "compile_kwd": "essence",
+            "title_kwd": "Summary",
+            "doc_id": env["doc"],
+            "source_chunk_ids": ["session-source"],
+            "content_with_weight": "Discussion. " * 410 + "End of synopsis",
+            "q_768_vec": [1.0] * 384 + [0.0] * 384,
+        }
+    )
+    manifests = index.write([{"kb_id": kb, "doc_id": kb, **r} for r in inputs])
     try:
         with Session(env["engine"]) as db:
             for m in manifests:
-                db.add(CompilationRow(id=m["id"], kb_id=kb, tenant_id=owner, doc_id=kb, kind=m["compile_kwd"], domain="skill" if m["compile_kwd"].startswith("skill") else "artifact", payload=m))
+                domain = "structure" if m["compile_kwd"] == "essence" else "skill" if m["compile_kwd"].startswith("skill") else "artifact"
+                db.add(CompilationRow(id=m["id"], kb_id=kb, tenant_id=owner, doc_id=env["doc"] if domain == "structure" else kb, kind=m["compile_kwd"], domain=domain, payload=m))
             db.commit()
         result = subprocess.run(
             [str(tsx_runner(root)), "--tsconfig", str(root / "tsconfig.app.json"), str(root / "scripts/verify-knowledge-compilation.ts")],
@@ -82,7 +94,8 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
             assert updated and "content_with_weight" not in updated and "q_768_vec" not in updated
             version = db.scalar(select(CompilationVersion).where(CompilationVersion.file_id == page))
             assert version and version.snapshot["content_after"] == "## Apple\n\nFresh body"
-        assert not index.rank(manifests, [1.0] * 768, 1)
+        assert not index.rank(manifests, [1.0] * 768, 1, 0.9)
+        assert index.rank(manifests, [1.0] * 768, 1)[0]["id"] == inputs[-1]["id"]
         assert index.rank([updated], [-1.0] * 768, 1, 0.9)[0]["id"] == page
         physical = env["reader"].query(index.collection, filter=index_filter(updated["parts"]), output_fields=["compile_kwd", "q_768_vec"], consistency_level="Strong")
         assert physical[0]["compile_kwd"] == "artifact_page" and list(physical[0]["q_768_vec"]) == [-1.0] * 768

@@ -1,6 +1,6 @@
 from typing import Any
 
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.functions import func
 
@@ -83,12 +83,15 @@ class MCPServerService(CommonService):
         return server_list
 
     @classmethod
-    def get_by_name_and_tenant(cls, db: Session, name: str, tenant_id: str):
-        try:
-            mcp_server = db.query(cls.model).filter_by(name=name, tenant_id=tenant_id).first()
-            return bool(mcp_server), mcp_server
-        except SQLAlchemyError:
-            return False, None
+    def get_by_name_and_tenant(cls, db: Session, name: str, tenant_id: str) -> tuple[bool, MCPServer | None]:
+        server = db.query(cls.model).filter_by(name=name, tenant_id=tenant_id).first()
+        return server is not None, server
+
+    @classmethod
+    def claim_name(cls, db: Session, name: str, tenant_id: str) -> bool:
+        """Serialize name changes after discovery, within the write transaction."""
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"mcp:{tenant_id}:{name}"})
+        return not cls.get_by_name_and_tenant(db, name=name, tenant_id=tenant_id)[0]
 
     @classmethod
     def delete_by_tenant_id(cls, db: Session, tenant_id: str) -> int:
