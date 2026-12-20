@@ -1,0 +1,112 @@
+"""Exercise the real compilation pipeline against deterministic provider responses."""
+
+import json
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from pydantic import ValidationError
+
+from api.db.services.compilation_template_group_service import GroupCreate, builtin_templates
+from api.utils.document_parser_config import merge_document_parser_config
+from common.doc_store.doc_store_base import MatchDenseExpr, OrderByExpr
+from common.misc_utils import thread_pool_exec
+from core.advanced_rag.knowlege_compile import structure, wiki
+from core.svr import knowledge_compilation as worker
+from core.utils.compilation_store import CompilationStore, current_store
+
+Row = dict[str, Any]
+
+
+class Embedding:
+    def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
+        return [[1.0, 0.0] for t in texts], len(texts)
+
+
+def test_group_validation_and_partial_patch() -> None:
+    builtins = builtin_templates()
+    assert {item["id"] for item in builtins} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "empty", "artifacts"}
+    for item in builtins:
+        if item["kind"] == "empty":
+            continue
+        GroupCreate(name="test", templates=[{"name": item["display_name"], "kind": item["kind"], "config": item["config"]}])
+    tree = {"name": "Tree", "kind": "tree", "config": {"raptor": {"rechunk": True}}}
+    with pytest.raises(ValidationError, match="Only one tree"):
+        GroupCreate(name="Duplicates", templates=[tree, {**tree, "name": "Tree2"}])
+    with pytest.raises(ValidationError, match="artifacts"):
+        GroupCreate(name="Mixed", templates=[tree, {"name": "Artifact", "kind": "artifacts", "config": {}}])
+    with pytest.raises(ValidationError, match="model ID"):
+        GroupCreate(name="Foreign", templates=[{**tree, "config": {"llm_id": "unregistered"}}])
+    old = {"pages": [[1, 3]], "extra": {"legacy": True}}
+    patch = merge_document_parser_config(old, {"compilation_template_group_id": [" g ", "a", "g"]})
+    assert patch == {**old, "compilation_template_group_id": ["g", "a"]}
+    assert "compilation_template_group_id" not in old
+
+
+async def test_isolated_workspace_does_not_write_source_rows() -> None:
+    store = CompilationStore("tenant", "kb", [{"id": "c", "doc_id": "d"}], [])
+    with store.activate():
+        assert await thread_pool_exec(current_store) is store
+        with pytest.raises(PermissionError):
+            store.get("c", "kb", ["foreign"])
+        with pytest.raises(ValueError):
+            store.insert([{"id": "c", "compile_kwd": "tree"}], "kb", "kb")
+        for key, vec in (("e1", [0.0, 1.0]), ("e2", [1.0, 0.0])):
+            store.insert([{"id": key, "compile_kwd": "timeline", "compilation_template_ids": ["t"], "q_2_vec": vec}], "kb", "kb")
+        dense = MatchDenseExpr("q_2_vec", [1.0, 0.0], "float", "cosine", 1, {"similarity": 0.8})
+        results = store.search([], [], {"compilation_template_ids": ["t"]}, [dense], OrderByExpr(), 0, 1, "kb", ["kb"])
+        assert store.get_fields(results, ["_score"]) == {"e2": {"_score": 1.0}}
+        assert store.delete({"id": "c"}, "kb", "kb") == 0
+        assert store.get("c", "kb", ["kb"]) == {"id": "c", "doc_id": "d"}
+    with pytest.raises(LookupError):
+        current_store()
+
+
+def source(kind: str) -> Row:
+    return {
+        "id": "document",
+        "name": "Guide",
+        "chunks": [{"id": "c1", "doc_id": "document", "content_with_weight": "Mars is a planet."}],
+        "templates": [{"name": "Template", "id": "t", "kind": kind, "config": {"kind": kind}}],
+    }
+
+
+async def test_structure_links_source_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker, "has_canceled", lambda _: False)
+    monkeypatch.setattr(structure, "gen_json", AsyncMock(side_effect=[{"items": [{"name": "Mars", "type": "planet"}]}, {"items": []}]))
+    doc = source("knowledge_graph")
+    store = CompilationStore("t", "kb", doc["chunks"], [])
+    with store.activate():
+        await worker.compile_structure(store, doc, {"id": "task", "language": "en"}, {"t": SimpleNamespace(max_length=8192)}, Embedding())
+    graphs = [r for r in store.rows.values() if r["knowledge_graph_kwd"] == "graph"]
+    assert len(graphs) == 1
+    assert graphs[0]["compilation_template_kind_kwd"] == "knowledge_graph"
+    assert graphs[0]["template_name"] == "Template"
+    entity = json.loads(graphs[0]["content_with_weight"])["entities"][0]
+    assert entity["source_chunk_ids"] == ["c1"] and entity["name"] == "Mars"
+
+
+async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker, "has_canceled", lambda _: False)
+    doc = source("artifacts")
+    store = CompilationStore("tenant", "kb", doc["chunks"], [])
+    extractor = AsyncMock(
+        side_effect=[
+            {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": "A planet"}]},
+            {"pages": [{"slug": "concept/mars", "page_type": "concept", "title": "Mars", "entity_names": ["Mars"]}]},
+        ]
+    )
+    monkeypatch.setattr(wiki, "gen_json", extractor)
+    chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="# Mars\n\nA planet. [[concept/space]]"))
+    with store.activate():
+        for _ in range(2):
+            await worker.compile_artifacts(store, [doc], {"id": "task", "language": "en"}, {"t": chat}, Embedding(), "test", "")
+    assert extractor.await_count == 2
+    assert chat.async_chat.await_count == 1
+    pages = [r for r in store.rows.values() if r["compile_kwd"] == "artifact_page"]
+    assert len(pages) == 1
+    assert pages[0]["outlinks_kwd"] == ["concept/space"]
+    assert pages[0]["source_doc_ids"] == ["document"]
+    assert pages[0]["source_chunk_ids"] == ["c1"]
+    assert "(artifact/kb/concept/space)" in pages[0]["content_with_weight"]

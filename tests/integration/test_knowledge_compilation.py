@@ -1,0 +1,155 @@
+"""Production compilation APIs, SQL publication and independent Milvus reads."""
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
+
+from api.apps.deps import get_storage
+from api.apps.restful_apis import compilation_api, compilation_template_api, file_commit_api
+from api.db.db_models import CompilationRow, CompilationVersion, Document, Knowledgebase, Task, UserTenant, get_async_db
+from api.db.joint_services import tenant_model_service
+from api.db.services import compilation_task_service as tasks
+from api.db.services.compilation_template_group_service import resolve_templates
+from api.identity.principal import AuthenticatedActor, AuthenticationContext, AuthenticationSource, IdentityAssurance, TenantMembershipEvidence, build_principal_from_authenticated_actor
+from api.utils.api_utils import async_current_tenant_id, async_current_user
+from common import settings
+from common.exceptions import TaskCanceledException
+from core.nlp import search
+from tests.support.raptor_storage import raptor_storage as raptor_storage
+
+
+class Embedding:
+    def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
+        return [[0.0, 1.0] for _ in texts], len(texts)
+
+
+async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = raptor_storage
+    tenant, dataset, document, page = (uuid4().hex for _ in range(4))
+    current = [tenant]
+    queue = Mock(return_value=False)
+    monkeypatch.setattr(tasks.REDIS_CONN, "queue_product", queue)
+    monkeypatch.setattr(tasks, "has_canceled", lambda _: False)
+    monkeypatch.setattr(tenant_model_service, "build_named_bundle_async", AsyncMock(return_value=Embedding()))
+    monkeypatch.setattr(search, "index_name_one", lambda *args: env["collection"])
+    monkeypatch.setitem(vars(settings), "docStoreConn", env["store"])
+
+    def stored() -> list[dict[str, Any]]:
+        return list(env["reader"].query(collection_name=env["collection"], filter=f'kb_id == "{dataset}"', output_fields=["pk", "compile_kwd", "q_2_vec"], consistency_level="Strong"))
+
+    with Session(env["engine"]) as db:
+        db.add(Knowledgebase(id=dataset, name="g_owned", tenant_id=tenant, created_by=tenant, embd_id="controlled"))
+        db.add(UserTenant(id=uuid4().hex, user_id=tenant, tenant_id=tenant, role="owner", invited_by=tenant))
+        db.commit()
+
+    app = FastAPI()
+    for router in (compilation_api.router, compilation_template_api.router, file_commit_api.router):
+        app.include_router(router, prefix="/api/v1")
+    engine = create_async_engine(env["engine"].url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def session() -> AsyncIterator[AsyncSession]:
+        async with sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_async_db] = session
+    app.dependency_overrides[get_storage] = lambda: object()
+    app.dependency_overrides[async_current_tenant_id] = lambda: current[0]
+    app.dependency_overrides[async_current_user] = lambda: build_principal_from_authenticated_actor(
+        actor=AuthenticatedActor(platform_user_id=current[0]),
+        membership=TenantMembershipEvidence(platform_user_id=current[0], tenant_id=current[0]),
+        authentication=AuthenticationContext(source=AuthenticationSource.WEB_SESSION, assurance=IdentityAssurance.AUTHENTICATED, validated_at=datetime.now(UTC)),
+    )
+    groups = "/api/v1/compilation_template_groups"
+    base = f"/api/v1/datasets/{dataset}"
+    url = base + "/artifacts/concept/mars"
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            group = (await client.post(groups, json={"name": "wiki", "templates": [{"name": "Mars", "kind": "artifacts", "config": {}}]})).json()["data"]
+            group_id = group["id"]
+            edited = (await client.put(f"{groups}/{group_id}", json={"name": "Planets"})).json()["data"]
+            assert edited["templates"] == group["templates"] and edited["scope"] == "dataset"
+            current[0] = uuid4().hex
+            assert (await client.get(f"{groups}/{group_id}")).json()["code"] != 0
+            assert (await client.get(url)).status_code == 404
+            current[0] = tenant
+            with Session(env["engine"]) as db:
+                config = {"compilation_template_group_id": [group_id]}
+                db.add(Document(id=document, kb_id=dataset, name="source.txt", type="txt", parser_id="naive", parser_config=config, created_by=tenant, run="3"))
+                db.commit()
+                kb = db.get(Knowledgebase, dataset)
+                assert not tasks.queue_compilation(db, kb, tenant, "artifact")[0]
+                assert db.get(Knowledgebase, dataset).artifact_task_id is None
+                assert db.scalar(select(Task.id)) is None
+                queue.return_value = True
+                ok, receipt = tasks.queue_compilation(db, kb, tenant, "artifact")
+                assert ok and receipt["task_id"] == kb.artifact_task_id
+                assert tasks.admit_compilation(db, queue.call_args.kwargs["message"])
+                task = {"id": receipt["task_id"], "tenant_id": tenant, "kb_id": dataset}
+                sources = [{"id": document, "templates": resolve_templates(db, tenant, config)}]
+                row = {
+                    "id": page,
+                    "doc_id": dataset,
+                    "kb_id": dataset,
+                    "compile_kwd": "artifact_page",
+                    "page_type_kwd": "concept",
+                    "title_kwd": "Mars",
+                    "slug_kwd": "concept/mars",
+                    "content_with_weight": "Mars",
+                    "q_2_vec": [1.0, 0.0],
+                    "source_doc_ids": [document],
+                }
+                tasks.publish(db, task, "artifact", [row], sources)
+
+            with Session(env["engine"]) as db:
+                prior = db.scalar(select(CompilationRow.payload))
+                assert "content_with_weight" not in prior and "q_2_vec" not in prior
+                assert [r["pk"] for r in stored()] == prior["parts"]
+                assert db.scalar(select(CompilationVersion.snapshot))["content_after"] == "Mars"
+                # An aborted commit must discard staged keys without touching the visible version.
+                with monkeypatch.context() as fail:
+                    fail.setattr(db, "commit", Mock(side_effect=RuntimeError("commit failed")))
+                    with pytest.raises(RuntimeError, match="commit failed"):
+                        tasks.publish(db, task, "artifact", [{**row, "content_with_weight": "discard"}], sources)
+                with monkeypatch.context() as cancel:
+                    cancel.setattr(tasks, "has_canceled", Mock(side_effect=[False, True]))
+                    with pytest.raises(TaskCanceledException):
+                        tasks.publish(db, task, "artifact", [{**row, "content_with_weight": "cancel"}], sources)
+                assert [r["pk"] for r in stored()] == prior["parts"]
+                db.get(Task, task["id"]).progress = 1.0
+                db.commit()
+            assert (await client.get(url)).json()["data"]["content_md_rendered"] == "Mars"
+            body = {"content_md": "New [[concept/earth]]", "title": "Update"}
+            for _ in range(2):
+                response = (await client.put(url, json=body)).json()["data"]
+                assert response["outlinks"] == ["concept/earth"]
+            revisions = (await client.get(base + "/commits", params={"slug": "concept/mars"})).json()["data"]
+            assert revisions["total"] == 2
+            latest = (await client.get(base + "/commits/" + revisions["commits"][0]["id"])).json()["data"]
+            assert "-Mars" in latest["diff"] and latest["content_after"] == response["content_md_rendered"]
+            assert len((await client.get(f"/api/v1/files/{page}/versions")).json()["data"]) == 2
+            readback = stored()
+            assert len(readback) == 1 and readback[0]["pk"] not in prior["parts"]
+            assert list(readback[0]["q_2_vec"]) == [0.0, 1.0]
+            current[0] = uuid4().hex
+            assert (await client.get(base + "/commits")).status_code == 404
+            assert (await client.delete(base + "/artifacts")).status_code == 404
+            current[0] = tenant
+            assert (await client.delete(base + "/artifacts")).json()["data"]["deleted"] == {"artifact_page": 1}
+            assert (await client.get(url)).status_code == 404
+            with Session(env["engine"]) as db:
+                assert db.scalar(select(CompilationRow.id)) is None
+            assert not stored()
+            env["record"]["readbacks"].append({"dataset": dataset, "edited_key": readback[0]["pk"], "revisions": revisions["total"], "remaining_keys": []})
+            env["save"]()
+    finally:
+        await engine.dispose()
