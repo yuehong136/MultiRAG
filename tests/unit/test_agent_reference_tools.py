@@ -14,7 +14,7 @@ import requests
 
 from agent.canvas import Canvas
 from agent.component.agent_with_tools import Agent
-from agent.tools import arxiv, deepl, github, pubmed, qweather, searxng, wikipedia
+from agent.tools import arxiv, deepl, github, pubmed, qweather, searxng, wencai, wikipedia
 from agent.tools.base import LLMToolPluginCallSession
 from core.utils.redis_conn import REDIS_CONN
 
@@ -350,3 +350,19 @@ def test_qweather_validates_parameters_retries_and_cancels(tool_canvas: Canvas, 
     get.side_effect = cancel
     assert tool.invoke(query="late") is None and "canceled" in tool.error()
     assert get.call_count == 5 and tool.output("formalized_content") == ""
+
+
+async def test_saved_wencai_does_not_report_a_successful_empty_search(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    get = Mock()
+    monkeypatch.setattr(requests, "get", get)
+    params = wencai.WenCaiParam()
+    params.query_type = "fund"
+    node = wencai.WenCai(tool_canvas, "WenCai:saved", params)
+    assert node.invoke(query="") == "" and not node.error()
+    assert node.invoke(query="funds") == node.error() == "WenCai is unavailable"
+    assert node.output("report") == ""
+    calls: list[dict[str, Any]] = []
+    session = LLMToolPluginCallSession({"iwencai": node}, partial(Mock()), emit=lambda event, data: calls.append(data))
+    assert await session.tool_call_async("iwencai", {"query": "stocks"}) == "WenCai is unavailable"
+    assert calls[-1]["status"] == "failed" and calls[-1]["error_code"] == "tool_unavailable"
+    get.assert_not_called()
