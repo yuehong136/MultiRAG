@@ -403,7 +403,7 @@ func (dao *FileDAO) ensureFolder(tenantID, parentID, name, source string) (*enti
 		return nil, false, gorm.ErrRecordNotFound
 	}
 	selectFolders := func(tx *gorm.DB) *gorm.DB {
-		q := tx.Where("tenant_id=? AND type='folder' AND source_type IN ?", tenantID, []string{"", "local", "system", "knowledgebase"}).Order("create_time,id")
+		q := tx.Where("tenant_id=? AND type='folder' AND (source_type IS NULL OR source_type IN ?)", tenantID, []string{"", "local", "system", "knowledgebase"}).Order("create_time,id")
 		if parentID == "" {
 			return q.Where("id=parent_id")
 		}
@@ -465,7 +465,7 @@ func reparentAndDeleteFolder(tx *gorm.DB, tenantID, dupID, keepID string) error 
 	// Local blobs live under their parent ID. Retain that namespace and
 	// never reparent another tenant's children or drop a registered source.
 	var unsafe, links int64
-	if err := tx.Model(&entity.File{}).Where("parent_id=? AND (tenant_id<>? OR (type<>'folder' AND source_type<>'knowledgebase' AND location<>''))", dupID, tenantID).Count(&unsafe).Error; err != nil {
+	if err := tx.Model(&entity.File{}).Where("parent_id=? AND (tenant_id<>? OR (type<>'folder' AND (source_type IS NULL OR source_type<>'knowledgebase') AND location<>''))", dupID, tenantID).Count(&unsafe).Error; err != nil {
 		return err
 	}
 	if err := tx.Model(&entity.File2Document{}).Where("file_id=?", dupID).Count(&links).Error; err != nil {
