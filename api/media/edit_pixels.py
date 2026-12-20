@@ -224,10 +224,10 @@ def _inner_fade(area: Image.Image, radius: int) -> Image.Image:
     import cv2
     import numpy as np
 
-    distance = cv2.distanceTransform(np.asarray(area), cv2.DIST_L2, 5)
+    distance = np.asarray(cv2.distanceTransform(np.asarray(area), cv2.DIST_L2, 5), dtype=np.float32)
     np.minimum(distance, float(radius), out=distance)
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * radius + 1,) * 2)
-    extent = cv2.dilate(distance, kernel)
+    extent = np.asarray(cv2.dilate(distance, kernel), dtype=np.float32)
     # Include the first interior pixel in the seam for multi-pixel ramps.
     # For single-pixel components keep the full edit instead.
     gradient = extent >= 2
@@ -248,7 +248,7 @@ def _composite(base: Image.Image, changed: Image.Image, area: Image.Image, radiu
         base.paste(changed, (0, 0), area)
         return
     with _inner_fade(area, radius) as fade:
-        if base.getextrema()[3][0] == changed.getextrema()[3][0] == 255:
+        if base.getchannel("A").getextrema() == changed.getchannel("A").getextrema() == (255, 255):
             base.paste(changed, (0, 0), fade)
             return
         # Premultiply only for the transition. At both ends preserve even
