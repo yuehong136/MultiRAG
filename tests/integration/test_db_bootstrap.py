@@ -732,3 +732,27 @@ def test_sync_cursor_columns_are_native_timestamptz(bootstrapped_engine):
         column_type = columns[column_name]["type"]
         assert isinstance(column_type, sa.DateTime)
         assert column_type.timezone is True
+
+
+def test_missing_model_indexes_repaired_once(pg_scratch_engine: sa.Engine) -> None:
+    from api.db.db_models import ensure_model_indexes
+
+    metadata = sa.MetaData(schema="usr_ai")
+    table = sa.Table("repair_test", metadata, sa.Column("a", sa.Integer), sa.Column("b", sa.Integer))
+    with pg_scratch_engine.begin() as connection:
+        connection.execute(sa.text("CREATE SCHEMA IF NOT EXISTS usr_ai"))
+        table.create(connection)
+        connection.execute(sa.text("CREATE UNIQUE INDEX prior ON usr_ai.repair_test (a)"))
+        connection.execute(sa.text("CREATE INDEX partial ON usr_ai.repair_test (b) WHERE a > 0"))
+        sa.Index("ordinary_a", table.c.a)
+        sa.Index("ordinary_b", table.c.b)
+        sa.Index("unique_pair", table.c.a, table.c.b, unique=True)
+        ensure_model_indexes(connection, metadata)
+    with pg_scratch_engine.begin() as connection:
+        ensure_model_indexes(connection, metadata)
+        stored = sa.inspect(connection).get_indexes(table.name, schema="usr_ai")
+        assert {index["name"]: bool(index["unique"]) for index in stored} == {"prior": True, "partial": False, "ordinary_b": False, "unique_pair": True}
+        connection.execute(sa.text("DROP INDEX usr_ai.unique_pair"))
+        connection.execute(sa.text("CREATE INDEX unique_pair ON usr_ai.repair_test (b,a)"))
+        with pytest.raises(RuntimeError, match="Conflicting index"):
+            ensure_model_indexes(connection, metadata)

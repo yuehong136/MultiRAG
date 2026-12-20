@@ -5268,6 +5268,39 @@ def models_in_fk_creation_order() -> list[type[Base]]:
     return sorted(models, key=lambda model: creation_order.get(getattr(model, "__table__", None), len(creation_order)))
 
 
+def ensure_model_indexes(connection: sa.Connection, metadata: sa.MetaData) -> None:
+    """Reconcile ordinary and unique B-tree indexes in the migration owner only."""
+    schema = "usr_ai"
+    inspector = sa_inspect(connection)
+    existing = inspector.get_multi_indexes(schema=schema)
+    for table in metadata.tables.values():
+        if table.schema != schema or (schema, table.name) not in existing:
+            continue
+        # A partial/expression index cannot cover an unconditional declaration.
+        # Leave their definitions to the migrations that own their predicates.
+        covered: dict[tuple[str, ...], bool] = {}
+        by_name = set()
+        for actual in existing[schema, table.name]:
+            by_name.add(actual["name"])
+            options = actual.get("dialect_options", {})
+            if options.get("postgresql_where") or options.get("postgresql_using", "btree") != "btree" or None in actual["column_names"]:
+                continue
+            columns = tuple(str(column) for column in actual["column_names"])
+            covered[columns] = covered.get(columns, False) or bool(actual["unique"])
+        for index in sorted(table.indexes, key=lambda idx: (not idx.unique, str(idx.name))):
+            if index.dialect_options["postgresql"].get("where") is not None or not all(isinstance(expr, sa.Column) for expr in index.expressions):
+                continue
+            columns = tuple(column.name for column in index.columns)
+            if columns in covered and (covered[columns] or not index.unique):
+                continue
+            name = connection.dialect.identifier_preparer.format_index(index)
+            if name in by_name:
+                raise RuntimeError(f"Conflicting index {name} on {table.fullname}")
+            index.create(connection)
+            covered[columns] = index.unique
+            logging.info("Created missing index %s on %s", name, table.fullname)
+
+
 def init_database_tables() -> str:
     # 需要检查的 schema 名称
     schema_name = "usr_ai"
@@ -5331,6 +5364,7 @@ def init_database_tables() -> str:
 
     with engine.begin() as skill_connection:
         ensure_skill_deferred_constraints(skill_connection)
+        ensure_model_indexes(skill_connection, Base.metadata)
 
     logging.info("Database table initialization completed successfully")
     return "Success"
