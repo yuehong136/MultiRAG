@@ -32,7 +32,7 @@ func TestModelTypeCapabilityMatrix(t *testing.T) {
 			if raw == "asr" {
 				normalized = "speech2text"
 			}
-			want := normalized == string(typ) || typ == entity.ModelTypeChat && normalized == "image2text"
+			want := normalized == typ.String() || typ == entity.ModelTypeChat && normalized == "image2text"
 			if modelTypeMatches(raw, typ) != want {
 				t.Fatal(raw, typ, want)
 			}
@@ -66,7 +66,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 	old := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = old })
-	if e := db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.TenantLLM{}, &entity.UserTenant{}); e != nil {
+	if e := db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.TenantLLM{}, &entity.UserTenant{}, &entity.Tenant{}); e != nil {
 		t.Fatal(e)
 	}
 	readback, e := sql.Open("pgx", dsn)
@@ -82,6 +82,9 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 	svc.providerManager = manager
 	active := "1"
 	for _, id := range []string{"batch-b-owner", "batch-b-other"} {
+		if e := db.Create(&entity.Tenant{ID: id, Status: &active}).Error; e != nil {
+			t.Fatal(e)
+		}
 		if e := db.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id, Role: "owner", InvitedBy: id, Status: &active}).Error; e != nil {
 			t.Fatal(e)
 		}
@@ -173,7 +176,16 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 					}
 				}
 				if providerName != "Jina" {
-					name := provider.Models[0].Name
+					var name string
+					for _, candidate := range provider.Models {
+						if entity.ModelTypeFromStrings(candidate.ModelTypes).Has(entity.ModelTypeChat) {
+							name = candidate.Name
+							break
+						}
+					}
+					if name == "" {
+						t.Fatal("missing catalog chat entry")
+					}
 					r, code, e := svc.ChatToModelWithMessages(providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}, nil, nil)
 					if e != nil || code != common.CodeSuccess || *r.Answer != "answer" {
 						t.Fatal(r, code, e)
@@ -198,7 +210,16 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 	// Custom model capabilities stay explicit, including the normalized vision alias.
 	custom := []struct{ name, typ, extra string }{{"vision", "image2text", `{"max_tokens":100,"model_types":["image2text"]}`}, {"multi", "chat", `{"max_tokens":100,"model_types":["chat","embedding"]}`}, {"ocr", "ocr", `{"max_tokens":100,"model_types":["ocr"]}`}, {"tts", "tts", `{"max_tokens":100,"model_types":["tts"]}`}, {"asr", "speech2text", `{"max_tokens":100,"model_types":["speech2text"]}`}, {"old", "rerank", `{"max_tokens":100}`}}
 	for _, x := range custom {
-		if e := db.Create(&entity.TenantModel{ID: "batch-b-custom-" + x.name, ProviderID: "batch-b-Mistral", InstanceID: "batch-b-Mistral-0", ModelName: x.name, ModelType: x.typ, Status: "active", Extra: x.extra}).Error; e != nil {
+		mask := entity.ModelTypeFromString(x.typ)
+		if x.name == "multi" {
+			mask |= entity.ModelTypeEmbedding
+		}
+		// Use a chat-only driver for the denied OCR case. Mistral implements OCR.
+		provider := "batch-b-Mistral"
+		if x.name == "ocr" {
+			provider = "batch-b-LongCat"
+		}
+		if e := db.Create(&entity.TenantModel{ID: "batch-b-custom-" + x.name, ProviderID: provider, InstanceID: provider + "-0", ModelName: x.name, ModelType: int(mask), Status: "active", Extra: x.extra}).Error; e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -244,7 +265,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 		var e error
 		switch x.typ {
 		case entity.ModelTypeOCR:
-			_, code, e = svc.OCRFile("Mistral", "0", x.name, "batch-b-owner", []byte("file"), nil, nil)
+			_, code, e = svc.OCRFile("LongCat", "0", x.name, "batch-b-owner", []byte("file"), nil, nil)
 		case entity.ModelTypeTTS:
 			_, code, e = svc.AudioSpeech("Mistral", "0", x.name, "batch-b-owner", "text", nil, nil)
 		case entity.ModelTypeSpeech2Text:

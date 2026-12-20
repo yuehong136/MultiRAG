@@ -36,7 +36,7 @@ func (m *ModelProviderService) userInferenceModel(provider, instance, name, user
 		if err != nil {
 			return nil, nil, common.CodeNotFound, err
 		}
-		driver, selected, resolved, err := m.getModelConfigByID(ctx, tenantID, *api.ModelID, typ, nil)
+		driver, selected, resolved, err := m.getModelConfigByID(ctx, tenantID, fmt.Sprint(*api.ModelID), typ, nil)
 		if err != nil {
 			return nil, nil, common.CodeNotFound, err
 		}

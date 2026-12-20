@@ -128,17 +128,17 @@ func TestAfter67SearchScopeSQLHTTP(t *testing.T) {
 	foreignID := numeric(foreign, "foreign", chat, active)
 	disabledID := numeric(owner, "disabled", chat, inactive)
 	embeddingID := numeric(owner, "embedding", embed, active)
-	if err := db.Model(&entity.Tenant{}).Where("id = ?", owner).Update("tenant_llm_id", legacy.ID).Error; err != nil {
+	if err := db.Model(&entity.Tenant{}).Where("id = ?", owner).Update("tenant_llm_id", fmt.Sprint(legacy.ID)).Error; err != nil {
 		t.Fatal("default model update failed")
 	}
 	// A modern same-name binding must never substitute for an explicit legacy ID.
 	create(&entity.TenantModelProvider{ID: "s-provider", ProviderName: "OpenAI", TenantID: owner})
 	create(&entity.TenantModelInstance{ID: "s-instance", ProviderID: "s-provider", InstanceName: "default", APIKey: "wrong-modern-key", Status: "active", Extra: `{"base_url":"http://127.0.0.1:1"}`})
-	create(&entity.TenantModel{ID: "s-model", ProviderID: "s-provider", InstanceID: "s-instance", ModelName: name, ModelType: chat, Status: "active"})
+	create(&entity.TenantModel{ID: "s-model", ProviderID: "s-provider", InstanceID: "s-instance", ModelName: name, ModelType: int(entity.ModelTypeFromString(chat)), Status: "active"})
 	for _, m := range []struct{ user, role, status string }{{owner, "owner", active}, {"s-member", "normal", active}, {"s-invite", "invite", active}, {"s-unknown", "unknown", active}, {"s-inactive", "normal", inactive}} {
 		create(&entity.UserTenant{ID: m.user, UserID: m.user, TenantID: owner, Role: m.role, Status: &m.status})
 	}
-	create(&entity.Knowledgebase{ID: "s-kb", TenantID: owner, TenantEmbdID: &embeddingID, CreatedBy: owner, Permission: "team", Status: &active})
+	create(&entity.Knowledgebase{ID: "s-kb", TenantID: owner, TenantEmbdID: new(fmt.Sprint(embeddingID)), CreatedBy: owner, Permission: "team", Status: &active})
 	saved := &entity.Search{ID: "s-search", TenantID: owner, CreatedBy: owner, Name: "owned", Status: &active, SearchConfig: entity.JSONMap{"chat_id": legacy.ID, "llm_setting": map[string]any{"temperature": 0}}}
 	create(saved)
 	create(&entity.Search{ID: "s-foreign-search", TenantID: foreign, CreatedBy: foreign, Status: &active, SearchConfig: entity.JSONMap{}})

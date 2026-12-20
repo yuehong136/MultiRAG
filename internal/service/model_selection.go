@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm/clause"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	modelsPackage "multirag/internal/entity/models"
 	"slices"
 	"sort"
 	"strings"
@@ -31,7 +32,7 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user string
 		if err != nil {
 			return nil, err
 		}
-		filter = string(typ)
+		filter = typ.String()
 	}
 	bindings := []TenantModelItem{}
 	err = dao.DB.WithContext(ctx).Model(&entity.TenantLLM{}).Select("id, llm_factory AS provider, llm_name AS name, mdl_type AS type").Where("tenant_id = ? AND status = ? AND mdl_type IS NOT NULL AND llm_name IS NOT NULL", tenant, "1").Order("id").Scan(&bindings).Error
@@ -40,7 +41,7 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user string
 	}
 	rows := []map[string]any{}
 	for _, b := range bindings {
-		if filter != "" && !modelTypeMatches(b.Type, entity.ModelType(filter)) {
+		if filter != "" && !modelTypeMatches(b.Type, entity.ModelTypeFromString(filter)) {
 			continue
 		}
 		rows = append(rows, map[string]any{"id": b.ID, "model_id": b.ID, "provider_name": b.Provider, "llm_factory": b.Provider, "model_name": b.Name, "llm_name": b.Name, "model_type": []string{b.Type}, "model_types": []string{b.Type}})
@@ -84,6 +85,7 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user string
 			continue
 		}
 		models := map[string][]string{}
+		registeredIDs := map[string]string{}
 		for _, catalog := range definition.Models {
 			models[catalog.Name] = slices.Clone(catalog.ModelTypes)
 		}
@@ -100,6 +102,7 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user string
 				return nil, err
 			}
 			models[stored.ModelName] = model.ModelTypes
+			registeredIDs[stored.ModelName] = stored.ID
 		}
 		names := make([]string, 0, len(models))
 		for name := range models {
@@ -111,7 +114,11 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user string
 			if filter != "" && !slices.Contains(types, filter) {
 				continue
 			}
-			rows = append(rows, map[string]any{"provider_name": provider.ProviderName, "llm_factory": provider.ProviderName, "instance_name": instance.InstanceName, "model_name": name, "llm_name": name, "model_type": types, "model_types": types})
+			item := map[string]any{"provider_name": provider.ProviderName, "llm_factory": provider.ProviderName, "instance_name": instance.InstanceName, "model_name": name, "llm_name": name, "model_type": types, "model_types": types}
+			if id := registeredIDs[name]; modelsPackage.IsRegisteredModelID(id) {
+				item["id"], item["model_id"] = id, id
+			}
+			rows = append(rows, item)
 		}
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
@@ -123,7 +130,7 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user string
 	return rows, nil
 }
 func (s *TenantService) SetTenantDefaultModelByID(ctx context.Context, user, kind string, id int64) error {
-	columns := map[string]string{"chat": "tenant_llm_id", "embedding": "tenant_embd_id", "rerank": "tenant_rerank_id", "asr": "tenant_asr_id", "image2text": "tenant_img2txt_id", "tts": "tenant_tts_id"}
+	columns := map[string]string{"chat": "tenant_llm_id", "embedding": "tenant_embd_id", "rerank": "tenant_rerank_id", "asr": "tenant_asr_id", "image2text": "tenant_img2txt_id", "tts": "tenant_tts_id", "ocr": "tenant_ocr_id"}
 	column, ok := columns[kind]
 	if !ok || id <= 0 {
 		return fmt.Errorf("positive binding ID and supported model_type required")
@@ -141,10 +148,10 @@ func (s *TenantService) SetTenantDefaultModelByID(ctx context.Context, user, kin
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND tenant_id = ? AND status = ?", id, owner.TenantID, "1").First(&binding).Error; err != nil {
 			return err
 		}
-		if binding.ModelType == nil || !modelTypeMatches(*binding.ModelType, entity.ModelType(kind)) || binding.LLMName == nil || *binding.LLMName == "" {
+		if binding.ModelType == nil || !modelTypeMatches(*binding.ModelType, entity.ModelTypeFromString(kind)) || binding.LLMName == nil || *binding.LLMName == "" {
 			return fmt.Errorf("typed model binding unavailable")
 		}
-		return tx.Model(&tenant).Update(column, id).Error
+		return tx.Model(&tenant).Update(column, fmt.Sprint(id)).Error
 	})
 }
 
@@ -164,7 +171,7 @@ func (s *TenantService) ListTenantDefaultModelsWithContext(ctx context.Context, 
 	}
 	result := make([]ModelItem, 0, 6)
 	for _, kind := range []string{"chat", "embedding", "rerank", "asr", "image2text", "tts", "ocr"} {
-		id := tenantDefaultBindingID(&tenant, entity.ModelType(kind))
+		id := tenantDefaultBindingID(&tenant, entity.ModelTypeFromString(kind))
 		responseKind := kind
 		if kind == "chat" {
 			responseKind = "llm"
@@ -177,9 +184,26 @@ func (s *TenantService) ListTenantDefaultModelsWithContext(ctx context.Context, 
 			}
 			continue
 		}
-		item := ModelItem{ModelID: id, ModelType: responseKind}
+		item := ModelItem{ModelID: (*ModelReference)(id), ModelType: responseKind}
+		if modelsPackage.IsRegisteredModelID(*id) {
+			stored, instance, provider, err := getModelInstanceAndProviderByID(dao.DB.WithContext(ctx), tenantID, *id, entity.ModelTypeFromString(kind))
+			if err == nil {
+				item.ModelProvider = &provider.ProviderName
+				item.ModelInstance = &instance.InstanceName
+				item.ModelName = &stored.ModelName
+				item.Enable = true
+			} else if err != gorm.ErrRecordNotFound {
+				return nil, err
+			}
+			result = append(result, item)
+			continue
+		}
+		numeric, err := legacyBindingID(*id)
+		if err != nil {
+			return nil, err
+		}
 		var row entity.TenantLLM
-		err := dao.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", *id, tenantID).First(&row).Error
+		err = dao.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", numeric, tenantID).First(&row).Error
 		if err != nil {
 			if err == gorm.ErrRecordNotFound {
 				result = append(result, item)
@@ -189,7 +213,7 @@ func (s *TenantService) ListTenantDefaultModelsWithContext(ctx context.Context, 
 		}
 		item.ModelProvider = &row.LLMFactory
 		item.ModelName = row.LLMName
-		item.Enable = row.Status == "1" && row.ModelType != nil && modelTypeMatches(*row.ModelType, entity.ModelType(kind))
+		item.Enable = row.Status == "1" && row.ModelType != nil && modelTypeMatches(*row.ModelType, entity.ModelTypeFromString(kind))
 		result = append(result, item)
 	}
 	return result, nil

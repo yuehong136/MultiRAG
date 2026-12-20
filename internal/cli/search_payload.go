@@ -155,6 +155,10 @@ func searchOptionsPayload(options map[string]interface{}) (map[string]interface{
 			}
 			payload[name] = filter
 		case "tenant_rerank_id":
+			if ref, ok := value.(string); ok && opaqueResourceID.MatchString(ref) {
+				payload[name] = ref
+				continue
+			}
 			var id int64
 			switch number := value.(type) {
 			case int64:
@@ -162,10 +166,10 @@ func searchOptionsPayload(options map[string]interface{}) (map[string]interface{
 			case int:
 				id = int64(number)
 			default:
-				return nil, fmt.Errorf("tenant_rerank_id must be a positive integer model ID")
+				return nil, fmt.Errorf("tenant_rerank_id must be a positive integer or a quoted registered model ID")
 			}
 			if id <= 0 {
-				return nil, fmt.Errorf("tenant_rerank_id must be a positive integer model ID")
+				return nil, fmt.Errorf("tenant_rerank_id must be a positive integer or a quoted registered model ID")
 			}
 			payload[name] = id
 		default:

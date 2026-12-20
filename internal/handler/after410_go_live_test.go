@@ -170,7 +170,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 	}
 	for _, model := range []struct{ name, typ, status string }{{"wrong-type", "chat", "active"}, {"disabled-parse", "doc_parse", "disabled"}} {
 		details, _ := json.Marshal(map[string]any{"max_tokens": 8192, "model_types": []string{model.typ}})
-		if err := dao.DB.Create(&entity.TenantModel{ID: "a410-" + model.name, ProviderID: "a410-gitee", InstanceID: "a410-gitee-one", ModelName: model.name, ModelType: model.typ, Status: model.status, Extra: string(details)}).Error; err != nil {
+		if err := dao.DB.Create(&entity.TenantModel{ID: "a410-" + model.name, ProviderID: "a410-gitee", InstanceID: "a410-gitee-one", ModelName: model.name, ModelType: int(entity.ModelTypeFromString(model.typ)), Status: model.status, Extra: string(details)}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -199,7 +199,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 	if err := dao.DB.Create(&entity.TenantModelInstance{ID: "a410-vllm-one", ProviderID: "a410-vllm", InstanceName: "one", Status: "active", Extra: string(vextra)}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := dao.DB.Create(&entity.TenantModel{ID: "a410-vllm-ranker", ProviderID: "a410-vllm", InstanceID: "a410-vllm-one", ModelName: "ranker", ModelType: "rerank", Status: "active", Extra: `{"max_tokens":8192,"model_types":["rerank"]}`}).Error; err != nil {
+	if err := dao.DB.Create(&entity.TenantModel{ID: "a410-vllm-ranker", ProviderID: "a410-vllm", InstanceID: "a410-vllm-one", ModelName: "ranker", ModelType: int(entity.ModelTypeFromString("rerank")), Status: "active", Extra: `{"max_tokens":8192,"model_types":["rerank"]}`}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -434,7 +434,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 			if err := dao.DB.Create(&entity.TenantModelInstance{ID: instanceID, ProviderID: providerID, InstanceName: instance, Status: "active", APIKey: apiKey, Extra: string(extra)}).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := dao.DB.Create(&entity.TenantModel{ID: instanceID + "-disabled", ProviderID: providerID, InstanceID: instanceID, ModelName: "disabled-ocr", ModelType: "ocr", Status: "disabled", Extra: `{"max_tokens":8192,"model_types":["ocr"]}`}).Error; err != nil {
+			if err := dao.DB.Create(&entity.TenantModel{ID: instanceID + "-disabled", ProviderID: providerID, InstanceID: instanceID, ModelName: "disabled-ocr", ModelType: int(entity.ModelTypeFromString("ocr")), Status: "disabled", Extra: `{"max_tokens":8192,"model_types":["ocr"]}`}).Error; err != nil {
 				t.Fatal(err)
 			}
 		}

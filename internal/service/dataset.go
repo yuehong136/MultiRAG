@@ -398,12 +398,17 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 	parserConfig["llm_id"] = tenant.LLMID
 
 	embdID := tenant.EmbdID
+	tenantEmbdID := tenant.TenantEmbdID
 	if embeddingModel != "" {
 		ok, message := s.verifyEmbeddingAvailability(embeddingModel, tenantID)
 		if !ok {
 			return nil, common.CodeDataError, errors.New(message)
 		}
 		embdID = embeddingModel
+		tenantEmbdID = nil
+		if id, ok := registeredSelector(embeddingModel); ok {
+			tenantEmbdID = &id
+		}
 	}
 
 	kbID := utility.GenerateToken()
@@ -428,6 +433,7 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 		ParserConfig: parserConfig,
 		Permission:   permission,
 		EmbdID:       embdID,
+		TenantEmbdID: tenantEmbdID,
 		Status:       &status,
 	}
 
@@ -659,6 +665,9 @@ func validateDatasetAvatar(avatar string) error {
 }
 
 func validateDatasetEmbeddingModel(embeddingModel string) error {
+	if _, ok := registeredSelector(embeddingModel); ok {
+		return nil
+	}
 	if embeddingModel == "" {
 		return errors.New("Embedding model identifier must follow <model_name>@<provider> or <model_name>@<instance>@<provider> format")
 	}
@@ -1202,6 +1211,9 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req UpdateData
 		} else {
 			_, err = models.GetEmbeddingModelWithContext(ctx, kb.TenantID, emb)
 			updates["tenant_embd_id"] = nil
+			if id, ok := registeredSelector(emb); ok {
+				updates["tenant_embd_id"] = id
+			}
 		}
 		if err != nil {
 			return nil, fmt.Errorf("Unauthorized embedding model: <%s>", emb)
@@ -2255,7 +2267,7 @@ func datasetStringSlice(value interface{}) []string {
 // SearchDatasetsRequest is the request structure for searching chunks across datasets.
 type SearchDatasetsRequest struct {
 	DatasetIDs             []string               `json:"dataset_ids" binding:"required"`
-	TenantRerankID         *int64                 `json:"tenant_rerank_id,omitempty"`
+	TenantRerankID         *ModelReference        `json:"tenant_rerank_id,omitempty"`
 	Highlight              *bool                  `json:"highlight,omitempty"`
 	SearchMode             json.RawMessage        `json:"search_mode,omitempty"`
 	ReferenceMetadata      json.RawMessage        `json:"reference_metadata,omitempty"`
@@ -2286,7 +2298,7 @@ type SearchDatasetsResponse struct {
 
 // SearchDatasetRequest is the request structure for searching chunks within one dataset.
 type SearchDatasetRequest struct {
-	TenantRerankID         *int64                 `json:"tenant_rerank_id,omitempty"`
+	TenantRerankID         *ModelReference        `json:"tenant_rerank_id,omitempty"`
 	Highlight              *bool                  `json:"highlight,omitempty"`
 	SearchMode             json.RawMessage        `json:"search_mode,omitempty"`
 	ReferenceMetadata      json.RawMessage        `json:"reference_metadata,omitempty"`

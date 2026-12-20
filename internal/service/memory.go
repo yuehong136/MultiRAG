@@ -30,6 +30,7 @@ import (
 	"multirag/internal/engine"
 	enginetypes "multirag/internal/engine/types"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	"multirag/internal/utility"
 
 	"gorm.io/gorm"
@@ -403,13 +404,39 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 	return formatRetDataFromMemory(createdMemory), nil
 }
 
-// memoryTenantModelID resolves the legacy numeric model inventory used by
-// memories. New provider-instance selectors are not silently converted to zero.
-func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *string, modelType entity.ModelType) (int64, error) {
+// memoryTenantModelID resolves registered models within the tenant before
+// checking the separate legacy inventory. Never fall back on a missing ID.
+func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *string, modelType entity.ModelType) (string, error) {
 	if selector == "" || selector != strings.TrimSpace(selector) || len(selector) > 128 {
-		return 0, errMemoryModelUnavailable
+		return "", errMemoryModelUnavailable
 	}
-	query := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ? AND status = ? AND mdl_type = ? AND id > 0", tenantID, "1", string(modelType))
+	id, registered := registeredSelector(selector)
+	if explicitID != nil && models.IsRegisteredModelID(*explicitID) {
+		if registered && id != *explicitID {
+			return "", errMemoryModelUnavailable
+		}
+		id = *explicitID
+		registered = true
+	}
+	if registered {
+		if explicitID != nil && id != *explicitID {
+			return "", errMemoryModelUnavailable
+		}
+		model, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenantID, id, modelType)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return "", errMemoryModelUnavailable
+			}
+			return "", err
+		}
+		switch selector {
+		case id, "model:" + id, model.ModelName, model.ModelName + "@" + provider.ProviderName, model.ModelName + "@" + instance.InstanceName + "@" + provider.ProviderName:
+			return id, nil
+		default:
+			return "", errMemoryModelUnavailable
+		}
+	}
+	query := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ? AND status = ? AND mdl_type = ? AND id > 0", tenantID, "1", modelType.String())
 	selectorID, numericSelector := int64(0), true
 	for i, character := range selector {
 		if i == 0 && (character == '+' || character == '-') {
@@ -424,16 +451,16 @@ func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *str
 		var err error
 		selectorID, err = strconv.ParseInt(selector, 10, 64)
 		if err != nil || selectorID <= 0 {
-			return 0, errMemoryModelUnavailable
+			return "", errMemoryModelUnavailable
 		}
 	}
 	if explicitID != nil {
 		if *explicitID == "" || *explicitID != strings.TrimSpace(*explicitID) {
-			return 0, errMemoryModelUnavailable
+			return "", errMemoryModelUnavailable
 		}
 		id, err := strconv.ParseInt(*explicitID, 10, 64)
 		if err != nil || id <= 0 || numericSelector && selectorID != id {
-			return 0, errMemoryModelUnavailable
+			return "", errMemoryModelUnavailable
 		}
 		query = query.Where("id = ?", id)
 	} else if numericSelector {
@@ -442,7 +469,7 @@ func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *str
 	if !numericSelector {
 		name, factory := NewTenantLLMService().SplitModelNameAndFactory(selector)
 		if name == "" {
-			return 0, errMemoryModelUnavailable
+			return "", errMemoryModelUnavailable
 		}
 		query = query.Where("llm_name = ?", name)
 		if factory != "" {
@@ -451,12 +478,12 @@ func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *str
 	}
 	var rows []entity.TenantLLM
 	if err := query.Order("id").Limit(2).Find(&rows).Error; err != nil {
-		return 0, err
+		return "", err
 	}
 	if len(rows) != 1 || rows[0].ID <= 0 || rows[0].LLMName == nil || strings.TrimSpace(*rows[0].LLMName) == "" {
-		return 0, errMemoryModelUnavailable
+		return "", errMemoryModelUnavailable
 	}
-	return rows[0].ID, nil
+	return fmt.Sprint(rows[0].ID), nil
 }
 
 // UpdateMemory updates an existing memory with the provided fields
@@ -529,22 +556,16 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memor
 		updateDict["embd_id"] = strings.TrimSpace(*req.EmbdID)
 	}
 
-	if req.TenantLLMID != nil {
-		llmID, err := strconv.ParseInt(strings.TrimSpace(*req.TenantLLMID), 10, 64)
-		if err != nil {
-			return nil, errors.New("invalid tenant_llm_id")
+	for key, ref := range map[string]*string{"tenant_llm_id": req.TenantLLMID, "tenant_embd_id": req.TenantEmbdID} {
+		if ref == nil {
+			continue
 		}
-		updateDict["tenant_llm_id"] = llmID
-	}
-
-	if req.TenantEmbdID != nil {
-		embdID, err := strconv.ParseInt(strings.TrimSpace(*req.TenantEmbdID), 10, 64)
-		if err != nil {
-			return nil, errors.New("invalid tenant_embd_id")
+		id := strings.TrimSpace(*ref)
+		if id != "0" && !validModelReference(id) {
+			return nil, fmt.Errorf("invalid %s", key)
 		}
-		updateDict["tenant_embd_id"] = embdID
+		updateDict[key] = id
 	}
-
 	if req.MemoryType != nil {
 		if len(req.MemoryType) == 0 {
 			return nil, errors.New("memory type must not be empty")
@@ -644,6 +665,26 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memor
 			}
 		}
 
+		for key, kind := range map[string]entity.ModelType{"llm_id": entity.ModelTypeChat, "embd_id": entity.ModelTypeEmbedding} {
+			id, hasID := updateDict["tenant_"+key].(string)
+			selector, hasSelector := updateDict[key].(string)
+			_, opaque := registeredSelector(selector)
+			if !opaque && !models.IsRegisteredModelID(id) {
+				continue
+			}
+			if !hasSelector {
+				selector = id
+			}
+			var explicit *string
+			if hasID {
+				explicit = &id
+			}
+			resolved, err := memoryTenantModelID(tx, tenantID, selector, explicit, kind)
+			if err != nil {
+				return err
+			}
+			updateDict["tenant_"+key] = resolved
+		}
 		if _, ok := updateDict["memory_type"]; ok {
 			if _, ok := updateDict["system_prompt"]; !ok {
 				memoryTypes := dao.GetMemoryTypeHuman(currentMemory.MemoryType)

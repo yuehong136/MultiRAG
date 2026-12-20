@@ -381,7 +381,7 @@ func completionRetrievalRequest(dialog *entity.Chat, kbIDs []string, question st
 	if dialog.TopN == 0 {
 		docIDs = []string{}
 	}
-	req := &RetrievalTestRequest{DatasetIDs: kbIDs, Question: question, Page: &page, Size: &size, DocIDs: docIDs, TopK: &top, SimilarityThreshold: &dialog.SimilarityThreshold, VectorSimilarityWeight: &dialog.VectorSimilarityWeight, TenantRerankID: dialog.TenantRerankID, answer: &answerRetrievalOptions{chatTenantID: dialog.TenantID, chatID: dialog.LLMID, rerankTenantID: dialog.TenantID}}
+	req := &RetrievalTestRequest{DatasetIDs: kbIDs, Question: question, Page: &page, Size: &size, DocIDs: docIDs, TopK: &top, SimilarityThreshold: &dialog.SimilarityThreshold, VectorSimilarityWeight: &dialog.VectorSimilarityWeight, TenantRerankID: (*ModelReference)(dialog.TenantRerankID), answer: &answerRetrievalOptions{chatTenantID: dialog.TenantID, chatID: dialog.LLMID, rerankTenantID: dialog.TenantID}}
 	if dialog.TenantLLMID != nil {
 		req.answer.chatID = *dialog.TenantLLMID
 	}

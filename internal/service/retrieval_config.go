@@ -110,7 +110,7 @@ func validateRetrievalRequest(req *RetrievalTestRequest) error {
 	if req.TopK != nil && (*req.TopK < 0 || *req.TopK > 2048) {
 		return invalid("top_k must be between 0 and 2048")
 	}
-	if req.TenantRerankID != nil && *req.TenantRerankID <= 0 {
+	if req.TenantRerankID != nil && !validModelReference(string(*req.TenantRerankID)) {
 		return invalid("tenant_rerank_id must be positive")
 	}
 	if req.TenantRerankID != nil && req.RerankID != nil && *req.RerankID != "" {
@@ -129,10 +129,10 @@ func validateRetrievalRequest(req *RetrievalTestRequest) error {
 	return nil
 }
 
-// ResolveRetrievalModelSelector validates a numeric active tenant model binding
+// ResolveRetrievalModelSelector validates an active tenant model binding
 // and returns the canonical provider selector consumed by model services.
-func ResolveRetrievalModelSelector(ctx context.Context, tenantID string, modelType entity.ModelType, numericID *int64, selector string) (string, error) {
-	return retrievalModelSelector(ctx, tenantID, modelType, numericID, selector)
+func ResolveRetrievalModelSelector(ctx context.Context, tenantID string, modelType entity.ModelType, reference *string, selector string) (string, error) {
+	return retrievalModelSelector(ctx, tenantID, modelType, reference, selector)
 }
 
 // UnmarshalJSON keeps exact metadata numbers on the HTTP and saved-config paths.

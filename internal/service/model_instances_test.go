@@ -206,7 +206,7 @@ func TestModelInfoWithTenantExtraCopiesMetadata(t *testing.T) {
 		Thinking:     &models.ModelThinking{DefaultValue: true},
 	}
 	registered := &entity.TenantModel{
-		ModelType: "embedding",
+		ModelType: int(entity.ModelTypeEmbedding),
 		Extra:     `{"max_tokens":1024,"max_dimension":64,"dimensions":[32,64],"model_types":["embedding"],"thinking":false}`,
 	}
 	merged, err := modelInfoWithTenantExtra(base, registered)

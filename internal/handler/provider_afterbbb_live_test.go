@@ -277,7 +277,7 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 				for model, kind := range types {
 					extra, _ := json.Marshal(map[string]any{"max_tokens": 8192, "model_types": []string{kind}})
-					if err := dao.DB.Create(&entity.TenantModel{ID: fmt.Sprintf("a-%d-%s-%s", pi, instance, kind), ProviderID: providerRow.ID, InstanceID: inst.ID, ModelName: model, ModelType: kind, Status: "active", Extra: string(extra)}).Error; err != nil {
+					if err := dao.DB.Create(&entity.TenantModel{ID: fmt.Sprintf("a-%d-%s-%s", pi, instance, kind), ProviderID: providerRow.ID, InstanceID: inst.ID, ModelName: model, ModelType: int(entity.ModelTypeFromString(kind)), Status: "active", Extra: string(extra)}).Error; err != nil {
 						t.Fatal(err)
 					}
 				}

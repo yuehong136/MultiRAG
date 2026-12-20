@@ -204,8 +204,8 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 		if err != nil {
 			return nil, err
 		}
-		if id, err := strconv.ParseInt(selector, 10, 64); err == nil {
-			dialog.TenantLLMID = &id
+		if validModelReference(selector) {
+			dialog.TenantLLMID = &selector
 		} else {
 			dialog.LLMID = selector
 			dialog.TenantLLMID = nil

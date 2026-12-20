@@ -21,7 +21,7 @@ func TestTenantDefaultModelNames(t *testing.T) {
 	if got, err := tenantDefaultModelName(tenant, entity.ModelTypeTTS); err != nil || got != "" {
 		t.Fatal(got, err)
 	}
-	if _, err := tenantDefaultModelName(tenant, "invalid"); err == nil {
+	if _, err := tenantDefaultModelName(tenant, 0); err == nil {
 		t.Fatal("invalid type accepted")
 	}
 }

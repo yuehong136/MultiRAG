@@ -225,7 +225,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 		t.Fatal("api token seed")
 	}
 	for _, id := range []string{"17", "18"} {
-		if err := db.Create(&entity.TenantModel{ID: id, ModelName: "canonical", ProviderID: "provider-" + id, InstanceID: "instance-" + id, ModelType: "chat"}).Error; err != nil {
+		if err := db.Create(&entity.TenantModel{ID: id, ModelName: "canonical", ProviderID: "provider-" + id, InstanceID: "instance-" + id, ModelType: int(entity.ModelTypeChat)}).Error; err != nil {
 			t.Fatal("model seed")
 		}
 	}

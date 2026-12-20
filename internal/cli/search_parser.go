@@ -110,7 +110,10 @@ func (p *Parser) parseSearchCommand() (*Command, error) {
 				value, err = p.parseSearchStringList()
 			case "tenant_rerank_id":
 				if p.curToken.Type != TokenNumber {
-					err = fmt.Errorf("tenant_rerank_id requires a positive integer")
+					value, err = p.parseQuotedString()
+					if err == nil {
+						p.nextToken()
+					}
 				} else {
 					value, err = strconv.ParseInt(p.curToken.Value, 10, 64)
 					if err == nil {

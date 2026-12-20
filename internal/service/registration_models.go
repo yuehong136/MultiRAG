@@ -28,7 +28,7 @@ func InitializeAdminTenantModels(tx *gorm.DB, tenant *entity.Tenant, models serv
 		kind, column string
 		config       server.ModelConfig
 		selector     string
-		target       **int64
+		target       **string
 	}{
 		{"chat", "tenant_llm_id", models.ChatModel, tenant.LLMID, &tenant.TenantLLMID},
 		{"embedding", "tenant_embd_id", models.EmbeddingModel, tenant.EmbdID, &tenant.TenantEmbdID},
@@ -71,7 +71,7 @@ func InitializeAdminTenantModels(tx *gorm.DB, tenant *entity.Tenant, models serv
 		if binding.ID <= 0 {
 			return fmt.Errorf("configured model numeric binding was not assigned")
 		}
-		id := binding.ID
+		id := fmt.Sprint(binding.ID)
 		*entry.target = &id
 		updates[entry.column] = id
 	}
@@ -86,21 +86,23 @@ func InitializeAdminTenantModels(tx *gorm.DB, tenant *entity.Tenant, models serv
 func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.DefaultModelsConfig) error {
 	providers := map[string]string{}
 	entries := []struct {
-		typ    string
-		config server.ModelConfig
-		target *string
+		typ       string
+		config    server.ModelConfig
+		target    *string
+		reference **string
 	}{
-		{"chat", models.ChatModel, &tenant.LLMID},
-		{"embedding", models.EmbeddingModel, &tenant.EmbdID},
-		{"rerank", models.RerankModel, &tenant.RerankID},
-		{"asr", models.ASRModel, &tenant.ASRID},
-		{"image2text", models.Image2TextModel, &tenant.Img2TxtID},
-		{"tts", models.TTSModel, &tenant.TTSID},
-		{"ocr", models.OCRModel, &tenant.OCRID},
+		{"chat", models.ChatModel, &tenant.LLMID, &tenant.TenantLLMID},
+		{"embedding", models.EmbeddingModel, &tenant.EmbdID, &tenant.TenantEmbdID},
+		{"rerank", models.RerankModel, &tenant.RerankID, &tenant.TenantRerankID},
+		{"asr", models.ASRModel, &tenant.ASRID, &tenant.TenantASRID},
+		{"image2text", models.Image2TextModel, &tenant.Img2TxtID, &tenant.TenantImg2TxtID},
+		{"tts", models.TTSModel, &tenant.TTSID, &tenant.TenantTTSID},
+		{"ocr", models.OCRModel, &tenant.OCRID, &tenant.TenantOCRID},
 	}
 	for _, entry := range entries {
 		cfg := entry.config
 		*entry.target = ""
+		*entry.reference = nil
 		if cfg.Name == "" && cfg.Factory == "" {
 			continue
 		}
@@ -157,13 +159,14 @@ func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.De
 		// Whisper ASR). Leave it catalog-backed: an empty override is a disable marker,
 		// while customModelExtra correctly requires a positive explicit token budget.
 		if definition.MaxTokens > 0 {
-			model := entity.TenantModel{ID: utility.GenerateUUID(), ProviderID: providerID, InstanceID: instance.ID, ModelName: cfg.Name, ModelType: entry.typ, Status: "active", Extra: string(encodedModel)}
+			model := entity.TenantModel{ID: utility.GenerateUUID(), ProviderID: providerID, InstanceID: instance.ID, ModelName: cfg.Name, ModelType: int(entity.ModelTypeFromStrings(definition.ModelTypes)), Status: "active", Extra: string(encodedModel)}
 			if err := tx.Create(&model).Error; err != nil {
 				return err
 			}
+			*entry.reference = &model.ID
 		}
 
 		*entry.target = cfg.Name + "@" + instance.InstanceName + "@" + cfg.Factory
 	}
-	return tx.Model(tenant).Select("llm_id", "embd_id", "rerank_id", "asr_id", "img2txt_id", "tts_id", "ocr_id").Updates(tenant).Error
+	return tx.Model(tenant).Select("llm_id", "embd_id", "rerank_id", "asr_id", "img2txt_id", "tts_id", "ocr_id", "tenant_llm_id", "tenant_embd_id", "tenant_rerank_id", "tenant_asr_id", "tenant_img2txt_id", "tenant_tts_id", "tenant_ocr_id").Updates(tenant).Error
 }

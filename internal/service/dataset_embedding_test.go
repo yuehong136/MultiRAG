@@ -53,7 +53,7 @@ func TestDatasetServiceCheckEmbedding(t *testing.T) {
 	for _, item := range []any{
 		&entity.TenantModelProvider{ID: "provider", TenantID: "team", ProviderName: "OpenAI-API-Compatible"},
 		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", InstanceName: "default", APIKey: "fixture", Status: "active", Extra: extra},
-		&entity.TenantModel{ID: "model", ProviderID: "provider", InstanceID: "instance", ModelName: "kb-model", ModelType: "embedding", Status: "active", Extra: "{}"},
+		&entity.TenantModel{ID: "model", ProviderID: "provider", InstanceID: "instance", ModelName: "kb-model", ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: "{}"},
 	} {
 		if err := f.DB.Create(item).Error; err != nil {
 			t.Fatal(err)

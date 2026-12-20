@@ -21,7 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
+
 	"strings"
 	"time"
 
@@ -75,7 +75,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 	}
 	modelName := dialog.LLMID
 	if dialog.TenantLLMID != nil {
-		modelName = strconv.FormatInt(*dialog.TenantLLMID, 10)
+		modelName = *dialog.TenantLLMID
 	}
 	if req.Model != "" && req.Model != "model" {
 		modelName = req.Model
@@ -86,7 +86,8 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 				return
 			}
 		}
-		if id, err := strconv.ParseInt(modelName, 10, 64); err == nil {
+		if validModelReference(modelName) {
+			id := modelName
 			dialog.TenantLLMID = &id
 		} else {
 			dialog.LLMID = modelName

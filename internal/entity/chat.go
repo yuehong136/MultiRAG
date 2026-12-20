@@ -27,7 +27,7 @@ type Chat struct {
 	Icon                   *string   `gorm:"column:icon;type:text" json:"icon,omitempty"`
 	Language               *string   `gorm:"column:language;size:32;index" json:"language,omitempty"`
 	LLMID                  string    `gorm:"column:llm_id;size:128;not null" json:"llm_id"`
-	TenantLLMID            *int64    `gorm:"column:tenant_llm_id;index" json:"tenant_llm_id,omitempty"`
+	TenantLLMID            *string   `gorm:"column:tenant_llm_id;size:32;index" json:"tenant_llm_id,omitempty"`
 	LLMSetting             JSONMap   `gorm:"column:llm_setting;type:jsonb;not null" json:"llm_setting"`
 	PromptType             string    `gorm:"column:prompt_type;size:16;not null;default:'simple';index" json:"prompt_type"`
 	PromptConfig           JSONMap   `gorm:"column:prompt_config;type:jsonb;not null" json:"prompt_config"`
@@ -38,7 +38,7 @@ type Chat struct {
 	TopK                   int64     `gorm:"column:top_k;default:1024" json:"top_k"`
 	DoRefer                string    `gorm:"column:do_refer;size:1;not null;default:1" json:"do_refer"`
 	RerankID               string    `gorm:"column:rerank_id;size:128;not null;default:''" json:"rerank_id"`
-	TenantRerankID         *int64    `gorm:"column:tenant_rerank_id;index" json:"tenant_rerank_id,omitempty"`
+	TenantRerankID         *string   `gorm:"column:tenant_rerank_id;size:32;index" json:"tenant_rerank_id,omitempty"`
 	KBIDs                  JSONSlice `gorm:"column:kb_ids;type:jsonb;not null" json:"kb_ids"`
 	SearchMode             *JSONMap  `gorm:"column:search_mode;type:jsonb" json:"search_mode,omitempty"`
 	Status                 *string   `gorm:"column:status;size:1;index" json:"status,omitempty"`

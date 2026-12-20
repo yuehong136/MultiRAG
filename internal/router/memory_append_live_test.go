@@ -90,7 +90,7 @@ func TestMemoryAppendScratch(t *testing.T) {
 		t.Fatal(err)
 	}
 	mid := f.Prefix + "bank"
-	if err := f.DB.Create(&entity.Memory{ID: mid, TenantID: owner, Name: mid, Permissions: "me", TenantEmbdID: &model.ID}).Error; err != nil {
+	if err := f.DB.Create(&entity.Memory{ID: mid, TenantID: owner, Name: mid, Permissions: "me", TenantEmbdID: new(fmt.Sprint(model.ID))}).Error; err != nil {
 		t.Fatal(err)
 	}
 	f.router.memoryHandler = handler.NewMemoryHandler(service.NewMemoryServiceWithQueue(engine, f.Redis, f.Prefix))

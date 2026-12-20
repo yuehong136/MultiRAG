@@ -22,22 +22,22 @@ type chunkRetriever interface {
 // SearchbotRetrievalTestRequest keeps kb_id separate from the array-only
 // datasets/search contract. Numeric model IDs and metadata numbers stay exact.
 type SearchbotRetrievalTestRequest struct {
-	KBIDs                  common.StringSlice     `json:"kb_id"`
-	Question               string                 `json:"question"`
-	Page                   *int                   `json:"page,omitempty"`
-	Size                   *int                   `json:"size,omitempty"`
-	DocIDs                 []string               `json:"doc_ids,omitempty"`
-	UseKG                  *bool                  `json:"use_kg,omitempty"`
-	TopK                   *int                   `json:"top_k,omitempty"`
-	CrossLanguages         []string               `json:"cross_languages,omitempty"`
-	SearchID               *string                `json:"search_id,omitempty"`
-	Filter                 map[string]interface{} `json:"meta_data_filter,omitempty"`
-	TenantRerankID         *int64                 `json:"tenant_rerank_id,omitempty"`
-	RerankID               *string                `json:"rerank_id,omitempty"`
-	Keyword                *bool                  `json:"keyword,omitempty"`
-	SimilarityThreshold    *float64               `json:"similarity_threshold,omitempty"`
-	VectorSimilarityWeight *float64               `json:"vector_similarity_weight,omitempty"`
-	Highlight              *bool                  `json:"highlight,omitempty"`
+	KBIDs                  common.StringSlice      `json:"kb_id"`
+	Question               string                  `json:"question"`
+	Page                   *int                    `json:"page,omitempty"`
+	Size                   *int                    `json:"size,omitempty"`
+	DocIDs                 []string                `json:"doc_ids,omitempty"`
+	UseKG                  *bool                   `json:"use_kg,omitempty"`
+	TopK                   *int                    `json:"top_k,omitempty"`
+	CrossLanguages         []string                `json:"cross_languages,omitempty"`
+	SearchID               *string                 `json:"search_id,omitempty"`
+	Filter                 map[string]interface{}  `json:"meta_data_filter,omitempty"`
+	TenantRerankID         *service.ModelReference `json:"tenant_rerank_id,omitempty"`
+	RerankID               *string                 `json:"rerank_id,omitempty"`
+	Keyword                *bool                   `json:"keyword,omitempty"`
+	SimilarityThreshold    *float64                `json:"similarity_threshold,omitempty"`
+	VectorSimilarityWeight *float64                `json:"vector_similarity_weight,omitempty"`
+	Highlight              *bool                   `json:"highlight,omitempty"`
 }
 
 func (r *SearchbotRetrievalTestRequest) UnmarshalJSON(raw []byte) error {

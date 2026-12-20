@@ -93,7 +93,7 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	zero, embd := int64(0), int64(20)
+	zero, embd := "0", "20"
 	description := "before"
 	prompt := service.PromptAssembler{}.AssembleSystemPrompt([]string{"raw"})
 	for _, m := range []*entity.Memory{{ID: "filled", Name: "memory", TenantID: "memory-owner", MemoryType: dao.CalculateMemoryType([]string{"raw", "semantic"}), MemorySize: 100, EmbdID: "embd", LLMID: "llm", TenantEmbdID: &embd, TenantLLMID: &zero, Permissions: "me", ForgettingPolicy: "FIFO", Temperature: 0.5, Description: &description, SystemPrompt: &prompt}, {ID: "empty", Name: "empty", TenantID: "memory-owner", MemorySize: 1, MemoryType: dao.CalculateMemoryType([]string{"raw"}), EmbdID: "embd", LLMID: "llm", Permissions: "me", ForgettingPolicy: "FIFO", SystemPrompt: &prompt}} {

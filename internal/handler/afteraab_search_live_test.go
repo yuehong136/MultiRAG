@@ -314,17 +314,17 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	create(reranker)
 	chat := &entity.TenantLLM{TenantID: owner, LLMFactory: "SiliconFlow", LLMName: &chatName, ModelType: &chatType, APIKey: &legacyKey, APIBase: &baseURL, Status: active}
 	create(chat)
-	if err := dao.DB.WithContext(ctx).Model(&entity.Tenant{}).Where("id = ?", owner).Update("tenant_llm_id", chat.ID).Error; err != nil {
+	if err := dao.DB.WithContext(ctx).Model(&entity.Tenant{}).Where("id = ?", owner).Update("tenant_llm_id", fmt.Sprint(chat.ID)).Error; err != nil {
 		t.Fatal("set owned numeric default chat binding failed")
 	}
 	// Same-name modern rows must never replace an explicit numeric legacy binding.
 	create(&entity.TenantModelProvider{ID: "afteraab-g-provider", TenantID: owner, ProviderName: "SiliconFlow"})
 	extra, _ := json.Marshal(map[string]string{"base_url": provider.URL})
 	create(&entity.TenantModelInstance{ID: "afteraab-g-instance", ProviderID: "afteraab-g-provider", InstanceName: "default", APIKey: "wrong-modern-key", Status: "active", Extra: string(extra)})
-	for _, row := range []entity.TenantModel{{ID: "afteraab-g-shadow-embed", ProviderID: "afteraab-g-provider", InstanceID: "afteraab-g-instance", ModelName: embeddingName, ModelType: embeddingType, Status: "active"}, {ID: "afteraab-g-shadow-rerank", ProviderID: "afteraab-g-provider", InstanceID: "afteraab-g-instance", ModelName: rerankName, ModelType: rerankType, Status: "active"}} {
+	for _, row := range []entity.TenantModel{{ID: "afteraab-g-shadow-embed", ProviderID: "afteraab-g-provider", InstanceID: "afteraab-g-instance", ModelName: embeddingName, ModelType: int(entity.ModelTypeFromString(embeddingType)), Status: "active"}, {ID: "afteraab-g-shadow-rerank", ProviderID: "afteraab-g-provider", InstanceID: "afteraab-g-instance", ModelName: rerankName, ModelType: int(entity.ModelTypeFromString(rerankType)), Status: "active"}} {
 		create(&row)
 	}
-	create(&entity.Knowledgebase{ID: kb, Name: "owned shared", TenantID: owner, CreatedBy: owner, Permission: "team", EmbdID: embeddingName + "@SiliconFlow", TenantEmbdID: &embedding.ID, Status: &active})
+	create(&entity.Knowledgebase{ID: kb, Name: "owned shared", TenantID: owner, CreatedBy: owner, Permission: "team", EmbdID: embeddingName + "@SiliconFlow", TenantEmbdID: new(fmt.Sprint(embedding.ID)), Status: &active})
 	create(&entity.Knowledgebase{ID: forbiddenKB, TenantID: foreign, CreatedBy: foreign, Permission: "me", Status: &active})
 	create(&entity.Document{ID: documentID, KbID: kb, CreatedBy: owner, ParserID: "naive", Type: "txt", Suffix: "txt", ParserConfig: entity.JSONMap{}, MetaFields: &entity.JSONMap{}, Name: func() *string { name := "owned document"; return &name }(), Status: &active})
 	savedConfig := entity.JSONMap{"tenant_rerank_id": reranker.ID, "similarity_threshold": 0, "vector_similarity_weight": 1, "top_k": 1024, "keyword": false, "use_kg": false, "cross_languages": []string{}}
@@ -658,7 +658,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 		t.Fatal(err)
 	}
 	assertNoIO(request, false)
-	if err := dao.DB.Model(&entity.Tenant{}).Where("id = ?", owner).Update("tenant_llm_id", chat.ID).Error; err != nil {
+	if err := dao.DB.Model(&entity.Tenant{}).Where("id = ?", owner).Update("tenant_llm_id", fmt.Sprint(chat.ID)).Error; err != nil {
 		t.Fatal(err)
 	}
 	journal.Event("KG-default-chat-preflight-zero-IO-readback", map[string]interface{}{"owner_id": owner, "numeric_chat_id": chat.ID, "disabled_default_rejected": true, "missing_default_rejected": true, "provider_index_delta": 0})

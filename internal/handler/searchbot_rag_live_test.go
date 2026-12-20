@@ -464,18 +464,18 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 	if err := db.Model(&entity.TenantLLM{}).Where("id = ?", otherEmbedID).Update("api_base", modelBase+"/different-embedding-space").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&entity.Tenant{}).Where("id = ?", "s-owner").Updates(map[string]any{"tenant_llm_id": chatID, "tenant_embd_id": embedID}).Error; err != nil {
+	if err := db.Model(&entity.Tenant{}).Where("id = ?", "s-owner").Updates(map[string]any{"tenant_llm_id": fmt.Sprint(chatID), "tenant_embd_id": fmt.Sprint(embedID)}).Error; err != nil {
 		t.Fatal(err)
 	}
 	// A modern same-name binding must not replace the exact legacy numeric ID.
 	create(t, &entity.TenantModelProvider{ID: "s-modern-provider", TenantID: "s-owner", ProviderName: "OpenAI"})
 	create(t, &entity.TenantModelInstance{ID: "s-modern-instance", ProviderID: "s-modern-provider", InstanceName: "default", APIKey: "wrong-modern-key", Status: "active", Extra: `{"base_url":"http://127.0.0.1:1"}`})
-	create(t, &entity.TenantModel{ID: "s-modern-model", ProviderID: "s-modern-provider", InstanceID: "s-modern-instance", ModelName: "s-chat", ModelType: "chat", Status: "active"})
+	create(t, &entity.TenantModel{ID: "s-modern-model", ProviderID: "s-modern-provider", InstanceID: "s-modern-instance", ModelName: "s-chat", ModelType: int(entity.ModelTypeChat), Status: "active"})
 	for _, kb := range []struct {
 		id, tenant, permission string
 		embed                  int64
 	}{{"s-kb", "s-owner", "team", embedID}, {"s-private", "s-owner", "me", embedID}, {"s-other-kb", "s-foreign", "team", otherEmbedID}} {
-		create(t, &entity.Knowledgebase{ID: kb.id, TenantID: kb.tenant, CreatedBy: kb.tenant, Name: kb.id, Permission: kb.permission, Status: &active, TenantEmbdID: &kb.embed, ParserConfig: entity.JSONMap{}})
+		create(t, &entity.Knowledgebase{ID: kb.id, TenantID: kb.tenant, CreatedBy: kb.tenant, Name: kb.id, Permission: kb.permission, Status: &active, TenantEmbdID: new(fmt.Sprint(kb.embed)), ParserConfig: entity.JSONMap{}})
 	}
 	name := "Report, Q1.pdf"
 	create(t, &entity.Document{ID: "s-doc", KbID: "s-kb", Name: &name, Status: &active, ParserConfig: entity.JSONMap{}})
@@ -486,7 +486,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 	}{{"s-search", "s-owner", active, saved}, {"s-deleted", "s-owner", inactive, saved}, {"s-foreign-search", "s-foreign", active, saved}, {"s-invalid-model", "s-owner", active, entity.JSONMap{"chat_id": json.Number(fmt.Sprint(embedID))}}, {"s-empty-search", "s-owner", active, entity.JSONMap{"chat_id": json.Number(fmt.Sprint(chatID)), "kb_ids": []string{}}}} {
 		create(t, &entity.Search{ID: row.id, TenantID: row.owner, CreatedBy: row.owner, Name: row.id, Status: &row.status, SearchConfig: row.config})
 	}
-	dialog := &entity.Chat{ID: "s-dialog", TenantID: "s-owner", Status: &active, TenantLLMID: &chatID, TenantRerankID: &rerankID, PromptConfig: entity.JSONMap{"system": "Rules {knowledge}", "empty_response": "No matching knowledge.", "quote": true}, LLMSetting: entity.JSONMap{"temperature": 0, "top_p": 0, "thinking": false}, KBIDs: entity.JSONSlice{"s-kb"}, TopN: 6, TopK: 32, DoRefer: "1"}
+	dialog := &entity.Chat{ID: "s-dialog", TenantID: "s-owner", Status: &active, TenantLLMID: new(fmt.Sprint(chatID)), TenantRerankID: new(fmt.Sprint(rerankID)), PromptConfig: entity.JSONMap{"system": "Rules {knowledge}", "empty_response": "No matching knowledge.", "quote": true}, LLMSetting: entity.JSONMap{"temperature": 0, "top_p": 0, "thinking": false}, KBIDs: entity.JSONSlice{"s-kb"}, TopN: 6, TopK: 32, DoRefer: "1"}
 	create(t, dialog)
 	create(t, &entity.Chat{ID: "s-foreign-dialog", TenantID: "s-foreign", Status: &active, LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{}, KBIDs: entity.JSONSlice{}})
 	session := func(t *testing.T, id, dialog, actor string) {
@@ -817,7 +817,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		mode.Store("solo")
 		defer mode.Store("success")
 		j.Event("reserve-solo-dialog", map[string]any{"database": database, "dialog_id": "s-solo-dialog"})
-		create(t, &entity.Chat{ID: "s-solo-dialog", TenantID: "s-owner", Status: &active, TenantLLMID: &chatID, PromptConfig: entity.JSONMap{"system": "Solo rules"}, LLMSetting: entity.JSONMap{"temperature": 0, "top_p": 0, "thinking": false}, KBIDs: entity.JSONSlice{}})
+		create(t, &entity.Chat{ID: "s-solo-dialog", TenantID: "s-owner", Status: &active, TenantLLMID: new(fmt.Sprint(chatID)), PromptConfig: entity.JSONMap{"system": "Solo rules"}, LLMSetting: entity.JSONMap{"temperature": 0, "top_p": 0, "thinking": false}, KBIDs: entity.JSONSlice{}})
 		before := embedCalls.Load() + rerankCalls.Load() + searchCalls.Load() + hydrateCalls.Load()
 		for _, stream := range []bool{false, true} {
 			id := fmt.Sprintf("s-solo-%v", stream)

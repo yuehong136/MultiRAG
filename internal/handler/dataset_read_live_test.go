@@ -219,7 +219,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	defer providerAPI.Close()
 	extra, _ := json.Marshal(map[string]string{"region": "", "base_url": providerAPI.URL})
 	name, modelType, key := "embedding-test", "embedding", "controlled-key"
-	for _, row := range []any{&entity.TenantModelProvider{ID: "retrieval-provider", ProviderName: "ZHIPU-AI", TenantID: "after9b_c"}, &entity.TenantModelInstance{ID: "retrieval-instance", ProviderID: "retrieval-provider", InstanceName: "default", APIKey: key, Status: "active", Extra: string(extra)}, &entity.TenantModel{ID: "retrieval-model", ProviderID: "retrieval-provider", InstanceID: "retrieval-instance", ModelName: name, ModelType: modelType, Status: "active", Extra: `{"model_types":["embedding"],"max_tokens":8192}`}, &entity.TenantLLM{TenantID: "after9b_c", LLMFactory: "ZHIPU-AI", LLMName: &name, ModelType: &modelType, APIKey: &key}} {
+	for _, row := range []any{&entity.TenantModelProvider{ID: "retrieval-provider", ProviderName: "ZHIPU-AI", TenantID: "after9b_c"}, &entity.TenantModelInstance{ID: "retrieval-instance", ProviderID: "retrieval-provider", InstanceName: "default", APIKey: key, Status: "active", Extra: string(extra)}, &entity.TenantModel{ID: "retrieval-model", ProviderID: "retrieval-provider", InstanceID: "retrieval-instance", ModelName: name, ModelType: int(entity.ModelTypeFromString(modelType)), Status: "active", Extra: `{"model_types":["embedding"],"max_tokens":8192}`}, &entity.TenantLLM{TenantID: "after9b_c", LLMFactory: "ZHIPU-AI", LLMName: &name, ModelType: &modelType, APIKey: &key}} {
 		if err := dao.DB.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}

@@ -248,7 +248,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 				modelStatus = "disabled"
 			}
 			detail, _ := json.Marshal(map[string]any{"max_tokens": 8192, "model_types": []string{typ}})
-			if err := dao.DB.Create(&entity.TenantModel{ID: instance + "-" + kind, ProviderID: "media-provider", InstanceID: instance, ModelName: kind, ModelType: typ, Status: modelStatus, Extra: string(detail)}).Error; err != nil {
+			if err := dao.DB.Create(&entity.TenantModel{ID: instance + "-" + kind, ProviderID: "media-provider", InstanceID: instance, ModelName: kind, ModelType: int(entity.ModelTypeFromString(typ)), Status: modelStatus, Extra: string(detail)}).Error; err != nil {
 				t.Fatal(err)
 			}
 		}

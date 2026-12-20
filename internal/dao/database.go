@@ -277,6 +277,11 @@ func findModelConfigDir() (string, error) {
 
 // autoMigrateSafely tolerates known schema drift before manual migrations.
 func autoMigrateSafely(db *gorm.DB, model any) error {
+	if _, ok := model.(*entity.TenantModel); ok {
+		if err := migrateModelCapabilities(db); err != nil {
+			return err
+		}
+	}
 	err := db.AutoMigrate(model)
 	if err == nil {
 		return nil

@@ -235,3 +235,15 @@ func TestSearchMetadataGrammarFormatAndContextRouting(t *testing.T) {
 		t.Fatal("literal additions changed keyword bounds")
 	}
 }
+
+func TestSearchOptionsRegisteredReranker(t *testing.T) {
+	const id = "00000000000000000000000000000101"
+	cmd, err := NewParser("SEARCH 'q' ON DATASETS 'a' WITH TENANT_RERANK_ID '" + id + "';").Parse(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := searchOptionsPayload(cmd.Params["options"].(map[string]any))
+	if err != nil || payload["tenant_rerank_id"] != id {
+		t.Fatal(payload, err)
+	}
+}

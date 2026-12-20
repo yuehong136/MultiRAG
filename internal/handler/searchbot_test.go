@@ -164,7 +164,7 @@ func TestSearchbotRetrievalMapsExactControlsAndDefaults(t *testing.T) {
 	c.Request = c.Request.WithContext(ctx)
 	NewSearchbotHandler(nil, f).RetrievalTest(c)
 	r := f.request
-	if searchbotCode(t, w) != common.CodeSuccess || f.ctx != ctx || f.userID != "actor" || len(r.DatasetIDs) != 2 || *r.Page != 2 || *r.Size != 7 || *r.TopK != 0 || r.DocIDs == nil || len(r.DocIDs) != 0 || r.CrossLanguages == nil || *r.TenantRerankID != 9007199254740993 || *r.VectorSimilarityWeight != 0 || *r.Keyword || *r.UseKG || !*r.Highlight || *r.SearchID != "saved" {
+	if searchbotCode(t, w) != common.CodeSuccess || f.ctx != ctx || f.userID != "actor" || len(r.DatasetIDs) != 2 || *r.Page != 2 || *r.Size != 7 || *r.TopK != 0 || r.DocIDs == nil || len(r.DocIDs) != 0 || r.CrossLanguages == nil || *r.TenantRerankID != "9007199254740993" || *r.VectorSimilarityWeight != 0 || *r.Keyword || *r.UseKG || !*r.Highlight || *r.SearchID != "saved" {
 		t.Fatalf("controls lost: %#v %s", r, w.Body)
 	}
 	if r.Filter["manual"].([]interface{})[0].(map[string]interface{})["value"] != json.Number("9007199254740993") {

@@ -7,7 +7,7 @@ import (
 )
 
 func TestMemoryUpdateDiffPreservesExplicitValues(t *testing.T) {
-	zero := int64(0)
+	zero := "0"
 	empty := ""
 	current := &entity.Memory{Name: "memory", Permissions: "me", LLMID: "llm", EmbdID: "embd", MemoryType: dao.CalculateMemoryType([]string{"raw", "semantic"}), TenantLLMID: &zero, Temperature: 0, Avatar: &empty, ForgettingPolicy: "FIFO"}
 	same := map[string]any{"name": "memory", "permissions": "me", "llm_id": "llm", "embd_id": "embd", "tenant_llm_id": zero, "temperature": float64(0), "avatar": "", "forgetting_policy": "FIFO", "memory_type": []string{"semantic", "raw", "raw"}}

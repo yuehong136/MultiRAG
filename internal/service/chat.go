@@ -507,7 +507,7 @@ func (s *ChatService) validateCreateDatasetIDs(value interface{}, tenantID strin
 	for _, kb := range kbs {
 		key := kb.EmbdID
 		if kb.TenantEmbdID != nil {
-			key = fmt.Sprintf("%s:%d", kb.TenantID, *kb.TenantEmbdID)
+			key = fmt.Sprintf("%s:%s", kb.TenantID, *kb.TenantEmbdID)
 		}
 		embedIDs[key] = struct{}{}
 	}
@@ -524,19 +524,19 @@ func validateCreateLLMID(llmID, tenantID string, llmSetting map[string]interface
 	modelType := entity.ModelTypeChat
 	switch confModelType := llmSetting["model_type"].(type) {
 	case string:
-		if confModelType == string(entity.ModelTypeImage2Text) {
+		if confModelType == entity.ModelTypeImage2Text.String() {
 			modelType = entity.ModelTypeImage2Text
 		}
 	case []interface{}:
 		for _, item := range confModelType {
-			if item == string(entity.ModelTypeImage2Text) {
+			if item == entity.ModelTypeImage2Text.String() {
 				modelType = entity.ModelTypeImage2Text
 				break
 			}
 		}
 	case []string:
 		for _, item := range confModelType {
-			if item == string(entity.ModelTypeImage2Text) {
+			if item == entity.ModelTypeImage2Text.String() {
 				modelType = entity.ModelTypeImage2Text
 				break
 			}
@@ -646,7 +646,13 @@ func buildCreateChatEntity(req map[string]interface{}, tenantID string) *entity.
 		KBIDs:                  kbIDsJSON,
 		Status:                 &statusValue,
 	}
-	chat.TenantLLMID, _ = req["tenant_llm_id"].(*int64)
+	chat.TenantLLMID, _ = req["tenant_llm_id"].(*string)
+	if id, ok := registeredSelector(llmID); ok {
+		chat.TenantLLMID = &id
+	}
+	if id, ok := registeredSelector(rerankID); ok {
+		chat.TenantRerankID = &id
+	}
 	if chat.PromptType == "" {
 		chat.PromptType = "simple"
 	}
@@ -906,6 +912,9 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 		llmID := stringFromValue(value)
 		req["llm_id"] = llmID
 		req["tenant_llm_id"] = nil
+		if id, ok := registeredSelector(llmID); ok {
+			req["tenant_llm_id"] = id
+		}
 		if err := s.validateRESTLLMID(llmID, userID, llmSetting); err != nil {
 			return nil, err
 		}
@@ -915,6 +924,9 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 		rerankID := stringFromValue(value)
 		req["rerank_id"] = rerankID
 		req["tenant_rerank_id"] = nil
+		if id, ok := registeredSelector(rerankID); ok {
+			req["tenant_rerank_id"] = id
+		}
 		if err := s.validateRESTRerankID(rerankID, userID); err != nil {
 			return nil, err
 		}
@@ -1093,7 +1105,7 @@ func boolPtr(b bool) *bool {
 }
 
 // Normalize legacy aliases before filtering so kb_ids cannot bypass the dataset ACL.
-// Numeric model bindings are server-managed and must never come from request JSON.
+// Model bindings are server-managed and must never come from request JSON.
 func normalizeRESTChatFields(req map[string]any) error {
 	if value, ok := req["kb_ids"]; ok {
 		if _, set := req["dataset_ids"]; !set {

@@ -168,12 +168,12 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 		create(&entity.TenantModelInstance{ID: instanceID, ProviderID: providerID, InstanceName: "default", APIKey: "private-key-" + item.suffix, Status: "active", Extra: extra})
-		create(&entity.TenantModel{ID: "m-model-" + item.suffix, ProviderID: providerID, InstanceID: instanceID, ModelName: modernName, ModelType: embedding, Status: "active", Extra: `{"max_tokens":0}`})
+		create(&entity.TenantModel{ID: "m-model-" + item.suffix, ProviderID: providerID, InstanceID: instanceID, ModelName: modernName, ModelType: int(entity.ModelTypeFromString(embedding)), Status: "active", Extra: `{"max_tokens":0}`})
 	}
-	create(&entity.TenantModel{ID: "m-model-other-name", ProviderID: "m-provider-other", InstanceID: "m-instance-other", ModelName: "different-model", ModelType: embedding, Status: "active", Extra: `{"max_tokens":0}`})
+	create(&entity.TenantModel{ID: "m-model-other-name", ProviderID: "m-provider-other", InstanceID: "m-instance-other", ModelName: "different-model", ModelType: int(entity.ModelTypeFromString(embedding)), Status: "active", Extra: `{"max_tokens":0}`})
 	// This row points at another tenant's instance. The DAO must retain both
 	// provider and instance conditions instead of selecting solely by name.
-	create(&entity.TenantModel{ID: "m-model-foreign-instance", ProviderID: "m-provider-owner", InstanceID: "m-instance-other", ModelName: "foreign-model", ModelType: embedding, Status: "active", Extra: `{"max_tokens":0}`})
+	create(&entity.TenantModel{ID: "m-model-foreign-instance", ProviderID: "m-provider-owner", InstanceID: "m-instance-other", ModelName: "foreign-model", ModelType: int(entity.ModelTypeFromString(embedding)), Status: "active", Extra: `{"max_tokens":0}`})
 	t.Cleanup(func() {
 		journal.Event("cleanup-owned-fixture-rows", map[string]any{"database": cfg.Database, "tables": tables})
 		for _, query := range []string{
@@ -276,11 +276,11 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	if err := read.QueryRow("SELECT count(*) FROM t_ai_tenant_llms WHERE id=$1 AND tenant_id=$2 AND llm_factory=$3 AND llm_name=$4 AND api_base=$5 AND mdl_type=$6 AND status=$7", numericBinding.ID, owner, providerName, modernName, numericBase, embedding, active).Scan(&numericReadback); err != nil || numericReadback != 1 {
 		t.Fatal("numeric collision fixture independent SQL readback failed")
 	}
-	numericBound, err := service.GetEmbeddingModelByIDWithContext(t.Context(), owner, numericBinding.ID)
+	numericBound, err := service.GetEmbeddingModelByIDWithContext(t.Context(), owner, fmt.Sprint(numericBinding.ID))
 	if err != nil || numericBound.APIConfig.Context != t.Context() || numericBound.APIConfig.APIKey == nil || *numericBound.APIConfig.APIKey != numericKey {
 		t.Fatal("numeric model binding did not preserve identity/context")
 	}
-	numericIdentity, err := service.ResolvedEmbeddingIdentityByID(t.Context(), owner, numericBinding.ID)
+	numericIdentity, err := service.ResolvedEmbeddingIdentityByID(t.Context(), owner, fmt.Sprint(numericBinding.ID))
 	if err != nil || numericIdentity.Model != modernName || numericIdentity.Endpoint != numericBase || numericIdentity.Region != "default" {
 		t.Fatal("numeric model identity resolved through modern name")
 	}
@@ -295,7 +295,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	journal.Event("numeric-collision-independent-binding-readback", map[string]any{"tenant": owner, "numeric_binding_id": numericBinding.ID, "model": numericIdentity.Model, "numeric_endpoint": numericIdentity.Endpoint, "modern_endpoint": modernIdentity.Endpoint, "credentials_distinct": true})
 	// A numeric tenant default takes precedence over a valid textual Builtin
 	// default, preserving the same exact legacy row and embedding space.
-	update(&entity.Tenant{}, owner, "tenant_embd_id", numericBinding.ID)
+	update(&entity.Tenant{}, owner, "tenant_embd_id", fmt.Sprint(numericBinding.ID))
 	numericDefault, err := service.GetEmbeddingModelWithContext(t.Context(), owner, "")
 	if err != nil || numericDefault.APIConfig.Context != t.Context() || numericDefault.APIConfig.APIKey == nil || *numericDefault.APIConfig.APIKey != numericKey {
 		t.Fatal("numeric tenant default fell back to textual model")
@@ -309,12 +309,15 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		t.Fatal("numeric tenant default did not reach exact legacy HTTP binding")
 	}
 	update(&entity.Tenant{}, owner, "tenant_embd_id", nil)
-	update(&entity.Tenant{}, other, "tenant_embd_id", numericBinding.ID)
+	update(&entity.Tenant{}, other, "tenant_embd_id", fmt.Sprint(numericBinding.ID))
 	deny("foreign numeric default cannot textual fallback", bind(other, ""))
 	update(&entity.Tenant{}, other, "tenant_embd_id", nil)
 	journal.Event("numeric-default-precedence-readback", map[string]any{"tenant": owner, "numeric_binding_id": numericBinding.ID, "textual_default": builtinComposite, "selected_endpoint": defaultIdentity.Endpoint, "foreign_default_denied": true})
 	numericDeny := func(tenant string, id int64) func() error {
-		return func() error { _, err := service.GetEmbeddingModelByIDWithContext(t.Context(), tenant, id); return err }
+		return func() error {
+			_, err := service.GetEmbeddingModelByIDWithContext(t.Context(), tenant, fmt.Sprint(id))
+			return err
+		}
 	}
 	for _, id := range []int64{0, -1, 999999} {
 		deny(fmt.Sprintf("invalid numeric ID %d", id), numericDeny(owner, id))
@@ -323,7 +326,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	update(&entity.TenantLLM{}, numericBinding.ID, "status", inactive)
 	deny("numeric disabled cannot modern fallback", numericDeny(owner, numericBinding.ID))
 	deny("disabled numeric identity", func() error {
-		identity, err := service.ResolvedEmbeddingIdentityByID(t.Context(), owner, numericBinding.ID)
+		identity, err := service.ResolvedEmbeddingIdentityByID(t.Context(), owner, fmt.Sprint(numericBinding.ID))
 		if identity != (EmbeddingModelIdentity{}) {
 			return nil
 		}
@@ -334,15 +337,15 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	deny("numeric wrong capability cannot modern fallback", numericDeny(owner, numericBinding.ID))
 	update(&entity.TenantLLM{}, numericBinding.ID, "mdl_type", embedding)
 	deny("numeric embedding cannot bind chat", func() error {
-		_, err := service.GetChatModelByIDWithContext(t.Context(), owner, numericBinding.ID)
+		_, err := service.GetChatModelByIDWithContext(t.Context(), owner, fmt.Sprint(numericBinding.ID))
 		return err
 	})
 	deny("numeric embedding cannot bind rerank", func() error {
-		_, err := service.GetRerankModelByIDWithContext(t.Context(), owner, numericBinding.ID)
+		_, err := service.GetRerankModelByIDWithContext(t.Context(), owner, fmt.Sprint(numericBinding.ID))
 		return err
 	})
 	numericCtx, numericCancel := context.WithCancel(t.Context())
-	numericCancelable, err := service.GetEmbeddingModelByIDWithContext(numericCtx, owner, numericBinding.ID)
+	numericCancelable, err := service.GetEmbeddingModelByIDWithContext(numericCtx, owner, fmt.Sprint(numericBinding.ID))
 	if err != nil || numericCancelable.APIConfig.Context != numericCtx {
 		t.Fatal("numeric bound model lost request context")
 	}
@@ -355,7 +358,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		return err
 	})
 	deny("numeric canceled before SQL", func() error {
-		_, err := service.GetEmbeddingModelByIDWithContext(numericCtx, owner, numericBinding.ID)
+		_, err := service.GetEmbeddingModelByIDWithContext(numericCtx, owner, fmt.Sprint(numericBinding.ID))
 		if !errors.Is(err, context.Canceled) {
 			return nil
 		}
@@ -495,12 +498,12 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		return err
 	})
 	update(&entity.TenantModel{}, "m-model-owner", "status", "active")
-	update(&entity.TenantModel{}, "m-model-owner", "model_type", chat)
+	update(&entity.TenantModel{}, "m-model-owner", "model_type", int(entity.ModelTypeFromString(chat)))
 	deny("wrong identity capability", func() error {
 		_, err := service.ResolvedEmbeddingIdentity(t.Context(), owner, modernComposite)
 		return err
 	})
-	update(&entity.TenantModel{}, "m-model-owner", "model_type", embedding)
+	update(&entity.TenantModel{}, "m-model-owner", "model_type", int(entity.ModelTypeFromString(embedding)))
 	deny("missing identity", func() error {
 		_, err := service.ResolvedEmbeddingIdentity(t.Context(), owner, "missing@default@"+providerName)
 		return err
@@ -533,14 +536,14 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 			return err
 		})
 		deny("unsafe numeric URL identity rejected privately", func() error {
-			identity, err := service.ResolvedEmbeddingIdentityByID(t.Context(), owner, numericBinding.ID)
+			identity, err := service.ResolvedEmbeddingIdentityByID(t.Context(), owner, fmt.Sprint(numericBinding.ID))
 			if identity != (EmbeddingModelIdentity{}) || err != nil && strings.Contains(err.Error(), "unsafe-url-secret") {
 				return nil
 			}
 			return err
 		})
 		deny("unsafe numeric URL cannot bind privately", func() error {
-			_, err := service.GetEmbeddingModelByIDWithContext(t.Context(), owner, numericBinding.ID)
+			_, err := service.GetEmbeddingModelByIDWithContext(t.Context(), owner, fmt.Sprint(numericBinding.ID))
 			if err != nil && strings.Contains(err.Error(), "unsafe-url-secret") {
 				return nil
 			}

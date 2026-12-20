@@ -713,7 +713,7 @@ func memoryMessageNotForgottenCondition() map[string]any {
 
 func memorySearchEmbeddingKey(memory *entity.Memory) string {
 	if memory.TenantEmbdID != nil {
-		return fmt.Sprintf("binding:%s:%d", memory.TenantID, *memory.TenantEmbdID)
+		return fmt.Sprintf("binding:%s:%s", memory.TenantID, *memory.TenantEmbdID)
 	}
 	return "embedding:" + strings.TrimSpace(memory.EmbdID)
 }

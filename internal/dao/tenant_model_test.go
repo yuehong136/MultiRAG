@@ -9,8 +9,8 @@ import (
 
 func checkScopedModelMutations(t *testing.T, db *gorm.DB) {
 	for _, model := range []entity.TenantModel{
-		{ID: "first", ProviderID: "provider", InstanceID: "a", ModelName: "same", ModelType: "chat"},
-		{ID: "second", ProviderID: "provider", InstanceID: "b", ModelName: "same", ModelType: "chat"},
+		{ID: "first", ProviderID: "provider", InstanceID: "a", ModelName: "same", ModelType: int(entity.ModelTypeChat)},
+		{ID: "second", ProviderID: "provider", InstanceID: "b", ModelName: "same", ModelType: int(entity.ModelTypeChat)},
 	} {
 		if err := db.Create(&model).Error; err != nil {
 			t.Fatal(err)

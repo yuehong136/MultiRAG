@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
+
 	"strings"
 	"time"
 
@@ -77,11 +77,10 @@ func authorizedAgentChat(ctx context.Context, tenantID, modelID string) (*models
 	if modelID == "" {
 		bound, err = provider.GetChatModelWithContext(ctx, tenantID, "")
 	} else {
-		id, parseErr := strconv.ParseInt(modelID, 10, 64)
-		if parseErr != nil || id <= 0 {
-			return nil, fmt.Errorf("model ID must be a positive tenant model ID")
+		if id, ok := registeredSelector(modelID); ok {
+			modelID = id
 		}
-		bound, err = provider.GetChatModelByIDWithContext(ctx, tenantID, id)
+		bound, err = provider.GetChatModelByIDWithContext(ctx, tenantID, modelID)
 	}
 	if err != nil {
 		common.Debug("llm credentials: tenant model lookup failed", zap.String("error_type", fmt.Sprintf("%T", err)))

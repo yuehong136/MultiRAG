@@ -500,8 +500,8 @@ func configureTTSSynthesizer(provider *service.ModelProviderService, tenants *se
 			if item.ModelType != "tts" || !item.Enable {
 				continue
 			}
-			if item.ModelID != nil && *item.ModelID > 0 {
-				return strconv.FormatInt(*item.ModelID, 10), nil
+			if item.ModelID != nil && *item.ModelID != "" {
+				return string(*item.ModelID), nil
 			}
 			if item.ModelName != nil && item.ModelInstance != nil && item.ModelProvider != nil {
 				return strings.Join([]string{*item.ModelName, *item.ModelInstance, *item.ModelProvider}, "@"), nil

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
@@ -376,7 +377,7 @@ func TestDatasetUpdateAccessAndModelBindings(t *testing.T) {
 	binding := &entity.TenantLLM{TenantID: f.owner, LLMName: &name, LLMFactory: "OpenAI", Status: "1", APIKey: &key, ModelType: &kind}
 	selector := name + "@OpenAI"
 	f.add(t, binding)
-	if err := f.db.Model(&entity.Knowledgebase{}).Where("id=?", f.kb).Updates(map[string]any{"embd_id": selector, "tenant_embd_id": binding.ID}).Error; err != nil {
+	if err := f.db.Model(&entity.Knowledgebase{}).Where("id=?", f.kb).Updates(map[string]any{"embd_id": selector, "tenant_embd_id": fmt.Sprint(binding.ID)}).Error; err != nil {
 		t.Fatal(err)
 	}
 	data := f.request(t, "PUT", f.kb, `{"embedding_model":"`+selector+`","pipeline_id":"ABCDEF0123456789ABCDEF0123456789"}`, f.owner, 200, true)["data"].(map[string]any)

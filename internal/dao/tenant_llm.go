@@ -59,7 +59,7 @@ func (dao *TenantLLMDAO) GetByTenantAndModelName(tenantID, providerName string, 
 // GetByTenantNameAndType get tenant LLM by tenant ID, model name, and model type
 func (dao *TenantLLMDAO) GetByTenantNameAndType(tenantID, modelName string, modelType entity.ModelType) (*entity.TenantLLM, error) {
 	var tenantLLM entity.TenantLLM
-	err := DB.Where("tenant_id = ? AND llm_name = ? AND mdl_type = ?", tenantID, modelName, modelType).First(&tenantLLM).Error
+	err := DB.Where("tenant_id = ? AND llm_name = ? AND mdl_type = ?", tenantID, modelName, modelType.String()).First(&tenantLLM).Error
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func (dao *TenantLLMDAO) GetByTenantNameAndType(tenantID, modelName string, mode
 // GetByTenantAndType get tenant LLM by tenant ID and model type
 func (dao *TenantLLMDAO) GetByTenantAndType(tenantID string, modelType entity.ModelType) (*entity.TenantLLM, error) {
 	var tenantLLM entity.TenantLLM
-	err := DB.Where("tenant_id = ? AND mdl_type = ?", tenantID, modelType).First(&tenantLLM).Error
+	err := DB.Where("tenant_id = ? AND mdl_type = ?", tenantID, modelType.String()).First(&tenantLLM).Error
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +126,7 @@ func LookupTenantLLMByFactory(tenantLLMDao *TenantLLMDAO, tenantID, factory, nam
 // GetByTenantAndFactory get tenant LLM by tenant ID, model type and factory
 func (dao *TenantLLMDAO) GetByTenantAndFactory(tenantID string, modelType entity.ModelType, factory string) (*entity.TenantLLM, error) {
 	var tenantLLM entity.TenantLLM
-	err := DB.Where("tenant_id = ? AND mdl_type = ? AND llm_factory = ?", tenantID, modelType, factory).First(&tenantLLM).Error
+	err := DB.Where("tenant_id = ? AND mdl_type = ? AND llm_factory = ?", tenantID, modelType.String(), factory).First(&tenantLLM).Error
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +361,7 @@ func NumericModelName(ctx context.Context, db *gorm.DB, catalog *models.Provider
 		return name, nil
 	}
 	// Match the persisted type and selector written by InitializeAdminTenantModels.
-	switch entity.ModelType(*binding.ModelType) {
+	switch entity.ModelTypeFromString(*binding.ModelType) {
 	case entity.ModelTypeChat:
 		suffix, columns = "chat", "tenant_llm_id AS binding_id, llm_id AS selector"
 	case entity.ModelTypeEmbedding:
@@ -380,7 +380,7 @@ func NumericModelName(ctx context.Context, db *gorm.DB, catalog *models.Provider
 	}
 	db = db.WithContext(ctx)
 	var current struct {
-		BindingID *int64
+		BindingID *string
 		Selector  string
 	}
 	err := db.Model(&entity.Tenant{}).Select(columns).Where("id = ?", binding.TenantID).Take(&current).Error
@@ -390,29 +390,30 @@ func NumericModelName(ctx context.Context, db *gorm.DB, catalog *models.Provider
 	if err != nil {
 		return "", err
 	}
-	if current.BindingID != nil && *current.BindingID == binding.ID && current.Selector == name+"@"+binding.LLMFactory {
+	if current.BindingID != nil && *current.BindingID == fmt.Sprint(binding.ID) && current.Selector == name+"@"+binding.LLMFactory {
 		return model, nil
 	}
 	// A historical reference can outlive a change of tenant default. Use the
 	// owned registration to confirm only its name. The numeric row alone owns
 	// the calling credentials, endpoint and status.
 	var declarations []struct {
-		TenantID, ProviderName, InstanceName, ModelName, ModelType string
+		TenantID, ProviderName, InstanceName, ModelName string
+		ModelType                                       int
 	}
 	err = db.Raw(`SELECT p.tenant_id, p.provider_name, i.instance_name, m.model_name, m.model_type
 		FROM tenant_model m
 		JOIN tenant_model_instance i ON i.id = m.instance_id AND i.provider_id = m.provider_id
 		JOIN tenant_model_provider p ON p.id = m.provider_id
 		WHERE p.tenant_id = ? AND p.provider_name = ? AND i.instance_name = ?
-		  AND m.model_name = ? AND m.model_type = ?`,
-		binding.TenantID, binding.LLMFactory, instance, model, suffix).Scan(&declarations).Error
+		  AND m.model_name = ? AND (m.model_type & ?) <> 0`,
+		binding.TenantID, binding.LLMFactory, instance, model, entity.ModelTypeFromString(suffix)).Scan(&declarations).Error
 	if err != nil {
 		return "", err
 	}
 	// Database collations can be case-insensitive even for provider identifiers.
 	for _, row := range declarations {
 		if row.TenantID == binding.TenantID && row.ProviderName == binding.LLMFactory &&
-			row.InstanceName == instance && row.ModelName == model && row.ModelType == suffix {
+			row.InstanceName == instance && row.ModelName == model && entity.ModelType(row.ModelType).Has(entity.ModelTypeFromString(suffix)) {
 			return model, nil
 		}
 	}

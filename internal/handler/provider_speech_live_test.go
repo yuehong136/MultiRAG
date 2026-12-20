@@ -234,7 +234,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 			}
 			for _, model := range []struct{ name, typ, status string }{{modelName, "tts", "active"}, {"transcribe-1", "speech2text", "active"}, {"wrong-type", "chat", "active"}, {"disabled-voice", "tts", "disabled"}} {
 				details, _ := json.Marshal(map[string]any{"max_tokens": 8192, "model_types": []string{model.typ}})
-				if err := dao.DB.Create(&entity.TenantModel{ID: fmt.Sprintf("s%d-%s-%s", pi, instance, model.name[:min(len(model.name), 12)]), ProviderID: providerID, InstanceID: instanceID, ModelName: model.name, ModelType: model.typ, Status: model.status, Extra: string(details)}).Error; err != nil {
+				if err := dao.DB.Create(&entity.TenantModel{ID: fmt.Sprintf("s%d-%s-%s", pi, instance, model.name[:min(len(model.name), 12)]), ProviderID: providerID, InstanceID: instanceID, ModelName: model.name, ModelType: int(entity.ModelTypeFromString(model.typ)), Status: model.status, Extra: string(details)}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}

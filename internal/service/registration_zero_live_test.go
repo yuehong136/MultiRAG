@@ -259,12 +259,13 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				if code, err := resolver.AddCustomModel(request, user.ID); err != nil || code != 0 {
 					t.Fatal("explicit zero custom model rejected", code, err)
 				}
-				var storedExtra, storedType string
+				var storedExtra string
+				var storedType int
 				if err := read.QueryRow("SELECT m.extra,m.model_type FROM tenant_model m JOIN tenant_model_provider p ON p.id=m.provider_id WHERE p.tenant_id=$1 AND m.model_name=$2", user.ID, request.ModelName).Scan(&storedExtra, &storedType); err != nil {
 					t.Fatal("explicit zero independent SQL readback", err)
 				}
 				var values map[string]any
-				if err := json.Unmarshal([]byte(storedExtra), &values); err != nil || values["max_tokens"] != float64(0) || storedType != string(entity.ModelTypeSpeech2Text) {
+				if err := json.Unmarshal([]byte(storedExtra), &values); err != nil || values["max_tokens"] != float64(0) || storedType != int(entity.ModelTypeSpeech2Text) {
 					t.Fatal("explicit zero or normalized capability changed", err)
 				}
 				customDriver, customName, customAPI, err := resolver.getModelConfig(user.ID, request.ModelName+"@default-asr@Groq", entity.ModelTypeSpeech2Text)
