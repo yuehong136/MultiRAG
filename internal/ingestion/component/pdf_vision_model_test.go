@@ -21,6 +21,7 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/parser/testpdf"
+	"multirag/internal/service"
 )
 
 func pdfBindingDB(t *testing.T) *gorm.DB {
@@ -105,6 +106,7 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 		}
 	}
 	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", nil, nil)
+	ctx = WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
 	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
 	invoke := func(id string) (map[string]any, error) {
 		c.Param.Setups["pdf"]["parse_method"] = "model:" + id
