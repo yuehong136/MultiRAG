@@ -108,3 +108,43 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
 
 def index_filter(parts: list[str]) -> str:
     return f"pk in {json.dumps(parts)}"
+
+
+@pytest.mark.external_consumer
+def test_web_raptor_structure_read_and_delete(search_api: dict[str, Any]) -> None:
+    from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
+    from tests.support.web_consumer import pinned_web_checkout
+
+    env = search_api
+    kb, owner = env["dataset"], env["owners"][0]
+    root, _ = pinned_web_checkout()
+    index = CompilationIndex(owner, kb, "search_" + kb)
+    graphs = [
+        {"id": uuid4().hex, "doc_id": doc, "compile_kwd": "raptor_graph", "content_with_weight": json.dumps({"entities": [{"id": "node", "name": "Summary " + doc}], "relations": []})}
+        for doc in (env["doc"], GRAPH_RAPTOR_FAKE_DOC_ID)
+    ]
+    receipts = index.write(graphs)
+    with Session(env["engine"]) as db:
+        for graph, manifest in zip(graphs, receipts, strict=True):
+            db.add(CompilationRow(tenant_id=owner, kb_id=kb, id=graph["id"], doc_id=graph["doc_id"], kind="raptor_graph", domain="raptor", payload=manifest))
+        db.commit()
+    try:
+        script = Path(__file__).resolve().parents[1] / "support/raptor_web_consumer.mts"
+        result = subprocess.run(
+            [str(tsx_runner(root)), "--tsconfig", str(root / "tsconfig.app.json"), str(script)],
+            cwd=root,
+            input=json.dumps({"base": env["base"], "token": env["jwt"], "dataset": kb, "doc": env["doc"]}),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, (result.stdout + result.stderr).replace(env["jwt"], "[redacted]")[-1500:]
+        assert "RAPTOR consumer passed" in result.stdout
+        with Session(env["engine"]) as db:
+            assert not db.scalar(select(CompilationRow.id).where(CompilationRow.kb_id == kb, CompilationRow.domain == "raptor"))
+        assert not env["reader"].query(index.collection, filter=index_filter([key for manifest in receipts for key in manifest["parts"]]), output_fields=["pk"], consistency_level="Strong")
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb, CompilationRow.domain == "raptor"))
+            db.commit()
+        index.remove(receipts)

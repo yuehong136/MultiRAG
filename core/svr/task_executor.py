@@ -1618,14 +1618,14 @@ def _commit_raptor_summaries(
     from common.doc_store.document_history import document_history, restore_document_history
 
     def owned_task(session: Session) -> Task:
-        kb = session.scalar(select(Knowledgebase).where(Knowledgebase.id == dataset, Knowledgebase.tenant_id == tenant).with_for_update())
-        if kb is None or index != search.index_name_one(tenant, kb.name):
-            raise ValueError("RAPTOR task/dataset binding unavailable")
         if document_id is not None:
             doc = session.scalar(select(Document).where(Document.kb_id == dataset, Document.id == document_id, Document.status == "1").with_for_update())
             if doc is None or not set(previous) <= {document_id, GRAPH_RAPTOR_FAKE_DOC_ID}:
                 raise TaskCanceledException("RAPTOR document binding unavailable")
-        elif kb.raptor_task_id != task_id:
+        kb = session.scalar(select(Knowledgebase).where(Knowledgebase.id == dataset, Knowledgebase.tenant_id == tenant).with_for_update())
+        if kb is None or index != search.index_name_one(tenant, kb.name):
+            raise ValueError("RAPTOR task/dataset binding unavailable")
+        if document_id is None and kb.raptor_task_id != task_id:
             raise ValueError("RAPTOR task/dataset binding unavailable")
         task = session.scalar(select(Task).where(Task.id == task_id).with_for_update())
         if task is None or task.doc_id != (document_id or GRAPH_RAPTOR_FAKE_DOC_ID) or task.progress < 0:
