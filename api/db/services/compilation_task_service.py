@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, Document, Knowledgebase, Task
@@ -86,6 +88,21 @@ def last_shard(db: Session, task: Row) -> bool:
         own.progress = 1
     db.commit()
     return last
+
+
+@contextmanager
+def claim_finalizer(db: Session, task: Row) -> Iterator[None]:
+    """Keep duplicate deliveries out across both finalizers' independent commits."""
+    # A transaction-scoped lock is released on cancellation or worker disconnect.
+    # Reject the second delivery before it can report success on the active task.
+    with Session(db.get_bind().engine) as guard:
+        key = f"document-finalizer:{task['doc_id']}:{task['id']}"
+        if not guard.scalar(text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key}):
+            raise TaskCanceledException("Document finalizer already running")
+        progress = guard.scalar(select(Task.progress).where(Task.id == task["id"], Task.doc_id == task["doc_id"]))
+        if progress is None or not 0 <= progress < 1:
+            raise TaskCanceledException("Document finalizer superseded")
+        yield
 
 
 def raptor_settings(config: Row) -> Row:

@@ -2909,7 +2909,7 @@ async def _compile_document(
     vector_size: int = 0,
     pipeline_templates: list[dict[str, Any]] | None = None,
 ) -> None:
-    from api.db.services.compilation_task_service import last_shard
+    from api.db.services.compilation_task_service import claim_finalizer, last_shard
     from api.db.services.compilation_template_group_service import compilation_group_ids
 
     config = task.get("parser_config") or {}
@@ -2944,12 +2944,13 @@ async def _compile_document(
 
             await run_compilation(db, task, "structure", pipeline_templates=pipeline_templates, shard_ready=True)
 
-    outcomes = await asyncio.gather(compile_templates(), summarize(), return_exceptions=True)
-    if has_canceled(task["id"]):
-        raise TaskCanceledException("Document finalization canceled")
-    for outcome in outcomes:
-        if isinstance(outcome, BaseException):
-            raise outcome
+    with claim_finalizer(db, task):
+        outcomes = await asyncio.gather(compile_templates(), summarize(), return_exceptions=True)
+        if has_canceled(task["id"]):
+            raise TaskCanceledException("Document finalization canceled")
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
 
 
 async def _run_document_raptor(db: Session, task: dict[str, Any], index: str, schema: dict[str, Any] | None, dim: int) -> None:

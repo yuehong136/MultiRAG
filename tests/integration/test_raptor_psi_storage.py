@@ -420,3 +420,38 @@ async def test_automatic_raptor_initialization_failure_retry_and_cancellation(mi
         rows = _read(env)
         assert any(row["raptor_kwd"] and row["extra"]["raptor_method"] == "psi" for row in rows)
         assert [row for row in rows if not row["raptor_kwd"]] == [row for row in before if not row["raptor_kwd"]]
+
+
+async def test_automatic_repeated_last_shard_cannot_start_another_finalizer(migration: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    env = migration
+    doc, job = env["doc"], uuid4().hex
+    task = {"id": job, "doc_id": doc, "tenant_id": env["tenant"], "kb_id": env["dataset"], "parser_config": {"raptor": {"do_raptor": True}}}
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def block(*args: Any) -> None:
+        if started.is_set():
+            pytest.fail("Another delivery reached the model")
+        started.set()
+        await asyncio.wait_for(finish.wait(), 10)
+
+    summary = AsyncMock(side_effect=block)
+    monkeypatch.setattr(task_executor, "_run_document_raptor", summary)
+    with Session(env["engine"]) as first, Session(env["engine"]) as duplicate:
+        first.add(Task(id=job, doc_id=doc, progress=0.8))
+        first.commit()
+        active = asyncio.create_task(task_executor._compile_document(first, task, env["collection"]))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            with pytest.raises(TaskCanceledException, match="already running"):
+                await task_executor._compile_document(duplicate, task, env["collection"])
+            assert duplicate.get(Task, job).progress == pytest.approx(0.8)
+        finally:
+            finish.set()
+            await active
+        summary.assert_awaited_once()
+        first.get(Task, job).progress = 1
+        first.commit()
+        await task_executor._compile_document(duplicate, task, env["collection"])
+        summary.assert_awaited_once()
