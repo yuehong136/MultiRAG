@@ -259,8 +259,9 @@ submits file bytes to Go `/api/v1/file/parse`. It uses user credentials and
 returns the provider task status. Dataset attachment is a separate command.
 
 `PARSE FILE 'path';` invokes the local file parser. Markdown and HTML print
-their trees. Office returns extracted text and Markdown and uses the native
-`office_oxide` backend by default. To select the built-in OOXML backend,
+their trees. Office returns extracted text and Markdown using the built-in OOXML
+parser in portable releases. Custom builds with the `office_oxide` tag default
+to that native backend. To select the built-in OOXML backend explicitly,
 use `PARSE FILE 'path' WITH 'config.json';` with
 `{"lib_type":"builtin"}`. See the [local ingestion guide](../ingestion/README.md)
 for chunk commands and format limits.

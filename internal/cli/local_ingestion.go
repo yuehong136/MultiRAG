@@ -92,7 +92,7 @@ func (c *MultiRAGClient) APIParseLocalFileCommand(cmd *Command) (ResponseIf, err
 	if !ok || filename == "" {
 		return nil, fmt.Errorf("filename not provided")
 	}
-	config := map[string]string{"lib_type": parser.OfficeOxide}
+	config := map[string]string{"lib_type": parser.DefaultOfficeBackend}
 	if path, ok := cmd.Params["config"].(string); ok {
 		data, err := readLocalInput(path, 1<<20)
 		if err != nil {

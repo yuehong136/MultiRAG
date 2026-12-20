@@ -103,10 +103,10 @@ CGO 需要真实的 `internal/binding/cpp/cmake-build-release/librag_tokenizer_c
 在 Ubuntu 上预先安装 clang、libpcre2-dev 和 libsimde-dev，需要静态 PDFium 时另装 lld。
 `build.sh` 默认检测并使用 `clang++`，版本化安装可指定 `CXX=clang++-20`。
 使用其他支持 C++23 的编译器时显式设置 `CXX` 并在空的 CMake 构建目录中配置。
-Go 构建阶段缺少 PCRE2 时直接报错，不自动调用系统包管理器。CLI 也依赖原生分词库，
-构建时须启用 CGO。Linux 的 `build.sh` 优先通过 `pkg-config` 探测 `libpcre2-8`，
-也检查常见的静态库和共享库路径。Go 通过 `-lpcre2-8` 链接。Linux 的 C++ 测试程序
-和 CLI 发布任务需要静态库，发布任务会检查运行时依赖。
+Go 构建阶段缺少 PCRE2 时直接报错，不自动调用系统包管理器。独立 CLI 用 `./build.sh --cli` 构建，
+与发布包一样关闭 CGO，服务端保留原生分词库。Linux 的 `build.sh` 优先通过 `pkg-config` 探测 `libpcre2-8`，
+也检查常见的静态库和共享库路径。Go 通过 `-lpcre2-8` 链接。Linux 的 C++ 测试程序需要静态库。
+CLI 发布任务在临时目录验证版本和内置 DOCX 解析结果。
 
 macOS 使用 Apple Clang，依赖可由 Homebrew 提前安装：`brew install cmake pcre2 simde`。
 CMake 仅在 macOS 查询 Homebrew prefix，并查找 PCRE2 静态库；使用自定义依赖目录时，

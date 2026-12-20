@@ -188,14 +188,27 @@ build_cpp_test() {
     echo -e "${GREEN}✓ C++ test executable built successfully: $BUILD_DIR/rag_analyzer_c_test${NC}"
 }
 
+# The release CLI runs without the server's native libraries.
+build_cli() {
+    cd "$PROJECT_ROOT"
+    local strip_flags=()
+    if [ -n "$STRIP_SYMBOLS" ]; then
+        strip_flags=(-ldflags="-s -w")
+    fi
+    mkdir -p "$PROJECT_ROOT/bin"
+    CGO_ENABLED=0 go build "${strip_flags[@]}" -o "$MULTIRAG_CLI_BINARY" ./cmd/multirag-cli.go
+    test -x "$MULTIRAG_CLI_BINARY"
+}
+
 # Build Go services and CLI
 build_go() {
     print_section "Building Go services and CLI"
     
     cd "$PROJECT_ROOT"
 
+    build_cli
     setup_cgo_env
-    
+
     # Check if C++ library exists
     if [ ! -f "$BUILD_DIR/librag_tokenizer_c_api.a" ]; then
         echo -e "${RED}Error: C++ static library not found. Run with --cpp first.${NC}"
@@ -213,10 +226,7 @@ build_go() {
     if [ -n "$STRIP_SYMBOLS" ]; then
         strip_flags=(-ldflags="-s -w")
     fi
-    mkdir -p "$PROJECT_ROOT/bin"
-    echo "Building Go binaries: $MULTIRAG_SERVER_BINARY and $MULTIRAG_CLI_BINARY"
     go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_SERVER_BINARY" ./cmd/multirag_server.go
-    go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_CLI_BINARY" ./cmd/multirag-cli.go
 
     if [ ! -f "$MULTIRAG_SERVER_BINARY" ]; then
         echo -e "${RED}Error: Failed to build MultiRAG server binary${NC}"
@@ -309,6 +319,7 @@ OPTIONS:
     --all, -a       Build everything (C++ library + Go services + CLI) [default]
     --cpp, -c       Build only C++ static library
     --cpp-test      Build the C++ analyzer test executable
+    --cli           Build standalone CLI (Go only)
     --go, -g        Build Go services and CLI (requires C++ library to be built)
     --strip, -s     Strip debug symbols from Go binaries (off by default)
     --test, -t      Run Go tests. Forward go test flags and packages directly or after --.
@@ -320,6 +331,7 @@ EXAMPLES:
     ./build.sh              # Build everything
     ./build.sh --cpp        # Build only C++ library
     ./build.sh --cpp-test   # Build the C++ analyzer test executable
+    ./build.sh --cli        # Build only the portable CLI without native dependencies
     ./build.sh --go         # Build Go services and CLI
     ./build.sh --test       # Run all Go tests with native dependencies and test services ready
     ./build.sh --test -race -run TestWorkflow ./internal/harness/core
@@ -365,6 +377,10 @@ main() {
         --cpp-test)
             check_cpp_deps
             build_cpp_test
+            ;;
+        --cli)
+            check_go_deps
+            build_cli
             ;;
         --go|-g)
             check_go_deps

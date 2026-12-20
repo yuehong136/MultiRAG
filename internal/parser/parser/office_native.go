@@ -7,6 +7,9 @@ import (
 	office "github.com/yfedoseev/office_oxide/go"
 )
 
+// DefaultOfficeBackend selects the parser linked into this build.
+const DefaultOfficeBackend = OfficeOxide
+
 func parseOfficeOxide(format string, data []byte) (*Result, error) {
 	if format == "docx" || format == "pptx" || format == "xlsx" {
 		if _, err := openOfficeArchive(data); err != nil {
