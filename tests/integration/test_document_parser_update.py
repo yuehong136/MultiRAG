@@ -978,6 +978,7 @@ def test_saved_pipeline_and_builtin_reenter_real_ingest_source_and_worker_chain(
     from types import SimpleNamespace
 
     import numpy as np
+    from pymilvus import MilvusClient
 
     from api.db.services.task_service import TaskService
     from core.flow.pipeline import Pipeline
@@ -1035,6 +1036,23 @@ def test_saved_pipeline_and_builtin_reenter_real_ingest_source_and_worker_chain(
     with Session(env["engine"]) as db:
         doc = db.get(Document, env["docs"]["a"])
         assert doc.token_num == 7 and doc.chunk_num > 0 and db.get(Task, task["id"]).progress == 1
+    # Read through a new connection before switching parsers clears the pipeline output.
+    cfg = CONFIGS["milvus"]
+    reader = MilvusClient(uri=cfg["hosts"], user=cfg.get("username", ""), password=cfg.get("password", ""), db_name=cfg.get("db_name") or "default")
+    try:
+        hits = reader.search(
+            env["collections"]["kb"],
+            data=[[0.2] * 768],
+            anns_field="q_768_vec",
+            filter=f'doc_id == "{env["docs"]["a"]}" and kb_id == "{env["ids"]["kb"]}"',
+            output_fields=["content_with_weight"],
+            consistency_level="Strong",
+            limit=10,
+            timeout=30,
+        )
+        assert any("Original source a" in hit["entity"]["content_with_weight"] for hit in hits[0])
+    finally:
+        reader.close()
     assert patch(env, {"chunk_method": "naive"})["data"]["pipeline_id"] == ""
 
     def model(*args: Any, **kwargs: Any) -> Any:
