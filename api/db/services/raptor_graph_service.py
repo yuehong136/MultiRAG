@@ -25,7 +25,7 @@ def build_raptor_graph(rows: Iterable[Row]) -> Row:
     entities: dict[str, Row] = {}
     layers: dict[int, list[str]] = {}
     for row in rows:
-        text = row.get("content_with_weight")
+        text = row.get("content_with_weight", row.get("content"))
         if not isinstance(text, str) or not text.strip():
             continue
         try:
