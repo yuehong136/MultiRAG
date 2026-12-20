@@ -33,8 +33,9 @@ and worker startup because its document write path is unavailable.
 
 Built-in Go templates cover general (including naive), book, laws, manual,
 one, paper and resume. Other parser families need a supported document canvas
-or Python dispatch. Missing templates fail before publication. Unknown canvas
-components, unsupported formats, invalid terminal payloads and partial vector
+or Python dispatch. Missing templates fail before publication. The worker preserves existing vectors and
+encodes only chunks missing a vector. Conflicting dimensions, unknown canvas
+components, unsupported formats, invalid terminal payloads and partial index
 writes fail the task. GraphRAG, RAPTOR, memory and evaluation tasks stay with
 the Python executor. The separate chunk parsing endpoint still uses Redis.
 

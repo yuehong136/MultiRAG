@@ -285,7 +285,8 @@ func (s *PipelineExecutor) RunDataflow(ctx context.Context, output map[string]an
 		return errors.New("negative embedding token count")
 	}
 	images := make(chunkImages)
-	dimension, vectorCount := 0, 0
+	dimension := 0
+	var pending []map[string]any
 	for i, chunk := range chunks {
 		text, ok := chunk["text"].(string)
 		if !ok || strings.TrimSpace(text) == "" {
@@ -308,7 +309,6 @@ func (s *PipelineExecutor) RunDataflow(ctx context.Context, output map[string]an
 			}
 			found = true
 			dimension = n
-			vectorCount++
 			if list, ok := v.([]any); ok {
 				vector := make([]float64, len(list))
 				for j, item := range list {
@@ -331,19 +331,25 @@ func (s *PipelineExecutor) RunDataflow(ctx context.Context, output map[string]an
 				}
 			}
 		}
+		if !found {
+			pending = append(pending, chunk)
+		}
 	}
-	if vectorCount != 0 && vectorCount != len(chunks) {
-		return errors.New("partially embedded pipeline output")
-	}
-	if len(chunks) > 0 && vectorCount == 0 {
-		var err error
-		chunks, tokenCount, err = s.embedChunks(ctx, chunks, tokenCount)
+	if len(pending) > 0 {
+		// embedChunks attaches vectors to the original maps, retaining the
+		// input order and token consumption of already embedded chunks.
+		encoded, total, err := s.embedChunks(ctx, pending, tokenCount)
 		if err != nil {
 			return err
 		}
-		for key := range chunks[0] {
+		tokenCount = total
+		for key := range encoded[0] {
 			if matchQVec.MatchString(key) {
-				dimension, _ = strconv.Atoi(key[2 : len(key)-4])
+				n, _ := strconv.Atoi(key[2 : len(key)-4])
+				if dimension != 0 && dimension != n {
+					return errors.New("inconsistent embedding vector dimensions")
+				}
+				dimension = n
 			}
 		}
 	}

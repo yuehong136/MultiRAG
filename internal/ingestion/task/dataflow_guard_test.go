@@ -2,16 +2,20 @@ package task
 
 import (
 	"context"
+	"errors"
 	"math"
 	"reflect"
 	"testing"
 
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	"multirag/internal/storage"
 )
 
 func TestRunDataflowInvalidOutputNeverIndexes(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithInsertChunksFunc(func(context.Context, []map[string]any, string, string) ([]string, error) {
+	svc := mustNewDataflowService(t, makeTaskCtx(), "flow", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithGetEmbeddingModelFunc(func(string, string) (*models.EmbeddingModel, error) {
+		return nil, errors.New("unavailable encoder")
+	}).WithInsertChunksFunc(func(context.Context, []map[string]any, string, string) ([]string, error) {
 		t.Fatal("invalid payload reached index")
 		return nil, nil
 	})
@@ -96,5 +100,48 @@ func TestDataflowTerminalIgnoresDisconnectedNode(t *testing.T) {
 	ids, err := terminalComponentIDsFromDSL([]byte(`{"components":{"file":{"obj":{"component_name":"File"},"downstream":["parse"]},"parse":{},"detached":{}}}`))
 	if err != nil || len(ids) != 1 || ids[0] != "parse" {
 		t.Fatal(ids, err)
+	}
+}
+
+func TestDataflowFillsOnlyMissingVectors(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		driver := &stubDriver{}
+		counter := &stubChunkCounter{}
+		var indexed []map[string]any
+		svc := mustNewDataflowService(t, makeTaskCtx(), "flow", 0, 0).
+			WithGetEmbeddingModelFunc(func(string, string) (*models.EmbeddingModel, error) {
+				return makeTestEmbeddingModel(driver, 100), nil
+			}).
+			WithChunkCounter(counter).
+			WithDocService(&stubDocService{}).
+			WithInsertChunksFunc(func(_ context.Context, rows []map[string]any, _, _ string) ([]string, error) {
+				indexed = rows
+				return nil, nil
+			})
+		existing := map[string]any{"text": "done", "q_2_vec": []float64{1, 0}}
+		if conflict {
+			existing = map[string]any{"text": "done", "q_3_vec": []float64{1, 0, 0}}
+		}
+		err := svc.RunDataflow(t.Context(), map[string]any{
+			EmbeddingTokenConsumptionKey: 7,
+			"chunks":                     []map[string]any{{"text": "first"}, existing, {"text": "last"}},
+		})
+		if !reflect.DeepEqual(driver.capturedTexts, []string{"first", "last"}) {
+			t.Fatalf("encoder inputs %v", driver.capturedTexts)
+		}
+		if conflict {
+			if err == nil || indexed != nil || counter.lastChunkNum != 0 {
+				t.Fatalf("dimension mismatch reached persistence: %v, %v, %+v", err, indexed, counter)
+			}
+			continue
+		}
+		if err != nil || len(indexed) != 3 || counter.lastChunkNum != 3 || counter.lastTokenNum != 16 {
+			t.Fatalf("mixed vector write: %v, %v, %+v", err, indexed, counter)
+		}
+		for i, want := range [][]float64{{0, 0.1}, {1, 0}, {1, 0.1}} {
+			if !reflect.DeepEqual(indexed[i]["q_2_vec"], want) {
+				t.Fatalf("vector %d: %v", i, indexed[i])
+			}
+		}
 	}
 }
