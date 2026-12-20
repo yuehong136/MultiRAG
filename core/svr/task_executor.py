@@ -3275,7 +3275,8 @@ async def do_handle_task(db: Session, task: Any) -> None:
         raptor_chat_config = get_model_config_by_type_and_name(db, task_tenant_id, LLMType.CHAT.value, kb_task_llm_id)
         chat_model = LLMBundle(None, task_tenant_id, raptor_chat_config, lang=task_language)
         # Reopen the exact registration probed above, even if a default changed meanwhile.
-        raptor_embedding_model = LLMBundle(None, task_tenant_id, rebind_model_config(db, embedding_model, LLMType.EMBEDDING.value), lang=task_language)
+        raptor_embd_config = _worker_embedding_config(db, task_tenant_id, embd_model_config.get("id") or task.get("tenant_embd_id"), task.get("embd_id"))
+        raptor_embedding_model = LLMBundle(None, task_tenant_id, raptor_embd_config, lang=task_language)
         raptor_schema = await get_schema(search.index_name_one(task_tenant_id, kb_name))
         async with kg_limiter:
             chunks, token_count, raptor_previous = await run_raptor_for_kb(
