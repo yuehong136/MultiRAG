@@ -128,7 +128,7 @@ func TestStringTransform_MergeWhitespace(t *testing.T) {
 	}
 }
 func TestDocsGenerator_RealBytesNoFakeDownload(t *testing.T) {
-	node, err := NewDocsGenerator(map[string]any{"output_format": "txt", "content": "hello", "add_timestamp": false})
+	node, err := NewDocsGenerator(map[string]any{"output_format": "txt", "content": "<think>hidden<think>hidden</think>hidden</think>hello<think>hidden", "add_timestamp": false})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestDocsGenerator_RealBytesNoFakeDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(out["bytes"].([]byte)), "hello") {
+	if body := string(out["bytes"].([]byte)); !strings.Contains(body, "hello") || strings.Contains(body, "hidden") {
 		t.Fatal(out)
 	}
 	if _, present := out["download"]; present {

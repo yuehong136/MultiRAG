@@ -385,10 +385,27 @@ class Message(ComponentBase):
 
         return None
 
+    @staticmethod
+    def _strip_thinking(content: str) -> str:
+        """Remove reasoning only from the export copy, including interrupted blocks."""
+        if not isinstance(content, str) or ("<think>" not in content and "</think>" not in content):
+            return content
+        depth = 0
+        visible = []
+        for part in re.split(r"(</?think>)", content):
+            if part == "<think>":
+                depth += 1
+            elif part == "</think>":
+                depth = max(0, depth - 1)
+            elif not depth:
+                visible.append(part)
+        return re.sub(r"\n{3,}", "\n\n", "".join(visible)).strip()
+
     def _convert_content(self, content: Any) -> None:
         if not self._param.output_format:
             return
 
+        content = self._strip_thinking(content)
         import pypandoc
 
         doc_id = get_uuid()

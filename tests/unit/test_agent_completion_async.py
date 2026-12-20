@@ -595,10 +595,10 @@ async def test_registered_debug_response_owns_bound_runtime(client: TestClient, 
     assert "/api/v1/agents/chat/completions" in client.app.openapi()["paths"]
     if window == "setup_cancel":
         with pytest.raises(asyncio.CancelledError):
-            await module.run({"agent_id": "agent-unit", "query": "hi"}, DebugDB({}), principal)
+            await module.run({"agent_id": "agent-unit", "query": "hi", "stream": True}, DebugDB({}), principal)
         assert calls == ["bind", "finish", "cleanup"]
         return
-    response = await module.run({"agent_id": "agent-unit", "query": "hi"}, DebugDB({}), principal)
+    response = await module.run({"agent_id": "agent-unit", "query": "hi", "stream": True}, DebugDB({}), principal)
     assert calls == ["bind"]
 
     async def send(message: dict[str, Any]) -> None:
@@ -1041,3 +1041,11 @@ async def test_session_persists_attachment_references_without_inline_bytes(compl
     _, payload = completion_stubs["payload"]
     assert payload["message"][-1]["downloads"] == [item]
     assert payload["message"][-1]["attachment"] == attachment
+
+
+@pytest.mark.parametrize("request_fields", [{"session_id": "sess-1"}, {"release": True}])
+def test_workflow_completion_without_stream_returns_json(agent_route_stubs: TestClient, request_fields: dict[str, Any]) -> None:
+    response = agent_route_stubs.post("/api/v1/agents/chat/completions", json={"agent_id": "agent-1", "query": "hi", **request_fields})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["data"]["data"]["content"] == "hi"

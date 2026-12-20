@@ -38,8 +38,28 @@ def create_draft(env: dict[str, Any]) -> str:
     return agent_id
 
 
-@pytest.mark.parametrize("stream", [False, True])
-def test_runtime_log_resumes_original_snapshot_and_retains_outputs(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+def test_object_input_reaches_real_workflow_and_saved_trace(release_api: dict[str, Any]) -> None:
+    env = release_api
+    agent_id = create_draft(env)
+    owner = env["owners"][0]
+    dsl = message_dsl("accepted")
+    dsl["components"]["begin"]["obj"]["params"]["inputs"] = {"payload": {"type": "object"}}
+    assert CanvasReplicaService.replace_for_set(agent_id, owner, owner, dsl)
+    value = {"nested": [0, False, None]}
+    response = env["client"].post(
+        f"{env['base']}/api/v1/agents/chat/completions",
+        json={"agent_id": agent_id, "query": "first", "inputs": {"payload": {"type": "object", "value": json.dumps(value)}}, "return_trace": True},
+        timeout=30,
+    )
+    assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
+    session_id = response.json()["data"]["session_id"]
+    with Session(env["engine"]) as reader:
+        trace = reader.get(API4Conversation, session_id).message[-1]["trace"]
+        assert trace[0]["outputs"]["payload"] == value
+
+
+@pytest.mark.parametrize("stream", [False, True, None])
+def test_runtime_log_resumes_original_snapshot_and_retains_outputs(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, stream: bool | None) -> None:
     env = release_api
     agent_id = create_draft(env)
     owner = env["owners"][0]
@@ -54,7 +74,9 @@ def test_runtime_log_resumes_original_snapshot_and_retains_outputs(release_api: 
     monkeypatch.setattr(Message, "_invoke_async", outputs)
     before = read_state(env, agent_id)
     response = env["client"].post(
-        f"{env['base']}/api/v1/agents/chat/completions", json={"agent_id": agent_id, "name": "Recorded draft", "query": "first", "stream": stream, "return_trace": True}, timeout=30
+        f"{env['base']}/api/v1/agents/chat/completions",
+        json={"agent_id": agent_id, "name": "Recorded draft", "query": "first", **({"stream": stream} if stream is not None else {}), "return_trace": True},
+        timeout=30,
     )
     assert response.status_code == 200, response.text
     if stream:

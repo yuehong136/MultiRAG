@@ -172,3 +172,37 @@ def test_generator_storage_failure_has_no_download_and_cleans_file(monkeypatch: 
     assert generator.output("size") == 0
     assert "storage unavailable" in generator.output("_ERROR")
     assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    ("raw", "visible"),
+    [
+        ("<think>private\nnotes</think>\nresult", "result"),
+        ("A<think>hidden</think> B<think>more</think>C", "A BC"),
+        ("A<think>hidden<think>nested</think>still hidden</think>B", "AB"),
+        ("A</think>B<think>interrupted", "AB"),
+        ("  code\n\n\n", "  code\n\n\n"),
+    ],
+)
+def test_export_strips_reasoning_after_resolving_references(raw: str, visible: str) -> None:
+    generator = object.__new__(DocGenerator)
+    generator._param = SimpleNamespace(content="{begin@answer}")
+    generator._canvas = SimpleNamespace(get_variable_value=lambda key: partial(lambda: iter([raw[:4], raw[4:]])))
+    assert generator._resolve_content({}) == visible
+    assert Message._strip_thinking(raw) == visible
+
+
+def test_message_removes_thinking_before_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pypandoc
+
+    convert = MagicMock(return_value="converted")
+    storage = MagicMock()
+    monkeypatch.setattr(pypandoc, "convert_text", convert)
+    monkeypatch.setattr(settings, "STORAGE_IMPL", storage)
+    message = object.__new__(Message)
+    message._param = SimpleNamespace(output_format="markdown")
+    message._canvas = SimpleNamespace(artifact_owner_id="owner")
+    message.set_output = MagicMock()
+    message._convert_content("<think>private</think>public")
+    convert.assert_called_once_with("public", to="markdown", format="markdown")
+    storage.put.assert_called_once_with("owner", message.set_output.call_args.args[1]["doc_id"], b"converted")

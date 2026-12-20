@@ -33,6 +33,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -220,6 +221,7 @@ func (d *DocsGenerator) Invoke(ctx context.Context, inputs map[string]any) (map[
 		}
 		param.FontSize = size
 	}
+	param.Content = stripDocumentThinking(param.Content)
 	if err := param.Check(); err != nil {
 		return nil, fmt.Errorf("DocsGenerator: %w", err)
 	}
@@ -466,4 +468,32 @@ func sanitizeFilename(raw, ext string) string {
 
 func init() {
 	Register(componentNameDocsGenerator, NewDocsGenerator)
+}
+
+var thinkingTag = regexp.MustCompile(`</?think>`)
+var exportBlankLines = regexp.MustCompile(`\n{3,}`)
+
+// Hide nested and interrupted reasoning blocks only in the exported copy.
+func stripDocumentThinking(content string) string {
+	tags := thinkingTag.FindAllStringIndex(content, -1)
+	if len(tags) == 0 {
+		return content
+	}
+	var visible strings.Builder
+	depth, last := 0, 0
+	for _, tag := range tags {
+		if depth == 0 {
+			visible.WriteString(content[last:tag[0]])
+		}
+		if content[tag[0]:tag[1]] == "<think>" {
+			depth++
+		} else if depth > 0 {
+			depth--
+		}
+		last = tag[1]
+	}
+	if depth == 0 {
+		visible.WriteString(content[last:])
+	}
+	return strings.TrimSpace(exportBlankLines.ReplaceAllString(visible.String(), "\n\n"))
 }

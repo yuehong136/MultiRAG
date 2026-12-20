@@ -59,7 +59,14 @@ class UserFillUp(ComponentBase):
             # alongside it for a downstream chunker, including after a pause.
             self._param.file_refs[name] = [{"id": item["id"]} for item in files]
             return parsed
-        return value.get("value")
+        raw = value.get("value")
+        if value.get("type") == "object" and isinstance(raw, str) and raw.strip():
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError:
+                # Existing clients can send unfinished JSON while debugging.
+                return raw
+        return raw
 
     def _invoke(self, **kwargs: Any) -> None:
         if self.check_if_canceled("UserFillUp processing"):

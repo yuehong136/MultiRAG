@@ -160,3 +160,15 @@ async def test_parallel_siblings_wait_for_both_outputs_before_join(runtime: list
     assert events[-1]["event"] == "workflow_finished" and not canvas.error
     assert completed == ["Message:fast", "Message:slow", "Message:join"]
     assert canvas.get_variable_value("Message:join@content") == "Message:slow+Message:fast"
+
+
+@pytest.mark.parametrize(("raw", "expected"), [('{"nested":[0,false,null]}', {"nested": [0, False, None]}), ("[1,2]", [1, 2]), ({"value": 1}, {"value": 1}), ("{", "{"), (" ", " ")])
+def test_declared_json_inputs_reach_begin_and_followup(runtime: list[Canvas], raw: Any, expected: Any) -> None:
+    dsl = paused_dsl()
+    dsl["components"]["begin"]["obj"]["params"]["inputs"] = {"payload": {"type": "object"}}
+    canvas = load(runtime, dsl)
+    for node in ("begin", "UserFillUp:first"):
+        component = canvas.get_component_obj(node)
+        component.invoke(inputs={"payload": {"type": "object", "value": raw}, "note": {"type": "line", "value": "[1,2]"}})
+        assert component.output("payload") == expected
+        assert component.output("note") == "[1,2]"

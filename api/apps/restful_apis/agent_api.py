@@ -580,7 +580,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         - inputs: Begin 节点变量名到输入值的字典
         - release: true 选择发布版本；已有 session 始终恢复其首次执行版本
         - return_trace: true 在结果中包含节点执行 trace，并保存到会话消息
-        - stream: 是否使用 SSE（默认 true）
+        - stream: 是否使用 SSE（默认 false）
         - user_id: 实验用户标记（可选），不改变认证身份
 
     返回：
@@ -981,7 +981,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         finally:
             await close_runtime()
 
-    if not req.get("stream", True):
+    if not req.get("stream", False):
         try:
             async with aclosing(runtime_events()) as events:
                 async for _ in events:
@@ -1068,7 +1068,7 @@ async def exp_agent_completion(
         async for answer in answers:
             yield answer
 
-    if not req.get("stream", True):
+    if not req.get("stream", False):
         aggregate = AgentCompletionAccumulator(return_trace=return_trace)
         try:
             async for answer in with_first():
