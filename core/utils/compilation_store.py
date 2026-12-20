@@ -16,6 +16,7 @@ from threading import RLock
 from typing import Any
 
 from common.doc_store.doc_store_base import MatchDenseExpr, OrderByExpr
+from core.utils.compilation_index import CompilationIndex
 
 Row = dict[str, Any]
 
@@ -35,7 +36,7 @@ def _matches(row: Row, condition: Row) -> bool:
     return True
 
 
-def similarity(a: list[float], b: list[float]) -> float:
+def similarity(a: list[float | int], b: list[float | int]) -> float:
     if not a or len(a) != len(b):
         return 0.0
     norm = math.sqrt(sum(x * x for x in a) * sum(x * x for x in b))
@@ -43,7 +44,7 @@ def similarity(a: list[float], b: list[float]) -> float:
 
 
 class CompilationStore:
-    def __init__(self, tenant_id: str, kb_id: str, sources: list[Row], previous: list[Row]) -> None:
+    def __init__(self, tenant_id: str, kb_id: str, sources: list[Row], previous: list[Row], *, index: CompilationIndex | None = None) -> None:
         if not tenant_id or not kb_id or any(row.get("kb_id", kb_id) != kb_id or row.get("tenant_id", tenant_id) != tenant_id for row in [*sources, *previous]):
             raise ValueError("Invalid compilation scope")
         self.tenant_id = tenant_id
@@ -51,6 +52,9 @@ class CompilationStore:
         self.sources = {row["id"]: row for row in sources}
         self.rows = {row["id"]: row for row in previous}
         self._lock = RLock()
+        self.index = index
+        self._staged: list[Row] = []
+        self._physical = dict(index.loaded) if index else {}
 
     @contextmanager
     def activate(self) -> Iterator[None]:
@@ -59,6 +63,10 @@ class CompilationStore:
             yield
         finally:
             _ACTIVE.reset(token)
+            if self.index and self._staged:
+                self.index.remove(self._staged)
+                self._staged.clear()
+                self._physical.clear()
 
     def _guard(self, index: str, dataset: str | list[str]) -> None:
         if index != self.kb_id or dataset not in (self.kb_id, [self.kb_id]):
@@ -79,6 +87,8 @@ class CompilationStore:
             for row in documents:
                 if not row.get("compile_kwd") or not row.get("id") or row["id"] in self.sources or row.get("kb_id", dataset) != dataset or row.get("tenant_id", self.tenant_id) != self.tenant_id:
                     raise ValueError("Invalid compiled row")
+            for r in documents:
+                self._physical.pop(r["id"], None)
             self.rows.update({r["id"]: {**deepcopy(r), "kb_id": dataset} for r in documents})
         return []
 
@@ -118,6 +128,15 @@ class CompilationStore:
         for field, direction in reversed(order_by.fields):
             rows.sort(key=lambda r: r.get(field, ""), reverse=bool(direction))
         for expr in match_expressions:
+            if self.index and self.index.native:
+                with self._lock:
+                    selected = {r["id"]: r for r in rows if r.get(expr.vector_column_name)}
+                    new = self.index.write([r for k, r in selected.items() if k not in self._physical])
+                    self._staged.extend(new)
+                    self._physical.update({m["id"]: m for m in new})
+                    matches = self.index.rank([self._physical[k] for k in selected], list(expr.embedding_data), expr.topn, float(expr.extra_options.get("similarity", -1)))
+                    rows = [{**selected[m["id"]], "_score": m["_score"]} for m in matches]
+                continue
             scored = []
             for row in rows:
                 vector = row.get(expr.vector_column_name)

@@ -33,6 +33,33 @@
         }
       },
       {
+        "compile_payload_template": {
+          "match": "compile_payload",
+          "mapping": {
+            "type": "VARCHAR",
+            "max_length": 65535
+          }
+        }
+      },
+      {
+        "compile_tenant_template": {
+          "match": "compile_tenant",
+          "mapping": {
+            "type": "VARCHAR",
+            "max_length": 128
+          }
+        }
+      },
+      {
+        "compile_kwd_template": {
+          "match": "compile_kwd",
+          "mapping": {
+            "type": "VARCHAR",
+            "max_length": 128
+          }
+        }
+      },
+      {
         "mom_id_template": {
           "match": "mom_id",
           "mapping": {
