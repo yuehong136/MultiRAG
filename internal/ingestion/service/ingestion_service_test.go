@@ -32,6 +32,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"multirag/internal/service"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -123,6 +124,7 @@ type stubTaskHandle struct {
 	taskID string
 }
 
+func (h *stubTaskHandle) InProgress() error { return nil }
 func (h *stubTaskHandle) GetMessage() common.TaskMessage {
 	return common.TaskMessage{TaskID: h.taskID, TaskType: common.TaskTypeIngestionTask}
 }
@@ -513,7 +515,10 @@ func TestIngestionTerminalRollbackDoesNotAcknowledge(t *testing.T) {
 	handle := &stubTaskHandle{taskID: task.ID}
 	ing := NewIngestor("rollback", 1)
 	defer ing.cancel()
-	ing.failTask(&taskpkg.TaskContext{Ctx: t.Context(), IngestionTask: task, TaskHandle: handle}, fmt.Errorf("reject stale worker"))
+	tc := &taskpkg.TaskContext{Ctx: t.Context(), IngestionTask: task, TaskHandle: handle}
+	ing.settleMessage(tc, func(context.Context) bool {
+		return ing.finishTask(tc, common.IngestionTaskFailed, fmt.Errorf("reject stale worker"))
+	})
 	var logs int64
 	if err := db.Model(&entity.IngestionTaskLog{}).Where("task_id=?", task.ID).Count(&logs).Error; err != nil {
 		t.Fatal(err)
@@ -650,20 +655,18 @@ func (c *testIndex) run(ctx context.Context, record *entity.IngestionTask) error
 		return err
 	}
 	tc.Ctx = ctx
-	return taskpkg.NewTaskHandler(tc).WithDataflowServiceFactory(func(t *taskpkg.TaskContext, id string) (*taskpkg.PipelineExecutor, error) {
-		svc, err := taskpkg.NewDataflowService(t, id, 0, 0)
-		if err != nil {
-			return nil, err
-		}
-		return svc.WithChunkCounter(c).WithGetEmbeddingModelFunc(func(string, string) (*models.EmbeddingModel, error) {
-			return &models.EmbeddingModel{ModelDriver: fixtureEmbedder{}}, nil
-		}).
-			WithInsertChunksFunc(func(_ context.Context, chunks []map[string]any, base, kb string) ([]string, error) {
-				if len(chunks) != 1 || chunks[0]["kb_id"] != record.DatasetID || chunks[0]["q_2_vec"] == nil {
-					return nil, fmt.Errorf("invalid chunks %v", chunks)
-				}
-				c.text, _ = chunks[0]["content_with_weight"].(string)
-				return nil, nil
-			}).WithLogCreateFunc(func(log *entity.PipelineOperationLog) error { return nil }), nil
-	}).Handle()
+	svc, err := taskpkg.NewPipelineExecutor(tc, tc.PipelineID, 0, 0)
+	if err != nil {
+		return err
+	}
+	return svc.WithChunkCounter(c).WithGetEmbeddingModelFunc(func(string, string) (*models.EmbeddingModel, error) {
+		return &models.EmbeddingModel{ModelDriver: fixtureEmbedder{}}, nil
+	}).
+		WithInsertChunksFunc(func(_ context.Context, chunks []map[string]any, base, kb string) ([]string, error) {
+			if len(chunks) != 1 || chunks[0]["kb_id"] != record.DatasetID || chunks[0]["q_2_vec"] == nil {
+				return nil, fmt.Errorf("invalid chunks %v", chunks)
+			}
+			c.text, _ = chunks[0]["content_with_weight"].(string)
+			return nil, nil
+		}).WithLogCreateFunc(func(log *entity.PipelineOperationLog) error { return nil }).WithProgressSink(newProgressSink(service.NewIngestionTaskService(), record.AttemptID)).Execute(ctx)
 }

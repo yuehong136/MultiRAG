@@ -587,7 +587,9 @@ func TestPipelineRun_TemplateResume_RealComponents(t *testing.T) {
 	exerciseResumeTemplate(t, apiKey, baseURL, model)
 }
 
-func TestResumeTemplateChatEndpoint(t *testing.T) {
+func TestResumeTemplateChatEndpoint(t *testing.T) { runResumeTemplateEndpoint(t) }
+
+func runResumeTemplateEndpoint(t *testing.T) {
 	requireTokenizerPool(t)
 	var seen atomic.Bool
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -701,14 +703,11 @@ func exerciseResumeTemplate(t *testing.T, apiKey, baseURL, model string) {
 func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 	requireTokenizerPool(t)
 
-	mem := withRealTemplateDeps(t)
-
 	const (
 		bucket = "test-bucket"
 		path   = "fixtures/template-smoke.md"
 	)
 	content := "# Title\n\nIntro paragraph.\n\n## Section\n\nBody paragraph."
-	docID := seedTemplateDocument(t, mem, "template-smoke.md", bucket, path, content)
 
 	files, err := filepath.Glob(filepath.Join(repoRootFromPipelineTest(t), "agent", "templates", "ingestion_pipeline_*.json"))
 	if err != nil {
@@ -726,9 +725,11 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 				t.Fatalf("read template: %v", err)
 			}
 			if templateUsesComponent(t, templateBytes, "Extractor") {
-				t.Skip("template includes real Extractor and requires model credentials; covered separately from File/Parser/Chunker/Tokenizer e2e")
+				runResumeTemplateEndpoint(t)
+				return
 			}
-			docID := docID
+			mem := withRealTemplateDeps(t)
+			docID := seedTemplateDocument(t, mem, "template-smoke.md", bucket, path, content)
 			if templateUsesComponent(t, templateBytes, "QAChunker") || templateUsesComponent(t, templateBytes, "TagChunker") {
 				docID = seedTemplateDocument(t, mem, "pairs.txt", bucket, "fixtures/pairs.txt", "Example question?\tExample.answer,extra\nSecond question?\tSecond.answer")
 			}

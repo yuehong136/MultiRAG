@@ -1006,3 +1006,12 @@ func TestTokenizerEmbeddingUsesOnlyConfiguredFields(t *testing.T) {
 		t.Fatal("unexpected fields", stub.callInputs, err)
 	}
 }
+
+func TestTokenizerTimeoutFromEnvironment(t *testing.T) {
+	for raw, want := range map[string]time.Duration{"": 600 * time.Second, "0": 600 * time.Second, "invalid": 600 * time.Second, "-1": 600 * time.Second, "99999999999999999": 600 * time.Second, "7": 7 * time.Second} {
+		t.Setenv("COMPONENT_EXEC_TIMEOUT_TOKENIZER", raw)
+		if got := tokenizerTimeout(); got != want {
+			t.Fatalf("%q -> %v, want %v", raw, got, want)
+		}
+	}
+}

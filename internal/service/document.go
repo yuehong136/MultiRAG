@@ -70,11 +70,7 @@ func NewDocumentService(documentEngines ...engine.DocEngine) *DocumentService {
 	if len(documentEngines) > 0 {
 		store = documentEngines[0]
 	}
-	cfg := server.GetConfig()
-	var engineType server.EngineType
-	if cfg != nil {
-		engineType = cfg.DocEngine.Type
-	}
+	engineType := documentEngineType(store)
 	return &DocumentService{
 		db:          dao.DB,
 		documentDAO: dao.NewDocumentDAO(),
@@ -2764,4 +2760,16 @@ func (s *DocumentService) ApplyDocumentCounts(tx *gorm.DB, doc *entity.Document,
 		return gorm.ErrRecordNotFound
 	}
 	return nil
+}
+
+// SQL chat prompts and deletion retain backend-specific semantics. Prefer
+// the injected store; legacy adapters can still inherit the server setting.
+func documentEngineType(store engine.DocEngine) server.EngineType {
+	if kind := engine.Type(store); kind != "unknown" {
+		return server.EngineType(kind)
+	}
+	if cfg := server.GetConfig(); cfg != nil {
+		return cfg.DocEngine.Type
+	}
+	return ""
 }

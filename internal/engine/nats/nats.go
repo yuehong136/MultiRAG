@@ -258,3 +258,7 @@ func (m *NatsMessageHandle) Ack() error {
 func (m *NatsMessageHandle) Nack() error {
 	return m.message.NakWithDelay(250 * time.Millisecond)
 }
+
+func (m *NatsMessageHandle) InProgress() error {
+	return m.message.InProgress()
+}

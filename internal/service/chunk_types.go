@@ -56,11 +56,6 @@ func NewChunkService(documentEngines ...engine.DocEngine) *ChunkService {
 // NewChunkServiceWithModels shares the same catalog and request-scoped bindings
 // with answer generation; retrieval never constructs a second provider catalog.
 func NewChunkServiceWithModels(provider *ModelProviderService, documentEngines ...engine.DocEngine) *ChunkService {
-	cfg := server.GetConfig()
-	var engineType server.EngineType
-	if cfg != nil {
-		engineType = cfg.DocEngine.Type
-	}
 	store := engine.Get()
 	if len(documentEngines) > 0 {
 		store = documentEngines[0]
@@ -68,7 +63,7 @@ func NewChunkServiceWithModels(provider *ModelProviderService, documentEngines .
 	return &ChunkService{
 		models:     provider,
 		docEngine:  store,
-		engineType: engineType,
+		engineType: documentEngineType(store),
 
 		kbDAO: dao.NewKnowledgebaseDAO(),
 	}

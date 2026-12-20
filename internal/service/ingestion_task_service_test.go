@@ -658,3 +658,37 @@ func TestIngestionTaskServiceUnavailableVsConflict(t *testing.T) {
 		}
 	}
 }
+
+func TestRunCounterSurvivesProgressAndChecksAttempt(t *testing.T) {
+	setupIngestionServiceDB(t)
+	svc := NewIngestionTaskService()
+	insertTestIngestionTask(t, "run", "user-1", "doc-1", "kb-1")
+	running, err := svc.StartRunning(t.Context(), common.TaskMessage{TaskID: "run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.IncrementRunCount(t.Context(), running); err != nil {
+		t.Fatal(err)
+	}
+	if err := dao.DB.Create(&entity.IngestionTaskLog{TaskID: "run", Checkpoint: entity.JSONMap{"current_step": 2, "run_count": "invalid"}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RecordComponentProgress("run", "", "", 1, 0, "File", 1, "File started"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.IncrementRunCount(t.Context(), running); err != nil {
+		t.Fatal(err)
+	}
+	count, step, err := taskCounters(dao.DB, running)
+	if err != nil || count != 2 || step != 2 {
+		t.Fatalf("stored counters %d/%d err=%v", count, step, err)
+	}
+	stale := *running
+	stale.AttemptID = "retired"
+	if err := svc.IncrementRunCount(t.Context(), &stale); err == nil {
+		t.Fatal("stale delivery advanced counter")
+	}
+	if stopped, err := svc.CancelRequested(t.Context(), &stale); err != nil || !stopped {
+		t.Fatalf("stale attempt still active %v", err)
+	}
+}

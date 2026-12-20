@@ -203,18 +203,18 @@ func TestResolvePipelineID(t *testing.T) {
 	}
 }
 
-func TestTaskHandlerRequiresPipeline(t *testing.T) {
-	if err := NewTaskHandler(nil).Handle(); err == nil {
+func TestPipelineRunRequiresPipeline(t *testing.T) {
+	if _, err := NewPipelineExecutor(nil, "", 0, 0); err == nil {
 		t.Fatal("nil context accepted")
 	}
-	c := makeTaskHandlerTestContext("dataflow")
+	c := makePipelineRunTestContext("dataflow")
 	c.PipelineID = " "
-	if err := newNoopTaskHandler(c).Handle(); err == nil {
+	if err := executeFixture(c, newNoopPipelineExecutor); err == nil {
 		t.Fatal("unconfigured pipeline accepted")
 	}
 	c.PipelineID = "canvas"
 	c.TaskType = ""
-	if err := newNoopTaskHandler(c).Handle(); err != nil {
+	if err := executeFixture(c, newNoopPipelineExecutor); err != nil {
 		t.Fatal(err)
 	}
 }

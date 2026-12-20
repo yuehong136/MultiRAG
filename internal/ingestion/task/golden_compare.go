@@ -20,8 +20,8 @@ import (
 	"time"
 )
 
-// GoldenDataflowResult is the structured output used by the local golden tools.
-type GoldenDataflowResult struct {
+// GoldenPipelineResult is the structured output used by the local golden tools.
+type GoldenPipelineResult struct {
 	NormalizedChunks []map[string]any `json:"normalized_chunks"`
 	ProcessedChunks  []map[string]any `json:"processed_chunks"`
 	MergedMetadata   map[string]any   `json:"merged_metadata"`
@@ -34,19 +34,19 @@ func ProcessPipelineOutputForGolden(
 	docID string,
 	kbID string,
 	docName string,
-) GoldenDataflowResult {
+) GoldenPipelineResult {
 	normalized := NormalizeChunks(pipelineOutput)
 	if normalized == nil {
 		normalized = []map[string]any{}
 	}
 
 	processed := deepCopyChunks(normalized)
-	metadata := ProcessChunksForDataflow(processed, docID, kbID, docName, time.Now())
+	metadata := ProcessChunksForPipeline(processed, docID, kbID, docName, time.Now())
 	if metadata == nil {
 		metadata = map[string]any{}
 	}
 
-	return GoldenDataflowResult{
+	return GoldenPipelineResult{
 		NormalizedChunks: normalized,
 		ProcessedChunks:  processed,
 		MergedMetadata:   metadata,

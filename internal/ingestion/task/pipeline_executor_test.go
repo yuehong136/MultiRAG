@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	pipelinepkg "multirag/internal/ingestion/pipeline"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func makeTaskCtx() *TaskContext {
 	}
 }
 
-func setupDataflowServiceTestDB(t *testing.T) func() {
+func setupPipelineExecutorTestDB(t *testing.T) func() {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
@@ -64,17 +65,17 @@ func setupDataflowServiceTestDB(t *testing.T) func() {
 	return func() { dao.DB = origDB }
 }
 
-func mustNewDataflowService(t *testing.T, taskCtx *TaskContext, dataflowID string, embeddingBatchSize int, docBulkSize int) *PipelineExecutor {
+func mustNewPipelineExecutor(t *testing.T, taskCtx *TaskContext, dataflowID string, embeddingBatchSize int, docBulkSize int) *PipelineExecutor {
 	t.Helper()
-	svc, err := NewDataflowService(taskCtx, dataflowID, embeddingBatchSize, docBulkSize)
+	svc, err := NewPipelineExecutor(taskCtx, dataflowID, embeddingBatchSize, docBulkSize)
 	if err != nil {
-		t.Fatalf("NewDataflowService: %v", err)
+		t.Fatalf("NewPipelineExecutor: %v", err)
 	}
 	return svc
 }
 
-func TestDataflowService_DefaultLoadDSL_UsesUserCanvas(t *testing.T) {
-	cleanup := setupDataflowServiceTestDB(t)
+func TestPipelineExecutor_DefaultLoadDSL_UsesUserCanvas(t *testing.T) {
+	cleanup := setupPipelineExecutorTestDB(t)
 	defer cleanup()
 
 	dslMap := entity.JSONMap{"dsl": map[string]any{"graph": map[string]any{"nodes": []any{}, "edges": []any{}}}}
@@ -83,7 +84,7 @@ func TestDataflowService_DefaultLoadDSL_UsesUserCanvas(t *testing.T) {
 	}
 
 	ctx := makeTaskCtx()
-	svc := mustNewDataflowService(t, ctx, "canvas-1", 0, 0)
+	svc := mustNewPipelineExecutor(t, ctx, "canvas-1", 0, 0)
 	gotDSL, correctedID, err := svc.loadDSLFunc(context.Background(), "canvas-1")
 	if err != nil {
 		t.Fatalf("loadDSLFunc: %v", err)
@@ -100,8 +101,8 @@ func TestDataflowService_DefaultLoadDSL_UsesUserCanvas(t *testing.T) {
 	}
 }
 
-func TestDataflowService_DefaultLoadDSL_UsesPipelineOperationLog(t *testing.T) {
-	cleanup := setupDataflowServiceTestDB(t)
+func TestPipelineExecutor_DefaultLoadDSL_UsesPipelineOperationLog(t *testing.T) {
+	cleanup := setupPipelineExecutorTestDB(t)
 	defer cleanup()
 
 	pipelineID := "canvas-2"
@@ -125,7 +126,7 @@ func TestDataflowService_DefaultLoadDSL_UsesPipelineOperationLog(t *testing.T) {
 
 	ctx := makeTaskCtx()
 	ctx.TaskType = "replay" // Not starting with "dataflow" to use PipelineOperationLog
-	svc := mustNewDataflowService(t, ctx, "log-1", 0, 0)
+	svc := mustNewPipelineExecutor(t, ctx, "log-1", 0, 0)
 	gotDSL, correctedID, err := svc.loadDSLFunc(context.Background(), "log-1")
 	if err != nil {
 		t.Fatalf("loadDSLFunc: %v", err)
@@ -143,16 +144,16 @@ func TestDataflowService_DefaultLoadDSL_UsesPipelineOperationLog(t *testing.T) {
 }
 
 // =============================================================================
-// NewDataflowService — constructor
+// NewPipelineExecutor — constructor
 // =============================================================================
 
-func TestNewDataflowService_Basic(t *testing.T) {
-	svc, err := NewDataflowService(makeTaskCtx(), "flow-1", 0, 0)
+func TestNewPipelineExecutor_Basic(t *testing.T) {
+	svc, err := NewPipelineExecutor(makeTaskCtx(), "flow-1", 0, 0)
 	if err != nil {
-		t.Fatalf("NewDataflowService: %v", err)
+		t.Fatalf("NewPipelineExecutor: %v", err)
 	}
 	if svc == nil {
-		t.Fatal("NewDataflowService returned nil")
+		t.Fatal("NewPipelineExecutor returned nil")
 	}
 	if svc.taskCtx == nil {
 		t.Error("taskCtx should not be nil")
@@ -162,21 +163,21 @@ func TestNewDataflowService_Basic(t *testing.T) {
 	}
 }
 
-func TestNewDataflowService_RejectsNilTaskContext(t *testing.T) {
-	_, err := NewDataflowService(nil, "flow-1", 0, 0)
+func TestNewPipelineExecutor_RejectsNilTaskContext(t *testing.T) {
+	_, err := NewPipelineExecutor(nil, "flow-1", 0, 0)
 	if err == nil {
 		t.Fatal("expected error for nil task context")
 	}
 }
 
-func TestNewDataflowService_RejectsEmptyDataflowID(t *testing.T) {
-	_, err := NewDataflowService(makeTaskCtx(), "", 0, 0)
+func TestNewPipelineExecutor_RejectsEmptyDataflowID(t *testing.T) {
+	_, err := NewPipelineExecutor(makeTaskCtx(), "", 0, 0)
 	if err == nil {
 		t.Fatal("expected error for empty dataflow id")
 	}
 }
 
-func TestNewDataflowService_RejectsIncompleteTaskContext(t *testing.T) {
+func TestNewPipelineExecutor_RejectsIncompleteTaskContext(t *testing.T) {
 	tests := []struct {
 		name   string
 		mutate func(*TaskContext)
@@ -193,7 +194,7 @@ func TestNewDataflowService_RejectsIncompleteTaskContext(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := makeTaskCtx()
 			tt.mutate(ctx)
-			_, err := NewDataflowService(ctx, "flow-1", 0, 0)
+			_, err := NewPipelineExecutor(ctx, "flow-1", 0, 0)
 			if err == nil {
 				t.Fatal("expected validation error")
 			}
@@ -201,8 +202,8 @@ func TestNewDataflowService_RejectsIncompleteTaskContext(t *testing.T) {
 	}
 }
 
-func TestNewDataflowService_CustomBatchSizes(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 64, 128)
+func TestNewPipelineExecutor_CustomBatchSizes(t *testing.T) {
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 64, 128)
 	if svc.embeddingBatchSize != 64 {
 		t.Errorf("embeddingBatchSize = %d, want 64", svc.embeddingBatchSize)
 	}
@@ -211,22 +212,22 @@ func TestNewDataflowService_CustomBatchSizes(t *testing.T) {
 	}
 }
 
-func TestNewDataflowService_WithProgressFunc(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithProgressFunc(func(prog float64, msg string) {})
+func TestNewPipelineExecutor_WithProgressFunc(t *testing.T) {
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithProgressFunc(func(prog float64, msg string) {})
 	if svc.progressFunc == nil {
 		t.Error("progressFunc should be set via WithProgressFunc")
 	}
 }
 
-func TestNewDataflowService_DataflowID(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "my-flow-id", 0, 0)
+func TestNewPipelineExecutor_DataflowID(t *testing.T) {
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "my-flow-id", 0, 0)
 	if svc.dataflowID != "my-flow-id" {
 		t.Errorf("dataflowID = %q, want %q", svc.dataflowID, "my-flow-id")
 	}
 }
 
 func TestKB_Doc_Tenant_Accessors(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0)
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0)
 	if svc.KB().ID != "kb-1" {
 		t.Errorf("KB().ID = %q, want \"kb-1\"", svc.KB().ID)
 	}
@@ -242,8 +243,8 @@ func TestKB_Doc_Tenant_Accessors(t *testing.T) {
 // processChunks
 // =============================================================================
 
-func TestDataflowService_ProcessChunks_WrapsProcessChunksForDataflow(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0)
+func TestPipelineExecutor_ProcessChunks_WrapsProcessChunksForPipeline(t *testing.T) {
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0)
 	chunks := []map[string]any{{"text": "hello world"}}
 	meta := svc.processChunks(chunks)
 
@@ -252,7 +253,7 @@ func TestDataflowService_ProcessChunks_WrapsProcessChunksForDataflow(t *testing.
 		t.Errorf("doc_id = %q, want \"doc-1\"", chunks[0]["doc_id"])
 	}
 	if meta != nil {
-		// No need to verify the detailed content of meta as ProcessChunksForDataflow already has comprehensive tests
+		// No need to verify the detailed content of meta as ProcessChunksForPipeline already has comprehensive tests
 	}
 }
 
@@ -262,7 +263,7 @@ func TestDataflowService_ProcessChunks_WrapsProcessChunksForDataflow(t *testing.
 
 func TestEmbedChunks_Success(t *testing.T) {
 	stub := &stubDriver{}
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithGetEmbeddingModelFunc(
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithGetEmbeddingModelFunc(
 		func(tenantID, embdID string) (*models.EmbeddingModel, error) {
 			return makeTestEmbeddingModel(stub, 100), nil
 		},
@@ -289,7 +290,7 @@ func TestEmbedChunks_Success(t *testing.T) {
 }
 
 func TestEmbedChunks_EmptyChunks(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0)
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0)
 	result, _, err := svc.embedChunks(context.Background(), nil, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -300,7 +301,7 @@ func TestEmbedChunks_EmptyChunks(t *testing.T) {
 }
 
 func TestEmbedChunks_ModelError(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithGetEmbeddingModelFunc(
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithGetEmbeddingModelFunc(
 		func(tenantID, embdID string) (*models.EmbeddingModel, error) {
 			return nil, errors.New("model not found")
 		},
@@ -330,7 +331,7 @@ func TestProgress_CallsCallback(t *testing.T) {
 	var lastProg float64
 	var lastMsg string
 
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0)
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0)
 	svc.WithProgressFunc(func(prog float64, msg string) {
 		called = true
 		lastProg = prog
@@ -350,7 +351,7 @@ func TestProgress_CallsCallback(t *testing.T) {
 }
 
 func TestProgress_NilCallbackDoesNotPanic(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0)
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0)
 	svc.progress(0.5, "test")
 }
 
@@ -359,7 +360,7 @@ func TestProgress_NilCallbackDoesNotPanic(t *testing.T) {
 // =============================================================================
 
 func TestInsertChunks_EmptyChunks(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithInsertChunksFunc(
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithInsertChunksFunc(
 		func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error) {
 			return nil, nil
 		},
@@ -372,7 +373,7 @@ func TestInsertChunks_EmptyChunks(t *testing.T) {
 
 func TestInsertChunks_BaseNameAndDatasetID(t *testing.T) {
 	var capturedBaseName, capturedDatasetID string
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithInsertChunksFunc(
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithInsertChunksFunc(
 		func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error) {
 			capturedBaseName = baseName
 			capturedDatasetID = datasetID
@@ -397,7 +398,7 @@ func TestInsertChunks_BaseNameAndDatasetID(t *testing.T) {
 // =============================================================================
 
 func TestUpdateDocumentMetadata_EmptyMetadata(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithDocService(&stubDocService{})
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithDocService(&stubDocService{})
 	err := svc.updateDocumentMetadata("doc-1", nil)
 	if err != nil {
 		t.Errorf("empty metadata should not error, got %v", err)
@@ -406,7 +407,7 @@ func TestUpdateDocumentMetadata_EmptyMetadata(t *testing.T) {
 
 func TestUpdateDocumentMetadata_MergesNewKeys(t *testing.T) {
 	mds := &stubDocService{metaData: map[string]any{"existing": "old"}}
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithDocService(mds)
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithDocService(mds)
 	err := svc.updateDocumentMetadata("doc-1", map[string]any{"new_key": "value"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -421,7 +422,7 @@ func TestUpdateDocumentMetadata_MergesNewKeys(t *testing.T) {
 
 func TestUpdateDocumentMetadata_PreservesExistingKey(t *testing.T) {
 	mds := &stubDocService{metaData: map[string]any{"author": "Alice"}}
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithDocService(mds)
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithDocService(mds)
 	err := svc.updateDocumentMetadata("doc-1", map[string]any{"author": "Bob"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -436,7 +437,7 @@ func TestUpdateDocumentMetadata_PreservesExistingKey(t *testing.T) {
 // =============================================================================
 
 func TestRecordPipelineLog(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithLogCreateFunc(
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithLogCreateFunc(
 		func(log *entity.PipelineOperationLog) error { return nil },
 	)
 	svc.recordPipelineLog("doc-1", `{"components": {}}`, "done")
@@ -451,7 +452,7 @@ func TestRecordPipelineLog(t *testing.T) {
 
 func TestIncrementChunkNum(t *testing.T) {
 	counter := &stubChunkCounter{}
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).
 		WithChunkCounter(counter)
 	err := svc.incrementChunkNum("doc-1", "kb-1", 10, 100, 0)
 	if err != nil {
@@ -473,7 +474,7 @@ func TestIncrementChunkNum(t *testing.T) {
 
 func TestIncrementChunkNum_ProcessDuration(t *testing.T) {
 	counter := &stubChunkCounter{}
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).
 		WithChunkCounter(counter)
 	err := svc.incrementChunkNum("doc-1", "kb-1", 5, 50, 12.5)
 	if err != nil {
@@ -495,7 +496,7 @@ func TestIncrementChunkNum_ProcessDuration(t *testing.T) {
 // =============================================================================
 
 func TestRunDataflow_NilOutput(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0)
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0)
 	err := svc.processOutput(context.Background(), nil)
 	if err == nil {
 		t.Error("nil output is not a successful parse")
@@ -503,7 +504,7 @@ func TestRunDataflow_NilOutput(t *testing.T) {
 }
 
 func TestRunDataflow_EmptyOutput(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithLogCreateFunc(
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithLogCreateFunc(
 		func(log *entity.PipelineOperationLog) error { return nil },
 	)
 	err := svc.processOutput(context.Background(), map[string]any{})
@@ -513,7 +514,7 @@ func TestRunDataflow_EmptyOutput(t *testing.T) {
 }
 
 func TestRunDataflow_NormalizedEmpty(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithLogCreateFunc(
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithLogCreateFunc(
 		func(log *entity.PipelineOperationLog) error { return nil },
 	)
 	err := svc.processOutput(context.Background(), map[string]any{"markdown": ""})
@@ -526,7 +527,7 @@ func TestRunDataflow_FullFlow(t *testing.T) {
 	stub := &stubDriver{}
 	var progressCalls []float64
 	var progressMsgs []string
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).
 		WithGetEmbeddingModelFunc(func(tenantID, embdID string) (*models.EmbeddingModel, error) {
 			return makeTestEmbeddingModel(stub, 100), nil
 		}).
@@ -564,7 +565,7 @@ func TestRunDataflow_FullFlow(t *testing.T) {
 }
 
 func TestRunDataflow_AlreadyHasVectors(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).
 		WithInsertChunksFunc(func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error) {
 			return nil, nil
 		}).
@@ -585,7 +586,7 @@ func TestRunDataflow_AlreadyHasVectors(t *testing.T) {
 }
 
 func TestRunDataflow_ContextCanceled(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0)
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -607,9 +608,9 @@ func TestExtractDataflowPipelinePayload_UnwrapsSingleTerminalOutput(t *testing.T
 		"state": map[string]any{"Tokenizer:B": map[string]any{"output_format": "chunks"}},
 	}
 
-	payload, err := extractDataflowPipelinePayload(dsl, out)
+	payload, err := pipelinepkg.ExtractPayload(dsl, out)
 	if err != nil {
-		t.Fatalf("extractDataflowPipelinePayload: %v", err)
+		t.Fatalf("pipelinepkg.ExtractPayload: %v", err)
 	}
 	if got := payload["output_format"]; got != "chunks" {
 		t.Fatalf("output_format = %v, want chunks", got)
@@ -625,7 +626,7 @@ func TestExtractDataflowPipelinePayload_UnwrapsSingleTerminalOutput(t *testing.T
 
 func TestExtractDataflowPipelinePayload_ErrorsOnMultipleTerminals(t *testing.T) {
 	dsl := `{"dsl":{"components":{"Tokenizer:A":{"downstream":[]},"Tokenizer:B":{"downstream":[]}}}}`
-	_, err := extractDataflowPipelinePayload(dsl, map[string]any{
+	_, err := pipelinepkg.ExtractPayload(dsl, map[string]any{
 		"Tokenizer:A": map[string]any{"output_format": "chunks"},
 		"Tokenizer:B": map[string]any{"output_format": "chunks"},
 	})
@@ -637,14 +638,14 @@ func TestExtractDataflowPipelinePayload_ErrorsOnMultipleTerminals(t *testing.T) 
 	}
 }
 
-func TestDataflowService_Run_MainFlowWithStubs(t *testing.T) {
+func TestPipelineExecutor_Run_MainFlowWithStubs(t *testing.T) {
 	stub := &stubDriver{}
 	logged := false
 	inserted := false
 	var progressCalls []float64
 	var progressMsgs []string
 
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 0).
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).
 		WithLoadDSLFunc(func(ctx context.Context, dataflowID string) (string, string, error) {
 			return `{"nodes":[{"id":"n1"}],"edges":[]}`, "flow-corrected", nil
 		}).
@@ -698,7 +699,7 @@ func TestDataflowService_Run_MainFlowWithStubs(t *testing.T) {
 func TestEmbedChunks_ReportsIntermediateProgress(t *testing.T) {
 	stub := &stubDriver{}
 	var progressCalls []float64
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 1, 0).
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 1, 0).
 		WithGetEmbeddingModelFunc(func(tenantID, embdID string) (*models.EmbeddingModel, error) {
 			return makeTestEmbeddingModel(stub, 100), nil
 		}).
@@ -721,7 +722,7 @@ func TestEmbedChunks_ReportsIntermediateProgress(t *testing.T) {
 
 func TestInsertChunks_ReportsBatchProgress(t *testing.T) {
 	var progressCalls []float64
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 0, 1).
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 1).
 		WithInsertChunksFunc(func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error) {
 			time.Sleep(5 * time.Millisecond)
 			return nil, nil
@@ -744,7 +745,7 @@ func TestInsertChunks_ReportsBatchProgress(t *testing.T) {
 
 func TestEmbedChunks_ErrorReportsNegativeProgressAndReturnsError(t *testing.T) {
 	var progressCalls []float64
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow-1", 1, 0).
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 1, 0).
 		WithGetEmbeddingModelFunc(func(tenantID, embdID string) (*models.EmbeddingModel, error) {
 			return nil, errors.New("model unavailable")
 		}).

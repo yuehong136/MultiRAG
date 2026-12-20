@@ -22,16 +22,13 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"sync"
 	"time"
 
 	"multirag/internal/agent/canvas"
 	_ "multirag/internal/agent/component"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
-	"multirag/internal/dao"
 	redis2 "multirag/internal/engine/redis"
-	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/globals"
 
 	"github.com/cloudwego/eino/compose"
@@ -39,6 +36,7 @@ import (
 
 // Pipeline is a compiled ingestion canvas plus task-scoped metadata.
 type Pipeline struct {
+	sink          ProgressSink
 	taskID        string
 	documentID    string
 	attemptID     string
@@ -55,6 +53,37 @@ var ErrResumeUnavailable = errors.New("resume unavailable: no checkpoint store (
 // PipelineOption mutates a Pipeline before Run. Used to inject test doubles
 // (in-memory store / miniredis tracker) or dedicated Redis pools.
 type PipelineOption func(*Pipeline)
+
+// ProgressEvent is a structured component lifecycle event emitted by the
+// pipeline to a ProgressSink. The pipeline fills the task/document/component
+// identity and phase/status message; the sink caches the denominator (total)
+// from OnComponentTotal and needs no canvas knowledge.
+type ProgressEvent struct {
+	ComponentIndex int
+	TaskID         string
+	DocumentID     string
+	Component      string
+	Message        string
+	Phase          int
+}
+
+// ProgressSink receives pipeline progress for durable persistence. It is the
+// single channel through which the pipeline reports component lifecycle
+// events and the component-total denominator; the pipeline itself never
+// touches the DAO layer. Implementations live in the orchestration layer
+// (internal/ingestion/service). A nil sink is valid: events are dropped and
+// the pipeline stays DB-independent (unit tests, headless runs).
+type ProgressSink interface {
+	OnComponentTotal(taskID string, total int)
+	OnComponentProgress(ev ProgressEvent)
+}
+
+// WithProgressSink injects a sink that receives component progress events
+// and the component-total denominator. When unset, the pipeline drops
+// progress events and stays DB-independent.
+func WithProgressSink(s ProgressSink) PipelineOption {
+	return func(p *Pipeline) { p.sink = s }
+}
 
 // WithCheckPointStore injects a checkpoint store. When unset, Run resolves
 // one from the global Redis client (and degrades to a non-resumable run when
@@ -167,12 +196,6 @@ func cloneMapOrEmpty(m map[string]any) map[string]any {
 	return out
 }
 
-func stageTimeout() time.Duration {
-	return defaultStageTimeout
-}
-
-var defaultStageTimeout = 60 * time.Second
-
 // defaultCheckpointTTL is the expiry applied to the eino checkpoint payload
 // and the RunTracker hash. A finished run's checkpoint is deleted on success;
 // the TTL only guards against leaks from crashed runs that never clean up.
@@ -243,16 +266,12 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, setups ...map
 	// Record the component count as the authoritative denominator for
 	// progress percentage. Best-effort: a DB failure (or headless run
 	// with no DB) must not abort the pipeline — progress is observability.
-	if dao.DB != nil && p.documentID != "" {
-		total := len(p.canvas.Components)
-		if err := dao.NewIngestionTaskDAO().UpdateComponentTotal(p.taskID, p.attemptID, total); err != nil {
-			common.Error(fmt.Sprintf("pipeline: update component_total for task %s failed: %v", p.taskID, err), err)
-		}
+	if p.sink != nil {
+		p.sink.OnComponentTotal(p.taskID, len(p.canvas.Components))
 	}
-
 	runState := canvas.NewCanvasState("", p.runID())
 	runCtx := canvas.WithState(ctx, runState)
-	runCtx = canvas.WithComponentTimeoutOverride(runCtx, stageTimeout())
+
 	// Framework-level progress fan-out: the canvas framework
 	// (realComponentBody) pulls this callback from ctx via
 	// runtime.ProgressCallbackFromContext and records every component
@@ -260,7 +279,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, setups ...map
 	// is nil when the DB is not initialized (unit tests, headless
 	// runs), in which case TrackProgress is a no-op — progress is an
 	// observability concern, not a data dependency.
-	runCtx = runtime.WithProgressCallback(runCtx, p.taskLogProgressCallback())
+	runCtx = runtime.WithProgressCallback(runCtx, p.componentProgressCallback())
 
 	current := cloneMapOrEmpty(inputs)
 
@@ -446,18 +465,13 @@ func (p *Pipeline) componentIndexMap() map[string]int {
 	return m
 }
 
-// taskLogProgressCallback records lifecycle events and mirrors progress to the document.
-func (p *Pipeline) taskLogProgressCallback() runtime.ProgressCallback {
-	if dao.DB == nil || p.documentID == "" {
+// componentProgressCallback translates canvas events for the task owner.
+func (p *Pipeline) componentProgressCallback() runtime.ProgressCallback {
+	if p.sink == nil {
 		return nil
 	}
-	logDAO := dao.NewIngestionTaskLogDAO()
-	var mu sync.Mutex
 	indexMap := p.componentIndexMap()
-	total := len(p.canvas.Components)
 	return func(ev runtime.ProgressEvent) {
-		mu.Lock()
-		defer mu.Unlock()
 		var msg string
 		switch ev.Phase {
 		case runtime.PhaseEnter:
@@ -467,19 +481,6 @@ func (p *Pipeline) taskLogProgressCallback() runtime.ProgressCallback {
 		case runtime.PhaseError:
 			msg = ev.Component + " Error" // Keep provider data out of document responses.
 		}
-		entry := &entity.IngestionTaskLog{
-			TaskID: p.taskID, AttemptID: p.attemptID,
-			Checkpoint:     entity.JSONMap{},
-			ComponentIndex: indexMap[ev.Component],
-			Phase:          int(ev.Phase),
-			Component:      ev.Component,
-			Message:        msg,
-		}
-		if err := logDAO.Create(entry); err != nil {
-			common.Error(fmt.Sprintf("pipeline: write ingestion_task_log for task %s failed: %v", p.taskID, err), err)
-		}
-		if err := logDAO.MirrorProgress(p.taskID, p.documentID, p.attemptID, total, msg); err != nil {
-			common.Error(fmt.Sprintf("mirror progress for task %s", p.taskID), err)
-		}
+		p.sink.OnComponentProgress(ProgressEvent{TaskID: p.taskID, DocumentID: p.documentID, ComponentIndex: indexMap[ev.Component], Component: ev.Component, Message: msg, Phase: int(ev.Phase)})
 	}
 }

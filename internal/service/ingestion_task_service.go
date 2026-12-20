@@ -207,14 +207,23 @@ func (s *IngestionTaskService) ListAllForAdmin() ([]map[string]interface{}, erro
 			return nil, err
 		}
 		row := map[string]any{"id": task.ID, "user_id": task.UserID, "user": user.Email, "document_id": task.DocumentID, "status": task.Status}
-		log, err := s.ingestionTaskLogDAO.LatestLogByTaskID(task.ID, task.AttemptID)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		count, step, err := taskCounters(dao.DB, task)
+		if err != nil {
 			return nil, err
 		}
-		if err == nil && log != nil && log.Checkpoint != nil {
-			if step, ok := log.Checkpoint["current_step"].(float64); ok {
-				row["step"] = int(step)
+		if count > 0 {
+			row["run_count"] = count
+		}
+		if step >= 0 {
+			row["step"] = step
+		}
+		row["component_total"] = task.ComponentTotal
+		if task.ComponentTotal > 0 {
+			agg, err := s.ingestionTaskLogDAO.AggregateProgress(task.ID, task.AttemptID, task.ComponentTotal)
+			if err != nil {
+				return nil, err
 			}
+			row["component_done"] = agg.Done
 		}
 		rows = append(rows, row)
 	}
@@ -389,5 +398,70 @@ func (s *IngestionTaskService) CreateAndEnqueue(tx *gorm.DB, task *entity.Ingest
 func (s *IngestionTaskService) enqueueTask(taskID, datasetID, attemptID string) error {
 	return s.taskPublisher.PublishTaskMessage(common.IngestionTaskSubject, common.TaskMessage{
 		TaskID: taskID, TaskType: common.TaskTypeIngestionTask, DatasetCommitID: datasetID, AttemptID: attemptID,
+	})
+}
+
+func (s *IngestionTaskService) UpdateComponentTotal(taskID, attemptID string, total int) error {
+	return s.ingestionTaskDAO.UpdateComponentTotal(taskID, attemptID, total)
+}
+func (s *IngestionTaskService) RecordComponentProgress(taskID, docID, attemptID string, total, index int, component string, phase int, msg string) error {
+	if err := s.ingestionTaskLogDAO.Create(&entity.IngestionTaskLog{
+		TaskID: taskID, AttemptID: attemptID, Checkpoint: entity.JSONMap{}, ComponentIndex: index, Phase: phase, Component: component, Message: msg,
+	}); err != nil {
+		return err
+	}
+	if docID == "" || total <= 0 {
+		return nil
+	}
+	return s.ingestionTaskLogDAO.MirrorProgress(taskID, docID, attemptID, total, msg)
+}
+
+// CancelRequested only observes the original attempt. A replacement or
+// removed task must not continue indexing from a stale worker.
+func (s *IngestionTaskService) CancelRequested(ctx context.Context, task *entity.IngestionTask) (bool, error) {
+	var current entity.IngestionTask
+	err := dao.DB.WithContext(ctx).Select("status", "attempt_id").Where("id=?", task.ID).Take(&current).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return current.AttemptID != task.AttemptID || current.Status != common.IngestionTaskRunning, nil
+}
+
+func taskCounters(tx *gorm.DB, task *entity.IngestionTask) (int, int, error) {
+	var rows []entity.IngestionTaskLog
+	if err := tx.Select("checkpoint", "attempt_id").Where("task_id=? AND (component IS NULL OR component='')", task.ID).Order("id DESC").Find(&rows).Error; err != nil {
+		return 0, 0, err
+	}
+	count, step := 0, -1
+	for _, row := range rows {
+		if n, ok := row.Checkpoint["run_count"].(float64); ok && count == 0 && n > 0 && float64(int(n)) == n {
+			count = int(n)
+		}
+		if n, ok := row.Checkpoint["current_step"].(float64); ok && step < 0 && row.AttemptID == task.AttemptID {
+			step = int(n)
+		}
+		if count > 0 && step >= 0 {
+			break
+		}
+	}
+	return count, step, nil
+}
+
+// IncrementRunCount serializes the counter with status and retry transitions.
+// Component progress and older attempts' checkpoints remain intact.
+func (s *IngestionTaskService) IncrementRunCount(ctx context.Context, task *entity.IngestionTask) error {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current entity.IngestionTask
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id=? AND attempt_id=? AND status=?", task.ID, task.AttemptID, common.IngestionTaskRunning).Take(&current).Error; err != nil {
+			return err
+		}
+		count, _, err := taskCounters(tx, task)
+		if err != nil {
+			return err
+		}
+		return tx.Create(&entity.IngestionTaskLog{TaskID: task.ID, AttemptID: task.AttemptID, Checkpoint: entity.JSONMap{"run_count": count + 1}}).Error
 	})
 }

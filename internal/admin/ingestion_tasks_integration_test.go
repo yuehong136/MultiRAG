@@ -216,7 +216,11 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- worker.Start() }()
 	defer func() {
-		worker.Stop()
+		stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := worker.Stop(stop); err != nil {
+			t.Error(err)
+		}
 		select {
 		case err := <-done:
 			if err != nil {

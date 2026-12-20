@@ -34,7 +34,7 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+
 	"multirag/internal/utility"
 	"regexp"
 	"sort"
@@ -1080,7 +1080,7 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID 
 		result = datasetToMap(&updated)
 		result["connectors"] = datasetConnectorsOrEmpty(connectors)
 		if req.Pagerank != nil && *req.Pagerank != kb.Pagerank {
-			if cfg := server.GetConfig(); cfg == nil || cfg.DocEngine.Type != server.EngineElasticsearch {
+			if !engine.SupportsPageRank(store) {
 				code = common.CodeDataError
 				return errors.New("'pagerank' can only be set when doc_engine is elasticsearch")
 			}

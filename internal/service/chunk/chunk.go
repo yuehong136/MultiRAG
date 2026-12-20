@@ -45,7 +45,7 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+
 	"multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/tokenizer"
@@ -71,9 +71,9 @@ type ChunkService struct {
 	fineGrainedTokenizeFunc func(string) (string, error)
 	numTokensFunc           func(string) int
 	*service.ChunkService
-	docEngine  engine.DocEngine
-	engineType server.EngineType
-	kbDAO      *dao.KnowledgebaseDAO
+	docEngine engine.DocEngine
+
+	kbDAO *dao.KnowledgebaseDAO
 }
 
 func NewChunkService(stores ...engine.DocEngine) *ChunkService {
@@ -85,11 +85,7 @@ func NewChunkServiceWithModels(provider *service.ModelProviderService, stores ..
 	if len(stores) > 0 {
 		store = stores[0]
 	}
-	var kind server.EngineType
-	if cfg := server.GetConfig(); cfg != nil {
-		kind = cfg.DocEngine.Type
-	}
-	return &ChunkService{models: provider, ChunkService: service.NewChunkServiceWithModels(provider, store), docEngine: store, engineType: kind, kbDAO: dao.NewKnowledgebaseDAO()}
+	return &ChunkService{models: provider, ChunkService: service.NewChunkServiceWithModels(provider, store), docEngine: store, kbDAO: dao.NewKnowledgebaseDAO()}
 }
 
 // Get reads only the authorized dataset and validates the stored document binding.

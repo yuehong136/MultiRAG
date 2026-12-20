@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"multirag/internal/ingestion/pipeline"
 	"reflect"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 )
 
 func TestRunDataflowInvalidOutputNeverIndexes(t *testing.T) {
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithGetEmbeddingModelFunc(func(string, string) (*models.EmbeddingModel, error) {
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithGetEmbeddingModelFunc(func(string, string) (*models.EmbeddingModel, error) {
 		return nil, errors.New("unavailable encoder")
 	}).WithInsertChunksFunc(func(context.Context, []map[string]any, string, string) ([]string, error) {
 		t.Fatal("invalid payload reached index")
@@ -49,7 +50,7 @@ func TestRunDataflowImagesAndPositions(t *testing.T) {
 	}
 	failed := true
 	calls := 0
-	svc := mustNewDataflowService(t, makeTaskCtx(), "flow", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithInsertChunksFunc(func(_ context.Context, chunks []map[string]any, _, _ string) ([]string, error) {
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithInsertChunksFunc(func(_ context.Context, chunks []map[string]any, _, _ string) ([]string, error) {
 		calls++
 		if chunks[0]["image"] != nil || chunks[1]["img_id"] != "kb-1-"+second || !reflect.DeepEqual(chunks[0]["position_int"], [][]int{{1, 1, 2, 3, 4}}) {
 			t.Fatal("image or position normalization", chunks)
@@ -83,7 +84,7 @@ func TestDataflowBuiltInMetadataPrecedence(t *testing.T) {
 	tc := makeTaskCtx()
 	tc.Doc.ParserConfig = entity.JSONMap{"enable_metadata": true, "built_in_metadata": []any{map[string]any{"key": "file_name"}, map[string]any{"name": "update_time"}, map[string]any{"key": "unknown"}}}
 	m := &stubDocService{metaData: map[string]any{"file_name": "stale", "author": "saved"}}
-	svc := mustNewDataflowService(t, tc, "flow", 0, 0).WithDocService(m)
+	svc := mustNewPipelineExecutor(t, tc, "flow", 0, 0).WithDocService(m)
 	if err := svc.updateDocumentMetadata(tc.Doc.ID, map[string]any{"file_name": "inferred", "author": "generated"}); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestDataflowBuiltInMetadataPrecedence(t *testing.T) {
 }
 
 func TestDataflowTerminalIgnoresDisconnectedNode(t *testing.T) {
-	ids, err := terminalComponentIDsFromDSL([]byte(`{"components":{"file":{"obj":{"component_name":"File"},"downstream":["parse"]},"parse":{},"detached":{}}}`))
+	ids, err := pipeline.TerminalComponentIDs([]byte(`{"components":{"file":{"obj":{"component_name":"File"},"downstream":["parse"]},"parse":{},"detached":{}}}`))
 	if err != nil || len(ids) != 1 || ids[0] != "parse" {
 		t.Fatal(ids, err)
 	}
@@ -108,7 +109,7 @@ func TestDataflowFillsOnlyMissingVectors(t *testing.T) {
 		driver := &stubDriver{}
 		counter := &stubChunkCounter{}
 		var indexed []map[string]any
-		svc := mustNewDataflowService(t, makeTaskCtx(), "flow", 0, 0).
+		svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 0, 0).
 			WithGetEmbeddingModelFunc(func(string, string) (*models.EmbeddingModel, error) {
 				return makeTestEmbeddingModel(driver, 100), nil
 			}).
