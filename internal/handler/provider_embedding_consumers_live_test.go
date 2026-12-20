@@ -39,7 +39,7 @@ func checkEmbeddingProviderConsumers(t *testing.T, endpoint string, readback *sq
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := dao.InitDB(); err != nil {
+		if err := dao.InitDB(true); err != nil {
 			t.Fatal("old-schema upgrade/repeated startup", err)
 		}
 		previous.Close()

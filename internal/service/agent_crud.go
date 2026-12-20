@@ -8,13 +8,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"multirag/internal/agent/dsl"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 // SaveAgentRequest has no caller-controlled owner or primary key.
@@ -77,7 +77,7 @@ func (s *AgentService) loadAgent(ctx context.Context, actorID, canvasID string) 
 	if _, code, err := s.requireCanvasAccess(ctx, actorID, canvasID); err != nil {
 		return nil, code, err
 	}
-	row, err := dao.NewUserCanvasVersionDAO().LoadAccessibleCanvas(ctx, actorID, canvasID)
+	row, err := s.versionDAO.LoadAccessibleCanvas(ctx, actorID, canvasID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeOperatingError, fmt.Errorf("Agent not found or no permission.")
 	}
@@ -95,7 +95,7 @@ func (s *AgentService) CreateAgent(ctx context.Context, actorID string, req *Sav
 	if err != nil {
 		return nil, common.CodeArgumentError, err
 	}
-	row := &entity.UserCanvas{ID: strings.ReplaceAll(uuid.NewString(), "-", ""), UserID: actorID, Title: req.Title, Description: req.Description, CanvasType: req.CanvasType, Permission: "me", CanvasCategory: "agent_canvas", DSL: dsl}
+	row := &entity.UserCanvas{ID: utility.GenerateUUID(), UserID: actorID, Title: req.Title, Description: req.Description, CanvasType: req.CanvasType, Permission: "me", CanvasCategory: "agent_canvas", DSL: dsl}
 	if req.Permission != nil {
 		row.Permission = *req.Permission
 	}
@@ -173,20 +173,20 @@ func (s *AgentService) DeleteAgent(ctx context.Context, actorID, canvasID string
 func (s *AgentService) PublishAgent(ctx context.Context, actorID, canvasID string) (*entity.UserCanvasVersion, common.ErrorCode, error) {
 	var version *entity.UserCanvasVersion
 	code, err := s.mutateAgent(ctx, actorID, canvasID, func(tx *gorm.DB, row *dao.AgentCanvas) error {
-		dsl, err := decodeAgentDSL(row.DSL)
+		stored, err := decodeAgentDSL(row.DSL)
 		if err != nil {
 			return err
 		}
-		version = &entity.UserCanvasVersion{ID: strings.ReplaceAll(uuid.NewString(), "-", ""), UserCanvasID: row.ID, Title: row.Title, Description: row.Description, DSL: dsl, Release: true}
-		if err := tx.Create(version).Error; err != nil {
+		version, err = s.saveOrReplaceVersion(tx, actorID, row.ID, dsl.NormalizeForCanvas(stored), row.Title, row.Description, true)
+		if err != nil {
 			return err
 		}
 		return tx.Model(&entity.UserCanvas{}).Where("id = ? AND user_id = ?", row.ID, actorID).Update("release", true).Error
 	})
-	if version != nil && err == nil {
-		version.DSL = dsl.NormalizeForCanvas(version.DSL)
+	if err != nil {
+		return nil, code, err
 	}
-	return version, code, err
+	return version, code, nil
 }
 
 func (s *AgentService) DeleteVersion(ctx context.Context, actorID, canvasID, versionID string) (common.ErrorCode, error) {

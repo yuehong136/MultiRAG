@@ -42,7 +42,7 @@ func TestNVIDIASiliconFlowEmbeddingLiveCLIHTTPAndSQL(t *testing.T) {
 	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_inference_h_") {
 		t.Fatal("requires owned embedding scratch database")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("initialize owned scratch database failed", err)
 	}
 	pool, err := dao.DB.DB()

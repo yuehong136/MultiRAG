@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 const leaseSeconds = 60
@@ -69,7 +70,7 @@ func (s *Service) heartbeat(ctx context.Context, op Operation) error {
 	return nil
 }
 func (s *Service) Run(ctx context.Context) {
-	owner := newID()
+	owner := utility.GenerateUUID()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -271,7 +272,7 @@ func (s *Service) build(ctx context.Context, op Operation, skillID, versionID st
 		if s.Index == nil {
 			return nil, fault(503, "SEARCH_UNAVAILABLE")
 		}
-		g := Generation{ID: newID(), TenantID: op.TenantID, SpaceID: space, ConfigRevision: cfg.Revision, SourceRevision: sp.Revision, Config: cfg.Snapshot(), State: "building", Dimension: 0, Times: nowTimes()}
+		g := Generation{ID: utility.GenerateUUID(), TenantID: op.TenantID, SpaceID: space, ConfigRevision: cfg.Revision, SourceRevision: sp.Revision, Config: cfg.Snapshot(), State: "building", Dimension: 0, Times: nowTimes()}
 		g.IndexName = "skill_" + g.ID
 		e = fenced(s.DB.WithContext(ctx), op, func(tx *gorm.DB) error {
 			if e = tx.Create(&g).Error; e != nil {

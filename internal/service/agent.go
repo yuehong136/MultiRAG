@@ -32,7 +32,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 	"gorm.io/gorm"
@@ -43,11 +42,14 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 // AgentService agent service
 type AgentService struct {
 	canvasDAO     *dao.UserCanvasDAO
+	userDAO       *dao.UserDAO
+	versionDAO    *dao.UserCanvasVersionDAO
 	userTenantDAO *dao.UserTenantDAO
 	runClient     agentRedisProvider
 	modelResolver agentModelResolver
@@ -65,10 +67,12 @@ func NewAgentService() *AgentService {
 	})
 	return &AgentService{
 		canvasDAO:     dao.NewUserCanvasDAO(),
+		userDAO:       dao.NewUserDAO(),
+		versionDAO:    dao.NewUserCanvasVersionDAO(),
 		userTenantDAO: dao.NewUserTenantDAO(),
 		runClient:     agentRedisClient,
 		modelResolver: resolveAgentModel,
-		runID:         func() string { return strings.ReplaceAll(uuid.NewString(), "-", "") },
+		runID:         utility.GenerateToken,
 	}
 }
 
@@ -235,9 +239,7 @@ func (s *AgentService) ListAgents(
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid canvas_type")
 	}
 	switch canvasCategory {
-	case "":
-		canvasCategory = "agent_canvas"
-	case "agent_canvas", "dataflow_canvas":
+	case "", "agent_canvas", "dataflow_canvas":
 	default:
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid canvas_category")
 	}
@@ -301,7 +303,7 @@ func (s *AgentService) requireCanvasAccess(ctx context.Context, userID, canvasID
 	if canvasID == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("agent_id is required")
 	}
-	canvas, err := dao.NewUserCanvasVersionDAO().AccessibleCanvas(ctx, userID, canvasID)
+	canvas, err := s.versionDAO.AccessibleCanvas(ctx, userID, canvasID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeOperatingError, fmt.Errorf("Agent not found or no permission.")
 	}
@@ -316,7 +318,7 @@ func (s *AgentService) ListVersions(ctx context.Context, userID, canvasID string
 	if _, code, err := s.requireCanvasAccess(ctx, userID, canvasID); err != nil {
 		return nil, code, err
 	}
-	versions, err := dao.NewUserCanvasVersionDAO().ListByCanvasID(ctx, canvasID)
+	versions, err := s.versionDAO.ListByCanvasID(ctx, canvasID)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to list agent versions.")
 	}
@@ -331,7 +333,7 @@ func (s *AgentService) GetVersion(ctx context.Context, userID, canvasID, version
 	if _, code, err := s.requireCanvasAccess(ctx, userID, canvasID); err != nil {
 		return nil, code, err
 	}
-	version, err := dao.NewUserCanvasVersionDAO().GetByCanvasID(ctx, canvasID, versionID)
+	version, err := s.versionDAO.GetByCanvasID(ctx, canvasID, versionID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeNotFound, fmt.Errorf("Version not found.")
 	}
@@ -656,7 +658,7 @@ func (s *AgentService) DeleteAgentSessionItem(ctx context.Context, actorID, agen
 }
 
 func (s *AgentService) LoadCanvasByID(ctx context.Context, userID, canvasID string) (*entity.UserCanvas, error) {
-	row, err := dao.NewUserCanvasVersionDAO().LoadAccessibleCanvas(ctx, userID, canvasID)
+	row, err := s.versionDAO.LoadAccessibleCanvas(ctx, userID, canvasID)
 	if err != nil {
 		return nil, err
 	}
@@ -772,9 +774,63 @@ func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string
 			return nil
 		}
 		rows, err := s.canvasDAO.UpdateFields(tx, actorID, row.ID, updates)
-		if err == nil && rows != 1 {
+		if err != nil {
+			return err
+		}
+		if rows != 1 {
 			return gorm.ErrRecordNotFound
 		}
+		if dsl == nil {
+			return nil
+		}
+		title := row.Title
+		if req.Title != nil {
+			title = req.Title
+		}
+		_, err = s.saveOrReplaceVersion(tx, actorID, canvasID, dsl, title, nil, false)
 		return err
 	})
+}
+
+func (s *AgentService) saveOrReplaceVersion(tx *gorm.DB, actorID, canvasID string, draft entity.JSONMap, title, description *string, release bool) (*entity.UserCanvasVersion, error) {
+	nickname, err := s.userDAO.GetNicknameByID(tx, actorID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(nickname) == "" {
+		nickname = actorID
+	}
+	name := ""
+	if title != nil {
+		name = *title
+	}
+	versionTitle := buildVersionTitle(nickname, name, time.Now())
+	canonical, err := json.Marshal(draft)
+	if err != nil {
+		return nil, err
+	}
+	return s.versionDAO.SaveOrReplaceLatestTx(tx, dao.SaveOrReplaceLatestVersionOptions{
+		NewID: utility.GenerateUUID(), UserCanvasID: canvasID, Title: &versionTitle, Description: description,
+		DSL: draft, Release: release, KeepUnpublished: 20,
+		SameDSL: func(stored entity.JSONMap) (bool, error) {
+			// Synthesized graph positions use float64, persisted positions use
+			// json.Number. Compare their JSON without rounding numeric model IDs.
+			encoded, err := json.Marshal(dsl.NormalizeForCanvas(stored))
+			return bytes.Equal(canonical, encoded), err
+		},
+	})
+}
+
+func buildVersionTitle(userNickname, agentTitle string, ts time.Time) string {
+	tenant := strings.TrimSpace(userNickname)
+	if tenant == "" {
+		tenant = "tenant"
+	}
+	title := strings.TrimSpace(agentTitle)
+	if title == "" {
+		title = "agent"
+	}
+	suffix := ts.Format("_2006-01-02 15:04:05")
+	prefix := []rune(tenant + "_" + title)
+	return string(prefix[:min(len(prefix), 255-len(suffix))]) + suffix
 }

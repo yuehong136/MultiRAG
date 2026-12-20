@@ -17,6 +17,7 @@
 package dao
 
 import (
+	"gorm.io/gorm"
 	"multirag/internal/entity"
 )
 
@@ -26,6 +27,13 @@ type UserDAO struct{}
 // NewUserDAO create user DAO
 func NewUserDAO() *UserDAO {
 	return &UserDAO{}
+}
+
+// GetNicknameByID reads the actor in the same transaction that locked the canvas.
+func (dao *UserDAO) GetNicknameByID(tx *gorm.DB, id string) (string, error) {
+	var nickname string
+	err := tx.Model(&entity.User{}).Where("id = ?", id).Select("COALESCE(nickname, '')").Scan(&nickname).Error
+	return nickname, err
 }
 
 // Create create user

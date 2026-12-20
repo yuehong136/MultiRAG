@@ -10,6 +10,7 @@ import (
 	"math"
 	"mime/multipart"
 	"multirag/internal/dao"
+	"multirag/internal/utility"
 	"os"
 	"strconv"
 	"strings"
@@ -241,7 +242,7 @@ func allocateAgentUploadID(ctx context.Context, bucket string, checker agentUplo
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		id := common.GenerateUUID()
+		id := utility.GenerateUUID()
 		if _, used := allocated[id]; used {
 			continue
 		}

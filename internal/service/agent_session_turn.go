@@ -12,9 +12,9 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 // A Go execution ID can also be a client-provided, Redis-only conversation
@@ -64,7 +64,7 @@ func appendAgentTurn(session *entity.API4Conversation, question, messageID strin
 		return err
 	}
 	if question != "" {
-		if err := appendMessage("user", common.GenerateUUID(), question); err != nil {
+		if err := appendMessage("user", utility.GenerateToken(), question); err != nil {
 			return err
 		}
 	}

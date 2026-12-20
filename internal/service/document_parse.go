@@ -39,6 +39,7 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/server"
+	"multirag/internal/utility"
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/redis/go-redis/v9"
@@ -64,7 +65,7 @@ func newDocumentParseTask(doc *entity.Document, fromPage, toPage, priority int64
 	now := time.Now()
 	progressMsg, chunkIDs := "", ""
 	digest := parseTaskDigest(doc, fromPage, toPage)
-	return &entity.Task{ID: common.GenerateUUID(), DocID: doc.ID, FromPage: fromPage, ToPage: toPage, Priority: priority, BeginAt: &now, ProgressMsg: &progressMsg, Digest: &digest, ChunkIDs: &chunkIDs}
+	return &entity.Task{ID: utility.GenerateUUID(), DocID: doc.ID, FromPage: fromPage, ToPage: toPage, Priority: priority, BeginAt: &now, ProgressMsg: &progressMsg, Digest: &digest, ChunkIDs: &chunkIDs}
 }
 
 type parsePageRange struct {

@@ -121,7 +121,7 @@ func (s *MCPService) CreateMCPServer(ctx context.Context, tenantID string, req C
 		return nil, common.CodeDataError, err
 	}
 	server := &entity.MCPServer{
-		ID:          common.GenerateUUID(),
+		ID:          utility.GenerateUUID(),
 		Name:        req.Name,
 		TenantID:    tenantID,
 		URL:         req.URL,

@@ -1256,7 +1256,7 @@ func (s *DatasetService) newRaptorOrGraphRagTask(tx *gorm.DB, sampleDoc *entity.
 		_, _ = hasher.Write([]byte{0})
 	}
 
-	taskID := common.GenerateUUID()
+	taskID := utility.GenerateUUID()
 	beginAt := time.Now().Truncate(time.Second)
 	progressMsg := beginAt.Format("15:04:05") + " created task " + taskType
 

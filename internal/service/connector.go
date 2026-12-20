@@ -25,6 +25,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 	"strings"
 	"unicode/utf8"
 
@@ -126,7 +127,7 @@ func (s *ConnectorService) CreateConnector(ctx context.Context, userID string, r
 		config = maps.Clone(req.Config)
 		delete(config, "rdbms_sync_scopes")
 	}
-	connector := &entity.Connector{ID: common.GenerateUUID(), TenantID: userID, Name: req.Name, Source: req.Source, Config: config, InputType: "poll", RefreshFreq: refresh, PruneFreq: prune, TimeoutSecs: timeout, Status: "0"}
+	connector := &entity.Connector{ID: utility.GenerateUUID(), TenantID: userID, Name: req.Name, Source: req.Source, Config: config, InputType: "poll", RefreshFreq: refresh, PruneFreq: prune, TimeoutSecs: timeout, Status: "0"}
 	if err := dao.DB.WithContext(ctx).Create(connector).Error; err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to create connector.")
 	}

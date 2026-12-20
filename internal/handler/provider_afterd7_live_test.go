@@ -61,7 +61,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 	if db := server.GetConfig().Database; db.Database != "multirag_afterd7_a_20261024" || db.Host != "127.0.0.1" {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("scratch database initialization failed", err)
 	}
 	pool, err := dao.DB.DB()

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"gorm.io/gorm"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 	"time"
 )
 
@@ -230,7 +231,7 @@ func createRebuildSyncLog(tx *gorm.DB, connectorID, kbID, taskType string, reind
 	}
 	now := time.Now().UTC()
 	return tx.Create(&entity.SyncLogs{
-		ID:               generateUUID(),
+		ID:               utility.GenerateToken(),
 		ConnectorID:      connectorID,
 		KbID:             kbID,
 		TaskType:         taskType,
@@ -345,7 +346,7 @@ func (dao *ConnectorDAO) LinkDatasetConnectors(tx *gorm.DB, kbID, tenantID strin
 		}
 
 		if err := tx.Create(&entity.Connector2Kb{
-			ID:          generateUUID(),
+			ID:          utility.GenerateUUID(),
 			ConnectorID: connector.ID,
 			KbID:        kbID,
 			AutoParse:   autoParse,

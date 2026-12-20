@@ -42,7 +42,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_chat_session_") {
 		t.Fatal("requires owned chat-session DB")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("initialize scratch DB failed")
 	}
 	if err := dao.DB.AutoMigrate(&entity.Chat{}, &entity.ChatSession{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.Tenant{}, &entity.User{}, &entity.UserTenant{}); err != nil {

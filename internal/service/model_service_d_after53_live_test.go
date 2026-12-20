@@ -111,7 +111,7 @@ func TestDAfter53GPUStackHTTPAndSQL(t *testing.T) {
 		t.Fatal("unowned database")
 	}
 	dAfter53Record(t, map[string]any{"action": "intent", "kind": "sql-schema", "database": cfg.Database, "schema": cfg.Schema, "scope": "dao.InitDB migrations in this exclusive scratch database"})
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("owned schema init", err)
 	}
 	pool, err := dao.DB.DB()

@@ -52,7 +52,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	if server.GetConfig().Database.Database != "multirag_after9b_c" {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("scratch initialization failed", err)
 	}
 	pool, _ := dao.DB.DB()

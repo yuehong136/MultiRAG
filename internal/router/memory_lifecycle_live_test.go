@@ -3,10 +3,10 @@ package router
 import (
 	"testing"
 
-	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/service"
+	"multirag/internal/utility"
 )
 
 func TestMemoryLifecycleScratch(t *testing.T) {
@@ -18,7 +18,7 @@ func TestMemoryLifecycleScratch(t *testing.T) {
 	call := f.serve(t)
 	ids := map[string]string{}
 	for _, name := range []string{"owned", "team", "managed", "fenced"} {
-		id := common.GenerateUUID()
+		id := utility.GenerateUUID()
 		ids[name] = id
 		permission := "me"
 		if name == "team" {
@@ -55,7 +55,7 @@ func TestMemoryLifecycleScratch(t *testing.T) {
 	list(f.foreign, "", 0, 0)
 	list(f.foreign, "?tenant_id="+f.owner, 0, 0)
 	active := "1"
-	if err := f.DB.Create(&entity.UserTenant{Status: &active, ID: common.GenerateUUID(), UserID: f.Prefix + "other", TenantID: f.owner, Role: "normal"}).Error; err != nil {
+	if err := f.DB.Create(&entity.UserTenant{Status: &active, ID: utility.GenerateUUID(), UserID: f.Prefix + "other", TenantID: f.owner, Role: "normal"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	list(f.foreign, "?tenant_id="+f.owner, 1, 1)

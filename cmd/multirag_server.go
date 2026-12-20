@@ -44,9 +44,9 @@ import (
 )
 
 type serverArgs struct {
-	mode, configPath, name, adminHost string
-	port, adminPort                   int
-	debug, initSuperuser, version     bool
+	mode, configPath, name, adminHost        string
+	port, adminPort                          int
+	debug, initSuperuser, version, migrateDB bool
 }
 
 func parseArgs(argv []string, output io.Writer) (serverArgs, error) {
@@ -70,6 +70,7 @@ func parseArgs(argv []string, output io.Writer) (serverArgs, error) {
 	fs.StringVar(&args.adminHost, "admin-host", "", "Heartbeat destination (host:port)")
 	fs.IntVar(&args.adminPort, "admin-port", 0, "Heartbeat port when --admin-host is a hostname")
 	fs.BoolVar(&args.debug, "debug", false, "Enable debug logging")
+	fs.BoolVar(&args.migrateDB, "migrate", false, "Migrate the independent Go database before startup (api, admin or ingestor)")
 	fs.BoolVar(&args.initSuperuser, "init-superuser", false, "Initialize administrator account in admin mode")
 	fs.BoolVar(&args.version, "version", false, "Print version")
 	fs.BoolVar(&args.version, "v", false, "Print version")
@@ -96,6 +97,9 @@ func parseArgs(argv []string, output io.Writer) (serverArgs, error) {
 			return args, flag.ErrHelp
 		}
 		return args, errors.New("missing service mode")
+	}
+	if args.migrateDB && args.mode == "syncer" {
+		return args, errors.New("--migrate is unavailable for the read-only syncer")
 	}
 	if args.initSuperuser && args.mode != "admin" {
 		return args, errors.New("--init-superuser requires --admin")
@@ -129,10 +133,10 @@ func parseArgs(argv []string, output io.Writer) (serverArgs, error) {
 		}
 	}
 	if args.name == "" && args.mode == "ingestor" {
-		args.name = "default_ingestion"
+		args.name = "ingestor_server_" + utility.GenerateUUID()
 	}
 	if args.name == "" && args.mode == "syncer" {
-		args.name = "default_syncer"
+		args.name = "syncer_server_" + utility.GenerateUUID()
 	}
 	return args, nil
 }
@@ -198,14 +202,14 @@ func run(args serverArgs) error {
 		if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
 			return errors.New("invalid configured API port")
 		}
-		runAPI(cfg, args.name)
+		runAPI(cfg, args.name, args.migrateDB)
 	case "admin":
 		if cfg.Admin.Port < 1 || cfg.Admin.Port > 65535 {
 			return errors.New("invalid configured admin port")
 		}
-		runAdmin(cfg, args.initSuperuser)
+		runAdmin(cfg, args.initSuperuser, args.migrateDB)
 	case "ingestor":
-		return runIngestor(cfg, args.name)
+		return runIngestor(cfg, args.name, args.migrateDB)
 	case "syncer":
 		return runSyncer(cfg, args.name)
 	default:
@@ -226,7 +230,7 @@ func runSyncer(cfg *server.Config, name string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
 	defer stop()
 	worker := syncer.NewSyncer(cfg.FileSyncer.MaxConcurrentSyncs, time.Duration(cfg.FileSyncer.SyncInterval)*time.Second)
-	reporter := startHeartbeat(common.ServerTypeFileSyncer, "syncer-"+name)
+	reporter := startHeartbeat(common.ServerTypeFileSyncer, name)
 	if reporter != nil {
 		defer reporter.Stop()
 	}
@@ -234,13 +238,13 @@ func runSyncer(cfg *server.Config, name string) error {
 	return worker.Run(ctx, dao.DB)
 }
 
-func runAPI(config *server.Config, name string) {
+func runAPI(config *server.Config, name string, migrateDB bool) {
 	common.Info("Server mode", zap.String("mode", config.Server.Mode))
 
 	server.PrintAll()
 
 	// Initialize database
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(migrateDB); err != nil {
 		common.Fatal("Failed to initialize database", zap.Error(err))
 	}
 
@@ -506,14 +510,14 @@ func configureTTSSynthesizer(provider *service.ModelProviderService, tenants *se
 	}))
 }
 
-func runAdmin(cfg *server.Config, initSuperuser bool) {
+func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) {
 	common.Info("Server mode", zap.String("mode", cfg.Server.Mode))
 
 	// Gin debug redirects print raw URLs. The application level is controlled by zap.
 	gin.SetMode(gin.ReleaseMode)
 
 	// Initialize database
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(migrateDB); err != nil {
 		common.Error("Failed to initialize database", err)
 		common.Sync()
 		os.Exit(1)
@@ -626,12 +630,12 @@ func loadModelCatalog() error {
 	return dao.GetModelProviderManager().LoadAllModels(path)
 }
 
-func runIngestor(cfg *server.Config, name string) error {
+func runIngestor(cfg *server.Config, name string, migrateDB bool) error {
 	if err := engine.InitMessageQueueEngine(cfg.TaskExecutor.MessageQueueType); err != nil {
 		return fmt.Errorf("initialize message queue: %w", err)
 	}
 	queue := engine.GetMessageQueueEngine()
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(migrateDB); err != nil {
 		return errors.Join(err, queue.Close())
 	}
 	db, err := dao.DB.DB()
@@ -643,7 +647,7 @@ func runIngestor(cfg *server.Config, name string) error {
 	defer stop()
 	ingestor := ingestion.NewIngestor(name, 2)
 
-	reporter := startHeartbeat(common.ServerTypeWorker, "ingestor-"+name)
+	reporter := startHeartbeat(common.ServerTypeWorker, name)
 	if reporter != nil {
 		defer reporter.Stop()
 	}

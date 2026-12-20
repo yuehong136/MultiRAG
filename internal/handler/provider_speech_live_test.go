@@ -60,7 +60,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 	if !regexp.MustCompile(`^multirag_after1c_b_speech_[a-z0-9_]{6,32}$`).MatchString(server.GetConfig().Database.Database) {
 		t.Fatal("unowned speech database")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("initialize owned speech database", err)
 	}
 	pool, err := dao.DB.DB()

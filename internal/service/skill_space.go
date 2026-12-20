@@ -23,11 +23,11 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
-	"strings"
+	"multirag/internal/utility"
+
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -136,8 +136,8 @@ func (s *SkillSpaceService) CreateSpace(req *CreateSpaceRequest) (map[string]int
 	}
 
 	// Generate space ID and folder ID
-	spaceID := generateSpaceID()
-	folderID := generateSpaceID()
+	spaceID := utility.GenerateUUID()
+	folderID := utility.GenerateUUID()
 
 	// Create folder for the space under skills folder
 	folder := &entity.File{
@@ -456,9 +456,4 @@ func (s *SkillSpaceService) GetSpaceByFolderID(folderID, tenantID string) (map[s
 	}
 
 	return space.ToMap(), common.CodeSuccess, nil
-}
-
-// generateSpaceID generates a unique ID for space
-func generateSpaceID() string {
-	return strings.ReplaceAll(uuid.New().String(), "-", "")[:32]
 }

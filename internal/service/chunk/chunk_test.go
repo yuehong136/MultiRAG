@@ -117,8 +117,8 @@ func TestAddChunkScratch(t *testing.T) {
 			if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
 				t.Fatal(err)
 			}
-			owner, active, kb, doc, docName := f.Prefix, "1", common.GenerateUUID(), common.GenerateUUID(), "doc.txt"
-			for _, row := range []any{&entity.User{ID: owner, Email: owner + "@example.invalid", IsActive: true, Status: &active}, &entity.Tenant{ID: owner, Status: &active}, &entity.UserTenant{ID: common.GenerateUUID(), UserID: owner, TenantID: owner, Role: "owner", Status: &active}, &entity.Knowledgebase{ID: kb, TenantID: owner, CreatedBy: owner, Status: &active, Name: "reports", ParserID: "manual", EmbdID: "embed", ParserConfig: entity.JSONMap{}}, &entity.Document{ID: doc, KbID: kb, Name: &docName, Status: &active, CreatedBy: owner, ParserID: "manual", ParserConfig: entity.JSONMap{}}} {
+			owner, active, kb, doc, docName := f.Prefix, "1", utility.GenerateUUID(), utility.GenerateUUID(), "doc.txt"
+			for _, row := range []any{&entity.User{ID: owner, Email: owner + "@example.invalid", IsActive: true, Status: &active}, &entity.Tenant{ID: owner, Status: &active}, &entity.UserTenant{ID: utility.GenerateUUID(), UserID: owner, TenantID: owner, Role: "owner", Status: &active}, &entity.Knowledgebase{ID: kb, TenantID: owner, CreatedBy: owner, Status: &active, Name: "reports", ParserID: "manual", EmbdID: "embed", ParserConfig: entity.JSONMap{}}, &entity.Document{ID: doc, KbID: kb, Name: &docName, Status: &active, CreatedBy: owner, ParserID: "manual", ParserConfig: entity.JSONMap{}}} {
 				if err := f.DB.Create(row).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -354,7 +354,7 @@ func TestRemoveChunksDecrementsStatsAfterDelete(t *testing.T) {
 	for _, row := range []any{
 		&entity.User{ID: actor, Email: actor + "@example.invalid", IsActive: true, Status: &valid},
 		&entity.Tenant{ID: actor, Status: &valid},
-		&entity.UserTenant{ID: common.GenerateUUID(), UserID: actor, TenantID: actor, Role: "owner", Status: &valid},
+		&entity.UserTenant{ID: utility.GenerateUUID(), UserID: actor, TenantID: actor, Role: "owner", Status: &valid},
 		&entity.Knowledgebase{ID: "kb", TenantID: actor, CreatedBy: actor, Status: &valid, Name: "reports", ParserID: "manual", EmbdID: "embed", ParserConfig: entity.JSONMap{}, TokenNum: 100, ChunkNum: 10},
 		&entity.Document{ID: "doc", KbID: "kb", CreatedBy: actor, Status: &valid, ParserID: "manual", ParserConfig: entity.JSONMap{}, TokenNum: 70, ChunkNum: 7},
 	} {

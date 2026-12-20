@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 func (s *Service) Install(ctx context.Context, tenant, space, key string, p *Package) (Operation, error) {
@@ -72,7 +73,7 @@ func (s *Service) Install(ctx context.Context, tenant, space, key string, p *Pac
 				for _, tag := range p.Tags {
 					tags = append(tags, tag)
 				}
-				skill = Skill{ID: newID(), TenantID: tenant, SpaceID: space, FolderID: folder, Name: p.Manifest.Name, Description: p.Description, Tags: tags, State: "active", Revision: 1, Times: nowTimes()}
+				skill = Skill{ID: utility.GenerateUUID(), TenantID: tenant, SpaceID: space, FolderID: folder, Name: p.Manifest.Name, Description: p.Description, Tags: tags, State: "active", Revision: 1, Times: nowTimes()}
 				if e = tx.Create(&skill).Error; e != nil {
 					return e
 				}
@@ -96,7 +97,7 @@ func (s *Service) Install(ctx context.Context, tenant, space, key string, p *Pac
 			raw, _ := json.Marshal(p.Manifest.Files)
 			var fs []any
 			json.Unmarshal(raw, &fs)
-			version = Version{ID: newID(), TenantID: tenant, SkillID: skill.ID, FolderID: folder, Version: p.Manifest.Version, ContentDigest: p.Digest, Manifest: JSON{"files": fs}, SourceKind: "local", State: "staging", IndexState: "unindexed", FileCount: len(p.Manifest.Files), TotalSize: p.Total, Times: nowTimes()}
+			version = Version{ID: utility.GenerateUUID(), TenantID: tenant, SkillID: skill.ID, FolderID: folder, Version: p.Manifest.Version, ContentDigest: p.Digest, Manifest: JSON{"files": fs}, SourceKind: "local", State: "staging", IndexState: "unindexed", FileCount: len(p.Manifest.Files), TotalSize: p.Total, Times: nowTimes()}
 			if e = tx.Create(&version).Error; e != nil {
 				return e
 			}
@@ -129,7 +130,7 @@ func (s *Service) Install(ctx context.Context, tenant, space, key string, p *Pac
 						parent = id
 					}
 				}
-				id := newID()
+				id := utility.GenerateUUID()
 				location := op.ID + "/" + id
 				n := time.Now().UTC()
 				ms := n.UnixMilli()
@@ -137,7 +138,7 @@ func (s *Service) Install(ctx context.Context, tenant, space, key string, p *Pac
 				if e = tx.Create(&f).Error; e != nil {
 					return e
 				}
-				binding := VersionFile{ID: newID(), TenantID: tenant, VersionID: version.ID, FileID: id, RelativePath: entry.Path, ContentDigest: entry.SHA256, Size: entry.Size, MediaType: http.DetectContentType(p.Data[entry.Path]), Times: nowTimes()}
+				binding := VersionFile{ID: utility.GenerateUUID(), TenantID: tenant, VersionID: version.ID, FileID: id, RelativePath: entry.Path, ContentDigest: entry.SHA256, Size: entry.Size, MediaType: http.DetectContentType(p.Data[entry.Path]), Times: nowTimes()}
 				if e = tx.Create(&binding).Error; e != nil {
 					return e
 				}

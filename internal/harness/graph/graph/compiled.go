@@ -229,5 +229,5 @@ func buildTaskPath(namespace, subgraphName string) string {
 
 // generateCheckpointID generates a new checkpoint ID.
 func generateCheckpointID() string {
-	return "cp_" + uuid.New().String()
+	return "ckp_" + uuid.New().String()
 }

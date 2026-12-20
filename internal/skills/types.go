@@ -6,12 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 type JSON = entity.JSONMap
@@ -29,7 +28,6 @@ func missing(err error) error {
 	}
 	return err
 }
-func newID() string { return strings.ReplaceAll(uuid.NewString(), "-", "") }
 
 type Times struct {
 	CreateTime int64     `json:"create_time"`
@@ -135,7 +133,7 @@ func (c Config) Snapshot() JSON {
 }
 func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.Snapshot()) }
 func defaultConfig(tenant, space string) Config {
-	return Config{ID: newID(), TenantID: tenant, SpaceID: space, TopK: 10, VectorWeight: .3, SimilarityThreshold: .2, Revision: 1, Fields: JSON{"name": JSON{"enabled": true, "weight": 3.0}, "tags": JSON{"enabled": true, "weight": 2.0}, "description": JSON{"enabled": true, "weight": 1.0}, "content": JSON{"enabled": false, "weight": .5}}, Times: nowTimes()}
+	return Config{ID: utility.GenerateUUID(), TenantID: tenant, SpaceID: space, TopK: 10, VectorWeight: .3, SimilarityThreshold: .2, Revision: 1, Fields: JSON{"name": JSON{"enabled": true, "weight": 3.0}, "tags": JSON{"enabled": true, "weight": 2.0}, "description": JSON{"enabled": true, "weight": 1.0}, "content": JSON{"enabled": false, "weight": .5}}, Times: nowTimes()}
 }
 
 type Generation struct {

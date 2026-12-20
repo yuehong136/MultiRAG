@@ -11,12 +11,13 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"multirag/internal/common"
+
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"multirag/internal/handler"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"multirag/internal/utility"
 )
 
 type searchRuntime struct {
@@ -60,7 +61,7 @@ func TestSavedSearchCompletionAndMindMapHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := "1"
-	id, kb := common.GenerateUUID(), common.GenerateUUID()
+	id, kb := utility.GenerateUUID(), utility.GenerateUUID()
 	row := &entity.Search{ID: id, CreatedBy: f.owner, TenantID: f.owner, Name: "saved", Status: &live, SearchConfig: entity.JSONMap{"kb_ids": []string{kb}, "chat_id": "saved-chat@OpenAI", "top_k": 5, "vector_similarity_weight": 0}}
 	if err := f.DB.Create(row).Error; err != nil {
 		t.Fatal(err)

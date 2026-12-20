@@ -25,6 +25,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 var ErrInvalidChannel = errors.New("invalid channel settings or unavailable dialog")
@@ -50,7 +51,7 @@ func (s *ChatChannelService) Insert(channel *entity.ChatChannel) error {
 		return errors.New("channel is nil")
 	}
 	if channel.ID == "" {
-		channel.ID = common.GenerateUUID()
+		channel.ID = utility.GenerateUUID()
 	}
 	// In the shared schema, only the control plane can activate a binding.
 	// Even an unbound status=1 row would reserve a provider account.
@@ -104,7 +105,7 @@ func (s *ChatChannelService) CreateChatChannel(tenantID, name, channelType strin
 		}
 	}
 	row := &entity.ChatChannel{
-		ID:       common.GenerateUUID(),
+		ID:       utility.GenerateUUID(),
 		TenantID: tenantID,
 		Name:     name,
 		Channel:  channelType,

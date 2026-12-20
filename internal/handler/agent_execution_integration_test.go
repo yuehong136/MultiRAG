@@ -39,6 +39,7 @@ import (
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
 	"multirag/internal/tokenizer"
+	"multirag/internal/utility"
 )
 
 // The hook reserves every exact key before the actual public service writes it.
@@ -358,7 +359,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	}
 	t.Run("session keyword search", func(t *testing.T) {
 		for _, content := range []string{"中文😃 50%_off", `\u4E2D\u6587\ud83d\ude03 50aboff`} {
-			sid := common.GenerateUUID()
+			sid := utility.GenerateUUID()
 			j.Event("reserve-agent-search-row", map[string]any{"session_id": sid, "agent_id": id})
 			if _, err := pool.ExecContext(t.Context(), `INSERT INTO t_ai_api4conversations(id,dialog_id,user_id,source,message,reference) VALUES ($1,$2,$3,'agent',jsonb_build_array($4::text),'[]')`, sid, id, owner, content); err != nil {
 				t.Fatal(err)
@@ -413,7 +414,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		}{
 			{"other", "agent", "[]", 404}, {owner, "chat", "[]", 404}, {owner, "agent", "{}", 500}, {owner, "agent", "[]", 200},
 		} {
-			sid := common.GenerateUUID()
+			sid := utility.GenerateUUID()
 			j.Event("reserve-agent-session-boundary", map[string]any{"session_id": sid, "agent_id": id})
 			if _, err := pool.ExecContext(t.Context(), `INSERT INTO t_ai_api4conversations(id,dialog_id,user_id,source,message,reference) VALUES ($1,$2,$3,$4,$5::jsonb,'[]')`, sid, id, tc.user, tc.source, tc.history); err != nil {
 				t.Fatal(err)
@@ -514,15 +515,27 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			}
 			return result.Data
 		}
-		expectOK("PUT", "", "{\"dsl\":"+draft+"}")
+		var draftID string
+		for range 2 {
+			expectOK("PUT", "", "{\"dsl\":"+draft+"}")
+			var current string
+			if err := read.QueryRow("SELECT id FROM t_ai_user_canvas_version WHERE user_canvas_id=$1 AND NOT release AND dsl#>>'{components,p,obj,component_name}'='Iteration' ORDER BY create_time DESC LIMIT 1", id).Scan(&current); err != nil || draftID != "" && draftID != current {
+				t.Fatal("draft missing or duplicated", err)
+			}
+			draftID = current
+		}
 		expectOK("POST", "/publish", "")
+		var promoted bool
+		if err := read.QueryRow("SELECT release FROM t_ai_user_canvas_version WHERE id=$1", draftID).Scan(&promoted); err != nil || !promoted {
+			t.Fatal("matching draft did not become the release", err)
+		}
 		reset := expectOK("POST", "/reset", "")
 		var persisted string
 		var versions int
 		if err := read.QueryRow("SELECT dsl FROM t_ai_user_canvases WHERE id=$1", id).Scan(&persisted); err != nil {
 			t.Fatal(err)
 		}
-		if err := read.QueryRow("SELECT count(*) FROM t_ai_user_canvas_version WHERE user_canvas_id=$1", id).Scan(&versions); err != nil || versions != 1 {
+		if err := read.QueryRow("SELECT count(*) FROM t_ai_user_canvas_version WHERE user_canvas_id=$1 AND release", id).Scan(&versions); err != nil || versions != 1 {
 			t.Fatalf("versions=%d: %v", versions, err)
 		}
 		for _, raw := range []string{string(reset), persisted} {

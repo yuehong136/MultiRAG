@@ -504,7 +504,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 		t.Fatal("foreign beta changed")
 	}
 	token, err := service.NewSystemService().CreateAPIKey("owner", &service.CreateAPIKeyRequest{})
-	if err != nil || token.Beta == nil || *token.Beta == utility.GenerateBetaAPIToken(token.Token) {
+	if err != nil || token.Beta == nil || len(*token.Beta) != 32 || strings.HasPrefix(strings.TrimPrefix(token.Token, "multirag-"), *token.Beta) {
 		t.Fatal("beta is not independent")
 	}
 	if err := db.Exec("ALTER TABLE t_ai_api_tokens ADD CONSTRAINT deny_beta CHECK (beta IS NULL OR beta='') NOT VALID").Error; err != nil {

@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 func (s *Service) Ready(ctx context.Context) error {
@@ -48,7 +49,7 @@ func bump(db *gorm.DB, space string) error {
 	return db.Model(&Space{}).Where("id = ? AND state = 'active'", space).Updates(u).Error
 }
 func createFolder(db *gorm.DB, tenant, parent, name, kind string) (string, error) {
-	id := newID()
+	id := utility.GenerateUUID()
 	if parent == "" {
 		parent = id
 	}
@@ -62,7 +63,7 @@ func (s *Service) CreateSpace(ctx context.Context, tenant, name, description str
 	if err != nil {
 		return Space{}, err
 	}
-	v := Space{ID: newID(), TenantID: tenant, CreatedBy: tenant, Name: name, NameKey: key, Description: description, State: "active", BackendOwner: "go", Revision: 1, Times: nowTimes()}
+	v := Space{ID: utility.GenerateUUID(), TenantID: tenant, CreatedBy: tenant, Name: name, NameKey: key, Description: description, State: "active", BackendOwner: "go", Revision: 1, Times: nowTimes()}
 	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if e := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", "skills-root:"+tenant).Error; e != nil {
 			return e
@@ -322,7 +323,7 @@ func existingOperation(db *gorm.DB, tenant, kind, key, hash string) (*Operation,
 	return &o, nil
 }
 func makeOperation(tenant, kind, key string, payload JSON) Operation {
-	return Operation{ID: newID(), TenantID: tenant, BackendOwner: "go", Kind: kind, State: "pending", Phase: "sealed", IdempotencyKey: key, RequestHash: requestHash(payload), Payload: payload, Progress: JSON{"completed": 0, "total": 1}, Result: JSON{"items": []any{}}, Revision: 1, Times: nowTimes()}
+	return Operation{ID: utility.GenerateUUID(), TenantID: tenant, BackendOwner: "go", Kind: kind, State: "pending", Phase: "sealed", IdempotencyKey: key, RequestHash: requestHash(payload), Payload: payload, Progress: JSON{"completed": 0, "total": 1}, Result: JSON{"items": []any{}}, Revision: 1, Times: nowTimes()}
 }
 func (s *Service) Operation(ctx context.Context, tenant, id string) (Operation, error) {
 	var o Operation

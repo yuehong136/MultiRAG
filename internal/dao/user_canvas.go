@@ -105,9 +105,6 @@ func (dao *UserCanvasDAO) GetList(
 	}
 	if canvasCategory != "" {
 		query = query.Where("canvas_category = ?", canvasCategory)
-	} else {
-		// Default to agent category
-		query = query.Where("canvas_category = ?", "agent_canvas")
 	}
 
 	if canvasType != "" {
@@ -213,7 +210,10 @@ func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, ownerIDs []string
 	default:
 		return nil, 0, fmt.Errorf("invalid orderby")
 	}
-	base := visibleCanvasQuery(ctx, userID).Where("t_ai_user_canvases.user_id IN ?", ownerIDs).Where("t_ai_user_canvases.canvas_category = ?", category)
+	base := visibleCanvasQuery(ctx, userID).Where("t_ai_user_canvases.user_id IN ?", ownerIDs)
+	if category != "" {
+		base = base.Where("t_ai_user_canvases.canvas_category = ?", category)
+	}
 	if canvasType != "" {
 		base = base.Where("t_ai_user_canvases.canvas_type = ?", canvasType)
 	}

@@ -81,7 +81,7 @@ func TestBatchGoAPI(t *testing.T) {
 		t.Fatal("unowned database")
 	}
 	recordOwnedOptInResource(t, "before-create", "sql-schema", cfg.Database.Database+":public")
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal(err)
 	}
 	pool, _ := dao.DB.DB()

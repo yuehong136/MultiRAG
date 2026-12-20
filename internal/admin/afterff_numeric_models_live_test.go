@@ -56,7 +56,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		t.Fatal("exact owned SQL endpoint required")
 	}
 	j.Event("reserve-numeric-model-schema-before-SQL", map[string]any{"host": cfg.Database.Host, "port": cfg.Database.Port, "database": cfg.Database.Database, "schema": cfg.Database.Schema})
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("owned schema initialization failed")
 	}
 	pool, err := dao.DB.DB()

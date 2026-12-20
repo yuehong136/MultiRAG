@@ -3,7 +3,7 @@ package router
 import (
 	"encoding/json"
 	"github.com/gin-gonic/gin"
-	"multirag/internal/common"
+
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
@@ -33,10 +33,10 @@ func newChatRESTFixture(t *testing.T) *chatRESTFixture {
 	prevDB, prevKey, prevAdmin, prevStorage := dao.DB, server.GetSecretKey(), local.GetAdminStatus(), storage.GetStorageFactory().GetStorage()
 	dao.DB = f.DB
 	cfg := filepath.Join(t.TempDir(), "test.yml")
-	if os.WriteFile(cfg, []byte("multirag:\n  secret_key: "+common.GenerateUUID()+"\n"), 0600) != nil || server.FromConfigFile(cfg) != nil || server.InitVariables(nil) != nil {
+	if os.WriteFile(cfg, []byte("multirag:\n  secret_key: "+utility.GenerateUUID()+"\n"), 0600) != nil || server.FromConfigFile(cfg) != nil || server.InitVariables(nil) != nil {
 		t.Fatal("scratch signing secret")
 	}
-	server.SetSecretKey(common.GenerateUUID())
+	server.SetSecretKey(utility.GenerateUUID())
 	local.SetAdminStatus(0, "owned REST test")
 	storage.GetStorageFactory().SetStorage(f.Store)
 	t.Cleanup(func() {
@@ -48,9 +48,9 @@ func newChatRESTFixture(t *testing.T) *chatRESTFixture {
 	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Chat{}, &entity.ChatSession{}, &entity.API4Conversation{}, &entity.Knowledgebase{}); err != nil {
 		t.Fatal(err)
 	}
-	x := &chatRESTFixture{Services: f, owner: f.Prefix + "owner", key: common.GenerateUUID(), beta: common.GenerateUUID()}
+	x := &chatRESTFixture{Services: f, owner: f.Prefix + "owner", key: utility.GenerateUUID(), beta: utility.GenerateUUID()}
 	for _, id := range []string{x.owner, f.Prefix + "other"} {
-		active, token := "1", common.GenerateUUID()
+		active, token := "1", utility.GenerateUUID()
 		for _, row := range []any{&entity.User{ID: id, Email: id + "@example.test", Nickname: id, AccessToken: &token, Status: &active, AccountKind: "local"}, &entity.Tenant{ID: id, LLMID: "chat-example", Status: &active}, &entity.UserTenant{ID: id, TenantID: id, UserID: id, Role: "owner", Status: &active}} {
 			if err := f.DB.Create(row).Error; err != nil {
 				t.Fatal(err)
@@ -147,7 +147,7 @@ func TestChatRESTSessionLifecycleScratch(t *testing.T) {
 		call("DELETE", path, f.jwt, invalid, false)
 	}
 	bucket := f.owner + "-downloads"
-	id := common.GenerateUUID()
+	id := utility.GenerateUUID()
 	for _, key := range []string{id, id + ".upload.json"} {
 		if err := f.Store.Put(bucket, key, []byte(key)); err != nil {
 			t.Fatal(err)

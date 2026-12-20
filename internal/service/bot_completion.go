@@ -45,6 +45,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	modelModule "multirag/internal/entity/models"
+	"multirag/internal/utility"
 )
 
 // ChatbotSSEFrame is one envelope pushed to the SSE writer by the
@@ -177,7 +178,7 @@ func (s *BotService) ChatbotCompletion(ctx context.Context, tenantID, dialogID s
 	} else {
 		source := "dialog"
 		seed, _ := json.Marshal([]map[string]any{{"role": "assistant", "content": stringFromMap(dialog.PromptConfig, "prologue"), "created_at": time.Now().Unix()}})
-		session = &entity.API4Conversation{ID: common.GenerateUUID(), DialogID: dialogID, UserID: tenantID, Source: &source, Message: seed, Reference: json.RawMessage("[]")}
+		session = &entity.API4Conversation{ID: utility.GenerateUUID(), DialogID: dialogID, UserID: tenantID, Source: &source, Message: seed, Reference: json.RawMessage("[]")}
 	}
 	out := make(chan ChatbotSSEFrame, 4)
 	if req.SessionID == "" && strings.TrimSpace(req.Question) == "" {

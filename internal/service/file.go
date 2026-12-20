@@ -36,7 +36,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -416,7 +415,7 @@ func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.F
 			}
 			coreSpaceID = core.ID
 			// Fresh keys are never reused, including after a late provider write.
-			location = s.generateUUID()
+			location = utility.GenerateUUID()
 			if err := beginCoreUpload(core.ID, lastFolder.ID, location); err != nil {
 				return nil, err
 			}
@@ -431,7 +430,7 @@ func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.F
 		uniqueName := s.getUniqueFilename(fileObjNames[fileLen-1], lastFolder.ID, tenantID)
 
 		fileRecord := &entity.File{
-			ID:         s.generateUUID(),
+			ID:         utility.GenerateToken(),
 			ParentID:   lastFolder.ID,
 			TenantID:   tenantID,
 			CreatedBy:  tenantID,
@@ -501,11 +500,6 @@ func (s *FileService) getUniqueFilename(name, parentID, tenantID string) string 
 		}
 		counter++
 	}
-}
-
-func (s *FileService) generateUUID() string {
-	id := uuid.New().String()
-	return strings.ReplaceAll(id, "-", "")
 }
 
 // CreateFolder creates a new folder or virtual file

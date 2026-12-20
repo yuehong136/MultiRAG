@@ -30,3 +30,10 @@ func TestPollStopsAtCancellationAndSurfacesErrors(t *testing.T) {
 		t.Fatal("accepted invalid config")
 	}
 }
+
+func TestWorkerIDs(t *testing.T) {
+	a, b := NewSyncer(1, time.Second), NewSyncer(1, time.Second)
+	if a.id == b.id || len(a.id) != 32 || len(b.id) != 32 {
+		t.Fatal("worker identities must be independent")
+	}
+}

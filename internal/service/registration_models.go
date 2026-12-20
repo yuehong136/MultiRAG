@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
-	"multirag/internal/common"
+
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/server"
+	"multirag/internal/utility"
 	"strings"
 )
 
@@ -136,7 +137,7 @@ func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.De
 		}
 		providerID := providers[cfg.Factory]
 		if providerID == "" {
-			providerID = common.GenerateUUID()
+			providerID = utility.GenerateUUID()
 			row := entity.TenantModelProvider{ID: providerID, ProviderName: cfg.Factory, TenantID: tenant.ID}
 			if err := tx.Create(&row).Error; err != nil {
 				return err
@@ -147,7 +148,7 @@ func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.De
 		if err != nil {
 			return err
 		}
-		instance := &entity.TenantModelInstance{ID: common.GenerateUUID(), ProviderID: providerID, InstanceName: "default-" + entry.typ, APIKey: cfg.APIKey, Status: "active", Extra: extra}
+		instance := &entity.TenantModelInstance{ID: utility.GenerateUUID(), ProviderID: providerID, InstanceName: "default-" + entry.typ, APIKey: cfg.APIKey, Status: "active", Extra: extra}
 		if err := tx.Create(instance).Error; err != nil {
 			return err
 		}
@@ -156,7 +157,7 @@ func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.De
 		// Whisper ASR). Leave it catalog-backed: an empty override is a disable marker,
 		// while customModelExtra correctly requires a positive explicit token budget.
 		if definition.MaxTokens > 0 {
-			model := entity.TenantModel{ID: common.GenerateUUID(), ProviderID: providerID, InstanceID: instance.ID, ModelName: cfg.Name, ModelType: entry.typ, Status: "active", Extra: string(encodedModel)}
+			model := entity.TenantModel{ID: utility.GenerateUUID(), ProviderID: providerID, InstanceID: instance.ID, ModelName: cfg.Name, ModelType: entry.typ, Status: "active", Extra: string(encodedModel)}
 			if err := tx.Create(&model).Error; err != nil {
 				return err
 			}

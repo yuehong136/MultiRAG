@@ -333,10 +333,54 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	}
 	checkCounts("owner", `[{"count":2,"tag":"protected"},{"count":1,"tag":"100%_[x]"},{"count":1,"tag":"a"},{"count":1,"tag":"b"}]`)
 	checkCounts("reader", "[]")
+	// Omitting the category includes visible ingestion pipelines but never
+	// unshared ones. The list, count and tag facets must agree.
+	journal.Event("reserve-pipeline-rows", map[string]any{"table": "t_ai_user_canvases", "ids": []string{"pipe", "secret"}})
+	for _, item := range []struct{ id, permission string }{{"pipe", "team"}, {"secret", "me"}} {
+		if err = db.Create(&entity.UserCanvas{ID: item.id, UserID: "foreign", CanvasCategory: "dataflow_canvas", Permission: item.permission, Tags: "ingestion"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		query string
+		total int
+	}{{"", 4}, {"?canvas_category=agent_canvas", 3}, {"?canvas_category=dataflow_canvas", 1}, {"?tags=ingestion", 1}} {
+		got := request("GET", base+tc.query, "", "owner")
+		assertCode(got, common.CodeSuccess)
+		data := got["data"].(map[string]any)
+		items := data["canvas"].([]any)
+		if data["total"] != float64(tc.total) || len(items) != tc.total {
+			t.Fatal(tc.query, data)
+		}
+		for _, item := range items {
+			if item.(map[string]any)["id"] == "secret" {
+				t.Fatal("private pipeline was exposed")
+			}
+		}
+	}
+	assertCode(request("GET", base+"?canvas_category=bad", "", "owner"), common.CodeArgumentError)
+	checkCounts("owner", `[{"count":2,"tag":"protected"},{"count":1,"tag":"100%_[x]"},{"count":1,"tag":"a"},{"count":1,"tag":"b"}]`)
+	tagsByType := request("GET", base+"/tags", "", "owner")
+	assertCode(tagsByType, common.CodeSuccess)
+	if raw, _ := json.Marshal(tagsByType["data"]); !strings.Contains(string(raw), `{"count":1,"tag":"ingestion"}`) {
+		t.Fatalf("pipeline tag missing %s", raw)
+	}
+	for category, want := range map[string]int{"": 4, "agent_canvas": 2, "dataflow_canvas": 2} {
+		result, err := dao.NewUserCanvasDAO().GetList("foreign", 0, 0, "id", true, "", "", category, "")
+		if err != nil || len(result) != want {
+			t.Fatal(category, result, err)
+		}
+	}
 	if _, err = reader.Exec("UPDATE t_ai_user_tenants SET status='0' WHERE id='joined'"); err != nil {
 		t.Fatal(err)
 	}
 	checkCounts("owner", `[{"count":1,"tag":"a"},{"count":1,"tag":"b"},{"count":1,"tag":"protected"}]`)
+	afterRevoke := request("GET", base+"?tags=ingestion", "", "owner")
+	assertCode(afterRevoke, common.CodeSuccess)
+	if afterRevoke["data"].(map[string]any)["total"] != float64(0) {
+		t.Fatal("revoked pipeline visible")
+	}
+	journal.Event("visible-pipeline", map[string]any{"omitted": 4, "explicit_agent": 3, "explicit_dataflow": 1, "private": 0, "revoked": 0})
 	journal.Event("visible-tags", map[string]any{"literal_csv": true, "owner_ids": true, "revoked": true, "pagination": true, "canvas_type": true})
 	assertCode(request("PUT", base+"/moved/tags", `{"tags":["stale-owner"]}`, "owner"), common.CodeOperatingError)
 	if snapshot("t_ai_user_canvases", "moved") != moved {

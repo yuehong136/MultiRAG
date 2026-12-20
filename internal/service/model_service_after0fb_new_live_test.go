@@ -63,7 +63,7 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 	if cfg := server.GetConfig().Database; cfg.Database != "multirag_after0fb_b_providers_20261025" || cfg.Host != "127.0.0.1" || cfg.Schema != "usr_ai" {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("owned schema initialization failed", err)
 	}
 	pool, err := dao.DB.DB()

@@ -18,10 +18,8 @@ package dao
 
 import (
 	"multirag/internal/entity"
-	"strings"
-	"time"
 
-	"github.com/google/uuid"
+	"time"
 )
 
 // SkillSpaceDAO data access object for skills space
@@ -137,9 +135,4 @@ func (dao *SkillSpaceDAO) CountByTenant(tenantID string) (int64, error) {
 	var count int64
 	err := DB.Model(&entity.SkillSpace{}).Where("tenant_id = ? AND status = ?", tenantID, entity.SpaceStatusActive).Count(&count).Error
 	return count, err
-}
-
-// generateSpaceID generates a unique ID
-func generateSpaceID() string {
-	return strings.ReplaceAll(uuid.New().String(), "-", "")[:32]
 }
