@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-20 · 568bac67 后二十项本地集成
+
+从 `49d9f6f98eaa8dec5d011b088f4b1c56dddc49ee` 起核对 20 项、236 条路径变动和 40 个子项。已派与连续本地定向验收均到 `8e3bbad4da2ca412087ac640d5a04d9220645beb`。受验后端 `1c183cba0a47da35568408525d50a33354a255ff`，Web pin `1cbdd02215a43839f4afddf5d6460323b462d8a4`。模型注册、记忆、技能检索、管理员诊断、文档执行器、Milvus 读回、Agent 和验收边界见[逐项记录](batch-after-568bac67.md)。下一项 `2c59d07bdbc857c6049f8a403b13eefa33a89dfd` 为 Wiki 文件夹功能。
+
 ## 2026-12-20 · 3660b98a 后二十项本地集成
 
 从 `5aa3e81a9381762a5b3d02de4aad2f738b371eb9` 起核对 20 项、128 条路径变动及 40 个子项，已派与连续本地定向验收均到 `568bac673bf918027c90282139ad02095e3c1ce2`。受验后端 `e0ac1c86d625082b9cc6571febedc19547e3d8c0`，Web pin `d90443b090641668c328ba6e104983c09e31b94c`。记忆、草稿、RAPTOR、PageIndex、任务上下文、显式迁移、Go 与生产 Python 对应处理和验证边界见[逐项记录](batch-after-3660b98a.md)。下一项 `49d9f6f98eaa8dec5d011b088f4b1c56dddc49ee` 为 0.26.4 发布说明。
