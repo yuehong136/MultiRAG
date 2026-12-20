@@ -180,8 +180,9 @@ async def test_two_loop_pauses_survive_snapshot_and_restart(runtime: list[Canvas
         start = [event async for event in canvas.run(query="start")]
         assert start[-1]["event"] == "user_inputs", start
         canvas = load(runtime, json.loads(str(canvas)))
-        first = [event async for event in canvas.run(query="answer", inputs={"answer": {"value": "first"}})]
+        first = [event async for event in canvas.run(query="answer", inputs={"answer": {"value": "first"}, "sibling": {"value": "unrelated"}})]
         assert first[-1]["event"] == "user_inputs"
+        assert set(first[-1]["data"]["inputs"]) == {"answer"}
         assert first[-1]["data"]["inputs"]["answer"].get("value") is None
         canvas = load(runtime, json.loads(str(canvas)))
         second = [event async for event in canvas.run(query="answer", inputs={"answer": {"value": "second"}})]

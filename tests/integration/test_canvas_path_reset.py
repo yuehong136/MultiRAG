@@ -142,11 +142,12 @@ def test_http_loop_pauses_after_each_iteration_and_stops_at_limit(release_api: d
     for turn, answer in enumerate(("first", "second"), start=1):
         pending = run(env, request)
         assert pending["event"] == "user_inputs"
+        assert set(pending["data"]["inputs"]) == {"answer"}
         assert pending["data"]["inputs"]["answer"]["value"] is None
         stored = saved_dsl(env, agent_id, request.get("session_id"))
         assert stored["path"] == ["UserFillUp:answer"]
         assert output(stored, "LoopItem:step", "_loop_iteration") == turn
-        request.update(query="reply", inputs={"answer": {"type": "line", "value": answer}})
+        request.update(query="reply", inputs={"answer": {"type": "line", "value": answer}, "sibling": {"type": "line", "value": "unrelated"}})
     assert run(env, request)["event"] == "workflow_finished"
     stored = saved_dsl(env, agent_id, request.get("session_id"))
     assert output(stored, "Message:result") == "Result: second"

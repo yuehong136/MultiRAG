@@ -104,7 +104,10 @@ class UserFillUp(ComponentBase):
                 return
             v = self._resolve_input_value(k, v, layout_recognize)
             self.set_output(k, v)
-            self.set_input_value(k, v)
+            # Parallel forms receive one shared payload. A sibling answer
+            # must never become a required field on the next loop iteration.
+            if k in self.get_input_elements():
+                self.set_input_value(k, v)
 
     def _clear_form_values(self) -> None:
         for key, field in self.get_input_elements().items():
