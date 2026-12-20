@@ -137,7 +137,7 @@ def test_current_mapping_mixed_vectors_and_bm25(compiled: tuple[CompilationIndex
         row = {"id": env["source"], "doc_id": env["doc"], "kb_id": kb, "content_with_weight": "kiwi orchard", "q_8_vec": [1.0] * 8}
         from core.svr.task_executor import convert_data_types
 
-        source = convert_data_types(row, reader.describe_collection(name))
+        source = convert_data_types({**row, "pk": row["id"]}, reader.describe_collection(name))
         assert not store.insert([source], name, kb)
         assert store.document_chunk_count(env["doc"], name, kb) == 1
         manifest = index.write([{**row, "id": "page", "compile_kwd": "artifact_page"}, {"id": "navigation", "compile_kwd": "skill"}])
