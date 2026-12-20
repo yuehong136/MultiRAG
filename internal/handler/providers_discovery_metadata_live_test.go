@@ -150,7 +150,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 	previous := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = previous })
-	if err = db.AutoMigrate(&entity.User{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+	if err = db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
 	if err = common.Init("error", common.FileOutput{}); err != nil {
@@ -170,6 +170,9 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 		role := "owner"
 		if id == "member" {
 			role = "normal"
+		}
+		if err = db.Create(&entity.Tenant{ID: id + "-tenant", Status: &active}).Error; err != nil {
+			t.Fatal(err)
 		}
 		if err = db.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id + "-tenant", Role: role, InvitedBy: id, Status: &active}).Error; err != nil {
 			t.Fatal(err)
@@ -351,7 +354,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 			if rows[0].Name != "namespace/raw" || rows[1].Name != "unknown" || rows[2].Name != "zero" || rows[0].MaxTokens == nil || *rows[0].MaxTokens != 8192 || rows[0].MaxDimension == nil || *rows[0].MaxDimension != 128 || rows[0].Thinking == nil || rows[0].Thinking.DefaultValue || rows[0].ModelTypes == nil || len(*rows[0].ModelTypes) != 2 || rows[1].MaxTokens != nil || rows[1].ModelTypes != nil || rows[2].MaxTokens == nil || *rows[2].MaxTokens != 0 || rows[2].ModelTypes == nil || len(*rows[2].ModelTypes) != 0 {
 				t.Fatalf("typed metadata: %s", body)
 			}
-			if bytes.Contains(body, []byte("model_name")) || bytes.Contains(body, []byte("vendor")) || !bytes.Contains(body, []byte(`{"dimensions":null,"max_dimension":null,"max_tokens":null,"model_types":null,"name":"unknown","thinking":null}`)) {
+			if bytes.Contains(body, []byte("model_name")) || bytes.Contains(body, []byte("vendor")) || !bytes.Contains(body, []byte(`{"dimensions":null,"max_dimension":null,"max_tokens":null,"model_types":null,"name":"unknown","thinking":null,"tools":null}`)) {
 				t.Fatalf("legacy/remote ID/unknown fields: %s", body)
 			}
 		}

@@ -78,7 +78,7 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { readback.Close() })
-	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_user_tenants", "t_ai_users"}
+	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_user_tenants", "t_ai_tenants", "t_ai_users"}
 	t.Cleanup(func() {
 		for _, table := range tables {
 			if _, err := readback.Exec("DELETE FROM " + table); err != nil {
@@ -89,7 +89,7 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 				t.Error("owned SQL cleanup readback", table, count, err)
 			}
 		}
-		t.Log("owned PostgreSQL cleanup independently read back zero rows in five tables")
+		t.Log("owned PostgreSQL cleanup independently read back zero rows in six tables")
 	})
 	if err := server.InitVariables(nil); err != nil {
 		t.Fatal(err)
@@ -100,6 +100,9 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 	for _, id := range []string{"after775-d-owner", "after775-d-other"} {
 		email := id + "@owned.invalid"
 		if err := dao.DB.Create(&entity.User{ID: id, Email: email, Nickname: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := dao.DB.Create(&entity.Tenant{ID: id + "-tenant", Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := dao.DB.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id + "-tenant", Role: "owner", InvitedBy: id, Status: &active}).Error; err != nil {

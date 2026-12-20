@@ -226,7 +226,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 		}
 		tokens[user] = token
 	}
-	if err := dao.DB.Create(&entity.TenantModelProvider{ID: "media-provider", TenantID: "owner-tenant", ProviderName: "ZHIPU-AI"}).Error; err != nil {
+	if err := dao.DB.Create(&entity.TenantModelProvider{ID: "media-provider", TenantID: "owner-tenant", ProviderName: "DeepSeek"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, instance := range []string{"a", "b", "disabled"} {
@@ -276,7 +276,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 	}
 	api := serve("media-api", svc)
 	payload := func(kind, instance string) map[string]any {
-		p := map[string]any{"provider_name": "ZHIPU-AI", "instance_name": instance, "model_name": kind}
+		p := map[string]any{"provider_name": "DeepSeek", "instance_name": instance, "model_name": kind}
 		switch kind {
 		case "asr":
 			p["file"] = []byte("controlled-input")
@@ -435,7 +435,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 	if !strings.Contains(silentRaw, `"text":""`) || !strings.Contains(silentRaw, "event: done") {
 		t.Fatal("explicit silent stream failed", silentRaw)
 	}
-	// A real configured driver with no implemented capability returns 501, without network probing.
+	// DeepSeek has no speech or OCR driver. ZHIPU-AI now handles speech requests.
 	unsupported := serve("media-unsupported", service.NewModelProviderService())
 	for _, kind := range []string{"asr", "tts", "ocr"} {
 		_, out, raw := call(unsupported.URL, kind, "owner", payload(kind, "a"))
@@ -453,7 +453,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 	key, region := "caller-key", "caller-region"
 	apiConfig := &models.APIConfig{APIKey: &key, Region: &region}
 	cfg := &models.ASRConfig{Language: []string{"en"}, Prompt: "keep"}
-	if _, code, err := svc.TranscribeAudio("ZHIPU-AI", "a", "asr", "owner", []byte("x"), apiConfig, cfg); err != nil || code != 0 {
+	if _, code, err := svc.TranscribeAudio("DeepSeek", "a", "asr", "owner", []byte("x"), apiConfig, cfg); err != nil || code != 0 {
 		t.Fatal(err)
 	}
 	if cfg.Language[0] != "en" || cfg.Prompt != "keep" || key != "caller-key" || region != "caller-region" {
@@ -536,7 +536,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, syntax := range []string{fmt.Sprintf(`ASR WITH "asr@a@ZHIPU-AI" AUDIO %q;`, filepath.Join(temp, "silent.wav")), fmt.Sprintf(`STREAM ASR WITH "asr@a@ZHIPU-AI" AUDIO %q;`, filepath.Join(temp, "silent.wav")), fmt.Sprintf(`OCR WITH "ocr@a@ZHIPU-AI" FILE %q;`, filepath.Join(temp, "blank.png"))} {
+	for _, syntax := range []string{fmt.Sprintf(`ASR WITH "asr@a@DeepSeek" AUDIO %q;`, filepath.Join(temp, "silent.wav")), fmt.Sprintf(`STREAM ASR WITH "asr@a@DeepSeek" AUDIO %q;`, filepath.Join(temp, "silent.wav")), fmt.Sprintf(`OCR WITH "ocr@a@DeepSeek" FILE %q;`, filepath.Join(temp, "blank.png"))} {
 		output, err := runCLI(parsed.Host, syntax)
 		if err != nil {
 			t.Fatal("explicit empty CLI result failed", err, string(output))
@@ -546,7 +546,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 			t.Fatal("explicit empty text missing from CLI output", string(output))
 		}
 	}
-	for _, syntax := range []string{fmt.Sprintf(`ASR WITH "asr@a@ZHIPU-AI" AUDIO %q;`, audioPath), `TTS WITH "tts@b@ZHIPU-AI" TEXT "hello";`, fmt.Sprintf(`OCR WITH "ocr@a@ZHIPU-AI" FILE %q;`, imagePath), fmt.Sprintf(`STREAM ASR WITH "asr@b@ZHIPU-AI" AUDIO %q;`, audioPath), `STREAM TTS WITH "tts@a@ZHIPU-AI" TEXT "hello";`} {
+	for _, syntax := range []string{fmt.Sprintf(`ASR WITH "asr@a@DeepSeek" AUDIO %q;`, audioPath), `TTS WITH "tts@b@DeepSeek" TEXT "hello";`, fmt.Sprintf(`OCR WITH "ocr@a@DeepSeek" FILE %q;`, imagePath), fmt.Sprintf(`STREAM ASR WITH "asr@b@DeepSeek" AUDIO %q;`, audioPath), `STREAM TTS WITH "tts@a@DeepSeek" TEXT "hello";`} {
 		cmd, err := cli.NewParser(syntax).Parse(false)
 		if err != nil {
 			t.Fatal(err)
@@ -562,18 +562,18 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 			t.Fatal("CLI output missing media result")
 		}
 	}
-	for _, syntax := range []string{`TTS WITH "tts@a@ZHIPU-AI" TEXT "empty-result";`, `STREAM TTS WITH "tts@a@ZHIPU-AI" TEXT "partial-error";`, `ASR WITH "asr@missing@ZHIPU-AI" AUDIO "missing.wav";`} {
+	for _, syntax := range []string{`TTS WITH "tts@a@DeepSeek" TEXT "empty-result";`, `STREAM TTS WITH "tts@a@DeepSeek" TEXT "partial-error";`, `ASR WITH "asr@missing@DeepSeek" AUDIO "missing.wav";`} {
 		if output, err := runCLI(parsed.Host, syntax); err == nil {
 			t.Fatal("CLI failure exited zero", string(output))
 		}
 	}
 	unsupportedURL, _ := url.Parse(unsupported.URL)
-	if output, err := runCLI(unsupportedURL.Host, `STREAM TTS WITH "tts@a@ZHIPU-AI" TEXT "hello";`); err == nil || !bytes.Contains(output, []byte("501")) {
+	if output, err := runCLI(unsupportedURL.Host, `STREAM TTS WITH "tts@a@DeepSeek" TEXT "hello";`); err == nil || !bytes.Contains(output, []byte("501")) {
 		t.Fatal("unsupported CLI stream exit lost", err, string(output))
 	}
 	// Even if an adapter ignores a failed sender and returns nil, success is forbidden.
 	sendErr := errors.New("controlled sender closed")
-	code, streamErr := svc.AudioSpeechStream("ZHIPU-AI", "a", "tts", "owner", "ignore-sender", nil, nil, func(*models.TTSResponse) error { return sendErr })
+	code, streamErr := svc.AudioSpeechStream("DeepSeek", "a", "tts", "owner", "ignore-sender", nil, nil, func(*models.TTSResponse) error { return sendErr })
 	if code == 0 || !errors.Is(streamErr, sendErr) {
 		t.Fatal("sender failure lost", streamErr)
 	}
