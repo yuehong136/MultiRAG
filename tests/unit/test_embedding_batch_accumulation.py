@@ -164,7 +164,7 @@ async def test_dataflow_batches_reach_index_in_order_with_token_total(monkeypatc
     monkeypatch.setattr(Pipeline, "__init__", lambda *a, **k: None)
     monkeypatch.setattr(Pipeline, "__str__", lambda *a: "pipeline")
     monkeypatch.setattr(Pipeline, "run", AsyncMock(return_value={"embedding_token_consumption": 7, "chunks": [{"text": str(i)} for i in range(size)]}))
-    monkeypatch.setattr(task_executor.KnowledgebaseService, "get_by_id", lambda *a: SimpleNamespace(tenant_embd_id=None, embd_id="embedding", name="dataset"))
+    monkeypatch.setattr(task_executor.KnowledgebaseService, "get_by_id", lambda *a: SimpleNamespace(tenant_id="tenant", tenant_embd_id=None, embd_id="embedding", name="dataset"))
     monkeypatch.setattr(task_executor, "get_model_config_by_type_and_name", lambda *a: {})
     monkeypatch.setattr(task_executor, "LLMBundle", lambda *a: encoder)
     progress: list[dict[str, Any]] = []
