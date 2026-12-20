@@ -26,7 +26,7 @@ func TestRESTAliasesRequireAuthentication(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	(&Router{authHandler: handler.NewAuthHandler()}).Setup(app)
-	for _, entry := range [][2]string{{"GET", "/api/v1/users/me/models"}, {"PATCH", "/api/v1/users/me/models"}, {"GET", "/api/v1/tenant/list"}, {"GET", "/api/v1/files/id/parent"}, {"GET", "/api/v1/connectors/"}} {
+	for _, entry := range [][2]string{{"GET", "/api/v1/users/me/admin"}, {"GET", "/api/v1/users/me/meta"}, {"GET", "/api/v1/settings/enable-admin"}, {"GET", "/api/v1/users/me/models"}, {"PATCH", "/api/v1/users/me/models"}, {"GET", "/api/v1/tenant/list"}, {"GET", "/api/v1/files/id/parent"}, {"GET", "/api/v1/connectors/"}} {
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, httptest.NewRequest(entry[0], entry[1], strings.NewReader(`{}`)))
 		if w.Code != http.StatusUnauthorized {
@@ -153,5 +153,17 @@ func TestRESTAliasesHTTPAndSQL(t *testing.T) {
 	}
 	if err := readback.QueryRow(`SELECT llm_id FROM t_ai_tenants WHERE id='alias-foreign'`).Scan(&llm); err != nil || llm != "before" {
 		t.Fatal("foreign model changed", err)
+	}
+}
+
+func TestUnavailableAuthFeatures(t *testing.T) {
+	app := gin.New()
+	(&Router{authHandler: handler.NewAuthHandler()}).Setup(app)
+	for _, route := range [][2]string{{"GET", "/api/v1/auth/oauth/callback"}, {"GET", "/api/v1/auth/icbc/callback"}, {"GET", "/api/v1/auth/azure/callback"}, {"GET", "/api/v1/auth/azure/login"}, {"POST", "/api/v1/auth/register/captcha"}, {"POST", "/api/v1/auth/register/otp"}, {"POST", "/api/v1/auth/register/otp/verify"}} {
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(route[0], route[1]+"?code=sensitive", nil))
+		if w.Code != http.StatusNotImplemented || strings.Contains(w.Body.String(), "sensitive") || w.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("%v %d %v", route, w.Code, w.Body)
+		}
 	}
 }

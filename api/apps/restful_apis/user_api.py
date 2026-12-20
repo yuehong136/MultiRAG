@@ -623,3 +623,22 @@ async def forget_reset_password(request: Request, body: ResetPasswordRequest, db
     response = get_json_result(data=True, retcode=RetCode.SUCCESS, retmsg="Password reset successful.")
     clear_recovery_token(response)
     return response
+
+
+@router.get("/auth/oauth/callback", status_code=501)
+@router.get("/auth/icbc/callback", status_code=501)
+@router.get("/auth/azure/callback", status_code=501)
+@router.get("/auth/azure/login", status_code=501)
+@router.post("/auth/register/captcha", status_code=501)
+@router.post("/auth/register/otp", status_code=501)
+@router.post("/auth/register/otp/verify", status_code=501)
+async def unavailable_auth_feature() -> JSONResponse:
+    """Reserved authentication features never issue credentials in this edition."""
+    return JSONResponse({"code": 501, "message": "Feature unavailable", "data": None}, status_code=501)
+
+
+@router.get("/users/me/admin", status_code=501)
+@router.get("/users/me/meta", status_code=501)
+@router.get("/settings/enable-admin", status_code=501)
+async def unavailable_user_feature(user: Principal = Depends(async_current_user)) -> JSONResponse:
+    return await unavailable_auth_feature()
