@@ -9,14 +9,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, Document, Knowledgebase
-from api.db.joint_services.tenant_model_service import build_bundle_by_id_async, build_default_bundle_async, build_named_bundle_async
+from api.db.joint_services.tenant_model_service import build_default_bundle_async, build_named_bundle_async
 from api.db.services.compilation_task_service import last_shard, publish
 from api.db.services.compilation_template_group_service import resolve_templates
 from api.db.services.task_service import has_canceled
 from common import settings
 from common.exceptions import TaskCanceledException
 from common.misc_utils import thread_pool_exec
-from core.advanced_rag.knowlege_compile import structure, wiki
+from core.advanced_rag.knowlege_compile import dataset_nav, structure, wiki
 from core.advanced_rag.knowlege_compile._common import encode, stable_row_id
 from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.svr.dataset_skill_generator import generate_skills
@@ -55,6 +55,8 @@ def tree_graph(tree: Row) -> Row:
     def visit(node: Row, parent: str | None) -> None:
         title = node.get("title") or ""
         entities.append({"name": title, "description": node.get("description", title), "type": "tree_node", "source_chunk_ids": node.get("source_chunk_ids", []), "mention_count": 1})
+        if node.get("rechunked_chunk_id"):
+            entities[-1]["rechunked_chunk_id"] = node["rechunked_chunk_id"]
         if parent is not None:
             relations.append({"from": parent, "to": title, "type": "child"})
         for child in node.get("children", []):
@@ -62,6 +64,57 @@ def tree_graph(tree: Row) -> Row:
 
     visit(tree, None)
     return {"entities": entities, "relations": relations}
+
+
+async def tree_derivatives(store: CompilationStore, source: Row, tree: Row, key: str, rechunk: bool, embedding: Any) -> None:
+    """Keep original IDs available for citations and ingestion rollback.
+
+    Navigation lines and merged leaves use the graph's template binding, so
+    the same atomic replacement also retires old summaries and vectors.
+    """
+    doc = source["id"]
+    binding = {"doc_id": doc, "compilation_template_ids": [key]}
+    summary = dataset_nav._truncate_summary(dataset_nav._extract_root_summary_from_tree(tree))
+    if summary:
+        store.insert([{**binding, "id": stable_row_id("dataset_nav", doc, key), "compile_kwd": "dataset_nav", "md_with_weight": dataset_nav._format_line(doc, summary)}], store.kb_id, store.kb_id)
+    if not rechunk:
+        return
+    merged = []
+
+    def visit(node: Row) -> None:
+        children = node.get("children") or []
+        if any(child.get("children") for child in children):
+            for child in children:
+                visit(child)
+            return
+        selected = {cid for n in [node, *children] for cid in n.get("source_chunk_ids", [])}
+        chunks = [c for c in source["chunks"] if c["id"] in selected]
+        if not chunks:
+            return
+        ids = [c["id"] for c in chunks]
+        identifier = stable_row_id("tree_chunk", doc, key, *ids)
+        for item in [node, *children]:
+            item["rechunked_chunk_id"] = identifier
+        merged.append(
+            {
+                **binding,
+                "id": identifier,
+                "compile_kwd": "tree_chunk",
+                "rechunk_kwd": "tree",
+                "rechunked_from_template_id": key,
+                "rechunked_from_chunk_ids": ids,
+                "source_chunk_ids": ids,
+                "content_with_weight": "\n\n".join(c["content_with_weight"] for c in chunks),
+            }
+        )
+
+    visit(tree)
+    vectors = await encode(embedding, [r["content_with_weight"] for r in merged])
+    for row, vector in zip(merged, vectors, strict=True):
+        if not len(vector):
+            raise ValueError("Empty tree chunk embedding")
+        row[f"q_{len(vector)}_vec"] = [float(value) for value in vector]
+    store.insert(merged, store.kb_id, store.kb_id)
 
 
 async def compile_structure(store: CompilationStore, source: Row, task: Row, bundles: dict[str, Any], embedding: Any) -> None:
@@ -83,6 +136,7 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
                 tree = {"title": source["name"], "description": inputs[0][0], "source_chunk_ids": [inputs[0][2][0]]}
             if not isinstance(tree, dict):
                 raise ValueError("Tree compilation did not produce a root")
+            await tree_derivatives(store, source, tree, key, bool(cfg.get("rechunk")), embedding)
             await structure._struct_upsert_graph_json(tree_graph(tree), store.tenant_id, store.kb_id, source["id"], "tree", key)
         else:
             docs = await structure.compile_structure_from_text(source["chunks"], config, chat, embedding, source["id"], language=task["language"], compilation_template_id=key)
@@ -156,7 +210,7 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
         store.insert([retained.get(slug, row)], store.kb_id, store.kb_id)
 
 
-async def run_compilation(db: Session, task: Row, domain: str) -> None:
+async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templates: list[Row] | None = None) -> None:
     check_task(task)
     kb_id, tenant = task["kb_id"], task["tenant_id"]
     if domain == "structure" and not last_shard(db, task):
@@ -177,6 +231,10 @@ async def run_compilation(db: Session, task: Row, domain: str) -> None:
     if domain == "artifact":
         previous = list(db.scalars(select(CompilationRow.payload).where(CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == domain)))
     db.commit()
+    if domain == "structure" and pipeline_templates:
+        source = sources[0]
+        source["bound_templates"] = source["templates"]
+        source["templates"] = [*source["templates"], *pipeline_templates]
     if domain == "structure" and all(t["kind"] == "artifacts" for t in sources[0]["templates"]):
         return
     for source in sources:
@@ -189,10 +247,8 @@ async def run_compilation(db: Session, task: Row, domain: str) -> None:
         for template in source["templates"]:
             if (domain == "artifact") != (template["kind"] == "artifacts") or template["id"] in bundles:
                 continue
-            ref = template["config"].get("llm_id") or source["llm_id"]
-            bundles[template["id"]] = (
-                await build_bundle_by_id_async(tenant, ref, model_type="chat", lang=task["language"]) if ref else await build_default_bundle_async(tenant, "chat", lang=task["language"])
-            )
+            ref = template["config"].get("llm_id") or template.get("pipeline_model") or source["llm_id"]
+            bundles[template["id"]] = await build_named_bundle_async(tenant, "chat", ref, lang=task["language"]) if ref else await build_default_bundle_async(tenant, "chat", lang=task["language"])
     signature = stable_row_id(json.dumps([task["language"], embedding_id, name, description, [(s["id"], s["llm_id"], s["templates"]) for s in sources]], sort_keys=True))
     from core.utils.compilation_index import CompilationIndex
 

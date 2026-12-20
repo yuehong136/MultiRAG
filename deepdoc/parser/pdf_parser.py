@@ -738,11 +738,8 @@ class RAGFlowPdfParser:
             logging.info(f"Added {added} OCR results from rotated table {table_index}")
 
     def __ocr(self, pagenum, img, chars, ZM=3, device_id: int | None = None):
-        start = timer()
         bxs = self.ocr.detect(np.array(img), device_id)
-        logging.info(f"__ocr detecting boxes of an image cost ({timer() - start}s)")
 
-        start = timer()
         if not bxs:
             self._refresh_page_metrics(pagenum - 1, [])
             self.boxes.append([])
@@ -830,8 +827,6 @@ class RAGFlowPdfParser:
                 )
                 b["text"] = ""
 
-        logging.info(f"__ocr sorting {len(chars)} chars cost {timer() - start}s")
-        start = timer()
         boxes_to_reg = []
         img_np = None
         for b in bxs:
@@ -853,7 +848,6 @@ class RAGFlowPdfParser:
         for i in range(len(boxes_to_reg)):
             boxes_to_reg[i]["text"] = texts[i]
             del boxes_to_reg[i]["box_image"]
-        logging.info(f"__ocr recognize {len(bxs)} boxes cost {timer() - start}s")
         for b in bxs:
             b.pop("quad", None)
         bxs = [b for b in bxs if b["text"]]

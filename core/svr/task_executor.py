@@ -1404,7 +1404,8 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
     time_cost = timer() - start_ts
     task_time_cost = timer() - task_start_ts
     await finish_status_write(asyncio.to_thread(increment_task_document, db.get_bind(), task_id, doc_id, task_dataset_id, embedding_token_consumption, len(chunks), task_time_cost))
-    await _compile_document(db, task)
+    templates = getattr(pipeline, "compilation_templates", None)
+    await _compile_document(db, task, list(templates.values()) if isinstance(templates, dict) else [])
     set_progress(db, task_id, prog=1.0, msg=f"Indexing done ({time_cost:.2f}s). Task done ({task_time_cost:.2f}s)")
     logging.info(f"[Done], chunks({len(chunks)}), token({embedding_token_consumption}), elapsed:{task_time_cost:.2f}")
     await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
@@ -2851,12 +2852,12 @@ async def _shutdown_toc_executor(executor: concurrent.futures.ThreadPoolExecutor
     await finish_status_write(asyncio.create_task(drain()))
 
 
-async def _compile_document(db: Session, task: dict[str, Any]) -> None:
+async def _compile_document(db: Session, task: dict[str, Any], pipeline_templates: list[dict[str, Any]] | None = None) -> None:
     config = task.get("parser_config") or {}
-    if config.get("compilation_template_group_id") or (isinstance(config.get("ext"), dict) and config["ext"].get("compilation_template_group_id")):
+    if pipeline_templates or config.get("compilation_template_group_id") or (isinstance(config.get("ext"), dict) and config["ext"].get("compilation_template_group_id")):
         from core.svr.knowledge_compilation import run_compilation
 
-        await run_compilation(db, task, "structure")
+        await run_compilation(db, task, "structure", pipeline_templates=pipeline_templates)
 
 
 @timeout(60 * 60 * 3, 1)

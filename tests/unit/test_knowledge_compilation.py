@@ -114,3 +114,23 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     assert pages[0]["source_doc_ids"] == ["document"]
     assert pages[0]["source_chunk_ids"] == ["c1"]
     assert "(artifact/kb/concept/space)" in pages[0]["content_with_weight"]
+
+
+async def test_tree_navigation_and_cluster_vectors_share_the_template_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker, "has_canceled", lambda _: False)
+    doc = source("tree")
+    doc["templates"][0]["config"]["raptor"] = {"rechunk": True}
+    doc["chunks"].append({"id": "c2", "doc_id": "document", "content_with_weight": "It has moons."})
+    root = {"title": "Solar system", "children": [{"title": "Orbit", "source_chunk_ids": ["c2"]}, {"title": "Mars", "source_chunk_ids": ["c1"]}]}
+    monkeypatch.setattr(worker.Raptor, "__call__", AsyncMock(return_value=root))
+    store = CompilationStore("t", "kb", doc["chunks"], [])
+    with store.activate():
+        await worker.compile_structure(store, doc, {"id": "task", "language": "en"}, {"t": SimpleNamespace(max_length=8192)}, Embedding())
+    rows = {row["compile_kwd"]: row for row in store.rows.values()}
+    assert rows["dataset_nav"]["md_with_weight"] == "- **document**: Solar system"
+    merged = rows["tree_chunk"]
+    assert merged["q_2_vec"] == [1.0, 0.0] and merged["source_chunk_ids"] == ["c1", "c2"]
+    assert merged["content_with_weight"] == "Mars is a planet.\n\nIt has moons."
+    assert json.loads(rows["tree"]["content_with_weight"])["entities"][0]["rechunked_chunk_id"] == merged["id"]
+    assert all(row["doc_id"] == "document" and row["compilation_template_ids"] == ["t"] for row in rows.values())
+    assert list(store.sources.values()) == doc["chunks"]
