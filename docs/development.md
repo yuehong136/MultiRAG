@@ -153,10 +153,11 @@ Linux amd64 只准备 DOCX 依赖时，在上述下载命令末尾加 `--go-nati
 
 | 产物 | 独立源码入口 | 用途 |
 | --- | --- | --- |
-| `bin/server_main` | [`cmd/server_main.go`](../cmd/server_main.go) | Go API 服务 |
-| `bin/admin_server` | [`cmd/admin_server.go`](../cmd/admin_server.go) | Go 管理服务 |
+| `bin/multirag_main --api` | [`cmd/multirag_main.go`](../cmd/multirag_main.go) | Go API 服务 |
+| `bin/multirag_main --admin` | [`cmd/multirag_main.go`](../cmd/multirag_main.go) | Go 管理服务 |
 | `bin/multirag-cli` | [`cmd/multirag-cli.go`](../cmd/multirag-cli.go) | CLI 客户端 |
-| `bin/ingestor` | [`cmd/ingestor.go`](../cmd/ingestor.go) | 独立 [JetStream 消费者](../internal/ingestion/README.md#go-ingestor) |
+| `bin/multirag_main --ingestor` | [`cmd/multirag_main.go`](../cmd/multirag_main.go) | 独立 [JetStream 消费者](../internal/ingestion/README.md#go-ingestor) |
+| `bin/multirag_main --syncer` | [同步轮询](../internal/syncer/syncer.go) | 只读检查待同步任务并上报心跳 |
 
 `cmd/` 下有多个 `main`，应逐文件构建，不能用 `go build ./cmd` 合并编译。
 `--go` 构建 API、管理服务、ingestor 和 CLI，对每个产物检查失败并返回非零状态。`GOPROXY` 可由环境覆盖。
@@ -164,17 +165,15 @@ Linux amd64 只准备 DOCX 依赖时，在上述下载命令末尾加 `--go-nati
 
 ```bash
 mkdir -p /absolute/path/to/owned-bin
-CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/server_main ./cmd/server_main.go
-CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/admin_server ./cmd/admin_server.go
+CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/multirag_main ./cmd/multirag_main.go
 CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/multirag-cli ./cmd/multirag-cli.go
-CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/ingestor ./cmd/ingestor.go
 ```
 
 `./build.sh --cpp-test` 构建 `internal/cpp/cmake-build-release/rag_analyzer_c_test`。
 在含有 `./resource` 词典的目录下运行该程序。本地验证可使用独立工作目录中的词典副本，
 程序会在缺少 trie 缓存时生成缓存。
 
-`./build.sh --clean` 删除当前 checkout 的四个 binary 和 native 构建目录。
+`./build.sh --clean` 删除当前 checkout 的两个 binary 和 native 构建目录。
 仅在确认它们属于本任务时执行，避免清理共享工作目录中的他人产物。
 
 `./build.sh --run --config /absolute/path/to/go.yaml` 构建后启动 API、管理服务和 ingestor。
@@ -190,18 +189,20 @@ CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/ingestor ./cmd/ingestor.go
 
 Go 服务默认从 `./configs/service_conf.yaml`、当前目录或 `/etc/multirag/` 查找配置；
 字段映射和端口变换以 [`internal/server/config.go`](../internal/server/config.go) 为准。
-管理服务和 API 使用 `--config` 指定私有配置，ingestor 使用 `-f`。
+四种服务模式均可使用 `--config` 或 `-f` 指定私有配置。
 API 的 `-p` 或 `--port` 可覆盖端口。三个服务均支持 `--debug`、`-v` 和 `--version`。
 确认配置后，可从仓库根目录分别启动：
 
 ```bash
-./bin/admin_server --config /absolute/path/to/go.yaml
-./bin/server_main --config /absolute/path/to/go.yaml
-./bin/ingestor -f /absolute/path/to/go.yaml
+./bin/multirag_main --admin --config /absolute/path/to/go.yaml
+./bin/multirag_main --api --config /absolute/path/to/go.yaml
+./bin/multirag_main --ingestor -f /absolute/path/to/go.yaml
 ```
 
 确需初始化超级管理员时，另给管理服务传 `--init-superuser`。
-API 和 ingestor 向管理服务报告心跳。端口由配置决定；CLI 默认地址为 `127.0.0.1:9380`，
+API、ingestor 和 syncer 向管理服务报告心跳。可用 `--admin-host host:port` 指定目标。同步器按 `file_syncer.sync_interval` 秒轮询，每次最多读取 `max_concurrent_syncs` 个排队任务。数据源同步、重试和完成状态由 Python `core.svr.sync_data_source` 负责。
+
+端口由配置决定；CLI 默认地址为 `127.0.0.1:9380`，
 连接 Go 实例时应显式传入其实际端口，例如独立配置的 `9384`：
 
 ```bash

@@ -27,3 +27,26 @@ func TestMinioZeroLegacyConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishedMinioPortDoesNotReplaceServicePort(t *testing.T) {
+	previous, v := globalConfig, globalViper
+	t.Cleanup(func() { globalConfig, globalViper = previous, v })
+	path := filepath.Join(t.TempDir(), "service.yaml")
+	if err := os.WriteFile(path, []byte("minio:\n  host: minio:9000\nfile_syncer:\n  sync_interval: 7\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MINIO_PORT", "19000")
+	t.Setenv("MINIO_IP", "::1")
+	if err := FromConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := FromEnvironments(); err != nil {
+		t.Fatal(err)
+	}
+	if got := globalConfig.StorageEngine.Minio.Host; got != "[::1]:9000" {
+		t.Fatal(got)
+	}
+	if globalConfig.FileSyncer.SyncInterval != 7 || globalConfig.FileSyncer.MaxConcurrentSyncs != 4 {
+		t.Fatal(globalConfig.FileSyncer)
+	}
+}

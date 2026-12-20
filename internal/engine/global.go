@@ -88,6 +88,9 @@ func GetMessageQueueEngine() MessageQueue {
 }
 
 func InitMessageQueueEngine(messageQueueType string) error {
+	if messageQueueType == "" {
+		return fmt.Errorf("message queue type is empty")
+	}
 	if messageQueueType != "nats" {
 		return fmt.Errorf("unsupported message queue type: %s", messageQueueType)
 	}

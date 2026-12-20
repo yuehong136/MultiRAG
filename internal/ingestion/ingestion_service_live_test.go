@@ -73,7 +73,7 @@ func TestIngestorJetStreamRedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	command := exec.CommandContext(ctx, binary, "-f", path, "-name", "registration-batch-jetstream")
+	command := exec.CommandContext(ctx, binary, "--ingestor", "-f", path, "-name", "registration-batch-jetstream")
 	command.Stdout, command.Stderr = &output, &output
 	if err := command.Start(); err != nil {
 		t.Fatal(err)

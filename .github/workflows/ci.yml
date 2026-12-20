@@ -310,9 +310,10 @@ jobs:
           git -C resource rev-parse HEAD >> .test-results/go/toolchain.txt
           go build ./internal/...
           go vet ./internal/...
-          for command in multirag-cli server_main admin_server ingestor; do
+          for command in multirag-cli multirag_main; do
             go build -o ".test-results/go/bin/$command" "./cmd/$command.go"
           done
+          go test -race ./cmd/multirag_main.go ./cmd/multirag_main_test.go ./cmd/server_shutdown_test.go
       - name: Prepare owned Go SQL regression databases
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}

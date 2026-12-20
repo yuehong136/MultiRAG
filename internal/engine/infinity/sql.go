@@ -21,12 +21,12 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
-	"errors"
+
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
+
 	"regexp"
 	"strconv"
 	"strings"
@@ -55,17 +55,17 @@ type fieldMappingEntry struct {
 }
 
 // loadFieldMapping reads infinity_mapping.json and returns alias→actual
-// and actual→firstAlias maps. Silently returns empty maps on missing file.
+// and actual→firstAlias maps. Missing mappings fail before SQL execution.
 func loadFieldMapping(mappingFileName string) (aliasToActual map[string]string, actualToFirstAlias map[string]string, err error) {
 	if mappingFileName == "" {
 		mappingFileName = "infinity_mapping.json"
 	}
-	confPath := filepath.Join(utility.GetProjectRoot(), "configs", mappingFileName)
+	confPath, err := utility.FindConfFileInProject(mappingFileName)
+	if err != nil {
+		return nil, nil, err
+	}
 	data, err := os.ReadFile(confPath)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return map[string]string{}, map[string]string{}, nil
-		}
 		return nil, nil, fmt.Errorf("load field mapping %q: %w", confPath, err)
 	}
 

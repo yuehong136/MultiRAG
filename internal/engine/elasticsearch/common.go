@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+
 	"sort"
 	"strings"
 
@@ -138,7 +138,11 @@ func (e *elasticsearchEngine) createIndex(ctx context.Context, index, mapping st
 	if err := validateIndex(index); err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(filepath.Join(utility.GetProjectBaseDirectory(), "configs", mapping))
+	mappingPath, err := utility.FindConfFileInProject(mapping)
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(mappingPath)
 	if err != nil {
 		return err
 	}

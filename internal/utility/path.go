@@ -17,6 +17,7 @@ limitations under the License.
 package utility
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -57,4 +58,33 @@ func GetProjectRoot() string {
 		return "."
 	}
 	return filepath.Dir(filepath.Dir(exe))
+}
+
+// FindConfFileInProject resolves packaged and source-tree configuration without relying on cwd.
+func FindConfFileInProject(name string) (string, error) {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
+		return "", fmt.Errorf("invalid configuration filename %q", name)
+	}
+	candidates := []string{}
+	if dir := os.Getenv("MULTIRAG_CONF_DIR"); dir != "" {
+		candidates = append(candidates, dir, filepath.Join(dir, "configs"))
+	}
+	for _, key := range []string{"RAG_PROJECT_BASE", "RAG_DEPLOY_BASE"} {
+		if root := os.Getenv(key); root != "" {
+			candidates = append(candidates, filepath.Join(root, "configs"))
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(filepath.Dir(exe)), "configs"))
+	}
+	candidates = append(candidates, filepath.Join(GetProjectRoot(), "configs"))
+	for _, dir := range candidates {
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path, nil
+		} else if err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("configuration file %q: %w", name, os.ErrNotExist)
 }

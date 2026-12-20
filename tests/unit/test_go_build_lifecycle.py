@@ -15,10 +15,8 @@ SERVICES = ("admin", "ingestor", "api")
 @pytest.mark.parametrize("first", SERVICES)
 def test_go_launcher_returns_child_failure_and_stops_sibling(tmp_path: Path, first: str) -> None:
     journal = ResourceJournal("go-build-launcher")
-    binaries: dict[str, Path] = {}
     for name in SERVICES:
         path = tmp_path / name
-        binaries[name] = path
         journal.event("reserve-file", path=str(path), purpose="controlled Go launcher child")
         pid_file = shlex.quote(str(tmp_path / (name + ".pid")))
         record_pid = f'printf "%s\\n" "$$" > {pid_file}\n'
@@ -29,14 +27,15 @@ def test_go_launcher_returns_child_failure_and_stops_sibling(tmp_path: Path, fir
             action = "trap 'exit 0' TERM\n" + record_pid + "while true; do sleep 0.1; done\n"
         path.write_text("#!/bin/bash\n" + action)
         path.chmod(0o700)
+    launcher = tmp_path / "multirag_main"
+    journal.event("reserve-file", path=str(launcher), purpose="controlled Go service dispatcher")
+    launcher.write_text('#!/bin/bash\ncd "$(dirname "$0")" || exit 9\nexec "./${1#--}"\n')
+    launcher.chmod(0o700)
     build = Path(__file__).resolve().parents[2] / "build.sh"
     command = [
         "bash",
         "-c",
-        f"source {shlex.quote(str(build))}\n"
-        f"ADMIN_SERVER_BINARY={shlex.quote(str(binaries['admin']))}\n"
-        f"INGESTOR_BINARY={shlex.quote(str(binaries['ingestor']))}\n"
-        f"MultiRAG_SERVER_BINARY={shlex.quote(str(binaries['api']))}\nrun",
+        f"source {shlex.quote(str(build))}\nMULTIRAG_SERVER_BINARY={shlex.quote(str(launcher))}\nrun",
     ]
     journal.event("reserve-process", command=command, cwd=str(tmp_path), group="inherited registered runner group")
     process = subprocess.Popen(command, cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -99,7 +98,7 @@ main -t
 """
     result = subprocess.run(["bash", "-c", command], cwd=tmp_path, env={**os.environ, "MULTIRAG_GO_BUILD_TAGS": ""}, capture_output=True, text=True, check=True, timeout=5)
     assert [line for line in result.stdout.splitlines() if line.startswith("args=")] == [
-        "args=test -count=1 -tags  ./cmd/server_main.go ./cmd/server_shutdown_test.go",
+        "args=test -count=1 -tags  ./cmd/multirag_main.go ./cmd/multirag_main_test.go ./cmd/server_shutdown_test.go",
         "args=test -count=1 -tags  ./internal/... ./tools/... ./tests/...",
     ]
 

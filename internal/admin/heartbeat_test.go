@@ -108,3 +108,11 @@ func TestHeartbeatConcurrentReportsAndReads(t *testing.T) {
 		t.Fatal("removed heartbeat remained")
 	}
 }
+
+func TestSyncerHeartbeatIsDistinctFromIngestion(t *testing.T) {
+	store := &ServerStore{servers: make(map[string]*common.BaseMessage)}
+	store.UpdateServerInfo("poller", &common.BaseMessage{ServerName: "poller", ServerType: common.ServerTypeFileSyncer})
+	if len(store.ListInfosByType(common.ServerTypeFileSyncer)) != 1 || len(store.ListInfosByType(common.ServerTypeWorker)) != 0 {
+		t.Fatal("unexpected syncer registration")
+	}
+}

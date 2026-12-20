@@ -6,18 +6,20 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"multirag/internal/admin"
 	"multirag/internal/common"
+	"multirag/internal/ingestion"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
 	"multirag/internal/service/chunk"
 	"multirag/internal/skills"
 	"multirag/internal/storage"
+	"multirag/internal/syncer"
 	"multirag/internal/utility"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,88 +42,198 @@ import (
 	"multirag/internal/tokenizer"
 )
 
-func printHelp() {
-	fmt.Fprintf(os.Stderr, "Usage: %s [OPTIONS]\n\n", os.Args[0])
-	fmt.Fprintf(os.Stderr, "MultiRAG Server - Enterprise-grade RAG engine based on deep document understanding\n\n")
-	fmt.Fprintf(os.Stderr, "Options:\n")
-	fmt.Fprintf(os.Stderr, "  -p, --port int\tServer port (overrides config file)\n")
-	fmt.Fprintln(os.Stderr, "  --config string  Path to configuration file")
-	fmt.Fprintln(os.Stderr, "  -v, --version    Print version information and exit")
-	fmt.Fprintln(os.Stderr, "  --debug          Enable debug-level logging")
-	fmt.Fprintf(os.Stderr, "  -h, --help   \tShow this help message and exit\n")
-	fmt.Fprintf(os.Stderr, "\nExamples:\n")
-	fmt.Fprintf(os.Stderr, "  %s           # Start server with config file port\n", os.Args[0])
-	fmt.Fprintf(os.Stderr, "  %s -p 8080   # Start server on port 8080\n", os.Args[0])
-	fmt.Fprintf(os.Stderr, "  %s --port 8080 # Start server on port 8080\n", os.Args[0])
+type serverArgs struct {
+	mode, configPath, name, adminHost string
+	port, adminPort                   int
+	debug, initSuperuser, version     bool
+}
+
+func parseArgs(argv []string, output io.Writer) (serverArgs, error) {
+	var args serverArgs
+	fs := flag.NewFlagSet("multirag", flag.ContinueOnError)
+	fs.SetOutput(output)
+	fs.Usage = func() {
+		fmt.Fprintln(output, "Usage: multirag --api | --admin | --ingestor | --syncer [options]")
+		fs.PrintDefaults()
+	}
+	modes := []string{"api", "admin", "ingestor", "syncer"}
+	flags := make(map[string]*bool)
+	for _, mode := range modes {
+		flags[mode] = fs.Bool(mode, false, "Start the "+mode+" service")
+	}
+	fs.StringVar(&args.configPath, "config", "", "Service configuration")
+	fs.StringVar(&args.configPath, "f", "", "Service configuration")
+	fs.IntVar(&args.port, "port", 0, "HTTP listener port")
+	fs.IntVar(&args.port, "p", 0, "HTTP listener port")
+	fs.StringVar(&args.name, "name", "", "Heartbeat identity")
+	fs.StringVar(&args.adminHost, "admin-host", "", "Heartbeat destination (host:port)")
+	fs.IntVar(&args.adminPort, "admin-port", 0, "Heartbeat port when --admin-host is a hostname")
+	fs.BoolVar(&args.debug, "debug", false, "Enable debug logging")
+	fs.BoolVar(&args.initSuperuser, "init-superuser", false, "Initialize administrator account in admin mode")
+	fs.BoolVar(&args.version, "version", false, "Print version")
+	fs.BoolVar(&args.version, "v", false, "Print version")
+	if err := fs.Parse(argv); err != nil {
+		return args, err
+	}
+	if fs.NArg() != 0 {
+		return args, fmt.Errorf("unexpected positional arguments")
+	}
+	for _, mode := range modes {
+		if *flags[mode] {
+			if args.mode != "" {
+				return args, errors.New("choose exactly one service")
+			}
+			args.mode = mode
+		}
+	}
+	if args.version {
+		return args, nil
+	}
+	if args.mode == "" {
+		fs.Usage()
+		if len(argv) == 0 {
+			return args, flag.ErrHelp
+		}
+		return args, errors.New("missing service mode")
+	}
+	if args.initSuperuser && args.mode != "admin" {
+		return args, errors.New("--init-superuser requires --admin")
+	}
+	supplied := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { supplied[f.Name] = true })
+	if supplied["port"] || supplied["p"] {
+		if args.mode != "api" && args.mode != "admin" || args.port < 1 || args.port > 65535 {
+			return args, errors.New("invalid HTTP listener port or mode")
+		}
+	}
+	if supplied["admin-host"] || supplied["admin-port"] {
+		if args.mode == "admin" {
+			return args, errors.New("unexpected heartbeat destination in admin mode")
+		}
+		if strings.Contains(args.adminHost, ":") {
+			host, p, err := net.SplitHostPort(args.adminHost)
+			if err != nil || host == "" || supplied["admin-port"] {
+				return args, errors.New("invalid or ambiguous --admin-host")
+			}
+			args.adminHost = host
+			args.adminPort, err = strconv.Atoi(p)
+			if err != nil {
+				return args, err
+			}
+		} else if supplied["admin-host"] && (args.adminHost == "" || !supplied["admin-port"]) {
+			return args, errors.New("expected --admin-host host:port")
+		}
+		if args.adminPort < 1 || args.adminPort > 65535 {
+			return args, errors.New("invalid admin port")
+		}
+	}
+	if args.name == "" && args.mode == "ingestor" {
+		args.name = "default_ingestion"
+	}
+	if args.name == "" && args.mode == "syncer" {
+		args.name = "default_syncer"
+	}
+	return args, nil
 }
 
 func main() {
-	// Parse command line flags
-	var portFlag int
-	flag.IntVar(&portFlag, "port", 0, "Server port (overrides config file)")
-	flag.IntVar(&portFlag, "p", 0, "Server port (shorthand, overrides config file)")
-	var debugFlag bool
-	flag.BoolVar(&debugFlag, "debug", false, "Enable debug-level logging")
-	var versionFlag bool
-	flag.BoolVar(&versionFlag, "version", false, "Print version information and exit")
-	flag.BoolVar(&versionFlag, "v", false, "Print version information and exit")
-
-	configPath := flag.String("config", "", "Path to configuration file")
-
-	// Custom help message
-	flag.Usage = printHelp
-
-	flag.Parse()
-	if versionFlag {
+	args, err := parseArgs(os.Args[1:], os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if args.version {
 		fmt.Printf("MultiRAG version: %s\n", utility.GetMultiRAGVersion())
 		return
 	}
-
-	// Initialize logger with default level
-	if err := common.Init("info", common.FileOutput{}); err != nil {
-		panic(fmt.Sprintf("Failed to initialize logger: %v", err))
+	if err = run(args); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
+}
 
+func run(args serverArgs) error {
+	if err := common.Init("info", common.FileOutput{}); err != nil {
+		return err
+	}
 	defer common.Sync()
 	server.SetLogger(common.Logger)
+	if err := server.Init(args.configPath); err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	cfg := server.GetConfig()
+	if args.adminHost != "" {
+		cfg.Admin.Host = args.adminHost
+	}
+	if args.adminPort > 0 {
+		cfg.Admin.Port = args.adminPort
+	}
+	if args.port > 0 {
+		if args.mode == "admin" {
+			cfg.Admin.Port = args.port
+		} else {
+			cfg.Server.Port = args.port
+		}
+	}
+	if args.debug {
+		cfg.Log.Level = "debug"
+	}
+	if cfg.Log.Level == "" {
+		cfg.Log.Level = "info"
+	}
+	logPath := cfg.Log.Path
+	if logPath == "" {
+		logPath = args.mode + "_server.log"
+	}
+	if err := common.Init(cfg.Log.Level, common.FileOutput{Path: logPath, MaxSize: cfg.Log.MaxSize, MaxBackups: cfg.Log.MaxBackups, MaxAge: cfg.Log.MaxAge, Compress: common.ResolveCompress(cfg.Log.Compress)}); err != nil {
+		return fmt.Errorf("configure logging: %w", err)
+	}
+	server.SetLogger(common.Logger)
+	switch args.mode {
+	case "api":
+		if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
+			return errors.New("invalid configured API port")
+		}
+		runAPI(cfg, args.name)
+	case "admin":
+		if cfg.Admin.Port < 1 || cfg.Admin.Port > 65535 {
+			return errors.New("invalid configured admin port")
+		}
+		runAdmin(cfg, args.initSuperuser)
+	case "ingestor":
+		return runIngestor(cfg, args.name)
+	case "syncer":
+		return runSyncer(cfg, args.name)
+	default:
+		return errors.New("unsupported service")
+	}
+	return nil
+}
 
-	// Initialize configuration
-	if err := server.Init(*configPath); err != nil {
-		common.Fatal("Failed to initialize config", zap.Error(err))
+func runSyncer(cfg *server.Config, name string) error {
+	if err := dao.ConnectDB(); err != nil {
+		return err
 	}
+	db, err := dao.DB.DB()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
+	defer stop()
+	worker := syncer.NewSyncer(cfg.FileSyncer.MaxConcurrentSyncs, time.Duration(cfg.FileSyncer.SyncInterval)*time.Second)
+	reporter := startHeartbeat(common.ServerTypeFileSyncer, "syncer-"+name)
+	if reporter != nil {
+		defer reporter.Stop()
+	}
+	common.Info("Syncer observes pending work. Python handles connector execution.")
+	return worker.Run(ctx, dao.DB)
+}
 
-	// Override port with command line argument if provided
-	config := server.GetConfig()
-	if portFlag > 0 {
-		config.Server.Port = portFlag
-		common.Info("Port overridden by command line argument", zap.Int("port", portFlag))
-	}
-
-	if config.Server.Port == 0 {
-		common.Fatal("Server port is not configured. Please specify via --port flag or config file.")
-	}
-
-	if debugFlag {
-		config.Log.Level = "debug"
-	}
-
-	if config.Log.Level == "" {
-		config.Log.Level = "info"
-	}
-	fileOut := common.FileOutput{
-		Path:       "server_main.log",
-		MaxSize:    config.Log.MaxSize,
-		MaxBackups: config.Log.MaxBackups,
-		MaxAge:     config.Log.MaxAge,
-		Compress:   common.ResolveCompress(config.Log.Compress),
-	}
-	if config.Log.Path != "" {
-		fileOut.Path = config.Log.Path
-	}
-	if err := common.Init(config.Log.Level, fileOut); err != nil {
-		common.Fatal("Failed to configure logging", zap.Error(err))
-	}
-
+func runAPI(config *server.Config, name string) {
 	common.Info("Server mode", zap.String("mode", config.Server.Mode))
 
 	server.PrintAll()
@@ -131,7 +243,7 @@ func main() {
 		common.Fatal("Failed to initialize database", zap.Error(err))
 	}
 
-	if err := dao.GetModelProviderManager().LoadAllModels(filepath.Join(utility.GetProjectBaseDirectory(), "configs", "all_models.json")); err != nil {
+	if err := loadModelCatalog(); err != nil {
 		common.Fatal("Failed to load global model catalog", zap.Error(err))
 	}
 
@@ -173,12 +285,12 @@ func main() {
 		common.Fatal("Failed to initialize query builder", zap.Error(err))
 	}
 
-	startServer(config)
+	startServer(config, name)
 
 	common.Info("Server exited")
 }
 
-func startServer(config *server.Config) {
+func startServer(config *server.Config, name string) {
 
 	// Gin debug redirects print raw URLs. The application level is controlled by zap.
 	gin.SetMode(gin.ReleaseMode)
@@ -310,10 +422,13 @@ func startServer(config *server.Config) {
 	}
 
 	// Initialize and start heartbeat reporter to admin server
+	if name == "" {
+		name = fmt.Sprintf("multirag-server-%d", config.Server.Port)
+	}
 	heartbeatService := service.NewHeartbeatSender(
 		common.Logger,
 		common.ServerTypeAPI,
-		fmt.Sprintf("multirag-server-%d", config.Server.Port),
+		name,
 		localIP,
 		config.Server.Port,
 	)
@@ -388,4 +503,178 @@ func configureTTSSynthesizer(provider *service.ModelProviderService, tenants *se
 		}
 		return "", audio.ErrTTSEngineNotConfigured
 	}))
+}
+
+func runAdmin(cfg *server.Config, initSuperuser bool) {
+	common.Info("Server mode", zap.String("mode", cfg.Server.Mode))
+
+	// Gin debug redirects print raw URLs. The application level is controlled by zap.
+	gin.SetMode(gin.ReleaseMode)
+
+	// Initialize database
+	if err := dao.InitDB(); err != nil {
+		common.Error("Failed to initialize database", err)
+		common.Sync()
+		os.Exit(1)
+	}
+
+	if err := loadModelCatalog(); err != nil {
+		common.Fatal("Failed to load global model catalog", zap.Error(err))
+	}
+
+	// Initialize doc engine
+	if err := engine.Init(&cfg.DocEngine); err != nil {
+		common.Fatal("Failed to initialize doc engine", zap.Error(err))
+	}
+	defer engine.Close()
+
+	// Initialize Redis cache
+	if err := redisengine.Init(&cfg.Redis); err != nil {
+		common.Fatal("Failed to initialize Redis", zap.Error(err))
+	}
+	defer redisengine.Close()
+
+	// The admin server can still serve reads when the ingestion queue is unavailable.
+	if err := engine.InitMessageQueueEngine(cfg.TaskExecutor.MessageQueueType); err != nil {
+		common.Warn("Ingestion message queue unavailable", zap.Error(err))
+	} else {
+		defer engine.GetMessageQueueEngine().Close()
+	}
+
+	// Initialize server variables (runtime variables that can change during operation)
+	// This must be done after Cache is initialized
+	if err := server.InitVariables(redisengine.Get()); err != nil {
+		common.Warn("Failed to initialize server variables from Redis, using defaults", zap.String("error", err.Error()))
+	}
+
+	adminService := admin.NewService()
+	adminHandler := admin.NewHandler(adminService)
+
+	if initSuperuser {
+		if err := adminService.InitDefaultAdmin(); err != nil {
+			common.Fatal("Failed to initialize default admin user", zap.Error(err))
+		}
+	}
+
+	// Initialize router
+	r := admin.NewRouter(adminHandler)
+
+	// Create Gin engine
+	ginEngine := gin.New()
+
+	ginEngine.Use(common.GinLogger(), gin.RecoveryWithWriter(nil))
+
+	// Setup routes
+	r.Setup(ginEngine)
+
+	// Create HTTP server
+	addr := fmt.Sprintf(":%d", cfg.Admin.Port)
+	srv := &http.Server{
+		Addr:    addr,
+		Handler: ginEngine,
+	}
+
+	// Print version
+	common.Info("MultiRAG version", zap.String("version", utility.GetMultiRAGVersion()))
+
+	// Report loaded sections without printing their values.
+	server.PrintAll()
+
+	// Print MultiRAG Admin logo
+	common.Info("" +
+		"\n     __  ___      ____  _ ____  ___   ______   ___       __          _     \n" +
+		"    /  |/  /_  __/ / /_(_) __ \\/   | / ____/  /   | ____/ /___ ___  (_)___ \n" +
+		"   / /|_/ / / / / / __/ / /_/ / /| |/ / __   / /| |/ __  / __ `__ \\/ / __ \\\n" +
+		"  / /  / / /_/ / / /_/ / _, _/ ___ / /_/ /  / ___ / /_/ / / / / / / / / / /\n" +
+		" /_/  /_/\\__,_/_/\\__/_/_/ |_/_/  |_\\____/  /_/  |_\\__,_/_/ /_/ /_/_/_/ /_/ \n")
+
+	// Start server in a goroutine
+	go func() {
+		common.Info(fmt.Sprintf("Admin Go Version: %s", utility.GetMultiRAGVersion()))
+		common.Info(fmt.Sprintf("Starting MultiRAG admin server on port: %d", cfg.Admin.Port))
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			common.Fatal("Failed to start server", zap.Error(err))
+		}
+	}()
+
+	// Wait for interrupt signal to gracefully shutdown
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
+	sig := <-quit
+
+	common.Info("Received signal", zap.String("signal", sig.String()))
+	common.Info("Shutting down server...")
+
+	// Create context with timeout for graceful shutdown
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Shutdown server
+	if err := srv.Shutdown(ctx); err != nil {
+		common.Fatal("Server forced to shutdown", zap.Error(err))
+	}
+
+	common.Info("Server exited")
+}
+
+func loadModelCatalog() error {
+	path, err := utility.FindConfFileInProject("all_models.json")
+	if err != nil {
+		return err
+	}
+	return dao.GetModelProviderManager().LoadAllModels(path)
+}
+
+func runIngestor(cfg *server.Config, name string) error {
+	if err := engine.InitMessageQueueEngine(cfg.TaskExecutor.MessageQueueType); err != nil {
+		return fmt.Errorf("initialize message queue: %w", err)
+	}
+	queue := engine.GetMessageQueueEngine()
+	if err := dao.InitDB(); err != nil {
+		return errors.Join(err, queue.Close())
+	}
+	db, err := dao.DB.DB()
+	if err != nil {
+		return errors.Join(err, queue.Close())
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
+	defer stop()
+	ingestor := ingestion.NewIngestor(name, 2)
+
+	reporter := startHeartbeat(common.ServerTypeWorker, "ingestor-"+name)
+	if reporter != nil {
+		defer reporter.Stop()
+	}
+	workerErrors := make(chan error, 1)
+	go func() { workerErrors <- ingestor.Start() }()
+	select {
+	case err = <-workerErrors:
+	case <-ctx.Done():
+		ingestor.Stop()
+		err = <-workerErrors
+	}
+	return errors.Join(err, queue.Close(), db.Close())
+}
+
+func startHeartbeat(kind common.ServerType, name string) *utility.ScheduledTask {
+	localIP, err := utility.GetLocalIP()
+	if err != nil {
+		common.Warn("Unable to resolve heartbeat IPv4 address; using loopback", zap.Error(err))
+		localIP = "127.0.0.1"
+	}
+	sender := service.NewHeartbeatSender(common.Logger, kind, name, localIP, -1)
+	if err := sender.InitHTTPClient(); err != nil {
+		common.Warn("Failed to initialize heartbeat service", zap.Error(err))
+	} else {
+		reporter := utility.NewScheduledTask("Heartbeat reporter", 3*time.Second, func() {
+			if err := sender.SendHeartbeat(); err != nil {
+				common.Warn("Failed to report worker heartbeat", zap.Error(err))
+			}
+		})
+		reporter.Start()
+		return reporter
+	}
+
+	return nil
 }

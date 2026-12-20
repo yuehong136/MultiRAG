@@ -24,7 +24,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+
 	"strings"
 
 	infinity "github.com/infiniflow/infinity-go-sdk"
@@ -57,7 +57,10 @@ func (e *infinityEngine) CreateMetadataStore(ctx context.Context, tenantID strin
 	}
 
 	// Use configured doc_meta mapping file
-	fpMapping := filepath.Join(utility.GetProjectBaseDirectory(), "configs", e.docMetaMappingFileName)
+	fpMapping, err := utility.FindConfFileInProject(e.docMetaMappingFileName)
+	if err != nil {
+		return err
+	}
 
 	schemaData, err := os.ReadFile(fpMapping)
 	if err != nil {

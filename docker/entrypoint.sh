@@ -152,9 +152,9 @@ wait_for_server() {
 start_server() {
   if [[ "${API_PROXY_SCHEME}" == "go" ]]; then
     while true; do
-      echo "[entrypoint] 尝试启动 Go server_main..."
-      bin/server_main
-      echo "[entrypoint] Go server_main 已退出，准备重启"
+      echo "[entrypoint] 尝试启动 Go API..."
+      bin/multirag_main --api
+      echo "[entrypoint] Go API 已退出，准备重启"
       sleep 1
     done
   elif [[ "${API_PROXY_SCHEME}" == "hybrid" ]]; then
@@ -166,11 +166,11 @@ start_server() {
     done &
 
     while true; do
-      echo "[entrypoint] 等待 Python server 就绪后启动 Go server_main..."
+      echo "[entrypoint] 等待 Python server 就绪后启动 Go API..."
       wait_for_server "http://127.0.0.1:8123/api/v1/system/healthz" "multirag_server"
-      echo "[entrypoint] 启动 Go server_main (hybrid 模式)..."
-      bin/server_main
-      echo "[entrypoint] Go server_main 已退出，准备重启"
+      echo "[entrypoint] 启动 Go API (hybrid 模式)..."
+      bin/multirag_main --api
+      echo "[entrypoint] Go API 已退出，准备重启"
       sleep 1
     done &
 
@@ -198,7 +198,7 @@ start_admin_server() {
       echo "[entrypoint] 等待 Python Admin Server 就绪后启动 Go Admin Server..."
       wait_for_server "http://127.0.0.1:8130/api/v1/admin/ping" "admin_server"
       echo "[entrypoint] 启动 Go Admin Server..."
-      bin/admin_server
+      bin/multirag_main --admin
       echo "[entrypoint] Go Admin Server 已退出，准备重启"
       sleep 1
     done &
@@ -359,12 +359,12 @@ if [[ "${MULTIRAG_RENDER_CONFIG_ONLY:-0}" == "1" ]]; then
 fi
 
 if [[ "${API_PROXY_SCHEME}" == "go" || "${API_PROXY_SCHEME}" == "hybrid" ]]; then
-  if [[ "${ENABLE_SERVER}" -eq 1 && ! -x bin/server_main ]]; then
-    echo "[entrypoint] Go API binary missing: bin/server_main" >&2
+  if [[ "${ENABLE_SERVER}" -eq 1 && ! -x bin/multirag_main ]]; then
+    echo "[entrypoint] Go API binary missing: bin/multirag_main" >&2
     exit 1
   fi
-  if [[ "${ENABLE_ADMINSERVER}" -eq 1 && ! -x bin/admin_server ]]; then
-    echo "[entrypoint] Go admin binary missing: bin/admin_server" >&2
+  if [[ "${ENABLE_ADMINSERVER}" -eq 1 && ! -x bin/multirag_main ]]; then
+    echo "[entrypoint] Go admin binary missing: bin/multirag_main" >&2
     exit 1
   fi
 fi

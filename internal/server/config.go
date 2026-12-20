@@ -51,6 +51,7 @@ type Config struct {
 	Database         DatabaseConfig         `mapstructure:"database"`
 	Redis            RedisConfig            `mapstructure:"redis"`
 	Nats             NatsConfig             `mapstructure:"nats"`
+	FileSyncer       FileSyncerConfig       `mapstructure:"file_syncer"`
 	TaskExecutor     TaskExecutorConfig     `mapstructure:"task_executor"`
 	Log              LogConfig              `mapstructure:"log"`
 	DocEngine        DocEngineConfig        `mapstructure:"doc_engine"`
@@ -252,6 +253,11 @@ type RedisConfig struct {
 type NatsConfig struct {
 	Host string `mapstructure:"host"`
 	Port int    `mapstructure:"port"`
+}
+
+type FileSyncerConfig struct {
+	MaxConcurrentSyncs int `mapstructure:"max_concurrent_syncs"`
+	SyncInterval       int `mapstructure:"sync_interval"`
 }
 
 type TaskExecutorConfig struct {
@@ -562,19 +568,7 @@ func FromEnvironments() error {
 		if err != nil {
 			return fmt.Errorf("Error parsing host address %s: %v\n", globalConfig.StorageEngine.Minio.Host, err)
 		}
-		globalConfig.StorageEngine.Minio.Host = fmt.Sprintf("%s:%s", minioIP, port)
-	}
-
-	minioPort := strings.ToLower(os.Getenv("MINIO_PORT"))
-	if minioPort != "" {
-		if globalConfig.StorageEngine.Minio == nil {
-			return fmt.Errorf("Minio config not found")
-		}
-		ip, _, err := net.SplitHostPort(globalConfig.StorageEngine.Minio.Host)
-		if err != nil {
-			return fmt.Errorf("Error parsing host address %s: %v\n", globalConfig.StorageEngine.Minio.Host, err)
-		}
-		globalConfig.StorageEngine.Minio.Host = fmt.Sprintf("%s:%s", ip, minioPort)
+		globalConfig.StorageEngine.Minio.Host = net.JoinHostPort(minioIP, port)
 	}
 
 	minioRegion := strings.ToLower(os.Getenv("MINIO_REGION"))
@@ -596,6 +590,8 @@ func FromEnvironments() error {
 func FromConfigFile(configPath string) error {
 	v := viper.New()
 	v.SetDefault("authentication.enable_register", true)
+	v.SetDefault("file_syncer.max_concurrent_syncs", 4)
+	v.SetDefault("file_syncer.sync_interval", 3)
 
 	// Set configuration file path
 	if configPath != "" {

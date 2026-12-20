@@ -19,7 +19,7 @@ var GlobalServerStore = &ServerStore{
 
 // UpdateServerInfo updates or adds a server status
 func (s *ServerStore) UpdateServerInfo(serverName string, status *common.BaseMessage) {
-	if status.ServerType != common.ServerTypeAPI && status.ServerType != common.ServerTypeWorker {
+	if status.ServerType != common.ServerTypeAPI && status.ServerType != common.ServerTypeWorker && status.ServerType != common.ServerTypeFileSyncer {
 		return
 	}
 	s.mu.Lock()

@@ -175,6 +175,10 @@ redis:
   password: ''
   host: '127.0.0.1:6379'
 
+file_syncer:
+  max_concurrent_syncs: 4
+  sync_interval: 3
+
 task_executor:
   message_queue_type: 'redis'
   # Prometheus /metrics 端点（core/svr/executor_metrics.py）：

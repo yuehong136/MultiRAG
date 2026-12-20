@@ -152,15 +152,9 @@ func TestResolvePsqlHostPort_EmptyHostInURIFallsBackToDefault(t *testing.T) {
 // loadFieldMapping — mirrors infinity_conn_base.py:793-807.
 // -----------------------------------------------------------------------------
 
-func TestLoadFieldMapping_MissingFileReturnsEmpty(t *testing.T) {
-	// Use a name that doesn't exist; the function should silently
-	// return empty maps (matching Python's `os.path.exists` guard).
-	a2a, r2a, err := loadFieldMapping("nonexistent_mapping_xyz.json")
-	if err != nil {
-		t.Fatalf("missing file should be a no-op, got error: %v", err)
-	}
-	if len(a2a) != 0 || len(r2a) != 0 {
-		t.Errorf("missing file should yield empty maps; got a2a=%v r2a=%v", a2a, r2a)
+func TestLoadFieldMapping_MissingFileFails(t *testing.T) {
+	if _, _, err := loadFieldMapping("nonexistent_mapping_xyz.json"); err == nil {
+		t.Fatal("missing field mapping accepted")
 	}
 }
 
@@ -220,15 +214,8 @@ func TestLoadFieldMapping_ParsesAliases(t *testing.T) {
 }
 
 func TestLoadFieldMapping_EmptyNameDefaultsToInfinityMappingJSON(t *testing.T) {
-	t.Setenv("MULTIRAG_CONF_DIR", t.TempDir())
-	// Empty name → defaults to "infinity_mapping.json" (line 145).
-	// We just verify the function doesn't panic and the file-not-found
-	// path is taken silently.
 	a2a, r2a, err := loadFieldMapping("")
-	if err != nil {
-		t.Fatalf("empty name: %v", err)
-	}
-	if len(a2a) != 0 || len(r2a) != 0 {
-		t.Errorf("empty name + no file should yield empty maps; got a2a=%v r2a=%v", a2a, r2a)
+	if err != nil || len(a2a) == 0 || len(r2a) == 0 {
+		t.Fatal("default mapping missing", err)
 	}
 }

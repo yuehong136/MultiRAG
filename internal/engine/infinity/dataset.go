@@ -21,7 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
+
 	"regexp"
 	"slices"
 	"strconv"
@@ -51,7 +51,10 @@ func (e *infinityEngine) CreateChunkStore(ctx context.Context, indexName, datase
 	tableName := buildChunkTableName(indexName, datasetID)
 
 	// Use configured schema
-	fpMapping := filepath.Join(utility.GetProjectBaseDirectory(), "configs", e.mappingFileName)
+	fpMapping, err := utility.FindConfFileInProject(e.mappingFileName)
+	if err != nil {
+		return err
+	}
 
 	schemaData, err := os.ReadFile(fpMapping)
 	if err != nil {

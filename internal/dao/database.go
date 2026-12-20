@@ -48,8 +48,8 @@ var DB *gorm.DB
 var modelProviderManagerMu sync.Mutex
 var modelProviderManager *modelModule.ProviderManager
 
-// InitDB initialize database connection
-func InitDB() error {
+// ConnectDB opens the configured pool without applying schema migrations.
+func ConnectDB() error {
 	cfg := server.GetConfig()
 	dbCfg := cfg.Database
 
@@ -105,6 +105,14 @@ func InitDB() error {
 	sqlDB.SetMaxOpenConns(100)
 	sqlDB.SetConnMaxLifetime(time.Hour)
 
+	return nil
+}
+
+// InitDB opens the database and initializes write-capable services.
+func InitDB() error {
+	if err := ConnectDB(); err != nil {
+		return err
+	}
 	// Auto migrate all models
 	models := []interface{}{
 		&entity.User{},
@@ -159,7 +167,7 @@ func InitDB() error {
 	}
 
 	for _, m := range models {
-		if err = autoMigrateSafely(DB, m); err != nil {
+		if err := autoMigrateSafely(DB, m); err != nil {
 			return fmt.Errorf("failed to migrate model %T: %w", m, err)
 		}
 	}
@@ -171,7 +179,7 @@ func InitDB() error {
 
 	common.Info("Database connected and migrated successfully")
 
-	_, err = loadModelProviderManager()
+	_, err := loadModelProviderManager()
 	if err != nil {
 		return fmt.Errorf("failed to load model providers: %w", err)
 	}

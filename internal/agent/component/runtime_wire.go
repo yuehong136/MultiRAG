@@ -20,7 +20,7 @@
 // The canvas builder (internal/agent/canvas) consumes the factory via
 // runtime.DefaultFactory() so it can resolve real component bodies at
 // BuildWorkflow time without importing the component package. The
-// server (cmd/server_main.go) imports internal/agent/component to trigger
+// server (cmd/multirag_main.go) imports internal/agent/component to trigger
 // this init and component registration. The standalone cmd/multirag-cli.go
 // client does not need to load the server's component registry.
 package component

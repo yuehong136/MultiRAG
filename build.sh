@@ -14,9 +14,7 @@ PROJECT_ROOT="$SCRIPT_DIR"
 # Build directories
 CPP_DIR="$PROJECT_ROOT/internal/cpp"
 BUILD_DIR="$CPP_DIR/cmake-build-release"
-MultiRAG_SERVER_BINARY="$PROJECT_ROOT/bin/server_main"
-ADMIN_SERVER_BINARY="$PROJECT_ROOT/bin/admin_server"
-INGESTOR_BINARY="$PROJECT_ROOT/bin/ingestor"
+MULTIRAG_SERVER_BINARY="$PROJECT_ROOT/bin/multirag_main"
 MULTIRAG_CLI_BINARY="$PROJECT_ROOT/bin/multirag-cli"
 STRIP_SYMBOLS=""
 
@@ -90,7 +88,7 @@ setup_pdf_static() {
     platform="$(go env GOOS)_$(go env GOARCH)"
     archive="$oxide/lib/$platform/libpdf_oxide.a"
     if [ ! -f "$archive" ] || [ ! -f "$prefix/lib/libpdfium.a" ]; then
-        echo "pdf_native requires $archive and $prefix/lib/libpdfium.a" >&2
+        echo "pdf_native requires $archive and $prefix/lib/libpdfium.a. See ./build.sh --help for native archives." >&2
         return 1
     fi
     flags="$prefix/lib/libpdfium.a $archive"
@@ -138,7 +136,7 @@ setup_cgo_env() {
         *) echo "office_oxide is not supported on this platform" >&2; return 1 ;;
     esac
     if [ -z "$prefix" ] || [ ! -f "$prefix/include/office_oxide_c/office_oxide.h" ] || [ ! -f "$prefix/lib/$library" ]; then
-        echo "Set OFFICE_OXIDE_PREFIX to a prepared office_oxide 0.1.2 installation for the office_oxide build tag." >&2
+        echo "Set OFFICE_OXIDE_PREFIX to a prepared office_oxide 0.1.2 installation for the office_oxide build tag. See ./build.sh --help for native archives." >&2
         return 1
     fi
     export CGO_CFLAGS="${CGO_CFLAGS:+$CGO_CFLAGS }-I$prefix/include/office_oxide_c"
@@ -215,24 +213,12 @@ build_go() {
         strip_flags=(-ldflags="-s -w")
     fi
     mkdir -p "$PROJECT_ROOT/bin"
-    echo "Building Go binaries: $MultiRAG_SERVER_BINARY, $ADMIN_SERVER_BINARY, $INGESTOR_BINARY, and $MULTIRAG_CLI_BINARY"
-    go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MultiRAG_SERVER_BINARY" ./cmd/server_main.go
-    go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$ADMIN_SERVER_BINARY" ./cmd/admin_server.go
-    go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$INGESTOR_BINARY" ./cmd/ingestor.go
+    echo "Building Go binaries: $MULTIRAG_SERVER_BINARY and $MULTIRAG_CLI_BINARY"
+    go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_SERVER_BINARY" ./cmd/multirag_main.go
     go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_CLI_BINARY" ./cmd/multirag-cli.go
 
-    if [ ! -f "$MultiRAG_SERVER_BINARY" ]; then
+    if [ ! -f "$MULTIRAG_SERVER_BINARY" ]; then
         echo -e "${RED}Error: Failed to build MultiRAG server binary${NC}"
-        exit 1
-    fi
-
-    if [ ! -f "$ADMIN_SERVER_BINARY" ]; then
-        echo -e "${RED}Error: Failed to build Admin server binary${NC}"
-        exit 1
-    fi
-
-    if [ ! -x "$INGESTOR_BINARY" ]; then
-        echo -e "${RED}Error: Failed to build ingestor binary${NC}"
         exit 1
     fi
 
@@ -241,9 +227,7 @@ build_go() {
         exit 1
     fi
 
-    echo -e "${GREEN}✓ Go server_main built successfully: $MultiRAG_SERVER_BINARY${NC}"
-    echo -e "${GREEN}✓ Go admin_server built successfully: $ADMIN_SERVER_BINARY${NC}"
-    echo -e "${GREEN}✓ Go ingestor built successfully: $INGESTOR_BINARY${NC}"
+    echo -e "${GREEN}✓ Go multirag_main built successfully: $MULTIRAG_SERVER_BINARY${NC}"
     echo -e "${GREEN}✓ Go multirag-cli built successfully: $MULTIRAG_CLI_BINARY${NC}"
 }
 
@@ -255,7 +239,7 @@ run_go_tests() {
     if [ "$#" -eq 0 ]; then
         # cmd contains four independent mains. Compile its test with the
         # server entry point, then discover every other package with Go.
-        go test -count=1 -tags "$MULTIRAG_GO_BUILD_TAGS" ./cmd/server_main.go ./cmd/server_shutdown_test.go
+        go test -count=1 -tags "$MULTIRAG_GO_BUILD_TAGS" ./cmd/multirag_main.go ./cmd/multirag_main_test.go ./cmd/server_shutdown_test.go
         set -- ./internal/... ./tools/... ./tests/...
     fi
     go test -count=1 -tags "$MULTIRAG_GO_BUILD_TAGS" "$@"
@@ -266,9 +250,7 @@ clean() {
     print_section "Cleaning build artifacts"
     
     rm -rf "$BUILD_DIR"
-    rm -f "$MultiRAG_SERVER_BINARY"
-    rm -f "$ADMIN_SERVER_BINARY"
-    rm -f "$INGESTOR_BINARY"
+    rm -f "$MULTIRAG_SERVER_BINARY"
     rm -f "$MULTIRAG_CLI_BINARY"
 
     echo -e "${GREEN}✓ Build artifacts cleaned${NC}"
@@ -277,15 +259,12 @@ clean() {
 # Run the server
 run() {
     local config_path="${1:-}"
-    local binary config_flag pid status=0
+    local mode pid status=0
     local -a pids=()
-    for binary in "$ADMIN_SERVER_BINARY" "$MultiRAG_SERVER_BINARY" "$INGESTOR_BINARY"; do
-        if [ ! -x "$binary" ]; then
-            echo -e "${RED}Error: $binary not found or executable. Build first with --all or --go${NC}"
-            return 1
-        fi
-    done
-
+    if [ ! -x "$MULTIRAG_SERVER_BINARY" ]; then
+        echo "Build $MULTIRAG_SERVER_BINARY first with --all or --go" >&2
+        return 1
+    fi
     cd "$PROJECT_ROOT"
     cleanup_servers() {
         if (( ${#pids[@]} > 0 )); then
@@ -296,16 +275,12 @@ run() {
     trap cleanup_servers EXIT
     trap 'cleanup_servers; trap - EXIT; exit 130' INT
     trap 'cleanup_servers; trap - EXIT; exit 143' TERM
-    for binary in "$ADMIN_SERVER_BINARY" "$INGESTOR_BINARY" "$MultiRAG_SERVER_BINARY"; do
-        print_section "Starting $(basename "$binary")"
+    for mode in admin ingestor api; do
+        print_section "Starting $mode"
         if [[ -n "$config_path" ]]; then
-            config_flag=--config
-            if [[ "$binary" == "$INGESTOR_BINARY" ]]; then
-                config_flag=-f
-            fi
-            "$binary" "$config_flag" "$config_path" &
+            "$MULTIRAG_SERVER_BINARY" "--$mode" --config "$config_path" &
         else
-            "$binary" &
+            "$MULTIRAG_SERVER_BINARY" "--$mode" &
         fi
         pids+=("$!")
     done
@@ -355,6 +330,7 @@ DEPENDENCIES:
     - go (see go.mod and the pinned CI toolchain)
     - g++ with C++17/23 support
     - libpcre2-dev
+    - prepare Linux amd64 archives: uv run --script ragflow_deps/download_deps.py --go-native-linux-amd64 DIR
     - optional static pdf_native: PDFIUM_STATIC_PREFIX and PDF_OXIDE_PREFIX
     - optional office_oxide 0.1.2: MULTIRAG_GO_BUILD_TAGS=office_oxide and OFFICE_OXIDE_PREFIX
 EOF
@@ -429,7 +405,6 @@ main() {
             build_cpp
             build_go
             echo -e "\n${GREEN}=== Build completed successfully! ===${NC}"
-            echo "Binaries: $MultiRAG_SERVER_BINARY, $ADMIN_SERVER_BINARY, $INGESTOR_BINARY, $MULTIRAG_CLI_BINARY"
             ;;
         *)
             echo -e "${RED}Unknown option: $1${NC}"
