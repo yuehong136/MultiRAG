@@ -511,3 +511,70 @@ func TestIngestionTerminalRollbackDoesNotAcknowledge(t *testing.T) {
 		t.Fatalf("unexpected rollback state %d %v %v", logs, handle, reloaded.Status)
 	}
 }
+
+func TestIngestorClaimsStoredDocumentAndPersistsOutcome(t *testing.T) {
+	db := setupIngestorTestDB(t)
+	prev, prevStore := dao.DB, storage.GetStorageFactory().GetStorage()
+	dao.DB = db
+	memory := storage.NewMemoryStorage()
+	storage.GetStorageFactory().SetStorage(memory)
+	t.Cleanup(func() { dao.DB = prev; storage.GetStorageFactory().SetStorage(prevStore) })
+	if err := db.AutoMigrate(&entity.Document{}, &entity.File2Document{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		"CREATE TABLE t_ai_knowledgebases(id text, tenant_id text, permission text, created_by text, status text)",
+		"INSERT INTO t_ai_knowledgebases VALUES('kb','tenant','team','owner','1')",
+		"CREATE TABLE t_ai_tenants(id text,status text)",
+		"INSERT INTO t_ai_tenants VALUES('tenant','1')",
+		"CREATE TABLE t_ai_user_tenants(tenant_id text,user_id text,status text,role text)",
+		"INSERT INTO t_ai_user_tenants VALUES('tenant','reader','1','normal')",
+	} {
+		if err := db.Exec(query).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	name, location, status := "report.txt", "saved", "1"
+	doc := &entity.Document{ID: "doc", KbID: "kb", Name: &name, Location: &location, Status: &status, ParserConfig: entity.JSONMap{}}
+	if err := db.Create(doc).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := memory.Put("kb", location, []byte("authorized text")); err != nil {
+		t.Fatal(err)
+	}
+	ing := NewIngestor("stored-doc", 1)
+	defer ing.cancel()
+	const dsl = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"]}},"path":["file","parse"]}`
+	for _, tc := range []struct{ id, user, status string }{
+		{"allowed", "reader", common.IngestionTaskCompleted},
+		{"denied", "other", common.IngestionTaskFailed},
+		{"malformed", "reader", common.IngestionTaskFailed},
+	} {
+		if tc.id == "malformed" {
+			if err := memory.Put("kb", location, []byte{0xff, 0xfd}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		task := &entity.IngestionTask{ID: tc.id, UserID: tc.user, DatasetID: "kb", DocumentID: "doc", Schema: entity.JSONMap{"dsl": dsl}, Status: common.IngestionTaskCreated}
+		if err := db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := ing.ingestionTaskDAO.SetRunningByIngestor(t.Context(), tc.id)
+		if err != nil || claimed.Status != common.IngestionTaskRunning {
+			t.Fatal(err, claimed)
+		}
+		handle := &stubTaskHandle{taskID: task.ID}
+		ing.executeTask(&TaskContext{Ctx: t.Context(), Task: claimed, TaskHandle: handle})
+		var row entity.IngestionTask
+		if err := db.First(&row, "id=?", tc.id).Error; err != nil {
+			t.Fatal(err)
+		}
+		var logs []entity.IngestionTaskLog
+		if err := db.Find(&logs, "task_id=?", tc.id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if handle.acked != 1 || handle.nacked != 0 || row.Status != tc.status || (len(logs) == 1) != (tc.status == common.IngestionTaskFailed) {
+			t.Fatalf("%s: state=%s ack=%d nack=%d logs=%v", tc.id, row.Status, handle.acked, handle.nacked, logs)
+		}
+	}
+}
