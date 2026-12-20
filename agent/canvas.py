@@ -294,7 +294,7 @@ class Graph:
         exp = exp.strip("{").strip("}").strip(" ").strip("{").strip("}")
         if exp.find("@") < 0:
             return self.globals[exp]
-        cpn_id, var_nm = exp.split("@")
+        cpn_id, var_nm = exp.split("@", 1)
         cpn = self.get_component(cpn_id)
         if not cpn:
             raise Exception(f"Can't find variable: '{cpn_id}@{var_nm}'")
@@ -310,12 +310,12 @@ class Graph:
     def get_variable_param_value(self, obj: Any, path: str) -> Any:
         return get_variable_param_value(obj, path)
 
-    def set_variable_value(self, exp: str, value):
+    def set_variable_value(self, exp: str, value: Any) -> None:
         exp = exp.strip("{").strip("}").strip(" ").strip("{").strip("}")
         if exp.find("@") < 0:
             self.globals[exp] = value
             return
-        cpn_id, var_nm = exp.split("@")
+        cpn_id, var_nm = exp.split("@", 1)
         cpn = self.get_component(cpn_id)
         if not cpn:
             raise Exception(f"Can't find variable: '{cpn_id}@{var_nm}'")
@@ -907,7 +907,7 @@ class Canvas(Graph):
         exp = exp.strip("{").strip("}")
         if exp.find("@") < 0:
             return exp in self.globals
-        arr = exp.split("@")
+        arr = exp.split("@", 1)
         if len(arr) != 2:
             return False
         if self.get_component(arr[0]) is None:
