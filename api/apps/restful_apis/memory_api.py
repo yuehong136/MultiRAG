@@ -23,7 +23,7 @@ from api.db.db_models import get_async_db
 from api.db.model_contract import ModelID
 from api.identity.principal import AuthenticationSource
 from api.utils.api_utils import Principal, async_current_user, get_error_argument_result, get_json_result
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
+from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_page_size, validate_rest_api_pagination
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common.constants import RetCode
 from common.exceptions import ArgumentException, NotFoundException
@@ -324,6 +324,10 @@ async def search_message(
     db: AsyncSession = Depends(get_async_db),
     user: Principal = Depends(async_current_user),
 ) -> JSONResponse:
+    try:
+        top_n = validate_rest_api_page_size(top_n)
+    except ValueError as exc:
+        return get_error_argument_result(str(exc))
     if len(memory_id) == 1 and "," in memory_id[0]:
         memory_id = memory_id[0].split(",")
     if include_sources:
@@ -331,7 +335,7 @@ async def search_message(
             len(memory_api_service._split_filter_values(memory_id)) > 100
             or not query.strip()
             or len(query) > 8192
-            or not 1 <= top_n <= 100
+            or top_n < 1
             or not 0 <= similarity_threshold <= 1
             or not 0 <= keywords_similarity_weight <= 1
         ):
@@ -376,6 +380,10 @@ async def get_messages(
     status: bool | None = Query(default=None, description="Optional active-state filter"),
     user: Principal = Depends(async_current_user),
 ) -> JSONResponse:
+    try:
+        limit = validate_rest_api_page_size(limit)
+    except ValueError as exc:
+        return get_error_argument_result(str(exc))
     if len(memory_id) == 1 and "," in memory_id[0]:
         memory_id = memory_id[0].split(",")
     if not memory_id:

@@ -306,3 +306,22 @@ def test_empty_memory_filter_never_broadens_to_all(db: Session, monkeypatch: pyt
     monkeypatch.setattr(memory_api_service.MessageService, "get_recent_messages", forbidden)
     assert memory_api_service.get_messages(db, ids, user_id="user-unit") == []
     assert memory_api_service.search_message(db, {"memory_id": ids}, {"query": "q"}, user_id="user-unit") == []
+
+
+@pytest.mark.parametrize(("path", "field"), [("/api/v1/messages", "limit"), ("/api/v1/messages/search", "top_n")])
+def test_memory_message_page_bound(client: TestClient, monkeypatch: pytest.MonkeyPatch, path: str, field: str) -> None:
+    calls = []
+
+    async def read(*args: Any, **kwargs: Any) -> list[Any]:
+        calls.append(args[1]["top_n"] if field == "top_n" else args[3])
+        return []
+
+    monkeypatch.setattr(memory_api_service, "get_messages_async", read)
+    monkeypatch.setattr(memory_api_service, "search_message_async", read)
+    for size in (101, 1000, -1):
+        result = client.get(path, params={"memory_id": "m", "query": "q", field: size}).json()
+        assert result["code"] == RetCode.ARGUMENT_ERROR
+        assert "100" in result["message"]
+    assert calls == []
+    assert client.get(path, params={"memory_id": "m", "query": "q", field: 100}).json()["retcode"] == RetCode.SUCCESS
+    assert calls == [100]
