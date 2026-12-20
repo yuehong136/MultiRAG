@@ -17,6 +17,8 @@
 package pipeline
 
 import (
+	"multirag/internal/common"
+
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -575,9 +577,9 @@ func TestPipelineRun_TemplateBook_RealComponents(t *testing.T) {
 
 func TestPipelineRun_TemplateResume_RealComponents(t *testing.T) {
 	requireTokenizerPool(t)
-	apiKey := os.Getenv("OPENAI_API_KEY")
-	baseURL := os.Getenv("OPENAI_BASE_URL")
-	model := os.Getenv("OPENAI_MODEL")
+	apiKey := common.GetEnv(common.EnvOpenAIAPIKey)
+	baseURL := common.GetEnv(common.EnvOpenAIBaseURL)
+	model := common.GetEnv(common.EnvOpenAIModel)
 	if apiKey == "" || baseURL == "" || model == "" {
 		t.Skip("missing required env (OPENAI_API_KEY/OPENAI_BASE_URL/OPENAI_MODEL); skipping real resume extractor integration test")
 	}
@@ -908,7 +910,7 @@ func requireTokenizerPool(t *testing.T) {
 		return
 	}
 	cfg := &tokenizer.PoolConfig{
-		DictPath:       os.Getenv("RAG_DICT_PATH"),
+		DictPath:       common.GetEnv(common.EnvRAGDictPath),
 		MinSize:        1,
 		MaxSize:        2,
 		IdleTimeout:    30 * time.Second,

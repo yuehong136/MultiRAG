@@ -1,9 +1,10 @@
 package parser
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	models "multirag/internal/entity/models"
@@ -15,21 +16,21 @@ func parsePDFWithPaddleOCR(ctx context.Context, filename string, data []byte, pa
 	}
 	baseURL := strings.TrimSpace(parser.PaddleOCRBaseURL)
 	if baseURL == "" {
-		baseURL = strings.TrimSpace(os.Getenv("PADDLEOCR_BASE_URL"))
+		baseURL = strings.TrimSpace(common.GetEnv(common.EnvPaddleOCRBaseURL))
 	}
 	if baseURL == "" {
-		baseURL = strings.TrimSpace(os.Getenv("PADDLEOCR_API_URL"))
+		baseURL = strings.TrimSpace(common.GetEnv(common.EnvPaddleOCRAPIURL))
 	}
 	if baseURL == "" {
 		return ParseResult{Err: fmt.Errorf("parser: PaddleOCR requires paddleocr_base_url or PADDLEOCR_BASE_URL")}
 	}
 	apiKey := parser.PaddleOCRAPIKey
 	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(parser.PaddleOCRBaseURL) == "" {
-		apiKey = strings.TrimSpace(os.Getenv("PADDLEOCR_ACCESS_TOKEN"))
+		apiKey = strings.TrimSpace(common.GetEnv(common.EnvPaddleOCRAccessToken))
 	}
 	algorithm := strings.TrimSpace(parser.PaddleOCRAlgorithm)
 	if algorithm == "" {
-		algorithm = strings.TrimSpace(os.Getenv("PADDLEOCR_ALGORITHM"))
+		algorithm = strings.TrimSpace(common.GetEnv(common.EnvPaddleOCRAlgorithm))
 	}
 	if algorithm == "" {
 		algorithm = "PaddleOCR-VL"

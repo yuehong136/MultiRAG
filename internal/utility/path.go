@@ -17,6 +17,8 @@ limitations under the License.
 package utility
 
 import (
+	"multirag/internal/common"
+
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,13 +28,13 @@ import (
 // GetProjectRoot returns the project root directory
 func GetProjectRoot() string {
 	// Try environment variable first
-	if confDir := os.Getenv("MULTIRAG_CONF_DIR"); confDir != "" {
+	if confDir := common.GetEnv(common.EnvMultiRAGConfDir); confDir != "" {
 		return confDir
 	}
-	if d := os.Getenv("RAG_PROJECT_BASE"); d != "" {
+	if d := common.GetEnv(common.EnvRAGProjectBaseURL); d != "" {
 		return d
 	}
-	if d := os.Getenv("RAG_DEPLOY_BASE"); d != "" {
+	if d := common.GetEnv(common.EnvRAGDeployBaseURL); d != "" {
 		return d
 	}
 
@@ -66,11 +68,11 @@ func FindConfFileInProject(name string) (string, error) {
 		return "", fmt.Errorf("invalid configuration filename %q", name)
 	}
 	candidates := []string{}
-	if dir := os.Getenv("MULTIRAG_CONF_DIR"); dir != "" {
+	if dir := common.GetEnv(common.EnvMultiRAGConfDir); dir != "" {
 		candidates = append(candidates, dir, filepath.Join(dir, "configs"))
 	}
 	for _, key := range []string{"RAG_PROJECT_BASE", "RAG_DEPLOY_BASE"} {
-		if root := os.Getenv(key); root != "" {
+		if root := common.GetEnv(key); root != "" {
 			candidates = append(candidates, filepath.Join(root, "configs"))
 		}
 	}

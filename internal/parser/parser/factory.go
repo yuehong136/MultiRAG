@@ -35,7 +35,7 @@ func GetParserByID(parserID string) (ParseResultProducer, error) {
 type documentParser struct{ parserID string }
 
 func (p documentParser) ParseWithResult(name string, data []byte) ParseResult {
-	reader, err := GetParser(utility.GetFileType(name), map[string]string{"lib_type": Builtin})
+	reader, err := GetParser(utility.GetFileType(name))
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("%s: %w", p.parserID, err)}
 	}

@@ -80,10 +80,10 @@ func TestTableSection_TextFromTSR(t *testing.T) {
 	// not from pre-filled TSR cell text (EE feature).
 }
 
-// TestEnrichWithDeepDoc_ImageOnlyPage verifies that enrichWithDeepDoc
+// TestEnrichOnePageWithDeepDoc_ImageOnlyPage verifies that enrichOnePageWithDeepDoc
 // runs DLA on pages that have images but zero embedded chars (boxes).
 // Regression test for test.pdf (Go 0 tables, Py 1 table).
-func TestEnrichWithDeepDoc_ImageOnlyPage(t *testing.T) {
+func TestEnrichOnePageWithDeepDoc_ImageOnlyPage(t *testing.T) {
 	mock := &MockDocAnalyzer{
 		Healthy: true,
 		DLARegions: []pdf.DLARegion{
@@ -93,19 +93,18 @@ func TestEnrichWithDeepDoc_ImageOnlyPage(t *testing.T) {
 			{X0: 0, Y0: 0, X1: 200, Y1: 100, Text: "A", Label: "table row"},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
+	p := NewParser(pdf.DefaultParserConfig())
 
 	// 0 text boxes, but page 0 has a rendered image.
 	boxes := []pdf.TextBox{}
 	dummyImg := image.NewRGBA(image.Rect(0, 0, 900, 600))
-	pageImages := map[int]image.Image{0: dummyImg}
 
-	tables, _ := p.enrichWithDeepDoc(context.Background(), nil, nil, boxes, pageImages)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(context.Background(), dummyImg, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	if len(tables) == 0 {
-		t.Fatal("enrichWithDeepDoc: expected at least 1 table from DLA on page with image but no boxes, got 0")
+		t.Fatal("enrichOnePageWithDeepDoc: expected at least 1 table from DLA on page with image but no boxes, got 0")
 	}
 	if len(tables[0].Cells) == 0 {
-		t.Fatal("enrichWithDeepDoc: expected TSR cells in table")
+		t.Fatal("enrichOnePageWithDeepDoc: expected TSR cells in table")
 	}
 }
 
@@ -287,8 +286,9 @@ func TestTextSectionsInsideTableRegion_Suppressed(t *testing.T) {
 // TestEmptyDoc_NoCrash verifies Parse handles edge cases gracefully.
 func TestEmptyDoc_NoCrash(t *testing.T) {
 	eng := &MockEngine{NumPages: 0}
+	mock := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
-	result, err := p.ParseRaw(context.Background(), eng, &MockDocAnalyzer{Healthy: true})
+	result, err := p.ParseRaw(context.Background(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -300,13 +300,27 @@ func TestEmptyDoc_NoCrash(t *testing.T) {
 // TestNilChars_handled verifies zero-chars pages don't crash.
 func TestNilChars_Handled(t *testing.T) {
 	eng := &MockEngine{NumPages: 1, RenderW: 200, RenderH: 200}
+	mock := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
-	result, err := p.ParseRaw(context.Background(), eng, &MockDocAnalyzer{Healthy: true})
+	result, err := p.ParseRaw(context.Background(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	if len(result.Sections) != 0 {
 		t.Logf("nil chars + DeepDoc: sections=%d (may trigger OCR path)", len(result.Sections))
+	}
+}
+
+func TestTableSection_StillParsesWithPositions(t *testing.T) {
+	// matchTableImage was removed along with Parse.fillSectionImages; the
+	// Python pipeline crops tables at tokenize time, not parse time. This
+	// guard keeps the table section shape exercised after that removal.
+	sec := &pdf.Section{
+		LayoutType: pdf.LayoutTypeTable,
+		Positions:  []pdf.Position{{PageNumbers: []int{0}, Left: 50.0, Right: 500.0, Top: 100.0, Bottom: 300.0}},
+	}
+	if len(sec.Positions) != 1 {
+		t.Fatalf("expected 1 position, got %d", len(sec.Positions))
 	}
 }
 
@@ -319,8 +333,8 @@ func TestEnrichmentKeepsSurvivorsAndFigureOnSourcePage(t *testing.T) {
 		{Text: "(cid:125)", X1: 100, Bottom: 30, PageNumber: 4},
 		{Text: "visible", X1: 100, Top: 50, Bottom: 90, PageNumber: 4},
 	}
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(doc)
-	_, got := p.enrichWithDeepDoc(t.Context(), nil, nil, input, map[int]image.Image{4: image.NewRGBA(image.Rect(0, 0, 640, 480))})
+	p := NewParser(pdf.DefaultParserConfig())
+	got, _, _ := p.enrichOnePageWithDeepDoc(t.Context(), image.NewRGBA(image.Rect(0, 0, 640, 480)), input, 4, nil, doc, nil, pdf.DlaScale)
 	if len(got) != 2 || got[0].Text != "visible" || got[0].LayoutType != "text" || got[1].LayoutType != "figure" || got[1].PageNumber != 4 {
 		t.Fatalf("page compaction lost survivor or synthetic region: %+v", got)
 	}

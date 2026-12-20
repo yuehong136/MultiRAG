@@ -12,10 +12,11 @@
 package tool
 
 import (
+	"multirag/internal/common"
+
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 )
@@ -43,7 +44,7 @@ func splitTrinoCatalogSchema(db string) (catalog, schema string) {
 // design doc §10.1 + gap analysis §11.4.1 row 5c.
 func trinoDSN(p exesqlConnParams) string {
 	scheme := "http"
-	if os.Getenv("TRINO_USE_TLS") != "" {
+	if common.GetEnv(common.EnvTrinoUseTLS) != "" {
 		scheme = "https"
 	}
 	port := p.Port

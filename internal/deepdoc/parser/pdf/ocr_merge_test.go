@@ -18,11 +18,11 @@ func TestOCRMergeScannedPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	detected, err := scanPageText(t.Context(), img, client, 0)
+	detected := newTestParser().ocrDetectAndRecognize(t.Context(), img, client, 0, "scan")
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged := ocrMergeChars(t.Context(), img, nil, client, 0)
+	merged := newTestParser().ocrMergeChars(t.Context(), img, nil, client, 0)
 	for name, boxes := range map[string][]pdf.TextBox{"detected": detected, "merged": merged} {
 		var words []string
 		for _, box := range boxes {

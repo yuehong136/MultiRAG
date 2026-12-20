@@ -796,11 +796,13 @@ func (s *PipelineExecutor) defaultRunPipeline(ctx context.Context, dsl string) (
 		ctx = componentpkg.WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
 	}
 	// Use doc ID as pipeline ID if available, otherwise a placeholder
+	var options []pipelinepkg.PipelineOption
 	pipelineID := "pipeline_" + s.taskCtx.Doc.ID
 	if s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.ID != "" {
 		pipelineID = s.taskCtx.IngestionTask.ID
+		options = append(options, pipelinepkg.WithDocumentID(s.taskCtx.Doc.ID))
 	}
-	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID)
+	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID, options...)
 	if err != nil {
 		return nil, dsl, fmt.Errorf("compile pipeline dsl: %w", err)
 	}

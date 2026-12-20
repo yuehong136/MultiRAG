@@ -3,13 +3,14 @@
 package deepdoc
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 )
@@ -37,9 +38,9 @@ func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.httpClie
 func WithMaxAttempts(n int) Option         { return func(c *Client) { c.maxAttempts = n } }
 func WithBackoff(d time.Duration) Option   { return func(c *Client) { c.backoff = d } }
 func NewClient(options ...Option) *Client {
-	address := os.Getenv("DEEPDOC_URL")
+	address := common.GetEnv(common.EnvDeepDocURL)
 	if address == "" {
-		address = os.Getenv("TENSORRT_DLA_SVR")
+		address = common.GetEnv(common.EnvTensorrtDLAServer)
 	}
 	return NewClientWithURL(address, options...)
 }

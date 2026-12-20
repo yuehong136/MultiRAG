@@ -14,12 +14,8 @@ type PPTXParser struct {
 	officeParser
 }
 
-func NewPPTXParser(libType string) (*PPTXParser, error) {
-	p, err := newOfficeParser(utility.FileTypePPTX, libType, parsePPTX)
-	if err != nil {
-		return nil, err
-	}
-	return &PPTXParser{p}, nil
+func NewPPTXParser() *PPTXParser {
+	return &PPTXParser{officeParser{format: utility.FileTypePPTX, libType: DefaultOfficeBackend, builtin: parsePPTX}}
 }
 
 type relationship struct {

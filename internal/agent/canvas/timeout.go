@@ -39,8 +39,9 @@
 package canvas
 
 import (
+	"multirag/internal/common"
+
 	"context"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -100,14 +101,14 @@ const defaultComponentTimeout = 600 * time.Second
 func resolveTimeout(componentClass string) time.Duration {
 	upper := strings.ToUpper(strings.TrimSpace(componentClass))
 	if upper != "" {
-		if d, ok := parseSecondsEnv("COMPONENT_EXEC_TIMEOUT_" + upper); ok {
+		if d, ok := parseSecondsEnv(common.EnvComponentExecTimeout + "_" + upper); ok {
 			return d
 		}
 	}
 	if d, ok := componentDefaults[upper]; ok {
 		return d
 	}
-	if d, ok := parseSecondsEnv("COMPONENT_EXEC_TIMEOUT"); ok {
+	if d, ok := parseSecondsEnv(common.EnvComponentExecTimeout); ok {
 		return d
 	}
 	return defaultComponentTimeout
@@ -118,7 +119,7 @@ func resolveTimeout(componentClass string) time.Duration {
 // unset / empty / non-numeric / non-positive. Invalid input must
 // never widen the timeout silently.
 func parseSecondsEnv(name string) (time.Duration, bool) {
-	v := os.Getenv(name)
+	v := common.GetEnv(name)
 	if v == "" {
 		return 0, false
 	}

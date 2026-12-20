@@ -15,7 +15,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -158,25 +157,25 @@ type ConnectorOAuthService struct {
 
 func NewConnectorOAuthService(store ConnectorOAuthStore, config ConnectorOAuthConfig) *ConnectorOAuthService {
 	if config.GoogleDriveRedirectURI == "" {
-		config.GoogleDriveRedirectURI = os.Getenv("GOOGLE_DRIVE_WEB_OAUTH_REDIRECT_URI")
+		config.GoogleDriveRedirectURI = common.GetEnv(common.EnvGoogleDriveWebOAuthRedirectURI)
 		if config.GoogleDriveRedirectURI == "" {
 			config.GoogleDriveRedirectURI = "http://localhost:9380/api/v1/connectors/google-drive/oauth/web/callback"
 		}
 	}
 	if config.GmailRedirectURI == "" {
-		config.GmailRedirectURI = os.Getenv("GMAIL_WEB_OAUTH_REDIRECT_URI")
+		config.GmailRedirectURI = common.GetEnv(common.EnvGmailWebOAuthRedirectURI)
 		if config.GmailRedirectURI == "" {
 			config.GmailRedirectURI = "http://localhost:9380/api/v1/connectors/gmail/oauth/web/callback"
 		}
 	}
 	if config.BoxRedirectURI == "" {
-		config.BoxRedirectURI = os.Getenv("BOX_WEB_OAUTH_REDIRECT_URI")
+		config.BoxRedirectURI = common.GetEnv(common.EnvBoxWebOAuthRedirectURI)
 		if config.BoxRedirectURI == "" {
 			config.BoxRedirectURI = "http://localhost:9384/api/v1/connectors/box/oauth/web/callback"
 		}
 	}
 	if config.PopupOrigin == "" {
-		config.PopupOrigin = os.Getenv("MULTIRAG_CONNECTOR_OAUTH_ORIGIN")
+		config.PopupOrigin = common.GetEnv(common.EnvMultiRAGConnectorOAuthOrigin)
 	}
 	client := &http.Client{}
 	if config.HTTPClient != nil {

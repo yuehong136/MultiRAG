@@ -17,6 +17,8 @@
 package sandbox
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"encoding/base64"
 	"errors"
@@ -392,7 +394,7 @@ func TestEnvIntOr(t *testing.T) {
 // findBinary searches PATH for a binary. Used by tests that
 // skip on missing runtime dependencies.
 func findBinary(name string) (string, error) {
-	paths := strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))
+	paths := strings.Split(common.GetEnv(common.EnvPath), string(os.PathListSeparator))
 	for _, dir := range paths {
 		candidate := filepath.Join(dir, name)
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
