@@ -3,19 +3,22 @@
 import asyncio
 import shutil
 from collections.abc import Callable, Coroutine
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import UploadFile
 
 from api.db.db_models import get_async_db
+from api.db.services import studio_assets as assets
 from api.db.services import studio_store as store
 from api.identity.principal import AuthenticationSource, Principal
 from api.media.artwork_pixels import fonts
-from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Fork, Id, Key, StudioError
+from api.media.studio_codec import MAX_UPLOAD
+from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Fork, Freeze, Id, ImportSource, Key, StudioError
 from api.utils.api_utils import async_current_user
 
 
@@ -134,3 +137,31 @@ async def apply_change(project_id: Id, branch_id: Id, body: Commit, key: Request
 @router.get("/projects/{project_id}/assets/{asset_id}/uses")
 async def locate(project_id: Id, asset_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
     return _ok(await store.locate(db, owner, project_id, asset_id))
+
+
+@router.post("/projects/{project_id}/uploads", status_code=201)
+async def upload(project_id: Id, key: RequestKey, request: Request, owner: Owner, db: Database, replace: Id | None = None) -> dict[str, Any]:
+    length = request.headers.get("content-length", "")
+    if not length.isdecimal() or len(length) > 10 or int(length) > MAX_UPLOAD + 65536:
+        raise StudioError("media_too_large", 413)
+    async with request.form(max_files=1, max_fields=0, max_part_size=MAX_UPLOAD) as fields:
+        file = fields.get("file")
+        if not isinstance(file, UploadFile):
+            raise StudioError("invalid_media")
+        return _ok(await assets.upload(db, owner, project_id, key, file, replace))
+
+
+@router.post("/projects/{project_id}/copies", status_code=201)
+async def attach(project_id: Id, key: RequestKey, body: ImportSource, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await assets.attach(db, owner, project_id, key, body))
+
+
+@router.post("/projects/{project_id}/boards", status_code=201)
+async def freeze(project_id: Id, key: RequestKey, body: Freeze, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await assets.freeze(db, owner, project_id, key, body))
+
+
+@router.head("/projects/{project_id}/assets/{asset_id}/content/{variant}", include_in_schema=False)
+@router.get("/projects/{project_id}/assets/{asset_id}/content/{variant}")
+async def asset_content(project_id: Id, asset_id: Id, variant: Literal["original", "proxy", "poster"], request: Request, owner: Owner, db: Database) -> Response:
+    return await assets.read(db, owner, project_id, asset_id, variant, request.headers.get("range"), request.method == "HEAD")

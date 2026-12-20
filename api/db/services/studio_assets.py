@@ -1,0 +1,198 @@
+"""Ingestion, authorised copies and identity-preserving relinks. No provider calls."""
+
+import asyncio
+import re
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import UploadFile
+from starlette.responses import Response
+
+from api.db.db_models import ImageBatch, StudioAsset, VideoJob
+from api.db.services.artwork_renders import _load
+from api.db.services.artwork_store import Owner, digest, now
+from api.db.services.file_service import RuntimeAttachmentError
+from api.db.services.image_request import ImageGenerationError
+from api.db.services.studio_store import Actor, Json, asset_view, replay, required
+from api.media import studio_storage as storage
+from api.media.artwork_pixels import PixelError, render
+from api.media.studio_board import paint
+from api.media.studio_codec import MAX_UPLOAD, Prepared, prepare, sha
+from api.media.studio_protocol import Cut, Freeze, ImportSource, StudioError
+from api.media.video_jobs import video_content
+from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
+from common.video_protocol import VideoError
+
+_capacity = LoopLocalSemaphore(2)
+
+
+def _space(actor: Actor) -> str:
+    return storage.bucket(actor.tenant_id, actor.owner_id)
+
+
+def _files(space: str, media: Prepared, pending: list[Json]) -> Json:
+    return {key: storage.put(space, path, mime, pending) for key, (path, mime) in media.files.items()}
+
+
+async def _prior(db: AsyncSession, actor: Actor, pid: str, key: str, fp: str) -> StudioAsset | None:
+    asset = await db.scalar(actor.rows(StudioAsset).where(StudioAsset.project_id == pid, StudioAsset.request_id == key))
+    if asset:
+        replay(asset, fp)
+    return asset
+
+
+async def _publish(db: AsyncSession, actor: Actor, pid: str, key: str, fp: str, source: Path, title: str, origin: Json, *, replace: str | None = None) -> Json:
+    media = await finish_owned_work(asyncio.to_thread(prepare, source))
+    pending: list[Json] = []
+    old: list[Json] = []
+    space = _space(actor)
+    try:
+        try:
+            files = await finish_owned_work(asyncio.to_thread(_files, space, media, pending))
+        except Exception:
+            raise StudioError("storage_failed", 503) from None
+        actor.require()
+        project = await actor.project(db, pid, lock=True)
+        if replace:
+            item = await required(db, actor.rows(StudioAsset).where(StudioAsset.id == replace, StudioAsset.project_id == pid), lock=True)
+            # Only rebuild missing variants from exactly the same original. Changing content requires a new asset.
+            if files["original"]["sha256"] != item.digest or media.kind != item.kind or media.properties["frames"] != item.properties["frames"]:
+                raise StudioError("relink_mismatch", 409)
+            old = list(item.files.values())
+            item.files = files
+        else:
+            prior = await _prior(db, actor, pid, key, fp)
+            if prior:
+                return asset_view(prior)
+            count, total = (await db.execute(select(func.count(), func.sum(StudioAsset.size)).where(StudioAsset.project_id == pid))).one()
+            original = files["original"]
+            if count >= 512 or (total or 0) + original["bytes"] > 8 * 1024**3:
+                raise StudioError("asset_limit", 409)
+            item = StudioAsset(
+                **actor.fields(key, fp), project_id=pid, name=title, kind=media.kind, size=original["bytes"], digest=original["sha256"], properties=media.properties, files=files, origin=origin
+            )
+            db.add(item)
+        project.updated_at = now()
+        await db.flush()
+        # An unknown commit result must not orphan a published reference.
+        pending.clear()
+        await db.commit()
+        if old:
+            await finish_owned_work(storage.discard(space, old))
+        return asset_view(item)
+    finally:
+        if pending:
+            await finish_owned_work(storage.discard(space, pending))
+
+
+def _copy(upload: UploadFile, dest: Path) -> str:
+    size = 0
+    with dest.open("wb") as file:
+        while block := upload.file.read(1024 * 1024):
+            size += len(block)
+            if size > MAX_UPLOAD:
+                raise StudioError("media_too_large", 413)
+            file.write(block)
+    return sha(dest)
+
+
+async def upload(db: AsyncSession, actor: Actor, pid: str, key: str, file: UploadFile, replace: str | None) -> Json:
+    await actor.project(db, pid)
+    if not file.size or file.size > MAX_UPLOAD:
+        raise StudioError("media_too_large", 413)
+    name = re.sub(r"[\x00-\x1f/\\]", " ", file.filename or "").strip()[:160] or "Untitled"
+    current = (await actor.assets(db, pid, {replace}))[replace] if replace else None
+    await db.commit()
+    async with _capacity:
+        with TemporaryDirectory(prefix="studio-in-") as directory:
+            dest = Path(directory) / "original"
+            checksum = await finish_owned_work(asyncio.to_thread(_copy, file, dest))
+            if current and current.digest != checksum:
+                raise StudioError("relink_mismatch", 409)
+            fp = digest(["upload", checksum, name, replace])
+            if not replace and (prev := await _prior(db, actor, pid, key, fp)):
+                return asset_view(prev)
+            await db.commit()
+            return await _publish(db, actor, pid, key, fp, dest, name, {"kind": "upload"}, replace=replace)
+
+
+async def read(db: AsyncSession, actor: Actor, pid: str, asset_id: str, variant: str, header: str | None, head: bool) -> Response:
+    item = (await actor.assets(db, pid, {asset_id}))[asset_id]
+    if variant not in item.files:
+        raise StudioError("source_missing", 404)
+    desc = item.files[variant]
+    await db.commit()
+    return await storage.content(_space(actor), desc, header, head, "source.png" if variant == "original" and item.origin["kind"] == "board" else "source" if variant == "original" else None)
+
+
+def _paint(space: str, work: Path, doc: Cut, sources: dict[str, StudioAsset], dest: Path) -> None:
+    files = {}
+    for k, item in sources.items():
+        files[k] = work / k
+        storage.restore(space, item.files["original"], files[k])
+    paint(doc.board, files, dest)
+
+
+async def freeze(db: AsyncSession, actor: Actor, pid: str, key: str, body: Freeze) -> Json:
+    fp = digest(["board", body.model_dump()])
+    if prev := await _prior(db, actor, pid, key, fp):
+        return asset_view(prev)
+    revision = await actor.revision(db, pid, body.revision_id)
+    doc = Cut.model_validate(revision.document)
+    sources = await actor.assets(db, pid, {l.asset_id for l in doc.board.layers if l.asset_id and l.visible})
+    if sum(a.size for a in sources.values()) > 384 * 1024**2:
+        raise StudioError("media_too_large", 413)
+    await db.commit()
+    async with _capacity:
+        with TemporaryDirectory(prefix="studio-art-") as folder:
+            dest = Path(folder) / "original"
+            await finish_owned_work(asyncio.to_thread(_paint, _space(actor), Path(folder), doc, sources, dest))
+            return await _publish(db, actor, pid, key, fp, dest, body.name, {"kind": "board", "revision_id": revision.id})
+
+
+async def _copy_legacy(db: AsyncSession, actor: Actor, body: ImportSource, dest: Path) -> None:
+    owner = Owner(actor.tenant_id, actor.owner_id)
+    try:
+        if body.kind == "video":
+            item = await required(db, select(VideoJob).where(VideoJob.tenant_id == actor.tenant_id, VideoJob.owner_id == actor.owner_id, VideoJob.scope == "platform", VideoJob.id == body.source_id))
+            if body.source_id != body.file_id:
+                raise StudioError("source_missing", 404)
+            video = video_content(item)
+            await db.commit()
+            with dest.open("wb") as fp:
+                async for block in video.read(0, video.size - 1):
+                    await finish_owned_work(asyncio.to_thread(fp.write, block))
+            return
+        if body.kind == "gallery":
+            batch = await required(
+                db, select(ImageBatch).where(ImageBatch.id == body.source_id, ImageBatch.tenant_id == actor.tenant_id, ImageBatch.owner_id == actor.owner_id, ImageBatch.state == "succeeded")
+            )
+            if not any(o.get("id") == body.file_id for o in batch.images):
+                raise StudioError("source_missing", 404)
+            await db.commit()
+            buf, _ = await asyncio.to_thread(_load, owner, body.file_id)
+        else:
+            owner.require("render")
+            await owner.work(db, body.source_id)
+            version = await owner.version(db, body.source_id, body.file_id)
+            await db.commit()
+            buf, _, _ = await asyncio.to_thread(render, version.output, partial(_load, owner), "export")
+        await finish_owned_work(asyncio.to_thread(dest.write_bytes, buf))
+    except (PixelError, RuntimeAttachmentError, ImageGenerationError, VideoError):
+        raise StudioError("source_missing", 404) from None
+
+
+async def attach(db: AsyncSession, actor: Actor, pid: str, key: str, body: ImportSource) -> Json:
+    fp = digest(["attach", body.model_dump()])
+    await actor.project(db, pid)
+    if prev := await _prior(db, actor, pid, key, fp):
+        return asset_view(prev)
+    await db.commit()
+    async with _capacity:
+        with TemporaryDirectory(prefix="studio-copy-") as folder:
+            dest = Path(folder) / "original"
+            await _copy_legacy(db, actor, body, dest)
+            return await _publish(db, actor, pid, key, fp, dest, body.name, body.model_dump(exclude={"name"}))

@@ -15,6 +15,7 @@ from api.media.studio_protocol import Board, Commit, Create, Cut, Edit, Fork, So
 from common.app_config import get_app_config
 
 T = TypeVar("T", bound=_StudioRecord)
+Row = TypeVar("Row")
 Json = dict[str, Any]
 
 
@@ -61,7 +62,7 @@ class Actor:
         return result
 
 
-async def required(db: AsyncSession, q: Select[tuple[T]], *, lock: bool = False) -> T:
+async def required(db: AsyncSession, q: Select[tuple[Row]], *, lock: bool = False) -> Row:
     item = await db.scalar(q.with_for_update().execution_options(populate_existing=True) if lock else q)
     if item is None:
         raise StudioError("studio_not_found", 404)
@@ -103,7 +104,7 @@ def asset_view(item: StudioAsset) -> Json:
         "size": item.size,
         "digest": item.digest,
         "properties": item.properties,
-        "variants": list(item.files),
+        "variants": sorted(item.files),
         "origin": {k: v for k, v in item.origin.items() if k != "board"},
         "created_at": item.created_at.astimezone(UTC),
     }
