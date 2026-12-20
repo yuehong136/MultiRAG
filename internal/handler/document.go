@@ -971,23 +971,17 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 		return
 	}
 
-	if strings.ToLower(c.DefaultQuery("return_raw_files", "false")) == "true" {
-		if len(errMsgs) > 0 {
-			common.ResponseWithCodeData(c, common.CodeServerError, data, strings.Join(errMsgs, "\n"))
-			return
+	if !strings.EqualFold(c.DefaultQuery("return_raw_files", "false"), "true") {
+		for i, doc := range data {
+			data[i] = mapDocKeysWithRunStatus(doc)
 		}
-		common.SuccessNoMessage(c, data)
-		return
 	}
-	mapped := make([]map[string]interface{}, len(data))
-	for i, d := range data {
-		mapped[i] = mapDocKeysWithRunStatus(d)
-	}
+	// A partial failure keeps the successfully persisted documents in data.
 	if len(errMsgs) > 0 {
-		common.ResponseWithCodeData(c, common.CodeServerError, mapped, strings.Join(errMsgs, "\n"))
+		common.ResponseWithCodeData(c, common.CodeServerError, data, strings.Join(errMsgs, "\n"))
 		return
 	}
-	common.SuccessNoMessage(c, mapped)
+	common.SuccessNoMessage(c, data)
 }
 
 func (h *DocumentHandler) uploadEmptyDocument(c *gin.Context, kb *entity.Knowledgebase, tenantID string) {
