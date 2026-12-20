@@ -99,7 +99,7 @@ async def create_memory(request_body: CreateMemoryRequest, db: AsyncSession = De
 async def update_memory(memory_id: str, request_body: UpdateMemoryRequest, user: Principal = Depends(async_current_user)) -> JSONResponse:
     new_settings = dict(request_body.model_dump(exclude_unset=True).items())
     try:
-        # Redis size cache + msg_store 空判与 DB 交错：整块在工作线程 + 自开短会话执行
+        # msg_store 占用检查与 DB 交错：整块在工作线程 + 自开短会话执行
         success, result = await memory_api_service.update_memory_async(memory_id, new_settings, user_id=user.id)
         if success:
             return get_json_result(data=result)
@@ -326,19 +326,14 @@ async def search_message(
 ) -> JSONResponse:
     try:
         top_n = validate_rest_api_page_size(top_n)
+        if top_n < 1:
+            raise ValueError(f"top_n must be between 1 and {REST_API_MAX_PAGE_SIZE}")
     except ValueError as exc:
         return get_error_argument_result(str(exc))
     if len(memory_id) == 1 and "," in memory_id[0]:
         memory_id = memory_id[0].split(",")
     if include_sources:
-        if (
-            len(memory_api_service._split_filter_values(memory_id)) > 100
-            or not query.strip()
-            or len(query) > 8192
-            or top_n < 1
-            or not 0 <= similarity_threshold <= 1
-            or not 0 <= keywords_similarity_weight <= 1
-        ):
+        if len(memory_api_service._split_filter_values(memory_id)) > 100 or not query.strip() or len(query) > 8192 or not 0 <= similarity_threshold <= 1 or not 0 <= keywords_similarity_weight <= 1:
             return get_error_argument_result("Invalid bounded source-search parameters.")
         try:
             enriched = await memory_context_service.search_with_sources(
@@ -382,6 +377,8 @@ async def get_messages(
 ) -> JSONResponse:
     try:
         limit = validate_rest_api_page_size(limit)
+        if limit < 1:
+            raise ValueError(f"limit must be between 1 and {REST_API_MAX_PAGE_SIZE}")
     except ValueError as exc:
         return get_error_argument_result(str(exc))
     if len(memory_id) == 1 and "," in memory_id[0]:

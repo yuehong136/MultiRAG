@@ -544,3 +544,26 @@ if (input.adopted) {
             assert stored is None
         else:
             assert stored["status"]
+
+
+def test_memory_type_follows_stored_rows_with_stale_size(memory_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.joint_services import memory_message_service
+
+    env = memory_api
+    mid = env["memories"]["team"]
+    owner = env["tenants"]["team"]
+    route = f"/memories/{mid}"
+    body = {"memory_type": ["raw", "semantic"]}
+    monkeypatch.setattr(memory_message_service, "get_memory_size_cache", lambda *args: 0)
+    assert MessageService.update_message({"memory_id": mid, "message_id": 900}, {"status": False}, owner, mid)
+    assert request(env, "PUT", route, json=body)["retcode"] != 0
+    with Session(env["engine"]) as db:
+        assert db.get(Memory, mid).memory_type == 1
+    assert MessageService.delete_message({"memory_id": mid}, owner, mid)
+    monkeypatch.setattr(memory_message_service, "get_memory_size_cache", lambda *args: 100)
+    result = request(env, "PUT", route, json=body)
+    assert result["retcode"] == 0, result
+    assert set(request(env, "GET", route + "/config")["data"]["memory_type"]) == set(body["memory_type"])
+    with Session(env["engine"]) as db:
+        assert db.get(Memory, mid).memory_type != 1
+    assert MessageService.has_stored_messages(env["tenants"]["personal"], env["memories"]["personal"])

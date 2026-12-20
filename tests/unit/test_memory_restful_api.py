@@ -318,7 +318,7 @@ def test_memory_message_page_bound(client: TestClient, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(memory_api_service, "get_messages_async", read)
     monkeypatch.setattr(memory_api_service, "search_message_async", read)
-    for size in (101, 1000, -1):
+    for size in (0, 101, 1000, -1):
         result = client.get(path, params={"memory_id": "m", "query": "q", field: size}).json()
         assert result["code"] == RetCode.ARGUMENT_ERROR
         assert "100" in result["message"]

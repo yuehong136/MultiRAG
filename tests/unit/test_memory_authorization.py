@@ -47,7 +47,7 @@ async def test_write_deduplicates_before_queue(async_db: Any, memories: None, mo
 
 @pytest.mark.parametrize("key", ["tenant_llm_id", "tenant_embd_id"])
 def test_raw_model_row_ids_rejected_before_cache(db: Session, memories: None, monkeypatch: pytest.MonkeyPatch, key: str) -> None:
-    monkeypatch.setattr(service, "get_memory_size_cache", lambda *args: pytest.fail("invalid config reached storage"))
+    monkeypatch.setattr(service.MessageService, "has_stored_messages", lambda *args: pytest.fail("invalid config reached storage"))
     with pytest.raises(ArgumentException, match="Use"):
         service.update_memory(db, "own", {key: 123}, user_id="user")
     with pytest.raises(NotFoundException):
@@ -101,7 +101,7 @@ def test_direct_denial_precedes_storage(db: Session, memories: None, monkeypatch
     def forbidden(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("denied authorization reached storage")
 
-    monkeypatch.setattr(service, "get_memory_size_cache", forbidden)
+    monkeypatch.setattr(service.MessageService, "has_stored_messages", forbidden)
     for method in ["has_index", "delete_message", "list_message", "update_message", "get_by_message_id"]:
         monkeypatch.setattr(service.MessageService, method, forbidden)
     calls = {

@@ -243,6 +243,36 @@ class MessageService:
             "managed_delete_blocked_reason": None if coordinated else "backend_missing_coordinated_writer_capabilities",
         }
 
+    @staticmethod
+    def has_stored_messages(uid: str, memory_id: str) -> bool:
+        """Check physical occupancy, including inactive, derived and forgotten rows."""
+        store = settings.msgStoreConn
+        index = index_name(uid)
+        inventory = getattr(store, "query_management_rows", None)
+        if callable(inventory):
+            rows = inventory(["message_id"], index, memory_id, 1)
+            if not isinstance(rows, list):
+                raise RuntimeError("Invalid memory inventory")
+            return bool(rows)
+        # ES and Infinity propagate search errors. Only a confirmed zero
+        # allows configuration changes. Do not read the cached byte size.
+        _, count = store.search(
+            select_fields=["message_id"],
+            highlight_fields=[],
+            condition={},
+            match_expressions=[],
+            order_by=OrderByExpr(),
+            offset=0,
+            limit=1,
+            index_names=index,
+            memory_ids=[memory_id],
+            agg_fields=[],
+            hide_forgotten=False,
+        )
+        if type(count) is not int or count < 0:
+            raise RuntimeError("Invalid memory inventory count")
+        return count > 0
+
     @classmethod
     def has_index(cls, uid: str, memory_id: str):
         index = index_name(uid)

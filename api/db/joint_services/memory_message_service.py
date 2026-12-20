@@ -527,8 +527,10 @@ def fix_missing_tokenized_memory(db: Session):
         logging.info("Fix missing tokenized memory done.")
 
 
-def judge_system_prompt_is_default(system_prompt: str, memory_type: int | list[str]):
-    """Judge if system prompt is the default one."""
+def judge_system_prompt_is_default(system_prompt: str | None, memory_type: int | list[str]) -> bool:
+    """A bank created without a prompt also follows the default."""
+    if system_prompt is None:
+        return True
     memory_type_list = memory_type if isinstance(memory_type, list) else get_memory_type_human(memory_type)
     return system_prompt == PromptAssembler.assemble_system_prompt({"memory_type": memory_type_list})
 

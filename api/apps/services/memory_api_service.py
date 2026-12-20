@@ -20,7 +20,6 @@ from sqlalchemy.orm import Session
 from api.constants import MEMORY_NAME_LIMIT, MEMORY_SIZE_LIMIT
 from api.db.db_models import Memory, async_db_connection, db_connection
 from api.db.joint_services.memory_message_service import (
-    get_memory_size_cache,
     judge_system_prompt_is_default,
     query_message,
     queue_save_to_memory_task,
@@ -218,9 +217,8 @@ def update_memory(db: Session, memory_id: str, new_settings: dict, *, user_id: s
     if lifecycle not in {None, "active"} or active_writer is not None:
         raise RevisionConflict("memory_change_requires_writer_quiescence")
 
-    memory_size = get_memory_size_cache(current_memory.tenant_id, memory_id)
-    not_allowed_update = [f for f in ["tenant_embd_id", "embd_id", "memory_type"] if f in to_update and memory_size > 0]
-    if not_allowed_update:
+    not_allowed_update = [f for f in ["tenant_embd_id", "embd_id", "memory_type"] if f in to_update]
+    if not_allowed_update and MessageService.has_stored_messages(locked.tenant_id, memory_id):
         raise ArgumentException(f"Can't update {not_allowed_update} when memory isn't empty.")
 
     if "memory_type" in to_update:
