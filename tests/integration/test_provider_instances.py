@@ -2410,7 +2410,13 @@ def test_same_embedding_name_requires_active_matching_dataset_registrations(owne
     kbs = [Knowledgebase(tenant_id=owner, tenant_embd_id=identifier, embd_id="") for identifier in bindings]
     with Session(owned_engine) as db, db.begin():
         KnowledgebaseService.ensure_same_embedding_model(kbs, db=db)
-        db.execute(update(TenantModelInstance).where(TenantModelInstance.instance_name == "two").values(status="inactive"))
+        other = update(TenantModelInstance).where(TenantModelInstance.instance_name == "two")
+        for values in ({"base_url": "https://distinct.invalid/v1"}, {"base_url": "", "region": "other-region"}):
+            db.execute(other.values(**values))
+            with pytest.raises(EmbeddingModelMismatchError, match="deployments") as mismatch:
+                KnowledgebaseService.ensure_same_embedding_model(kbs, db=db)
+            assert "distinct.invalid" not in str(mismatch.value)
+        db.execute(other.values(region="", status="inactive"))
     with Session(owned_engine) as reader, pytest.raises(EmbeddingModelMismatchError):
         KnowledgebaseService.ensure_same_embedding_model(kbs, db=reader)
 

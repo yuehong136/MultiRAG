@@ -16,11 +16,11 @@ def _kb(tenant_embd_id: str | None = None, embd_id: str = "", tenant: str = "ten
 def test_same_base_model_across_registered_tenants_does_not_load_credentials(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
     first, second = uuid4().hex, uuid4().hex
 
-    def model_names(statement: object) -> list[tuple[str, str, str]]:
+    def model_names(statement: object) -> list[tuple[str, ...]]:
         query = str(statement)
         assert "api_key" not in query
         assert "(usr_ai.t_ai_tenant_model_providers.tenant_id, usr_ai.t_ai_tenant_models.id) IN" in query
-        return [("tenant-unit", first, "bge-m3"), ("shared", second, "bge-m3")]
+        return [("tenant-unit", first, "bge-m3", "OpenAI", "https://host/v1", ""), ("shared", second, "bge-m3", "openai", "https://host/v1/", "default")]
 
     monkeypatch.setattr(db, "execute", model_names)
     KnowledgebaseService.ensure_same_embedding_model([_kb(first, "stale"), _kb(second, tenant="shared")], db=db)
@@ -30,7 +30,7 @@ def test_same_base_model_across_registered_tenants_does_not_load_credentials(db:
 
 def test_known_distinct_models_are_rejected(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
     first, second = uuid4().hex, uuid4().hex
-    monkeypatch.setattr(db, "execute", lambda _: [("tenant-unit", first, "bge-m3"), ("tenant-unit", second, "text-embedding-3")])
+    monkeypatch.setattr(db, "execute", lambda _: [("tenant-unit", first, "bge-m3", "OpenAI", "", ""), ("tenant-unit", second, "text-embedding-3", "OpenAI", "", "")])
     with pytest.raises(EmbeddingModelMismatchError):
         KnowledgebaseService.ensure_same_embedding_model([_kb(first), _kb(second)], db=db)
 

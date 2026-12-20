@@ -41,8 +41,19 @@ def resolve_embedding_spaces(db: Session, bindings: Sequence[tuple[str, str | No
             .where(tuple_(TenantModelProvider.tenant_id, TenantModel.id).in_(selected), TenantModel.model_type.bitwise_and(MODEL_TYPE_BITS["embedding"]) != 0)
         )
         if require_active:
-            query = query.where(TenantModel.status == "active", TenantModelInstance.status == "active", TenantModelProvider.status == "active")
-        names = {(owner, identifier): name for owner, identifier, name in db.execute(query)}
+            active = query.add_columns(TenantModelProvider.provider_name, TenantModelInstance.base_url, TenantModelInstance.region).where(
+                TenantModel.status == "active", TenantModelInstance.status == "active", TenantModelProvider.status == "active"
+            )
+            # Two independently registered deployments can use the same model label.
+            # Never include the actual endpoint (or any credentials) in client errors.
+            spaces = set()
+            for owner, identifier, name, provider, endpoint, region in db.execute(active):
+                names[owner, identifier] = name
+                spaces.add((provider.casefold(), name, endpoint.strip().rstrip("/"), region.strip() or "default"))
+            if len(spaces) > 1:
+                raise EmbeddingModelMismatchError("Datasets use different embedding models or deployments.")
+        else:
+            names = {(owner, identifier): name for owner, identifier, name in db.execute(query)}
     keys: list[tuple[str, ...]] = []
     for (owner, identifier), (_, _, reference) in zip(registrations, bindings, strict=True):
         if identifier:
