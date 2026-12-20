@@ -55,7 +55,11 @@ func TestCLIAPIRouteScope(t *testing.T) {
 			t.Fatalf("%s %s status %d", entry[0], entry[1], w.Code)
 		}
 	}
-	for _, key := range []string{"POST /v1/user/login", "POST /v1/user/register", "GET /v1/system/ping", "POST /api/v1/chunk/retrieval_test"} {
+	for _, key := range []string{"POST /v1/user/login", "POST /v1/user/register", "GET /v1/system/ping", "POST /api/v1/chunk/retrieval_test",
+		"GET /api/v1/authors/:author_id/documents", "POST /v1/kb/update", "GET /v1/kb/detail",
+		"GET /v1/kb/tags", "GET /v1/kb/get_meta", "GET /v1/kb/basic_info", "GET /v1/kb/:kb_id/tags",
+		"POST /v1/kb/:kb_id/rename_tag", "GET /v1/kb/:kb_id/knowledge_graph", "DELETE /v1/kb/:kb_id/knowledge_graph",
+	} {
 		if routes[key] != "" {
 			t.Fatal("obsolete public route", key)
 		}
