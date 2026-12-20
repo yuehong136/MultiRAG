@@ -2013,7 +2013,8 @@ Go 存储管理使用下列已鉴权入口，数据集身份和 tenant 命名空
 |---|---|
 | `POST/DELETE /api/v1/tenant/chunk_store` | body 指定 `kb_id`；创建另传正整数 `vector_size`，沿既有 KB 管理权限创建/删除 chunk store |
 | `POST/DELETE /api/v1/tenant/metadata_store` | 只管理当前用户的 tenant metadata store |
-| `POST /api/v1/tenant/insert_chunks_from_file` | 服务端文件导入；完整核对 dataset、tenant namespace 和全部 chunk 文档身份后写入 |
+| `POST /api/v1/tenant/dev_insert_chunks_from_file` | 服务端文件导入；完整核对 dataset、tenant namespace 和全部 chunk 文档身份后写入 |
+| `POST /api/v1/tenant/dev_insert_metadata_from_file` | Go 开发工具导入当前租户的文档元数据 |
 | `DELETE /api/v1/datasets/{dataset_id}/documents/{document_id}/chunks` | body 非空 `chunk_ids` 或 `delete_all: true` 二选一，URL 身份不能被 body 替换 |
 | `POST /api/v1/document/delete_meta` | body 为 `doc_id` 和可选 `keys`；KEYS 是 JSON 数组编码的字符串，如 `"[\"author\"]"`。省略删除整条 metadata；显式空数组、null、重复或空键拒绝 |
 
