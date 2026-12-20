@@ -144,7 +144,7 @@ def _normalize_pipeline_output_chunks(output: dict[str, Any]) -> tuple[list[dict
     if selected in ("chunks", "json"):
         chunks = payload
     else:
-        chunks = [{"text": [payload]}] if selected and payload else []
+        chunks = [{"text": payload}] if selected and payload else []
 
     if not chunks or not isinstance(chunks, list):
         return [], embedding_token_consumption
@@ -1360,14 +1360,12 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
         await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
         return
 
-    if selected in ("markdown", "text", "html"):
-        # Scalar parser outputs form one document chunk. The embedder, hash
-        # and index all consume its text as a string.
-        chunks[0]["text"] = payload
     try:
         pending: list[dict[str, Any]] = []
         dimensions: set[int] = set()
         for chunk in chunks:
+            if not isinstance(chunk, dict):
+                raise ValueError("Invalid pipeline chunk")
             if "text" not in chunk and isinstance(chunk.get("content_with_weight"), str):
                 chunk["text"] = chunk["content_with_weight"]
             if not isinstance(chunk.get("text"), str):

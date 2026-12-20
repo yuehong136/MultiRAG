@@ -31,10 +31,10 @@ def test_normalize_pipeline_output_chunks_uses_field_presence_and_deepcopies():
     assert output["chunks"] == [{"text": "alpha"}]
 
 
-def test_normalize_pipeline_output_chunks_wraps_scalar_text_outputs():
-    assert _normalize_pipeline_output_chunks({"text": "alpha"}) == ([{"text": ["alpha"]}], 0)
-    assert _normalize_pipeline_output_chunks({"markdown": "alpha"}) == ([{"text": ["alpha"]}], 0)
-    assert _normalize_pipeline_output_chunks({"html": "alpha"}) == ([{"text": ["alpha"]}], 0)
+def test_normalize_pipeline_output_chunks_keeps_scalar_text_outputs_as_strings() -> None:
+    assert _normalize_pipeline_output_chunks({"text": "alpha"}) == ([{"text": "alpha"}], 0)
+    assert _normalize_pipeline_output_chunks({"markdown": "alpha"}) == ([{"text": "alpha"}], 0)
+    assert _normalize_pipeline_output_chunks({"html": "alpha"}) == ([{"text": "alpha"}], 0)
 
 
 def test_normalize_pipeline_output_chunks_keeps_the_indexed_toc_payload() -> None:

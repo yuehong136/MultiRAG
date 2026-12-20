@@ -189,8 +189,8 @@ async def test_dataflow_batches_reach_index_in_order_with_token_total(monkeypatc
     assert copies == ([(size * 3, dtype)] if size > 2 else [])
 
 
-@pytest.mark.parametrize("field,vector", [("q_2_vec", [1.0]), ("q_2_vec", [float("nan"), 1.0]), ("vector", [0.0, 1.0, 0.0])])
-async def test_invalid_or_conflicting_vectors_stop_before_index(monkeypatch: pytest.MonkeyPatch, db: Session, field: str, vector: list[float]) -> None:
+@pytest.mark.parametrize("field,vector", [("q_2_vec", [1.0]), ("q_2_vec", [float("nan"), 1.0]), ("vector", [0.0, 1.0, 0.0]), ("text", ["invalid"]), ("text", None)])
+async def test_invalid_text_or_conflicting_vectors_stop_before_index(monkeypatch: pytest.MonkeyPatch, db: Session, field: str, vector: list[float] | list[str] | None) -> None:
     from api.db.services.canvas_service import UserCanvasService
     from core.flow.pipeline import Pipeline
 
