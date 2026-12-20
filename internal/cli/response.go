@@ -782,7 +782,7 @@ func HandleCommonDataResponse(resp *Response, command string) (ResponseIf, error
 	}
 	strict := false
 	switch command {
-	case "admin_show_user_summary_command", "admin_show_users_summary_command", "admin_show_users_plan_command",
+	case "admin_show_user_summary_command", "admin_show_users_summary_command", "admin_show_users_plan_summary", "admin_show_users_plan_quota",
 		"admin_show_data_summary", "admin_show_data_orphan", "admin_show_data_storage", "admin_show_data_index",
 		"admin_show_tasks_summary", "admin_show_quota_summary":
 		strict = true

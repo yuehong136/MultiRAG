@@ -17,9 +17,12 @@
 package entity
 
 type IngestionTask struct {
+	// Empty for legacy deliveries. Each retry gets a fresh checkpoint and
+	// progress history while retaining the task ID and previous audit logs.
+	AttemptID  string  `gorm:"column:attempt_id;size:32;not null;default:''" json:"-"`
 	ID         string  `gorm:"column:id;primaryKey;size:32" json:"id"`
 	UserID     string  `gorm:"column:user_id;size:32;not null" json:"user_id"`
-	DocumentID string  `gorm:"column:document_id;size:32;not null;index" json:"document_id"`
+	DocumentID string  `gorm:"column:document_id;size:32;not null;uniqueIndex:uidx_ingestion_task_document_id" json:"document_id"`
 	DatasetID  string  `gorm:"column:dataset_id;size:32;not null" json:"dataset_id"`
 	Schema     JSONMap `gorm:"column:schema;type:text" json:"schema"`
 	Status     string  `gorm:"column:status;size:32;not null;" json:"status"`
@@ -37,6 +40,7 @@ func (IngestionTask) TableName() string {
 }
 
 type IngestionTaskLog struct {
+	AttemptID      string  `gorm:"column:attempt_id;size:32;not null;default:''" json:"-"`
 	ID             int     `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
 	TaskID         string  `gorm:"column:task_id;size:32;not null;index" json:"task_id"`
 	Checkpoint     JSONMap `gorm:"column:checkpoint;type:text;not null" json:"checkpoint"`

@@ -68,9 +68,16 @@ func (c *HTTPClient) APIBase() string {
 	return fmt.Sprintf("%s/api/%s", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), c.APIVersion)
 }
 
+func (c *HTTPClient) NonAPIBase() string {
+	return net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+}
+
 // BuildURL builds the full URL for a given path
-func (c *HTTPClient) BuildURL(path string) string {
+func (c *HTTPClient) BuildURL(path, authKind string) string {
 	base := c.APIBase()
+	if authKind == "none" {
+		base = c.NonAPIBase()
+	}
 	if c.VerifySSL {
 		return fmt.Sprintf("https://%s%s", base, path)
 	}
@@ -140,7 +147,7 @@ func (c *HTTPClient) request(method, path, authKind string, headers map[string]s
 	if c == nil || c.client == nil || c.Host == "" || c.Port < 1 || c.Port > 65535 {
 		return nil, fmt.Errorf("server client is not configured")
 	}
-	url := c.BuildURL(path)
+	url := c.BuildURL(path, authKind)
 	mergedHeaders := c.Headers(authKind, headers)
 
 	var body io.Reader
@@ -206,7 +213,7 @@ func (c *HTTPClient) RequestWithIterations(method, path string, authKind string,
 		}, nil
 	}
 
-	url := c.BuildURL(path)
+	url := c.BuildURL(path, authKind)
 	mergedHeaders := c.Headers(authKind, headers)
 
 	var body io.Reader
@@ -287,7 +294,7 @@ func (c *HTTPClient) RequestStream(method, path string, authKind string, headers
 }
 
 func (c *HTTPClient) requestStreamContext(ctx context.Context, method, path string, authKind string, headers map[string]string, jsonBody map[string]interface{}) (io.ReadCloser, error) {
-	url := c.BuildURL(path)
+	url := c.BuildURL(path, authKind)
 	mergedHeaders := c.Headers(authKind, headers)
 
 	var body io.Reader

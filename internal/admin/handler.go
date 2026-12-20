@@ -28,6 +28,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/engine/redis"
 	"multirag/internal/entity/models"
+	"multirag/internal/httputil"
 	"multirag/internal/server"
 	"multirag/internal/service"
 	"multirag/internal/storage"
@@ -75,9 +76,25 @@ type ErrorResponse struct {
 	Message string `json:"message"`
 }
 
-// Health health check
-func (h *Handler) Health(c *gin.Context) {
-	c.JSON(200, gin.H{"status": "ok"})
+// Healthz to get system health
+func (h *Handler) Healthz(c *gin.Context) {
+	result, allOK := service.GetComponentsHealthz(c.Request.Context())
+	if allOK {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 0,
+			"data": result,
+		})
+	} else {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"code": common.CodeServerError,
+			"data": result,
+		})
+	}
+}
+
+// Live endpoint
+func (h *Handler) Live(c *gin.Context) {
+	common.SuccessNoData(c, "")
 }
 
 // Ping ping endpoint
@@ -921,6 +938,15 @@ func (f *ingestionTaskFilter) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func respondIngestionTaskError(c *gin.Context, err error) {
+	code := httputil.IngestionTaskErrorCode(err)
+	status := http.StatusInternalServerError
+	if code == common.CodeNotFound || code == common.CodeConflict {
+		status = int(code)
+	}
+	common.ResponseWithHttpCodeData(c, status, code, nil, "ingestion task operation failed")
+}
+
 type RemoveIngestionTaskRequest struct {
 	Tasks  []string            `json:"tasks"`
 	Email  ingestionTaskFilter `json:"email"`
@@ -939,9 +965,9 @@ func (h *Handler) RemoveIngestionTasks(c *gin.Context) {
 			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
 			return
 		}
-		tasks, err := h.service.RemoveIngestionTasks(req.Tasks)
+		tasks, err := h.service.RemoveIngestionTasks(c.Request.Context(), req.Tasks)
 		if err != nil {
-			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
+			respondIngestionTaskError(c, err)
 			return
 		}
 
@@ -974,9 +1000,9 @@ func (h *Handler) StopIngestionTasks(c *gin.Context) {
 			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
 			return
 		}
-		tasks, err := h.service.StopIngestionTasks(req.Tasks)
+		tasks, err := h.service.StopIngestionTasks(c.Request.Context(), req.Tasks)
 		if err != nil {
-			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
+			respondIngestionTaskError(c, err)
 			return
 		}
 		var result []map[string]string

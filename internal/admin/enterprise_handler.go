@@ -1484,3 +1484,65 @@ func (h *Handler) ShowUsersPlanSummary(c *gin.Context) {
 	}
 	common.SuccessWithData(c, data, "")
 }
+
+func (h *Handler) ShowUsersPlan(c *gin.Context) {
+	var quota int
+	if raw, ok := c.GetQuery("quota"); ok {
+		var err error
+		quota, err = strconv.Atoi(raw)
+		if err != nil || quota < 0 || quota > 100 || len(c.QueryArray("quota")) != 1 {
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "quota must be an integer from 0 to 100")
+			return
+		}
+	}
+	result, err := h.service.ShowUsersPlanQuota(quota)
+	if err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, err.Error())
+		return
+	}
+	common.SuccessWithData(c, result, "")
+}
+
+func (h *Handler) ListRolesWithPermission(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "list roles with permission is not supported")
+}
+
+func (h *Handler) DownloadSensitiveWords(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "download sensitive words is not supported")
+}
+
+func (h *Handler) UploadSensitiveWords(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "upload sensitive words is not supported")
+}
+
+func (h *Handler) BindVerificationEmail(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "bind verification email is not supported")
+}
+
+func (h *Handler) ShowVerificationEmail(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "show verification email is not supported")
+}
+
+func (h *Handler) ShowWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "show white list is not supported")
+}
+
+func (h *Handler) AddWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "add white list is not supported")
+}
+
+func (h *Handler) BatchAddWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "batch add white list is not supported")
+}
+
+func (h *Handler) UpdateWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "update white list is not supported")
+}
+
+func (h *Handler) DeleteWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "delete white list is not supported")
+}
+
+func (h *Handler) BatchDeleteWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "batch delete white list is not supported")
+}

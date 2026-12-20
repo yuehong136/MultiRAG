@@ -185,6 +185,10 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenServer, Value: ident}
 	case "API":
 		return Token{Type: TokenAPI, Value: ident}
+	case "LIVE":
+		return Token{Type: TokenLive, Value: ident}
+	case "HEALTH":
+		return Token{Type: TokenHealth, Value: ident}
 	case "HOST":
 		return Token{Type: TokenHost, Value: ident}
 	case "CONFIG":

@@ -398,11 +398,10 @@ services:
       timeout: 10s
       retries: 120
 
-  # ========== TEI 服务 (CPU 版本) ==========
   nats:
     profiles:
       - multirag-go
-    image: nats:2.14.2
+    image: nats:2.14.2-alpine
     ports:
       - "127.0.0.1:${NATS_PORT:-4222}:4222"
       - "127.0.0.1:${NATS_MONITORING_PORT:-8222}:8222"
@@ -412,7 +411,13 @@ services:
     networks:
       - multirag
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8222/healthz"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
 
+  # ========== TEI 服务 (CPU 版本) ==========
   tei-cpu:
     profiles:
       - tei-cpu

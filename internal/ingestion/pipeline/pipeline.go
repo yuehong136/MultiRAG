@@ -32,6 +32,7 @@ import (
 	"multirag/internal/dao"
 	redis2 "multirag/internal/engine/redis"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/component/globals"
 
 	"github.com/cloudwego/eino/compose"
 )
@@ -40,6 +41,7 @@ import (
 type Pipeline struct {
 	taskID        string
 	documentID    string
+	attemptID     string
 	canvas        *canvas.Canvas
 	store         canvas.CheckPointStore // optional injected; nil -> resolve at Run
 	tracker       *canvas.RunTracker     // optional injected; nil -> resolve at Run
@@ -72,13 +74,22 @@ func WithRequireResume() PipelineOption {
 	return func(p *Pipeline) { p.requireResume = true }
 }
 
-// WithDocumentID binds the pipeline's owning document so progress can be
+// WithDocumentAttempt binds the pipeline's owning document so progress can be
 // mirrored back into the document table (document.progress / run /
 // progress_msg) — the canonical store the document-list endpoint serves.
 // Pass the empty string to disable the mirror (e.g. headless/test runs where
 // the document row is not materialized).
-func WithDocumentID(docID string) PipelineOption {
-	return func(p *Pipeline) { p.documentID = docID }
+func WithDocumentAttempt(docID, attemptID string) PipelineOption {
+	return func(p *Pipeline) { p.documentID = docID; p.attemptID = attemptID }
+}
+
+// Redelivery of one attempt may resume its checkpoint. An explicit retry of
+// the same task must never restore state from a failed or cancelled attempt.
+func (p *Pipeline) runID() string {
+	if p.attemptID != "" {
+		return p.attemptID
+	}
+	return p.taskID
 }
 
 // NewPipelineFromDSL compiles the canonical ingestion canvas DSL.
@@ -168,12 +179,22 @@ var defaultStageTimeout = 60 * time.Second
 var defaultCheckpointTTL = 24 * time.Hour
 
 // Run executes the ingestion graph, resuming an existing checkpoint if present.
-func (p *Pipeline) Run(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, setups ...map[string]any) (map[string]any, error) {
 	if p == nil {
 		return nil, fmt.Errorf("pipeline: Run on nil pipeline")
 	}
 	if p.canvas == nil {
 		return nil, fmt.Errorf("pipeline: canvas is nil")
+	}
+	// runSetups, when non-nil, overrides components' DSL-baked
+	// `params["setups"]` at compile time. It is keyed by cpnID; each
+	// component is merged only with its own entry, and within that entry a
+	// top-level key fully replaces the base entry for that key (see
+	// canvas.mergeSetups). It is variadic so existing callers that pass
+	// only (ctx, inputs) keep working.
+	var runSetups map[string]any
+	if len(setups) > 0 {
+		runSetups = setups[0]
 	}
 	if runtime.DefaultFactory() == nil {
 		runtime.InstallDefaultRegistryFactory()
@@ -207,10 +228,13 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any) (map[string]a
 	if resumable {
 		compileOpts = append(compileOpts,
 			canvas.WithCheckPointStore(store),
-			canvas.WithCheckPointID(p.taskID),
+			canvas.WithCheckPointID(p.runID()),
 			canvas.WithInterruptAfterNonTerminalCpn(),
 		)
 	}
+	// Run-level setups (keyed by cpnID) override the DSL-baked component
+	// setups at compile time (higher priority; see canvas.WithSetupOverrides).
+	compileOpts = append(compileOpts, canvas.WithSetupOverrides(runSetups))
 	compiled, err := canvas.Compile(compileCtx, p.canvas, compileOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: Run: compile canvas: %w", err)
@@ -221,12 +245,12 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any) (map[string]a
 	// with no DB) must not abort the pipeline — progress is observability.
 	if dao.DB != nil && p.documentID != "" {
 		total := len(p.canvas.Components)
-		if err := dao.NewIngestionTaskDAO().UpdateComponentTotal(p.taskID, total); err != nil {
+		if err := dao.NewIngestionTaskDAO().UpdateComponentTotal(p.taskID, p.attemptID, total); err != nil {
 			common.Error(fmt.Sprintf("pipeline: update component_total for task %s failed: %v", p.taskID, err), err)
 		}
 	}
 
-	runState := canvas.NewCanvasState("", p.taskID)
+	runState := canvas.NewCanvasState("", p.runID())
 	runCtx := canvas.WithState(ctx, runState)
 	runCtx = canvas.WithComponentTimeoutOverride(runCtx, stageTimeout())
 	// Framework-level progress fan-out: the canvas framework
@@ -240,6 +264,14 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any) (map[string]a
 
 	current := cloneMapOrEmpty(inputs)
 
+	// Seed the workflow-wide Globals bag with the run-level metadata
+	// (name, tenant_id, kb_id, doc_id, ...) once, from the
+	// pipeline run inputs. Downstream components read these from ctx
+	// instead of relying on every node re-emitting them. The File
+	// component re-publishes `name` (and storage refs) as it derives
+	// them mid-run.
+	globals.SeedIngestionGlobals(runCtx, current)
+
 	if !resumable {
 		return p.runPlain(runCtx, current, compiled, tracker, runState)
 	}
@@ -248,7 +280,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any) (map[string]a
 	// completes or a non-resumable error surfaces.
 	if tracker != nil {
 		tenantID, _ := inputs["tenant_id"].(string)
-		if err := tracker.Start(ctx, p.taskID, "", tenantID, ""); err != nil {
+		if err := tracker.Start(ctx, p.runID(), "", tenantID, ""); err != nil {
 			common.Error(fmt.Sprintf("pipeline: RunTracker.Start for task %s failed: %v", p.taskID, err), err)
 		}
 	}
@@ -286,17 +318,17 @@ func (p *Pipeline) runPlain(runCtx context.Context, current map[string]any, comp
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.Canceled) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			if tracker != nil {
-				_ = tracker.MarkCancelled(runCtx, p.taskID)
+				_ = tracker.MarkCancelled(runCtx, p.runID())
 			}
 			return current, fmt.Errorf("pipeline: run cancelled: %w", runCtx.Err())
 		}
 		if tracker != nil {
-			_ = tracker.MarkFailed(runCtx, p.taskID, "pipeline failed")
+			_ = tracker.MarkFailed(runCtx, p.runID(), "pipeline failed")
 		}
 		return current, fmt.Errorf("pipeline: run canvas workflow: %w", err)
 	}
 	if tracker != nil {
-		_ = tracker.MarkSucceeded(runCtx, p.taskID)
+		_ = tracker.MarkSucceeded(runCtx, p.runID())
 	}
 	return finalizeResult(current, out, runState), nil
 }
@@ -436,7 +468,7 @@ func (p *Pipeline) taskLogProgressCallback() runtime.ProgressCallback {
 			msg = ev.Component + " Error" // Keep provider data out of document responses.
 		}
 		entry := &entity.IngestionTaskLog{
-			TaskID:         p.taskID,
+			TaskID: p.taskID, AttemptID: p.attemptID,
 			Checkpoint:     entity.JSONMap{},
 			ComponentIndex: indexMap[ev.Component],
 			Phase:          int(ev.Phase),
@@ -446,7 +478,7 @@ func (p *Pipeline) taskLogProgressCallback() runtime.ProgressCallback {
 		if err := logDAO.Create(entry); err != nil {
 			common.Error(fmt.Sprintf("pipeline: write ingestion_task_log for task %s failed: %v", p.taskID, err), err)
 		}
-		if err := logDAO.MirrorProgress(p.taskID, p.documentID, total, msg); err != nil {
+		if err := logDAO.MirrorProgress(p.taskID, p.documentID, p.attemptID, total, msg); err != nil {
 			common.Error(fmt.Sprintf("mirror progress for task %s", p.taskID), err)
 		}
 	}

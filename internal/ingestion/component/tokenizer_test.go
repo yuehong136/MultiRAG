@@ -502,7 +502,8 @@ func TestTokenizerComponent_Invoke_FullTextAndEmbedding(t *testing.T) {
 }
 
 // TestTokenizerComponent_Invoke_EmbedNoResolver covers the
-// "embedding requested but resolver is unset" branch — must
+// "embedding requested but no embedder resolver configured" branch
+// (explicit resolver nil and DefaultEmbedderResolver unset) — must
 // return a clear error, not panic.
 func TestTokenizerComponent_Invoke_EmbedNoResolver(t *testing.T) {
 	requireTokenizerPool(t)
@@ -878,9 +879,8 @@ func TestTokenizerComponent_Embedding_SkipsEmptyCleanedTextsButReturnsZeroWhenAl
 func TestTokenizerComponent_Embedding_SetsTokenConsumptionIncludingTitleCall(t *testing.T) {
 	c, stub := withStubEmbedder(t, 2)
 	stub.callTokens = []int{3, 5, 7}
-	c.batchSize = 1
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), 1), map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}, {"text": "beta"}},
@@ -895,9 +895,8 @@ func TestTokenizerComponent_Embedding_SetsTokenConsumptionIncludingTitleCall(t *
 
 func TestTokenizerComponent_Embedding_BatchesByConfiguredBatchSize(t *testing.T) {
 	c, stub := withStubEmbedder(t, 2)
-	c.batchSize = 2
 
-	if _, err := c.Invoke(context.Background(), map[string]any{
+	if _, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), 2), map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks": []map[string]any{

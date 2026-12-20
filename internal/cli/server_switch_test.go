@@ -72,7 +72,7 @@ func TestServerSwitchFailureIsAtomicAndClosesIdleTransport(t *testing.T) {
 	if err := c.execute(`USE API 'ipv6';`); err != nil {
 		t.Fatal(err)
 	}
-	if transport.closed != 1 || c.client.HTTPClient.BuildURL("/probe") != "http://[::1]:9480/api/v1/probe" || c.client.HTTPClient.LoginToken != "" || c.client.CurrentModel != nil {
+	if transport.closed != 1 || c.client.HTTPClient.BuildURL("/probe", "api") != "http://[::1]:9480/api/v1/probe" || c.client.HTTPClient.LoginToken != "" || c.client.CurrentModel != nil {
 		t.Fatal("client was not replaced independently or idle transport survived")
 	}
 	if err := c.execute(`USE API 'default';`); err != nil {

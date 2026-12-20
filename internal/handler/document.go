@@ -27,6 +27,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/httputil"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -846,7 +847,7 @@ func (h *DocumentHandler) ListIngestionTasks(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeExceptionError, nil, "Failed to list ingestion tasks.")
+		common.ResponseWithCodeData(c, httputil.IngestionTaskErrorCode(err), nil, "Failed to list ingestion tasks.")
 		return
 	}
 	common.SuccessWithData(c, tasks, "success")
@@ -866,12 +867,8 @@ func (h *DocumentHandler) StopIngestionTasks(c *gin.Context) {
 		return
 	}
 	stopped, err := h.documentService.StopIngestionTasks(c.Request.Context(), user.ID, req.Tasks)
-	if errors.Is(err, service.ErrIngestionTaskUnavailable) {
-		common.ResponseWithCodeData(c, common.CodeConflict, nil, "one or more ingestion tasks cannot be stopped")
-		return
-	}
 	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeExceptionError, nil, "failed to stop ingestion tasks")
+		common.ResponseWithCodeData(c, httputil.IngestionTaskErrorCode(err), nil, "failed to stop ingestion tasks")
 		return
 	}
 	common.SuccessWithData(c, stopped, "success")
@@ -886,17 +883,21 @@ func (h *DocumentHandler) RemoveIngestionTasks(c *gin.Context) {
 	var req struct {
 		Tasks []string `json:"tasks"`
 	}
-	if bindObjectJSON(c, &req) != nil || !common.ValidIngestionTaskIDs(req.Tasks) {
+	if bindObjectJSON(c, &req) != nil {
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid ingestion task IDs")
+		return
+	}
+	if len(req.Tasks) == 0 {
+		common.ResponseWithCodeData(c, common.CodeLackResources, nil, "task_ids is required")
+		return
+	}
+	if !common.ValidIngestionTaskIDs(req.Tasks) {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid ingestion task IDs")
 		return
 	}
 	removed, err := h.documentService.RemoveIngestionTasks(c.Request.Context(), user.ID, req.Tasks)
-	if errors.Is(err, service.ErrIngestionTaskUnavailable) {
-		common.ResponseWithCodeData(c, common.CodeConflict, nil, "one or more ingestion tasks cannot be removed")
-		return
-	}
 	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeExceptionError, nil, "failed to remove ingestion tasks")
+		common.ResponseWithCodeData(c, httputil.IngestionTaskErrorCode(err), nil, "failed to remove ingestion tasks")
 		return
 	}
 	common.SuccessWithData(c, removed, "success")

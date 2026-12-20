@@ -745,10 +745,10 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 			}
 			if publication.queue != nil {
 				if op.run == "2" {
-					if err := tx.Model(&entity.IngestionTask{}).Where("dataset_id=? AND document_id IN ? AND status IN ?", batch.kb.ID, batch.ids, []string{common.IngestionTaskCreated, common.IngestionTaskRunning, common.IngestionTaskStopping}).Update("status", common.IngestionTaskStopped).Error; err != nil {
+					if err := NewIngestionTaskService().StopForDocuments(tx, batch.kb.ID, batch.ids); err != nil {
 						return err
 					}
-				} else if op.clear {
+				} else if op.clear && op.run != "1" {
 					if _, err := dao.NewTaskDAO().DeleteIngestionTasksByDocIDs(tx, batch.ids); err != nil {
 						return err
 					}
@@ -759,7 +759,23 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 			}
 		}
 		if len(publication.ingestion) > 0 {
-			if err := s.IngestDocuments(tx, publication.queue, publication.ingestion); err != nil {
+			// Only an explicit fresh parse may replace a completed task. A retry of
+			// a failed/stopped task must retain its ID for progress and ownership.
+			for _, task := range publication.ingestion {
+				var previous entity.IngestionTask
+				err := tx.Where("document_id=? AND dataset_id=? AND status=?", task.DocumentID, task.DatasetID, common.IngestionTaskCompleted).Take(&previous).Error
+				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+				oldPipeline, _ := previous.Schema["pipeline_id"].(string)
+				newPipeline, _ := task.Schema["pipeline_id"].(string)
+				if err == nil && (op.clear || oldPipeline != newPipeline) {
+					if err := tx.Where("id=? AND status=?", previous.ID, common.IngestionTaskCompleted).Delete(&previous).Error; err != nil {
+						return err
+					}
+				}
+			}
+			if err := NewIngestionTaskService().CreateForDocuments(tx, publication.ingestion); err != nil {
 				return err
 			}
 		}
@@ -802,8 +818,10 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 		}
 	}
 	if commitAttempted && len(publication.ingestion) > 0 {
+		// Retries reuse the task ID. Only this attempt can prove our commit.
+		delivery := publication.ingestion[0]
 		var count int64
-		if err := s.db.WithContext(context.WithoutCancel(ctx)).Model(&entity.IngestionTask{}).Where("id=?", publication.ingestion[0].ID).Count(&count).Error; err != nil || count != 0 {
+		if err := s.db.WithContext(context.WithoutCancel(ctx)).Model(&entity.IngestionTask{}).Where("id=? AND attempt_id=?", delivery.ID, delivery.AttemptID).Count(&count).Error; err != nil || count != 0 {
 			return common.CodeServerError, errors.New("Document ingestion commit could not be confirmed")
 		}
 	}
@@ -828,6 +846,8 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 			return common.CodeDataError, errors.New("Documents not found in dataset")
 		}
 		return common.CodeAuthenticationError, errors.New("No authorization.")
+	case errors.As(err, new(*InvalidTaskTransitionError)), errors.As(err, new(*TaskStatusConflictError)):
+		return common.CodeConflict, errors.New("Document ingestion task state changed")
 	case errors.Is(err, ErrDocumentStopInactive), errors.Is(err, errDocumentAlreadyRunning):
 		return common.CodeDataError, err
 	}
@@ -1001,25 +1021,6 @@ func (op documentRun) replacedTaskTypes() []string {
 		return []string{""}
 	}
 	return []string{"", "dataflow", "dataflow_rerun"}
-}
-
-// IngestDocuments publishes a previously authorized, locked document batch.
-// A failed publish rolls back the SQL batch. Consumers wait for the dataset
-// lock and discard any deliveries whose task rows did not commit.
-func (s *DocumentService) IngestDocuments(tx *gorm.DB, queue engine.MessageQueue, tasks []*entity.IngestionTask) error {
-	if err := tx.CreateInBatches(tasks, 200).Error; err != nil {
-		return err
-	}
-	for _, task := range tasks {
-		payload, err := json.Marshal(common.TaskMessage{TaskID: task.ID, TaskType: common.TaskTypeIngestionTask, DatasetCommitID: task.DatasetID})
-		if err != nil {
-			return err
-		}
-		if err = queue.PublishTask(common.IngestionTaskSubject, payload); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // PersistIngestion runs under the locked document and task transaction. Restore

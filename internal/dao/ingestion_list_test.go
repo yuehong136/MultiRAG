@@ -43,3 +43,40 @@ func TestIngestionTaskListScope(t *testing.T) {
 		t.Fatal("list mutated tasks", err)
 	}
 }
+
+func TestIngestionTaskConcurrentClaimOrStop(t *testing.T) {
+	services := scratch.New(t)
+	if err := services.DB.AutoMigrate(&entity.IngestionTask{}); err != nil {
+		t.Fatal(err)
+	}
+	task := &entity.IngestionTask{ID: "claim", UserID: "owner", DocumentID: "doc", DatasetID: "kb", Status: "CREATED"}
+	if err := services.DB.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		status  string
+		updated bool
+		err     error
+	}
+	gate := make(chan struct{})
+	out := make(chan result, 2)
+	for _, status := range []string{"RUNNING", "STOPPED"} {
+		go func() {
+			<-gate
+			updated, err := dao.NewIngestionTaskDAO().UpdateStatusIfCurrent(services.DB, task.ID, task.Status, status)
+			out <- result{status, updated, err}
+		}()
+	}
+	close(gate)
+	first, second := <-out, <-out
+	if first.err != nil || second.err != nil || first.updated == second.updated {
+		t.Fatalf("expected one winner, got %+v %+v", first, second)
+	}
+	if !first.updated {
+		first = second
+	}
+	var persisted string
+	if err := services.Read.QueryRow("SELECT status FROM ingestion_task WHERE id='claim'").Scan(&persisted); err != nil || persisted != first.status {
+		t.Fatal(persisted, first, err)
+	}
+}

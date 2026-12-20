@@ -8,14 +8,14 @@
 // Test case 1: Single thread, loop 1000 times
 void test_single_thread() {
     std::cout << "Test 1: Single thread, 1000 iterations..." << std::endl;
-    
+
     // Create analyzer instance
     RAGAnalyzerHandle handle = RAGAnalyzer_Create("./resource");
     if (handle == nullptr) {
         std::cerr << "Failed to create RAGAnalyzer" << std::endl;
         std::exit(1);
     }
-    
+
     // Load the analyzer
     int result = RAGAnalyzer_Load(handle);
     if (result != 0) {
@@ -23,27 +23,27 @@ void test_single_thread() {
         RAGAnalyzer_Destroy(handle);
         std::exit(1);
     }
-    
+
     const char* input = "rag";
     bool all_passed = true;
-    
+
     for (int i = 0; i < 1000; ++i) {
         char* tokens = RAGAnalyzer_Tokenize(handle, input);
-        
+
         if (tokens == nullptr || strlen(tokens) == 0) {
             std::cerr << "Iteration " << i << ": Failed - returned empty or null string" << std::endl;
             all_passed = false;
         }
-        
+
         // Free the returned string
         if (tokens != nullptr) {
             free(tokens);
         }
     }
-    
+
     // Destroy analyzer instance
     RAGAnalyzer_Destroy(handle);
-    
+
     if (all_passed) {
         std::cout << "Test 1: PASSED" << std::endl;
     } else {
@@ -55,14 +55,14 @@ void test_single_thread() {
 // Test case 2: 16 threads, each loop 1000 times
 void test_multi_thread() {
     std::cout << "Test 2: 32 threads, each 100000 iterations..." << std::endl;
-    
+
     // Create analyzer instance (shared across threads)
     RAGAnalyzerHandle handle = RAGAnalyzer_Create("./resource");
     if (handle == nullptr) {
         std::cerr << "Failed to create RAGAnalyzer" << std::endl;
         std::exit(1);
     }
-    
+
     // Load the analyzer
     int result = RAGAnalyzer_Load(handle);
     if (result != 0) {
@@ -70,24 +70,24 @@ void test_multi_thread() {
         RAGAnalyzer_Destroy(handle);
         std::exit(1);
     }
-    
+
     const char* input = "rag";
     const int num_threads = 32;
     const int iterations_per_thread = 100000;
-    
+
     std::vector<std::thread> threads;
     std::vector<bool> thread_results(num_threads, true);
-    
+
     for (int t = 0; t < num_threads; ++t) {
         threads.emplace_back([&, t]() {
             for (int i = 0; i < iterations_per_thread; ++i) {
                 char* tokens = RAGAnalyzer_Tokenize(handle, input);
-                
+
                 if (tokens == nullptr || strlen(tokens) == 0) {
                     std::cerr << "Thread " << t << " Iteration " << i << ": Failed - returned empty or null string" << std::endl;
                     thread_results[t] = false;
                 }
-                
+
                 // Free the returned string
                 if (tokens != nullptr) {
                     free(tokens);
@@ -95,15 +95,15 @@ void test_multi_thread() {
             }
         });
     }
-    
+
     // Wait for all threads to complete
     for (auto& t : threads) {
         t.join();
     }
-    
+
     // Destroy analyzer instance
     RAGAnalyzer_Destroy(handle);
-    
+
     bool all_passed = true;
     for (int t = 0; t < num_threads; ++t) {
         if (!thread_results[t]) {
@@ -111,7 +111,7 @@ void test_multi_thread() {
             break;
         }
     }
-    
+
     if (all_passed) {
         std::cout << "Test 2: PASSED" << std::endl;
     } else {
@@ -123,10 +123,10 @@ void test_multi_thread() {
 int main() {
     std::cout << "Please make sure the './resource' directory exists and is accessible." << std::endl;
     std::cout << "=== RAGAnalyzer C API Test ===" << std::endl;
-    
+
     test_single_thread();
     // test_multi_thread();
-    
+
     std::cout << "=== All tests PASSED ===" << std::endl;
     return 0;
 }

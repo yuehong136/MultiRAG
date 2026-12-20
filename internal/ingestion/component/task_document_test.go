@@ -4,7 +4,9 @@ import (
 	"context"
 	"testing"
 
+	"multirag/internal/agent/runtime"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/component/globals"
 )
 
 func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
@@ -67,6 +69,31 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 	}
 	if out["chunks"].([]map[string]any)[0]["q_3_vec"] == nil {
 		t.Fatalf("vector absent: %v", out)
+	}
+	state := runtime.NewCanvasState("", "run")
+	withState := runtime.WithState(ctx, state)
+	globals.SeedIngestionGlobals(withState, map[string]any{"name": "stored.md", "tenant_id": "spoof", "model_id": "spoof"})
+	if _, ok := state.GetGlobal("model_id"); ok {
+		t.Fatal("model ID must be per component")
+	}
+	callsBefore := len(stub.callInputs)
+	override, err := NewTokenizerComponentWithResolver(map[string]any{
+		"search_method": []string{"embedding"},
+		"setups":        map[string]any{"embedding_model": " selected "},
+	}, func(_ context.Context, kb *entity.Knowledgebase) (Embedder, error) {
+		if kb.TenantID != "tenant" || kb.ID != "kb" || kb.EmbdID != "selected" || kb.TenantEmbdID != nil {
+			t.Fatalf("wrong scoped model: %+v", kb)
+		}
+		return stub, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := override.Invoke(withState, args); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.callInputs) != callsBefore+2 || stub.callInputs[callsBefore][0] != "stored.md" || args["name"] != nil {
+		t.Fatalf("unexpected title or mutation: %v %v", stub.callInputs, args)
 	}
 	if err := db.Exec("UPDATE t_ai_user_tenants SET status='0'").Error; err != nil {
 		t.Fatal(err)

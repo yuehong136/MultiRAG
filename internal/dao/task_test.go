@@ -53,9 +53,9 @@ func TestDeleteIngestionTasksByDocIDs_Success(t *testing.T) {
 
 	dao := NewTaskDAO()
 
-	// Insert ingestion tasks for two different documents
+	// Insert ingestion tasks for three different documents
 	task1 := &entity.IngestionTask{ID: "itask-1", DocumentID: "doc-1", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"}
-	task2 := &entity.IngestionTask{ID: "itask-2", DocumentID: "doc-1", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"}
+	task2 := &entity.IngestionTask{ID: "itask-2", DocumentID: "doc-b", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"}
 	task3 := &entity.IngestionTask{ID: "itask-3", DocumentID: "doc-2", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"}
 	for _, tk := range []*entity.IngestionTask{task1, task2, task3} {
 		if err := db.Create(tk).Error; err != nil {
@@ -63,8 +63,8 @@ func TestDeleteIngestionTasksByDocIDs_Success(t *testing.T) {
 		}
 	}
 
-	// Delete tasks for doc-1
-	rowsAffected, err := dao.DeleteIngestionTasksByDocIDs(db, []string{"doc-1"})
+	// Delete tasks for doc-1 and doc-b
+	rowsAffected, err := dao.DeleteIngestionTasksByDocIDs(db, []string{"doc-1", "doc-b"})
 	if err != nil {
 		t.Fatalf("DeleteIngestionTasksByDocIDs failed: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestDeleteIngestionTasksByDocIDs_MultipleIDs(t *testing.T) {
 		{ID: "itask-1", DocumentID: "doc-1", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"},
 		{ID: "itask-2", DocumentID: "doc-2", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"},
 		{ID: "itask-3", DocumentID: "doc-3", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"},
-		{ID: "itask-4", DocumentID: "doc-2", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"},
+		{ID: "itask-4", DocumentID: "doc-4", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"},
 		{ID: "itask-5", DocumentID: "keep", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"},
 	}
 	for _, tk := range tasks {
@@ -139,7 +139,7 @@ func TestDeleteIngestionTasksByDocIDs_MultipleIDs(t *testing.T) {
 	}
 
 	// Delete multiple document IDs
-	rowsAffected, err := dao.DeleteIngestionTasksByDocIDs(db, []string{"doc-1", "doc-2", "doc-3"})
+	rowsAffected, err := dao.DeleteIngestionTasksByDocIDs(db, []string{"doc-1", "doc-2", "doc-3", "doc-4"})
 	if err != nil {
 		t.Fatalf("DeleteIngestionTasksByDocIDs failed: %v", err)
 	}

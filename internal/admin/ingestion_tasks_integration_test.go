@@ -22,6 +22,7 @@ import (
 	"multirag/internal/entity"
 	ingestion "multirag/internal/ingestion/service"
 	"multirag/internal/server"
+	"multirag/internal/service"
 )
 
 func TestAdminIngestionOperationsIntegration(t *testing.T) {
@@ -55,7 +56,7 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 		}
 	}
 	for id, status := range map[string]string{"queued": "CREATED", "running": "RUNNING", "finished": "COMPLETED", "failed": "FAILED", "waiting": "STOPPING"} {
-		create(&entity.IngestionTask{ID: id, UserID: "member", DocumentID: "doc", DatasetID: "kb", Status: status})
+		create(&entity.IngestionTask{ID: id, UserID: "member", DocumentID: "doc-" + id, DatasetID: "kb", Status: status})
 	}
 	create(&entity.IngestionTaskLog{TaskID: "finished", Checkpoint: entity.JSONMap{"current_step": 3, "files": []string{"b", "a", "b"}}})
 	create(&entity.IngestionTaskLog{TaskID: "failed", Checkpoint: entity.JSONMap{"error": "executor unavailable"}})
@@ -88,7 +89,7 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 		t.Fatal(listed)
 	}
 	for _, row := range listed {
-		if row["user_id"] != "member" || row["user"] != "member@example.invalid" || row["document_id"] != "doc" {
+		if row["user_id"] != "member" || row["user"] != "member@example.invalid" || row["document_id"] != "doc-"+row["id"].(string) {
 			t.Fatal(row)
 		}
 		if row["id"] == "finished" {
@@ -148,6 +149,10 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	assertQueue := func(want string) {
 		t.Helper()
 		details, err := (&Service{}).GetServiceDetails(map[string]any{"name": "nats", "service_type": "message_queue"})
+		status, _ := service.GetComponentsHealthz(t.Context())
+		if (status.MessageQueue == "ok") != (want == "CONNECTED") {
+			t.Fatal(status)
+		}
 		if err != nil || details["status"] != want {
 			t.Fatalf("NATS status: %v, want %s, err=%v", details, want, err)
 		}

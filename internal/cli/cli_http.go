@@ -99,6 +99,10 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.AdminPingMQCommand(cmd)
 	case "admin_list_bucket_objects":
 		return c.AdminListBucketObjects(cmd)
+	case "admin_live_server":
+		return c.AdminLiveServerCommand(cmd)
+	case "admin_health_server":
+		return c.AdminHealthServerCommand(cmd)
 	case "admin_ping_server":
 		return c.client.PingServer(cmd)
 	case "admin_show_version_command":
@@ -185,8 +189,10 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.AdminShowUserIndexCommand(cmd)
 	case "admin_show_user_permission_command":
 		return c.AdminShowUserPermissionCommand(cmd)
-	case "admin_show_users_plan_command":
-		return c.AdminShowUsersPlanCommand(cmd)
+	case "admin_show_users_plan_quota":
+		return c.AdminShowUsersPlanQuotaCommand(cmd)
+	case "admin_show_users_plan_summary":
+		return c.AdminShowUsersPlanSummaryCommand(cmd)
 	case "admin_show_users_summary_command":
 		return c.AdminShowUsersSummaryCommand(cmd)
 	case "admin_show_users_activity_command":

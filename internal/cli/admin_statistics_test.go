@@ -25,7 +25,8 @@ func newTestCLIWithClient(t *testing.T, client *MultiRAGClient) *CLI {
 
 func TestAdminStatisticsGrammar(t *testing.T) {
 	for text, kind := range map[string]string{
-		"SHOW USERS PLAN SUMMARY;":                         "admin_show_users_plan_command",
+		"SHOW USERS PLAN QUOTA 0;": "admin_show_users_plan_quota", "SHOW USERS PLAN QUOTA 100": "admin_show_users_plan_quota",
+		"SHOW USERS PLAN SUMMARY;":                         "admin_show_users_plan_summary",
 		"SHOW ROLE 'staff'":                                "admin_show_role",
 		"SHOW USER 'a@b.invalid';":                         "admin_show_user",
 		"SHOW USER 'a@b.invalid' DATASET 'kb' TREE;":       "admin_show_user_dataset_command",
@@ -49,7 +50,7 @@ func TestAdminStatisticsGrammar(t *testing.T) {
 			t.Fatal(text, cmd, err)
 		}
 	}
-	for _, text := range []string{"SHOW ROLE 'staff' trailing;", "SHOW CURRENT; extra;", "SHOW USERS PLAN", "SHOW USERS PLAN SUMMARY trailing;", "SHOW USER PERMISSION 'a@b.invalid';", "LIST USERS bad;", "PURGE PREVIEW USER 'a@b.invalid' trailing;", "SHOW USERS SUMMARY; LIST USERS;"} {
+	for _, text := range []string{"SHOW ROLE 'staff' trailing;", "SHOW CURRENT; extra;", "SHOW USERS PLAN", "SHOW USERS PLAN SUMMARY trailing;", "SHOW USERS PLAN QUOTA;", "SHOW USERS PLAN QUOTA -1", "SHOW USERS PLAN QUOTA 101", "SHOW USERS PLAN QUOTA 1.5", "SHOW USERS PLAN QUOTA 1 extra", "SHOW USER PERMISSION 'a@b.invalid';", "LIST USERS bad;", "PURGE PREVIEW USER 'a@b.invalid' trailing;", "SHOW USERS SUMMARY; LIST USERS;"} {
 		if _, err := NewParser(text).Parse(true); err == nil {
 			t.Errorf("accepted %s", text)
 		}
@@ -289,6 +290,40 @@ func TestAdminSortedSummariesAndQuota(t *testing.T) {
 	for _, bad := range []string{`{"api":{}}`, `{"storage":[null]}`, `{"apps":[{"error":"private"}]}`} {
 		if _, err := HandleCommonDataResponse(&Response{StatusCode: 200, Body: []byte(`{"code":0,"data":` + bad + `}`)}, "admin_show_quota_summary"); err == nil || strings.Contains(err.Error(), "private") {
 			t.Fatal(bad)
+		}
+	}
+}
+
+func TestAdminDependencyCommands(t *testing.T) {
+	for _, stmt := range []string{"LIVE;", "health"} {
+		client := NewMultiRAGClient("admin")
+		client.HTTPClient = skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.Header.Get("Authorization") != "" {
+				t.Error("unexpected credentials on health probe")
+			}
+			switch r.URL.Path {
+			case "/live":
+				fmt.Fprint(w, `{"code":0}`)
+			case "/healthz":
+				fmt.Fprint(w, `{"code":0,"data":{"status":"ok","message_queue":"ok"}}`)
+			default:
+				t.Error("unexpected path", r.URL.Path)
+			}
+		})
+		client.HTTPClient.LoginToken = "fixture"
+		app := newTestCLIWithClient(t, client)
+		cmd, err := NewParser(stmt).Parse(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.ExecuteCommand(cmd); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = NewParser(stmt).Parse(false); err == nil {
+			t.Fatal("user mode permitted", stmt)
+		}
+		if _, err = NewParser(stmt + " extra").Parse(true); err == nil {
+			t.Fatal("accepted trailing input", stmt)
 		}
 	}
 }

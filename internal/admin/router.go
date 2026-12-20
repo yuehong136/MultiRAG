@@ -40,8 +40,9 @@ func NewRouter(handler *Handler) *Router {
 func (r *Router) Setup(engine *gin.Engine) {
 	engine.UseRawPath = true
 	engine.UnescapePathValues = false
-	// Health check
-	engine.GET("/health", r.handler.Health)
+	engine.GET("/healthz", r.handler.Healthz)
+	engine.GET("/", r.handler.Live)
+	engine.GET("/live", r.handler.Live)
 
 	// Admin API routes with prefix /api/v1/admin
 	admin := engine.Group("/api/v1/admin")
@@ -113,6 +114,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.PUT("/users/:username/role", r.handler.UpdateUserRole)
 			protected.GET("/users/:username/permission", r.handler.ShowUserPermission)
 			protected.GET("/users/summary", r.handler.ShowUsersSummary)
+			protected.GET("/users/plan", r.handler.ShowUsersPlan)
 			protected.GET("/users/plan/summary", r.handler.ShowUsersPlanSummary)
 			protected.GET("/users/activity", r.handler.ShowUsersActivity)
 			protected.GET("/users/reports", r.handler.ListUsersReports)
@@ -171,6 +173,20 @@ func (r *Router) Setup(engine *gin.Engine) {
 			queue.POST("/messages", r.handler.PublishMessageToQueue)
 			protected.GET("/ingestors", r.handler.ListIngestors)
 			protected.DELETE("/ingestors", r.handler.ShutdownIngestor)
+			// Enterprise-only endpoints authenticate normally. Do not accept
+			// credentials, uploads or mutate user state on unsupported operations.
+			protected.GET("/roles/permission", r.handler.ListRolesWithPermission)
+			protected.GET("/sensitive-words", r.handler.DownloadSensitiveWords)
+			protected.POST("/sensitive-words", r.handler.UploadSensitiveWords)
+			protected.POST("/email/verification", r.handler.BindVerificationEmail)
+			protected.GET("/email/verification", r.handler.ShowVerificationEmail)
+			protected.GET("/white-list", r.handler.ShowWhiteList)
+			protected.POST("/white-list", r.handler.AddWhiteList)
+			protected.POST("/white-list/batch", r.handler.BatchAddWhiteList)
+			protected.PUT("/white-list/:id", r.handler.UpdateWhiteList)
+			protected.DELETE("/white-list/:id", r.handler.DeleteWhiteList)
+			protected.DELETE("/white-list/batch", r.handler.BatchDeleteWhiteList)
+
 			// Service management
 			protected.GET("/services", r.handler.GetServices)
 			protected.GET("/service_types/:service_type", r.handler.GetServicesByType)

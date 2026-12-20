@@ -27,6 +27,7 @@ import (
 
 	"multirag/internal/common"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 type IngestionTaskDAO struct{}
@@ -35,108 +36,57 @@ func NewIngestionTaskDAO() *IngestionTaskDAO {
 	return &IngestionTaskDAO{}
 }
 
-// SetRunningByIngestor claims created tasks and completes pending stop requests.
-func (dao *IngestionTaskDAO) SetRunningByIngestor(ctx context.Context, taskID string, commitDataset ...string) (*entity.IngestionTask, error) {
-	tx := DB.WithContext(ctx).Begin()
-	if tx.Error != nil {
-		return nil, tx.Error
+func (d *IngestionTaskDAO) Create(tx *gorm.DB, task *entity.IngestionTask) (*entity.IngestionTask, error) {
+	if task.ID == "" {
+		task.ID = utility.GenerateUUID()
 	}
-	defer tx.Rollback()
-	// Publication happens inside the producer's transaction. Wait for its
-	// dataset row lock before deciding whether the delivery is stale.
-	if len(commitDataset) > 0 && commitDataset[0] != "" {
-		var kb entity.Knowledgebase
-		if err := tx.Select("id").Clauses(clause.Locking{Strength: "SHARE"}).Where("id=?", commitDataset[0]).Take(&kb).Error; err != nil {
-			return nil, err
-		}
-	}
-	var tasks []*entity.IngestionTask
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", taskID).Find(&tasks).Error; err != nil {
+	if err := tx.Create(task).Error; err != nil {
 		return nil, err
 	}
-	if len(tasks) == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	if len(tasks) != 1 {
-		return nil, fmt.Errorf("task %s has multiple records", taskID)
-	}
-	if len(commitDataset) > 0 && commitDataset[0] != "" && commitDataset[0] != tasks[0].DatasetID {
-		return nil, gorm.ErrRecordNotFound
-	}
-	previous := tasks[0].Status
-	next := previous
-	switch previous {
-	case common.IngestionTaskCreated:
-		next = common.IngestionTaskRunning
-	case common.IngestionTaskStopping:
-		next = common.IngestionTaskStopped
-	}
-	if next != previous {
-		result := tx.Model(&entity.IngestionTask{}).Where("id = ? AND status = ?", taskID, previous).Update("status", next)
-		if result.Error != nil {
-			return nil, result.Error
-		}
-		if result.RowsAffected != 1 {
-			return nil, fmt.Errorf("task %s status changed during transition", taskID)
-		}
-		tasks[0].Status = next
-	}
-	if err := tx.Commit().Error; err != nil {
-		return nil, err
-	}
-	return tasks[0], nil
+	return task, nil
 }
 
-func (dao *IngestionTaskDAO) SetStoppingByAPIServer(taskID string) (*entity.IngestionTask, error) {
-	var task entity.IngestionTask
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", taskID).First(&task).Error; err != nil {
-			return err
-		}
-		return stopIngestionTask(tx, &task)
-	})
+func (d *IngestionTaskDAO) GetByID(tx *gorm.DB, id string) (*entity.IngestionTask, error) {
+	var row entity.IngestionTask
+	if err := tx.Where("id=?", id).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (d *IngestionTaskDAO) GetByDocumentID(tx *gorm.DB, id string) (*entity.IngestionTask, error) {
+	var row entity.IngestionTask
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("document_id=?", id).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	return &task, nil
+	return &row, nil
 }
 
-func stopIngestionTask(tx *gorm.DB, task *entity.IngestionTask) error {
-	switch task.Status {
-	case common.IngestionTaskCreated:
-		task.Status = common.IngestionTaskStopped
-	case common.IngestionTaskRunning:
-		task.Status = common.IngestionTaskStopping
-	default:
-		return nil
+func (d *IngestionTaskDAO) UpdateStatusIfCurrent(tx *gorm.DB, id, fromStatus, toStatus string) (bool, error) {
+	result := tx.Model(&entity.IngestionTask{}).Where("id=? AND status=?", id, fromStatus).Update("status", toStatus)
+	return result.RowsAffected == 1, result.Error
+}
+
+// Read the complete batch before accepting a mutation. Only authenticated
+// admin callers pass a nil owner. A hidden task invalidates the entire batch.
+func (d *IngestionTaskDAO) ListForChange(tx *gorm.DB, ids []string, owner *string) ([]*entity.IngestionTask, error) {
+	var rows []*entity.IngestionTask
+	query := tx.Where("id IN ?", ids)
+	if owner != nil {
+		query = query.Where("user_id=?", *owner).
+			Where("dataset_id IN (?)", readableKnowledgebases(tx.Statement.Context, *owner).Select("id"))
 	}
-	return tx.Model(task).Update("status", task.Status).Error
-}
-
-// StopOwned locks a batch in a stable order and rejects mixed visibility or terminal jobs.
-func (dao *IngestionTaskDAO) StopOwned(ctx context.Context, userID string, ids []string) (map[string]string, error) {
-	statuses := make(map[string]string, len(ids))
-	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var tasks []entity.IngestionTask
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id=? AND id IN ? AND status IN ?", userID, ids, []string{common.IngestionTaskCreated, common.IngestionTaskRunning, common.IngestionTaskStopping, common.IngestionTaskStopped}).
-			Where("dataset_id IN (?)", readableKnowledgebases(ctx, userID).Select("id")).Order("id").Find(&tasks).Error; err != nil {
-			return err
-		}
-		if len(tasks) != len(ids) {
-			return gorm.ErrRecordNotFound
-		}
-		for i := range tasks {
-			if err := stopIngestionTask(tx, &tasks[i]); err != nil {
-				return err
-			}
-			statuses[tasks[i].ID] = tasks[i].Status
-		}
-		return nil
-	})
-	if err != nil {
+	if err := query.Order("id").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return statuses, nil
+	if len(rows) != len(ids) {
+		return nil, common.ErrTaskNotFound
+	}
+	return rows, nil
 }
 
 type TaskInfo struct {
@@ -171,6 +121,17 @@ func removableIngestionStatuses() []string {
 // ownership, dataset visibility and state. A partial match rolls back the batch.
 func (dao *IngestionTaskDAO) RemoveOwned(ctx context.Context, userID string, taskIDs []string) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Missing and hidden tasks both return not-found. Report conflicts only
+		// after every requested task is known to be visible to the caller.
+		tasks, err := dao.ListForChange(tx.Clauses(clause.Locking{Strength: "UPDATE"}), taskIDs, &userID)
+		if err != nil {
+			return err
+		}
+		for _, task := range tasks {
+			if !slices.Contains(removableIngestionStatuses(), task.Status) {
+				return common.ErrTaskStateConflict
+			}
+		}
 		result := tx.Where("user_id=? AND id IN ? AND status IN ?", userID, taskIDs, removableIngestionStatuses()).
 			Where("dataset_id IN (?)", readableKnowledgebases(ctx, userID).Select("id")).
 			Delete(&entity.IngestionTask{})
@@ -178,7 +139,7 @@ func (dao *IngestionTaskDAO) RemoveOwned(ctx context.Context, userID string, tas
 			return result.Error
 		}
 		if result.RowsAffected != int64(len(taskIDs)) {
-			return gorm.ErrRecordNotFound
+			return common.ErrTaskNotFound
 		}
 		return nil
 	})
@@ -250,9 +211,9 @@ func NewIngestionTaskLogDAO() *IngestionTaskLogDAO {
 	return &IngestionTaskLogDAO{}
 }
 
-func (dao *IngestionTaskLogDAO) LatestLogByTaskID(taskID string) (*entity.IngestionTaskLog, error) {
+func (dao *IngestionTaskLogDAO) LatestLogByTaskID(taskID, attemptID string) (*entity.IngestionTaskLog, error) {
 	var task *entity.IngestionTaskLog
-	err := DB.Where("task_id = ? AND (component IS NULL OR component = '')", taskID).Order("create_time DESC, id DESC").First(&task).Error
+	err := DB.Where("task_id = ? AND attempt_id=? AND (component IS NULL OR component = '')", taskID, attemptID).Order("create_time DESC, id DESC").First(&task).Error
 	return task, err
 }
 
@@ -266,8 +227,8 @@ func (dao *IngestionTaskLogDAO) Update(log *entity.IngestionTaskLog) error {
 
 // UpdateComponentTotal records the number of components in the task's DSL
 // graph. It is the authoritative denominator for progress percentage.
-func (dao *IngestionTaskDAO) UpdateComponentTotal(taskID string, total int) error {
-	return DB.Model(&entity.IngestionTask{}).Where("id = ?", taskID).Update("component_total", total).Error
+func (dao *IngestionTaskDAO) UpdateComponentTotal(taskID, attemptID string, total int) error {
+	return DB.Model(&entity.IngestionTask{}).Where("id = ? AND attempt_id=?", taskID, attemptID).Update("component_total", total).Error
 }
 
 // TaskProgress summarizes the latest event for each component.
@@ -290,11 +251,11 @@ type TaskProgress struct {
 // `total` is the authoritative denominator from ingestion_task.component_total.
 // The classification is forward-compatible with the §5.1 ProgressPhase
 // renumbering (exit=1 stays; error moves -1 -> 2).
-func (dao *IngestionTaskLogDAO) AggregateProgress(taskID string, total int) (*TaskProgress, error) {
+func (dao *IngestionTaskLogDAO) AggregateProgress(taskID, attemptID string, total int) (*TaskProgress, error) {
 	// Latest row id per component for this task.
 	latestIDs := DB.Model(&entity.IngestionTaskLog{}).
 		Select("MAX(id)").
-		Where("task_id = ? AND component <> ''", taskID).
+		Where("task_id = ? AND attempt_id=? AND component <> ''", taskID, attemptID).
 		Group("component")
 
 	type phaseRow struct {
@@ -328,12 +289,12 @@ func (dao *IngestionTaskLogDAO) AggregateProgress(taskID string, total int) (*Ta
 
 // MirrorProgress only updates a running document owned by this running
 // task. Committing the indexed chunks owns the final 100% and run state.
-func (dao *IngestionTaskLogDAO) MirrorProgress(taskID, documentID string, total int, message string) error {
-	progress, err := dao.AggregateProgress(taskID, total)
+func (dao *IngestionTaskLogDAO) MirrorProgress(taskID, documentID, attemptID string, total int, message string) error {
+	progress, err := dao.AggregateProgress(taskID, attemptID, total)
 	if err != nil {
 		return err
 	}
-	active := DB.Model(&entity.IngestionTask{}).Select("dataset_id").Where("id=? AND document_id=? AND status=?", taskID, documentID, common.IngestionTaskRunning)
+	active := DB.Model(&entity.IngestionTask{}).Select("dataset_id").Where("id=? AND document_id=? AND status=? AND attempt_id=?", taskID, documentID, common.IngestionTaskRunning, attemptID)
 	return DB.Model(&entity.Document{}).
 		Where("id=? AND status=? AND run=? AND kb_id IN (?)", documentID, "1", entity.TaskStatusRunning, active).
 		Updates(map[string]any{"progress": min(0.99, progress.Percent/100), "progress_msg": message}).Error

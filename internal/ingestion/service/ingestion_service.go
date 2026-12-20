@@ -24,15 +24,15 @@ import (
 )
 
 type Ingestor struct {
-	id               string
-	name             string
-	maxConcurrency   int
-	ctx              context.Context
-	cancel           context.CancelFunc
-	workers          sync.WaitGroup
-	runDocumentTask  func(context.Context, *entity.IngestionTask) error
-	taskChan         chan *taskpkg.TaskContext
-	ingestionTaskDAO *dao.IngestionTaskDAO
+	id                   string
+	name                 string
+	maxConcurrency       int
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	workers              sync.WaitGroup
+	runDocumentTask      func(context.Context, *entity.IngestionTask) error
+	taskChan             chan *taskpkg.TaskContext
+	ingestionTaskService *service.IngestionTaskService
 }
 
 func NewIngestor(name string, maxConcurrency int) *Ingestor {
@@ -43,8 +43,8 @@ func NewIngestor(name string, maxConcurrency int) *Ingestor {
 	ing := &Ingestor{
 		id:   utility.GenerateUUID(),
 		name: name, maxConcurrency: maxConcurrency, ctx: ctx, cancel: cancel,
-		taskChan:         make(chan *taskpkg.TaskContext, maxConcurrency),
-		ingestionTaskDAO: dao.NewIngestionTaskDAO(),
+		taskChan:             make(chan *taskpkg.TaskContext, maxConcurrency),
+		ingestionTaskService: service.NewIngestionTaskService(),
 	}
 	ing.runDocumentTask = ing.defaultRunDocumentTask
 	return ing
@@ -79,8 +79,8 @@ func (e *Ingestor) Start() error {
 				}
 				continue
 			}
-			record, err := e.ingestionTaskDAO.SetRunningByIngestor(e.ctx, message.TaskID, message.DatasetCommitID)
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			record, err := e.ingestionTaskService.StartRunning(e.ctx, message)
+			if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, common.ErrTaskNotFound) {
 				if err := handle.Ack(); err != nil {
 					return err
 				}
@@ -198,23 +198,26 @@ func (e *Ingestor) finishTask(tc *taskpkg.TaskContext, status string, cause erro
 			}
 		}
 		if cause != nil {
-			log := &entity.IngestionTaskLog{TaskID: tc.IngestionTask.ID, Checkpoint: entity.JSONMap{"error": cause.Error()}}
+			log := &entity.IngestionTaskLog{TaskID: tc.IngestionTask.ID, AttemptID: record.AttemptID, Checkpoint: entity.JSONMap{"error": cause.Error()}}
 			if err := tx.Create(log).Error; err != nil {
 				return err
 			}
 		}
-		allowed := []string{common.IngestionTaskRunning}
-		if status == common.IngestionTaskStopped {
-			allowed = append(allowed, common.IngestionTaskStopping)
+		var current entity.IngestionTask
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", record.ID).Take(&current).Error; err != nil {
+			return err
 		}
-		result := tx.Model(&entity.IngestionTask{}).Where("id = ? AND status IN ?", tc.IngestionTask.ID, allowed).Update("status", status)
-		if result.Error != nil {
-			return result.Error
+		if current.AttemptID != record.AttemptID {
+			return errors.New("superseded ingestion attempt")
 		}
-		if result.RowsAffected != 1 {
-			return fmt.Errorf("ingestion task state changed before completion")
+		switch status {
+		case common.IngestionTaskCompleted:
+			return e.ingestionTaskService.MarkCompleted(tx, &current)
+		case common.IngestionTaskStopped:
+			return e.ingestionTaskService.MarkStopped(tx, &current)
+		default:
+			return e.ingestionTaskService.MarkFailed(tx, &current)
 		}
-		return nil
 	})
 	if err != nil {
 		common.Error("persist ingestion task", errors.Join(err, e.ackOrNack(tc, false)))

@@ -155,6 +155,17 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 		return s
 	}
 	before := snapshot()
+	f.request(t, "GET", "/users/plan?quota=90", "", "", 401)
+	f.request(t, "GET", "/users/plan?quota=90", "", f.userToken, 403)
+	for _, q := range []string{"-1", "invalid", "101", "2&quota=3", ""} {
+		f.request(t, "GET", "/users/plan?quota="+q, "", token, 400)
+	}
+	for _, q := range []string{"0", "100"} {
+		f.request(t, "GET", "/users/plan?quota="+q, "", token, 501)
+		if _, err := f.command(t, "SHOW USERS PLAN QUOTA "+q+";"); err == nil || !strings.Contains(err.Error(), "not supported") {
+			t.Fatal("quota command", err)
+		}
+	}
 	f.request(t, "GET", "/users/plan/summary", "", "", 401)
 	f.request(t, "GET", "/users/plan/summary", "", f.userToken, 403)
 	f.request(t, "GET", "/users/plan/summary", "", token, 501)
@@ -237,4 +248,31 @@ func TestAdminIngestionSummaryIntegration(t *testing.T) {
 		t.Fatal("quota summary dispatch", err)
 	}
 	t.Log("open-source summary returned the task-specific enterprise notice and no counts")
+}
+
+func TestEnterpriseRoutesDoNotEchoCredentials(t *testing.T) {
+	f := newAdminFixture(t)
+	for _, route := range []struct{ verb, path string }{
+		{"GET", "/roles/permission"},
+		{"GET", "/sensitive-words"},
+		{"POST", "/sensitive-words"},
+		{"POST", "/email/verification"},
+		{"GET", "/email/verification"},
+		{"GET", "/white-list"},
+		{"POST", "/white-list"},
+		{"POST", "/white-list/batch"},
+		{"PUT", "/white-list/1"},
+		{"DELETE", "/white-list/1"},
+		{"DELETE", "/white-list/batch"},
+	} {
+		for _, tc := range []struct {
+			token  string
+			status int
+		}{{"", 401}, {f.userToken, 403}, {f.client.AdminServerClient.LoginToken, 501}} {
+			data := f.request(t, route.verb, route.path, `{"password":"private-test-value"}`, tc.token, tc.status)
+			if strings.Contains(fmt.Sprint(data), "private-test-value") || data["data"] != nil {
+				t.Fatal("unexpected response", route, data)
+			}
+		}
+	}
 }
