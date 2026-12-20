@@ -33,7 +33,7 @@ func TestOllamaInstanceLiveHTTPAndSQL(t *testing.T) {
 	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_provider_instances_") {
 		t.Fatal("requires owned scratch")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("initialize scratch failed")
 	}
 	pool, err := dao.DB.DB()

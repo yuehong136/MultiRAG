@@ -94,7 +94,7 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("owned schema initialization failed", err)
 	}
 	pool, err := dao.DB.DB()

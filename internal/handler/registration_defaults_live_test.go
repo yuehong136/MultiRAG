@@ -50,7 +50,7 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 	if cfg.Driver != "postgres" || cfg.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database, "multirag_batch_g_") {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal(err)
 	}
 	pool, err := dao.DB.DB()

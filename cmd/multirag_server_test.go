@@ -40,3 +40,21 @@ func TestWorkerNameDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrationFlag(t *testing.T) {
+	for _, mode := range []string{"--api", "--admin", "--ingestor"} {
+		args, err := parseArgs([]string{mode}, io.Discard)
+		if err != nil || args.migrateDB {
+			t.Fatalf("%s unexpectedly migrates by default: %+v %v", mode, args, err)
+		}
+		args, err = parseArgs([]string{"--migrate", mode}, io.Discard)
+		if err != nil || !args.migrateDB {
+			t.Fatalf("%s rejected explicit migration: %+v %v", mode, args, err)
+		}
+	}
+	for _, argv := range [][]string{{"--syncer", "--migrate"}, {"--migrate"}} {
+		if _, err := parseArgs(argv, io.Discard); err == nil {
+			t.Fatalf("invalid migration request accepted: %q", argv)
+		}
+	}
+}

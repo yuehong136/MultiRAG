@@ -49,7 +49,7 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_google_") {
 		t.Fatal("live test requires an owned Google scratch DB")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("initialize scratch DB failed")
 	}
 	pool, err := dao.DB.DB()

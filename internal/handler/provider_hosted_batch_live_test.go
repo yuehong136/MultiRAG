@@ -47,7 +47,7 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_go_models_") {
 		t.Fatal("unowned DB")
 	}
-	if e := dao.InitDB(); e != nil {
+	if e := dao.InitDB(true); e != nil {
 		t.Fatal("owned DB startup failed", e)
 	}
 	pool, e := dao.DB.DB()

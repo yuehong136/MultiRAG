@@ -76,7 +76,7 @@ func (s *SystemService) CreateAPIKey(tenantID string, req *CreateAPIKeyRequest) 
 	// Generate key and beta values
 	// key: "multirag-" + secrets.token_urlsafe(32)
 	apiToken := utility.GenerateAPIToken()
-	// beta: generate_confirmation_token().replace("multirag-", "")[:32]
+	// Beta is an independent compact UUID.
 	betaAPIKey := utility.GenerateBetaAPIToken()
 
 	apiTokenData := &entity.APIToken{

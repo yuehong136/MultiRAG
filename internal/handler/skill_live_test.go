@@ -80,6 +80,9 @@ func TestSkillCoreLiveServer(t *testing.T) {
 	r.Use(gin.Recovery())
 	auth := skills.New(db, nil, nil, nil)
 	models := &skills.LegacyModels{DB: db, Providers: &modelModule.ProviderManager{}}
+	if err := dao.MigrateSkillCore(db); err != nil {
+		t.Fatal(err)
+	}
 	stop, e := handler.AttachSkillCore(r, config, auth.Authenticate, func(ctx context.Context, tenant string) (any, error) { return models.List(ctx, tenant) }, &coreFaultStore{blobs, filepath.Join(filepath.Dir(path), "fail-delete")})
 	if e != nil {
 		t.Fatal(e)

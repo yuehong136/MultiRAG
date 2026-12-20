@@ -44,7 +44,7 @@ func TestModelInferenceLiveHTTPAndSQL(t *testing.T) {
 	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_inference_") {
 		t.Fatal("requires owned database")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("initialize scratch failed", err)
 	}
 	pool, _ := dao.DB.DB()

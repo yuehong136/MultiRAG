@@ -43,7 +43,7 @@ func TestGoogleEmbeddingLiveHTTPAndSQL(t *testing.T) {
 	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_google_embed_") {
 		t.Fatal("owned Google embedding scratch database required")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("initialize scratch failed", err)
 	}
 	pool, err := dao.DB.DB()

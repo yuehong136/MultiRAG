@@ -108,11 +108,49 @@ func ConnectDB() error {
 	return nil
 }
 
-// InitDB opens the database and initializes write-capable services.
-func InitDB() error {
+// InitDB always seeds templates and loads providers. Only explicit startup migrations may issue DDL.
+func InitDB(migrateDB bool) error {
 	if err := ConnectDB(); err != nil {
 		return err
 	}
+	if migrateDB {
+		if err := migrateDatabase(); err != nil {
+			return err
+		}
+		common.Info("Database schema migrated successfully")
+	}
+	if err := SeedCanvasTemplates(DB); err != nil {
+		return fmt.Errorf("seed canvas templates: %w", err)
+	}
+	common.Info("Database connected successfully")
+
+	_, err := loadModelProviderManager()
+	if err != nil {
+		return fmt.Errorf("failed to load model providers: %w", err)
+	}
+	common.Info("Model providers loaded successfully")
+	return nil
+}
+
+func migrateDatabase() error {
+	if DB.Dialector.Name() == "postgres" {
+		// Detect Python-owned databases before the first DDL, even if search_path
+		// points to a different schema. A separate schema is not an independent DB.
+		var managed bool
+		if err := DB.Raw(`SELECT EXISTS (
+            SELECT FROM pg_catalog.pg_tables
+            WHERE tablename IN ('alembic_version', 't_ai_tenant_model_providers')
+        )`).Scan(&managed).Error; err != nil {
+			return fmt.Errorf("check database ownership: %w", err)
+		}
+		if managed {
+			return fmt.Errorf("--migrate requires an independent Go database; Python schema detected")
+		}
+		if err := checkSkillOwnership(DB); err != nil {
+			return err
+		}
+	}
+
 	// Auto migrate all models
 	models := []interface{}{
 		&entity.User{},
@@ -177,16 +215,9 @@ func InitDB() error {
 		return fmt.Errorf("failed to run manual migrations: %w", err)
 	}
 
-	if err := SeedCanvasTemplates(DB); err != nil {
-		return fmt.Errorf("seed canvas templates: %w", err)
+	if DB.Dialector.Name() == "postgres" {
+		return MigrateSkillCore(DB)
 	}
-	common.Info("Database connected and migrated successfully")
-
-	_, err := loadModelProviderManager()
-	if err != nil {
-		return fmt.Errorf("failed to load model providers: %w", err)
-	}
-	common.Info("Model providers loaded successfully")
 	return nil
 }
 

@@ -40,7 +40,7 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_model_class_") {
 		t.Fatal("requires an owned model-class scratch DB")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("initialize scratch DB failed")
 	}
 	pool, err := dao.DB.DB()

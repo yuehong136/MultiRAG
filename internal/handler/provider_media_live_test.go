@@ -184,7 +184,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 	if server.GetConfig().Database.Database != "multirag_after9b_c_media" {
 		t.Fatal("unowned media database")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("initialize media scratch", err)
 	}
 	pool, _ := dao.DB.DB()

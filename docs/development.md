@@ -195,6 +195,14 @@ CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/multirag-cli ./cmd/multira
 
 Go 服务默认从 `./configs/service_conf.yaml`、当前目录或 `/etc/multirag/` 查找配置；
 字段映射和端口变换以 [`internal/server/config.go`](../internal/server/config.go) 为准。
+首次初始化或升级时，选一个 Go 服务执行迁移，例如
+`./bin/multirag_server --admin --migrate --config /absolute/path/to/go.yaml`。
+迁移完成后服务会继续启动。确认成功后再启动其余进程，日常启动省略 `--migrate`。
+API、管理服务和 ingestor 默认仍会填充内置模板并加载模型提供方，缺表时会报错。
+Skills 路由仅检查核心表和索引。只读 syncer 不接受 `--migrate`。
+Go 必须使用独立数据库。PostgreSQL 迁移会检查 Alembic 和 Python 模型表，
+即使改用其他 schema 也不能复用 Python 数据库。
+
 四种服务模式均可使用 `--config` 或 `-f` 指定私有配置。
 API 的 `-p` 或 `--port` 可覆盖端口。三个服务均支持 `--debug`、`-v` 和 `--version`。
 确认配置后，可从仓库根目录分别启动：

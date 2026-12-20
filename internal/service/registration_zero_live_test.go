@@ -59,7 +59,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 	}
 	journal := testsupport.NewCase(t)
 	journal.Event("before-schema", map[string]any{"database": cfg.Database.Database})
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal(err)
 	}
 	templates, err := dao.NewCanvasTemplateDAO().GetAll(t.Context())

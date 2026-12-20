@@ -43,7 +43,7 @@ func AttachSkillCore(r *gin.Engine, cfg *server.Config, authenticate func(contex
 	if blobs == nil {
 		return unavailable(fmt.Errorf("Go Skills core requires strict MinIO storage"))
 	}
-	if e = dao.MigrateSkillCore(dao.DB); e != nil {
+	if e = dao.CheckSkillCore(dao.DB); e != nil {
 		return unavailable(e)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

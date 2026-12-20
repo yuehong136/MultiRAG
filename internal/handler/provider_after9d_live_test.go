@@ -55,7 +55,7 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 	if server.GetConfig().Database.Database != "multirag_after9d_a_20261024" {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("initialize scratch", err)
 	}
 	pool, _ := dao.DB.DB()

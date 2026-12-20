@@ -58,7 +58,7 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 	}
 	journal.Event("reserve-admin-delete-schema", map[string]any{"database": cfg.Database.Database, "schema": cfg.Database.Schema, "host": cfg.Database.Host, "port": cfg.Database.Port})
 	previousDB := dao.DB
-	if err := dao.InitDB(); err != nil {
+	if err := dao.InitDB(true); err != nil {
 		t.Fatal("owned SQL schema unavailable")
 	}
 	dao.DB = dao.DB.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)})
