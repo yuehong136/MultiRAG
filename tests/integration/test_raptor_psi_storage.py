@@ -13,47 +13,11 @@ from sqlalchemy.orm import Session
 from api.db.db_models import Document, Knowledgebase, Task, UserTenant
 from common.doc_store.document_history import document_history
 from common.exceptions import TaskCanceledException
-from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.svr import task_executor
 from core.utils.raptor_migration import summary_rows
+from tests.support.raptor_migration import insert_raptor_source
+from tests.support.raptor_migration import migration as migration
 from tests.support.raptor_storage import raptor_storage as raptor_storage
-
-
-@pytest.fixture
-def migration(raptor_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    env = raptor_storage
-    dataset, other, tenant, doc = (uuid4().hex for _ in range(4))
-    with Session(env["engine"]) as db:
-        db.add(Knowledgebase(id=dataset, name="g_owned", tenant_id=tenant, created_by=tenant, embd_id="controlled"))
-        db.add(Document(id=doc, kb_id=dataset, name="source.txt", type="txt", parser_id="naive", created_by=tenant))
-        db.commit()
-    monkeypatch.setattr(task_executor, "db_connection", lambda: Session(env["engine"]))
-    monkeypatch.setattr(task_executor.search, "index_name_one", lambda *args: env["collection"])
-    monkeypatch.setitem(vars(task_executor.settings), "docStoreConn", env["store"])
-    monkeypatch.setattr(task_executor, "has_canceled", lambda task_id: False)
-    env.update(dataset=dataset, other=other, tenant=tenant, doc=doc, calls={"llm": 0, "embedding": 0})
-
-    async def chat(self: Raptor, *args: Any) -> str:
-        env["calls"]["llm"] += 1
-        return f"summary-{env['calls']['llm']}"
-
-    async def embedding(self: Raptor, text: str) -> np.ndarray:
-        env["calls"]["embedding"] += 1
-        return np.array([0.1, 0.2])
-
-    monkeypatch.setattr(Raptor, "_check_task_canceled", lambda *args: None)
-    monkeypatch.setattr(Raptor, "_chat", chat)
-    monkeypatch.setattr(Raptor, "_embedding_encode", embedding)
-    for n in range(2):
-        _insert(env, {"id": f"{doc}-{n}", "doc_id": doc, "kb_id": dataset, "content_with_weight": f"source {n}", "q_2_vec": [float(n), float(1 - n)], "chunk_order_int": n})
-    _insert(env, {"id": f"{doc}-legacy", "doc_id": doc, "kb_id": dataset, "content_with_weight": "legacy", "raptor_kwd": "raptor", "q_2_vec": [1.0, 0.0]})
-    _insert(env, {"id": f"{doc}-other", "doc_id": doc, "kb_id": other, "content_with_weight": "other KB", "raptor_kwd": "raptor", "q_2_vec": [0.0, 1.0]}, dataset=other)
-    return env
-
-
-def _insert(env: dict[str, Any], row: dict[str, Any], dataset: str | None = None) -> None:
-    data = {"pk": row["id"], "raptor_kwd": "", "raptor_layer_int": 0, "extra": {}, **row}
-    assert env["store"].insert([data], env["collection"], dataset or env["dataset"]) == []
 
 
 def _read(env: dict[str, Any], dataset: str | None = None, doc: str | None = None) -> list[dict[str, Any]]:
@@ -337,7 +301,7 @@ async def test_auto_raptor_is_opt_in_last_shard_and_keeps_dataset_tree(migration
     # Compare source snapshots with the same nullable fields before and after projection.
     CompilationIndex(env["tenant"], env["dataset"], "g_owned")._schema()
     doc = env["doc"]
-    _insert(env, {"id": "dataset-tree", "doc_id": "graph_raptor_x", "kb_id": env["dataset"], "content_with_weight": "dataset", "raptor_kwd": "raptor", "q_2_vec": [0.0, 1.0]})
+    insert_raptor_source(env, {"id": "dataset-tree", "doc_id": "graph_raptor_x", "kb_id": env["dataset"], "content_with_weight": "dataset", "raptor_kwd": "raptor", "q_2_vec": [0.0, 1.0]})
     dataset_tree = _read(env, doc="graph_raptor_x")
     before = _read(env)
     other = _read(env, env["other"])
@@ -384,7 +348,7 @@ async def test_automatic_dataset_raptor_reads_all_ready_docs_and_preserves_forei
     foreign = _read(env, env["other"])
     task = {"id": job, "doc_id": doc, "tenant_id": env["tenant"], "kb_id": env["dataset"], "name": "file", "parser_config": {"raptor": {"do_raptor": True, "scope": "file"}}}
     schema = env["reader"].describe_collection(env["collection"])
-    _insert(env, {"id": "other-source", "doc_id": other, "kb_id": env["dataset"], "content_with_weight": "second document", "q_2_vec": [0.5, 0.5]})
+    insert_raptor_source(env, {"id": "other-source", "doc_id": other, "kb_id": env["dataset"], "content_with_weight": "second document", "q_2_vec": [0.5, 0.5]})
     with Session(env["engine"]) as db:
         db.get(Knowledgebase, env["dataset"]).parser_config = {"raptor": {"use_raptor": True, "scope": "dataset", "tree_builder": "psi"}}
         db.add(Document(id=other, kb_id=env["dataset"], name="second.txt", parser_id="naive", type="txt", created_by=env["tenant"], run="3"))

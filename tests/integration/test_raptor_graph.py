@@ -19,8 +19,8 @@ from api.db.services.compilation_service import detach_compilation, restore_comp
 from api.db.services.raptor_graph_service import refresh_raptor_graph
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from api.utils.api_utils import async_current_tenant_id
-from tests.integration.test_raptor_psi_storage import _insert
-from tests.integration.test_raptor_psi_storage import migration as migration
+from tests.support.raptor_migration import insert_raptor_source
+from tests.support.raptor_migration import migration as migration
 from tests.support.raptor_storage import raptor_storage as raptor_storage
 
 Env = dict[str, Any]
@@ -32,7 +32,7 @@ def _refresh(env: Env, doc: str) -> None:
 
 def _summary(env: Env, doc: str, text: str) -> str:
     identifier = uuid4().hex
-    _insert(
+    insert_raptor_source(
         env,
         {
             "id": identifier,
