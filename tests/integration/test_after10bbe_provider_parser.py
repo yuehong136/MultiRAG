@@ -2,7 +2,7 @@
 
 import asyncio
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -212,6 +212,7 @@ def test_startup_and_admin_registration_keep_env_identity_atomic(owned_engine: E
     with Session(owned_engine) as db:
         init_superuser(db, nickname="Startup fixture", email=email, password="fixture-password")
         owner = db.scalar(select(User.id).where(User.email == email))
+        assert UUID(owner).version == 4 and UUID(owner).hex == owner
         init_superuser(db, nickname="Startup fixture", email=email, password="fixture-password")
     assert counts(owned_engine, owner) == [1, 1, 1, 0, 1, 1]
     admin_owner = uuid4().hex
@@ -338,6 +339,7 @@ def test_default_admin_first_start_model_failure_rolls_back_user(owned_engine: E
         init_default_admin(db)
     with Session(owned_engine) as reader:
         user = reader.scalars(select(User)).one()
+        assert UUID(user.id).version == 4 and UUID(user.id).hex == user.id
         assert user.email == "admin@datav.com" and user.is_superuser is True
         assert reader.get(Tenant, user.id) is not None
         assert reader.scalars(select(UserTenant)).one().role == "owner"

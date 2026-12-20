@@ -1,6 +1,5 @@
 import logging
 import secrets
-import uuid
 from datetime import datetime, timedelta
 from typing import Annotated, Any
 
@@ -19,6 +18,7 @@ from api.utils.crypt import decrypt
 from api.utils.web_session import SessionLoginManager, new_session_marker, session_id
 from common import settings
 from common.constants import ActiveEnum, StatusEnum
+from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, datetime_format, get_format_time
 
 security = HTTPBasic()
@@ -90,7 +90,7 @@ def init_default_admin(db: Session) -> None:
     if not users:
         logging.info(f"Creating default admin account: {DEFAULT_ADMIN_EMAIL}")
         user_info = {
-            "id": uuid.uuid1().hex,
+            "id": get_uuid(),
             "password": DEFAULT_ADMIN_PASSWORD,  # ← 直接传明文，UserService.save 会自动哈希
             "nickname": "admin",
             "is_superuser": True,

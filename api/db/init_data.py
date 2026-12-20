@@ -3,7 +3,6 @@ import json
 import logging
 import os
 import time
-import uuid
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -28,6 +27,7 @@ from api.db.template_utils import normalize_canvas_template_categories
 from common import settings
 from common.constants import LLMType
 from common.file_utils import get_project_base_directory
+from common.misc_utils import get_uuid
 from scripts.init_ai_guard_system import init_ai_guard_system
 
 # 超级用户默认配置（支持环境变量覆盖）
@@ -56,7 +56,7 @@ def init_superuser(
         return
 
     user_info = {
-        "id": uuid.uuid1().hex,
+        "id": get_uuid(),
         "password": password,
         "nickname": nickname,
         "is_superuser": True,
