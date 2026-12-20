@@ -13,13 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
 from api.db.db_models import get_async_db
-from api.db.services import studio_adapters, studio_inputs, studio_runner, studio_shoots
+from api.db.services import studio_adapters, studio_dailies, studio_inputs, studio_runner, studio_runs, studio_scene_worker, studio_shoots
 from api.db.services import studio_assets as assets
 from api.db.services import studio_jobs as jobs
 from api.db.services import studio_planner as planner
 from api.db.services import studio_store as store
 from api.identity.principal import AuthenticationSource, Principal
 from api.media.artwork_pixels import fonts
+from api.media.studio_batch import Control, Selection, Start
 from api.media.studio_codec import MAX_UPLOAD
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
 from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Key, Plan, StudioError, Windward
@@ -94,6 +95,7 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             "formats": SIZES,
             "planner": actor.allowed(True),
             "shoots": True,
+            "production": studio_dailies.enabled(actor),
             "windward": await asyncio.to_thread(assets.windward_available),
             "media": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
             "fonts": [{"key": k, "family": v.family} for k, v in choices.items()],
@@ -273,3 +275,40 @@ async def shoot_collect(project_id: Id, shoot_id: Id, owner: Owner, db: Database
     if start:
         tasks.add_task(studio_runner.run, owner, project_id, shoot_id)
     return _ok(item)
+
+
+@router.get("/scene-models")
+async def scene_models(owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok({"items": await studio_dailies.choices(db, owner)})
+
+
+@router.get("/projects/{project_id}/scene-runs")
+async def scene_runs(project_id: Id, branch_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await studio_runs.recent(db, owner, project_id, branch_id))
+
+
+@router.post("/projects/{project_id}/scene-runs/quote")
+async def scene_quote(project_id: Id, body: Selection, key: RequestKey, owner: Owner, db: Database, match: Match = None) -> dict[str, Any]:
+    return _ok(await studio_runs.quote(db, owner, project_id, body, key, match))
+
+
+@router.post("/projects/{project_id}/scene-runs", status_code=202)
+async def start_scenes(project_id: Id, body: Start, key: RequestKey, owner: Owner, db: Database, tasks: BackgroundTasks, match: Match = None) -> dict[str, Any]:
+    item, lease = await studio_runs.start(db, owner, project_id, body, key, match)
+    if lease:
+        tasks.add_task(studio_scene_worker.run, owner, project_id, item["id"], lease)
+    return _ok(item)
+
+
+@router.post("/projects/{project_id}/scene-runs/{run_id}/control")
+async def control_scenes(project_id: Id, run_id: Id, body: Control, key: RequestKey, owner: Owner, db: Database, tasks: BackgroundTasks, match: Match = None) -> dict[str, Any]:
+    item, lease = await studio_runs.control(db, owner, project_id, run_id, body, key, match)
+    if lease:
+        tasks.add_task(studio_scene_worker.run, owner, project_id, item["id"], lease)
+    return _ok(item)
+
+
+@router.head("/projects/{project_id}/scene-runs/{run_id}/content/{target_id}", include_in_schema=False)
+@router.get("/projects/{project_id}/scene-runs/{run_id}/content/{target_id}")
+async def scene_content(project_id: Id, run_id: Id, target_id: Id, request: Request, owner: Owner, db: Database) -> Response:
+    return await studio_runs.content(db, owner, project_id, run_id, target_id, request.headers.get("range"), request.method == "HEAD")

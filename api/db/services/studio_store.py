@@ -30,6 +30,10 @@ class Actor:
         groups = [config.enabled, config.planner] if planner else [config.enabled]
         return all("*" in g or self.tenant_id in g for g in groups)
 
+    def production(self) -> bool:
+        allow = get_app_config().creative_studio.production
+        return self.allowed() and (self.tenant_id in allow or "*" in allow)
+
     def require(self, planner: bool = False) -> None:
         if not self.allowed(planner):
             raise StudioError("planner_disabled" if planner else "studio_disabled", 403)
@@ -235,6 +239,8 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, bid: str, match: str
     old = await required(db, actor.rows(StudioRevision).where(StudioRevision.branch_id == bid, StudioRevision.number == branch.head))
     etag_match(old, match)
     docs = edit.document
+    if not actor.production() and (docs.book or any(c.script for c in docs.clips) or old.document.get("book") or any(c.get("script") for c in old.document.get("clips", []))):
+        raise StudioError("production_disabled", 403)
     assets = await actor.assets(db, pid, docs.media())
     validate_sources(docs, sources(assets))
     delta = impact(Cut.model_validate(old.document), docs)
