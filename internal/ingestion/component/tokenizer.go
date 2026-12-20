@@ -92,7 +92,6 @@ var DefaultEmbedderResolver EmbedderResolver
 //	embedding_token_consumption  — non-negative int (matches the python
 //	                              `embedding_token_consumption` output)
 //	output_format                — always "chunks" (matches python set_output)
-//	_created_time / _elapsed_time — TrackElapsed bookkeeping
 type TokenizerComponent struct {
 	embeddingModel string
 	param          schema.TokenizerParam
@@ -203,29 +202,9 @@ func (c *TokenizerComponent) Outputs() map[string]string {
 		"chunks":                      "Tokenized chunk list (each entry gains content_ltks / content_sm_ltks / title_tks and, when embedding is requested, q_<n>_vec).",
 		"embedding_token_consumption": "Non-negative token count consumed by the embedding call. Omitted when no embedding ran.",
 		"output_format":               "Always \"chunks\" (matches python set_output).",
-		"_created_time":               "RFC3339Nano creation timestamp (TrackElapsed).",
-		"_elapsed_time":               "Wall-clock seconds (TrackElapsed).",
 	}
 }
 
-// Parallelism is fixed at 1 — embedding calls are batched in one
-// round-trip (plan §2 AD-5a "Tokenizer: 1 (embedding calls batched,
-// not fanned)").
-func (c *TokenizerComponent) Parallelism() int { return 1 }
-
-// Invoke computes tokens + embeddings for the upstream chunks.
-//
-// Failure modes:
-//
-//   - "embedding" requested but resolver is nil → returns an
-//     error (fail-loud: same contract as python when LLMBundle is
-//     unconstructable).
-//   - Empty chunks list → returns an empty chunks output without
-//     panicking (python tokenizer.py:121 treats this as valid).
-//   - Per-chunk empty cleaned text → chunk is skipped from the
-//     embedding batch (python tokenizer.py:80-82 `if not cleaned_txt:
-//     continue`), but the chunk still carries tokenized fields if
-//     `full_text` is in `search_method`.
 func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	name := globals.GlobalOrInput(ctx, inputs, "name", "")
 	if name != "" {
@@ -240,35 +219,33 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	name = upstream.Name
 	titleStem := titleExtRE.ReplaceAllString(name, "")
 
-	return runtime.TrackElapsed("Tokenizer", func() (map[string]any, error) {
-		normalizeChunkTextFallback(chunks)
+	normalizeChunkTextFallback(chunks)
 
-		if contains(c.param.SearchMethod, "full_text") {
-			if err := tokenizeChunks(chunks, titleStem); err != nil {
-				return nil, err
-			}
-		}
-
-		out := map[string]any{
-			"output_format": "chunks",
-			"chunks":        schema.ChunkDocsToMaps(chunks),
-		}
-
-		if contains(c.param.SearchMethod, "embedding") {
-			var tokenCount int
-			chunks, tokenCount, err = c.embedChunks(ctx, name, chunks)
-			if err != nil {
-				return nil, err
-			}
-			out["embedding_token_consumption"] = tokenCount
-			out["chunks"] = schema.ChunkDocsToMaps(chunks)
-		}
-		if err := validateTokenizerOutputs(chunks, c.param.SearchMethod, c.param.Fields); err != nil {
+	if contains(c.param.SearchMethod, "full_text") {
+		if err := tokenizeChunks(chunks, titleStem); err != nil {
 			return nil, err
 		}
+	}
 
-		return out, nil
-	})
+	out := map[string]any{
+		"output_format": "chunks",
+		"chunks":        schema.ChunkDocsToMaps(chunks),
+	}
+
+	if contains(c.param.SearchMethod, "embedding") {
+		var tokenCount int
+		chunks, tokenCount, err = c.embedChunks(ctx, name, chunks)
+		if err != nil {
+			return nil, err
+		}
+		out["embedding_token_consumption"] = tokenCount
+		out["chunks"] = schema.ChunkDocsToMaps(chunks)
+	}
+	if err := validateTokenizerOutputs(chunks, c.param.SearchMethod, c.param.Fields); err != nil {
+		return nil, err
+	}
+
+	return out, nil
 }
 
 func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunks []schema.ChunkDoc) ([]schema.ChunkDoc, int, error) {

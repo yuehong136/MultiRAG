@@ -218,9 +218,9 @@ func TestPipelineRun_TemplateOne_RealComponents(t *testing.T) {
 			t.Fatalf("parser json[%d].text = %v, want %q", i, got, wantText)
 		}
 	}
-	chunkerState, ok := state["TokenChunker:DryDrinksVisit"]
+	chunkerState, ok := state["OneChunker:DryDrinksVisit"]
 	if !ok {
-		t.Fatal("missing TokenChunker:DryDrinksVisit state")
+		t.Fatal("missing OneChunker:DryDrinksVisit state")
 	}
 	if got := chunkerState["output_format"]; got != "chunks" {
 		t.Fatalf("chunker output_format = %v, want chunks", got)
@@ -727,6 +727,10 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 			}
 			if templateUsesComponent(t, templateBytes, "Extractor") {
 				t.Skip("template includes real Extractor and requires model credentials; covered separately from File/Parser/Chunker/Tokenizer e2e")
+			}
+			docID := docID
+			if templateUsesComponent(t, templateBytes, "QAChunker") || templateUsesComponent(t, templateBytes, "TagChunker") {
+				docID = seedTemplateDocument(t, mem, "pairs.txt", bucket, "fixtures/pairs.txt", "Example question?\tExample.answer,extra\nSecond question?\tSecond.answer")
 			}
 			terminalIDs := terminalComponentIDsFromTemplate(t, templateBytes)
 			if len(terminalIDs) != 1 {

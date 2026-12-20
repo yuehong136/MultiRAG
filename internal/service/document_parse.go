@@ -96,7 +96,7 @@ func pdfParseTaskRanges(ctx context.Context, doc *entity.Document, bucket, objec
 		pageSize = int64(parserConfigInt(doc.ParserConfig, "task_page_size", 22))
 	}
 	if doc.ParserID == string(entity.ParserTypeOne) ||
-		doc.ParserID == string(entity.ParserTypeKG) ||
+
 		parserConfigString(doc.ParserConfig, "layout_recognize", "DeepDOC") != "DeepDOC" ||
 		parserConfigBool(doc.ParserConfig, "toc_extraction", false) {
 		pageSize = maximumTaskPageNumber
@@ -603,7 +603,7 @@ func (p *parsePublication) prepare(ctx context.Context, tx *gorm.DB, kb *entity.
 			switch family {
 			case "naive", "general", "":
 				family = "general"
-			case "book", "laws", "manual", "one", "paper", "resume":
+			case "book", "laws", "manual", "one", "paper", "resume", "audio", "email", "picture", "presentation", "qa", "table", "tag":
 			default:
 				return fmt.Errorf("no Go ingestion template for parser %q", doc.ParserID)
 			}

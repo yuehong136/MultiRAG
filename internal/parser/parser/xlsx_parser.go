@@ -11,10 +11,64 @@ import (
 
 type XLSXParser struct {
 	officeParser
+	ParseMethod                    string
+	OutputFormat                   string
+	TCADPAPIServer                 string
+	TCADPAPIKey                    string
+	TCADPTableResultType           string
+	TCADPMarkdownImageResponseType string
 }
 
 func NewXLSXParser() *XLSXParser {
-	return &XLSXParser{officeParser{format: utility.FileTypeXLSX, libType: DefaultOfficeBackend, builtin: parseXLSX}}
+	return &XLSXParser{officeParser: officeParser{format: utility.FileTypeXLSX, libType: DefaultOfficeBackend, builtin: parseXLSX}}
+}
+func (p *XLSXParser) ConfigureFromSetup(setup map[string]any) {
+	if p == nil || setup == nil {
+		return
+	}
+	if v, ok := setup["parse_method"].(string); ok && v != "" {
+		p.ParseMethod = v
+	}
+	if v, ok := setup["output_format"].(string); ok && v != "" {
+		p.OutputFormat = v
+	}
+	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
+		p.TCADPAPIServer = v
+	}
+	if v, ok := setup["tcadp_api_key"].(string); ok {
+		p.TCADPAPIKey = v
+	}
+	if v, ok := setup["table_result_type"].(string); ok && v != "" {
+		p.TCADPTableResultType = v
+	}
+	if v, ok := setup["markdown_image_response_type"].(string); ok && v != "" {
+		p.TCADPMarkdownImageResponseType = v
+	}
+}
+
+func normalizeXLSXParseMethod(raw string) string {
+	method := strings.ToLower(strings.TrimSpace(raw))
+	if method == "tcadp parser" {
+		return "tcadp"
+	}
+	return method
+}
+
+func (p *XLSXParser) ParseWithResult(filename string, data []byte) ParseResult {
+	method := normalizeXLSXParseMethod(p.ParseMethod)
+	switch method {
+	case "tcadp":
+		return parseSpreadsheetWithTCADP(
+			filename, data, "XLSX",
+			p.TCADPAPIServer, p.TCADPAPIKey,
+			p.TCADPTableResultType, p.TCADPMarkdownImageResponseType,
+			p.OutputFormat,
+		)
+	case "", "excelize":
+		return p.officeParser.ParseWithResult(filename, data)
+	default:
+		return ParseResult{Err: fmt.Errorf("unsupported spreadsheet parse method: %q", p.ParseMethod)}
+	}
 }
 
 type richString struct {

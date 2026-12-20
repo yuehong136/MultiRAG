@@ -833,19 +833,18 @@ type UpdateDatasetDocumentResponse struct {
 }
 
 var allowedDocumentChunkMethods = map[string]struct{}{
-	"naive":           {},
-	"manual":          {},
-	"qa":              {},
-	"table":           {},
-	"paper":           {},
-	"book":            {},
-	"laws":            {},
-	"presentation":    {},
-	"picture":         {},
-	"one":             {},
-	"knowledge_graph": {},
-	"email":           {},
-	"tag":             {},
+	"naive":        {},
+	"manual":       {},
+	"qa":           {},
+	"table":        {},
+	"paper":        {},
+	"book":         {},
+	"laws":         {},
+	"presentation": {},
+	"picture":      {},
+	"one":          {},
+	"email":        {},
+	"tag":          {},
 }
 
 func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool) (common.ErrorCode, error) {
