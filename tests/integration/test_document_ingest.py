@@ -975,7 +975,10 @@ def test_actual_pipeline_late_generation_cannot_mutate_new_rows(ingest_api: dict
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(execute)
         try:
-            assert entered.wait(10)
+            if not entered.wait(10):
+                if future.done():
+                    future.result()
+                pytest.fail(f"Worker did not reach the {boundary} barrier.")
             assert post(env, [env["a"]], delete=True)["code"] == 0
             current = tasks(env, env["a"])[0]["id"]
             new_row = source(env, env["a"], identifier=row_id, text="Current same-ID pipeline")
