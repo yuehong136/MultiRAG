@@ -1347,7 +1347,7 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
 
 @pytest.mark.parametrize("instance_url", ["", "https://office.test/xiaomi/v1/"])
 async def test_xiaomi_catalog_and_registered_instance_send_chat(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, instance_url: str) -> None:
-    import httpx
+    import httpx2
     from openai import AsyncOpenAI
 
     from api.db.services.tenant_llm_service import TenantLLMService
@@ -1359,7 +1359,7 @@ async def test_xiaomi_catalog_and_registered_instance_send_chat(http: tuple[Any,
     model_limits = {"mimo-v2.5": 1048576, "mimo-v2.5-pro": 1048576, "mimo-v2-flash": 262144}
     calls: list[tuple[str, bool]] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         assert request.method == "POST"
         assert str(request.url) == f"{(instance_url or default_url).rstrip('/')}/chat/completions"
         assert request.headers["Authorization"] == "Bearer fixture-xiaomi-key"
@@ -1372,14 +1372,14 @@ async def test_xiaomi_catalog_and_registered_instance_send_chat(http: tuple[Any,
         result = {"id": "fixture-mimo", "created": 1, "model": model, "usage": {"total_tokens": 7}}
         if stream:
             chunk = {**result, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": "OK"}, "finish_reason": "stop"}]}
-            return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", headers={"Content-Type": "text/event-stream"})
-        return httpx.Response(
+            return httpx2.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", headers={"Content-Type": "text/event-stream"})
+        return httpx2.Response(
             200,
             json={**result, "object": "chat.completion", "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}]},
         )
 
     def openai(**kwargs: Any) -> AsyncOpenAI:
-        return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+        return AsyncOpenAI(**kwargs, http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)))
 
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
     monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
@@ -1387,7 +1387,8 @@ async def test_xiaomi_catalog_and_registered_instance_send_chat(http: tuple[Any,
 
     endpoint = "/api/v1/providers/Xiaomi"
     available = client.get("/api/v1/providers?available=true&page_size=100").json()["data"]["items"]
-    assert {"name": "Xiaomi", "model_types": ["chat"], "status": "active"} in available
+    xiaomi = {"name": "Xiaomi", "model_types": ["chat"], "status": "active", "has_instance": False}
+    assert xiaomi in available
     candidate = {"instance_name": "mimo", "base_url": instance_url, "api_key": "fixture-xiaomi-key"}
     response = client.post(endpoint + "/models/discovery", json={"base_url": instance_url, "api_key": candidate["api_key"]})
     assert response.status_code == 200, response.text
@@ -1399,6 +1400,8 @@ async def test_xiaomi_catalog_and_registered_instance_send_chat(http: tuple[Any,
     response = client.post(endpoint + "/instances", json=candidate)
     assert response.status_code == 200 and "fixture-xiaomi-key" not in response.text, response.text
     assert calls == [("mimo-v2.5-pro", False)]
+    saved = client.get("/api/v1/providers?available=true&page_size=100").json()["data"]["items"]
+    assert {**xiaomi, "has_instance": True} in saved
     assert ChatModel["Xiaomi"] is chat.Xiaomi
     with Session(engine) as reader:
         assert reader.scalar(select(TenantModelInstance.base_url)) == instance_url
