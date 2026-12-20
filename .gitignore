@@ -250,6 +250,7 @@ docs/*
 !docs/knowledge-base-guide-assets/
 !docs/references/
 !docs/channel-program/
+!docs/creative-studio/
 !docs/enterprise-identity-mcp/
 !docs/image-studio/
 !docs/model-gateway/
