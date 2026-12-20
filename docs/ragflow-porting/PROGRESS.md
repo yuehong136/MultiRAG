@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-20 · 8e3bbad4 后二十项本地集成
+
+从 `2c59d07bdbc857c6049f8a403b13eefa33a89dfd` 起核对 20 项、266 条路径变动和 48 个子项。已派与连续本地定向验收均到 `8bd62573eb5f11d3a19f089147c64cc34bbaab9f`。受验后端 `2bc39f6617e5c2af6f898cf45af10cd1342ede55`，Web pin `9ad8504f81bef302048d0711ced619b136abb6c9`。Wiki 主题、编译流水线、模型授权、无向量绑定检索、Go 摄取与 Python 适配、Tavily 及验证边界见[逐项记录](batch-after-8e3bbad4.md)。下一项 `5de823eab9b68400836e8d50a8b9c664e021edbd` 删除未使用的 tenant_llm 测试。
+
 ## 2026-12-20 · 568bac67 后二十项本地集成
 
 从 `49d9f6f98eaa8dec5d011b088f4b1c56dddc49ee` 起核对 20 项、236 条路径变动和 40 个子项。已派与连续本地定向验收均到 `8e3bbad4da2ca412087ac640d5a04d9220645beb`。受验后端 `1c183cba0a47da35568408525d50a33354a255ff`，Web pin `1cbdd02215a43839f4afddf5d6460323b462d8a4`。模型注册、记忆、技能检索、管理员诊断、文档执行器、Milvus 读回、Agent 和验收边界见[逐项记录](batch-after-568bac67.md)。下一项 `2c59d07bdbc857c6049f8a403b13eefa33a89dfd` 为 Wiki 文件夹功能。
