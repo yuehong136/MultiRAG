@@ -130,6 +130,14 @@ func TestBotLifecycleScratch(t *testing.T) {
 		call("POST", base+"/completions", credential, `{"stream":false}`, false)
 	}
 	call("GET", "chatbots/"+other+"/info", beta, "", false)
+	// A matching beta must never be chosen arbitrarily across tenants.
+	ambiguous := common.GenerateUUID()
+	for _, tenant := range []string{f.owner, "other-tenant"} {
+		if err := f.DB.Create(&entity.APIToken{Token: common.GenerateUUID(), Beta: &ambiguous, TenantID: tenant, Source: &source, DialogID: &id}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	call("GET", base+"/info", ambiguous, "", false)
 	call("GET", "agentbots/"+agent+"/inputs", beta, "", false)
 	call("GET", "agentbots/"+agent+"/inputs", f.foreign, "", false)
 	call("POST", "agentbots/"+agent+"/completions", f.foreign, `{"stream":false}`, false)
