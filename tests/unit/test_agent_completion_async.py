@@ -1024,3 +1024,20 @@ def test_draft_session_name_rejects_invalid_fields_before_sql(client: TestClient
     response = client.post("/api/v1/agents/chat/completions", json={"agent_id": "agent-1", **fields})
     assert response.status_code == 200 and response.json()["retcode"] != 0
     assert "must be strings" in response.json()["retmsg"] and db.calls == []
+
+
+async def test_session_persists_attachment_references_without_inline_bytes(completion_stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    item = {"doc_id": "d" * 32, "filename": "report.pdf", "mime_type": "application/pdf"}
+    attachment = {"doc_id": "a" * 32, "file_name": "answer.pdf", "format": "pdf"}
+
+    async def run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+        yield {"event": "message_end", "data": {"downloads": [dict(item, base64="inline-bytes")], "attachment": attachment}}
+        yield {"event": "workflow_finished", "data": {"outputs": {"downloads": [dict(item, base64="inline-bytes")]}}}
+
+    monkeypatch.setattr(_FakeCanvas, "run", run)
+    frames = [frame async for frame in canvas_service.completion(_RecordingAsyncSession({}), "tenant-unit", "agent-1", session_id="sess-1", query="generate")]
+    assert all("inline-bytes" not in frame for frame in frames)
+    assert json.loads(frames[-1].removeprefix("data:"))["data"]["downloads"] == [item]
+    _, payload = completion_stubs["payload"]
+    assert payload["message"][-1]["downloads"] == [item]
+    assert payload["message"][-1]["attachment"] == attachment

@@ -53,27 +53,26 @@ func (dao *SearchDAO) ListByTenantIDs(tenantIDs []string, userID string, page, p
 	var searches []*entity.Search
 	var total int64
 
-	// Build query with join to user table for nickname and avatar
 	query := DB.Model(&entity.Search{}).
-		Select(`
-			t_ai_search.*,
-			t_ai_users.nickname,
-			t_ai_users.avatar as tenant_avatar
-		`).
-		Joins("LEFT JOIN t_ai_users ON t_ai_search.tenant_id = t_ai_users.id").
-		Where("(t_ai_search.tenant_id IN ? OR t_ai_search.tenant_id = ?) AND t_ai_search.status = ?", tenantIDs, userID, "1")
-
-	// Apply keyword filter
+		Joins("JOIN t_ai_tenants ON t_ai_tenants.id = t_ai_search.tenant_id AND t_ai_tenants.status = ?", "1").
+		Where("t_ai_search.status = ?", string(entity.StatusValid)).
+		Where("EXISTS (SELECT 1 FROM t_ai_user_tenants ut WHERE ut.tenant_id=t_ai_search.tenant_id AND ut.user_id=? AND ut.status='1' AND ut.role IN ?)", userID, []string{"owner", "admin", "normal"})
+	if tenantIDs != nil {
+		query = query.Where("t_ai_search.tenant_id IN ?", tenantIDs)
+	}
 	if keywords != "" {
 		query = query.Where("LOWER(t_ai_search.name) LIKE ?", "%"+strings.ToLower(keywords)+"%")
 	}
-
-	// Apply ordering
-	orderDirection := "ASC"
-	if desc {
-		orderDirection = "DESC"
+	switch orderby {
+	case "name", "create_time", "update_time", "create_date", "update_date", "id":
+	default:
+		orderby = "create_time"
 	}
-	query = query.Order(orderby + " " + orderDirection)
+	direction := " ASC"
+	if desc {
+		direction = " DESC"
+	}
+	query = query.Order("t_ai_search." + orderby + direction).Order("t_ai_search.id" + direction)
 
 	// Count total
 	if err := query.Count(&total).Error; err != nil {
@@ -91,45 +90,6 @@ func (dao *SearchDAO) ListByTenantIDs(tenantIDs []string, userID string, page, p
 			return nil, 0, err
 		}
 	}
-
-	return searches, total, nil
-}
-
-// ListByOwnerIDs list searches by owner IDs with filtering (manual pagination)
-func (dao *SearchDAO) ListByOwnerIDs(ownerIDs []string, userID string, orderby string, desc bool, keywords string) ([]*entity.Search, int64, error) {
-	var searches []*entity.Search
-
-	// Build query with join to user table
-	query := DB.Model(&entity.Search{}).
-		Select(`
-			t_ai_search.*,
-			t_ai_users.nickname,
-			t_ai_users.avatar as tenant_avatar
-		`).
-		Joins("LEFT JOIN t_ai_users ON t_ai_search.tenant_id = t_ai_users.id").
-		Where("(t_ai_search.tenant_id IN ? OR t_ai_search.tenant_id = ?) AND t_ai_search.status = ?", ownerIDs, userID, "1")
-
-	// Apply keyword filter
-	if keywords != "" {
-		query = query.Where("LOWER(t_ai_search.name) LIKE ?", "%"+strings.ToLower(keywords)+"%")
-	}
-
-	// Filter by owner IDs (additional filter to ensure tenant_id is in ownerIDs)
-	query = query.Where("t_ai_search.tenant_id IN ?", ownerIDs)
-
-	// Apply ordering
-	orderDirection := "ASC"
-	if desc {
-		orderDirection = "DESC"
-	}
-	query = query.Order(orderby + " " + orderDirection)
-
-	// Get all matching records
-	if err := query.Find(&searches).Error; err != nil {
-		return nil, 0, err
-	}
-
-	total := int64(len(searches))
 
 	return searches, total, nil
 }

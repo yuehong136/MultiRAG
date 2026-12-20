@@ -4,7 +4,6 @@ import logging
 from collections.abc import Callable, Coroutine
 from pathlib import PurePosixPath
 from typing import Any
-from urllib.parse import quote
 
 from fastapi import Depends, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -14,7 +13,8 @@ from starlette.exceptions import HTTPException
 
 from api.db.services.document_file_service import DocumentDownloadDenied, DocumentFile, DocumentFileStorageError, DocumentFileUnavailable, read_generated_attachment
 from api.utils.api_utils import Principal, async_current_user
-from api.utils.web_utils import CONTENT_TYPE_MAP, apply_safe_file_response_headers, document_content_type
+from api.utils.file_response import CONTENT_TYPE_MAP, apply_download_file_response_headers, apply_preview_file_response_headers
+from api.utils.web_utils import apply_safe_file_response_headers, document_content_type
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +49,8 @@ def document_file_response(file: DocumentFile, *, download: bool = False) -> Res
     ext = PurePosixPath(file.name.lower()).suffix.removeprefix(".")
     content_type = document_content_type(file.name, visual=file.visual)
     response = Response(content=file.data, media_type=content_type)
-    apply_safe_file_response_headers(response, content_type, ext)
-    if download or response.headers.get("Content-Disposition") == "attachment":
-        response.headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(file.name, safe='')}"
-    return response
+    headers = apply_download_file_response_headers if download else apply_preview_file_response_headers
+    return headers(response, content_type, ext, file.name)
 
 
 def generated_attachment_response(data: bytes, ext: str) -> Response:

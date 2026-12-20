@@ -35,6 +35,7 @@ from api.apps.services.agent_background_tasks import start_agent_task
 from api.apps.services.agent_db_probe import DatabaseProbePolicyError, probe_database
 from api.apps.services.agent_file_auth import require_agent_file_user, require_agent_upload_owner
 from api.apps.services.canvas_replica_service import CanvasReplicaService
+from api.apps.services.document_file_http import DocumentFileRoute
 from api.db import CanvasCategory
 from api.db.db_models import API4Conversation, User, UserCanvas, UserCanvasVersion, async_db_connection, get_async_db, get_db
 from api.db.services.agent_execution_service import execution_context, save_agent_session, save_agent_session_turn
@@ -51,6 +52,7 @@ from api.db.services.canvas_service import (
 from api.db.services.canvas_service import (
     completion as agent_completion,
 )
+from api.db.services.document_file_service import read_generated_attachment
 from api.db.services.file_service import FileService, RuntimeAttachmentError, RuntimeUploadCleanupError, UploadInfoArgumentError, UploadInfoCleanupError
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.runtime_attachment_service import GENERATED_FILES, RuntimeAttachmentService
@@ -62,6 +64,7 @@ from api.identity.mcp_delegation.contracts import DelegationErrorCode, McpDelega
 from api.utils.agent_completion import BUILDER_ONLY_EVENTS, TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, public_agent_event
 from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import BusinessError, Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
+from api.utils.file_response import apply_download_file_response_headers, apply_preview_file_response_headers, resolve_attachment_content_type
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from common.constants import RetCode
 from common.misc_utils import get_uuid
@@ -1990,6 +1993,25 @@ def prompts(db: Session = Depends(get_db), user=Depends(manager)):
     return get_json_result(
         data={"task_analysis": ANALYZE_TASK_SYSTEM + "\n\n" + ANALYZE_TASK_USER, "plan_generation": NEXT_STEP, "reflection": REFLECT, "citation_guidelines": CITATION_PROMPT_TEMPLATE}
     )
+
+
+async def _stream_agent_attachment(principal: Principal, attachment_id: str, *, inline: bool, ext: str | None, mime_type: str | None, filename: str | None) -> Response:
+    data = await read_generated_attachment(principal, attachment_id)
+    content_type, suffix = resolve_attachment_content_type(ext, mime_type)
+    headers = apply_preview_file_response_headers if inline else apply_download_file_response_headers
+    return headers(Response(content=data), content_type, suffix, filename)
+
+
+async def preview_attachment(attachment_id: str, ext: str | None = None, mime_type: str | None = None, filename: str | None = None, principal: Principal = Depends(async_current_user)) -> Response:
+    return await _stream_agent_attachment(principal, attachment_id, inline=True, ext=ext, mime_type=mime_type, filename=filename)
+
+
+async def download_attachment(attachment_id: str, ext: str | None = None, mime_type: str | None = None, filename: str | None = None, principal: Principal = Depends(async_current_user)) -> Response:
+    return await _stream_agent_attachment(principal, attachment_id, inline=False, ext=ext, mime_type=mime_type, filename=filename)
+
+
+router.add_api_route("/agents/attachments/{attachment_id}/preview", preview_attachment, methods=["GET"], route_class_override=DocumentFileRoute, summary="预览本人生成的附件")
+router.add_api_route("/agents/attachments/{attachment_id}/download", download_attachment, methods=["GET"], route_class_override=DocumentFileRoute, summary="下载本人生成的附件")
 
 
 @router.get("/agents/download", summary="下载文件", response_description="成功下载文件")

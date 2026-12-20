@@ -27,6 +27,7 @@ import (
 
 	"gorm.io/gorm"
 	_ "multirag/internal/agent/component" // registers the production factory
+	"multirag/internal/agent/dsl"
 	"multirag/internal/entity"
 )
 
@@ -303,5 +304,37 @@ func TestDebugComponent_LoaderError_NonNotFound(t *testing.T) {
 	code, _ := errBody(t, w.Body.Bytes())
 	if code != 500 { // CodeServerError
 		t.Errorf("code = %d, want 500", code)
+	}
+}
+
+func TestGetComponentInputFormDynamicAgent(t *testing.T) {
+	cv := beginCanvas()
+	obj := cv.DSL["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)
+	delete(obj, "input_form")
+	obj["component_name"] = "Agent"
+	obj["params"] = map[string]any{"sys_prompt": "{sys.query} {sys.tenant_id}", "user_prompt": "{prev@topic} {sys.query}"}
+	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+	c, w := componentCtx(t, "GET", "/api/v1/agents/c1/components/begin/input-form", "")
+	c.Params = gin.Params{{Key: "agent_id", Value: "c1"}, {Key: "component_id", Value: "begin"}}
+	h.GetComponentInputForm(c)
+	var env struct {
+		Code int
+		Data map[string]map[string]any
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env.Code != 0 || len(env.Data) != 2 || env.Data["sys.query"]["type"] != "line" || env.Data["prev@topic"]["name"] != "prev@topic" {
+		t.Fatalf("unexpected form %s err=%v", w.Body.String(), err)
+	}
+	obj["input_form"] = "broken"
+	if _, err := componentInputForm(cv.DSL, "begin"); !errors.Is(err, dsl.ErrMalformedDSL) {
+		t.Fatal(err)
+	}
+}
+
+func TestDebugComponentCallerAndVariables(t *testing.T) {
+	state := componentDebugState("agent", "caller", map[string]any{"sys.tenant_id": "foreign", "sys.user_id": "other", "sys.query": "hello", "prev@topic": "subject", "env.name": "alias"})
+	for ref, want := range map[string]string{"sys.tenant_id": "caller", "sys.user_id": "caller", "sys.query": "hello", "prev@topic": "subject", "env.name": "alias"} {
+		if got, err := state.GetVar(ref); err != nil || got != want {
+			t.Fatalf("%s = %v, %v", ref, got, err)
+		}
 	}
 }

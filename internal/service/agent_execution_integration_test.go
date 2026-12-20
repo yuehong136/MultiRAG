@@ -229,7 +229,7 @@ func (f *agentExecutionFixture) service() *AgentService {
 	s.runClient = func() (*redis.Client, error) { return f.redis, nil }
 	s.modelResolver = func(_ context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
 		f.modelCalls.Add(1)
-		if tenant != f.owner || id != "9007199254740993" {
+		if tenant != f.team || id != "9007199254740993" {
 			return nil, fmt.Errorf("unexpected authorized model identity")
 		}
 		return &agentIntegrationModel{}, nil
@@ -626,12 +626,18 @@ func TestAgentExecutionIntegrationCancelAndSecurityOrdering(t *testing.T) {
 	if redisCalls.Load() != 0 || modelCalls.Load() != 0 {
 		t.Fatal("unauthorized SQL access reached Redis or model")
 	}
-	// Accepted TEAM membership grants a new, actor-bound run and uses the owner's
+	// Accepted TEAM membership grants a new, actor-bound run and uses the caller's
 	// tenant model identity. Only the model boundary is controlled in this test.
 	modelDSL := json.RawMessage(`{"components":{"begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["llm"]},"llm":{"obj":{"component_name":"LLM","params":{"model_id":9007199254740993,"user_prompt":"{{sys.query}}"}},"upstream":["begin"],"downstream":["message"]},"message":{"obj":{"component_name":"Message","params":{"text":"{{llm@content}}"}},"upstream":["llm"],"downstream":[]}}}`)
 	modelRow := f.create(t, s, f.owner, modelDSL, "team")
 	modelRun := f.reserveRun(t, s)
 	events = f.run(t, s, f.team, modelRow.ID, &AgentRunRequest{Query: "controlled request"})
+	for _, event := range []string{"node_started", "node_finished"} {
+		inputs, ok := agentEvent(t, events, event).Data["inputs"].(map[string]any)
+		if !ok || len(inputs) != 1 || inputs["query"] != "controlled request" {
+			t.Fatalf("unexpected %s inputs: %v", event, inputs)
+		}
+	}
 	if message := agentEvent(t, events, "message"); message.Data["content"] != "controlled model output" {
 		t.Fatalf("LLM chain did not return controlled boundary response: %v", message)
 	}

@@ -18,6 +18,7 @@ package handler
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -52,7 +53,7 @@ func (h *AgentHandler) GetComponentInputForm(c *gin.Context) {
 		return
 	}
 
-	form, err := dsl.ExtractComponentInputForm(cv.DSL, componentID)
+	form, err := componentInputForm(cv.DSL, componentID)
 	if err != nil {
 		mapDSLError(c, componentID, err)
 		return
@@ -62,6 +63,56 @@ func (h *AgentHandler) GetComponentInputForm(c *gin.Context) {
 		"data":    form,
 		"message": "success",
 	})
+}
+
+// Static forms override component-generated forms. A malformed form must not
+// silently become a different schema through the runtime fallback.
+func componentInputForm(raw map[string]any, id string) (map[string]any, error) {
+	form, err := dsl.ExtractComponentInputForm(raw, id)
+	if !errors.Is(err, dsl.ErrMissingInputForm) {
+		return form, err
+	}
+	name, err := dsl.ExtractComponentName(raw, id)
+	if err != nil {
+		return nil, err
+	}
+	params, err := dsl.ExtractComponentParams(raw, id)
+	if err != nil {
+		return nil, err
+	}
+	factory := runtime.DefaultFactory()
+	if factory == nil {
+		return nil, errors.New("component factory not initialised")
+	}
+	comp, err := factory(name, params)
+	if err != nil {
+		return nil, dsl.ErrMissingInputForm
+	}
+	getter, ok := comp.(interface{ GetInputForm() map[string]any })
+	if !ok {
+		return nil, dsl.ErrMissingInputForm
+	}
+	form = getter.GetInputForm()
+	if form == nil {
+		form = map[string]any{}
+	}
+	return form, nil
+}
+
+func componentDebugState(componentID, userID string, inputs map[string]any) *canvas.CanvasState {
+	state := canvas.NewCanvasState("debug-"+componentID, "debug-task")
+	for key, value := range inputs {
+		if field, ok := strings.CutPrefix(key, "sys."); ok {
+			state.SetSys(field, value)
+		} else if field, ok := strings.CutPrefix(key, "env."); ok {
+			state.SetEnv(field, value)
+		} else if node, field, ok := strings.Cut(key, "@"); ok {
+			state.SetVar(node, field, value)
+		}
+	}
+	state.SetSys("user_id", userID)
+	state.SetSys("tenant_id", userID)
+	return state
 }
 
 func (h *AgentHandler) DebugComponent(c *gin.Context) {
@@ -104,7 +155,11 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		mapDSLError(c, componentID, err)
 		return
 	}
-	dslParams, _ := dsl.ExtractComponentParams(cv.DSL, componentID)
+	dslParams, err := dsl.ExtractComponentParams(cv.DSL, componentID)
+	if err != nil {
+		mapDSLError(c, componentID, err)
+		return
+	}
 
 	inputs := make(map[string]any, len(body.Params))
 	for k, v := range body.Params {
@@ -131,17 +186,11 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		return
 	}
 
-	// D4: skip set_debug_inputs (python-only LLM debug hook). The
-	// raw Invoke already supports the same inputs.
-	//
-	// Begin (and other stateful components) reads a *CanvasState
-	// from the request context. We attach a fresh one here so
-	// debug works on a single component without standing up the
-	// full canvas compile.
-	state := canvas.NewCanvasState("debug-"+componentID, "debug-task")
-	state.SetSys("user_id", user.ID)
-	state.SetSys("tenant_id", cv.UserID)
+	state := componentDebugState(componentID, user.ID, inputs)
 	invokeCtx := runtime.WithState(c.Request.Context(), state)
+	if h.agentService != nil {
+		invokeCtx = h.agentService.WithAgentModels(invokeCtx, user.ID)
+	}
 
 	outputs, err := comp.Invoke(invokeCtx, inputs)
 	if err != nil {
