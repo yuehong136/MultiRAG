@@ -109,6 +109,7 @@ type PipelineExecutor struct {
 	pipelineDSL        string
 	taskCtx            *TaskContext
 	dataflowID         string
+	pipelineTitle      *string
 	embeddingBatchSize int
 	docBulkSize        int
 	progressFunc       ProgressFunc
@@ -172,7 +173,7 @@ func NewDataflowService(
 	}
 	svc := &PipelineExecutor{
 		taskCtx:            taskCtx,
-		dataflowID:         dataflowID,
+		dataflowID:         strings.TrimSpace(dataflowID),
 		embeddingBatchSize: embeddingBatchSize,
 		docBulkSize:        docBulkSize,
 		progressFunc:       progressFn,
@@ -238,7 +239,7 @@ func (s *PipelineExecutor) KB() *entity.Knowledgebase { return &s.taskCtx.KB }
 func (s *PipelineExecutor) Doc() *entity.Document     { return &s.taskCtx.Doc }
 func (s *PipelineExecutor) Tenant() *entity.Tenant    { return &s.taskCtx.Tenant }
 
-func (s *PipelineExecutor) Run(ctx context.Context) error {
+func (s *PipelineExecutor) Execute(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -260,11 +261,11 @@ func (s *PipelineExecutor) Run(ctx context.Context) error {
 		return nil
 	}
 	s.pipelineDSL = pipelineDSL
-	return s.RunDataflow(ctx, pipelineOutput)
+	return s.processOutput(ctx, pipelineOutput)
 }
 
-// RunDataflow validates the terminal payload before any external write.
-func (s *PipelineExecutor) RunDataflow(ctx context.Context, output map[string]any) error {
+// processOutput validates the terminal payload before any external write.
+func (s *PipelineExecutor) processOutput(ctx context.Context, output map[string]any) error {
 	start := time.Now()
 	if err := ctx.Err(); err != nil {
 		return err
@@ -623,6 +624,7 @@ func (s *PipelineExecutor) recordPipelineLog(docID, dsl, status string) error {
 		KbID:            s.KB().ID,
 		DocumentID:      docID,
 		PipelineID:      &s.dataflowID,
+		PipelineTitle:   s.pipelineTitle,
 		TaskType:        string(entity.PipelineTaskTypeParse),
 		DSL:             dslMap,
 		ParserID:        s.taskCtx.Doc.ParserID,
@@ -701,11 +703,16 @@ func (s *PipelineExecutor) defaultLoadDSL(ctx context.Context, dataflowID string
 			return string(raw), dataflowID, nil
 		}
 	}
-	if strings.HasPrefix(s.taskCtx.TaskType, "dataflow") && s.taskCtx.TaskType != "dataflow_rerun" {
+	if s.taskCtx.TaskType != "replay" && s.taskCtx.TaskType != "dataflow_rerun" {
 		var canvas entity.UserCanvas
 		err := dao.DB.WithContext(ctx).Where("id=? AND user_id=?", dataflowID, s.Tenant().ID).Take(&canvas).Error
 		if err != nil {
 			return "", "", fmt.Errorf("load dataflow canvas %s: %w", dataflowID, err)
+		}
+		if canvas.Title != nil {
+			title := []rune(*canvas.Title)
+			value := string(title[:min(32, len(title))])
+			s.pipelineTitle = &value
 		}
 		raw, err := json.Marshal(canvas.DSL)
 		if err != nil {
@@ -796,11 +803,13 @@ func (s *PipelineExecutor) defaultRunPipeline(ctx context.Context, dsl string) (
 		ctx = componentpkg.WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
 	}
 	// Use doc ID as pipeline ID if available, otherwise a placeholder
+	var options []pipelinepkg.PipelineOption
 	pipelineID := "pipeline_" + s.taskCtx.Doc.ID
 	if s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.ID != "" {
 		pipelineID = s.taskCtx.IngestionTask.ID
+		options = append(options, pipelinepkg.WithDocumentID(s.taskCtx.Doc.ID))
 	}
-	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID)
+	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID, options...)
 	if err != nil {
 		return nil, dsl, fmt.Errorf("compile pipeline dsl: %w", err)
 	}

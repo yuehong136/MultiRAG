@@ -58,7 +58,10 @@ def test_remove_ingestion_tasks_is_owned_state_checked_and_atomic(management_api
     path = "/datasets/ingestion/tasks"
     tasks = [uuid4().hex for _ in range(7)]
     journal = ResourceJournal("ingestion-task-remove")
-    journal.event("reserve-sql", database=env["engine"].url.database, tasks=tasks)
+    key = f"dataflow:{tasks[1]}:checkpoint"
+    redis = runtime_redis()
+    journal.event("reserve-sql", database=env["engine"].url.database, tasks=tasks, redis_keys=[key])
+    assert redis.set(key, "owned", nx=True, ex=600)
 
     def snapshot() -> list[Any]:
         with env["engine"].connect() as db:
@@ -83,13 +86,18 @@ def test_remove_ingestion_tasks_is_owned_state_checked_and_atomic(management_api
                 reply = request_api(env, "DELETE", path, credential=env[kind][user], payload={"tasks": tasks[:1]})
                 assert reply.json()["code"] != 0
         assert snapshot() == before and sql_state(env) == untouched
+        assert redis.exists(key)
         for credential, selected in [(env["jwt"][0], tasks[:2]), (env["keys"][0], tasks[3:4])]:
             reply = request_api(env, "DELETE", path, credential=credential, payload={"tasks": selected})
             assert reply.json() == {"code": 0, "data": [{"task_id": task, "remove": "success"} for task in selected]}
             assert request_api(env, "DELETE", path, credential=credential, payload={"tasks": selected}).json()["code"] != 0
+        assert not redis.exists(key)
         assert snapshot() == [row for row in before if row.id not in {tasks[0], tasks[1], tasks[3]}]
         assert sql_state(env) == untouched
     finally:
+        redis.delete(key)
+        assert not redis.exists(key)
+        journal.event("redis-cleanup-readback", keys=[key], absent=True)
         with env["engine"].begin() as db:
             db.execute(sa.delete(Task).where(Task.id.in_(tasks)))
         assert not snapshot()

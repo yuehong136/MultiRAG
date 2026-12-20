@@ -1116,7 +1116,7 @@ func (h *Handler) ListModelProviders(c *gin.Context) {
 		// list pool providers
 		providers, err := h.catalog.ListProviders()
 		if err != nil {
-			common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
+			common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 			return
 		}
 
@@ -1126,7 +1126,7 @@ func (h *Handler) ListModelProviders(c *gin.Context) {
 
 	providers, code, err := h.service.ListModelProviders(c.GetString("user_id"), h.catalog)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessWithData(c, providers, "")
@@ -1145,7 +1145,7 @@ func (h *Handler) ShowProvider(c *gin.Context) {
 
 	provider, err := h.catalog.GetProviderByName(providerName)
 	if err != nil {
-		common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
+		common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 		return
 	}
 	common.SuccessWithData(c, provider, "success")
@@ -1163,7 +1163,7 @@ func (h *Handler) ListModels(c *gin.Context) {
 	}
 	models, err := h.catalog.ListModels(providerName)
 	if err != nil {
-		common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
+		common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 		return
 	}
 	common.SuccessWithData(c, models, "success")
@@ -1186,7 +1186,7 @@ func (h *Handler) ShowProviderModel(c *gin.Context) {
 	}
 	model, err := h.catalog.GetModelByName(providerName, modelName)
 	if err != nil {
-		common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
+		common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 		return
 	}
 	common.SuccessWithData(c, model, "success")

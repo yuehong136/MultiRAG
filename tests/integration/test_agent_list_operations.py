@@ -171,6 +171,14 @@ def test_openai_real_list_execution_and_errors(release_api: dict[str, Any], stre
         assert state["errors"] and not any(message["role"] == "assistant" for message in state["message"])
     else:
         assert_success(response, stream, ["e"], state["id"], openai=True)
+        if stream:
+            chunks = sse_events(response.text)
+            assert len({(chunk["created"], chunk["id"]) for chunk in chunks}) == 1
+            assert all(chunk["usage"] is None and chunk["choices"][0]["finish_reason"] is None for chunk in chunks[:-1])
+            assert all(chunk["choices"][0]["delta"]["role"] == "assistant" for chunk in chunks)
+            assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+            usage = chunks[-1]["usage"]
+            assert usage["total_tokens"] == usage["prompt_tokens"] + usage["completion_tokens"] > 0
         assert_runtime(state, ["e"], 2)
     assert read_state(env, agent_id) == before and REDIS_CONN.get(replica_key(env, agent_id)) == replica
 

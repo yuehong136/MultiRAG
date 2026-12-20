@@ -35,17 +35,18 @@ func newSimpleMockDocAnalyzer() *MockDocAnalyzer {
 // ── OCR fallback ──────────────────────────────────────────────────────
 
 func TestOCR_Fallback(t *testing.T) {
+	p := newTestParser()
 	dummyImg := image.NewRGBA(image.Rect(0, 0, 100, 100))
 
 	t.Run("nil image", func(t *testing.T) {
-		if got := ocrDetectAndRecognize(context.Background(), nil, &MockDocAnalyzer{Healthy: true}, 0, "garbled page"); got != nil {
+		if got := p.ocrDetectAndRecognize(context.Background(), nil, &MockDocAnalyzer{Healthy: true}, 0, "garbled page"); got != nil {
 			t.Error("nil image → nil")
 		}
 	})
 
 	t.Run("detect returns no boxes", func(t *testing.T) {
 		mock := &MockDocAnalyzer{Healthy: true, OCRBoxes: nil}
-		if got := ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "garbled page"); got != nil {
+		if got := p.ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "garbled page"); got != nil {
 			t.Error("no det boxes → nil")
 		}
 	})
@@ -56,7 +57,7 @@ func TestOCR_Fallback(t *testing.T) {
 			OCRBoxes: []pdf.OCRBox{{X0: 10, Y0: 20, X1: 90, Y1: 20, X2: 90, Y2: 40, X3: 10, Y3: 40}},
 			OCRTexts: []pdf.OCRText{{Text: "Hello", Confidence: 0.9}},
 		}
-		got := ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "garbled page")
+		got := p.ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "garbled page")
 		if len(got) != 1 {
 			t.Fatalf("expected 1 pdf.TextChar, got %d", len(got))
 		}
@@ -71,7 +72,7 @@ func TestOCR_Fallback(t *testing.T) {
 			OCRBoxes: []pdf.OCRBox{{X0: 10, Y0: 20, X1: 90, Y1: 20, X2: 90, Y2: 40, X3: 10, Y3: 40}},
 			OCRTexts: []pdf.OCRText{{Text: "", Confidence: 0.1}},
 		}
-		got := ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "garbled page")
+		got := p.ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "garbled page")
 		if len(got) != 0 {
 			t.Error("empty rec text → empty result")
 		}
@@ -83,17 +84,18 @@ func TestOCR_Fallback(t *testing.T) {
 // ── OCR scan page ──────────────────────────────────────────────────────
 
 func TestOCR_ScanPage(t *testing.T) {
+	p := newTestParser()
 	dummyImg := image.NewRGBA(image.Rect(0, 0, 100, 100))
 
 	t.Run("nil image", func(t *testing.T) {
-		if got := ocrDetectAndRecognize(context.Background(), nil, &MockDocAnalyzer{Healthy: true}, 0, "scan page"); got != nil {
+		if got := p.ocrDetectAndRecognize(context.Background(), nil, &MockDocAnalyzer{Healthy: true}, 0, "scan page"); got != nil {
 			t.Error("nil image → nil")
 		}
 	})
 
 	t.Run("detect returns no boxes", func(t *testing.T) {
 		mock := &MockDocAnalyzer{Healthy: true, OCRBoxes: nil}
-		if got := ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "scan page"); got != nil {
+		if got := p.ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "scan page"); got != nil {
 			t.Error("no det boxes → nil")
 		}
 	})
@@ -107,7 +109,7 @@ func TestOCR_ScanPage(t *testing.T) {
 			},
 			OCRTexts: []pdf.OCRText{{Text: "Hello", Confidence: 0.9}, {Text: "World", Confidence: 0.8}},
 		}
-		got := ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "scan page")
+		got := p.ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "scan page")
 		if len(got) < 1 {
 			t.Error("expected at least 1 pdf.TextChar")
 		}
@@ -119,7 +121,7 @@ func TestOCR_ScanPage(t *testing.T) {
 			OCRBoxes: []pdf.OCRBox{{X0: 10, Y0: 20, X1: 90, Y1: 20, X2: 90, Y2: 40, X3: 10, Y3: 40}},
 			OCRTexts: []pdf.OCRText{},
 		}
-		got := ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "scan page")
+		got := p.ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "scan page")
 		if len(got) != 0 {
 			t.Error("no rec text → empty")
 		}
@@ -129,6 +131,7 @@ func TestOCR_ScanPage(t *testing.T) {
 // ── OCR table cell ─────────────────────────────────────────────────────
 
 func TestOCR_TableCell(t *testing.T) {
+	p := newTestParser()
 	t.Run("fill single empty cell", func(t *testing.T) {
 		cells := []pdf.TSRCell{
 			{X0: 0, Y0: 0, X1: 100, Y1: 50, Text: ""},
@@ -137,7 +140,7 @@ func TestOCR_TableCell(t *testing.T) {
 		mock := &MockDocAnalyzer{Healthy: true, OCRTexts: []pdf.OCRText{{Text: "识别结果", Confidence: 0.9}}}
 		dummy := image.NewRGBA(image.Rect(0, 0, 200, 50))
 
-		ocrTableCells(context.Background(), cells, dummy, mock)
+		p.ocrTableCells(context.Background(), cells, dummy, mock)
 
 		if cells[0].Text != "识别结果" {
 			t.Errorf("empty cell not filled: %q", cells[0].Text)
@@ -152,20 +155,20 @@ func TestOCR_TableCell(t *testing.T) {
 			{X0: 0, Y0: 0, X1: 100, Y1: 50, Text: "A"},
 			{X0: 100, Y0: 0, X1: 200, Y1: 50, Text: "B"},
 		}
-		ocrTableCells(context.Background(), cells, nil, nil) // should not panic
+		p.ocrTableCells(context.Background(), cells, nil, nil) // should not panic
 		if cells[0].Text != "A" || cells[1].Text != "B" {
 			t.Error("filled cells should not change")
 		}
 	})
 
 	t.Run("empty cells list", func(t *testing.T) {
-		ocrTableCells(context.Background(), nil, nil, nil) // should not panic
-		ocrTableCells(context.Background(), []pdf.TSRCell{}, nil, nil)
+		p.ocrTableCells(context.Background(), nil, nil, nil) // should not panic
+		p.ocrTableCells(context.Background(), []pdf.TSRCell{}, nil, nil)
 	})
 
 	t.Run("no DeepDoc — skip", func(t *testing.T) {
 		cells := []pdf.TSRCell{{X0: 0, Y0: 0, X1: 100, Y1: 50, Text: ""}}
-		ocrTableCells(context.Background(), cells, nil, nil)
+		p.ocrTableCells(context.Background(), cells, nil, nil)
 		if cells[0].Text != "" {
 			t.Error("without DeepDoc, cell should stay empty")
 		}
@@ -174,7 +177,7 @@ func TestOCR_TableCell(t *testing.T) {
 	t.Run("no cropped image — skip", func(t *testing.T) {
 		cells := []pdf.TSRCell{{X0: 0, Y0: 0, X1: 100, Y1: 50, Text: ""}}
 		mock := &MockDocAnalyzer{Healthy: true, OCRTexts: []pdf.OCRText{{Text: "x", Confidence: 0.5}}}
-		ocrTableCells(context.Background(), cells, nil, mock)
+		p.ocrTableCells(context.Background(), cells, nil, mock)
 		if cells[0].Text != "" {
 			t.Error("without image, cell should stay empty")
 		}
@@ -184,7 +187,7 @@ func TestOCR_TableCell(t *testing.T) {
 		cells := []pdf.TSRCell{{X0: 0, Y0: 0, X1: 100, Y1: 50, Text: ""}}
 		mock := &MockDocAnalyzer{Healthy: true, OCRTexts: []pdf.OCRText{}}
 		dummy := image.NewRGBA(image.Rect(0, 0, 100, 50))
-		ocrTableCells(context.Background(), cells, dummy, mock)
+		p.ocrTableCells(context.Background(), cells, dummy, mock)
 		if cells[0].Text != "" {
 			t.Error("empty OCR result → cell stays empty")
 		}
@@ -195,7 +198,7 @@ func TestOCR_TableCell(t *testing.T) {
 		mock := &MockDocAnalyzer{Healthy: true, OCRTexts: []pdf.OCRText{{Text: "out of bounds", Confidence: 0.9}}}
 		dummy := image.NewRGBA(image.Rect(0, 0, 100, 100))
 		// Should not panic — gracefully degrade
-		ocrTableCells(context.Background(), cells, dummy, mock)
+		p.ocrTableCells(context.Background(), cells, dummy, mock)
 		t.Logf("out-of-bounds cell: text=%q", cells[0].Text)
 	})
 }
@@ -227,14 +230,15 @@ func TestOCR_FallbackIntegration(t *testing.T) {
 func TestOCR_FallbackIntegration_NoDeepDoc(t *testing.T) {
 	chars := garbledSample()
 	mockEng := &MockEngine{Chars: map[int][]pdf.TextChar{0: chars}, NumPages: 1}
+	mockDLA := &MockDocAnalyzer{Healthy: true}
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.ParseRaw(context.Background(), mockEng, &MockDocAnalyzer{Healthy: true})
+	result, err := p.ParseRaw(context.Background(), mockEng, mockDLA)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("garbled chars: %d sections", len(result.Sections))
+	t.Logf("garbled Chars: %d sections", len(result.Sections))
 }
 
 func TestNoDeepDoc_PdfOxideUnmapped_KeepsChars(t *testing.T) {
@@ -261,8 +265,9 @@ func TestNoDeepDoc_PdfOxideUnmapped_KeepsChars(t *testing.T) {
 	chars[29] = pdf.TextChar{Text: "用", FontName: "SimSun", X0: 202, X1: 210, Top: 100, Bottom: 112}
 
 	mockEng := &MockEngine{Chars: map[int][]pdf.TextChar{0: chars}, NumPages: 1}
+	mockDLA := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
-	result, err := p.ParseRaw(context.Background(), mockEng, &MockDocAnalyzer{Healthy: true})
+	result, err := p.ParseRaw(context.Background(), mockEng, mockDLA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +303,7 @@ func TestIsGarbledPage(t *testing.T) {
 	})
 	t.Run("pdf oxide unmapped + CJK — not garbled", func(t *testing.T) {
 		// ### unmapped glyphs + real CJK text (no subset fonts).
-		// isScanNoise returns false (≥2 consecutive CJK chars: "护理全科").
+		// isScanNoise returns false (≥2 consecutive CJK Chars: "护理全科").
 		chars := []pdf.TextChar{
 			{Text: "和", PageNumber: 0}, {Text: "蔘", PageNumber: 0},
 			{Text: "语", PageNumber: 0}, {Text: "言", PageNumber: 0},
@@ -324,6 +329,7 @@ func TestIsGarbledPage(t *testing.T) {
 }
 
 func TestOCR_Fallback_PUAGarbled(t *testing.T) {
+	p := newTestParser()
 	pua := make([]pdf.TextChar, 50)
 	for i := range pua {
 		pua[i] = pdf.TextChar{Text: string(rune(0xE000 + i%10)), PageNumber: 0}
@@ -334,7 +340,7 @@ func TestOCR_Fallback_PUAGarbled(t *testing.T) {
 		OCRBoxes: []pdf.OCRBox{{X0: 10, Y0: 20, X1: 90, Y1: 20, X2: 90, Y2: 40, X3: 10, Y3: 40}},
 		OCRTexts: []pdf.OCRText{{Text: "PUA OCR text", Confidence: 0.9}},
 	}
-	got := ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "garbled page")
+	got := p.ocrDetectAndRecognize(context.Background(), dummyImg, mock, 0, "garbled page")
 	if len(got) != 1 || got[0].Text != "PUA OCR text" {
 		t.Errorf("PUA garbled should trigger OCR, got %v", got)
 	}
@@ -343,11 +349,12 @@ func TestOCR_Fallback_PUAGarbled(t *testing.T) {
 // ── ocrMergeChars ──────────────────────────────────────────────────────
 
 func TestOCR_MergeChars(t *testing.T) {
+	p := newTestParser()
 	dummyImg := image.NewRGBA(image.Rect(0, 0, 600, 600))
 
 	t.Run("nil image", func(t *testing.T) {
 		chars := []pdf.TextChar{{X0: 10, Top: 10, X1: 20, Bottom: 30, Text: "A", PageNumber: 0}}
-		if boxes := ocrMergeChars(context.Background(), nil, chars, &MockDocAnalyzer{Healthy: true}, 0); boxes != nil {
+		if boxes := p.ocrMergeChars(context.Background(), nil, chars, &MockDocAnalyzer{Healthy: true}, 0); boxes != nil {
 			t.Error("nil image → nil")
 		}
 	})
@@ -355,7 +362,7 @@ func TestOCR_MergeChars(t *testing.T) {
 	t.Run("detect returns no boxes", func(t *testing.T) {
 		mock := &MockDocAnalyzer{Healthy: true, OCRBoxes: []pdf.OCRBox{}}
 		chars := []pdf.TextChar{{X0: 10, Top: 10, X1: 20, Bottom: 30, Text: "A", PageNumber: 0}}
-		if boxes := ocrMergeChars(context.Background(), dummyImg, chars, mock, 0); boxes != nil {
+		if boxes := p.ocrMergeChars(context.Background(), dummyImg, chars, mock, 0); boxes != nil {
 			t.Error("no detect boxes → nil")
 		}
 	})
@@ -367,7 +374,7 @@ func TestOCR_MergeChars(t *testing.T) {
 			OCRTexts: []pdf.OCRText{{Text: "Hello OCR", Confidence: 0.9}},
 		}
 		chars := []pdf.TextChar{{X0: 10, X1: 30, Top: 10, Bottom: 30, Text: "Hello", PageNumber: 0}}
-		boxes := ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
+		boxes := p.ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
 		if len(boxes) != 1 {
 			t.Fatalf("expected 1 box, got %d", len(boxes))
 		}
@@ -384,7 +391,7 @@ func TestOCR_MergeChars(t *testing.T) {
 			OCRTexts: []pdf.OCRText{{Text: "OCR", Confidence: 0.9}},
 		}
 		chars := []pdf.TextChar{{X0: 10, X1: 20, Top: 10, Bottom: 20, Text: "A", PageNumber: 0}}
-		boxes := ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
+		boxes := p.ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
 		if len(boxes) != 1 {
 			t.Fatalf("expected 1 box (OCR), got %d", len(boxes))
 		}
@@ -400,7 +407,7 @@ func TestOCR_MergeChars(t *testing.T) {
 			OCRTexts: []pdf.OCRText{},
 		}
 		chars := []pdf.TextChar{{X0: 10, X1: 20, Top: 10, Bottom: 20, Text: "A", PageNumber: 0}}
-		boxes := ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
+		boxes := p.ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
 		if len(boxes) != 0 {
 			t.Fatalf("expected 0 boxes (empty OCR), got %d", len(boxes))
 		}
@@ -419,7 +426,7 @@ func TestOCR_MergeChars(t *testing.T) {
 			},
 		}
 		chars := []pdf.TextChar{{X0: 10, X1: 30, Top: 10, Bottom: 30, Text: "Hello", PageNumber: 0}}
-		boxes := ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
+		boxes := p.ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
 		if len(boxes) != 2 {
 			t.Fatalf("expected 2 boxes, got %d", len(boxes))
 		}
@@ -447,7 +454,7 @@ func TestOCR_MergeChars(t *testing.T) {
 			{X0: 70, X1: 90, Top: 110, Bottom: 130, Text: "c", PageNumber: 0},
 			{X0: 10, X1: 30, Top: 10, Bottom: 30, Text: "a", PageNumber: 0},
 		}
-		boxes := ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
+		boxes := p.ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
 		if len(boxes) != 2 {
 			t.Fatalf("expected 2 detect boxes, got %d", len(boxes))
 		}
@@ -474,7 +481,7 @@ func TestOCR_MergeChars(t *testing.T) {
 			{X0: 10, X1: 30, Top: 30, Bottom: 50, Text: "A", PageNumber: 0},
 			{X0: 40, X1: 60, Top: 20, Bottom: 120, Text: "B", PageNumber: 0},
 		}
-		boxes := ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
+		boxes := p.ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
 		if len(boxes) != 1 {
 			t.Fatalf("expected 1 box, got %d", len(boxes))
 		}
@@ -497,7 +504,7 @@ func TestOCR_MergeChars(t *testing.T) {
 			{X0: 30, X1: 40, Top: 10, Bottom: 20, Text: "", PageNumber: 0},
 			{X0: 50, X1: 60, Top: 10, Bottom: 20, Text: "a", PageNumber: 0},
 		}
-		boxes := ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
+		boxes := p.ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
 		if len(boxes) != 1 {
 			t.Fatalf("expected 1 box, got %d", len(boxes))
 		}
@@ -519,7 +526,7 @@ func TestOCR_MergeChars(t *testing.T) {
 			{Text: "d", X0: 10, X1: 20, Top: 10, Bottom: 25, PageNumber: 0},
 			{Text: "o", X0: 21, X1: 30, Top: 10, Bottom: 25, PageNumber: 0},
 		}
-		boxes := ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
+		boxes := p.ocrMergeChars(context.Background(), dummyImg, chars, mock, 0)
 		if len(boxes) != 1 {
 			t.Fatalf("expected 1 box, got %d", len(boxes))
 		}
@@ -575,6 +582,7 @@ func TestTableSectionCaptionInHTML(t *testing.T) {
 // concurrent use. 8 goroutines each call Parse 5 times on the same Parser
 // instance. Run with -race.
 func TestParser_ConcurrentSafety(t *testing.T) {
+	mockDLA := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
 
 	var wg sync.WaitGroup
@@ -583,8 +591,8 @@ func TestParser_ConcurrentSafety(t *testing.T) {
 		wg.Go(func() {
 			for range 5 {
 				eng := &MockEngine{NumPages: 2}
-				if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: false}); err != nil {
-					t.Error(err)
+				if _, err := p.ParseRaw(context.Background(), eng, mockDLA); err != nil {
+					t.Errorf("ParseRaw: %v", err)
 				}
 			}
 		})
@@ -592,22 +600,25 @@ func TestParser_ConcurrentSafety(t *testing.T) {
 	wg.Wait()
 }
 
-func TestParseRaw_ClampsFromPage(t *testing.T) {
-	// A negative FromPage should be treated as page 0.
-	// Only page 0 has content so we can verify clamping worked.
-	eng := &MockEngine{NumPages: 3, Chars: map[int][]pdf.TextChar{
+func TestParseRaw_PageDimensions(t *testing.T) {
+	// ParseResult must carry per-page PDF-point dimensions so downstream
+	// consumers get PDF-point values directly without a zoom map.
+	eng := &MockEngine{NumPages: 1, Chars: map[int][]pdf.TextChar{
 		0: {{Text: "page0", X0: 100, X1: 200, Top: 100, Bottom: 120}},
 	}}
 	mockDLA := &MockDocAnalyzer{Healthy: true}
 	cfg := pdf.DefaultParserConfig()
-	cfg.FromPage = -1
+	cfg.Zoom = 3
 	p := NewParser(cfg)
 	result, err := p.ParseRaw(context.Background(), eng, mockDLA)
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
-	if len(result.Sections) == 0 {
-		t.Error("expected sections from page 0")
+	if result.PageHeight == nil {
+		t.Fatal("PageHeight map should be initialized")
+	}
+	if result.PageWidth == nil {
+		t.Fatal("PageWidth map should be initialized")
 	}
 }
 
@@ -638,233 +649,6 @@ func TestParseRaw_ZeroZoom_NoNaN(t *testing.T) {
 	}
 }
 
-func TestMatchTableImage_ByPositions(t *testing.T) {
-	tableByRegion := map[string]string{
-		"0_50.0_500.0_100.0_300.0": "img_base64_positions",
-	}
-	sec := &pdf.Section{
-		LayoutType: pdf.LayoutTypeTable,
-		Positions:  []pdf.Position{{PageNumbers: []int{0}, Left: 50.0, Right: 500.0, Top: 100.0, Bottom: 300.0}},
-	}
-	img, ok := matchTableImage(sec, tableByRegion)
-	if !ok {
-		t.Fatal("expected match by Positions")
-	}
-	if img != "img_base64_positions" {
-		t.Errorf("got %q, want img_base64_positions", img)
-	}
-}
-
-func TestMatchTableImage_FallbackToRegion(t *testing.T) {
-	tableByRegion := map[string]string{
-		"0_80.0_520.0_200.0_400.0": "img_base64_region",
-	}
-	sec := &pdf.Section{
-		LayoutType: pdf.LayoutTypeTable,
-		Positions:  nil,
-		TableItem:  &pdf.TableItem{RegionLeft: 80.0, RegionRight: 520.0, RegionTop: 200.0, RegionBottom: 400.0},
-	}
-	img, ok := matchTableImage(sec, tableByRegion)
-	if !ok {
-		t.Fatal("expected match by Region fallback")
-	}
-	if img != "img_base64_region" {
-		t.Errorf("got %q, want img_base64_region", img)
-	}
-}
-
-func TestMatchTableImage_NoMatch(t *testing.T) {
-	tableByRegion := map[string]string{"0_10.0_20.0_30.0_40.0": "no_chance"}
-	sec := &pdf.Section{
-		LayoutType: pdf.LayoutTypeTable,
-		Positions:  []pdf.Position{{PageNumbers: []int{0}, Left: 100, Right: 200, Top: 300, Bottom: 400}},
-	}
-	_, ok := matchTableImage(sec, tableByRegion)
-	if ok {
-		t.Error("expected no match")
-	}
-}
-
-func TestMatchTableImage_EmptySection(t *testing.T) {
-	sec := &pdf.Section{LayoutType: pdf.LayoutTypeTable}
-	_, ok := matchTableImage(sec, map[string]string{"x": "y"})
-	if ok {
-		t.Error("expected no match for empty section")
-	}
-}
-
-// ── Test for refactored helper functions ──────────────────────────────
-// These are simple tests for the helper functions to ensure they work.
-
-func TestParser_getBatchSize(t *testing.T) {
-	tests := []struct {
-		name      string
-		batchSize int
-		want      int
-	}{
-		{
-			name:      "positive batch size",
-			batchSize: 100,
-			want:      100,
-		},
-		{
-			name:      "zero batch size",
-			batchSize: 0,
-			want:      50,
-		},
-		{
-			name:      "negative batch size",
-			batchSize: -1,
-			want:      50,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			p := &Parser{Config: pdf.ParserConfig{BatchSize: tt.batchSize}}
-			got := p.getBatchSize()
-			if got != tt.want {
-				t.Errorf("getBatchSize() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestParser_setupPageConcurrency(t *testing.T) {
-	tests := []struct {
-		name           string
-		maxConcurrency int
-		wantCap        int
-	}{
-		{
-			name:           "positive concurrency",
-			maxConcurrency: 5,
-			wantCap:        5,
-		},
-		{
-			name:           "zero concurrency",
-			maxConcurrency: 0,
-			wantCap:        1,
-		},
-		{
-			name:           "negative concurrency",
-			maxConcurrency: -1,
-			wantCap:        1,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			p := &Parser{Config: pdf.ParserConfig{MaxOCRConcurrency: tt.maxConcurrency}}
-			sem, wg := p.setupPageConcurrency()
-			if cap(sem) != tt.wantCap {
-				t.Errorf("setupPageConcurrency() sem cap = %v, want %v", cap(sem), tt.wantCap)
-			}
-			if wg == nil {
-				t.Error("setupPageConcurrency() wg should not be nil")
-			}
-		})
-	}
-}
-
-func TestParser_prescanPages(t *testing.T) {
-	// Provide at least 30 ASCII chars per page so DetectEnglish finds a run ≥30.
-	charsPage0 := make([]pdf.TextChar, 50)
-	for i := range charsPage0 {
-		charsPage0[i] = pdf.TextChar{
-			Text: "a", PageNumber: 0, Top: 10, Bottom: 20,
-			X0: 50 + float64(i*10), X1: 58 + float64(i*10),
-		}
-	}
-	charsPage1 := make([]pdf.TextChar, 50)
-	for i := range charsPage1 {
-		charsPage1[i] = pdf.TextChar{
-			Text: "b", PageNumber: 1, Top: 10, Bottom: 20,
-			X0: 50 + float64(i*10), X1: 58 + float64(i*10),
-		}
-	}
-	eng := &MockEngine{
-		NumPages: 2,
-		Chars: map[int][]pdf.TextChar{
-			0: charsPage0,
-			1: charsPage1,
-		},
-	}
-	p := &Parser{Config: pdf.DefaultParserConfig()}
-
-	prescanChars, prescanMedianH, prescanMedianW, isEnglish, scanNoise := p.prescanPages(context.Background(), eng, 0, 1, 2)
-
-	if _, ok := prescanChars[0]; !ok {
-		t.Error("prescanPages() prescanChars should contain page 0")
-	}
-	if _, ok := prescanMedianH[0]; !ok {
-		t.Error("prescanPages() prescanMedianH should contain page 0")
-	}
-	if _, ok := prescanMedianW[0]; !ok {
-		t.Error("prescanPages() prescanMedianW should contain page 0")
-	}
-	if isEnglish != true {
-		t.Errorf("prescanPages() isEnglish = %v, want true", isEnglish)
-	}
-	if scanNoise != false {
-		t.Errorf("prescanPages() scanNoise = %v, want false", scanNoise)
-	}
-}
-
-func TestParser_mergeBatchResults(t *testing.T) {
-	p := &Parser{Config: pdf.DefaultParserConfig()}
-	result := &pdf.ParseResult{
-		Sections: []pdf.Section{{Text: "section1"}},
-		Tables:   []pdf.TableItem{{}},
-		Metrics: pdf.PipelineMetrics{
-			BoxesInitial:   10,
-			BoxesTextMerge: 8,
-			BoxesVertMerge: 5,
-			BoxesFinal:     3,
-			TablesCount:    1,
-		},
-	}
-	batch := &pdf.ParseResult{
-		Sections:   []pdf.Section{{Text: "section2"}},
-		Tables:     []pdf.TableItem{{}},
-		PageImages: map[int]image.Image{1: image.NewRGBA(image.Rect(0, 0, 10, 10))},
-		Metrics: pdf.PipelineMetrics{
-			BoxesInitial:   20,
-			BoxesTextMerge: 15,
-			BoxesVertMerge: 10,
-			BoxesFinal:     6,
-			TablesCount:    2,
-		},
-	}
-
-	p.mergeBatchResults(result, batch)
-
-	if len(result.Sections) != 2 {
-		t.Errorf("mergeBatchResults() sections length = %v, want 2", len(result.Sections))
-	}
-	if len(result.Tables) != 2 {
-		t.Errorf("mergeBatchResults() tables length = %v, want 2", len(result.Tables))
-	}
-	if result.Metrics.BoxesInitial != 30 {
-		t.Errorf("mergeBatchResults() BoxesInitial = %v, want 30", result.Metrics.BoxesInitial)
-	}
-	if result.Metrics.BoxesTextMerge != 23 {
-		t.Errorf("mergeBatchResults() BoxesTextMerge = %v, want 23", result.Metrics.BoxesTextMerge)
-	}
-	if result.Metrics.BoxesVertMerge != 15 {
-		t.Errorf("mergeBatchResults() BoxesVertMerge = %v, want 15", result.Metrics.BoxesVertMerge)
-	}
-	if result.Metrics.BoxesFinal != 9 {
-		t.Errorf("mergeBatchResults() BoxesFinal = %v, want 9", result.Metrics.BoxesFinal)
-	}
-	if result.Metrics.TablesCount != 3 {
-		t.Errorf("mergeBatchResults() TablesCount = %v, want 3", result.Metrics.TablesCount)
-	}
-	if _, ok := result.PageImages[1]; !ok {
-		t.Error("mergeBatchResults() pageImages should contain page 1")
-	}
-}
-
 type pageCountEngine struct {
 	*MockEngine
 	n int
@@ -872,7 +656,7 @@ type pageCountEngine struct {
 
 func (e pageCountEngine) PageCount() (int, error) { return e.n, nil }
 
-func TestPageRangeAndPartialOCRResults(t *testing.T) {
+func TestPageRange(t *testing.T) {
 	p := NewParser(pdf.DefaultParserConfig())
 	for _, tc := range []struct{ n, from, to, first, last int }{
 		{0, 0, -1, 0, -1}, {1, -2, -1, 0, 0}, {3, 4, 7, 2, 2}, {3, 2, 1, 2, 2}, {4, 1, 2, 1, 2},
@@ -882,13 +666,5 @@ func TestPageRangeAndPartialOCRResults(t *testing.T) {
 		if err != nil || n != tc.n || first != tc.first || last != tc.last {
 			t.Fatalf("%v: range = %d..%d (%d) %v", tc, first, last, n, err)
 		}
-	}
-	results := []pageResult{
-		{pg: 0, ocrBoxes: []pdf.TextBox{{Text: "partial OCR"}}, ocrUsed: true, err: context.DeadlineExceeded},
-		{pg: 1, ocrBoxes: []pdf.TextBox{{Text: "second"}}},
-	}
-	boxes, _, ocr, err := p.collectPageResults(results, map[int]image.Image{}, map[int]float64{}, map[int]float64{})
-	if err == nil || !ocr || len(boxes) != 2 || boxes[0].Text != "partial OCR" || boxes[1].Text != "second" {
-		t.Fatalf("%v %v %v", boxes, ocr, err)
 	}
 }

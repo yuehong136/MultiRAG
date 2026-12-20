@@ -223,3 +223,43 @@ def test_text_spanning_two_pages_keeps_both_positions(monkeypatch: pytest.Monkey
     assert boxes[0]["positions"] == [[3, 20.0, 80.0, 30.0, first_height], [4, 20.0, 80.0, 0, 40.0]]
     assert boxes[0]["position_tag"].startswith("@@3-4\t")
     parser._release_loaded_window()
+
+
+def test_parallel_ocr_merges_in_page_order_and_drains_before_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import threading
+    import time
+
+    parser = make_parser()
+    parser.parallel_limiter = [asyncio.Semaphore(1), asyncio.Semaphore(1)]
+    recognize = parser._recognize_page
+    second = threading.Event()
+    finished = []
+    fail = False
+
+    def recognize_page(number: int, image: Image.Image, *args: Any) -> Any:
+        if number == 1:
+            assert second.wait(5)
+            time.sleep(0.05)
+            image.getpixel((0, 0))
+        else:
+            second.set()
+            if fail:
+                raise RuntimeError("bad page")
+        result = recognize(number, image, *args)
+        finished.append(number)
+        return result
+
+    monkeypatch.setattr(parser, "_recognize_page", recognize_page)
+    binary = make_pdf(2)
+    parser.__images__(binary, zoomin=1)
+    assert finished == [2, 1]
+    assert [page[0]["text"] for page in parser.boxes] == ["PAGE1", "PAGE2"]
+    fail = True
+    second.clear()
+    finished.clear()
+    with pytest.raises(ExceptionGroup) as exc:
+        parser.__images__(binary, zoomin=1)
+    assert str(exc.value.exceptions[0]) == "bad page"
+    assert finished == [1]
+    assert parser.page_images == parser.boxes == []

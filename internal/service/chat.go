@@ -63,9 +63,9 @@ type ListChatsResponse struct {
 }
 
 // ListChats list chats for a user
-func (s *ChatService) ListChats(userID, status, keywords string, page, pageSize int, orderby string, desc bool) (*ListChatsResponse, error) {
+func (s *ChatService) ListChats(userID, status, keywords string, page, pageSize int, orderBy string, desc bool) (*ListChatsResponse, error) {
 	// Resolve membership in the same SQL scope used by count and pagination.
-	chats, total, err := s.chatDAO.ListByTenantIDs(nil, userID, page, pageSize, orderby, desc, keywords)
+	chats, total, err := s.chatDAO.ListByTenantIDs(nil, userID, page, pageSize, orderBy, desc, keywords)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +227,7 @@ func (s *ChatService) BulkDeleteChats(userID string, req *BulkDeleteChatsRequest
 		if errors.Is(err, ErrNoChatAuthorization) {
 			messages = append(messages, fmt.Sprintf("Chat(%s) not found.", id))
 		} else {
-			messages = append(messages, fmt.Sprintf("Failed to delete chat %s", id))
+			messages = append(messages, fmt.Sprintf("failed to delete chat %s", id))
 		}
 	}
 	count := len(uniqueIDs) - len(failedIDs)
@@ -328,11 +328,11 @@ type CreateChatRequest struct {
 func (s *ChatService) Create(userID string, req map[string]interface{}) (map[string]interface{}, common.ErrorCode, error) {
 	tenant, err := s.tenantDAO.GetByID(userID)
 	if err != nil {
-		return nil, common.CodeDataError, errors.New("Tenant not found!")
+		return nil, common.CodeDataError, errors.New("tenant not found")
 	}
 
 	if tenantValue, ok := req["tenant_id"]; ok && isTruthy(tenantValue) {
-		return nil, common.CodeDataError, errors.New("`tenant_id` must not be provided.")
+		return nil, common.CodeDataError, errors.New("`tenant_id` must not be provided")
 	}
 
 	name, err := validateCreateChatName(req["name"])
@@ -356,39 +356,50 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 		delete(req, "dataset_ids")
 	}
 
-	if llmIDValue, ok := req["llm_id"]; ok {
-		llmID := stringFromValue(llmIDValue)
-		llmSetting, _ := mapFromValue(req["llm_setting"])
-		if err = validateCreateLLMID(llmID, userID, llmSetting); err != nil {
-			return nil, common.CodeDataError, err
+	llmID := stringFromValue(req["llm_id"])
+	if llmID == "" {
+		llmID = tenant.LLMID
+		if tenant.TenantLLMID != nil {
+			if id, ok := registeredSelector(*tenant.TenantLLMID); ok {
+				llmID = id
+			} else {
+				req["tenant_llm_id"] = tenant.TenantLLMID
+			}
 		}
+		req["llm_id"] = llmID
 	}
-
-	if rerankIDValue, ok := req["rerank_id"]; ok {
-		rerankID := stringFromValue(rerankIDValue)
-		if err = validateCreateRerankID(rerankID, userID); err != nil {
+	// Preserve an explicit legacy numeric default. Its display name must not
+	// silently rebind it to a same-named provider registration.
+	if req["tenant_llm_id"] == nil {
+		llmSetting, _ := mapFromValue(req["llm_setting"])
+		id, err := resolveCreateLLMID(llmID, userID, llmSetting)
+		if err != nil {
 			return nil, common.CodeDataError, err
 		}
+		req["tenant_llm_id"] = id
+	}
+	if rerankIDValue, ok := req["rerank_id"]; ok {
+		id, err := resolveCreateRerankID(stringFromValue(rerankIDValue), userID)
+		if err != nil {
+			return nil, common.CodeDataError, err
+		}
+		req["tenant_rerank_id"] = id
 	}
 
 	if promptConfigValue, ok := req["prompt_config"]; ok && promptConfigValue != nil {
 		if _, ok := mapFromValue(promptConfigValue); !ok {
-			return nil, common.CodeDataError, errors.New("`prompt_config` should be an object.")
+			return nil, common.CodeDataError, errors.New("`prompt_config` should be an object")
 		}
 	}
 
 	if metaDataFilterValue, ok := req["meta_data_filter"]; ok && metaDataFilterValue != nil {
 		if _, ok := mapFromValue(metaDataFilterValue); !ok {
-			return nil, common.CodeDataError, errors.New("`meta_data_filter` should be an object.")
+			return nil, common.CodeDataError, errors.New("`meta_data_filter` should be an object")
 		}
 	}
 
 	if _, ok := req["kb_ids"]; !ok {
 		req["kb_ids"] = []string{}
-	}
-	if _, ok := req["llm_id"]; !ok || !isTruthy(req["llm_id"]) {
-		req["llm_id"] = tenant.LLMID
-		req["tenant_llm_id"] = tenant.TenantLLMID
 	}
 	if _, ok := req["llm_setting"]; !ok || req["llm_setting"] == nil {
 		req["llm_setting"] = map[string]interface{}{}
@@ -426,17 +437,17 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 		return nil, common.CodeServerError, errors.New("Failed to create chat.")
 	}
 	if exists {
-		return nil, common.CodeDataError, errors.New("Duplicated chat name in creating chat.")
+		return nil, common.CodeDataError, errors.New("duplicated chat name in creating chat")
 	}
 
 	chat := buildCreateChatEntity(req, userID)
 	if err = s.chatDAO.CreateREST(chat); err != nil {
-		return nil, common.CodeDataError, errors.New("Failed to create chat.")
+		return nil, common.CodeDataError, errors.New("failed to create chat")
 	}
 
 	chat, err = s.chatDAO.GetByID(chat.ID)
 	if err != nil {
-		return nil, common.CodeDataError, errors.New("Failed to retrieve created chat.")
+		return nil, common.CodeDataError, errors.New("failed to retrieve created chat")
 	}
 
 	response, err := s.buildCreateChatResponse(chat)
@@ -448,18 +459,18 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 
 func validateCreateChatName(value interface{}) (string, error) {
 	if value == nil {
-		return "", errors.New("`name` is required.")
+		return "", errors.New("`name` is required")
 	}
 	name, ok := value.(string)
 	if !ok {
-		return "", errors.New("Chat name must be a string.")
+		return "", errors.New("chat name must be a string")
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", errors.New("`name` is required.")
+		return "", errors.New("`name` is required")
 	}
 	if len([]byte(name)) > 255 {
-		return "", fmt.Errorf("Chat name length is %d which is larger than 255.", len([]byte(name)))
+		return "", fmt.Errorf("chat name length is %d which is larger than 255", len([]byte(name)))
 	}
 	return name, nil
 }
@@ -470,7 +481,7 @@ func (s *ChatService) validateCreateDatasetIDs(value interface{}, tenantID strin
 	}
 	values, ok := listFromValue(value)
 	if !ok {
-		return nil, errors.New("`dataset_ids` should be a list.")
+		return nil, errors.New("`dataset_ids` should be a list")
 	}
 
 	normalizedIDs := make([]string, 0, len(values))
@@ -486,10 +497,10 @@ func (s *ChatService) validateCreateDatasetIDs(value interface{}, tenantID strin
 	for _, datasetID := range normalizedIDs {
 		kb, err := s.kbDAO.GetReadableByID(context.Background(), datasetID, tenantID)
 		if err != nil {
-			return nil, fmt.Errorf("You don't own the dataset %s", datasetID)
+			return nil, fmt.Errorf("you don't own the dataset %s", datasetID)
 		}
 		if kb.ChunkNum == 0 {
-			return nil, fmt.Errorf("The dataset %s doesn't own parsed file", datasetID)
+			return nil, fmt.Errorf("the dataset %s doesn't own parsed file", datasetID)
 		}
 		kbs = append(kbs, kb)
 	}
@@ -500,49 +511,59 @@ func (s *ChatService) validateCreateDatasetIDs(value interface{}, tenantID strin
 	return normalizedIDs, nil
 }
 
-func validateCreateLLMID(llmID, tenantID string, llmSetting map[string]interface{}) error {
+func resolveCreateLLMID(llmID, tenantID string, llmSetting map[string]interface{}) (*string, error) {
 	if llmID == "" {
-		return nil
+		return nil, nil
 	}
 	modelType := entity.ModelTypeChat
 	switch confModelType := llmSetting["model_type"].(type) {
 	case string:
-		if confModelType == entity.ModelTypeImage2Text.String() {
+		if entity.ModelTypeFromString(confModelType) == entity.ModelTypeImage2Text {
 			modelType = entity.ModelTypeImage2Text
 		}
 	case []interface{}:
 		for _, item := range confModelType {
-			if item == entity.ModelTypeImage2Text.String() {
+			if item == entity.ModelTypeImage2Text.String() || item == "vision" {
 				modelType = entity.ModelTypeImage2Text
 				break
 			}
 		}
 	case []string:
 		for _, item := range confModelType {
-			if item == entity.ModelTypeImage2Text.String() {
+			if item == entity.ModelTypeImage2Text.String() || item == "vision" {
 				modelType = entity.ModelTypeImage2Text
 				break
 			}
 		}
 	}
-	if _, _, _, err := NewModelProviderService().getModelConfig(tenantID, llmID, modelType); err != nil {
-		return fmt.Errorf("`llm_id` %s doesn't exist", llmID)
+	_, _, config, err := NewModelProviderService().getModelConfig(tenantID, llmID, modelType)
+	if err != nil {
+		return nil, fmt.Errorf("`llm_id` %s doesn't exist", llmID)
 	}
-	return nil
+	if config == nil || config.RegisteredModelID == "" {
+		return nil, nil
+	}
+	id := config.RegisteredModelID
+	return &id, nil
 }
 
-func validateCreateRerankID(rerankID, tenantID string) error {
+func resolveCreateRerankID(rerankID, tenantID string) (*string, error) {
 	if rerankID == "" {
-		return nil
+		return nil, nil
 	}
 	llmName := strings.Split(rerankID, "@")[0]
 	if _, ok := DefaultRerankModels[llmName]; ok && llmName == rerankID {
-		return nil
+		return nil, nil
 	}
-	if _, _, _, err := NewModelProviderService().getModelConfig(tenantID, rerankID, entity.ModelTypeRerank); err != nil {
-		return fmt.Errorf("`rerank_id` %s doesn't exist", rerankID)
+	_, _, config, err := NewModelProviderService().getModelConfig(tenantID, rerankID, entity.ModelTypeRerank)
+	if err != nil {
+		return nil, fmt.Errorf("`rerank_id` %s doesn't exist", rerankID)
 	}
-	return nil
+	if config == nil || config.RegisteredModelID == "" {
+		return nil, nil
+	}
+	id := config.RegisteredModelID
+	return &id, nil
 }
 
 func applyCreatePromptDefaults(req map[string]interface{}) {
@@ -630,12 +651,7 @@ func buildCreateChatEntity(req map[string]interface{}, tenantID string) *entity.
 		Status:                 &statusValue,
 	}
 	chat.TenantLLMID, _ = req["tenant_llm_id"].(*string)
-	if id, ok := registeredSelector(llmID); ok {
-		chat.TenantLLMID = &id
-	}
-	if id, ok := registeredSelector(rerankID); ok {
-		chat.TenantRerankID = &id
-	}
+	chat.TenantRerankID, _ = req["tenant_rerank_id"].(*string)
 	if chat.PromptType == "" {
 		chat.PromptType = "simple"
 	}
@@ -698,7 +714,7 @@ func mapFromValue(value interface{}) (map[string]interface{}, bool) {
 	case map[string]interface{}:
 		return typed, true
 	case entity.JSONMap:
-		return map[string]interface{}(typed), true
+		return typed, true
 	default:
 		return nil, false
 	}
@@ -724,7 +740,7 @@ func listFromValue(value interface{}) ([]interface{}, bool) {
 		}
 		return result, true
 	case entity.JSONSlice:
-		return []interface{}(typed), true
+		return typed, true
 	default:
 		return nil, false
 	}
@@ -848,12 +864,12 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.tenantDAO.GetByID(userID); err != nil {
-		return nil, errors.New("Tenant not found!")
+	if _, err = s.tenantDAO.GetByID(userID); err != nil {
+		return nil, errors.New("tenant not found")
 	}
 
 	if !patch && isTruthy(req["tenant_id"]) {
-		return nil, errors.New("`tenant_id` must not be provided.")
+		return nil, errors.New("`tenant_id` must not be provided")
 	}
 
 	if value, ok := req["name"]; ok {
@@ -886,7 +902,7 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 		llmSettingProvided = true
 		setting, ok := mapFromValue(value)
 		if !ok {
-			return nil, errors.New("`llm_setting` should be an object.")
+			return nil, errors.New("`llm_setting` should be an object")
 		}
 		llmSetting = setting
 	}
@@ -894,31 +910,33 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 	if value, ok := req["llm_id"]; ok {
 		llmID := stringFromValue(value)
 		req["llm_id"] = llmID
-		req["tenant_llm_id"] = nil
-		if id, ok := registeredSelector(llmID); ok {
-			req["tenant_llm_id"] = id
-		}
-		if err := s.validateRESTLLMID(llmID, userID, llmSetting); err != nil {
+		id, err := resolveCreateLLMID(llmID, userID, llmSetting)
+		if err != nil {
 			return nil, err
+		}
+		req["tenant_llm_id"] = nil
+		if id != nil {
+			req["tenant_llm_id"] = *id
 		}
 	}
 
 	if value, ok := req["rerank_id"]; ok {
 		rerankID := stringFromValue(value)
 		req["rerank_id"] = rerankID
-		req["tenant_rerank_id"] = nil
-		if id, ok := registeredSelector(rerankID); ok {
-			req["tenant_rerank_id"] = id
-		}
-		if err := s.validateRESTRerankID(rerankID, userID); err != nil {
+		id, err := resolveCreateRerankID(rerankID, userID)
+		if err != nil {
 			return nil, err
+		}
+		req["tenant_rerank_id"] = nil
+		if id != nil {
+			req["tenant_rerank_id"] = *id
 		}
 	}
 
 	if value, ok := req["prompt_config"]; ok {
 		promptConfig, ok := mapFromValue(value)
 		if !ok {
-			return nil, errors.New("`prompt_config` should be an object.")
+			return nil, errors.New("`prompt_config` should be an object")
 		}
 		if patch {
 			req["prompt_config"] = mergeJSONMap(currentChat.PromptConfig, promptConfig)
@@ -941,7 +959,7 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 		} else {
 			metaDataFilter, ok := mapFromValue(value)
 			if !ok {
-				return nil, errors.New("`meta_data_filter` should be an object.")
+				return nil, errors.New("`meta_data_filter` should be an object")
 			}
 			req["meta_data_filter"] = entity.JSONMap(metaDataFilter)
 		}
@@ -963,7 +981,7 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 			}
 			for _, existingName := range existingNames {
 				if existingName == name {
-					return nil, errors.New("Duplicated chat name.")
+					return nil, errors.New("duplicated chat name")
 				}
 			}
 		}
@@ -972,15 +990,15 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 	if len(updates) > 0 {
 		if err := s.chatDAO.UpdateByID(chatID, userID, updates); err != nil {
 			if patch {
-				return nil, errors.New("Failed to update chat.")
+				return nil, errors.New("failed to update chat")
 			}
-			return nil, errors.New("Chat not found!")
+			return nil, errors.New("chat not found")
 		}
 	}
 
 	updatedChat, err := s.getOwnedValidChat(userID, chatID)
 	if err != nil {
-		return nil, errors.New("Failed to retrieve updated chat.")
+		return nil, errors.New("failed to retrieve updated chat")
 	}
 	return s.buildRESTChatResponse(updatedChat), nil
 }
@@ -988,23 +1006,23 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 func validateRESTChatName(value interface{}, required bool) (string, bool, error) {
 	if value == nil {
 		if required {
-			return "", false, errors.New("`name` is required.")
+			return "", false, errors.New("`name` is required")
 		}
 		return "", false, nil
 	}
 	name, ok := value.(string)
 	if !ok {
-		return "", false, errors.New("Chat name must be a string.")
+		return "", false, errors.New("chat name must be a string")
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		if required {
-			return "", false, errors.New("`name` is required.")
+			return "", false, errors.New("`name` is required")
 		}
-		return "", false, errors.New("`name` cannot be empty.")
+		return "", false, errors.New("`name` cannot be empty")
 	}
 	if len([]byte(name)) > 255 {
-		return "", false, fmt.Errorf("Chat name length is %d which is larger than 255.", len([]byte(name)))
+		return "", false, fmt.Errorf("chat name length is %d which is larger than 255", len([]byte(name)))
 	}
 	return name, true, nil
 }
@@ -1016,14 +1034,6 @@ func (s *ChatService) validateRESTDatasetIDs(value interface{}, userID string) (
 	}
 	items, _ := listFromValue(ids)
 	return entity.JSONSlice(items), nil
-}
-
-func (s *ChatService) validateRESTLLMID(llmID, tenantID string, llmSetting map[string]interface{}) error {
-	return validateCreateLLMID(llmID, tenantID, llmSetting)
-}
-
-func (s *ChatService) validateRESTRerankID(rerankID, tenantID string) error {
-	return validateCreateRerankID(rerankID, tenantID)
 }
 
 func filterRESTChatUpdates(req map[string]interface{}) map[string]interface{} {
@@ -1083,10 +1093,6 @@ func (s *ChatService) buildRESTChatResponse(chat *entity.Chat) map[string]interf
 	}
 }
 
-func boolPtr(b bool) *bool {
-	return &b
-}
-
 // Normalize legacy aliases before filtering so kb_ids cannot bypass the dataset ACL.
 // Model bindings are server-managed and must never come from request JSON.
 func normalizeRESTChatFields(req map[string]any) error {
@@ -1127,7 +1133,7 @@ func normalizeRESTChatFields(req map[string]any) error {
 	for _, key := range []string{"llm_setting", "meta_data_filter"} {
 		if v, ok := req[key]; ok && v != nil {
 			if _, ok := mapFromValue(v); !ok {
-				return fmt.Errorf("`%s` should be an object.", key)
+				return fmt.Errorf("`%s` should be an object", key)
 			}
 		}
 	}

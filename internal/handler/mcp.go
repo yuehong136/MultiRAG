@@ -58,7 +58,7 @@ func mcpWriteError(c *gin.Context, code common.ErrorCode, err error) {
 func (h *MCPHandler) CreateMCPServer(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -86,7 +86,7 @@ func (h *MCPHandler) DeleteMCPServer(c *gin.Context) {
 	}
 	result, code, err := h.mcpService.DeleteMCPServer(c.Request.Context(), user.ID, c.Param("mcp_id"))
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.ResponseWithCodeData(c, code, result, "success")
@@ -192,7 +192,7 @@ func (h *MCPHandler) ListMCPServers(c *gin.Context) {
 	}
 	result, code, err := h.mcpService.ListMCPServers(c.Request.Context(), user.ID, tenant, opts)
 	if err != nil {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.SuccessWithData(c, result, "success")
@@ -237,7 +237,7 @@ func (h *MCPHandler) GetMCPServer(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -262,7 +262,7 @@ func (h *MCPHandler) GetMCPServer(c *gin.Context) {
 
 func mcpDetailError(c *gin.Context, code common.ErrorCode, err error) {
 	if code == common.CodeDataError {
-		common.ErrorWithCode(c, int(code), err.Error())
+		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
 	common.ResponseWithCodeData(c, common.CodeExceptionError, nil, err.Error())

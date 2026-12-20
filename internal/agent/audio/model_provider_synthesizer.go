@@ -36,12 +36,13 @@
 package audio
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strconv"
 	"time"
 
@@ -169,7 +170,7 @@ func buildTTSCacheKey(tenantID string, req SynthesizeRequest) string {
 // ttsCacheTTL reads MULTIRAG_TTS_CACHE_TTL_SECONDS; default 7 days.
 // Matches the Python `_ttl_seconds` default of 7 * 24 * 60 * 60.
 func ttsCacheTTL() time.Duration {
-	raw := os.Getenv("MULTIRAG_TTS_CACHE_TTL_SECONDS")
+	raw := common.GetEnv(common.EnvMultiRAGTTSCacheTTLSeconds)
 	if raw == "" {
 		return 7 * 24 * time.Hour
 	}

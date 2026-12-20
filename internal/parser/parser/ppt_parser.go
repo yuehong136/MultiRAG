@@ -6,10 +6,6 @@ type PPTParser struct {
 	officeParser
 }
 
-func NewPPTParser(libType string) (*PPTParser, error) {
-	p, err := newOfficeParser(utility.FileTypePPT, libType, nil)
-	if err != nil {
-		return nil, err
-	}
-	return &PPTParser{p}, nil
+func NewPPTParser() *PPTParser {
+	return &PPTParser{officeParser{format: utility.FileTypePPT, libType: OfficeOxide, builtin: nil}}
 }

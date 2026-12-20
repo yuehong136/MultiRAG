@@ -58,7 +58,7 @@ func (h *ProviderHandler) ListProviders(c *gin.Context) {
 		// list pool providers
 		providers, err := dao.GetModelProviderManager().ListProviders()
 		if err != nil {
-			common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
+			common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 			return
 		}
 
@@ -100,7 +100,7 @@ func (h *ProviderHandler) AddProvider(c *gin.Context) {
 
 	errorCode, err := h.modelProviderService.AddModelProvider(req.ProviderName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), err.Error())
+		common.ErrorWithCode(c, errorCode, err.Error())
 		return
 	}
 
@@ -118,7 +118,7 @@ func (h *ProviderHandler) DeleteProvider(c *gin.Context) {
 
 	errorCode, err := h.modelProviderService.DeleteModelProvider(userID, providerName)
 	if err != nil || errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), err.Error())
+		common.ErrorWithCode(c, errorCode, err.Error())
 		return
 	}
 
@@ -134,7 +134,7 @@ func (h *ProviderHandler) ShowProvider(c *gin.Context) {
 
 	provider, err := dao.GetModelProviderManager().GetProviderByName(providerName)
 	if err != nil {
-		common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
+		common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 		return
 	}
 	common.SuccessWithData(c, provider, "success")
@@ -148,7 +148,7 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 	}
 	models, err := dao.GetModelProviderManager().ListModels(providerName)
 	if err != nil {
-		common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
+		common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 		return
 	}
 	common.SuccessWithData(c, models, "success")
@@ -167,7 +167,7 @@ func (h *ProviderHandler) ShowModel(c *gin.Context) {
 	}
 	model, err := dao.GetModelProviderManager().GetModelByName(providerName, modelName)
 	if err != nil {
-		common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
+		common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 		return
 	}
 	common.SuccessWithData(c, model, "success")
@@ -189,7 +189,7 @@ func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {
 
 	var req CreateProviderInstanceRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ErrorWithCode(c, int(common.CodeBadRequest), err.Error())
+		common.ErrorWithCode(c, common.CodeBadRequest, err.Error())
 		return
 	}
 
@@ -202,7 +202,7 @@ func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {
 
 	errorCode, err := h.modelProviderService.CreateProviderInstance(providerName, req.InstanceName, req.APIKey, userID, req.Region, req.BaseURL)
 	if err != nil {
-		common.ErrorWithCode(c, int(errorCode), err.Error())
+		common.ErrorWithCode(c, errorCode, err.Error())
 		return
 	}
 
@@ -220,7 +220,7 @@ func (h *ProviderHandler) ListProviderInstances(c *gin.Context) {
 
 	instances, errorCode, err := h.modelProviderService.ListProviderInstances(providerName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), err.Error())
+		common.ErrorWithCode(c, errorCode, err.Error())
 		return
 	}
 
@@ -245,7 +245,7 @@ func (h *ProviderHandler) ShowProviderInstance(c *gin.Context) {
 	// Get tenant ID from user
 	instance, errorCode, err := h.modelProviderService.ShowProviderInstance(providerName, instanceName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), err.Error())
+		common.ErrorWithCode(c, errorCode, err.Error())
 		return
 	}
 
@@ -273,7 +273,7 @@ func (h *ProviderHandler) ShowInstanceBalance(c *gin.Context) {
 		if err != nil && errorCode != common.CodeServerError {
 			message = err.Error()
 		}
-		common.ErrorWithCode(c, int(errorCode), message)
+		common.ErrorWithCode(c, errorCode, message)
 		return
 	}
 
@@ -409,7 +409,7 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 	if strings.EqualFold(c.Query("supported"), "true") {
 		models, err := h.modelProviderService.ListSupportedModels(c.Request.Context(), providerName, instanceName, c.GetString("user_id"))
 		if err != nil {
-			common.ErrorWithCode(c, int(common.CodeServerError), "Provider model listing failed")
+			common.ErrorWithCode(c, common.CodeServerError, "Provider model listing failed")
 			return
 		}
 		common.SuccessWithData(c, models, "success")
@@ -417,7 +417,7 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 	}
 	models, err := h.modelProviderService.ListInstanceModels(providerName, instanceName, c.GetString("user_id"))
 	if err != nil {
-		common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
+		common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 		return
 	}
 	common.SuccessWithData(c, models, "success")
@@ -559,7 +559,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 
 	bound, errorCode, err := h.modelProviderService.PrepareUserChatModel(req.ProviderName, req.InstanceName, req.ModelName, user.ID, &apiConfig, &chatConfig)
 	if err != nil {
-		common.ErrorWithCode(c, int(errorCode), "Model request failed")
+		common.ErrorWithCode(c, errorCode, "Model request failed")
 		return
 	}
 	// Check if it's a stream request
@@ -617,7 +617,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 	// Non-stream response
 	response, err := bound.ChatWithMessages(messages, nil)
 	if err != nil {
-		common.ErrorWithCode(c, int(common.CodeServerError), "Model request failed")
+		common.ErrorWithCode(c, common.CodeServerError, "Model request failed")
 		return
 	}
 

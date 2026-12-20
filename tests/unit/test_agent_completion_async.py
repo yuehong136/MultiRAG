@@ -1049,3 +1049,28 @@ def test_workflow_completion_without_stream_returns_json(agent_route_stubs: Test
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/json")
     assert response.json()["data"]["data"]["content"] == "hi"
+
+
+@pytest.mark.parametrize("failure", [False, True])
+async def test_openai_agent_uses_one_success_only_terminal_chunk(monkeypatch: pytest.MonkeyPatch, failure: bool) -> None:
+    async def source(**kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+        yield {"event": "message", "data": {"content": "hel"}}
+        yield {"event": "message_end", "data": {"reference": {"chunks": []}}}
+        yield {"event": "message", "data": {"content": "lo"}}
+        if failure:
+            raise RuntimeError("failed finalization")
+        yield {"event": "message_end", "data": {}}
+
+    monkeypatch.setattr(canvas_service, "completion", source)
+    answers = [str(item) async for item in canvas_service.completion_openai(_RecordingAsyncSession({}), "tenant", "agent", "hi")]
+    frames = [json.loads(item[5:]) for item in answers if "[DONE]" not in item]
+    assert len(frames) == 3
+    assert all(frame["usage"] is None and frame["choices"][0]["finish_reason"] is None for frame in frames[:2])
+    if failure:
+        assert frames[-1]["error"]["message"] == "failed finalization" and len(answers) == 3
+        return
+    assert answers[-1].strip() == "data: [DONE]"
+    assert len({frame["id"] for frame in frames}) == len({frame["created"] for frame in frames}) == 1
+    assert frames[-1]["choices"][0]["delta"]["reference"] == {"chunks": []}
+    assert frames[-1]["usage"]["completion_tokens"] == 1
+    assert frames[-1]["choices"][0]["finish_reason"] == "stop"

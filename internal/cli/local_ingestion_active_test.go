@@ -42,7 +42,7 @@ func TestLocalIngestionCLIExecutesActualContent(t *testing.T) {
 	windows := write("windows.json", []byte(`{"SplitStrategy":"length","ChunkSize":2,"Overlap":1,"DropEmpty":true,"DropDuplicates":true}`))
 	repeated := write("repeated.txt", []byte("甲🙂甲🙂"))
 	bad := write("bad.json", []byte(`{"pipeline":[{"operator":"split","typo":true}]}`))
-	cfg := write("config.json", []byte(`{"lib_type":"builtin"}`))
+	cfg := write("config.json", []byte(`{}`))
 	var buffer bytes.Buffer
 	zw := zip.NewWriter(&buffer)
 	part, err := zw.Create("word/document.xml")

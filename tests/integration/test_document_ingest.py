@@ -83,7 +83,7 @@ def ingest_api(parse_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> It
         kb = db.get(Knowledgebase, env["kb"])
         assert kb is not None
         kb.parser_config = {"llm_id": "kb-chat", "enable_metadata": True, "metadata": {"origin": "kb"}, "built_in_metadata": [{"key": "source", "type": "string"}]}
-        db.add(UserCanvas(id=env["canvas"], user_id=env["owners"][0], title="Ingest pipeline", dsl={"components": {}, "path": []}))
+        db.add(UserCanvas(id=env["canvas"], user_id=env["owners"][0], title="Ingest pipeline", canvas_category="dataflow_canvas", dsl={"components": {}, "path": []}))
         for key in ["a", "b", "c", "foreign"]:
             doc_id = env[key]
             dataset = env["other_kb"] if key == "foreign" else env["kb"]
@@ -950,12 +950,12 @@ def test_actual_pipeline_late_generation_cannot_mutate_new_rows(ingest_api: dict
             assert await asyncio.to_thread(release.wait, 15)
         return await original_insert(db, task_id, *args)
 
-    def fenced(name: str, bind: Any, task_id: str, *args: Any) -> Any:
+    def fenced(name: str, bind: Any, task_id: str, *args: Any, **kwargs: Any) -> Any:
         selected = {"metadata": "write_task_metadata", "count": "increment_task_document", "log": "record_task_pipeline"}[boundary] if boundary != "insert" else None
         if name == selected and task_id == old_id:
             entered.set()
             assert release.wait(15)
-        return originals[name](bind, task_id, *args)
+        return originals[name](bind, task_id, *args, **kwargs)
 
     monkeypatch.setattr(Pipeline, "run", output)
     monkeypatch.setattr(worker, "insert_chunks", insert)
@@ -975,7 +975,10 @@ def test_actual_pipeline_late_generation_cannot_mutate_new_rows(ingest_api: dict
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(execute)
         try:
-            assert entered.wait(10)
+            if not entered.wait(10):
+                if future.done():
+                    future.result()
+                pytest.fail(f"Worker did not reach the {boundary} barrier.")
             assert post(env, [env["a"]], delete=True)["code"] == 0
             current = tasks(env, env["a"])[0]["id"]
             new_row = source(env, env["a"], identifier=row_id, text="Current same-ID pipeline")
@@ -1359,7 +1362,7 @@ def test_real_pipeline_components_finish_before_index_terminal(ingest_api: dict[
         db.commit()
     assert post(env, [env["a"]])["code"] == 0
     task_id = tasks(env, env["a"])[0]["id"]
-    env["ingest_manifest"]["redis_keys"].append(f"{env['canvas']}-{task_id}-logs")
+    env["ingest_manifest"]["redis_keys"].extend([f"{env['canvas']}-{task_id}-logs", f"dataflow:{task_id}:checkpoint"])
     evidence(env, "manifest", env["ingest_manifest"])
     settings.docStoreConn.create_idx(env["collection"], env["kb"], 768)
     with Session(env["engine"]) as db:

@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"multirag/internal/common"
+
 	"archive/zip"
 	"bytes"
 	"context"
@@ -9,7 +11,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 
 	"multirag/internal/utility"
@@ -21,14 +22,14 @@ func parsePDFWithTCADP(ctx context.Context, filename string, data []byte, parser
 	}
 	baseURL := strings.TrimSpace(parser.TCADPAPIServer)
 	if baseURL == "" {
-		baseURL = strings.TrimSpace(os.Getenv("TCADP_APISERVER"))
+		baseURL = strings.TrimSpace(common.GetEnv(common.EnvTCADPAPIServer))
 	}
 	if baseURL == "" {
 		return ParseResult{Err: fmt.Errorf("parser: TCADP requires tcadp_apiserver or TCADP_APISERVER")}
 	}
 	apiKey := strings.TrimSpace(parser.TCADPAPIKey)
 	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(parser.TCADPAPIServer) == "" {
-		apiKey = strings.TrimSpace(os.Getenv("TCADP_API_KEY"))
+		apiKey = strings.TrimSpace(common.GetEnv(common.EnvTCADPAPIKey))
 	}
 	requestBody := map[string]any{
 		"file_type":              "PDF",

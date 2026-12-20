@@ -19,6 +19,7 @@ package task
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/semaphore"
@@ -106,11 +107,8 @@ func LoadFromIngestionTask(ingestionTask *entity.IngestionTask) (*TaskContext, e
 	if err != nil || tenant == nil || tenant.Status == nil || *tenant.Status != "1" {
 		return nil, fmt.Errorf("task tenant unavailable")
 	}
-	pipelineID := ""
-	if doc.PipelineID != nil {
-		pipelineID = *doc.PipelineID
-	}
-	if expected, ok := ingestionTask.Schema["pipeline_id"].(string); ok && expected != pipelineID {
+	pipelineID := service.ResolveIngestionPipelineID(doc, kb)
+	if expected, ok := ingestionTask.Schema["pipeline_id"].(string); ok && strings.TrimSpace(expected) != pipelineID {
 		return nil, fmt.Errorf("document pipeline changed")
 	}
 	if ingestionTask.Schema["dsl"] != nil || ingestionTask.Schema["pipeline"] != nil {
@@ -147,10 +145,7 @@ func Load(docID string) (*TaskContext, error) {
 		return nil, fmt.Errorf("error when load tenant %s: %w", kb.TenantID, err)
 	}
 
-	pipelineID := ""
-	if doc.PipelineID != nil {
-		pipelineID = *doc.PipelineID
-	}
+	pipelineID := service.ResolveIngestionPipelineID(doc, kb)
 
 	return &TaskContext{
 		TaskType:   "dataflow",
@@ -184,10 +179,7 @@ func LoadTaskContext(taskID string) (*TaskContext, error) {
 		return nil, fmt.Errorf("tenant %s for kb %s: %w", kb.TenantID, kb.ID, err)
 	}
 
-	pipelineID := ""
-	if doc.PipelineID != nil {
-		pipelineID = *doc.PipelineID
-	}
+	pipelineID := service.ResolveIngestionPipelineID(doc, kb)
 
 	return &TaskContext{
 		TaskType:     task.TaskType,

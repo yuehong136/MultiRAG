@@ -31,9 +31,10 @@ package extractor
 // #include "../../../binding/cpp/thinc_parser.h"
 import "C"
 import (
+	"multirag/internal/common"
+
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -282,10 +283,10 @@ func (e *Extractor) findModelDir() string {
 	if modelName == "" {
 		modelName = "en_core_web_sm"
 	}
-	if p := os.Getenv("SPACY_MODEL_DIR"); p != "" {
+	if p := common.GetEnv(common.EnvSpacyModelDir); p != "" {
 		return p
 	}
-	if root := os.Getenv("RAG_DICT_PATH"); root != "" {
+	if root := common.GetEnv(common.EnvRAGDictPath); root != "" {
 		return filepath.Join(root, "spacy", modelName)
 	}
 	return filepath.Join("/usr/share/infinity/resource/spacy", modelName)

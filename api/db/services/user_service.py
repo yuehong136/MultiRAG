@@ -228,6 +228,8 @@ class TenantService(CommonService):
                 cls.model.tenant_img2txt_id,
                 cls.model.tts_id,
                 cls.model.tenant_tts_id,
+                cls.model.ocr_id,
+                cls.model.tenant_ocr_id,
                 cls.model.parser_ids,
                 UserTenant.role.label("role"),
             )
@@ -252,6 +254,8 @@ class TenantService(CommonService):
                 "tenant_img2txt_id": tenant.tenant_img2txt_id,
                 "tts_id": tenant.tts_id,
                 "tenant_tts_id": tenant.tenant_tts_id,
+                "ocr_id": tenant.ocr_id,
+                "tenant_ocr_id": tenant.tenant_ocr_id,
                 "parser_ids": tenant.parser_ids,
                 "role": tenant.role,
             }

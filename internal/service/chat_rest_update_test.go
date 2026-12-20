@@ -16,7 +16,7 @@ func setupChatRESTUpdateServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db := scratch.New(t).DB
-	if err := db.AutoMigrate(&entity.Chat{}, &entity.Tenant{}, &entity.Knowledgebase{}, &entity.UserTenant{}); err != nil {
+	if err := db.AutoMigrate(&entity.Chat{}, &entity.Tenant{}, &entity.Knowledgebase{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatalf("failed to migrate test schema: %v", err)
 	}
 
@@ -24,10 +24,19 @@ func setupChatRESTUpdateServiceTestDB(t *testing.T) *gorm.DB {
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = origDB })
 
+	for _, row := range []any{
+		&entity.TenantModelProvider{ID: "provider", TenantID: "user-1", ProviderName: "OpenAI"},
+		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", InstanceName: "test", APIKey: "fixture", Status: "active", Extra: "{}"},
+		&entity.TenantModel{ID: "1234567890abcdef1234567890abcdef", ProviderID: "provider", InstanceID: "instance", ModelName: "model-a", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	status := string(entity.StatusValid)
 	if err := db.Create(&entity.Tenant{
 		ID:        "user-1",
-		LLMID:     "model-a",
+		LLMID:     "model-a@test@OpenAI",
 		EmbdID:    "embd-a",
 		ASRID:     "asr-a",
 		Img2TxtID: "img2txt-a",
@@ -107,7 +116,7 @@ func TestChatServiceUpdateChatRejectsTenantID(t *testing.T) {
 	_, err := svc.UpdateChat("user-1", "chat-1", map[string]interface{}{
 		"tenant_id": "tenant-2",
 	})
-	if err == nil || err.Error() != "`tenant_id` must not be provided." {
+	if err == nil || err.Error() != "`tenant_id` must not be provided" {
 		t.Fatalf("expected tenant_id error, got %v", err)
 	}
 }
@@ -120,7 +129,7 @@ func TestChatServiceUpdateChatRejectsInvalidLLMSetting(t *testing.T) {
 	_, err := svc.UpdateChat("user-1", "chat-1", map[string]interface{}{
 		"llm_setting": "invalid",
 	})
-	if err == nil || err.Error() != "`llm_setting` should be an object." {
+	if err == nil || err.Error() != "`llm_setting` should be an object" {
 		t.Fatalf("expected llm_setting error, got %v", err)
 	}
 
@@ -254,7 +263,7 @@ func TestChatServiceCreateRejectsInvalidMetaDataFilter(t *testing.T) {
 		"name":             "created chat",
 		"meta_data_filter": []interface{}{"invalid"},
 	})
-	if err == nil || err.Error() != "`meta_data_filter` should be an object." {
+	if err == nil || err.Error() != "`meta_data_filter` should be an object" {
 		t.Fatalf("expected meta_data_filter error, got %v", err)
 	}
 	if code != common.CodeDataError {

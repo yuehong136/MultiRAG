@@ -3,6 +3,10 @@ package main
 import (
 	"errors"
 	"flag"
+	"net/http"
+	"net/http/httptest"
+
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"io"
 	"strings"
@@ -55,6 +59,30 @@ func TestMigrationFlag(t *testing.T) {
 	for _, argv := range [][]string{{"--syncer", "--migrate"}, {"--migrate"}} {
 		if _, err := parseArgs(argv, io.Discard); err == nil {
 			t.Fatalf("invalid migration request accepted: %q", argv)
+		}
+	}
+}
+
+func TestAdminModeAndRedirectDiagnostics(t *testing.T) {
+	mode, printFunc, writer := gin.Mode(), gin.DebugPrintFunc, gin.DefaultWriter
+	t.Cleanup(func() {
+		gin.SetMode(mode)
+		gin.DebugPrintFunc, gin.DefaultWriter = printFunc, writer
+	})
+	for _, configured := range []string{"", "release", "unknown", "debug"} {
+		var log strings.Builder
+		gin.DefaultWriter = &log
+		setAdminGinMode(configured)
+		debug := configured == gin.DebugMode
+		if gin.IsDebugging() != debug {
+			t.Fatalf("admin mode %q became %q", configured, gin.Mode())
+		}
+		r := gin.New()
+		r.GET("/admin/status/", func(*gin.Context) {})
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/status?token=sensitive-test-value", nil))
+		if rec.Code != http.StatusMovedPermanently || strings.Contains(log.String(), "sensitive-test-value") || strings.Contains(log.String(), "/admin/status/") != debug {
+			t.Fatalf("unexpected redirect or diagnostic for mode %q", configured)
 		}
 	}
 }

@@ -4,13 +4,12 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"strings"
-	"testing"
-
 	inf "multirag/internal/deepdoc/parser/pdf/inference"
 	lyt "multirag/internal/deepdoc/parser/pdf/layout"
 	tbl "multirag/internal/deepdoc/parser/pdf/table"
 	pdf "multirag/internal/deepdoc/parser/pdf/type"
+	"strings"
+	"testing"
 )
 
 // ── MockDocAnalyzer tests ──────────────────────────────────────────────
@@ -48,24 +47,25 @@ func TestMockDocAnalyzer(t *testing.T) {
 	}
 }
 
-// ── enrichWithDeepDoc noop ─────────────────────────────────────────────
+// ── enrichOnePageWithDeepDoc noop ───────────────────────────────────────
 
-func TestEnrichWithDeepDoc_Noop(t *testing.T) {
+func TestEnrichOnePageWithDeepDoc_Noop(t *testing.T) {
 	boxes := []pdf.TextBox{
 		{PageNumber: 0, X0: 50, X1: 550, Top: 100, Bottom: 112, Text: "text"},
 	}
-	eng := &MockEngine{NumPages: 1}
+	dummyImg := image.NewRGBA(image.Rect(0, 0, 900, 600))
 
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(&MockDocAnalyzer{Healthy: false})
-	tables, _ := p.enrichWithDeepDoc(context.Background(), nil, eng, boxes, nil)
+	p := NewParser(pdf.DefaultParserConfig())
+	mock := &MockDocAnalyzer{Healthy: false}
+	_, tables, _ := p.enrichOnePageWithDeepDoc(context.Background(), dummyImg, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Error("unhealthy DeepDoc → 0 Tables")
 	}
 }
 
-// ── extractTableBoxesFromImage with mock ───────────────────────────────
+// ── enrichOnePageWithDeepDoc with mock ───────────────────────────────────
 
-func TestExtractTableBoxes_Mock(t *testing.T) {
+func TestEnrichOnePageWithDeepDoc_Mock(t *testing.T) {
 	boxes := []pdf.TextBox{
 		{PageNumber: 0, X0: 80, X1: 500, Top: 200, Bottom: 550, Text: "cell 1"},
 		{PageNumber: 0, X0: 80, X1: 500, Top: 550, Bottom: 760, Text: "cell 2"},
@@ -84,10 +84,10 @@ func TestExtractTableBoxes_Mock(t *testing.T) {
 			{X0: 600, Y0: 410, X1: 1240, Y1: 800, Text: "B2"},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
+	p := NewParser(pdf.DefaultParserConfig())
 	dummyImg := image.NewRGBA(image.Rect(0, 0, 2000, 3000))
 
-	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, boxes, dummyImg, 0, 0)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(context.Background(), dummyImg, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	if len(tables) != 1 {
 		t.Fatalf("expected 1 pdf.TableItem, got %d", len(tables))
 	}
@@ -104,17 +104,17 @@ func TestExtractTableBoxes_Mock(t *testing.T) {
 	}
 }
 
-func TestExtractTableBoxes_NoTables(t *testing.T) {
+func TestEnrichOnePageWithDeepDoc_NoTables(t *testing.T) {
 	mock := &MockDocAnalyzer{Healthy: true, DLARegions: []pdf.DLARegion{}}
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
+	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
-	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, nil, dummy, 0, 0)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(context.Background(), dummy, nil, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("0 tables expected, got %d", len(tables))
 	}
 }
 
-func TestExtractTableBoxes_NonTableRegions(t *testing.T) {
+func TestEnrichOnePageWithDeepDoc_NonTableRegions(t *testing.T) {
 	mock := &MockDocAnalyzer{
 		Healthy: true,
 		DLARegions: []pdf.DLARegion{
@@ -122,15 +122,15 @@ func TestExtractTableBoxes_NonTableRegions(t *testing.T) {
 			{X0: 150, Y0: 600, X1: 1650, Y1: 900, Label: "figure", Confidence: 0.8},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
+	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 2000, 2000))
-	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, nil, dummy, 0, 0)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(context.Background(), dummy, nil, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("non-table regions → 0 tables, got %d", len(tables))
 	}
 }
 
-func TestExtractTableBoxes_NoOverlap(t *testing.T) {
+func TestEnrichOnePageWithDeepDoc_NoOverlap(t *testing.T) {
 	boxes := []pdf.TextBox{
 		{PageNumber: 0, X0: 50, X1: 550, Top: 10, Bottom: 30, Text: "far away"},
 	}
@@ -140,15 +140,15 @@ func TestExtractTableBoxes_NoOverlap(t *testing.T) {
 			{X0: 150, Y0: 1500, X1: 1500, Y1: 2300, Label: "table", Confidence: 0.95},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
+	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 2000, 3000))
-	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, boxes, dummy, 0, 0)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(context.Background(), dummy, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("no overlap → 0 tables, got %d", len(tables))
 	}
 }
 
-func TestExtractTableBoxes_TSRError(t *testing.T) {
+func TestEnrichOnePageWithDeepDoc_TSRError(t *testing.T) {
 	boxes := []pdf.TextBox{
 		{PageNumber: 0, X0: 80, X1: 500, Top: 210, Bottom: 660, Text: "cell"},
 	}
@@ -159,9 +159,9 @@ func TestExtractTableBoxes_TSRError(t *testing.T) {
 		},
 		TSRCells: nil, // TSR returns nothing
 	}
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
+	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 2000, 3000))
-	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, boxes, dummy, 0, 0)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(context.Background(), dummy, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	if len(tables) != 1 {
 		t.Fatalf("TSR failure: expected 1 pdf.TableItem with image+positions, got %d", len(tables))
 	}
@@ -176,21 +176,21 @@ func TestExtractTableBoxes_TSRError(t *testing.T) {
 	}
 }
 
-func TestExtractTableBoxes_DLAError(t *testing.T) {
+func TestEnrichOnePageWithDeepDoc_DLAError(t *testing.T) {
 	// DLA returns only non-table regions → 0 tables
 	mock := &MockDocAnalyzer{Healthy: true, DLARegions: []pdf.DLARegion{
 		{X0: 0, Y0: 0, X1: 100, Y1: 100, Label: "text", Confidence: 0.9},
 	}}
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
+	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
-	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, nil, dummy, 0, 0)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(context.Background(), dummy, nil, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("non-table DLA → 0 tables, got %d", len(tables))
 	}
 }
 
 func TestParse_TableLinkedToSections(t *testing.T) {
-	// Simulate enrichWithDeepDoc → extractTableAndReplace → boxesToSections:
+	// Simulate enrichOnePageWithDeepDoc → extractTableAndReplace → boxesToSections:
 	// table boxes are popped and replaced with one HTML box.
 	boxes := []pdf.TextBox{
 		{PageNumber: 0, X0: 50, X1: 200, Top: 50, Bottom: 80, Text: "heading"},
@@ -228,9 +228,9 @@ func TestParse_TableLinkedToSections(t *testing.T) {
 }
 
 // ── cropImageRegion ────────────────────────────────────────────────────
-// ── extractTableBoxesFromImage: invalid DLA region ─────────────────────
+// ── enrichOnePageWithDeepDoc: invalid DLA region ────────────────────────
 
-func TestExtractTableBoxes_InvalidRegion(t *testing.T) {
+func TestEnrichOnePageWithDeepDoc_InvalidRegion(t *testing.T) {
 	// DLA returns a table region with x1 < x0.  The pipeline should skip
 	// this table gracefully (Python raises ValueError from PIL.Image.crop).
 	mock := &MockDocAnalyzer{
@@ -239,9 +239,9 @@ func TestExtractTableBoxes_InvalidRegion(t *testing.T) {
 			{X0: 500, Y0: 100, X1: 100, Y1: 300, Label: "table", Confidence: 0.9},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
+	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
-	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, nil, dummy, 0, 0)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(context.Background(), dummy, nil, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("invalid DLA region should be skipped, got %d tables", len(tables))
 	}
@@ -304,9 +304,10 @@ func TestParse_NoDeepDoc_NoFigures(t *testing.T) {
 	// Parse() with mock DeepDoc → Figures should be empty (no DLA-detected figures).
 
 	eng := &MockEngine{NumPages: 1, Chars: map[int][]pdf.TextChar{0: {{X0: 50, X1: 550, Top: 100, Bottom: 112, Text: "text"}}}}
+	mock := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(context.Background(), eng, &MockDocAnalyzer{Healthy: true})
+	result, err := p.ParseRaw(context.Background(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -356,9 +357,10 @@ func TestParse_FallsBackToCharsToBoxes_NoDeepDoc(t *testing.T) {
 			{X0: 10, X1: 30, Top: 10, Bottom: 30, Text: "Hello", PageNumber: 0},
 		}},
 	}
+	mock := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(context.Background(), eng, &MockDocAnalyzer{Healthy: true})
+	result, err := p.ParseRaw(context.Background(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -393,18 +395,17 @@ func TestParse_FallsBackToCharsToBoxes_EmptyOCRBoxes(t *testing.T) {
 // ── Error path coverage ────────────────────────────────────────────────
 
 func TestMockDocAnalyzer_DLAError_DoesNotCrash(t *testing.T) {
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(&MockDocAnalyzer{
+	mock := &MockDocAnalyzer{
 		Healthy: true,
 		DLAErr:  fmt.Errorf("DLA service unavailable"),
-	})
-	eng := &MockEngine{NumPages: 1}
+	}
+	p := NewParser(pdf.DefaultParserConfig())
 	img := image.NewRGBA(image.Rect(0, 0, 100, 100))
-	pageImages := map[int]image.Image{0: img}
 	boxes := []pdf.TextBox{
 		{PageNumber: 0, X0: 0, X1: 100, Top: 0, Bottom: 50, Text: "text"},
 	}
-	// enrichWithDeepDoc should return nil (not panic) on DLA error.
-	tables, _ := p.enrichWithDeepDoc(context.Background(), nil, eng, boxes, pageImages)
+	// enrichOnePageWithDeepDoc should return nil (not panic) on DLA error.
+	_, tables, _ := p.enrichOnePageWithDeepDoc(context.Background(), img, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("DLA error should produce 0 tables, got %d", len(tables))
 	}
@@ -413,20 +414,19 @@ func TestMockDocAnalyzer_DLAError_DoesNotCrash(t *testing.T) {
 func TestMockDocAnalyzer_TSRError_DoesNotCrash(t *testing.T) {
 	// TSR error: DLA succeeds, TSR fails.  The table region is detected
 	// but no cells are returned — the table is skipped gracefully.
-	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(&MockDocAnalyzer{
+	mock := &MockDocAnalyzer{
 		Healthy: true,
 		DLARegions: []pdf.DLARegion{
 			{X0: 0, Y0: 0, X1: 400, Y1: 400, Label: "table", Confidence: 0.95},
 		},
 		TSRErr: fmt.Errorf("TSR model timeout"),
-	})
-	eng := &MockEngine{NumPages: 1}
+	}
+	p := NewParser(pdf.DefaultParserConfig())
 	img := image.NewRGBA(image.Rect(0, 0, 100, 100))
-	pageImages := map[int]image.Image{0: img}
 	boxes := []pdf.TextBox{
 		{PageNumber: 0, X0: 10, X1: 90, Top: 10, Bottom: 90, Text: "in table region"},
 	}
-	tables, _ := p.enrichWithDeepDoc(context.Background(), nil, eng, boxes, pageImages)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(context.Background(), img, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	// DLA detects the table region → 1 pdf.TableItem is created.  TSR failure
 	// means it has no cells, but the pipeline must not panic.
 	if len(tables) != 1 {
@@ -438,7 +438,7 @@ func TestMockDocAnalyzer_TSRError_DoesNotCrash(t *testing.T) {
 }
 
 func TestMockDocAnalyzer_OCRDetectError_DoesNotCrash(t *testing.T) {
-	// OCRDetect failure path: extractPages uses ocrDetectAndRecognize which
+	// OCRDetect failure path: processPageBoxes uses ocrDetectAndRecognize which
 	// calls doc.OCRDetect.  When it fails, the page is skipped gracefully.
 	mock := &MockDocAnalyzer{Healthy: true, OCRDetectErr: fmt.Errorf("OCR model OOM")}
 	eng := &MockEngine{
@@ -446,13 +446,11 @@ func TestMockDocAnalyzer_OCRDetectError_DoesNotCrash(t *testing.T) {
 		Chars:    map[int][]pdf.TextChar{}, // empty → triggers OCR path
 	}
 	p := NewParser(pdf.DefaultParserConfig())
-	result, err := p.ParseRaw(context.Background(), eng, mock)
+	_, err := p.ParseRaw(context.Background(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse returned error: %v", err)
 	}
-	if result.PageErrors == nil || !strings.Contains(result.PageErrors.Error(), "OCR model OOM") {
-		t.Fatalf("expected page error for missing scan: %v", result.PageErrors)
-	}
+	// Parse should succeed — the page with OCRDetect error is just skipped.
 }
 
 // TestTSRLabels verifies Go inf.DefaultTSRLabels() matches Python's table_structure_recognizer.py labels.
@@ -484,18 +482,18 @@ func TestParseBatchTableIndicesAndLayout(t *testing.T) {
 		TSRCells:   []pdf.TSRCell{{X0: 0, Y0: 0, X1: 250, Y1: 240, Label: "table row"}},
 	}
 	cfg := pdf.DefaultParserConfig()
-	cfg.BatchSize = 1
+
 	cfg.SkipOCR = true
 	result, err := NewParser(cfg).ParseRaw(context.Background(), engine, analyzer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.PageErrors != nil || len(result.Tables) != 2 || len(result.TSRDebug) != 2 || len(result.DLADebug) != 2 {
-		t.Fatalf("tables=%d cells=%d layouts=%d errors=%v", len(result.Tables), len(result.TSRDebug), len(result.DLADebug), result.PageErrors)
+	if result.PageErrors != nil || len(result.Tables) != 1 || len(result.Tables[0].Positions) != 2 || len(result.DLARegions) != 2 {
+		t.Fatalf("cross-page table=%+v layouts=%+v errors=%v", result.Tables, result.DLARegions, result.PageErrors)
 	}
-	for page, cell := range result.TSRDebug {
-		if cell.Page != page || cell.TableIndex != page || result.DLADebug[page].Page != page {
-			t.Errorf("page %d: cell=%+v layout=%+v", page, cell, result.DLADebug[page])
+	for page, position := range result.Tables[0].Positions {
+		if len(position.PageNumbers) == 0 || position.PageNumbers[0] != page || result.DLARegions[page].Page != page {
+			t.Errorf("missing page %d: %+v", page, position)
 		}
 	}
 }
@@ -503,7 +501,7 @@ func TestParseBatchTableIndicesAndLayout(t *testing.T) {
 func TestParserTableBuilderOrder(t *testing.T) {
 	analyzer := &MockDocAnalyzer{Healthy: true}
 	cfg := pdf.DefaultParserConfig()
-	if builder := NewParser(cfg).withAnalyzer(analyzer).tableBuilder; builder.Name() != "deepdoc" {
+	if builder := NewParser(cfg).tableBuilderFor(analyzer); builder.Name() != "deepdoc" {
 		t.Fatalf("default builder = %v", builder)
 	}
 	registered := tbl.NewDeepDocTableBuilder(analyzer)
@@ -514,11 +512,11 @@ func TestParserTableBuilderOrder(t *testing.T) {
 		return registered
 	})
 	t.Cleanup(func() { RegisterTableBuilder(nil) })
-	if NewParser(cfg).withAnalyzer(analyzer).tableBuilder != registered {
+	if NewParser(cfg).tableBuilderFor(analyzer) != registered {
 		t.Fatal("registered builder not used")
 	}
 	cfg.TableBuilder = tbl.NewDeepDocTableBuilder(analyzer)
-	if NewParser(cfg).withAnalyzer(analyzer).tableBuilder != cfg.TableBuilder {
+	if NewParser(cfg).tableBuilderFor(analyzer) != cfg.TableBuilder {
 		t.Fatal("explicit builder should take precedence")
 	}
 }

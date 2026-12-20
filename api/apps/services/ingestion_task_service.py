@@ -11,7 +11,7 @@ from api.db.db_models import Document, Knowledgebase, Task
 from api.db.services.document_status_service import finish_status_write
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from common.constants import TaskStatus
-from core.utils.task_runtime import TASK_CANCEL_MARKER, TASK_RUNTIME_TTL, runtime_redis
+from core.utils.task_runtime import TASK_CANCEL_MARKER, TASK_RUNTIME_TTL, discard_checkpoints, runtime_redis
 
 
 def _owned_jobs(user_id: str) -> tuple[ColumnElement[bool], ...]:
@@ -97,6 +97,7 @@ async def remove_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[
     except BaseException:
         await db.rollback()
         raise
+    await asyncio.to_thread(discard_checkpoints, task_ids)
     return True, [{"task_id": identifier, "remove": "success"} for identifier in task_ids]
 
 
@@ -179,4 +180,5 @@ async def _stop_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[s
             if pending:
                 await asyncio.to_thread(runtime_redis().eval, _UNDO_STOP, len(pending), *pending, token)
         raise
+    await asyncio.to_thread(discard_checkpoints, task_ids)
     return True, [{"id": identifier, "status": "STOPPED"} for identifier in task_ids]

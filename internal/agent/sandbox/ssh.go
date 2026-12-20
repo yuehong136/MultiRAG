@@ -42,6 +42,8 @@
 package sandbox
 
 import (
+	"multirag/internal/common"
+
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -117,20 +119,20 @@ func newSSHProviderFromEnv() *SSHProvider {
 // a path on disk (read at provider-init time).
 func sshConfigFromEnv() map[string]any {
 	return map[string]any{
-		"HOST":               os.Getenv("SSH_HOST"),
-		"PORT":               os.Getenv("SSH_PORT"),
-		"USERNAME":           os.Getenv("SSH_USERNAME"),
-		"PASSWORD":           os.Getenv("SSH_PASSWORD"),
-		"PRIVATE_KEY":        os.Getenv("SSH_PRIVATE_KEY"),
-		"PRIVATE_KEY_PATH":   os.Getenv("SSH_PRIVATE_KEY_PATH"),
-		"PASSPHRASE":         os.Getenv("SSH_PASSPHRASE"),
-		"PYTHON_BIN":         os.Getenv("SSH_PYTHON_BIN"),
-		"NODE_BIN":           os.Getenv("SSH_NODE_BIN"),
-		"WORK_DIR":           os.Getenv("SSH_WORK_DIR"),
-		"TIMEOUT":            os.Getenv("SSH_TIMEOUT"),
-		"MAX_OUTPUT_BYTES":   os.Getenv("SSH_MAX_OUTPUT_BYTES"),
-		"MAX_ARTIFACTS":      os.Getenv("SSH_MAX_ARTIFACTS"),
-		"MAX_ARTIFACT_BYTES": os.Getenv("SSH_MAX_ARTIFACT_BYTES"),
+		"HOST":               common.GetEnv(common.EnvSSHHost),
+		"PORT":               common.GetEnv(common.EnvSSHPort),
+		"USERNAME":           common.GetEnv(common.EnvSSHUsername),
+		"PASSWORD":           common.GetEnv(common.EnvSSHPassword),
+		"PRIVATE_KEY":        common.GetEnv(common.EnvSSHPrivateKey),
+		"PRIVATE_KEY_PATH":   common.GetEnv(common.EnvSSHPrivateKeyPath),
+		"PASSPHRASE":         common.GetEnv(common.EnvSSHPassphrase),
+		"PYTHON_BIN":         common.GetEnv(common.EnvSSHPythonBin),
+		"NODE_BIN":           common.GetEnv(common.EnvSSHNodeBin),
+		"WORK_DIR":           common.GetEnv(common.EnvSSHWorkDir),
+		"TIMEOUT":            common.GetEnv(common.EnvSSHTimeout),
+		"MAX_OUTPUT_BYTES":   common.GetEnv(common.EnvSSHMaxOutputBytes),
+		"MAX_ARTIFACTS":      common.GetEnv(common.EnvSSHMaxArtifacts),
+		"MAX_ARTIFACT_BYTES": common.GetEnv(common.EnvSSHMaxArtifactBytes),
 	}
 }
 
@@ -444,7 +446,7 @@ func (p *SSHProvider) dial(ctx context.Context) (*ssh.Client, error) {
 	}
 	knownHosts := p.knownHosts
 	if knownHosts == "" {
-		knownHosts = os.Getenv("SSH_KNOWN_HOSTS")
+		knownHosts = common.GetEnv(common.EnvSSHKnownHosts)
 	}
 	if knownHosts == "" {
 		return nil, errors.New("ssh: a known_hosts file is required")

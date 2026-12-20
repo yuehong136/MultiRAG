@@ -60,16 +60,24 @@ func NewTenantService(documentEngines ...engine.DocEngine) *TenantService {
 
 // TenantInfoResponse tenant information response
 type TenantInfoResponse struct {
-	TenantID  string  `json:"tenant_id"`
-	Name      *string `json:"name,omitempty"`
-	LLMID     string  `json:"llm_id"`
-	EmbDID    string  `json:"embd_id"`
-	RerankID  string  `json:"rerank_id"`
-	ASRID     string  `json:"asr_id"`
-	Img2TxtID string  `json:"img2txt_id"`
-	TTSID     *string `json:"tts_id,omitempty"`
-	ParserIDs string  `json:"parser_ids"`
-	Role      string  `json:"role"`
+	TenantID        string  `json:"tenant_id"`
+	Name            *string `json:"name,omitempty"`
+	LLMID           string  `json:"llm_id"`
+	EmbDID          string  `json:"embd_id"`
+	RerankID        string  `json:"rerank_id"`
+	ASRID           string  `json:"asr_id"`
+	Img2TxtID       string  `json:"img2txt_id"`
+	TTSID           *string `json:"tts_id,omitempty"`
+	TenantLLMID     *string `json:"tenant_llm_id,omitempty"`
+	TenantEmbdID    *string `json:"tenant_embd_id,omitempty"`
+	TenantRerankID  *string `json:"tenant_rerank_id,omitempty"`
+	TenantASRID     *string `json:"tenant_asr_id,omitempty"`
+	TenantImg2TxtID *string `json:"tenant_img2txt_id,omitempty"`
+	TenantTTSID     *string `json:"tenant_tts_id,omitempty"`
+	TenantOCRID     *string `json:"tenant_ocr_id,omitempty"`
+	OCRID           *string `json:"ocr_id,omitempty"`
+	ParserIDs       string  `json:"parser_ids"`
+	Role            string  `json:"role"`
 }
 
 // GetTenantInfo get tenant information for the current user (owner tenant)
@@ -84,16 +92,24 @@ func (s *TenantService) GetTenantInfo(userID string) (*TenantInfoResponse, error
 	// Return the first tenant (should be only one owner tenant per user)
 	ti := tenantInfos[0]
 	return &TenantInfoResponse{
-		TenantID:  ti.TenantID,
-		Name:      ti.Name,
-		LLMID:     ti.LLMID,
-		EmbDID:    ti.EmbDID,
-		RerankID:  ti.RerankID,
-		ASRID:     ti.ASRID,
-		Img2TxtID: ti.Img2TxtID,
-		TTSID:     ti.TTSID,
-		ParserIDs: ti.ParserIDs,
-		Role:      ti.Role,
+		TenantID:        ti.TenantID,
+		Name:            ti.Name,
+		LLMID:           ti.LLMID,
+		EmbDID:          ti.EmbDID,
+		RerankID:        ti.RerankID,
+		ASRID:           ti.ASRID,
+		Img2TxtID:       ti.Img2TxtID,
+		TTSID:           ti.TTSID,
+		TenantLLMID:     ti.TenantLLMID,
+		TenantEmbdID:    ti.TenantEmbdID,
+		TenantRerankID:  ti.TenantRerankID,
+		TenantASRID:     ti.TenantASRID,
+		TenantImg2TxtID: ti.TenantImg2TxtID,
+		TenantTTSID:     ti.TenantTTSID,
+		TenantOCRID:     ti.TenantOCRID,
+		OCRID:           ti.OCRID,
+		ParserIDs:       ti.ParserIDs,
+		Role:            ti.Role,
 	}, nil
 }
 
@@ -393,15 +409,6 @@ func (s *TenantService) ListTenantDefaultModels(userID string) ([]ModelItem, err
 	return result, nil
 }
 
-func (s *TenantService) checkModelAvailable(tenantID, providerName, instanceName, modelName, modelType string) error {
-	typ, err := normalizeCustomModelType(modelType)
-	if err != nil {
-		return err
-	}
-	_, _, _, err = s.tenantModels().getModelConfig(tenantID, modelName+"@"+instanceName+"@"+providerName, typ)
-	return err
-}
-
 // SetTenantDefaultModels validates and stores one default model selection.
 func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInstance, modelName, modelType, modelID string) error {
 	typ, err := normalizeCustomModelType(modelType)
@@ -434,6 +441,15 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 		if err := tx.Clauses(lock).Where("id = ? AND status = ?", owner.TenantID, "1").Take(&tenant).Error; err != nil {
 			return err
 		}
+		if modelID == "" && (modelProvider != "" || modelInstance != "" || modelName != "") {
+			_, _, config, err := s.tenantModels().getModelConfig(tenant.ID, modelName+"@"+modelInstance+"@"+modelProvider, typ)
+			if err != nil {
+				return err
+			}
+			if config != nil {
+				modelID = config.RegisteredModelID
+			}
+		}
 		if modelID != "" {
 			stored, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenant.ID, modelID, typ)
 			if err != nil {
@@ -460,15 +476,11 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 			if _, _, _, err := svc.getModelConfigFromProviderInstance(tx.Statement.Context, definition, &instance, modelName, model, typ, nil); err != nil {
 				return err
 			}
-		} else if modelProvider != "" || modelInstance != "" || modelName != "" {
-			if err := s.checkModelAvailable(tenant.ID, modelProvider, modelInstance, modelName, modelType); err != nil {
-				return err
-			}
 		}
 		defaultModel := ""
 		if modelProvider != "" || modelInstance != "" || modelName != "" {
 			if modelProvider == "" || modelInstance == "" || modelName == "" ||
-				strings.Contains(modelProvider, "@") || strings.Contains(modelInstance, "@") || strings.Contains(modelName, "@") {
+				strings.Contains(modelProvider, "@") || strings.Contains(modelInstance, "@") {
 				return fmt.Errorf("model provider, instance and name must form a valid selection")
 			}
 			defaultModel = fmt.Sprintf("%s@%s@%s", modelName, modelInstance, modelProvider)

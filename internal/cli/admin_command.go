@@ -1699,7 +1699,7 @@ func decodeUserUsage(cmd *Command, resp *Response, err error, key string) (Commo
 				return result, fmt.Errorf("invalid %s row", key)
 			}
 		}
-	} else if key == "rows" || len(result.metricTable()) == 0 {
+	} else if key == "rows" || len(result.orderedMetricTable()) == 0 {
 		return result, fmt.Errorf("missing %s data", key)
 	}
 	result.Duration = resp.Duration

@@ -3,14 +3,16 @@
 import asyncio
 import json
 from typing import Any
+from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Document, Knowledgebase, PipelineOperationLog, Task
+from api.db.db_models import Document, Knowledgebase, PipelineOperationLog, Task, UserCanvas
 from api.db.services.task_service import TaskService
 from common import settings
+from core.utils.redis_conn import REDIS_CONN
 from tests.integration.test_document_ingest import evidence, index_snapshot, post, source, tasks
 from tests.integration.test_document_ingest import ingest_api as ingest_api
 from tests.support.document_parse_retirement import parse_api as parse_api
@@ -219,7 +221,8 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     with Session(env["engine"]) as db:
         db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name=group, scope="file", templates=[template]))
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
-        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=env["canvas"]))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(pipeline_id=env["canvas"]))
+        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=None))
         name = db.get(Knowledgebase, kb).name
         db.commit()
 
@@ -242,7 +245,7 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     monkeypatch.setattr(structure, "gen_json", AsyncMock(side_effect=[{"items": [{"name": "Mars", "type": "planet"}]}, {"items": []}]))
     assert post(env, [doc])["code"] == 0
     task_id = tasks(env, doc)[0]["id"]
-    env["ingest_manifest"]["redis_keys"].append(f"{env['canvas']}-{task_id}-logs")
+    env["ingest_manifest"]["redis_keys"].extend([f"{env['canvas']}-{task_id}-logs", f"dataflow:{task_id}:checkpoint"])
     evidence(env, "manifest", env["ingest_manifest"])
     settings.docStoreConn.create_idx(env["collection"], kb, 768)
     with Session(env["engine"]) as db:
@@ -261,3 +264,112 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     assert graph["entities"][0]["source_chunk_ids"] == [source_row["pk"]]
     np.testing.assert_allclose(source_row["q_768_vec"], [0.1, 0.9] + [0.0] * 766)
     evidence(env, "compiler-source", {"task": task_id, "template": tid, "source": source_row["pk"]})
+
+
+def test_pipeline_selection_checks_owner_kind_and_dataset_default(ingest_api: dict[str, Any]) -> None:
+    from core.svr.task_executor import run_dataflow
+
+    env = ingest_api
+    doc, kb, flow = env["a"], env["kb"], env["canvas"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(pipeline_id=flow))
+        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=None))
+        db.commit()
+        for owner, kind in [(env["owners"][1], "dataflow_canvas"), (env["owners"][0], "agent_canvas")]:
+            db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(user_id=owner, canvas_category=kind))
+            db.commit()
+            assert post(env, [doc])["code"] != 0
+            assert not tasks(env, doc) and not REDIS_CONN.REDIS.xlen(env["queue"])
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(canvas_category="dataflow_canvas"))
+        db.commit()
+    assert post(env, [doc])["code"] == 0
+    assert post(env, [doc])["code"] == 0
+    (queued,) = tasks(env, doc)
+    ((_, fields),) = REDIS_CONN.REDIS.xrange(env["queue"])
+    message = json.loads(fields.get("message", fields.get(b"message")))
+    assert message["dataflow_id"] == flow and message["task_type"] == "dataflow"
+    with Session(env["engine"]) as db:
+        task = TaskService.get_task(db, queued["id"])
+        assert task is not None and task["pipeline_id"] == flow
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(dsl={"revision": 2}))
+        db.commit()
+        with pytest.raises(LookupError, match="definition changed"):
+            asyncio.run(run_dataflow(db, {**task, **message}))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(pipeline_id=uuid4().hex))
+        db.commit()
+        changed = TaskService.get_task(db, queued["id"])
+        assert changed is not None and changed["pipeline_id"] != flow
+        with pytest.raises(LookupError, match="User pipeline not found"):
+            asyncio.run(run_dataflow(db, {**changed, **message}))
+    assert not index_snapshot(env)
+    evidence(env, "pipeline-selection", {"flow": flow, "queued": queued["id"]})
+
+
+@pytest.mark.parametrize("mode", ["resume", "changed", "cancel"])
+def test_pipeline_checkpoint_is_scoped_and_progress_survives_restart(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    from common.exceptions import TaskCanceledException
+    from core.flow.base import ProcessBase
+    from core.flow.pipeline import Pipeline
+    from tests.support.document_parser_update import definition
+
+    env = ingest_api
+    doc, flow, owner = env["a"], env["canvas"], env["owners"][0]
+    dsl = definition()
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(dsl=dsl))
+        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=flow))
+        db.commit()
+    assert post(env, [doc])["code"] == 0
+    task_id = tasks(env, doc)[0]["id"]
+    key, log, cancel = f"dataflow:{task_id}:checkpoint", f"{flow}-{task_id}-logs", f"{task_id}-cancel"
+    env["ingest_manifest"]["redis_keys"].extend([key, log, cancel])
+    evidence(env, "manifest", env["ingest_manifest"])
+
+    class WorkerLost(BaseException):
+        pass
+
+    calls = []
+    original = ProcessBase.invoke
+
+    async def invoke(component: ProcessBase, **kwargs: Any) -> dict[str, Any]:
+        if component._id == "Parser" and len(calls) == 1 and not restarted:
+            raise WorkerLost()
+        calls.append(component._id)
+        if component._id == "File":
+            return await original(component, **kwargs)
+        assert kwargs["name"]
+        component.set_output("name", kwargs["name"])
+        component.callback(1, "Done")
+        return component.output()
+
+    monkeypatch.setattr(ProcessBase, "invoke", invoke)
+    restarted = False
+    with pytest.raises(WorkerLost):
+        asyncio.run(Pipeline(dsl, owner, doc, task_id, flow, require_resume=True).run())
+    assert 0 < REDIS_CONN.REDIS.ttl(key) <= 86400
+    assert calls == ["File"]
+    with Session(env["engine"]) as db:
+        row = db.get(Document, doc)
+        assert row and row.run == "1" and row.progress == pytest.approx(0.2) and "File" in row.progress_msg
+        assert TaskService.get_task(db, task_id)
+    assert tasks(env, doc)[0]["progress"] == pytest.approx(0.2)
+    restarted = True
+    if mode == "changed":
+        dsl["revision"] = 2
+    runner = Pipeline(dsl, owner, doc, task_id, flow, require_resume=True)
+    if mode == "cancel":
+        REDIS_CONN.REDIS.set(cancel, "1", ex=60)
+        with pytest.raises(TaskCanceledException):
+            asyncio.run(runner.run())
+        assert calls == ["File"]
+    else:
+        assert asyncio.run(runner.run())["name"]
+        assert calls == ["File"] * (2 if mode == "changed" else 1) + ["Parser", "TokenChunker", "Tokenizer"]
+        traces = runner.fetch_logs()
+        assert [step["component_index"] for step in traces[:-1]] == [0, 1, 2, 3]
+        assert all(step["trace"][-1]["phase"] == "exit" for step in traces)
+        with Session(env["engine"]) as db:
+            row = db.get(Document, doc)
+            assert row and row.run == "1" and row.progress == pytest.approx(0.8)
+    assert not REDIS_CONN.REDIS.exists(key)
+    evidence(env, "checkpoint-" + mode, {"calls": calls})

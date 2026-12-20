@@ -103,7 +103,7 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 func (h *FileHandler) ListFiles(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 	userID := user.ID
@@ -174,7 +174,7 @@ func (h *FileHandler) ListFiles(c *gin.Context) {
 func (h *FileHandler) GetRootFolder(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 	userID := user.ID
@@ -213,7 +213,7 @@ func respondFileAncestryError(c *gin.Context, err error) {
 func (h *FileHandler) GetParentFolder(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 	userID := user.ID
@@ -254,7 +254,7 @@ func (h *FileHandler) GetParentFolder(c *gin.Context) {
 func (h *FileHandler) GetAllParentFolders(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 	userID := user.ID
@@ -288,7 +288,7 @@ func (h *FileHandler) GetAllParentFolders(c *gin.Context) {
 func (h *FileHandler) GetFileAncestors(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 	userID := user.ID
@@ -329,7 +329,7 @@ type CreateFolderRequest struct {
 func (h *FileHandler) UploadFile(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
@@ -371,7 +371,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 				fileHeader.Filename = params["filename"]
 			}
 			if err := service.ValidateSkillUploadPath(fileHeader.Filename); err != nil {
-				common.ErrorWithCode(c, int(common.CodeBadRequest), err.Error())
+				common.ErrorWithCode(c, common.CodeBadRequest, err.Error())
 				return
 			}
 			if fileHeader.Filename == "" {
@@ -386,7 +386,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 				common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Not found")
 				return
 			}
-			common.ErrorWithCode(c, int(common.CodeBadRequest), err.Error())
+			common.ErrorWithCode(c, common.CodeBadRequest, err.Error())
 			return
 		}
 
@@ -397,7 +397,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 	if strings.Contains(contentType, "application/json") {
 		var req CreateFolderRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			common.ErrorWithCode(c, int(common.CodeBadRequest), err.Error())
+			common.ErrorWithCode(c, common.CodeBadRequest, err.Error())
 			return
 		}
 
@@ -417,7 +417,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 				common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Not found")
 				return
 			}
-			common.ErrorWithCode(c, int(common.CodeBadRequest), err.Error())
+			common.ErrorWithCode(c, common.CodeBadRequest, err.Error())
 			return
 		}
 
@@ -445,13 +445,13 @@ type DeleteFileRequest struct {
 func (h *FileHandler) DeleteFiles(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
 	var req DeleteFileRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ErrorWithCode(c, int(common.CodeBadRequest), err.Error())
+		common.ErrorWithCode(c, common.CodeBadRequest, err.Error())
 		return
 	}
 
@@ -498,13 +498,13 @@ type MoveFileRequest struct {
 func (h *FileHandler) MoveFiles(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 
 	var req MoveFileRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ErrorWithCode(c, int(common.CodeBadRequest), err.Error())
+		common.ErrorWithCode(c, common.CodeBadRequest, err.Error())
 		return
 	}
 
@@ -541,7 +541,7 @@ func (h *FileHandler) MoveFiles(c *gin.Context) {
 func (h *FileHandler) Download(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, int(errorCode), errorMessage)
+		common.ErrorWithCode(c, errorCode, errorMessage)
 		return
 	}
 	userID := user.ID

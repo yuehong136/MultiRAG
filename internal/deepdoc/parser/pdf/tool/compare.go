@@ -1,6 +1,8 @@
 package tool
 
 import (
+	"multirag/internal/common"
+
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -191,7 +193,7 @@ func CompareWithPython(log TLogger, goResults []BatchResult, pyResults []PyResul
 	}
 
 	// Also write CSV if BATCH_CSV env is set (backward compat).
-	if csvPath := os.Getenv("BATCH_CSV"); csvPath != "" {
+	if csvPath := common.GetEnv(common.EnvBatchCSV); csvPath != "" {
 		if err := WriteCSV(csvPath, diffs); err != nil {
 			log.Logf("CSV write error: %v", err)
 		} else {

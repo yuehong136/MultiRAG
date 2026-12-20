@@ -24,7 +24,8 @@ from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.db.db_models import CompilationRow, Connector, Connector2Kb, Document, File, Knowledgebase, Task, db_connection
+from api.db.db_models import CompilationRow, Connector, Connector2Kb, Document, File, Knowledgebase, Task, UserCanvas, db_connection
+from api.db.services.compilation_template_group_service import GROUP_FIELD, compilation_group_ids, resolve_templates
 from api.db.services.connector_service import Connector2KbService
 from api.db.services.doc_metadata_service import DocMetadataService
 from api.db.services.document_service import DocumentService, queue_raptor_o_graphrag_tasks
@@ -34,6 +35,7 @@ from api.db.services.pipeline_operation_log_service import PipelineOperationLogS
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
 from api.db.services.user_service import TenantService, UserService
 from api.utils.api_utils import deep_merge, flatten_parent_child_config, get_parser_config, remap_dictionary_keys, verify_embedding_availability
+from api.utils.document_pipeline_validation import validate_document_pipeline
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common import settings
 from common.constants import PAGERANK_FLD, FileSource, StatusEnum, TaskStatus
@@ -85,6 +87,34 @@ def _tag_chunk_method_guard(parser_id: str | None) -> str | None:
     return None
 
 
+def _validate_dataset_pipeline(db: Session, tenant_id: str, req: dict[str, Any]) -> None:
+    value = req.get("pipeline_id")
+    if value is None or value == "":
+        return
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Invalid dataset pipeline.")
+    req["pipeline_id"] = value.strip()
+    canvas = db.scalar(select(UserCanvas).where(UserCanvas.id == req["pipeline_id"], UserCanvas.user_id == tenant_id, UserCanvas.canvas_category == "dataflow_canvas").with_for_update(read=True))
+    if canvas is None:
+        raise ValueError("Dataset pipeline is unavailable.")
+    try:
+        validate_document_pipeline(canvas.dsl)
+    except Exception:
+        raise ValueError("Dataset pipeline definition is invalid.") from None
+
+
+def _validate_compilation_groups(db: Session, tenant_id: str, config: dict[str, Any]) -> None:
+    """Pin the tenant-owned groups until the dataset transaction commits."""
+    ext = config.get("ext")
+    if GROUP_FIELD not in config and not (isinstance(ext, dict) and GROUP_FIELD in ext):
+        return
+    raw = config[GROUP_FIELD] if GROUP_FIELD in config else ext[GROUP_FIELD]
+    if not isinstance(raw, list) or len(raw) > 64 or any(not isinstance(key, str) or not key.strip() for key in raw):
+        raise ValueError("Invalid compilation group selection")
+    config[GROUP_FIELD] = compilation_group_ids(config)
+    resolve_templates(db, tenant_id, config, lock=True)
+
+
 def create_dataset(db: Session, tenant_id: str, req: dict) -> tuple[bool, Any]:
     """创建数据集。"""
     # 承接 ext：把前端塞进 ext 的旧 web 参数合并回 req
@@ -111,7 +141,9 @@ def create_dataset(db: Session, tenant_id: str, req: dict) -> tuple[bool, Any]:
         return False, f"Dataset name '{req['name']}' already exists"
 
     try:
+        _validate_dataset_pipeline(db, tenant_id, req)
         parser_config = get_parser_config(final_parser_id, req.pop("parser_config", None))
+        _validate_compilation_groups(db, tenant_id, parser_config)
 
         # create_with_name 会自动处理 embd_id 默认值；剩余 req（avatar/description/permission + ext 透传字段）作为 kwargs
         e, payload = KnowledgebaseService.create_with_name(
@@ -264,6 +296,11 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     if kb is None:
         return False, f"User '{tenant_id}' lacks permission for dataset '{dataset_id}'"
 
+    try:
+        _validate_dataset_pipeline(db, tenant_id, req)
+    except ValueError as exc:
+        return False, str(exc)
+
     # tag 守卫（parser_id 可能来自 chunk_method 或 ext）
     if (pid := req.get("parser_id")) and (err := _tag_chunk_method_guard(pid)):
         return False, err
@@ -283,6 +320,10 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
         parser_config = req["parser_config"]
         parser_config.update(parser_config.pop("ext", {}) or {})
         parser_config = flatten_parent_child_config(parser_config)
+        try:
+            _validate_compilation_groups(db, tenant_id, parser_config)
+        except ValueError as exc:
+            return False, str(exc)
         req["parser_config"] = deep_merge(kb.parser_config, parser_config)
         if parser_config.get("parent_child") == {}:
             req["parser_config"]["parent_child"] = {}

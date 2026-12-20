@@ -12,7 +12,7 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Conversation, Dialog, File, UserTenant
+from api.db.db_models import Conversation, Dialog, File, Tenant, UserTenant
 from common.constants import RetCode
 from tests.support.rest_chat_contract import RestChatContract
 from tests.support.rest_chat_contract import rest_chat_contract as rest_chat_contract
@@ -24,6 +24,9 @@ from tests.support.runtime_upload import read_object
 def test_create_patch_replace_and_projection(rest_chat_contract: RestChatContract, credential: str) -> None:
     ctx = rest_chat_contract
     owner = ctx.runtime["owners"][credential == "api_key"]
+    with Session(ctx.runtime["engine"]) as db:
+        db.execute(sa.update(Tenant).where(Tenant.id == owner).values(llm_id="stale-display-name"))
+        db.commit()
     chat = ctx.create_chat(credential=credential, name="  管理合同  ", llm_id=None, icon="data:image/png;base64,c2NyYXRjaA==")
     chat_id = chat["id"]
     assert chat["name"] == "管理合同" and chat["tenant_id"] == owner
@@ -34,6 +37,7 @@ def test_create_patch_replace_and_projection(rest_chat_contract: RestChatContrac
     assert chat["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}]
     assert not {"kb_ids", "avatar", "prompt", "llm"}.intersection(chat)
     row = ctx.read_chat(chat_id)
+    assert row["tenant_llm_id"] == chat["llm_id"]
     assert row["tenant_id"] == owner and row["kb_ids"] == [] and row["icon"] == chat["icon"]
     for field in ("name", "llm_id", "llm_setting", "prompt_config", "meta_data_filter"):
         assert row[field] == chat[field]

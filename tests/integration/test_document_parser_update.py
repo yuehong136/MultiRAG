@@ -1028,10 +1028,10 @@ def test_saved_pipeline_and_builtin_reenter_real_ingest_source_and_worker_chain(
     assert messages[-1]["tenant_id"] == env["ids"]["owner"] and messages[-1]["dataflow_id"] == env["canvas"] and messages[-1]["file"] is None
     with Session(env["engine"]) as db:
         doc, canvas = db.get(Document, env["docs"]["a"]), db.get(UserCanvas, env["canvas"])
-        expected_digest = hashlib.sha256(json.dumps([canvas.dsl, doc.parser_config, doc.name], sort_keys=True, default=str).encode()).hexdigest()
+        expected_digest = hashlib.sha256(json.dumps([canvas.id, canvas.dsl, doc.parser_config, doc.name], sort_keys=True, default=str).encode()).hexdigest()
         assert db.get(Task, task["id"]).digest == expected_digest
     manifest = env["parser_record"]["manifest"]
-    manifest["redis_keys"].append(f"{env['canvas']}-{task['id']}-logs")
+    manifest["redis_keys"].extend([f"{env['canvas']}-{task['id']}-logs", f"dataflow:{task['id']}:checkpoint"])
     save(env["parser_record_path"], env["parser_record"])
     with Session(env["engine"]) as db:
         task.update(task_type="dataflow", dataflow_id=env["canvas"], file=None)

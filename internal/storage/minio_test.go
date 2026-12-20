@@ -17,6 +17,8 @@
 package storage
 
 import (
+	"multirag/internal/common"
+
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -37,7 +39,7 @@ import (
 // Test credentials are explicit and separate from the application's storage.
 // Keep this file outside Git and restrict its permissions to the current user.
 func getMinioConfig() (*server.MinioConfig, error) {
-	path := os.Getenv("MULTIRAG_GO_TEST_MINIO_CONFIG")
+	path := common.GetEnv(common.EnvMultiRAGGoTestMinioConfig)
 	if path == "" {
 		return nil, fmt.Errorf("set MULTIRAG_GO_TEST_MINIO_CONFIG to a private JSON test configuration")
 	}

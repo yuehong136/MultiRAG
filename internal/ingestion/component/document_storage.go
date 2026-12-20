@@ -21,7 +21,9 @@ import (
 	"fmt"
 
 	"github.com/cloudwego/eino/components/model"
+
 	"multirag/internal/dao"
+	"multirag/internal/deepdoc/parser/pdf/inference"
 	"multirag/internal/entity"
 	"multirag/internal/storage"
 )
@@ -39,7 +41,13 @@ type DocumentStorageRef struct {
 // storage resolution. Production leaves this nil and uses DAO-backed lookup.
 var ResolveDocumentStorageOverride func(docID string) (*DocumentStorageRef, error)
 
-func fetchBinary(ctx context.Context, bucket, path string) ([]byte, error) {
+func FetchBinary(ctx context.Context, bucket, path string) ([]byte, error) {
+	if scoped, ok := ctx.Value(taskDocumentKey{}).(taskDocument); ok {
+		ref, err := ResolveDocumentStorage(ctx, scoped.documentID)
+		if err != nil || ref == nil || bucket != ref.Bucket || path != ref.Path {
+			return nil, fmt.Errorf("task storage location unavailable")
+		}
+	}
 	stg := resolveStorage()
 	if stg == nil {
 		return nil, fmt.Errorf("no storage backend registered")
@@ -84,6 +92,7 @@ type taskDocument struct {
 // WithTaskDocument binds document lookups to the immutable queue task.
 // The storage path is always read from the authorized document or file.
 func WithTaskDocument(ctx context.Context, userID, datasetID, documentID string, resolve modelResolver) context.Context {
+	ctx = inference.WithCacheScope(ctx, datasetID)
 	return context.WithValue(ctx, taskDocumentKey{}, taskDocument{userID, datasetID, documentID, resolve})
 }
 
@@ -107,7 +116,7 @@ func lookupDocument(ctx context.Context, id string) (*entity.Document, *entity.K
 	return &doc, kb, nil
 }
 
-func resolveDocumentStorage(ctx context.Context, docID string) (*DocumentStorageRef, error) {
+func ResolveDocumentStorage(ctx context.Context, docID string) (*DocumentStorageRef, error) {
 	if ResolveDocumentStorageOverride != nil {
 		return ResolveDocumentStorageOverride(docID)
 	}

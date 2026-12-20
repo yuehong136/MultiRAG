@@ -3,6 +3,8 @@
 package component
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,7 +24,7 @@ import (
 // Exercise the actual SEA server and Chromium. The only model endpoint is a
 // loopback fixture which answers if Chromium's page marker reached the prompt.
 func TestStagehandRuntime_LocalExtraction(t *testing.T) {
-	if os.Getenv("STAGEHAND_SERVER_BINARY") == "" {
+	if common.GetEnv(common.EnvStagehandServerBinary) == "" {
 		t.Skip("local Stagehand server binary is required")
 	}
 	const marker = "catalog-entry-2748"
@@ -106,7 +107,7 @@ func TestStagehandRuntime_LocalExtraction(t *testing.T) {
 // The model has exactly two navigation choices, both fixed local fixture
 // pages. It can report completion only after Chromium has requested both.
 func TestStagehandRuntime_LocalMultiStep(t *testing.T) {
-	if os.Getenv("STAGEHAND_SERVER_BINARY") == "" {
+	if common.GetEnv(common.EnvStagehandServerBinary) == "" {
 		t.Skip("local Stagehand server binary is required")
 	}
 	var pageHits [2]atomic.Int32

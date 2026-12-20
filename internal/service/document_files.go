@@ -1,11 +1,12 @@
 package service
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"unicode"
@@ -237,7 +238,7 @@ func (s *DocumentFileService) GetDocumentArtifact(ctx context.Context, userID, f
 			return nil, err
 		}
 	}
-	bucket := os.Getenv("SANDBOX_ARTIFACT_BUCKET")
+	bucket := common.GetEnv(common.EnvSandboxArtifactBucket)
 	if bucket == "" {
 		bucket = "sandbox-artifacts"
 	}

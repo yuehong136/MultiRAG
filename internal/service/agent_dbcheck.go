@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -31,10 +30,10 @@ type TestDBConnectionRequest struct {
 const databaseProbeTimeout = 5 * time.Second
 
 func allowAnyHost() bool {
-	if !strings.EqualFold(strings.TrimSpace(os.Getenv("MULTIRAG_ENV")), "development") {
+	if !strings.EqualFold(strings.TrimSpace(common.GetEnv(common.EnvMultiRAGEnv)), "development") {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("ALLOW_ANY_HOST"))) {
+	switch strings.ToLower(strings.TrimSpace(common.GetEnv(common.EnvAllowAnyHost))) {
 	case "1", "true", "yes", "on":
 		return true
 	}

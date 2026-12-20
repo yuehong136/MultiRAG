@@ -572,18 +572,32 @@ func (p *parsePublication) append(doc *entity.Document, task *entity.Task, msg m
 	p.streams = append(p.streams, parseQueueName(doc, task.Priority))
 }
 
+// ResolveIngestionPipelineID uses NULL for inheritance. An empty document
+// pipeline deliberately selects the local parser, even if the dataset still
+// references an older user canvas.
+func ResolveIngestionPipelineID(doc *entity.Document, kb *entity.Knowledgebase) string {
+	if doc != nil && doc.PipelineID != nil {
+		return strings.TrimSpace(*doc.PipelineID)
+	}
+	if kb != nil && kb.PipelineID != nil {
+		return strings.TrimSpace(*kb.PipelineID)
+	}
+	return ""
+}
+
 func (p *parsePublication) prepare(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, parseChunks bool) error {
+	flowID := ResolveIngestionPipelineID(doc, kb)
 	if p.queue != nil {
 		if _, _, err := NewDocumentFileService(tx).GetDocumentStorageAddress(ctx, doc); err != nil {
 			return err
 		}
 		schema := entity.JSONMap{}
-		if doc.PipelineID != nil && strings.TrimSpace(*doc.PipelineID) != "" {
+		if flowID != "" {
 			var flow entity.UserCanvas
-			if err := tx.Select("id").Where("id=? AND user_id=?", *doc.PipelineID, kb.TenantID).Take(&flow).Error; err != nil {
+			if err := tx.Select("id").Where("id=? AND user_id=?", flowID, kb.TenantID).Take(&flow).Error; err != nil {
 				return err
 			}
-			schema["pipeline_id"] = *doc.PipelineID
+			schema["pipeline_id"] = flowID
 		} else {
 			family := doc.ParserID
 			switch family {
@@ -630,8 +644,7 @@ func (p *parsePublication) prepare(ctx context.Context, tx *gorm.DB, kb *entity.
 		p.ingestion = append(p.ingestion, &entity.IngestionTask{ID: utility.GenerateUUID(), DocumentID: doc.ID, UserID: p.actor, DatasetID: kb.ID, Schema: schema, Status: common.IngestionTaskCreated})
 		return nil
 	}
-	if !parseChunks && doc.PipelineID != nil && strings.TrimSpace(*doc.PipelineID) != "" {
-		flowID := strings.TrimSpace(*doc.PipelineID)
+	if !parseChunks && flowID != "" {
 		var flow entity.UserCanvas
 		if err := tx.Select("id").Where("id=? AND user_id=?", flowID, kb.TenantID).Take(&flow).Error; err != nil {
 			return err
@@ -897,7 +910,7 @@ func (op documentRun) updateDocuments(ctx context.Context, tx *gorm.DB, b *docum
 			if err := p.prepare(ctx, tx, kb, doc, op.parseChunks); err != nil {
 				return err
 			}
-			if !op.parseChunks && doc.ParserID == string(entity.ParserTypeTable) && (doc.PipelineID == nil || strings.TrimSpace(*doc.PipelineID) == "") {
+			if !op.parseChunks && doc.ParserID == string(entity.ParserTypeTable) && ResolveIngestionPipelineID(doc, kb) == "" {
 				table = true
 			}
 		}

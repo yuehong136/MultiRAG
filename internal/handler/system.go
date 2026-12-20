@@ -141,12 +141,12 @@ func (h *SystemHandler) SetLogLevel(c *gin.Context) {
 	}
 	var req SetLogLevelRequest
 	if err := bindObjectJSON(c, &req); err != nil || req.Level == "" {
-		common.ErrorWithCode(c, int(common.CodeDataError), "level is required")
+		common.ErrorWithCode(c, common.CodeDataError, "level is required")
 		return
 	}
 
 	if err := common.SetLevel(req.Level); err != nil {
-		common.ErrorWithCode(c, int(common.CodeDataError), "Invalid log level")
+		common.ErrorWithCode(c, common.CodeDataError, "Invalid log level")
 		return
 	}
 
