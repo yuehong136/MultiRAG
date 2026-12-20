@@ -28,8 +28,9 @@ const (
 )
 
 type TaskMessage struct {
-	TaskID   string `json:"task_id" binding:"required"`
-	TaskType string `json:"task_type" binding:"required"`
+	DatasetCommitID string `json:"dataset_commit_id,omitempty"`
+	TaskID          string `json:"task_id" binding:"required"`
+	TaskType        string `json:"task_type" binding:"required"`
 }
 
 type TaskHandle interface {

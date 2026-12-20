@@ -118,3 +118,7 @@ func (d *PipelineOperationLogDAO) Get(ctx context.Context, kbID, tenantID, id st
 	err := DB.WithContext(ctx).Where("id = ? AND kb_id = ? AND tenant_id = ?", id, kbID, tenantID).First(&row).Error
 	return &row, err
 }
+
+func (d *PipelineOperationLogDAO) Create(log *entity.PipelineOperationLog) error {
+	return DB.Create(log).Error
+}

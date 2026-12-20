@@ -117,8 +117,9 @@ type RerankConfig struct{ TopN int }
 
 // EmbeddingData identifies a vector by its global input index.
 type EmbeddingData struct {
-	Index     int       `json:"index"`
-	Embedding []float64 `json:"embedding"`
+	TokenCount int       `json:"token_count,omitempty"`
+	Index      int       `json:"index"`
+	Embedding  []float64 `json:"embedding"`
 }
 type RerankResult struct {
 	Index          int     `json:"index"`

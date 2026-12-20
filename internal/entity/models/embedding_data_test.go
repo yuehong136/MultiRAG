@@ -26,14 +26,14 @@ func TestBoundIndexedEmbeddings(t *testing.T) {
 		data  []EmbeddingData
 		valid bool
 	}{
-		{"reordered zero components", []EmbeddingData{{1, []float64{1, 0}}, {0, []float64{0, 2}}}, true},
-		{"duplicate", []EmbeddingData{{0, []float64{1}}, {0, []float64{2}}}, false},
-		{"out of range", []EmbeddingData{{0, []float64{1}}, {2, []float64{2}}}, false},
-		{"negative", []EmbeddingData{{-1, []float64{1}}, {1, []float64{2}}}, false},
-		{"missing", []EmbeddingData{{0, []float64{1}}}, false},
-		{"empty", []EmbeddingData{{0, nil}, {1, []float64{2}}}, false},
-		{"nonfinite", []EmbeddingData{{0, []float64{math.NaN()}}, {1, []float64{2}}}, false},
-		{"dimension", []EmbeddingData{{0, []float64{1}}, {1, []float64{2, 3}}}, false},
+		{"reordered zero components", []EmbeddingData{{Index: 1, TokenCount: 5, Embedding: []float64{1, 0}}, {Index: 0, Embedding: []float64{0, 2}}}, true},
+		{"duplicate", []EmbeddingData{{Index: 0, Embedding: []float64{1}}, {Index: 0, Embedding: []float64{2}}}, false},
+		{"out of range", []EmbeddingData{{Index: 0, Embedding: []float64{1}}, {Index: 2, Embedding: []float64{2}}}, false},
+		{"negative", []EmbeddingData{{Index: -1, Embedding: []float64{1}}, {Index: 1, Embedding: []float64{2}}}, false},
+		{"missing", []EmbeddingData{{Index: 0, Embedding: []float64{1}}}, false},
+		{"empty", []EmbeddingData{{Index: 0, Embedding: nil}, {Index: 1, Embedding: []float64{2}}}, false},
+		{"nonfinite", []EmbeddingData{{Index: 0, Embedding: []float64{math.NaN()}}, {Index: 1, Embedding: []float64{2}}}, false},
+		{"dimension", []EmbeddingData{{Index: 0, Embedding: []float64{1}}, {Index: 1, Embedding: []float64{2, 3}}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			driver := &indexedEmbeddingDriver{data: tc.data}
@@ -42,7 +42,7 @@ func TestBoundIndexedEmbeddings(t *testing.T) {
 			if (err == nil) != tc.valid || !tc.valid && data != nil {
 				t.Fatal(data, err)
 			}
-			if tc.valid && !reflect.DeepEqual(data, []EmbeddingData{{0, []float64{0, 2}}, {1, []float64{1, 0}}}) {
+			if tc.valid && !reflect.DeepEqual(data, []EmbeddingData{{Index: 0, Embedding: []float64{0, 2}}, {Index: 1, TokenCount: 5, Embedding: []float64{1, 0}}}) {
 				t.Fatal("global input identity lost", data)
 			}
 		})
@@ -63,14 +63,14 @@ func TestBoundIndexedEmbeddings(t *testing.T) {
 }
 
 func TestEmbeddingDataJSONRejectsAbsentAndNull(t *testing.T) {
-	for _, body := range []string{`null`, `{}`, `{"index":null,"embedding":[1]}`, `{"index":0}`, `{"index":0,"embedding":[null]}`, `{"index":0,"embedding":[]}`, `{"index":0.5,"embedding":[1]}`, `{"index":0,"embedding":[1e400]}`} {
+	for _, body := range []string{`{"index":0,"embedding":[0,1],"token_count":-1}`, `null`, `{}`, `{"index":null,"embedding":[1]}`, `{"index":0}`, `{"index":0,"embedding":[null]}`, `{"index":0,"embedding":[]}`, `{"index":0.5,"embedding":[1]}`, `{"index":0,"embedding":[1e400]}`} {
 		var data EmbeddingData
 		if err := json.Unmarshal([]byte(body), &data); err == nil {
 			t.Fatal("malformed data accepted", body)
 		}
 	}
 	var data EmbeddingData
-	if err := json.Unmarshal([]byte(`{"index":0,"embedding":[0,1]}`), &data); err != nil || !reflect.DeepEqual(data, EmbeddingData{0, []float64{0, 1}}) {
+	if err := json.Unmarshal([]byte(`{"index":0,"embedding":[0,1],"token_count":3}`), &data); err != nil || !reflect.DeepEqual(data, EmbeddingData{Index: 0, TokenCount: 3, Embedding: []float64{0, 1}}) {
 		t.Fatal(data, err)
 	}
 }

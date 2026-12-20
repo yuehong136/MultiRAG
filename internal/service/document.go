@@ -2730,3 +2730,25 @@ func (s *DocumentService) datasetDocumentMetadata(ctx context.Context, kb *entit
 	}
 	return metadata, ctx.Err()
 }
+
+// ApplyDocumentCounts adds only the change since the last committed run.
+// The caller must hold the document and dataset locks for this transaction.
+func (s *DocumentService) ApplyDocumentCounts(tx *gorm.DB, doc *entity.Document, chunks, tokens int64, duration float64) error {
+	if chunks < 0 || tokens < 0 || doc.ChunkNum < 0 || doc.TokenNum < 0 {
+		return fmt.Errorf("invalid document counts")
+	}
+	if err := s.documentDAO.SetIngestionCounts(tx, doc, chunks, tokens, duration); err != nil {
+		return err
+	}
+	result := tx.Model(&entity.Knowledgebase{}).Where("id=? AND status=?", doc.KbID, "1").Updates(map[string]any{
+		"chunk_num": gorm.Expr("GREATEST(COALESCE(chunk_num,0)+?,0)", chunks-doc.ChunkNum),
+		"token_num": gorm.Expr("GREATEST(COALESCE(token_num,0)+?,0)", tokens-doc.TokenNum),
+	})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}

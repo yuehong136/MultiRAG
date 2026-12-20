@@ -79,3 +79,12 @@ func (d *TaskDAO) GetByDocID(ctx context.Context, id string) ([]*entity.Task, er
 	err := DB.WithContext(ctx).Where("doc_id=?", id).Order("from_page ASC,create_time ASC,id ASC").Find(&tasks).Error
 	return tasks, err
 }
+
+// DeleteIngestionTasksByDocIDs never deletes running jobs or other documents.
+func (d *TaskDAO) DeleteIngestionTasksByDocIDs(tx *gorm.DB, docIDs []string) (int64, error) {
+	if len(docIDs) == 0 {
+		return 0, nil
+	}
+	res := tx.Where("document_id IN ? AND status IN ?", docIDs, removableIngestionStatuses()).Delete(&entity.IngestionTask{})
+	return res.RowsAffected, res.Error
+}

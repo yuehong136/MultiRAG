@@ -8,8 +8,9 @@ import (
 // UnmarshalJSON preserves the difference between numeric zero and absent/null data.
 func (d *EmbeddingData) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Index     *int       `json:"index"`
-		Embedding []*float64 `json:"embedding"`
+		TokenCount int        `json:"token_count"`
+		Index      *int       `json:"index"`
+		Embedding  []*float64 `json:"embedding"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -27,7 +28,10 @@ func (d *EmbeddingData) UnmarshalJSON(data []byte) error {
 	if err := ValidateEmbeddings([][]float64{vector}, 1); err != nil {
 		return err
 	}
-	*d = EmbeddingData{Index: *raw.Index, Embedding: vector}
+	if raw.TokenCount < 0 {
+		return fmt.Errorf("invalid embedding token count")
+	}
+	*d = EmbeddingData{Index: *raw.Index, Embedding: vector, TokenCount: raw.TokenCount}
 	return nil
 }
 
@@ -38,6 +42,9 @@ func EmbeddingVectors(data []EmbeddingData, textCount int) ([][]float64, error) 
 	}
 	vectors := make([][]float64, textCount)
 	for _, item := range data {
+		if item.TokenCount < 0 {
+			return nil, fmt.Errorf("invalid embedding token count")
+		}
 		if item.Index < 0 || item.Index >= textCount || vectors[item.Index] != nil {
 			return nil, fmt.Errorf("invalid or duplicate embedding index")
 		}

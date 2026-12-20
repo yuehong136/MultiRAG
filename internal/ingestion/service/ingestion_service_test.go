@@ -17,8 +17,7 @@
 // e2e tests for the Ingestor.
 //
 // These tests exercise Ingestor.executeTask end-to-end against
-// an in-memory SQLite + memory storage backend, with a stub
-// ProgressSink that records per-stage invocations. The DSL
+// an in-memory SQLite and object storage with an index recorder. The DSL
 // runs against the production pipeline package; the test
 // supplies a custom 1-stage DSL that points at a stub
 // component so no real storage / LLM backend is required.
@@ -26,8 +25,8 @@
 // The pattern mirrors internal/service/agent_run_e2e_test.go
 // (in-memory SQLite + miniredis, no Docker). The Ingestor's
 // runnable surface is exerciseTask, which is package-private,
-// so the test lives in the `ingestion` package itself.
-package ingestion
+// so the test lives in the ingestion service package itself.
+package service
 
 import (
 	"context"
@@ -42,7 +41,9 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	_ "multirag/internal/ingestion/component" // blank import: registers ingestion factories
+	taskpkg "multirag/internal/ingestion/task"
 	"multirag/internal/storage"
 
 	"github.com/glebarez/sqlite"
@@ -71,7 +72,7 @@ func (s *stubIngest) Outputs() map[string]string {
 }
 func (s *stubIngest) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	atomic.AddInt32(s.counter, 1)
-	return map[string]any{"y": "stub-output"}, nil
+	return map[string]any{"y": "stub-output", "chunks": []map[string]any{{"text": "stub-output", "q_2_vec": []float64{1, 2}}}}, nil
 }
 
 var stubCounter int32
@@ -162,6 +163,7 @@ func setupIngestorTestDB(t *testing.T) *gorm.DB {
 		}
 	})
 	if err := db.AutoMigrate(
+		&entity.Document{},
 		&entity.IngestionTask{},
 		&entity.IngestionTaskLog{},
 	); err != nil {
@@ -213,8 +215,7 @@ func sharedIngestorCacheDSN(testName string) string {
 //     stub TaskHandle.
 //  4. Verifies:
 //     a. The stub component was invoked exactly once.
-//     b. The IngestionTaskLog has at least one row
-//     recording the stub's stage completion.
+//     b. The index receives the normalized output exactly once.
 //     c. The IngestionTask status is COMPLETED.
 //     d. The stub TaskHandle was Ack()ed exactly once
 //     (plan §8 Q3 — fixes the pre-existing no-Ack bug).
@@ -234,6 +235,15 @@ func TestIngestor_ExecuteTask_PipelineRuns(t *testing.T) {
 	storage.GetStorageFactory().SetStorage(storage.NewMemoryStorage())
 	t.Cleanup(func() { storage.GetStorageFactory().SetStorage(origStorage) })
 
+	if err := db.AutoMigrate(&entity.Tenant{}, &entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	status, name := "1", "document.txt"
+	for _, row := range []any{&entity.Tenant{ID: "user-e2e", Status: &status}, &entity.Knowledgebase{ID: "ds-e2e", Status: &status, TenantID: "user-e2e", EmbdID: "fixture"}, &entity.Document{ID: "doc-e2e", KbID: "ds-e2e", Name: &name, Status: &status, ParserConfig: entity.JSONMap{}}} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	taskID := "ingestor-e2e-task"
 	task := &entity.IngestionTask{
 		ID:         taskID,
@@ -270,13 +280,15 @@ func TestIngestor_ExecuteTask_PipelineRuns(t *testing.T) {
 	}
 
 	handle := &stubTaskHandle{taskID: taskID}
-	taskCtx := &TaskContext{
-		Ctx:        context.Background(),
-		Task:       task,
-		TaskHandle: handle,
+	taskCtx := &taskpkg.TaskContext{
+		Ctx:           context.Background(),
+		IngestionTask: task,
+		TaskHandle:    handle,
 	}
 
 	ing := NewIngestor("test-ingestor", 1)
+	capture := &testIndex{}
+	ing.runDocumentTask = capture.run
 	ing.executeTask(taskCtx)
 
 	// (a) stub invoked
@@ -284,6 +296,9 @@ func TestIngestor_ExecuteTask_PipelineRuns(t *testing.T) {
 		t.Errorf("expected stub invoked 1 time, got %d", got)
 	}
 
+	if capture.text != "stub-output" || capture.count != 1 {
+		t.Fatalf("stored %+v", capture)
+	}
 	// (b) task is COMPLETED.
 	var reloaded entity.IngestionTask
 	if err := db.Where("id = ?", taskID).First(&reloaded).Error; err != nil {
@@ -323,10 +338,10 @@ func TestIngestor_ExecuteTask_MissingDSL(t *testing.T) {
 	}
 
 	handle := &stubTaskHandle{taskID: taskID}
-	taskCtx := &TaskContext{
-		Ctx:        context.Background(),
-		Task:       task,
-		TaskHandle: handle,
+	taskCtx := &taskpkg.TaskContext{
+		Ctx:           context.Background(),
+		IngestionTask: task,
+		TaskHandle:    handle,
 	}
 
 	ing := NewIngestor("test-missing-dsl", 1)
@@ -398,10 +413,10 @@ func TestIngestor_ExecuteTask_Cancellation(t *testing.T) {
 	}
 
 	handle := &stubTaskHandle{taskID: taskID}
-	taskCtx := &TaskContext{
-		Ctx:        ctx,
-		Task:       task,
-		TaskHandle: handle,
+	taskCtx := &taskpkg.TaskContext{
+		Ctx:           ctx,
+		IngestionTask: task,
+		TaskHandle:    handle,
 	}
 
 	ing := NewIngestor("test-cancel", 1)
@@ -456,10 +471,10 @@ func TestIngestor_ExecuteTask_MalformedDSL(t *testing.T) {
 	}
 
 	handle := &stubTaskHandle{taskID: taskID}
-	taskCtx := &TaskContext{
-		Ctx:        context.Background(),
-		Task:       task,
-		TaskHandle: handle,
+	taskCtx := &taskpkg.TaskContext{
+		Ctx:           context.Background(),
+		IngestionTask: task,
+		TaskHandle:    handle,
 	}
 
 	ing := NewIngestor("test-malformed", 1)
@@ -498,7 +513,7 @@ func TestIngestionTerminalRollbackDoesNotAcknowledge(t *testing.T) {
 	handle := &stubTaskHandle{taskID: task.ID}
 	ing := NewIngestor("rollback", 1)
 	defer ing.cancel()
-	ing.failTask(&TaskContext{Ctx: t.Context(), Task: task, TaskHandle: handle}, fmt.Errorf("reject stale worker"))
+	ing.failTask(&taskpkg.TaskContext{Ctx: t.Context(), IngestionTask: task, TaskHandle: handle}, fmt.Errorf("reject stale worker"))
 	var logs int64
 	if err := db.Model(&entity.IngestionTaskLog{}).Where("task_id=?", task.ID).Count(&logs).Error; err != nil {
 		t.Fatal(err)
@@ -523,19 +538,19 @@ func TestIngestorClaimsStoredDocumentAndPersistsOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, query := range []string{
-		"CREATE TABLE t_ai_knowledgebases(id text, tenant_id text, permission text, created_by text, status text)",
-		"INSERT INTO t_ai_knowledgebases VALUES('kb','tenant','team','owner','1')",
+		"CREATE TABLE t_ai_knowledgebases(id text, tenant_id text, permission text, created_by text, status text, embd_id text)",
+		"INSERT INTO t_ai_knowledgebases VALUES('kb','tenant','team','owner','1','fixture')",
 		"CREATE TABLE t_ai_tenants(id text,status text)",
 		"INSERT INTO t_ai_tenants VALUES('tenant','1')",
 		"CREATE TABLE t_ai_user_tenants(tenant_id text,user_id text,status text,role text)",
-		"INSERT INTO t_ai_user_tenants VALUES('tenant','reader','1','normal')",
+		"INSERT INTO t_ai_user_tenants VALUES('tenant','admin','1','admin'),('tenant','reader','1','normal')",
 	} {
 		if err := db.Exec(query).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
 	name, location, status := "report.txt", "saved", "1"
-	doc := &entity.Document{ID: "doc", KbID: "kb", Name: &name, Location: &location, Status: &status, ParserConfig: entity.JSONMap{}}
+	doc := &entity.Document{ID: "doc", KbID: "kb", Name: &name, Location: &location, Status: &status, Run: &status, ParserConfig: entity.JSONMap{}}
 	if err := db.Create(doc).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -543,12 +558,15 @@ func TestIngestorClaimsStoredDocumentAndPersistsOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	ing := NewIngestor("stored-doc", 1)
+	capture := &testIndex{}
+	ing.runDocumentTask = capture.run
 	defer ing.cancel()
 	const dsl = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"]}},"path":["file","parse"]}`
 	for _, tc := range []struct{ id, user, status string }{
-		{"allowed", "reader", common.IngestionTaskCompleted},
+		{"allowed", "admin", common.IngestionTaskCompleted},
+		{"read-only", "reader", common.IngestionTaskFailed},
 		{"denied", "other", common.IngestionTaskFailed},
-		{"malformed", "reader", common.IngestionTaskFailed},
+		{"malformed", "admin", common.IngestionTaskFailed},
 	} {
 		if tc.id == "malformed" {
 			if err := memory.Put("kb", location, []byte{0xff, 0xfd}); err != nil {
@@ -564,7 +582,7 @@ func TestIngestorClaimsStoredDocumentAndPersistsOutcome(t *testing.T) {
 			t.Fatal(err, claimed)
 		}
 		handle := &stubTaskHandle{taskID: task.ID}
-		ing.executeTask(&TaskContext{Ctx: t.Context(), Task: claimed, TaskHandle: handle})
+		ing.executeTask(&taskpkg.TaskContext{Ctx: t.Context(), IngestionTask: claimed, TaskHandle: handle})
 		var row entity.IngestionTask
 		if err := db.First(&row, "id=?", tc.id).Error; err != nil {
 			t.Fatal(err)
@@ -572,6 +590,16 @@ func TestIngestorClaimsStoredDocumentAndPersistsOutcome(t *testing.T) {
 		var logs []entity.IngestionTaskLog
 		if err := db.Find(&logs, "task_id=?", tc.id).Error; err != nil {
 			t.Fatal(err)
+		}
+		var persisted entity.Document
+		if err := db.Where("id=?", doc.ID).Take(&persisted).Error; err != nil {
+			t.Fatal(err)
+		}
+		if tc.user != "admin" && (persisted.Run == nil || *persisted.Run != "1") {
+			t.Fatal("rejected task mutated document")
+		}
+		if capture.text != "authorized text" || capture.count != 1 {
+			t.Fatalf("index side effects %+v, logs=%v", capture, logs)
 		}
 		if handle.acked != 1 || handle.nacked != 0 || row.Status != tc.status || (len(logs) == 1) != (tc.status == common.IngestionTaskFailed) {
 			t.Fatalf("%s: state=%s ack=%d nack=%d logs=%v", tc.id, row.Status, handle.acked, handle.nacked, logs)
@@ -584,4 +612,49 @@ func TestWorkerIDs(t *testing.T) {
 	if a.id == b.id || len(a.id) != 32 || len(b.id) != 32 {
 		t.Fatal("worker identities must be independent")
 	}
+}
+
+// Only the embedding provider and index boundary are controlled here.
+// The document scope, storage, canvas, task handler and queue lifecycle run.
+type testIndex struct {
+	text  string
+	count int
+}
+
+func (c *testIndex) IncrementChunkNum(docID, kbID string, n, tokens int, duration float64) error {
+	c.count += n
+	return nil
+}
+
+type fixtureEmbedder struct{ models.ModelDriver }
+
+func (fixtureEmbedder) Embed(_ *string, texts []string, _ *models.APIConfig, _ *models.EmbeddingConfig) ([]models.EmbeddingData, error) {
+	rows := make([]models.EmbeddingData, len(texts))
+	for i := range rows {
+		rows[i] = models.EmbeddingData{Index: i, Embedding: []float64{1, .5}, TokenCount: 7}
+	}
+	return rows, nil
+}
+func (c *testIndex) run(ctx context.Context, record *entity.IngestionTask) error {
+	tc, err := taskpkg.LoadFromIngestionTask(record)
+	if err != nil {
+		return err
+	}
+	tc.Ctx = ctx
+	return taskpkg.NewTaskHandler(tc).WithDataflowServiceFactory(func(t *taskpkg.TaskContext, id string) (*taskpkg.PipelineExecutor, error) {
+		svc, err := taskpkg.NewDataflowService(t, id, 0, 0)
+		if err != nil {
+			return nil, err
+		}
+		return svc.WithChunkCounter(c).WithGetEmbeddingModelFunc(func(string, string) (*models.EmbeddingModel, error) {
+			return &models.EmbeddingModel{ModelDriver: fixtureEmbedder{}}, nil
+		}).
+			WithInsertChunksFunc(func(_ context.Context, chunks []map[string]any, base, kb string) ([]string, error) {
+				if len(chunks) != 1 || chunks[0]["kb_id"] != record.DatasetID || chunks[0]["q_2_vec"] == nil {
+					return nil, fmt.Errorf("invalid chunks %v", chunks)
+				}
+				c.text, _ = chunks[0]["content_with_weight"].(string)
+				return nil, nil
+			}).WithLogCreateFunc(func(log *entity.PipelineOperationLog) error { return nil }), nil
+	}).Handle()
 }

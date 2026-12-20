@@ -36,12 +36,20 @@ func NewIngestionTaskDAO() *IngestionTaskDAO {
 }
 
 // SetRunningByIngestor claims created tasks and completes pending stop requests.
-func (dao *IngestionTaskDAO) SetRunningByIngestor(ctx context.Context, taskID string) (*entity.IngestionTask, error) {
+func (dao *IngestionTaskDAO) SetRunningByIngestor(ctx context.Context, taskID string, commitDataset ...string) (*entity.IngestionTask, error) {
 	tx := DB.WithContext(ctx).Begin()
 	if tx.Error != nil {
 		return nil, tx.Error
 	}
 	defer tx.Rollback()
+	// Publication happens inside the producer's transaction. Wait for its
+	// dataset row lock before deciding whether the delivery is stale.
+	if len(commitDataset) > 0 && commitDataset[0] != "" {
+		var kb entity.Knowledgebase
+		if err := tx.Select("id").Clauses(clause.Locking{Strength: "SHARE"}).Where("id=?", commitDataset[0]).Take(&kb).Error; err != nil {
+			return nil, err
+		}
+	}
 	var tasks []*entity.IngestionTask
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", taskID).Find(&tasks).Error; err != nil {
 		return nil, err
@@ -51,6 +59,9 @@ func (dao *IngestionTaskDAO) SetRunningByIngestor(ctx context.Context, taskID st
 	}
 	if len(tasks) != 1 {
 		return nil, fmt.Errorf("task %s has multiple records", taskID)
+	}
+	if len(commitDataset) > 0 && commitDataset[0] != "" && commitDataset[0] != tasks[0].DatasetID {
+		return nil, gorm.ErrRecordNotFound
 	}
 	previous := tasks[0].Status
 	next := previous
@@ -258,6 +269,14 @@ func NewIngestionTaskLogDAO() *IngestionTaskLogDAO {
 
 func (dao *IngestionTaskLogDAO) LatestLogByTaskID(taskID string) (*entity.IngestionTaskLog, error) {
 	var task *entity.IngestionTaskLog
-	err := DB.Where("task_id = ?", taskID).Order("id DESC").First(&task).Error
+	err := DB.Where("task_id = ?", taskID).Order("create_time DESC, id DESC").First(&task).Error
 	return task, err
+}
+
+func (dao *IngestionTaskLogDAO) Create(log *entity.IngestionTaskLog) error {
+	return DB.Create(log).Error
+}
+
+func (dao *IngestionTaskLogDAO) Update(log *entity.IngestionTaskLog) error {
+	return DB.Model(log).Where("id = ? AND task_id = ?", log.ID, log.TaskID).Update("checkpoint", log.Checkpoint).Error
 }

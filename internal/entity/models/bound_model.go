@@ -8,6 +8,7 @@ import (
 // Bound models hold a request-scoped driver, resolved name and credentials.
 // Retrieval and ChatSession use the same provider implementation as the API.
 type EmbeddingModel struct {
+	MaxTokens       int
 	ModelDriver     ModelDriver
 	ModelName       *string
 	APIConfig       *APIConfig
@@ -17,7 +18,11 @@ type EmbeddingModel struct {
 }
 
 func NewEmbeddingModel(driver ModelDriver, name *string, config *APIConfig) *EmbeddingModel {
-	return &EmbeddingModel{ModelDriver: driver, ModelName: name, APIConfig: config}
+	m := &EmbeddingModel{ModelDriver: driver, ModelName: name, APIConfig: config}
+	if config != nil && config.ModelInfo != nil {
+		m.MaxTokens = config.ModelInfo.MaxTokens
+	}
+	return m
 }
 
 // ValidateDimension checks catalog constraints before any provider request. Zero
@@ -69,7 +74,11 @@ func (m *EmbeddingModel) Embed(texts []string) ([]EmbeddingData, error) {
 	if err := requestContext(m.APIConfig).Err(); err != nil {
 		return nil, err
 	}
-	return embeddingData(vectors), nil
+	ordered := make([]EmbeddingData, len(data))
+	for _, item := range data {
+		ordered[item.Index] = item
+	}
+	return ordered, nil
 }
 
 type RerankModel struct {

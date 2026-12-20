@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,7 +75,38 @@ func TestIngestorJetStreamRedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	command := exec.CommandContext(ctx, binary, "--ingestor", "-f", path, "-name", "registration-batch-jetstream")
+	// This test deliberately submits a missing document, so only the
+	// Elasticsearch startup handshake is needed. The document round-trip
+	// test exercises a real store and actual retrieval.
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/" {
+			t.Errorf("unexpected storage operation %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+			return
+		}
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		_, _ = w.Write([]byte(`{"version":{"number":"8.11.3"}}`))
+	}))
+	defer endpoint.Close()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var local map[string]any
+	if err := json.Unmarshal(data, &local); err != nil {
+		t.Fatal(err)
+	}
+	local["doc_engine"] = map[string]any{"type": "elasticsearch", "es": map[string]any{"hosts": endpoint.URL}}
+	local["minio"] = map[string]any{"host": strings.TrimPrefix(endpoint.URL, "http://")}
+	path = filepath.Join(t.TempDir(), "private.json")
+	data, err = json.Marshal(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(ctx, binary, "--ingestor", "--migrate", "-f", path, "-name", "registration-batch-jetstream")
 	command.Stdout, command.Stderr = &output, &output
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
@@ -144,7 +177,7 @@ func TestIngestorJetStreamRedelivery(t *testing.T) {
 	if err := read.QueryRowContext(ctx, "SELECT status FROM ingestion_task WHERE id=$1", taskID).Scan(&status); err != nil || status != common.IngestionTaskFailed {
 		t.Fatalf("task after retry: %q %v", status, err)
 	}
-	if err := read.QueryRowContext(ctx, "SELECT count(*) FROM ingestion_task_log WHERE task_id=$1 AND checkpoint LIKE '%missing canonical ingestion DSL%'", taskID).Scan(&logs); err != nil || logs != 1 {
+	if err := read.QueryRowContext(ctx, "SELECT count(*) FROM ingestion_task_log WHERE task_id=$1 AND checkpoint LIKE '%task document unavailable%'", taskID).Scan(&logs); err != nil || logs != 1 {
 		t.Fatalf("retry produced %d explicit failure logs: %v", logs, err)
 	}
 	if err := command.Process.Signal(syscall.SIGTERM); err != nil {

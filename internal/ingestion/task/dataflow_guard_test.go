@@ -1,0 +1,100 @@
+package task
+
+import (
+	"context"
+	"math"
+	"reflect"
+	"testing"
+
+	"multirag/internal/entity"
+	"multirag/internal/storage"
+)
+
+func TestRunDataflowInvalidOutputNeverIndexes(t *testing.T) {
+	svc := mustNewDataflowService(t, makeTaskCtx(), "flow", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithInsertChunksFunc(func(context.Context, []map[string]any, string, string) ([]string, error) {
+		t.Fatal("invalid payload reached index")
+		return nil, nil
+	})
+	for _, rows := range [][]map[string]any{
+		{{"text": []any{"bad"}}},
+		{{"text": "a", "q_2_vec": []float64{0, 1}}, {"text": "b"}},
+		{{"text": "a", "q_2_vec": []float64{0}}},
+		{{"text": "a", "q_2_vec": []float64{0, math.Inf(1)}}},
+		{{"text": "a", "q_2_vec": []float64{0, 1}, "img_id": "other-user-filename"}},
+		{{"text": "a", "q_2_vec": []float64{0, 1}, "image": "!!!"}},
+	} {
+		if err := svc.RunDataflow(t.Context(), map[string]any{"chunks": rows}); err == nil {
+			t.Fatal("invalid payload accepted")
+		}
+	}
+}
+
+func TestRunDataflowImagesAndPositions(t *testing.T) {
+	mem := storage.NewMemoryStorage()
+	factory := storage.GetStorageFactory()
+	old := factory.GetStorage()
+	factory.SetStorage(mem)
+	defer factory.SetStorage(old)
+	first, second := ChunkID("a", "doc-1"), ChunkID("b", "doc-1")
+	if err := mem.Put("kb-1", first, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	rows := []map[string]any{
+		{"text": "a", "q_2_vec": []float64{0, 1}, "image": "Zmlyc3Q=", "positions": []any{[]any{0., 1., 2., 3., 4.}}},
+		{"text": "b", "q_2_vec": []float64{0, 1}, "image": "data:image/png;base64,c2Vjb25k"},
+	}
+	failed := true
+	calls := 0
+	svc := mustNewDataflowService(t, makeTaskCtx(), "flow", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithInsertChunksFunc(func(_ context.Context, chunks []map[string]any, _, _ string) ([]string, error) {
+		calls++
+		if chunks[0]["image"] != nil || chunks[1]["img_id"] != "kb-1-"+second || !reflect.DeepEqual(chunks[0]["position_int"], [][]int{{1, 1, 2, 3, 4}}) {
+			t.Fatal("image or position normalization", chunks)
+		}
+		if failed {
+			return []string{second}, nil
+		}
+		return nil, nil
+	})
+	run := func() error { return svc.RunDataflow(t.Context(), map[string]any{"chunks": rows}) }
+	if run() == nil || mem.ObjExist("kb-1", second) || !mem.ObjExist("kb-1", first) {
+		t.Fatal("partial insert rollback")
+	}
+	failed = false
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := mem.Get("kb-1", second); err != nil || string(got) != "second" {
+		t.Fatal(err)
+	}
+	rows[0]["image"] = "c2Vjb25k"
+	if err := run(); err == nil || calls != 2 {
+		t.Fatal("overwrote existing image", err)
+	}
+	if got, err := mem.Get("kb-1", first); err != nil || string(got) != "first" {
+		t.Fatal(err)
+	}
+}
+
+func TestDataflowBuiltInMetadataPrecedence(t *testing.T) {
+	tc := makeTaskCtx()
+	tc.Doc.ParserConfig = entity.JSONMap{"enable_metadata": true, "built_in_metadata": []any{map[string]any{"key": "file_name"}, map[string]any{"name": "update_time"}, map[string]any{"key": "unknown"}}}
+	m := &stubDocService{metaData: map[string]any{"file_name": "stale", "author": "saved"}}
+	svc := mustNewDataflowService(t, tc, "flow", 0, 0).WithDocService(m)
+	if err := svc.updateDocumentMetadata(tc.Doc.ID, map[string]any{"file_name": "inferred", "author": "generated"}); err != nil {
+		t.Fatal(err)
+	}
+	if m.metaData["file_name"] != *tc.Doc.Name || m.metaData["update_time"] == nil || m.metaData["unknown"] != nil || m.metaData["author"] != "saved" {
+		t.Fatal(m.metaData)
+	}
+	tc.Doc.ParserConfig["enable_metadata"] = false
+	if len(applyBuiltInMetadata(&tc.Doc)) != 0 {
+		t.Fatal("disabled metadata")
+	}
+}
+
+func TestDataflowTerminalIgnoresDisconnectedNode(t *testing.T) {
+	ids, err := terminalComponentIDsFromDSL([]byte(`{"components":{"file":{"obj":{"component_name":"File"},"downstream":["parse"]},"parse":{},"detached":{}}}`))
+	if err != nil || len(ids) != 1 || ids[0] != "parse" {
+		t.Fatal(ids, err)
+	}
+}

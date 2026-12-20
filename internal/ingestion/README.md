@@ -10,18 +10,33 @@ Go configuration along with the SQL connection and storage settings. Build with
 `go build -o bin/multirag_server cmd/multirag_server.go` and run
 `bin/multirag_server --ingestor -f /path/to/service_conf.yaml`.
 
-The ingestor consumes durable JetStream messages on `tasks.MULTIRAG`. Set
-`schema.pipeline` or `schema.dsl` to the canvas DSL. The runner resolves the
-task document against the authorized dataset, then runs ingestion nodes from
-the component registry. The authenticated `GET /api/v1/components?category=ingestion`
-endpoint lists registered names and ports. Agent debugging cannot substitute
-for a task with a document scope.
+When the Go API and worker both use NATS, `POST /api/v1/documents/ingest`
+queues one task per document on the durable JetStream subject `tasks.MULTIRAG`.
+The worker reads the document's authorized canvas or the bundled parser
+template. It can also run a DSL stored in `schema.pipeline` or `schema.dsl`.
+`GET /api/v1/components?category=ingestion` lists registered names and ports.
+Configure PostgreSQL, JetStream, object storage, Elasticsearch and the same
+tenant embedding model for both processes. The API also requires Redis for
+existing task coordination. The tested storage combination is MinIO with
+Elasticsearch. An unavailable NATS connection fails startup.
+The tokenizer reads `RAG_DICT_PATH` or the local `resource` directory. Native PDF processing requires the `pdf_native` build
+tag and the PDF libraries used by `scripts/test_go_pdf.py`.
 
-Completion records the canvas execution status. Failure logs and terminal
-status commit together before acknowledgement. A failed transaction allows
-redelivery. The Go consumer does not publish the returned chunks to a search
-index. The production Python worker uses Redis and persists indexed chunks
-before marking ingestion complete.
+The worker indexes document chunks and selected metadata, then commits the
+task outcome, operation log and document and dataset counts before acknowledging
+the message. A failed terminal transaction leaves the delivery available for
+retry. Jobs already in a terminal state are acknowledged without indexing
+again. The production Python worker continues to use Redis. Leave the Go API's
+queue setting unset or set it to `redis` for Redis dispatch. For Milvus, keep
+the Python worker and Redis enabled. Go rejects Milvus ingestion at dispatch
+and worker startup because its document write path is unavailable.
+
+Built-in Go templates cover general (including naive), book, laws, manual,
+one, paper and resume. Other parser families need a supported document canvas
+or Python dispatch. Missing templates fail before publication. Unknown canvas
+components, unsupported formats, invalid terminal payloads and partial vector
+writes fail the task. GraphRAG, RAPTOR, memory and evaluation tasks stay with
+the Python executor. The separate chunk parsing endpoint still uses Redis.
 
 ## Local parsing and chunking
 
