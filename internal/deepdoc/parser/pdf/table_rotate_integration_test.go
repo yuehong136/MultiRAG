@@ -50,20 +50,20 @@ func TestTableRotation_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := NewEngine(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer eng.Close()
-
-	pageCount, _ := eng.PageCount()
-	t.Logf("PDF: %d pages", pageCount)
-
 	cfg := pdf.DefaultParserConfig()
 	autoRotate := true
 	cfg.AutoRotateTables = &autoRotate
-	_ = NewParser(cfg).withAnalyzer(dd) // verify construction does not panic
-
+	result, err := NewParser(cfg).Parse(t.Context(), data, dd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Close()
+	eng := result.Engine
+	pageCount, err := eng.PageCount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("PDF: %d pages", pageCount)
 	for pg := 0; pg < pageCount; pg++ {
 		pageImg, err := RenderPageToImage(eng, pg)
 		if err != nil {

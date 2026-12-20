@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"multirag/internal/common"
 	inf "multirag/internal/deepdoc/parser/pdf/inference"
 	pdf "multirag/internal/deepdoc/parser/pdf/type"
 )
@@ -19,7 +20,7 @@ import (
 // mustConnectInferenceClient requires a reachable OSS service.
 func mustConnectInferenceClient(t *testing.T) *inf.Client {
 	t.Helper()
-	url := os.Getenv("OSSDEEPDOC_URL")
+	url := common.GetEnv(common.EnvOSSDeepDocURL)
 	if url == "" {
 		url = "http://localhost:9390"
 	}
@@ -33,15 +34,20 @@ func mustConnectInferenceClient(t *testing.T) *inf.Client {
 	return client
 }
 
-// mustOpenEngine opens a PDF from testdata/pdfs/ and returns a pdf.PDFEngine.
-func mustOpenEngine(t *testing.T, name string) pdf.PDFEngine {
+func mustReadPDF(t *testing.T, name string) []byte {
 	t.Helper()
 	pdfPath := filepath.Join("testdata", "pdfs", name)
 	data, err := os.ReadFile(pdfPath)
 	if err != nil {
 		t.Fatalf("read fixture %s: %v", name, err)
 	}
-	eng, err := NewEngine(data)
+	return data
+}
+
+// mustOpenEngine opens a PDF from testdata/pdfs/ and returns a pdf.PDFEngine.
+func mustOpenEngine(t *testing.T, name string) pdf.PDFEngine {
+	t.Helper()
+	eng, err := NewEngine(mustReadPDF(t, name))
 	if err != nil {
 		t.Fatalf("open engine %s: %v", name, err)
 	}
