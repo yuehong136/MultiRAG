@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"multirag/internal/common"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -469,8 +470,8 @@ func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *str
 // Returns:
 //   - *CreateMemoryResponse: The updated memory details
 //   - error: Error if validation fails or update fails
-func (s *MemoryService) UpdateMemory(tenantID string, memoryID string, req *UpdateMemoryRequest) (*CreateMemoryResponse, error) {
-	currentMemory, err := s.memoryDAO.GetByID(memoryID)
+func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memoryID string, req *UpdateMemoryRequest) (*CreateMemoryResponse, error) {
+	currentMemory, err := s.memoryDAO.GetByIDWithContext(ctx, memoryID)
 	if err != nil {
 		return nil, fmt.Errorf("memory '%s' not found", memoryID)
 	}
@@ -614,35 +615,54 @@ func (s *MemoryService) UpdateMemory(tenantID string, memoryID string, req *Upda
 		return formatRetDataFromMemory(currentMemory), nil
 	}
 
-	memorySize := currentMemory.MemorySize
 	notAllowedUpdate := []string{}
 	for _, f := range []string{"tenant_embd_id", "embd_id", "memory_type"} {
-		if _, ok := updateDict[f]; ok && memorySize > 0 {
+		if _, ok := updateDict[f]; ok {
 			notAllowedUpdate = append(notAllowedUpdate, f)
 		}
 	}
-	if len(notAllowedUpdate) > 0 {
-		return nil, fmt.Errorf("can't update %v when memory isn't empty", notAllowedUpdate)
-	}
+	// Appends hold a shared memory lock through their external writes. Do not
+	// let a message arrive between the emptiness check and the SQL mutation.
+	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var locked entity.Memory
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND tenant_id=?", memoryID, tenantID).Take(&locked).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrMemoryAccessDenied
+			}
+			return err
+		}
+		if !reflect.DeepEqual(&locked, currentMemory) {
+			return errors.New("memory changed during update, retry")
+		}
+		if len(notAllowedUpdate) > 0 {
+			messages, err := s.listMemoryMessages(ctx, currentMemory, nil, "", 1, 1, true)
+			if err != nil {
+				return fmt.Errorf("failed to check memory messages: %w", err)
+			}
+			if total, ok := messages["total_count"].(int64); !ok || total != 0 {
+				return fmt.Errorf("can't update %v when memory isn't empty", notAllowedUpdate)
+			}
+		}
 
-	if _, ok := updateDict["memory_type"]; ok {
-		if _, ok := updateDict["system_prompt"]; !ok {
-			memoryTypes := dao.GetMemoryTypeHuman(currentMemory.MemoryType)
-			if len(memoryTypes) > 0 && currentMemory.SystemPrompt != nil {
-				defaultPrompt := PromptAssembler{}.AssembleSystemPrompt(memoryTypes)
-				if *currentMemory.SystemPrompt == defaultPrompt {
-					if types, ok := updateDict["memory_type"].([]string); ok {
-						updateDict["system_prompt"] = PromptAssembler{}.AssembleSystemPrompt(types)
+		if _, ok := updateDict["memory_type"]; ok {
+			if _, ok := updateDict["system_prompt"]; !ok {
+				memoryTypes := dao.GetMemoryTypeHuman(currentMemory.MemoryType)
+				if len(memoryTypes) > 0 && currentMemory.SystemPrompt != nil {
+					defaultPrompt := PromptAssembler{}.AssembleSystemPrompt(memoryTypes)
+					if *currentMemory.SystemPrompt == defaultPrompt {
+						if types, ok := updateDict["memory_type"].([]string); ok {
+							updateDict["system_prompt"] = PromptAssembler{}.AssembleSystemPrompt(types)
+						}
 					}
 				}
 			}
 		}
-	}
 
-	if err := s.memoryDAO.UpdateByID(memoryID, updateDict); err != nil {
-		return nil, errors.New("failed to update memory")
+		return s.memoryDAO.UpdateByID(tx, memoryID, updateDict)
+	})
+	if err != nil {
+		return nil, err
 	}
-
 	updatedMemory, err := s.memoryDAO.GetByID(memoryID)
 	if err != nil {
 		return nil, errors.New("failed to get updated memory")

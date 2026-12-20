@@ -202,8 +202,8 @@ func (dao *MemoryDAO) GetByIDs(ids []string) ([]*entity.Memory, error) {
 // Example:
 //
 //	updates := map[string]interface{}{"name": "NewName", "memory_type": []string{"semantic"}}
-//	err := dao.UpdateByID("memory123", updates)
-func (dao *MemoryDAO) UpdateByID(id string, updates map[string]interface{}) error {
+//	err := dao.UpdateByID(tx, "memory123", updates)
+func (dao *MemoryDAO) UpdateByID(tx *gorm.DB, id string, updates map[string]interface{}) error {
 	if updates == nil || len(updates) == 0 {
 		return nil
 	}
@@ -223,7 +223,7 @@ func (dao *MemoryDAO) UpdateByID(id string, updates map[string]interface{}) erro
 		}
 	}
 
-	return DB.Model(&entity.Memory{}).Where("id = ?", id).Updates(updates).Error
+	return tx.Model(&entity.Memory{}).Where("id = ?", id).Updates(updates).Error
 }
 
 // GetWithOwnerNameByID retrieves a memory with owner name by ID
