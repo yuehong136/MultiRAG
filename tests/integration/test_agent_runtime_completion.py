@@ -173,7 +173,10 @@ def test_real_user_fill_pause_and_resume(release_api: dict[str, Any], surface: s
     dsl["components"]["begin"]["downstream"] = ["UserFillUp:form"]
     dsl["components"]["Message:answer"]["upstream"] = ["UserFillUp:form"]
     dsl["components"]["UserFillUp:form"] = {
-        "obj": {"component_name": "UserFillUp", "params": {"inputs": {"name": {"type": "line", "name": "Name", "value": None}}, "tips": "Enter a name"}},
+        "obj": {
+            "component_name": "UserFillUp",
+            "params": {"inputs": {"name": {"type": "line", "name": "Name", "value": None}, "payload": {"type": "object", "name": "Payload", "value": None}}, "tips": "Enter a name"},
+        },
         "upstream": ["begin"],
         "downstream": ["Message:answer"],
     }
@@ -202,10 +205,21 @@ def test_real_user_fill_pause_and_resume(release_api: dict[str, Any], surface: s
     if isinstance(stored, str):
         stored = json.loads(stored)
     assert stored["path"][0] == "UserFillUp:form"
+    payload = {"refs": [{"title": "向量", "relevant": True}], "count": 1}
     resumed = env["client"].post(
-        f"{env['base']}/api/v1/agents/chat/completions", json={**request, "query": "form submitted", "stream": False, "inputs": {"name": {"type": "line", "value": "Alice"}}}, timeout=30
+        f"{env['base']}/api/v1/agents/chat/completions",
+        json={**request, "query": "form submitted", "stream": False, "inputs": {"name": {"type": "line", "value": "Alice"}, "payload": {"type": "object", "value": json.dumps(payload)}}},
+        timeout=30,
     )
     assert resumed.json()["retcode"] == 0 and resumed.json()["data"]["data"]["content"] == "Form complete", resumed.text
+    if surface == "session":
+        with Session(env["engine"]) as db:
+            saved = db.get(API4Conversation, request["session_id"]).dsl
+    else:
+        saved = CanvasReplicaService.load_for_run(agent_id, env["owners"][0], env["owners"][0])["dsl"]
+    if isinstance(saved, str):
+        saved = json.loads(saved)
+    assert saved["components"]["UserFillUp:form"]["obj"]["params"]["outputs"]["payload"]["value"] == payload
 
 
 @pytest.mark.parametrize("failure", ["read", "corruption"])
