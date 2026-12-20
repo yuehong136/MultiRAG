@@ -1409,9 +1409,19 @@ async def debug(
         from agent.canvas import Canvas
         from agent.component.llm import LLM
 
+        caller_id = user.id
+        for key in ("sys.tenant_id", "sys.user_id"):
+            if key in req["params"]:
+                req["params"][key] = {"value": caller_id}
+
         def _build_canvas() -> Canvas:
-            canvas = Canvas(dsl_str, user.id, canvas_id=stored_canvas_id)
+            canvas = Canvas(dsl_str, caller_id, canvas_id=stored_canvas_id)
             canvas.reset()
+            # Message and other non-LLM components resolve references from
+            # this temporary canvas. Keep identity bound to the caller.
+            canvas.globals.update({"sys.user_id": caller_id, "sys.tenant_id": caller_id})
+            if "sys.query" in req["params"]:
+                canvas.globals["sys.query"] = req["params"]["sys.query"]["value"]
             return canvas
 
         # 组件 __init__ 各自开连接查模型配置（reset 还打 Redis）——整体入线程池

@@ -692,3 +692,19 @@ def test_http_variable_defaults_new_and_existing_sessions(release_api: dict[str,
         unrelated = db.get(API4Conversation, untouched_id)
         assert unrelated is not None and unrelated.to_dict() == unrelated_before
     assert read_state(env, agent_id) == before and REDIS_CONN.get(replica_key) == replica_before
+
+
+def test_debug_component_prompt_uses_caller_identity(release_api: dict[str, Any]) -> None:
+    env = release_api
+    dsl = message_dsl("{sys.query}/{sys.user_id}/{sys.tenant_id}")
+    created = env["client"].post(f"{env['base']}/api/v1/agents", json={"title": "Debug prompt", "dsl": dsl}, timeout=30).json()
+    assert created["retcode"] == 0
+    agent_id = created["data"]["id"]
+    before = read_state(env, agent_id)
+    debug_url = f"{env['base']}/api/v1/agents/{agent_id}/components/Message:answer/debug"
+    params = {"sys.query": {"value": "question"}, "sys.tenant_id": {"value": "foreign"}, "sys.user_id": {"value": "spoof"}}
+    result = env["client"].post(debug_url, json={"params": params}, timeout=30).json()
+    assert result["retcode"] == 0
+    owner = env["owners"][0]
+    assert result["data"]["content"] == f"question/{owner}/{owner}"
+    assert read_state(env, agent_id) == before

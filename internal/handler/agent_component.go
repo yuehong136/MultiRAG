@@ -104,6 +104,11 @@ func componentDebugState(componentID, userID string, inputs map[string]any) *can
 	state := canvas.NewCanvasState("debug-"+componentID, "debug-task")
 	for key, value := range inputs {
 		if field, ok := strings.CutPrefix(key, "sys."); ok {
+			if field == "tenant_id" || field == "user_id" {
+				// Also protect components reading inputs directly.
+				inputs[key] = userID
+				continue
+			}
 			state.SetSys(field, value)
 		} else if field, ok := strings.CutPrefix(key, "env."); ok {
 			state.SetEnv(field, value)
