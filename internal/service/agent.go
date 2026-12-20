@@ -239,9 +239,7 @@ func (s *AgentService) ListAgents(
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid canvas_type")
 	}
 	switch canvasCategory {
-	case "":
-		canvasCategory = "agent_canvas"
-	case "agent_canvas", "dataflow_canvas":
+	case "", "agent_canvas", "dataflow_canvas":
 	default:
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid canvas_category")
 	}

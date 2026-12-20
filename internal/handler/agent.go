@@ -135,7 +135,7 @@ func (h *AgentHandler) UpdateAgentTags(c *gin.Context) {
 // @Param orderby query string false "Order-by field (default: create_time)"
 // @Param desc query bool false "Descending order (default: true)"
 // @Param owner_ids query string false "Comma-separated owner IDs to filter (default: all authorised tenants)"
-// @Param canvas_category query string false "Canvas category (default: agent_canvas)"
+// @Param canvas_category query string false "Canvas category (omit to include agents and ingestion pipelines)"
 // @Param canvas_type query string false "Exact canvas type label"
 // @Success 200 {object} service.ListAgentsResponse
 // @Router /api/v1/agents [get]
