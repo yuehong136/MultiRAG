@@ -9,8 +9,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 
+from common.exceptions import ModelException
+from core.llm.embedding import OpenAIEmbed
 from memory.compaction.domain import package_for
 from tests.support import memory_compaction_evaluation as evaluation
 
@@ -70,6 +73,28 @@ def test_source_and_compaction_requests_do_not_contain_question_or_oracle() -> N
     assert set(body) == {"operation_id", "source_ids", "prefix_count", "input_budget_tokens", "output_budget_tokens", "budget_tokens"}
     assert body["output_budget_tokens"] == 512 and evaluation.MAX_SDK_PER_CASE * evaluation.MAX_CASES == 10
     assert 2 * (evaluation.SUMMARY_LIMIT + 2 * evaluation.ANSWER_LIMIT) == 3072
+
+
+def test_source_guard_observes_the_real_openai_embedding_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def complete(request: httpx2.Request) -> httpx2.Response:
+        seen.append(json.loads(request.content))
+        return httpx2.Response(
+            200, json={"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.2, 0.6]}], "model": "text-embedding-3-small", "usage": {"prompt_tokens": 2, "total_tokens": 2}}
+        )
+
+    transport = httpx2.MockTransport(complete)
+    monkeypatch.setattr(httpx2.Client, "_transport_for_url", lambda self, url: transport)
+    adapter = OpenAIEmbed("synthetic", "text-embedding-3-small")
+    with adapter.client, evaluation.embedding_wire_guard("owned") as requests:
+        _, tokens = adapter.encode(["owned"])
+        assert len(seen) == len(requests) == 1 and tokens == 2
+        assert requests[0]["body"] == seen[0]
+        with pytest.raises(ModelException, match="Embedding provider request failed"):
+            adapter.encode(["different"])
+        assert len(seen) == 1
+    assert adapter.client.is_closed()
 
 
 def test_source_preparation_rejects_existing_adapter_truncation_before_any_call() -> None:

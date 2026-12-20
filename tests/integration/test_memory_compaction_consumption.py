@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -45,24 +45,22 @@ def test_fresh_preview_and_explicit_official_sdk_consumption_are_read_only(compa
     ref, value, options = _artifact(env)
     before = _snapshot(env)
     model_counts = (len(env["summary_calls"]), len(env["embedding_calls"]))
-    original = httpx.Client.send
     observed: list[dict[str, Any]] = []
 
-    def transport(client: httpx.Client, outgoing: httpx.Request, **kwargs: Any) -> httpx.Response:
+    def transport(client: httpx2.Client, outgoing: httpx2.Request, **kwargs: Any) -> httpx2.Response:
         if outgoing.url.host == "owned-api.invalid":
             assert outgoing.method == "GET" and outgoing.url.path.endswith("/context-compaction-operations/" + ref["operation_id"])
             actual = api_request(env, "GET", f"/memories/{ref['memory_id']}/context-compaction-operations/{ref['operation_id']}")
             observed.append({"kind": "GET", "status": actual.status_code})
-            return httpx.Response(actual.status_code, request=outgoing, json=actual.json())
-        if outgoing.url.host != "api.openai.com":
-            return original(client, outgoing, **kwargs)
+            return httpx2.Response(actual.status_code, request=outgoing, json=actual.json())
+        assert outgoing.url.host == "api.openai.com"
         assert outgoing.method == "POST" and outgoing.url.path == "/v1/chat/completions"
         body = json.loads(outgoing.content)
         expected = build_compaction_request(ref, value, **options, count_tokens=lambda text: len(text), tokenizer_label="diagnostic_only")["request"]
         assert body == expected
         assert json.loads(body["messages"][1]["content"])["retained"] == value["artifact"]["package"]["retained"]
         observed.append({"kind": "SDK", "request": body})
-        return httpx.Response(
+        return httpx2.Response(
             200,
             request=outgoing,
             json={
@@ -75,7 +73,7 @@ def test_fresh_preview_and_explicit_official_sdk_consumption_are_read_only(compa
             },
         )
 
-    monkeypatch.setattr(httpx.Client, "send", transport)
+    monkeypatch.setattr(httpx2.Client, "send", transport)
     common = {"api_base": "https://owned-api.invalid/api/v1", "api_token": "owned-test-api", "model_key": "owned-test-model", **options}
     for send in (False, True, True):
         output = consume(ref, **common, send=send)
@@ -110,19 +108,16 @@ def test_current_refusal_never_reaches_sdk_or_regenerates(compaction_api: dict[s
         ref["operation_id"] = "no-such-original-operation"
     before = _snapshot(env)
     counts = (len(env["summary_calls"]), len(env["embedding_calls"]))
-    original = httpx.Client.send
     reads = []
 
-    def transport(client: httpx.Client, outgoing: httpx.Request, **kwargs: Any) -> httpx.Response:
+    def transport(client: httpx2.Client, outgoing: httpx2.Request, **kwargs: Any) -> httpx2.Response:
         if outgoing.url.host == "owned-api.invalid":
             actual = api_request(env, "GET", f"/memories/{ref['memory_id']}/context-compaction-operations/{ref['operation_id']}", actor=2 if boundary == "denied" else 1)
             reads.append(actual.status_code)
-            return httpx.Response(actual.status_code, request=outgoing, json=actual.json())
-        if outgoing.url.host == "api.openai.com":
-            pytest.fail("Refused consumption must never reach SDK")
-        return original(client, outgoing, **kwargs)
+            return httpx2.Response(actual.status_code, request=outgoing, json=actual.json())
+        pytest.fail("Refused consumption must never reach SDK")
 
-    monkeypatch.setattr(httpx.Client, "send", transport)
+    monkeypatch.setattr(httpx2.Client, "send", transport)
     original_reference = deepcopy(ref)
     with pytest.raises(Exception):
         consume(ref, api_base="https://owned-api.invalid/api/v1", api_token="owned-test", model_key="owned-test", send=True, **options)

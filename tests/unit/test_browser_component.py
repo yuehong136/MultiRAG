@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from agent.browser_runtime import BrowserModel, BrowserRun, Finish, Interact, Navigate, Upload, snapshot
 from agent.component import browser as module
 from agent.component.browser import Browser, BrowserParam
 
@@ -59,12 +60,34 @@ def test_filename(candidate: str, expected: str) -> None:
     assert Browser._safe_url_filename(candidate) == expected
 
 
-def test_history_only_explicit_final() -> None:
-    assert Browser._extract_history_text(SimpleNamespace(final_result=lambda: "")) == ""
-    assert Browser._extract_history_text(SimpleNamespace(extracted_content="secret")) == ""
-    for result in (False, None):
-        with pytest.raises(RuntimeError):
-            Browser._extract_history_text(SimpleNamespace(is_successful=lambda: result, final_result=lambda: "failed"))
+def test_observation_cannot_disclose_control_values_or_private_urls() -> None:
+    items, refs, more = snapshot([{"ref": "e1", "role": "textbox", "text": "secret", "children": ["secret"]}, {"role": "link", "url": "https://example.org/?secret", "ref": "e2", "name": "Visit"}], 0)
+    assert "secret" not in json.dumps(items)
+    assert refs == {"e1", "e2"} and not more
+
+
+async def test_reject_arbitrary_files_and_foreign_refs(tmp_path: Path) -> None:
+    run = BrowserRun(SimpleNamespace(), [], tmp_path, Browser._safe_url_filename)
+    page = SimpleNamespace(get_by_ref=lambda _ref: SimpleNamespace(), goto=AsyncMock())
+    with pytest.raises(ValueError, match="element"):
+        await run.act(page, Interact(ref="e2", action="click"), {"e1"}, False)
+    with pytest.raises(ValueError, match="upload"):
+        await run.act(page, Upload(ref="e1", file_index=0), {"e1"}, False)
+    for uri in ["file:///etc/passwd", "data:text/plain,test", "javascript:void(0)", "https://user@host.invalid/"]:
+        with pytest.raises(ValueError, match="navigation"):
+            await run.act(page, Navigate(url=uri), set(), False)
+    page.goto.assert_not_called()
+
+
+async def test_only_explicit_success_is_returned(tmp_path: Path) -> None:
+    page = SimpleNamespace(is_closed=lambda: False, aria_snapshot_json=AsyncMock(return_value=[]), url="about:blank", on=lambda *args: None)
+    ctx = SimpleNamespace(pages=[page], on=lambda *args: None)
+    run = BrowserRun(ctx, [], tmp_path, Browser._safe_url_filename)
+    model = SimpleNamespace(client=lambda: AsyncMock(), choose=AsyncMock(return_value=Finish(success=False, text="secret")))
+    with pytest.raises(RuntimeError, match="unsuccessful"):
+        await run.run(model, "test", 1)
+    model.choose.return_value = Finish(success=True, text="final")
+    assert await run.run(model, "test", 1) == "final"
 
 
 async def test_profile_isolates_actor_and_serializes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -150,51 +173,37 @@ async def test_foreign_file_denied_before_storage(tmp_path: Path, monkeypatch: p
     assert not list(tmp_path.iterdir())
 
 
-async def test_agent_constructor_failure_closes_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import browser_use
-
-    _ = browser_use.Agent  # Resolve lazy annotations before replacing Browser.
-
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_failure_and_cancellation_close_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel: bool) -> None:
     obj = node()
     monkeypatch.setattr(obj, "_build_browser_llm", AsyncMock(return_value=SimpleNamespace()))
-    kill = AsyncMock()
-    monkeypatch.setattr(browser_use, "Browser", lambda **kw: SimpleNamespace(kill=kill))
+    closed, started, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-    def fail(**kwargs: Any) -> None:
-        raise ValueError("constructor")
+    @asynccontextmanager
+    async def session(*args: Any) -> Any:
+        try:
+            yield SimpleNamespace()
+        finally:
+            closed.set()
 
-    monkeypatch.setattr(browser_use, "Agent", fail)
-    with pytest.raises(ValueError, match="constructor"):
-        await obj._run_browser_use_async("task", str(tmp_path), [], tmp_path)
-    kill.assert_awaited_once()
-
-
-async def test_run_cancel_closes_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import browser_use
-
-    _ = browser_use.Agent  # Resolve lazy annotations before replacing Browser.
-
-    obj = node()
-    monkeypatch.setattr(obj, "_build_browser_llm", AsyncMock(return_value=SimpleNamespace()))
-    started, stopped = asyncio.Event(), asyncio.Event()
-    kill = AsyncMock()
-
-    async def run(**kwargs: Any) -> None:
+    async def run(*args: Any) -> str:
         started.set()
         try:
-            await asyncio.Event().wait()
+            if cancel:
+                await asyncio.Event().wait()
+            raise ValueError("controlled")
         finally:
             stopped.set()
 
-    monkeypatch.setattr(browser_use, "Browser", lambda **kw: SimpleNamespace(kill=kill))
-    monkeypatch.setattr(browser_use, "Agent", lambda **kw: SimpleNamespace(run=run))
-    task = asyncio.create_task(obj._run_browser_use_async("task", str(tmp_path), [], tmp_path))
-    await started.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
+    monkeypatch.setattr(module, "browser_context", session)
+    monkeypatch.setattr(BrowserRun, "run", run)
+    task = asyncio.create_task(obj._run_browser("task", str(tmp_path), [], tmp_path))
+    await asyncio.wait_for(started.wait(), 2)
+    if cancel:
+        task.cancel()
+    with pytest.raises(asyncio.CancelledError if cancel else ValueError):
         await task
-    assert stopped.is_set()
-    kill.assert_awaited_once()
+    assert closed.is_set() and stopped.is_set()
 
 
 async def test_resolved_debug_inputs_and_output_reset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,9 +212,9 @@ async def test_resolved_debug_inputs_and_output_reset(monkeypatch: pytest.Monkey
     obj._param.prompts = "Task: {sys.query}"
     obj._canvas.get_variable_value = lambda value: "saved value"
     prepare = AsyncMock(return_value=[])
-    run = AsyncMock(return_value=SimpleNamespace(final_result=lambda: "reply", is_successful=lambda: True))
+    run = AsyncMock(return_value="reply")
     monkeypatch.setattr(obj, "_prepare_upload_files", prepare)
-    monkeypatch.setattr(obj, "_run_browser_use_async", run)
+    monkeypatch.setattr(obj, "_run_browser", run)
     monkeypatch.setattr(obj, "_save_downloads", AsyncMock(return_value=[]))
     obj.set_output("_ERROR", "stale error")
     obj.set_output("downloaded_files", [{"file_id": "stale"}])
@@ -220,8 +229,6 @@ async def test_resolved_debug_inputs_and_output_reset(monkeypatch: pytest.Monkey
 
 @pytest.mark.parametrize("capabilities,expected", [(["embedding", "chat"], "chat"), (["ocr", "image2text"], "image2text")])
 async def test_browser_selects_supported_capability_independent_of_order(monkeypatch: pytest.MonkeyPatch, capabilities: list[str], expected: str) -> None:
-    import browser_use.llm
-
     requested: list[str] = []
 
     async def run_sync(callback: Any) -> Any:
@@ -239,9 +246,9 @@ async def test_browser_selects_supported_capability_independent_of_order(monkeyp
     monkeypatch.setattr(module, "async_db_connection", db)
     monkeypatch.setattr(module, "resolve_model_type", lambda *_args: capabilities)
     monkeypatch.setattr(module, "get_model_config_by_type_and_name", config)
-    monkeypatch.setattr(browser_use.llm, "ChatOpenAI", lambda **values: values)
     result = await node()._build_browser_llm()
-    assert requested == [expected] and result["model"] == "raw-model"
+    assert requested == [expected] and result.model == "raw-model"
+    assert result.protocol == "responses"
 
 
 @pytest.mark.parametrize("value", [None, 0, False, "你好，世界", {"键": [0, False, None]}])
@@ -253,9 +260,9 @@ async def test_browser_run_log_preserves_resolved_value_types(monkeypatch: pytes
     obj._param.persist_session = False
     obj._param.prompts = "Task: {sys.query}"
     obj._canvas.get_variable_value = lambda _reference: "stored" if override else value
-    run = AsyncMock(return_value=SimpleNamespace(final_result=lambda: "reply", is_successful=lambda: True))
+    run = AsyncMock(return_value="reply")
     monkeypatch.setattr(obj, "_prepare_upload_files", AsyncMock(return_value=[]))
-    monkeypatch.setattr(obj, "_run_browser_use_async", run)
+    monkeypatch.setattr(obj, "_run_browser", run)
     monkeypatch.setattr(obj, "_save_downloads", AsyncMock(return_value=[]))
 
     result = await obj.invoke_async(**({"sys.query": value} if override else {}))
@@ -284,9 +291,7 @@ async def test_browser_run_log_preserves_resolved_value_types(monkeypatch: pytes
     ],
     ids=["factory-default", "api-base", "base-url", "api-base-priority", "empty-api-base", "null-endpoints"],
 )
-async def test_browser_llm_uses_schema_in_prompt_with_real_sdk(monkeypatch: pytest.MonkeyPatch, endpoints: dict[str, str | None], expected_base_url: str) -> None:
-    from browser_use.llm import ChatOpenAI
-
+async def test_browser_llm_uses_registered_endpoint_with_real_sdk(monkeypatch: pytest.MonkeyPatch, endpoints: dict[str, str | None], expected_base_url: str) -> None:
     async def run_sync(callback: Any) -> Any:
         return callback(SimpleNamespace())
 
@@ -304,9 +309,11 @@ async def test_browser_llm_uses_schema_in_prompt_with_real_sdk(monkeypatch: pyte
 
     llm = await node()._build_browser_llm()
 
-    assert isinstance(llm, ChatOpenAI)
+    assert isinstance(llm, BrowserModel)
     assert llm.model == "deepseek-reasoner"
+    assert llm.protocol == "chat_completions"
     assert llm.base_url == expected_base_url
-    assert llm.add_schema_to_system_prompt is True
-    assert llm.dont_force_structured_output is True
+    async with llm.client() as client:
+        assert str(client.base_url).rstrip("/") == expected_base_url
+    assert client.is_closed()
     assert llm.temperature == 0 and llm.max_retries == 0

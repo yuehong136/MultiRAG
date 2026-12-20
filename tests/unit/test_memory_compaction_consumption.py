@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from examples.python.memory_compaction_consumer import consume
@@ -119,18 +119,18 @@ def test_example_actual_http_sdk_boundary_never_retries_or_sends_in_preview(monk
     if fault == "stale":
         result["artifact"].update(state="stale", valid_for_current=False, package=None)
 
-    def send(client: httpx.Client, outgoing: httpx.Request, **kwargs: Any) -> httpx.Response:
+    def send(client: httpx2.Client, outgoing: httpx2.Request, **kwargs: Any) -> httpx2.Response:
         requests.append((outgoing.method, outgoing.url.host))
         if outgoing.url.host == "owned-api.invalid":
             assert outgoing.method == "GET" and outgoing.headers["Authorization"] == "Bearer owned-api-test"
-            return httpx.Response(200, request=outgoing, json={"retcode": 0, "data": result})
+            return httpx2.Response(200, request=outgoing, json={"retcode": 0, "data": result})
         assert outgoing.url.host == "api.openai.com" and fault in {"500", "timeout"}
         assert set(json.loads(outgoing.content)) == {"model", "messages", "max_completion_tokens"}
         if fault == "timeout":
-            raise httpx.ReadTimeout("controlled", request=outgoing)
-        return httpx.Response(500, request=outgoing, json={"error": {"message": "controlled failure"}})
+            raise httpx2.ReadTimeout("controlled", request=outgoing)
+        return httpx2.Response(500, request=outgoing, json={"error": {"message": "controlled failure"}})
 
-    monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setattr(httpx2.Client, "send", send)
     options = {key: value for key, value in consumer_options().items() if key != "tokenizer_label"}
     arguments = {"api_base": "https://owned-api.invalid/api/v1", "api_token": "owned-api-test", "model_key": "owned-model-test", "send": fault != "preview", **options}
     if fault == "preview":

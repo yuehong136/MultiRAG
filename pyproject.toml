@@ -27,7 +27,6 @@ dependencies = [
     "boto3>=1.28.0",
     "boxsdk>=10.1.0",
     "bs4>=0.0.2",
-    "browser-use>=0.11.13,<0.12",
     "captcha>=0.7.1",
     "chardet>=5.2.0,<6.0.0",
     "cn2an==0.5.24",
@@ -119,6 +118,7 @@ dependencies = [
     # 服务端只装 headless（双装时 cv2 归属取决于安装顺序，曾是隐患）；
     # deepdoc/vision 已核实无任何 GUI 调用（imshow/waitKey/VideoCapture 零命中）
     "opencv-python-headless==4.10.0.84",
+    "openai==3.74.1",
     "openpyxl>=3.1.0,<4.0.0",
     "opensearch-py==2.7.1",
     "ormsgpack>=1.6.0",
@@ -126,6 +126,9 @@ dependencies = [
     "paramiko>=5.0.0,<6",
     "pdfplumber==0.10.4",
     "pillow>=13.0.0,<14.0.0",
+    # Browser nodes use Playwright AI snapshots and native element references.
+    "playwright==1.66.1",
+    "portalocker>=2.10.1,<4",
     "pluginlib>=0.10.0",
     # task_executor /metrics 端点（指标定义与启动见 core/svr/executor_metrics.py）
     "prometheus-client>=0.21.0",
@@ -196,7 +199,6 @@ dependencies = [
 #    "jinja2>=3.1.0",
 #    "nltk==3.9.1",
 #    "numpy>=1.26.0,<2.0.0",
-#    "openai>=1.45.0",
 #    "openpyxl>=3.1.0,<4.0.0",
 #    "pandas>=2.2.0,<3.0.0",
 #    "pillow>=12.2.0,<13.0.0",
@@ -300,6 +302,15 @@ requires-dist = [
     "datasets",
     "sentence-transformers",
 ]
+
+# The primary mirror lags Playwright patch releases. Scope PyPI to this wheel.
+[tool.uv.sources]
+playwright = { index = "playwright-pypi" }
+
+[[tool.uv.index]]
+name = "playwright-pypi"
+url = "https://pypi.org/simple"
+explicit = true
 
 [[tool.uv.index]]
 url = "https://mirrors.aliyun.com/pypi/simple"

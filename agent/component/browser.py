@@ -21,11 +21,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin, urlparse
 
-import httpx
 import portalocker
 import requests
 from sqlalchemy import delete, select
 
+from agent.browser_runtime import BrowserModel, BrowserRun, browser_context
 from agent.component.base import ComponentBase
 from agent.component.llm import LLMParam
 from api.db import FileType
@@ -36,7 +36,7 @@ from api.utils.file_utils import filename_type
 from common import settings
 from common.misc_utils import get_uuid
 from common.ssrf_guard import assert_url_is_safe, pin_dns
-from core.llm import FACTORY_DEFAULT_BASE_URL
+from core.llm import FACTORY_DEFAULT_BASE_URL, SupportedLiteLLMProvider
 
 MAX_UPLOAD_URL_REDIRECTS = 5
 
@@ -236,9 +236,7 @@ class Browser(ComponentBase):
             prepared.append({"file_id": source["id"], "name": source["name"], "size": len(blob), "local_path": path})
         return prepared
 
-    async def _build_browser_llm(self) -> Any:
-        from browser_use.llm import ChatOpenAI
-
+    async def _build_browser_llm(self) -> BrowserModel:
         tenant, _owner = self._scope()
         async with async_db_connection() as db:
             # TODO(async-phase4): tenant model resolver is a legacy sync service.
@@ -255,8 +253,13 @@ class Browser(ComponentBase):
         key = cfg.get("api_key")
         if not model or not key or not base_url:
             raise ValueError("Browser requires tenant model credentials and an OpenAI-compatible endpoint")
-        return ChatOpenAI(
-            model=model, api_key=key, base_url=base_url, temperature=self._param.temperature, max_retries=self._param.max_retries, add_schema_to_system_prompt=True, dont_force_structured_output=True
+        return BrowserModel(
+            model=model,
+            api_key=key,
+            base_url=base_url,
+            temperature=self._param.temperature,
+            max_retries=self._param.max_retries,
+            protocol="responses" if cfg.get("llm_factory") == SupportedLiteLLMProvider.OpenAI else "chat_completions",
         )
 
     def _resolve_persistent_profile_dir(self) -> Path:
@@ -295,59 +298,21 @@ class Browser(ComponentBase):
         async with self._profile(persistent=True) as profile:
             await _blocking(shutil.rmtree, profile)
 
-    async def _run_browser_use_async(self, task_text: str, download_dir: str, available_file_paths: list[str], profile_dir: Path) -> Any:
-        from browser_use import Agent
-        from browser_use import Browser as BrowserSession
-
-        llm = await self._build_browser_llm()
-        kwargs: dict[str, Any] = {
-            "headless": self._param.headless,
-            "downloads_path": download_dir,
-            "chromium_sandbox": self._param.chromium_sandbox,
-            "enable_default_extensions": self._param.enable_default_extensions,
-            "user_data_dir": str(profile_dir),
-            "profile_directory": "Default",
-            "keep_alive": False,
-        }
-        executable = os.getenv("BROWSER_USE_EXECUTABLE_PATH")
-        if executable:
-            kwargs["executable_path"] = executable
-        # 0.11.13 clones Chrome profiles unless this SDK-recognized basename
-        # is used. Our owner-hashed path must remain the actual profile.
-        with tempfile.TemporaryDirectory(prefix="multirag_browser_agent_") as workspace:
-            async with httpx.AsyncClient() as client:
-                llm.http_client = client
-                browser = BrowserSession(**kwargs)
-                try:
-                    agent = Agent(task=task_text, llm=llm, browser=browser, available_file_paths=available_file_paths, calculate_cost=False, file_system_path=workspace)
-                    run = asyncio.create_task(agent.run(max_steps=self._param.max_steps))
-                    try:
-                        while not run.done():
-                            if self.is_canceled():
-                                raise asyncio.CancelledError
-                            await asyncio.wait({run}, timeout=0.1)
-                        return await run
-                    finally:
-                        if not run.done():
-                            run.cancel()
-                            await asyncio.gather(run, return_exceptions=True)
-                finally:
-                    # 0.11 kill() stops local Chromium; stop() can retain it.
-                    close = asyncio.create_task(browser.kill())
-                    try:
-                        await asyncio.shield(close)
-                    except asyncio.CancelledError:
-                        await close
-                        raise
-
-    @staticmethod
-    def _extract_history_text(history: Any) -> str:
-        success = getattr(history, "is_successful", None)
-        if callable(success) and success() is not True:
-            raise RuntimeError("Browser agent did not complete its task")
-        result = getattr(history, "final_result", None)
-        value = result() if callable(result) else result
-        return value if isinstance(value, str) else ""
+    async def _run_browser(self, task_text: str, download_dir: str, available_file_paths: list[str], profile_dir: Path) -> str:
+        model = await self._build_browser_llm()
+        async with browser_context(profile_dir, self._param.headless, self._param.chromium_sandbox, self._param.enable_default_extensions) as context:
+            session = BrowserRun(context, available_file_paths, Path(download_dir), self._safe_url_filename)
+            task = asyncio.create_task(session.run(model, task_text, self._param.max_steps))
+            try:
+                while not task.done():
+                    if self.is_canceled():
+                        raise asyncio.CancelledError
+                    await asyncio.wait({task}, timeout=0.1)
+                return await task
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     @staticmethod
     def _download_payloads(directory: str) -> list[tuple[str, bytes]]:
@@ -445,13 +410,8 @@ class Browser(ComponentBase):
         async with asyncio.timeout(int(os.getenv("COMPONENT_EXEC_TIMEOUT", "1200"))):
             with tempfile.TemporaryDirectory(prefix="multirag_browser_upload_") as uploads, tempfile.TemporaryDirectory(prefix="multirag_browser_download_") as downloads:
                 prepared = await self._prepare_upload_files(uploads, inputs=kwargs)
-                task = prompt
-                if prepared:
-                    task += "\n\nFiles available for upload:\n" + "\n".join(item["local_path"] for item in prepared)
                 async with self._profile() as profile:
-                    history = await self._run_browser_use_async(task, downloads, [item["local_path"] for item in prepared], profile)
-                # Parse before committing artifacts; broken result APIs must fail.
-                content = self._extract_history_text(history)
+                    content = await self._run_browser(prompt, downloads, [item["local_path"] for item in prepared], profile)
                 files = await self._save_downloads(downloads)
                 self.set_output("content", content)
                 self.set_output("downloaded_files", files)

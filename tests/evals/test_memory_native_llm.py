@@ -9,12 +9,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 
 from tests.support import memory_compaction_evaluation as compaction
 from tests.support import memory_native_llm_evaluation as native
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.memory_structured_sources_live import require_direct_openai_models
+from tests.support.memory_workload_runtime import memory_controlled_api as memory_controlled_api
 from tests.support.memory_workload_runtime import memory_live_api as memory_live_api
 
 BASELINE = Path(__file__).parents[1] / "fixtures/memory_native_llm_baseline.json"
@@ -35,29 +37,30 @@ def test_real_native_llm(memory_live_api: dict[str, Any], monkeypatch: pytest.Mo
 
 class SyntheticStream(httpx.AsyncByteStream):
     def __init__(self, value: bytes) -> None:
-        self.value = value
+        # HTTP/1.1 cleanup can resume the stream to drain bytes after [DONE].
+        self.chunks = (value[offset : offset + 13] for offset in range(0, len(value), 13))
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        for offset in range(0, len(self.value), 13):
-            yield self.value[offset : offset + 13]
+        for chunk in self.chunks:
+            yield chunk
 
 
 @pytest.mark.parametrize("case_index", [0, 1], ids=["stream-reference", "nonstream-template"])
-def test_controlled_native_llm(memory_live_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, case_index: int) -> None:
-    env = memory_live_api
+def test_controlled_native_llm(memory_controlled_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, case_index: int) -> None:
+    env = memory_controlled_api
     require_direct_openai_models(env)
     env["native_controlled_protocol_only"] = True
     case = native.load_cases(BASELINE, "known_baseline")[0]
-    original_async, original_sync = httpx.AsyncClient.send, httpx.Client.send
+    original_async, original_sync = httpx.AsyncClient.send, httpx2.Client.send
     wires: list[dict[str, Any]] = []
 
-    def synchronous(client: httpx.Client, outgoing: httpx.Request, *args: Any, **options: Any) -> httpx.Response:
+    def synchronous(client: httpx2.Client, outgoing: httpx2.Request, *args: Any, **options: Any) -> httpx2.Response:
         if outgoing.url.host != "api.openai.com":
             return original_sync(client, outgoing, *args, **options)
         body = json.loads(outgoing.content)
         assert outgoing.url.path.endswith("/embeddings") and body["model"] == "text-embedding-3-small"
         wires.append({"kind": "embedding", "body": body})
-        return httpx.Response(
+        return httpx2.Response(
             200,
             request=outgoing,
             json={"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.25] * 1536}], "model": body["model"], "usage": {"prompt_tokens": 17, "total_tokens": 17}},
@@ -114,7 +117,7 @@ def test_controlled_native_llm(memory_live_api: dict[str, Any], monkeypatch: pyt
         return compaction.validate_judgment(requested, decision)
 
     monkeypatch.setattr(httpx.AsyncClient, "send", asynchronous)
-    monkeypatch.setattr(httpx.Client, "send", synchronous)
+    monkeypatch.setattr(httpx2.Client, "send", synchronous)
     monkeypatch.setattr(compaction, "external_review", simulated_review)
     directory = Path(request.config.getoption("--test-report-dir")) / f"controlled-mode-{case_index}"
     env["journal"].event("reserve-controlled-native-report-directory", path=str(directory))

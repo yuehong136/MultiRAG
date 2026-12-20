@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 
 from tests.support import memory_compaction_evaluation as evaluation
 from tests.support import memory_compaction_reuse_evaluation as reuse
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.memory_structured_sources_live import require_direct_openai_models
+from tests.support.memory_workload_runtime import memory_controlled_api as memory_controlled_api
 from tests.support.memory_workload_runtime import memory_live_api as memory_live_api
 
 BASELINE = Path(__file__).parents[1] / "fixtures/memory_compaction_baseline.json"
@@ -61,9 +63,9 @@ def _install_controlled_sdk(
 ) -> list[dict[str, Any]]:
     require_direct_openai_models(env)
     observed: list[dict[str, Any]] = []
-    original_sync, original_async = httpx.Client.send, httpx.AsyncClient.send
+    original_sync, original_async = httpx2.Client.send, httpx.AsyncClient.send
 
-    def send_sync(client: httpx.Client, outbound: httpx.Request, *args: Any, **options: Any) -> httpx.Response:
+    def send_sync(client: httpx2.Client, outbound: httpx2.Request, *args: Any, **options: Any) -> httpx2.Response:
         if outbound.url.host != "api.openai.com":
             return original_sync(client, outbound, *args, **options)
         assert outbound.method == "POST" and outbound.url.path.endswith("/embeddings")
@@ -72,7 +74,7 @@ def _install_controlled_sdk(
         observed.append({"kind": "embedding", "body": body})
         supplied = body["input"] if isinstance(body["input"], list) else [body["input"]]
         assert len(supplied) == 1
-        return httpx.Response(
+        return httpx2.Response(
             200,
             request=outbound,
             json={"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.25] * 1536}], "model": body["model"], "usage": {"prompt_tokens": 17, "total_tokens": 17}},
@@ -131,15 +133,15 @@ def _install_controlled_sdk(
         }
         return evaluation.validate_judgment(value, decision)
 
-    monkeypatch.setattr(httpx.Client, "send", send_sync)
+    monkeypatch.setattr(httpx2.Client, "send", send_sync)
     monkeypatch.setattr(httpx.AsyncClient, "send", send_async)
     monkeypatch.setattr(evaluation, "external_review", simulated_review)
     return observed
 
 
-def test_controlled_compaction_sdk_flow(memory_live_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+def test_controlled_compaction_sdk_flow(memory_controlled_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
     """Real API/SQL/Milvus/prepared SDK with fake OpenAI HTTP and human decisions."""
-    env = memory_live_api
+    env = memory_controlled_api
     observed = _install_controlled_sdk(env, monkeypatch)
     case = evaluation.load_cases(BASELINE, "known_baseline")[0]
     report = evaluation.run_case(env, monkeypatch, case, 0, Path(request.config.getoption("--test-report-dir")))
@@ -149,9 +151,9 @@ def test_controlled_compaction_sdk_flow(memory_live_api: dict[str, Any], monkeyp
     env["journal"].event("controlled-compaction-sdk-complete", external_provider_calls=0, sdk_calls=5, usage_simulated=True, human_review_simulated=True, not_real_quality=True)
 
 
-def test_controlled_compaction_sdk_failure_does_not_retry(memory_live_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+def test_controlled_compaction_sdk_failure_does_not_retry(memory_controlled_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
     """A failed synthetic SDK call retains unknown usage and never reaches answers."""
-    env = memory_live_api
+    env = memory_controlled_api
     observed = _install_controlled_sdk(env, monkeypatch, fail_summary=True)
     case = evaluation.load_cases(BASELINE, "known_baseline")[0]
     case["id"] += "_failure"
@@ -169,23 +171,23 @@ def test_controlled_compaction_sdk_failure_does_not_retry(memory_live_api: dict[
 
 
 @pytest.mark.parametrize("reasoning_only", [False, True], ids=["complete", "reasoning-only"])
-def test_controlled_cabinet_provenance_extended_summary_budget(memory_live_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, reasoning_only: bool) -> None:
+def test_controlled_cabinet_provenance_extended_summary_budget(memory_controlled_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, reasoning_only: bool) -> None:
     case = _cabinet_provenance_case()
     case["id"] += "-controlled-empty" if reasoning_only else "-controlled-complete"
     directory = Path(request.config.getoption("--test-report-dir"))
     limit = evaluation.EXTENDED_SUMMARY_LIMIT
     assert evaluation.preflight_case(case)["completion_reserve_tokens"] == 1536
-    observed = _install_controlled_sdk(memory_live_api, monkeypatch, summary_limit=limit, reasoning_only_summary=reasoning_only)
+    observed = _install_controlled_sdk(memory_controlled_api, monkeypatch, summary_limit=limit, reasoning_only_summary=reasoning_only)
     if reasoning_only:
         with pytest.raises(AssertionError):
-            evaluation.run_case(memory_live_api, monkeypatch, case, 0, directory, summary_limit=limit)
+            evaluation.run_case(memory_controlled_api, monkeypatch, case, 0, directory, summary_limit=limit)
         report = json.loads((directory / (case["id"] + ".compaction-report.json")).read_text())
         assert report["generated"]["operation"]["error_code"] == "empty_compaction_summary"
         assert report["generated"]["artifact"]["package"] is None and "answers" not in report
         assert report["consumer_adopted_for_evaluation_only"] is False
         assert report["actual_attempts"][-1]["finish_reason"] == "length"
     else:
-        report = evaluation.run_case(memory_live_api, monkeypatch, case, 0, directory, summary_limit=limit)
+        report = evaluation.run_case(memory_controlled_api, monkeypatch, case, 0, directory, summary_limit=limit)
         assert report["planned_scope_complete"] and report["withdrawal_prevents_consumption"]
         assert report["semantic_answers_accepted"] is True
     assert report["preflight"]["completion_reserve_tokens"] == 2048

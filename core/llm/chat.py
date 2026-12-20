@@ -28,7 +28,7 @@ from copy import deepcopy
 from enum import StrEnum
 from typing import Any
 
-import httpx
+import httpx2
 import json_repair
 import litellm
 import openai
@@ -43,7 +43,7 @@ from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, Supporte
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
-from core.llm.model_policies import apply_claude_sampling_policy
+from core.llm.model_policies import apply_claude_sampling_policy, uses_modern_openai_parameters
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
 from core.llm.tool_decorator import resolve_tool_binding
@@ -158,7 +158,7 @@ def _apply_model_family_policies(
         if provider in {SupportedLiteLLMProvider.Anthropic, SupportedLiteLLMProvider.Bedrock}:
             apply_claude_sampling_policy(model_name_lower, sanitized_gen_conf, sanitized_kwargs)
 
-        if provider in {SupportedLiteLLMProvider.OpenAI, SupportedLiteLLMProvider.Azure_OpenAI} and any(family in model_name_lower for family in ("gpt-5", "gpt-6")):
+        if provider in {SupportedLiteLLMProvider.OpenAI, SupportedLiteLLMProvider.Azure_OpenAI} and uses_modern_openai_parameters(model_name_lower):
             modern_limit = "max_completion_tokens" in sanitized_gen_conf or "max_completion_tokens" in sanitized_kwargs
             for options in (sanitized_gen_conf, sanitized_kwargs):
                 if "max_tokens" in options:
@@ -1606,10 +1606,10 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
         options = dict(completion_args)
         query = options.pop("extra_query", {})
 
-        async def apply_query(request: httpx.Request) -> None:
+        async def apply_query(request: httpx2.Request) -> None:
             request.url = request.url.copy_merge_params(query)
 
-        http_client = httpx.AsyncClient(event_hooks={"request": [apply_query]})
+        http_client = httpx2.AsyncClient(event_hooks={"request": [apply_query]})
         async with AsyncOpenAI(api_key=self.api_key, base_url=options["api_base"], http_client=http_client, timeout=self.timeout, max_retries=self.max_retries) as client:
             yield await litellm.acompletion(**options, client=client, drop_params=True, timeout=self.timeout)
 
@@ -1621,7 +1621,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                 hist.insert(0, {"role": "system", "content": system})
 
         logging.info("[HISTORY]" + json.dumps(hist, ensure_ascii=False, indent=2))
-        modern_openai_limit = self.provider in {SupportedLiteLLMProvider.OpenAI, SupportedLiteLLMProvider.Azure_OpenAI} and any(family in self.model_name.lower() for family in ("gpt-5", "gpt-6"))
+        modern_openai_limit = self.provider in {SupportedLiteLLMProvider.OpenAI, SupportedLiteLLMProvider.Azure_OpenAI} and uses_modern_openai_parameters(self.model_name)
         if modern_openai_limit:
             gen_conf, kwargs = _apply_model_family_policies(self.model_name, backend="litellm", provider=self.provider, gen_conf=gen_conf, request_kwargs=kwargs)
         gen_conf = self._clean_conf(gen_conf)

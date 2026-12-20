@@ -86,7 +86,11 @@ def test_browser_file_scope_and_compensation(tmp_path: Path, monkeypatch: pytest
                 try:
                     model = await obj._build_browser_llm()
                     assert model.model == "controlled-browser" and model.temperature == 0
-                    assert model.add_schema_to_system_prompt and model.dont_force_structured_output
+                    async with model.client() as sdk_client:
+                        assert str(sdk_client.base_url) == "http://127.0.0.1:1/v1/"
+                        assert sdk_client.max_retries == model.max_retries
+                        assert sdk_client.api_key == "test-only"
+                    assert sdk_client.is_closed()
                     obj._canvas.get_tenant_id = lambda: foreign
                     with pytest.raises(LookupError):
                         await obj._build_browser_llm()
@@ -192,7 +196,7 @@ def test_browser_file_scope_and_compensation(tmp_path: Path, monkeypatch: pytest
                         assert db.scalar(select(func.count()).select_from(File)) == original_count
                     assert {item.object_name for item in client.list_objects(bucket, recursive=True)} == original_keys
                     record["checks"] = [
-                        "tenant model identity/zero/structured compatibility",
+                        "tenant model identity/zero/SDK configuration",
                         "own upload byte readback",
                         "foreign actor denial",
                         "SQL+storage download readback",

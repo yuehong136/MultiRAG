@@ -9,12 +9,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 
 from tests.support import memory_workload_runtime
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.memory_four_arm import MAX_ANSWERS, PHASES, load_cases, run_case
 from tests.support.memory_structured_sources_live import require_direct_openai_models
+from tests.support.memory_workload_runtime import memory_controlled_api as memory_controlled_api
 from tests.support.memory_workload_runtime import memory_live_api as memory_live_api
 
 KNOWN = Path(__file__).parents[1] / "fixtures/memory_four_arm_known.json"
@@ -24,26 +26,12 @@ if sealed := os.environ.get("MULTIRAG_FOUR_ARM_HOLDOUT"):
 assert len({item["id"] for _, item in CASES}) == len(CASES)
 
 
-def controlled_models(identifiers: dict[str, int]) -> dict[str, dict[str, Any]]:
-    return {
-        key: {
-            "id": identifier,
-            "llm_name": "gpt-6.1-terra" if key == "chat" else "text-embedding-3-small",
-            "llm_factory": "OpenAI",
-            "api_key": "owned-synthetic-unused",
-            "api_base": "https://api.openai.com/v1",
-            "max_tokens": 8192,
-        }
-        for key, identifier in identifiers.items()
-    }
-
-
 def controlled_sdk(patch: pytest.MonkeyPatch, case: dict[str, Any]) -> list[dict[str, Any]]:
     sends: list[dict[str, Any]] = []
-    original_sync, original_async = httpx.Client.send, httpx.AsyncClient.send
+    original_sync, original_async = httpx2.Client.send, httpx.AsyncClient.send
     injected = False
 
-    def reply(request: httpx.Request) -> httpx.Response | None:
+    def reply(request: httpx.Request | httpx2.Request) -> httpx.Response | httpx2.Response | None:
         nonlocal injected
         if request.url.host != "api.openai.com":
             return None
@@ -55,14 +43,14 @@ def controlled_sdk(patch: pytest.MonkeyPatch, case: dict[str, Any]) -> list[dict
             assert model == "text-embedding-3-small"
             if not injected and any(f"User Input: {case['correction']}" in text for text in body["input"]):
                 injected = True
-                raise httpx.ConnectError("One controlled source-embedding transport failure", request=request)
+                raise httpx2.ConnectError("One controlled source-embedding transport failure", request=request)
             result = {
                 "object": "list",
                 "model": model,
                 "data": [{"object": "embedding", "index": index, "embedding": [1.0, 0.0]} for index in range(len(body["input"]))],
                 "usage": {"prompt_tokens": 8, "total_tokens": 8},
             }
-            return httpx.Response(200, json=result, request=request)
+            return httpx2.Response(200, json=result, request=request)
         assert request.url.path.endswith("/chat/completions") and model == "gpt-6.1-terra"
         assert body["max_completion_tokens"] in (512, 1024)
         messages = body["messages"]
@@ -102,15 +90,17 @@ def controlled_sdk(patch: pytest.MonkeyPatch, case: dict[str, Any]) -> list[dict
         }
         return httpx.Response(200, json=result, request=request)
 
-    def sync(client: httpx.Client, request: httpx.Request, **options: Any) -> httpx.Response:
+    def sync(client: httpx2.Client, request: httpx2.Request, **options: Any) -> httpx2.Response:
         response = reply(request)
+        assert response is None or isinstance(response, httpx2.Response)
         return response if response is not None else original_sync(client, request, **options)
 
     async def asynchronous(client: httpx.AsyncClient, request: httpx.Request, **options: Any) -> httpx.Response:
         response = reply(request)
+        assert response is None or isinstance(response, httpx.Response)
         return response if response is not None else await original_async(client, request, **options)
 
-    patch.setattr(httpx.Client, "send", sync)
+    patch.setattr(httpx2.Client, "send", sync)
     patch.setattr(httpx.AsyncClient, "send", asynchronous)
     return sends
 
@@ -118,13 +108,8 @@ def controlled_sdk(patch: pytest.MonkeyPatch, case: dict[str, Any]) -> list[dict
 def test_controlled_four_arm(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     sample = deepcopy(CASES[0][1])
     sample["rubric"] = {phase: ["EVAL_ONLY_REVIEW_CRITERION:" + phase] for phase in PHASES}
-    monkeypatch.setenv("MULTIRAG_MEMORY_LIVE", "1")
-    monkeypatch.setenv("MULTIRAG_MEMORY_LIVE_PROVIDER", "OpenAI")
-    monkeypatch.setenv("MULTIRAG_MEMORY_CHAT_MODEL_ID", "1")
-    monkeypatch.setenv("MULTIRAG_MEMORY_EMBEDDING_MODEL_ID", "2")
-    monkeypatch.setattr(memory_workload_runtime, "configured_models", controlled_models)
     sends = controlled_sdk(monkeypatch, sample)
-    env = request.getfixturevalue("memory_live_api")
+    env = request.getfixturevalue("memory_controlled_api")
     report = run_case(env, monkeypatch, sample, Path(request.config.getoption("--test-report-dir")), "controlled", controlled=True)
     assert report["mechanism_complete"] and len(report["answers"]) == MAX_ANSWERS
     assert all(len(row["derived"]) == 1 for records in report["source_records"].values() for row in records)

@@ -9,12 +9,12 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 
 from api.db.services.llm_service import LLMBundle
 from core.llm import ChatModel, chat
 from core.llm.cv import GptV4, Zhipu4V
 from core.llm.tool_decorator import tool
+from tests.support.openai_http import finish_test_logging, intercept_chat
 
 
 def _empty() -> SimpleNamespace:
@@ -52,15 +52,18 @@ def test_direct_chat_and_vision_producers_guard_empty_choices(monkeypatch: pytes
 
 
 @pytest.mark.parametrize("shape", ["empty_choices", "null_message", "null_content", "empty_content"])
-async def test_litellm_plain_chat_returns_empty_zero_without_retry(monkeypatch: pytest.MonkeyPatch, shape: str) -> None:
+@pytest.mark.parametrize("reported", [False, True])
+async def test_litellm_plain_chat_keeps_only_reported_usage_without_retry(monkeypatch: pytest.MonkeyPatch, shape: str, reported: bool) -> None:
     response = _empty()
+    if not reported:
+        response.usage = None
     if shape != "empty_choices":
         message = None if shape == "null_message" else SimpleNamespace(content=None if shape == "null_content" else "")
         response.choices = [SimpleNamespace(message=message)]
     complete = AsyncMock(return_value=response)
     monkeypatch.setattr(chat.litellm, "acompletion", complete)
     model = chat.LiteLLMBase("controlled-key", "controlled-model", provider="OpenAI", max_retries=2)
-    assert await model.async_chat("", [{"role": "user", "content": "hello"}], {}) == ("", 0)
+    assert await model.async_chat("", [{"role": "user", "content": "hello"}], {}) == ("", 7 if reported else 0)
     complete.assert_awaited_once()
 
 
@@ -122,10 +125,7 @@ async def _final_rounds(
             },
         )
 
-    async def send(client: httpx.AsyncClient, request: httpx.Request, **kwargs: Any) -> httpx.Response:
-        return respond(request)
-
-    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    intercept_chat(monkeypatch, respond)
     model = (
         chat.Base("controlled-key", "test-model", "http://controlled.invalid/v1", max_retries=max_retries)
         if backend == "base"
@@ -223,10 +223,7 @@ async def test_cancelled_decorated_tool_loop_stops_before_next_request(monkeypat
 async def _close_litellm_logging_for_test_loop() -> AsyncIterator[None]:
     """Drain SDK callbacks before pytest closes this test's event loop."""
     yield
-    if GLOBAL_LOGGING_WORKER._bound_loop is asyncio.get_running_loop():
-        if GLOBAL_LOGGING_WORKER._queue is not None:
-            await asyncio.wait_for(GLOBAL_LOGGING_WORKER._queue.join(), timeout=2)
-        await asyncio.wait_for(GLOBAL_LOGGING_WORKER.stop(), timeout=2)
+    await finish_test_logging()
 
 
 @pytest.mark.parametrize("content", ["", "   ", '<tool_call>{"result":"document"}</tool_call>', '<tool_call>{"result":"document"}</tool_call><think>Reasoning.</think>'])

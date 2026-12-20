@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+import httpx2
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -155,10 +156,10 @@ def preflight_case(case: dict[str, Any], *, summary_limit: int = SUMMARY_LIMIT) 
 @contextmanager
 def embedding_wire_guard(expected: str) -> Iterator[list[dict[str, Any]]]:
     """Observe source preparation, excluding credentials and any transport header."""
-    original = httpx.Client.send
+    original = httpx2.Client.send
     records: list[dict[str, Any]] = []
 
-    def inspect(client: httpx.Client, request: httpx.Request, *args: Any, **options: Any) -> Any:
+    def inspect(client: httpx2.Client, request: httpx2.Request, *args: Any, **options: Any) -> Any:
         if request.url.host != "api.openai.com":
             return original(client, request, *args, **options)
         assert request.method == "POST" and request.url.path.rstrip("/").endswith("/embeddings")
@@ -176,7 +177,7 @@ def embedding_wire_guard(expected: str) -> Iterator[list[dict[str, Any]]]:
         return original(client, request, *args, **options)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(httpx.Client, "send", inspect)
+        patch.setattr(httpx2.Client, "send", inspect)
         yield records
 
 

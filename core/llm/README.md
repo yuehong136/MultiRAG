@@ -113,22 +113,25 @@ uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit
 `image_generation` 是本地能力（上游 RAGFlow 不做），只接当代模型，不为旧模型写兼容。
 
 - **驱动**（`core/llm/image_generation.py`，注册表 `ImageGenerationModel`）：一个调用同时是生成和改图，
-  `async_generate(prompt, images=None, **params)`；带图片时用 OpenAI SDK 的 `images.edit`，否则 `images.generate`。
-  这是火山 SDK `images.generate(image=...)`、Vercel AI SDK `generateImage` 和 Gemini 图像模型的形状，
-  不拆「文生图 / 图生图」。尺寸、质量等参数是厂商自己的，原样透传。目前有 `OpenAI` 和 `VolcEngine`（火山方舟，见下面的
-  「火山方舟 Seedream 5.5」）。
+  `async_generate(prompt, images=None, **params)`。OpenAI 带图片时用 SDK 的 `images.edit`，否则用 `images.generate`。
+  火山方舟（`VolcEngine`）使用 `images.generate(image=...)`。通义万相（`Tongyi-Qianwen`）、`Gemini` 和 `BFL`
+  使用[原生适配器](../../common/image_providers/native.py)。各驱动声明支持的参数和可用操作。
 - **参数声明**：驱动用 JSON Schema 属性声明一次它的模型接受哪些参数（`PARAMETERS`），以及其中哪些适合按每次请求决定
   （`PER_REQUEST`）。`PER_REQUEST_UNLESS` 列出会把调用变成另一种调用的开关：配置里打开其中一个后，不再有参数交给对话模型。
   同一份声明生成给对话模型的工具 schema 和搭建者的配置表单，对应 LobeHub 模型卡的 `parameters`、
   Cherry Studio 注册表的 `supports`。只有固定的词表用 `enum`（背景、输出格式、审核）；尺寸和质量随模型换代，
   用 `examples` 给常用值，仍可填其他值。OpenAI 声明 `size`、`quality`、`background`、`output_format`、
   `output_compression`、`moderation`、`n`，按请求决定的是前三个（LibreChat 的 OpenAI 图像工具交给模型的三个）。
-  声明按驱动写，不按型号写：某个型号不接受的取值由厂商拒绝。`moderation` 只对生成有效：OpenAI 的改图接口
+  驱动给出通用声明，[型号规则](../../api/db/services/image_capabilities.py)按已登记的模型名收紧参数和参考图上限。
+  个人图库在预约时校验已知像素限制。Agent 工具按照同一份字段和枚举生成 schema，保留由服务商解释尺寸错误的路径。
+  `moderation` 只对生成有效，OpenAI 的改图接口
   （SDK 的 `images.edit`）没有这个参数，驱动在改图时不发送它（`GENERATION_ONLY`），其余设置照常生效。
   声明里的 `object` 是一组选项（方舟的 `optimize_prompt_options`、`layer_decomposition_options`），表单渲染成分组；
   `boolean` 是「未设置 / 开启 / 关闭」三态，未设置时用模型的默认值。
-- **参数下发**：`GET /api/v1/models` 和连接的模型列表里，生图模型的条目带
-  `image_generation: {parameters, per_request, per_request_unless}`；厂商没有驱动时三者为空。
+- **参数下发**：`GET /api/v1/models` 和连接的模型列表里，生图模型条目的
+  `image_generation` 包含 `parameters`、`per_request`、`per_request_unless` 和 `max_references`。
+  按型号还可能包含 `mask_encoding`、`size_limits`、`reference_limits`、`layer_limits`、`transparent_requires_reference`。
+  无可用驱动时参数为空，参考图上限为零。
   Web 的参数说明先取本厂商的中文说明（方舟的尺寸范围、图层格式），再取通用说明，都没有时显示驱动声明里的英文 `description`。
 - **调用**：`LLMBundle.async_generate_image` 继续累计厂商回报的正数 `usage.total_tokens`，并独立记录每次生图尝试。
   见[平台生图用量](../../docs/references/image-usage.md)。可选的 Langfuse generation 只上报输入张数、操作类型和是否带蒙版，
@@ -178,9 +181,12 @@ uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit
 
 ### 火山方舟 Seedream 5.5
 
-`VolcEngineImage` 只适配当前这一代 `doubao-seedream-5-5-261028`；方舟仍在售的 5.0 pro、5.0 flash、4.0 不适配，
-它们独有的组图（`sequential_image_generation`）、流式和 `fast` 提示词模式不做。模型发现会列出账号里所有
-`domain` 为 `ImageGeneration` 的模型，老型号也能登记，但参数声明是按 5.5 写的。
+`VolcEngineImage` 的基础声明以 `doubao-seedream-5-5-261028` 为准。绘画和 Agent 工具通过
+[型号能力](../../api/db/services/image_capabilities.py)选取可用字段。5.5 支持拆层上限与可选文字识别。
+`doubao-seedream-5-0-pro-260628` 与 `doubao-seedream-5-0-flash-260915` 支持拆层，最多 17 张，不带拆层选项。
+`doubao-seedream-4-0-20260415` 及其短日期名称 `doubao-seedream-4-0-260415` 支持 14 张参考，不开放拆层。
+5.0 Pro 和 4.0 可选 `fast` 提示词改写。仅有接入点别名时不推断已部署的型号。
+具体限制见[方舟文档](https://docs.volcengine.com/docs/ark/image-generation-api?lang=zh)。下列参数和示例针对 5.5。
 
 - **接法**：经 OpenAI SDK 的 `images.generate` 调 `<连接地址>/images/generations`（方舟官方教程和 LobeHub 的接法），
   方舟自己的字段放在请求体里原样发出。生成、改图、图层拆分是同一个端点，区别只在请求体：带参考图就是改图，
@@ -202,16 +208,16 @@ uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit
   每次调用要恰好一个文件 ID。没开启时驱动不发送 `layer_decomposition_options`（方舟会拒绝没有对应开关的选项）。
 - **每张图的说明**：方舟随每张图返回 `size`、`z_index`、`bounding_box`、`name`、`description` 等，驱动原样放在
   `GeneratedImage.details`，工具按文件 ID 交给对话模型，并写进工具的 `images` 输出。图层是各自裁切后的独立 PNG，
-  位置靠 `bounding_box`；底图是 `z_index: 0`。
+  位置靠 `bounding_box`，背景为 `z_index: 0`。个人图库仅保存实际文件尺寸和通过整组校验的位置。
+  [一期输出投影](../../api/db/services/image_output.py)不向聊天附件转发这些位置，也不将厂商文字明细加入个人图库。
+  [作品版本和图层协议](../../docs/image-studio/PROTOCOL.md)记录后续编辑、保存和删除边界。
 - **拒绝与错误**：`…SensitiveContentDetected` / `…RiskDetection` 识别为审核拒绝，沿用「不重试」的处理；
   `InvalidParameter`、`MissingParameter`、`InvalidImageURL` 识别为请求本身的错误，原话给对话模型。
   方舟每条报错都带请求 ID，对读的人没有用，交给模型和搭建者之前去掉。
 - **连接校验**：用 `size: 1K` 真实出一张图（最低一档的价格）。
 - **目录**：`configs/llm_factories.json` 的 VolcEngine 下只收 `doubao-seedream-5-5-261028`。
 
-未做：普通对话（非 Agent）入口、异步任务类厂商、AIGC 标识后处理、按型号的参数约束（LobeHub、Cherry Studio 的每模型元数据；
-声明仍按驱动写，方舟这一家只适配一个型号）、由对话模型自己挑生图模型（LobeHub 的 `listImageModels`）、
-OpenAI 和火山方舟以外的驱动、出图过程中的局部预览图、
+Agent 后续可考虑由对话模型自己挑生图模型（LobeHub 的 `listImageModels`）、出图过程中的局部预览图、AIGC 标识后处理和
 MCP 工具返回的图片随 `tool_result` 提前送达（它们仍只在正文末尾出现；MCP 工具以文本报错时调用也记为完成）。
 厂商账号欠费、鉴权失败、限流时，对话模型只读到固定的那句话，可能再试一次（实测方舟欠费时试了两次，每次 0.2 秒内失败）；
 搭建者在步骤详情里能看到厂商的原话，用户看到「图片生成失败，请稍后再试」。

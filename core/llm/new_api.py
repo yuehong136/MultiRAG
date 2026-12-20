@@ -2,7 +2,7 @@
 
 import os
 
-import httpx
+import httpx2
 from openai import AsyncOpenAI, OpenAI
 
 from common.url_utils import ensure_api_version
@@ -32,9 +32,9 @@ def wire_name(model_name: str) -> str:
 
 def sync_client(key: str, base_url: str) -> OpenAI:
     key, base = connection(key, base_url)
-    return OpenAI(api_key=key, base_url=base, timeout=int(os.environ.get("LLM_TIMEOUT_SECONDS", 600)), http_client=httpx.Client(trust_env=False, follow_redirects=False))
+    return OpenAI(api_key=key, base_url=base, timeout=int(os.environ.get("LLM_TIMEOUT_SECONDS", 600)), http_client=httpx2.Client(trust_env=False, follow_redirects=False))
 
 
 def async_client(key: str, base_url: str) -> AsyncOpenAI:
     key, base = connection(key, base_url)
-    return AsyncOpenAI(api_key=key, base_url=base, timeout=int(os.environ.get("LLM_TIMEOUT_SECONDS", 600)), http_client=httpx.AsyncClient(trust_env=False, follow_redirects=False))
+    return AsyncOpenAI(api_key=key, base_url=base, timeout=int(os.environ.get("LLM_TIMEOUT_SECONDS", 600)), http_client=httpx2.AsyncClient(trust_env=False, follow_redirects=False))

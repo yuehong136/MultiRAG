@@ -28,6 +28,7 @@ from api.db.services.tenant_llm_service import PreparedTenantLLM, TenantLLMServi
 from common.config_utils import CONFIGS
 from tests.support.database import _pg_url
 from tests.support.memory_workload_cost import STAGES
+from tests.support.openai_http import finish_test_logging
 from tests.support.registered_model import register_model
 from tests.support.resource_journal import ResourceJournal
 
@@ -248,6 +249,7 @@ class ProviderObserver:
                             raise
                         finally:
                             self._finish(row, started)
+                            await finish_test_logging()
 
                     bundle.mdl._completion = observed_completion
                     return bundle

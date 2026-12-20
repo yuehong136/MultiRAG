@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 
 from api.db.services.llm_service import LLMBundle
@@ -27,6 +28,7 @@ from tests.support import memory_compaction_reuse_evaluation as reuse
 from tests.support.memory_startup_evaluation_budget import inspect_answer_request
 from tests.support.memory_startup_longitudinal import costs
 from tests.support.memory_workload_review import call, write_private
+from tests.support.openai_http import finish_test_logging
 
 GENERATION_LIMIT = 1024
 MAX_SDK_PER_CASE = 5
@@ -94,6 +96,8 @@ class SSEReceipt:
         self.done = False
 
     def feed(self, chunk: bytes) -> None:
+        if self.done:
+            return
         self.pending += chunk
         if len(self.pending) > 262144:
             raise ValueError("native_SSE_line_limit")
@@ -105,7 +109,8 @@ class SSEReceipt:
             data = line[5:].strip()
             if data == b"[DONE]":
                 self.done = True
-                continue
+                self.pending = b""
+                return
             event = json.loads(data)
             if not isinstance(event, dict):
                 raise ValueError("invalid_native_SSE_event")
@@ -142,7 +147,7 @@ def native_provider_scope(env: dict[str, Any], patch: pytest.MonkeyPatch, case: 
     observer.set_stage("analysis", phase=case["id"] + "-native-generation")
     progress: dict[str, Any] = {"wires": [], "embedding_wires": [], "blocked_extra_native_requests": 0, "completion_started": 0}
     original_init, original_factory = LLMBundle.__init__, LLMBundle.from_prepared
-    original_async, original_sync = httpx.AsyncClient.send, httpx.Client.send
+    original_async, original_sync = httpx.AsyncClient.send, httpx2.Client.send
     receipt = SSEReceipt()
     progress["receipt"] = receipt
 
@@ -186,6 +191,7 @@ def native_provider_scope(env: dict[str, Any], patch: pytest.MonkeyPatch, case: 
                 if failed is not None:
                     row["error_code"] = type(failed).__name__
                 observer._finish(row, started)
+                await finish_test_logging()
 
         mdl._completion = completion
 
@@ -222,7 +228,7 @@ def native_provider_scope(env: dict[str, Any], patch: pytest.MonkeyPatch, case: 
             response.stream = ReceiptStream(response.stream, receipt)
         return response
 
-    def synchronous(client: httpx.Client, request: httpx.Request, *args: Any, **options: Any) -> httpx.Response:
+    def synchronous(client: httpx2.Client, request: httpx2.Request, *args: Any, **options: Any) -> httpx2.Response:
         if request.url.host != "api.openai.com":
             return original_sync(client, request, *args, **options)
         body = json.loads(request.content)
@@ -236,7 +242,7 @@ def native_provider_scope(env: dict[str, Any], patch: pytest.MonkeyPatch, case: 
         scoped.setattr(LLMBundle, "__init__", initialize)
         scoped.setattr(LLMBundle, "from_prepared", classmethod(factory))
         scoped.setattr(httpx.AsyncClient, "send", asynchronous)
-        scoped.setattr(httpx.Client, "send", synchronous)
+        scoped.setattr(httpx2.Client, "send", synchronous)
         try:
             yield progress
         finally:

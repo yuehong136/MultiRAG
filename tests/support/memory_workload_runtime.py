@@ -1,4 +1,4 @@
-"""Owned HTTP/worker/storage runtime for explicitly requested live evaluation."""
+"""Owned HTTP/worker/storage runtime for controlled and opt-in live evaluation."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from memory.services.messages import index_name
 from tests.support.memory_maintenance_worker import maintenance_worker
 from tests.support.memory_workload_models import ProviderObserver, configured_models, copy_models
 from tests.support.memory_writes_http import api_request, result
+from tests.support.openai_http import reject_openai_network
 from tests.support.resource_journal import ResourceJournal
 
 
@@ -33,11 +34,6 @@ from tests.support.resource_journal import ResourceJournal
 def memory_live_api(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """Keep real provider calls and all writes inside an owned synthetic bank."""
     assert os.environ.get("MULTIRAG_MEMORY_LIVE") == "1", "explicit_live_memory_evaluation_required"
-    env = release_api
-    tenant = env["owners"][0]
-    journal = ResourceJournal("memory-real-workload")
-    observer = ProviderObserver(journal, capture_synthetic_content=os.environ.get("MULTIRAG_MEMORY_CAPTURE_SYNTHETIC_RESPONSES") == "1")
-    observer.set_stage("source_embedding", phase="bank-initialization")
     identifiers = {"chat": os.environ["MULTIRAG_MEMORY_CHAT_MODEL_ID"], "embedding": os.environ["MULTIRAG_MEMORY_EMBEDDING_MODEL_ID"]}
     configs = configured_models(identifiers)
     provider_factory = os.environ.get("MULTIRAG_MEMORY_LIVE_PROVIDER", "Tongyi-Qianwen")
@@ -49,6 +45,31 @@ def memory_live_api(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch
         assert configs["chat"]["llm_name"] == "qwen-flash"
         assert configs["embedding"]["llm_name"] == "text-embedding-v4"
     assert all(config["llm_factory"] == provider_factory for config in configs.values())
+    yield from _workload_api(release_api, monkeypatch, configs, controlled=False)
+
+
+@pytest.fixture
+def memory_controlled_api(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """Exercise the official SDK with synthetic model registrations only."""
+    reject_openai_network(monkeypatch)
+    configs = {
+        kind: {
+            "llm_name": name,
+            "llm_factory": "OpenAI",
+            "api_key": "owned-synthetic-unused",
+            "api_base": "https://api.openai.com/v1",
+            "max_tokens": 8192,
+        }
+        for kind, name in (("chat", "gpt-6.1-terra"), ("embedding", "text-embedding-3-small"))
+    }
+    yield from _workload_api(release_api, monkeypatch, configs, controlled=True)
+
+
+def _workload_api(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, configs: dict[str, dict[str, Any]], *, controlled: bool) -> Iterator[dict[str, Any]]:
+    tenant = env["owners"][0]
+    journal = ResourceJournal("memory-controlled-workload" if controlled else "memory-real-workload")
+    observer = ProviderObserver(journal, capture_synthetic_content=os.environ.get("MULTIRAG_MEMORY_CAPTURE_SYNTHETIC_RESPONSES") == "1")
+    observer.set_stage("source_embedding", phase="bank-initialization")
     identities: dict[str, str] = {}
     counter = "memory-live-ids-" + uuid4().hex
     queue = "memory-live-queue-" + uuid4().hex
@@ -79,10 +100,10 @@ def memory_live_api(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch
                     "/memories",
                     actor=0,
                     json={
-                        "name": "Synthetic real-provider memory workload",
+                        "name": "Controlled SDK workload" if controlled else "Synthetic real-provider memory workload",
                         "memory_type": ["raw"],
-                        "embd_id": f"{configs['embedding']['llm_name']}@{provider_factory}",
-                        "llm_id": f"{configs['chat']['llm_name']}@{provider_factory}",
+                        "embd_id": identities["embedding"],
+                        "llm_id": identities["chat"],
                     },
                 )
             )

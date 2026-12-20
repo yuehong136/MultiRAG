@@ -108,7 +108,7 @@ def bank(env: dict[str, Any], arm: str) -> dict[str, Any]:
         env,
         "POST",
         "/memories",
-        json={"name": "Synthetic four-arm " + arm, "memory_type": ["raw", "semantic"], "embd_id": "text-embedding-3-small@OpenAI", "llm_id": "gpt-6.1-terra@OpenAI"},
+        json={"name": "Synthetic four-arm " + arm, "memory_type": ["raw", "semantic"], "embd_id": env["model_ids"]["embedding"], "llm_id": env["model_ids"]["chat"]},
     )
     mid = result["id"]
     with Session(env["engine"]) as reader:

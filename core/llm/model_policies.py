@@ -7,6 +7,12 @@ _CLAUDE_VERSION_RE = re.compile(r"claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+
 _CLAUDE_LEGACY_VERSION_RE = re.compile(r"claude-(\d)(?:-(\d))?-(?:opus|sonnet|haiku)")
 
 
+def uses_modern_openai_parameters(model_name: str) -> bool:
+    """Families using completion limits without caller-supplied sampling controls."""
+    name = model_name.lower()
+    return "gpt-5" in name or "gpt-6" in name
+
+
 def apply_claude_sampling_policy(model_name: str, *targets: dict[str, Any]) -> None:
     """Normalize Anthropic and regional Bedrock names before applying policy."""
     if "claude" not in model_name:

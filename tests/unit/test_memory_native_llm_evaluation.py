@@ -53,6 +53,15 @@ def test_actual_SSE_usage_empty_choices_after_finish_and_UTF8_split() -> None:
     assert receipt.usage["total_tokens"] == 101  # Final cumulative receipt, never 201.
 
 
+def test_transport_drain_after_done_cannot_replay_content_or_usage() -> None:
+    receipt = native.SSEReceipt()
+    event = b'data: {"choices":[{"delta":{"content":"A"}}],"usage":{"total_tokens":7}}\n\n'
+    receipt.feed(event + b"data: [DONE]\n\n" + event)
+    receipt.feed(event)
+    assert receipt.done and receipt.text == "A"
+    assert receipt.usage_receipt_count == 1 and receipt.usage == {"total_tokens": 7}
+
+
 def test_missing_stream_usage_stays_unknown() -> None:
     receipt = native.SSEReceipt()
     receipt.feed(b'data: {"choices":[{"delta":{"content":"0"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')

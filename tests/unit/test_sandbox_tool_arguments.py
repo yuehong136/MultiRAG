@@ -9,6 +9,7 @@ import pytest
 from agent.tools.base import LLMToolPluginCallSession
 from common.exceptions import ToolError
 from core.llm import chat
+from tests.support.openai_http import intercept_chat
 
 
 @pytest.mark.parametrize("value", [None, [], [1], 0, False, "text"])
@@ -45,18 +46,11 @@ async def test_sdk_rejects_non_object_arguments_before_tool_dispatch(monkeypatch
             return httpx.Response(200, content=f"data: {json.dumps(envelope)}\n\ndata: [DONE]\n\n", headers={"content-type": "text/event-stream"}, request=request)
         return httpx.Response(200, json=envelope, request=request)
 
-    def send(_client: httpx.Client, request: httpx.Request, **kwargs: Any) -> httpx.Response:
-        return response(request)
-
-    async def send_async(_client: httpx.AsyncClient, request: httpx.Request, **kwargs: Any) -> httpx.Response:
-        return response(request)
-
     class Session:
         async def tool_call_async(self, *args: Any) -> Any:
             pytest.fail("Invalid arguments reached tool dispatch")
 
-    monkeypatch.setattr(httpx.Client, "send", send)
-    monkeypatch.setattr(httpx.AsyncClient, "send", send_async)
+    intercept_chat(monkeypatch, response)
     model = (chat.Base if backend == "base" else chat.LiteLLMBase)(
         "owned-key", "deepseek-chat", "http://owned.invalid/v1", max_retries=0, max_rounds=1, **({"provider": "DeepSeek"} if backend == "litellm" else {})
     )

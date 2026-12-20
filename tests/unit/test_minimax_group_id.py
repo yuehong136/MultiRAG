@@ -5,7 +5,7 @@ import json
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
-import httpx
+import httpx2
 import pytest
 import requests
 from openai import AsyncOpenAI
@@ -57,9 +57,9 @@ def _body(stream: bool) -> dict[str, Any]:
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("key_kind", ["raw", "json", "dict"])
 async def test_litellm_minimax_prepared_request(monkeypatch: pytest.MonkeyPatch, minimax_clients: list[AsyncOpenAI], stream: bool, key_kind: str) -> None:
-    seen: list[httpx.Request] = []
+    seen: list[httpx2.Request] = []
 
-    async def send(request: httpx.Request) -> httpx.Response:
+    async def send(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
         _check_request(str(request.url), request.headers, group="stale" if key_kind == "raw" else GROUP)
         payload = json.loads(request.content)
@@ -67,11 +67,11 @@ async def test_litellm_minimax_prepared_request(monkeypatch: pytest.MonkeyPatch,
         assert "extra_query" not in payload and "group_id" not in payload
         if stream:
             content = f"data: {json.dumps(_body(True))}\n\ndata: [DONE]\n\n"
-            return httpx.Response(200, content=content, headers={"content-type": "text/event-stream"}, request=request)
-        return httpx.Response(200, json=_body(False), request=request)
+            return httpx2.Response(200, content=content, headers={"content-type": "text/event-stream"}, request=request)
+        return httpx2.Response(200, json=_body(False), request=request)
 
-    transport = httpx.MockTransport(send)
-    monkeypatch.setattr(httpx.AsyncClient, "_transport_for_url", lambda self, url: transport)
+    transport = httpx2.MockTransport(send)
+    monkeypatch.setattr(httpx2.AsyncClient, "_transport_for_url", lambda self, url: transport)
     credentials = {"api_key": "fixture-key", "group_id": GROUP}
     key: str | dict[str, Any] = "fixture-key" if key_kind == "raw" else json.dumps(credentials) if key_kind == "json" else credentials
     original = dict(credentials)
@@ -91,16 +91,16 @@ async def test_litellm_minimax_prepared_request(monkeypatch: pytest.MonkeyPatch,
 
 @pytest.mark.parametrize("ending", ["transport_error", "cancel", "consumer_close"])
 async def test_minimax_sdk_client_cleanup(monkeypatch: pytest.MonkeyPatch, minimax_clients: list[AsyncOpenAI], ending: str) -> None:
-    async def send(request: httpx.Request) -> httpx.Response:
+    async def send(request: httpx2.Request) -> httpx2.Response:
         if ending == "cancel":
             raise asyncio.CancelledError
         if ending == "transport_error":
-            raise httpx.ConnectError("fixture transport failure", request=request)
+            raise httpx2.ConnectError("fixture transport failure", request=request)
         content = f"data: {json.dumps(_body(True))}\n\ndata: [DONE]\n\n"
-        return httpx.Response(200, content=content, headers={"content-type": "text/event-stream"}, request=request)
+        return httpx2.Response(200, content=content, headers={"content-type": "text/event-stream"}, request=request)
 
-    transport = httpx.MockTransport(send)
-    monkeypatch.setattr(httpx.AsyncClient, "_transport_for_url", lambda self, url: transport)
+    transport = httpx2.MockTransport(send)
+    monkeypatch.setattr(httpx2.AsyncClient, "_transport_for_url", lambda self, url: transport)
     model = ChatModel["MiniMax"]({"api_key": "fixture-key", "group_id": GROUP}, "MiniMax-M2", BASE_URL, provider="MiniMax", max_retries=0)
     if ending == "cancel":
         with pytest.raises(asyncio.CancelledError):

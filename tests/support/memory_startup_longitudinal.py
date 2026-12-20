@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -216,9 +217,11 @@ def request_budget_guard(package: dict[str, Any] | None, parts: list[tuple[str, 
     mode = "startup" if package is not None else "baseline"
     components: dict[str, list[int]] = {key: [] for key in ("system", "question", "history", "startup", "retrieval")}
     budgets: list[dict[str, Any]] = []
-    original = httpx.AsyncClient.send
+    # LiteLLM owns an HTTPX client, while direct OpenAI requests use HTTPX2.
+    bundle_send, sdk_send = httpx.AsyncClient.send, httpx2.AsyncClient.send
 
-    async def inspect(client: httpx.AsyncClient, request: httpx.Request, *args: Any, **options: Any) -> Any:
+    async def inspect(client: httpx.AsyncClient | httpx2.AsyncClient, request: httpx.Request | httpx2.Request, *args: Any, **options: Any) -> Any:
+        original = sdk_send if isinstance(client, httpx2.AsyncClient) else bundle_send
         assert not args
         if request.method != "POST" or not request.url.path.rstrip("/").endswith("/chat/completions"):
             return await original(client, request, **options)
@@ -251,6 +254,7 @@ def request_budget_guard(package: dict[str, Any] | None, parts: list[tuple[str, 
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(httpx.AsyncClient, "send", inspect)
+        patch.setattr(httpx2.AsyncClient, "send", inspect)
         yield budgets
 
 

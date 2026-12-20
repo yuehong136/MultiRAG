@@ -10,7 +10,7 @@ from types import MethodType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
-import httpx
+import httpx2
 import pytest
 
 from agent.component.llm import LLM
@@ -361,7 +361,7 @@ async def test_minimax_sdk_stream_through_agent_and_bundle_closes_owned_client(m
         clients.append(client)
         return client
 
-    async def send(request: httpx.Request) -> httpx.Response:
+    async def send(request: httpx2.Request) -> httpx2.Response:
         assert request.url.host == "fixture.invalid"
         body = json.loads(request.content)
         assert body["stream"] is True and body["model"] == "MiniMax-M2"
@@ -370,11 +370,11 @@ async def test_minimax_sdk_stream_through_agent_and_bundle_closes_owned_client(m
             {"id": "fixture", "created": 1, "model": "MiniMax-M2", "choices": [{"index": 0, "delta": {"content": "</think>answer"}, "finish_reason": "stop"}], "usage": {"total_tokens": 5}},
         ]
         content = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
-        return httpx.Response(200, content=content, headers={"content-type": "text/event-stream"}, request=request)
+        return httpx2.Response(200, content=content, headers={"content-type": "text/event-stream"}, request=request)
 
-    transport = httpx.MockTransport(send)
+    transport = httpx2.MockTransport(send)
     monkeypatch.setattr(chat, "AsyncOpenAI", create)
-    monkeypatch.setattr(httpx.AsyncClient, "_transport_for_url", lambda self, url: transport)
+    monkeypatch.setattr(httpx2.AsyncClient, "_transport_for_url", lambda self, url: transport)
     model = ChatModel["MiniMax"]("fixture-key", "MiniMax-M2", "http://fixture.invalid/v1", provider="MiniMax", max_retries=0)
     model.is_tools = tools
     bundle = object.__new__(LLMBundle)

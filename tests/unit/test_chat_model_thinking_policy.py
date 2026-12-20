@@ -18,6 +18,7 @@ import pytest
 
 from core.llm import SupportedLiteLLMProvider
 from core.llm.chat import _apply_model_family_policies, _move_litellm_provider_body_fields
+from tests.support.openai_http import intercept_chat
 
 
 def test_qwen3_uses_system_disabled_default() -> None:
@@ -174,7 +175,7 @@ async def test_agent_mode_on_sdk_wire(monkeypatch: pytest.MonkeyPatch, provider:
 
     sent: list[dict[str, Any]] = []
 
-    async def send(client: httpx.AsyncClient, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+    def respond(request: httpx.Request) -> httpx.Response:
         assert request.url.host == "fixture.invalid"
         sent.append(json.loads(request.content))
         return httpx.Response(
@@ -190,7 +191,7 @@ async def test_agent_mode_on_sdk_wire(monkeypatch: pytest.MonkeyPatch, provider:
             request=request,
         )
 
-    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    intercept_chat(monkeypatch, respond)
     param = AgentParam()
     param.update({"thinking": mode})
     model = ChatModel[provider]("fixture", model_name, "https://fixture.invalid/v1", provider=provider, max_retries=0)

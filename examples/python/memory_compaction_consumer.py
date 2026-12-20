@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote, urlsplit
 
-import httpx
+import httpx2
 from openai import OpenAI
 
 from common.token_utils import encoder
@@ -55,7 +55,7 @@ def consume(
         raise ValueError("invalid_compaction_consumer_credentials")
     if send and not model_key:
         raise ValueError("openai_model_key_required")
-    with httpx.Client(timeout=30, follow_redirects=False) as api:
+    with httpx2.Client(timeout=30, follow_redirects=False) as api:
 
         def fetch(memory_id: str, operation_id: str) -> Any:
             url = api_base.rstrip("/") + "/memories/" + quote(memory_id, safe="") + "/context-compaction-operations/" + quote(operation_id, safe="")

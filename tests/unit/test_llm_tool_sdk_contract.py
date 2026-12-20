@@ -14,7 +14,6 @@ from typing import Any
 
 import httpx
 import pytest
-from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 from openai.types.chat import ChatCompletionMessageToolCall
 from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
 from sqlalchemy.orm import Session
@@ -25,6 +24,7 @@ from core.llm import ChatModel, chat
 from core.llm.chat_model.models.deepseek_chat import DeepSeekChat
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
 from core.llm.tool_decorator import tool
+from tests.support.openai_http import finish_test_logging, intercept_chat
 
 CALLS = [
     {"id": "call-first", "type": "function", "function": {"name": "first", "arguments": '{ "query": "中文", "n": 1 }'}},
@@ -108,12 +108,6 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
         assert len(requests) <= 2
         return _http_response(request, stream=stream, final=len(requests) == 2)
 
-    def send_sync(client: httpx.Client, request: httpx.Request, **kwargs: Any) -> httpx.Response:
-        return respond(request)
-
-    async def send_async(client: httpx.AsyncClient, request: httpx.Request, **kwargs: Any) -> httpx.Response:
-        return respond(request)
-
     append_batch = ToolHistoryMixin._append_history_batch
 
     def capture(self: ToolHistoryMixin, history: list[dict[str, Any]], results: list[ToolResult], reasoning_content: str | None = None) -> list[dict[str, Any]]:
@@ -121,8 +115,7 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
         return append_batch(self, history, results, reasoning_content)
 
     # Keep real completion methods, SDK response decoding and request serialization.
-    monkeypatch.setattr(httpx.Client, "send", send_sync)
-    monkeypatch.setattr(httpx.AsyncClient, "send", send_async)
+    intercept_chat(monkeypatch, respond)
     monkeypatch.setattr(ToolHistoryMixin, "_append_history_batch", capture)
     monkeypatch.setenv("DEEPSEEK_API_BASE", "http://fixture.invalid/v1")
     model: Any
@@ -277,11 +270,9 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         assert len(loopback_llm.requests) == 2
         assert [msg["role"] for msg in loopback_llm.requests[1]["messages"]] == ["user", "assistant", "tool", "tool"]
         assert all(item["type"] == "function" for item in loopback_llm.requests[0]["tools"])
-        # Preserve each existing backend's accounting for this SSE fixture:
-        # Base retains the last usage total; LiteLLM omits chunk usage here and
-        # falls back to content tokens. Registration must not change either.
-        expected_tokens = (5 if factory == "VLLM" else 1) if stream else 10
-        assert usages == [(17, expected_tokens)]
+        # Each of the two provider rounds reports five tokens. Repeated
+        # cumulative snapshots within a stream count only once for that round.
+        assert usages == [(17, 10)]
     finally:
         if hasattr(bundle.mdl, "client"):
             bundle.mdl.client.close()
@@ -293,10 +284,7 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
 async def _close_litellm_logging_for_test_loop() -> AsyncIterator[None]:
     """Drain SDK callbacks before pytest closes this test's event loop."""
     yield
-    if GLOBAL_LOGGING_WORKER._bound_loop is asyncio.get_running_loop():
-        if GLOBAL_LOGGING_WORKER._queue is not None:
-            await asyncio.wait_for(GLOBAL_LOGGING_WORKER._queue.join(), timeout=2)
-        await asyncio.wait_for(GLOBAL_LOGGING_WORKER.stop(), timeout=2)
+    await finish_test_logging()
 
 
 @pytest.mark.parametrize("factory", ["VLLM", "OpenAI"])

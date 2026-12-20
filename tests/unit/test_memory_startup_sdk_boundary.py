@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 from openai import AsyncOpenAI
 
@@ -22,9 +23,9 @@ from tests.support.resource_journal import ResourceJournal
 async def test_actual_sdk_budget_precedes_payment_and_survives_bound_usage_observer(oversize: bool, cached_raw_response: bool) -> None:
     wire: list[dict[str, Any]] = []
 
-    def response(request: httpx.Request) -> httpx.Response:
+    def response(request: httpx2.Request) -> httpx2.Response:
         wire.append(json.loads(request.content))
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "id": "owned-completion",
@@ -42,7 +43,7 @@ async def test_actual_sdk_budget_precedes_payment_and_survives_bound_usage_obser
     row: dict[str, Any] = {}
     adapter = Base("owned-test-key", "gpt-6.1-terra", "https://unit.invalid/v1", max_retries=0)
     await adapter.async_client.close()
-    adapter.async_client = AsyncOpenAI(api_key="owned-test-key", base_url="https://unit.invalid/v1", max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(response)))
+    adapter.async_client = AsyncOpenAI(api_key="owned-test-key", base_url="https://unit.invalid/v1", max_retries=0, http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(response)))
     # LiteLLM can cache this bound raw callable before a new bundle exists.
     original = adapter.async_client.chat.completions.with_raw_response.create if cached_raw_response else adapter.async_client.chat.completions.create
 

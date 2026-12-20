@@ -8,7 +8,6 @@ import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -68,9 +67,9 @@ def test_browser_actual_web_save_upload_debug_run(release_api: dict[str, Any], t
         (Path(download_dir) / "result.txt").write_bytes(b"browser consumer download")
         record["actions"].append({"node": self._id, "uploads": len(available_file_paths), "profile": str(profile_dir)})
         save()
-        return SimpleNamespace(final_result=lambda: "browser consumer complete", is_successful=lambda: True)
+        return "browser consumer complete"
 
-    monkeypatch.setattr(Browser, "_run_browser_use_async", controlled_actions)
+    monkeypatch.setattr(Browser, "_run_browser", controlled_actions)
     save()  # Register exact bucket before any external write.
     try:
         client.make_bucket(bucket)

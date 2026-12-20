@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 
 from tests.support import memory_compaction_evaluation as original
 from tests.support import memory_compaction_reuse_evaluation as reuse
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.memory_structured_sources_live import require_direct_openai_models
+from tests.support.memory_workload_runtime import memory_controlled_api as memory_controlled_api
 from tests.support.memory_workload_runtime import memory_live_api as memory_live_api
 
 BASELINE = Path(__file__).parents[1] / "fixtures/memory_compaction_baseline.json"
@@ -126,22 +128,22 @@ def test_real_compaction_fidelity(memory_live_api: dict[str, Any], monkeypatch: 
 
 
 @pytest.mark.parametrize("expansion", [False, True], ids=["legacy", "expanded"])
-def test_controlled_compaction_reuse_sdk(memory_live_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, expansion: bool) -> None:
+def test_controlled_compaction_reuse_sdk(memory_controlled_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, expansion: bool) -> None:
     """Actual API/PG/Milvus/prepared SDK, strict fake HTTP and simulated reviewers."""
-    env = memory_live_api
+    env = memory_controlled_api
     require_direct_openai_models(env)
     env["reuse_controlled_protocol_only"] = True
     observed: list[dict[str, Any]] = []
-    original_sync, original_async = httpx.Client.send, httpx.AsyncClient.send
+    original_sync, original_async = httpx2.Client.send, httpx.AsyncClient.send
 
-    def sync(client: httpx.Client, outgoing: httpx.Request, *args: Any, **options: Any) -> httpx.Response:
+    def sync(client: httpx2.Client, outgoing: httpx2.Request, *args: Any, **options: Any) -> httpx2.Response:
         if outgoing.url.host != "api.openai.com":
             return original_sync(client, outgoing, *args, **options)
         assert outgoing.method == "POST" and outgoing.url.path.endswith("/embeddings")
         body = json.loads(outgoing.content)
         assert body["model"] == "text-embedding-3-small" and len(body["input"]) == 1
         observed.append({"kind": "embedding", "body": body})
-        return httpx.Response(
+        return httpx2.Response(
             200,
             request=outgoing,
             json={"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.25] * 1536}], "model": body["model"], "usage": {"prompt_tokens": 17, "total_tokens": 17}},
@@ -185,7 +187,7 @@ def test_controlled_compaction_reuse_sdk(memory_live_api: dict[str, Any], monkey
         }
         return original.validate_judgment(value, result)
 
-    monkeypatch.setattr(httpx.Client, "send", sync)
+    monkeypatch.setattr(httpx2.Client, "send", sync)
     monkeypatch.setattr(httpx.AsyncClient, "send", asynchronous)
     monkeypatch.setattr(original, "external_review", review)
     case = original.load_cases(BASELINE, "known_baseline")[0]
