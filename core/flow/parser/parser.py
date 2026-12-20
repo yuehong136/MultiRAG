@@ -19,6 +19,7 @@ import logging
 import os
 import random
 import re
+from copy import copy
 from typing import Any
 
 import numpy as np
@@ -63,6 +64,52 @@ from deepdoc.parser import ExcelParser, HtmlParser, TxtParser
 from deepdoc.parser.docling_parser import DoclingParser
 from deepdoc.parser.pdf_parser import PlainParser, RAGFlowPdfParser, VisionParser
 from deepdoc.parser.tcadp_parser import TCADPParser
+
+
+def _pdf_method(conf: dict[str, Any]) -> str:
+    raw = (conf.get("parse_method") or conf.get("layout_recognizer") or "").strip()
+    return {"plaintext": "plain_text", "plain text": "plain_text", "tcadp": "tcadp parser", "tcadp_parser": "tcadp parser"}.get(raw.lower(), raw)
+
+
+def _pdf_ocr_options(method: str, driver: Any, conf: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """Apply per-document parsing options without changing a tenant's model or credentials."""
+    options: dict[str, Any] = {}
+    # Some providers read their defaults from the instance even for one-off calls.
+    if method == "mineru":
+        if backend := conf.get("mineru_backend"):
+            driver = copy(driver)
+            driver.mineru_backend = backend
+        if timeout := conf.get("mineru_timeout_seconds"):
+            options["request_timeout"] = timeout
+    elif method == "opendataloader":
+        options = {key: conf[key] for key in ("hybrid", "image_output", "sanitize") if conf.get(key) is not None}
+        if timeout := conf.get("opendataloader_timeout"):
+            if not isinstance(timeout, (float, int)) or not 0 < timeout < float("inf"):
+                raise ValueError("OpenDataLoader timeout must be finite and positive")
+            driver = copy(driver)
+            driver.timeout = timeout
+    elif method == "somark":
+        formats = {key: conf[f"somark_{key}_format"] for key in ("image", "formula", "table", "cs") if conf.get(f"somark_{key}_format")}
+        flags = {
+            key: parser_flag(conf[f"somark_{key}"])
+            for key in (
+                "enable_text_cross_page",
+                "enable_table_cross_page",
+                "enable_title_level_recognition",
+                "enable_inline_image",
+                "enable_table_image",
+                "enable_image_understanding",
+                "keep_header_footer",
+            )
+            if f"somark_{key}" in conf
+        }
+        if formats or flags:
+            driver = copy(driver)
+            driver.element_formats = driver.element_formats | formats
+            driver.feature_config = driver.feature_config | flags
+    elif method == "paddleocr" and conf.get("paddleocr_algorithm"):
+        options["algorithm"] = conf["paddleocr_algorithm"]
+    return driver, options
 
 
 class ParserParam(ProcessParamBase):
@@ -226,7 +273,7 @@ class ParserParam(ProcessParamBase):
                 setup["remove_header_footer"] = parser_flag(setup.get("remove_header_footer"))
         pdf_config = self.setups.get("pdf", {})
         if pdf_config:
-            pdf_parse_method = pdf_config.get("parse_method", "")
+            pdf_parse_method = _pdf_method(pdf_config)
             self.check_empty(pdf_parse_method, "Parse method abnormal.")
 
             if pdf_parse_method.lower() not in ["deepdoc", "plain_text", "mineru", "docling", "opendataloader", "tcadp parser", "paddleocr", "somark"]:
@@ -389,7 +436,8 @@ class Parser(ProcessBase):
         abstract_enabled = "abstract" in conf.get("preprocess", [])
         author_enabled = "author" in conf.get("preprocess", [])
 
-        parse_method, parser_model_name = resolve_pdf_parser(self._canvas._tenant_id, conf.get("parse_method") or "")
+        requested_method = _pdf_method(conf)
+        parse_method, parser_model_name = resolve_pdf_parser(self._canvas._tenant_id, requested_method)
 
         if parse_method.lower() == "deepdoc":
             pdf_parser = RAGFlowPdfParser()
@@ -399,8 +447,8 @@ class Parser(ProcessBase):
 
         elif parse_method.lower() == "plain_text":
             pdf_parser = PlainParser()
-            lines, _ = pdf_parser(blob)
-            bboxes = [{"text": t, "layout_type": "text"} for t, _ in lines]
+            pages = pdf_parser.extract_pages(blob)
+            bboxes = [{"text": text, "layout_type": "text", "page_number": number} for number, text in pages]
 
         elif parse_method.lower() == "mineru":
 
@@ -428,7 +476,7 @@ class Parser(ProcessBase):
             with db_connection() as db:
                 ocr_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, parser_model_name)
                 ocr_model = LLMBundle(db, tenant_id, ocr_config, lang=conf.get("lang", "Chinese"))
-                pdf_parser = ocr_model.mdl
+                pdf_parser, parse_options = _pdf_ocr_options(parse_method.lower(), ocr_model.mdl, conf)
 
             lines, _ = pdf_parser.parse_pdf(
                 filepath=name,
@@ -436,6 +484,7 @@ class Parser(ProcessBase):
                 callback=self.callback,
                 parse_method="pipeline",
                 lang=conf.get("lang", "Chinese"),
+                **parse_options,
             )
             bboxes = []
             for line in lines or []:
@@ -507,13 +556,14 @@ class Parser(ProcessBase):
             with db_connection() as db:
                 ocr_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, parser_model_name)
                 ocr_model = LLMBundle(db, tenant_id, ocr_config)
-                pdf_parser = ocr_model.mdl
+                pdf_parser, parse_options = _pdf_ocr_options(parse_method.lower(), ocr_model.mdl, conf)
 
             lines, opendataloader_tables = pdf_parser.parse_pdf(
                 filepath=name,
                 binary=blob,
                 callback=self.callback,
                 parse_method="pipeline",
+                **parse_options,
             )
             bboxes = []
             for item in lines or []:
@@ -610,13 +660,14 @@ class Parser(ProcessBase):
                 if ocr_config["llm_factory"] != "SoMark":
                     raise ValueError("Expected a SoMark OCR model")
                 ocr_model = LLMBundle(db, tenant_id, ocr_config)
-                pdf_parser = ocr_model.mdl
+                pdf_parser, parse_options = _pdf_ocr_options(parse_method.lower(), ocr_model.mdl, conf)
 
             lines, _ = pdf_parser.parse_pdf(
                 filepath=name,
                 binary=blob,
                 callback=self.callback,
                 parse_method="pipeline",
+                **parse_options,
             )
             bboxes = []
             for line in lines or []:
@@ -662,13 +713,14 @@ class Parser(ProcessBase):
             with db_connection() as db:
                 ocr_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, parser_model_name)
                 ocr_model = LLMBundle(db, tenant_id, ocr_config)
-                pdf_parser = ocr_model.mdl
+                pdf_parser, parse_options = _pdf_ocr_options(parse_method.lower(), ocr_model.mdl, conf)
 
             lines, _ = pdf_parser.parse_pdf(
                 filepath=name,
                 binary=blob,
                 callback=self.callback,
                 parse_method="pipeline",
+                **parse_options,
             )
             bboxes = []
             for line in lines or []:
@@ -689,13 +741,13 @@ class Parser(ProcessBase):
 
         else:
             with db_connection() as db:
-                if conf.get("parse_method"):
-                    vision_config = get_model_config_by_type_and_name(db, self._canvas._tenant_id, LLMType.IMAGE2TEXT.value, conf.get("parse_method"))
+                if requested_method:
+                    vision_config = get_model_config_by_type_and_name(db, self._canvas._tenant_id, LLMType.IMAGE2TEXT.value, requested_method)
                 else:
                     vision_config = get_tenant_default_model_by_type(db, self._canvas._tenant_id, LLMType.IMAGE2TEXT.value)
                 vision_model = LLMBundle(db, self._canvas._tenant_id, vision_config, lang=self._param.setups["pdf"].get("lang"))
             pdf_parser = VisionParser(vision_model=vision_model)
-            lines, _ = pdf_parser(blob, callback=self.callback)
+            lines, _ = pdf_parser(blob, callback=self.callback, preserve_empty_pages=True)
             bboxes = []
             for t, poss in lines:
                 for pn, x0, x1, top, bott in RAGFlowPdfParser.extract_positions(poss):
@@ -712,7 +764,13 @@ class Parser(ProcessBase):
                     )
 
         outlines = getattr(pdf_parser, "outlines", []) if pdf_parser else []
-        self.set_output("file", {**kwargs.get("file", {}), "outlines": outlines})
+        file_meta = {**(kwargs.get("file") or {}), "name": name, "parse_method": requested_method, "outlines": outlines}
+        page_count = getattr(pdf_parser, "total_page", None)
+        if not isinstance(page_count, int) or page_count <= 0:
+            page_count = len(getattr(pdf_parser, "page_images", None) or []) or max((pos[0] for box in bboxes for pos in extract_pdf_positions(box)), default=0)
+        if page_count:
+            file_meta["page_count"] = page_count
+        self.set_output("file", file_meta)
         if parser_flag(conf.get("remove_toc")):
             if not outlines:
                 bboxes, _ = remove_toc(bboxes)
@@ -830,6 +888,10 @@ class Parser(ProcessBase):
 
         if conf.get("output_format") == "json":
             normalize_pdf_items_metadata(bboxes)
+            for box in bboxes:
+                if positions := box.get("_pdf_positions"):
+                    box.setdefault("positions", positions)
+                    box.setdefault("page_number", positions[0][0])
             self.set_output("json", bboxes)
         if conf.get("output_format") == "markdown":
             mkdn = ""

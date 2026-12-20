@@ -151,6 +151,7 @@ class PaddleOCROcrModel(Base, PaddleOCRParser):
             base_url=self.paddleocr_base_url,
             api_url=self.paddleocr_api_url,
             access_token=self.paddleocr_access_token,
+            sync_auth_scheme=_resolve_config("paddleocr_auth_scheme", "PADDLEOCR_AUTH_SCHEME", "token"),
             algorithm=cast(AlgorithmType, self.paddleocr_algorithm),
             request_timeout=request_timeout,
             algorithm_config=algorithm_config,

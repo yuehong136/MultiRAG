@@ -3,7 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
+
 	"github.com/cloudwego/eino/components/model"
+
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 )
@@ -32,4 +35,25 @@ func EmbedIngestionChunks(ctx context.Context, kb *entity.Knowledgebase, texts [
 		return nil, errors.New("dataset embedding failed")
 	}
 	return models.EmbeddingVectors(data, len(texts))
+}
+
+// ResolveIngestionPDFModel binds page rendering to an active tenant's image model.
+func ResolveIngestionPDFModel(ctx context.Context, tenantID, modelID string) (models.ModelDriver, string, *models.APIConfig, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", nil, err
+	}
+	if tenantID == "" {
+		return nil, "", nil, errors.New("image model requires a tenant")
+	}
+	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
+		return nil, "", nil, err
+	}
+	provider := NewModelProviderService()
+	if id, ok := strings.CutPrefix(modelID, "model:"); ok {
+		if !models.IsRegisteredModelID(id) {
+			return nil, "", nil, errors.New("invalid registered image model ID")
+		}
+		return provider.getRegisteredModelConfigByID(ctx, tenantID, id, entity.ModelTypeImage2Text)
+	}
+	return provider.getModelConfigWithContext(ctx, tenantID, modelID, entity.ModelTypeImage2Text)
 }

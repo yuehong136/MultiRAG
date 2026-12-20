@@ -11,14 +11,17 @@ import (
 	deepdoctype "multirag/internal/deepdoc/parser/pdf/type"
 )
 
-func (p *PDFParser) ParseWithResult(filename string, data []byte) ParseResult {
-	return p.ParseWithResultContext(context.Background(), filename, data)
-}
+func (p *PDFParser) parseDeepDoc(ctx context.Context, filename string, data []byte) ParseResult {
+	cfg := deepdoctype.DefaultParserConfig()
 
-// ParseWithResultContext propagates pipeline cancellation to page and OCR work.
-func (p *PDFParser) ParseWithResultContext(ctx context.Context, filename string, data []byte) ParseResult {
-	res := parsePDFWithDeepDoc(ctx, filename, data, func(ctx context.Context, data []byte, analyzer deepdoctype.DocAnalyzer) (*deepdoctype.ParseResult, error) {
-		cfg := deepdoctype.DefaultParserConfig()
+	res := parsePDFWithDeepDocOptions(ctx, filename, data, pdfPostProcessOptions{
+		outputFormat:       p.OutputFormat,
+		zoom:               cfg.Zoom,
+		enableMultiColumn:  p.EnableMultiColumn,
+		flattenMediaToText: p.FlattenMediaToText,
+		removeTOC:          p.RemoveTOC,
+		removeHeaderFooter: p.RemoveHeaderFooter,
+	}, func(ctx context.Context, data []byte, analyzer deepdoctype.DocAnalyzer) (*deepdoctype.ParseResult, error) {
 		cfg.SkipOCR = analyzer == nil
 		return deepdocpdf.NewParser(cfg).Parse(ctx, data, analyzer)
 	})

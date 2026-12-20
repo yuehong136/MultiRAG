@@ -2112,17 +2112,15 @@ class RAGFlowPdfParser:
 
 
 class PlainParser:
-    def __call__(self, filename: str | bytes, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER, **kwargs: Any) -> tuple[list[tuple[str, str]], list[Any]]:
-        lines = []
-        try:
-            self.pdf = pdf2_read(filename if isinstance(filename, str) else BytesIO(filename))
-            for page in self.pdf.pages[from_page:to_page]:
-                lines.extend(list(page.extract_text().split("\n")))
-        except Exception:
-            logging.exception("Outlines exception")
+    def extract_pages(self, filename: str | bytes, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER) -> list[tuple[int, str]]:
+        self.pdf = pdf2_read(filename if isinstance(filename, str) else BytesIO(filename))
+        self.total_page = len(self.pdf.pages)
         self.outlines = extract_pdf_outlines(filename)
+        return [(number, page.extract_text() or "") for number, page in enumerate(self.pdf.pages[from_page:to_page], start=from_page + 1)]
 
-        return [(line, "") for line in lines], []
+    def __call__(self, filename: str | bytes, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER, **kwargs: Any) -> tuple[list[tuple[str, str]], list[Any]]:
+        pages = self.extract_pages(filename, from_page, to_page)
+        return [(line, "") for _, text in pages for line in text.split("\n")], []
 
     def crop(self, ck, need_position):
         raise NotImplementedError
@@ -2148,9 +2146,9 @@ class VisionParser(RAGFlowPdfParser):
                     self.page_images = [page.to_image(resolution=72 * zoomin).annotated for page in pdf.pages[page_from:page_to]]
                     self.total_page = len(pdf.pages)
         except Exception:
-            self.page_images = None
+            self.page_images = []
             self.total_page = 0
-            logging.exception("VisionParser __images__")
+            raise
 
     def __call__(self, filename: Any, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER, **kwargs: Any) -> tuple[list[tuple[str, str]], list[Any]]:
         callback = kwargs.get("callback", lambda prog, msg: None)
@@ -2164,6 +2162,15 @@ class VisionParser(RAGFlowPdfParser):
 
         all_docs = []
 
+        preserve_empty_pages = kwargs.get("preserve_empty_pages", False)
+
+        def page_callback(progress: int | float, message: str) -> None:
+            # The image helper reports provider failures via a negative callback.
+            # Keep them distinct from a successful blank page.
+            if progress < 0 and preserve_empty_pages:
+                raise RuntimeError("Vision model failed to transcribe a PDF page") from None
+            callback(progress, message)
+
         for idx, img_binary in enumerate(self.page_images or []):
             pdf_page_num = from_page + idx  # 0-based in the original PDF
             if pdf_page_num < start_page or pdf_page_num >= end_page:
@@ -2175,13 +2182,15 @@ class VisionParser(RAGFlowPdfParser):
                 binary=img_binary,
                 vision_model=self.vision_model,
                 prompt=vision_llm_describe_prompt(page=pdf_page_num + 1),
-                callback=callback,
+                callback=page_callback,
             )
 
             if kwargs.get("callback"):
                 kwargs["callback"](idx * 1.0 / len(self.page_images), f"Processed: {idx + 1}/{len(self.page_images)}")
 
-            if text:
+            if preserve_empty_pages:
+                text = (text or "").strip()
+            if text or preserve_empty_pages:
                 width, height = self.page_images[idx].size
                 all_docs.append((text, f"@@{pdf_page_num + 1}\t{0.0:.1f}\t{width / zoomin:.1f}\t{0.0:.1f}\t{height / zoomin:.1f}##"))
         return all_docs, []

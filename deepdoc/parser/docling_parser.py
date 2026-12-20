@@ -466,6 +466,9 @@ class DoclingParser(RAGFlowPdfParser):
             ],
         }
 
+        request_options: dict[str, Any] = {}
+        if server_url == os.getenv("DOCLING_SERVER_URL", "").rstrip("/") and (api_key := os.getenv("DOCLING_API_KEY", "").strip()):
+            request_options = {"headers": {"Authorization": f"Bearer {api_key}"}, "allow_redirects": False}
         errors: list[str] = []
         response_json: Any = None
         response_received = False
@@ -481,6 +484,7 @@ class DoclingParser(RAGFlowPdfParser):
                     f"{server_url}{endpoint}",
                     json=payload,
                     timeout=timeout,
+                    **request_options,
                 )
                 if resp.status_code < 300:
                     response_json = resp.json()
@@ -496,7 +500,7 @@ class DoclingParser(RAGFlowPdfParser):
                 if chunked:
                     self.logger.warning(f"[Docling] Server rejected chunking parameters: HTTP {resp.status_code}")
                     continue
-                errors.append(f"{endpoint}: HTTP {resp.status_code} {resp.text[:300]}")
+                errors.append(f"{endpoint}: HTTP {resp.status_code}")
             except Exception as exc:
                 self.logger.error(f"[Docling] Request error on {endpoint}: {exc}")
                 errors.append(f"{endpoint}: {exc}")

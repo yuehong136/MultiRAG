@@ -28,7 +28,10 @@ Python 首次等待 3 秒，Go 首次等待 4.5 秒，之后每次乘以 1.5，�
 
 已存的完整同步推理 URL 继续使用 Base64 JSON。PDF 发送 `fileType=0`，图片发送
 `fileType=1`。同步服务的访问令牌可省略，配置时沿用 `Authorization: token …`。
-Go 的 `PaddleOCR_Local` 保留独立的提供商身份和租户配置的同步服务地址。
+使用 Bearer 的自托管同步服务可在 Python 模型配置中设置 `paddleocr_auth_scheme` 为
+`Bearer`，部署默认值由 `PADDLEOCR_AUTH_SCHEME` 提供。仅接受 `token` 和 `Bearer`。
+Go 的 `PaddleOCR_Local` 使用 Bearer。两端向 `/layout-parsing` 发送 `algorithm`，
+并支持仅读取 `layoutParsingResults[].markdown.text` 的服务。
 
 模型实例显式 endpoint 优先，其次是配置中的 `paddleocr_base_url` 和
 `paddleocr_api_url`。新云端地址使用 `paddleocr_base_url`，旧同步服务可沿用

@@ -782,7 +782,11 @@ var registerTemplateDocumentRef func(docID string, ref componentpkg.DocumentStor
 
 func seedTemplateDocument(t *testing.T, stg storage.Storage, name, bucket, path, content string) string {
 	t.Helper()
-	if err := stg.Put(bucket, path, []byte(content)); err != nil {
+	return seedTemplateDocumentBytes(t, stg, name, bucket, path, []byte(content))
+}
+func seedTemplateDocumentBytes(t *testing.T, stg storage.Storage, name, bucket, path string, content []byte) string {
+	t.Helper()
+	if err := stg.Put(bucket, path, content); err != nil {
 		t.Fatalf("seed storage: %v", err)
 	}
 	if registerTemplateDocumentRef == nil {

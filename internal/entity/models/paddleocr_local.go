@@ -32,7 +32,11 @@ func (p *PaddleOCRLocalModel) OCRFile(name *string, content []byte, api *APIConf
 	}
 	local, cancel := modelLongOpConfig(api)
 	defer cancel()
-	resp, err := mediaJSONRequest(p.httpClient, p.BaseURL, p.URLSuffix.OCR, local, map[string]any{"file": base64.StdEncoding.EncodeToString(content), "fileType": typ}, "", mediaHTTPOptions{optionalAPIKey: true})
+	body := map[string]any{"file": base64.StdEncoding.EncodeToString(content), "fileType": typ}
+	if config != nil && strings.TrimSpace(config.Algorithm) != "" {
+		body["algorithm"] = strings.TrimSpace(config.Algorithm)
+	}
+	resp, err := mediaJSONRequest(p.httpClient, p.BaseURL, p.URLSuffix.OCR, local, body, "", mediaHTTPOptions{optionalAPIKey: true})
 	if err != nil {
 		return nil, err
 	}

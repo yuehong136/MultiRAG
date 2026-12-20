@@ -73,7 +73,8 @@ type TTSConfig struct {
 	Format string         `json:"format,omitempty"`
 }
 type OCRConfig struct {
-	Language []string `json:"language,omitempty"`
+	Algorithm string   `json:"algorithm,omitempty"`
+	Language  []string `json:"language,omitempty"`
 }
 
 func ValidateMediaBytes(data []byte) error {
