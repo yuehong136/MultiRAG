@@ -1,0 +1,120 @@
+"""Compilation admission and publication for the synchronous ingestion worker."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from api.db.db_models import CompilationRow, Document, Knowledgebase, Task
+from api.db.services.compilation_service import page_version
+from api.db.services.compilation_template_group_service import resolve_templates
+from api.db.services.document_ingest_service import writable_kb
+from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, has_canceled
+from common import settings
+from common.constants import TaskStatus
+from common.exceptions import TaskCanceledException
+from core.utils.redis_conn import REDIS_CONN
+
+Row = dict[str, Any]
+
+
+def queue_compilation(db: Session, kb: Knowledgebase, user: str, domain: str) -> tuple[bool, Any]:
+    if domain not in {"artifact", "skill"} or not writable_kb(db, kb.id, user, lock=True):
+        return False, "No authorization."
+    db.refresh(kb, with_for_update=True)
+    binding = f"{domain}_task_id"
+    task_id = getattr(kb, binding)
+    running = db.get(Task, task_id) if task_id else None
+    if running and 0 <= running.progress < 1:
+        return False, "A compilation task is already running."
+    docs = db.scalars(select(Document).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value).order_by(Document.id))
+    ids = []
+    for doc in docs:
+        if domain == "artifact":
+            try:
+                children = resolve_templates(db, kb.tenant_id, doc.parser_config)
+            except ValueError as exc:
+                return False, str(exc)
+            if not any(t["kind"] == "artifacts" for t in children):
+                continue
+        ids.append(doc.id)
+    if not ids:
+        return False, "No eligible parsed documents in this dataset."
+    task_id = uuid4().hex
+    task = Task(id=task_id, doc_id=GRAPH_RAPTOR_FAKE_DOC_ID, task_type=domain, begin_at=datetime.now(), progress_msg=f"created task {domain}")
+    db.add(task)
+    setattr(kb, binding, task_id)
+    setattr(kb, f"{domain}_task_finish_at", None)
+    db.flush()
+    message = {"id": task_id, "task_type": domain, "doc_id": task.doc_id, "doc_ids": ids, "compilation_dataset_id": kb.id}
+    if not REDIS_CONN.queue_product(settings.get_svr_queue_name(0), message=message):
+        db.rollback()
+        return False, "Could not enqueue compilation"
+    db.commit()
+    return True, {"task_id": task_id}
+
+
+def admit_compilation(db: Session, message: Row) -> bool:
+    domain = message.get("task_type")
+    if domain not in {"artifact", "skill"}:
+        return False
+    kb = db.scalar(select(Knowledgebase).where(Knowledgebase.id == message.get("compilation_dataset_id"), Knowledgebase.status == "1").with_for_update(read=True))
+    ids = message.get("doc_ids") or []
+    if kb is None or not ids or getattr(kb, f"{domain}_task_id") != message["id"]:
+        return False
+    return set(db.scalars(select(Document.id).where(Document.id.in_(ids), Document.kb_id == kb.id))) == set(ids)
+
+
+def last_shard(db: Session, task: Row) -> bool:
+    """Serialize completions so two concurrent page tasks cannot both skip compilation."""
+    doc_id = task["doc_id"]
+    if not db.scalar(select(Document.id).where(Document.id == doc_id, Document.kb_id == task["kb_id"]).with_for_update()):
+        raise TaskCanceledException("Document removed")
+    tasks = list(db.scalars(select(Task).where(Task.doc_id == doc_id).order_by(Task.id).with_for_update().execution_options(populate_existing=True)))
+    own = next((t for t in tasks if t.id == task["id"]), None)
+    if own is None or own.progress < 0 or has_canceled(own.id):
+        raise TaskCanceledException("Superseded compilation source")
+    last = all(t.id == own.id or t.progress >= 1 for t in tasks)
+    if not last:
+        own.progress = 1
+    db.commit()
+    return last
+
+
+def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[Row]) -> None:
+    """Validate bindings again under lock. Publish the complete replacement or none."""
+    if not rows:
+        raise ValueError("No compiled content was produced")
+    kb_id, tenant = task["kb_id"], task["tenant_id"]
+    ids = {s["id"] for s in sources}
+    docs = {d.id: d for d in db.scalars(select(Document).where(Document.id.in_(ids), Document.kb_id == kb_id).order_by(Document.id).with_for_update().execution_options(populate_existing=True))}
+    kb = db.scalar(select(Knowledgebase).where(Knowledgebase.id == kb_id, Knowledgebase.tenant_id == tenant, Knowledgebase.status == "1").with_for_update().execution_options(populate_existing=True))
+    current = db.scalar(select(Task).where(Task.id == task["id"]).with_for_update().execution_options(populate_existing=True))
+    if kb is None or current is None or current.progress < 0 or current.progress >= 1 or has_canceled(current.id) or ids != set(docs):
+        raise TaskCanceledException("Superseded compilation")
+    for source in sources:
+        doc = docs[source["id"]]
+        if doc.status != "1" or (domain != "skill" and resolve_templates(db, tenant, doc.parser_config, lock=True) != source["templates"]):
+            raise TaskCanceledException("Compilation source changed")
+    scope = [CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == domain]
+    if domain == "structure":
+        if current.doc_id != task["doc_id"] or ids != {task["doc_id"]}:
+            raise TaskCanceledException("Source binding changed")
+        scope.append(CompilationRow.doc_id == current.doc_id)
+    else:
+        if current.doc_id != GRAPH_RAPTOR_FAKE_DOC_ID or current.task_type != domain or getattr(kb, f"{domain}_task_id") != current.id:
+            raise TaskCanceledException("Task binding changed")
+        setattr(kb, f"{domain}_task_finish_at", datetime.now())
+    previous = {r.id: r.payload for r in db.scalars(select(CompilationRow).where(*scope, CompilationRow.kind == "artifact_page"))}
+    db.execute(delete(CompilationRow).where(*scope))
+    for row in rows:
+        if row["compile_kwd"] == "artifact_page":
+            old = previous.get(row["id"], {}).get("content_with_weight", "")
+            if old != row["content_with_weight"]:
+                db.add(page_version(tenant, kb_id, old, row, "", "Generate artifact", ""))
+        db.add(CompilationRow(tenant_id=tenant, kb_id=kb_id, domain=domain, id=row["id"], doc_id=row.get("doc_id") or kb_id, kind=row["compile_kwd"], payload=row))
+    db.commit()

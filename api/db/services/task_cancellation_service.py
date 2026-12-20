@@ -93,7 +93,13 @@ async def cancel_task(db: AsyncSession, task_id: str, principal_id: str) -> None
                 kb = await db.scalar(
                     select(Knowledgebase).where(
                         Knowledgebase.status == "1",
-                        or_(Knowledgebase.graphrag_task_id == task_id, Knowledgebase.raptor_task_id == task_id, Knowledgebase.mindmap_task_id == task_id),
+                        or_(
+                            Knowledgebase.graphrag_task_id == task_id,
+                            Knowledgebase.raptor_task_id == task_id,
+                            Knowledgebase.mindmap_task_id == task_id,
+                            Knowledgebase.artifact_task_id == task_id,
+                            Knowledgebase.skill_task_id == task_id,
+                        ),
                     )
                 )
             else:

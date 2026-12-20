@@ -108,6 +108,17 @@ class DocumentParserConfigPatch(_Patch):
     enable_children: bool = False
     children_delimiter: str = ""
     raptor: DocumentRaptorPatch = Field(default_factory=DocumentRaptorPatch)
+    compilation_template_group_id: list[NonEmptyString] = Field(default_factory=list, max_length=64)
+
+    @field_validator("compilation_template_group_id", mode="before")
+    @classmethod
+    def normalize_groups(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = [value] if value.strip() else []
+        if isinstance(value, list) and all(isinstance(key, str) for key in value):
+            return list(dict.fromkeys(key.strip() for key in value if key.strip()))
+        return value
+
     tag_kb_ids: list[NonEmptyString] = Field(default_factory=list)
     topn_tags: Annotated[int, Field(ge=1, le=10)] = 1
     filename_embd_weight: UnitFloat = 0.1

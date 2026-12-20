@@ -4,10 +4,12 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.routing import APIRoute
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.apps.deps import get_storage
-from api.db.db_models import get_async_db
+from api.db.db_models import CompilationVersion, get_async_db
+from api.db.services.compilation_service import dataset, public_version
 from api.db.services.file_commit_service import CommitError, CreateCommit, FileCommitService, build_tree, diff_trees, public_commit
 from api.identity.principal import Principal
 from api.utils.api_utils import async_current_user
@@ -48,7 +50,20 @@ async def create(request: Request, entity_id: str, body: CreateCommit, user: Use
     return success(await svc.create(request.scope["route"].name.split(":")[0], entity_id, user.tenant_id, user.id, body))
 
 
-async def history(request: Request, entity_id: str, user: User, svc: Service, page: int = Query(1, ge=1), page_size: int = Query(15, ge=1, le=100), desc: bool = True) -> dict[str, Any]:
+async def history(
+    request: Request, entity_id: str, user: User, svc: Service, page: int = Query(1, ge=1), page_size: int = Query(15, ge=1, le=100), desc: bool = True, slug: str | None = None
+) -> dict[str, Any]:
+    if request.scope["route"].name.startswith("datasets:"):
+        kb = await dataset(svc.db, entity_id, user.id)
+        if kb is None:
+            raise CommitError(404, "Dataset not found")
+        query = select(CompilationVersion).where(CompilationVersion.kb_id == kb.id, CompilationVersion.tenant_id == kb.tenant_id)
+        if slug:
+            query = query.where(CompilationVersion.snapshot["slug"].astext == slug)
+        total = await svc.db.scalar(select(func.count()).select_from(query.subquery()))
+        if total or slug:
+            query = query.order_by(CompilationVersion.create_time.desc() if desc else CompilationVersion.create_time.asc(), CompilationVersion.id).offset((page - 1) * page_size).limit(page_size)
+            return success({"commits": [public_version(v) for v in await svc.db.scalars(query)], "page": page, "page_size": page_size, "total": total})
     folder = await svc.resolve(request.scope["route"].name.split(":")[0], entity_id, user.tenant_id, user.id)
     return success(await svc.list_commits(folder, page, page_size, desc))
 
@@ -67,6 +82,13 @@ async def changes(request: Request, entity_id: str, user: User, svc: Service) ->
 
 
 async def detail(request: Request, entity_id: str, commit_id: str, user: User, svc: Service) -> dict[str, Any]:
+    if request.scope["route"].name.startswith("datasets:"):
+        kb = await dataset(svc.db, entity_id, user.id)
+        if kb is None:
+            raise CommitError(404, "Dataset not found")
+        version = await svc.db.scalar(select(CompilationVersion).where(CompilationVersion.id == commit_id, CompilationVersion.kb_id == kb.id, CompilationVersion.tenant_id == kb.tenant_id))
+        if version:
+            return success(public_version(version, detail=True))
     folder = await svc.resolve(request.scope["route"].name.split(":")[0], entity_id, user.tenant_id, user.id)
     commit = await svc.commit(folder, commit_id)
     return success({**public_commit(commit), "files": await svc.items(commit)})
