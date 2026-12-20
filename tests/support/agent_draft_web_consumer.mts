@@ -49,6 +49,8 @@ try {
   assert.equal(session.id, sessionId)
   assert.equal(session.source, 'agent')
   assert.deepEqual(session.messages.map((message: { role: string }) => message.role), ['user', 'assistant', 'user', 'assistant'])
+  const replies = session.messages.filter((message: { role: string }) => message.role === 'assistant')
+  assert.deepEqual(replies.map((reply: { reference: { id: string }[] }) => reply.reference[0].id), ['web-first', 'web-second'])
   const listed = await agentAPI.fetchSessions(id)
   assert.ok(listed.sessions.some((item: { id: string }) => item.id === sessionId))
   console.log(JSON.stringify({ passed: true, session_id: sessionId, requests, consumers: ['agentAPI.runAgent', 'consumeRuntimeStream', 'normalizeRuntimeEvent', 'agentAPI.fetchSession', 'agentAPI.fetchSessions'] }))

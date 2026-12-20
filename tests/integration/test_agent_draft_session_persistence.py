@@ -23,6 +23,7 @@ from agent.component.message import Message
 from api.apps.services.canvas_replica_service import CanvasReplicaService
 from api.db.db_models import AgentExecutionOrigin, API4Conversation
 from api.db.services.agent_execution_service import snapshot_digest
+from common.llm_request_context import current_llm_user
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.agent_update_release import message_dsl, read_state, sse_events, update
 from tests.support.agent_update_release import release_api as release_api
@@ -65,12 +66,15 @@ def test_runtime_log_resumes_original_snapshot_and_retains_outputs(release_api: 
     agent_id = create_draft(env)
     owner = env["owners"][0]
     reference = {"chunks": {"0": {"id": "draft-reference", "content": "reference text"}}, "doc_aggs": []}
+    resumed_reference = {"chunks": {"0": {"id": "resumed-reference", "content": "second source"}}, "doc_aggs": []}
+    users: list[str | None] = []
     original = Message._invoke_async
 
     async def outputs(self: Message, **kwargs: Any) -> None:
         await original(self, **kwargs)
         self.set_output("structured", {"count": 0, "approved": False})
-        self._canvas.retrieval.append(copy.deepcopy(reference))
+        users.append(current_llm_user())
+        self._canvas.retrieval.append(copy.deepcopy(reference if len(users) == 1 else resumed_reference))
 
     monkeypatch.setattr(Message, "_invoke_async", outputs)
     before = read_state(env, agent_id)
@@ -121,9 +125,12 @@ def test_runtime_log_resumes_original_snapshot_and_retains_outputs(release_api: 
     with Session(env["engine"]) as db:
         assert db.get(AgentExecutionOrigin, session_id).to_dict() == initial_origin
         conversation = db.get(API4Conversation, session_id)
-        assert conversation.round == 2 and len(conversation.message) == 4 and conversation.reference == [reference, reference]
+        assert conversation.round == 2 and len(conversation.message) == 4 and conversation.reference == [reference, resumed_reference]
         assert conversation.message[-1]["structured"] == {"Message:answer": {"count": 0, "approved": False}}
         assert len(conversation.message[-1]["trace"]) == 2
+    assert users == [session_id, session_id]
+    saved = env["client"].get(f"{env['base']}/api/v1/agents/{agent_id}/sessions/{session_id}", timeout=30).json()
+    assert [msg["reference"][0]["id"] for msg in saved["data"]["messages"] if msg["role"] == "assistant"] == ["draft-reference", "resumed-reference"]
     assert REDIS_CONN.get(CanvasReplicaService._replica_key(agent_id, owner, owner)) == replica_before
 
 
@@ -262,7 +269,16 @@ def test_runtime_disconnect_persists_failed_attempt(release_api: dict[str, Any],
 
 
 @pytest.mark.external_consumer
-def test_real_web_draft_log_and_resume(release_api: dict[str, Any]) -> None:
+def test_real_web_draft_log_and_resume(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    sources = iter(["web-first", "web-second"])
+    original = Message._invoke_async
+
+    async def with_reference(self: Message, **kwargs: Any) -> None:
+        await original(self, **kwargs)
+        source = next(sources)
+        self._canvas.retrieval.append({"chunks": {"0": {"id": source, "content": f"{source} content"}}, "doc_aggs": []})
+
+    monkeypatch.setattr(Message, "_invoke_async", with_reference)
     env = release_api
     agent_id = create_draft(env)
     root = Path(os.environ["WEB_COMPLETION_CHECKOUT"])
