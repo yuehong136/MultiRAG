@@ -52,7 +52,7 @@ from api.db.services.canvas_service import (
 from api.db.services.canvas_service import (
     completion as agent_completion,
 )
-from api.db.services.document_file_service import read_generated_attachment
+from api.db.services.document_file_service import DocumentFileUnavailable, read_generated_attachment
 from api.db.services.file_service import FileService, RuntimeAttachmentError, RuntimeUploadCleanupError, UploadInfoArgumentError, UploadInfoCleanupError
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.runtime_attachment_service import GENERATED_FILES, RuntimeAttachmentService
@@ -1997,6 +1997,8 @@ def prompts(db: Session = Depends(get_db), user=Depends(manager)):
 
 async def _stream_agent_attachment(principal: Principal, attachment_id: str, *, inline: bool, ext: str | None, mime_type: str | None, filename: str | None) -> Response:
     data = await read_generated_attachment(principal, attachment_id)
+    if not data:
+        raise DocumentFileUnavailable()
     content_type, suffix = resolve_attachment_content_type(ext, mime_type)
     headers = apply_preview_file_response_headers if inline else apply_download_file_response_headers
     return headers(Response(content=data), content_type, suffix, filename)
@@ -2006,8 +2008,10 @@ async def preview_attachment(attachment_id: str, ext: str | None = None, mime_ty
     return await _stream_agent_attachment(principal, attachment_id, inline=True, ext=ext, mime_type=mime_type, filename=filename)
 
 
-async def download_attachment(attachment_id: str, ext: str | None = None, mime_type: str | None = None, filename: str | None = None, principal: Principal = Depends(async_current_user)) -> Response:
-    return await _stream_agent_attachment(principal, attachment_id, inline=False, ext=ext, mime_type=mime_type, filename=filename)
+async def download_attachment(
+    attachment_id: str, disposition: str = "", ext: str | None = None, mime_type: str | None = None, filename: str | None = None, principal: Principal = Depends(async_current_user)
+) -> Response:
+    return await _stream_agent_attachment(principal, attachment_id, inline=disposition.lower() == "inline", ext=ext, mime_type=mime_type, filename=filename)
 
 
 router.add_api_route("/agents/attachments/{attachment_id}/preview", preview_attachment, methods=["GET"], route_class_override=DocumentFileRoute, summary="预览本人生成的附件")

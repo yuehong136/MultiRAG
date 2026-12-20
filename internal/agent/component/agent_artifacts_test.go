@@ -2,6 +2,7 @@ package component
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/cloudwego/eino/components/model"
@@ -42,6 +43,16 @@ func TestAgentReActToolArtifacts(t *testing.T) {
 	files := out["artifacts"].([]map[string]any)
 	if len(files) != 2 || files[0]["content_b64"] != nil || out["content"] != "done\n\n![chart.png](/artifact/chart.png?run=1)\n\n[Download report](/artifact/report)" {
 		t.Fatal(out)
+	}
+	stream, err := a.Stream(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame := <-stream; !reflect.DeepEqual(frame, out) {
+		t.Fatalf("stream did not preserve generated artifacts: %v", frame)
+	}
+	if _, ok := <-stream; ok {
+		t.Fatal("unexpected extra frame")
 	}
 	if got := artifactMarkdown(files, out["content"].(string)); got != "" {
 		t.Fatal(got)
