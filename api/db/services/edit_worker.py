@@ -4,7 +4,7 @@ import asyncio
 import logging
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import Select, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import ImageBatch, ImageEditDraft, ImageEditItem, async_db_connection
@@ -20,6 +20,7 @@ from common.asyncio_utils import finish_owned_work
 
 _log = logging.getLogger(__name__)
 _TENANT_LIMIT = 3
+_RECOVERY_LIMIT = 16
 
 
 async def _reserve(db: AsyncSession, owner: Owner, row: ImageEditDraft, item: ImageEditItem) -> tuple[str, EditInput]:
@@ -132,7 +133,26 @@ async def dispatch(owner: Owner, run_id: str) -> None:
         _log.error("Image edit dispatch deferred error=%s", type(exc).__name__)
 
 
-async def recover_once() -> None:
+def _due_runs() -> Select[tuple[str, str, str]]:
+    # approve() permits one active run per owner. Count each run only once,
+    # even if it still has five waiting siblings behind the running item.
+    job = ImageEditItem
+    runs = (
+        select(job.tenant_id, job.owner_id, job.run_id, func.min(job.created_at).label("created"), func.bool_or(job.state == "running").label("busy"))
+        .where(job.state.in_(drafts.ACTIVE))
+        .group_by(job.tenant_id, job.owner_id, job.run_id)
+        .subquery()
+    )
+    slot = func.row_number().over(partition_by=runs.c.tenant_id, order_by=(runs.c.busy.desc(), runs.c.created, runs.c.run_id))
+    queue = select(runs, slot.label("slot")).subquery()
+    # Fill a slot per tenant before a second slot. A saturated tenant must
+    # never crowd other tenants out of the bounded recovery scan.
+    return (
+        select(queue.c.tenant_id, queue.c.owner_id, queue.c.run_id).where(~queue.c.busy, queue.c.slot <= _TENANT_LIMIT).order_by(queue.c.slot, queue.c.created, queue.c.run_id).limit(_RECOVERY_LIMIT)
+    )
+
+
+async def recover_once(group: asyncio.TaskGroup, inflight: set[str]) -> None:
     async with async_db_connection() as db:
         job = ImageEditItem
         done = (
@@ -142,19 +162,34 @@ async def recover_once() -> None:
             .limit(32)
         )
         completed = (await db.execute(done)).all()
-        waiting = select(job.tenant_id, job.owner_id, job.run_id).where(job.state == "waiting").group_by(job.tenant_id, job.owner_id, job.run_id).order_by(func.min(job.created_at)).limit(16)
-        pending = (await db.execute(waiting)).all()
     for tenant, actor, batch in completed:
         await _reconcile(Owner(tenant, actor), batch)
-    async with asyncio.TaskGroup() as group:
-        for tenant, actor, run in pending:
-            group.create_task(dispatch(Owner(tenant, actor), run))
+
+    async def resume(owner: Owner, run: str) -> None:
+        try:
+            await dispatch(owner, run)
+        finally:
+            inflight.discard(run)
+
+    if len(inflight) >= _RECOVERY_LIMIT:
+        return
+    async with async_db_connection() as db:
+        pending = (await db.execute(_due_runs())).all()
+    for tenant, actor, run in pending:
+        if len(inflight) >= _RECOVERY_LIMIT:
+            break
+        if run not in inflight:
+            group.create_task(resume(Owner(tenant, actor), run))
+            inflight.add(run)
 
 
 async def recover_edits() -> None:
-    while True:
-        try:
-            await recover_once()
-        except Exception as exc:
-            _log.error("Image edit recovery error=%s", type(exc).__name__)
-        await asyncio.sleep(4)
+    # A slow provider must not suspend reconciliation of other owners' receipts.
+    inflight: set[str] = set()
+    async with asyncio.TaskGroup() as group:
+        while True:
+            try:
+                await recover_once(group, inflight)
+            except Exception as exc:
+                _log.error("Image edit recovery error=%s", type(exc).__name__)
+            await asyncio.sleep(4)

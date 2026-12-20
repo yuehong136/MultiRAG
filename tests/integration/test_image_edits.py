@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from PIL import Image
 from sqlalchemy.orm import Session
 
-from api.db.db_models import ImageBatch, ImageEditDraft, ImageEditItem, PlatformImageUsage
+from api.db.db_models import ImageArtwork, ImageArtworkCommand, ImageBatch, ImageEditDraft, ImageEditItem, ImageVersion, PlatformImageUsage
 from api.db.services import edit_plans, edit_worker
 from api.db.services.artwork_store import Owner, now
 from common.app_config import get_app_config
@@ -356,6 +356,11 @@ def test_restart_recovers_unclaimed_tasks_and_fences_abandoned_payment(image_htt
         _, command = s.plan(0, 1)
         run = s.data("POST", s.d + "/runs", 202, json=command)
         assert not s.sent
+
+    async def flush() -> None:
+        async with asyncio.TaskGroup() as group:
+            await edit_worker.recover_once(group, set())
+
     owner = Owner(s.owner, s.owner)
     first = asyncio.run(edit_worker._claim(owner, run["run_id"]))
     assert isinstance(first, tuple)
@@ -363,14 +368,14 @@ def test_restart_recovers_unclaimed_tasks_and_fences_abandoned_payment(image_htt
     with Session(s.env["engine"]) as db:
         db.execute(sa.update(ImageBatch).where(ImageBatch.id == first[0]).values(state="running", created_at=now() - timedelta(hours=1)))
         db.commit()
-    asyncio.run(edit_worker.recover_once())
+    asyncio.run(flush())
     assert not s.sent and {i["state"] for i in s.wait_edits()} == {"unknown", "cancelled"}
     with monkeypatch.context() as local:
         local.setattr(edit_worker, "dispatch", dropped)
         _, retry = s.plan(1)
         s.data("POST", s.d + "/runs", 202, json=retry)
-    asyncio.run(edit_worker.recover_once())
-    asyncio.run(edit_worker.recover_once())
+    asyncio.run(flush())
+    asyncio.run(flush())
     assert len(s.sent) == 1 and {i["state"] for i in s.wait_edits()} == {"unknown", "ready"}
 
 
@@ -448,3 +453,36 @@ def test_independent_editor_and_compilation_branches_merge_without_rewriting_his
         after = set(sa.inspect(db).get_table_names(schema="usr_ai"))
         assert {"t_ai_compilation_template_groups", "t_ai_compilation_rows", "t_ai_compilation_versions", "t_ai_image_edit_draft", "t_ai_image_edit_item"} <= after
         assert not tables - after
+
+
+def test_recovery_respects_tenant_slots_before_applying_the_scan_limit(bootstrapped_engine: Any) -> None:
+    # Deliberately keep more than one recovery page queued for the oldest tenant.
+    # All synthetic rows remain inside this transaction and cannot be dispatched.
+    with Session(bootstrapped_engine) as db:
+        stamp = now()
+
+        def enqueue(tenant: str, count: int, busy: int) -> list[str]:
+            nonlocal stamp
+            pending = []
+            for pos in range(count):
+                stamp += timedelta(milliseconds=1)
+                scope = Owner(tenant, key()).keys()
+                work, version, run, draft = (key() for _ in range(4))
+                db.add(ImageArtwork(**scope, id=work, state="active", updated_at=stamp))
+                db.flush()
+                db.add(ImageVersion(**scope, id=version, artwork_id=work, operation="generate", batch_id=key(), output_index=0, output={}, created_at=stamp))
+                db.add(ImageArtworkCommand(**scope, id=run, artwork_id=work, operation="edit_run", request_id=key(), fingerprint="a" * 64, state="ready", updated_at=stamp))
+                db.flush()
+                db.add(ImageEditDraft(**scope, id=draft, artwork_id=work, base_version_id=version, revision=1, updated_at=stamp, content={}))
+                db.flush()
+                for i in range(2):
+                    state = "running" if pos < busy and not i else "waiting"
+                    db.add(ImageEditItem(**scope, draft_id=draft, task_id=key(), run_id=run, version_id=version, created_at=stamp, updated_at=stamp, revision=1, position=i, snapshot={}, state=state))
+                if pos >= busy:
+                    pending.append(run)
+            db.flush()
+            return pending
+
+        enqueue(key(), 21, 3)
+        a, b, c = enqueue(key(), 4, 0), enqueue(key(), 4, 0), enqueue(key(), 4, 2)
+        assert [row.run_id for row in db.execute(edit_worker._due_runs())] == [a[0], b[0], a[1], b[1], a[2], b[2], c[0]]
