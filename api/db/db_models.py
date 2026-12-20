@@ -2954,6 +2954,60 @@ class ImageLayoutTemplate(_ArtworkRecord, Base):
     content: Mapped[dict[str, Any]] = mapped_column(JSONB)
 
 
+class ImageSeries(_ArtworkRecord, Base):
+    """Owner-only data rows for a single immutable template."""
+
+    __tablename__ = "t_ai_image_series"
+    __table_args__ = (
+        sa.Index("ix_image_series_work", "tenant_id", "owner_id", "artwork_id", "template_id", "updated_at"),
+        sa.CheckConstraint("revision > 0", name="ck_image_series_revision"),
+        {"schema": "usr_ai"},
+    )
+    artwork_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_artwork.id"))
+    template_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_layout_template.id"))
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class ImageSeriesRun(_ArtworkRecord, Base):
+    """One durable request per plan. A row's receipt and its versions commit together."""
+
+    __tablename__ = "t_ai_image_series_run"
+    __table_args__ = (
+        sa.UniqueConstraint("series_id", "plan_digest", name="uq_image_series_plan"),
+        sa.Index("ix_image_series_due", "state", "due_at", postgresql_where=sa.text("state IN ('queued','running')")),
+        sa.CheckConstraint("revision > 0 AND state IN ('queued','running','complete','partial','failed')", name="ck_image_series_run_state"),
+        {"schema": "usr_ai"},
+    )
+    series_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_series.id"))
+    revision: Mapped[int] = mapped_column(Integer)
+    plan_digest: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease: Mapped[str | None] = mapped_column(String(32))
+    items: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+
+
+class ImageProjectAsset(_ArtworkRecord, Base):
+    """Adding a pin opts a target artwork into its private cross-work asset shelf."""
+
+    __tablename__ = "t_ai_image_project_asset"
+    __table_args__ = (
+        sa.Index("ix_image_project_work", "tenant_id", "owner_id", "artwork_id", "created_at"),
+        sa.Index("ix_image_project_source", "version_id"),
+        sa.CheckConstraint("role IN ('original','product','background','style','composition')", name="ck_image_project_role"),
+        {"schema": "usr_ai"},
+    )
+    artwork_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_artwork.id"))
+    version_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_image_version.id"))
+    layer_id: Mapped[str | None] = mapped_column(String(32))
+    role: Mapped[str] = mapped_column(String(16))
+    digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ImageEditDraft(_ArtworkRecord, Base):
     """A private set of instructions against published, immutable versions of one work."""
 
