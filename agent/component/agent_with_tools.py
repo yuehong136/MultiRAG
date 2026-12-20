@@ -43,6 +43,13 @@ from core.prompts.generator import citation_plus, citation_prompt, full_question
 _logger = logging.getLogger(__name__)
 
 
+_ORDER_HINT = "This is the order you need to send to the agent."
+
+
+def _has_order(value: Any) -> bool:
+    return isinstance(value, str) and value.strip() not in ("", _ORDER_HINT)
+
+
 class AgentParam(LLMParam, ToolParamBase):
     """
     Define the Agent component parameters.
@@ -53,7 +60,7 @@ class AgentParam(LLMParam, ToolParamBase):
             "name": "agent",
             "description": "This is an agent for a specific task.",
             "parameters": {
-                "user_prompt": {"type": "string", "description": "This is the order you need to send to the agent.", "default": "", "required": True},
+                "user_prompt": {"type": "string", "description": _ORDER_HINT, "default": "", "required": True},
                 "reasoning": {
                     "type": "string",
                     "description": ("Supervisor's reasoning for choosing the this agent. Explain why this agent is being invoked and what is expected of it."),
@@ -75,6 +82,25 @@ class AgentParam(LLMParam, ToolParamBase):
         self.max_rounds = 5
         self.description = ""
         self.custom_header = {}
+
+    def check(self) -> None:
+        # The editor can store either a single prompt or a chat transcript.
+        messages = [{"role": "user", "content": self.prompts}] if isinstance(self.prompts, str) else self.prompts or []
+        system = [self.sys_prompt] if self.sys_prompt else []
+        prompts = []
+        for item in messages:
+            if not isinstance(item, dict) or not isinstance(item.get("content"), str):
+                raise ValueError("Invalid Agent prompt")
+            if item.get("role") == "system":
+                system.append(item["content"])
+            elif item.get("role") != "user" or _has_order(item["content"]):
+                prompts.append(item)
+        if not prompts or prompts[-1].get("role") != "user":
+            order = getattr(self, "user_prompt", "")
+            prompts.append({"role": "user", "content": order if _has_order(order) else "{sys.query}"})
+        self.prompts = prompts
+        self.sys_prompt = "\n".join(system)
+        super().check()
 
 
 class Agent(LLM, ToolBase):
@@ -280,7 +306,15 @@ class Agent(LLM, ToolBase):
             return
 
         _logger.debug("Agent invocation: inputs=%d tools=%d", len(kwargs), len(self.tools or {}))
-        if kwargs.get("user_prompt"):
+        previous = self._param.prompts
+        try:
+            return await self._run_agent(**kwargs)
+        finally:
+            # A supervisor's order belongs only to this invocation.
+            self._param.prompts = previous
+
+    async def _run_agent(self, **kwargs: Any) -> Any:
+        if _has_order(kwargs.get("user_prompt")):
             usr_pmt = ""
             if kwargs.get("reasoning"):
                 usr_pmt += "\nREASONING:\n{}\n".format(kwargs["reasoning"])
