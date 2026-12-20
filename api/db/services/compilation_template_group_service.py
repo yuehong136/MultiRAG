@@ -167,7 +167,7 @@ async def save_group(db: AsyncSession, tenant: str, group: Group, body: GroupPat
             if key in seen:
                 raise ValueError("Duplicate template ID")
             seen.add(key)
-            children.append({**child.model_dump(), "id": key, "config": {**child.config, "kind": child.kind}})
+            children.append({**child.model_dump(), "id": key, "config": {"kind": child.kind, **child.config}})
         group.scope = "dataset" if children[0]["kind"] == "artifacts" else "file"
         group.templates = children
     db.add(group)
