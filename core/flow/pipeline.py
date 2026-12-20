@@ -17,6 +17,7 @@ import asyncio
 import datetime
 import json
 import logging
+from copy import deepcopy
 from timeit import default_timer as timer
 from typing import Any
 
@@ -116,15 +117,35 @@ class Pipeline(Graph):
             logging.exception(e)
         return []
 
-    async def run(self, **kwargs: Any) -> dict[str, Any]:
+    async def run(self, *, setups: dict[str, dict[str, Any]] | None = None, **kwargs: Any) -> dict[str, Any]:
+        original: dict[str, Any] = {}
+        checkpoint = self._checkpoint
         try:
+            if setups:
+                if self.path:
+                    raise ValueError("Cannot override setups on a partially executed pipeline")
+                if checkpoint:
+                    self._checkpoint = FlowCheckpoint(self.task_id, [checkpoint.scope, setups], checkpoint.required)
+                for name, override in setups.items():
+                    if name not in self.components or not isinstance(override, dict):
+                        raise ValueError("Invalid pipeline setup override")
+                    param = self.get_component_obj(name)._param
+                    if not isinstance(getattr(param, "setups", None), dict):
+                        raise ValueError("Component does not accept setup overrides")
+                    original[name] = param.setups
+                    param.setups = deepcopy({**param.setups, **override})
+                    param.check()
             result = await self._execute(**kwargs)
         except (Exception, asyncio.CancelledError):
-            if self._checkpoint:
-                self._checkpoint.clear()
+            if checkpoint:
+                checkpoint.clear()
             raise
-        if self._checkpoint:
-            self._checkpoint.clear()
+        finally:
+            for name, previous in original.items():
+                self.get_component_obj(name)._param.setups = previous
+            self._checkpoint = checkpoint
+        if checkpoint:
+            checkpoint.clear()
         return result
 
     async def _execute(self, **kwargs: Any) -> dict[str, Any]:

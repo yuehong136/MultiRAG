@@ -39,13 +39,16 @@ from core.svr.task_executor_limiter import embed_limiter
 
 
 class TokenizerParam(ProcessParamBase):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.search_method = ["full_text", "embedding"]
         self.filename_embd_weight = 0.1
+        self.setups: dict[str, Any] = {}
         self.fields = ["text"]
 
-    def check(self):
+    def check(self) -> None:
+        if not isinstance(self.setups, dict) or not isinstance(self.setups.get("embedding_model", ""), str):
+            raise ValueError("Expected a tokenizer embedding model identifier")
         for v in self.search_method:
             self.check_valid_value(v.lower(), "Chunk method abnormal.", ["full_text", "embedding"])
 
@@ -65,9 +68,14 @@ class Tokenizer(ProcessBase):
         parts = sum(["full_text" in self._param.search_method, "embedding" in self._param.search_method])
         token_count = 0
         with db_connection() as db:
-            if self._canvas._kb_id:
-                kb = KnowledgebaseService.get_by_id(db, self._canvas._kb_id)
-                if not kb or kb.tenant_id != self._canvas._tenant_id or not (kb.tenant_embd_id or kb.embd_id):
+            selected = self._param.setups.get("embedding_model", "").strip()
+            kb = KnowledgebaseService.get_by_id(db, self._canvas._kb_id) if self._canvas._kb_id else None
+            if self._canvas._kb_id and (not kb or kb.tenant_id != self._canvas._tenant_id):
+                raise ValueError("Dataset embedding model is unavailable")
+            if selected:
+                embd_config = get_model_config_by_type_and_name(db, self._canvas._tenant_id, LLMType.EMBEDDING.value, selected)
+            elif kb:
+                if not (kb.tenant_embd_id or kb.embd_id):
                     raise ValueError("Dataset embedding model is unavailable")
                 if kb.tenant_embd_id:
                     embd_config = get_model_config_by_id(db, kb.tenant_embd_id, tenant_id=kb.tenant_id, model_type="embedding")

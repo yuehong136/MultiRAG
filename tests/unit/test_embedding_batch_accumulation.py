@@ -3,7 +3,7 @@
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -160,7 +160,9 @@ async def test_dataflow_batches_reach_index_in_order_with_token_total(monkeypatc
 
     encoder = Encoder(dtype)
     monkeypatch.setattr(task_executor.settings, "EMBEDDING_BATCH_SIZE", 2)
-    monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", dsl={}))
+    monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", canvas_category="dataflow_canvas", dsl={}))
+    binding = SimpleNamespace(pipeline_id="flow", default_flow="", digest="")
+    monkeypatch.setattr(db, "execute", Mock(return_value=Mock(one_or_none=lambda: binding)))
     monkeypatch.setattr(Pipeline, "__init__", lambda *a, **k: None)
     monkeypatch.setattr(Pipeline, "__str__", lambda *a: "pipeline")
     monkeypatch.setattr(Pipeline, "run", AsyncMock(return_value={"embedding_token_consumption": 7, "chunks": [{"text": str(i)} for i in range(size)]}))
@@ -176,7 +178,9 @@ async def test_dataflow_batches_reach_index_in_order_with_token_total(monkeypatc
     inserted = AsyncMock(return_value=False)
     monkeypatch.setattr(task_executor, "insert_chunks", inserted)
     copies = track_copies(monkeypatch)
-    await task_executor.run_dataflow(db, {"id": "task", "dataflow_id": "flow", "doc_id": "doc", "kb_id": "kb", "tenant_id": "tenant", "task_type": "dataflow", "name": "document"})
+    await task_executor.run_dataflow(
+        db, {"id": "task", "dataflow_id": "flow", "pipeline_id": "flow", "doc_id": "doc", "kb_id": "kb", "tenant_id": "tenant", "task_type": "dataflow", "name": "document"}
+    )
     assert not any(p.get("prog", 0) < 0 for p in progress), progress
     if size:
         chunks = inserted.call_args.args[4]
@@ -195,7 +199,9 @@ async def test_invalid_text_or_conflicting_vectors_stop_before_index(monkeypatch
     from core.flow.pipeline import Pipeline
 
     chunks = [{"text": "valid", "q_2_vec": [0.0, 1.0]}, {"text": "invalid", field: vector}]
-    monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", dsl={}))
+    monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", canvas_category="dataflow_canvas", dsl={}))
+    binding = SimpleNamespace(pipeline_id="flow", default_flow="", digest="")
+    monkeypatch.setattr(db, "execute", Mock(return_value=Mock(one_or_none=lambda: binding)))
     monkeypatch.setattr(Pipeline, "__init__", lambda *a, **k: None)
     monkeypatch.setattr(Pipeline, "__str__", lambda *a: "pipeline")
     monkeypatch.setattr(Pipeline, "run", AsyncMock(return_value={"chunks": chunks}))
@@ -205,7 +211,9 @@ async def test_invalid_text_or_conflicting_vectors_stop_before_index(monkeypatch
     monkeypatch.setattr(db, "get_bind", lambda: None)
     inserted = AsyncMock()
     monkeypatch.setattr(task_executor, "insert_chunks", inserted)
-    await task_executor.run_dataflow(db, {"id": "task", "dataflow_id": "flow", "doc_id": "doc", "kb_id": "kb", "tenant_id": "tenant", "task_type": "dataflow", "name": "document"})
+    await task_executor.run_dataflow(
+        db, {"id": "task", "dataflow_id": "flow", "pipeline_id": "flow", "doc_id": "doc", "kb_id": "kb", "tenant_id": "tenant", "task_type": "dataflow", "name": "document"}
+    )
     assert progress[-1]["prog"] == -1 and progress[-1]["msg"].startswith("Embedding failed")
     inserted.assert_not_called()
 
@@ -225,3 +233,24 @@ async def test_embedding_only_accepts_parser_payload_without_a_filename(monkeypa
     assert encoder.calls == [["2"]]
     assert tokenizer.output("chunks") == [{"text": "2", "q_3_vec": [2.0] * 3}]
     assert tokenizer.output("embedding_token_consumption") == 3
+
+
+async def test_run_setup_selects_only_the_target_tokenizer_and_restores_dsl(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+    from core.flow import pipeline
+
+    chosen = []
+    encoder = Encoder("float32", 3)
+    monkeypatch.setattr(tokenizer_module, "db_connection", lambda: nullcontext(db))
+    monkeypatch.setattr(tokenizer_module, "get_model_config_by_type_and_name", lambda session, owner, kind, ref: chosen.append((owner, kind, ref)) or {})
+    monkeypatch.setattr(tokenizer_module, "LLMBundle", lambda *a: encoder)
+    monkeypatch.setattr(pipeline, "has_canceled", lambda _: False)
+    monkeypatch.setattr(pipeline.REDIS_CONN, "set_obj", lambda *a: None)
+    node = {"obj": {"component_name": "Tokenizer", "params": {"setups": {"embedding_model": "saved"}, "search_method": ["embedding"]}}, "upstream": [], "downstream": []}
+    runner = pipeline.Pipeline({"components": {"File": node, "Tokenizer:other": node}}, tenant_id="owner")
+    runner.callback = lambda *a: None
+    component = runner.get_component_obj("File")
+    component.callback = lambda *a: None
+    result = await runner.run(setups={"File": {"embedding_model": "override"}}, name="title", chunks=[{"text": "1"}], output_format="chunks")
+    assert chosen == [("owner", "embedding", "override")]
+    assert result["embedding_token_consumption"] == 6 and encoder.calls == [["title"], ["1"]]
+    assert component._param.setups == runner.get_component_obj("Tokenizer:other")._param.setups == {"embedding_model": "saved"}

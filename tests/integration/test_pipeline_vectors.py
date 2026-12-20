@@ -217,6 +217,8 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     group, tid, model = (uuid4().hex for _ in range(3))
     template = {"id": tid, "kind": "knowledge_graph", "name": "Planets", "config": {"kind": "knowledge_graph", "llm_id": model}}
     dsl = _compiler_flow()
+    embedding_id = "model:" + uuid4().hex
+    dsl["components"]["Tokenizer:fixture"]["obj"]["params"]["setups"] = {"embedding_model": embedding_id}
     dsl["components"]["Compiler:fixture"]["obj"]["params"]["compilation_template_group_ids"] = [group]
     with Session(env["engine"]) as db:
         db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name=group, scope="file", templates=[template]))
@@ -239,7 +241,13 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
         assert ref == model
         return SimpleNamespace(max_length=8192)
 
-    monkeypatch.setattr(tokenizer, "get_model_config_by_type_and_name", lambda *args: {})
+    selected = []
+
+    def resolve(db: Session, owner: str, kind: str, ref: str) -> dict[str, Any]:
+        selected.append((owner, kind, ref))
+        return {}
+
+    monkeypatch.setattr(tokenizer, "get_model_config_by_type_and_name", resolve)
     monkeypatch.setattr(tokenizer, "LLMBundle", lambda *args: Encoder())
     monkeypatch.setattr(knowledge_compilation, "build_named_bundle_async", bundle)
     monkeypatch.setattr(structure, "gen_json", AsyncMock(side_effect=[{"items": [{"name": "Mars", "type": "planet"}]}, {"items": []}]))
@@ -261,6 +269,7 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     rows = CompilationIndex(tenant, kb, name).read(manifests)
     (graph,) = [json.loads(row["content_with_weight"]) for row in rows if row["knowledge_graph_kwd"] == "graph"]
     (source_row,) = [row for row in index_snapshot(env) if row["available_int"] == 1]
+    assert selected == [(tenant, "embedding", embedding_id)]
     assert graph["entities"][0]["source_chunk_ids"] == [source_row["pk"]]
     np.testing.assert_allclose(source_row["q_768_vec"], [0.1, 0.9] + [0.0] * 766)
     evidence(env, "compiler-source", {"task": task_id, "template": tid, "source": source_row["pk"]})
