@@ -360,7 +360,7 @@ func (s *SkillSearchService) keywordSearch(ctx context.Context, docEngine engine
 	// Build MatchTextExpr for unified engine interface
 	// Note: MatchingText must be plain text, NOT ES query_string syntax.
 	// Infinity's MatchText expects plain text and tokenizes internally.
-	// ES's buildSkillKeywordQuery wraps it in a query_string query.
+	// Elasticsearch wraps it in a query_string query.
 	// Field names: Infinity uses raw names (name, tags, etc.),
 	// ES uses _tks suffix handled internally by elasticsearch/search.go
 	matchExpr := &types.MatchTextExpr{
@@ -368,7 +368,7 @@ func (s *SkillSearchService) keywordSearch(ctx context.Context, docEngine engine
 		// Skill index uses single tokenizer (rag-coarse) per field, no _sm variants needed.
 		// Infinity: convertMatchingField maps these to column@index_name format
 		// (e.g., name→name@ft_name_rag_coarse)
-		// ES: buildSkillKeywordQuery uses its own field list internally
+		// Elasticsearch maps these fields to *_tks and preserves boosts.
 		Fields: []string{
 			"name^10",
 			"tags^5",
