@@ -26,6 +26,7 @@ from openai import OpenAI
 from openai.lib.azure import AzureOpenAI
 
 from common.token_utils import num_tokens_from_string
+from common.url_utils import append_path_segment, ensure_api_version
 from core.llm.dashscope_transport import native_http_api_url
 
 
@@ -53,10 +54,10 @@ class Base(ABC):
 class GPTSeq2txt(Base):
     _FACTORY_NAME = "OpenAI"
 
-    def __init__(self, key, model_name="whisper-1", base_url="https://api.openai.com/v1", **kwargs):
+    def __init__(self, key: str | None, model_name: str = "whisper-1", base_url: str | None = "https://api.openai.com/v1", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://api.openai.com/v1"
-        self.client = OpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
 
 
@@ -158,8 +159,8 @@ class AzureSeq2txt(Base):
 class XinferenceSeq2txt(Base):
     _FACTORY_NAME = "Xinference"
 
-    def __init__(self, key, model_name="whisper-small", **kwargs):
-        self.base_url = kwargs.get("base_url", None)
+    def __init__(self, key: str | None, model_name: str = "whisper-small", **kwargs: Any) -> None:
+        self.base_url = ensure_api_version(kwargs.get("base_url"))
         self.model_name = model_name
         self.key = key
 
@@ -177,7 +178,7 @@ class XinferenceSeq2txt(Base):
         files = {"file": (audio_file_name, audio_data, "audio/wav")}
 
         try:
-            response = requests.post(f"{self.base_url}/v1/audio/transcriptions", files=files, data=payload, timeout=60)
+            response = requests.post(append_path_segment(self.base_url, "audio/transcriptions"), files=files, data=payload, timeout=60)
             response.raise_for_status()
             result = response.json()
 
@@ -256,12 +257,11 @@ class TencentCloudSeq2txt(Base):
 class GPUStackSeq2txt(Base):
     _FACTORY_NAME = "GPUStack"
 
-    def __init__(self, key, model_name, base_url):
+    def __init__(self, key: str | None, model_name: str, base_url: str | None) -> None:
         if not base_url:
             raise ValueError("url cannot be None")
-        if base_url.split("/")[-1] != "v1":
-            base_url = os.path.join(base_url, "v1")
-        self.base_url = base_url
+        self.base_url = ensure_api_version(base_url)
+        self.client = OpenAI(api_key=key, base_url=self.base_url)
         self.model_name = model_name
         self.key = key
 
@@ -269,41 +269,41 @@ class GPUStackSeq2txt(Base):
 class GiteeSeq2txt(Base):
     _FACTORY_NAME = "GiteeAI"
 
-    def __init__(self, key, model_name="whisper-1", base_url="https://ai.gitee.com/v1/", **kwargs):
+    def __init__(self, key: str | None, model_name: str = "whisper-1", base_url: str | None = "https://ai.gitee.com/v1/", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://ai.gitee.com/v1/"
-        self.client = OpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
 
 
 class DeepInfraSeq2txt(Base):
     _FACTORY_NAME = "DeepInfra"
 
-    def __init__(self, key, model_name, base_url="https://api.deepinfra.com/v1/openai", **kwargs):
+    def __init__(self, key: str | None, model_name: str, base_url: str | None = "https://api.deepinfra.com/v1/openai", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://api.deepinfra.com/v1/openai"
 
-        self.client = OpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
 
 
 class CometAPISeq2txt(Base):
     _FACTORY_NAME = "CometAPI"
 
-    def __init__(self, key, model_name="whisper-1", base_url="https://api.cometapi.com/v1", **kwargs):
+    def __init__(self, key: str | None, model_name: str = "whisper-1", base_url: str | None = "https://api.cometapi.com/v1", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://api.cometapi.com/v1"
-        self.client = OpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
 
 
 class DeerAPISeq2txt(Base):
     _FACTORY_NAME = "DeerAPI"
 
-    def __init__(self, key, model_name="whisper-1", base_url="https://api.deerapi.com/v1", **kwargs):
+    def __init__(self, key: str | None, model_name: str = "whisper-1", base_url: str | None = "https://api.deerapi.com/v1", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://api.deerapi.com/v1"
-        self.client = OpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
 
 
@@ -380,12 +380,12 @@ class RAGconSeq2txt(Base):
 
     _FACTORY_NAME = "RAGcon"
 
-    def __init__(self, key, model_name, base_url=None, lang="English", **kwargs):
+    def __init__(self, key: str | None, model_name: str, base_url: str | None = None, lang: str = "English", **kwargs: Any) -> None:
         # Use provided base_url or fallback to default
         if not base_url:
             base_url = "https://connect.ragcon.com/v1"
 
-        self.base_url = base_url
+        self.base_url = ensure_api_version(base_url)
         self.model_name = model_name
         self.key = key
         self.lang = lang

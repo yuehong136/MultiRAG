@@ -2403,3 +2403,49 @@ def test_same_embedding_name_requires_active_matching_dataset_registrations(owne
         db.execute(update(TenantModelInstance).where(TenantModelInstance.instance_name == "two").values(status="inactive"))
     with Session(owned_engine) as reader, pytest.raises(EmbeddingModelMismatchError):
         KnowledgebaseService.ensure_same_embedding_model(kbs, db=reader)
+
+
+def test_openai_provider_all_probe_transports_keep_proxy_and_version(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": []}])
+    use_owned_provider_probe(monkeypatch, ResourceJournal("proxy-probe"))
+    seen: list[str] = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            seen.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.endswith("/audio/transcriptions"):
+                reply: dict[str, Any] = {"text": "ok"}
+            elif self.path.endswith("/embeddings"):
+                reply = {"object": "list", "data": [{"embedding": [0.5, 0.6], "index": 0, "object": "embedding"}], "model": "m", "usage": {"prompt_tokens": 1, "total_tokens": 1}}
+            else:
+                reply = {
+                    "id": "probe",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "m",
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                    "choices": [{"message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop", "index": 0}],
+                }
+            data = b"RIFF" if self.path.endswith("/audio/speech") else json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav" if data == b"RIFF" else "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    routes = {"chat": "chat/completions", "image2text": "chat/completions", "embedding": "embeddings", "speech2text": "audio/transcriptions", "tts": "audio/speech"}
+    with registered_provider(Provider, "openai-proxy-version") as base:
+        for path, expected in (("/proxy/", "/proxy/v1"), ("/mount/v3/openai", "/mount/v3/openai")):
+            for capability, route in routes.items():
+                payload = {"api_key": "fixture", "base_url": base + path, "custom_model": {"model_name": "m", "model_types": [capability], "max_tokens": 8192}}
+                verified = client.post("/api/v1/providers/OpenAI/connection", json=payload)
+                assert verified.status_code == 200, (capability, verified.text, seen)
+                assert seen[-1] == f"{expected}/{route}"
+    assert len(seen) == 2 * len(routes)
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(TenantModel)) == 0

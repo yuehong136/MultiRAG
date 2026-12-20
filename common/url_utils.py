@@ -23,11 +23,12 @@ _VERSION_SEGMENT_RE = re.compile(r"/v\d+(?:\.\d+)?(?:alpha|beta)?\d*(?:/|$)", re
 
 
 def _split(base_url: str | None) -> SplitResult:
-    return urlsplit((base_url or "").strip().rstrip("/"))
+    parsed = urlsplit((base_url or "").strip())
+    return parsed._replace(path=parsed.path.rstrip("/"))
 
 
 def _normalize(base_url: str | None) -> str:
-    return (base_url or "").strip().rstrip("/")
+    return urlunsplit(_split(base_url))
 
 
 def has_api_version(base_url: str | None) -> bool:

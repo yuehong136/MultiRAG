@@ -272,6 +272,7 @@ class Base(ToolHistoryMixin, ABC):
 
     def __init__(self, key: Any, model_name: str, base_url: str | None, **kwargs: Any) -> None:
         if self._use_openai_clients:
+            base_url = ensure_api_version(base_url) or None
             timeout = int(os.environ.get("LLM_TIMEOUT_SECONDS", 600))
             self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout)
             self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=timeout)
@@ -835,15 +836,10 @@ class BaiChuanChat(Base):
 class LocalAIChat(Base):
     _FACTORY_NAME = "LocalAI"
 
-    def __init__(self, key, model_name, base_url=None, **kwargs):
+    def __init__(self, key: str | None, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         if not base_url:
             raise ValueError("Local llm url cannot be None")
-        # 必须先规范化再 super()：Base.__init__ 会用传入的 base_url 建 async_client，
-        # 探测与生产的流式路径都走 async_client，顺序反了就会漏掉 /v1
-        base_url = ensure_api_version(base_url)
-        super().__init__(key, model_name, base_url=base_url, **kwargs)
-        self.client = OpenAI(api_key="empty", base_url=base_url)
-        self.model_name = model_name.split("___")[0]
+        super().__init__(key or "empty", model_name.split("___")[0], base_url, **kwargs)
 
 
 class LocalLLM(Base):
@@ -988,13 +984,10 @@ class MistralChat(Base):
 class LmStudioChat(Base):
     _FACTORY_NAME = "LM-Studio"
 
-    def __init__(self, key, model_name, base_url, **kwargs):
+    def __init__(self, key: str | None, model_name: str, base_url: str | None, **kwargs: Any) -> None:
         if not base_url:
             raise ValueError("Local llm url cannot be None")
-        base_url = ensure_api_version(base_url)
-        super().__init__(key, model_name, base_url, **kwargs)
-        self.client = OpenAI(api_key="lm-studio", base_url=base_url)
-        self.model_name = model_name
+        super().__init__(key or "lm-studio", model_name, base_url, **kwargs)
 
 
 class OpenAI_APIChat(Base):
@@ -1530,6 +1523,9 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
         self.model_name = f"{self.prefix}{model_name}"
         self.api_key = key
         self.base_url = (base_url or FACTORY_DEFAULT_BASE_URL.get(self.provider, "")).rstrip("/")
+        # The active OpenAI chat adapter uses LiteLLM, including during connection probes.
+        if self.provider == SupportedLiteLLMProvider.OpenAI:
+            self.base_url = ensure_api_version(base_url or self.base_url)
         if self.provider == SupportedLiteLLMProvider.Tongyi_Qianwen and not self.base_url.endswith("/api/v1"):
             # Compatible DashScope endpoints use the OpenAI wire protocol.
             self.prefix = "openai/"
