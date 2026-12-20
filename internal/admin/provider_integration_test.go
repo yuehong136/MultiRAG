@@ -159,10 +159,19 @@ func TestProviderCommandsIntegration(t *testing.T) {
 		t.Fatal("API key not cleared")
 	}
 	t.Log("created, listed, unset, validated, rejected replacement and deleted scoped API key with SQL readback")
-	for _, jwt := range []string{member, otherJWT} {
+	for owner, jwt := range map[string]string{"member": member, "other": otherJWT} {
 		client.HTTPClient.LoginToken = jwt
 		run("ADD PROVIDER 'vllm';", true)
-		run("ADD PROVIDER 'vllm';", false)
+		// A repeated PUT acknowledges an existing provider in this tenant.
+		const providerQuery = "select count(*), min(id) from tenant_model_provider where tenant_id=$1 and lower(provider_name)='vllm'"
+		var first, repeat string
+		if err := f.reader.QueryRow(providerQuery, owner).Scan(&count, &first); err != nil || count != 1 || first == "" {
+			t.Fatalf("initial provider for %s: %v", owner, err)
+		}
+		run("ADD PROVIDER 'vllm';", true)
+		if err := f.reader.QueryRow(providerQuery, owner).Scan(&count, &repeat); err != nil || count != 1 || repeat != first {
+			t.Fatalf("repeated provider PUT changed %s: %v", owner, err)
+		}
 		run("ADD PROVIDER 'vllm' INSTANCE 'primary' KEY 'local-canary' URL '"+vendor.URL+"/v1';", true)
 		run("ADD MODEL 'demo' TO PROVIDER 'vllm' INSTANCE 'primary' CHAT TOKENS 64;", true)
 	}
