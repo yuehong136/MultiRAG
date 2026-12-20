@@ -242,15 +242,17 @@ class Dealer:
         async with async_db_connection() as db:
             return await KnowledgebaseService.get_existing_ids_async(db, kb_ids)
 
-    def get_filters(self, req):
-        condition = {}
+    def get_filters(self, req: dict[str, Any]) -> dict[str, Any]:
+        condition: dict[str, Any] = {}
         for key, field in {"kb_ids": "kb_id", "doc_ids": "doc_id"}.items():
             if key in req and req[key] is not None:
                 condition[field] = req[key]
         # TODO(yzc): `available_int` is nullable however infinity doesn't support nullable columns.
-        for key in ["knowledge_graph_kwd", "available_int", "entity_kwd", "from_entity_kwd", "to_entity_kwd", "removed_kwd"]:
+        for key in ["id", "knowledge_graph_kwd", "available_int", "entity_kwd", "from_entity_kwd", "to_entity_kwd", "removed_kwd"]:
             if key in req and req[key] is not None:
                 condition[key] = req[key]
+        if isinstance(req.get("must_not"), dict):
+            condition["must_not"] = req["must_not"]
         if req.get("filter_exp"):
             exp = req["filter_exp"]
             # 如果 filter_exp 中含有 LIKE，就作为 content_with_weight 过滤，
@@ -264,7 +266,7 @@ class Dealer:
     async def search(
         self, req: dict[str, Any], idx_names: str | list[str], kb_ids: list[str], emb_mdl: Any = None, highlight: bool | list | None = False, rank_feature: dict | None = None
     ) -> SearchResult:
-        if req.get("doc_ids") == []:
+        if req.get("doc_ids") == [] or req.get("id") == []:
             return self.SearchResult(total=0, ids=[], query_vector=[], field={}, highlight={}, aggregation=[], keywords=[])
         if highlight is None:
             highlight = False

@@ -212,7 +212,7 @@ class RedisDB:
         if self.REDIS is None:
             return False
         created = self.REDIS.set(key, value, ex=exp, nx=True)
-        return bool(created or self.REDIS.exists(key))
+        return bool(created)
 
     def sadd(self, key: str, member: str):
         try:

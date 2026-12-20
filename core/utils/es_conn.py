@@ -154,6 +154,11 @@ class ESConnection(ESConnectionBase):
         bool_query = Q("bool", must=[])
         condition["kb_id"] = knowledgebase_ids
         for k, v in condition.items():
+            if k == "must_not":
+                if not isinstance(v, dict) or set(v) != {"exists"} or not isinstance(v["exists"], str) or not v["exists"]:
+                    raise ValueError("Expected a field name for must_not.exists")
+                bool_query.must_not.append(Q("exists", field=v["exists"]))
+                continue
             if k == "available_int":
                 if v == 0:
                     bool_query.filter.append(Q("range", available_int={"lt": 1}))

@@ -183,6 +183,15 @@ class OSConnection(SearchMetadata, DocStoreConnection):
 
         bqry = Q("bool", must=[])
         for k, v in {**condition, "kb_id": knowledgebase_ids}.items():
+            if k == "must_not":
+                if not isinstance(v, dict) or set(v) != {"exists"} or not isinstance(v["exists"], str) or not v["exists"]:
+                    raise ValueError("Expected a field name for must_not.exists")
+                bqry.must_not.append(Q("exists", field=v["exists"]))
+                continue
+            if k == "id" and v:
+                ids = v if isinstance(v, list) else [v]
+                bqry.filter.append(Q("bool", should=[Q("terms", id=ids), Q("terms", _id=ids)], minimum_should_match=1))
+                continue
             if k == "available_int":
                 if v == 0:
                     bqry.filter.append(Q("range", available_int={"lt": 1}))

@@ -233,3 +233,16 @@ def test_insert_keeps_source_identity_and_caller_nested_input() -> None:
     assert body[1] == before[0] and body[1]["id"] == "meta"
     body[1]["meta_fields"]["tags"].append("changed")
     assert documents == before
+
+
+async def test_compilation_evidence_filters_apply_to_each_search_branch() -> None:
+    conn = _connection()
+    dealer = object.__new__(Dealer)
+    condition = dealer.get_filters({"id": ["a"], "doc_ids": ["doc"], "must_not": {"exists": "compile_kwd"}})
+    conn.search(["id"], [], condition, _expressions(), OrderByExpr(), 0, 2, ["scratch"], ["kb"])
+    query = conn.os.search.call_args.kwargs["body"]["query"]
+    assert {"_id": ["a"]} in _clauses(query, "terms")
+    assert {"id": ["a"]} in _clauses(query, "terms")
+    assert {"doc_id": ["doc"]} in _clauses(query, "terms")
+    assert {"field": "compile_kwd"} in _clauses(query, "exists")
+    assert (await dealer.search({"id": []}, ["scratch"], ["kb"])).total == 0

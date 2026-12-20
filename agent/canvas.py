@@ -349,7 +349,8 @@ class Graph:
         try:
             # Attempt IDs are unique. Preserve an API cancellation nonce and
             # its TTL rather than replacing it during runtime cleanup.
-            return REDIS_CONN.set_if_absent(f"{self.task_id}-cancel", "x")
+            key = f"{self.task_id}-cancel"
+            return REDIS_CONN.set_if_absent(key, "x") or bool(REDIS_CONN.exist(key))
         except Exception as e:
             logging.exception(e)
             return False
