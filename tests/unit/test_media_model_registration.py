@@ -92,6 +92,7 @@ def test_mixed_or_misdirected_model_rejected_before_a_probe_of_the_first_selecti
 def test_active_video_models_are_listed_without_exposing_secrets(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
     rows = [_record(index, provider, name) for index, (provider, name) in enumerate(_VIDEOS, start=1)]
     monkeypatch.setattr(service, "models_for_owner", AsyncMock(return_value=rows))
+    monkeypatch.setattr(service, "inventory_owner_name", AsyncMock(return_value="fixture"))
     result = client.get("/api/v1/models", params={"model_type": "video_generation"})
     assert result.status_code == 200
     items = result.json()["data"]["items"]

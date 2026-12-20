@@ -2355,6 +2355,7 @@ def test_model_rank_applies_before_paging_and_empty_inventory_is_valid(http: tup
     for route, key in (("/models", "name"), ("/providers/OpenAI/instances/fixture/models", "name"), ("/providers/OpenAI/models", "model_name")):
         data = client.get("/api/v1" + route, params={"page_size": 2}).json()["data"]
         assert [(row[key], row["rank"]) for row in data["items"]] == [("z", 998), ("a", 500)]
+    assert client.get("/api/v1/models").json()["data"]["items"][0]["tenant_name"] == "Provider fixture"
     assert client.get("/api/v1/providers/Static/models").json()["data"]["items"] == []
     assert client.post("/api/v1/providers/Static/models/discovery", json={}).json()["data"]["items"] == []
     assert client.get("/api/v1/providers/not-known/models").status_code == 404
@@ -2385,6 +2386,10 @@ def test_owner_model_inventory_requires_active_membership_and_is_read_only(http:
     assert client.delete(f"/api/v1/providers/OpenAI?owner_tenant_id={owner}").status_code == 404
     with Session(engine) as db, db.begin():
         assert db.get(TenantModel, visible) is not None
+        with pytest.raises(LookupError, match="authorization"):
+            get_model_config_by_id(db, visible, model_type="chat")
+        with pytest.raises(LookupError, match="authorized"):
+            get_model_config_by_id(db, visible, tenant_id=user_id, model_type="chat")
         db.execute(update(UserTenant).where(UserTenant.id == membership_id).values(status="0"))
     assert client.get(url).status_code == 403
 

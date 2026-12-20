@@ -698,21 +698,16 @@ async def provider_capabilities_for_owner(db: AsyncSession, tenant_id: str) -> d
     return capabilities
 
 
-async def shared_inventory_owner(db: AsyncSession, user_id: str, owner_id: str) -> str:
-    """A joined member may select active models, without provider management access."""
-    owner = (
-        await db.execute(
-            select(Tenant.name)
-            .join(UserTenant, UserTenant.tenant_id == Tenant.id)
-            .where(
-                Tenant.id == owner_id,
-                Tenant.status == StatusEnum.VALID.value,
-                UserTenant.user_id == user_id,
-                UserTenant.status == StatusEnum.VALID.value,
-                UserTenant.role.in_([UserTenantRole.OWNER, UserTenantRole.ADMIN, UserTenantRole.NORMAL]),
-            )
+async def inventory_owner_name(db: AsyncSession, user_id: str, owner_id: str) -> str:
+    """Joined members can select active models without gaining provider management access."""
+    query = select(Tenant.name).where(Tenant.id == owner_id, Tenant.status == StatusEnum.VALID.value)
+    if owner_id != user_id:
+        query = query.join(UserTenant, UserTenant.tenant_id == Tenant.id).where(
+            UserTenant.user_id == user_id,
+            UserTenant.status == StatusEnum.VALID.value,
+            UserTenant.role.in_([UserTenantRole.OWNER, UserTenantRole.ADMIN, UserTenantRole.NORMAL]),
         )
-    ).one_or_none()
+    owner = (await db.execute(query)).one_or_none()
     if owner is None:
         raise PermissionError("Permission denied")
     return owner[0] or ""
