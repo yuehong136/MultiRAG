@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from common import kling
+
 
 class ImageRefusedError(Exception):
     """The provider's safety system refused the request; asking again in other words is not the answer.
@@ -72,10 +74,14 @@ class ImageProviderError(Exception):
         self.status_code = status_code
 
 
-MODELS = {"Tongyi-Qianwen": "wan2.7-image-pro", "Gemini": "gemini-nano-banana-3", "BFL": "flux-3.1-image"}
-DEFAULT_BASES = {"Tongyi-Qianwen": "https://dashscope.aliyuncs.com", "Gemini": "https://generativelanguage.googleapis.com", "BFL": "https://api.bfl.ai"}
-MASK_ENCODINGS: dict[str, str | None] = {"Tongyi-Qianwen": None, "Gemini": "binary", "BFL": "grayscale"}
-MAX_REFERENCES = {"Tongyi-Qianwen": 9, "Gemini": 14, "BFL": 10}
+class ImageQuotaError(ImageProviderError):
+    """The provider explicitly rejected a new generation for insufficient quota."""
+
+
+MODELS = {"Kling": kling.IMAGE_MODEL, "Tongyi-Qianwen": "wan2.7-image-pro", "Gemini": "gemini-nano-banana-3", "BFL": "flux-3.1-image"}
+DEFAULT_BASES = {"Kling": kling.BASE, "Tongyi-Qianwen": "https://dashscope.aliyuncs.com", "Gemini": "https://generativelanguage.googleapis.com", "BFL": "https://api.bfl.ai"}
+MASK_ENCODINGS: dict[str, str | None] = {"Kling": None, "Tongyi-Qianwen": None, "Gemini": "binary", "BFL": "grayscale"}
+MAX_REFERENCES = {"Kling": 10, "Tongyi-Qianwen": 9, "Gemini": 14, "BFL": 10}
 
 
 def _choice(description: str, values: str) -> dict[str, Any]:
@@ -83,6 +89,11 @@ def _choice(description: str, values: str) -> dict[str, Any]:
 
 
 PARAMETERS: dict[str, dict[str, dict[str, Any]]] = {
+    "Kling": {
+        "resolution": _choice("Image resolution.", "2k 4k 8k"),
+        "aspect_ratio": _choice("Output aspect ratio.", "auto 16:9 9:16 1:1 4:3 3:4 3:2 2:3 21:9"),
+        "n": {"type": "integer", "description": "Number of independent images.", "minimum": 1, "maximum": 9},
+    },
     "Tongyi-Qianwen": {
         "size": {
             "type": "string",

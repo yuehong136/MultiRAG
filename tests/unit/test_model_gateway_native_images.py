@@ -178,3 +178,39 @@ def test_native_provider_failure_never_replays_a_paid_call_or_discloses_the_resp
     response = gateway.call("POST", IMAGES_URL, headers=AUTH, json=_BODY)
     assert response.status_code == 502 and response.headers["x-should-retry"] == "false"
     assert len(gateway.upstream_requests) == 1 and "private" not in response.text
+
+
+def test_kling_edit_polls_same_task_and_downloads_without_api_key() -> None:
+    buf = BytesIO()
+    Image.new("RGB", (300, 500)).save(buf, "PNG")
+    url = "https://p1-kling.kechuangai.com/image.png?sig=private"
+    task = {"id": "drawing", "status": "submitted"}
+
+    def service(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == url:
+            assert "authorization" not in request.headers
+            return httpx.Response(200, content=_PNG)
+        assert request.headers["authorization"] == "Bearer provider-only"
+        if request.method == "POST":
+            assert str(request.url) == "https://api-beijing.klingai.com/image-generation/kling-4.0"
+            assert json.loads(request.content) == {
+                "contents": [{"type": "prompt", "text": _BODY["prompt"]}, {"type": "refer_image", "id": "image_1", "url": base64.b64encode(buf.getvalue()).decode()}],
+                "settings": {"resolution": "4k", "result_type": "single", "n": 1},
+            }
+            return httpx.Response(200, json={"code": 0, "data": task})
+        assert str(request.url) == "https://api-beijing.klingai.com/tasks?task_ids=drawing"
+        return httpx.Response(200, json={"code": 0, "data": [{**task, "status": "succeeded", "outputs": [{"type": "image", "url": url}]}]})
+
+    gateway = _gateway("Kling", service)
+    response = gateway.call("POST", _EDITS, headers=AUTH, data={**_BODY, "resolution": "4k"}, files={"image": ("input.png", buf.getvalue(), "image/png")})
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == [{"b64_json": _BYTES, "size": "12x8"}]
+    assert "private" not in response.text and len(gateway.upstream_requests) == 3
+    assert gateway.only_record().usage.generated_images == 1
+
+
+def test_kling_quota_errors_are_terminal_and_do_not_forward_provider_response() -> None:
+    gateway = _gateway("Kling", lambda _: httpx.Response(429, json={"code": 1102, "message": "private"}))
+    response = gateway.call("POST", IMAGES_URL, headers=AUTH, json=_BODY)
+    assert response.status_code == 429 and response.json()["error"]["code"] == "insufficient_quota"
+    assert "private" not in response.text and len(gateway.upstream_requests) == 1

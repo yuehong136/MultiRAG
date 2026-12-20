@@ -5,6 +5,7 @@ import base64
 import binascii
 import logging
 import re
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -26,7 +27,7 @@ from api.model_gateway.relay import REQUEST_ID_HEADER, Relay, caller_credential,
 from api.model_gateway.store import Caller, GatewayStore, RequestLogEntry, ResolvedModel, SessionFactory, record_in_session
 from api.model_gateway.usage import Usage
 from common.app_config import ModelGatewayConfig
-from common.video_protocol import MAX_FRAME_BYTES, VideoError, VideoSpec, VideoTarget
+from common.video_protocol import MAX_FRAME_BYTES, VideoError, VideoSpec, VideoTarget, default_video_size, is_video_size
 
 logger = logging.getLogger(__name__)
 VIDEOS = "videos"
@@ -113,7 +114,7 @@ def _inline(value: Any) -> bytes:
         raise VideoError("invalid_video_frame") from None
 
 
-async def _request(request: Request, config: ModelGatewayConfig) -> tuple[str, str, VideoSpec]:
+async def _request(request: Request, config: ModelGatewayConfig) -> tuple[str, str, VideoSpec, bool]:
     mime = request.headers.get("content-type", "").split(";")[0].strip().lower()
     frame = None
     payload: dict[str, Any] = {}
@@ -142,16 +143,17 @@ async def _request(request: Request, config: ModelGatewayConfig) -> tuple[str, s
     else:
         raise errors.unsupported_media_type("JSON or multipart/form-data")
     name, prompt = payload.pop("model", None), payload.pop("prompt", None)
+    explicit_size = "size" in payload
     seconds, size = payload.pop("seconds", 5), payload.pop("size", "1280x720")
     if isinstance(seconds, str) and seconds in ("5", "10"):
         seconds = int(seconds)
-    if payload or not isinstance(name, str) or not name.strip() or len(name) > 512 or not isinstance(prompt, str) or type(seconds) is not int or size not in ("1280x720", "720x1280"):
+    if payload or not isinstance(name, str) or not name.strip() or len(name) > 512 or not isinstance(prompt, str) or type(seconds) is not int or not is_video_size(size):
         raise VideoError("invalid_video_parameters")
     if any("\x00" in value or re.search(r"[\ud800-\udfff]", value) for value in (name, prompt)):
         raise VideoError("invalid_video_parameters")
     request_key = request.headers.get("idempotency-key", request_id_of(request))
     spec = VideoSpec(prompt.strip(), seconds, size, await asyncio.to_thread(video_frame, frame) if frame is not None else None)
-    return request_key, name, spec
+    return request_key, name, spec, explicit_size
 
 
 def _json(request: Request, body: dict[str, Any], status: int = 200) -> JSONResponse:
@@ -169,8 +171,14 @@ def mount(app: FastAPI, store: GatewayStore, limiter: Limiter, config: ModelGate
     async def create(request: Request) -> JSONResponse:
         caller = await authenticate(request)
         owner = _owner(caller)
-        request_key, name, spec = await _request(request, config)
+        request_key, name, spec, explicit_size = await _request(request, config)
         deployments = await store.resolve_deployments(caller, name, VIDEO_GENERATION)
+        if not explicit_size:
+            # Resolve aliases first. Never silently change the chosen resolution across a mixed pool.
+            defaults = {default_video_size(_target(item.upstream)) for item in deployments}
+            if len(defaults) != 1:
+                raise VideoError("invalid_video_parameters")
+            spec = replace(spec, size=defaults.pop())
         if prior := await jobs.replay(owner, request_key, name, spec):
             return _json(request, video_view(prior), 202)
         relay: Relay = request.app.state.relay

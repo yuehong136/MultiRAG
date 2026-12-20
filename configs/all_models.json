@@ -13886,6 +13886,24 @@
     ]
   },
   {
+    "name": "kling-4.0",
+    "model_types": [
+      "video_generation"
+    ]
+  },
+  {
+    "name": "kling-4.0-flash",
+    "model_types": [
+      "video_generation"
+    ]
+  },
+  {
+    "name": "kling-4.5-preview",
+    "model_types": [
+      "video_generation"
+    ]
+  },
+  {
     "name": "kling-advanced-custom-elements",
     "model_types": [
       "video_generation"
@@ -13939,6 +13957,12 @@
       "default_value": true,
       "clear_thinking": true
     }
+  },
+  {
+    "name": "kling-image-4.0",
+    "model_types": [
+      "image_generation"
+    ]
   },
   {
     "name": "kling-image-o1",

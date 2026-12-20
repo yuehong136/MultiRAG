@@ -80,10 +80,19 @@ def test_tongyi_preserves_region_and_custom_root(region: str, host: str) -> None
 
 
 @pytest.mark.parametrize("provider", list(MODELS))
-async def test_probe_uses_a_single_generation(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+async def test_driver_uses_a_single_generation(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
     sent = []
 
     def handle(request: httpx.Request) -> httpx.Response:
+        if provider == "Kling":
+            if request.method == "POST":
+                sent.append(json.loads(request.content))
+                return httpx.Response(200, json={"code": 0, "data": {"id": "i1", "status": "submitted"}})
+            if request.url.path == "/tasks":
+                assert request.url.params["task_ids"] == "i1"
+                return httpx.Response(200, json={"code": 0, "data": [{"id": "i1", "status": "succeeded", "outputs": [{"type": "image", "url": "https://p1-kling.klingai.com/img"}]}]})
+            assert "authorization" not in request.headers
+            return httpx.Response(200, content=PNG)
         if request.method == "GET":
             if request.url.host == "api.eu2.bfl.ai":
                 return httpx.Response(200, json={"id": "job-1", "status": "Ready", "result": {"sample": SAMPLE}})
@@ -100,7 +109,9 @@ async def test_probe_uses_a_single_generation(monkeypatch: pytest.MonkeyPatch, p
         driver = ImageGenerationModel[provider]("synthetic", MODELS[provider])
         result = await driver.async_generate("lake", **driver.PROBE_PARAMS)
     assert len(sent) == 1 and [image.data for image in result.images] == [PNG]
-    if provider == "BFL":
+    if provider == "Kling":
+        assert sent == [{"contents": [{"type": "prompt", "text": "lake"}], "settings": {"result_type": "single", "resolution": "2k", "n": 1}}]
+    elif provider == "BFL":
         assert sent == [{"prompt": "lake", "mode": "fast", "resolution": "1MP"}]
     elif provider == "Gemini":
         assert sent[0]["contents"] == [{"role": "user", "parts": [{"text": "lake"}]}]
@@ -385,3 +396,20 @@ async def test_malformed_provider_output_is_not_a_success() -> None:
     async with _client(lambda request: httpx.Response(200, json={"candidates": [{"content": {"parts": [{"inlineData": {"data": "not-valid-base64"}}]}}]})) as client:
         with pytest.raises(ImageProviderError):
             await generate(client, "Gemini", "test-key", MODELS["Gemini"], None, "test")
+
+
+@pytest.mark.parametrize("status", [400, 401, 429])
+async def test_kling_poll_failure_does_not_turn_an_accepted_job_into_a_rejected_submission(status: int) -> None:
+    methods = []
+
+    def service(request: httpx.Request) -> httpx.Response:
+        methods.append(request.method)
+        if request.method == "POST":
+            return httpx.Response(200, json={"code": 0, "data": {"id": "art", "status": "submitted"}})
+        return httpx.Response(status, json={"code": 1102, "message": "private"})
+
+    async with _client(service) as client:
+        with pytest.raises(ImageProviderError) as exc:
+            await generate(client, "Kling", "test-key", MODELS["Kling"], None, "lake")
+        assert exc.value.status_code == 502
+    assert methods == ["POST", "GET"]

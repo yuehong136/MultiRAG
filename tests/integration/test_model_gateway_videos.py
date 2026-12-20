@@ -56,6 +56,9 @@ def test_video_key_scope_lease_and_settlement_across_gateway_restarts(image_reso
     payload = b"\x00\x00\x00\x18ftypisom" + b"X" * 128
 
     class Vendor:
+        async def verify(self) -> None:
+            pytest.fail("Generating a video should not run a connection probe")
+
         async def submit(self, spec: VideoSpec) -> VideoProgress:
             events.append("submit")
             if spec.prompt == "with frame":
@@ -177,3 +180,34 @@ def test_video_key_scope_lease_and_settlement_across_gateway_restarts(image_reso
         assert restarted.post(path, headers=allowed, json=options).status_code == 429
     assert events == ["submit", "poll", "content", "poll", "content", "submit", "cancel"]
     assert len([entry for entry in logs(engine) if entry.id == job_id]) == 1
+
+
+def test_kling_preview_gateway_defaults_to_draft_and_replays_once(image_resources: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    engine, owner = image_resources["engine"], image_resources["ids"]["owner"]
+    name = "kling-4.5-preview"
+    settings = get_app_config().model_gateway
+    monkeypatch.setattr(settings, "health_check_interval_seconds", 0.0)
+    monkeypatch.setattr(settings, "price_map_refresh_hours", 0.0)
+    monkeypatch.setattr(resources, "_media_storage", image_resources["storage"])
+    with Session(engine) as db:
+        model_id = register_model(db, owner, "Kling", name, "video_generation", "", "synthetic")
+        db.commit()
+    with management(engine, owner) as admin:
+        response = admin.post(f"{PREFIX}/keys", json={"name": "preview", "allowed_model_ids": [model_id]})
+        assert response.status_code in (200, 201)
+        headers = {"Authorization": "Bearer " + response.json()["data"]["key"], "Idempotency-Key": uuid4().hex}
+    sizes = []
+
+    async def submit(_client: Any, spec: VideoSpec) -> VideoProgress:
+        sizes.append(spec.size)
+        return VideoProgress("upstream-id", "queued")
+
+    monkeypatch.setattr(video_providers._Kling, "submit", submit)
+    body = {"model": name, "prompt": "blue sunrise"}
+    with data_plane(engine, httpx.MockTransport(lambda _: pytest.fail("Unexpected generic gateway request"))) as gateway:
+        assert gateway.post("/v1/videos", headers=headers, json={**body, "size": "1280x720"}).status_code == 422
+        first = gateway.post("/v1/videos", headers=headers, json=body)
+        assert first.status_code == 202 and first.json()["size"] == "854x480" and first.json()["status"] == "queued"
+        assert gateway.post("/v1/videos", headers=headers, json=body).json()["id"] == first.json()["id"]
+        assert gateway.post(first.headers["location"] + "/cancel", headers=headers).status_code == 409
+    assert sizes == ["854x480"]

@@ -287,3 +287,62 @@ def test_split_capabilities_dispatch_and_private_layer_readback(image_http_api: 
         usage = db.scalars(select(PlatformImageUsage).where(PlatformImageUsage.tenant_id == owner)).all()
         assert [(item.operation, item.input_images, item.generated_images) for item in usage] == [("layers", 1, 2)]
         assert usage[0].price_source == "litellm"
+
+
+def test_kling_gallery_delivery_and_quota_rejection(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from common.image_providers import transport
+    from tests.support.registered_model import register_model
+
+    env = image_http_api
+    monkeypatch.setattr(db_models, "async_session_factory", async_sessionmaker(env["async_engine"], expire_on_commit=False))
+    with Session(env["engine"]) as db:
+        model = register_model(db, tenant_id=env["ids"]["owner"], provider_name="Kling", model_name="kling-image-4.0", model_types=("image_generation",), api_key="synthetic").id
+        db.commit()
+    url = env["base"] + "/api/v1/image-generations"
+    headers = {"Authorization": "Bearer " + env["tokens"]["owner"]}
+    delivery = "https://p1-kling.klingai.com/image.png?signature=private"
+    requests_sent = []
+
+    async def read(_client: httpx.AsyncClient, request: httpx.Request, _limit: int) -> tuple[int, bytes]:
+        requests_sent.append(request.method)
+        if str(request.url) == delivery:
+            assert "authorization" not in request.headers
+            return 200, _image("PNG")
+        assert request.url.host == "api-beijing.klingai.com" and request.headers["authorization"] == "Bearer synthetic"
+        if request.method == "POST":
+            payload = json.loads(request.content)
+            assert payload["settings"] == {"n": 1, "resolution": "2k", "result_type": "single"}
+            if payload["contents"][0]["text"] == "quota":
+                return 429, b'{"code":1102,"message":"private"}'
+            return 200, b'{"code":0,"data":{"id":"art","status":"submitted"}}'
+        assert request.url.params["task_ids"] == "art"
+        return 200, json.dumps({"code": 0, "data": [{"id": "art", "status": "succeeded", "outputs": [{"type": "image", "url": delivery}]}]}).encode()
+
+    monkeypatch.setattr(transport, "_read", read)
+    for prompt in ("lake", "quota"):
+        body = {"model_id": model, "request_id": uuid4().hex, "prompt": prompt, "params": {"resolution": "2k"}}
+        response = requests.post(url, headers=headers, json=body, timeout=10)
+        assert response.status_code == 202, response.text
+        target = url + "/" + response.json()["data"]["id"]
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            response = requests.get(target, headers=headers, timeout=10)
+            assert response.status_code == 200 and "private" not in response.text and "synthetic" not in response.text
+            row = response.json()["data"]
+            if row["state"] not in ("queued", "running"):
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail("Kling batch did not finish")
+        if prompt == "quota":
+            assert row["state"] == "failed" and row["error_code"] == "provider_quota" and row["images"] == []
+        else:
+            assert row["state"] == "succeeded" and len(row["images"]) == 1
+            assert requests.get(env["base"] + row["images"][0]["url"], headers=headers, timeout=10).content == _image("PNG")
+        assert requests.post(url, headers=headers, json=body, timeout=10).json()["data"]["id"] == row["id"]
+    assert requests_sent == ["POST", "GET", "GET", "POST"]
+    with Session(env["engine"]) as db:
+        attempts = db.scalars(select(PlatformImageUsage).where(PlatformImageUsage.model_id == model)).all()
+        assert sorted((item.outcome, item.generated_images, item.cost_usd) for item in attempts) == [("failed", 0, None), ("success", 1, None)]

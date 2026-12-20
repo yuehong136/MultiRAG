@@ -20,13 +20,14 @@ from api.db.services.platform_videos import platform_jobs
 from api.media.video_content import _CHUNK, namespace
 from api.media.video_jobs import VideoOwner, active_video_job
 from common import video_providers
-from common.video_protocol import VideoProgress, VideoSpec, VideoTarget
+from common.video_protocol import VideoError, VideoProgress, VideoSpec, VideoTarget
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import _image
 from tests.support.document_image_read_service import image_resources as image_resources
 from tests.support.event_loop import run
+from tests.support.registered_model import register_model
 
 pytestmark = pytest.mark.integration
 
@@ -47,6 +48,9 @@ def test_video_operations_survive_restarts_without_replaying_paid_requests(image
     binary = b"\x00\x00\x00\x18ftypisom" + b"x" * (_CHUNK + 33) + b"tail"
 
     class Vendor:
+        async def verify(self) -> None:
+            pytest.fail("Generating a video should not run a connection probe")
+
         async def submit(self, spec: VideoSpec) -> VideoProgress:
             events.append("submit")
             if spec.prompt == "lost":
@@ -238,3 +242,39 @@ def test_video_operations_survive_restarts_without_replaying_paid_requests(image
             row = db.get_one(VideoJob, waiting["id"])
             assert row.settled_at and row.next_poll_at is row.lease_id is None
     assert events.count("submit") == 5 and events.count("poll") == 6
+
+
+def test_kling_size_limits_quota_and_idempotency(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = image_http_api
+    monkeypatch.setattr(db_models, "async_session_factory", async_sessionmaker(env["async_engine"], expire_on_commit=False))
+    with Session(env["engine"]) as db:
+        ids = [
+            register_model(db, tenant_id=env["ids"]["owner"], provider_name="Kling", model_name=model, model_types=("video_generation",), api_key="synthetic").id
+            for model in ("kling-4.0", "kling-4.0-flash", "kling-4.5-preview")
+        ]
+        db.commit()
+    sizes = []
+
+    async def reject(_self: Any, spec: VideoSpec) -> VideoProgress:
+        sizes.append(spec.size)
+        raise VideoError("provider_quota", 429)
+
+    monkeypatch.setattr(video_providers._Kling, "submit", reject)
+    url = env["base"] + "/api/v1/videos"
+    headers = {"Authorization": "Bearer " + env["tokens"]["owner"]}
+    payload = {"model_id": ids[1], "request_id": uuid4().hex, "size": "3840x2160", "prompt": "sunrise"}
+    assert requests.post(url, headers=headers, json=payload, timeout=10).status_code == 422
+    assert requests.post(url, headers=headers, json={**payload, "model_id": ids[2], "size": "1280x720"}, timeout=10).status_code == 422
+    assert requests.get(url, headers=headers, timeout=10).json()["data"]["items"] == []
+    for model_id, size in zip(ids, ("3840x2160", "1280x720", "854x480"), strict=True):
+        body = {**payload, "model_id": model_id, "request_id": uuid4().hex, "size": size}
+        if model_id == ids[2]:
+            del body["size"]
+        response = requests.post(url, headers=headers, json=body, timeout=10)
+        assert response.status_code == 202
+        job = response.json()["data"]
+        assert job["status"] == "failed" and job["error_code"] == "provider_quota" and job["size"] == size
+        assert requests.post(url, headers=headers, json=body, timeout=10).json()["data"]["id"] == job["id"]
+        with Session(env["engine"]) as db:
+            assert db.get_one(VideoJob, job["id"]).error_code == "provider_quota"
+    assert sizes == ["3840x2160", "1280x720", "854x480"]

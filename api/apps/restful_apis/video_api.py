@@ -11,7 +11,7 @@ from api.db.services.platform_videos import first_frame, platform_jobs, platform
 from api.identity.principal import AuthenticationSource, Principal
 from api.media.video_jobs import VideoJobs, VideoOwner, video_content, video_view
 from api.utils.api_utils import async_current_user
-from common.video_protocol import VideoSpec
+from common.video_protocol import VideoSize, VideoSpec, default_video_size
 
 router = APIRouter(prefix="/videos")
 Identifier = Annotated[str, Field(pattern="^[a-f0-9]{32}$")]
@@ -23,7 +23,7 @@ class VideoRequest(BaseModel):
     model_id: Identifier
     prompt: str = Field(min_length=1, max_length=2000)
     seconds: Literal[5, 10] = 5
-    size: Literal["1280x720", "720x1280"] = "1280x720"
+    size: VideoSize = "1280x720"
     frame_id: Identifier | None = None
 
 
@@ -44,7 +44,8 @@ async def create_video(body: VideoRequest, owner: VideoOwner = Depends(_owner), 
     target = await platform_target(db, owner.tenant_id, body.model_id)
     await db.commit()
     frame = await first_frame(owner.owner_id, body.frame_id)
-    spec = VideoSpec(body.prompt.strip(), body.seconds, body.size, frame)
+    size = body.size if "size" in body.model_fields_set else default_video_size(target)
+    spec = VideoSpec(body.prompt.strip(), body.seconds, size, frame)
     job = await jobs.submit(owner, body.request_id, body.model_id, target.model, target, spec, frame_id=body.frame_id)
     return _ok(video_view(job))
 

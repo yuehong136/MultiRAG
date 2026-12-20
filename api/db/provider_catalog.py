@@ -5,7 +5,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from common import settings
+from common import kling, settings
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.vertex_auth import vertex_credentials
 
@@ -99,6 +99,10 @@ def _normalize_provider_api_key(provider_name: str, api_key: str) -> str:
 
 def provider_transport(provider: str, key: str, base_url: str, region: str, *, stored: bool = False) -> tuple[str, str, str]:
     key = _normalize_provider_api_key(provider, key)
+    if provider == "Kling":
+        kling.check_connection(key, base_url)
+        if region not in ("", "cn", "default"):
+            raise ValueError("Unsupported Kling region")
     if provider == "New API":
         from core.llm.new_api import connection
 

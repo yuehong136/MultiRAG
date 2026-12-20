@@ -3,12 +3,37 @@
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal, Protocol, TypeGuard, runtime_checkable
+
+from common import kling
 
 VIDEO_MODELS: dict[str, tuple[str, ...]] = {
     "VolcEngine": ("doubao-seedance-2-5-260628", "doubao-seedance-2-5-flash-261115"),
+    "Kling": kling.VIDEO_MODELS,
     "Google Cloud": ("gemini-omni-1.2-flash",),
 }
+VideoSize = Literal["854x480", "480x854", "1280x720", "720x1280", "1920x1080", "1080x1920", "3840x2160", "2160x3840"]
+VIDEO_RESOLUTIONS = {"854x480": "480p", "480x854": "480p", "1280x720": "720p", "720x1280": "720p", "1920x1080": "1080p", "1080x1920": "1080p", "3840x2160": "4k", "2160x3840": "4k"}
+
+
+def is_video_size(value: object) -> TypeGuard[VideoSize]:
+    return isinstance(value, str) and value in VIDEO_RESOLUTIONS
+
+
+def default_video_size(target: "VideoTarget") -> VideoSize:
+    # The preview has no 720p tier. Start at draft resolution unless the caller selects 1080p.
+    return "854x480" if (target.provider, target.model) == ("Kling", kling.PREVIEW_MODEL) else "1280x720"
+
+
+def valid_video_size(target: "VideoTarget", size: str) -> bool:
+    resolution = VIDEO_RESOLUTIONS.get(size)
+    if (target.provider, target.model) == ("Kling", kling.PREVIEW_MODEL):
+        return resolution in ("480p", "1080p")
+    if (target.provider, target.model) == ("Kling", "kling-4.0"):
+        return resolution in ("720p", "1080p", "4k")
+    return resolution == "720p"
+
+
 MAX_VIDEO_BYTES = 128 * 1024 * 1024
 MAX_FRAME_BYTES = 10 * 1024 * 1024
 VideoState = Literal["queued", "running", "succeeded", "failed", "expired", "cancelled"]
@@ -41,7 +66,7 @@ class FirstFrame:
 class VideoSpec:
     prompt: str = field(repr=False)
     seconds: int = 5
-    size: Literal["1280x720", "720x1280"] = "1280x720"
+    size: VideoSize = "1280x720"
     first_frame: FirstFrame | None = None
     last_frame: FirstFrame | None = None
     references: tuple[FirstFrame, ...] = ()

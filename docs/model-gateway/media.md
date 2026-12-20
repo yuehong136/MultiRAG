@@ -17,11 +17,12 @@ curl --fail-with-body "$GATEWAY_URL/v1/models" \
 | VolcEngine | 已登记的 Seedream 模型 | 透传方舟生成请求 | 在生成请求 JSON 的 `image` 中传参考图。可用参数取决于型号 |
 | Tongyi-Qianwen | `wan2.7-image-pro` | 原生适配，单次 1–4 张 | `images/edits` 最多 9 张参考图，不支持蒙版 |
 | Gemini | `gemini-nano-banana-3` | 原生适配，单张 | `images/edits` 最多 14 张参考图，支持选区 |
+| Kling | `kling-image-4.0` | 原生适配，单次 1–9 张，网关在请求内轮询 | `images/edits` 最多 10 张 PNG 或 JPEG 参考图，不支持蒙版 |
 | BFL | `flux-3.1-image` | 原生适配，单张，网关在请求内轮询 | `images/edits` 最多 10 张参考图，有选区时最多 9 张 |
 
 ### 原生图片适配
 
-三个原生适配器只接受登记的具体型号。下面的 Python 例子使用标准库保存返回的实际图片格式。省略 `size` 时用提供方默认设置。可以从网关概览复制当前模型的 cURL、Python 或 Node.js 示例。
+原生适配器只接受登记的具体型号。下面的 Python 例子使用标准库保存返回的实际图片格式。省略 `size` 时用提供方默认设置。可以从网关概览复制当前模型的 cURL、Python 或 Node.js 示例。
 
 ```python
 import base64
@@ -57,6 +58,7 @@ printf '%s' '保留构图，把天空改成晚霞' |
 
 用 Gemini 或 FLUX 局部编辑时添加 `-F 'mask=@mask.png'`。PNG 的透明区域是要改的部分。蒙版须小于 4,000,000 字节，与第一张图按 EXIF 方向显示后的尺寸相同。服务分别转换为二值和灰度选区。模型可能修改边缘以外的区域。
 
+- 可灵使用 `resolution`（`2k`、`4k`、`8k`）、`aspect_ratio` 和 `n`，默认生成一张 2K 图片。参考图限制见[生图指南](../references/image-generation.md)。收到 `insufficient_quota` 时，先检查可灵开发者平台的资源包和余额。
 - 万相接受 `size=1K`、`2K`、纯文生图的 `4K`，或 `1280*720`。网关也接受 `1280x720` 写法。
 - Gemini 可传 `image_size` 和 `aspect_ratio`。使用 `size` 时按长边 1024、2048、4096 或 8192 和支持的比例映射为预设，实际像素尺寸以上游返回为准。[Google 提醒实际出图数可能与要求不同](https://aistudio.google.com/docs/image-generation#limitations)。网关只交付首张图。若厂商返回多张，`usage.generated_images` 和计费仍保留上游实际产出，IPM 仅限制准入和交付，无法承诺厂商费用上限。
 - FLUX 选择 `resolution` 和 `aspect_ratio`，或同时指定 `width` 和 `height`。像素形式的 `size` 会转换为宽高。两套参数不能混用。
@@ -65,7 +67,7 @@ printf '%s' '保留构图，把天空改成晚霞' |
 
 ## 视频任务
 
-支持方舟 `doubao-seedance-2-5-260628`、`doubao-seedance-2-5-flash-261115` 和 Google Cloud `gemini-omni-1.2-flash`。请先核对[模型配置、保留期和取消限制](../references/video-generation.md)。协议使用当前网关的任务状态和字段，未声明与已停用的旧视频 SDK 完全兼容。
+支持可灵 `kling-4.5-preview`、`kling-4.0`、`kling-4.0-flash`，方舟 `doubao-seedance-2-5-260628`、`doubao-seedance-2-5-flash-261115` 和 Google Cloud `gemini-omni-1.2-flash`。请先核对[模型配置、保留期和取消限制](../references/video-generation.md)。协议使用当前网关的任务状态和字段，未声明与已停用的旧视频 SDK 完全兼容。
 
 | 请求 | 行为 |
 |---|---|
@@ -91,7 +93,7 @@ printf '%s' '镜头缓慢向前移动，清晨的薄雾在山谷间散开' |
     -o video-job.json
 ```
 
-去掉首帧文件即可文生视频。JSON 请求支持相同字段，`input_reference` 只接受本地 PNG、JPEG 或 WebP 的 base64 data URI。时长可选 5 或 10 秒，尺寸可选 `1280x720` 或 `720x1280`，默认 5 秒横屏。首帧最大 10 MiB、总像素不超过 4096²，转码结果也须满足大小限制。单个 MP4 上限 128 MiB。
+去掉首帧文件即可文生视频。JSON 请求支持相同字段，`input_reference` 只接受本地 PNG、JPEG 或 WebP 的 base64 data URI。时长可选 5 或 10 秒，默认 5 秒横屏。`kling-4.5-preview` 支持 `854x480`（默认）、`480x854`、`1920x1080`、`1080x1920`，不支持 720p。其他模型可选 `1280x720` 或 `720x1280`。`kling-4.0` 还可传 `1920x1080`、`1080x1920`、`3840x2160`、`2160x3840`。可灵有首帧时按首帧比例生成，`size` 只决定清晰度。可灵任务提交后不可取消。首帧最大 10 MiB、总像素不超过 4096²，转码结果也须满足大小限制。单个 MP4 上限 128 MiB。
 
 ```bash
 id="$(python -c 'import json; print(json.load(open("video-job.json"))["id"])')"

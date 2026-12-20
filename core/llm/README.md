@@ -114,7 +114,7 @@ uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit
 
 - **驱动**（`core/llm/image_generation.py`，注册表 `ImageGenerationModel`）：一个调用同时是生成和改图，
   `async_generate(prompt, images=None, **params)`。OpenAI 带图片时用 SDK 的 `images.edit`，否则用 `images.generate`。
-  火山方舟（`VolcEngine`）使用 `images.generate(image=...)`。通义万相（`Tongyi-Qianwen`）、`Gemini` 和 `BFL`
+  火山方舟（`VolcEngine`）使用 `images.generate(image=...)`。可灵（`Kling`）、通义万相（`Tongyi-Qianwen`）、`Gemini` 和 `BFL`
   使用[原生适配器](../../common/image_providers/native.py)。各驱动声明支持的参数和可用操作。
 - **参数声明**：驱动用 JSON Schema 属性声明一次它的模型接受哪些参数（`PARAMETERS`），以及其中哪些适合按每次请求决定
   （`PER_REQUEST`）。`PER_REQUEST_UNLESS` 列出会把调用变成另一种调用的开关：配置里打开其中一个后，不再有参数交给对话模型。
@@ -136,7 +136,7 @@ uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit
 - **调用**：`LLMBundle.async_generate_image` 继续累计厂商回报的正数 `usage.total_tokens`，并独立记录每次生图尝试。
   见[平台生图用量](../../docs/references/image-usage.md)。可选的 Langfuse generation 只上报输入张数、操作类型和是否带蒙版，
   以及结果张数与 token 数或异常类型。
-- **连接校验**：真实生成一张图，用驱动的 `PROBE_PARAMS`（最便宜的参数）。没有免费调用能证明模型会出图；
+- **连接校验**：可灵使用随机外部任务 ID 查询任务，不发起生成。其他厂商真实生成一张图，用驱动的 `PROBE_PARAMS`（最便宜的参数）。没有免费调用能证明模型会出图；
   LiteLLM 的健康检查和 New API 的渠道测试也是这样。它只在用户校验连接时发生，不是定时探测。
 - **图片落地**：模型返回的图片存成运行归属用户的运行时文件（`FileService.store_runtime_file`，
   与用户上传的附件同一处），得到 32 位文件 ID。历史里只有链接 `/api/v1/documents/runtime/<文件 ID>/image`，

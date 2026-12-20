@@ -56,15 +56,16 @@ chat, embedding, speech-to-text, image-to-text, rerank, TTS and OCR. Image gener
 (`image_generation`) is a local capability with the bit `1 << 16`, above the bits RAGFlow
 assigns (its Go implementation uses 128 and 256 for `decision` and `scoring`); it has no
 tenant default. The model gateway relays it, and inside the platform the `ImageGenerationModel`
-driver serves the Agent image tool (see `core/llm/README.md`); connection verification makes one
-real image at the provider's cheapest settings. A listed image generation model also carries
+driver serves the Agent image tool (see `core/llm/README.md`). Kling checks access to the
+Beijing task endpoint using a fresh external ID. Other image probes generate one real
+image at the provider's cheapest settings. A listed image generation model also carries
 `image_generation`: the parameters its driver takes, as JSON Schema properties, and the ones worth
 deciding per request.
 
 Video generation (`video_generation`, bit `1 << 17`) has no tenant default. Only the
 [supported provider and model pairs](../../../common/video_protocol.py) can use this capability.
 Each is registered as video generation alone, so the first-capability probe cannot accidentally
-invoke a chat model. Verification checks access to Ark model metadata or Google Cloud
+invoke a chat model. Verification checks access to Kling task metadata, Ark model metadata or Google Cloud
 Interactions metadata without generating a video. It cannot guarantee generation entitlement.
 See the [short video guide](../../../docs/references/video-generation.md) for credentials and usage.
 

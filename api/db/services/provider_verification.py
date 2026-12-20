@@ -155,6 +155,21 @@ def _own_chat_transport(model: Any, seconds: float) -> None:
 
 async def verify_model(provider: str, key: str, base_url: str, declaration: ModelRegistration) -> dict[str, Any]:
     capability = declaration.model_types[0]
+    if provider == "Kling" and capability == "image_generation":
+        import httpx
+
+        from common import kling
+        from common.image_providers.transport import call
+
+        if declaration.model_name != kling.IMAGE_MODEL:
+            raise ValueError("Unsupported Kling image model")
+        kling.check_connection(key, base_url)
+        try:
+            async with asyncio.timeout(25), httpx.AsyncClient(trust_env=False) as client:
+                kling.check_probe(await call(client, kling.probe_url(), {"Authorization": f"Bearer {key}"}))
+        except Exception as exc:
+            raise ValueError(_failure_message(exc)) from None
+        return {"verified": True, "model_name": declaration.model_name, "model_type": capability, "verification": "metadata"}
     if capability == "video_generation":
         # Never buy a video as a connection test. A metadata probe does not guarantee generation entitlement.
         from common.video_protocol import VideoTarget

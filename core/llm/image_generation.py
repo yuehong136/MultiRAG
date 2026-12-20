@@ -270,6 +270,13 @@ class _NativeImage(Base):
         return await image_providers.generate(self.async_client, self._FACTORY_NAME, self._key, self.model_name, self._base_url, prompt, images, timeout=REQUEST_TIMEOUT_SECONDS, **params)
 
 
+class KlingImage(_NativeImage):
+    _FACTORY_NAME = "Kling"
+    MAX_REFERENCES = image_providers.MAX_REFERENCES[_FACTORY_NAME]
+    PARAMETERS = image_providers.PARAMETERS[_FACTORY_NAME]
+    PER_REQUEST = ("resolution", "aspect_ratio")
+
+
 class WanImage(_NativeImage):
     _FACTORY_NAME = "Tongyi-Qianwen"
     MAX_REFERENCES = image_providers.MAX_REFERENCES[_FACTORY_NAME]

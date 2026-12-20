@@ -214,6 +214,7 @@ _RELAY_RULES: dict[str, _AddressRule] = {
         reference_images=IMAGE_EDITS,
     ),
     "Gemini": _AddressRule(model_types=frozenset({IMAGE_GENERATION}), reference_images=IMAGE_EDITS),
+    "Kling": _AddressRule(model_types=frozenset({IMAGE_GENERATION, VIDEO_GENERATION}), reference_images=IMAGE_EDITS),
     "BFL": _AddressRule(model_types=frozenset({IMAGE_GENERATION}), reference_images=IMAGE_EDITS),
     "Google Cloud": _AddressRule(model_types=frozenset({VIDEO_GENERATION})),
     # Ark's image models use ``images/generations`` under the root its drivers use (checked against the live

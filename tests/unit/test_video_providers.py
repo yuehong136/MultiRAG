@@ -5,6 +5,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,11 +14,15 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from google.auth.transport.requests import Request
+from PIL import Image
 
 from common import video_providers
 from common.video_protocol import VIDEO_MODELS, FirstFrame, VideoError, VideoProgress, VideoSpec, VideoTarget
 from common.video_providers import get_client
 
+_KLING = "https://api-beijing.klingai.com"
+_KLING_LINK = "https://v1-kling.klingai.com/test.mp4?sig=private%2Ftest"
+_KLING_TARGET = VideoTarget("Kling", "kling-4.0", "kling-test-key")
 _ARK = "https://ark.cn-beijing.volces.com/api/v3"
 _TASKS = _ARK + "/contents/generations/tasks"
 _LINK = "https://ark-content-generation-cn-beijing.tos-cn-beijing.volces.com/test.mp4?signature=private%2Ftest"
@@ -67,10 +72,12 @@ def wire(monkeypatch: pytest.MonkeyPatch) -> _Wire:
         auth = kwargs.get("headers", {}).get("Authorization")
         if str(url).startswith(_ARK):
             assert auth == "Bearer ark-test-key"
+        elif str(url).startswith(_KLING + "/"):
+            assert auth == "Bearer kling-test-key"
         elif str(url).startswith("https://aiplatform.googleapis.com/"):
             assert auth == "Bearer google-test-token"
         else:
-            assert str(url) == _LINK and auth is None
+            assert str(url) in (_LINK, _KLING_LINK) and auth is None
         wire.requests.append((method, str(url), kwargs.get("json")))
         response = wire.responses.pop(0)
         if isinstance(response, Exception):
@@ -360,3 +367,95 @@ async def test_unsupported_combinations_never_dispatch(wire: _Wire, service_acco
         with pytest.raises(VideoError, match="invalid_video_request"):
             await client.submit(VideoSpec("x", first_frame=_FRAME, last_frame=_FRAME))
     assert not wire.requests
+
+
+async def test_kling_metadata_submit_poll_and_signed_download(wire: _Wire) -> None:
+    task = {"id": "clip_1", "status": "submitted"}
+    result = {**task, "status": "succeeded", "outputs": [{"type": "video", "url": _KLING_LINK}]}
+    wire.responses.extend(
+        [
+            _Response({"code": 0, "data": []}),
+            _Response({"code": 0, "data": task}),
+            _Response({"code": 0, "data": [{**task, "status": "processing"}]}),
+            _Response({"code": 0, "data": [result]}),
+            _Response(_MP4),
+        ]
+    )
+    async with aclosing(get_client(_KLING_TARGET)) as client:
+        await client.verify()
+        assert await client.submit(VideoSpec("sunrise", 10, "2160x3840")) == VideoProgress("clip_1", "queued")
+        assert (await client.poll("clip_1")).state == "running"
+        assert await _read(await client.poll("clip_1")) == _MP4
+        with pytest.raises(VideoError, match="video_cancel_unsupported"):
+            await client.cancel("clip_1")
+    assert wire.requests[0][0] == "GET" and wire.requests[0][1].startswith(_KLING + "/tasks?external_task_ids=")
+    query = ("GET", _KLING + "/tasks?task_ids=clip_1", None)
+    assert wire.requests[1:] == [
+        ("POST", _KLING + "/text-to-video/kling-4.0", {"prompt": "sunrise", "settings": {"duration": 10, "resolution": "4k", "aspect_ratio": "9:16"}}),
+        query,
+        query,
+        ("GET", _KLING_LINK, None),
+    ]
+
+
+async def test_kling_flash_frame_follows_image_and_rejects_high_resolution_locally(wire: _Wire) -> None:
+    buf = BytesIO()
+    Image.new("RGB", (300, 400)).save(buf, "PNG")
+    wire.responses.append(_Response({"code": 0, "data": {"id": "clip", "status": "processing"}}))
+    async with aclosing(get_client(VideoTarget("Kling", "kling-4.0-flash", "kling-test-key"))) as client:
+        with pytest.raises(VideoError, match="invalid_video_request"):
+            await client.submit(VideoSpec("move", 5, "1920x1080"))
+        with pytest.raises(VideoError, match="invalid_video_frame"):
+            await client.submit(VideoSpec("move", first_frame=_FRAME))
+        assert (await client.submit(VideoSpec("move", first_frame=FirstFrame(buf.getvalue(), "image/png")))).state == "running"
+    assert wire.requests == [
+        (
+            "POST",
+            _KLING + "/image-to-video/kling-4.0-flash",
+            {
+                "contents": [{"type": "prompt", "text": "move"}, {"type": "first_frame", "url": base64.b64encode(buf.getvalue()).decode()}],
+                "settings": {"duration": 5, "resolution": "720p"},
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize(("code", "error"), [(1102, "provider_quota"), (1201, "video_upstream_rejected")])
+async def test_kling_rejection_is_safe_and_never_retried(wire: _Wire, code: int, error: str) -> None:
+    wire.responses.append(_Response({"code": code, "message": "private"}, 429))
+    async with aclosing(get_client(_KLING_TARGET)) as client:
+        with pytest.raises(VideoError) as exc:
+            await client.submit(VideoSpec("sunrise"))
+        assert str(exc.value) == error
+    assert len(wire.requests) == 1
+
+
+async def test_kling_rejects_cross_task_and_untrusted_delivery_urls(wire: _Wire) -> None:
+    task = {"id": "clip", "status": "succeeded", "outputs": [{"type": "video", "url": "https://v1-kling.klingai.com.attacker.invalid/a.mp4"}]}
+    wire.responses.extend([_Response({"code": 0, "data": [task]}) for _ in range(2)])
+    async with aclosing(get_client(_KLING_TARGET)) as client:
+        with pytest.raises(VideoError, match="video_upstream_invalid_response"):
+            await client.poll("other")
+        with pytest.raises(VideoError, match="video_upstream_invalid_response"):
+            await _read(await client.poll("clip"))
+    assert len(wire.requests) == 2
+
+
+async def test_kling_preview_restricts_resolution_and_routes_text_and_first_frame(wire: _Wire) -> None:
+    buf = BytesIO()
+    Image.new("RGB", (300, 400)).save(buf, "PNG")
+    wire.responses.extend(_Response({"code": 0, "data": {"id": "clip", "status": "submitted"}}) for _ in range(2))
+    async with aclosing(get_client(VideoTarget("Kling", "kling-4.5-preview", "kling-test-key"))) as client:
+        for invalid in (VideoSpec("move", size="1280x720"), VideoSpec("move", size="3840x2160")):
+            with pytest.raises(VideoError, match="invalid_video_request"):
+                await client.submit(invalid)
+        await client.submit(VideoSpec("move", size="854x480"))
+        await client.submit(VideoSpec("move", 10, "1080x1920", FirstFrame(buf.getvalue(), "image/png")))
+    assert wire.requests == [
+        ("POST", _KLING + "/text-to-video/kling-4.5-preview", {"prompt": "move", "settings": {"resolution": "480p", "duration": 5, "aspect_ratio": "16:9"}}),
+        (
+            "POST",
+            _KLING + "/image-to-video/kling-4.5-preview",
+            {"settings": {"resolution": "1080p", "duration": 10}, "contents": [{"type": "prompt", "text": "move"}, {"type": "first_frame", "url": base64.b64encode(buf.getvalue()).decode()}]},
+        ),
+    ]

@@ -52,6 +52,13 @@ def test_full_catalog_lists_every_public_preset(client: TestClient) -> None:
         for region in catalog_regions(provider["name"]):
             for model in model_provider_service.catalog(provider["name"], region):
                 assert (provider["name"], region, model.model_name) in offered
+    kling = {row["name"]: row["model_types"] for row in rows if any(offer["provider_name"] == "Kling" for offer in row["providers"])}
+    assert kling == {
+        "kling-4.5-preview": ["video_generation"],
+        "kling-4.0": ["video_generation"],
+        "kling-4.0-flash": ["video_generation"],
+        "kling-image-4.0": ["image_generation"],
+    }
     # A model a provider lists is found without choosing that provider first.
     row = client.get(detail("GPT-6.2-SOL")).json()["data"]
     assert row["name"] == "gpt-6.2-sol" and ("OpenAI", "") in {(offer["provider_name"], offer["region"]) for offer in row["providers"]}

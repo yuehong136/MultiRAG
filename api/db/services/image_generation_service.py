@@ -31,7 +31,7 @@ from api.media.artwork_pixels import PixelError
 from api.media.model_use import ACTIVE_IMAGE_STATES, IMAGE_WINDOW, active_image_batch, hold_registration
 from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
 from common.constants import StatusEnum
-from common.image_providers import MODELS, ImageJobFailed, ImageProviderError, fetch_flux, flux_operation_id, flux_polling_url, submit_flux
+from common.image_providers import MODELS, ImageJobFailed, ImageProviderError, ImageQuotaError, fetch_flux, flux_operation_id, flux_polling_url, submit_flux
 from core.llm import ImageGenerationModel
 from core.llm.image_generation import ImageRefusedError, ImageRequestError, ImageResult
 
@@ -419,6 +419,8 @@ async def run_reserved(batch_id: str, *, edit: edit_pixels.EditInput | None = No
         code = "refused"
     except ImageRequestError:
         code = "invalid_parameters"
+    except ImageQuotaError:
+        code = "provider_quota"
     except ImageProviderError as exc:
         code = "provider_error" if 400 <= exc.status_code < 500 and exc.status_code != 408 else "outcome_unknown"
     except APIStatusError as exc:

@@ -8,6 +8,7 @@ from .contract import (
     PARAMETERS,
     GeneratedImage,
     ImageProviderError,
+    ImageQuotaError,
     ImageRefusedError,
     ImageRequestError,
     ImageResult,

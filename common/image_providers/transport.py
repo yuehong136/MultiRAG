@@ -9,7 +9,9 @@ from typing import Any
 import httpx
 from PIL import Image
 
-from .contract import DEFAULT_BASES, MODELS, GeneratedImage, ImageProviderError, ImageRefusedError, ImageRequestError, image_mime_type
+from common import kling
+
+from .contract import DEFAULT_BASES, MODELS, GeneratedImage, ImageProviderError, ImageQuotaError, ImageRefusedError, ImageRequestError, image_mime_type
 
 MAX_RESULT_BYTES = 128 * 1024 * 1024
 MAX_JSON_BYTES = 2 * 1024 * 1024
@@ -50,6 +52,10 @@ def endpoint(provider: str, base_url: str | None) -> str:
     if provider not in MODELS:
         raise ImageRequestError("Unsupported image provider.")
     base = (base_url or DEFAULT_BASES[provider]).rstrip("/")
+    if provider == "Kling":
+        if base != kling.BASE:
+            raise ImageRequestError("Kling requires the official Beijing endpoint.")
+        return base + kling.IMAGE_PATH
     try:
         url = httpx.URL(base)
     except httpx.InvalidURL:
@@ -140,6 +146,11 @@ async def call(client: httpx.AsyncClient, url: str | httpx.URL, headers: dict[st
     if not isinstance(payload, dict):
         raise ImageProviderError(error)
     code = payload.get("code")
+    if url == kling.BASE + kling.IMAGE_PATH:
+        if status == 429 and code in kling.QUOTA_CODES:
+            raise ImageQuotaError(429)
+        if code == 1301:
+            raise ImageRefusedError("Image request blocked by the provider.")
     if code in ("DataInspectionFailed", "InputDataInspectionFailed", "OutputDataInspectionFailed", "ContentFilter"):
         stage = "input" if code.startswith("Input") else "output" if code.startswith("Output") else None
         raise ImageRefusedError("Image request blocked by the provider.", stage)
@@ -166,7 +177,8 @@ def raster(data: bytes) -> GeneratedImage:
 
 
 async def download(client: httpx.AsyncClient, provider: str, value: object, limit: int = MAX_RESULT_BYTES) -> GeneratedImage:
-    url = _trusted_url(value, _BFL_DELIVERY if provider == "BFL" else _WAN_DELIVERY)
+    hosts = {"Kling": kling.DELIVERY_HOST, "BFL": _BFL_DELIVERY, "Tongyi-Qianwen": _WAN_DELIVERY}
+    url = _trusted_url(value, hosts[provider])
     status, data = await _read(client, httpx.Request("GET", url), limit)
     if status != 200:
         raise ImageProviderError()

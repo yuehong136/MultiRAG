@@ -79,18 +79,20 @@
 | [火山方舟 VolcEngine](https://console.volcengine.com/ark/region%3Acn-beijing/docs/model-list) · `doubao-seedream-5-5-261028` | 10 张 | 不支持，可用文字描述修改 | 尺寸 `1K`，先关闭「图层拆分」。拆分只接受一张参考图，每层单独计费 |
 | 火山方舟 · `doubao-seedream-5-0-pro-260628`、`doubao-seedream-5-0-flash-260915` | 10 张 | 不支持 | 先试 `1K`。透明背景要求单张带透明通道的参考图，并设输出为 PNG |
 | 火山方舟 · `doubao-seedream-4-0-20260415` 或 `doubao-seedream-4-0-260415` | 14 张 | 不支持 | 可选 `1K`、`2K` 或 `4K`。不支持拆层 |
+| [可灵 Kling](https://klingai.com/document-api/api/image/4-0/image-generation) · `kling-image-4.0` | 最多 10 张 JPEG 或 PNG，每张不超过 20 MiB，宽高均至少 300 像素，宽高比 2∶5 至 5∶2 | 不支持选区 | 每次 1 至 9 张独立图片。默认 2K，也可选 4K 或 8K |
 | [通义万相 Tongyi-Qianwen](https://help.aliyun.com/zh/model-studio/wan-image-generation-and-editing-api-reference) · `wan2.7-image-pro` | 9 张 | 不支持，可用文字描述修改 | 张数可选 1 至 4。改图用 `1K` 或 `2K`，`4K` 仅用于文生图。自定义尺寸使用星号，如 `1280*720` |
 | [Google Gemini](https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-3) · `gemini-nano-banana-3` | 14 张 | 支持，按二值蒙版区分修改区与保留区 | 先试 `1K`、`1:1`，需要大图时再提高分辨率 |
 | [Black Forest Labs（BFL）](https://docs.bfl.ai/flux_3_1/flux31_image_edit) · `flux-3.1-image` | 10 张，带选区时 9 张 | 支持灰度蒙版 | 先试 `fast`、`1MP`。如需精确尺寸，同时填宽和高，留空分辨率和宽高比 |
 
 ## 接入生图模型
 
-**点「测试连接」或保存连接前请确认费用。** 保存会再次验证。若验证选中生图模型，每次都会实际请求生成一张图。一次验证只覆盖一个模型，连接通过后仍需确认目标型号可用。
+**点「测试连接」或保存连接前请确认费用。** 保存会再次验证。可灵只查询任务，不出图。其他供应商选中生图模型时，每次验证都会实际请求生成一张图。一次验证只覆盖一个模型，连接通过后仍需确认目标型号可用。
 
 1. 打开「设置 → 模型提供商」（`/settings/model-providers`）。已有连接时，直接跳到第 3 步。
 2. 首次接入时，点「连接提供商」，选对应厂商，按页面提示验证并保存。密钥只填写在连接配置中，不要写进对话或工具提示词。
    - OpenAI 直连官方服务时，填 API 密钥，服务地址可留空。
    - 方舟选 `VolcEngine`，填写方舟 API 密钥和实例名称，使用默认服务地址，点「发现模型」并勾选 Seedream。
+   - 可灵选 `Kling`，输入[开发者平台](https://klingai.com/dev)的 API Key 和实例名称。北京区连接包含图片和[视频](video-generation.md)模型。验证通过后仍需确认 API 额度，网页体验次数无法证明 API 可用。
    - 万相选 `Tongyi-Qianwen`，选择与百炼 API 密钥匹配的区域。
    - Google 生图选 `Gemini`，使用 Gemini API 密钥。FLUX 选 `BFL`，使用 BFL API 密钥。
    - 若密钥只开通了生图权限，`Tongyi-Qianwen` 和 `Gemini` 可在「仅接入此生图模型」中填写上表的完整模型 ID，跳过其他模型的验证。测试连接和保存各会生成一张图，可能分别计费。

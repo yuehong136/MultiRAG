@@ -119,3 +119,37 @@ def test_video_delivery_blocks_provider_deletion_but_pending_cleanup_does_not(ht
     with Session(engine) as db:
         assert db.get(TenantModel, model_id) is None
         assert set(db.scalars(select(VideoJob.state).where(VideoJob.owner_id == actor))) == {"removed", "cancelled"}
+
+
+def test_kling_key_registers_media_only_and_rejects_foreign_endpoints(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.db_models import TenantModelInstance
+    from common import settings
+    from common.app_config import get_factory_llm_infos
+
+    client, _, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    prefix = "/api/v1/providers/Kling/instances"
+    candidate = {"api_key": "synthetic-credential", "instance_name": "beijing", "base_url": "https://api-beijing.klingai.com"}
+    assert client.post(prefix, json={**candidate, "base_url": "https://example.invalid"}).status_code == 400
+    with Session(engine) as db:
+        assert db.scalar(select(TenantModelInstance.id)) is None
+    created = client.post(prefix, json=candidate)
+    assert created.status_code == 200, created.text
+    inventory = client.get("/api/v1/models")
+    models = {row["name"]: row for row in inventory.json()["data"]["items"]}
+    assert {name: row["model_types"] for name, row in models.items()} == {
+        "kling-4.5-preview": ["video_generation"],
+        "kling-4.0": ["video_generation"],
+        "kling-4.0-flash": ["video_generation"],
+        "kling-image-4.0": ["image_generation"],
+    }
+    spec = models["kling-image-4.0"]["image_generation"]
+    assert spec["max_references"] == 10 and spec["reference_limits"]["max_ratio"] == 2.5
+    assert spec["parameters"]["resolution"]["enum"] == ["2k", "4k", "8k"]
+    assert all(candidate["api_key"] not in result.text for result in (created, inventory, client.get(prefix)))
+    assert client.put(prefix + "/beijing", json={"base_url": "https://example.invalid"}).status_code == 400
+    assert client.put(prefix + "/beijing/models", json={"model_name": ["kling-image-4.0"], "model_type": ["chat"]}).status_code == 400
+    with Session(engine) as db:
+        saved = db.scalars(select(TenantModelInstance)).one()
+        assert saved.base_url == candidate["base_url"] and saved.api_key == candidate["api_key"]
+        assert {row.model_name: row.model_types for row in db.scalars(select(TenantModel))} == {name: item["model_types"] for name, item in models.items()}

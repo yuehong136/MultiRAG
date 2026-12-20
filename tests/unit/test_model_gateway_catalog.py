@@ -29,7 +29,7 @@ _OPENAI_BASE_URLS = ["", "https://api.openai.com/v1", "https://api.openai.com/v1
 # models alone are relayed.
 _SELF_HOSTED = ["LM-Studio", "LocalAI", "OpenAI-API-Compatible", "VLLM", "Xinference"]
 # Hosted OpenAI-protocol providers: the driver uses the stored base URL verbatim.
-_MEDIA_ONLY = {"BFL", "Gemini", "Google Cloud", "VolcEngine"}
+_MEDIA_ONLY = {"BFL", "Gemini", "Google Cloud", "Kling", "VolcEngine"}
 _HOSTED = sorted(RELAY_FACTORIES - {"OpenAI", "Tongyi-Qianwen", *_MEDIA_ONLY, *_SELF_HOSTED})
 _HOSTED_WITH_EMBEDDING = sorted(factory for factory in _HOSTED if "embedding" in relay_types(factory))
 _HOSTED_BASE_URLS = ["", "https://relay.internal/vendor/v1", "https://relay.internal/vendor/v1/", "https://relay.internal/custom"]
@@ -408,7 +408,7 @@ def test_image_generation_is_relayed_only_for_providers_whose_rule_says_so():
     assert IMAGE_GENERATION in relay_types("OpenAI")
     assert endpoints_of(["image_generation"]) == (IMAGE_GENERATION,)
     # A provider is added with its own address rule; until then its image models are listed as not servable.
-    assert sorted(factory for factory in RELAY_FACTORIES if IMAGE_GENERATION in relay_types(factory)) == ["BFL", "Gemini", "OpenAI", "Tongyi-Qianwen", "VolcEngine"]
+    assert sorted(factory for factory in RELAY_FACTORIES if IMAGE_GENERATION in relay_types(factory)) == ["BFL", "Gemini", "Kling", "OpenAI", "Tongyi-Qianwen", "VolcEngine"]
     with pytest.raises(ModelUnavailable) as refused:
         upstream_from_config(_config("SILICONFLOW", ""), MODEL_ID, IMAGE_GENERATION)
     assert refused.value.reason == "endpoint_not_supported"

@@ -20,7 +20,7 @@ from api.db.db_models import VideoJob
 from api.media.model_use import hold_registration
 from api.media.video_content import VideoContent, namespace, require_video_storage, transfer
 from common.asyncio_utils import finish_owned_work
-from common.video_protocol import MAX_FRAME_BYTES, MAX_VIDEO_BYTES, VIDEO_MODELS, VideoClient, VideoError, VideoProgress, VideoSpec, VideoTarget
+from common.video_protocol import MAX_FRAME_BYTES, MAX_VIDEO_BYTES, VIDEO_MODELS, VideoClient, VideoError, VideoProgress, VideoSpec, VideoTarget, is_video_size, valid_video_size
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 ResolveVideo = Callable[[VideoJob], Awaitable[VideoTarget]]
@@ -92,7 +92,7 @@ def _client(target: VideoTarget) -> VideoClient:
 
 
 def _fingerprint(name: str, spec: VideoSpec, frame_id: str | None) -> str:
-    if not spec.prompt.strip() or len(spec.prompt) > 2000 or "\x00" in spec.prompt or type(spec.seconds) is not int or spec.seconds not in (5, 10) or spec.size not in ("1280x720", "720x1280"):
+    if not spec.prompt.strip() or len(spec.prompt) > 2000 or "\x00" in spec.prompt or type(spec.seconds) is not int or spec.seconds not in (5, 10) or not is_video_size(spec.size):
         raise VideoError("invalid_video_parameters")
     signature: list[str | int | None] = [name, spec.prompt, spec.seconds, spec.size, frame_id]
     if spec.first_frame:
@@ -168,6 +168,8 @@ class VideoJobs:
             raise VideoError("invalid_video_request")
         if target.model not in VIDEO_MODELS.get(target.provider, ()):
             raise VideoError("video_model_unavailable", 404)
+        if not valid_video_size(target, spec.size):
+            raise VideoError("invalid_video_parameters")
         fingerprint = _fingerprint(name, spec, frame_id)
         async with self.sessions() as db:
             key = f"video:{owner.scope}:{owner.tenant_id}:{owner.owner_id}"
@@ -256,6 +258,8 @@ class VideoJobs:
         job = await self.read(owner, job_id)
         if job.state in _TERMINAL:
             return job
+        if job.provider == "Kling":
+            raise VideoError("video_cancel_unsupported", 409)
         claimed = await self._claim(job.id, cancel=True)
         if not claimed:
             raise VideoError("video_busy", 409)
@@ -391,7 +395,10 @@ class VideoJobs:
                 before_submit = isinstance(error, VideoError) and error.code == "video_storage_unavailable"
                 rejected = isinstance(error, VideoError) and 400 <= error.status < 500 and error.status != 408
                 job.state = "failed" if rejected or before_submit else "unknown"
-                job.error_code = "video_storage_unavailable" if before_submit else "video_upstream_rejected" if rejected else "outcome_unknown"
+                if isinstance(error, VideoError) and error.code in ("video_storage_unavailable", "provider_quota", "invalid_video_frame"):
+                    job.error_code = error.code
+                else:
+                    job.error_code = "video_upstream_rejected" if rejected else "outcome_unknown"
                 job.next_poll_at = None
                 first_settlement = await self._settle(db, job)
             elif now - job.created_at >= _MAX_AGE:

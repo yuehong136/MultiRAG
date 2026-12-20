@@ -261,6 +261,11 @@ def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) 
         if not set(capabilities) <= CAPABILITIES:
             raise ValueError("Unsupported New API model capability")
     supported = name in VIDEO_MODELS.get(provider, ())
+    if provider == "Kling" and not supported:
+        from common.kling import IMAGE_MODEL
+
+        if name != IMAGE_MODEL or list(capabilities) != ["image_generation"]:
+            raise ValueError("Select a supported Kling image or video model with its declared capability")
     if supported and list(capabilities) != ["video_generation"]:
         raise ValueError("Select only video generation for this video model")
     if not supported and "video_generation" in capabilities:

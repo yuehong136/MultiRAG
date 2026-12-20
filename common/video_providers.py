@@ -11,8 +11,22 @@ from typing import Any
 import aiohttp
 from yarl import URL
 
+from common import kling
 from common.vertex_auth import vertex_credentials
-from common.video_protocol import MAX_FRAME_BYTES, MAX_VIDEO_BYTES, VIDEO_MODELS, FirstFrame, VideoClient, VideoError, VideoProgress, VideoSpec, VideoState, VideoTarget
+from common.video_protocol import (
+    MAX_FRAME_BYTES,
+    MAX_VIDEO_BYTES,
+    VIDEO_MODELS,
+    VIDEO_RESOLUTIONS,
+    FirstFrame,
+    VideoClient,
+    VideoError,
+    VideoProgress,
+    VideoSpec,
+    VideoState,
+    VideoTarget,
+    valid_video_size,
+)
 from common.volc_auth import decode_volc_key
 
 _ARK = "https://ark.cn-beijing.volces.com/api/v3"
@@ -104,6 +118,14 @@ class _Provider:
         try:
             headers = {"Authorization": "Bearer " + await self._token()}
             async with self._http().request(method, url, json=body, headers=headers, allow_redirects=False) as response:
+                if method == "POST" and response.status == 429 and url.startswith(kling.BASE + "/"):
+                    # Only a confirmed quota rejection may be labelled as such. Never expose diagnostics.
+                    try:
+                        payload = json.loads(b"".join([chunk async for chunk in _bounded(response, 65536)]))
+                    except (ValueError, RecursionError, VideoError):
+                        payload = None
+                    if isinstance(payload, dict) and payload.get("code") in kling.QUOTA_CODES:
+                        raise VideoError("provider_quota", 429)
                 if response.status == 409:
                     raise VideoError("video_upstream_conflict", 409)
                 if 400 <= response.status < 500 and response.status != 408:
@@ -125,6 +147,26 @@ class _Provider:
             raise VideoError("video_upstream_unavailable", 502) from None
         except (ValueError, RecursionError):
             raise _invalid() from None
+
+    async def _download(self, value: object, *, kling_result: bool = False) -> AsyncIterator[bytes]:
+        if not isinstance(value, str) or len(value) > 8192 or not value.isascii() or re.search(r"[\x00-\x20\x7f#\\]", value):
+            raise _invalid()
+        if kling_result:
+            origin = value.removeprefix("https://").partition("/")[0]
+            if not value.startswith("https://") or not kling.DELIVERY_HOST.fullmatch(origin):
+                raise _invalid()
+        elif not value.startswith(_ARK_CONTENT):
+            raise _invalid()
+        try:
+            async with self._http().get(URL(value, encoded=True), allow_redirects=False) as response:
+                if response.status != 200 or response.content_type not in ("video/mp4", "application/octet-stream"):
+                    raise VideoError("video_transfer_failed", 502)
+                async for chunk in _bounded(response, MAX_VIDEO_BYTES):
+                    yield chunk
+        except TimeoutError:
+            raise VideoError("video_upstream_timeout", 504) from None
+        except (aiohttp.ClientError, ValueError):
+            raise VideoError("video_transfer_failed", 502) from None
 
     async def aclose(self) -> None:
         if self._session is not None:
@@ -197,19 +239,78 @@ class _Seedance(_Provider):
             return observed
         return await self.poll(operation_id)
 
-    async def _download(self, value: object) -> AsyncIterator[bytes]:
-        if not isinstance(value, str) or not value.startswith(_ARK_CONTENT) or len(value) > 8192 or not value.isascii() or re.search(r"[\x00-\x20\x7f#\\]", value):
-            raise _invalid()
+
+class _Kling(_Provider):
+    def __init__(self, target: VideoTarget) -> None:
+        super().__init__(target.model)
         try:
-            async with self._http().get(URL(value, encoded=True), allow_redirects=False) as response:
-                if response.status != 200 or response.content_type not in ("video/mp4", "application/octet-stream"):
-                    raise VideoError("video_transfer_failed", 502)
-                async for chunk in _bounded(response, MAX_VIDEO_BYTES):
-                    yield chunk
-        except TimeoutError:
-            raise VideoError("video_upstream_timeout", 504) from None
-        except (aiohttp.ClientError, ValueError):
-            raise VideoError("video_transfer_failed", 502) from None
+            kling.check_connection(target.key, target.base_url)
+        except ValueError:
+            raise VideoError("invalid_video_credentials") from None
+        self._target = target
+
+    async def _token(self) -> str:
+        return self._target.key
+
+    async def verify(self) -> None:
+        try:
+            kling.check_probe(await self._call("GET", kling.probe_url()))
+        except ValueError:
+            raise _invalid() from None
+
+    async def submit(self, spec: VideoSpec) -> VideoProgress:
+        if (
+            not valid_video_size(self._target, spec.size)
+            or type(spec.seconds) is not int
+            or spec.seconds not in (5, 10)
+            or not spec.prompt.strip()
+            or spec.last_frame
+            or spec.references
+            or spec.resolution != "720p"
+            or spec.generate_audio is not None
+        ):
+            raise VideoError("invalid_video_request")
+        settings = {"resolution": VIDEO_RESOLUTIONS[spec.size], "duration": spec.seconds}
+        body: dict[str, Any] = {"settings": settings}
+        if spec.first_frame:
+            image = _image(spec.first_frame)
+            if not await asyncio.to_thread(kling.reference_valid, spec.first_frame.data):
+                raise VideoError("invalid_video_frame")
+            route = "image-to-video"
+            body["contents"] = [{"type": "prompt", "text": spec.prompt}, {"type": "first_frame", "url": image}]
+        else:
+            route = "text-to-video"
+            body["prompt"] = spec.prompt
+            settings["aspect_ratio"] = "16:9" if spec.size in ("854x480", "1280x720", "1920x1080", "3840x2160") else "9:16"
+        response = await self._call("POST", f"{kling.BASE}/{route}/{self.model}", body)
+        try:
+            task = kling.task(response)
+        except ValueError:
+            raise _invalid() from None
+        # Creation returns metadata only. Even an immediately finished job needs a GET for its outputs.
+        if task["status"] == "failed":
+            return VideoProgress(task["id"], "failed", error_code="video_generation_failed")
+        return VideoProgress(task["id"], "queued" if task["status"] == "submitted" else "running")
+
+    async def poll(self, operation_id: str) -> VideoProgress:
+        response = await self._call("GET", f"{kling.BASE}/tasks?task_ids={_operation_id(operation_id)}")
+        try:
+            task = kling.task(response, operation_id)
+        except ValueError:
+            raise _invalid() from None
+        status = task["status"]
+        if status == "failed":
+            return VideoProgress(operation_id, "failed", error_code="video_generation_failed")
+        if status != "succeeded":
+            return VideoProgress(operation_id, "queued" if status == "submitted" else "running")
+        outputs = task.get("outputs")
+        urls = [item.get("url") for item in outputs if isinstance(item, dict) and item.get("type") == "video"] if isinstance(outputs, list) else []
+        if len(urls) != 1:
+            raise _invalid()
+        return VideoProgress(operation_id, "succeeded", stream=lambda: self._download(urls[0], kling_result=True))
+
+    async def cancel(self, operation_id: str) -> VideoProgress:
+        raise VideoError("video_cancel_unsupported", 409)
 
 
 def _refresh(credentials: Any) -> str:
@@ -356,6 +457,8 @@ class _Omni(_Provider):
 def get_client(target: VideoTarget) -> VideoClient:
     if target.model not in VIDEO_MODELS.get(target.provider, ()):
         raise VideoError("unsupported_video_model")
+    if target.provider == "Kling":
+        return _Kling(target)
     if target.provider == "VolcEngine":
         return _Seedance(target)
     if target.provider == "Google Cloud":

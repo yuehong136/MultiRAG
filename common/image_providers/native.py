@@ -9,6 +9,8 @@ from typing import Any
 import httpx
 from jsonschema import Draft202012Validator
 
+from common import kling
+
 from .contract import MASK_ENCODINGS, MAX_REFERENCES, MODELS, PARAMETERS, GeneratedImage, ImageProviderError, ImageRefusedError, ImageRequestError, ImageResult, InputImage, image_mime_type
 from .transport import MAX_RESULT_BYTES, call, download, endpoint, poll_target, raster
 
@@ -33,6 +35,11 @@ def _inline(image: InputImage) -> str:
 
 def validate_options(provider: str, prompt: str, references: int, has_mask: bool, options: dict[str, Any]) -> None:
     """Validate option combinations after schema checks, before reserving or sending a paid request."""
+    if provider == "Kling":
+        ascii_count = sum(char.isascii() for char in prompt)
+        english, other = (10000, 4200) if references >= 8 else (50000, 21000)
+        if ascii_count * other + (len(prompt) - ascii_count) * english > english * other:
+            raise ImageRequestError("Kling prompt too long for the number of references.")
     if provider == "Tongyi-Qianwen":
         if len(prompt) > 5000:
             raise ImageRequestError("Wan prompts are limited to 5000 characters.")
@@ -60,7 +67,7 @@ def _validate(provider: str, prompt: str, images: list[InputImage], options: dic
     mask = options.pop("mask", None)
     if not prompt.strip():
         raise ImageRequestError("A nonempty prompt is required.")
-    if provider != "Tongyi-Qianwen" and "n" in options and type(options["n"]) is int and options["n"] == 1:
+    if "n" not in PARAMETERS[provider] and "n" in options and type(options["n"]) is int and options["n"] == 1:
         del options["n"]
     spec = PARAMETERS[provider]
     if any(name not in spec or not Draft202012Validator(spec[name]).is_valid(value) or (spec[name]["type"] == "integer" and type(value) is not int) for name, value in options.items()):
@@ -78,6 +85,51 @@ def _validate(provider: str, prompt: str, images: list[InputImage], options: dic
     if not isinstance(mask, tuple) or len(mask) != 3 or not isinstance(mask[1], bytes) or mask[2] != "image/png" or image_mime_type(mask[1]) != "image/png":
         raise ImageRequestError("The selection must be a PNG.")
     return InputImage(mask[1], mask[2], "mask.png")
+
+
+async def _kling(client: httpx.AsyncClient, key: str, base_url: str | None, prompt: str, images: list[InputImage], options: dict[str, Any]) -> ImageResult:
+    # https://klingai.com/document-api/api/image/4-0/image-generation
+    try:
+        kling.check_connection(key, base_url)
+    except ValueError:
+        raise ImageRequestError("Invalid Kling connection.") from None
+    contents = [{"type": "prompt", "text": prompt}]
+    for index, image in enumerate(images, start=1):
+        if not await asyncio.to_thread(kling.reference_valid, image.data):
+            raise ImageRequestError("Kling references must be JPEG or PNG, at least 300 px per side, with an aspect ratio between 2:5 and 5:2.")
+        contents.append({"type": "refer_image", "url": base64.b64encode(image.data).decode("ascii"), "id": f"image_{index}"})
+    headers = {"Authorization": f"Bearer {key}"}
+    body = {"contents": contents, "settings": {"result_type": "single", "n": 1, "resolution": "2k", **options}}
+    response = await call(client, endpoint("Kling", base_url), headers, body)
+    try:
+        submitted = kling.task(response)
+        if submitted["status"] == "failed":
+            raise ImageJobFailed(422)
+        identifier = submitted["id"]
+        while True:
+            try:
+                response = await call(client, f"{kling.BASE}/tasks?task_ids={identifier}", headers)
+            except (ImageRequestError, ImageRefusedError, ImageProviderError) as exc:
+                # An error reading an accepted task cannot establish whether it was billed or completed.
+                raise ImageProviderError(504 if getattr(exc, "status_code", None) == 504 else 502) from None
+            task = kling.task(response, identifier)
+            if task["status"] == "failed":
+                raise ImageJobFailed(422)
+            if task["status"] == "succeeded":
+                break
+            await asyncio.sleep(3)
+    except ValueError:
+        raise ImageProviderError() from None
+    outputs = [item for item in _items(task.get("outputs")) if item.get("type") == "image"]
+    if not 1 <= len(outputs) <= options.get("n", 1):
+        raise ImageProviderError()
+    remaining = MAX_RESULT_BYTES
+    results = []
+    for output in outputs:
+        made = await download(client, "Kling", output.get("url"), remaining)
+        remaining -= len(made.data)
+        results.append(made)
+    return ImageResult(results, {"generated_images": len(results)})
 
 
 async def _wan(client: httpx.AsyncClient, key: str, base_url: str | None, prompt: str, images: list[InputImage], options: dict[str, Any]) -> ImageResult:
@@ -259,6 +311,8 @@ async def generate(
                     await asyncio.sleep(1)
             images = images or []
             mask = _validate(provider, prompt, images, params)
+            if provider == "Kling":
+                return await _kling(client, key, base_url, prompt, images, params)
             if provider == "Gemini":
                 return await _gemini(client, key, base_url, prompt, images, mask, params)
             return await _wan(client, key, base_url, prompt, images, params)

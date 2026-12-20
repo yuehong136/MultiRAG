@@ -1958,6 +1958,43 @@
             "llm": []
         },
         {
+            "name": "Kling",
+            "logo": "",
+            "tags": "IMAGE GENERATION,VIDEO GENERATION",
+            "status": "1",
+            "url": "https://api-beijing.klingai.com",
+            "llm": [
+                {
+                    "llm_name": "kling-image-4.0",
+                    "tags": "IMAGE GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "image_generation",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kling-4.5-preview",
+                    "tags": "VIDEO GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "video_generation",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kling-4.0",
+                    "tags": "VIDEO GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "video_generation",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kling-4.0-flash",
+                    "tags": "VIDEO GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "video_generation",
+                    "is_tools": false
+                }
+            ]
+        },
+        {
             "name": "BFL",
             "logo": "",
             "tags": "IMAGE GENERATION",

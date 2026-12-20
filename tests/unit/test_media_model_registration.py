@@ -103,12 +103,21 @@ def test_active_video_models_are_listed_without_exposing_secrets(monkeypatch: py
 
 
 @pytest.mark.parametrize(("provider", "name"), list(MODELS.items()))
-async def test_an_image_only_connection_verifies_one_image_with_the_actual_driver(provider: str, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_image_connection_uses_the_declared_probe(provider: str, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     declaration = ModelRegistration(model_name=name, model_types=["image_generation"], max_tokens=0)
     candidate = ConnectionCandidate(api_key="fixture") if provider == "BFL" else ConnectionCandidate(api_key="fixture", model_ids=[], custom_model=declaration)
     assert service.candidate_models(provider, candidate) == [declaration]
     driver = ImageGenerationModel[provider]
     generate = AsyncMock(return_value=ImageResult([GeneratedImage(b"synthetic", "image/png")]))
     monkeypatch.setattr(driver, "async_generate", generate)
+    if provider == "Kling":
+        metadata = AsyncMock(return_value={"code": 0, "data": []})
+        monkeypatch.setattr("common.image_providers.transport.call", metadata)
+        assert (await verify_model(provider, "fixture", "", declaration))["verification"] == "metadata"
+        metadata.assert_awaited_once()
+        assert metadata.call_args.args[1].startswith("https://api-beijing.klingai.com/tasks?external_task_ids=")
+        assert len(metadata.call_args.args) == 3
+        generate.assert_not_awaited()
+        return
     assert (await verify_model(provider, "fixture", "", declaration))["model_type"] == "image_generation"
     generate.assert_awaited_once_with("A plain blue square", **driver.PROBE_PARAMS)

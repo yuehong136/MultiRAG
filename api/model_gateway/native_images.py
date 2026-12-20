@@ -139,6 +139,8 @@ async def generate(
         raise errors.invalid_request(str(exc), code="invalid_image_request") from None
     except ImageRefusedError:
         raise errors.invalid_request("The image request was blocked by the provider.", code="moderation_blocked") from None
+    except providers.ImageQuotaError:
+        raise errors.GatewayError(429, "Check the provider's API quota or billing.", error_type="upstream_error", code="insufficient_quota", headers=errors.FINAL) from None
     except ImageProviderError as exc:
         if exc.status_code in (401, 403):
             raise errors.upstream_auth_error() from None

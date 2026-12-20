@@ -39,7 +39,7 @@ class ReferenceLimits:
     min_pixels: int = 196
     max_pixels: int = 36_000_000
     min_edge: int = 15
-    max_ratio: int = 16
+    max_ratio: float = 16.0
 
     def accepts(self, image: InputImage, *, alpha: bool) -> bool:
         # File names and upload MIME labels are not authoritative. input_images
@@ -149,6 +149,9 @@ def image_capabilities(driver: type[Base] | None, model: str) -> ImageCapabiliti
     if provider in MODELS and model != MODELS[provider]:
         # These native adapters only dispatch to a single concrete model.
         return ImageCapabilities({}, 0)
+    if provider == "Kling":
+        limits = ReferenceLimits(mime_types=("image/jpeg", "image/png"), max_bytes=20 * 1024 * 1024, min_edge=300, max_ratio=2.5)
+        return ImageCapabilities(driver.PARAMETERS, driver.MAX_REFERENCES, reference_limits=limits)
     if driver is VolcEngineImage:
         return _ark(model)
     if driver is OpenAIImage and re.fullmatch(r"gpt-image-2\.[56]-(?:sunburst|flare)", model):
