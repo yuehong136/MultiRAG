@@ -17,16 +17,16 @@
 package pipeline
 
 import (
-	"multirag/internal/common"
-
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 
-	"context"
-	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -36,7 +36,9 @@ import (
 	"time"
 
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	componentpkg "multirag/internal/ingestion/component"
 	_ "multirag/internal/ingestion/component/chunker"
 	"multirag/internal/storage"
@@ -700,12 +702,53 @@ func exerciseResumeTemplate(t *testing.T, apiKey, baseURL, model string) {
 	assertExtractedMetadataContains(t, extractorChunks[0]["metadata"], "email", "john.example@resume.test")
 }
 
+type templateMediaDriver struct{ models.ModelDriver }
+
+func (templateMediaDriver) TranscribeAudio(_ *string, body []byte, _ *models.APIConfig, _ *models.ASRConfig) (*models.ASRResponse, error) {
+	if string(body) != "mock recording" {
+		return nil, fmt.Errorf("unexpected audio")
+	}
+	text := "transcribed sample"
+	return &models.ASRResponse{Text: &text}, nil
+}
+
+func (templateMediaDriver) ChatWithMessages(_ string, messages []models.Message, _ *models.APIConfig, cfg *models.ChatConfig) (*models.ChatResponse, error) {
+	if len(messages) != 1 || cfg.Vision == nil || !*cfg.Vision {
+		return nil, fmt.Errorf("missing vision message")
+	}
+	text := "pictured sample"
+	return &models.ChatResponse{Answer: &text}, nil
+}
+
+func templateSlides(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for path, body := range map[string]string{
+		"ppt/presentation.xml":            `<presentation xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sldIdLst><sldId r:id="a"/><sldId r:id="b"/></sldIdLst></presentation>`,
+		"ppt/_rels/presentation.xml.rels": `<Relationships><Relationship Id="a" Type="urn/slide" Target="slides/a.xml"/><Relationship Id="b" Type="urn/slide" Target="slides/b.xml"/></Relationships>`,
+		"ppt/slides/a.xml":                `<sld><p><t>First slide</t></p></sld>`,
+		"ppt/slides/b.xml":                `<sld><p><t>Second slide</t></p></sld>`,
+	} {
+		f, err := w.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(f, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 	requireTokenizerPool(t)
 
 	const (
 		bucket = "test-bucket"
-		path   = "fixtures/template-smoke.md"
 	)
 	content := "# Title\n\nIntro paragraph.\n\n## Section\n\nBody paragraph."
 
@@ -714,8 +757,8 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 		t.Fatalf("glob templates: %v", err)
 	}
 	sort.Strings(files)
-	if len(files) == 0 {
-		t.Fatal("no ingestion templates found")
+	if len(files) != 14 {
+		t.Fatalf("found %d built-in templates, want 14", len(files))
 	}
 
 	for _, file := range files {
@@ -729,10 +772,29 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 				return
 			}
 			mem := withRealTemplateDeps(t)
-			docID := seedTemplateDocument(t, mem, "template-smoke.md", bucket, path, content)
-			if templateUsesComponent(t, templateBytes, "QAChunker") || templateUsesComponent(t, templateBytes, "TagChunker") {
-				docID = seedTemplateDocument(t, mem, "pairs.txt", bucket, "fixtures/pairs.txt", "Example question?\tExample.answer,extra\nSecond question?\tSecond.answer")
+			ctx := componentpkg.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, tenant string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+				if tenant != "owner" || (kind != entity.ModelTypeSpeech2Text && kind != entity.ModelTypeImage2Text) {
+					return nil, "", nil, fmt.Errorf("unexpected model request: %q %q", tenant, kind)
+				}
+				return templateMediaDriver{}, "fixture", &models.APIConfig{}, nil
+			})
+			name, body, expected := "template-smoke.md", []byte(content), ""
+			switch filepath.Base(file) {
+			case "ingestion_pipeline_picture.json":
+				t.Setenv("DEEPDOC_URL", "")
+				name, body, expected = "image.png", []byte("mock image"), "pictured sample"
+			case "ingestion_pipeline_audio.json":
+				name, body, expected = "audio.mp3", []byte("mock recording"), "transcribed sample"
+			case "ingestion_pipeline_table.json":
+				name, body, expected = "cities.csv", []byte("city,country\nParis,France\n"), "Paris"
+			case "ingestion_pipeline_email.json":
+				name, body, expected = "sample.eml", []byte("Subject: Hello\r\nContent-Type: text/plain\r\n\r\nHello email"), "Hello email"
+			case "ingestion_pipeline_qa.json", "ingestion_pipeline_tag.json":
+				name, body, expected = "pairs.txt", []byte("Example question?\tExample.answer,extra\nSecond question?\tSecond.answer"), "Example question"
+			case "ingestion_pipeline_presentation.json":
+				name, body, expected = "deck.pptx", templateSlides(t), "First slide"
 			}
+			docID := seedTemplateDocumentBytes(t, mem, name, bucket, "fixtures/"+name, body)
 			terminalIDs := terminalComponentIDsFromTemplate(t, templateBytes)
 			if len(terminalIDs) != 1 {
 				t.Fatalf("terminal ids = %v, want exactly 1 terminal", terminalIDs)
@@ -742,7 +804,7 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 				t.Fatalf("NewPipelineFromDSL: %v", err)
 			}
 			attachFixedEmbedderFactory(t, pipe)
-			out, err := pipe.Run(context.Background(), map[string]any{
+			out, err := pipe.Run(ctx, map[string]any{
 				"doc_id": docID,
 			})
 			if err != nil {
@@ -755,6 +817,21 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 			chunks, ok := payload["chunks"].([]map[string]any)
 			if !ok || len(chunks) == 0 {
 				t.Fatalf("chunks = %T/%v, want non-empty []map[string]any", payload["chunks"], payload["chunks"])
+			}
+			var joined strings.Builder
+			for _, chunk := range chunks {
+				text, _ := chunk["text"].(string)
+				joined.WriteString(text)
+				joined.WriteByte('\n')
+			}
+			if !strings.Contains(joined.String(), expected) || name == "sample.eml" && !strings.Contains(joined.String(), "subject:Hello") {
+				t.Fatalf("expected %q in output, got %q", expected, joined.String())
+			}
+			if name == "deck.pptx" && (len(chunks) != 2 || chunks[1]["text"] != "Second slide") {
+				t.Fatalf("slide order: %v", chunks)
+			}
+			if templateUsesComponent(t, templateBytes, "TagChunker") && chunks[0]["tag_kwd"] == nil {
+				t.Fatalf("missing tags: %v", chunks[0])
 			}
 		})
 	}

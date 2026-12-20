@@ -60,11 +60,14 @@ func maybeDispatchVideo(ctx context.Context,
 	if fileType != utility.FileTypeVIDEO {
 		return parserDispatchResult{}, false, nil
 	}
+	if err := modelModule.ValidateMediaBytes(binary); err != nil {
+		return parserDispatchResult{}, true, err
+	}
 	setup, ok := setups["video"]
 	if !ok {
 		return parserDispatchResult{}, false, nil
 	}
-	tenantID := mediaTenantID(ctx,inputs)
+	tenantID := mediaTenantID(ctx, inputs)
 	if tenantID == "" {
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: video requires tenant_id")
@@ -132,11 +135,14 @@ func maybeDispatchImage(ctx context.Context,
 	if fileType != utility.FileTypeVISUAL {
 		return parserDispatchResult{}, false, nil
 	}
+	if err := modelModule.ValidateMediaBytes(binary); err != nil {
+		return parserDispatchResult{}, true, err
+	}
 	setup, ok := setups["image"]
 	if !ok {
 		return parserDispatchResult{}, false, nil
 	}
-	tenantID := mediaTenantID(ctx,inputs)
+	tenantID := mediaTenantID(ctx, inputs)
 	if tenantID == "" {
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: image requires tenant_id")
@@ -274,7 +280,7 @@ func maybeDispatchAudio(ctx context.Context,
 	if !ok {
 		return parserDispatchResult{}, false, nil
 	}
-	tenantID := mediaTenantID(ctx,inputs)
+	tenantID := mediaTenantID(ctx, inputs)
 	if tenantID == "" {
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: audio requires tenant_id")

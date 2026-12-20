@@ -18,6 +18,13 @@ func NewPPTXParser() *PPTXParser {
 	return &PPTXParser{officeParser{format: utility.FileTypePPTX, libType: DefaultOfficeBackend, builtin: parsePPTX}}
 }
 
+func (p *PPTXParser) ConfigureFromSetup(setup map[string]any) {
+	if setup["output_format"] == "json" {
+		// Preserve actual slide boundaries for PresentationChunker.
+		p.libType = Builtin
+	}
+}
+
 type relationship struct {
 	ID     string `xml:"Id,attr"`
 	Target string `xml:"Target,attr"`
@@ -63,7 +70,7 @@ func parsePPTX(a *officeArchive) (*Result, error) {
 		return nil, err
 	}
 	var plain, markdown strings.Builder
-	count := 0
+	var slides []string
 	for _, s := range presentation.Slides {
 		name, err := resolvePart(a, rels, s.ID, "ppt", "slide")
 		if err != nil {
@@ -77,7 +84,7 @@ func parsePPTX(a *officeArchive) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		if count > 0 {
+		if len(slides) > 0 {
 			if err := a.emit(&plain, "\n\n"); err != nil {
 				return nil, err
 			}
@@ -91,9 +98,9 @@ func parsePPTX(a *officeArchive) (*Result, error) {
 		if err := a.emit(&markdown, text); err != nil {
 			return nil, err
 		}
-		count++
+		slides = append(slides, text)
 	}
-	return &Result{Text: plain.String(), Markdown: markdown.String()}, nil
+	return &Result{Text: plain.String(), Markdown: markdown.String(), Slides: slides}, nil
 }
 func drawingText(data []byte) (string, error) {
 	var lines []string

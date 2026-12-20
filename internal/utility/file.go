@@ -95,6 +95,8 @@ func GetFileType(filename string) FileType {
 		return FileTypeJSON
 	case "eml", "msg":
 		return FileTypeEMAIL
+	case "png", "jpg", "jpeg", "gif", "bmp", "tiff", "tif", "webp", "svg", "ico", "avif", "heic", "apng":
+		return FileTypeVISUAL
 	case "da", "wave", "wav", "mp3", "aac", "flac", "ogg",
 		"aiff", "au", "midi", "wma", "ape", "alac", "wv", "opus":
 		return FileTypeAURAL

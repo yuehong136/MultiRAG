@@ -20,10 +20,12 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/mail"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/text/encoding"
@@ -97,7 +99,9 @@ func (p *EmailParser) ParseWithResult(filename string, data []byte) ParseResult 
 
 	// Text output: flatten fields into a single string.
 	var sb strings.Builder
-	for k, v := range emailContent {
+	// Stable order is required for deterministic chunk IDs when a task is retried.
+	for _, k := range slices.Sorted(maps.Keys(emailContent)) {
+		v := emailContent[k]
 		switch val := v.(type) {
 		case string:
 			sb.WriteString(k)
@@ -107,7 +111,8 @@ func (p *EmailParser) ParseWithResult(filename string, data []byte) ParseResult 
 		case map[string]any:
 			sb.WriteString(k)
 			sb.WriteString(":{")
-			for mk, mv := range val {
+			for _, mk := range slices.Sorted(maps.Keys(val)) {
+				mv := val[mk]
 				if ms, ok := mv.(string); ok {
 					sb.WriteString(mk)
 					sb.WriteString(":")

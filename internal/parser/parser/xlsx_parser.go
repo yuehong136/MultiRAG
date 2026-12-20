@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"context"
 	"encoding/xml"
 	"fmt"
 	"strconv"
@@ -48,6 +49,10 @@ func (p *XLSXParser) ConfigureFromSetup(setup map[string]any) {
 
 func normalizeXLSXParseMethod(raw string) string {
 	method := strings.ToLower(strings.TrimSpace(raw))
+	// Built-in templates use DeepDOC for local CSV and spreadsheet parsing.
+	if method == "deepdoc" {
+		return ""
+	}
 	if method == "tcadp parser" {
 		return "tcadp"
 	}
@@ -55,20 +60,44 @@ func normalizeXLSXParseMethod(raw string) string {
 }
 
 func (p *XLSXParser) ParseWithResult(filename string, data []byte) ParseResult {
+	return p.ParseWithResultContext(context.Background(), filename, data)
+}
+
+func (p *XLSXParser) ParseWithResultContext(ctx context.Context, filename string, data []byte) ParseResult {
 	method := normalizeXLSXParseMethod(p.ParseMethod)
 	switch method {
 	case "tcadp":
-		return parseSpreadsheetWithTCADP(
+		return parseSpreadsheetWithTCADP(ctx,
 			filename, data, "XLSX",
 			p.TCADPAPIServer, p.TCADPAPIKey,
 			p.TCADPTableResultType, p.TCADPMarkdownImageResponseType,
 			p.OutputFormat,
 		)
 	case "", "excelize":
-		return p.officeParser.ParseWithResult(filename, data)
+		backend := p.officeParser
+		if p.OutputFormat == "html" {
+			// The built-in reader retains cell boundaries; the native Office
+			// backend only exposes a flattened Markdown string.
+			backend.libType = Builtin
+		}
+		return spreadsheetResult(backend.ParseWithResult(filename, data), p.OutputFormat)
 	default:
 		return ParseResult{Err: fmt.Errorf("unsupported spreadsheet parse method: %q", p.ParseMethod)}
 	}
+}
+
+func spreadsheetResult(result ParseResult, format string) ParseResult {
+	if result.Err != nil || format != "html" || result.Office == nil || len(result.Office.sheets) == 0 {
+		return result
+	}
+	var out strings.Builder
+	for _, sheet := range result.Office.sheets {
+		out.WriteString(recordsToHTMLTableChunks(sheet, csvDefaultChunkRows))
+	}
+	result.OutputFormat = "html"
+	result.HTML = out.String()
+	result.Markdown = ""
+	return result
 }
 
 type richString struct {
@@ -112,6 +141,7 @@ func parseXLSX(a *officeArchive) (*Result, error) {
 	}
 	var plain, markdown strings.Builder
 	sheetCount := 0
+	var sheets [][][]string
 	for _, sheet := range workbook.Sheets {
 		target, err := resolvePart(a, rels, sheet.ID, "xl", "worksheet")
 		if err != nil {
@@ -145,6 +175,7 @@ func parseXLSX(a *officeArchive) (*Result, error) {
 		if err := a.emit(&markdown, "## ", sheet.Name, "\n\n"); err != nil {
 			return nil, err
 		}
+		var rows [][]string
 		for rowIndex, row := range content.Rows {
 			if rowIndex > 0 {
 				if err := a.emit(&plain, "\n"); err != nil {
@@ -154,6 +185,7 @@ func parseXLSX(a *officeArchive) (*Result, error) {
 					return nil, err
 				}
 			}
+			values := make([]string, 0, len(row.Cells))
 			for cellIndex, cell := range row.Cells {
 				value := cell.Value
 				switch cell.Type {
@@ -166,6 +198,7 @@ func parseXLSX(a *officeArchive) (*Result, error) {
 				case "inlineStr":
 					value = cell.Inline.text()
 				}
+				values = append(values, value)
 				if cellIndex > 0 {
 					if err := a.emit(&plain, "\t"); err != nil {
 						return nil, err
@@ -181,8 +214,14 @@ func parseXLSX(a *officeArchive) (*Result, error) {
 					return nil, err
 				}
 			}
+			if len(values) > 0 {
+				rows = append(rows, values)
+			}
+		}
+		if len(rows) > 0 {
+			sheets = append(sheets, rows)
 		}
 		sheetCount++
 	}
-	return &Result{Text: plain.String(), Markdown: markdown.String()}, nil
+	return &Result{Text: plain.String(), Markdown: markdown.String(), sheets: sheets}, nil
 }

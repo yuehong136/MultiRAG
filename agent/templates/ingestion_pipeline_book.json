@@ -455,7 +455,7 @@
                                 "embedding",
                                 "full_text"
                             ],
-                            "setups": []
+                            "setups": {}
                         },
                         "label": "Tokenizer",
                         "name": "Indexer_0"

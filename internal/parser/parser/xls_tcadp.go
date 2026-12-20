@@ -14,8 +14,7 @@ import (
 	"multirag/internal/utility"
 )
 
-func parseSpreadsheetWithTCADP(filename string, data []byte, fileType string, tcadpAPIServer, tcadpAPIKey, tableResultType, markdownImageResponseType string, outputFormat string) ParseResult {
-	ctx := context.Background()
+func parseSpreadsheetWithTCADP(ctx context.Context, filename string, data []byte, fileType string, tcadpAPIServer, tcadpAPIKey, tableResultType, markdownImageResponseType string, outputFormat string) ParseResult {
 	if len(data) == 0 {
 		return emptyPDFResult(filename)
 	}

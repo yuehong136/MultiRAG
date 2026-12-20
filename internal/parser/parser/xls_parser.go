@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"context"
 	"fmt"
 	"multirag/internal/utility"
 )
@@ -43,17 +44,21 @@ func (p *XLSParser) ConfigureFromSetup(setup map[string]any) {
 }
 
 func (p *XLSParser) ParseWithResult(filename string, data []byte) ParseResult {
+	return p.ParseWithResultContext(context.Background(), filename, data)
+}
+
+func (p *XLSParser) ParseWithResultContext(ctx context.Context, filename string, data []byte) ParseResult {
 	method := normalizeXLSXParseMethod(p.ParseMethod)
 	switch method {
 	case "tcadp":
-		return parseSpreadsheetWithTCADP(
+		return parseSpreadsheetWithTCADP(ctx,
 			filename, data, "XLS",
 			p.TCADPAPIServer, p.TCADPAPIKey,
 			p.TCADPTableResultType, p.TCADPMarkdownImageResponseType,
 			p.OutputFormat,
 		)
 	case "", "excelize":
-		return p.officeParser.ParseWithResult(filename, data)
+		return spreadsheetResult(p.officeParser.ParseWithResult(filename, data), p.OutputFormat)
 	default:
 		return ParseResult{Err: fmt.Errorf("unsupported spreadsheet parse method: %q", p.ParseMethod)}
 	}
