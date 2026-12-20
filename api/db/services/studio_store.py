@@ -5,7 +5,7 @@ from datetime import UTC
 from typing import Any, TypeVar
 from uuid import uuid4
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioAsset, StudioBranch, StudioProject, StudioRevision, _StudioRecord
@@ -92,7 +92,7 @@ def branch_view(item: StudioBranch) -> Json:
 def revision_view(item: StudioRevision, *, detail: bool = True) -> Json:
     result: Json = {"id": item.id, "number": item.number, "label": item.label, "parent_id": item.parent_id, "branch_id": item.branch_id, "created_at": item.created_at.astimezone(UTC)}
     if detail:
-        result.update(document=item.document, impact=item.impact)
+        result.update(document=item.document, impact={k: v for k, v in item.impact.items() if k != "library"})
     return result
 
 
@@ -114,9 +114,35 @@ def sources(items: dict[str, StudioAsset]) -> dict[str, Source]:
     return {k: Source(a.kind, a.properties["frames"], a.properties["sound"]) for k, a in items.items()}
 
 
+def library_card(cut: Cut) -> Json:
+    """Keep only the chosen visual, never a discarded take, hidden layer or uploaded file."""
+    takes = cut.selected()
+    cover = next((takes[c.take_id] for c in cut.clips if c.take_id), None)
+    if not cover and not cut.clips:
+        cover = next((layer.asset_id for layer in cut.board.layers if layer.asset_id and layer.visible and layer.opacity), None)
+    return {"cover_id": cover, "frames": cut.duration(), "clips": len(cut.clips), "layers": len(cut.board.layers)}
+
+
 async def list_projects(db: AsyncSession, actor: Actor) -> Json:
+    """Two owner-scoped reads for the library. No per-tile asset, revision or history reads."""
     projects = await db.scalars(actor.rows(StudioProject).order_by(StudioProject.updated_at.desc(), StudioProject.id).limit(100))
-    return {"items": [project_view(p) for p in projects]}
+    items: dict[str, Json] = {p.id: {**project_view(p), "branches": []} for p in projects}
+    if not items:
+        return {"items": []}
+    card = StudioRevision.impact["library"]
+    # Already-saved heads are immutable. Only these need a document to derive their missing summary.
+    previous = case((card.is_(None), StudioRevision.document))
+    heads = (
+        actor.rows(StudioBranch)
+        .where(StudioBranch.project_id.in_(items.keys()), StudioRevision.tenant_id == actor.tenant_id, StudioRevision.owner_id == actor.owner_id)
+        .join(StudioRevision, (StudioRevision.branch_id == StudioBranch.id) & (StudioRevision.number == StudioBranch.head))
+        .with_only_columns(StudioBranch, card, previous)
+        .order_by(StudioBranch.updated_at.desc(), StudioBranch.id)
+    )
+    for branch, summary, legacy in await db.execute(heads):
+        brief = summary or library_card(Cut.model_validate(legacy))
+        items[branch.project_id]["branches"].append({**branch_view(branch), **brief})
+    return {"items": list(items.values())}
 
 
 async def create(db: AsyncSession, actor: Actor, key: str, body: Create) -> Json:
@@ -125,23 +151,24 @@ async def create(db: AsyncSession, actor: Actor, key: str, body: Create) -> Json
     existing = await db.scalar(actor.rows(StudioProject).where(StudioProject.request_id == key))
     if existing:
         replay(existing, fp)
-        return project_view(existing)
+        main = await required(db, actor.rows(StudioBranch).where(StudioBranch.project_id == existing.id, StudioBranch.request_id == "@main"))
+        return {**project_view(existing), "branch_id": main.id}
     if (await db.scalar(select(func.count()).select_from(actor.rows(StudioProject).subquery())) or 0) >= 100:
         raise StudioError("project_limit", 409)
     project = StudioProject(**actor.fields(key, fp), title=body.title, updated_at=now())
     db.add(project)
     await db.flush()
     content = Cut(format=body.format, board=Board(format=body.format))
-    await _initial(db, actor, project, "@main", fp, "Main", content, None)
+    branch = await _initial(db, actor, project, "@main", fp, "Main", content, None)
     await db.commit()
-    return project_view(project)
+    return {**project_view(project), "branch_id": branch.id}
 
 
 async def _initial(db: AsyncSession, actor: Actor, project: StudioProject, key: str, fp: str, title: str, cut: Cut, parent: str | None) -> StudioBranch:
     branch = StudioBranch(**actor.fields(key, fp), project_id=project.id, title=title, head=1, updated_at=now())
     db.add(branch)
     await db.flush()
-    revision = StudioRevision(**actor.fields("@initial", fp), branch_id=branch.id, parent_id=parent, number=1, label=title, document=cut.model_dump(), impact={})
+    revision = StudioRevision(**actor.fields("@initial", fp), branch_id=branch.id, parent_id=parent, number=1, label=title, document=cut.model_dump(), impact={"library": library_card(cut)})
     db.add(revision)
     return branch
 
@@ -214,7 +241,15 @@ async def commit(db: AsyncSession, actor: Actor, pid: str, bid: str, match: str 
         raise StudioError("plan_changed", 409)
     branch.head += 1
     project.updated_at = branch.updated_at = now()
-    row = StudioRevision(**actor.fields(key, fp), branch_id=bid, parent_id=plan["base"], number=branch.head, label=edit.label, document=edit.document.model_dump(), impact=plan["impact"])
+    row = StudioRevision(
+        **actor.fields(key, fp),
+        branch_id=bid,
+        parent_id=plan["base"],
+        number=branch.head,
+        label=edit.label,
+        document=edit.document.model_dump(),
+        impact={**plan["impact"], "library": library_card(edit.document)},
+    )
     db.add(row)
     await db.commit()
     return revision_view(row)

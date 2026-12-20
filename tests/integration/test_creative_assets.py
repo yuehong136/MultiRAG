@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import StudioAsset
 from api.media.studio_storage import bucket
 from tests.integration.test_image_artworks import BATCH, Studio
-from tests.support.creative_studio import Workbench, key
+from tests.support.creative_studio import ROOT, Workbench, key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
@@ -46,6 +46,8 @@ def test_media_is_private(image_http_api: dict[str, Any], monkeypatch: pytest.Mo
     rev = s.data("GET", path)["revision"]
     rev["document"]["board"]["layers"] = [{"kind": "image", "asset_id": image["id"], "id": key(), "fit": "cover"}, {"kind": "rect", "id": key(), "color": "#ff0000", "width": 100}]
     rev = s.save(path, rev)
+    tile = s.data("GET", ROOT)["items"][0]["branches"][0]
+    assert tile["cover_id"] == image["id"] and tile["layers"] == 2 and tile["frames"] == 0
     proof = s.data("POST", path + "/boards", 201, json={"name": "Hero", "revision_id": rev["id"]}, headers={"Idempotency-Key": key()})
     pixels = s.request("GET", path + "/assets/" + proof["id"] + "/content/original")
     with Image.open(BytesIO(pixels.content)) as result:
