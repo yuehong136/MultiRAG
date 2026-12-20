@@ -266,3 +266,14 @@ async def test_real_fake_document_queue_and_worker_leave_source_counters_intact(
             assert db.scalar(sa.select(sa.func.count()).select_from(Task).where(Task.id == task_id)) == 0
         record.update(cleaned=True, queue_absent=True, task_absent=True)
         _save(path, record)
+
+
+def test_deleted_chunk_counts_clamp_without_changing_token_usage(counters: dict[str, Any]) -> None:
+    env, ids = counters, counters["ids"]
+    before = _snapshot(env)
+    with Session(env["engine"]) as db:
+        assert DocumentService.decrement_chunk_num(db, ids["a"], ids["kb"], 0, 30, 0, clamp=True) == 1
+    after = _snapshot(env)
+    for model, identity in [(Document, ids["a"]), (Knowledgebase, ids["kb"])]:
+        expected = {**before[model.__tablename__][identity], "chunk_num": 0}
+        assert after[model.__tablename__][identity] == expected

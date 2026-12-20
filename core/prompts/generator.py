@@ -22,8 +22,9 @@ COMPLETE_TASK = "complete_task"
 INPUT_UTILIZATION = 0.5
 
 
-def get_value(d, k1, k2):
-    return d.get(k1, d.get(k2))
+def get_value(d: dict[str, Any], k1: str, k2: str) -> Any:
+    value = d.get(k1)
+    return d.get(k2) if value is None else value
 
 
 def normalize_prompt_kb_id(raw_kb_id):

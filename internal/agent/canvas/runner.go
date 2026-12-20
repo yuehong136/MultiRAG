@@ -43,6 +43,7 @@ func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *Ca
 			result = RunResult{Status: "failed", Event: "error", Data: map[string]any{"message": "Agent execution failed."}}
 		}
 	}()
+	defer graph.Close()
 	_, runErr := compiled.Workflow.Invoke(ctx, input, compose.WithCheckPointID(runID))
 	data := map[string]any{}
 	event := "workflow_finished"

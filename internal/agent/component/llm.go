@@ -402,12 +402,16 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 		return nil, fmt.Errorf("component: LLM: model returned no response")
 	}
 
+	content := resp.Content
+	if p.JSONOutput || p.OutputStructure != nil {
+		content = cleanFormattedAnswer(content)
+	}
 	var structured map[string]any
 	if p.OutputStructure != nil {
 		var matched bool
-		structured, matched = matchOutputStructure(resp.Content, p.OutputStructure)
+		structured, matched = matchOutputStructure(content, p.OutputStructure)
 		if !matched {
-			request.Messages = buildStructuredRetryMessages(msgs, p.OutputStructure, resp.Content)
+			request.Messages = buildStructuredRetryMessages(msgs, p.OutputStructure, content)
 			retry, retryErr := inv.Invoke(ctx, request)
 			if retryErr != nil {
 				return nil, fmt.Errorf("LLM structured output retry: %w", retryErr)
@@ -415,7 +419,8 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 			if retry == nil {
 				return nil, fmt.Errorf("LLM structured output retry returned no response")
 			}
-			structured, matched = matchOutputStructure(retry.Content, p.OutputStructure)
+			content = cleanFormattedAnswer(retry.Content)
+			structured, matched = matchOutputStructure(content, p.OutputStructure)
 			if !matched {
 				common.Warn("component: LLM: output_structure missing after retry")
 				return nil, fmt.Errorf("LLM structured output is missing requested fields")
@@ -423,13 +428,13 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 			resp = retry
 		}
 	}
-	out := BeOutput(resp.Content)
+	out := BeOutput(content)
 	out["thinking"], out["model"], out["stopped"], out["tokens"] = resp.Thinking, resp.Model, resp.Stopped, resp.Tokens
 	if structured != nil {
 		out["structured"] = structured
 	}
 	if p.JSONOutput {
-		if object, ok := matchOutputStructure(resp.Content, nil); ok {
+		if object, ok := matchOutputStructure(content, nil); ok {
 			out["json"] = object
 		} else {
 			common.Warn("component: LLM: json_output=true but content is not valid JSON")
@@ -615,6 +620,22 @@ func buildMessagesWithImages(system, user string, images []string) []schema.Mess
 		})
 	}
 	return append(messages, schema.Message{Role: schema.User, UserInputMultiContent: parts})
+}
+
+// cleanFormattedAnswer handles model wrappers only for structured output.
+// A valid JSON string may itself contain a fence or a closing think tag.
+func cleanFormattedAnswer(content string) string {
+	if json.Valid([]byte(content)) {
+		return content
+	}
+	if end := strings.LastIndex(content, "</think>"); end >= 0 {
+		content = content[end+len("</think>"):]
+	}
+	const fence = "```json"
+	if start := strings.Index(content, fence); start >= 0 {
+		content = strings.TrimSuffix(strings.TrimSpace(content[start+len(fence):]), "```")
+	}
+	return strings.TrimSpace(content)
 }
 
 func matchOutputStructure(content string, expected map[string]any) (map[string]any, bool) {

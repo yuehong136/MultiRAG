@@ -236,7 +236,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 	var emit func(AnswerFrame) error
 	var state ThinkStreamState
 	var snapshot strings.Builder
-	var finishing bool
+	var finishing, sendFailed bool
 	if sender != nil {
 		emit = func(frame AnswerFrame) error {
 			deltas := NextThinkDelta(&state, frame, 16)
@@ -259,6 +259,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 					data["answer"] = d.Value
 				}
 				if err := sendData(data); err != nil {
+					sendFailed = true
 					return err
 				}
 			}
@@ -267,6 +268,14 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 	}
 	frame, err := s.AsyncChat(ctx, userID, dialog, s.filterSystemAndLeadingAssistant(history), config, emit)
 	if err != nil {
+		// A reasoning-only response is still a failed generation. Balance any
+		// marker already sent, without persisting a private thought as an answer.
+		if sender != nil && !sendFailed && state.closePending && ctx.Err() == nil {
+			finishing = true
+			if flushErr := emit(AnswerFrame{Reference: answerReference(nil)}); flushErr != nil {
+				return nil, errors.Join(err, flushErr)
+			}
+		}
 		return nil, err
 	}
 	if sender != nil {

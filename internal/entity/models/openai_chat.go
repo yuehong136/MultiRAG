@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"multirag/internal/tokenizer"
 	"net/http"
 	"strings"
 	"time"
@@ -153,6 +154,21 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 	return resp, nil
 }
 
+func extractUsageFromMap(raw json.RawMessage) *ChatUsage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var usage map[string]any
+	if json.Unmarshal(raw, &usage) != nil {
+		return nil
+	}
+	p, c, n := tokenizer.UsageFromMap(map[string]any{"usage": usage})
+	if n <= 0 {
+		return nil
+	}
+	return &ChatUsage{PromptTokens: p, CompletionTokens: c, TotalTokens: n}
+}
+
 func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
 	body, err := d.buildBody(name, messages, config, false)
 	if err != nil {
@@ -166,6 +182,7 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	}
 	defer resp.Body.Close()
 	var result struct {
+		Usage   json.RawMessage `json:"usage"`
 		Choices []struct {
 			FinishReason         *string         `json:"finish_reason"`
 			ContentFilterResults json.RawMessage `json:"content_filter_results"`
@@ -207,7 +224,7 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	}
 	message := result.Choices[0].Message
 	if config != nil && config.Tools != nil && len(message.ToolCalls) > 0 {
-		return &ChatResponse{ToolCalls: message.ToolCalls}, nil
+		return &ChatResponse{ToolCalls: message.ToolCalls, Usage: extractUsageFromMap(result.Usage)}, nil
 	}
 	content, extraReasoning, err := d.decodeContent(message.Content)
 	if err != nil {
@@ -253,13 +270,16 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if answer == nil || strings.TrimSpace(*answer) == "" {
 		return nil, fmt.Errorf("openai-compatible: no text answer")
 	}
-	return &ChatResponse{Answer: answer, ReasoningContent: reasoning}, nil
+	return &ChatResponse{Answer: answer, ReasoningContent: reasoning, Usage: extractUsageFromMap(result.Usage)}, nil
 }
 func (d *openAIChatDriver) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
 	return d.chat(name, messages, apiConfig, config)
 }
 
 func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, sender func(*string, *string) error) (streamErr error) {
+	if config != nil {
+		config.UsageResult = nil
+	}
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
@@ -398,6 +418,10 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 			if err := validateStrictChatFinish(event.FinishReason); err != nil {
 				return err
 			}
+		}
+		// The usage-only event normally follows the last content delta.
+		if u := extractUsageFromMap(event.Usage); u != nil && config != nil {
+			config.UsageResult = u
 		}
 		if len(event.Choices) == 0 {
 			if d.rootFinishReason && event.FinishReason != nil && *event.FinishReason != "" {

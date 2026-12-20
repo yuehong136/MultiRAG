@@ -131,19 +131,16 @@ class FileService(CommonService):
         return [{"kb_id": row.id, "kb_name": row.name, "document_id": row.document_id} for row in result]
 
     @classmethod
-    def get_by_pf_id_name(cls, db: Session, id: str, name: str) -> File | None:
-        file = db.query(cls.model).filter_by(parent_id=id, name=name).first()
-        if file:
-            return file
-        return None
+    def get_by_pf_id_name(cls, db: Session, id: str, name: str, tenant_id: str) -> File | None:
+        return db.scalar(select(cls.model).filter_by(parent_id=id, name=name, tenant_id=tenant_id).limit(1))
 
     @classmethod
-    def get_id_list_by_id(cls, db: Session, id: str, name: list[str], count: int, res: list[str]) -> list[str]:
+    def get_id_list_by_id(cls, db: Session, id: str, name: list[str], count: int, res: list[str], tenant_id: str) -> list[str]:
         if count < len(name):
-            file = cls.get_by_pf_id_name(db, id, name[count])
+            file = cls.get_by_pf_id_name(db, id, name[count], tenant_id)
             if file:
                 res.append(file.id)
-                return cls.get_id_list_by_id(db, file.id, name, count + 1, res)
+                return cls.get_id_list_by_id(db, file.id, name, count + 1, res, tenant_id)
             else:
                 return res
         else:
@@ -210,12 +207,8 @@ class FileService(CommonService):
             return cls.create_folder(db, new_file, new_file.id, name, count + 1)
 
     @classmethod
-    def is_parent_folder_exist(cls, db: Session, parent_id: str) -> bool:
-        parent_files = db.query(cls.model).filter_by(id=parent_id).count()
-        if parent_files:
-            return True
-        cls.delete_folder_by_pf_id(db, parent_id)
-        return False
+    def is_parent_folder_exist(cls, db: Session, parent_id: str, tenant_id: str) -> bool:
+        return db.scalar(select(cls.model.id).filter_by(id=parent_id, tenant_id=tenant_id, type=FileType.FOLDER.value)) is not None
 
     @classmethod
     def get_root_folder(cls, db: Session, tenant_id: str) -> dict:
@@ -288,7 +281,7 @@ class FileService(CommonService):
 
     @classmethod
     def init_knowledgebase_docs(cls, db: Session, root_id: str, tenant_id: str):
-        kb_folder_exists = db.query(cls.model).filter_by(name=KNOWLEDGEBASE_FOLDER_NAME, parent_id=root_id).first()
+        kb_folder_exists = db.query(cls.model).filter_by(name=KNOWLEDGEBASE_FOLDER_NAME, parent_id=root_id, tenant_id=tenant_id).first()
         if kb_folder_exists:
             return
 

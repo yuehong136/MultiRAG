@@ -192,7 +192,7 @@ func (s *SkillSpaceService) CreateSpace(req *CreateSpaceRequest) (map[string]int
 	}
 
 	// Never destroy a pre-existing folder while creating a space.
-	for _, f := range s.fileDAO.Query(req.Name, skillsFolderID) {
+	for _, f := range s.fileDAO.Query(req.Name, skillsFolderID, req.TenantID) {
 		if f.TenantID == req.TenantID && f.Name == req.Name {
 			return nil, common.CodeDataError, fmt.Errorf("space folder already exists")
 		}

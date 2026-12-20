@@ -212,6 +212,9 @@ def test_delete_noop_partial_duplicate_concurrent_bulk_and_retrieval(rest_chunk_
     result = ctx.request("DELETE", json={"chunk_ids": [chunks[0], "missing", chunks[1]]}).json()
     assert result["code"] == 102 and "deleted chunks 2, expect 3" in result["message"]
     ctx.assert_count(2)
+    after = ctx.snapshot()
+    for resource in ("document", "dataset"):
+        assert after[resource]["token_num"] == before[resource]["token_num"]
     result = ctx.request("DELETE", json={"chunk_ids": [chunks[2], chunks[2]]}).json()
     assert result["code"] == 0 and result["data"]["success_count"] == 1 and len(result["data"]["errors"]) == 1
     before = ctx.snapshot()

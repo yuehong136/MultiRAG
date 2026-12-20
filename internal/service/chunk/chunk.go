@@ -579,7 +579,38 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 		return 0, fmt.Errorf("failed to delete chunks: %w", err)
 	}
 
+	if deletedCount > 0 {
+		// The index mutation is already durable. A disconnected client must
+		// not cancel the matching SQL update midway.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := s.decrementChunkStats(cleanup, doc.ID, doc.KbID, deletedCount); err != nil {
+			return deletedCount, fmt.Errorf("failed to update chunk stats after deleting %d chunks: %w", deletedCount, err)
+		}
+	}
 	return deletedCount, nil
+}
+
+// Deleting a chunk does not tell us its original token cost or processing time.
+func (s *ChunkService) decrementChunkStats(ctx context.Context, docID, kbID string, count int64) error {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		value := gorm.Expr("CASE WHEN chunk_num >= ? THEN chunk_num - ? ELSE 0 END", count, count)
+		doc := tx.Model(&entity.Document{}).Where("id = ? AND kb_id = ?", docID, kbID).Update("chunk_num", value)
+		if doc.Error != nil {
+			return doc.Error
+		}
+		if doc.RowsAffected != 1 {
+			return fmt.Errorf("document not found")
+		}
+		kb := tx.Model(&entity.Knowledgebase{}).Where("id = ?", kbID).Update("chunk_num", value)
+		if kb.Error != nil {
+			return kb.Error
+		}
+		if kb.RowsAffected != 1 {
+			return fmt.Errorf("knowledgebase not found")
+		}
+		return nil
+	})
 }
 
 func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req *service.ParseFileRequest) (map[string]any, common.ErrorCode, error) {

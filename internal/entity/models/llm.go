@@ -159,6 +159,9 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 		return nil, err
 	}
 	out := &schema.Message{Role: schema.Assistant, Content: *response.Answer}
+	if u := response.Usage; u != nil {
+		out.ResponseMeta = &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, TotalTokens: u.TotalTokens}}
+	}
 	if response.ReasoningContent != nil {
 		out.ReasoningContent = *response.ReasoningContent
 	}

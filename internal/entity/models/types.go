@@ -40,7 +40,15 @@ type ListModelResponse struct {
 	Dimensions   []int          `json:"dimensions"`
 }
 
+// ChatUsage belongs to one response. Never reuse it between requests.
+type ChatUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
 type ChatResponse struct {
+	Usage            *ChatUsage               `json:"usage,omitempty"`
 	ToolCalls        []map[string]interface{} `json:"tool_calls,omitempty"`
 	Answer           *string                  `json:"answer"`
 	ReasoningContent *string                  `json:"reasoning_content"`
@@ -66,6 +74,7 @@ type URLSuffix struct {
 }
 
 type ChatConfig struct {
+	UsageResult      *ChatUsage `json:"-"`
 	Tools            any
 	ToolChoice       *string
 	ToolCallsResult  *[]map[string]interface{} `json:"-"`

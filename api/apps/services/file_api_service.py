@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from api.common.check_team_permission import check_file_team_permission, check_kb_team_permission
 from api.db import FileType
-from api.db.db_models import db_connection
+from api.db.db_models import File, db_connection
 from api.db.services import duplicate_name
 from api.db.services.document_service import DocumentService
 from api.db.services.file2document_service import File2DocumentService
@@ -58,7 +58,7 @@ def upload_file(db: Session, tenant_id: str, pf_id: str | None, file_contents: l
         pf_id = root_folder["id"]
 
     pf_folder = FileService.get_by_id(db, pf_id)
-    if not pf_folder:
+    if not pf_folder or pf_folder.tenant_id != tenant_id or pf_folder.type != FileType.FOLDER.value:
         return False, "Can't find this folder!"
 
     if is_skill_managed(db, pf_id) or is_python_core(db, pf_id):
@@ -77,7 +77,7 @@ def upload_file(db: Session, tenant_id: str, pf_id: str | None, file_contents: l
             file_obj_names = full_path.split("/")
         file_len = len(file_obj_names)
 
-        file_id_list = FileService.get_id_list_by_id(db, pf_id, file_obj_names, 1, [pf_id])
+        file_id_list = FileService.get_id_list_by_id(db, pf_id, file_obj_names, 1, [pf_id], tenant_id)
         len_id_list = len(file_id_list)
 
         if file_len != len_id_list:
@@ -95,7 +95,7 @@ def upload_file(db: Session, tenant_id: str, pf_id: str | None, file_contents: l
         location = file_obj_names[file_len - 1]
         while settings.STORAGE_IMPL.obj_exist(last_folder.id, location):
             location += "_"
-        final_filename = duplicate_name(FileService.query, db=db, name=file_obj_names[file_len - 1], parent_id=last_folder.id)
+        final_filename = duplicate_name(FileService.query, db=db, name=file_obj_names[file_len - 1], parent_id=last_folder.id, tenant_id=tenant_id)
         settings.STORAGE_IMPL.put(last_folder.id, location, blob)
         file_data = {
             "id": get_uuid(),
@@ -135,9 +135,9 @@ def create_folder(db: Session, tenant_id: str, name: str, pf_id: str | None = No
 
     if is_skill_managed(db, pf_id) or is_python_core(db, pf_id):
         return False, "Use the Skills API to modify managed assets."
-    if not FileService.is_parent_folder_exist(db, pf_id):
+    if not FileService.is_parent_folder_exist(db, pf_id, tenant_id):
         return False, "Parent Folder Doesn't Exist!"
-    if FileService.query(db, name=name, parent_id=pf_id):
+    if FileService.query(db, name=name, parent_id=pf_id, tenant_id=tenant_id):
         return False, "Duplicated folder name in the same folder."
 
     if (file_type or "").lower() == FileType.FOLDER.value:
@@ -361,7 +361,7 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
         if file.type != FileType.FOLDER.value and pathlib.Path(new_name.lower()).suffix != pathlib.Path(file.name.lower()).suffix:
             return False, "The extension of file can't be changed"
         target_parent_id = dest_folder.id if dest_folder else file.parent_id
-        for f in FileService.query(db, name=new_name, parent_id=target_parent_id):
+        for f in FileService.query(db, name=new_name, parent_id=target_parent_id, tenant_id=file.tenant_id):
             if f.name == new_name:
                 return False, "Duplicated file name in the same folder."
 
@@ -380,11 +380,17 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
             if source_folder_ids & dest_ancestor_ids:
                 return False, "Cannot move a folder into its own subfolder."
 
-    def _move_entry_recursive(source_file_entry, dest_folder_entry, override_name=None):
+        if not new_name:
+            for file in files:
+                siblings = FileService.query(db, name=file.name, parent_id=dest_folder.id, tenant_id=file.tenant_id)
+                if any(sibling.id != file.id for sibling in siblings):
+                    return False, "Duplicated file name in the same folder."
+
+    def _move_entry_recursive(source_file_entry: File, dest_folder_entry: File, override_name: str | None = None) -> None:
         effective_name = override_name or source_file_entry.name
 
         if source_file_entry.type == FileType.FOLDER.value:
-            existing_folder = FileService.query(db, name=effective_name, parent_id=dest_folder_entry.id)
+            existing_folder = FileService.query(db, name=effective_name, parent_id=dest_folder_entry.id, tenant_id=source_file_entry.tenant_id)
             if existing_folder:
                 new_folder = existing_folder[0]
             else:
@@ -402,7 +408,7 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
                     },
                 )
 
-            sub_files = FileService.list_all_files_by_parent_id(db, source_file_entry.id)
+            sub_files = FileService.query(db, parent_id=source_file_entry.id, tenant_id=source_file_entry.tenant_id)
             for sub_file in sub_files:
                 _move_entry_recursive(sub_file, new_folder)
 

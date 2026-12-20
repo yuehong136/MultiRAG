@@ -330,7 +330,10 @@ func estimatePDFPageCount(binary []byte) int64 {
 	if len(binary) == 0 {
 		return 0
 	}
-	return int64(len(pdfPagePattern.FindAll(binary, -1)))
+	if count := len(pdfPagePattern.FindAll(binary, -1)); count > 0 {
+		return int64(count)
+	}
+	return compressedPDFPageCount(binary)
 }
 
 func estimateTableRowCount(name string, binary []byte) int {

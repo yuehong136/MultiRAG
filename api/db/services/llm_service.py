@@ -249,7 +249,7 @@ class LLMBundle(LLM4Tenant):
         completion = tokens.completion if isinstance(tokens, ChatTokens) else 0
         total = int(tokens or 0)
         if (run := agent_run_usage.get()) is not None:
-            run.record(prompt, completion, total)
+            run.record(prompt, completion, total, calls=tokens.calls if isinstance(tokens, ChatTokens) else int(total > 0))
         return {"input": prompt, "output": completion, "total": total}
 
     def bind_tools(self, toolcall_session: Any = None, tools: list[Any] | None = None) -> None:

@@ -133,6 +133,7 @@ func chatGenerationConfig(values map[string]interface{}, defaults ChatConfig, dr
 		return nil, fmt.Errorf("invalid generation config: %w", err)
 	}
 	result := defaults
+	result.UsageResult = nil
 	if parsed.FrequencyPenalty != nil {
 		result.FrequencyPenalty = parsed.FrequencyPenalty
 	}
@@ -217,6 +218,7 @@ func (m *ChatModel) ChatWithMessages(messages []Message, values map[string]inter
 	if err := ValidateChatResponse(response); err != nil {
 		return nil, err
 	}
+	recordUsageFromResponse(requestContext(m.APIConfig), response.Usage, 0)
 	return response, nil
 }
 
@@ -281,6 +283,9 @@ func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string
 	}
 	if !completed {
 		return fmt.Errorf("chat stream ended before completion")
+	}
+	if m.ToolConfig == nil {
+		recordUsageFromResponse(requestContext(m.APIConfig), config.UsageResult, 0)
 	}
 	done := "[DONE]"
 	return sender(&done, nil)

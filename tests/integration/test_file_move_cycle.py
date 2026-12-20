@@ -156,3 +156,28 @@ def test_s3_copy_move_round_trip(move_tree: dict[str, Any], monkeypatch: pytest.
     names = {item.object_name for item in objects.list_objects(move_tree["bucket"], prefix="s3-test/", recursive=True)}
     assert names == {"s3-test/one/a", "s3-test/three/c"}
     assert adapter.get("one", "a") == adapter.get("three", "c") == b"copy me"
+
+
+def test_move_ignores_foreign_same_name_folder(move_tree: dict[str, Any]) -> None:
+    env, ids = move_tree, move_tree["ids"]
+    foreign = uuid4().hex
+    owner, other = env["owners"][:2]
+    with Session(env["engine"]) as db:
+        db.add(File(id=foreign, parent_id=ids["other"], tenant_id=other, created_by=other, name="source", type="folder", location=""))
+        db.commit()
+    try:
+        response = env["client"].post(env["base"] + "/api/v1/files/move", json={"src_file_ids": [ids["source"]], "dest_file_id": ids["other"]}, timeout=30)
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        with Session(env["engine"]) as db:
+            moved = db.scalar(sa.select(File).filter_by(parent_id=ids["other"], name="source", tenant_id=owner))
+            assert moved is not None and moved.id != foreign
+            assert db.get(File, ids["leaf"]).parent_id == moved.id
+            assert db.get(File, foreign).tenant_id == other
+            assert env["storage"].get(moved.id, "leaf") == b"nested-file"
+            assert not env["storage"].obj_exist(foreign, "leaf")
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(sa.delete(File).where(File.id == foreign))
+            db.commit()
+        with Session(env["engine"]) as db:
+            assert db.get(File, foreign) is None

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 
 	"multirag/internal/tokenizer"
@@ -54,6 +55,26 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 		chatCfg = &cm.ModelConfig
 	}
 	return runToolLoop(ctx, cm, append([]Message(nil), history...), toolsList, chatCfg, maxRounds)
+}
+
+// Each tool round makes one provider request. Keep the per-response usage
+// local to the invocation since parallel nodes can share the same model.
+func recordUsageFromResponse(ctx context.Context, usage *ChatUsage, estimate int) int {
+	if usage != nil && usage.TotalTokens > 0 {
+		tokenizer.RecordRunTokenUsage(ctx, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens)
+		return usage.TotalTokens
+	}
+	if estimate > 0 {
+		tokenizer.RecordRunTokenUsage(ctx, 0, 0, estimate)
+	}
+	return estimate
+}
+
+func recordToolUsage(ctx context.Context, usage *ChatUsage, text string) int {
+	if usage != nil && usage.TotalTokens > 0 {
+		return recordUsageFromResponse(ctx, usage, 0)
+	}
+	return recordUsageFromResponse(ctx, nil, tokenizer.NumTokensFromString(text))
 }
 
 func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int) (string, int, error) {
@@ -91,10 +112,11 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 			if resp.ReasoningContent != nil && *resp.ReasoningContent != "" {
 				answer = "<think>" + *resp.ReasoningContent + "</think>" + answer
 			}
-			totalTokens += tokenizer.NumTokensFromString(answer)
+			totalTokens += recordToolUsage(ctx, resp.Usage, answer)
 			return answer, totalTokens, nil
 		}
 
+		totalTokens += recordUsageFromResponse(ctx, resp.Usage, 0)
 		history, err = invokeTools(ctx, history, resp.ToolCalls, toolsList, cm.ToolConfig.ToolCallSession)
 		if err != nil {
 			return "", totalTokens, err
@@ -121,7 +143,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 	if resp == nil || resp.Answer == nil {
 		return "", totalTokens, fmt.Errorf("final call: no answer")
 	}
-	totalTokens += tokenizer.NumTokensFromString(*resp.Answer)
+	totalTokens += recordToolUsage(ctx, resp.Usage, *resp.Answer)
 	return *resp.Answer, totalTokens, nil
 }
 
@@ -169,12 +191,13 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		cfg.ToolCallsResult = &tcs
 
 		reasoningStarted := false
-		var answer string
+		var answer, thought strings.Builder
 		var pendingThinkClose bool
 
 		outputStarted := false
 		err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, &outputStarted, func() error {
 			tcs = nil
+			cfg.UsageResult = nil
 			return cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, func(delta *string, reason *string) error {
 				if reason != nil && *reason != "" || delta != nil && *delta != "" && *delta != "[DONE]" {
 					outputStarted = true
@@ -188,6 +211,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 						}
 					}
 					pendingThinkClose = true
+					thought.WriteString(*reason)
 					return sender(reason, nil)
 				}
 				// Reasoning ended, close the think block if open
@@ -202,8 +226,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 					if *delta == "[DONE]" {
 						return nil
 					}
-					totalTokens += tokenizer.NumTokensFromString(*delta)
-					answer += *delta
+					answer.WriteString(*delta)
 					if e := sender(delta, nil); e != nil {
 						return e
 					}
@@ -214,6 +237,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		if err != nil {
 			return totalTokens, fmt.Errorf("round %d: %w", round, err)
 		}
+		totalTokens += recordToolUsage(ctx, cfg.UsageResult, thought.String()+answer.String())
 		// Close any unclosed think block after stream completes
 		if pendingThinkClose {
 			pendingThinkClose = false
@@ -227,7 +251,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 			toolCalls = *cfg.ToolCallsResult
 		}
 
-		if answer != "" && len(toolCalls) == 0 {
+		if answer.Len() > 0 && len(toolCalls) == 0 {
 			return totalTokens, nil
 		}
 		if len(toolCalls) == 0 {
@@ -250,7 +274,21 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 	cfg.Tools = nil
 	cfg.ToolChoice = nil
 	cfg.ToolCallsResult = nil
-	return totalTokens, cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, sender)
+	cfg.UsageResult = nil
+	var fallback strings.Builder
+	err := cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, func(delta, reason *string) error {
+		if reason != nil {
+			fallback.WriteString(*reason)
+		}
+		if delta != nil && *delta != "[DONE]" {
+			fallback.WriteString(*delta)
+		}
+		return sender(delta, reason)
+	})
+	if err == nil {
+		totalTokens += recordToolUsage(ctx, cfg.UsageResult, fallback.String())
+	}
+	return totalTokens, err
 }
 
 // invokeTools validates the complete batch before any invocation and keeps
