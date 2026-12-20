@@ -17,6 +17,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	taskpkg "multirag/internal/ingestion/task"
@@ -46,6 +47,16 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	cfg := server.GetConfig()
 	if cfg.Nats.Host != "127.0.0.1" || cfg.Database.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database.Database, "multirag_batch_g_") || !strings.HasPrefix(endpoint, "http://127.0.0.1:") {
 		t.Fatal("unowned fixture")
+	}
+	useResume := os.Getenv("MULTIRAG_GO_INGESTOR_REDIS") == "1"
+	if useResume {
+		if cfg.Redis.Host != "127.0.0.1" || cfg.Redis.Port < 1024 || cfg.Redis.Port == 6379 {
+			t.Fatal("owned Redis required")
+		}
+		if err := redisengine.Init(&cfg.Redis); err != nil {
+			t.Fatal(err)
+		}
+		defer redisengine.Close()
 	}
 	dsn, err := dao.PostgresDSN(cfg.Database)
 	if err != nil {
@@ -195,6 +206,19 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	}
 	if err := db.Where("id=?", task.ID).Take(&task).Error; err != nil || task.Status != common.IngestionTaskCompleted {
 		t.Fatalf("status=%s err=%v logs=%v", task.Status, err, logs)
+	}
+	progress, err := dao.NewIngestionTaskLogDAO().AggregateProgress(task.ID, task.ComponentTotal)
+	if err != nil || task.ComponentTotal != 2 || progress.Done != 2 || progress.Running != 0 || progress.Failed != 0 || progress.Percent != 100 {
+		t.Fatalf("persisted components: %+v err=%v logs=%+v", progress, err, logs)
+	}
+	if useResume {
+		r := redisengine.Get().GetClient()
+		if n, err := r.Exists(t.Context(), "agent:cp:"+task.ID).Result(); err != nil || n != 0 {
+			t.Fatalf("checkpoint leak: %d %v", n, err)
+		}
+		if state, err := r.HGetAll(t.Context(), "agent:run:"+task.ID).Result(); err != nil || state["status"] != "1" || state["interrupt_id"] != "" {
+			t.Fatalf("unexpected tracker state %+v %v", state, err)
+		}
 	}
 	payload, err := json.Marshal(common.TaskMessage{TaskID: task.ID, TaskType: common.TaskTypeIngestionTask, DatasetCommitID: kb})
 	if err != nil {

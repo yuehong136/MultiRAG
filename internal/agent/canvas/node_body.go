@@ -57,10 +57,15 @@ func realComponentBody(cpnID, componentClass string, comp runtime.Component) nod
 		}
 		callCtx, cancel := context.WithTimeout(ctx, resolveTimeoutFromContext(ctx, componentClass))
 		defer cancel()
-		out, err := comp.Invoke(callCtx, in)
-		if err == nil {
-			err = callCtx.Err()
-		}
+		var out map[string]any
+		err := runtime.TrackProgress(cpnID, runtime.ProgressCallbackFromContext(ctx), func() error {
+			var invokeErr error
+			out, invokeErr = comp.Invoke(callCtx, in)
+			if invokeErr != nil {
+				return invokeErr
+			}
+			return callCtx.Err()
+		})
 		if err != nil {
 			return nil, fmt.Errorf("canvas: component %q invoke: %w", cpnID, err)
 		}
