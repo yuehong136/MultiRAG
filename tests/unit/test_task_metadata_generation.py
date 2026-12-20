@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -214,3 +215,36 @@ async def test_task_failed_metadata_write_does_not_report_completion(db: Session
     with pytest.raises(RuntimeError, match="Failed to persist generated metadata"):
         await task_executor.build_chunks(task, lambda *args, **kwargs: progress.append(kwargs.get("msg", "")), db)
     assert not any("Metadata generation" in message for message in progress)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_document_metadata_facts_override_model_and_existing_without_inference(db: Session, metadata_task: Any, monkeypatch: pytest.MonkeyPatch, mixed: bool) -> None:
+    task, model, saved, cache_calls, _ = metadata_task
+    task["parser_config"] = {"enable_metadata": True, "built_in_metadata": [{"key": "file_name"}, {"name": "update_time", "type": "time"}]}
+    if mixed:
+        task["parser_config"]["metadata"] = {"type": "object", "properties": {"author": {}, "file_name": {}}, "required": ["author", "file_name"]}
+    original = deepcopy(task["parser_config"])
+    model.answer = '{"author":"Ada","file_name":"fiction","update_time":"never"}'
+    monkeypatch.setattr(task_executor.DocMetadataService, "get_document_metadata", lambda *args: {"file_name": "old", "update_time": ["old"], "owner": "Manual"})
+    before = datetime.now().replace(microsecond=0)
+    docs = await task_executor.build_chunks(task, lambda *args, **kwargs: None, db)
+    assert docs and all("metadata_obj" not in doc for doc in docs)
+    assert len(saved) == 1
+    assert before <= datetime.strptime(saved[0].pop("update_time"), "%Y-%m-%d %H:%M:%S") <= datetime.now()
+    assert saved[0] == {"owner": "Manual", "file_name": "metadata.txt", **({"author": "Ada"} if mixed else {})}
+    assert task["parser_config"] == original
+    if mixed:
+        assert len(model.prompts) == 1 and cache_calls[0][1] == {"type": "object", "properties": {"author": {}}, "required": ["author"]}
+    else:
+        assert not model.prompts and not cache_calls
+
+
+async def test_builtin_metadata_obeys_switch_and_cancellation(db: Session, metadata_task: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    task, model, saved, cache_calls, _ = metadata_task
+    task["parser_config"] = {"built_in_metadata": [{"key": "file_name"}]}
+    assert await task_executor.build_chunks(task, lambda *args, **kwargs: None, db)
+    task["parser_config"]["enable_metadata"] = True
+    monkeypatch.setattr(task_executor, "has_canceled", lambda task_id: True)
+    with pytest.raises(task_executor.TaskCanceledException):
+        await task_executor.build_chunks(task, lambda *args, **kwargs: None, db)
+    assert not saved and not model.prompts and not cache_calls

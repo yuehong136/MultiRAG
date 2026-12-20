@@ -148,11 +148,13 @@ def cleanup_task_chunks(bind: Engine | Connection, task_id: str, document_id: st
             db.rollback()
 
 
-def write_task_metadata(bind: Engine | Connection, task_id: str, document_id: str, dataset_id: str, metadata: dict[str, Any]) -> None:
+def write_task_metadata(bind: Engine | Connection, task_id: str, document_id: str, dataset_id: str, metadata: dict[str, Any], *, built_in: dict[str, str] | None = None) -> None:
     """Merge generated metadata while the producer still owns the document."""
     with Session(bind) as db, current_document_task(db, task_id, document_id, dataset_id):
         existing = DocMetadataService.get_document_metadata(db, document_id)
         merged = update_metadata_to(metadata, existing if isinstance(existing, dict) else {})
+        if built_in:
+            merged.update(built_in)
         if not DocMetadataService.update_document_metadata(db, document_id, merged):
             raise RuntimeError(f"Failed to persist generated metadata for document {document_id}")
 

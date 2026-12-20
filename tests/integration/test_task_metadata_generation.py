@@ -1,6 +1,7 @@
 import ast
 import json
 from copy import deepcopy
+from datetime import datetime
 from io import BytesIO
 from typing import Any
 from uuid import uuid4
@@ -59,7 +60,7 @@ class ScratchStorage:
                     response.release_conn()
 
 
-@pytest.mark.parametrize("kind", ["schema", "legacy_list", "typed_list", "invalid_properties", "builtin_only", "empty"])
+@pytest.mark.parametrize("kind", ["schema", "legacy_list", "typed_list", "invalid_properties", "builtin_only", "document_facts", "empty"])
 async def test_parse_task_metadata_roundtrip_in_scratch_services(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     """Real task/config, MinIO text parsing, Redis cache and SQL writes; model is fake."""
     tenant_id, kb_id, doc_id, task_id = (uuid4().hex for _ in range(4))
@@ -76,6 +77,7 @@ async def test_parse_task_metadata_roundtrip_in_scratch_services(bootstrapped_en
         "typed_list": [{"key": "author", "type": "string"}, {"key": "year", "type": "number", "enum": ["2026"]}],
         "invalid_properties": {"type": "object", "properties": None},
         "builtin_only": None,
+        "document_facts": [],
         "empty": {"properties": None},
     }
     parser_config = {
@@ -86,8 +88,13 @@ async def test_parse_task_metadata_roundtrip_in_scratch_services(bootstrapped_en
         "delimiter": "\n",
         "analyze_hyperlink": False,
     }
+    if kind == "document_facts":
+        parser_config["built_in_metadata"] = [{"key": "file_name"}, {"key": "update_time", "type": "time"}]
     original_config = deepcopy(parser_config)
     existing = {"owner": "Manual", "_version": 0, "_isCurrent": True, "outline": [{"title": "Existing", "depth": 0}], "tags": ["reviewed"]}
+    if kind == "document_facts":
+        existing.update(file_name="old", update_time="old")
+    before = datetime.now().replace(microsecond=0)
     model = MetadataModel()
     binary = b"Author: Ada. Year: 2026. Active: false. Source: Paper. Category: Research."
     filename = "metadata.txt"
@@ -153,7 +160,11 @@ async def test_parse_task_metadata_roundtrip_in_scratch_services(bootstrapped_en
 
         with Session(bootstrapped_engine) as db:
             expected = {**existing}
-            if kind != "empty":
+            if kind == "document_facts":
+                stamp = db.get(DocumentMetadata, doc_id).meta_fields["update_time"]
+                assert before <= datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S") <= datetime.now()
+                expected.update(file_name=filename, update_time=stamp)
+            elif kind != "empty":
                 expected["source"] = "Paper"
                 if kind in {"schema", "legacy_list", "typed_list"}:
                     expected["author"] = "Ada"
@@ -165,7 +176,7 @@ async def test_parse_task_metadata_roundtrip_in_scratch_services(bootstrapped_en
             assert db.get(DocumentMetadata, doc_id).meta_fields == expected
             assert db.get(Document, doc_id).parser_config == original_config
 
-        if kind == "empty":
+        if kind in {"empty", "document_facts"}:
             assert model.schemas == []
             assert not any(operation == "set" for operation, _ in cache_calls)
         else:
