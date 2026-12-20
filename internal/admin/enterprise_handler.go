@@ -1502,3 +1502,47 @@ func (h *Handler) ShowUsersPlan(c *gin.Context) {
 	}
 	common.SuccessWithData(c, result, "")
 }
+
+func (h *Handler) ListRolesWithPermission(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "list roles with permission is not supported")
+}
+
+func (h *Handler) DownloadSensitiveWords(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "download sensitive words is not supported")
+}
+
+func (h *Handler) UploadSensitiveWords(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "upload sensitive words is not supported")
+}
+
+func (h *Handler) BindVerificationEmail(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "bind verification email is not supported")
+}
+
+func (h *Handler) ShowVerificationEmail(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "show verification email is not supported")
+}
+
+func (h *Handler) ShowWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "show white list is not supported")
+}
+
+func (h *Handler) AddWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "add white list is not supported")
+}
+
+func (h *Handler) BatchAddWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "batch add white list is not supported")
+}
+
+func (h *Handler) UpdateWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "update white list is not supported")
+}
+
+func (h *Handler) DeleteWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "delete white list is not supported")
+}
+
+func (h *Handler) BatchDeleteWhiteList(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "batch delete white list is not supported")
+}

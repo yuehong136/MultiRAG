@@ -249,3 +249,30 @@ func TestAdminIngestionSummaryIntegration(t *testing.T) {
 	}
 	t.Log("open-source summary returned the task-specific enterprise notice and no counts")
 }
+
+func TestEnterpriseRoutesDoNotEchoCredentials(t *testing.T) {
+	f := newAdminFixture(t)
+	for _, route := range []struct{ verb, path string }{
+		{"GET", "/roles/permission"},
+		{"GET", "/sensitive-words"},
+		{"POST", "/sensitive-words"},
+		{"POST", "/email/verification"},
+		{"GET", "/email/verification"},
+		{"GET", "/white-list"},
+		{"POST", "/white-list"},
+		{"POST", "/white-list/batch"},
+		{"PUT", "/white-list/1"},
+		{"DELETE", "/white-list/1"},
+		{"DELETE", "/white-list/batch"},
+	} {
+		for _, tc := range []struct {
+			token  string
+			status int
+		}{{"", 401}, {f.userToken, 403}, {f.client.AdminServerClient.LoginToken, 501}} {
+			data := f.request(t, route.verb, route.path, `{"password":"private-test-value"}`, tc.token, tc.status)
+			if strings.Contains(fmt.Sprint(data), "private-test-value") || data["data"] != nil {
+				t.Fatal("unexpected response", route, data)
+			}
+		}
+	}
+}

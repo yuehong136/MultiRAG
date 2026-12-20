@@ -173,6 +173,20 @@ func (r *Router) Setup(engine *gin.Engine) {
 			queue.POST("/messages", r.handler.PublishMessageToQueue)
 			protected.GET("/ingestors", r.handler.ListIngestors)
 			protected.DELETE("/ingestors", r.handler.ShutdownIngestor)
+			// Enterprise-only endpoints authenticate normally. Do not accept
+			// credentials, uploads or mutate user state on unsupported operations.
+			protected.GET("/roles/permission", r.handler.ListRolesWithPermission)
+			protected.GET("/sensitive-words", r.handler.DownloadSensitiveWords)
+			protected.POST("/sensitive-words", r.handler.UploadSensitiveWords)
+			protected.POST("/email/verification", r.handler.BindVerificationEmail)
+			protected.GET("/email/verification", r.handler.ShowVerificationEmail)
+			protected.GET("/white-list", r.handler.ShowWhiteList)
+			protected.POST("/white-list", r.handler.AddWhiteList)
+			protected.POST("/white-list/batch", r.handler.BatchAddWhiteList)
+			protected.PUT("/white-list/:id", r.handler.UpdateWhiteList)
+			protected.DELETE("/white-list/:id", r.handler.DeleteWhiteList)
+			protected.DELETE("/white-list/batch", r.handler.BatchDeleteWhiteList)
+
 			// Service management
 			protected.GET("/services", r.handler.GetServices)
 			protected.GET("/service_types/:service_type", r.handler.GetServicesByType)
