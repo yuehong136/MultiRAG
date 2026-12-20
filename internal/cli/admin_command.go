@@ -1706,11 +1706,23 @@ func decodeUserUsage(cmd *Command, resp *Response, err error, key string) (Commo
 	return result, nil
 }
 
-func (c *CLI) AdminShowUsersPlanCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowUsersPlanSummaryCommand(cmd *Command) (ResponseIf, error) {
 	if !c.hasAdminSession() {
 		return nil, fmt.Errorf("an admin session is required")
 	}
 	resp, err := c.AdminServerClient.Request("GET", "/admin/users/plan/summary", "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminShowUsersPlanQuotaCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	quota, ok := cmd.Params["quota"].(int)
+	if !ok || quota < 0 || quota > 100 {
+		return nil, fmt.Errorf("invalid quota")
+	}
+	resp, err := c.AdminServerClient.Request("GET", fmt.Sprintf("/admin/users/plan?quota=%d", quota), "admin", nil, nil)
 	return decodeAdminObject(cmd, resp, err)
 }
 

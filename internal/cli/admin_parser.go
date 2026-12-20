@@ -2215,9 +2215,21 @@ func (p *Parser) parseAdminUseAdminServer() (*Command, error) {
 
 func (p *Parser) parseAdminShowUsersPlan() (*Command, error) {
 	p.nextToken()
-	if p.curToken.Type != TokenSummary {
-		return nil, fmt.Errorf("expected SUMMARY")
+	switch p.curToken.Type {
+	case TokenSummary:
+		p.nextToken()
+		return NewCommand("admin_show_users_plan_summary"), nil
+	case TokenQuota:
+		p.nextToken()
+		quota, err := p.parseNumber()
+		if err != nil || quota < 0 || quota > 100 {
+			return nil, fmt.Errorf("quota must be an integer from 0 to 100")
+		}
+		p.nextToken()
+		cmd := NewCommand("admin_show_users_plan_quota")
+		cmd.Params["quota"] = quota
+		return cmd, nil
+	default:
+		return nil, fmt.Errorf("expected SUMMARY or QUOTA")
 	}
-	p.nextToken()
-	return NewCommand("admin_show_users_plan_command"), nil
 }

@@ -25,7 +25,8 @@ func newTestCLIWithClient(t *testing.T, client *MultiRAGClient) *CLI {
 
 func TestAdminStatisticsGrammar(t *testing.T) {
 	for text, kind := range map[string]string{
-		"SHOW USERS PLAN SUMMARY;":                         "admin_show_users_plan_command",
+		"SHOW USERS PLAN QUOTA 0;": "admin_show_users_plan_quota", "SHOW USERS PLAN QUOTA 100": "admin_show_users_plan_quota",
+		"SHOW USERS PLAN SUMMARY;":                         "admin_show_users_plan_summary",
 		"SHOW ROLE 'staff'":                                "admin_show_role",
 		"SHOW USER 'a@b.invalid';":                         "admin_show_user",
 		"SHOW USER 'a@b.invalid' DATASET 'kb' TREE;":       "admin_show_user_dataset_command",
@@ -49,7 +50,7 @@ func TestAdminStatisticsGrammar(t *testing.T) {
 			t.Fatal(text, cmd, err)
 		}
 	}
-	for _, text := range []string{"SHOW ROLE 'staff' trailing;", "SHOW CURRENT; extra;", "SHOW USERS PLAN", "SHOW USERS PLAN SUMMARY trailing;", "SHOW USER PERMISSION 'a@b.invalid';", "LIST USERS bad;", "PURGE PREVIEW USER 'a@b.invalid' trailing;", "SHOW USERS SUMMARY; LIST USERS;"} {
+	for _, text := range []string{"SHOW ROLE 'staff' trailing;", "SHOW CURRENT; extra;", "SHOW USERS PLAN", "SHOW USERS PLAN SUMMARY trailing;", "SHOW USERS PLAN QUOTA;", "SHOW USERS PLAN QUOTA -1", "SHOW USERS PLAN QUOTA 101", "SHOW USERS PLAN QUOTA 1.5", "SHOW USERS PLAN QUOTA 1 extra", "SHOW USER PERMISSION 'a@b.invalid';", "LIST USERS bad;", "PURGE PREVIEW USER 'a@b.invalid' trailing;", "SHOW USERS SUMMARY; LIST USERS;"} {
 		if _, err := NewParser(text).Parse(true); err == nil {
 			t.Errorf("accepted %s", text)
 		}

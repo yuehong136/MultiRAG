@@ -969,3 +969,7 @@ func (s *Service) EnableOrDisableModel(userID, providerName, instanceName, model
 func (s *Service) ShowUsersPlanSummary() (map[string]any, error) {
 	return nil, errors.New("user plan summary is not supported")
 }
+
+func (s *Service) ShowUsersPlanQuota(quota int) (map[string]any, error) {
+	return nil, errors.New("user plan quota is not supported")
+}

@@ -1484,3 +1484,21 @@ func (h *Handler) ShowUsersPlanSummary(c *gin.Context) {
 	}
 	common.SuccessWithData(c, data, "")
 }
+
+func (h *Handler) ShowUsersPlan(c *gin.Context) {
+	var quota int
+	if raw, ok := c.GetQuery("quota"); ok {
+		var err error
+		quota, err = strconv.Atoi(raw)
+		if err != nil || quota < 0 || quota > 100 || len(c.QueryArray("quota")) != 1 {
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "quota must be an integer from 0 to 100")
+			return
+		}
+	}
+	result, err := h.service.ShowUsersPlanQuota(quota)
+	if err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, err.Error())
+		return
+	}
+	common.SuccessWithData(c, result, "")
+}

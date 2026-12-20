@@ -155,6 +155,17 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 		return s
 	}
 	before := snapshot()
+	f.request(t, "GET", "/users/plan?quota=90", "", "", 401)
+	f.request(t, "GET", "/users/plan?quota=90", "", f.userToken, 403)
+	for _, q := range []string{"-1", "invalid", "101", "2&quota=3", ""} {
+		f.request(t, "GET", "/users/plan?quota="+q, "", token, 400)
+	}
+	for _, q := range []string{"0", "100"} {
+		f.request(t, "GET", "/users/plan?quota="+q, "", token, 501)
+		if _, err := f.command(t, "SHOW USERS PLAN QUOTA "+q+";"); err == nil || !strings.Contains(err.Error(), "not supported") {
+			t.Fatal("quota command", err)
+		}
+	}
 	f.request(t, "GET", "/users/plan/summary", "", "", 401)
 	f.request(t, "GET", "/users/plan/summary", "", f.userToken, 403)
 	f.request(t, "GET", "/users/plan/summary", "", token, 501)
