@@ -20,7 +20,7 @@ import (
 // therefore only passes if it completes without crashing — it directly
 // exercises the shared-mutex invariant described in pdfsync/pdfsync.go.
 func TestPdfsyncSharedMutexAcrossBindings(t *testing.T) {
- data:=testpdf.Build("Both PDF engines")
+	data := testpdf.Build("Both PDF engines")
 	const goroutines = 16
 	const iterations = 3
 

@@ -3,7 +3,6 @@
 // Package pdfsync provides a single process-wide mutex that serializes ALL
 // access to the PDFium C library, regardless of which Go binding issues the
 // call.
-//
 package pdfsync
 
 import "sync"

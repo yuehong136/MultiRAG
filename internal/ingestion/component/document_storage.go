@@ -21,7 +21,9 @@ import (
 	"fmt"
 
 	"github.com/cloudwego/eino/components/model"
+
 	"multirag/internal/dao"
+	"multirag/internal/deepdoc/parser/pdf/inference"
 	"multirag/internal/entity"
 	"multirag/internal/storage"
 )
@@ -90,6 +92,7 @@ type taskDocument struct {
 // WithTaskDocument binds document lookups to the immutable queue task.
 // The storage path is always read from the authorized document or file.
 func WithTaskDocument(ctx context.Context, userID, datasetID, documentID string, resolve modelResolver) context.Context {
+	ctx = inference.WithCacheScope(ctx, datasetID)
 	return context.WithValue(ctx, taskDocumentKey{}, taskDocument{userID, datasetID, documentID, resolve})
 }
 
