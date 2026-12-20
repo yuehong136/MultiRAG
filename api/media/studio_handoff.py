@@ -14,7 +14,7 @@ from api.media.studio_protocol import FPS, Cut, StudioError
 from api.media.studio_render import MAX_RESULT, render, slates
 from api.media.studio_script import TICK
 from api.media.studio_sequence import ranges
-from api.media.studio_sound import captions, sounds, voice_track
+from api.media.studio_sound import captions, voice_track
 
 Json = dict[str, Any]
 
@@ -33,8 +33,6 @@ def selected(doc: Cut) -> set[str]:
 def budget(doc: Cut, kind: str, assets: dict[str, Media]) -> None:
     if not doc.duration():
         raise StudioError("empty_timeline")
-    if len(sounds(doc)) > 64:
-        raise StudioError("mix_limit", 413)
     variants = ("proxy", "original") if kind == "package" else ("proxy",)
     size = sum(a.files[v]["bytes"] for a in assets.values() for v in variants)
     if size > MAX_RESULT:

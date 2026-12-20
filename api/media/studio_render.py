@@ -1,13 +1,16 @@
 """Render immutable normalized media. Frame k maps to [2000*k, 2000*(k+1)) at 48 kHz."""
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
 from api.media.artwork_pixels import fonts
 from api.media.studio_codec import ffmpeg, local_input, probe
+from api.media.studio_mix import needs_premix, premix
 from api.media.studio_protocol import FPS, SIZES, Cut, StudioError
+from api.media.studio_script import RATE
 from api.media.studio_script import TICK as SAMPLES
 from api.media.studio_sound import Sound, captions, sounds
 
@@ -121,26 +124,36 @@ def render(doc: Cut, root: Path, files: dict[str, Path], cards: dict[str, Path],
     path = root / "review.mp4"
     args = local_input(video, "mov")
     mix = sounds(doc)
-    if len(mix) > 64:
-        raise StudioError("mix_limit", 413)
-    if mix:
+    with ExitStack() as stack:
+        samples = doc.duration() * SAMPLES
         filters: list[str] = []
-        _audio(args, filters, mix, files, doc.duration() * SAMPLES)
+        inputs = len(mix)
+        if needs_premix(mix):
+            pcm = stack.enter_context(premix(root, mix, files, samples, check))
+            args.extend(["-ar", str(RATE), "-ac", "2", *local_input(pcm, "f32le")])
+            inputs = 1
+        elif mix:
+            _audio(args, filters, mix, files, samples)
+        _mux(root, args, filters, inputs, doc, path)
+    if path.stat().st_size >= MAX_RESULT:
+        raise StudioError("delivery_limit", 413)
+    info = probe(path, "mov")["streams"]
+    if int(info[0].get("nb_frames", -1)) != doc.duration() or bool(mix) != any(i["codec_type"] == "audio" for i in info) or bool(captions(doc)) != any(i["codec_type"] == "subtitle" for i in info):
+        raise StudioError("frame_mismatch", 409)
+    return path
+
+
+def _mux(root: Path, args: list[str], filters: list[str], inputs: int, doc: Cut, path: Path) -> None:
     text = captions(doc)
     if text:
         sidecar = root / "captions.srt"
         sidecar.write_text(text, encoding="utf-8")
         args.extend(local_input(sidecar, "srt"))
-    if mix:
-        args.extend(["-filter_complex", ";".join(filters), "-map", "0:v:0", "-map", "[out]", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k"])
-    else:
-        args.extend(["-map", "0:v:0"])
+    if filters:
+        args.extend(["-filter_complex", ";".join(filters)])
+    args.extend(["-map", "0:v:0"])
+    if inputs:
+        args.extend(["-map", "[out]" if filters else "1:a:0", "-ar", str(RATE), "-ac", "2", "-c:a", "aac", "-b:a", "192k"])
     if text:
-        args.extend(["-map", f"{len(mix) + 1}:s:0", "-c:s", "mov_text", "-disposition:s:0", "default"])
+        args.extend(["-map", f"{inputs + 1}:s:0", "-c:s", "mov_text", "-disposition:s:0", "default"])
     ffmpeg([*args, "-t", f"{doc.duration() / FPS:.10f}", "-c:v", "copy", "-movflags", "+faststart", "-fs", str(MAX_RESULT), str(path)], timeout=300)
-    if path.stat().st_size >= MAX_RESULT:
-        raise StudioError("delivery_limit", 413)
-    info = probe(path, "mov")["streams"]
-    if int(info[0].get("nb_frames", -1)) != doc.duration() or bool(mix) != any(i["codec_type"] == "audio" for i in info) or bool(text) != any(i["codec_type"] == "subtitle" for i in info):
-        raise StudioError("frame_mismatch", 409)
-    return path
