@@ -1088,7 +1088,10 @@ docker exec tei-gpu nvidia-smi
 
 ### 🔨 重新构建镜像
 
-如果修改了代码或 Dockerfile，需要重新构建镜像：
+修改代码或 Dockerfile 后，从仓库根目录运行 `bash scripts/build_docker_image.sh multirag:latest`。
+脚本先用 `uv run --script ragflow_deps/download_deps.py` 下载资源，再以
+`ragflow_deps/` 为构建上下文生成依赖镜像，最后构建并验证主镜像。
+首次构建或更新依赖时需要执行完整流程。
 
 主镜像使用 `Dockerfile.dockerignore` 收敛构建上下文；日志、运行数据、测试结果和
 本地编译产物不会传入构建器，`.git`、`bin`、`mirror` 仍是所需输入。
@@ -1097,8 +1100,10 @@ Redis 在独立阶段编译，Python 扩展的编译器和头文件只安装在 
 `scripts/build_docker_image.sh` 在完整镜像构建后检查这些运行依赖和编译器隔离。
 
 ```bash
-# 从项目根目录构建
-docker build -t multirag:latest .
+# 已下载资源时可从项目根目录分步构建，依赖镜像标签与 Dockerfile 的默认值保持一致
+docker build --platform linux/amd64 -f ragflow_deps/Dockerfile \
+  -t multirag_deps:uv0.13.10-tika3.3.0-stagehand3.7.2 ragflow_deps
+docker build --platform linux/amd64 -t multirag:latest .
 
 # 然后重启服务
 cd docker
