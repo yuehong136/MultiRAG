@@ -612,7 +612,7 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = [
     "--strict-markers",
     "--tb=short",
-    "--color=yes",
+    "--color=auto",
     "--ignore=tests/manual",
     "--ignore=tests/evals",
     "--ignore=tests/acceptance",
