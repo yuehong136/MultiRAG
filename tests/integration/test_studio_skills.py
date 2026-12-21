@@ -1,0 +1,190 @@
+"""Private test identities, actual PostgreSQL, local rendering and registration checks."""
+
+import json
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from api.db.db_models import StudioShoot, StudioSkill, TenantModel, TenantModelInstance, UserTenant
+from api.db.model_contract import MODEL_TYPE_BITS
+from api.db.services import studio_planner
+from api.media.studio_recipe import BUILTINS
+from common.app_config import get_app_config
+from tests.integration.test_studio_shoots import Bench
+from tests.support.creative_studio import key
+from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
+from tests.support.document_image_http import image_http_api as image_http_api
+from tests.support.document_image_http import image_http_database as image_http_database
+from tests.support.document_image_read_service import image_resources as image_resources
+
+pytestmark = pytest.mark.integration
+Json = dict[str, Any]
+LIB = "/creative/skills"
+
+
+class Lab(Bench):
+    def __init__(self, env: Json, patch: pytest.MonkeyPatch) -> None:
+        super().__init__(env, patch)
+        flags = get_app_config().creative_studio
+        flags.enabled = frozenset([*flags.enabled, env["ids"]["normal"], env["ids"]["admin"], env["ids"]["invite"], env["ids"]["inactive"]])
+        flags.skills = flags.enabled
+        flags.production = flags.enabled
+        flags.collaboration = frozenset([env["ids"]["owner"]])
+        self.body: Json = {"package": {"schema_version": "cairvo-skill/1", "title": "小幅推进", "recipe": BUILTINS["push"].model_dump()}, "visibility": "private"}
+
+    def put(self, body: Json, prior: Json | None = None, *, request: str | None = None, actor: str = "owner", expected: int = 201) -> Json:
+        headers = {"Idempotency-Key": request or key()}
+        url = LIB
+        if prior:
+            url += f"/{prior['series_id']}/editions"
+            headers["If-Match"] = f'"{prior["id"]}"'
+        result = self.request("POST", url, expected, actor=actor, headers=headers, json=body).json()
+        return result.get("data", result)
+
+    def trial(self, source: str, expected: int = 201, value: str = "", **change: Any) -> Json:
+        body = {"revision_id": self.rev["id"], "target_id": self.clip, "start": 5, "end": 21, "frame": 8, "language": "zh", "skill": {"source": source, "value": value}, **change}
+        return self.request("POST", self.path + "/skill-quotes", expected, json=body, headers={**self.match, "Idempotency-Key": key()}).json().get("data", {})
+
+    def retire(self, edition: Json) -> Json:
+        return self.data("POST", LIB + "/" + edition["series_id"] + "/retire", 201, headers={"If-Match": f'"{edition["id"]}"', "Idempotency-Key": key()})
+
+    def chat(self) -> str:
+        mid = self.model()
+        with Session(self.env["engine"]) as db:
+            model = db.get(TenantModel, mid)
+            assert model
+            model.model_name = "gpt-5.4-mini"
+            model.model_type = MODEL_TYPE_BITS["chat"]
+            db.commit()
+        get_app_config().creative_studio.trial_models[mid] = frozenset(["ideas"])
+        return mid
+
+
+def test_skill_library_and_disclosure(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Lab(image_http_api, monkeypatch)
+    assert b.data("GET", "/creative/capabilities")["skills"]
+    assert "push" in b.data("GET", LIB)["builtins"]
+    once = key()
+    mine = b.put(b.body, request=once)
+    assert b.put(b.body, request=once) == mine and mine["number"] == 1
+    assert b.put({**b.body, "visibility": "team"}, request=once, expected=409)["detail"] == "request_conflict"
+    series = LIB + "/" + mine["series_id"] + "/editions"
+    assert not b.data("GET", LIB, actor="normal")["items"]
+    b.request("POST", series, 428, json=b.body, headers={"Idempotency-Key": key()})
+    team = b.put({**b.body, "visibility": "team"}, mine)
+    assert team["number"] == 2
+    for who in ("other", "invite", "inactive"):
+        assert b.data("GET", LIB, actor=who)["items"] == []
+    assert b.data("GET", LIB, actor="normal")["items"] == [{**team, "mine": False}]
+    b.request("GET", series, 404, actor="normal")
+    b.put(b.body, team, actor="normal", expected=404)
+    b.put(b.body, mine, expected=412)
+    b.put({**b.body, "visibility": "team"}, team, expected=409)
+    with Session(b.env["engine"]) as db:
+        grant = db.scalar(select(UserTenant).where(UserTenant.user_id == b.env["ids"]["admin"]))
+        assert grant
+        grant.status = "0"
+        db.commit()
+    assert b.data("GET", LIB, actor="admin")["items"] == []
+    private = b.put(b.body, team)
+    assert not b.data("GET", LIB, actor="normal")["items"]
+    assert b.data("GET", series)["items"] == [private, team, mine]
+    assert b.data("GET", series + "?before=2")["items"] == [mine]
+    for extra in ({"prompt": "do not store"}, {"script": "example"}, {"source_id": b.clip}):
+        b.put({**b.body, **extra}, expected=422)
+    with Session(b.env["engine"]) as db:
+        assert len(list(db.scalars(select(StudioSkill)))) == 3
+    get_app_config().creative_studio.skills = frozenset()
+    b.request("GET", LIB, 403)
+    assert not b.data("GET", "/creative/capabilities")["skills"]
+
+
+def test_camera_and_retirement(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Lab(image_http_api, monkeypatch)
+    camera = b.put(b.body)
+    result = b.trial(camera["id"])
+    shot, direction = result["offer"], result["direction"]
+    assert shot["scope"]["cost"]["calls"] == 0
+    assert shot["scope"]["skill"]["id"] == camera["id"]
+    assert [x["at"] for x in direction["keys"]] == [5, 8, 17, 20]
+    tampered = {**direction, "keys": [*direction["keys"][:-1], {**direction["keys"][-1], "zoom": 172}]}
+    b.request("POST", b.runs, 409, headers={**b.match, "Idempotency-Key": key()}, json=tampered)
+    assert b.approve(shot, direction, expected=409, max_calls=1)["detail"] == "budget_changed"
+    completed = b.wait(b.approve(shot, direction))
+    assert completed["state"] == "complete"
+    evidence = b.data("GET", LIB)["evidence"][camera["id"]]
+    assert evidence["completed"] == evidence["projects"] == 1
+    assert not b.data("GET", LIB, actor="other")["evidence"]
+    quoted = b.trial(camera["id"])
+    retired = b.retire(camera)
+    assert retired["visibility"] == "retired" and retired["number"] == 2
+    b.approve(quoted["offer"], quoted["direction"], expected=404)
+    b.trial(retired["id"], 409)
+    b.trial(camera["id"], 404)
+    assert b.recent()["items"] == [completed]
+    assert b.data("GET", b.path)["revision"] == b.rev
+    assert b.put(b.body, retired)["number"] == 3
+    b.trial("drift", 422, end=7, frame=5)
+    with Session(b.env["engine"]) as db:
+        unapproved = db.get(StudioShoot, quoted["offer"]["id"])
+        assert unapproved and not unapproved.approval_id
+
+
+def test_assistant_scope_and_rebinding(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Lab(image_http_api, monkeypatch)
+    model = b.chat()
+    calls = []
+
+    async def simulate(_cfg: Json, content: Json, _rules: str, _schema: type[Any], name: str, _limit: int) -> tuple[str, Json]:
+        calls.append((name, content))
+        return json.dumps({"label": "Tilt", "points": BUILTINS["reveal"].model_dump()["points"]}), {"tokens": 10}
+
+    monkeypatch.setattr(studio_planner, "structured", simulate)
+    entry = {"visibility": "team", "model_id": model, "package": {**b.body["package"], "recipe": {"tool": "choreo/1", "guide": "Keep the horizon stable"}}}
+    item = b.put(entry)
+    visible = b.data("GET", LIB, actor="normal")
+    assert visible["items"][0]["binding"] is None and visible["needs_binding"] == [item["id"]]
+    assert model not in str(visible)
+    assert not b.data("GET", LIB)["needs_binding"]
+    b.trial(item["id"], 409, model_id=key(), value="private")
+    offer = b.trial(item["id"], model_id=model, value="private")
+    quote, command = offer["offer"], offer["direction"]
+    assert not calls and "private" not in str(quote)
+    assert quote["scope"]["skill"]["tool"] == "choreo/1"
+    assert b.approve(quote, command, 409, accept_metered=False, accept_unknown=False)["detail"] == "approval_required"
+    assert not calls
+    approval = key()
+    result = b.wait(b.approve(quote, command, request=approval))
+    assert result["state"] == "complete" and "private" not in str(result)
+    assert result["items"][0]["move"]["recipe"] == BUILTINS["reveal"].model_dump()
+    b.approve(quote, command, request=approval)
+    assert calls == [("studio_camera", {"brief": "Keep the horizon stable\n\nprivate", "language": "zh", "seconds": 16 / 24})]
+    with Session(b.env["engine"]) as db:
+        stored = db.get(StudioShoot, quote["id"])
+        assert stored and "private" not in str((stored.scope, stored.receipt))
+        instance = db.scalar(select(TenantModelInstance).join(TenantModel, TenantModelInstance.id == TenantModel.instance_id).where(TenantModel.id == model))
+        assert instance
+        instance.base_url = "https://example.invalid/v1"
+        db.commit()
+    shelf = b.data("GET", LIB)
+    assert shelf["needs_binding"] == [item["id"]] and "example.invalid" not in str(shelf)
+    b.trial(item["id"], 409, model_id=model, value="again")
+    rebound = b.put(entry, item)
+    assert rebound["number"] == 2 and b.data("GET", LIB)["needs_binding"] == []
+    second = b.trial(rebound["id"], model_id=model, value="again")
+    get_app_config().creative_studio.trial_models.clear()
+    b.approve(second["offer"], second["direction"], expected=409)
+    assert b.recent()["items"] == [result] and len(calls) == 1
+
+
+def test_previous_receipts_and_feature_pause(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Lab(image_http_api, monkeypatch)
+    req = b.trial("drift")
+    legacy = b.quote(b.initial)
+    assert "skill" not in legacy["scope"] and "skill" not in legacy["scope"]["direction"]
+    get_app_config().creative_studio.skills = frozenset()
+    b.approve(req["offer"], req["direction"], expected=403)
+    assert b.wait(b.approve(legacy, b.initial))["state"] == "complete"
+    assert len(b.recent()["items"]) == 1

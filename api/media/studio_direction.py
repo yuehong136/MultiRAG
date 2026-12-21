@@ -7,6 +7,7 @@ from pydantic import Field, model_validator
 
 from api.media.edit_protocol import EditTask, Mark
 from api.media.studio_protocol import FPS, SIZES, Board, Coord, Cut, Fit, Frame, Id, Span, Strict, StudioError
+from api.media.studio_recipe import Invocation
 
 MAX_SECONDS = 12
 MAX_ALTERNATIVES = 4
@@ -47,6 +48,7 @@ class Direction(Strict):
     resolution: Literal["480p", "720p"] = "480p"
     keys: list[Keyframe] = Field(default_factory=list, max_length=8)
     language: Literal["en", "zh"] = "zh"
+    skill: Invocation | None = Field(default=None, exclude_if=lambda ref: ref is None)
 
     @property
     def frames(self) -> int:
@@ -71,7 +73,7 @@ class Direction(Strict):
     def persist(self) -> dict[str, Any]:
         # Free-form directions and per-mark notes have a single in-memory lifetime.
         # Captions are editable board content and explicitly part of the deliverable.
-        return self.model_dump(exclude={"variants": {"__all__": {"prompt"}}, "marks": {"__all__": {"note"}}})
+        return self.model_dump(exclude={"skill": {"value"}, "variants": {"__all__": {"prompt"}}, "marks": {"__all__": {"note"}}})
 
     @model_validator(mode="after")
     def validate_scope(self) -> Self:

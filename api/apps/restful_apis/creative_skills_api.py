@@ -1,0 +1,45 @@
+"""Versioned methods for the Studio workspace. Only a web owner can submit a trial."""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Query
+
+from api.apps.creative_dependencies import Database, Match, Owner, RequestKey, StudioRoute, _ok
+from api.db.services import studio_shoots, studio_skills
+from api.media.studio_protocol import Id
+from api.media.studio_recipe import Edition, Rehearse
+
+router = APIRouter(prefix="/creative", route_class=StudioRoute)
+
+
+@router.get("/skills")
+async def skills(owner: Owner, db: Database, before: Id | None = None) -> dict[str, Any]:
+    return _ok(await studio_skills.shelf(db, owner, before))
+
+
+@router.post("/skills", status_code=201)
+async def add(body: Edition, owner: Owner, db: Database, key: RequestKey) -> dict[str, Any]:
+    return _ok(await studio_skills.write(db, owner, key, body))
+
+
+@router.get("/skills/{series_id}/editions")
+async def history(series_id: Id, owner: Owner, db: Database, before: Annotated[int, Query(gt=0)] | None = None) -> dict[str, Any]:
+    return _ok(await studio_skills.editions(db, owner, series_id, before))
+
+
+@router.post("/skills/{series_id}/editions", status_code=201)
+async def change(series_id: Id, body: Edition, owner: Owner, db: Database, key: RequestKey, match: Match = None) -> dict[str, Any]:
+    return _ok(await studio_skills.write(db, owner, key, body, series_id, match))
+
+
+@router.post("/skills/{series_id}/retire", status_code=201)
+async def retire(series_id: Id, owner: Owner, db: Database, key: RequestKey, match: Match = None) -> dict[str, Any]:
+    return _ok(await studio_skills.write(db, owner, key, None, series_id, match))
+
+
+@router.post("/projects/{project_id}/skill-quotes", status_code=201)
+async def rehearse(project_id: Id, body: Rehearse, owner: Owner, db: Database, key: RequestKey, match: Match = None) -> dict[str, Any]:
+    spec = await studio_skills.direction(db, owner, body)
+    offer = await studio_shoots.quote(db, owner, project_id, match or "", key, spec)
+    # Only this no-store response carries the full text, so the user sees the exact one-time request before approval.
+    return _ok({"offer": offer, "direction": spec.model_dump()})

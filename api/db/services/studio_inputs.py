@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioAsset
 from api.db.services import studio_adapters as adapters
+from api.db.services import studio_skills
 from api.db.services.artwork_store import digest
 from api.db.services.image_capabilities import image_capabilities
 from api.db.services.studio_store import Actor, Json, etag_match
@@ -141,6 +142,8 @@ async def scene(db: AsyncSession, actor: Actor, pid: str, spec: Direction, match
         "registration": adapter.registration if adapter else None,
         "rates": digest(repr(adapter.price)) if adapter else None,
     }
+    if current and spec.skill:
+        plan["skill"] = await studio_skills.stamp(db, actor, spec, plan, cfg)
     result = Scene(storage.bucket(actor.tenant_id, actor.owner_id), doc, target, items, adapter, plan)
     plan["materials"] = digest({k: a.files[result.variant(k)]["sha256"] for k, a in items.items()})
     return result

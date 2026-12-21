@@ -146,7 +146,10 @@ async def _generate(lease: Lease, scene: Scene, spec: Direction, material: Mater
     dest = root / "take.png"
     if spec.action == "ideas":
         assert scene.adapter
-        content = await adapters.ideas(scene.adapter, spec, scene.target.track == "board")
+        if scene.plan.get("skill", {}).get("tool") == "choreo/1":
+            content = await adapters.ideas(scene.adapter, spec, False, camera=True)
+        else:
+            content = await adapters.ideas(scene.adapter, spec, scene.target.track == "board")
         await lease.update(i, state="failed" if content.get("error") else "complete", **content)
         return None
     if spec.action == "edit":
