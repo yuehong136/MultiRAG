@@ -6,7 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioAsset, StudioMission, StudioShoot
-from api.db.services import studio_inputs, studio_runs, studio_shoots
+from api.db.services import studio_evidence, studio_inputs, studio_runs, studio_shoots
 from api.db.services import studio_missions as jobs
 from api.db.services.artwork_store import digest
 from api.db.services.studio_store import Actor, Json, replay
@@ -38,6 +38,7 @@ async def compile_steps(db: AsyncSession, actor: Actor, pid: str, plan: StudioMi
     chosen = {s.target_id: s for s in draft.steps}
     if not chosen.keys() <= set(scope.targets):
         raise StudioError("mission_scope", 409)
+    await studio_evidence.verify_repair(db, actor, pid, doc, plan, set(chosen))
     suggested = {b["target_id"]: b for b in plan.receipt["proposal"]["beats"]}
     # Project multiple placements of the same shot together, never overwrite an old take.
     additions = Counter(c.shot_id for c in doc.clips if c.id in chosen)
@@ -49,6 +50,8 @@ async def compile_steps(db: AsyncSession, actor: Actor, pid: str, plan: StudioMi
         if tid not in chosen:
             continue
         choice = chosen[tid]
+        if scope.inspect_id and not suggested[tid]["source"]:
+            raise StudioError("mission_scope", 409)
         artist.check_step(row, choice, catalog)
         model = None
         recipe = catalog[choice.source][0]

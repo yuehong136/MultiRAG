@@ -43,8 +43,6 @@ async def catalog(db: AsyncSession, actor: Actor, scope: Scope) -> Tools:
     require(actor)
     if scope.arc or scope.inspect_id:
         require_sequence(actor)
-    if scope.inspect_id:
-        raise StudioError("mission_scope", 409)
     custom = {k: await studio_skills.resolve(db, actor, k, None) for k in scope.skills}
     return tools(scope, custom)
 
@@ -206,6 +204,7 @@ async def history(db: AsyncSession, actor: Actor, pid: str, bid: str, before: st
                 "kind": row.kind,
                 "state": status,
                 "title": proposed.get("title") or row.scope.get("title", ""),
+                "mode": "review" if row.scope["selection"].get("inspect_id") else "sequence" if row.scope["selection"].get("arc") else "edit",
                 "model": row.scope.get("model"),
                 "created_at": row.created_at.astimezone(UTC),
                 "count": len(steps) if row.kind == "batch" else len(row.scope["selection"]["targets"]),

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import StudioAsset, StudioShoot, async_db_connection
+from api.db.db_models import StudioAsset, StudioMission, StudioShoot, async_db_connection
 from api.db.services import studio_missions as jobs
 from api.db.services import studio_shoots
 from api.db.services.studio_lease import Lease
@@ -154,3 +154,74 @@ async def frame(db: AsyncSession, actor: Actor, pid: str, sid: str, i: int, at: 
     space = studio_storage.bucket(actor.tenant_id, actor.owner_id)
     async with _pool:
         return (await finish_owned_work(asyncio.to_thread(clip.stills, space, target, [at])))[0]
+
+
+async def reviewed(db: AsyncSession, actor: Actor, pid: str, doc: Cut, batch_id: str, rid: str, ids: list[str]) -> list[Candidate]:
+    """Resolve completed single-candidate clip actions only. Board proofs and uncollected raw renders are inadmissible."""
+    jobs.require_sequence(actor)
+    batch = await jobs.find(db, actor, pid, batch_id)
+    if batch.kind != "batch" or batch.revision_id != rid or jobs.state(batch) in jobs.LIVE:
+        raise StudioError("mission_not_ready", 409)
+    by_target = {s["target_id"]: s["shoot_id"] for s in batch.receipt["steps"] if s["state"] not in ("skipped", "pending")}
+    if not set(ids) <= by_target.keys():
+        raise StudioError("mission_scope", 409)
+    result = []
+    for sid, job in zip(ids, await jobs.shoots(db, actor, pid, [by_target[k] for k in ids]), strict=True):
+        target = locate(doc, sid)
+        spec = job.scope["direction"]
+        if (
+            target.track != "v1"
+            or job.revision_id != rid
+            or studio_shoots.status(job) != "complete"
+            or spec["target_id"] != sid
+            or spec["start"] != 0
+            or spec["end"] != target.length
+            or spec["action"] not in ("camera", "edit", "motion")
+            or job.receipt.get("reservation") != batch_id
+            or len(job.receipt["items"]) != 1
+        ):
+            raise StudioError("mission_scope", 409)
+        item = await _read(db, actor, pid, job, 0)
+        report = job.receipt["items"][0].get("inspection") or {}
+        if report.get("status") != "checked" or report["frames"] != item.frames or any(report.get(k) != v for k, v in item.stamp().items()):
+            raise StudioError("evidence_changed", 409)
+        result.append(item)
+    return result
+
+
+async def samples(db: AsyncSession, actor: Actor, pid: str, doc: Cut, clips: list[Candidate]) -> tuple[bytes, ...]:
+    frames: list[bytes] = []
+    space = studio_storage.bucket(actor.tenant_id, actor.owner_id)
+    pairs = [(c, locate(doc, c.target)) for c in clips]
+    originals = await actor.assets(db, pid, {t.source for _, t in pairs if t.source})
+    await db.commit()
+
+    def stills(item: Candidate, target: Target, media: StudioAsset) -> tuple[bytes, ...]:
+        with TemporaryDirectory(prefix="studio-before-") as root:
+            path = Path(root) / "original"
+            studio_storage.restore(space, media.files["proxy"], path)
+            original = Footage(target, path, media.kind == "video")
+            first = thumbnail(original.still((target.length - 1) // 2))
+        return (first, *item.stills(space, target, item.sample()))
+
+    async with _pool:
+        for clip, target in pairs:
+            if not target.source:
+                raise StudioError("source_missing", 404)
+            frames.extend(await finish_owned_work(asyncio.to_thread(stills, clip, target, originals[target.source])))
+    return tuple(frames)
+
+
+async def verify_repair(db: AsyncSession, actor: Actor, pid: str, doc: Cut, plan: StudioMission, ids: set[str]) -> None:
+    """A saved recommendation is not authority to substitute an uninspected candidate."""
+    source = plan.scope["selection"].get("inspect_id")
+    if not source:
+        return
+    evidence = plan.scope.get("evidence", [])
+    keys = [stamp["target_id"] for stamp in evidence]
+    if not ids <= set(keys):
+        raise StudioError("mission_scope", 409)
+    actual = await reviewed(db, actor, pid, doc, source, plan.revision_id, keys)
+    for clip, stamp in zip(actual, evidence, strict=True):
+        if any(stamp.get(k) != v for k, v in clip.stamp().items()) or [s["frame"] for s in stamp["samples"][1:]] != clip.sample():
+            raise StudioError("evidence_changed", 409)

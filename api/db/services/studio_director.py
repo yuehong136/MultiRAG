@@ -5,19 +5,17 @@ import hashlib
 import json
 from base64 import b64encode
 from dataclasses import dataclass
-from io import BytesIO
 from uuid import uuid4
 
-from PIL import Image
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioMission, async_db_connection
-from api.db.services import studio_adapters, studio_autotrial, studio_inputs, studio_lease, studio_planner, studio_runs
+from api.db.services import studio_adapters, studio_autotrial, studio_evidence, studio_inputs, studio_lease, studio_planner, studio_runs
 from api.db.services import studio_missions as jobs
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json
-from api.media import studio_arc
+from api.media import studio_arc, studio_critic
 from api.media import studio_treatment as artist
 from api.media.model_use import hold_registration
 from api.media.studio_mission import MAX_OUTPUT, Brief, PlanRequest, Scope, Treatment
@@ -34,16 +32,16 @@ def vision(model_id: str) -> bool:
     return "director_vision" in get_app_config().creative_studio.trial_models.get(model_id, ())
 
 
+def can_review(model_id: str) -> bool:
+    return vision(model_id) and "director_review" in get_app_config().creative_studio.trial_models.get(model_id, ())
+
+
 async def models(db: AsyncSession, actor: Actor) -> list[Json]:
     jobs.require(actor)
-    return [{**model, "vision": "ideas" in model["routes"] and vision(model["id"])} for model in await studio_adapters.catalog(db, actor)]
-
-
-def _scaled(frame: bytes) -> bytes:
-    with Image.open(BytesIO(frame)) as im, BytesIO() as out:
-        im.thumbnail((512, 512), Image.Resampling.LANCZOS)
-        im.convert("RGB").save(out, format="JPEG", quality=82)
-        return out.getvalue()
+    return [
+        {**model, "vision": "ideas" in model["routes"] and vision(model["id"]), "review": jobs.sequence_enabled(actor) and "ideas" in model["routes"] and can_review(model["id"])}
+        for model in await studio_adapters.catalog(db, actor)
+    ]
 
 
 async def samples(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match: str) -> tuple[bytes, ...]:
@@ -55,13 +53,18 @@ async def samples(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
         raise StudioError("mission_vision", 403)
     doc = await studio_runs.current(db, actor, pid, brief.scope.revision_id, match)
     rows = artist.placements(doc, brief.scope, await jobs.catalog(db, actor, brief.scope))
+    if brief.scope.inspect_id:
+        if not can_review(brief.model_id):
+            raise StudioError("mission_vision", 403)
+        clips = await studio_evidence.reviewed(db, actor, pid, doc, brief.scope.inspect_id, brief.scope.revision_id, [r["id"] for r in rows])
+        return await studio_evidence.samples(db, actor, pid, doc, clips)
     keys = artist.stills(rows, brief.scope)
     await db.commit()
     result: list[bytes] = []
     async with _decode:
         for key, index in keys:
             frame = await studio_inputs.extract(db, actor, pid, brief.scope.revision_id, key, index)
-            result.append(await asyncio.to_thread(_scaled, frame))
+            result.append(await asyncio.to_thread(studio_evidence.thumbnail, frame))
     return tuple(result)
 
 
@@ -92,6 +95,8 @@ class Guide:
 
 
 def guide(scope: Scope, content: Json) -> Guide:
+    if scope.inspect_id:
+        return Guide(studio_critic.RULES, studio_critic.Critique, "studio_critique", MAX_OUTPUT)
     if scope.arc:
         limit = 1800 + 160 * len(scope.targets) + 185 * len(content["sequence"]["groups"])
         return Guide(studio_arc.RULES, studio_arc.Sequence, "studio_sequence", max(MAX_OUTPUT, limit))
@@ -139,10 +144,16 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
     doc = await studio_runs.current(db, actor, pid, scope.revision_id, match, lock=lock)
     catalog = await jobs.catalog(db, actor, scope)
     rows = artist.placements(doc, scope, catalog)
-    if len(artist.stills(rows, scope)) != len(images):
+    if not scope.inspect_id and len(artist.stills(rows, scope)) != len(images):
         raise StudioError("mission_frames")
     payload = artist.context(brief, doc, rows, catalog, await _previous(db, actor, pid, brief))
     studio_arc.organize(doc, scope, rows, payload)
+    evidence = []
+    if scope.inspect_id:
+        if not brief.model_id or not can_review(brief.model_id):
+            raise StudioError("mission_vision", 403)
+        clips = await studio_evidence.reviewed(db, actor, pid, doc, scope.inspect_id, scope.revision_id, [r["id"] for r in rows])
+        evidence = studio_critic.bind(payload, [{**clip.stamp(), "positions": clip.sample()} for clip in clips], images)
     spec = guide(scope, payload)
     config: Json = {}
     price = None
@@ -189,6 +200,8 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
         ],
         "context_hash": digest([payload, [hashlib.sha256(frame).hexdigest() for frame in images], spec.rules, spec.schema.model_json_schema(), spec.limit]),
     }
+    if evidence:
+        snap["evidence"] = evidence
     snap["proof"] = jobs.identity(actor, pid, "plan", snap)
     return Preview(rows, catalog, payload, config, price, snap, spec)
 
@@ -222,7 +235,7 @@ async def start(db: AsyncSession, actor: Actor, pid: str, match: str, key: str, 
         **actor.fields(key, fp),
         project_id=pid,
         revision_id=brief.scope.revision_id,
-        parent_id=brief.scope.previous_id,
+        parent_id=brief.scope.previous_id or brief.scope.inspect_id,
         model_id=brief.model_id,
         kind="plan",
         epoch=0,
@@ -283,7 +296,9 @@ async def run(actor: Actor, pid: str, mid: str, body: PlanRequest, images: tuple
             spec = offer.guide
             raw, meter = await studio_planner.structured(offer.config, offer.content, spec.rules, spec.schema, spec.name, spec.limit, stills=images)
             usage = await studio_planner.bill(model_id, meter, offer.price)
-            if body.brief.scope.arc:
+            if body.brief.scope.inspect_id:
+                proposal = studio_critic.proposal(raw, offer.rows, offer.catalog, offer.snapshot["evidence"])
+            elif body.brief.scope.arc:
                 proposal = studio_arc.proposal(raw, offer.rows, offer.catalog, offer.content)
             else:
                 proposal = artist.treatment(raw, offer.rows, offer.catalog)
