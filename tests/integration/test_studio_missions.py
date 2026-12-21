@@ -1,0 +1,178 @@
+"""HTTP, real media and isolated planner boundary tests for project-wide proposals and decisions."""
+
+import base64
+import json
+import time
+from io import BytesIO
+from typing import Any
+
+import pytest
+from PIL import Image
+from sqlalchemy.orm import Session
+
+from api.db.db_models import StudioMission
+from api.db.services import studio_planner
+from api.media.studio_protocol import StudioError
+from common.app_config import get_app_config
+from tests.integration.test_studio_skills import Lab
+from tests.support.creative_studio import key
+from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
+from tests.support.document_image_http import image_http_api as image_http_api
+from tests.support.document_image_http import image_http_database as image_http_database
+from tests.support.document_image_read_service import image_resources as image_resources
+
+pytestmark = pytest.mark.integration
+Json = dict[str, Any]
+
+
+def consent(offer: Json, **overrides: Any) -> Json:
+    return {
+        "proof": offer["proof"],
+        **{field: offer["budget"][field] for field in ("calls", "cny_micros", "usd_micros", "unpriced")},
+        "accept_metered": True,
+        "accept_unknown": True,
+        "acknowledge_previous": True,
+        **overrides,
+    }
+
+
+class Stage(Lab):
+    def __init__(self, env: Json, patch: pytest.MonkeyPatch) -> None:
+        super().__init__(env, patch)
+        self.flags = get_app_config().creative_studio
+        self.flags.director = self.flags.enabled
+        self.base = self.path + "/missions"
+        self.second = key()
+        self.hidden = key()
+        doc = self.rev["document"]
+        doc["shots"][0]["note"] = "private note"
+        doc["clips"].extend([{**doc["clips"][0], "id": self.second}, {**doc["clips"][0], "id": self.hidden, "locked": True}])
+        self.sync()
+        self.calls: list[Json] = []
+
+        async def simulate(_cfg: Json, content: Json, _rules: str, _schema: type[Any], name: str, _limit: int, *, stills: tuple[bytes, ...]) -> tuple[str, Json]:
+            assert name == "studio_treatment"
+            self.calls.append({"content": content, "stills": stills})
+            beats = [{"slot": c["slot"], "option": 1, "reason": "Open", "value": "", "strength": 94, "reverse": False, "mirror": False} for c in content["slots"] if c["editable"]]
+            raw = {"title": "Departure", "overview": "Slow down", "attention": ["Match shots"], "beats": beats}
+            return json.dumps(raw), {"tokens": 20, "input": 10, "output": 10}
+
+        patch.setattr(studio_planner, "structured", simulate)
+
+    def sync(self) -> None:
+        self.rev = self.save(self.path, self.rev, "two beats")
+        self.match = {"If-Match": '"' + self.rev["id"] + '"'}
+
+    def brief(self, model: str | None = None, **extras: Any) -> Json:
+        return {"scope": {"revision_id": self.rev["id"], "targets": [self.second, self.clip], "language": "zh", **extras}, "model_id": model, "goal": "private goal" if model else ""}
+
+    def send(self, suffix: str, payload: Json, expected: int = 200, request: str | None = None) -> Json:
+        response = self.request("POST", self.base + suffix, expected, headers={**self.match, "Idempotency-Key": request or key()}, json=payload).json()
+        return response.get("data", response)
+
+    def full(self, mid: str) -> Json:
+        return self.data("GET", self.base + "/" + mid)
+
+    def done(self, mid: str) -> Json:
+        for _ in range(220):
+            result = self.full(mid)["mission"]
+            if result["state"] not in ("queued", "running", "sending", "stopping", "pausing"):
+                return result
+            time.sleep(0.07)
+        pytest.fail("mission timeout")
+
+    def prepare(self, brief: Json) -> Json:
+        offer = self.send("/quote", brief)
+        return {"brief": brief, "expires": offer["expires"], "consent": consent(offer)}
+
+    def propose(self, **opts: Any) -> Json:
+        mission = self.send("", self.prepare(self.brief(**opts)), 202)
+        return self.done(mission["id"])
+
+
+def test_owner_controlled_scope_and_explicit_approval(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    model = b.chat()
+    assert b.data("GET", "/creative/capabilities")["director"]
+    assert not b.data("GET", "/creative/director-models")["items"][0]["vision"]
+    brief = b.brief(model, references=[b.hidden], fields=["frames"])
+    assert b.send("/quote", brief, 403)["detail"] == "mission_vision"
+    b.flags.trial_models[model] = frozenset(["ideas", "director_vision"])
+    assert b.data("GET", "/creative/director-models")["items"][0]["vision"]
+    quote = b.send("/quote", brief)
+    assert not b.calls and quote["budget"]["calls"] == 1
+    assert len(quote["stills"]) == 3 and [s["editable"] for s in quote["context"]["slots"]] == [True, True, False]
+    assert not any(x in str(quote["context"]) for x in (model, b.image, b.clip, "private note", "private goal"))
+    with Image.open(BytesIO(base64.b64decode(quote["stills"][0]))) as im:
+        assert im.format == "JPEG" and max(im.size) == 512
+    body = {"brief": brief, "expires": quote["expires"], "consent": consent(quote)}
+    assert b.send("", {**body, "consent": consent(quote, calls=0)}, 409)["detail"] == "budget_changed"
+    assert b.send("", {**body, "consent": consent(quote, accept_unknown=False, accept_metered=False)}, 409)["detail"] == "approval_required"
+    assert b.send("", {**body, "brief": {**brief, "goal": "different"}}, 409)["detail"] == "plan_changed"
+    assert b.send("", {**body, "expires": 1}, 409)["detail"] == "plan_expired"
+    assert not b.calls
+    request = key()
+    plan = b.send("", body, 202, request)
+    result = b.done(plan["id"])
+    assert result["state"] == "ready", result
+    assert result["usage"]["tokens"] == 20
+    assert [o["target_id"] for o in result["proposal"]["beats"]] == [b.clip, b.second]
+    assert b.send("", body, 202, request)["id"] == plan["id"]
+    assert len(b.calls) == 1 and b.calls[0]["content"] == {**quote["context"], "goal": "private goal"}
+    assert [base64.b64decode(s) for s in quote["stills"]] == list(b.calls[0]["stills"])
+    with Session(b.env["engine"]) as db:
+        row = db.get(StudioMission, plan["id"])
+        assert row and not any(v in str((row.scope, row.receipt)) for v in ("private goal", "private note", "test-only-secret", quote["stills"][0][:80]))
+    b.request("GET", b.base + "/" + plan["id"], 404, actor="other")
+    assert b.data("GET", b.base + "?branch_id=" + b.rev["branch_id"])["items"][0]["title"] == "Departure"
+    assert b.send("/quote", b.brief(model, previous_id=plan["id"]), 409)["detail"] == "mission_previous"
+    follow = b.send("/quote", b.brief(model, previous_id=plan["id"], fields=["frames"], references=[b.hidden]))
+    assert follow["context"]["slots"][0]["previous"]["reason"] == "Open"
+    b.flags.director = frozenset()
+    b.send("/quote", brief, 403)
+    assert b.done(plan["id"])["state"] == "ready"
+
+
+def test_local_scope_fences_and_replay(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    assert b.send("/quote", b.brief(targets=[b.hidden]), 409)["detail"] == "placement_locked"
+    assert b.send("/quote", b.brief(targets=[b.layer]), 409)["detail"] == "mission_no_tools"
+    b.send("/quote", b.brief(references=[b.clip]), 422)
+    b.send("/quote", b.brief(fields=["notes"]), 422)
+    edit = b.put(b.body)
+    body = b.prepare(b.brief(skills=[edit["id"]]))
+    request = key()
+    plan = b.send("", body, 202, request)
+    assert not b.calls and not plan["sent"] and plan["state"] == "ready" and plan["budget"]["calls"] == 0
+    assert plan["proposal"]["beats"][0]["source"] == edit["id"]
+    b.send("", {**body, "expires": 1}, 409, request)
+    b.retire(edit)
+    b.send("", body, 404)
+    headers = b.match
+    b.sync()
+    b.send("", body, 412)
+    b.send("", body, 409, request)
+    b.match = headers
+    assert b.send("", body, 202, request)["id"] == plan["id"]
+
+
+def test_unknown_planner_dispatch_needs_new_decision(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    model = b.chat()
+
+    async def interrupted(*args: Any, **kwargs: Any) -> None:
+        b.calls.append({})
+        raise StudioError("dispatch_unknown")
+
+    monkeypatch.setattr(studio_planner, "structured", interrupted)
+    brief = b.brief(model, fields=["notes"])
+    body = b.prepare(brief)
+    assert b.done(b.send("", body, 202)["id"])["state"] == "uncertain"
+    assert b.send("", body, 409)["detail"] == "plan_changed"
+    quote = b.send("/quote", brief)
+    assert quote["budget"]["previous"]
+    repeat = {**body, "expires": quote["expires"], "consent": consent(quote, acknowledge_previous=False)}
+    assert b.send("", repeat, 409)["detail"] == "check_previous"
+    assert len(b.calls) == 1
+    assert b.done(b.send("", {**repeat, "consent": consent(quote)}, 202)["id"])["state"] == "uncertain"
+    assert len(b.calls) == 2

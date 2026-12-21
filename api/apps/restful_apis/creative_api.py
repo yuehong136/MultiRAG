@@ -6,7 +6,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 
 from api.apps.creative_dependencies import CheckoutProof, Database, Match, Owner, RequestKey, StudioRoute, _ok, _user, editor_options, media_form
-from api.db.services import studio_adapters, studio_dailies, studio_inputs, studio_runner, studio_runs, studio_scene_worker, studio_shoots, studio_skills, studio_team
+from api.db.services import studio_adapters, studio_dailies, studio_inputs, studio_missions, studio_runner, studio_runs, studio_scene_worker, studio_shoots, studio_skills, studio_team
 from api.db.services import studio_assets as assets
 from api.db.services import studio_jobs as jobs
 from api.db.services import studio_planner as planner
@@ -30,6 +30,7 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             "shoots": True,
             "production": studio_dailies.enabled(actor),
             "skills": studio_skills.enabled(actor),
+            "director": studio_missions.enabled(actor),
             "collaboration": studio_team.enabled(actor),
             "shared_inbox": shared_inbox,
             "windward": await asyncio.to_thread(assets.windward_available),

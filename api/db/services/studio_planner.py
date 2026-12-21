@@ -127,10 +127,20 @@ async def invoke(config: Json, content: Json) -> tuple[str, Json]:
     return await structured(config, content, _RULES, Outline, "studio_outline", MAX_OUTPUT)
 
 
-async def structured(config: Json, content: Json, instructions: str, schema: type[BaseModel], name: str, limit: int) -> tuple[str, Json]:
+async def structured(config: Json, content: Json, instructions: str, schema: type[BaseModel], name: str, limit: int, *, stills: tuple[bytes, ...] = ()) -> tuple[str, Json]:
     import httpx2
     from openai import APIStatusError, AsyncOpenAI
+    from openai.types.responses import ResponseInputContentParam, ResponseInputParam
 
+    text = json.dumps(content, ensure_ascii=False)
+    payload: str | ResponseInputParam = text
+    if stills:
+        from base64 import b64encode
+
+        parts: list[ResponseInputContentParam] = [{"type": "input_text", "text": text}]
+        for frame in stills:
+            parts.append({"type": "input_image", "detail": "low", "image_url": "data:image/jpeg;base64," + b64encode(frame).decode("ascii")})
+        payload = [{"role": "user", "content": parts}]
     try:
         async with (
             asyncio.timeout(110),
@@ -145,7 +155,7 @@ async def structured(config: Json, content: Json, instructions: str, schema: typ
             response = await client.responses.create(
                 model=config["llm_name"],
                 instructions=instructions,
-                input=json.dumps(content, ensure_ascii=False),
+                input=payload,
                 store=False,
                 max_output_tokens=limit,
                 text={"format": {"type": "json_schema", "strict": True, "name": name, "schema": schema.model_json_schema()}},

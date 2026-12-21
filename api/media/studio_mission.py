@@ -82,6 +82,7 @@ class Consent(Strict):
 
 
 class PlanRequest(Strict):
+    expires: int
     brief: Brief
     consent: Consent
 
