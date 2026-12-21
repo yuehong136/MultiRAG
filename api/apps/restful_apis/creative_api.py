@@ -20,8 +20,9 @@ router = APIRouter(prefix="/creative", route_class=StudioRoute)
 
 @router.get("/capabilities")
 async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
+    shared_inbox = bool(studio_team.shared_tenants())
     if not actor.allowed():
-        return _ok({"enabled": False})
+        return _ok({"enabled": False, "shared_inbox": shared_inbox})
     return _ok(
         {
             **await editor_options(),
@@ -29,6 +30,7 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             "shoots": True,
             "production": studio_dailies.enabled(actor),
             "collaboration": studio_team.enabled(actor),
+            "shared_inbox": shared_inbox,
             "windward": await asyncio.to_thread(assets.windward_available),
         }
     )

@@ -20,9 +20,16 @@ from common.app_config import get_app_config
 WINDOW = timedelta(seconds=120)
 
 
+def shared_tenants() -> frozenset[str]:
+    """The inbox spans project owners, independently of the viewer's personal workspace."""
+    config = get_app_config().creative_studio
+    limited = [group for group in (config.enabled, config.production, config.collaboration) if "*" not in group]
+    return limited[0].intersection(*limited[1:]) if limited else frozenset({"*"})
+
+
 def enabled(owner: Actor) -> bool:
-    allowed = get_app_config().creative_studio.collaboration
-    return owner.production() and (owner.tenant_id in allowed or "*" in allowed)
+    allowed = shared_tenants()
+    return owner.tenant_id in allowed or "*" in allowed
 
 
 def _available(db_type: type[User]) -> tuple[Any, ...]:
@@ -101,6 +108,9 @@ async def access(db: AsyncSession, user: Actor, pid: str, bid: str, *, write: bo
 
 
 async def inbox(db: AsyncSession, user: Actor) -> Json:
+    tenants = shared_tenants()
+    if not tenants:
+        return {"items": []}
     q = (
         _grants(user.owner_id)
         .join(StudioProject, and_(StudioProject.id == StudioMember.project_id, StudioProject.tenant_id == StudioMember.tenant_id, StudioProject.owner_id == StudioMember.owner_id))
@@ -119,11 +129,10 @@ async def inbox(db: AsyncSession, user: Actor) -> Json:
         .order_by(StudioBranch.updated_at.desc(), StudioMember.id)
         .limit(100)
     )
-    items = []
-    for m, p, b, name in await db.execute(q):
-        if enabled(Actor(p.tenant_id, p.owner_id)):
-            items.append({"project": project_view(p), "branch": branch_view(b), "role": m.role, "author": name})
-    return {"items": items}
+    # Filter before pagination so recently disabled owners do not hide valid grants.
+    if "*" not in tenants:
+        q = q.where(StudioMember.tenant_id.in_(tenants))
+    return {"items": [{"project": project_view(p), "branch": branch_view(b), "role": m.role, "author": name} for m, p, b, name in await db.execute(q)]}
 
 
 async def directory(db: AsyncSession, a: Access, search: str) -> Json:

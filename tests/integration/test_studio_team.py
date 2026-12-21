@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.db.db_models import StudioBranch, StudioCheckout, StudioMember, StudioRevision, UserTenant
+from common.app_config import get_app_config
 from tests.integration.test_creative_assets import picture
 from tests.support.creative_studio import key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
@@ -17,6 +18,29 @@ from tests.support.document_image_read_service import image_resources as image_r
 from tests.support.studio_team import Team
 
 pytestmark = pytest.mark.integration
+
+
+def test_shared_inbox_is_independent_of_personal_tools(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Team(image_http_api, monkeypatch)
+    s.admit()
+    flags = get_app_config().creative_studio
+    assert s.data("GET", "/creative/capabilities", actor="normal") == {"enabled": False, "shared_inbox": True}
+    assert s.data("GET", "/creative/capabilities", actor="other")["shared_inbox"]
+    assert not s.data("GET", "/creative/capabilities", actor="other")["collaboration"]
+    flags.collaboration = frozenset([s.ids["normal"]])
+    assert not s.data("GET", "/creative/capabilities")["shared_inbox"]
+    assert not s.data("GET", "/creative/team/inbox", actor="normal")["items"]
+    flags.collaboration = frozenset({"*"})
+    assert s.data("GET", "/creative/capabilities", actor="normal")["shared_inbox"]
+    assert len(s.data("GET", "/creative/team/inbox", actor="normal")["items"]) == 1
+    flags.production = frozenset([s.ids["other"]])
+    assert s.data("GET", "/creative/capabilities", actor="normal")["shared_inbox"]
+    assert not s.data("GET", "/creative/team/inbox", actor="normal")["items"]
+    flags.production = flags.enabled = frozenset({"*"})
+    assert len(s.data("GET", "/creative/team/inbox", actor="normal")["items"]) == 1
+    flags.collaboration = frozenset()
+    assert not s.data("GET", "/creative/capabilities", actor="normal")["shared_inbox"]
+    assert not s.data("GET", "/creative/team/inbox", actor="normal")["items"]
 
 
 def test_team_projection(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
