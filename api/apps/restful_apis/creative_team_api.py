@@ -1,5 +1,6 @@
 """Explicit branch-scoped collaboration. No owner-only task, history or original access."""
 
+from importlib.resources import files
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Request, Response
@@ -47,6 +48,18 @@ async def remove(db: Database, scope: Writer, grant_id: Id) -> Json:
 @router.post(base + "/checkout")
 async def checkout(db: Database, scope: Writer, body: Checkout, match: Match = None) -> Json:
     return _ok(await team.checkout(db, scope, body, match))
+
+
+@router.get(base + "/exchange/blender")
+async def blender_adapter(scope: Reader) -> Response:
+    # No executable code in the editor ZIP. Download the tool from the
+    # authenticated Studio origin, never from a collaborator's return file.
+    scope.require()
+    return Response(
+        files("api.media").joinpath("studio_blender.py").read_bytes(),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": 'attachment; filename="cairvo.py"', "Cache-Control": "private, no-store, no-transform"},
+    )
 
 
 @router.post(base + "/exchange")

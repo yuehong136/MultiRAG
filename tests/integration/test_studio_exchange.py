@@ -4,6 +4,7 @@ import hashlib
 import json
 import shutil
 from copy import deepcopy
+from importlib.resources import files
 from io import BytesIO
 from typing import Any
 from zipfile import ZipFile
@@ -65,6 +66,10 @@ def test_exchange(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None
         "clips": [{"id": b, "start": 0, "frames": 15, "in_frame": 0}, {"id": a, "start": 15, "frames": 13, "in_frame": 0}],
     }
     path = s.team + "/exchange"
+    companion = s.request("GET", path + "/blender")
+    assert companion.content == files("api.media").joinpath("studio_blender.py").read_bytes()
+    assert companion.headers["content-type"] == "application/octet-stream"
+    s.request("GET", path + "/blender", 403, actor="normal")
     s.request("POST", path, 403, actor="normal", headers=s.headers, json=incoming)
     s.request("POST", path, 422, headers=s.headers, json={**incoming, "media": "/new/source"})
     s.request("POST", path, 422, headers=s.headers, json={**incoming, "fps": 23})

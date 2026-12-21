@@ -46,6 +46,21 @@ def _conform(camera: Camera, frames: int) -> list[CameraPoint]:
     return result
 
 
+def _projection(camera: Camera, frames: int, aspect: float) -> Iterator[tuple[float, float, float]]:
+    keys = _conform(camera, frames)
+    for i in range(frames):
+        x, y, zoom = _aim(keys, float(i))
+        height = 100 / zoom
+        dx = aspect * (x / 1000 - 0.5) * (1 - height)
+        dy = (0.5 - y / 1000) * (1 - height)
+        yield dx, dy, height
+
+
+def samples(camera: Camera, frames: int, aspect: float) -> list[tuple[int, int, int]]:
+    """Quantize to millionths of a full image height for the native DCC adapter."""
+    return [(round(x * 1_000_000), round(y * 1_000_000), round(h * 1_000_000)) for x, y, h in _projection(camera, frames, aspect)]
+
+
 def _orthographic(camera: Camera, start: int, frames: int, aspect: float) -> Iterator[str]:
     # One world unit is the full image height. USD filmback units are tenths
     # of a stage unit. x/y control the pan inside the remaining crop margins.
@@ -56,13 +71,8 @@ def _orthographic(camera: Camera, start: int, frames: int, aspect: float) -> Ite
     yield '            custom token cairvo:purpose = "framingReference"'
     yield '            uniform token[] xformOpOrder = ["xformOp:translate"]'
     yield "            float2 clippingRange = (0.01, 100)"
-    keys = _conform(camera, frames)
     samples: list[tuple[str, str, str]] = []
-    for i in range(frames):
-        x, y, zoom = _aim(keys, float(i))
-        height = 100 / zoom
-        dx = aspect * (x / 1000 - 0.5) * (1 - height)
-        dy = (0.5 - y / 1000) * (1 - height)
+    for dx, dy, height in _projection(camera, frames, aspect):
         samples.append((f"({dx:.9f}, {dy:.9f}, 1)", f"{10 * height * aspect:.9f}", f"{10 * height:.9f}"))
     for idx, attr in enumerate(("double3 xformOp:translate", "float horizontalAperture", "float verticalAperture")):
         yield "            " + attr + ".timeSamples = {"

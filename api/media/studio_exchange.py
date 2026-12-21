@@ -13,7 +13,7 @@ from api.media.studio_protocol import FPS, MAX_ITEMS, SIZES, Cut, Exchange, Fram
 from api.media.studio_render import MAX_RESULT
 from api.media.studio_script import TICK, Book, Camera
 from api.media.studio_sound import sounds
-from api.media.studio_stage import fingerprint, stage
+from api.media.studio_stage import fingerprint, samples, stage
 
 Json = dict[str, Any]
 
@@ -82,7 +82,7 @@ def build(root: Path, package_id: str, revision: str, doc: Cut, options: Exchang
                 "frames": c.frames,
                 "in_frame": c.in_frame,
                 "locked": c.locked,
-                "camera": {**rig.model_dump(), "version": fingerprint(rig)} if rig else None,
+                "camera": {**rig.model_dump(), "version": fingerprint(rig), "samples": samples(rig, c.frames, width / height)} if rig else None,
                 "scene_id": c.script.scene_id if c.script else None,
                 "minimum": max(1, (last + TICK - 1) // TICK),
                 "media": known[path],
