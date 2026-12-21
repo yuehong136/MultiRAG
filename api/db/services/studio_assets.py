@@ -22,6 +22,7 @@ from api.db.services.artwork_store import Owner, digest, now
 from api.db.services.file_service import RuntimeAttachmentError
 from api.db.services.image_request import ImageGenerationError
 from api.db.services.studio_store import Actor, Json, asset_view, replay, required
+from api.media import studio_character as character
 from api.media import studio_storage as storage
 from api.media.artwork_pixels import PixelError, render
 from api.media.studio_board import paint
@@ -71,6 +72,72 @@ async def _prior(db: AsyncSession, actor: Actor, pid: str, key: str, fp: str) ->
     return asset
 
 
+async def _quota(db: AsyncSession, pid: str, extra: int, size: int) -> None:
+    count, total = (await db.execute(select(func.count(), func.sum(StudioAsset.size)).where(StudioAsset.project_id == pid))).one()
+    if count + extra > 512 or (total or 0) + size > 8 * 1024**3:
+        raise StudioError("asset_limit", 409)
+
+
+async def _kit_replay(db: AsyncSession, actor: Actor, pid: str, keys: dict[str, str], fp: str) -> Json | None:
+    rows = await db.scalars(actor.rows(StudioAsset).where(StudioAsset.project_id == pid, StudioAsset.request_id.in_(keys.values())))
+    prior = {row.request_id: row for row in rows}
+    if not prior:
+        return None
+    if len(prior) != len(keys):
+        raise StudioError("request_conflict", 409)
+    for piece, stamp in keys.items():
+        replay(prior[stamp], digest([fp, piece]))
+    return {"items": [asset_view(prior[k]) for k in keys.values()]}
+
+
+def _stage_kit(body: character.Character, space: str, pending: list[Json]) -> list[Json]:
+    items = []
+    with TemporaryDirectory(prefix="studio-puppet-") as directory:
+        for _, title, path, origin in character.sources(Path(directory), body):
+            media = prepare(path)
+            try:
+                files = _files(space, media, pending)
+            except Exception:
+                raise StudioError("storage_failed", 503) from None
+            original = files["original"]
+            items.append({"name": title, "kind": media.kind, "size": original["bytes"], "digest": original["sha256"], "properties": media.properties, "files": files, "origin": origin})
+    return items
+
+
+async def practice_character(db: AsyncSession, actor: Actor, pid: str, key: str, body: character.Character) -> Json:
+    """One receipt for all parts and poses. Never attach half a puppet to the project."""
+    await actor.project(db, pid)
+    fp = digest([character.KIT, body.model_dump()])
+    keys = {piece: digest([character.KIT, key, piece]) if i else key for i, piece in enumerate(character.NAMES)}
+    if prior := await _kit_replay(db, actor, pid, keys, fp):
+        return prior
+    await _quota(db, pid, len(keys), 0)
+    await db.commit()
+    async with _capacity:
+        pending: list[Json] = []
+        space = _space(actor)
+        try:
+            staged = await finish_owned_work(asyncio.to_thread(_stage_kit, body, space, pending))
+            actor.require()
+            project = await actor.project(db, pid, lock=True)
+            if prior := await _kit_replay(db, actor, pid, keys, fp):
+                return prior
+            await _quota(db, pid, len(staged), sum(s["size"] for s in staged))
+            records = []
+            for s in staged:
+                piece = s["origin"]["piece"]
+                records.append(StudioAsset(**actor.fields(keys[piece], digest([fp, piece])), project_id=pid, **s))
+            db.add_all(records)
+            project.updated_at = now()
+            await db.flush()
+            pending.clear()
+            await db.commit()
+            return {"items": [asset_view(r) for r in records]}
+        finally:
+            if pending:
+                await finish_owned_work(storage.discard(space, pending))
+
+
 async def _publish(
     db: AsyncSession, actor: Actor, pid: str, key: str, fp: str, source: Path, title: str, origin: Json, *, replace: str | None = None, contribution: Contribution | None = None
 ) -> Json:
@@ -98,10 +165,8 @@ async def _publish(
             prior = await _prior(db, actor, pid, key, fp)
             if prior:
                 return asset_view(prior)
-            count, total = (await db.execute(select(func.count(), func.sum(StudioAsset.size)).where(StudioAsset.project_id == pid))).one()
             original = files["original"]
-            if count >= 512 or (total or 0) + original["bytes"] > 8 * 1024**3:
-                raise StudioError("asset_limit", 409)
+            await _quota(db, pid, 1, original["bytes"])
             item = StudioAsset(
                 **actor.fields(key, fp), project_id=pid, name=title, kind=media.kind, size=original["bytes"], digest=original["sha256"], properties=media.properties, files=files, origin=origin
             )

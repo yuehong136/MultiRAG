@@ -11,6 +11,7 @@ from api.db.services import studio_assets as assets
 from api.db.services import studio_jobs as jobs
 from api.db.services import studio_planner as planner
 from api.db.services import studio_store as store
+from api.media import studio_character as character
 from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
 from api.media.studio_protocol import FPS, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Plan, Windward
@@ -35,6 +36,7 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             "collaboration": studio_team.enabled(actor),
             "shared_inbox": shared_inbox,
             "windward": await asyncio.to_thread(assets.windward_available),
+            "lan": await asyncio.to_thread(character.available),
         }
     )
 
@@ -89,6 +91,16 @@ async def locate(project_id: Id, asset_id: Id, owner: Owner, db: Database) -> di
 async def upload(project_id: Id, key: RequestKey, request: Request, owner: Owner, db: Database, replace: Id | None = None) -> dict[str, Any]:
     async with media_form(request) as file:
         return _ok(await assets.upload(db, owner, project_id, key, file, replace))
+
+
+@router.get("/samples/lan/{pose}/poster")
+async def character_poster(pose: character.Pose, owner: Owner) -> Response:
+    return Response(await asyncio.to_thread(character.poster, pose), media_type="image/webp")
+
+
+@router.post("/projects/{project_id}/samples/lan", status_code=201)
+async def character_copy(project_id: Id, key: RequestKey, body: character.Character, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await assets.practice_character(db, owner, project_id, key, body))
 
 
 @router.post("/projects/{project_id}/samples/windward", status_code=201)

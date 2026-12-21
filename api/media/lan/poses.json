@@ -1,0 +1,296 @@
+{
+  "summon": [
+    {
+      "id": "terrace",
+      "x": -2,
+      "y": -1,
+      "width": 1003,
+      "height": 1004,
+      "pivot": {
+        "x": 500,
+        "y": 499,
+        "angle": 0
+      }
+    },
+    {
+      "id": "hair",
+      "x": 28,
+      "y": 55,
+      "width": 350,
+      "height": 251,
+      "pivot": {
+        "x": 932,
+        "y": 363,
+        "angle": -13
+      }
+    },
+    {
+      "id": "silk",
+      "x": -38,
+      "y": 404,
+      "width": 413,
+      "height": 201,
+      "pivot": {
+        "x": 938,
+        "y": 265,
+        "angle": -15
+      }
+    },
+    {
+      "id": "hand",
+      "x": 510,
+      "y": 762,
+      "width": 275,
+      "height": 171,
+      "pivot": {
+        "x": 128,
+        "y": 509,
+        "angle": 2
+      }
+    },
+    {
+      "id": "chest",
+      "x": 197,
+      "y": 378,
+      "width": 375,
+      "height": 831,
+      "pivot": {
+        "x": 471,
+        "y": 70,
+        "angle": -2
+      }
+    },
+    {
+      "id": "profile",
+      "x": 288,
+      "y": 32,
+      "width": 212,
+      "height": 452,
+      "pivot": {
+        "x": 404,
+        "y": 918,
+        "angle": 5
+      }
+    },
+    {
+      "id": "halo",
+      "x": 622,
+      "y": 446,
+      "width": 235,
+      "height": 419,
+      "pivot": {
+        "x": 500,
+        "y": 500,
+        "angle": 0
+      }
+    },
+    {
+      "id": "astrolabe",
+      "x": 694,
+      "y": 537,
+      "width": 90,
+      "height": 228,
+      "pivot": {
+        "x": 502,
+        "y": 519,
+        "angle": -12
+      }
+    }
+  ],
+  "signal": [
+    {
+      "id": "terrace",
+      "x": -2,
+      "y": -1,
+      "width": 1003,
+      "height": 1004,
+      "pivot": {
+        "x": 500,
+        "y": 499,
+        "angle": 0
+      }
+    },
+    {
+      "id": "hair",
+      "x": -15,
+      "y": 62,
+      "width": 379,
+      "height": 272,
+      "pivot": {
+        "x": 932,
+        "y": 363,
+        "angle": -6
+      }
+    },
+    {
+      "id": "silk",
+      "x": -62,
+      "y": 432,
+      "width": 447,
+      "height": 218,
+      "pivot": {
+        "x": 938,
+        "y": 265,
+        "angle": -26
+      }
+    },
+    {
+      "id": "hand",
+      "x": 531,
+      "y": 819,
+      "width": 298,
+      "height": 185,
+      "pivot": {
+        "x": 128,
+        "y": 509,
+        "angle": -35
+      }
+    },
+    {
+      "id": "chest",
+      "x": 192,
+      "y": 403,
+      "width": 406,
+      "height": 899,
+      "pivot": {
+        "x": 471,
+        "y": 70,
+        "angle": -2
+      }
+    },
+    {
+      "id": "profile",
+      "x": 291,
+      "y": 29,
+      "width": 229,
+      "height": 489,
+      "pivot": {
+        "x": 404,
+        "y": 918,
+        "angle": -3
+      }
+    },
+    {
+      "id": "halo",
+      "x": 603,
+      "y": 234,
+      "width": 255,
+      "height": 453,
+      "pivot": {
+        "x": 500,
+        "y": 500,
+        "angle": 0
+      }
+    },
+    {
+      "id": "astrolabe",
+      "x": 682,
+      "y": 332,
+      "width": 98,
+      "height": 247,
+      "pivot": {
+        "x": 502,
+        "y": 519,
+        "angle": 6
+      }
+    }
+  ],
+  "return": [
+    {
+      "id": "terrace",
+      "x": -2,
+      "y": -1,
+      "width": 1003,
+      "height": 1004,
+      "pivot": {
+        "x": 500,
+        "y": 499,
+        "angle": 0
+      }
+    },
+    {
+      "id": "hair",
+      "x": -93,
+      "y": 74,
+      "width": 474,
+      "height": 340,
+      "pivot": {
+        "x": 932,
+        "y": 363,
+        "angle": -18
+      }
+    },
+    {
+      "id": "silk",
+      "x": -136,
+      "y": 523,
+      "width": 558,
+      "height": 272,
+      "pivot": {
+        "x": 938,
+        "y": 265,
+        "angle": -25
+      }
+    },
+    {
+      "id": "hand",
+      "x": 620,
+      "y": 981,
+      "width": 372,
+      "height": 231,
+      "pivot": {
+        "x": 128,
+        "y": 509,
+        "angle": -47
+      }
+    },
+    {
+      "id": "chest",
+      "x": 181,
+      "y": 484,
+      "width": 508,
+      "height": 1123,
+      "pivot": {
+        "x": 471,
+        "y": 70,
+        "angle": -5
+      }
+    },
+    {
+      "id": "gaze",
+      "x": 284,
+      "y": 29,
+      "width": 282,
+      "height": 627,
+      "pivot": {
+        "x": 481,
+        "y": 852,
+        "angle": -4
+      }
+    },
+    {
+      "id": "halo",
+      "x": 687,
+      "y": 190,
+      "width": 318,
+      "height": 566,
+      "pivot": {
+        "x": 500,
+        "y": 500,
+        "angle": 0
+      }
+    },
+    {
+      "id": "astrolabe",
+      "x": 785,
+      "y": 312,
+      "width": 122,
+      "height": 309,
+      "pivot": {
+        "x": 502,
+        "y": 519,
+        "angle": 17
+      }
+    }
+  ]
+}
