@@ -2,7 +2,7 @@
 
 import hmac
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -170,7 +170,7 @@ async def overview(db: AsyncSession, a: Access) -> Json:
         "branch": a.branch.title,
         "project": (await a.owner.project(db, a.pid)).title,
         "members": members,
-        "checkout": None if not row else {"id": row.id, "name": await nickname(db, row.holder_id), "mine": row.holder_id == a.uid, "expires_at": row.expires_at},
+        "checkout": None if not row else {"id": row.id, "name": await nickname(db, row.holder_id), "mine": row.holder_id == a.uid, "expires_at": row.expires_at.astimezone(UTC)},
         "server_time": now(),
     }
 

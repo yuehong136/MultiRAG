@@ -67,6 +67,7 @@ class Note(Strict):
     marks: list[Mark] = Field(default_factory=list, max_length=12)
     blocking: bool = False
     thread_id: Id | None = None
+    to_guest: bool = False
 
     @model_validator(mode="after")
     def bounds(self) -> Self:
