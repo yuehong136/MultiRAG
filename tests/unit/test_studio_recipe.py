@@ -90,3 +90,18 @@ def test_ai_output_is_an_editable_move_not_a_tool_call() -> None:
             movement(json.dumps({**result, **extra}), 72)
     with pytest.raises(StudioError, match="invalid_proposal"):
         movement(json.dumps(result), 2)
+
+
+def test_assistant_respects_its_narrower_limits_and_can_hold_for_twelve_frames() -> None:
+    hold = path((0, 700, 600, 112), (8842, 700, 600, 136), (10000, 700, 600, 136))
+    valid = {"label": "红帆", "points": hold.model_dump()["points"]}
+    proposed = movement(json.dumps(valid), 96)
+    shot = project(Camera.model_validate(proposed["recipe"]), Controls(), 0, 96)
+    assert [p.at for p in shot] == [0, 84, 95]
+    # All three examples remain acceptable as personal, manually authored skills.
+    long_move = path(*[(n * 2000, 500, 500, 110 + n) for n in range(6)])
+    strong_move = path((0, 400, 500, 100), (10000, 800, 500, 201))
+    for title, camera in (("红帆", long_move), ("视角", strong_move), ("字" * 36, hold)):
+        Package.model_validate({"schema_version": "cairvo-skill/1", "title": title, "recipe": camera})
+        with pytest.raises(StudioError, match="invalid_proposal"):
+            movement(json.dumps({"label": title, "points": camera.model_dump()["points"]}), 96)
