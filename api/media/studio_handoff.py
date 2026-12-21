@@ -7,10 +7,11 @@ from pathlib import Path
 from typing import Any
 from zipfile import ZIP_STORED, ZipFile
 
+from api.media import studio_exchange
 from api.media import studio_storage as storage
 from api.media.studio_board import paint
 from api.media.studio_codec import sha
-from api.media.studio_protocol import FPS, Cut, StudioError
+from api.media.studio_protocol import FPS, Cut, Exchange, StudioError
 from api.media.studio_render import MAX_RESULT, render, slates
 from api.media.studio_script import TICK
 from api.media.studio_sequence import ranges
@@ -111,10 +112,10 @@ _MIME = {
 }
 
 
-def deliver(directory: Path, space: str, kind: str, revision: str, title: str, doc: Cut, assets: dict[str, Media], check: Callable[[], None]) -> Path:
-    requested = doc.media() if kind == "package" else selected(doc)
+def deliver(directory: Path, space: str, kind: str, revision: str, title: str, doc: Cut, assets: dict[str, Media], check: Callable[[], None], *, exchange: tuple[str, Exchange] | None = None) -> Path:
+    requested = doc.media() if kind == "package" and not exchange else selected(doc)
     media = {k: assets[k] for k in sorted(requested)}
-    budget(doc, kind, media)
+    budget(doc, "review" if exchange else kind, media)
     files = {}
     paths = {}
     archive = {}
@@ -127,7 +128,10 @@ def deliver(directory: Path, space: str, kind: str, revision: str, title: str, d
         paths[k] = "media/" + filename
         archive[paths[k]] = files[k]
     cards = slates(doc, directory)
-    review = render(doc, directory, files, cards, check)
+    parts: list[Path] = []
+    review = render(doc, directory, files, cards, check, parts=parts if exchange else None)
+    if exchange:
+        return studio_exchange.build(directory, exchange[0], revision, doc, exchange[1], review, parts, {k for k, a in media.items() if a.info["kind"] == "video"}, check)
     if kind == "review":
         return review
 

@@ -69,7 +69,7 @@ def _video(file: Path, out: Path, size: tuple[int, int], start: int, frames: int
         raise StudioError("frame_mismatch", 409)
 
 
-def _visuals(doc: Cut, root: Path, files: dict[str, Path], cards: dict[str, Path], check: _CHECK) -> Path:
+def _visuals(doc: Cut, root: Path, files: dict[str, Path], cards: dict[str, Path], check: _CHECK, *, parts: list[Path] | None = None) -> Path:
     take = doc.selected()
     sources = [(files[take[c.take_id]] if c.take_id else cards[c.shot_id], c.in_frame, c.frames, c.fit) for c in doc.clips]
     tail = doc.duration() - sum(c.frames for c in doc.clips)
@@ -91,6 +91,8 @@ def _visuals(doc: Cut, root: Path, files: dict[str, Path], cards: dict[str, Path
             _video(source, dest, SIZES[doc.format], start, count, fit)
             cache[key] = dest
         path = cache[key]
+        if parts is not None and len(parts) < len(doc.clips):
+            parts.append(path)
         total += path.stat().st_size
         if total > MAX_RESULT:
             raise StudioError("delivery_limit", 413)
@@ -117,9 +119,9 @@ def _audio(args: list[str], filters: list[str], items: list[Sound], files: dict[
     filters.append(refs + f"amix=inputs={len(items)}:duration=longest:normalize=0,apad=whole_len={samples},atrim=end_sample={samples}[out]")
 
 
-def render(doc: Cut, root: Path, files: dict[str, Path], cards: dict[str, Path], check: _CHECK) -> Path:
+def render(doc: Cut, root: Path, files: dict[str, Path], cards: dict[str, Path], check: _CHECK, *, parts: list[Path] | None = None) -> Path:
     """No implicit audio on a video. An extracted original is an independent placement."""
-    video = _visuals(doc, root, files, cards, check)
+    video = _visuals(doc, root, files, cards, check, parts=parts)
     check()
     path = root / "review.mp4"
     args = local_input(video, "mov")

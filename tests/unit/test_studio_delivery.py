@@ -14,7 +14,8 @@ from PIL import Image
 from api.media import studio_storage
 from api.media.studio_codec import ffmpeg, prepare, probe, sha
 from api.media.studio_handoff import Media, deliver
-from api.media.studio_protocol import Audio, Board, Clip, Cut, Layer, Shot, Take
+from api.media.studio_protocol import Audio, Board, Clip, Cut, Exchange, Layer, Shot, Take
+from api.media.studio_script import Camera, CameraPoint
 
 pytestmark = pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="media capability disabled")
 
@@ -95,6 +96,26 @@ def test_handoff_media(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     streams = probe(work / "review.mp4", "mov")["streams"]
     assert int(streams[0]["nb_frames"]) == 43 and streams[1]["sample_rate"] == "48000"
     assert abs(float(streams[1]["duration"]) - 43 / 24) < 0.002
+
+    from api.media.studio_script import Book
+
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    cam = Camera(id=_key(), title='a"/bad', keys=[CameraPoint(at=0, zoom=100, x=500, y=500), CameraPoint(at=10000, zoom=150, x=750, y=400)])
+    doc.book = Book(cameras=[cam])
+    edit = deliver(kit, "private", "package", _key(), "Edit", doc, assets, lambda: None, exchange=(_key(), Exchange(cameras={doc.clips[0].id: cam.id})))
+    with ZipFile(edit) as z:
+        manifest = json.loads(z.read("exchange.json"))
+        assert manifest["mix"] and manifest["frames"] == 43
+        assert manifest["clips"][0]["in_frame"] == 8 and manifest["clips"][0]["media"] == "media/0.mp4"
+        assert not any(x in str(manifest) for x in (v, a, p, "unsafe"))
+        assert z.read("media/1.png").startswith(b"\x89PNG")
+        part = kit / "selected.mp4"
+        part.write_bytes(z.read("media/0.mp4"))
+        streams = probe(part, "mov")["streams"]
+        assert len(streams) == 1 and streams[0]["codec_type"] == "video" and int(streams[0]["nb_frames"]) == 22
+        stage = z.read("shots.usda").decode()
+        assert 'a"/bad' not in stage and "cairvo:endExclusive = 22" in stage
 
 
 @pytest.mark.parametrize("voice", [True, False])

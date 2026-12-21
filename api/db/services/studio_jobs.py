@@ -16,13 +16,16 @@ from starlette.responses import Response
 
 from api.db.db_models import StudioJob, StudioRevision, async_db_connection
 from api.db.services import studio_planner as planner
+from api.db.services import studio_team as team
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view, replay, required
 from api.media import studio_storage as storage
 from api.media.model_use import hold_registration
 from api.media.studio_brief import Dispatch
+from api.media.studio_codec import sha
+from api.media.studio_exchange import check_map
 from api.media.studio_handoff import Media, budget, deliver, selected
-from api.media.studio_protocol import Cut, Export, Plan, StudioError
+from api.media.studio_protocol import Cut, Exchange, Export, Plan, StudioError
 from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
 
 _log = logging.getLogger(__name__)
@@ -43,6 +46,7 @@ def view(job: StudioJob) -> Json:
         "id": job.id,
         "revision_id": job.revision_id,
         "kind": job.kind,
+        "exchange": "exchange" in job.payload,
         "state": state(job),
         "created_at": job.created_at.astimezone(UTC),
         "model": job.payload.get("model"),
@@ -93,6 +97,9 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
     kind = "plan" if isinstance(body, Plan) else body.kind
     owner.require(kind == "plan")
     await owner.project(db, pid, lock=True)
+    is_kit = isinstance(body, Export) and body.exchange is not None
+    if is_kit:
+        await team.check_owner(db, owner)
     fp = digest([kind, body.model_dump()])
     existing = await db.scalar(owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.request_id == key))
     if existing:
@@ -113,7 +120,10 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
     else:
         if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
             raise StudioError("media_unavailable", 503)
-        await _inputs(db, owner, pid, kind, doc)
+        if body.exchange is not None:
+            check_map(doc, body.exchange)
+            payload = {"exchange": body.exchange.model_dump()}
+        await _inputs(db, owner, pid, "review" if is_kit else kind, doc)
         # Also bound retained derivatives, separately from the original media quota.
         delivered = owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.kind != "plan", StudioJob.state == "complete")
         used = await db.scalar(delivered.with_only_columns(func.sum(StudioJob.result["file"]["bytes"].as_integer())))
@@ -141,6 +151,8 @@ async def resume(db: AsyncSession, owner: Actor, pid: str, jid: str) -> tuple[Js
     job = await find(db, owner, pid, jid, lock=True)
     if job.kind == "plan":
         raise StudioError("paid_retry_forbidden", 409)
+    if "exchange" in job.payload:
+        await team.check_owner(db, owner)
     if state(job) != "interrupted":
         return view(job), False
     await ensure_available(db, owner, pid, job.kind)
@@ -154,10 +166,14 @@ async def resume(db: AsyncSession, owner: Actor, pid: str, jid: str) -> tuple[Js
 
 async def content(db: AsyncSession, owner: Actor, pid: str, jid: str, header: str | None, head: bool) -> Response:
     job = await find(db, owner, pid, jid)
+    if "exchange" in job.payload:
+        await team.check_owner(db, owner)
     if job.state != "complete" or "file" not in job.result:
         raise StudioError("delivery_missing", 404)
     await db.commit()
-    return await storage.content(storage.bucket(owner.tenant_id, owner.owner_id), job.result["file"], header, head, "handoff.zip" if job.kind == "package" else "review.mp4")
+    return await storage.content(
+        storage.bucket(owner.tenant_id, owner.owner_id), job.result["file"], header, head, "edit.zip" if "exchange" in job.payload else "handoff.zip" if job.kind == "package" else "review.mp4"
+    )
 
 
 async def _claim(owner: Actor, pid: str, jid: str, lease: str) -> StudioJob | None:
@@ -211,7 +227,11 @@ async def _export(owner: Actor, job: StudioJob, space: str, pending: list[Json],
     async with async_db_connection() as db:
         revision = await owner.revision(db, job.project_id, job.revision_id)
         doc = Cut.model_validate(revision.document)
-        inputs = await _inputs(db, owner, job.project_id, job.kind, doc)
+        exchange = None
+        if "exchange" in job.payload:
+            await team.check_owner(db, owner)
+            exchange = (job.id, Exchange.model_validate(job.payload["exchange"]))
+        inputs = await _inputs(db, owner, job.project_id, "review" if exchange else job.kind, doc)
         await db.commit()
 
     def check() -> None:
@@ -220,9 +240,12 @@ async def _export(owner: Actor, job: StudioJob, space: str, pending: list[Json],
 
     def work() -> Json:
         with TemporaryDirectory(prefix="studio-cut-") as folder:
-            file = deliver(Path(folder), space, job.kind, revision.id, revision.label, doc, inputs, check)
+            file = deliver(Path(folder), space, job.kind, revision.id, revision.label, doc, inputs, check, exchange=exchange)
             check()
-            return {"file": storage.put(space, file, "application/zip" if job.kind == "package" else "video/mp4", pending)}
+            result: Json = {"file": storage.put(space, file, "application/zip" if job.kind == "package" else "video/mp4", pending)}
+            if exchange:
+                result["exchange_sha256"] = sha(Path(folder) / "exchange.json")
+            return result
 
     return await finish_owned_work(asyncio.to_thread(work))
 
@@ -232,7 +255,7 @@ async def _publish(owner: Actor, pid: str, jid: str, lease: str, result: Json, p
         job = await find(db, owner, pid, jid, lock=True)
         if job.lease != lease or state(job) != "running":
             return
-        if not owner.allowed(job.kind == "plan"):
+        if not owner.allowed(job.kind == "plan") or ("exchange" in job.payload and not team.enabled(owner)):
             result = {"error": "studio_disabled"}
         error = result.get("error")
         job.state = "interrupted" if error in ("dispatch_unknown", "job_interrupted") else "failed" if error else "complete"

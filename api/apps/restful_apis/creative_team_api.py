@@ -6,11 +6,13 @@ from fastapi import APIRouter, Body, Request, Response
 
 from api.apps.creative_dependencies import CheckoutProof, Database, Interactive, Match, Reader, RequestKey, StudioRoute, Writer, _ok, editor_options, media_form
 from api.db.services import studio_assets as assets
+from api.db.services import studio_exchange
 from api.db.services import studio_store as store
 from api.db.services import studio_team as team
 from api.db.services.artwork_store import digest
 from api.db.services.studio_store import Json
 from api.media.studio_collaboration import Admit, Checkout
+from api.media.studio_exchange import ReturnCut
 from api.media.studio_protocol import Commit, Edit, Id, StudioError
 
 router = APIRouter(prefix="/creative/team", route_class=StudioRoute)
@@ -45,6 +47,11 @@ async def remove(db: Database, scope: Writer, grant_id: Id) -> Json:
 @router.post(base + "/checkout")
 async def checkout(db: Database, scope: Writer, body: Checkout, match: Match = None) -> Json:
     return _ok(await team.checkout(db, scope, body, match))
+
+
+@router.post(base + "/exchange")
+async def conform_cut(db: Database, scope: Reader, body: ReturnCut, match: Match = None) -> Json:
+    return _ok(await studio_exchange.preview(db, scope, body, match))
 
 
 @router.get(base + "/cut")

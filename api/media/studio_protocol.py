@@ -186,9 +186,20 @@ class ImportSource(Strict):
     name: Name
 
 
+class Exchange(Strict):
+    cameras: dict[Id, Id] = Field(default_factory=dict, max_length=MAX_ITEMS)
+
+
 class Export(Strict):
     revision_id: Id
     kind: Literal["review", "package"]
+    exchange: Exchange | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def package_only(self) -> Self:
+        if self.exchange is not None and self.kind != "package":
+            raise ValueError("not a package")
+        return self
 
 
 class Plan(Strict):
