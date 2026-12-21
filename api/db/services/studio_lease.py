@@ -113,6 +113,10 @@ class Lease:
             if copy != bool(job.receipt.get("read_only")):
                 raise StudioError("job_interrupted", 409)
             if not copy:
+                if job.receipt.get("reservation"):
+                    from api.db.services import studio_missions
+
+                    studio_missions.require(self.actor)
                 if job.receipt.get("stop"):
                     raise StudioError("stopped", 409)
                 if now() >= job.expires_at:

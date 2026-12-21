@@ -5,8 +5,8 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks
 
 from api.apps.creative_dependencies import Database, Match, Owner, RequestKey, StudioRoute, _ok
-from api.db.services import studio_director, studio_missions
-from api.media.studio_mission import Brief, PlanRequest
+from api.db.services import studio_assembly, studio_director, studio_mission_worker, studio_missions, studio_schedule
+from api.media.studio_mission import Assembly, BatchRequest, Brief, Control, Draft, PlanRequest
 from api.media.studio_protocol import Id
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
@@ -39,3 +39,29 @@ async def history(project_id: Id, branch_id: Id, owner: Owner, db: Database, bef
 @router.get(MISSIONS + "/{mission_id}")
 async def detail(project_id: Id, mission_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
     return _ok(await studio_missions.detail(db, owner, project_id, mission_id))
+
+
+@router.post(MISSIONS + "/{mission_id}/preflight", status_code=201)
+async def preflight(project_id: Id, mission_id: Id, body: Draft, owner: Owner, db: Database, key: RequestKey, match: Match = None) -> dict[str, Any]:
+    return _ok(await studio_schedule.preflight(db, owner, project_id, mission_id, match or "", key, body))
+
+
+@router.post(MISSIONS + "/{mission_id}/batches", status_code=202)
+async def batch(project_id: Id, mission_id: Id, body: BatchRequest, owner: Owner, db: Database, key: RequestKey, tasks: BackgroundTasks, match: Match = None) -> dict[str, Any]:
+    value, start = await studio_schedule.reserve(db, owner, project_id, mission_id, match or "", key, body)
+    if start:
+        tasks.add_task(studio_mission_worker.run, owner, project_id, value["id"], value["epoch"])
+    return _ok(value)
+
+
+@router.post(MISSIONS + "/{mission_id}/control")
+async def control(project_id: Id, mission_id: Id, body: Control, owner: Owner, db: Database, key: RequestKey, tasks: BackgroundTasks, match: Match = None) -> dict[str, Any]:
+    value, start = await studio_mission_worker.control(db, owner, project_id, mission_id, match or "", key, body)
+    if start:
+        tasks.add_task(studio_mission_worker.run, owner, project_id, mission_id, value["epoch"])
+    return _ok(value)
+
+
+@router.post(MISSIONS + "/{mission_id}/assembly")
+async def assembly(project_id: Id, mission_id: Id, body: Assembly, owner: Owner, db: Database, match: Match = None) -> dict[str, Any]:
+    return _ok(await studio_assembly.preview(db, owner, project_id, mission_id, match or "", body))

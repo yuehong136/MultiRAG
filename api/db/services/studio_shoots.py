@@ -171,9 +171,11 @@ async def capacity(db: AsyncSession, actor: Actor, pid: str) -> None:
         raise StudioError("job_busy", 409)
 
 
-async def approve(db: AsyncSession, actor: Actor, pid: str, sid: str, match: str, key: str, body: Approval) -> tuple[Json, bool]:
+async def approve(db: AsyncSession, actor: Actor, pid: str, sid: str, match: str, key: str, body: Approval, *, reservation: str | None = None) -> tuple[Json, bool]:
     await actor.project(db, pid, lock=True)
     job = await find(db, actor, pid, sid, lock=True)
+    if job.receipt.get("reservation") != reservation:
+        raise StudioError("already_approved", 409)
     replay(job, fingerprint(body.direction, match))
     if body.proof != view(job)["proof"]:
         raise StudioError("plan_changed", 409)

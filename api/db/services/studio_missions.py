@@ -105,6 +105,15 @@ def write(row: StudioMission, status: str, **items: Any) -> None:
         row.receipt = {**row.receipt, **items}
 
 
+def remainder(row: StudioMission) -> Json | None:
+    pending = [s for s in row.receipt.get("steps", []) if s["state"] == "pending"]
+    if not pending:
+        return None
+    amount = budget([s["cost"] for s in pending], any(s["previous"] for s in pending))
+    proof = digest([row.scope["proof"], row.epoch, [s["shoot_id"] for s in pending], amount])
+    return {"budget": amount, "proof": proof, "expires": row.scope["expires"]}
+
+
 def view(row: StudioMission) -> Json:
     receipt = row.receipt
     return {
@@ -120,6 +129,9 @@ def view(row: StudioMission) -> Json:
         "budget": row.scope["budget"],
         "error": "job_interrupted" if waiting(row) else receipt.get("error"),
         "sent": receipt.get("sent", False),
+        "draft": row.scope.get("draft"),
+        "title": row.scope.get("title", ""),
+        "remaining": remainder(row) if state(row) == "paused" else None,
         "usage": receipt.get("usage"),
         "proposal": receipt.get("proposal"),
         "steps": receipt.get("steps", []),
@@ -176,6 +188,8 @@ async def detail(db: AsyncSession, actor: Actor, pid: str, mid: str) -> Json:
     # Quoted (unapproved) shoots are private to the batch. Read recovery through their actual receipts.
     take_ids = [s["shoot_id"] for s in data["steps"] if s["state"] not in ("pending", "skipped")]
     results = [studio_shoots.view(s) for s in await shoots(db, actor, pid, take_ids) if s.approval_id]
+    actual = {item["id"]: item["state"] for item in results}
+    data["steps"] = [{**step, "state": actual.get(step["shoot_id"], step["state"])} for step in data["steps"]]
     ids = {i["asset_id"] for result in results for i in result["items"] if i.get("asset_id")}
     assets = await actor.assets(db, pid, ids)
     return {"mission": data, "shoots": results, "assets": [asset_view(a) for a in assets.values()]}

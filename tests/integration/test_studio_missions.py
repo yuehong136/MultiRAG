@@ -1,7 +1,9 @@
 """HTTP, real media and isolated planner boundary tests for project-wide proposals and decisions."""
 
+import asyncio
 import base64
 import json
+import threading
 import time
 from io import BytesIO
 from typing import Any
@@ -10,8 +12,9 @@ import pytest
 from PIL import Image
 from sqlalchemy.orm import Session
 
-from api.db.db_models import StudioMission
-from api.db.services import studio_planner
+from api.db.db_models import StudioMission, TenantModel
+from api.db.model_contract import MODEL_TYPE_BITS
+from api.db.services import studio_adapters, studio_planner, studio_runner
 from api.media.studio_protocol import StudioError
 from common.app_config import get_app_config
 from tests.integration.test_studio_skills import Lab
@@ -84,6 +87,15 @@ class Stage(Lab):
     def prepare(self, brief: Json) -> Json:
         offer = self.send("/quote", brief)
         return {"brief": brief, "expires": offer["expires"], "consent": consent(offer)}
+
+    def schedule(self, plan: Json, **edits: Json) -> tuple[str, Json, Json]:
+        path = "/" + plan["id"]
+        draft = {
+            "steps": [{**{field: beat[field] for field in ("target_id", "source", "value", "controls")}, **edits.get(beat["target_id"], {})} for beat in plan["proposal"]["beats"] if beat["source"]]
+        }
+        quote = self.send(path + "/preflight", draft, 201)
+        body = {"draft": draft, "shoots": [item["offer"]["id"] for item in quote["entries"]], "consent": consent(quote)}
+        return path + "/batches", body, quote
 
     def propose(self, **opts: Any) -> Json:
         mission = self.send("", self.prepare(self.brief(**opts)), 202)
@@ -176,3 +188,154 @@ def test_unknown_planner_dispatch_needs_new_decision(image_http_api: Json, monke
     assert len(b.calls) == 1
     assert b.done(b.send("", {**repeat, "consent": consent(quote)}, 202)["id"])["state"] == "uncertain"
     assert len(b.calls) == 2
+
+
+def test_audition_is_reversible_scoped_and_editable(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    fonts = b.data("GET", "/creative/capabilities")["fonts"]
+    title = key()
+    b.rev["document"]["board"]["layers"].append({"kind": "text", "text": "开场", "id": title, "font": fonts[0]["key"], "size": 60})
+    b.sync()
+    plan = b.propose(targets=[title, b.clip, b.second], references=[b.hidden])
+    edits: dict[str, Json] = {title: {"value": "路过海岸"}, b.second: {"source": "reveal", "controls": {"strength": 78, "reverse": True}}}
+    route, body, quote = b.schedule(plan, **edits)
+    assert not b.calls and quote["budget"]["calls"] == 0 and not b.recent()["items"]
+    assert [i["direction"]["target_id"] for i in quote["entries"]] == [b.clip, b.second, title]
+    assert b.send("/" + plan["id"] + "/preflight", {"steps": [{"target_id": b.hidden, "source": "push"}]}, 409)["detail"] == "mission_scope"
+    assert b.send(route, {**body, "shoots": list(reversed(body["shoots"]))}, 409)["detail"] == "plan_changed"
+    assert b.send(route, {**body, "consent": consent(quote, usd_micros=1000)}, 409)["detail"] == "budget_changed"
+    request = key()
+    batch = b.send(route, body, 202, request)
+    assert b.send(route, body, 202, request)["id"] == batch["id"]
+    done = b.done(batch["id"])
+    assert done["state"] == "complete", done
+    assert not b.calls and len(b.full(done["id"])["assets"]) == 5
+    assert b.send(route, body, 409)["detail"] == "already_approved"
+    url = "/" + batch["id"] + "/assembly"
+    payload = {"picks": [{"shoot_id": body["shoots"][2], "variant": 1}, {"shoot_id": body["shoots"][0], "variant": 0}]}
+    result = b.send(url, payload)
+    assert result == b.send(url, payload)
+    assert result["dispatches"] == 0 and result["base"] == b.rev["id"]
+    assert {u["id"] for u in result["impact"]["placements"]} == {b.clip, title}
+    doc = result["document"]
+    old = b.rev["document"]
+    assert doc["board"]["layers"][-1]["text"] == "「路过海岸」" and doc["board"]["layers"][-1]["kind"] == "text"
+    assert doc["clips"][1:] == old["clips"][1:] and doc["clips"][0]["take_id"] != old["clips"][0]["take_id"]
+    assert doc["shots"][0]["takes"][:-1] == old["shots"][0]["takes"]
+    assert b.data("GET", b.path)["revision"] == b.rev
+    b.send(url, {"picks": [{"shoot_id": key(), "variant": 0}]}, 409)
+    b.send(url, {"picks": [{"shoot_id": body["shoots"][0], "variant": 1}]}, 409)
+    rev = b.save(b.path, {**b.rev, "document": doc}, "Approved")
+    assert rev["document"] == doc
+    b.send(url, payload, 412)
+    assert b.full(batch["id"])["mission"]["state"] == "complete"
+
+
+def gate(b: Stage, monkeypatch: pytest.MonkeyPatch) -> tuple[Json, threading.Event]:
+    start = threading.Event()
+    release = threading.Event()
+    run = studio_runner.run
+
+    async def gated(*args: Any) -> None:
+        start.set()
+        assert await asyncio.to_thread(release.wait, 10)
+        await run(*args)
+
+    monkeypatch.setattr(studio_runner, "run", gated)
+    route, body, _ = b.schedule(b.propose())
+    result = b.send(route, body, 202)
+    assert start.wait(5)
+    return result, release
+
+
+def test_pause_resume_rechecks_remainder_and_fences_other_tabs(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    batch, release = gate(b, monkeypatch)
+    path = "/" + batch["id"] + "/control"
+    try:
+        payload = {"action": "pause", "epoch": 0}
+        request = key()
+        assert b.send(path, payload, request=request)["state"] == "pausing"
+        assert b.send(path, payload, request=request)["epoch"] == 1
+        assert b.send(path, payload, 409)["detail"] == "run_changed"
+        assert b.send(path, {**payload, "action": "stop"}, 409, request)["detail"] == "request_conflict"
+        assert b.send("", b.prepare(b.brief()), 409)["detail"] == "job_busy"
+    finally:
+        release.set()
+    stopped = b.done(batch["id"])
+    assert stopped["state"] == "paused"
+    assert [s["state"] for s in stopped["steps"]] == ["complete", "pending"]
+    resume = {"action": "resume", "epoch": 1, "consent": consent(stopped["remaining"])}
+    b.send(path, {**resume, "consent": consent(stopped["remaining"], calls=1)}, 409)
+    request = key()
+    result = b.send(path, resume, request=request)
+    assert result["epoch"] == 2
+    assert b.send(path, resume, request=request)["id"] == batch["id"]
+    assert b.done(batch["id"])["state"] == "complete"
+    assert len(b.recent()["items"]) == 2
+
+
+def test_disable_allows_stop_but_no_new_calls(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    batch, release = gate(b, monkeypatch)
+    try:
+        b.flags.director = frozenset()
+        assert b.send("/" + batch["id"] + "/control", {"action": "stop", "epoch": 0})["state"] == "stopping"
+    finally:
+        release.set()
+    done = b.done(batch["id"])
+    assert done["state"] == "stopped"
+    assert done["steps"][1]["state"] == "skipped" and not b.calls
+    assert len(b.recent()["items"]) == 1
+
+
+def test_old_revision_between_approved_steps_stops_new_work(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    batch, release = gate(b, monkeypatch)
+    try:
+        b.sync()
+    finally:
+        release.set()
+    done = b.done(batch["id"])
+    assert done["state"] == "failed", done
+    assert done["steps"][1]["state"] == "skipped" and len(b.recent()["items"]) == 1
+
+
+def test_paid_route_is_explicit_and_unknown_submission_halts_next_step(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    model = b.chat()
+    image = key()
+    with Session(b.env["engine"]) as db:
+        registration = db.get(TenantModel, model)
+        assert registration
+        db.add(TenantModel(id=image, provider_id=registration.provider_id, instance_id=registration.instance_id, model_name="gpt-image-2.5-flare", model_type=MODEL_TYPE_BITS["image_generation"]))
+        db.commit()
+    b.flags.trial_models[image] = frozenset(["whole"])
+    calls = []
+
+    async def paint(*args: Any, **opts: Any) -> tuple[str, Json]:
+        beats = [{"slot": i, "option": 5, "reason": "Match time", "strength": 100, "mirror": False, "reverse": False, "value": "soft spring sun"} for i in [1, 2]]
+        return json.dumps({"title": "Light", "overview": "Unify", "attention": [], "beats": beats}), {"tokens": 4}
+
+    async def lose(*args: Any) -> None:
+        calls.append(1)
+        raise TimeoutError("private data")
+
+    monkeypatch.setattr(studio_planner, "structured", paint)
+    monkeypatch.setattr(studio_adapters, "edit", lose)
+    invalid = b.propose(model=model)
+    assert invalid["state"] == "failed" and invalid["error"] == "invalid_proposal" and invalid["usage"]["tokens"] == 4
+    plan = b.propose(model=model, image_id=image)
+    assert plan["state"] == "ready"
+    route, body, quote = b.schedule(plan)
+    assert quote["budget"]["calls"] == 2 and not calls
+    b.send("/" + plan["id"] + "/preflight", {"steps": [{"target_id": b.clip, "source": "relight", "value": "changed"}]}, 409)
+    assert b.send(route, {**body, "consent": consent(quote, calls=1)}, 409)["detail"] == "budget_changed"
+    assert not calls
+    batch = b.send(route, body, 202)
+    done = b.done(batch["id"])
+    assert done["state"] == "uncertain", done
+    assert [s["state"] for s in done["steps"]] == ["uncertain", "skipped"]
+    assert len(calls) == 1 and "private data" not in str(b.full(done["id"]))
+    _, _, retry = b.schedule(plan)
+    assert retry["budget"]["previous"] and len(calls) == 1
