@@ -57,7 +57,7 @@ class Stage(Lab):
 
         async def simulate(_cfg: Json, content: Json, _rules: str, _schema: type[Any], name: str, _limit: int, *, stills: tuple[bytes, ...]) -> tuple[str, Json]:
             assert name == "studio_treatment"
-            self.calls.append({"content": content, "stills": stills})
+            self.calls.append({"content": content, "stills": stills, "rules": _rules})
             beats = [{"slot": c["slot"], "option": 1, "reason": "Open", "value": "", "strength": 94, "reverse": False, "mirror": False} for c in content["slots"] if c["editable"]]
             raw = {"title": "Departure", "overview": "Slow down", "attention": ["Match shots"], "beats": beats}
             return json.dumps(raw), {"tokens": 20, "input": 10, "output": 10}

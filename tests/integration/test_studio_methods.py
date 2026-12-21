@@ -80,6 +80,7 @@ def test_guidance_is_disclosed_and_not_copied_into_receipts(skill_http: Json, mo
     ready = b.done(b.send("", payload, 202)["id"])
     assert ready["state"] == "ready" and len(b.calls) == 1
     assert b.calls[0]["content"]["methods"] == quoted["methods"]
+    assert "at/100 percent" in b.calls[0]["rules"] and "never milliseconds" in b.calls[0]["rules"]
     with Session(b.env["engine"]) as db:
         row = db.get(StudioMission, ready["id"])
         assert row and "Orange manual" not in str((row.scope, row.receipt))

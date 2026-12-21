@@ -52,11 +52,13 @@ def test_agent_reads_exact_model_context_and_never_inherits_tool_rights(skill_ht
             assert "Orange manual" not in reply.text
             model = capture["calls"][-1]
             assert "Orange manual" not in model["system"] and "untrusted" in model["system"]
+            assert "at/100 percent" in model["system"] and "never milliseconds" in model["system"]
             history = model["history"][-1]["content"]
             assert history.count("Orange manual") == 1 and "{sys.user_id}" in history and "orange nested bytes" not in history
             assert all(row["name"] in history for row in actual) and not any(x["pin"]["version_id"] in history for x in methods["uses"])
     run(methods=[])
     assert "Orange manual" not in str(capture["calls"][-1])
+    assert "at/100 percent" not in capture["calls"][-1]["system"]
     run(422, mcp_ids=["other"])
     run(422, tavily_api_key="not-a-key")
     run(422, files=["foreign"])

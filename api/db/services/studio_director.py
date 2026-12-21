@@ -21,7 +21,7 @@ from api.media.model_use import hold_registration
 from api.media.studio_mission import MAX_OUTPUT, Brief, PlanRequest, Scope, Treatment
 from api.media.studio_protocol import StudioError
 from api.model_gateway.pricing import ModelPrice
-from api.skills.usage import GUIDANCE_RULE
+from api.skills.usage import guidance_rules
 from common.app_config import get_app_config
 
 TTL = 15 * 60
@@ -161,7 +161,7 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
         payload["methods"] = disclosed
         if len(json.dumps(payload, ensure_ascii=False).encode()) > (2 if scope.arc else 1) * artist.MAX_CONTEXT_BYTES:
             raise StudioError("method_limit", 413)
-        spec = Guide(spec.rules + "\n" + GUIDANCE_RULE, spec.schema, spec.name, spec.limit)
+        spec = Guide(spec.rules + "\n" + guidance_rules(disclosed), spec.schema, spec.name, spec.limit)
     config: Json = {}
     price = None
     model = None
