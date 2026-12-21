@@ -1,21 +1,19 @@
 """Cairvo Studio. Private inputs are never echoed by validation errors."""
 
 import asyncio
-import shutil
 from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 
-from api.apps.creative_dependencies import CheckoutProof, Database, Match, Owner, RequestKey, StudioRoute, _ok, _user, media_form
+from api.apps.creative_dependencies import CheckoutProof, Database, Match, Owner, RequestKey, StudioRoute, _ok, _user, editor_options, media_form
 from api.db.services import studio_adapters, studio_dailies, studio_inputs, studio_runner, studio_runs, studio_scene_worker, studio_shoots, studio_team
 from api.db.services import studio_assets as assets
 from api.db.services import studio_jobs as jobs
 from api.db.services import studio_planner as planner
 from api.db.services import studio_store as store
-from api.media.artwork_pixels import fonts
 from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
-from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Plan, Windward
+from api.media.studio_protocol import FPS, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Plan, Windward
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
 
@@ -24,19 +22,14 @@ router = APIRouter(prefix="/creative", route_class=StudioRoute)
 async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
     if not actor.allowed():
         return _ok({"enabled": False})
-    choices = await asyncio.to_thread(fonts)
     return _ok(
         {
-            "enabled": True,
-            "fps": FPS,
-            "formats": SIZES,
+            **await editor_options(),
             "planner": actor.allowed(True),
             "shoots": True,
             "production": studio_dailies.enabled(actor),
             "collaboration": studio_team.enabled(actor),
             "windward": await asyncio.to_thread(assets.windward_available),
-            "media": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
-            "fonts": [{"key": k, "family": v.family} for k, v in choices.items()],
         }
     )
 

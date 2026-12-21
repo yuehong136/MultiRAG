@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Request, Response
 
-from api.apps.creative_dependencies import CheckoutProof, Database, Interactive, Match, Reader, RequestKey, StudioRoute, Writer, _ok, media_form
+from api.apps.creative_dependencies import CheckoutProof, Database, Interactive, Match, Reader, RequestKey, StudioRoute, Writer, _ok, editor_options, media_form
 from api.db.services import studio_assets as assets
 from api.db.services import studio_store as store
 from api.db.services import studio_team as team
@@ -49,7 +49,9 @@ async def checkout(db: Database, scope: Writer, body: Checkout, match: Match = N
 
 @router.get(base + "/cut")
 async def shared_cut(db: Database, scope: Reader) -> Json:
-    return _ok(await team.snapshot(db, scope))
+    data = await team.snapshot(db, scope)
+    data["capabilities"] = {**await editor_options(), "planner": False, "shoots": False, "production": False, "collaboration": True}
+    return _ok(data)
 
 
 @router.head(base + "/media/{asset_id}/{variant}", include_in_schema=False)

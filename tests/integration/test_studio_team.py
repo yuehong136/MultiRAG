@@ -44,18 +44,23 @@ def test_team_projection(image_http_api: dict[str, Any], monkeypatch: pytest.Mon
     s.request("GET", s.path, 403, actor="normal")
     s.request("GET", s.team.replace(s.bid, key()), 404, actor="normal")
     cut = s.data("GET", s.team + "/cut", actor="normal")
+    assert cut["capabilities"]["fps"] == 24 and cut["capabilities"]["collaboration"]
+    assert not any(cut["capabilities"][feature] for feature in ("planner", "shoots", "production"))
     assert [v["id"] for v in cut["assets"]] == [image] and cut["history"][0]["parent_id"] is None
     assert "original" not in cut["assets"][0]["variants"]
     for suffix, code in ((private + "/poster", 404), (image + "/original", 422), (image + "/proxy", 200)):
         s.request("GET", s.team + "/media/" + suffix, code, actor="normal")
     doc = cut["revision"]["document"]
+    doc["board"]["layers"][0]["locked"] = True
+    s.request("POST", s.team + "/preview", 409, actor="normal", headers=s.headers, json={"label": "member lock", "document": doc})
+    doc["board"]["layers"][0]["locked"] = False
     doc["board"]["layers"][0]["asset_id"] = private
     s.request("POST", s.team + "/preview", 404, actor="normal", headers=s.headers, json={"label": "unlisted", "document": doc})
     s.data("POST", s.team + f"/members/{grant}/revoke")
     s.request("GET", s.team + "/media/" + image + "/poster", 404, actor="normal")
     assert not s.data("GET", "/creative/team/inbox", actor="normal")["items"]
     with Session(s.env["engine"]) as db:
-        assert db.get(StudioMember, grant).revoked_at
+        assert db.get_one(StudioMember, grant).revoked_at
 
 
 def test_editor_lease(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,9 +87,9 @@ def test_editor_lease(image_http_api: dict[str, Any], monkeypatch: pytest.Monkey
     assert v["id"] == s.data("POST", s.team + "/commits", 201, actor="normal", json=body, headers=editor)["id"]
     assert s.data("GET", s.path)["revision"]["document"] == v["document"]
     with Session(s.env["engine"]) as db:
-        assert db.get(StudioBranch, s.bid).head == 2
-        assert db.get(StudioRevision, v["id"]).impact["contributor"] == s.ids["normal"]
-        assert token not in db.get(StudioCheckout, checkout).fingerprint
+        assert db.get_one(StudioBranch, s.bid).head == 2
+        assert db.get_one(StudioRevision, v["id"]).impact["contributor"] == s.ids["normal"]
+        assert token not in db.get_one(StudioCheckout, checkout).fingerprint
     s.data("POST", s.team + f"/members/{grant}/revoke")
     s.request("POST", s.team + "/commits", 404, actor="normal", json=body, headers=editor)
     assert s.data("GET", s.team)["checkout"] is None
@@ -101,13 +106,13 @@ def test_membership_expires(image_http_api: dict[str, Any], monkeypatch: pytest.
     grant = s.admit()
     secret, held = s.checkout()
     with Session(s.env["engine"]) as db:
-        db.get(StudioCheckout, held).expires_at = datetime.now(UTC)
+        db.get_one(StudioCheckout, held).expires_at = datetime.now(UTC)
         db.commit()
     s.request("POST", s.team + "/checkout", 409, actor="normal", json={"action": "renew", "proof": secret, "checkout_id": held})
     assert s.checkout("owner")[1] != held
     with Session(s.env["engine"]) as db:
-        membership = db.get(StudioMember, grant).membership_id
-        db.get(UserTenant, membership).status = "0"
+        membership = db.get_one(StudioMember, grant).membership_id
+        db.get_one(UserTenant, membership).status = "0"
         db.commit()
         try:
             s.request("GET", s.team + "/cut", 404, actor="normal")
@@ -120,5 +125,5 @@ def test_membership_expires(image_http_api: dict[str, Any], monkeypatch: pytest.
             if row:
                 db.delete(row)
                 db.flush()
-            db.get(UserTenant, membership).status = "1"
+            db.get_one(UserTenant, membership).status = "1"
             db.commit()

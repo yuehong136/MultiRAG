@@ -1,5 +1,7 @@
 """Session, transport and bounded request handling shared by Studio and team review."""
 
+import asyncio
+import shutil
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
@@ -15,10 +17,23 @@ from api.db.db_models import get_async_db
 from api.db.services import studio_store as store
 from api.db.services import studio_team as team
 from api.identity.principal import AuthenticationSource, Principal
+from api.media.artwork_pixels import fonts
 from api.media.studio_codec import MAX_UPLOAD
 from api.media.studio_collaboration import Secret
-from api.media.studio_protocol import Id, Key, StudioError
+from api.media.studio_protocol import FPS, SIZES, Id, Key, StudioError
 from api.utils.api_utils import async_current_user
+
+
+async def editor_options() -> dict[str, Any]:
+    """Canvas geometry and imports follow the installed codecs, independent of model access."""
+    choices = await asyncio.to_thread(fonts)
+    return {
+        "enabled": True,
+        "fps": FPS,
+        "formats": SIZES,
+        "media": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
+        "fonts": [{"key": k, "family": v.family} for k, v in choices.items()],
+    }
 
 
 class StudioRoute(APIRoute):
