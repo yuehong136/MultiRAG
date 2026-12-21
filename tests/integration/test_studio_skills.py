@@ -248,3 +248,32 @@ def test_uncertain_repeat_across_forks_and_manual_retries(image_http_api: Json, 
     assert b.wait(b.approve(b.quote(changed), changed))["state"] == "uncertain"
     assert b.trial("relight", value="from manual", model_id=mid)["offer"]["scope"]["previous_unknown"]
     assert len(calls) == 2
+
+
+def test_title_skill_renders_editable_variants_without_mutating_the_source(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Lab(image_http_api, monkeypatch)
+    fonts = b.data("GET", "/creative/capabilities")["fonts"]
+    layer = key()
+    b.rev["document"]["board"]["layers"].append({"id": layer, "kind": "text", "text": "迎风", "font": fonts[0]["key"], "size": 64, "width": 840, "height": 280, "x": 48, "y": 48})
+    b.rev = b.save(b.path, b.rev, "Title")
+    b.match = {"If-Match": '"' + b.rev["id"] + '"'}
+    recipe = {"tool": "title/1", "patterns": ["{text} · I", "「{text}」", "— {text} —"]}
+    title = b.put({"package": {**b.body["package"], "title": "主标题", "recipe": recipe}, "visibility": "team"})
+    target: Json = {"target_id": layer, "start": 0, "end": 1, "frame": 0}
+    trial = b.trial(title["id"], value="乘风入港", **target)
+    shot, direction = trial["offer"], trial["direction"]
+    assert shot["scope"]["track"] == "board" and shot["scope"]["cost"]["calls"] == 0
+    assert direction["text_id"] == layer and direction["target_id"] == layer
+    assert [v["caption"] for v in direction["variants"]] == ["乘风入港 · I", "「乘风入港」", "— 乘风入港 —"]
+    assert "value" not in shot["scope"]["direction"]["skill"]
+    completed = b.wait(b.approve(shot, direction))
+    assert completed["state"] == "complete"
+    assert len({item["asset_id"] for item in completed["items"]}) == 3
+    assert b.data("GET", b.path)["revision"] == b.rev
+    owner_view = b.data("GET", LIB)
+    assert owner_view["evidence"][title["id"]]["completed"] == 1
+    shared_view = b.data("GET", LIB, actor="normal")
+    assert "乘风入港" not in str(shared_view) and not shared_view["evidence"]
+    b.trial(title["id"], 422, value="X" * 280, **target)
+    b.trial(title["id"], 422, value="Wrong target")
+    assert [row["id"] for row in b.recent()["items"]] == [shot["id"]]
