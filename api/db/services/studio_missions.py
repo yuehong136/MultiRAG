@@ -296,3 +296,25 @@ async def detail(db: AsyncSession, actor: Actor, pid: str, mid: str, branch_id: 
 
 def identity(actor: Actor, pid: str, role: str, body: Json) -> str:
     return digest(["studio-mission/1", role, actor.tenant_id, actor.owner_id, pid, body])
+
+
+def reservation_owner(batch: StudioMission, step: Json, child: StudioShoot) -> str:
+    """Admission stored the original proof. Recheck its binding whenever this step is consumed."""
+    proof = step.get("reused")
+    if not proof:
+        return str(batch.id)
+    origin = batch.scope["draft"].get("reuse_from")
+    item = child.receipt["items"][0]
+    report = item.get("inspection") or {}
+    if (
+        not origin
+        or proof["batch_id"] != origin
+        or proof["shoot_id"] != child.id
+        or proof["variant"] != 0
+        or proof["asset_id"] != item.get("asset_id")
+        or proof["target_id"] != step["target_id"]
+        or report.get("status") != "checked"
+        or any(report.get(k) != v for k, v in proof.items() if k != "batch_id")
+    ):
+        raise StudioError("evidence_changed", 409)
+    return str(origin)

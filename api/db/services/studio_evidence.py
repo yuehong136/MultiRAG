@@ -163,7 +163,8 @@ async def reviewed(db: AsyncSession, actor: Actor, pid: str, doc: Cut, batch_id:
     batch = await jobs.find(db, actor, pid, batch_id)
     if batch.kind != "batch" or batch.revision_id != rid or jobs.state(batch) in jobs.LIVE:
         raise StudioError("mission_not_ready", 409)
-    by_target = {s["target_id"]: s["shoot_id"] for s in batch.receipt["steps"] if s["state"] not in ("skipped", "pending")}
+    steps = {s["target_id"]: s for s in batch.receipt["steps"] if s["state"] not in ("skipped", "pending")}
+    by_target = {k: s["shoot_id"] for k, s in steps.items()}
     if not set(ids) <= by_target.keys():
         raise StudioError("mission_scope", 409)
     result = []
@@ -178,7 +179,7 @@ async def reviewed(db: AsyncSession, actor: Actor, pid: str, doc: Cut, batch_id:
             or spec["start"] != 0
             or spec["end"] != target.length
             or spec["action"] not in ("camera", "edit", "motion")
-            or job.receipt.get("reservation") != batch_id
+            or job.receipt.get("reservation") != jobs.reservation_owner(batch, steps[sid], job)
             or len(job.receipt["items"]) != 1
         ):
             raise StudioError("mission_scope", 409)

@@ -161,3 +161,51 @@ def test_lost_responses_reconcile_without_a_second_purchase_across_hosts(image_h
     b.send("/receipt", {**query, "branch_id": key()}, 404)
     b.send("/receipt", {**query, "run": True}, 422)
     assert len(b.calls) == 1
+
+
+def test_recut_retains_only_bound_camera_results_without_creating_other_shoots(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Reel(image_http_api, monkeypatch)
+    brief = sequence(b)
+    brief["scope"]["methods"] = choose(b, monkeypatch)
+    plan = b.done(b.send("", b.prepare(brief), 202)["id"])
+    orig = b.done(plan["trial_id"])
+    assert orig["state"] == "complete"
+    config = orig["draft"]["steps"]
+    assert len(config) == 3
+    draft = {"reuse_from": orig["id"], "steps": [config[0], {**config[1], "controls": {**config[1]["controls"], "strength": 73}}, config[2]]}
+    path = "/" + plan["id"]
+    assert b.send(path + "/preflight", {**draft, "reuse_from": key()}, 409)["detail"] == "mission_scope"
+    quote = b.send(path + "/preflight", draft, 201)
+    ids = [e["offer"]["id"] for e in quote["entries"]]
+    assert [e["offer"]["state"] for e in quote["entries"]] == ["complete", "quoted", "complete"]
+    assert [x == old["shoot_id"] for x, old in zip(ids, orig["steps"], strict=True)] == [True, False, True]
+    assert not quote["budget"]["calls"]
+    body = {"consent": consent(quote), "shoots": ids, "draft": draft, "expires": quote["expires"]}
+    assert b.send(path + "/batches", {**body, "expires": 1}, 409)["detail"] == "plan_expired"
+    assert b.send(path + "/batches", {**body, "shoots": ids[::-1]}, 409)["detail"] == "plan_changed"
+    rid = key()
+    edited = b.done(b.send(path + "/batches", body, 202, rid)["id"])
+    assert edited["state"] == "complete"
+    assert b.send(path + "/batches", body, 202, rid)["id"] == edited["id"]
+    assert [step.get("reused") for step in edited["steps"]] == [e.get("reused") for e in quote["entries"]]
+    take_all = {"picks": [{"shoot_id": sid, "variant": 0} for sid in ids]}
+    result = b.send("/" + edited["id"] + "/assembly", take_all)
+    assert result["dispatches"] == 0 and result["document"]["audio"] == b.rev["document"]["audio"]
+    assert result["document"]["board"] == b.rev["document"]["board"]
+    assert result["document"]["clips"][3]["script"]["pins"][0]["exception"] == "flashback"
+    assert b.data("GET", b.path)["revision"] == b.rev
+    assert not b.calls
+    sub = {"steps": config[:1], "reuse_from": orig["id"]}
+    existing = b.send(path + "/preflight", sub, 201)
+    alone = b.send(path + "/batches", {"consent": consent(existing), "draft": sub, "shoots": ids[:1], "expires": existing["expires"]}, 202)
+    assert alone["state"] == "complete" and alone["steps"][0]["reused"]["batch_id"] == orig["id"]
+    with Session(b.env["engine"]) as db:
+        shots = db.scalars(select(StudioShoot).where(StudioShoot.project_id == b.path.split("/")[-1])).all()
+        assert len(shots) == 4 and all(s.approval_id for s in shots)
+        assert sum(s.receipt["reservation"] == edited["id"] for s in shots) == 1
+        shot = next(s for s in shots if s.id == ids[0])
+        item = shot.receipt["items"][0]
+        shot.receipt = {**shot.receipt, "items": [{**item, "inspection": {**item["inspection"], "proxy_digest": "0" * 64}}]}
+        db.commit()
+    assert b.send("/" + edited["id"] + "/assembly", take_all, 409)["detail"] == "evidence_changed"
+    assert b.send(path + "/preflight", draft, 409)["detail"] == "evidence_changed"

@@ -109,6 +109,7 @@ class Decision(Strict):
 
 
 class Draft(Strict):
+    reuse_from: Id | None = Field(default=None, exclude_if=lambda v: v is None)
     steps: list[Decision] = Field(min_length=1, max_length=MAX_SEQUENCE)
 
     @model_validator(mode="after")
@@ -137,6 +138,7 @@ class PlanRequest(Strict):
 
 class BatchRequest(Strict):
     draft: Draft
+    expires: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
     shoots: list[Id] = Field(min_length=1, max_length=MAX_SEQUENCE)
     consent: Consent
 
