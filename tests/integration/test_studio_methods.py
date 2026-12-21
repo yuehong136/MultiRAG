@@ -167,11 +167,13 @@ def test_recut_retains_only_bound_camera_results_without_creating_other_shoots(i
     b = Reel(image_http_api, monkeypatch)
     brief = sequence(b)
     brief["scope"]["methods"] = choose(b, monkeypatch)
+    brief["scope"]["arc"]["pace"] = "steady"
     plan = b.done(b.send("", b.prepare(brief), 202)["id"])
     orig = b.done(plan["trial_id"])
     assert orig["state"] == "complete"
     config = orig["draft"]["steps"]
     assert len(config) == 3
+    assert all(step["controls"] == {"strength": 100, "mirror": False, "reverse": False} for step in config)
     draft = {"reuse_from": orig["id"], "steps": [config[0], {**config[1], "controls": {**config[1]["controls"], "strength": 73}}, config[2]]}
     path = "/" + plan["id"]
     assert b.send(path + "/preflight", {**draft, "reuse_from": key()}, 409)["detail"] == "mission_scope"

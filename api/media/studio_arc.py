@@ -115,7 +115,10 @@ def local(arc: Arc, rows: list[Json], catalog: artist.Tools, payload: Json) -> J
             key = next((k for k in candidates if k in row["options"]), None)
             if not key:
                 raise StudioError("mission_no_tools", 409)
-            controls = Controls(strength=strength, mirror=key == "drift" and (index + offset) % 2 == 0)
+            # A steady audition of an explicit recipe must match the key points shown at approval.
+            # Only a requested rise/release should reinterpret its authored scale.
+            explicit = bool(payload.get("methods"))
+            controls = Controls(strength=100 if explicit and arc.pace == "steady" else strength, mirror=not explicit and key == "drift" and (index + offset) % 2 == 0)
             decision = Decision(target_id=row["id"], source=key, controls=controls)
             artist.check_step(row, decision, catalog)
             beats.append({**decision.model_dump(), "reason": ""})
