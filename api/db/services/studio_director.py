@@ -63,11 +63,12 @@ async def samples(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
     return tuple(result)
 
 
-async def _previous(db: AsyncSession, actor: Actor, pid: str, scope: Scope) -> Json | None:
+async def _previous(db: AsyncSession, actor: Actor, pid: str, brief: Brief) -> Json | None:
+    scope = brief.scope
     if not scope.previous_id:
         return None
     prior = await jobs.find(db, actor, pid, scope.previous_id)
-    if prior.kind != "plan" or prior.state != "ready" or prior.revision_id != scope.revision_id:
+    if prior.kind != "plan" or prior.state != "ready" or prior.revision_id != scope.revision_id or prior.model_id != brief.model_id:
         raise StudioError("mission_previous", 409)
     # A prior rationale could mention any previously disclosed shot. Narrowing the read set starts a new turn.
     old = Scope.model_validate(prior.scope["selection"])
@@ -118,12 +119,13 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
     rows = artist.placements(doc, scope, catalog)
     if len(artist.stills(rows, scope)) != len(images):
         raise StudioError("mission_frames")
-    payload = artist.context(brief, doc, rows, catalog, await _previous(db, actor, pid, scope))
+    payload = artist.context(brief, doc, rows, catalog, await _previous(db, actor, pid, brief))
     config: Json = {}
     price = None
     model = None
     registration = None
     previous = False
+    last: StudioMission | None = None
     identity = jobs.identity(actor, pid, "intent", brief.model_dump())
     if brief.model_id:
         actor.require(True)
@@ -151,6 +153,9 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
         "model": model,
         "registration": registration,
         "intent": identity,
+        # Bind approval to the last attempt. A second tab cannot replay one paid preview with a fresh request key.
+        # The same request key still returns its original receipt before any frame is decoded.
+        "prior_attempt": last.id if last else None,
         "cost": cost,
         "budget": jobs.budget([cost], previous),
         "expires": expires,

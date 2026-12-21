@@ -5,6 +5,7 @@ import base64
 import json
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from typing import Any
 
@@ -14,7 +15,8 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import StudioMission, TenantModel
 from api.db.model_contract import MODEL_TYPE_BITS
-from api.db.services import studio_adapters, studio_planner, studio_runner
+from api.db.services import studio_adapters, studio_mission_worker, studio_missions, studio_planner, studio_runner
+from api.media.studio_mission import Consent
 from api.media.studio_protocol import StudioError
 from common.app_config import get_app_config
 from tests.integration.test_studio_skills import Lab
@@ -339,3 +341,130 @@ def test_paid_route_is_explicit_and_unknown_submission_halts_next_step(image_htt
     assert len(calls) == 1 and "private data" not in str(b.full(done["id"]))
     _, _, retry = b.schedule(plan)
     assert retry["budget"]["previous"] and len(calls) == 1
+
+
+def test_planner_receipt_fences_new_keys_and_compares_only_disclosed_beats(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    model = b.chat()
+    first = b.prepare(b.brief(model))
+    original = b.done(b.send("", first, 202)["id"])
+    assert original["state"] == "ready"
+    assert b.send("", first, 409)["detail"] == "plan_changed"  # A new idempotency key does not buy another call.
+    assert len(b.calls) == 1
+    following = b.propose(model=model, previous_id=original["id"], targets=[b.clip], references=[b.second])
+    detail = b.full(following["id"])
+    assert following["parent_id"] == original["id"]
+    assert detail["baseline"] == original["proposal"]["beats"][:1]
+    assert len(b.calls) == 2
+    assert b.send("/quote", b.brief(key(), previous_id=original["id"]), 409)["detail"] == "mission_previous"
+    again = b.prepare(b.brief(model))
+    assert first["consent"]["proof"] != again["consent"]["proof"]
+    assert b.done(b.send("", again, 202)["id"])["state"] == "ready"
+    assert len(b.calls) == 3
+
+
+def test_expired_final_checkpoint_projects_settled_children_without_dispatch(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    route, body, _ = b.schedule(b.propose())
+    result = b.done(b.send(route, body, 202)["id"])
+    assert result["state"] == "complete"
+    with Session(b.env["engine"]) as db:
+        row = db.get(StudioMission, result["id"])
+        assert row
+        # Simulate the process exiting after the last child committed, before acknowledging the final step.
+        a, z = row.receipt["steps"]
+        row.receipt = {**row.receipt, "steps": [a, {**z, "state": "active"}]}
+        row.state = "running"
+        row.due_at = datetime.now(UTC) - timedelta(minutes=1)
+        db.commit()
+    recovered = b.full(result["id"])["mission"]
+    assert recovered["state"] == "complete" and not recovered["remaining"] and not recovered["error"]
+    assert recovered["steps"] == result["steps"]
+    latest = b.data("GET", b.base + "?branch_id=" + b.rev["branch_id"])["items"][0]
+    assert (latest["state"], latest["completed"]) == ("complete", 2)
+    assert not b.calls and len(b.recent()["items"]) == 2
+    with Session(b.env["engine"]) as db:
+        row = db.get(StudioMission, result["id"])
+        assert row and row.state == "running"  # Observing the task must not acquire or extend its lease.
+
+
+def test_lost_planner_dispatch_is_never_silently_retried(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    model = b.chat()
+    brief = b.brief(model)
+    body = b.prepare(brief)
+    request = key()
+
+    async def lost(*args: Any) -> None:
+        return None
+
+    monkeypatch.setattr("api.db.services.studio_director.run", lost)
+    queued = b.send("", body, 202, request)
+    with Session(b.env["engine"]) as db:
+        row = db.get(StudioMission, queued["id"])
+        assert row and row.state == "queued"
+        row.state = "sending"
+        row.receipt = {"sent": True}
+        row.due_at = datetime.now(UTC) - timedelta(seconds=1)
+        db.commit()
+    assert b.send("", body, 202, request)["state"] == "uncertain"
+    assert b.send("", body, 409)["detail"] == "plan_changed"
+    next_offer = b.send("/quote", brief)
+    assert next_offer["budget"]["previous"] and not b.calls
+    assert b.full(queued["id"])["mission"]["error"] == "job_interrupted"
+
+
+def test_paused_reservations_disclose_route_but_cannot_be_approved_separately(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    model = b.chat()
+    image = key()
+    with Session(b.env["engine"]) as db:
+        registration = db.get(TenantModel, model)
+        assert registration
+        db.add(TenantModel(id=image, provider_id=registration.provider_id, instance_id=registration.instance_id, model_name="gpt-image-2.5-flare", model_type=MODEL_TYPE_BITS["image_generation"]))
+        db.commit()
+    b.flags.trial_models[image] = frozenset(["whole"])
+
+    async def paint(*args: Any, **opts: Any) -> tuple[str, Json]:
+        beat = {"slot": 1, "option": 5, "reason": "Dawn", "strength": 100, "mirror": False, "reverse": False, "value": "soft spring sun"}
+        return json.dumps({"title": "Light", "overview": "Unify", "attention": [], "beats": [beat]}), {"tokens": 4}
+
+    async def delay(*args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(studio_planner, "structured", paint)
+    monkeypatch.setattr(studio_mission_worker, "run", delay)
+    route, body, offer = b.schedule(b.propose(model=model, image_id=image, targets=[b.clip]))
+    result = b.send(route, body, 202)
+    path = "/" + result["id"] + "/control"
+    b.send(path, {"action": "pause", "epoch": 0})
+    info = b.full(result["id"])
+    remaining = info["mission"]["remaining"]
+    assert not info["shoots"] and not info["assets"]
+    [target] = remaining["routes"]
+    assert target["name"] == "gpt-image-2.5-flare" and target["provider"] and target["instance"]
+    assert set(target) == {"shoot_id", "name", "provider", "instance", "seconds"}
+    [item] = offer["entries"]
+    assert b.approve(item["offer"], item["direction"], 409)["detail"] == "already_approved"
+    b.flags.trial_models[image] = frozenset()
+    assert b.send(path, {"action": "resume", "epoch": 1, "consent": consent(remaining)}, 409)["detail"] == "route_unavailable"
+    assert b.send(path, {"action": "stop", "epoch": 1})["state"] == "stopped"
+    assert not b.recent()["items"]
+
+
+def test_metered_lines_without_a_price_require_both_decisions() -> None:
+    costs: list[Json] = [
+        {"basis": "local", "calls": 0},
+        {"basis": "estimate", "currency": "USD", "calls": 1, "amount_micros": 2700},
+        {"basis": "estimate", "currency": "CNY", "calls": 1, "amount_micros": 1100},
+        {"basis": "metered", "currency": "USD", "calls": 1, "amount_micros": None},
+    ]
+    amount = studio_missions.budget(costs, False)
+    assert amount == {"usd_micros": 2700, "cny_micros": 1100, "calls": 3, "unpriced": 1, "unknown": True, "metered": True, "previous": False}
+    proof = "b" * 64
+    grant = consent({"proof": proof, "budget": amount})
+    for flag in ("accept_unknown", "accept_metered"):
+        with pytest.raises(StudioError) as err:
+            studio_missions.authorize(Consent.model_validate({**grant, flag: False}), proof, amount)
+        assert err.value.code == "approval_required"
+    studio_missions.authorize(Consent.model_validate(grant), proof, amount)

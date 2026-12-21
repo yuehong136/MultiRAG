@@ -48,7 +48,7 @@ def budget(costs: list[Json], previous: bool) -> Json:
             result[currency.lower() + "_micros"] += amount
         else:
             result["unpriced"] += calls
-        if cost.get("basis") == "unknown" or (amount is None and cost["basis"] != "metered"):
+        if cost.get("basis") == "unknown" or amount is None or currency not in ("USD", "CNY"):
             result["unknown"] = True
         if cost.get("basis") in ("metered", "estimate"):
             result["metered"] = True
@@ -114,27 +114,50 @@ def remainder(row: StudioMission) -> Json | None:
     return {"budget": amount, "proof": proof, "expires": row.scope["expires"]}
 
 
-def view(row: StudioMission) -> Json:
+def _progress(row: StudioMission, states: dict[str, str]) -> tuple[str, list[Json], str | None]:
+    """Resolve settled or collected children on reads without modifying the worker's durable checkpoints."""
+    steps = [{**s, "state": states.get(s["shoot_id"], s["state"])} for s in row.receipt.get("steps", [])]
+    current = state(row)
+    expired = waiting(row)
+    error = "job_interrupted" if expired else row.receipt.get("error")
+    if not steps or current in LIVE or row.state == "stopping" or current == "stopped":
+        if expired and current == "stopped":
+            steps = [{**s, "state": "skipped"} if s["state"] == "pending" else s for s in steps]
+        return current, steps, error
+    outcomes = {s["state"] for s in steps}
+    if outcomes == {"complete"}:
+        return "complete", steps, None
+    if "uncertain" in outcomes:
+        return "uncertain", steps, error
+    if "complete" in outcomes and not outcomes <= {"complete", "pending", "active", *studio_shoots.ACTIVE}:
+        return "partial", steps, error
+    if current == "paused" and not outcomes.intersection({"pending", "active", *studio_shoots.ACTIVE}):
+        return "failed", steps, error
+    return current, steps, error
+
+
+def view(row: StudioMission, states: dict[str, str] | None = None) -> Json:
     receipt = row.receipt
+    status, steps, error = _progress(row, states or {})
     return {
         "id": row.id,
         "revision_id": row.revision_id,
         "parent_id": row.parent_id,
         "kind": row.kind,
-        "state": state(row),
+        "state": status,
         "epoch": row.epoch,
         "scope": row.scope["selection"],
         "options": row.scope.get("options", []),
         "model": row.scope.get("model"),
         "budget": row.scope["budget"],
-        "error": "job_interrupted" if waiting(row) else receipt.get("error"),
+        "error": error,
         "sent": receipt.get("sent", False),
         "draft": row.scope.get("draft"),
         "title": row.scope.get("title", ""),
-        "remaining": remainder(row) if state(row) == "paused" else None,
+        "remaining": remainder(row) if status == "paused" else None,
         "usage": receipt.get("usage"),
         "proposal": receipt.get("proposal"),
-        "steps": receipt.get("steps", []),
+        "steps": steps,
         "created_at": row.created_at.astimezone(UTC),
         "updated_at": row.updated_at.astimezone(UTC),
     }
@@ -148,10 +171,13 @@ async def history(db: AsyncSession, actor: Actor, pid: str, bid: str, before: st
         cursor = await required(db, query.where(m.id == before))
         query = query.where((m.created_at < cursor.created_at) | ((m.created_at == cursor.created_at) & (m.id < before)))
     records = (await db.execute(query.add_columns(r.number).order_by(m.created_at.desc(), m.id.desc()).limit(25))).all()
+    # Bound this to a single project-scoped read, even when the page spans multiple interrupted batches.
+    changed = [s["shoot_id"] for row, _ in records[:24] for s in row.receipt.get("steps", []) if s["state"] in ("active", "recoverable")]
+    states = {s.id: studio_shoots.status(s) for s in await shoots(db, actor, pid, changed) if s.approval_id}
     items = []
     for row, number in records[:24]:
         proposed = row.receipt.get("proposal") or {}
-        steps = row.receipt.get("steps", [])
+        status, steps, error = _progress(row, states)
         items.append(
             {
                 "id": row.id,
@@ -159,14 +185,14 @@ async def history(db: AsyncSession, actor: Actor, pid: str, bid: str, before: st
                 "revision_id": row.revision_id,
                 "number": number,
                 "kind": row.kind,
-                "state": state(row),
+                "state": status,
                 "title": proposed.get("title") or row.scope.get("title", ""),
                 "model": row.scope.get("model"),
                 "created_at": row.created_at.astimezone(UTC),
                 "count": len(steps) if row.kind == "batch" else len(row.scope["selection"]["targets"]),
                 "completed": sum(s["state"] == "complete" for s in steps),
                 "usage": row.receipt.get("usage"),
-                "error": row.receipt.get("error"),
+                "error": error,
             }
         )
     return {"items": items, "next": items[-1]["id"] if len(records) > 24 else None}
@@ -184,15 +210,30 @@ async def shoots(db: AsyncSession, actor: Actor, pid: str, keys: list[str]) -> l
 
 async def detail(db: AsyncSession, actor: Actor, pid: str, mid: str) -> Json:
     row = await find(db, actor, pid, mid)
-    data = view(row)
-    # Quoted (unapproved) shoots are private to the batch. Read recovery through their actual receipts.
-    take_ids = [s["shoot_id"] for s in data["steps"] if s["state"] not in ("pending", "skipped")]
-    results = [studio_shoots.view(s) for s in await shoots(db, actor, pid, take_ids) if s.approval_id]
-    actual = {item["id"]: item["state"] for item in results}
-    data["steps"] = [{**step, "state": actual.get(step["shoot_id"], step["state"])} for step in data["steps"]]
+    # Return the previous decisions only when they were actually included in this turn.
+    baseline = None
+    if row.kind == "plan" and row.state == "ready" and row.parent_id and row.scope["selection"]["previous_id"] == row.parent_id:
+        previous = await find(db, actor, pid, row.parent_id)
+        if previous.revision_id == row.revision_id and previous.kind == "plan" and previous.state == "ready":
+            targets = set(row.scope["selection"]["targets"])
+            baseline = [b for b in previous.receipt["proposal"]["beats"] if b["target_id"] in targets]
+    steps = row.receipt.get("steps", [])
+    submitted = {s["shoot_id"] for s in steps if s["state"] not in ("pending", "skipped")}
+    remaining = {s["shoot_id"] for s in steps if s["state"] == "pending"} if state(row) == "paused" else set()
+    children = await shoots(db, actor, pid, list(submitted | remaining))
+    # Unapproved reservations expose the model and charge for review, never a standalone approval proof.
+    receipts = {s.id: studio_shoots.view(s) for s in children if s.id in submitted and s.approval_id}
+    results = [receipts[s["shoot_id"]] for s in steps if s["shoot_id"] in receipts]
+    data = view(row, {s["id"]: s["state"] for s in results})
+    if data["remaining"]:
+        data["remaining"]["routes"] = [
+            {"shoot_id": child.id, "name": child.scope["model"], "provider": child.scope["provider"], "instance": child.scope["instance"], "seconds": child.scope["seconds"]}
+            for child in children
+            if child.id in remaining and child.model_id
+        ]
     ids = {i["asset_id"] for result in results for i in result["items"] if i.get("asset_id")}
     assets = await actor.assets(db, pid, ids)
-    return {"mission": data, "shoots": results, "assets": [asset_view(a) for a in assets.values()]}
+    return {"mission": data, "baseline": baseline, "shoots": results, "assets": [asset_view(a) for a in assets.values()]}
 
 
 def identity(actor: Actor, pid: str, role: str, body: Json) -> str:
