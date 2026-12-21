@@ -38,6 +38,11 @@ async def history(series_id: Id, owner: Owner, db: Database, before: Annotated[i
     return _ok(await studio_skills.editions(db, owner, series_id, before))
 
 
+@router.get("/skills/{series_id}/editions/{edition_id}")
+async def source(series_id: Id, edition_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await studio_skills.source(db, owner, series_id, edition_id))
+
+
 @router.post("/skills/{series_id}/editions", status_code=201)
 async def change(series_id: Id, body: Edition, owner: Owner, db: Database, key: RequestKey, match: Match = None) -> dict[str, Any]:
     return _ok(await studio_skills.write(db, owner, key, body, series_id, match))

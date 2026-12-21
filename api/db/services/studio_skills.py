@@ -122,6 +122,19 @@ async def editions(db: AsyncSession, actor: Actor, series_id: str, before: int |
     return {"items": [_view(r, actor) for r in rows[:30]], "next": rows[29].number if len(rows) > 30 else None, "evidence": await _evidence(db, actor, [r.id for r in rows[:30]])}
 
 
+async def source(db: AsyncSession, actor: Actor, series_id: str, edition_id: str) -> Json:
+    """Resolve the exact recipe behind a receipt, without treating its stamp as a grant."""
+    require(actor)
+    latest = await required(db, _available(actor).where(StudioSkill.series_id == series_id))
+    if latest.id == edition_id:
+        selected = latest
+    else:
+        # An owner can compare any previous version with the head, including a
+        # retirement. Team readers may only see the currently shared edition.
+        selected = await required(db, actor.rows(StudioSkill).where(StudioSkill.series_id == series_id, StudioSkill.id == edition_id))
+    return {"latest": _view(latest, actor), "selected": _view(selected, actor), "evidence": await _evidence(db, actor, [edition_id])}
+
+
 async def _binding(db: AsyncSession, actor: Actor, body: Edition) -> Json | None:
     if not body.model_id:
         return None

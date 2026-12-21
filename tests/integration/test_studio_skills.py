@@ -277,3 +277,30 @@ def test_title_skill_renders_editable_variants_without_mutating_the_source(image
     b.trial(title["id"], 422, value="X" * 280, **target)
     b.trial(title["id"], 422, value="Wrong target")
     assert [row["id"] for row in b.recent()["items"]] == [shot["id"]]
+
+
+def test_source_link_resolves_exact_editions_without_granting_access_to_history(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Lab(image_http_api, monkeypatch)
+    model = b.chat()
+    private = b.put(b.body)
+    shared = {"model_id": model, "visibility": "team", "package": {**b.body["package"], "recipe": {"tool": "choreo/1", "guide": "Keep moving"}}}
+    team = b.put(shared, private)
+    url = LIB + "/" + private["id"] + "/editions/"
+    first = b.data("GET", url + private["id"])
+    assert first == {"latest": team, "selected": private, "evidence": {}}
+    visible = b.data("GET", url + team["id"], actor="normal")
+    assert visible["selected"] == visible["latest"] == {**team, "mine": False, "binding": None}
+    assert model not in str(visible)
+    b.request("GET", url + private["id"], 404, actor="normal")
+    b.request("GET", url + team["id"], 404, actor="other")
+    another = b.put(b.body)
+    b.request("GET", url + another["id"], 404)
+    newer = b.put({**b.body, "visibility": "team"}, team)
+    b.request("GET", url + team["id"], 404, actor="normal")
+    current = b.data("GET", url + team["id"])
+    assert current["selected"] == team and current["latest"] == newer
+    retired = b.retire(newer)
+    assert b.data("GET", url + private["id"])["latest"] == retired
+    b.request("GET", url + newer["id"], 404, actor="normal")
+    get_app_config().creative_studio.skills = frozenset()
+    b.request("GET", url + team["id"], 403)
