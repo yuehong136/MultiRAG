@@ -12,7 +12,7 @@ from typing import Any, TypedDict
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import Dialog, ImageBatch, Knowledgebase, Memory, Search, StudioSceneRun, StudioShoot, Tenant, UserCanvas, UserCanvasVersion, VideoJob
+from api.db.db_models import Dialog, ImageBatch, Knowledgebase, Memory, Search, StudioMission, StudioSceneRun, StudioShoot, Tenant, UserCanvas, UserCanvasVersion, VideoJob
 from api.db.services.provider_model_resolution import ModelRecord
 from api.media.model_use import active_image_batch
 from api.media.video_jobs import active_video_job
@@ -83,6 +83,12 @@ async def collect_blocking_model_references(db: AsyncSession, rows: list[ModelRe
     active_jobs = (
         ("ImageBatch", select(ImageBatch.model_id).where(ImageBatch.model_id.in_(identifiers), active_image_batch(datetime.now(UTC)))),
         ("VideoJob", select(VideoJob.model_id).where(VideoJob.model_id.in_(identifiers), active_video_job())),
+        (
+            "StudioMission",
+            select(StudioMission.model_id).where(
+                StudioMission.model_id.in_(identifiers), StudioMission.state.in_(("queued", "running", "sending", "stopping")), StudioMission.due_at > datetime.now(UTC)
+            ),
+        ),
         (
             "StudioSceneRun",
             select(StudioSceneRun.model_id).where(

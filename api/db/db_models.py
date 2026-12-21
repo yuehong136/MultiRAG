@@ -2824,6 +2824,35 @@ class _StudioRecord:
     fingerprint: Mapped[str] = mapped_column(String(64))
 
 
+class StudioMission(_StudioRecord, Base):
+    """One project proposal or one approved set of trials. A proposal never grants execution."""
+
+    __tablename__ = "t_ai_studio_mission"
+    __table_args__ = (
+        sa.UniqueConstraint("project_id", "request_id", name="uq_studio_mission_request"),
+        sa.CheckConstraint("kind IN ('plan','batch') AND epoch >= 0", name="ck_studio_mission_kind"),
+        sa.CheckConstraint(
+            "state IN ('queued','running','sending','ready','pausing','paused','stopping','stopped','failed','uncertain','complete','partial')",
+            name="ck_studio_mission_state",
+        ),
+        sa.Index("ix_studio_mission_recent", "project_id", "created_at", "id"),
+        sa.Index("ix_studio_mission_live", "tenant_id", "state", "due_at", postgresql_where=sa.text("state IN ('queued','running','sending','pausing','stopping')")),
+        {"schema": "usr_ai"},
+    )
+    project_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_project.id"))
+    revision_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_revision.id"))
+    parent_id: Mapped[str | None] = mapped_column(String(32))
+    model_id: Mapped[str | None] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(12))
+    state: Mapped[str] = mapped_column(String(16))
+    epoch: Mapped[int] = mapped_column(Integer)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    lease: Mapped[str | None] = mapped_column(String(32))
+    scope: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    receipt: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
 class StudioSkill(_StudioRecord, Base):
     """Immutable skill editions. Visibility is determined by the newest edition only."""
 
