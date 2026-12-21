@@ -129,3 +129,33 @@ def test_checkpoint_does_not_replay_and_revalidates_activation(image_http_api: J
     assert b.send(path, resume, request=stamp)["epoch"] == 2
     assert b.done(batch["id"])["state"] == "complete"
     assert executions == body["shoots"]
+
+
+def test_lost_responses_reconcile_without_a_second_purchase_across_hosts(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Stage(image_http_api, monkeypatch)
+    methods = choose(b, monkeypatch)
+    brief = b.brief(b.chat(), methods=methods)
+    second = {**methods, "host": "studio", "uses": [{**methods["uses"][0], "implicit": True}]}
+    other = {**brief, "scope": {**brief["scope"], "methods": second}}
+
+    def preview(value: Json) -> Json:
+        offer = b.send("/quote", value)
+        return {"brief": value, "consent": consent(offer), "expires": offer["expires"]}
+
+    first, stale = preview(brief), preview(other)
+    stamp, bid = key(), b.rev["branch_id"]
+    query = {"request_id": stamp, "branch_id": bid}
+    assert b.send("/receipt", query) == {"mission_id": None}
+    mid = b.send("", first, 202, stamp)["id"]
+    assert b.done(mid)["state"] == "ready"
+    assert b.send("", stale, 409)["detail"] == "plan_changed"
+    assert b.data("GET", b.base + f"/{mid}?branch_id={bid}")["mission"]["id"] == mid
+    b.request("GET", b.base + f"/{mid}?branch_id={key()}", 404)
+    b.request("POST", b.base + "/receipt", 404, actor="other", json=query)
+    monkeypatch.setattr(get_app_config().skill_use, "activation", frozenset())
+    for _ in range(2):
+        assert b.send("/receipt", query) == {"mission_id": mid}
+    assert b.send("/receipt", {**query, "request_id": key()}) == {"mission_id": None}
+    b.send("/receipt", {**query, "branch_id": key()}, 404)
+    b.send("/receipt", {**query, "run": True}, 422)
+    assert len(b.calls) == 1

@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
-from api.media.studio_protocol import Id, Strict
+from api.media.studio_protocol import Id, Key, Strict
 from api.media.studio_recipe import Controls
 from api.skills.usage import MAX_GUIDES, Host, Use
 
@@ -20,6 +20,11 @@ Proof = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 FieldSet = Literal["notes", "lines", "looks", "frames"]
 Source = Literal["push", "drift", "reveal", "cover", "relight", "animate"] | Id
 Language = Literal["zh", "en"]
+
+
+class ReceiptLookup(Strict):
+    branch_id: Id
+    request_id: Key
 
 
 class Arc(Strict):

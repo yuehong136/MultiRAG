@@ -209,6 +209,15 @@ def view(row: StudioMission, states: dict[str, str] | None = None) -> Json:
     }
 
 
+async def receipt(db: AsyncSession, actor: Actor, pid: str, bid: str, key: str) -> Json:
+    # Keep this read available after activation is turned off. A missing row never grants a retry.
+    await actor.branch(db, pid, bid)
+    m, r = StudioMission, StudioRevision
+    query = actor.rows(m).join(r, r.id == m.revision_id).where(m.project_id == pid, m.request_id == key, r.branch_id == bid, r.tenant_id == actor.tenant_id, r.owner_id == actor.owner_id)
+    row = await db.scalar(query)
+    return {"mission_id": row.id if row else None}
+
+
 async def history(db: AsyncSession, actor: Actor, pid: str, bid: str, before: str | None) -> Json:
     await actor.branch(db, pid, bid)
     r, m = StudioRevision, StudioMission
@@ -255,8 +264,10 @@ async def shoots(db: AsyncSession, actor: Actor, pid: str, keys: list[str]) -> l
     return [found[key] for key in keys]
 
 
-async def detail(db: AsyncSession, actor: Actor, pid: str, mid: str) -> Json:
+async def detail(db: AsyncSession, actor: Actor, pid: str, mid: str, branch_id: str | None = None) -> Json:
     row = await find(db, actor, pid, mid)
+    if branch_id and (await actor.revision(db, pid, row.revision_id)).branch_id != branch_id:
+        raise StudioError("mission_unavailable", 404)
     # Return the previous decisions only when they were actually included in this turn.
     baseline = None
     if row.kind == "plan" and row.state == "ready" and row.parent_id and row.scope["selection"]["previous_id"] == row.parent_id:

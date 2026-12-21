@@ -168,7 +168,15 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
     registration = None
     previous = False
     last: StudioMission | None = None
-    identity = jobs.identity(actor, pid, "intent", brief.model_dump())
+    # Origin and suggestion status affect admission but they do not change what would be bought.
+    # Keep both in selection/proof. Two independently previewed surfaces must share one prior attempt.
+    purchase = brief.model_dump()
+    if scope.methods:
+        pins = purchase["scope"]["methods"]
+        pins.pop("host")
+        for entry in pins["uses"]:
+            entry.pop("implicit")
+    identity = jobs.identity(actor, pid, "intent", purchase)
     if brief.model_id:
         actor.require(True)
         if images and not vision(brief.model_id):
