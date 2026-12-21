@@ -61,3 +61,24 @@ def test_order_and_field_decisions_are_independent() -> None:
     assert doc is None and {v["key"] for v in first} == {path, "clips/order"}
     result, again = join_cuts(base, ours, theirs, {path: "incoming", "clips/order": "current"})
     assert result and [v.id for v in result.clips] == [C, B, A] and result.clips[-1].frames == 72 and first == again
+
+
+def test_only_divergent_shot_fields_need_a_choice() -> None:
+    base, ours, theirs = reel(), reel(), reel()
+    ours.shots[0].title = "Wide"
+    ours.shots[0].scene = "Pier"
+    theirs.shots[0].title = "Sunrise"
+    theirs.shots[0].note = "Light from the right"
+    doc, choices = join_cuts(base, ours, theirs, {})
+    path = "shots/" + S + "/title"
+    assert doc is None and choices == [{"key": path, "base": "Sail", "current": "Wide", "incoming": "Sunrise"}]
+    with pytest.raises(StudioError, match="merge_changed"):
+        join_cuts(base, ours, theirs, {"shots/" + S: "current"})
+    merged, again = join_cuts(base, ours, theirs, {path: "current"})
+    assert merged and choices == again and merged.shots[0] == Shot(id=S, title="Wide", scene="Pier", note="Light from the right")
+    assert not ours.shots[0].note and not theirs.shots[0].scene
+    theirs.shots[0].scene = "Bay"
+    other = path.removesuffix("title") + "scene"
+    result, conflicts = join_cuts(base, ours, theirs, {path: "incoming", other: "current"})
+    assert [row["key"] for row in conflicts] == [path, other]
+    assert result and result.shots[0] == Shot(id=S, title="Sunrise", scene="Pier", note="Light from the right")

@@ -97,7 +97,13 @@ def join_cuts(base: Cut, current: Cut, incoming: Cut, choices: dict[str, Choice]
         order = choose(name + "/order", list(old), list(ours), list(other))
         nodes = {}
         for k in dict.fromkeys([*ours, *other, *old]):
-            node = choose(name + "/" + k, old.get(k), ours.get(k), other.get(k))
+            path = f"{name}/{k}"
+            if name == "shots" and k in old and k in ours and k in other:
+                # Independent direction edits must not disappear when choosing a
+                # title. Takes stay atomic; we never re-pair their asset ids.
+                node = {field: choose(f"{path}/{field}", old[k][field], ours[k][field], other[k][field]) for field in old[k]}
+            else:
+                node = choose(path, old.get(k), ours.get(k), other.get(k))
             if node is not None:
                 nodes[k] = node
         if set(order) != nodes.keys():

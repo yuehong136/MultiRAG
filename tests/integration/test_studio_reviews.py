@@ -89,8 +89,10 @@ def test_pass_is_one_preview_and_one_audience(image_http_api: Json, monkeypatch:
     assert requests.get(url + "/content", headers=auth, timeout=8).status_code == 404
     post(text, 404)
     with Session(s.env["engine"]) as db:
-        assert db.get(StudioReviewPass, link_id).fingerprint != auth["X-Studio-Review"]
+        revoked = db.get(StudioReviewPass, link_id)
+        assert revoked is not None and revoked.fingerprint != auth["X-Studio-Review"]
         p = db.get(StudioReviewPass, other.split("/")[-1])
+        assert p is not None
         p.created_at = now() - timedelta(days=2)
         p.expires_at = now() - timedelta(days=1)
         db.commit()
@@ -104,6 +106,7 @@ def test_approval_and_changed_branch(image_http_api: Json, monkeypatch: pytest.M
     s.rev["document"]["board"]["layers"] = [{"id": key(), "kind": "rect", "color": "#FF7700"}]
     s.rev = s.save(s.path, s.rev)
     review = screen(s, still=True)
+    assert s.request("GET", review + "/publication", 409).json()["detail"] == "review_approval_required"
     assert s.request("GET", review + "/content", actor="admin").content.startswith(b"\x89PNG")
     s.request("GET", review, 404, actor="other")
     s.request("POST", review + "/passes", 403, actor="admin", json={"title": "outside", "hours": 24, "feedback": True, "secret": key() + key()}, headers=s.headers)
@@ -141,6 +144,7 @@ def test_approval_and_changed_branch(image_http_api: Json, monkeypatch: pytest.M
     s.request("POST", latest + "/decisions", 409, headers=s.headers, json={"action": "publish", "proof": plan2["proof"], "serial": 2})
     with Session(s.env["engine"]) as db:
         r = db.get(StudioReview, review.split("/")[-1])
+        assert r is not None
         assert r.state == "published" and r.decisions[-1]["manifest"] == plan["manifest"]
         assert r.decisions[-1]["manifest"]["revision_id"] == old
 
@@ -152,6 +156,7 @@ def test_merge_keeps_nonintersecting_work(image_http_api: Json, monkeypatch: pyt
     branch = s.data("POST", s.path + "/branches", 201, headers=s.headers, json={"revision_id": initial, "title": "Sound"})
     remote = s.data("GET", s.path + "?branch_id=" + branch["id"])["revision"]
     remote["document"]["clips"][0]["frames"] = 24
+    remote["document"]["shots"][0]["note"] = "Hold horizon"
     remote["document"]["board"]["color"] = "#AAAAAA"
     peer = s.save(s.path, remote)
     s.rev["document"]["shots"][0]["title"] = "New title"
@@ -163,6 +168,7 @@ def test_merge_keeps_nonintersecting_work(image_http_api: Json, monkeypatch: pyt
     assert preview["document"] is None and [v["key"] for v in preview["conflicts"]] == ["board/color"]
     assert preview["base"]["id"] == initial
     merged = s.data("POST", target, json={**body, "choices": {"board/color": "current"}}, headers=s.headers)
+    assert merged["document"]["shots"][0]["note"] == "Hold horizon"
     assert merged["document"]["shots"][0]["title"] == "New title" and merged["document"]["clips"][0]["frames"] == 24 and merged["document"]["board"]["color"] == "#CCCCCC"
     assert s.data("GET", s.path + "?branch_id=" + s.bid)["revision"]["id"] == s.rev["id"]
     s.save(s.path, peer, "advanced")

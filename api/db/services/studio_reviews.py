@@ -143,7 +143,7 @@ async def _counts(db: AsyncSession, row: StudioReview) -> tuple[int, int]:
 async def publication(db: AsyncSession, a: Access, row: StudioReview) -> Json:
     a.require()
     if row.state != "approved":
-        raise StudioError("approval_required", 409)
+        raise StudioError("review_approval_required", 409)
     if (await a.head(db)).id != row.revision_id:
         raise StudioError("release_outdated", 409)
     earlier = await db.scalar(reviews(a).where(StudioReview.kind == row.kind, StudioReview.state == "published").order_by(StudioReview.updated_at.desc(), StudioReview.id.desc()).limit(1))
