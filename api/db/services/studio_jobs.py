@@ -20,12 +20,13 @@ from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view, replay, required
 from api.media import studio_storage as storage
 from api.media.model_use import hold_registration
+from api.media.studio_brief import Dispatch
 from api.media.studio_handoff import Media, budget, deliver, selected
 from api.media.studio_protocol import Cut, Export, Plan, StudioError
 from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
 
 _log = logging.getLogger(__name__)
-_queue = timedelta(minutes=5)
+QUEUE_WINDOW = timedelta(minutes=5)
 _lease = timedelta(minutes=3)
 _renders = LoopLocalSemaphore(2)
 _plans = LoopLocalSemaphore(5)
@@ -58,7 +59,7 @@ def view(job: StudioJob) -> Json:
 
 async def recent(db: AsyncSession, owner: Actor, pid: str, bid: str | None) -> Json:
     await owner.project(db, pid)
-    query = owner.rows(StudioJob).where(StudioJob.project_id == pid)
+    query = owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.payload["review_id"].as_string().is_(None))
     if bid:
         await owner.branch(db, pid, bid)
         revisions = owner.rows(StudioRevision).with_only_columns(StudioRevision.id).where(StudioRevision.branch_id == bid)
@@ -70,7 +71,7 @@ async def find(db: AsyncSession, owner: Actor, pid: str, jid: str, *, lock: bool
     return await required(db, owner.rows(StudioJob).where(StudioJob.id == jid, StudioJob.project_id == pid), lock=lock)
 
 
-async def _available(db: AsyncSession, owner: Actor, pid: str, kind: str) -> None:
+async def ensure_available(db: AsyncSession, owner: Actor, pid: str, kind: str) -> None:
     query = owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.state.in_(_ACTIVE), StudioJob.due_at > now())
     if await db.scalar(query.where(StudioJob.kind == kind)):
         raise StudioError("job_busy", 409)
@@ -97,7 +98,7 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
     if existing:
         replay(existing, fp)
         return view(existing), False
-    await _available(db, owner, pid, kind)
+    await ensure_available(db, owner, pid, kind)
     revision = await owner.revision(db, pid, body.revision_id)
     doc = Cut.model_validate(revision.document)
     payload: Json = {}
@@ -118,7 +119,7 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
         used = await db.scalar(delivered.with_only_columns(func.sum(StudioJob.result["file"]["bytes"].as_integer())))
         if (used or 0) >= 8 * 1024**3:
             raise StudioError("delivery_limit", 413)
-    row = StudioJob(**owner.fields(key, fp), project_id=pid, revision_id=revision.id, kind=kind, state="queued", due_at=now() + _queue, payload=payload, result={})
+    row = StudioJob(**owner.fields(key, fp), project_id=pid, revision_id=revision.id, kind=kind, state="queued", due_at=now() + QUEUE_WINDOW, payload=payload, result={})
     db.add(row)
     await db.commit()
     return view(row), True
@@ -142,10 +143,10 @@ async def resume(db: AsyncSession, owner: Actor, pid: str, jid: str) -> tuple[Js
         raise StudioError("paid_retry_forbidden", 409)
     if state(job) != "interrupted":
         return view(job), False
-    await _available(db, owner, pid, job.kind)
+    await ensure_available(db, owner, pid, job.kind)
     job.state = "queued"
     job.lease = None
-    job.due_at = now() + _queue
+    job.due_at = now() + QUEUE_WINDOW
     job.result = {}
     await db.commit()
     return view(job), True
@@ -243,7 +244,7 @@ async def _publish(owner: Actor, pid: str, jid: str, lease: str, result: Json, p
         await db.commit()
 
 
-async def run(owner: Actor, pid: str, jid: str, plan: Plan | None = None) -> None:
+async def run(owner: Actor, pid: str, jid: str, plan: Plan | Dispatch | None = None) -> None:
     """Run only the reservation this process won. A killed planner is never automatically redispatched."""
     lease = uuid4().hex
     pending: list[Json] = []
@@ -259,7 +260,12 @@ async def run(owner: Actor, pid: str, jid: str, plan: Plan | None = None) -> Non
                 owner.require(plan is not None)
                 if (job.kind == "plan") != (plan is not None):
                     raise StudioError("invalid_plan")
-                result = await _plan(owner, job, plan) if plan else await _export(owner, job, space, pending, stop)
+                if isinstance(plan, Dispatch):
+                    from api.db.services.studio_briefs import execute
+
+                    result = await execute(owner, job, plan)
+                else:
+                    result = await _plan(owner, job, plan) if plan else await _export(owner, job, space, pending, stop)
             except StudioError as exc:
                 result = {"error": exc.code}
             except Exception as exc:
