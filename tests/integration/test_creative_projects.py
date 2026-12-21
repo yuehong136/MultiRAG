@@ -70,6 +70,7 @@ def test_private_cuts(image_http_api: dict[str, Any], monkeypatch: pytest.Monkey
     assert len(tiles) == 2 and tiles[0]["id"] == created["id"]
     branches = tiles[0]["branches"]
     assert [(b["id"], b["frames"], b["head"]) for b in branches] == [(second["id"], 72, 2), (rev["branch_id"], 48, 2)]
+    assert [b["head_label"] for b in branches] == ["v2", "Rough cut"]
     assert all(b["cover_id"] is None and b["clips"] == 1 and "document" not in b for b in branches)
     assert studio.data("GET", ROOT, actor="other")["items"] == []
     assert saved["impact"] == plan["impact"]
