@@ -67,7 +67,7 @@ def organize(doc: Cut, scope: Scope, rows: list[Json], payload: Json) -> None:
                 spec.update(thread=thread, version=version, previous_slot=prior.get(pin.role_id))
                 prior[pin.role_id] = slot["slot"]
     if len(links) > MAX_SCENES:
-        raise StudioError("arc_too_many", 409)
+        raise StudioError("arc_scene_limit", 409)
     payload["sequence"] = {"pace": scope.arc.pace if scope.arc else "check", "groups": links}
     if len(json.dumps(payload, ensure_ascii=False).encode()) > 2 * artist.MAX_CONTEXT_BYTES:
         raise StudioError("mission_too_large", 413)

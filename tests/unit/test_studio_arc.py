@@ -40,7 +40,7 @@ def test_direct_thirty_six_uses_in_eighteen_scenes() -> None:
     assert all(k not in str(result) for k in ["Street", key(1), key(50)])
     with pytest.raises(ValidationError):
         Scope.model_validate(scope.model_dump(exclude={"arc"}))
-    with pytest.raises(StudioError, match="arc_too_many"):
+    with pytest.raises(StudioError, match="arc_scene_limit"):
         payload(*make(19, 1))
 
 
