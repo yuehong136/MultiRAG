@@ -16,7 +16,7 @@ APPROVAL_WINDOW = timedelta(minutes=15)
 QUEUE_WINDOW = timedelta(minutes=3)
 LEASE = timedelta(minutes=2)
 ACTIVE = ("queued", "running")
-_PUBLISHED = ("state", "asset_id", "raw_id", "error", "ideas", "move", "currency", "cost_micros", "source", "tokens", "submitted", "progress")
+_PUBLISHED = ("state", "asset_id", "raw_id", "error", "ideas", "move", "currency", "cost_micros", "source", "tokens", "submitted", "progress", "inspection")
 
 
 def recoverable(item: Json) -> bool:

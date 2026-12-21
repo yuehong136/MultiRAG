@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from api.db.db_models import StudioShoot, async_db_connection
 from api.db.services import studio_adapters as adapters
-from api.db.services import studio_assets, studio_shoots
+from api.db.services import studio_assets, studio_evidence, studio_shoots
 from api.db.services.artwork_store import digest
 from api.db.services.studio_inputs import Material, Scene
 from api.db.services.studio_lease import Lease
@@ -229,6 +229,11 @@ async def run(actor: Actor, pid: str, sid: str, direction: Direction | None = No
                     try:
                         with TemporaryDirectory(prefix="studio-shoot-") as directory:
                             await _item(lease, spec, i, Path(directory), copy)
+                        try:
+                            await studio_evidence.automatic(lease, i)
+                        except Exception as exc:
+                            # Already published. A failed optional measurement must not cancel other authorized takes.
+                            _log.warning("Studio local assessment unavailable type=%s", type(exc).__name__)
                     except Exception as exc:
                         _log.info("Studio trial stopped type=%s", type(exc).__name__)
                         await _failed(lease, i, exc)

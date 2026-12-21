@@ -2,12 +2,12 @@
 
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Response
 
 from api.apps.creative_dependencies import Database, Match, Owner, RequestKey, StudioRoute, _ok
-from api.db.services import studio_assembly, studio_continuity, studio_director, studio_mission_worker, studio_missions, studio_schedule
+from api.db.services import studio_assembly, studio_continuity, studio_director, studio_evidence, studio_mission_worker, studio_missions, studio_schedule
 from api.media.studio_continuity import Correction
-from api.media.studio_mission import Assembly, BatchRequest, Brief, Control, Draft, PlanRequest
+from api.media.studio_mission import Assembly, BatchRequest, Brief, Control, Draft, PlanRequest, Proof
 from api.media.studio_protocol import Id
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
@@ -22,6 +22,19 @@ async def continuity(project_id: Id, revision_id: Id, owner: Owner, db: Database
 @router.post("/projects/{project_id}/continuity/preview")
 async def repair(project_id: Id, body: Correction, owner: Owner, db: Database, match: Match = None) -> dict[str, Any]:
     return _ok(await studio_continuity.preview(db, owner, project_id, match or "", body))
+
+
+CANDIDATE = "/projects/{project_id}/shoots/{shoot_id}/variants/{variant}"
+
+
+@router.post(CANDIDATE + "/check")
+async def check(project_id: Id, shoot_id: Id, variant: int, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await studio_evidence.recheck(db, owner, project_id, shoot_id, variant))
+
+
+@router.get(CANDIDATE + "/frame")
+async def evidence(project_id: Id, shoot_id: Id, variant: int, at: int, proof: Proof, owner: Owner, db: Database) -> Response:
+    return Response(await studio_evidence.frame(db, owner, project_id, shoot_id, variant, at, proof), media_type="image/jpeg")
 
 
 @router.get("/director-models")
