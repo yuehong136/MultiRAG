@@ -29,9 +29,31 @@ class Dispatch(Strict):
     confirm_one_call: Literal[True]
 
 
+Department = Literal["picture", "edit", "sound", "direction", "text"]
+
+
+class Correction(Strict):
+    note_id: Id
+    department: Department
+    action: str = Field(min_length=1, max_length=2000, pattern=r"^[^\x00-\x08\x0b-\x1f]+$")
+    check: str = Field(max_length=500, pattern=r"^[^\x00-\x08\x0b-\x1f]*$")
+
+
+class Save(Strict):
+    parent_id: Id | None
+    tasks: list[Correction] = Field(min_length=1, max_length=8)
+    language: Literal["zh", "en"]
+
+    @model_validator(mode="after")
+    def unique(self) -> Self:
+        if len({t.note_id for t in self.tasks}) != len(self.tasks) or any(not t.action.strip() for t in self.tasks):
+            raise ValueError("invalid tasks")
+        return self
+
+
 class Item(Strict):
     index: int
-    department: Literal["picture", "edit", "sound", "direction", "text"]
+    department: Department
     action: str
     check: str
 

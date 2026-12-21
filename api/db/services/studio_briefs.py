@@ -27,13 +27,46 @@ def _for(a: Access, row: StudioReview) -> Select[tuple[StudioJob]]:
 
 def receipt(job: StudioJob) -> Json:
     payload = job.payload
-    return {**studio_jobs.view(job), "review_id": payload["review_id"], "language": payload["language"], "notes": payload["notes"], "serial": payload["serial"], "tasks": job.result.get("tasks", [])}
+    return {
+        **studio_jobs.view(job),
+        "review_id": payload["review_id"],
+        "parent_id": payload.get("parent_id"),
+        "language": payload["language"],
+        "notes": payload["notes"],
+        "serial": payload["serial"],
+        "tasks": job.result.get("tasks", []),
+    }
 
 
 async def history(db: AsyncSession, a: Access, rid: str) -> Json:
     a.require()
     row = await studio_reviews.find(db, a, rid)
     return {"items": [receipt(v) for v in await db.scalars(_for(a, row).limit(20))]}
+
+
+async def save(db: AsyncSession, a: Access, rid: str, key: str, body: spec.Save) -> Json:
+    """A local or edited list is a new, private snapshot. It never supersedes a metered receipt."""
+    a.require()
+    row = await studio_reviews.find(db, a, rid, lock=True)
+    fp = digest(["save-brief", rid, body.model_dump()])
+    existing = await db.scalar(a.owner.rows(StudioJob).where(StudioJob.project_id == a.pid, StudioJob.request_id == key))
+    if existing:
+        replay(existing, fp)
+        return receipt(existing)
+    ids = [item.note_id for item in body.tasks]
+    q = studio_reviews.notes(row).where(StudioReviewNote.thread_id.is_(None), StudioReviewNote.id.in_(ids)).with_only_columns(StudioReviewNote.id)
+    if set(await db.scalars(q)) != set(ids):
+        raise StudioError("review_changed", 409)
+    if body.parent_id:
+        previous = await db.scalar(_for(a, row).where(StudioJob.id == body.parent_id, StudioJob.state == "complete"))
+        if not previous or previous.payload["notes"] != ids:
+            raise StudioError("brief_changed", 409)
+    payload = {"review_id": rid, "branch_id": a.bid, "notes": ids, "serial": row.serial, "language": body.language, "parent_id": body.parent_id}
+    result = {"tasks": [t.model_dump() for t in body.tasks]}
+    job = StudioJob(**a.owner.fields(key, fp), project_id=a.pid, revision_id=row.revision_id, kind="plan", state="complete", payload=payload, result=result)
+    db.add(job)
+    await db.commit()
+    return receipt(job)
 
 
 async def _inputs(db: AsyncSession, a: Access, row: StudioReview, specification: spec.Selection) -> tuple[Json, studio_dailies.Route]:

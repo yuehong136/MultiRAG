@@ -71,6 +71,11 @@ async def briefs(db: Database, scope: Reader, review_id: Id) -> Json:
     return _ok(await studio_briefs.history(db, scope, review_id))
 
 
+@router.post(review + "/briefs/save", status_code=201)
+async def save_list(db: Database, scope: Writer, review_id: Id, key: RequestKey, body: studio_brief.Save) -> Json:
+    return _ok(await studio_briefs.save(db, scope, review_id, key, body))
+
+
 @router.post(review + "/briefs/quote")
 async def estimate(db: Database, scope: Reader, review_id: Id, body: studio_brief.Selection) -> Json:
     return _ok(await studio_briefs.quote(db, scope, review_id, body))

@@ -95,3 +95,20 @@ def test_interrupted_and_malformed_are_never_resubmitted(image_http_api: Json, m
     replay = s.data("POST", r, 202, headers=headers, json=body)
     assert not replay["tasks"] and replay["error"] == failure and replay["tokens"] == (33 if failure == "invalid_plan" else None)
     assert len(calls) == 1
+
+
+def test_manual_list_is_a_new_private_snapshot_even_without_a_planner(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    s, r, selection = setup(image_http_api, monkeypatch)
+    monkeypatch.setattr(get_app_config().creative_studio, "planner", frozenset())
+    entry = {"note_id": selection["notes"][0], "department": "sound", "action": "Lower the wind", "check": "No clipping"}
+    body = {"parent_id": None, "tasks": [entry], "language": "en"}
+    headers = s.headers
+    s.request("POST", r + "/save", 403, actor="normal", headers=headers, json=body)
+    s.request("POST", r + "/save", 409, headers=headers, json={**body, "tasks": [{**entry, "note_id": key()}]})
+    s.request("POST", r + "/save", 409, headers=headers, json={**body, "parent_id": key()})
+    note = s.data("POST", r + "/save", 201, headers=headers, json=body)
+    assert s.data("POST", r + "/save", 201, headers=headers, json=body) == note
+    assert note["model"] is None and note["tasks"] == [entry] and note["state"] == "complete" and note["tokens"] is None
+    edit = s.data("POST", r + "/save", 201, headers=s.headers, json={**body, "parent_id": note["id"], "tasks": [{**entry, "action": "Crossfade"}]})
+    assert edit["parent_id"] == note["id"] and edit["id"] != note["id"]
+    assert s.data("GET", r)["items"] == [edit, note]
