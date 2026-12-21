@@ -2,7 +2,7 @@
 
 from datetime import UTC, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioAsset, StudioRevision, StudioShoot
@@ -68,7 +68,7 @@ def view(job: StudioShoot) -> Json:
         "state": state,
         "created_at": job.created_at.astimezone(UTC),
         "expires_at": job.expires_at.astimezone(UTC),
-        "scope": {k: v for k, v in job.scope.items() if k not in ("registration", "materials", "rates", "plan_digest")},
+        "scope": {k: v for k, v in job.scope.items() if k not in ("registration", "materials", "rates", "plan_digest", "repeat_key")},
         "proof": digest([job.id, job.fingerprint, job.scope]),
         "stopping": job.receipt.get("stop", False),
         "items": items,
@@ -94,10 +94,20 @@ def fingerprint(spec: Direction, match: str) -> str:
     return digest([match, spec.model_dump()])
 
 
+def repeat_key(spec: Direction, match: str, plan: Json) -> str:
+    # Binding the approval to the exact invocation and detecting an uncertain
+    # repeat are different concerns. A fork or manual retry can send precisely
+    # the same work. Choreography has its own model instructions and schema.
+    inputs = spec.model_dump(exclude={"skill"})
+    if plan.get("skill", {}).get("tool") == "choreo/1":
+        return digest([match, inputs, "choreo/1"])
+    return digest([match, inputs])
+
+
 async def unresolved(db: AsyncSession, actor: Actor, pid: str, fp: str) -> bool:
     # Two tabs can accept quotes in the opposite order from their creation.
     approved = StudioShoot.receipt["approved_at"].astext
-    query = actor.rows(StudioShoot).where(StudioShoot.project_id == pid, StudioShoot.fingerprint == fp, StudioShoot.approval_id.is_not(None))
+    query = actor.rows(StudioShoot).where(StudioShoot.project_id == pid, or_(StudioShoot.fingerprint == fp, StudioShoot.scope["repeat_key"].astext == fp), StudioShoot.approval_id.is_not(None))
     query = query.order_by(approved.desc().nulls_last(), StudioShoot.created_at.desc(), StudioShoot.id.desc())
     last = await db.scalar(query.limit(1))
     return bool(last and status(last) in ("uncertain", "recoverable"))
@@ -124,7 +134,10 @@ async def quote(db: AsyncSession, actor: Actor, pid: str, match: str, key: str, 
         multiple = spec.action == "motion" or (spec.action == "edit" and spec.mode == "mask" and scene.target.track == "v1" and scene.assets[scene.target.source or ""].kind == "video")
         if (count or 0) + len(spec.variants) * (2 if multiple else 1) > 512:
             raise StudioError("asset_limit", 409)
-    scope = {**scene.plan, "plan_digest": digest(scene.plan), "selected_pixels": selected, "previous_unknown": bool(spec.calls and await unresolved(db, actor, pid, fp))}
+    equivalent = repeat_key(spec, match, scene.plan) if spec.skill and spec.calls else fp
+    scope = {**scene.plan, "plan_digest": digest(scene.plan), "selected_pixels": selected, "previous_unknown": bool(spec.calls and await unresolved(db, actor, pid, equivalent))}
+    if equivalent != fp:
+        scope["repeat_key"] = equivalent
     row = StudioShoot(
         **actor.fields(key, fp),
         project_id=pid,
@@ -174,7 +187,7 @@ async def approve(db: AsyncSession, actor: Actor, pid: str, sid: str, match: str
     if await db.scalar(actor.rows(StudioShoot).where(StudioShoot.project_id == pid, StudioShoot.approval_id == key)):
         raise StudioError("request_conflict", 409)
     budget(job.scope["cost"], body)
-    if body.max_calls and not body.acknowledge_previous and (job.scope["previous_unknown"] or await unresolved(db, actor, pid, job.fingerprint)):
+    if body.max_calls and not body.acknowledge_previous and (job.scope["previous_unknown"] or await unresolved(db, actor, pid, job.scope.get("repeat_key", job.fingerprint))):
         raise StudioError("check_previous", 409)
     await capacity(db, actor, pid)
     current = await studio_inputs.scene(db, actor, pid, body.direction, match)

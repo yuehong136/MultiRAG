@@ -44,8 +44,11 @@ class Titles(Strict):
         return self
 
 
+GuidedTool = Literal["choreo/1", "ideas/1", "look/1", "animate/1"]
+
+
 class Guided(Strict):
-    tool: Literal["choreo/1", "ideas/1", "look/1", "animate/1"]
+    tool: GuidedTool
     guide: Guide
 
 
@@ -86,6 +89,17 @@ class Invocation(Strict):
     source: Builtin | Id
     controls: Controls = Field(default_factory=Controls)
     value: str = Field(default="", max_length=1200, pattern=r"^[^\x00-\x09\x0b-\x1f\x7f]*$", repr=False)
+
+
+class ToolCheck(Strict):
+    """Metadata-only check. The caller cannot send assets, text or a call authorization."""
+
+    revision_id: Id
+    target_id: Id
+    start: Frame
+    end: Span
+    tool: GuidedTool
+    model_id: Id
 
 
 class Rehearse(Strict):

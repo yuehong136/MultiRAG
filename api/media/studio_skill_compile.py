@@ -1,12 +1,12 @@
 """Project-independent recipes compile to a single bounded trial, never to executable text."""
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
 from api.media.studio_direction import Direction, Keyframe, Variant
 from api.media.studio_protocol import Strict, StudioError
-from api.media.studio_recipe import Camera, Controls, Point, Recipe, Rehearse, Titles, route
+from api.media.studio_recipe import Camera, Controls, GuidedTool, Point, Recipe, Rehearse, Titles, route
 
 
 def project(camera: Camera, controls: Controls, start: int, end: int) -> list[Keyframe]:
@@ -24,6 +24,14 @@ def project(camera: Camera, controls: Controls, start: int, end: int) -> list[Ke
     if len({k.at for k in keys}) != len(keys):
         raise StudioError("skill_collision")
     return keys[::-1] if controls.reverse else keys
+
+
+def guided_action(tool: GuidedTool) -> Literal["edit", "motion", "ideas"]:
+    if tool == "look/1":
+        return "edit"
+    if tool == "animate/1":
+        return "motion"
+    return "ideas"
 
 
 def compile_trial(recipe: Recipe, trial: Rehearse) -> Direction:
@@ -44,7 +52,7 @@ def compile_trial(recipe: Recipe, trial: Rehearse) -> Direction:
             variants = [Variant(caption=p.replace("{text}", value)) for p in recipe.patterns]
             return Direction(**fields, action="layout", text_id=trial.target_id, variants=variants)
         prompt = (recipe.guide + "\n\n" if recipe.guide else "") + value
-        action = {"ideas": "ideas", "whole": "edit", "first": "motion"}[route(recipe) or ""]
+        action = guided_action(recipe.tool)
         return Direction.model_validate({**fields, "action": action, "variants": [{"prompt": prompt}]})
     except ValidationError:
         raise StudioError("skill_fit") from None

@@ -18,9 +18,11 @@ from api.media import studio_storage as storage
 from api.media.artwork_pixels import PixelError
 from api.media.model_use import hold_registration
 from api.media.studio_board import paint
-from api.media.studio_direction import ADAPTER, Direction, Target, bind, locate, variant_board
+from api.media.studio_direction import ADAPTER, MAX_SECONDS, Direction, Target, Variant, bind, locate, variant_board
 from api.media.studio_footage import Footage, check_mask, image_parts, reference, video_spec
-from api.media.studio_protocol import Cut, StudioError
+from api.media.studio_protocol import FPS, Cut, StudioError
+from api.media.studio_recipe import ToolCheck
+from api.media.studio_skill_compile import guided_action
 from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
 from common.image_providers import InputImage
 from common.video_protocol import VideoSpec
@@ -147,6 +149,31 @@ async def scene(db: AsyncSession, actor: Actor, pid: str, spec: Direction, match
     result = Scene(storage.bucket(actor.tenant_id, actor.owner_id), doc, target, items, adapter, plan)
     plan["materials"] = digest({k: a.files[result.variant(k)]["sha256"] for k, a in items.items()})
     return result
+
+
+async def check_tool(db: AsyncSession, actor: Actor, pid: str, probe: ToolCheck, match: str) -> Json:
+    """Resolve the actual placement, dimensions, route and price without even restoring a file.
+
+    Only a subsequent quote can validate actual pixels and wording or create an approval proof.
+    """
+    studio_skills.require(actor)
+    frames = probe.end - probe.start
+    if not 1 <= frames <= MAX_SECONDS * FPS or (probe.tool in ("choreo/1", "animate/1") and frames < 2):
+        raise StudioError("frame_range")
+    spec = Direction(
+        revision_id=probe.revision_id,
+        target_id=probe.target_id,
+        model_id=probe.model_id,
+        start=probe.start,
+        end=probe.end,
+        frame=probe.start,
+        action=guided_action(probe.tool),
+        variants=[Variant(prompt="preview")],
+    )
+    result = await scene(db, actor, pid, spec, match)
+    if probe.tool == "choreo/1" and result.target.track != "v1":
+        raise StudioError("frame_range")
+    return {**probe.model_dump(), **{k: result.plan[k] for k in ("provider", "model", "instance", "route", "size", "seconds", "cost")}}
 
 
 async def precheck(item: Scene, spec: Direction) -> int | None:

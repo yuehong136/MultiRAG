@@ -4,12 +4,12 @@ import json
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.db.db_models import StudioShoot, StudioSkill, TenantModel, TenantModelInstance, UserTenant
 from api.db.model_contract import MODEL_TYPE_BITS
-from api.db.services import studio_planner
+from api.db.services import studio_adapters, studio_planner
 from api.media.studio_recipe import BUILTINS
 from common.app_config import get_app_config
 from tests.integration.test_studio_shoots import Bench
@@ -98,7 +98,7 @@ def test_skill_library_and_disclosure(image_http_api: Json, monkeypatch: pytest.
     for extra in ({"prompt": "do not store"}, {"script": "example"}, {"source_id": b.clip}):
         b.put({**b.body, **extra}, expected=422)
     with Session(b.env["engine"]) as db:
-        assert len(list(db.scalars(select(StudioSkill)))) == 3
+        assert len(list(db.scalars(select(StudioSkill).where(StudioSkill.owner_id == b.env["ids"]["owner"])))) == 3
     get_app_config().creative_studio.skills = frozenset()
     b.request("GET", LIB, 403)
     b.request("GET", LIB + "/cli", 403)
@@ -192,3 +192,59 @@ def test_previous_receipts_and_feature_pause(image_http_api: Json, monkeypatch: 
     b.approve(req["offer"], req["direction"], expected=403)
     assert b.wait(b.approve(legacy, b.initial))["state"] == "complete"
     assert len(b.recent()["items"]) == 1
+
+
+def test_compare_models_without_billing_or_reading_media(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Lab(image_http_api, monkeypatch)
+    model = b.chat()
+    route = b.path + "/skill-check"
+    info = {"revision_id": b.rev["id"], "target_id": b.clip, "model_id": model, "tool": "choreo/1", "start": 8, "end": 36}
+
+    def unexpected(*args: Any) -> None:
+        raise AssertionError("A metadata check cannot invoke a provider or read media")
+
+    monkeypatch.setattr(studio_planner, "structured", unexpected)
+    monkeypatch.setattr("api.media.studio_storage.restore", unexpected)
+    counts = [select(func.count()).select_from(model) for model in (StudioShoot, StudioSkill)]
+    with Session(b.env["engine"]) as db:
+        before = [db.scalar(q) for q in counts]
+    inspected = b.data("POST", route, json=info, headers=b.match)
+    assert inspected["model"] == "gpt-5.4-mini" and inspected["cost"]["calls"] == 1 and inspected["route"] == "ideas"
+    assert not {"proof", "registration", "asset_id", "source_id", "prompt", "api_base", "receipt"}.intersection(inspected)
+    b.request("POST", route, 412, json=info, headers={"If-Match": f'"{key()}"'})
+    b.request("POST", route, 404, json=info, actor="other", headers=b.match)
+    b.request("POST", route, 422, json={**info, "end": 9}, headers=b.match)
+    b.request("POST", route, 422, json={**info, "value": "should never be sent"}, headers=b.match)
+    b.request("POST", route, 404, json={**info, "tool": "look/1"}, headers=b.match)
+    with Session(b.env["engine"]) as db:
+        assert [db.scalar(q) for q in counts] == before
+        assert db.scalar(select(func.count()).select_from(StudioShoot).where(StudioShoot.project_id == b.path.rsplit("/", 1)[-1])) == 0
+
+
+def test_uncertain_repeat_across_forks_and_manual_retries(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Lab(image_http_api, monkeypatch)
+    mid = b.model()
+    calls = []
+
+    async def interrupted(*args: Any) -> None:
+        calls.append(True)
+        raise TimeoutError
+
+    monkeypatch.setattr(studio_adapters, "edit", interrupted)
+    entry = {"visibility": "private", "model_id": mid, "package": {**b.body["package"], "recipe": {"tool": "look/1", "guide": ""}}}
+    stored = b.put(entry)
+    original = b.trial("relight", value="original", model_id=mid)
+    manual = {k: v for k, v in original["direction"].items() if k != "skill"}
+    early = b.quote(manual)
+    assert "repeat_key" not in original["offer"]["scope"]
+    assert b.wait(b.approve(original["offer"], original["direction"]))["state"] == "uncertain"
+    assert b.approve(early, manual, 409)["detail"] == "check_previous"
+    repeat = b.trial(stored["id"], value="original", model_id=mid)
+    assert repeat["offer"]["scope"]["previous_unknown"]
+    assert b.approve(repeat["offer"], repeat["direction"], 409)["detail"] == "check_previous"
+    another = b.trial(stored["id"], value="brand new", model_id=mid)
+    assert not another["offer"]["scope"]["previous_unknown"]
+    changed = {**manual, "variants": [{"prompt": "from manual"}]}
+    assert b.wait(b.approve(b.quote(changed), changed))["state"] == "uncertain"
+    assert b.trial("relight", value="from manual", model_id=mid)["offer"]["scope"]["previous_unknown"]
+    assert len(calls) == 2

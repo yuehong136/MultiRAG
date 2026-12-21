@@ -6,9 +6,9 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Query, Response
 
 from api.apps.creative_dependencies import Database, Match, Owner, RequestKey, StudioRoute, _ok
-from api.db.services import studio_shoots, studio_skills
+from api.db.services import studio_inputs, studio_shoots, studio_skills
 from api.media.studio_protocol import Id
-from api.media.studio_recipe import Edition, Rehearse
+from api.media.studio_recipe import Edition, Rehearse, ToolCheck
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
 
@@ -46,6 +46,11 @@ async def change(series_id: Id, body: Edition, owner: Owner, db: Database, key: 
 @router.post("/skills/{series_id}/retire", status_code=201)
 async def retire(series_id: Id, owner: Owner, db: Database, key: RequestKey, match: Match = None) -> dict[str, Any]:
     return _ok(await studio_skills.write(db, owner, key, None, series_id, match))
+
+
+@router.post("/projects/{project_id}/skill-check")
+async def check(project_id: Id, body: ToolCheck, owner: Owner, db: Database, match: Match = None) -> dict[str, Any]:
+    return _ok(await studio_inputs.check_tool(db, owner, project_id, body, match or ""))
 
 
 @router.post("/projects/{project_id}/skill-quotes", status_code=201)
