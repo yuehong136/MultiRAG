@@ -304,3 +304,24 @@ def test_source_link_resolves_exact_editions_without_granting_access_to_history(
     b.request("GET", url + newer["id"], 404, actor="normal")
     get_app_config().creative_studio.skills = frozenset()
     b.request("GET", url + team["id"], 403)
+
+
+def test_protected_hold_is_checked_at_save_quote_and_execution(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Lab(image_http_api, monkeypatch)
+    recipe = b.body["package"]["recipe"]
+    recipe["hold"] = {"edge": "end", "frames": 12}
+    b.put(b.body, expected=422)
+    keys = recipe["points"]
+    recipe["points"] = [keys[0], {**keys[-1], "at": 8842}, keys[-1]]
+    camera = b.put(b.body)
+    assert b.data("GET", LIB)["items"][0]["package"] == b.body["package"]
+    b.trial(camera["id"], 422, end=17)
+    quoted = b.trial(camera["id"])
+    shot, direction = quoted["offer"], quoted["direction"]
+    assert shot["scope"]["cost"]["calls"] == 0
+    assert [k["at"] for k in direction["keys"]] == [5, 9, 20]
+    modified = {**direction, "keys": [direction["keys"][0], {**direction["keys"][1], "at": 10}, direction["keys"][2]]}
+    b.request("POST", b.runs, 409, headers={**b.match, "Idempotency-Key": key()}, json=modified)
+    assert b.wait(b.approve(shot, direction))["state"] == "complete"
+    reverse = b.trial(camera["id"], skill={"source": camera["id"], "controls": {"reverse": True}})
+    assert [k["at"] for k in reverse["direction"]["keys"]] == [5, 16, 20]

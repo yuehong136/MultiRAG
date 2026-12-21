@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from api.media.studio_direction import Direction, Keyframe, Variant
 from api.media.studio_protocol import Strict, StudioError
 from api.media.studio_recipe import Camera, Controls, GuidedTool, Point, Recipe, Rehearse, Titles, route
+from api.media.studio_skill_cli import frame_offsets
 
 
 def project(camera: Camera, controls: Controls, start: int, end: int) -> list[Keyframe]:
@@ -14,9 +15,12 @@ def project(camera: Camera, controls: Controls, start: int, end: int) -> list[Ke
     span = end - start - 1
     if span < 1:
         raise StudioError("frame_range")
+    hold = camera.hold
+    if hold and hold.frames > span:
+        raise StudioError("skill_hold_fit")
+    offsets = frame_offsets([p.at for p in camera.points], span, hold.edge if hold else None, hold.frames if hold else 0)
     keys: list[Keyframe] = []
-    for point in camera.points:
-        offset = (point.at * span + 5000) // 10000
+    for point, offset in zip(camera.points, offsets, strict=True):
         zoom = 100 + ((point.zoom - 100) * controls.strength + 50) // 100
         if zoom > 250:
             raise StudioError("skill_zoom")

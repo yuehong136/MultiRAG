@@ -50,7 +50,7 @@ def verify(pack: Json) -> Json:
     r = pack["recipe"]
     check(isinstance(r, dict))
     if r.get("tool") == "camera/1":
-        check(set(r) == {"tool", "points"})
+        check(set(r) in ({"tool", "points"}, {"tool", "points", "hold"}))
         keys = r["points"]
         check(isinstance(keys, list) and 2 <= len(keys) <= 8)
         times = []
@@ -61,6 +61,12 @@ def verify(pack: Json) -> Json:
             number(k["y"], 0, 1000)
             number(k["zoom"], 100, 250)
         check(times[0] == 0 and times[-1] == 10000 and times == sorted(set(times)), "Invalid camera timing")
+        if "hold" in r:
+            hold = r["hold"]
+            check(isinstance(hold, dict) and set(hold) == {"edge", "frames"} and hold["edge"] in ("start", "end"))
+            number(hold["frames"], 2, 287)
+            a, b = keys[:2] if hold["edge"] == "start" else keys[-2:]
+            check(len(keys) >= 3 and all(a[k] == b[k] for k in ("x", "y", "zoom")), "Expected a stationary interval")
     elif r.get("tool") == "title/1":
         check(set(r) == {"tool", "patterns"} and isinstance(r["patterns"], list) and 1 <= len(r["patterns"]) <= 4)
         for item in r["patterns"]:
@@ -88,12 +94,33 @@ def extract(sheet: Json, clip: int) -> Json:
     return pack
 
 
+def frame_offsets(times: list[int], span: int, edge: str | None = None, frames: int = 0) -> list[int]:
+    """Reserve the stationary frames, then scale the moving portion exactly once.
+
+    span is the last frame index. With 96 frames, a 12-frame end hold begins at 84.
+    This function is also used by the API compiler.
+    """
+    if not edge:
+        return [(t * span + 5000) // 10000 for t in times]
+    check(frames <= span, "The hold leaves no room for motion")
+    reserved = frames - 1
+    motion = span - reserved
+    if edge == "start":
+        anchor = times[1]
+        width = 10000 - anchor
+        return [0] + [reserved + ((t - anchor) * motion + width // 2) // width for t in times[1:]]
+    width = times[-2]
+    return [(t * motion + width // 2) // width for t in times[:-1]] + [span]
+
+
 def project(pack: Json, span: int, start: int, strength: int, mirror: bool, reverse: bool) -> list[Json]:
     check(pack["recipe"]["tool"] == "camera/1", "Choose a camera skill")
     number(strength, 0, 150)
     keys: list[Json] = []
-    for p in pack["recipe"]["points"]:
-        offset = (p["at"] * span + 5000) // 10000
+    recipe = pack["recipe"]
+    times = [p["at"] for p in recipe["points"]]
+    offsets = frame_offsets(times, span, **recipe.get("hold", {}))
+    for p, offset in zip(recipe["points"], offsets, strict=True):
         zoom = 100 + ((p["zoom"] - 100) * strength + 50) // 100
         check(zoom <= 250, "Zoom exceeds 250%. Reduce strength")
         keys.append({"at": start + (span - offset if reverse else offset), "x": 1000 - p["x"] if mirror else p["x"], "y": p["y"], "zoom": zoom})
@@ -118,6 +145,7 @@ def process(args: argparse.Namespace) -> Json:
             "requires_model": "guide" in recipe,
             "keyframes": len(recipe.get("points", [])),
             "patterns": len(recipe.get("patterns", [])),
+            **({"hold": recipe["hold"]} if "hold" in recipe else {}),
         }
     if args.action == "project":
         frames = number(args.frames, 2, 288)
@@ -129,8 +157,18 @@ def process(args: argparse.Namespace) -> Json:
             "end": start + frames,
             "keys": project(skill, frames - 1, start, args.strength, args.mirror, args.reverse),
         }
-    keys = project(skill, 10000, 0, args.strength, args.mirror, args.reverse)
-    return verify({**skill, "recipe": {"tool": "camera/1", "points": keys}})
+    # Adapt the normalized curve itself. A protected duration only has meaning on projection.
+    original = skill["recipe"]
+    plain_move = {"recipe": {k: v for k, v in original.items() if k != "hold"}}
+    keys = project(plain_move, 10000, 0, args.strength, args.mirror, args.reverse)
+    recipe = {"tool": "camera/1", "points": keys}
+    if "hold" in original:
+        hold = original["hold"]
+        edge = hold["edge"]
+        if args.reverse:
+            edge = "end" if edge == "start" else "start"
+        recipe["hold"] = {**hold, "edge": edge}
+    return verify({**skill, "recipe": recipe})
 
 
 def main(argv: list[str]) -> int:

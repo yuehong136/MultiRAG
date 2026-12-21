@@ -18,15 +18,29 @@ class Point(Strict):
     zoom: int = Field(ge=100, le=250)
 
 
+class Hold(Strict):
+    """Protect one stationary interval, counting both boundary frames at Studio's 24 fps."""
+
+    edge: Literal["start", "end"]
+    frames: int = Field(ge=2, le=287)
+
+
 class Camera(Strict):
     tool: Literal["camera/1"]
     points: list[Point] = Field(min_length=2, max_length=8)
+    hold: Hold | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def timeline(self) -> Self:
         times = [p.at for p in self.points]
         if times != sorted(set(times)) or times[0] != 0 or times[-1] != 10000:
             raise ValueError("skill_curve")
+        if self.hold is None and "hold" in self.model_fields_set:
+            raise ValueError("skill_hold")
+        if self.hold:
+            a, b = self.points[:2] if self.hold.edge == "start" else self.points[-2:]
+            if len(times) < 3 or (a.x, a.y, a.zoom) != (b.x, b.y, b.zoom):
+                raise ValueError("skill_hold")
         return self
 
 

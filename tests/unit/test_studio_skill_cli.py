@@ -77,3 +77,26 @@ def test_inspect_omits_fixed_text_and_invalid_data(tmp_path: Path, capsys: pytes
     for recipe in BUILTINS.values():
         valid = {**example(), "recipe": recipe.model_dump()}
         assert cli.verify(valid) == valid
+
+
+def test_offline_protected_hold_round_trip(tmp_path: Path) -> None:
+    seed = example()
+    recipe = seed["recipe"]
+    recipe["hold"] = {"edge": "end", "frames": 12}
+    with pytest.raises(ValueError, match="stationary"):
+        cli.verify(seed)
+    recipe["points"][-1] = {**recipe["points"][-2], "at": 10000}
+    src = tmp_path / "move.json"
+    src.write_text(json.dumps(seed))
+    cmd = [sys.executable, "-I", "-S", cli.__file__]
+    result = json.loads(subprocess.check_output([*cmd, "inspect", str(src)]))
+    assert result["hold"] == recipe["hold"]
+    assert json.loads(subprocess.check_output([*cmd, "adapt", str(src)])) == seed
+    adapted = json.loads(subprocess.check_output([*cmd, "adapt", str(src), "--mirror", "--reverse"]))
+    assert adapted["recipe"]["hold"] == {"edge": "start", "frames": 12}
+    camera = Camera.model_validate(adapted["recipe"])
+    for frames in (13, 72, 96, 144, 288):
+        expected = [p.model_dump() for p in project(camera, Controls(), 20, 20 + frames)]
+        assert [k["at"] for k in expected] == [20, 31, 19 + frames]
+        assert cli.project(adapted, frames - 1, 20, 100, False, False) == expected
+    assert subprocess.run([*cmd, "project", str(src), "--frames", "12"], capture_output=True).returncode == 2

@@ -105,3 +105,23 @@ def test_assistant_respects_its_narrower_limits_and_can_hold_for_twelve_frames()
         Package.model_validate({"schema_version": "cairvo-skill/1", "title": title, "recipe": camera})
         with pytest.raises(StudioError, match="invalid_proposal"):
             movement(json.dumps({"label": title, "points": camera.model_dump()["points"]}), 96)
+
+
+def test_fixed_hold_preserves_timing_when_reusing_a_move() -> None:
+    base = path((0, 700, 600, 112), (4421, 700, 600, 121), (8842, 700, 600, 136), (10000, 700, 600, 136))
+    assert "hold" not in base.model_dump()
+    assert [p.at for p in project(base, Controls(), 0, 72)] == [0, 31, 63, 71]
+    protected = Camera.model_validate({**base.model_dump(), "hold": {"edge": "end", "frames": 12}})
+    for frames in range(14, 289):
+        start, end = 31, 31 + frames
+        result = project(protected, Controls(), start, end)
+        assert [p.at for p in result] == [start, start + (frames - 12 + 1) // 2, end - 12, end - 1]
+        reverse = project(protected, Controls(reverse=True), start, end)
+        assert [p.at for p in reverse] == [start + end - 1 - p.at for p in reversed(result)]
+    with pytest.raises(StudioError, match="skill_hold_fit"):
+        project(protected, Controls(), 0, 12)
+    with pytest.raises(StudioError, match="skill_collision"):
+        project(protected, Controls(), 0, 13)
+    for bad in [None, {"edge": "start", "frames": 12}, {"edge": "end", "frames": 1}, {"edge": "end", "frames": 288}, {"edge": "end", "frames": 12.3}]:
+        with pytest.raises(ValidationError):
+            Camera.model_validate({**base.model_dump(), "hold": bad})
