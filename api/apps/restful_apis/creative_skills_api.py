@@ -1,8 +1,9 @@
 """Versioned methods for the Studio workspace. Only a web owner can submit a trial."""
 
+from importlib.resources import files
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 
 from api.apps.creative_dependencies import Database, Match, Owner, RequestKey, StudioRoute, _ok
 from api.db.services import studio_shoots, studio_skills
@@ -15,6 +16,16 @@ router = APIRouter(prefix="/creative", route_class=StudioRoute)
 @router.get("/skills")
 async def skills(owner: Owner, db: Database, before: Id | None = None) -> dict[str, Any]:
     return _ok(await studio_skills.shelf(db, owner, before))
+
+
+@router.get("/skills/cli")
+async def cli(owner: Owner) -> Response:
+    studio_skills.require(owner)
+    return Response(
+        files("api.media").joinpath("studio_skill_cli.py").read_bytes(),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": 'attachment; filename="cairvo_skill.py"', "Cache-Control": "private, no-store, no-transform"},
+    )
 
 
 @router.post("/skills", status_code=201)

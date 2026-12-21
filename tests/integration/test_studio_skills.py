@@ -66,6 +66,9 @@ def test_skill_library_and_disclosure(image_http_api: Json, monkeypatch: pytest.
     b = Lab(image_http_api, monkeypatch)
     assert b.data("GET", "/creative/capabilities")["skills"]
     assert "push" in b.data("GET", LIB)["builtins"]
+    offline = b.request("GET", LIB + "/cli")
+    assert offline.headers["content-type"] == "application/octet-stream"
+    assert "cairvo_skill.py" in offline.headers["content-disposition"] and b"def project" in offline.content
     once = key()
     mine = b.put(b.body, request=once)
     assert b.put(b.body, request=once) == mine and mine["number"] == 1
@@ -98,6 +101,7 @@ def test_skill_library_and_disclosure(image_http_api: Json, monkeypatch: pytest.
         assert len(list(db.scalars(select(StudioSkill)))) == 3
     get_app_config().creative_studio.skills = frozenset()
     b.request("GET", LIB, 403)
+    b.request("GET", LIB + "/cli", 403)
     assert not b.data("GET", "/creative/capabilities")["skills"]
 
 
