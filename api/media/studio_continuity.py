@@ -31,7 +31,7 @@ def _block(clip: Clip, shot: Shot) -> str | None:
         return "slate"
     if clip.locked:
         return "locked"
-    if not 2 <= clip.frames <= MAX_SECONDS * FPS:
+    if not 3 <= clip.frames <= MAX_SECONDS * FPS:
         return "duration"
     if len(shot.takes) >= 32:
         return "full"

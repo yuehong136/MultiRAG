@@ -38,7 +38,7 @@ def test_whole_cut_index_and_long_range_pin() -> None:
 
 def test_virtual_groups_fall_back_to_real_positions() -> None:
     shots = [Shot(id=key(i), title="View", scene=name, takes=[Take(id=key(i + 10), asset_id=key(i + 20))]) for i, name in enumerate(["A", "A", "", "", "A"])]
-    clips = [Clip(id=key(i + 30), shot_id=s.id, take_id=key(i + 10) if i else None, frames=n) for i, (s, n) in enumerate(zip(shots, [4, 24, 300, 1, 24], strict=True))]
+    clips = [Clip(id=key(i + 30), shot_id=s.id, take_id=key(i + 10) if i else None, frames=n) for i, (s, n) in enumerate(zip(shots, [4, 3, 300, 2, 24], strict=True))]
     doc = Cut(format="wide", board=Board(format="wide"), shots=shots, clips=clips)
     result = atlas(doc)
     assert [(g["index"], g["stop"]) for g in result["groups"]] == [(0, 2), (2, 3), (3, 4), (4, 5)]
