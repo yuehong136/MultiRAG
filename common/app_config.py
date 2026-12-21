@@ -1099,6 +1099,16 @@ class ModelGatewayConfig(_Section):
 # ---------------------------------------------------------------------------
 
 
+class SkillUseConfig(_Section):
+    """Interactive skill use is independent of upload, indexing and read-only MCP."""
+
+    discovery: frozenset[str] = frozenset()
+    activation: frozenset[str] = frozenset()
+    suggest: frozenset[str] = frozenset()
+    imports: frozenset[str] = frozenset()
+    repair: frozenset[str] = frozenset()
+
+
 class CreativeStudioConfig(_Section):
     """Studio is independent of legacy drawing flags. Planning has its own opt-in."""
 
@@ -1179,6 +1189,7 @@ class AppConfig(BaseModel):
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
     model_gateway: ModelGatewayConfig = Field(default_factory=ModelGatewayConfig)
     image_artwork: ImageArtworkConfig = Field(default_factory=ImageArtworkConfig)
+    skill_use: SkillUseConfig = Field(default_factory=SkillUseConfig)
     creative_studio: CreativeStudioConfig = Field(default_factory=CreativeStudioConfig)
     mcp_outbound: McpOutboundConfig = Field(default_factory=McpOutboundConfig)
 

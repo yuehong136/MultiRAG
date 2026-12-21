@@ -28,7 +28,7 @@ def require(actor: Actor) -> None:
         raise StudioError("skills_disabled", 403)
 
 
-def _available(actor: Actor) -> Select[tuple[StudioSkill]]:
+def available(actor: Actor) -> Select[tuple[StudioSkill]]:
     """Only the newest edition may be shared. Filter visibility AFTER finding the head."""
     newer = aliased(StudioSkill)
     flags = get_app_config().creative_studio.skills
@@ -87,7 +87,7 @@ async def _evidence(db: AsyncSession, actor: Actor, ids: list[str]) -> dict[str,
 
 async def shelf(db: AsyncSession, actor: Actor, before: str | None = None) -> Json:
     require(actor)
-    query = _available(actor)
+    query = available(actor)
     if before:
         cursor = await required(db, query.where(StudioSkill.id == before))
         query = query.where(or_(StudioSkill.created_at < cursor.created_at, and_(StudioSkill.created_at == cursor.created_at, StudioSkill.id < cursor.id)))
@@ -125,7 +125,7 @@ async def editions(db: AsyncSession, actor: Actor, series_id: str, before: int |
 async def source(db: AsyncSession, actor: Actor, series_id: str, edition_id: str) -> Json:
     """Resolve the exact recipe behind a receipt, without treating its stamp as a grant."""
     require(actor)
-    latest = await required(db, _available(actor).where(StudioSkill.series_id == series_id))
+    latest = await required(db, available(actor).where(StudioSkill.series_id == series_id))
     if latest.id == edition_id:
         selected = latest
     else:
@@ -184,11 +184,11 @@ async def resolve(db: AsyncSession, actor: Actor, key: str, model_id: str | None
     require(actor)
     if builtin := BUILTINS.get(key):
         return builtin, {"id": key, "series_id": None, "number": 1, "title": None, "tool": builtin.tool}
-    row = await required(db, _available(actor).where(StudioSkill.id == key))
+    row = await required(db, available(actor).where(StudioSkill.id == key))
     if pin:
         # Lock the stable root, then re-read the head after any concurrent retirement.
         await db.scalar(select(StudioSkill.id).where(StudioSkill.id == row.series_id).with_for_update(read=True))
-        if not await db.scalar(_available(actor).where(StudioSkill.id == key)):
+        if not await db.scalar(available(actor).where(StudioSkill.id == key)):
             raise StudioError("skill_changed", 409)
     if row.visibility == "retired":
         raise StudioError("skill_retired", 409)

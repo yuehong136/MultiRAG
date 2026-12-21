@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
@@ -34,7 +34,9 @@ def failure(status: int, code: str, message: str) -> JSONResponse:
 
 
 class SkillRoute(APIRoute):
-    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+    protocol_header = True
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         original = super().get_route_handler()
 
         async def handle(request: Request) -> Response:
@@ -72,7 +74,7 @@ class SkillRoute(APIRoute):
             response.headers["X-Skills-Protocol"] = response_protocol(request.url.path)
             return response
 
-        return with_protocol
+        return with_protocol if self.protocol_header else handle
 
 
 router = APIRouter(route_class=SkillRoute)

@@ -162,8 +162,9 @@ class SkillCoreService:
         await self.db.commit()
         return await self.get_config(tenant, row.id)
 
-    async def read_skill(self, tenant: str, space_id: str, identity: str, version: str = "") -> dict[str, Any]:
+    async def read_skill(self, tenant: str, space_id: str, identity: str, version: str = "", *, files: dict[str, bytes] | None = None) -> dict[str, Any]:
         space = await self.space(tenant, space_id)
+        revision = space.revision
         skill = await self.db.scalar(select(File).where(File.id == identity, File.tenant_id == tenant, File.parent_id == space.folder_id, File.type == "folder"))
         if skill is None:
             raise SkillError(404, "NOT_FOUND", "Skill folder is not in this space")
@@ -217,6 +218,8 @@ class SkillCoreService:
             total += len(data)
             if total > MAX_TOTAL_SIZE:
                 raise SkillError(413, "PACKAGE_TOO_LARGE", "Skill directory exceeds limits")
+            if files is not None:
+                files[path] = data
             digest.update(path.encode() + b"\0" + hashlib.sha256(data).digest())
             try:
                 value = data.decode("utf-8")
@@ -236,6 +239,8 @@ class SkillCoreService:
         tags = metadata.get("tags", [])
         if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
             raise SkillError(422, "INVALID_SKILL", "Skill tags must be strings")
+        if files is not None and (await self.space(tenant, space_id)).revision != revision:
+            raise SkillError(409, "CONCURRENT_CHANGE", "Review the updated skill directory")
         return {**result, "name": metadata["name"], "description": metadata["description"], "tags": tags, "content": "".join(parts), "content_digest": digest.hexdigest()}
 
     @staticmethod
