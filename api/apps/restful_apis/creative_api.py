@@ -31,6 +31,7 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             "production": studio_dailies.enabled(actor),
             "skills": studio_skills.enabled(actor),
             "director": studio_missions.enabled(actor),
+            "sequence": studio_missions.sequence_enabled(actor),
             "collaboration": studio_team.enabled(actor),
             "shared_inbox": shared_inbox,
             "windward": await asyncio.to_thread(assets.windward_available),

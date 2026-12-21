@@ -24,6 +24,16 @@ def enabled(actor: Actor) -> bool:
     return studio_skills.enabled(actor) and (actor.tenant_id in flags or "*" in flags)
 
 
+def sequence_enabled(actor: Actor) -> bool:
+    flags = get_app_config().creative_studio.sequence
+    return enabled(actor) and actor.production() and (actor.tenant_id in flags or "*" in flags)
+
+
+def require_sequence(actor: Actor) -> None:
+    if not sequence_enabled(actor):
+        raise StudioError("sequence_disabled", 403)
+
+
 def require(actor: Actor) -> None:
     if not enabled(actor):
         raise StudioError("mission_disabled", 403)

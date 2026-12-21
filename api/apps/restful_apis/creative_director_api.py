@@ -5,12 +5,23 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks
 
 from api.apps.creative_dependencies import Database, Match, Owner, RequestKey, StudioRoute, _ok
-from api.db.services import studio_assembly, studio_director, studio_mission_worker, studio_missions, studio_schedule
+from api.db.services import studio_assembly, studio_continuity, studio_director, studio_mission_worker, studio_missions, studio_schedule
+from api.media.studio_continuity import Correction
 from api.media.studio_mission import Assembly, BatchRequest, Brief, Control, Draft, PlanRequest
 from api.media.studio_protocol import Id
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
 MISSIONS = "/projects/{project_id}/missions"
+
+
+@router.get("/projects/{project_id}/continuity")
+async def continuity(project_id: Id, revision_id: Id, owner: Owner, db: Database, match: Match = None) -> dict[str, Any]:
+    return _ok(await studio_continuity.index(db, owner, project_id, revision_id, match or ""))
+
+
+@router.post("/projects/{project_id}/continuity/preview")
+async def repair(project_id: Id, body: Correction, owner: Owner, db: Database, match: Match = None) -> dict[str, Any]:
+    return _ok(await studio_continuity.preview(db, owner, project_id, match or "", body))
 
 
 @router.get("/director-models")

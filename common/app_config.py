@@ -1108,12 +1108,13 @@ class CreativeStudioConfig(_Section):
     collaboration: frozenset[str] = frozenset()
     skills: frozenset[str] = frozenset()
     director: frozenset[str] = frozenset()
+    sequence: frozenset[str] = frozenset()
 
     # Opaque registration id -> operator-verified operations on this instance.
     # Local extraction, camera moves and layout proofs need no provider grant.
     trial_models: dict[str, frozenset[str]] = Field(default_factory=dict)
 
-    @field_validator("enabled", "planner", "production", "collaboration", "skills", "director", mode="before")
+    @field_validator("enabled", "planner", "production", "collaboration", "skills", "director", "sequence", mode="before")
     @classmethod
     def parse_tenants(cls, value: Any) -> Any:
         if isinstance(value, str):
