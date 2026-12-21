@@ -18,10 +18,19 @@ from api.media.studio_recipe import Invocation, Rehearse
 from api.media.studio_skill_compile import compile_trial
 
 
-async def compile_steps(db: AsyncSession, actor: Actor, pid: str, plan: StudioMission, match: str, draft: Draft, *, lock: bool = False) -> list[Direction]:
-    jobs.require(actor)
-    if plan.kind != "plan" or plan.state != "ready":
+def _check_plan(plan: StudioMission, token: str | None) -> None:
+    if plan.kind != "plan":
         raise StudioError("mission_not_ready", 409)
+    if token:
+        if jobs.state(plan) != "running" or plan.lease != token or not (plan.scope["selection"].get("arc") or {}).get("auto_trial"):
+            raise StudioError("run_changed", 409)
+    elif jobs.state(plan) != "ready":
+        raise StudioError("mission_not_ready", 409)
+
+
+async def compile_steps(db: AsyncSession, actor: Actor, pid: str, plan: StudioMission, match: str, draft: Draft, *, lock: bool = False, token: str | None = None) -> list[Direction]:
+    jobs.require(actor)
+    _check_plan(plan, token)
     scope = Scope.model_validate(plan.scope["selection"])
     doc = await studio_runs.current(db, actor, pid, scope.revision_id, match, lock=lock)
     catalog = await jobs.catalog(db, actor, scope)
@@ -60,6 +69,8 @@ async def compile_steps(db: AsyncSession, actor: Actor, pid: str, plan: StudioMi
             skill=Invocation(source=choice.source, controls=choice.controls, value=choice.value),
         )
         specs.append(compile_trial(recipe, request))
+    if token and (any(d.calls or d.model_id or d.action != "camera" for d in specs) or draft != proposed_draft(plan)):
+        raise StudioError("mission_scope", 409)
     if sum(d.calls for d in specs) > MAX_PAID:
         raise StudioError("mission_call_limit", 409)
     expected = sum(len(d.variants) * (2 if d.action == "motion" else 1) for d in specs)
@@ -89,11 +100,19 @@ def _offer(actor: Actor, pid: str, mid: str, match: str, draft: Draft, quotes: l
     return {"budget": budget, "proof": proof, "expires": int(expires.timestamp())}
 
 
-async def preflight(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str, key: str, draft: Draft) -> Json:
+def proposed_draft(plan: StudioMission) -> Draft | None:
+    items = [{k: b[k] for k in ("target_id", "source", "controls", "value")} for b in plan.receipt["proposal"]["beats"] if b["source"]]
+    return Draft.model_validate({"steps": items}) if items else None
+
+
+async def preflight(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str, key: str, draft: Draft, *, token: str | None = None) -> Json:
     plan = await jobs.find(db, actor, pid, mid)
-    specs = await compile_steps(db, actor, pid, plan, match, draft)
+    specs = await compile_steps(db, actor, pid, plan, match, draft, token=token)
     quotes = []
     for i, spec in enumerate(specs):
+        if token:
+            await db.refresh(plan)
+            _check_plan(plan, token)
         request = digest(["mission-offer", mid, key, i])
         offer = await studio_shoots.quote(db, actor, pid, match, request, spec)
         if offer["state"] != "quoted":
@@ -133,15 +152,15 @@ async def check(db: AsyncSession, actor: Actor, pid: str, match: str, spec: Dire
         raise StudioError("plan_changed", 409)
 
 
-async def reserve(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str, key: str, body: BatchRequest) -> tuple[Json, bool]:
+async def reserve(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str, key: str, body: BatchRequest, *, token: str | None = None) -> tuple[Json, bool]:
     jobs.require(actor)
     fp = digest(["batch", mid, match, body.model_dump()])
     await actor.project(db, pid, lock=True)
     if old := await jobs.prior(db, actor, pid, key, fp):
         return jobs.view(old), False
-    await jobs.capacity(db, actor, pid)
-    plan = await jobs.find(db, actor, pid, mid)
-    specs = await compile_steps(db, actor, pid, plan, match, body.draft, lock=True)
+    await jobs.capacity(db, actor, pid, continuing=mid if token else None)
+    plan = await jobs.find(db, actor, pid, mid, lock=bool(token))
+    specs = await compile_steps(db, actor, pid, plan, match, body.draft, lock=True, token=token)
     if len(body.shoots) != len(specs) or len(set(body.shoots)) != len(specs):
         raise StudioError("plan_changed", 409)
     children = [await studio_shoots.find(db, actor, pid, sid, lock=True) for sid in body.shoots]
@@ -156,8 +175,14 @@ async def reserve(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str
     for spec, child in zip(specs, children, strict=True):
         assert spec.skill
         child.receipt = {**child.receipt, "reservation": job.id}
+        if scope["selection"].get("arc") or scope["selection"].get("inspect_id"):
+            child.receipt = {**child.receipt, "sequence": True}
         steps.append({"target_id": spec.target_id, "shoot_id": child.id, "state": "pending", "source": spec.skill.source, "cost": child.scope["cost"], "previous": child.scope["previous_unknown"]})
     jobs.write(job, "queued", steps=steps)
+    if token:
+        if summary["budget"]["calls"] or summary["budget"]["previous"]:
+            raise StudioError("mission_scope", 409)
+        jobs.write(plan, "ready", trial_id=job.id)
     db.add(job)
     await db.commit()
     return jobs.view(job), True

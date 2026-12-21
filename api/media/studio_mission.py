@@ -8,6 +8,9 @@ from api.media.studio_protocol import Id, Strict
 from api.media.studio_recipe import Controls
 
 MAX_TARGETS = 12
+MAX_SEQUENCE = 36
+MAX_SCENES = 18
+MAX_REVIEW = 3
 MAX_STILLS = 8
 MAX_SKILLS = 6
 MAX_OUTPUT = 3600
@@ -18,10 +21,16 @@ Source = Literal["push", "drift", "reveal", "cover", "relight", "animate"] | Id
 Language = Literal["zh", "en"]
 
 
+class Arc(Strict):
+    pace: Literal["rise", "steady", "release"]
+    samples: list[Id] = Field(max_length=MAX_STILLS)
+    auto_trial: bool
+
+
 class Scope(Strict):
     revision_id: Id
     language: Language
-    targets: list[Id] = Field(min_length=1, max_length=MAX_TARGETS)
+    targets: list[Id] = Field(min_length=1, max_length=MAX_SEQUENCE)
     references: list[Id] = Field(default_factory=list, max_length=MAX_TARGETS)
     fields: list[FieldSet] = Field(default_factory=list, max_length=4)
     skills: list[Id] = Field(default_factory=list, max_length=MAX_SKILLS)
@@ -29,12 +38,27 @@ class Scope(Strict):
     image_id: Id | None = None
     video_id: Id | None = None
     previous_id: Id | None = None
+    arc: Arc | None = Field(default=None, exclude_if=lambda v: v is None)
+    inspect_id: Id | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def unique(self) -> Self:
         for ids in (self.targets + self.references, self.fields, self.skills):
             if len(ids) != len(set(ids)):
                 raise ValueError("duplicate scope")
+        if self.inspect_id:
+            if self.arc or self.previous_id or self.references or self.skills or self.image_id or self.video_id:
+                raise ValueError("separate read set")
+            if len(self.targets) > MAX_REVIEW or "frames" not in self.fields or not set(self.fields) <= {"frames", "looks"}:
+                raise ValueError("invalid inspection scope")
+        if self.arc:
+            samples = set(self.arc.samples)
+            if len(samples) != len(self.arc.samples) or not samples <= set(self.targets + self.references) or bool(samples) != ("frames" in self.fields):
+                raise ValueError("explicit sampling")
+            if self.arc.auto_trial and (self.image_id or self.video_id):
+                raise ValueError("automatic trials are local only")
+        elif len(self.targets) > MAX_TARGETS:
+            raise ValueError("mission scope")
         return self
 
 
@@ -61,7 +85,7 @@ class Decision(Strict):
 
 
 class Draft(Strict):
-    steps: list[Decision] = Field(min_length=1, max_length=MAX_TARGETS)
+    steps: list[Decision] = Field(min_length=1, max_length=MAX_SEQUENCE)
 
     @model_validator(mode="after")
     def distinct(self) -> Self:
@@ -89,7 +113,7 @@ class PlanRequest(Strict):
 
 class BatchRequest(Strict):
     draft: Draft
-    shoots: list[Id] = Field(min_length=1, max_length=MAX_TARGETS)
+    shoots: list[Id] = Field(min_length=1, max_length=MAX_SEQUENCE)
     consent: Consent
 
 
@@ -111,7 +135,7 @@ class Pick(Strict):
 
 
 class Assembly(Strict):
-    picks: list[Pick] = Field(min_length=1, max_length=MAX_TARGETS)
+    picks: list[Pick] = Field(min_length=1, max_length=MAX_SEQUENCE)
 
     @model_validator(mode="after")
     def distinct(self) -> Self:

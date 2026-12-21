@@ -41,6 +41,10 @@ def require(actor: Actor) -> None:
 
 async def catalog(db: AsyncSession, actor: Actor, scope: Scope) -> Tools:
     require(actor)
+    if scope.arc or scope.inspect_id:
+        require_sequence(actor)
+    if scope.inspect_id:
+        raise StudioError("mission_scope", 409)
     custom = {k: await studio_skills.resolve(db, actor, k, None) for k in scope.skills}
     return tools(scope, custom)
 
@@ -87,8 +91,10 @@ async def prior(db: AsyncSession, actor: Actor, pid: str, key: str, fp: str) -> 
     return row
 
 
-async def capacity(db: AsyncSession, actor: Actor, pid: str) -> None:
+async def capacity(db: AsyncSession, actor: Actor, pid: str, *, continuing: str | None = None) -> None:
     rows = actor.rows(StudioMission).where(StudioMission.project_id == pid, StudioMission.state.in_(LIVE), StudioMission.due_at > now())
+    if continuing:
+        rows = rows.where(StudioMission.id != continuing)
     if await db.scalar(rows.with_only_columns(func.count())):
         raise StudioError("job_busy", 409)
 
@@ -101,6 +107,8 @@ def state(row: StudioMission) -> str:
     if not waiting(row):
         return row.state
     if row.kind == "plan":
+        if row.receipt.get("proposal"):
+            return "ready"
         return "uncertain" if row.receipt.get("sent") else "stopped"
     return "stopped" if row.state == "stopping" else "paused"
 
@@ -166,7 +174,8 @@ def view(row: StudioMission, states: dict[str, str] | None = None) -> Json:
         "title": row.scope.get("title", ""),
         "remaining": remainder(row) if status == "paused" else None,
         "usage": receipt.get("usage"),
-        "proposal": receipt.get("proposal"),
+        "proposal": receipt.get("proposal") if status == "ready" else None,
+        "trial_id": receipt.get("trial_id"),
         "steps": steps,
         "created_at": row.created_at.astimezone(UTC),
         "updated_at": row.updated_at.astimezone(UTC),

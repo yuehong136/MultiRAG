@@ -9,13 +9,15 @@ from io import BytesIO
 from uuid import uuid4
 
 from PIL import Image
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioMission, async_db_connection
-from api.db.services import studio_adapters, studio_inputs, studio_lease, studio_planner, studio_runs
+from api.db.services import studio_adapters, studio_autotrial, studio_inputs, studio_lease, studio_planner, studio_runs
 from api.db.services import studio_missions as jobs
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json
+from api.media import studio_arc
 from api.media import studio_treatment as artist
 from api.media.model_use import hold_registration
 from api.media.studio_mission import MAX_OUTPUT, Brief, PlanRequest, Scope, Treatment
@@ -72,9 +74,28 @@ async def _previous(db: AsyncSession, actor: Actor, pid: str, brief: Brief) -> J
         raise StudioError("mission_previous", 409)
     # A prior rationale could mention any previously disclosed shot. Narrowing the read set starts a new turn.
     old = Scope.model_validate(prior.scope["selection"])
+    if old.inspect_id or bool(old.arc) != bool(scope.arc):
+        raise StudioError("mission_previous", 409)
+    if old.arc and scope.arc and not set(old.arc.samples) <= set(scope.arc.samples):
+        raise StudioError("mission_previous", 409)
     if not set(old.targets + old.references) <= set(scope.targets + scope.references) or not set(old.fields) <= set(scope.fields) or not set(old.skills) <= set(scope.skills):
         raise StudioError("mission_previous", 409)
     return dict(prior.receipt["proposal"])
+
+
+@dataclass(frozen=True, slots=True)
+class Guide:
+    rules: str
+    schema: type[BaseModel]
+    name: str
+    limit: int
+
+
+def guide(scope: Scope, content: Json) -> Guide:
+    if scope.arc:
+        limit = 1800 + 160 * len(scope.targets) + 185 * len(content["sequence"]["groups"])
+        return Guide(studio_arc.RULES, studio_arc.Sequence, "studio_sequence", max(MAX_OUTPUT, limit))
+    return Guide(artist.RULES, Treatment, "studio_treatment", MAX_OUTPUT)
 
 
 @dataclass(slots=True, repr=False)
@@ -85,6 +106,7 @@ class Preview:
     config: Json
     price: ModelPrice | None
     snapshot: Json
+    guide: Guide
 
     def public(self, images: tuple[bytes, ...]) -> Json:
         # Only the owner sees these samples during explicit preflight. Neither images nor the brief enter receipts.
@@ -95,7 +117,7 @@ class Preview:
         }
 
 
-def _cost(price: ModelPrice | None, payload: Json, image_count: int, enabled: bool) -> Json:
+def _cost(price: ModelPrice | None, payload: Json, image_count: int, enabled: bool, spec: Guide) -> Json:
     cost: Json = {"calls": int(enabled), "basis": "local", "amount_micros": None, "currency": None, "source": None}
     if not enabled:
         return cost
@@ -103,8 +125,8 @@ def _cost(price: ModelPrice | None, payload: Json, image_count: int, enabled: bo
     if not price or price.images:
         return cost
     # A labelled planning estimate, not a token guarantee. Count the schema, instructions and sample allowance.
-    size = len(json.dumps([payload, artist.RULES, Treatment.model_json_schema()], ensure_ascii=False).encode()) + 1024 + 1024 * image_count
-    amount = price.cost(size, MAX_OUTPUT)
+    size = len(json.dumps([payload, spec.rules, spec.schema.model_json_schema()], ensure_ascii=False).encode()) + 1024 + 1024 * image_count
+    amount = price.cost(size, spec.limit)
     cost.update(basis="metered", currency="USD", source=price.source)
     if amount is not None:
         cost.update(basis="estimate", amount_micros=studio_adapters.micros(amount))
@@ -120,6 +142,8 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
     if len(artist.stills(rows, scope)) != len(images):
         raise StudioError("mission_frames")
     payload = artist.context(brief, doc, rows, catalog, await _previous(db, actor, pid, brief))
+    studio_arc.organize(doc, scope, rows, payload)
+    spec = guide(scope, payload)
     config: Json = {}
     price = None
     model = None
@@ -147,7 +171,7 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
             .limit(1)
         )
         previous = bool(last and jobs.state(last) == "uncertain")
-    cost = _cost(price, payload, len(images), bool(brief.model_id))
+    cost = _cost(price, payload, len(images), bool(brief.model_id), spec)
     snap = {
         "selection": scope.model_dump(),
         "model": model,
@@ -163,10 +187,10 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
             {**card, "targets": [r["id"] for r in rows if k in r["options"]], "recipe": recipe.model_dump() if recipe.tool in ("camera/1", "title/1") else None}
             for k, (recipe, card) in catalog.items()
         ],
-        "context_hash": digest([payload, [hashlib.sha256(frame).hexdigest() for frame in images], artist.RULES, Treatment.model_json_schema(), MAX_OUTPUT]),
+        "context_hash": digest([payload, [hashlib.sha256(frame).hexdigest() for frame in images], spec.rules, spec.schema.model_json_schema(), spec.limit]),
     }
     snap["proof"] = jobs.identity(actor, pid, "plan", snap)
-    return Preview(rows, catalog, payload, config, price, snap)
+    return Preview(rows, catalog, payload, config, price, snap, spec)
 
 
 async def quote(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match: str) -> Json:
@@ -205,13 +229,16 @@ async def start(db: AsyncSession, actor: Actor, pid: str, match: str, key: str, 
         scope=offer.snapshot,
         receipt={},
     )
+    launch = False
     if brief.model_id:
         jobs.write(row, "queued")
     else:
-        jobs.write(row, "ready", proposal=artist.local(offer.rows, offer.catalog))
+        arc = brief.scope.arc
+        local = studio_arc.local(arc, offer.rows, offer.catalog, offer.content) if arc else artist.local(offer.rows, offer.catalog)
+        launch = bool(studio_autotrial.prepare(row, local))
     db.add(row)
     await db.commit()
-    return jobs.view(row), images if brief.model_id else None
+    return jobs.view(row), images if brief.model_id or launch else None
 
 
 async def _dispatch(actor: Actor, pid: str, mid: str, token: str, body: PlanRequest, images: tuple[bytes, ...]) -> Preview | None:
@@ -236,6 +263,11 @@ async def _dispatch(actor: Actor, pid: str, mid: str, token: str, body: PlanRequ
 async def run(actor: Actor, pid: str, mid: str, body: PlanRequest, images: tuple[bytes, ...]) -> None:
     model_id = body.brief.model_id
     if not model_id:
+        async with async_db_connection() as db:
+            current = await jobs.find(db, actor, pid, mid)
+            lease = current.lease
+        if lease:
+            await studio_autotrial.launch(actor, pid, mid, lease)
         return
     token = uuid4().hex
     sent = False
@@ -248,9 +280,13 @@ async def run(actor: Actor, pid: str, mid: str, body: PlanRequest, images: tuple
             if not offer:
                 return
             sent = True
-            raw, meter = await studio_planner.structured(offer.config, offer.content, artist.RULES, Treatment, "studio_treatment", MAX_OUTPUT, stills=images)
+            spec = offer.guide
+            raw, meter = await studio_planner.structured(offer.config, offer.content, spec.rules, spec.schema, spec.name, spec.limit, stills=images)
             usage = await studio_planner.bill(model_id, meter, offer.price)
-            proposal = artist.treatment(raw, offer.rows, offer.catalog)
+            if body.brief.scope.arc:
+                proposal = studio_arc.proposal(raw, offer.rows, offer.catalog, offer.content)
+            else:
+                proposal = artist.treatment(raw, offer.rows, offer.catalog)
         except StudioError as exc:
             error = exc.code
         except Exception:
@@ -263,4 +299,7 @@ async def run(actor: Actor, pid: str, mid: str, body: PlanRequest, images: tuple
             proposal = None
         status = "uncertain" if error == "dispatch_unknown" else "stopped" if row.state == "stopping" else "ready" if proposal else "failed"
         jobs.write(row, status, proposal=proposal, usage=usage, error=error)
+        lease = studio_autotrial.prepare(row, proposal) if proposal and status == "ready" and body.brief.scope.arc else None
         await db.commit()
+    if lease:
+        await studio_autotrial.launch(actor, pid, mid, lease)

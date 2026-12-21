@@ -117,6 +117,8 @@ class Lease:
                     from api.db.services import studio_missions
 
                     studio_missions.require(self.actor)
+                    if job.receipt.get("sequence"):
+                        studio_missions.require_sequence(self.actor)
                 if job.receipt.get("stop"):
                     raise StudioError("stopped", 409)
                 if now() >= job.expires_at:

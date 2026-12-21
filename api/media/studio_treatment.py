@@ -88,13 +88,18 @@ def placements(doc: Cut, scope: Scope, catalog: Tools) -> list[Json]:
 
     shots = {s.id: s for s in doc.shots}
     start = 0
+    latest = {r.id: r.versions[-1].id for r in (doc.book or Book()).roles} if scope.arc else {}
     for c in doc.clips:
         if c.id in included:
+            if scope.arc and c.id in selected and c.script and any(not p.exception.strip() and latest[p.role_id] != p.version_id for p in c.script.pins):
+                raise StudioError("continuity_stale", 409)
             shot = shots[c.shot_id]
             add(c.id, "clip", shot.title, c.locked, c.frames, start, enabled=bool(c.take_id), take_room=len(shot.takes) < 32)
         start += c.frames
     for i, layer in enumerate(doc.board.layers):
         if layer.id in included:
+            if scope.arc or scope.inspect_id:
+                raise StudioError("mission_scope", 409)
             add(layer.id, layer.kind, layer.text if layer.kind == "text" else "", layer.locked, 1, i, enabled=layer.kind in ("image", "text") and bool(layer.visible and layer.opacity))
     if len(found) != len(included):
         raise StudioError("mission_unavailable", 409)
@@ -105,7 +110,8 @@ def stills(rows: list[Json], scope: Scope) -> list[tuple[str, int]]:
     if "frames" not in scope.fields:
         return []
     # Never send an uncropped board original. Text and image layers are separate inputs.
-    refs = [(r["id"], (r["frames"] - 1) // 2) for r in rows if r["kind"] == "clip"]
+    keys = set(scope.arc.samples) if scope.arc else None
+    refs = [(r["id"], (r["frames"] - 1) // 2) for r in rows if r["kind"] == "clip" and (keys is None or r["id"] in keys)]
     if not 1 <= len(refs) <= MAX_STILLS:
         raise StudioError("mission_frames")
     return refs
@@ -163,12 +169,12 @@ def context(brief: Brief, doc: Cut, rows: list[Json], catalog: Tools, prior: Jso
             slot["previous"] = {"reason": previous["reason"], "option": aliases.get(previous["source"]), "value": previous["value"], "controls": previous["controls"]}
         slots.append(slot)
     result = {"goal": brief.goal, "language": scope.language, "fps": FPS, "options": options, "slots": slots}
-    if len(json.dumps(result, ensure_ascii=False).encode()) > MAX_CONTEXT_BYTES:
+    if len(json.dumps(result, ensure_ascii=False).encode()) > (2 if scope.arc else 1) * MAX_CONTEXT_BYTES:
         raise StudioError("mission_too_large", 413)
     return result
 
 
-def _sentence(value: str, limit: int) -> str:
+def sentence(value: str, limit: int) -> str:
     value = value.strip()
     if not value or len(value) > limit or re.search(r"[\x00-\x1f\x7f<>]|://|www\.", value, flags=re.I):
         raise ValueError
@@ -201,7 +207,7 @@ def treatment(raw: str, rows: list[Json], catalog: Tools) -> Json:
         beats = []
         for b in sorted(plan.beats, key=lambda v: v.slot):
             row = slots[b.slot]
-            reason = _sentence(b.reason, 180)
+            reason = sentence(b.reason, 180)
             if b.option == 0:
                 beats.append({"target_id": row["id"], "reason": reason, "source": None, "controls": Controls().model_dump(), "value": ""})
                 continue
@@ -214,11 +220,11 @@ def treatment(raw: str, rows: list[Json], catalog: Tools) -> Json:
                 controls = Controls(strength=b.strength, mirror=b.mirror, reverse=b.reverse)
                 value = ""
             else:
-                value = _sentence(b.value, 120 if isinstance(recipe, Titles) else 320)
+                value = sentence(b.value, 120 if isinstance(recipe, Titles) else 320)
             step = Decision(target_id=row["id"], source=key, controls=controls, value=value)
             check_step(row, step, catalog)
             beats.append({**step.model_dump(), "reason": reason})
-        return {"title": _sentence(plan.title, 64), "overview": _sentence(plan.overview, 320), "attention": [_sentence(a, 180) for a in plan.attention], "beats": beats}
+        return {"title": sentence(plan.title, 64), "overview": sentence(plan.overview, 320), "attention": [sentence(a, 180) for a in plan.attention], "beats": beats}
     except (StudioError, ValueError):
         raise StudioError("invalid_proposal", 502) from None
 
