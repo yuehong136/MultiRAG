@@ -38,8 +38,8 @@ def placements(doc: Cut) -> dict[str, Json]:
 def difference(before: Cut, after: Cut, kind: str) -> Json:
     """Cover the delivered surface. A changed drawing cannot silently count as a changed movie."""
     if kind == "board":
-        left = {l.id: l for l in before.board.layers}
-        right = {l.id: l for l in after.board.layers}
+        left = {layer.id: (i, layer) for i, layer in enumerate(before.board.layers)}
+        right = {layer.id: (i, layer) for i, layer in enumerate(after.board.layers)}
         return {
             "board": before.board != after.board,
             "layers": sum(left.get(k) != right.get(k) for k in left.keys() | right.keys()),
