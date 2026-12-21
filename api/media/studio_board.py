@@ -1,5 +1,6 @@
 """Deterministic board output. Existing font registry keeps glyphs and versioned faces explicit."""
 
+from math import cos, radians, sin
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -38,11 +39,28 @@ def _tile(layer: Layer, size: tuple[int, int], assets: dict[str, Path]) -> Image
     return out
 
 
+def _place(canvas: Image.Image, tile: Image.Image, layer: Layer) -> None:
+    x, y = layer.x * canvas.width / 1000, layer.y * canvas.height / 1000
+    anchor = layer.pivot
+    if not anchor or not anchor.angle:
+        canvas.alpha_composite(tile, (round(x), round(y)))
+        return
+    # Invert one rotation about the local pin. Work in board pixels so that
+    # a tile can rotate beyond its original bounds, including off-canvas pins.
+    cx, cy = tile.width * anchor.x / 1000, tile.height * anchor.y / 1000
+    dx, dy = x + cx, y + cy
+    a = radians(anchor.angle)
+    c, s = cos(a), sin(a)
+    inverse = (c, s, cx - c * dx - s * dy, -s, c, cy + s * dx - c * dy)
+    with tile.transform(canvas.size, Image.Transform.AFFINE, inverse, Image.Resampling.BICUBIC) as rotated:
+        canvas.alpha_composite(rotated)
+
+
 def paint(board: Board, assets: dict[str, Path], destination: Path) -> None:
     w, h = SIZES[board.format]
     with Image.new("RGBA", (w, h), board.color) as canvas:
         for layer in board.layers:
             if layer.visible and layer.opacity:
                 with _tile(layer, (max(1, round(w * layer.width / 1000)), max(1, round(h * layer.height / 1000))), assets) as tile:
-                    canvas.alpha_composite(tile, (round(layer.x * w / 1000), round(layer.y * h / 1000)))
+                    _place(canvas, tile, layer)
         canvas.save(destination, format="PNG")

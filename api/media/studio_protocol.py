@@ -25,6 +25,14 @@ Span = Annotated[int, Field(ge=1, le=MAX_FRAMES)]
 MAX_ITEMS = 2048
 
 
+class Pivot(Strict):
+    """Fixed registration point within the unrotated tile, in thousandths. Clockwise degrees."""
+
+    x: Coord
+    y: Coord
+    angle: int = Field(ge=-180, le=180)
+
+
 class Layer(Strict):
     """Back to front. Coordinates are thousandths of the artboard. Font and pen sizes are pixels."""
 
@@ -43,12 +51,15 @@ class Layer(Strict):
     visible: bool = True
     opacity: int = Field(default=100, ge=0, le=100)
     locked: bool = False
+    pivot: Pivot | None = Field(default=None, exclude_if=lambda v: v is None)
     points: list[list[Coord]] = Field(default_factory=list, max_length=800)
 
     @model_validator(mode="after")
     def shape(self) -> Self:
         if bool(self.asset_id) != (self.kind == "image"):
             raise ValueError("image source")
+        if self.pivot is not None and self.kind != "image":
+            raise ValueError("unexpected pivot")
         if self.kind == "text" and (not self.font or not self.text.strip() or self.text.count("\n") > 10):
             raise ValueError("caption")
         if self.kind == "ink":
