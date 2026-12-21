@@ -65,6 +65,11 @@ async def detail(project_id: Id, mission_id: Id, owner: Owner, db: Database) -> 
     return _ok(await studio_missions.detail(db, owner, project_id, mission_id))
 
 
+@router.get(MISSIONS + "/{mission_id}/samples/{number}")
+async def citation(project_id: Id, mission_id: Id, number: int, proof: Proof, owner: Owner, db: Database) -> Response:
+    return Response(await studio_evidence.citation(db, owner, project_id, mission_id, number, proof), media_type="image/jpeg")
+
+
 @router.post(MISSIONS + "/{mission_id}/preflight", status_code=201)
 async def preflight(project_id: Id, mission_id: Id, body: Draft, owner: Owner, db: Database, key: RequestKey, match: Match = None) -> dict[str, Any]:
     return _ok(await studio_schedule.preflight(db, owner, project_id, mission_id, match or "", key, body))

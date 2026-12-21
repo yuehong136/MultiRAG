@@ -1,6 +1,7 @@
 """Resolve evidence from the actual approved candidate, never from a client path or a generated prompt."""
 
 import asyncio
+import hashlib
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -189,6 +190,14 @@ async def reviewed(db: AsyncSession, actor: Actor, pid: str, doc: Cut, batch_id:
     return result
 
 
+def _source(space: str, target: Target, media: StudioAsset) -> bytes:
+    with TemporaryDirectory(prefix="studio-before-") as root:
+        path = Path(root) / "original"
+        studio_storage.restore(space, media.files["proxy"], path)
+        original = Footage(target, path, media.kind == "video")
+        return thumbnail(original.still((target.length - 1) // 2))
+
+
 async def samples(db: AsyncSession, actor: Actor, pid: str, doc: Cut, clips: list[Candidate]) -> tuple[bytes, ...]:
     frames: list[bytes] = []
     space = studio_storage.bucket(actor.tenant_id, actor.owner_id)
@@ -197,12 +206,7 @@ async def samples(db: AsyncSession, actor: Actor, pid: str, doc: Cut, clips: lis
     await db.commit()
 
     def stills(item: Candidate, target: Target, media: StudioAsset) -> tuple[bytes, ...]:
-        with TemporaryDirectory(prefix="studio-before-") as root:
-            path = Path(root) / "original"
-            studio_storage.restore(space, media.files["proxy"], path)
-            original = Footage(target, path, media.kind == "video")
-            first = thumbnail(original.still((target.length - 1) // 2))
-        return (first, *item.stills(space, target, item.sample()))
+        return (_source(space, target, media), *item.stills(space, target, item.sample()))
 
     async with _pool:
         for clip, target in pairs:
@@ -225,3 +229,31 @@ async def verify_repair(db: AsyncSession, actor: Actor, pid: str, doc: Cut, plan
     for clip, stamp in zip(actual, evidence, strict=True):
         if any(stamp.get(k) != v for k, v in clip.stamp().items()) or [s["frame"] for s in stamp["samples"][1:]] != clip.sample():
             raise StudioError("evidence_changed", 409)
+
+
+async def citation(db: AsyncSession, actor: Actor, pid: str, mid: str, number: int, proof: str) -> bytes:
+    """Replay the exact pixels reviewed, without storing the private JPEG or trusting a client-supplied asset ID."""
+    jobs.require_sequence(actor)
+    plan = await jobs.find(db, actor, pid, mid)
+    if plan.kind != "plan" or not plan.scope["selection"].get("inspect_id") or jobs.state(plan) != "ready":
+        raise StudioError("mission_not_ready", 409)
+    entry = next(((stamp, i, s) for stamp in plan.scope["evidence"] for i, s in enumerate(stamp["samples"]) if s["image"] == number), None)
+    if not entry or entry[2]["sha256"] != proof:
+        raise StudioError("evidence_changed", 409)
+    stamp, ordinal, sample = entry
+    doc = Cut.model_validate((await actor.revision(db, pid, plan.revision_id)).document)
+    await verify_repair(db, actor, pid, doc, plan, {stamp["target_id"]})
+    if ordinal:
+        data = await frame(db, actor, pid, stamp["shoot_id"], stamp["variant"], sample["frame"], stamp["proxy_digest"])
+    else:
+        target = locate(doc, stamp["target_id"])
+        if not target.source or sample["frame"] != (target.length - 1) // 2:
+            raise StudioError("evidence_changed", 409)
+        media = (await actor.assets(db, pid, {target.source}))[target.source]
+        await db.commit()
+        space = studio_storage.bucket(actor.tenant_id, actor.owner_id)
+        async with _pool:
+            data = await finish_owned_work(asyncio.to_thread(_source, space, target, media))
+    if hashlib.sha256(data).hexdigest() != proof:
+        raise StudioError("evidence_changed", 409)
+    return data

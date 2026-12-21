@@ -92,6 +92,8 @@ def test_grounded_review_checks_actual_candidate_and_repair_scope(image_http_api
         for sample in f["samples"]:
             digest = hashlib.sha256(b.calls[0]["images"][sample["image"] - 1]).hexdigest()
             assert digest == sample["sha256"]
+            citation = b.base + "/" + report["id"] + "/samples/" + str(sample["image"])
+            assert b.request("GET", citation, params={"proof": digest}).content == b.calls[0]["images"][sample["image"] - 1]
         frame = f["samples"][-1]
         url = b.path + "/shoots/" + f["shoot_id"] + "/variants/0/frame"
         resp = b.request("GET", url, params={"at": frame["frame"], "proof": f["proxy_digest"]})
@@ -99,6 +101,12 @@ def test_grounded_review_checks_actual_candidate_and_repair_scope(image_http_api
     assert b.send("", body, 202, request)["id"] == report["id"]
     b.send("", body, 409)
     sid = report["id"]
+    citation = b.base + "/" + sid + "/samples/1"
+    proof = findings[0]["samples"][0]["sha256"]
+    b.request("GET", citation, 404, actor="other", params={"proof": proof})
+    b.request("GET", citation, 409, params={"proof": "0" * 64})
+    b.request("GET", b.base + "/" + batch["id"] + "/samples/1", 409, params={"proof": proof})
+    b.request("GET", b.base + "/" + sid + "/samples/9", 409, params={"proof": proof})
     b.send("/" + sid + "/preflight", {"steps": [{"target_id": b.clip, "source": "push"}]}, 409)
     path, repair, offer = b.schedule(report)
     assert [e["direction"]["target_id"] for e in offer["entries"]] == [b.second] and offer["budget"]["calls"] == 0
@@ -112,6 +120,7 @@ def test_grounded_review_checks_actual_candidate_and_repair_scope(image_http_api
         shot.receipt = {**original, "items": [{**item, "inspection": {**item["inspection"], "proxy_digest": "0" * 64}}]}
         db.commit()
     assert b.send(path, repair, 409)["detail"] == "evidence_changed"
+    b.request("GET", citation, 409, params={"proof": proof})
     with Session(b.env["engine"]) as db:
         shot = db.get(StudioShoot, findings[1]["shoot_id"])
         assert shot
