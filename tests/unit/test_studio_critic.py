@@ -72,8 +72,19 @@ def test_model_cannot_reassign_samples_or_invent_repairs(invalid: Json, error: s
         evaluate(invalid)
 
 
+@pytest.mark.parametrize(
+    ("cites", "subject", "continuity"),
+    [([], "unknown", "unknown"), ([1], "clear", "unknown"), ([3], "unknown", "unknown"), ([5], "unknown", "clear"), ([1, 4], "clear", "clear")],
+)
+def test_pair_comparisons_require_source_and_actual_other_candidate(cites: list[int], subject: str, continuity: str) -> None:
+    result = evaluate({"continuity": "clear", "supporting": cites})["findings"][0]
+    assert (result["subject"], result["continuity"]) == (subject, continuity)
+    assert result["verdict"] == ("clear" if subject == continuity == "clear" else "unknown")
+    assert result["evidence"] == [2, *cites]
+
+
 def test_only_supported_local_reframe_becomes_an_edit() -> None:
-    result = evaluate({"framing": {"concern": "watch", "reframe": MOVE}, "continuity": "defect"})
+    result = evaluate({"framing": {"concern": "watch", "reframe": MOVE}, "continuity": "defect", "supporting": [1, 4]})
     assert [f["verdict"] for f in result["findings"]] == ["defect", "unknown"]
     assert [beat["source"] for beat in result["beats"]] == ["push", None]
     notes = evaluate({"framing": {"concern": "defect", "reframe": None}})

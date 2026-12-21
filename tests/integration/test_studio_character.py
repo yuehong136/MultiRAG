@@ -52,7 +52,7 @@ def test_character_kit_roundtrip_and_exact_pose(image_http_api: Json, monkeypatc
     s.request("GET", face, 404, actor="other")
     with Image.open(BytesIO(s.request("GET", face).content)) as image:
         low, high = image.getchannel("A").getextrema()
-        assert low == 0 and high >= 250  # Generated antialiased face has peak alpha 254.
+        assert low == 0 and isinstance(high, (int, float)) and high >= 250  # Generated antialiased face has peak alpha 254.
     rev = snapshot["revision"]
     for pose in character.POSES:
         mounts = items[pose]["origin"]["pose"]

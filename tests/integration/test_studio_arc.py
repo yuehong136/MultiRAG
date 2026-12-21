@@ -68,6 +68,7 @@ def test_typed_scene_bridges_and_authorized_subset(image_http_api: Json, monkeyp
     monkeypatch.setattr(studio_planner, "structured", model)
     brief = sequence(b, mid)
     scope = brief["scope"]
+    extra: Json
     for extra in ({"image_id": key()}, {"video_id": key()}, {"arc": {**scope["arc"], "samples": [b.hidden]}}, {"fields": []}, {"arc": {**scope["arc"], "samples": [b.clip, b.clip]}}):
         b.send("/quote", {**brief, "scope": {**scope, **extra}}, 422)
     assert b.send("/quote", {**brief, "scope": {**scope, "targets": [b.clip, b.third, b.fourth]}}, 409)["detail"] == "continuity_stale"

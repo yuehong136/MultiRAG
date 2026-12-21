@@ -65,7 +65,9 @@ A planned change of shot, perspective or scale is not itself an error. Honor sta
 Grade each dimension clear if supported, watch if a possible issue, defect only for a visible problem, unknown when evidence is insufficient.
 Sparse images cannot establish smooth motion, full duration, audio, or every-frame quality. Never claim they do.
 For each shot_N return the assessment for input slot N. Return image ordinals, NEVER frame offsets. Primary MUST be one of that slot's actual candidate image numbers, never the source.
-Supporting is a list of 0 to 5 OTHER unique image numbers in the range 1 to the last supplied image. Exclude the primary. Include the original for source comparisons and the relevant counterpart for cross-shot observations.
+Supporting is a list of 0 to 5 OTHER unique image numbers in the range 1 to the last supplied image. Exclude the primary.
+To grade subject, supporting MUST cite this slot's original image. To grade continuity, supporting MUST cite a CANDIDATE image of a different selected slot.
+When there is just one shot or a required counterpart is missing, return unknown for that comparison.
 Give one short observation (<=160 chars) and one concrete recommendation (<=140) per slot. Do not repeat the brief.
 Framing is "clear" or "unknown" unless there is a visible concern. For a concern, identify watch or defect, then use reframe null unless a new local reframe FROM THE ORIGINAL can help.
 Only for such a fix choose one of this slot's camera option numbers, strength 30..125, mirror for flipped focal position, reverse for reversed zoom.
@@ -134,6 +136,7 @@ def proposal(raw: str, rows: list[Json], catalog: artist.Tools, evidence: list[J
     if not isinstance(report, Headline) or len(rows) != len(evidence) or len(contract.model_fields) != len(rows) + 2:
         raise StudioError("review_shape", 502)
     numbers = {f["image"] for item in evidence for f in item["samples"]}
+    candidates = {s["image"] for item in evidence for s in item["samples"][1:]}
     findings = []
     beats = []
     for i, (row, source) in enumerate(zip(rows, evidence, strict=True), 1):
@@ -144,6 +147,10 @@ def proposal(raw: str, rows: list[Json], catalog: artist.Tools, evidence: list[J
         cites = [f.primary, *f.supporting]
         if f.primary not in own or len(set(cites)) != len(cites) or not set(cites) <= numbers or row["id"] != source["target_id"]:
             raise StudioError("review_citation", 502)
+        # Presence in the model context alone is not a citation. Preserve
+        # valid framing advice even when the comparisons lack a counterpart.
+        subject: Grade = f.subject if source["samples"][0]["image"] in cites else "unknown"
+        continuity: Grade = f.continuity if (candidates - own).intersection(cites) else "unknown"
         framing: Grade = f.framing if isinstance(f.framing, str) else f.framing.concern
         change = None if isinstance(f.framing, str) else f.framing.reframe
         advice = _sentence(f.recommendation, 180)
@@ -151,10 +158,10 @@ def proposal(raw: str, rows: list[Json], catalog: artist.Tools, evidence: list[J
             {
                 **source,
                 "evidence": cites,
-                "subject": f.subject,
+                "subject": subject,
                 "framing": framing,
-                "continuity": f.continuity,
-                "verdict": verdict(f.subject, framing, f.continuity),
+                "continuity": continuity,
+                "verdict": verdict(subject, framing, continuity),
                 "observation": _sentence(f.observation, 210),
                 "recommendation": advice,
             }
