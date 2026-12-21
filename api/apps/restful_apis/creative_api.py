@@ -2,85 +2,22 @@
 
 import asyncio
 import shutil
-from collections.abc import Callable, Coroutine
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from fastapi.routing import APIRoute
-from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.datastructures import UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 
-from api.db.db_models import get_async_db
-from api.db.services import studio_adapters, studio_dailies, studio_inputs, studio_runner, studio_runs, studio_scene_worker, studio_shoots
+from api.apps.creative_dependencies import CheckoutProof, Database, Match, Owner, RequestKey, StudioRoute, _ok, _user, media_form
+from api.db.services import studio_adapters, studio_dailies, studio_inputs, studio_runner, studio_runs, studio_scene_worker, studio_shoots, studio_team
 from api.db.services import studio_assets as assets
 from api.db.services import studio_jobs as jobs
 from api.db.services import studio_planner as planner
 from api.db.services import studio_store as store
-from api.identity.principal import AuthenticationSource, Principal
 from api.media.artwork_pixels import fonts
 from api.media.studio_batch import Control, Mode, Selection, Start
-from api.media.studio_codec import MAX_UPLOAD
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
-from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Key, Plan, StudioError, Windward
-from api.utils.api_utils import async_current_user
-
-
-class StudioRoute(APIRoute):
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        handler = super().get_route_handler()
-
-        async def handle(request: Request) -> Response:
-            try:
-                if request.method == "POST" and not request.url.path.endswith("/uploads"):
-                    size = 0
-                    parts = []
-                    async for part in request.stream():
-                        size += len(part)
-                        if size > 4 * 1024 * 1024:
-                            raise StudioError("document_too_large", 413)
-                        parts.append(part)
-
-                    async def receive() -> dict[str, Any]:
-                        return {"type": "http.request", "body": b"".join(parts), "more_body": False}
-
-                    request = Request(request.scope, receive=receive)
-                result = await handler(request)
-            except RequestValidationError:
-                result = JSONResponse({"detail": "invalid_studio_request"}, status_code=422)
-            except StudioError as exc:
-                result = JSONResponse({"detail": exc.code}, status_code=exc.status)
-            result.headers["Cache-Control"] = "private, no-store"
-            result.headers["X-Content-Type-Options"] = "nosniff"
-            return result
-
-        return handle
-
+from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Plan, Windward
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
-Database = Annotated[AsyncSession, Depends(get_async_db)]
-RequestKey = Annotated[Key, Header(alias="Idempotency-Key")]
-Match = Annotated[str | None, Header(alias="If-Match")]
-
-
-async def _user(db: Database, user: Principal = Depends(async_current_user)) -> store.Actor:
-    if user.authentication.source is not AuthenticationSource.WEB_SESSION:
-        raise StudioError("interactive_login_required", 403)
-    await db.commit()
-    return store.Actor(user.tenant_id, user.platform_user_id)
-
-
-async def _owner(actor: store.Actor = Depends(_user)) -> store.Actor:
-    actor.require()
-    return actor
-
-
-Owner = Annotated[store.Actor, Depends(_owner)]
-
-
-def _ok(data: Any) -> dict[str, Any]:
-    return {"code": 0, "message": "success", "data": data}
 
 
 @router.get("/capabilities")
@@ -96,6 +33,7 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             "planner": actor.allowed(True),
             "shoots": True,
             "production": studio_dailies.enabled(actor),
+            "collaboration": studio_team.enabled(actor),
             "windward": await asyncio.to_thread(assets.windward_available),
             "media": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
             "fonts": [{"key": k, "family": v.family} for k, v in choices.items()],
@@ -136,8 +74,10 @@ async def preview(project_id: Id, branch_id: Id, body: Edit, owner: Owner, db: D
 
 
 @router.post("/projects/{project_id}/branches/{branch_id}/commits", status_code=201)
-async def apply_change(project_id: Id, branch_id: Id, body: Commit, key: RequestKey, response: Response, owner: Owner, db: Database, match: Match = None) -> dict[str, Any]:
-    data = await store.commit(db, owner, project_id, branch_id, match, key, body)
+async def apply_change(
+    project_id: Id, branch_id: Id, body: Commit, key: RequestKey, response: Response, owner: Owner, db: Database, match: Match = None, checkout: CheckoutProof = None
+) -> dict[str, Any]:
+    data = await store.commit(db, owner, project_id, branch_id, match, key, body, checkout=checkout)
     response.headers["ETag"] = '"' + data["id"] + '"'
     return _ok(data)
 
@@ -149,13 +89,7 @@ async def locate(project_id: Id, asset_id: Id, owner: Owner, db: Database) -> di
 
 @router.post("/projects/{project_id}/uploads", status_code=201)
 async def upload(project_id: Id, key: RequestKey, request: Request, owner: Owner, db: Database, replace: Id | None = None) -> dict[str, Any]:
-    length = request.headers.get("content-length", "")
-    if not length.isdecimal() or len(length) > 10 or int(length) > MAX_UPLOAD + 65536:
-        raise StudioError("media_too_large", 413)
-    async with request.form(max_files=1, max_fields=0, max_part_size=MAX_UPLOAD) as fields:
-        file = fields.get("file")
-        if not isinstance(file, UploadFile):
-            raise StudioError("invalid_media")
+    async with media_form(request) as file:
         return _ok(await assets.upload(db, owner, project_id, key, file, replace))
 
 

@@ -1,8 +1,11 @@
 """Ingestion, authorised copies and identity-preserving relinks. No provider calls."""
 
+from __future__ import annotations
+
 import asyncio
 import re
 import shutil
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +16,7 @@ from starlette.datastructures import UploadFile
 from starlette.responses import Response
 
 from api.db.db_models import ImageBatch, StudioAsset, VideoJob
+from api.db.services import studio_team as team
 from api.db.services.artwork_renders import _load
 from api.db.services.artwork_store import Owner, digest, now
 from api.db.services.file_service import RuntimeAttachmentError
@@ -67,7 +71,9 @@ async def _prior(db: AsyncSession, actor: Actor, pid: str, key: str, fp: str) ->
     return asset
 
 
-async def _publish(db: AsyncSession, actor: Actor, pid: str, key: str, fp: str, source: Path, title: str, origin: Json, *, replace: str | None = None) -> Json:
+async def _publish(
+    db: AsyncSession, actor: Actor, pid: str, key: str, fp: str, source: Path, title: str, origin: Json, *, replace: str | None = None, contribution: Contribution | None = None
+) -> Json:
     media = await finish_owned_work(asyncio.to_thread(prepare, source))
     pending: list[Json] = []
     old: list[Json] = []
@@ -79,6 +85,8 @@ async def _publish(db: AsyncSession, actor: Actor, pid: str, key: str, fp: str, 
             raise StudioError("storage_failed", 503) from None
         actor.require()
         project = await actor.project(db, pid, lock=True)
+        if contribution:
+            await contribution.validate(db, actor, pid)
         if replace:
             item = await required(db, actor.rows(StudioAsset).where(StudioAsset.id == replace, StudioAsset.project_id == pid), lock=True)
             # Only rebuild missing variants from exactly the same original. Changing content requires a new asset.
@@ -122,7 +130,22 @@ def _copy(upload: UploadFile, dest: Path) -> str:
     return sha(dest)
 
 
-async def upload(db: AsyncSession, actor: Actor, pid: str, key: str, file: UploadFile, replace: str | None) -> Json:
+@dataclass(frozen=True, slots=True)
+class Contribution:
+    user: Actor
+    branch: str
+    grant: str
+    proof: str
+
+    async def validate(self, db: AsyncSession, owner: Actor, pid: str) -> None:
+        scope = await team.access(db, self.user, pid, self.branch, write=True)
+        scope.require("editor")
+        if scope.grant_id != self.grant or owner != scope.owner:
+            raise StudioError("grant_revoked", 403)
+        await team.enforce(db, owner, self.branch, self.user.owner_id, self.proof)
+
+
+async def upload(db: AsyncSession, actor: Actor, pid: str, key: str, file: UploadFile, replace: str | None, *, contribution: Contribution | None = None) -> Json:
     await actor.project(db, pid)
     if not file.size or file.size > MAX_UPLOAD:
         raise StudioError("media_too_large", 413)
@@ -135,11 +158,15 @@ async def upload(db: AsyncSession, actor: Actor, pid: str, key: str, file: Uploa
             checksum = await finish_owned_work(asyncio.to_thread(_copy, file, dest))
             if current and current.digest != checksum:
                 raise StudioError("relink_mismatch", 409)
+            origin = {"kind": "upload"}
             fp = digest(["upload", checksum, name, replace])
+            if contribution:
+                origin.update(branch=contribution.branch, contributor=contribution.user.owner_id)
+                fp = digest([fp, origin, contribution.grant])
             if not replace and (prev := await _prior(db, actor, pid, key, fp)):
                 return asset_view(prev)
             await db.commit()
-            return await _publish(db, actor, pid, key, fp, dest, name, {"kind": "upload"}, replace=replace)
+            return await _publish(db, actor, pid, key, fp, dest, name, origin, replace=replace, contribution=contribution)
 
 
 async def read(db: AsyncSession, actor: Actor, pid: str, asset_id: str, variant: str, header: str | None, head: bool) -> Response:

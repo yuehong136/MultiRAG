@@ -248,14 +248,17 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, bid: str, match: str
     return {"base": old.id, "proof": proof, "impact": delta, "dispatches": 0}
 
 
-async def commit(db: AsyncSession, actor: Actor, pid: str, bid: str, match: str | None, key: str, edit: Commit) -> Json:
-    fp = digest([match, edit.model_dump()])
+async def commit(db: AsyncSession, actor: Actor, pid: str, bid: str, match: str | None, key: str, edit: Commit, *, checkout: str | None = None, editor: str | None = None) -> Json:
+    from api.db.services.studio_team import enforce
+
+    fp = digest([match, edit.model_dump()]) if editor is None else digest([match, editor, edit.model_dump()])
     project = await actor.project(db, pid, lock=True)
     branch = await actor.branch(db, pid, bid, lock=True)
     prev = await db.scalar(actor.rows(StudioRevision).where(StudioRevision.branch_id == bid, StudioRevision.request_id == key))
     if prev:
         replay(prev, fp)
         return revision_view(prev)
+    await enforce(db, actor, bid, editor or actor.owner_id, checkout)
     plan = await preview(db, actor, pid, bid, match, edit, branch=branch)
     if plan["proof"] != edit.proof:
         raise StudioError("plan_changed", 409)
@@ -268,7 +271,7 @@ async def commit(db: AsyncSession, actor: Actor, pid: str, bid: str, match: str 
         number=branch.head,
         label=edit.label,
         document=edit.document.model_dump(),
-        impact={**plan["impact"], "library": library_card(edit.document)},
+        impact={**plan["impact"], "library": library_card(edit.document), **({"contributor": editor} if editor else {})},
     )
     db.add(row)
     await db.commit()

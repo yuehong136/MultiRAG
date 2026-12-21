@@ -1,0 +1,104 @@
+"""Session, transport and bounded request handling shared by Studio and team review."""
+
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
+from typing import Annotated, Any
+
+from fastapi import Depends, Header, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import UploadFile
+
+from api.db.db_models import get_async_db
+from api.db.services import studio_store as store
+from api.db.services import studio_team as team
+from api.identity.principal import AuthenticationSource, Principal
+from api.media.studio_codec import MAX_UPLOAD
+from api.media.studio_collaboration import Secret
+from api.media.studio_protocol import Id, Key, StudioError
+from api.utils.api_utils import async_current_user
+
+
+class StudioRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                if request.method == "POST" and not request.url.path.endswith("/uploads"):
+                    size = 0
+                    parts = []
+                    async for part in request.stream():
+                        size += len(part)
+                        if size > 4 * 1024 * 1024:
+                            raise StudioError("document_too_large", 413)
+                        parts.append(part)
+
+                    async def receive() -> dict[str, Any]:
+                        return {"type": "http.request", "body": b"".join(parts), "more_body": False}
+
+                    request = Request(request.scope, receive=receive)
+                result = await handler(request)
+            except RequestValidationError:
+                result = JSONResponse({"detail": "invalid_studio_request"}, status_code=422)
+            except StudioError as exc:
+                result = JSONResponse({"detail": exc.code}, status_code=exc.status)
+            result.headers["Cache-Control"] = "private, no-store"
+            result.headers["X-Content-Type-Options"] = "nosniff"
+            return result
+
+        return handle
+
+
+Database = Annotated[AsyncSession, Depends(get_async_db)]
+RequestKey = Annotated[Key, Header(alias="Idempotency-Key")]
+Match = Annotated[str | None, Header(alias="If-Match")]
+
+
+async def _user(db: Database, user: Principal = Depends(async_current_user)) -> store.Actor:
+    if user.authentication.source is not AuthenticationSource.WEB_SESSION:
+        raise StudioError("interactive_login_required", 403)
+    await db.commit()
+    return store.Actor(user.tenant_id, user.platform_user_id)
+
+
+async def _owner(actor: store.Actor = Depends(_user)) -> store.Actor:
+    actor.require()
+    return actor
+
+
+Owner = Annotated[store.Actor, Depends(_owner)]
+
+
+def _ok(data: Any) -> dict[str, Any]:
+    return {"code": 0, "message": "success", "data": data}
+
+
+Interactive = Annotated[store.Actor, Depends(_user)]
+CheckoutProof = Annotated[Secret | None, Header(alias="X-Studio-Checkout")]
+
+
+@asynccontextmanager
+async def media_form(request: Request) -> AsyncIterator[UploadFile]:
+    length = request.headers.get("content-length", "")
+    if not length.isdecimal() or len(length) > 10 or int(length) > MAX_UPLOAD + 65536:
+        raise StudioError("media_too_large", 413)
+    async with request.form(max_files=1, max_fields=0, max_part_size=MAX_UPLOAD) as fields:
+        file = fields.get("file")
+        if not isinstance(file, UploadFile):
+            raise StudioError("invalid_media")
+        yield file
+
+
+async def _read(project_id: Id, branch_id: Id, db: Database, user: Interactive) -> team.Access:
+    return await team.access(db, user, project_id, branch_id)
+
+
+async def _write(project_id: Id, branch_id: Id, db: Database, user: Interactive) -> team.Access:
+    return await team.access(db, user, project_id, branch_id, write=True)
+
+
+Reader = Annotated[team.Access, Depends(_read)]
+Writer = Annotated[team.Access, Depends(_write)]
