@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 import runpy
+import shutil
 import subprocess
 import sys
 from importlib import import_module
@@ -102,12 +103,36 @@ def _edit(root: Path, sheet: dict[str, Any]) -> Path:
     return dest
 
 
+def _operators(package: Path, base: Path, sheet: dict[str, Any]) -> None:
+    """Exercise the actual File menu handlers without launching the GUI."""
+    bpy = import_module("bpy")
+    adapter = runpy.run_path(str(ADAPTER))
+    adapter["register"]()
+    adapter["register"]()  # Re-running the script in the Text Editor is safe.
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    original = bpy.context.scene
+    original["existing_work"] = "keep"
+    archive = base / "cut.zip"
+    shutil.copyfile(package, archive)
+    assert bpy.ops.cairvo.import_cut(filepath=str(archive)) == {"FINISHED"}
+    assert original.get("existing_work") == "keep"
+    assert bpy.context.scene.name == "Cairvo · Picture"
+    assert any(area.type == "SEQUENCE_EDITOR" for area in bpy.context.screen.areas)
+    returned = base / "unedited.json"
+    assert bpy.ops.cairvo.return_cut(filepath=str(returned)) == {"FINISHED"}
+    data = json.loads(returned.read_bytes())
+    assert data["package_id"] == sheet["package_id"] and data["revision_id"] == sheet["revision_id"]
+    assert data["clips"] == [{k: clip[k] for k in ("id", "start", "frames", "in_frame")} for clip in sheet["clips"]]
+    print("File > Import and Export operators left the existing scene intact")
+
+
 def check(package: Path, base: Path) -> None:
     root = base / "imported"
     subprocess.run([sys.executable, str(ADAPTER), "prepare", str(package), str(root)], check=True)
     root = root.rename(base / "relocated")
     raw = (root / "exchange.json").read_bytes()
     sheet = json.loads(raw)
+    _operators(package, base, sheet)
     edited = _edit(root, sheet)
     output = base / "return.json"
     subprocess.run([sys.executable, str(ADAPTER), "return", str(edited), str(output)], check=True)
