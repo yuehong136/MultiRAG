@@ -140,14 +140,20 @@ def context(brief: Brief, doc: Cut, rows: list[Json], catalog: Tools, prior: Jso
     shots = {s.id: s for s in doc.shots}
     refs = {k: (i, f) for i, (k, f) in enumerate(stills(rows, scope), 1)}
     options: list[Json] = []
+    # Keep option numbers stable for the decoder, even when the only permitted tool is e.g. number 5.
+    usable = {k for row in rows if row["editable"] for k in row["options"]}
+    if scope.methods and not set(scope.methods.native) <= usable:
+        raise StudioError("mission_no_tools", 409)
     for i, (key, (recipe, card)) in enumerate(catalog.items(), 1):
+        if key not in usable:
+            continue
         item: Json = {"option": i, "tool": recipe.tool, "name": card["title"] or key}
         if isinstance(recipe, Camera):
             item.update(points=[p.model_dump() for p in recipe.points], hold=recipe.hold.model_dump() if recipe.hold else None)
         if isinstance(recipe, Titles):
             item["styles"] = len(recipe.patterns)
         options.append(item)
-    aliases = {name: i for i, name in enumerate(catalog, 1)}
+    aliases = {name: i for i, name in enumerate(catalog, 1) if name in usable}
     slots: list[Json] = []
     prior_beats = {b["target_id"]: b for b in prior["beats"]} if prior else {}
     for i, r in enumerate(rows, 1):

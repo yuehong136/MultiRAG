@@ -49,6 +49,8 @@ def test_aliases_only_authorized_placement_fields_and_fixed_items() -> None:
     payload = json.dumps(context)
     assert "confidential note" not in payload and "undisclosed" not in payload and "quiet dialogue" in payload
     assert "0000000000000000" not in payload
+    assert {i["option"] for i in context["options"]} == set(context["slots"][0]["options"])
+    assert all(v["tool"] == "camera/1" for v in context["options"])
     assert [i["editable"] for i in context["slots"]] == [True, False]
     parsed = director.treatment(raw(beat()), selected, options)
     assert parsed["beats"][0]["controls"]["strength"] == 88
@@ -106,7 +108,11 @@ def test_custom_hold_eligibility_and_board_routing() -> None:
         with pytest.raises(StudioError, match=problem):
             director.placements(doc, scope(targets=[key(i) for i in wrong]), catalog)
     paid = scope(targets=[key(5)], image_id=key(55))
-    assert director.placements(doc, paid, director.tools(paid, {}))[0]["options"] == ["relight"]
+    catalog = director.tools(paid, {})
+    image_rows = director.placements(doc, paid, catalog)
+    assert image_rows[0]["options"] == ["relight"]
+    payload = director.context(Brief(scope=paid, goal="Blue", model_id=key(240)), doc, image_rows, catalog, None)
+    assert [i["option"] for i in payload["options"]] == payload["slots"][0]["options"] == [5]
 
 
 def test_lexical_and_cardinality_bounds() -> None:
