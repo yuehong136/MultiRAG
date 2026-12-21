@@ -2955,6 +2955,96 @@ class StudioSceneRun(_StudioRecord, Base):
     receipt: Mapped[dict[str, Any]] = mapped_column(JSONB)
 
 
+class _StudioTeamRecord(_StudioRecord):
+    project_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_project.id"))
+    branch_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_branch.id"))
+
+
+class StudioMember(_StudioTeamRecord, Base):
+    """Admission is tied to a particular active tenant membership, not an address."""
+
+    __tablename__ = "t_ai_studio_member"
+    __table_args__ = (
+        sa.UniqueConstraint("branch_id", "request_id", name="uq_studio_member_request"),
+        sa.Index("uq_studio_member_current", "branch_id", "user_id", unique=True, postgresql_where=sa.text("revoked_at IS NULL")),
+        sa.Index("ix_studio_member_inbox", "user_id", "tenant_id", "revoked_at"),
+        sa.CheckConstraint("role IN ('editor','reviewer','approver') AND user_id <> owner_id", name="ck_studio_member_role"),
+        {"schema": "usr_ai"},
+    )
+    user_id: Mapped[str] = mapped_column(String(32))
+    membership_id: Mapped[str] = mapped_column(String(128))
+    role: Mapped[str] = mapped_column(String(16))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class StudioCheckout(_StudioTeamRecord, Base):
+    """Only the digest of the browser's per-checkout proof is retained."""
+
+    __tablename__ = "t_ai_studio_checkout"
+    __table_args__ = (sa.UniqueConstraint("branch_id", name="uq_studio_checkout_branch"), {"schema": "usr_ai"})
+    holder_id: Mapped[str] = mapped_column(String(32))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StudioReview(_StudioTeamRecord, Base):
+    """A review never follows a moving branch head. Release freezes the exact reviewed bytes."""
+
+    __tablename__ = "t_ai_studio_review"
+    __table_args__ = (
+        sa.UniqueConstraint("branch_id", "request_id", name="uq_studio_review_request"),
+        sa.UniqueConstraint("revision_id", "media_id", name="uq_studio_review_version"),
+        sa.Index("ix_studio_review_recent", "branch_id", "updated_at", "id"),
+        sa.CheckConstraint("state IN ('open','changes','approved','published') AND serial > 0", name="ck_studio_review_state"),
+        sa.CheckConstraint("kind IN ('review','board')", name="ck_studio_review_kind"),
+        {"schema": "usr_ai"},
+    )
+    revision_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_revision.id"))
+    media_id: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(16))
+    title: Mapped[str] = mapped_column(String(120))
+    state: Mapped[str] = mapped_column(String(16))
+    serial: Mapped[int] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    decisions: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+
+
+class StudioReviewPass(_StudioTeamRecord, Base):
+    __tablename__ = "t_ai_studio_review_pass"
+    __table_args__ = (
+        sa.UniqueConstraint("review_id", "request_id", name="uq_studio_pass_request"),
+        sa.CheckConstraint("expires_at > created_at", name="ck_studio_pass_window"),
+        {"schema": "usr_ai"},
+    )
+    review_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_review.id"))
+    title: Mapped[str] = mapped_column(String(80))
+    feedback: Mapped[bool] = mapped_column(Boolean)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class StudioReviewNote(_StudioTeamRecord, Base):
+    __tablename__ = "t_ai_studio_review_note"
+    __table_args__ = (
+        sa.UniqueConstraint("review_id", "actor", "request_id", name="uq_studio_note_request"),
+        sa.Index("ix_studio_note_thread", "review_id", "thread_id", "created_at"),
+        sa.CheckConstraint("start_frame >= 0 AND end_frame > start_frame", name="ck_studio_note_range"),
+        {"schema": "usr_ai"},
+    )
+    review_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_review.id"))
+    pass_id: Mapped[str | None] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_review_pass.id"))
+    thread_id: Mapped[str | None] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_review_note.id"))
+    actor: Mapped[str] = mapped_column(String(40))
+    author: Mapped[str] = mapped_column(String(100))
+    start_frame: Mapped[int] = mapped_column(Integer)
+    end_frame: Mapped[int] = mapped_column(Integer)
+    body: Mapped[str] = mapped_column(String(2000))
+    drawing: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    blocking: Mapped[bool] = mapped_column(Boolean)
+    resolved_by: Mapped[str | None] = mapped_column(String(32))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class _ArtworkRecord:
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
     tenant_id: Mapped[str] = mapped_column(String(32))
