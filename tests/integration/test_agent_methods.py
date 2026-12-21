@@ -35,7 +35,7 @@ def test_agent_reads_exact_model_context_and_never_inherits_tool_rights(skill_ht
     base = {"llm_name": "capture-model", "messages": [{"role": "user", "content": "Keep the title."}], "methods": methods["uses"], "stream": False}
 
     def run(status: int = 200, **overrides: Any) -> requests.Response:
-        result = requests.post(url, headers={"Authorization": "Bearer " + env["tokens"]["owner"]}, json={**base, **overrides}, timeout=25)
+        result = requests.post(url, headers={"Authorization": "Bearer " + env["tokens"]["owner"], "Origin": "http://localhost:5173"}, json={**base, **overrides}, timeout=25)
         assert result.status_code == status, result.text[:162]
         return result
 
@@ -45,6 +45,7 @@ def test_agent_reads_exact_model_context_and_never_inherits_tool_rights(skill_ht
             if stream:
                 assert sse_frames(reply.text)[-1]["data"] is True
                 assert len(reply.headers["X-Cairvo-Methods"]) == 64
+                assert "x-cairvo-methods" in {s.strip().lower() for s in reply.headers["Access-Control-Expose-Headers"].split(",")}
             else:
                 out = reply.json()["data"]
                 assert out["answer"] == "captured reply" and [x["pin"] for x in out["method_receipts"]] == [x["pin"] for x in methods["uses"]]

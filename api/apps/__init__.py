@@ -261,7 +261,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],  # 允许所有HTTP方法
     allow_headers=["*"],  # 允许所有请求头
-    expose_headers=["Content-Disposition", "Authorization"],
+    expose_headers=["Content-Disposition", "Authorization", "X-Cairvo-Methods"],
 )
 
 # Recovery has an explicit credentialed-origin policy outside general CORS.
