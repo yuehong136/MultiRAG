@@ -198,8 +198,14 @@ def test_approval_and_changed_branch(image_http_api: Json, monkeypatch: pytest.M
     s.data("POST", latest + "/decisions", headers=s.headers, json={"action": "approve", "serial": 1})
     plan2 = s.data("GET", latest + "/publication")
     assert plan2["previous"]["revision_id"] == old and plan2["delta"]["layers"] == 1
+    assert plan2["delta"]["same_media"] is False
     assert s.data("GET", latest + "/compare/" + review.split("/")[-1]) == plan2["delta"]
+    s.rev["document"]["board"]["layers"][0]["locked"] = True
     s.rev = s.save(s.path, s.rev, "v4")
+    locked = screen(s, still=True)
+    same = s.data("GET", locked + "/compare/" + latest.split("/")[-1], actor="normal")
+    assert same["same_media"] is True and same["layers"] == 1 and "sha256" not in same
+    s.request("GET", locked + "/compare/" + latest.split("/")[-1], 404, actor="other")
     s.request("POST", latest + "/decisions", 409, headers=s.headers, json={"action": "publish", "proof": plan2["proof"], "serial": 2})
     with Session(s.env["engine"]) as db:
         r = db.get(StudioReview, review.split("/")[-1])

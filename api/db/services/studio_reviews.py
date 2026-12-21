@@ -135,7 +135,11 @@ async def compare(db: AsyncSession, a: Access, row: StudioReview, other: StudioR
         raise StudioError("invalid_comparison")
     before = await a.owner.revision(db, a.pid, other.revision_id)
     after = await a.owner.revision(db, a.pid, row.revision_id)
-    return difference(Cut.model_validate(before.document), Cut.model_validate(after.document), row.kind)
+    delta = difference(Cut.model_validate(before.document), Cut.model_validate(after.document), row.kind)
+    # A lock or title edit can change the document without changing its rendered
+    # bytes. Keep file equality separate from the structure and the visual diff.
+    delta["same_media"] = all(row.manifest[k] == other.manifest[k] for k in ("bytes", "sha256"))
+    return delta
 
 
 async def _counts(db: AsyncSession, row: StudioReview) -> tuple[int, int]:
