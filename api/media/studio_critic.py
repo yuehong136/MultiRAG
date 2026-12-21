@@ -3,6 +3,8 @@
 import hashlib
 from typing import Any, Literal
 
+from pydantic import BaseModel, Field, create_model
+
 from api.media import studio_treatment as artist
 from api.media.studio_mission import Decision
 from api.media.studio_protocol import Strict, StudioError
@@ -12,24 +14,46 @@ Json = dict[str, Any]
 Grade = Literal["clear", "watch", "defect", "unknown"]
 
 
-class Finding(Strict):
-    slot: int
-    subject: Grade
-    framing: Grade
-    continuity: Grade
-    evidence: list[int]
-    observation: str
-    recommendation: str
-    option: int
-    strength: int
+class Reframe(Strict):
+    option: int = Field(ge=1, le=3)
+    strength: int = Field(ge=30, le=125)
     mirror: bool
     reverse: bool
 
 
-class Critique(Strict):
-    title: str
-    overview: str
-    findings: list[Finding]
+class CompositionAlert(Strict):
+    concern: Literal["watch", "defect"]
+    reframe: Reframe | None
+
+
+class Finding(Strict):
+    subject: Grade
+    framing: Literal["clear", "unknown"] | CompositionAlert
+    continuity: Grade
+    primary: int
+    supporting: list[int] = Field(max_length=5)
+    observation: str = Field(min_length=1, max_length=210)
+    recommendation: str = Field(min_length=1, max_length=180)
+
+
+class Headline(Strict):
+    title: str = Field(min_length=1, max_length=64)
+    overview: str = Field(min_length=1, max_length=320)
+
+
+def schema(content: Json) -> type[Headline]:
+    """A required property per slot and a candidate-only primary image. No variable-length decision list."""
+    fields: Json = {}
+    for slot in content["slots"]:
+        alias = slot["slot"]
+        own = [sample["image"] for sample in slot["evidence"]]
+        model = create_model(
+            f"Shot{alias}",
+            __base__=Finding,
+            primary=(int, Field(description="The most informative image of THIS candidate, not its source.", json_schema_extra={"enum": own})),
+        )
+        fields[f"shot_{alias}"] = (model, ...)
+    return create_model("VisualReview", __base__=Headline, **fields)
 
 
 RULES = """Act as a separate film continuity reviewer. Assess only what the numbered stills support.
@@ -40,10 +64,11 @@ Evaluate subject (recognizable attributes vs source), framing (crop, visibility,
 A planned change of shot, perspective or scale is not itself an error. Honor stated exceptions. Do not infer identities of real people.
 Grade each dimension clear if supported, watch if a possible issue, defect only for a visible problem, unknown when evidence is insufficient.
 Sparse images cannot establish smooth motion, full duration, audio, or every-frame quality. Never claim they do.
-In evidence give up to six distinct image numbers, including at least ONE of the candidate's own evidence images. Cite the relevant counterpart for a cross-shot observation.
+For each shot_N return the assessment for input slot N. Return image ordinals, NEVER frame offsets. Primary MUST be one of that slot's actual candidate image numbers, never the source.
+Supporting is a list of 0 to 5 OTHER unique image numbers in the range 1 to the last supplied image. Exclude the primary. Include the original for source comparisons and the relevant counterpart for cross-shot observations.
 Give one short observation (<=160 chars) and one concrete recommendation (<=140) per slot. Do not repeat the brief.
-Option 0 means no automatic reframe. Only if framing is watch or defect and a new local reframe FROM THE ORIGINAL can help, suggest one of its listed camera options.
-Use strength 30..125 for a camera. mirror flips the point of interest, reverse reverses the zoom. Otherwise use 100,false,false.
+Framing is "clear" or "unknown" unless there is a visible concern. For a concern, identify watch or defect, then use reframe null unless a new local reframe FROM THE ORIGINAL can help.
+Only for such a fix choose one of this slot's camera option numbers, strength 30..125, mirror for flipped focal position, reverse for reversed zoom.
 Never suggest external generation, publish a change, or request any tool."""
 
 
@@ -68,53 +93,71 @@ def bind(payload: Json, stamps: list[Json], images: tuple[bytes, ...]) -> list[J
     return evidence
 
 
-def verdict(finding: Finding) -> Grade:
-    grades = (finding.subject, finding.framing, finding.continuity)
+def verdict(subject: Grade, framing: Grade, continuity: Grade) -> Grade:
+    grades = (subject, framing, continuity)
     for value in ("defect", "watch", "unknown"):
         if value in grades:
             return value
     return "clear"
 
 
-def proposal(raw: str, rows: list[Json], catalog: artist.Tools, evidence: list[Json]) -> Json:
+def _sentence(value: str, limit: int) -> str:
     try:
-        model = Critique.model_validate_json(raw)
-        numbers = {f["image"] for item in evidence for f in item["samples"]}
-        if sorted(f.slot for f in model.findings) != list(range(1, len(rows) + 1)):
+        return artist.sentence(value, limit)
+    except ValueError:
+        raise StudioError("review_text", 502) from None
+
+
+def _beat(row: Json, catalog: artist.Tools, change: Reframe | None, advice: str) -> Json:
+    if change is None:
+        return {"target_id": row["id"], "value": "", "source": None, "reason": advice, "controls": Controls().model_dump()}
+    try:
+        if not 1 <= change.option <= len(catalog):
             raise ValueError
-        findings = []
-        beats = []
-        for f in sorted(model.findings, key=lambda item: item.slot):
-            source = evidence[f.slot - 1]
-            row = rows[f.slot - 1]
-            own = {s["image"] for s in source["samples"][1:]}
-            cites = set(f.evidence)
-            if not 1 <= len(cites) <= 6 or len(cites) != len(f.evidence) or not cites <= numbers or not cites.intersection(own) or row["id"] != source["target_id"]:
-                raise ValueError
-            observation = artist.sentence(f.observation, 210)
-            advice = artist.sentence(f.recommendation, 180)
-            stamp = {
+        key = list(catalog)[change.option - 1]
+        if catalog[key][0].tool != "camera/1":
+            raise ValueError
+        step = Decision(target_id=row["id"], source=key, controls=Controls(strength=change.strength, mirror=change.mirror, reverse=change.reverse))
+        artist.check_step(row, step, catalog)
+        return {**step.model_dump(), "reason": advice}
+    except (StudioError, ValueError):
+        raise StudioError("review_controls", 502) from None
+
+
+def proposal(raw: str, rows: list[Json], catalog: artist.Tools, evidence: list[Json], contract: type[BaseModel]) -> Json:
+    if not raw:
+        raise StudioError("review_incomplete", 502)
+    try:
+        report = contract.model_validate_json(raw)
+    except ValueError:
+        raise StudioError("review_shape", 502) from None
+    if not isinstance(report, Headline) or len(rows) != len(evidence) or len(contract.model_fields) != len(rows) + 2:
+        raise StudioError("review_shape", 502)
+    numbers = {f["image"] for item in evidence for f in item["samples"]}
+    findings = []
+    beats = []
+    for i, (row, source) in enumerate(zip(rows, evidence, strict=True), 1):
+        f = getattr(report, f"shot_{i}", None)
+        if not isinstance(f, Finding):
+            raise StudioError("review_shape", 502)
+        own = {s["image"] for s in source["samples"][1:]}
+        cites = [f.primary, *f.supporting]
+        if f.primary not in own or len(set(cites)) != len(cites) or not set(cites) <= numbers or row["id"] != source["target_id"]:
+            raise StudioError("review_citation", 502)
+        framing: Grade = f.framing if isinstance(f.framing, str) else f.framing.concern
+        change = None if isinstance(f.framing, str) else f.framing.reframe
+        advice = _sentence(f.recommendation, 180)
+        findings.append(
+            {
                 **source,
-                "evidence": f.evidence,
+                "evidence": cites,
                 "subject": f.subject,
-                "framing": f.framing,
+                "framing": framing,
                 "continuity": f.continuity,
-                "verdict": verdict(f),
-                "observation": observation,
+                "verdict": verdict(f.subject, framing, f.continuity),
+                "observation": _sentence(f.observation, 210),
                 "recommendation": advice,
             }
-            findings.append(stamp)
-            beat = {"target_id": row["id"], "value": "", "source": None, "reason": advice, "controls": Controls().model_dump()}
-            if f.option:
-                if f.framing not in ("watch", "defect") or not 1 <= f.option <= len(catalog) or not 30 <= f.strength <= 125:
-                    raise ValueError
-                key = list(catalog)[f.option - 1]
-                if catalog[key][0].tool != "camera/1":
-                    raise ValueError
-                step = Decision(target_id=row["id"], source=key, controls=Controls(strength=f.strength, mirror=f.mirror, reverse=f.reverse))
-                artist.check_step(row, step, catalog)
-                beat.update(step.model_dump())
-            beats.append(beat)
-        return {"title": artist.sentence(model.title, 64), "overview": artist.sentence(model.overview, 320), "attention": [], "beats": beats, "findings": findings}
-    except (ValueError, StudioError):
-        raise StudioError("invalid_proposal", 502) from None
+        )
+        beats.append(_beat(row, catalog, change, advice))
+    return {"title": _sentence(report.title, 64), "overview": _sentence(report.overview, 320), "attention": [], "beats": beats, "findings": findings}

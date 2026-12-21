@@ -24,25 +24,19 @@ Json = dict[str, Any]
 
 
 def assessment(content: Json) -> str:
-    findings = []
+    findings: Json = {"title": "Compare takes", "overview": "Check the horizon"}
     for slot in content["slots"]:
         active = slot["slot"] == 2
-        findings.append(
-            {
-                "slot": slot["slot"],
-                "subject": "unknown",
-                "framing": "watch" if active else "clear",
-                "continuity": "clear",
-                "evidence": [slot["evidence"][-1]["image"]],
-                "observation": "A tight crop",
-                "recommendation": "Allow more space",
-                "option": 3 if active else 0,
-                "strength": 78,
-                "mirror": False,
-                "reverse": False,
-            }
-        )
-    return json.dumps({"title": "Compare takes", "overview": "Check the horizon", "findings": findings})
+        findings["shot_" + str(slot["slot"])] = {
+            "subject": "unknown",
+            "framing": {"concern": "watch", "reframe": {"option": 3, "strength": 78, "mirror": False, "reverse": False}} if active else "clear",
+            "continuity": "clear",
+            "primary": slot["evidence"][-1]["image"],
+            "supporting": [slot["image"]],
+            "observation": "A tight crop",
+            "recommendation": "Allow more space",
+        }
+    return json.dumps(findings)
 
 
 def test_grounded_review_checks_actual_candidate_and_repair_scope(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -54,6 +48,10 @@ def test_grounded_review_checks_actual_candidate_and_repair_scope(image_http_api
 
     async def review(_cfg: Json, content: Json, _rules: str, _schema: type[Any], name: str, _limit: int, *, stills: tuple[bytes, ...]) -> tuple[str, Json]:
         assert name == "studio_critique"
+        schema = _schema.model_json_schema()
+        assert schema["$defs"]["Shot2"]["properties"]["primary"]["enum"] == [6, 7, 8]
+        assert set(schema["required"]) == {"title", "overview", "shot_1", "shot_2"}
+        assert _schema.model_validate_json(assessment(content)).shot_2.primary == 8
         b.calls.append({"content": content, "images": stills})
         return assessment(content), {"tokens": 33, "input": 13, "output": 20}
 
@@ -63,6 +61,7 @@ def test_grounded_review_checks_actual_candidate_and_repair_scope(image_http_api
     scope = brief["scope"]
     assert b.send("/quote", brief, 403)["detail"] == "mission_vision"
     b.flags.trial_models[mid] = frozenset(["ideas", "director_vision", "director_review"])
+    extra: Json
     for extra in ({"fields": []}, {"previous_id": first["id"]}, {"references": [b.hidden]}, {"image_id": key()}, {"fields": ["frames", "notes"]}):
         b.send("/quote", {**brief, "scope": {**scope, **extra}}, 422)
     for extra in ({"inspect_id": first["id"]}, {"targets": [b.third]}):

@@ -32,50 +32,57 @@ def test_bind_sparse_and_reject_mismatched_images() -> None:
         critic.bind(payload, stamps[:1], images)
 
 
-def evaluate(overrides: Json) -> Json:
-    evidence = critic.bind(*inputs())
+MOVE: Json = {"option": 1, "strength": 100, "mirror": False, "reverse": False}
+
+
+def evaluate(overrides: Json, *, raw: str | None = None) -> Json:
+    payload, stamps, images = inputs()
+    evidence = critic.bind(payload, stamps, images)
+    for i, slot in enumerate(payload["slots"], 1):
+        slot["slot"] = i
     rows = [{"id": item["target_id"], "editable": True, "options": ["push"], "frames": 9} for item in evidence]
     tools = artist.tools(Scope(revision_id="a" * 32, language="en", targets=[row["id"] for row in rows]), {})
-    f = {
-        "subject": "clear",
-        "framing": "clear",
-        "continuity": "unknown",
-        "observation": "Red sail",
-        "recommendation": "Check the next shot",
-        "option": 0,
-        "strength": 100,
-        "mirror": False,
-        "reverse": False,
-    }
-    content = {"title": "Cut", "overview": "Match", "findings": [{**f, "slot": 2, "evidence": [2, 4]}, {**f, "slot": 1, "evidence": [2], **overrides}]}
-    return critic.proposal(json.dumps(content), rows, tools, evidence)
+    f = {"subject": "clear", "framing": "clear", "continuity": "unknown", "observation": "Red sail", "recommendation": "Check the next shot", "primary": 2, "supporting": [1]}
+    content = {"title": "Cut", "overview": "Match", "shot_2": {**f, "primary": 4, "supporting": [2]}, "shot_1": {**f, **overrides}}
+    return critic.proposal(json.dumps(content) if raw is None else raw, rows, tools, evidence, critic.schema(payload))
 
 
 @pytest.mark.parametrize(
-    "invalid",
+    ("invalid", "error"),
     [
-        {"evidence": []},
-        {"evidence": [1, 3, 4]},
-        {"evidence": [2, 2]},
-        {"evidence": [2, 6]},
-        {"slot": 2},
-        {"slot": 0},
-        {"target_id": KEY},
-        {"verdict": "defect"},
-        {"observation": "<script>"},
-        {"recommendation": "https://invalid.test"},
-        {"option": 1},
-        {"option": 2, "framing": "defect"},
-        {"option": 4, "framing": "watch"},
-        {"option": 1, "strength": 126, "framing": "defect"},
+        ({"primary": 1}, "review_citation"),
+        ({"primary": 4, "supporting": [2]}, "review_citation"),
+        ({"supporting": [2]}, "review_citation"),
+        ({"supporting": [3, 3]}, "review_citation"),
+        ({"supporting": [6]}, "review_citation"),
+        ({"slot": 2}, "review_shape"),
+        ({"target_id": KEY}, "review_shape"),
+        ({"verdict": "defect"}, "review_shape"),
+        ({"observation": "<script>"}, "review_text"),
+        ({"recommendation": "https://invalid.test"}, "review_text"),
+        ({"reframe": MOVE}, "review_shape"),
+        ({"framing": {"concern": "clear", "reframe": MOVE}}, "review_shape"),
+        ({"framing": {"concern": "defect", "reframe": {**MOVE, "option": 2}}}, "review_controls"),
+        ({"framing": {"concern": "watch", "reframe": {**MOVE, "option": 4}}}, "review_shape"),
+        ({"framing": {"concern": "defect", "reframe": {**MOVE, "strength": 126}}}, "review_shape"),
     ],
 )
-def test_model_cannot_reassign_samples_or_invent_repairs(invalid: Json) -> None:
-    with pytest.raises(StudioError, match="invalid_proposal"):
+def test_model_cannot_reassign_samples_or_invent_repairs(invalid: Json, error: str) -> None:
+    with pytest.raises(StudioError, match=error):
         evaluate(invalid)
 
 
 def test_only_supported_local_reframe_becomes_an_edit() -> None:
-    result = evaluate({"option": 1, "framing": "watch", "continuity": "defect"})
+    result = evaluate({"framing": {"concern": "watch", "reframe": MOVE}, "continuity": "defect"})
     assert [f["verdict"] for f in result["findings"]] == ["defect", "unknown"]
     assert [beat["source"] for beat in result["beats"]] == ["push", None]
+    notes = evaluate({"framing": {"concern": "defect", "reframe": None}})
+    assert notes["beats"][0]["source"] is None
+    assert notes["findings"][0]["evidence"] == [2, 1]
+
+
+@pytest.mark.parametrize(("raw", "error"), [("", "review_incomplete"), ("invalid", "review_shape"), ('{"title":"Private","overview":"text"}', "review_shape")])
+def test_invalid_shape_is_typed_without_the_private_response(raw: str, error: str) -> None:
+    with pytest.raises(StudioError, match=error) as exc:
+        evaluate({}, raw=raw)
+    assert "Private" not in str(exc.value)

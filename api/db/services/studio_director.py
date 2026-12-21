@@ -96,7 +96,7 @@ class Guide:
 
 def guide(scope: Scope, content: Json) -> Guide:
     if scope.inspect_id:
-        return Guide(studio_critic.RULES, studio_critic.Critique, "studio_critique", MAX_OUTPUT)
+        return Guide(studio_critic.RULES, studio_critic.schema(content), "studio_critique", MAX_OUTPUT)
     if scope.arc:
         limit = 1800 + 160 * len(scope.targets) + 185 * len(content["sequence"]["groups"])
         return Guide(studio_arc.RULES, studio_arc.Sequence, "studio_sequence", max(MAX_OUTPUT, limit))
@@ -297,7 +297,7 @@ async def run(actor: Actor, pid: str, mid: str, body: PlanRequest, images: tuple
             raw, meter = await studio_planner.structured(offer.config, offer.content, spec.rules, spec.schema, spec.name, spec.limit, stills=images)
             usage = await studio_planner.bill(model_id, meter, offer.price)
             if body.brief.scope.inspect_id:
-                proposal = studio_critic.proposal(raw, offer.rows, offer.catalog, offer.snapshot["evidence"])
+                proposal = studio_critic.proposal(raw, offer.rows, offer.catalog, offer.snapshot["evidence"], spec.schema)
             elif body.brief.scope.arc:
                 proposal = studio_arc.proposal(raw, offer.rows, offer.catalog, offer.content)
             else:
