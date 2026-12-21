@@ -110,6 +110,8 @@ def local(arc: Arc, rows: list[Json], catalog: artist.Tools, payload: Json) -> J
             strength = {"rise": 62 + amount, "release": 108 - amount, "steady": 56}[arc.pace]
             name = "reveal" if num == last and num != first else "push" if offset == 0 and index % 2 == 0 else "drift"
             candidates = [name, "push", "drift", "reveal"]
+            if payload.get("methods"):
+                candidates = [*row["options"], *candidates]
             key = next((k for k in candidates if k in row["options"]), None)
             if not key:
                 raise StudioError("mission_no_tools", 409)

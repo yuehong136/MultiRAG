@@ -6,7 +6,7 @@ from api.db.services import studio_missions as jobs
 from api.db.services import studio_runs, studio_shoots, studio_store
 from api.db.services.artwork_store import digest
 from api.db.services.studio_store import Actor, Json
-from api.media.studio_mission import Assembly
+from api.media.studio_mission import Assembly, Scope
 from api.media.studio_protocol import Cut, Edit, StudioError, Take
 
 
@@ -14,6 +14,8 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str
     row = await jobs.find(db, actor, pid, mid)
     if row.kind != "batch":
         raise StudioError("mission_not_ready", 409)
+    if row.scope["selection"].get("methods"):
+        await jobs.methods(db, actor, Scope.model_validate(row.scope["selection"]))
     doc = await studio_runs.current(db, actor, pid, row.revision_id, match)
     members = {s["shoot_id"]: s["target_id"] for s in row.receipt["steps"] if s["state"] not in ("pending", "skipped")}
     selected = {p.shoot_id: p.variant for p in body.picks}

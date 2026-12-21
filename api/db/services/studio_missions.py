@@ -13,6 +13,8 @@ from api.db.services.studio_store import Actor, Json, asset_view, replay, requir
 from api.media.studio_mission import Consent, Scope
 from api.media.studio_protocol import StudioError
 from api.media.studio_treatment import Tools, tools
+from api.skills import resolve
+from api.skills.schemas import SkillError
 from common.app_config import get_app_config
 
 LIVE = ("queued", "running", "sending", "pausing", "stopping")
@@ -39,12 +41,39 @@ def require(actor: Actor) -> None:
         raise StudioError("mission_disabled", 403)
 
 
-async def catalog(db: AsyncSession, actor: Actor, scope: Scope) -> Tools:
+async def methods(db: AsyncSession, actor: Actor, scope: Scope, *, lock: bool = False) -> list[resolve.Method]:
+    if not scope.methods:
+        return []
+    require(actor)
+    try:
+        return await resolve.activate(db, actor, scope.methods.host, scope.methods.uses, lock=lock)
+    except SkillError as exc:
+        if exc.code == "SKILL_CONTEXT_LIMIT":
+            raise StudioError("method_limit", 413) from exc
+        raise StudioError("method_unavailable", 409) from exc
+
+
+async def catalog(db: AsyncSession, actor: Actor, scope: Scope, *, lock: bool = False, disclosed: list[Json] | None = None) -> Tools:
     require(actor)
     if scope.arc or scope.inspect_id:
         require_sequence(actor)
     custom = {k: await studio_skills.resolve(db, actor, k, None) for k in scope.skills}
-    return tools(scope, custom)
+    available = tools(scope, custom)
+    if not scope.methods:
+        return available
+    pinned = {}
+    for item in await methods(db, actor, scope, lock=lock):
+        if disclosed is not None:
+            disclosed.append(item.context)
+        if item.pin.provider == "studio":
+            key = item.pin.skill_id
+            pinned[key] = await studio_skills.resolve(db, actor, key, None)
+    # An explicit native method replaces the alternatives of its own kind only.
+    # Incompatible positions must stop instead of silently selecting an unrelated curve.
+    kinds = {r.tool for r, _ in pinned.values()}
+    if scope.arc and "title/1" in kinds:
+        raise StudioError("mission_no_tools", 409)
+    return {**pinned, **{k: v for k, v in available.items() if v[0].tool not in kinds}}
 
 
 def budget(costs: list[Json], previous: bool) -> Json:

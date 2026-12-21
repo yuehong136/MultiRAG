@@ -117,6 +117,11 @@ class Lease:
                     from api.db.services import studio_missions
 
                     studio_missions.require(self.actor)
+                    if dispatch is not None and job.receipt.get("methods"):
+                        from api.media.studio_mission import Scope
+
+                        batch = await studio_missions.find(db, self.actor, self.pid, job.receipt["reservation"])
+                        await studio_missions.methods(db, self.actor, Scope.model_validate(batch.scope["selection"]), lock=True)
                     if job.receipt.get("sequence"):
                         studio_missions.require_sequence(self.actor)
                 if job.receipt.get("stop"):

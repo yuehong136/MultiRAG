@@ -6,6 +6,7 @@ from pydantic import Field, model_validator
 
 from api.media.studio_protocol import Id, Strict
 from api.media.studio_recipe import Controls
+from api.skills.usage import MAX_GUIDES, Host, Use
 
 MAX_TARGETS = 12
 MAX_SEQUENCE = 36
@@ -27,6 +28,15 @@ class Arc(Strict):
     auto_trial: bool
 
 
+class Methods(Strict):
+    host: Host
+    uses: list[Use] = Field(min_length=1, max_length=MAX_GUIDES)
+
+    @property
+    def native(self) -> list[str]:
+        return [u.pin.skill_id for u in self.uses if u.pin.provider == "studio"]
+
+
 class Scope(Strict):
     revision_id: Id
     language: Language
@@ -39,6 +49,7 @@ class Scope(Strict):
     video_id: Id | None = None
     previous_id: Id | None = None
     arc: Arc | None = Field(default=None, exclude_if=lambda v: v is None)
+    methods: Methods | None = Field(default=None, exclude_if=lambda v: v is None)
     inspect_id: Id | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
@@ -46,6 +57,12 @@ class Scope(Strict):
         for ids in (self.targets + self.references, self.fields, self.skills):
             if len(ids) != len(set(ids)):
                 raise ValueError("duplicate scope")
+        if self.methods:
+            if self.inspect_id or self.image_id or self.video_id:
+                raise ValueError("Keep review and paid generation separate from method activation")
+            custom = [*self.skills, *self.methods.native]
+            if len(custom) > MAX_SKILLS or len(set(custom)) != len(custom):
+                raise ValueError("Choose distinct operations")
         if self.inspect_id:
             if self.arc or self.previous_id or self.references or self.skills or self.image_id or self.video_id:
                 raise ValueError("separate read set")
@@ -71,6 +88,8 @@ class Brief(Strict):
     def mode(self) -> Self:
         if self.model_id and not self.goal.strip():
             raise ValueError("empty goal")
+        if not self.model_id and self.scope.methods and any(u.pin.provider != "studio" for u in self.scope.methods.uses):
+            raise ValueError("Instruction documents require an explicit planner")
         if not self.model_id and (self.goal or self.scope.fields or self.scope.previous_id or self.scope.image_id or self.scope.video_id):
             raise ValueError("unexpected model input")
         return self

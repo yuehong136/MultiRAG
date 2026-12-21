@@ -21,6 +21,7 @@ from api.media.model_use import hold_registration
 from api.media.studio_mission import MAX_OUTPUT, Brief, PlanRequest, Scope, Treatment
 from api.media.studio_protocol import StudioError
 from api.model_gateway.pricing import ModelPrice
+from api.skills.usage import GUIDANCE_RULE
 from common.app_config import get_app_config
 
 TTL = 15 * 60
@@ -77,7 +78,7 @@ async def _previous(db: AsyncSession, actor: Actor, pid: str, brief: Brief) -> J
         raise StudioError("mission_previous", 409)
     # A prior rationale could mention any previously disclosed shot. Narrowing the read set starts a new turn.
     old = Scope.model_validate(prior.scope["selection"])
-    if old.inspect_id or bool(old.arc) != bool(scope.arc):
+    if old.inspect_id or bool(old.arc) != bool(scope.arc) or old.methods != scope.methods:
         raise StudioError("mission_previous", 409)
     if old.arc and scope.arc and not set(old.arc.samples) <= set(scope.arc.samples):
         raise StudioError("mission_previous", 409)
@@ -142,7 +143,8 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
     jobs.require(actor)
     scope = brief.scope
     doc = await studio_runs.current(db, actor, pid, scope.revision_id, match, lock=lock)
-    catalog = await jobs.catalog(db, actor, scope)
+    disclosed: list[Json] = []
+    catalog = await jobs.catalog(db, actor, scope, lock=lock, disclosed=disclosed)
     rows = artist.placements(doc, scope, catalog)
     if not scope.inspect_id and len(artist.stills(rows, scope)) != len(images):
         raise StudioError("mission_frames")
@@ -155,6 +157,11 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
         clips = await studio_evidence.reviewed(db, actor, pid, doc, scope.inspect_id, scope.revision_id, [r["id"] for r in rows])
         evidence = studio_critic.bind(payload, [{**clip.stamp(), "positions": clip.sample()} for clip in clips], images)
     spec = guide(scope, payload)
+    if disclosed:
+        payload["methods"] = disclosed
+        if len(json.dumps(payload, ensure_ascii=False).encode()) > (2 if scope.arc else 1) * artist.MAX_CONTEXT_BYTES:
+            raise StudioError("method_limit", 413)
+        spec = Guide(spec.rules + "\n" + GUIDANCE_RULE, spec.schema, spec.name, spec.limit)
     config: Json = {}
     price = None
     model = None

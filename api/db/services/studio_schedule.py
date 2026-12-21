@@ -33,7 +33,7 @@ async def compile_steps(db: AsyncSession, actor: Actor, pid: str, plan: StudioMi
     _check_plan(plan, token)
     scope = Scope.model_validate(plan.scope["selection"])
     doc = await studio_runs.current(db, actor, pid, scope.revision_id, match, lock=lock)
-    catalog = await jobs.catalog(db, actor, scope)
+    catalog = await jobs.catalog(db, actor, scope, lock=lock)
     rows = artist.placements(doc, scope, catalog)
     chosen = {s.target_id: s for s in draft.steps}
     if not chosen.keys() <= set(scope.targets):
@@ -178,6 +178,8 @@ async def reserve(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str
     for spec, child in zip(specs, children, strict=True):
         assert spec.skill
         child.receipt = {**child.receipt, "reservation": job.id}
+        if scope["selection"].get("methods"):
+            child.receipt = {**child.receipt, "methods": True}
         if scope["selection"].get("arc") or scope["selection"].get("inspect_id"):
             child.receipt = {**child.receipt, "sequence": True}
         steps.append({"target_id": spec.target_id, "shoot_id": child.id, "state": "pending", "source": spec.skill.source, "cost": child.scope["cost"], "previous": child.scope["previous_unknown"]})
