@@ -6,11 +6,11 @@ from datetime import UTC, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import Select, and_, func, select
+from sqlalchemy import Select, and_, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db import UserTenantRole
-from api.db.db_models import StudioAsset, StudioBranch, StudioCheckout, StudioMember, StudioProject, StudioRevision, Tenant, User, UserTenant
+from api.db.db_models import StudioAsset, StudioBranch, StudioCheckout, StudioJob, StudioMember, StudioProject, StudioReview, StudioReviewNote, StudioRevision, Tenant, User, UserTenant
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view, branch_view, etag_match, project_view, replay, required, revision_view
 from api.media.studio_collaboration import Admit, Checkout
@@ -111,6 +111,54 @@ async def inbox(db: AsyncSession, user: Actor) -> Json:
     tenants = shared_tenants()
     if not tenants:
         return {"items": []}
+    # Match list_reviews ordering. An invitation to review opens a fixed screening,
+    # which need not be a delivery of the latest branch revision.
+    latest = (
+        select(
+            StudioReview.id.label("review_id"),
+            StudioReview.kind,
+            StudioReview.title.label("review_title"),
+            StudioReview.manifest["number"].as_integer().label("number"),
+            StudioReview.manifest["frames"].as_integer().label("frames"),
+            StudioReview.state,
+            StudioJob.result["poster"]["sha256"].as_string().is_not(None).label("preview"),
+        )
+        .outerjoin(
+            StudioJob,
+            and_(
+                StudioReview.kind == "review",
+                StudioJob.id == StudioReview.media_id,
+                StudioJob.tenant_id == StudioReview.tenant_id,
+                StudioJob.owner_id == StudioReview.owner_id,
+                StudioJob.project_id == StudioReview.project_id,
+                StudioJob.revision_id == StudioReview.revision_id,
+            ),
+        )
+        .where(
+            StudioReview.tenant_id == StudioMember.tenant_id,
+            StudioReview.owner_id == StudioMember.owner_id,
+            StudioReview.project_id == StudioMember.project_id,
+            StudioReview.branch_id == StudioMember.branch_id,
+        )
+        .order_by(StudioReview.created_at.desc(), StudioReview.id.desc())
+        .limit(1)
+        .correlate(StudioMember)
+        .lateral()
+    )
+    pending = (
+        select(func.count())
+        .select_from(StudioReviewNote)
+        .where(
+            StudioReviewNote.review_id == latest.c.review_id,
+            StudioReviewNote.tenant_id == StudioMember.tenant_id,
+            StudioReviewNote.owner_id == StudioMember.owner_id,
+            StudioReviewNote.branch_id == StudioMember.branch_id,
+            StudioReviewNote.thread_id.is_(None),
+            StudioReviewNote.resolved_at.is_(None),
+        )
+        .correlate(StudioMember, latest)
+        .scalar_subquery()
+    )
     q = (
         _grants(user.owner_id)
         .join(StudioProject, and_(StudioProject.id == StudioMember.project_id, StudioProject.tenant_id == StudioMember.tenant_id, StudioProject.owner_id == StudioMember.owner_id))
@@ -125,14 +173,31 @@ async def inbox(db: AsyncSession, user: Actor) -> Json:
             .correlate(StudioMember)
             .exists(),
         )
-        .add_columns(StudioProject, StudioBranch, User.nickname)
+        .outerjoin(latest, true())
+        .add_columns(StudioProject, StudioBranch, User.nickname, latest, pending.label("pending"))
         .order_by(StudioBranch.updated_at.desc(), StudioMember.id)
         .limit(100)
     )
     # Filter before pagination so recently disabled owners do not hide valid grants.
     if "*" not in tenants:
         q = q.where(StudioMember.tenant_id.in_(tenants))
-    return {"items": [{"project": project_view(p), "branch": branch_view(b), "role": m.role, "author": name} for m, p, b, name in await db.execute(q)]}
+    items: list[Json] = []
+    for row in await db.execute(q):
+        member, project, branch, author = row[:4]
+        screening = None
+        if row.review_id:
+            screening = {
+                "id": row.review_id,
+                "kind": row.kind,
+                "number": row.number,
+                "state": row.state,
+                "title": row.review_title,
+                "frames": row.frames,
+                "poster": row.kind == "board" or row.preview,
+                "open": row.pending,
+            }
+        items.append({"project": project_view(project), "branch": branch_view(branch), "role": member.role, "author": author, "screening": screening})
+    return {"items": items}
 
 
 async def directory(db: AsyncSession, a: Access, search: str) -> Json:

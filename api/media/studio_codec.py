@@ -95,6 +95,15 @@ def _poster(image: Image.Image, dest: Path) -> None:
     image.save(dest, format="WEBP", quality=82)
 
 
+def movie_poster(movie: Path) -> Path:
+    """Only sample the delivered movie. Source footage can contain unapproved frames."""
+    poster = ffmpeg([*local_input(movie, "mov"), "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"])
+    thumb = movie.with_suffix(".poster.webp")
+    with Image.open(BytesIO(poster)) as image:
+        _poster(image, thumb)
+    return thumb
+
+
 def _image(path: Path) -> Prepared:
     proxy = path.with_suffix(".proxy.png")
     thumb = path.with_suffix(".poster.webp")
@@ -212,9 +221,5 @@ def prepare(path: Path) -> Prepared:
     mime = {"wav": "audio/wav", "flac": "audio/flac", "ogg": "audio/ogg", "mp3": "audio/mpeg", "matroska": "video/webm" if v else "audio/webm", "mov": "video/mp4" if v else "audio/mp4"}[demux]
     files = {"original": (path, mime), "proxy": (proxy, "video/mp4" if v else "audio/mp4")}
     if v:
-        poster = ffmpeg([*local_input(proxy, "mov"), "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"])
-        thumb = path.with_suffix(".poster.webp")
-        with Image.open(BytesIO(poster)) as image:
-            _poster(image, thumb)
-        files["poster"] = (thumb, "image/webp")
+        files["poster"] = (movie_poster(proxy), "image/webp")
     return Prepared("video" if v else "audio", props, files)

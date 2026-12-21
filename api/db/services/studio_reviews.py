@@ -51,22 +51,26 @@ async def list_reviews(db: AsyncSession, a: Access) -> Json:
     return {"items": [{**summary(row), "open": counts[row.id]} for row in rows]}
 
 
-async def _file(db: AsyncSession, owner: Actor, pid: str, rid: str, kind: str, mid: str) -> Json:
+async def _media(db: AsyncSession, owner: Actor, pid: str, rid: str, kind: str, mid: str) -> tuple[Json, Json | None]:
     if kind == "review":
         job = await studio_jobs.find(db, owner, pid, mid)
         if job.revision_id != rid or job.kind != "review" or job.state != "complete" or "file" not in job.result:
             raise StudioError("delivery_missing", 404)
-        return dict(job.result["file"])
+        return dict(job.result["file"]), job.result.get("poster")
     item = (await owner.assets(db, pid, {mid}))[mid]
     if item.origin.get("kind") != "board" or item.origin.get("revision_id") != rid or item.files["original"]["mime"] != "image/png":
         raise StudioError("delivery_missing", 404)
-    return dict(item.files["original"])
+    return dict(item.files["original"]), item.files.get("poster")
 
 
-async def content(db: AsyncSession, owner: Actor, row: StudioReview, header: str | None, head: bool) -> Response:
-    file = await _file(db, owner, row.project_id, row.revision_id, row.kind, row.media_id)
+async def content(db: AsyncSession, owner: Actor, row: StudioReview, header: str | None, head: bool, *, poster: bool = False) -> Response:
+    file, thumb = await _media(db, owner, row.project_id, row.revision_id, row.kind, row.media_id)
     if file["sha256"] != row.manifest["sha256"] or file["bytes"] != row.manifest["bytes"]:
         raise StudioError("screen_changed", 409)
+    if poster:
+        if not thumb or thumb.get("mime") != "image/webp":
+            raise StudioError("delivery_missing", 404)
+        file = thumb
     await db.commit()
     return await storage.content(storage.bucket(owner.tenant_id, owner.owner_id), file, header, head)
 
@@ -82,7 +86,7 @@ async def open_review(db: AsyncSession, a: Access, key: str, body: OpenReview) -
     if rev.branch_id != a.bid:
         raise StudioError("studio_not_found", 404)
     doc = Cut.model_validate(rev.document)
-    file = await _file(db, a.owner, a.pid, rev.id, body.kind, body.media_id)
+    file, _ = await _media(db, a.owner, a.pid, rev.id, body.kind, body.media_id)
     exact = await db.scalar(reviews(a).where(StudioReview.revision_id == rev.id, StudioReview.media_id == body.media_id))
     if exact:
         if exact.title != body.title:
@@ -147,7 +151,7 @@ async def publication(db: AsyncSession, a: Access, row: StudioReview) -> Json:
     if (await a.head(db)).id != row.revision_id:
         raise StudioError("release_outdated", 409)
     earlier = await db.scalar(reviews(a).where(StudioReview.kind == row.kind, StudioReview.state == "published").order_by(StudioReview.updated_at.desc(), StudioReview.id.desc()).limit(1))
-    file = await _file(db, a.owner, a.pid, row.revision_id, row.kind, row.media_id)
+    file, _ = await _media(db, a.owner, a.pid, row.revision_id, row.kind, row.media_id)
     if file["sha256"] != row.manifest["sha256"]:
         raise StudioError("screen_changed", 409)
     open_count, blocking = await _counts(db, row)

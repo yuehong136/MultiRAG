@@ -51,6 +51,12 @@ async def media(db: Database, scope: Reader, review_id: Id, request: Request) ->
     return await reviews.content(db, scope.owner, row, request.headers.get("range"), request.method == "HEAD")
 
 
+@router.get(review + "/poster")
+async def review_poster(db: Database, scope: Reader, review_id: Id) -> Response:
+    row = await reviews.find(db, scope, review_id)
+    return await reviews.content(db, scope.owner, row, None, head=False, poster=True)
+
+
 @router.post(review + "/notes", status_code=201)
 async def add(db: Database, scope: Writer, key: RequestKey, review_id: Id, body: Note) -> Json:
     return _ok(await feedback.add(db, await reviews.find(db, scope, review_id, lock=True), key, body, scope=scope))

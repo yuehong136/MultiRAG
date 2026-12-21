@@ -47,6 +47,65 @@ def link(s: Team, review: str, feedback: bool = True) -> tuple[str, dict[str, st
     return s.env["base"] + "/api/v1/creative/screenings/" + data["id"], {"X-Studio-Review": secret}
 
 
+def test_shared_inbox_pins_issued_media_and_cover_to_a_scoped_review(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Team(image_http_api, monkeypatch)
+    grant = s.admit(role="reviewer")
+
+    def inbox() -> Json:
+        item: Json = s.data("GET", "/creative/team/inbox", actor="normal")["items"][0]
+        return item
+
+    assert inbox()["screening"] is None
+    add_cut(s)
+    movie = screen(s)
+    rev = s.rev["number"]
+    s.data("POST", movie + "/notes", 201, headers=s.headers, json={"body": "Confidential", "start": 0, "end": 2, "blocking": True})
+    s.rev["document"]["board"]["layers"] = [{"id": key(), "kind": "rect", "color": "#169966"}]
+    s.rev = s.save(s.path, s.rev)
+    row = inbox()
+    assert row["branch"]["head"] == rev + 1 and row["screening"] == {
+        "id": movie.split("/")[-1],
+        "kind": "review",
+        "number": rev,
+        "state": "open",
+        "frames": 18,
+        "title": "Screening",
+        "poster": True,
+        "open": 1,
+    }
+    assert all(field not in str(row) for field in ["Confidential", "private direction", "media_id", "sha256"])
+    thumb = s.request("GET", movie + "/poster", actor="normal")
+    assert thumb.headers["content-type"] == "image/webp" and thumb.content[8:12] == b"WEBP" and len(thumb.content) < 512 * 1024
+    s.request("GET", movie + "/poster", 404, actor="other")
+    board = screen(s, still=True)
+    latest = inbox()["screening"]
+    assert latest["kind"] == "board" and latest["poster"] and latest["id"] == board.split("/")[-1] and latest["open"] == 0
+    assert s.request("GET", board + "/poster", actor="normal").content[8:12] == b"WEBP"
+    assert s.request("GET", movie + "/poster", actor="normal").content == thumb.content
+    s.data("POST", s.team + f"/members/{grant}/revoke")
+    for path in (board, movie):
+        s.request("GET", path + "/poster", 404, actor="normal")
+
+
+def test_missing_cover_does_not_block_review(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path
+
+    from api.db.services import studio_jobs
+
+    def unavailable(_movie: Path) -> Path:
+        raise OSError("no poster")
+
+    monkeypatch.setattr(studio_jobs, "movie_poster", unavailable)
+    s = Team(image_http_api, monkeypatch)
+    s.admit(role="reviewer")
+    add_cut(s)
+    movie = screen(s)
+    row = s.data("GET", "/creative/team/inbox", actor="normal")["items"][0]
+    assert row["screening"]["poster"] is False
+    s.request("GET", movie + "/poster", 404, actor="normal")
+    s.request("GET", movie + "/content", 206, actor="normal", headers={"Range": "bytes=0-1023"})
+
+
 def test_pass_is_one_preview_and_one_audience(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Team(image_http_api, monkeypatch)
     add_cut(s)

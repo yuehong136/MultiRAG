@@ -22,7 +22,7 @@ from api.db.services.studio_store import Actor, Json, asset_view, replay, requir
 from api.media import studio_storage as storage
 from api.media.model_use import hold_registration
 from api.media.studio_brief import Dispatch
-from api.media.studio_codec import sha
+from api.media.studio_codec import movie_poster, sha
 from api.media.studio_exchange import check_map
 from api.media.studio_handoff import Media, budget, deliver, selected
 from api.media.studio_protocol import Cut, Exchange, Export, Plan, StudioError
@@ -126,7 +126,8 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
         await _inputs(db, owner, pid, "review" if is_kit else kind, doc)
         # Also bound retained derivatives, separately from the original media quota.
         delivered = owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.kind != "plan", StudioJob.state == "complete")
-        used = await db.scalar(delivered.with_only_columns(func.sum(StudioJob.result["file"]["bytes"].as_integer())))
+        size = StudioJob.result["file"]["bytes"].as_integer() + func.coalesce(StudioJob.result["poster"]["bytes"].as_integer(), 0)
+        used = await db.scalar(delivered.with_only_columns(func.sum(size)))
         if (used or 0) >= 8 * 1024**3:
             raise StudioError("delivery_limit", 413)
     row = StudioJob(**owner.fields(key, fp), project_id=pid, revision_id=revision.id, kind=kind, state="queued", due_at=now() + QUEUE_WINDOW, payload=payload, result={})
@@ -238,6 +239,8 @@ async def _export(owner: Actor, job: StudioJob, space: str, pending: list[Json],
         if stop.is_set():
             raise StudioError("job_interrupted", 409)
 
+    preview: list[Json] = []
+
     def work() -> Json:
         with TemporaryDirectory(prefix="studio-cut-") as folder:
             file = deliver(Path(folder), space, job.kind, revision.id, revision.label, doc, inputs, check, exchange=exchange)
@@ -245,9 +248,21 @@ async def _export(owner: Actor, job: StudioJob, space: str, pending: list[Json],
             result: Json = {"file": storage.put(space, file, "application/zip" if job.kind == "package" else "video/mp4", pending)}
             if exchange:
                 result["exchange_sha256"] = sha(Path(folder) / "exchange.json")
+            elif job.kind == "review" and team.enabled(owner):
+                try:
+                    result["poster"] = storage.put(space, movie_poster(file), "image/webp", preview)
+                except Exception as exc:
+                    _log.warning("Review thumbnail unavailable type=%s", type(exc).__name__)
+                else:
+                    pending.extend(preview)
+                    preview.clear()
             return result
 
-    return await finish_owned_work(asyncio.to_thread(work))
+    try:
+        return await finish_owned_work(asyncio.to_thread(work))
+    finally:
+        if preview:
+            await finish_owned_work(storage.discard(space, preview))
 
 
 async def _publish(owner: Actor, pid: str, jid: str, lease: str, result: Json, pending: list[Json]) -> None:
