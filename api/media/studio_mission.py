@@ -1,0 +1,137 @@
+"""Typed project edits. Planning can describe a change but cannot grant a tool or a model."""
+
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, model_validator
+
+from api.media.studio_protocol import Id, Strict
+from api.media.studio_recipe import Controls
+
+MAX_TARGETS = 12
+MAX_STILLS = 8
+MAX_SKILLS = 6
+MAX_OUTPUT = 3600
+MAX_PAID = 6
+Proof = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+FieldSet = Literal["notes", "lines", "looks", "frames"]
+Source = Literal["push", "drift", "reveal", "cover", "relight", "animate"] | Id
+Language = Literal["zh", "en"]
+
+
+class Scope(Strict):
+    revision_id: Id
+    language: Language
+    targets: list[Id] = Field(min_length=1, max_length=MAX_TARGETS)
+    references: list[Id] = Field(default_factory=list, max_length=MAX_TARGETS)
+    fields: list[FieldSet] = Field(default_factory=list, max_length=4)
+    skills: list[Id] = Field(default_factory=list, max_length=MAX_SKILLS)
+    # Optional, consciously selected generation routes. The planner never sees registration IDs.
+    image_id: Id | None = None
+    video_id: Id | None = None
+    previous_id: Id | None = None
+
+    @model_validator(mode="after")
+    def unique(self) -> Self:
+        for ids in (self.targets + self.references, self.fields, self.skills):
+            if len(ids) != len(set(ids)):
+                raise ValueError("duplicate scope")
+        return self
+
+
+class Brief(Strict):
+    scope: Scope
+    model_id: Id | None = None
+    goal: str = Field(default="", max_length=1200, pattern=r"^[^\x00-\x09\x0b-\x1f\x7f]*$", repr=False)
+
+    @model_validator(mode="after")
+    def mode(self) -> Self:
+        if self.model_id and not self.goal.strip():
+            raise ValueError("empty goal")
+        if not self.model_id and (self.goal or self.scope.fields or self.scope.previous_id or self.scope.image_id or self.scope.video_id):
+            raise ValueError("unexpected model input")
+        return self
+
+
+class Decision(Strict):
+    target_id: Id
+    source: Source
+    controls: Controls = Field(default_factory=Controls)
+    # Only editable title text or the visible, proposed generation direction.
+    value: str = Field(default="", max_length=480, pattern=r"^[^\x00-\x09\x0b-\x1f\x7f]*$", repr=False)
+
+
+class Draft(Strict):
+    steps: list[Decision] = Field(min_length=1, max_length=MAX_TARGETS)
+
+    @model_validator(mode="after")
+    def distinct(self) -> Self:
+        if len({s.target_id for s in self.steps}) != len(self.steps):
+            raise ValueError("duplicate step")
+        return self
+
+
+class Consent(Strict):
+    proof: Proof
+    calls: int = Field(ge=0, le=MAX_PAID)
+    usd_micros: int = Field(ge=0, le=10**12)
+    cny_micros: int = Field(ge=0, le=10**12)
+    unpriced: int = Field(ge=0, le=MAX_PAID)
+    accept_metered: bool = False
+    accept_unknown: bool = False
+    acknowledge_previous: bool = False
+
+
+class PlanRequest(Strict):
+    brief: Brief
+    consent: Consent
+
+
+class BatchRequest(Strict):
+    draft: Draft
+    shoots: list[Id] = Field(min_length=1, max_length=MAX_TARGETS)
+    consent: Consent
+
+
+class Control(Strict):
+    action: Literal["pause", "stop", "resume"]
+    epoch: int = Field(ge=0)
+    consent: Consent | None = None
+
+    @model_validator(mode="after")
+    def approve(self) -> Self:
+        if (self.action == "resume") != bool(self.consent):
+            raise ValueError("approval mismatch")
+        return self
+
+
+class Pick(Strict):
+    shoot_id: Id
+    variant: int = Field(ge=0, le=3)
+
+
+class Assembly(Strict):
+    picks: list[Pick] = Field(min_length=1, max_length=MAX_TARGETS)
+
+    @model_validator(mode="after")
+    def distinct(self) -> Self:
+        if len({p.shoot_id for p in self.picks}) != len(self.picks):
+            raise ValueError("duplicate pick")
+        return self
+
+
+# Strict, simple JSON schema for the planner. No arbitrary project identifiers, file paths, budgets or executable text.
+class Suggestion(Strict):
+    slot: int
+    option: int
+    reason: str
+    strength: int
+    mirror: bool
+    reverse: bool
+    value: str
+
+
+class Treatment(Strict):
+    title: str
+    overview: str
+    attention: list[str]
+    beats: list[Suggestion]
