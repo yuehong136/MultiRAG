@@ -2824,6 +2824,26 @@ class _StudioRecord:
     fingerprint: Mapped[str] = mapped_column(String(64))
 
 
+class StudioSkill(_StudioRecord, Base):
+    """Immutable skill editions. Visibility is determined by the newest edition only."""
+
+    __tablename__ = "t_ai_studio_skill"
+    __table_args__ = (
+        sa.UniqueConstraint("tenant_id", "owner_id", "request_id", name="uq_studio_skill_request"),
+        sa.UniqueConstraint("series_id", "number", name="uq_studio_skill_edition"),
+        sa.CheckConstraint("number > 0", name="ck_studio_skill_number"),
+        sa.CheckConstraint("visibility IN ('private','team','retired')", name="ck_studio_skill_visibility"),
+        sa.Index("ix_studio_skill_recent", "tenant_id", "created_at", "id"),
+        {"schema": "usr_ai"},
+    )
+    series_id: Mapped[str] = mapped_column(String(32))
+    number: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(80))
+    visibility: Mapped[str] = mapped_column(String(12))
+    recipe: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    binding: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+
 class StudioProject(_StudioRecord, Base):
     __tablename__ = "t_ai_studio_project"
     __table_args__ = (
