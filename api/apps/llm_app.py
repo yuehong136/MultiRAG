@@ -22,6 +22,9 @@ from api.db.services.file_service import FileService, RuntimeAttachmentError
 from api.db.services.llm_service import LLMBundle
 from api.db.services.mcp_server_service import MCPServerService
 from api.db.services.user_service import TenantService
+from api.skills import agent_context
+from api.skills.schemas import SkillError
+from api.skills.usage import MAX_GUIDES, Use
 from api.utils.api_utils import Principal, async_current_user, get_json_result
 from api.utils.chat_request_validation import validate_chat_messages
 from api.utils.web_utils import CONTENT_TYPE_MAP
@@ -59,6 +62,7 @@ class ChatAgentAdapter:
         self.mcp_ids = mcp_ids or []
         self.output_schema = output_schema  # 结构化输出 schema
         self.upload_owner_id = upload_owner_id
+        self.guidance: agent_context.Guidance | None = None
         self._prepared_file_ids: list[str] | None = None
         self._prepared_files: list[str] = []
 
@@ -85,6 +89,7 @@ class ChatAgentAdapter:
             agent_param.outputs = {"structured": output_schema}
 
         # 创建Agent实例，直接复用完整的Agent功能
+        self._agent_param = agent_param
         self.agent = Agent(self.canvas_mock, "chat_agent", agent_param)
         # 让 canvas_mock 知道有哪些真实工具名，以便 tool_use_callback 过滤伪事件
         self.canvas_mock.tool_names = set(self.agent.tools.keys())
@@ -305,8 +310,21 @@ class ChatAgentAdapter:
         query = f"{query}\n\n{text}" if text else query
         self.canvas_mock.globals["sys.query"] = query
         # Restore the template on repeated calls after the no-tool branch.
-        self.agent._param.prompts = [{"role": "user", "content": "{sys.query}"}]
+        self._agent_param.prompts = [{"role": "user", "content": "{sys.query}"}]
         return query
+
+    async def _plain_messages(self, query: str) -> tuple[str, list[dict[str, Any]]]:
+        self._agent_param.prompts = [{"role": "user", "content": query}]
+        prompt, msg, _ = await asyncio.to_thread(self.agent._prepare_prompt_variables)
+        guidance, self.guidance = self.guidance, None
+        if guidance:
+            prompt, msg = guidance.append_to(prompt, msg)
+            if self.agent.chat_mdl is None:
+                raise SkillError(409, "MODEL_UNAVAILABLE", "Select an available model")
+            fitted, error = self.agent.fit_messages(prompt, msg, self.agent.chat_mdl.max_length)
+            if error or not fitted or fitted[-1].get("content") != msg[-1]["content"] or fitted[0].get("content") != prompt:
+                raise SkillError(413, "SKILL_CONTEXT_LIMIT", "The selected methods do not fit this model")
+        return prompt, msg
 
     def _raise_model_error(self) -> None:
         if self.agent.error():
@@ -393,8 +411,7 @@ class ChatAgentAdapter:
                     self.agent.set_output("use_tools", use_tools)
 
             else:
-                self.agent._param.prompts = [{"role": "user", "content": query}]
-                prompt, msg, _ = await asyncio.to_thread(self.agent._prepare_prompt_variables)
+                prompt, msg = await self._plain_messages(query)
 
                 # 使用异步流式输出
                 async for delta in self.agent._stream_output_async(prompt, msg):
@@ -416,8 +433,8 @@ class ChatAgentAdapter:
         messages = messages or []
         history = []
 
-        for msg in messages:
-            history.append({"role": msg.get("role", "user"), "content": msg.get("content", "")})
+        for prior in messages:
+            history.append({"role": prior.get("role", "user"), "content": prior.get("content", "")})
 
         if query:
             history.append({"role": "user", "content": query})
@@ -473,12 +490,12 @@ class ChatAgentAdapter:
 
         try:
             self.canvas_mock.history = history
-            prompt, msg, _ = await asyncio.to_thread(self.agent._prepare_prompt_variables)
-
             in_think = False
 
             if self.agent.tools:
                 from core.prompts.generator import message_fit_in
+
+                prompt, msg, _ = await asyncio.to_thread(self.agent._prepare_prompt_variables)
 
                 _, msg = message_fit_in([{"role": "system", "content": prompt}, *msg], int(self.agent.chat_mdl.max_length * 0.97))
 
@@ -537,8 +554,7 @@ class ChatAgentAdapter:
                     self.agent.set_output("use_tools", use_tools)
 
             else:
-                self.agent._param.prompts = [{"role": "user", "content": query}]
-                prompt, msg, _ = await asyncio.to_thread(self.agent._prepare_prompt_variables)
+                prompt, msg = await self._plain_messages(query)
 
                 # 使用异步流式输出
                 async for delta in self.agent._stream_output_async(prompt, msg):
@@ -668,6 +684,7 @@ class ChatRequest(BaseModel):
     # MCP 集成相关
     mcp_ids: list[str] = Field(default_factory=list)
     mcp_timeout: float = 10.0
+    methods: list[Use] = Field(default_factory=list, max_length=MAX_GUIDES)
     verbose_tool_use: bool = False
     files: list[str] = Field(default_factory=list)
     # 结构化输出控制
@@ -1892,7 +1909,7 @@ async def fill_fields(req: FillFieldsRequest, db: Session = Depends(get_db), use
 @router.post("/enhanced_chat_sse")
 async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> Any:
 
-    mcp_sessions = []
+    mcp_sessions: list[Any] = []
 
     try:
         # 获取租户信息(遗留同步 service 经 run_sync 桥接)
@@ -1910,6 +1927,9 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
         if not {"chat", "image2text"}.intersection(model_types):
             raise HTTPException(status_code=400, detail="A chat or vision model is required")
 
+        if request.methods and (request.mcp_ids or request.files or request.tavily_api_key or request.image or not request.messages or request.messages[-1]["role"] != "user"):
+            raise HTTPException(status_code=422, detail="SKILL_TEXT_ONLY")
+
         # 准备知识上下文(DB 经 run_sync 桥接,Tavily HTTP 走线程池)
         knowledge_context = await prepare_knowledge_context(db, request.messages, request.tavily_api_key, tenant_id, request.llm_name)
 
@@ -1919,6 +1939,17 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
         chat_agent = await thread_pool_exec(
             ChatAgentAdapter, tenant_id=tenant_id, llm_name=request.llm_name, system_prompt=request.prompt, mcp_ids=request.mcp_ids, upload_owner_id=user.platform_user_id
         )
+        guidance = None
+        if request.methods:
+            if chat_agent.agent.tools:
+                raise HTTPException(status_code=422, detail="SKILL_TEXT_ONLY")
+            try:
+                guidance = await agent_context.for_turn(db, user, tenant_id, request.methods)
+                await db.commit()
+            except SkillError as error:
+                await db.rollback()
+                raise HTTPException(status_code=error.status, detail=error.code) from error
+            chat_agent.guidance = guidance
         if request.files:
             try:
                 await chat_agent.prepare_runtime_files(request.files)
@@ -1935,13 +1966,17 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
                     knowledge_context=knowledge_context,
                     files=request.files,
                 )
-                data = (
+                data: dict[str, Any] = (
                     {"answer": result_content["text"], "tool_calls": result_content["tool_calls"], "tool_results": result_content["tool_results"]}
-                    if request.structured_output
+                    if isinstance(result_content, dict)
                     else {"answer": result_content}
                 )
+                if guidance:
+                    data["method_receipts"] = guidance.receipts
                 return {"retcode": 0, "retmsg": "success", "data": data}
             except Exception as e:
+                if guidance:
+                    raise HTTPException(status_code=500, detail="SKILL_TURN_FAILED") from None
                 raise HTTPException(status_code=500, detail=f"Chat error: {e!s}")
 
         # 流式响应 - 使用原生异步方法，减少线程开销
@@ -1957,6 +1992,8 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
                         files=request.files,
                     ):
                         if message.get("type") == "error":
+                            if guidance:
+                                raise RuntimeError("Skill turn failed")
                             error = message.get("content") or {}
                             yield f"data: {json.dumps({'retcode': 500, 'retmsg': error.get('error', 'Chat failed.'), 'data': message}, ensure_ascii=False)}\n\n"
                             return
@@ -2014,6 +2051,9 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
                 logging.info("SSE stream was cancelled by client")
                 raise
             except Exception as e:
+                if guidance:
+                    yield 'data: {"retcode":500,"retmsg":"SKILL_TURN_FAILED","data":false}\n\n'
+                    return
                 logging.exception(f"Stream error: {e}")
                 error_data = {"retcode": 500, "retmsg": str(e), "data": {"answer": f"**ERROR**: {e!s}"}}
                 yield f"data: {json.dumps(error_data, ensure_ascii=False)}\n\n"
@@ -2030,13 +2070,16 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
                 "Content-Type": "text/event-stream; charset=utf-8",
                 "Access-Control-Allow-Origin": "*",
                 "Access-Control-Allow-Headers": "Cache-Control",
-                "Access-Control-Expose-Headers": "X-Accel-Buffering",
+                "Access-Control-Expose-Headers": "X-Accel-Buffering, X-Cairvo-Methods" if guidance else "X-Accel-Buffering",
+                **({"X-Cairvo-Methods": guidance.digest} if guidance else {}),
             },
         )
 
     except Exception as e:
         if isinstance(e, HTTPException):
             raise e
+        if request.methods:
+            raise HTTPException(status_code=500, detail="SKILL_TURN_FAILED") from None
         logging.exception(f"Unexpected error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
