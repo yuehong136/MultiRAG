@@ -1,0 +1,105 @@
+"""Native GLB animation export and cancellable deterministic Cycles frames."""
+
+import json
+import struct
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import bpy
+
+Json = dict[str, Any]
+
+
+def deliver(take: Json) -> Json:
+    file = Path("Lan.part.glb").absolute()
+    sc = bpy.context.scene
+    sc.frame_set(1)
+    # The glTF skin already positions a mesh. Keep it at scene root to avoid applying a parent twice.
+    for child in list(bpy.data.objects["Lan_Rig"].children):
+        if child.type == "MESH":
+            child.parent = None
+    bpy.ops.export_scene.gltf(
+        filepath=str(file),
+        check_existing=False,
+        export_format="GLB",
+        export_cameras=True,
+        export_lights=True,
+        use_visible=True,
+        export_yup=True,
+        export_skins=True,
+        export_animations=True,
+        export_frame_range=True,
+        export_animation_mode="SCENE",
+        export_anim_scene_split_object=False,
+        export_anim_slide_to_zero=True,
+        export_force_sampling=True,
+        export_bake_animation=True,
+        export_vertex_color="MATERIAL",
+        export_rest_position_armature=True,
+        export_extras=True,
+        export_optimize_animation_size=True,
+        export_leaf_bone=False,
+    )
+    with file.open("rb") as src:
+        magic, version, size, length, typ = struct.unpack("<4sIII4s", src.read(20))
+        if magic != b"glTF" or version != 2 or size != file.stat().st_size or typ != b"JSON" or length > 16 * 1024 * 1024:
+            raise ValueError("Invalid glTF")
+        gltf = json.loads(src.read(length))
+    count = max(len(skin["joints"]) for skin in gltf["skins"])
+    channels = sum(len(a["channels"]) for a in gltf.get("animations", []))
+    if count != 56 or not gltf.get("cameras") or (take["frames"] > 1 and not channels):
+        raise ValueError("Incomplete animation export")
+    file.replace("Lan.glb")
+    return {"joints": count, "channels": channels, "cameras": len(gltf["cameras"]), "glb_bytes": size}
+
+
+def settings(quality: str) -> None:
+    sc = bpy.context.scene
+    sc.render.engine = "CYCLES"
+    sc.render.use_persistent_data = True
+    sc.render.threads_mode = "FIXED"
+    sc.render.threads = 6
+    sc.cycles.device = "CPU"
+    sc.cycles.max_bounces = 3
+    sc.cycles.samples = 10 if quality == "fine" else 3
+    sc.cycles.use_denoising = True
+    sc.cycles.use_adaptive_sampling = False
+    sc.cycles.seed = 3
+    sc.cycles.use_animated_seed = False
+    sc.view_settings.view_transform = "AgX"
+    sc.view_settings.look = "AgX - Medium High Contrast"
+    sc.view_settings.exposure = 0.12
+    sc.render.resolution_percentage = 100 if quality == "fine" else 70
+    sc.render.film_transparent = False
+    sc.render.image_settings.file_format = "JPEG"
+    sc.render.image_settings.quality = 97
+    sc.render.filepath = "//frames/Lan-"
+
+
+def render(take: Json, quality: str, emit: Callable[[str, Json], None]) -> Json:
+    settings(quality)
+    sc = bpy.context.scene
+    frames = Path("frames")
+    frames.mkdir(exist_ok=True)
+    total = take["frames"]
+    copied = 0
+    for i in range(total):
+        dest = frames / f"{i:04d}.jpg"
+        if dest.is_file():
+            copied += 1
+        else:
+            partial = frames / f"{i:04d}.part.jpg"
+            sc.frame_set(i + 1)
+            sc.render.filepath = str(partial.absolute())
+            bpy.ops.render.render(write_still=True)
+            partial.replace(dest)
+        emit("progress", {"done": i + 1, "frames": total})
+    return {
+        "engine": "CYCLES",
+        "frames": total,
+        "cached": copied,
+        "samples": sc.cycles.samples,
+        "width": sc.render.resolution_x * sc.render.resolution_percentage // 100,
+        "height": sc.render.resolution_y * sc.render.resolution_percentage // 100,
+    }
