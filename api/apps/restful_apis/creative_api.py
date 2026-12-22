@@ -114,6 +114,13 @@ async def character_poster(pose: character.Pose, owner: Owner) -> Response:
     return Response(await asyncio.to_thread(character.poster, pose), media_type="image/webp")
 
 
+@router.get("/projects/{project_id}/samples/lan/1/model")
+async def sample_actor(project_id: Id, owner: Owner, db: Database) -> Response:
+    await owner.project(db, project_id)
+    await db.commit()
+    return Response(await asyncio.to_thread(character.sample_rig), media_type="model/gltf-binary")
+
+
 @router.post("/projects/{project_id}/samples/lan", status_code=201)
 async def character_copy(project_id: Id, key: RequestKey, body: character.Character, owner: Owner, db: Database) -> dict[str, Any]:
     return _ok(await assets.practice_character(db, owner, project_id, key, body))

@@ -1,5 +1,6 @@
 """A small, versioned cut-out puppet. Everything a copy needs travels with its project."""
 
+import hashlib
 import json
 import shutil
 from collections.abc import Iterator
@@ -13,6 +14,7 @@ from api.media.studio_protocol import Board, Layer, Pivot, Strict, StudioError
 
 ROOT = Path(__file__).with_name("lan")
 KIT = "lan/1"
+SAMPLE_RIG_SHA256 = "85d32a80cdf3f35c09e657d19e76a9ea401c34b8bf18ff30e8775915b2dbfeef"
 POSES = ("summon", "signal", "return")
 Pose = Literal["summon", "signal", "return"]
 # A socket is a specific point *in* a piece, separate from the point it turns around.
@@ -69,6 +71,18 @@ def available() -> bool:
     except StudioError:
         return False
     return all((ROOT / (name + ".webp")).is_file() for name in (*PIECES, *("cover-" + k for k in POSES)))
+
+
+def sample_rig() -> bytes:
+    """The public exercise mesh has no grant to run Blender or load a project rig."""
+    try:
+        with (ROOT / "lan-1.glb").open("rb") as file:
+            data = file.read(4_239_092 + 1)
+    except OSError:
+        raise StudioError("source_missing", 404) from None
+    if hashlib.sha256(data).hexdigest() != SAMPLE_RIG_SHA256:
+        raise StudioError("performance_asset_changed", 409)
+    return data
 
 
 def poster(pose: Pose) -> bytes:

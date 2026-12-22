@@ -1,5 +1,6 @@
 """Character kit through the HTTP service, native compositor and isolated storage."""
 
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,25 @@ from tests.support.document_image_read_service import image_resources as image_r
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
+
+
+def test_sample_rig_is_scoped_and_separate_from_production(image_http_api: Json, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    s = Workbench(image_http_api, monkeypatch)
+    path = s.start()
+    uri = path + "/samples/lan/1/model"
+    s.request("GET", uri, 404, actor="other")
+    s.request("GET", path + "/samples/lan/2/model", 404)
+    sample = s.request("GET", uri)
+    assert sample.headers["content-type"] == "model/gltf-binary"
+    assert sample.headers["x-content-type-options"] == "nosniff"
+    assert int(sample.headers["content-length"]) == len(sample.content) == 4_239_092
+    assert sample.content[:4] == b"glTF" and sha256(sample.content).hexdigest() == character.SAMPLE_RIG_SHA256
+    s.request("GET", path + "/performance/rigs/" + character.SAMPLE_RIG_SHA256, 404)
+    assert not s.data("GET", path)["assets"]
+    monkeypatch.setattr(character, "ROOT", tmp_path)
+    s.request("GET", uri, 404)
+    (tmp_path / "lan-1.glb").write_bytes(sample.content + b"changed")
+    assert s.request("GET", uri, 409).json() == {"detail": "performance_asset_changed"}
 
 
 def test_character_kit_roundtrip_and_exact_pose(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

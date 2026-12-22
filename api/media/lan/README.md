@@ -2,6 +2,12 @@
 
 岚是一位 28 岁的巡星使。银黑高马尾、深青轻甲、朱红披带和黄铜星仪是她的识别点。戏从掌心微光开始，经过举臂，落在回望。原创虚构角色，未采用真人或第三方角色。原画由内置 image_gen 按以下描述生成，头部回望是同一角色的第二张绘制。光效由程序绘制。
 
+## 三维练习角色
+
+[lan-1.glb](./lan-1.glb) 是独立建模的角色，使用 [MPFB2 的 CC0 身体底网、形态和基础权重数据](https://github.com/makehumancommunity/mpfb2/blob/30c159e4632ce72a6c0c6ec9650987cf432608cc/LICENSE.md#c-the-license-for-the-bundled-assets)，不含插件代码。衣甲、发束、披带、金饰、眼部和鞋靴为原创。21 个蒙皮网格，56 根关节，米制，Y 轴向上。与 Web 的离线回归样本 `src/assets/creative/lan-1.glb` 同源，SHA-256 为 `85d32a80cdf3f35c09e657d19e76a9ea401c34b8bf18ff30e8775915b2dbfeef`。
+
+已登录的项目所有者通过 `GET /api/v1/creative/projects/{project_id}/samples/lan/1/model` 按需预演。这个端点没有文件名入参、项目素材写入或 Blender 执行权限。正式角色仍按项目和版本取授权文件，下载失败不能自动替换为练习模型。拓扑或绑定变化时另发版本并保留旧版。
+
 ## 素材约定
 
 - `lan/1` 有 9 个角色与环境部件。每个姿势 8 层，由后到前依次为观星台、马尾、披带、前臂、躯干、侧颜或回望、星光、星仪。前臂在肩甲之后，衣领与后发遮挡颈部接缝。
