@@ -14,6 +14,7 @@ from urllib.parse import unquote
 import httpx2
 from pydantic import Field, model_validator
 
+from api.skills.github_snapshot import selected_files
 from api.skills.package import MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_SIZE, normalize_path, read_archive
 from api.skills.schemas import SkillError, StrictModel, UploadManifest
 from common.ssrf_guard import assert_url_is_safe, pin_dns
@@ -184,10 +185,16 @@ def snapshot(spec: ImportSpec, uploads: list[bytes]) -> Snapshot:
         repo = source.slug
         if source.catalog_slug:
             provider = "skills.sh"
-        commit, files = github(source)
         if source.preferred and selected and source.preferred != selected:
             raise invalid()
         selected = selected or source.preferred
+        # Explicit subdirectory links do not need a catalog of siblings. A repository
+        # picker still needs that catalog to switch to another skill at the same pin.
+        subset = selected_files(repo, source.ref, source.preferred) if source.preferred and re.fullmatch("[0-9a-f]{40}", source.ref) else None
+        if subset is None:
+            commit, files = github(source)
+        else:
+            commit, files = source.ref, subset
     elif spec.kind == "directory":
         if len(uploads) != len(spec.paths):
             raise invalid()

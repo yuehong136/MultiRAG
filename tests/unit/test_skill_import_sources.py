@@ -30,6 +30,7 @@ def test_repo_and_portable_folders_select_one_skill_only(monkeypatch: pytest.Mon
         return bundle([("wrapper/" + p, b) for p, b in FILES], SHA.encode())
 
     monkeypatch.setattr(imports, "_download", get)
+    monkeypatch.setattr(imports, "selected_files", lambda *_: None)  # Large folders use the archive.
     github = snapshot(ImportSpec(kind="github", locator="draw/team"), [])
     assert github.selected is None and len(github.choices()) == 3 and github.commit == SHA
     for locator in [f"https://github.com/draw/team/tree/{SHA}/skills/hero", f"https://github.com/draw/team/blob/{SHA}/skills/hero/SKILL.md", "https://skills.sh/draw/team/hero"]:
