@@ -208,4 +208,8 @@ def run(step: str) -> None:
         shown = appearance(stage, ref["parts"], "Original")
         receipt = {"tool": TOOL, "transport": "adapter-in-process", "first": read("variant.json"), "restored": {"selection": "Original", "visible": shown}}
         versions = {k: version(k) for k in ("usd-core", "dcc-mcp-core", "dcc-mcp-openusd", "opentimelineio")}
-        write("Validation.json", {"projection": ref["projection"], "versions": {"bpy": ref["version"], **versions}, "wardrobe": receipt, "prop_visible": show_prop, **inspect(stage, ref)})
+        audit = inspect(stage, ref)
+        binding = ref["binding"]
+        require(all(binding[k] == audit[k] for k in ("bones", "vertices", "parts")))
+        require(binding["version"] == version("dcc-mcp-blender"))
+        write("Validation.json", {"projection": ref["projection"], "versions": {"bpy": ref["version"], **versions}, "wardrobe": receipt, "prop_visible": show_prop, "binding": binding, **audit})

@@ -152,6 +152,33 @@ def prepare(root: Path, space: str, doc: Cut, name: str, rev: str, request: Scen
     return names
 
 
+def check_binding(take: Take, evidence: Json) -> Json:
+    """Expose only aggregate observations for this clip in this completed cut."""
+    original = take.steps["build_character"]["receipt"]
+    skin = evidence["binding"]
+    if not (
+        evidence["frames"] == take.source["frames"]
+        and evidence["parts"] == skin["parts"] == sum(original["parts"].values())
+        and evidence["bones"] == skin["bones"] == original["bones"]
+        and evidence["vertices"] == skin["vertices"] == original["vertices"]
+        and 0 < skin["scanned"] <= skin["vertices"]
+        and 1 <= skin["max_influences"] <= 4
+        and 0 <= skin["weight_error"] < 1e-4
+        and 0 <= evidence["weight_error"] < 1e-4
+    ):
+        raise StudioError("invalid_scene_bundle", 409)
+    return {
+        "clip": take.clip,
+        "bones": skin["bones"],
+        "parts": skin["parts"],
+        "vertices": skin["vertices"],
+        "scanned": skin["scanned"],
+        "max_influences": skin["max_influences"],
+        "weight_error": max(skin["weight_error"], evidence["weight_error"]),
+        "source_frames": evidence["frames"],
+    }
+
+
 def finalize(root: Path, space: str, allowed: set[str], pending: list[Json], check: Check, stats: Json) -> Json:
     total = 0
     stamps = {}

@@ -127,6 +127,7 @@ async def deliver(owner: Actor, job: StudioJob, space: str, pending: list[Json],
         await db.commit()
     home = studio_performance.root()
     total = len(approved.takes)
+    audits: list[Json] = []
     with TemporaryDirectory(prefix="studio-assembly-") as folder:
         root = Path(folder).resolve()
         async with _capacity:
@@ -139,10 +140,11 @@ async def deliver(owner: Actor, job: StudioJob, space: str, pending: list[Json],
                     check()
                     if step != "extract":
                         await checkpoint(job, step, i)
-                    await runner.invoke(home, path, step)
-                evidence = policy.receipt_file(path / "Validation.json")
-                if evidence["frames"] != take.source["frames"] or evidence["bones"] != take.steps["build_character"]["receipt"]["bones"]:
-                    raise StudioError("invalid_scene_bundle", 409)
+                    try:
+                        await runner.invoke(home, path, step)
+                    except runner.InvalidSkin as exc:
+                        raise StudioError("scene_binding_failed", 409) from exc
+                audits.append(pack.check_binding(take, policy.receipt_file(path / "Validation.json")))
             await checkpoint(job, "assemble", total)
             files = await finish_owned_work(asyncio.to_thread(pack.prepare, root, space, doc, label, job.revision_id, options, approved.takes, approved.media, check))
             await runner.invoke(home, root, "assemble")
@@ -153,4 +155,5 @@ async def deliver(owner: Actor, job: StudioJob, space: str, pending: list[Json],
             if readback["frames"] != doc.duration() or [s["clip"] for s in readback["cuts"]] != [t.clip for t in approved.takes]:
                 raise StudioError("invalid_scene_bundle", 409)
             await checkpoint(job, "publish", total)
-            return await finish_owned_work(asyncio.to_thread(pack.finalize, root, space, files, pending, check, progress(job, "complete", total)))
+            result = await finish_owned_work(asyncio.to_thread(pack.finalize, root, space, files, pending, check, progress(job, "complete", total)))
+            return {**result, "scene_checks": audits}

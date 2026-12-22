@@ -405,7 +405,7 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     s.request("POST", url, 404, actor="other", json=body, headers=headers)
     s.request("POST", url, 403, actor="api", json=body, headers=headers)
     s.request("POST", url, 404, json={**body, "scenes": {"jobs": [key()]}}, headers=headers)
-    caught = []
+    caught: list[str] = []
     original = studio_scene_packages.checkpoint
 
     async def pause(row: StudioJob, step: str, done: int) -> None:
@@ -420,7 +420,7 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     assert "scene_title" not in receipt
     assert receipt["scenes"]["total"] == 1 and receipt["scenes"]["frames"] == 10 and receipt["scenes"]["titled"]
     report = s.finish(jid)
-    assert report["state"] == "interrupted" and caught, report
+    assert report["state"] == "interrupted" and caught and "scene_checks" not in report, report
     endpoint = s.job + jid
     s.request("GET", endpoint + "/content", 404)
     s.request("GET", endpoint + "/movie", 404)
@@ -454,6 +454,12 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
         assert optics["lens_keys"] == 15 and len(optics["yfov_rad"]) == 15 and optics["yfov_error"] < 2e-6
         assert json.loads(archive.read("Cut.json"))["shots"][0]["playback"] == "Scene.glb"
         assert audit["frames"] == 15 and audit["bones"] == 56 and not audit["prop_visible"]
+        skin = audit["binding"]
+        assert skin["tool"] == "blender_rigging__inspect_armature" and skin["transport"] == "adapter-in-process"
+        assert skin["batches"] == 2 and skin["assignments"] >= skin["vertices"] == skin["scanned"] == 69240
+        (check,) = result["scene_checks"]
+        assert check["clip"] == s.clip and check["parts"] == skin["parts"] == 21
+        assert check["source_frames"] == 15 and check["max_influences"] == 4 and check["weight_error"] < 1e-4
         assert audit["wardrobe"]["first"] == {"selection": "Armored", "visible": 19}
         assert audit["wardrobe"]["restored"] == {"selection": "Original", "visible": 14}
         assert json.loads(archive.read("Readback.json"))["cuts"][0]["in"] == 3
@@ -461,4 +467,4 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
         assert timeline.duration().value == 10
         assert [clip.media_reference.target_url for clip in timeline.find_clips()] == ["S01/Scene.mp4", "Title.mov"]
     items = s.data("GET", s.job.rstrip("/"))["items"]
-    assert len(items) == 2 and all("scene_title" not in row for row in items)
+    assert len(items) == 2 and all("scene_title" not in row and "scene_checks" not in row for row in items)

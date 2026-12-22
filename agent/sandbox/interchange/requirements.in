@@ -2,3 +2,4 @@ usd-core>=26.11
 opentimelineio>=0.18.1
 dcc-mcp-core>=0.22.6
 dcc-mcp-openusd>=0.14.0
+dcc-mcp-blender>=0.2.34

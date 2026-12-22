@@ -15,11 +15,17 @@ ENGINE = policy.HOME / "engine"
 STEPS = ("extract", "compose", "restore", "verify", "assemble", "reopen")
 
 
+class InvalidSkin(ValueError):
+    """An isolated native readback rejected the binding."""
+
+
 def available(root: Path) -> bool:
     app = root / "exchange"
     return (
         policy.compatible(root)
+        and not app.is_symlink()
         and (app / "bin/python").is_file()
+        and any(app.glob("lib/python*/site-packages/dcc_mcp_blender/skills/blender-rigging/scripts/inspect_armature.py"))
         and (app / "bin/python").resolve() == (root / "runtime/bin/python").resolve()
         and (app / "pyvenv.cfg").is_file()
         and app.stat().st_uid == os.geteuid()
@@ -46,7 +52,7 @@ def command(root: Path, work: Path, step: str) -> tuple[list[str], dict[str, str
         args = ["/usr/bin/sandbox-exec"]
         for key, value in {
             "VENV": venv,
-            "LAB": venv,
+            "LAB": root / "exchange",
             "UPSTREAM": ENGINE if step == "extract" else venv,
             "PYHOME": base,
             "PYTHON": exe,
@@ -63,7 +69,8 @@ def command(root: Path, work: Path, step: str) -> tuple[list[str], dict[str, str
             if path.exists() and path != Path("/"):
                 args.extend(["--ro-bind", str(path), str(path)])
         if step == "extract":
-            args.extend(["--ro-bind", str(ENGINE), str(ENGINE)])
+            for location in (ENGINE, root / "exchange"):
+                args.extend(["--ro-bind", str(location), str(location)])
         return [*args, "--bind", str(work), str(work), "--chdir", str(work), "--", *entry], env
     raise ValueError("Isolation required")
 
@@ -79,5 +86,7 @@ async def invoke(root: Path, work: Path, step: str) -> None:
                 with suppress(ProcessLookupError):
                     os.killpg(child.pid, signal.SIGKILL)
                 await child.wait()
+        if step == "extract" and code == os.EX_DATAERR:
+            raise InvalidSkin
         if code:
             raise ValueError(f"Scene validation failed in {step}")

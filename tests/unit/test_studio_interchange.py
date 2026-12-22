@@ -22,6 +22,10 @@ def test_worker_has_no_host_or_model_parameters(platform: str, tmp_path: Path, m
     monkeypatch.setattr(runner.shutil, "which", lambda binary: "/usr/bin/" + binary)
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv("DB_PASSWORD", "secret")
+    assert not runner.available(root)
+    adapter = root / "exchange/lib/python3.13/site-packages/dcc_mcp_blender/skills/blender-rigging/scripts/inspect_armature.py"
+    adapter.parent.mkdir(parents=True)
+    adapter.touch()
     for step in runner.STEPS:
         args, env = runner.command(root, work, step)
         env_name = "runtime" if step == "extract" else "exchange"
@@ -29,8 +33,10 @@ def test_worker_has_no_host_or_model_parameters(platform: str, tmp_path: Path, m
         assert "DB_PASSWORD" not in env
         assert env["HOME"] == env["TMPDIR"] == str(work.resolve())
         if platform == "linux":
+            assert str(root / "exchange") in args
             assert "--unshare-all" in args and args[args.index("--bind") + 1] == str(work.resolve())
         else:
+            assert f"LAB={root / 'exchange'}" in args
             assert str(runner.policy.HOME / "macos.sb") in args
         assert not any(name in " ".join(args) for name in ("spec.json", "SKILL.md", "assets/"))
     with pytest.raises(ValueError):

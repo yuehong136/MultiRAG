@@ -7,6 +7,7 @@ from typing import Any
 import bpy
 import optics
 from delivery import export_animation
+from rig_check import inspect_binding
 
 
 def flat(matrix: Any) -> list[float]:
@@ -25,6 +26,8 @@ def extract() -> None:
         raise ValueError("Unexpected Blender clock")
     surfaces = [o for o in scene.objects if o.type == "MESH" and any(m.type == "ARMATURE" and m.object == arm for m in o.modifiers)]
     parts = {o.name: {"part": o["part"], "vertices": len(o.data.vertices), "shown": not o.hide_render} for o in surfaces}
+    scene.frame_set(1)
+    binding = inspect_binding(arm, parts)
     pose = []
     for frame in range(scene.frame_start, scene.frame_end + 1):
         scene.frame_set(frame)
@@ -78,5 +81,5 @@ def extract() -> None:
         (rig,) = [o for o in bpy.context.scene.objects if o.type == "ARMATURE"]
         audit = export_animation(playback.absolute(), rig, lenses)
     projection = {"file": playback.name, "aspect": aspect, "yfov_rad": [optics.yfov(aspect, f) for f in lenses], **audit}
-    data = {"projection": projection, "version": bpy.app.version_string, "fps": 24, "show_prop": show_prop, "parts": parts, "pose": pose}
+    data = {"binding": binding, "projection": projection, "version": bpy.app.version_string, "fps": 24, "show_prop": show_prop, "parts": parts, "pose": pose}
     Path("reference.json").write_text(json.dumps(data, allow_nan=False, separators=(",", ":")), encoding="utf8")
