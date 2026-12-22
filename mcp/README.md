@@ -64,7 +64,7 @@ uv run mcp/server/server.py \
 安全与运行时：
 
 - 生产 FastMCP 和 MCP SDK 版本以 [pyproject.toml](../pyproject.toml) 与 [uv.lock](../uv.lock) 为准，
-  协议矩阵另用独立锁定的 modern/legacy 环境；
+  [协议矩阵](../docs/enterprise-identity-mcp/MCP_COMPATIBILITY.md)核对实际安装的四个包，另用独立锁定的 modern/legacy 环境。
 - FastMCP error middleware 隐藏底层异常细节；结构化日志不包含 payload；
 - Streamable HTTP 保留 Host/Origin DNS-rebinding 防护；公网域名必须显式配置 allowlist；
 - 当前限流是进程内桶，多 worker 之间不共享；

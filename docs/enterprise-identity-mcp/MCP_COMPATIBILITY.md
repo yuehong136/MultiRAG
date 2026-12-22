@@ -1,7 +1,7 @@
 # MCP 2026 兼容矩阵与迁移后运行基线
 
 > 状态：EIM-F2/F3/F4/F6/F7/F8/F9 已完成后的可执行事实。
-> 最近验证：2026-08-22（Asia/Shanghai）。
+> MultiRAG 根环境于 2026-12-22 UTC 重验。of_mcp 行沿用 EIM-F10 的历史记录。
 > 长期架构见 [MCP_ENTERPRISE_PLATFORM](MCP_ENTERPRISE_PLATFORM.md)，版本来源见
 > [VERSION_BASELINE](VERSION_BASELINE.md)，任务状态只以 [ROADMAP](ROADMAP.md) 为准。
 
@@ -17,10 +17,10 @@
 
 截至本次提交：
 
-- MultiRAG outbound 使用官方 `mcp.client.Client` 2.0.0；
+- MultiRAG outbound 使用官方 `mcp.client.Client` 2.4.0。
 - Streamable HTTP 使用 `mode="auto"`，会先 `server/discover`，必要时回退 legacy `initialize`；
 - SSE 明确使用 `mode="legacy"`，它不会由 `auto` 自动切换 transport；
-- MultiRAG inbound 使用 FastMCP 4.0.0b3，真实协商 MCP `2026-07-28`，同时接受 SDK 2 官方
+- MultiRAG inbound 使用 FastMCP 4.2.11，真实协商 MCP `2026-07-28`，同时接受 SDK 2 官方
   registry 中四个 handshake revision：`2024-11-05`、`2025-03-26`、`2025-06-18`、
   `2025-11-25`；
 - of_mcp 已在 EIM-F10 从 FastMCP 4.0.0b2 升级到 4.0.0b3，MCP/mcp-types 保持 2.0.0；
@@ -40,23 +40,18 @@
 
 ---
 
-## 2. 精确版本与锁
+## 2. 稳定版范围和可复现的运行环境
 
 | 运行单元 | 版本 | 锁/提交 |
 |---|---|---|
-| MultiRAG root | FastMCP/slim `4.0.0b3`、MCP/mcp-types `2.0.0`、httpx2 `2.10.0`、sse-starlette `3.4.8` | `uv.lock` SHA-256 `4a831c1374cd68f72f87cb7e90e11a13f775604f05def89c78d6226aa155edd9` |
+| MultiRAG root | FastMCP/slim `4.2.11`、MCP/mcp-types `2.4.0`、httpx2 `2.18.1`、sse-starlette `3.4.8` | `uv.lock` SHA-256 `34350b2f019c00256e09aeca00cc99669d548dcb4c8e0f38284a145bfaffddb9` |
 | legacy oracle | FastMCP `3.4.7` 及其 MCP1 依赖 | `tests/compat/mcp/legacy_server.py.lock` SHA-256 `deadb04931edf60400b23544d7be3f1a94c2fd570062d35b92d6db4da23b96fc` |
 | modern oracle | MCP SDK `2.0.0` | `tests/compat/mcp/modern_server.py.lock` SHA-256 `84b2c9bb83231bec210b4a7b8a49a789637cacd2f4a1d8d9e62375de36d40907` |
 | of_mcp | FastMCP/slim `4.0.0b3`、MCP/mcp-types `2.0.0` | EIM-F10；lock SHA-256 `1a3299b324788f5f84b8f794798386074553b9bd63d4368799db7ea00fd7f27f` |
 
-FastMCP 4 仍是 beta，因此 MultiRAG 同时：
+[依赖声明](../../pyproject.toml)允许稳定的 FastMCP 4 和 MCP SDK 2 在各自主版本内升级。四个包都走 PyPI 官方索引。Studio 和协议测试直接从 `mcp_types` 读取协议注册表，因而根项目也声明了这个依赖。HTTP 客户端仍由调用方管理生命周期。
 
-- 直接依赖 `fastmcp==4.0.0b3`；
-- 直接依赖 `mcp==2.0.0`，因为业务代码直接使用官方 Client；
-- 直接依赖 `httpx2>=2.10.0,<3.0.0`，因为业务代码拥有并管理 HTTP transport client；
-- 在 uv constraints 固定 `fastmcp-slim==4.0.0b3`，防止 wrapper/slim 漂到不同 beta；
-- 不直接依赖 `mcp-types`，代码继续从 `mcp.types` 导入；
-- 把后续 b3/RC/GA 当作新任务，不使用开放的 `>=4` 静默升级。
+在隔离环境中执行 `uv lock --upgrade-package fastmcp --upgrade-package fastmcp-slim --upgrade-package mcp --upgrade-package mcp-types` 后审查锁文件差量，并同步测试环境。根环境执行 `uv lock --check`，再跑 `make mcp-compat`。运行中的 wrapper 和 slim 必须同版，SDK 与类型包也必须同版。脚本对照根锁和运行环境，JSON 的 `runtime` 记录实际版本，`rows` 保留原来的 22 项协议结果。两个对照服务的版本单独维护。当前锁、真实进程 22 项和同名工具路由均已通过。未据此更新其他仓库或生产服务。
 
 ### 顶层目录同名边界
 
@@ -359,7 +354,7 @@ FastMCP/MCP Tasks、MCP Apps、EMA/MultiAuth/Horizon 都不是 U14/U15 或敏感
 
 后续任何 MCP 版本、auth 或交互任务遇到以下情况立即停止并记录：
 
-- FastMCP wrapper/slim 离开同一 exact prerelease；
+- FastMCP 与 slim、MCP 与 mcp-types 版本不配对，或运行环境偏离根锁文件。
 - root lock 或任一 script lock 不能 `--check`；
 - modern 调用无法证明 `2026-07-28` routing headers/no-session；
 - 五个已发布 revision、未知版本拒绝、legacy fallback、SSE、401/403、tool error、timeout/cancel

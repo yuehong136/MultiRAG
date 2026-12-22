@@ -11,15 +11,17 @@
 
 ## 1. 当前与目标版本
 
+MultiRAG 的 MCP 运行时于 2026-12-22 UTC 复核。其它组件及 of_mcp 仍按各自注明的日期解读。
+
 | 组件 | 当前仓库 | 最近核验的官方最新 | 本项目目标 | 处理方式 |
 |---|---|---|---|---|
 | Python | MultiRAG `>=3.12,<3.14`；of_mcp `>=3.12` | — | 保持各仓声明范围 | 不降级 |
 | `lark-oapi` | 声明 `>=1.7.2,<2`，lock 为 **1.7.2** | **1.7.3**（2026-08-23 PyPI） | 保持已验证 1.7.2；1.7.3 另立版本任务 | EIM-F1/I4.1 已完成 1.7.2 契约；U15 不升级依赖，继续使用现有 WS/IM/CardKit typed OpenAPI；2026-12-08 起只有 Channel worker 使用，I4 改为 httpx 直连（EIM-ADR-30） |
 | `lark-channel-sdk` | 未安装 | **1.2.0** | `>=1.2.0,<2` | 本轮只作 U15 参考；EIM-C5 PoC 通过后才引入 |
-| MCP Python SDK `mcp` | MultiRAG 与 of_mcp 均 exact `2.0.0` | **2.0.0 stable** | 已达成；MultiRAG outbound 使用官方 `Client` | F3 已完成；后续升级单独重跑双时代矩阵 |
-| `mcp-types` | 两仓 lock 均为 2.0.0（由 `mcp` 精确约束） | **2.0.0 stable** | 与实际 SDK/框架锁一致 | 业务代码从 `mcp.types` 导入；不重复直依赖 |
-| FastMCP stable | 仅隔离 legacy fixture exact 3.4.7 | **3.4.7** | 只作 legacy compatibility oracle | PEP 723 lock，不进入 MultiRAG 生产根环境 |
-| FastMCP 4 prerelease | MultiRAG 与 of_mcp 均 exact 4.0.0b3；MultiRAG 另 constraint `fastmcp-slim==4.0.0b3` | **4.0.0b3 beta**（2026-08-14） | 已达成并保持 exact pin | EIM-F10 独立升级；b3 `Depends`/`CallArgument`、auth/proxy/OAuth 加固已通过双仓门禁与 22 格兼容矩阵 |
+| MCP Python SDK `mcp` | MultiRAG `>=2.4.0,<3` | [2.4.0](https://pypi.org/project/mcp/2.4.0/) | 出站用官方 Client | 更新后复跑协议矩阵 |
+| `mcp-types` | 由 Studio 直接导入 | [2.4.0](https://pypi.org/project/mcp-types/2.4.0/) | 与 SDK 配套 | 对照官方协议枚举 |
+| FastMCP 3 对照组 | 隔离测试 | 3.4.7 | 只验证旧客户端与服务 | 单独的 PEP 723 锁 |
+| FastMCP 4 与 slim | MultiRAG `>=4.2.11,<5` | [4.2.11](https://pypi.org/project/fastmcp/4.2.11/) | 更新时两包同版 | [解析与验证记录](MCP_COMPATIBILITY.md) |
 | MCP 协议 | modern 主路径 `2026-07-28`；handshake 支持 `2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` | **2026-07-28** | 官方 SDK 2 registry 的五个已发布 revision | F9 的 22 格真实进程矩阵双向覆盖五版本并拒绝未知 revision；不能用日期字符串猜兼容性 |
 
 版本来源：

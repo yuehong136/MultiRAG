@@ -43,12 +43,12 @@
 
 ## 2. 术语与成熟度：不要再把四件事都叫“MCP 2.0”
 
-| 名称 | 准确含义 | 2026-08-12 状态 | 本项目怎么用 |
+| 名称 | 准确含义 | 原始评估与根环境复核 | 本项目怎么用 |
 |---|---|---|---|
 | MCP `2026-07-28` | 官方协议修订版；modern/stateless era | 已正式发布 | 新架构目标协议 |
-| MCP Python SDK `2.x` | 官方 Python SDK 大版本 | `2.0.0` 稳定线 | MultiRAG outbound Client 首选实现 |
-| FastMCP `3.x` | FastMCP 稳定框架线 | 最新稳定 `3.4.7` | 只作 legacy 兼容 fixture/回滚参考，不再是两仓当前运行时 |
-| FastMCP `4.x` | 基于 MCP SDK 2 的框架大版本 | 最新 `4.0.0b3`，仍是 beta | MultiRAG 与 of_mcp 当前均 exact pin `4.0.0b3` |
+| MCP Python SDK `2.x` | 官方 Python SDK 大版本 | `2.4.0` 稳定版 | MultiRAG outbound Client 首选实现 |
+| FastMCP `3.x` | FastMCP 稳定框架线 | 兼容对照 `3.4.7` | 只作 legacy 兼容 fixture/回滚参考，不再是两仓当前运行时 |
+| FastMCP `4.x` | 基于 MCP SDK 2 的框架大版本 | MultiRAG `4.2.11` 稳定版 | 见[根环境复核](MCP_COMPATIBILITY.md) |
 | MCP Authorization | OAuth Resource Server、resource/audience、scope challenge | 核心规范 | 两个远程 MCP Server 都必须实现 |
 | Enterprise-Managed Authorization | 企业 IdP 经 ID-JAG 集中授权的官方扩展 | 扩展稳定；底层 ID-JAG 仍引用 IETF draft | 真实企业 IdP 到位后按租户启用 |
 | OAuth Client Credentials | 机器到机器授权扩展 | 可选扩展 | 后台任务/CI，不代表某位员工 |
@@ -68,7 +68,7 @@
 项目内统一用语：
 
 > 技术基线已切换到 MCP `2026-07-28` modern/stateless protocol era；客户端基于 MCP
-> Python SDK `2.0.0`，服务端在兼容门禁下 exact pin FastMCP `4.0.0b3`，同时保留 legacy 路径。
+> Python SDK 2，服务端使用 FastMCP 4 稳定版，同时保留 legacy 路径。
 
 禁止在任务、提交或上线说明中只写“完成 MCP 2.0 升级”。必须写清调用方向、协议时代、SDK/框架
 版本、认证模式和兼容范围。
@@ -81,7 +81,7 @@
 
 当前生产路径在 `common/mcp_tool_call_conn.py`：
 
-- 使用 MCP SDK `2.0.0` 官方高层 `Client`；
+- 使用 MCP SDK 2 官方高层 `Client`；
 - Streamable HTTP 使用 `Client(mode="auto")`，先协商 modern `server/discover`，对 legacy
   HTTP server 自动回退；SSE 固定 `mode="legacy"`；业务代码不手调 `initialize()`；
 - 一个 `MCPToolCallSession` 仍自建线程和 event loop，长期持有 SDK `Client`；
@@ -108,7 +108,7 @@
 当前实现位于 `mcp/server/server.py`：
 
 - 暴露 `/mcp` Streamable HTTP、`/sse` legacy SSE 和 `/health`；
-- 使用 FastMCP `4.0.0b3`，底层 MCP SDK `2.0.0`；
+- 使用 FastMCP 4，底层为 MCP SDK 2。
 - `/mcp` 已用真实 Server 验证 MCP `2026-07-28` `server/discover`、
   `Mcp-Protocol-Version` / `Mcp-Method` / `Mcp-Name` 路由 headers 和无
   `Mcp-Session-Id` 的 stateless HTTP；
@@ -126,21 +126,13 @@
 ### 3.3 共享依赖边界的已实施选择
 
 EIM-F2 证明旧 `fastmcp-slim 3.4.4` 与 `mcp>=2` 不可同一解析。EIM-F6 随后在当前无
-生产 FastMCP 3 服务的前提下选定方案 A，EIM-F7 实施整仓协调升级。MultiRAG 当前同一个
-lock 中 exact pin：
+生产 FastMCP 3 服务的前提下选定方案 A，EIM-F7 实施整仓协调升级。MultiRAG 根环境的入站与出站组件共用一份依赖锁。现在采用稳定版范围，解析后核对配套包和实际解释器，重跑双向兼容矩阵。详见[当前版本与跨进程验证](MCP_COMPATIBILITY.md)。
 
-```text
-fastmcp==4.0.0b3
-mcp==2.0.0
-```
-
-本次没有拆独立 MCP Server 运行时；outbound 与 inbound 在安全和发布语义上仍独立，但依赖
-回滚面是整个技术切换。FastMCP 4 仍为 beta，因此 exact pin、双方向兼容矩阵和整仓
-验证不得被宽松版本范围替代。顶层 `mcp/` 故意无 `__init__.py`，以防遮蔽官方 SDK package。
+入站和出站分别授权，共同回滚依赖。顶层 `mcp/` 保持无 `__init__.py`，以防遮蔽官方 SDK。
 
 ### 3.4 of_mcp
 
-当前 `of_mcp` 已通过 EIM-F4/F10 独立升级并精确锁定 FastMCP `4.0.0b3`、MCP
+EIM-F4/F10 记录的 `of_mcp` 在当时独立升级并精确锁定 FastMCP `4.0.0b3`、MCP
 SDK/mcp-types `2.0.0`，具备：
 
 - apps composition root、services domain library、packages platform library；
