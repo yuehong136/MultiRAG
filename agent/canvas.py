@@ -812,7 +812,7 @@ class Canvas(Graph):
             if finished:
                 values.update(cpn_obj.get_input_values())
             values = {
-                key: value
+                key: None if isinstance(value, partial) else value
                 for key, value in values.items()
                 if not key.lower().startswith(("env.", "_"))
                 and key.lower() not in {"state", "webhook_payload", "files", "sys.files", "sys.file_refs", "sys.user_id"}
@@ -864,6 +864,21 @@ class Canvas(Graph):
                     "created_at": cpn_obj.output("_created_time"),
                 },
             )
+
+        def _finish_failed_batch(remaining: list[str]) -> Iterator[dict[str, Any]]:
+            # Invocation has joined. The unvisited suffix also owns completed
+            # siblings and unopened templates. Earlier steps are already final
+            # except for producers whose completion awaits a reader.
+            for node in remaining:
+                obj = self.get_component_obj(node)
+                if obj.component_name.lower() in {"agent", "llm"} and obj.error() and "Task has been canceled" not in str(obj.error()):
+                    obj.set_output("_ERROR", "Model execution failed.")
+                    obj.set_output("content", None)
+            self._discard_unconsumed()
+            for node in [*partials, *remaining]:
+                obj = self.get_component_obj(node)
+                if obj.component_name.lower() not in ("iteration", "loop"):
+                    yield _node_finished(obj)
 
         self.error = ""
         idx = 0
@@ -945,12 +960,8 @@ class Canvas(Graph):
                             except Exception as error:
                                 cpn_obj.set_output("content", None)
                                 cpn_obj.set_output("_ERROR", str(error))
-                                # One template can own several streams. Keep completed
-                                # results and retire unopened streams without calling them.
-                                self._discard_unconsumed()
-                                for source in partials:
-                                    yield _node_finished(self.get_component_obj(source))
-                                yield _node_finished(cpn_obj)
+                                for event in _finish_failed_batch(self.path[i:to]):
+                                    yield event
                                 raise
                         else:
                             for m in stream:
@@ -1006,18 +1017,11 @@ class Canvas(Graph):
                         and "Task has been canceled" not in str(cpn_obj.error())
                         and any(self.get_component(target) and self.get_component_type(target).lower() == "message" for target in cpn["downstream"])
                     ):
-                        # Both HTTP transports stop at the first canvas error.
-                        # Deliver the failed step before failing the turn, just
-                        # as for a producer consumed inside Message._stream.
-                        failure = "Model execution failed."
-                        cpn_obj.set_output("_ERROR", failure)
-                        cpn_obj.set_output("content", None)
-                        self._discard_unconsumed()
-                        for source in partials:
-                            yield _node_finished(self.get_component_obj(source))
-                        yield _node_finished(cpn_obj)
-                        self.error = failure
-                        raise RuntimeError(failure)
+                        # HTTP stops forwarding frames as soon as self.error is set.
+                        for event in _finish_failed_batch(self.path[i:to]):
+                            yield event
+                        self.error = "Model execution failed."
+                        raise RuntimeError(self.error)
                     else:
                         self.error = cpn_obj.error()
 

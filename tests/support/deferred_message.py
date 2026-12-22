@@ -41,6 +41,18 @@ def message_graph(kind: str, case: str) -> dict[str, Any]:
     if case.startswith("pair-"):
         edges["begin"].append(second)
         edges[second] = [FIRST]
+    if case.startswith("duo-"):
+        _, layout, order, _ = case.split("-")
+        edges["begin"] = [source, second] if order == "ab" else [second, source]
+        edges[second] = [FIRST]
+        if layout != "one":
+            edges[LAST] = []
+            if layout in ("fan", "mixed"):
+                targets.append(LAST)
+            if layout == "fan":
+                edges[second].append(LAST)
+            if layout == "split":
+                edges[second] = [LAST]
     dsl = dag_dsl(edges)
     nodes = dsl["components"]
     model = nodes[source]["obj"]["params"]
@@ -68,6 +80,15 @@ def message_graph(kind: str, case: str) -> dict[str, Any]:
         nodes[LAST]["obj"]["params"]["content"] = ["recovered" if case == "goto" else "B[{env.copy}]" if COPY in nodes else "B[" + ref + "]"]
     if COPY in nodes:
         nodes[COPY]["obj"]["params"]["variables"] = [{"variable": "env.copy", "operator": "overwrite", "parameter": source + "@content"}]
+    if case.startswith("duo-"):
+        nodes[second]["obj"]["params"].update(model)
+        other = "{" + second + "@content}"
+        if layout == "split":
+            nodes[LAST]["obj"]["params"]["content"] = ["D" + other]
+        else:
+            nodes[FIRST]["obj"]["params"]["content"] = ["A" + ref + ", B" + other]
+            if LAST in nodes:
+                nodes[LAST]["obj"]["params"]["content"] = ["C" + ref + ("D" + other if layout == "fan" else "")]
     return dsl
 
 
@@ -126,6 +147,12 @@ class Model:
         p.producers.append(self.node)
         if self.session:
             assert await self.session.tool_call_async("count_0", {}) == "counted"
+        if p.case.startswith("duo-"):
+            fault = p.case.split("-")[-1]
+            if fault == "both" or self.node.endswith(":" + fault):
+                return FAILURE
+            if self.node.endswith(":second"):
+                return "alpha-two"
         if (p.case == "pair-first" and self.node.endswith(":source")) or (p.case == "pair-second" and self.node.endswith(":second")):
             return FAILURE
         if p.case in ("default", "goto", "parallel-error", "failure"):
@@ -143,7 +170,7 @@ class Model:
         try:
             answer = await self.generate("stream")
             yield "alpha"
-            if p.case == "blocked":
+            if p.case == "blocked" or p.case.endswith("-block"):
                 p.loop = asyncio.get_running_loop()
                 p.blocked.set()
                 async with asyncio.timeout(15):

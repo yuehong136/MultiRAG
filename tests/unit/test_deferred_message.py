@@ -258,3 +258,31 @@ async def test_bare_set_literal_does_not_take_ownership(monkeypatch: pytest.Monk
         assert probe.calls == ["stream"] and probe.tools == int(kind == "Agent")
     finally:
         canvas._thread_pool.shutdown(wait=True)
+
+
+@pytest.mark.parametrize("layout", ["fan", "mixed", "one", "split"])
+@pytest.mark.parametrize("order", ["ab", "ba"])
+@pytest.mark.parametrize("fault", ["source", "second", "both"])
+async def test_parallel_failure_finishes_exactly_the_started_invocations(build: Any, layout: str, order: str, fault: str) -> None:
+    canvas, probe = build("Agent", f"duo-{layout}-{order}-{fault}")
+    events = []
+    with pytest.raises(RuntimeError, match=r"Model (execution|stream) failed"):
+        async for event in canvas.run(query="check"):
+            events.append(event)
+    starts = [e["data"]["component_id"] for e in events if e["event"] == "node_started"]
+    ends = [e["data"] for e in events if e["event"] == "node_finished"]
+    assert sorted(d["component_id"] for d in ends) == sorted(starts) == sorted(set(canvas.path))
+    assert probe.tools == len(set(probe.producers))
+    assert probe.close_count == probe.calls.count("stream")
+    assert canvas.history == [("user", "check")]
+    assert all(not callable(canvas.get_component_obj(node).output("content")) for node in starts)
+    for step in ends:
+        node = step["component_id"]
+        if node.startswith("Agent:"):
+            if node not in probe.producers:
+                assert step["error"] == "Stream was not consumed."
+            elif fault == "both" or node == f"Agent:{fault}":
+                assert step["error"] in ("Model stream failed.", "Model execution failed.")
+            else:
+                assert not step["error"] and step["outputs"]["content"] in ("alpha-beta", "alpha-two")
+    assert "controlled failure" not in json.dumps(events)

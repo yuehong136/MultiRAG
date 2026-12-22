@@ -34,7 +34,7 @@ def replica(env: dict[str, Any], agent: str) -> Any:
 
 def setup(env: dict[str, Any], kind: str, case: str, surface: str, stream: bool) -> tuple[str, str, dict[str, Any]]:
     url = env["base"] + "/api/v1/agents"
-    created = env["client"].post(url, json={"title": case, "dsl": message_graph(kind, case)}, timeout=30).json()
+    created = env["client"].post(url, json={"title": f"{case}-{surface}-{stream}", "dsl": message_graph(kind, case)}, timeout=30).json()
     assert created["retcode"] == 0, created
     agent = created["data"]["id"]
     payload = {"agent_id": agent, "query": "check", "stream": stream}
@@ -120,10 +120,16 @@ def test_completion(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 @pytest.mark.parametrize("kind", ["LLM", "Agent"])
 @pytest.mark.parametrize("surface", ["draft", "session"])
 @pytest.mark.parametrize("action", ["finish", "disconnect", "cancel"])
-def test_first_delta_over_http(cancel_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str, surface: str, action: str) -> None:
+@pytest.mark.parametrize("case", ["blocked", "duo-mixed-ab-block", "duo-mixed-ba-block"])
+def test_first_delta_over_http(cancel_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str, surface: str, action: str, case: str) -> None:
     env = cancel_api
-    probe = Probe(monkeypatch, "blocked")
-    agent, url, payload = setup(env, kind, "blocked", surface, True)
+    probe = Probe(monkeypatch, case)
+    before, after = {
+        "blocked": ("A[alpha", "-beta]"),
+        "duo-mixed-ab-block": ("Calpha-betaAalpha-beta, Balpha", "-two"),
+        "duo-mixed-ba-block": ("Aalpha-beta, Balpha", "-twoCalpha-beta"),
+    }[case]
+    agent, url, payload = setup(env, kind, case, surface, True)
     original, draft = replica(env, agent), read_state(env, agent)
     events = []
     with HTTPSession() as client, client.post(url, headers=env["client"].headers, json=payload, stream=True, timeout=25) as response:
@@ -136,7 +142,7 @@ def test_first_delta_over_http(cancel_api: dict[str, Any], monkeypatch: pytest.M
                 if frame["event"] == "message" and frame["data"]["content"] == "alpha":
                     break
         assert probe.blocked.wait(3) and not probe.closed.is_set()
-        assert "".join(f["data"]["content"] for f in events if f["event"] == "message") == "A[alpha"
+        assert "".join(f["data"]["content"] for f in events if f["event"] == "message") == before
         assert not any(f["event"] in ("workflow_finished", "message_end") for f in events)
         assert replica(env, agent) == original
         if action == "disconnect":
@@ -154,7 +160,8 @@ def test_first_delta_over_http(cancel_api: dict[str, Any], monkeypatch: pytest.M
             assert (b"data:[DONE]" in tail) is (action == "finish")
             events.extend(json.loads(line[5:]) for line in tail if line != b"data:[DONE]")
     assert probe.closed.wait(5) and probe.close_count == 1
-    assert probe.calls == ["stream"] and probe.tools == int(kind == "Agent")
+    assert probe.calls == (["stream"] if case == "blocked" else ["eager", "stream"])
+    assert probe.tools == (len(probe.calls) if kind == "Agent" else 0)
     deadline = time.monotonic() + 5
     while True:
         row = stored(env, agent)
@@ -163,7 +170,7 @@ def test_first_delta_over_http(cancel_api: dict[str, Any], monkeypatch: pytest.M
         time.sleep(0.02)
     assert read_state(env, agent) == draft
     if action == "finish":
-        assert not row["error"] and row["messages"][-1]["content"] == "A[alpha-beta]"
+        assert not row["error"] and row["messages"][-1]["content"] == before + after
         assert sum(f["event"] == "workflow_finished" for f in events) == 1
     else:
         assert row["error"] and row["messages"][-1]["role"] == "user"
@@ -215,7 +222,7 @@ def test_two_producers(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.parametrize("kind", ["Agent", "LLM"])
-@pytest.mark.parametrize("case", ["parallel-error", "failure"])
+@pytest.mark.parametrize("case", ["parallel-error", "failure", "duo-fan-ab-both", "duo-fan-ba-source", "duo-mixed-ba-second"])
 def test_published_model_failure(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str, case: str) -> None:
     env = release_api
     probe = Probe(monkeypatch, case)
@@ -228,15 +235,120 @@ def test_published_model_failure(release_api: dict[str, Any], monkeypatch: pytes
     assert response.status_code == 200
     events = sse_events(response.text)
     names = [e["event"] for e in events]
-    assert probe.calls == (["eager"] if case == "parallel-error" else ["stream"]) and probe.tools == int(kind == "Agent")
+    expected = {
+        "parallel-error": (["eager"], [kind + ":source"]),
+        "failure": (["stream"], [kind + ":source", FIRST]),
+        "duo-fan-ab-both": (["eager", "eager"], [kind + ":source", kind + ":second"]),
+        "duo-fan-ba-source": (["eager", "eager"], [kind + ":source"]),
+        "duo-mixed-ba-second": (["eager", "stream"], [kind + ":second", FIRST, LAST]),
+    }
+    calls, failed = expected[case]
+    assert probe.calls == calls and probe.tools == (len(calls) if kind == "Agent" else 0)
     assert names.count("error") == 1 and names[-1] == "error"
     assert not {"message_end", "workflow_finished"}.intersection(names) and "[DONE]" not in response.text
     assert "**ERROR**" not in response.text and "controlled failure" not in response.text
     steps = [e["data"] for e in events if e["event"] in ("node_started", "node_finished")]
     assert all("inputs" not in step and "thoughts" not in step for step in steps)
     assert all("inputs" not in item for step in steps for trace in step.get("trace", []) for item in trace["trace"])
-    assert [d["component_id"] for d in steps if d.get("error")] == [kind + ":source"] + ([FIRST] if case == "failure" else [])
+    assert [d["component_id"] for d in steps if d.get("error")] == failed
     assert all("args" not in e["data"] for e in events if e["event"] in ("tool_call", "tool_result"))
     row = stored(env, agent)
     assert row["error"] and row["messages"][-1]["role"] == "user" and row["dsl"]["history"] == [["user", "check"]]
     assert replica(env, agent) == original and read_state(env, agent) == draft
+
+
+@pytest.mark.parametrize("kind", ["LLM", "Agent"])
+@pytest.mark.parametrize("layout", ["fan", "mixed", "split", "one"])
+@pytest.mark.parametrize("order", ["ab", "ba"])
+@pytest.mark.parametrize("fault", ["source", "second", "both", "ok"])
+@pytest.mark.parametrize("surface", ["draft", "session"])
+@pytest.mark.parametrize("stream", [True, False])
+def test_parallel_completion(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str, layout: str, order: str, fault: str, surface: str, stream: bool) -> None:
+    """The batch has finished invoking siblings before Canvas visits their outputs."""
+    env = release_api
+    case = f"duo-{layout}-{order}-{fault}"
+    probe = Probe(monkeypatch, case)
+    agent, url, payload = setup(env, kind, case, surface, stream)
+    draft, original = read_state(env, agent), replica(env, agent)
+    response = env["client"].post(url, json=payload, timeout=30)
+    assert response.status_code == 200
+    row = stored(env, agent)
+    state = row["dsl"]
+    assert read_state(env, agent) == draft
+    assert "**ERROR**" not in response.text and "controlled failure" not in response.text
+    source, second = kind + ":source", kind + ":second"
+    models = [source, second] if order == "ab" else [second, source]
+    # In a single template the placeholder order wins. Independent templates
+    # open their producers in message order. Never invoke a skipped stream.
+    invoked = [source, second] if layout != "split" else models
+    failed = {node for node in models if fault == "both" or node == f"{kind}:{fault}"}
+    if layout != "fan" and invoked[0] in failed:
+        invoked = invoked[:1]
+    assert sorted(probe.producers) == sorted(invoked)
+    assert probe.tools == (len(invoked) if kind == "Agent" else 0)
+    eager = {"fan": 2, "mixed": 1, "split": 0, "one": 0}[layout]
+    assert probe.calls == ["eager"] * eager + ["stream"] * (len(invoked) - eager)
+    assert probe.close_count == len(invoked) - eager
+    blocked = bool(failed) and (layout == "fan" or (layout == "mixed" and source in failed))
+    messages = [] if blocked else [FIRST] if layout == "one" else [FIRST, LAST]
+    assert state["path"][:3] == ["begin", *models] and sorted(state["path"][3:]) == sorted(messages)
+    for node in models:
+        outputs = state["components"][node]["obj"]["params"]["outputs"]
+        error = outputs.get("_ERROR", {}).get("value")
+        content = outputs.get("content", {}).get("value")
+        if node not in invoked:
+            assert error == "Stream was not consumed." and not content
+        elif node in failed:
+            assert error == ("Model execution failed." if layout == "fan" or (layout == "mixed" and node == source) else "Model stream failed.")
+            assert not content
+        else:
+            assert not error and content == ("alpha-beta" if node == source else "alpha-two")
+
+    if failed and messages:
+        failed_template = LAST if layout == "split" and invoked[-1] == second else FIRST
+        templates = state["path"][3:]
+        for node in templates:
+            outputs = state["components"][node]["obj"]["params"]["outputs"]
+            error = outputs.get("_ERROR", {}).get("value")
+            if node == failed_template:
+                assert error == "Model stream failed."
+            elif templates.index(node) < templates.index(failed_template):
+                assert not error and outputs["content"]["value"]
+            else:
+                assert error == "Stream was not consumed."
+
+    events = sse_events(response.text) if stream else []
+    names = [e["event"] for e in events]
+    if stream:
+        for label in ("node_started", "node_finished"):
+            assert sorted(e["data"]["component_id"] for e in events if e["event"] == label) == sorted(state["path"])
+        for event in events:
+            if event["event"] == "node_finished":
+                data = event["data"]
+                stored_outputs = state["components"][data["component_id"]]["obj"]["params"]["outputs"]
+                assert data["error"] == stored_outputs.get("_ERROR", {}).get("value")
+                if data["component_id"] in messages:
+                    assert bool(data["error"]) == (not bool(data["outputs"].get("content")))
+        assert names.count("tool_call") == names.count("tool_result") == probe.tools
+    if failed:
+        assert row["error"] and row["messages"][-1]["role"] == "user" and replica(env, agent) == original
+        assert state["history"] == [["user", "check"]] and state["globals"]["sys.history"] == ["user: check"]
+        if stream:
+            assert names.count("error") == 1 and names[-1] == "error" and "[DONE]" not in response.text
+            assert not {"workflow_finished", "message_end"}.intersection(names)
+            if blocked:
+                assert "message" not in names
+        else:
+            assert response.json()["retcode"] != 0 and not response.json().get("data")
+        return
+
+    expected = {FIRST: "A[alpha-beta]" if layout == "split" else "Aalpha-beta, Balpha-two", LAST: {"fan": "Calpha-betaDalpha-two", "mixed": "Calpha-beta", "split": "Dalpha-two", "one": ""}[layout]}
+    text = "".join(expected[node] for node in state["path"][3:])
+    assert not row["error"] and row["messages"][-1]["content"] == text
+    assert state["history"][-1][1]["content"] == expected[state["path"][-1]]
+    if stream:
+        assert names.count("workflow_finished") == response.text.count("[DONE]") == 1 and "error" not in names
+        assert "".join(e["data"]["content"] for e in events if e["event"] == "message") == text
+    else:
+        assert response.json()["retcode"] == 0 and response.json()["data"]["data"]["content"] == text
+    assert replica(env, agent)["dsl"] == state if surface == "draft" else replica(env, agent) == original
