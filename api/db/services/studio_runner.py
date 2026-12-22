@@ -212,11 +212,11 @@ async def _failed(lease: Lease, i: int, exc: Exception) -> None:
     await lease.update(i, state=state, error=code)
 
 
-async def run(actor: Actor, pid: str, sid: str, direction: Direction | None = None) -> None:
+async def run(actor: Actor, pid: str, sid: str, direction: Direction | None = None, *, restart_epoch: int = 0) -> None:
     copy = direction is None
     try:
         async with _pool:
-            claimed = await Lease.claim(actor, pid, sid, copy=copy)
+            claimed = await Lease.claim(actor, pid, sid, copy=copy, restart_epoch=restart_epoch)
             if not claimed:
                 return
             lease, job = claimed

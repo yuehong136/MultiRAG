@@ -7,7 +7,7 @@ from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioMission, StudioRevision, StudioShoot
-from api.db.services import studio_shoots, studio_skills
+from api.db.services import studio_checkpoint, studio_shoots, studio_skills
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view, replay, required
 from api.media.studio_mission import Consent, Scope
@@ -150,20 +150,26 @@ def write(row: StudioMission, status: str, **items: Any) -> None:
         row.receipt = {**row.receipt, **items}
 
 
-def remainder(row: StudioMission) -> Json | None:
-    pending = [s for s in row.receipt.get("steps", []) if s["state"] == "pending"]
+def remainder(row: StudioMission, steps: list[Json] | None = None) -> Json | None:
+    steps = row.receipt.get("steps", []) if steps is None else steps
+    pending = [s for s in steps if s["state"] == "pending"]
     if not pending:
         return None
     amount = budget([s["cost"] for s in pending], any(s["previous"] for s in pending))
-    proof = digest([row.scope["proof"], row.epoch, [s["shoot_id"] for s in pending], amount])
+    approval = [row.scope["proof"], row.epoch, [s["shoot_id"] for s in pending], amount]
+    if restart := [s["shoot_id"] for s in pending if s.get("restart_local")]:
+        approval.append({"restart_local": restart})
+    proof = digest(approval)
     return {"budget": amount, "proof": proof, "expires": row.scope["expires"]}
 
 
-def _progress(row: StudioMission, states: dict[str, str]) -> tuple[str, list[Json], str | None]:
+def _progress(row: StudioMission, children: dict[str, StudioShoot]) -> tuple[str, list[Json], str | None]:
     """Resolve settled or collected children on reads without modifying the worker's durable checkpoints."""
-    steps = [{**s, "state": states.get(s["shoot_id"], s["state"])} for s in row.receipt.get("steps", [])]
     current = state(row)
     expired = waiting(row)
+    steps = [
+        studio_checkpoint.projected(row, s, child, recover=current == "paused" and expired) if (child := children.get(s["shoot_id"])) and child.approval_id else s for s in row.receipt.get("steps", [])
+    ]
     error = "job_interrupted" if expired else row.receipt.get("error")
     if not steps or current in LIVE or row.state == "stopping" or current == "stopped":
         if expired and current == "stopped":
@@ -181,9 +187,9 @@ def _progress(row: StudioMission, states: dict[str, str]) -> tuple[str, list[Jso
     return current, steps, error
 
 
-def view(row: StudioMission, states: dict[str, str] | None = None) -> Json:
+def view(row: StudioMission, children: dict[str, StudioShoot] | None = None) -> Json:
     receipt = row.receipt
-    status, steps, error = _progress(row, states or {})
+    status, steps, error = _progress(row, children or {})
     return {
         "id": row.id,
         "revision_id": row.revision_id,
@@ -199,7 +205,7 @@ def view(row: StudioMission, states: dict[str, str] | None = None) -> Json:
         "sent": receipt.get("sent", False),
         "draft": row.scope.get("draft"),
         "title": row.scope.get("title", ""),
-        "remaining": remainder(row) if status == "paused" else None,
+        "remaining": remainder(row, steps) if status == "paused" else None,
         "usage": receipt.get("usage"),
         "proposal": receipt.get("proposal") if status == "ready" else None,
         "trial_id": receipt.get("trial_id"),
@@ -228,11 +234,11 @@ async def history(db: AsyncSession, actor: Actor, pid: str, bid: str, before: st
     records = (await db.execute(query.add_columns(r.number).order_by(m.created_at.desc(), m.id.desc()).limit(25))).all()
     # Bound this to a single project-scoped read, even when the page spans multiple interrupted batches.
     changed = [s["shoot_id"] for row, _ in records[:24] for s in row.receipt.get("steps", []) if s["state"] in ("active", "recoverable")]
-    states = {s.id: studio_shoots.status(s) for s in await shoots(db, actor, pid, changed) if s.approval_id}
+    active = {s.id: s for s in await shoots(db, actor, pid, list(dict.fromkeys(changed))) if s.approval_id}
     items = []
     for row, number in records[:24]:
         proposed = row.receipt.get("proposal") or {}
-        status, steps, error = _progress(row, states)
+        status, steps, error = _progress(row, active)
         items.append(
             {
                 "id": row.id,
@@ -282,7 +288,7 @@ async def detail(db: AsyncSession, actor: Actor, pid: str, mid: str, branch_id: 
     # Unapproved reservations expose the model and charge for review, never a standalone approval proof.
     receipts = {s.id: studio_shoots.view(s) for s in children if s.id in submitted and s.approval_id}
     results = [receipts[s["shoot_id"]] for s in steps if s["shoot_id"] in receipts]
-    data = view(row, {s["id"]: s["state"] for s in results})
+    data = view(row, {s.id: s for s in children if s.id in submitted})
     if data["remaining"]:
         data["remaining"]["routes"] = [
             {"shoot_id": child.id, "name": child.scope["model"], "provider": child.scope["provider"], "instance": child.scope["instance"], "seconds": child.scope["seconds"]}

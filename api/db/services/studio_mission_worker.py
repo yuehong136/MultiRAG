@@ -7,7 +7,7 @@ from uuid import uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioMission, async_db_connection
-from api.db.services import studio_lease, studio_runner, studio_schedule, studio_shoots
+from api.db.services import studio_checkpoint, studio_lease, studio_runner, studio_schedule, studio_shoots
 from api.db.services import studio_missions as jobs
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json
@@ -26,16 +26,16 @@ def _close(row: StudioMission, status: str, error: str | None = None) -> None:
     jobs.write(row, status, steps=steps, error=error)
 
 
-async def _sync(db: AsyncSession, actor: Actor, row: StudioMission) -> bool:
-    """Read durable child receipts. A process crash never rewinds an approved child to pending."""
+async def _sync(db: AsyncSession, actor: Actor, row: StudioMission, *, recover: bool = False) -> bool:
+    """Reconcile child receipts. Only expired local work can resume under the same approval."""
     steps = row.receipt["steps"]
     active = [s["shoot_id"] for s in steps if s["state"] == "active"]
     if not active:
         return True
-    states = {item.id: studio_shoots.status(item) for item in await jobs.shoots(db, actor, row.project_id, active)}
-    if any(state in studio_shoots.ACTIVE for state in states.values()):
+    children = {item.id: item for item in await jobs.shoots(db, actor, row.project_id, active)}
+    if any(studio_shoots.status(child) in studio_shoots.ACTIVE for child in children.values()):
         return False
-    row.receipt = {**row.receipt, "steps": [{**s, "state": states[s["shoot_id"]]} if s["state"] == "active" else s for s in steps]}
+    row.receipt = {**row.receipt, "steps": [studio_checkpoint.projected(row, s, children[s["shoot_id"]], recover=recover) if s["state"] == "active" else s for s in steps]}
     return True
 
 
@@ -53,7 +53,8 @@ async def _resume(db: AsyncSession, actor: Actor, row: StudioMission, match: str
     if row.kind != "batch" or jobs.state(row) != "paused":
         raise StudioError("run_changed", 409)
     await jobs.capacity(db, actor, row.project_id)
-    if not await _sync(db, actor, row):
+    await studio_lease.authorized(db, actor)
+    if not await _sync(db, actor, row, recover=jobs.waiting(row)):
         raise StudioError("job_busy", 409)
     remaining = jobs.remainder(row)
     if not remaining or any(s["state"] not in ("pending", "complete") for s in row.receipt["steps"]):
@@ -63,7 +64,10 @@ async def _resume(db: AsyncSession, actor: Actor, row: StudioMission, match: str
     pending = [s for s in row.receipt["steps"] if s["state"] == "pending"]
     for item, spec in zip(pending, specs, strict=True):
         child = await studio_shoots.find(db, actor, row.project_id, item["shoot_id"], lock=True)
-        await studio_schedule.check(db, actor, row.project_id, match, spec, child, consent, reservation=row.id)
+        if item.get("restart_local"):
+            await studio_checkpoint.verify(db, actor, row, item, spec, child, match)
+        else:
+            await studio_schedule.check(db, actor, row.project_id, match, spec, child, consent, reservation=row.id)
     row.lease = None
     jobs.write(row, "queued", error=None, resumed=consent.model_dump())
 
@@ -108,7 +112,7 @@ async def control(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str
     return jobs.view(row), body.action == "resume"
 
 
-async def _next(actor: Actor, pid: str, mid: str, token: str, epoch: int) -> tuple[str, Direction] | None:
+async def _next(actor: Actor, pid: str, mid: str, token: str, epoch: int) -> tuple[str, Direction, int] | None:
     async with async_db_connection() as db:
         await actor.project(db, pid, lock=True)
         row = await jobs.find(db, actor, pid, mid, lock=True)
@@ -141,12 +145,16 @@ async def _next(actor: Actor, pid: str, mid: str, token: str, epoch: int) -> tup
             consent = Consent.model_validate(row.receipt.get("resumed", row.scope["consent"]))
             body = studio_schedule.approval(spec, child, consent)
             jobs.write(row, "running", steps=[{**s, "state": "active"} if s["shoot_id"] == child.id else s for s in steps])
+            if pending.get("restart_local"):
+                await studio_checkpoint.resume_local(db, actor, row, pending, spec, child, match)
+                await db.commit()
+                return child.id, spec, row.epoch
             # P2 commits this checkpoint together with its once-only approval. No open transaction spans model calls.
             key = digest(["mission", mid, child.id])
             _, fresh = await studio_shoots.approve(db, actor, pid, child.id, match, key, body, reservation=mid)
             if not fresh:
                 raise StudioError("already_approved", 409)
-            return child.id, spec
+            return child.id, spec, 0
         await db.commit()
         return None
 
@@ -168,7 +176,10 @@ async def run(actor: Actor, pid: str, mid: str, epoch: int) -> None:
         while item := await _next(actor, pid, mid, token, epoch):
             pulse = asyncio.create_task(_pulse(actor, pid, mid, token))
             try:
-                await studio_runner.run(actor, pid, item[0], item[1])
+                if item[2]:
+                    await studio_runner.run(actor, pid, item[0], item[1], restart_epoch=item[2])
+                else:
+                    await studio_runner.run(actor, pid, item[0], item[1])
             finally:
                 pulse.cancel()
                 with suppress(asyncio.CancelledError):

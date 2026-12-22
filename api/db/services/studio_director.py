@@ -325,11 +325,12 @@ async def run(actor: Actor, pid: str, mid: str, body: PlanRequest, images: tuple
         row = await jobs.find(db, actor, pid, mid, lock=True)
         if row.kind != "plan" or (row.lease != token if sent else row.state != "queued"):
             return
+        late = jobs.waiting(row)
         if row.state == "stopping":
             proposal = None
         status = "uncertain" if error == "dispatch_unknown" else "stopped" if row.state == "stopping" else "ready" if proposal else "failed"
         jobs.write(row, status, proposal=proposal, usage=usage, error=error)
-        lease = studio_autotrial.prepare(row, proposal) if proposal and status == "ready" and body.brief.scope.arc else None
+        lease = studio_autotrial.prepare(row, proposal) if not late and proposal and status == "ready" and body.brief.scope.arc else None
         await db.commit()
     if lease:
         await studio_autotrial.launch(actor, pid, mid, lease)

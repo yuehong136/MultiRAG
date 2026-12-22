@@ -54,10 +54,12 @@ class Lease:
     token: str
 
     @classmethod
-    async def claim(cls, actor: Actor, pid: str, sid: str, *, copy: bool) -> tuple["Lease", StudioShoot] | None:
+    async def claim(cls, actor: Actor, pid: str, sid: str, *, copy: bool, restart_epoch: int = 0) -> tuple["Lease", StudioShoot] | None:
         async with async_db_connection() as db:
             job = await jobs.find(db, actor, pid, sid, lock=True)
             if jobs.status(job) != "queued" or bool(job.receipt.get("read_only")) != copy:
+                return None
+            if not copy and job.receipt.get("restart_epoch", 0) != restart_epoch:
                 return None
             token = uuid4().hex
             job.lease = token
