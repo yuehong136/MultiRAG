@@ -127,7 +127,11 @@ def test_local_edit_preserves_smooth_curve_and_restricts_lane_and_frames() -> No
         with pytest.raises(StudioError, match="invalid_proposal"):
             candidate(json.dumps({"note": "cue", "cues": [invalid]}), plan)
     change = candidate(json.dumps({"note": "cue", "cues": [cue("bendL", 24), cue("bendL", 36, 89), cue("bendL", 47, 79)]}), plan)
+    assert context["match_frames"] == [24, 47]
+    assert [p["frame"] for p in context["source_pose_samples"]] == [24, 36, 47]
+    assert all(set(p["pose"]) == {"bendL"} for p in context["source_pose_samples"])
     assert change["window"] == window
+    assert [(k["frame"], k["value"]) for k in change["tracks"]["bendL"]] == [(24, 42), (36, 89), (47, 77)]
     final = compose(initial, change["tracks"], window)
     assert {k: v for k, v in final.items() if k != "pickups"} == initial
     assert Performance.model_validate(final).model_dump() == final
@@ -159,3 +163,34 @@ def test_direction_rejects_with_only_a_bounded_diagnostic(patch: Json, code: str
     with pytest.raises(StudioError) as exc:
         validate_direction(proposal, motion)
     assert str(exc.value) == "invalid_proposal_" + code
+
+
+def test_pickup_uses_the_existing_overlay_including_negative_half_and_hold() -> None:
+    take = performance()
+    take["pickups"] = [
+        {
+            "start": 24,
+            "end": 48,
+            "tracks": {
+                "rollL": [
+                    {"frame": 25, "value": -16, "ease": "hold"},
+                    {"frame": 32, "value": -15, "ease": "linear"},
+                    {"frame": 40, "value": -14, "ease": "linear"},
+                    {"frame": 47, "value": 23, "ease": "smooth"},
+                ]
+            },
+        }
+    ]
+    request = Rehearsal.model_validate({"source": take, "scope": "action", "channels": ["rollL"], "window": {"start": 24, "end": 48}})
+    poses = request.context("Hand", "en", 72)["source_pose_samples"]
+    assert [o["pose"]["rollL"] for o in poses] == [-16, -14, 23]
+    edit = candidate(json.dumps({"note": "open palm", "cues": [cue("rollL", 36, 50)]}), request)
+    assert [k["value"] for k in edit["tracks"]["rollL"]] == [-16, 50, 23]
+
+
+@pytest.mark.parametrize(("start", "end", "edges"), [(0, 8, [7]), (2, 4, []), (3, 4, []), (67, 72, [67]), (0, 72, [])])
+def test_short_or_open_ended_pickups(start: int, end: int, edges: list[int]) -> None:
+    plan = Rehearsal.model_validate({"source": performance(), "scope": "action", "channels": ["gripL"], "window": {"start": start, "end": end}})
+    inside = (start + end) // 2
+    edit = candidate(json.dumps({"note": "fingers", "cues": [cue("gripL", inside, 50)]}), plan)
+    assert {k["frame"]: k["value"] for k in edit["tracks"]["gripL"]} == {inside: 50, **dict.fromkeys(edges, 24)}

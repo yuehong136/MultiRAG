@@ -14,6 +14,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from agent.sandbox.production.edits import compose
+from agent.sandbox.production.engine.curves import match_joins
 from agent.sandbox.production.policy import ENGINE, STEPS, VERSION, Json, digest, guide
 from agent.sandbox.production.runner import Runner
 
@@ -52,7 +53,12 @@ def edit(runner: Runner, tool: str, skill: str, note: str, cues: list[Cue]) -> R
         if not 0 <= cue.frame < runner.total or not low <= cue.value <= high or (keys and keys[-1]["frame"] >= cue.frame):
             raise ValueError("Invalid cue")
         keys.append(cue.model_dump(exclude={"control"}))
-    proposed = compose(take, changes, spec.get("window"))
+    window = spec.get("window")
+    if window:
+        changes = match_joins(take, window, changes, spec["rest"])
+        if sum(len(row) for row in changes.values()) > 32:
+            raise ValueError("Too many anchored controls")
+    proposed = compose(take, changes, window)
     return Receipt(run=spec["run"], stage=tool, result={"skill": skill, "approval": digest(proposed), "tracks": changes, "steps": list(STEPS) if tool == "stage_performance" else []})
 
 

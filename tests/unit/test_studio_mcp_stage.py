@@ -56,16 +56,19 @@ async def test_scoped_discovery_and_edit(path: Path) -> None:
     for name in GUIDES:
         assert await server.get_resource(f"skill://{name}/SKILL.md")
     result = await server.call_tool("inspect_scene")
+    assert result.structured_content is not None
     assert result.structured_content["result"]["source"] == policy.digest(scene.spec["source"])
     cue = {"control": "turn", "frame": 55, "value": 18, "ease": "smooth"}
     for action in broker.PROPOSALS:
         proof = await server.call_tool(action, {"skill": "camera-arc", "note": "Turn", "cues": [cue]})
+        assert proof.structured_content is not None
         data = proof.structured_content["result"]
         assert data["skill"] == "camera-arc"
         assert data["tracks"] == {"turn": [{"frame": 55, "value": 18, "ease": "smooth"}]}
         assert data["steps"] == (list(policy.STEPS) if action == "stage_performance" else [])
         assert data["approval"] == policy.digest({**scene.spec["source"], "tracks": data["tracks"]})
-    for changes in [{"control": "nod"}, {"frame": 72}, {"value": -181}, {"control": "x"}, {"value": "2"}, {"script": "shell"}]:
+    invalid: list[Json] = [{"control": "nod"}, {"frame": 72}, {"value": -181}, {"control": "x"}, {"value": "2"}, {"script": "shell"}]
+    for changes in invalid:
         with pytest.raises((ToolError, ValidationError, ValueError)):
             await server.call_tool("stage_performance", {"skill": "lan-performance", "note": "Test", "cues": [{**cue, **changes}]})
     assert not scene.status()["steps"]
@@ -75,7 +78,8 @@ def test_manifest_cannot_be_rebound(path: Path) -> None:
     root = path.parent.parent
     bound = runner.Runner(path)
     assert broker.prepare(root, bound.spec, GUIDES) == path
-    for diff in [{"run": "../bad"}, {"purpose": "production"}, {"build": "fake"}, {"methods": []}, {"engine": "4"}, {"asset": "any"}]:
+    variants: list[Json] = [{"run": "../bad"}, {"purpose": "production"}, {"build": "fake"}, {"methods": []}, {"engine": "4"}, {"asset": "any"}]
+    for diff in variants:
         with pytest.raises(broker.Unavailable):
             broker.prepare(root, {**bound.spec, **diff}, GUIDES)
     (root / "runs" / ("0" * 32)).symlink_to(path)
@@ -147,15 +151,17 @@ async def test_blender_directive_binds_the_window(path: Path) -> None:
     from agent.sandbox.production.edits import compose
 
     start = sample()
-    start.update(run=path.name, window={"start": 4, "end": 12})
+    start.update(run=path.name, window={"start": 4, "end": 12}, rest={"turn": 3})
     (path / "spec.json").write_text(json.dumps(start))
     server = bridge.service(runner.Runner(path))
     cue = {"control": "turn", "frame": 10, "value": 18, "ease": "smooth"}
     args = {"skill": "lan-performance", "note": "Turn locally", "cues": [cue]}
     result = await server.call_tool("stage_performance", args)
+    assert result.structured_content is not None
     receipt = result.structured_content["result"]
     expected = compose(start["source"], receipt["tracks"], start["window"])
     assert not expected["tracks"] and expected["pickups"][0]["start"] == 4
+    assert [(k["frame"], k["value"]) for k in receipt["tracks"]["turn"]] == [(4, 3), (10, 18), (11, 3)]
     assert receipt["approval"] == policy.digest(expected)
     for frame in [3, 12]:
         with pytest.raises((ToolError, ValidationError, ValueError)):

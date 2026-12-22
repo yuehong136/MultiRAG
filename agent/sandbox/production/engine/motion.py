@@ -4,6 +4,7 @@ from math import cos, pi, sin
 from typing import Any
 
 import bpy
+from curves import evaluate
 from geometry import blender
 from mathutils import Euler, Matrix, Quaternion, Vector
 from scenery import create_stage
@@ -12,28 +13,6 @@ Json = dict[str, Any]
 X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
 CONVERT = Quaternion(X, pi / 2)
 SIDES = [("Left", "L", 1), ("Right", "R", -1)]
-
-
-def sample(row: list[Json], frame: int) -> float:
-    if frame <= row[0]["frame"]:
-        return float(row[0]["value"])
-    for a, b in zip(row, row[1:], strict=False):
-        if frame < b["frame"]:
-            t = (frame - a["frame"]) / (b["frame"] - a["frame"])
-            if a["ease"] == "smooth":
-                t = t**2 * (3 - 2 * t)
-            if a["ease"] == "hold":
-                t = 0.0
-            return float(a["value"] + (b["value"] - a["value"]) * t)
-    return float(row[-1]["value"])
-
-
-def evaluate(take: Json, frame: int, rest: Json) -> Json:
-    tracks = dict(take["tracks"])
-    for pickup in take.get("pickups", []):
-        if pickup["start"] <= frame < pickup["end"]:
-            tracks.update(pickup["tracks"])
-    return {**rest, **{k: sample(row, frame) for k, row in tracks.items()}}
 
 
 def rotate(axis: Vector, degrees: float) -> Quaternion:

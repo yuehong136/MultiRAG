@@ -5,6 +5,7 @@ from typing import Any, Literal, Self
 from pydantic import Field, model_validator
 
 from agent.sandbox.production.edits import compose
+from agent.sandbox.production.engine.curves import joins, match_joins, pose_at
 from api.media.studio_script import FPS, MAX_FRAMES, Strict, StudioError
 
 # Names address rig controls, never file names, object paths or arbitrary engine properties.
@@ -174,6 +175,7 @@ class Performance(Strict):
 
 
 MAX_CUES = 32
+REST = {name: limit[2] for name, limit in CONTROLS.items()}
 
 
 class Rehearsal(Strict):
@@ -212,7 +214,14 @@ class Rehearsal(Strict):
         if not goal.strip() or not allowed or frames != scene.frames:
             raise StudioError("invalid_plan")
         first, last = self.interval()
+        continuity: dict[str, Any] = {}
+        if self.window:
+            take = scene.model_dump()
+            protected = joins(take, self.window.model_dump())
+            points = sorted({first, (first + last + 1) // 2, last})
+            continuity = {"match_frames": protected, "source_pose_samples": [{"frame": f, "pose": {k: v for k, v in pose_at(take, f, REST).items() if k in allowed}} for f in points]}
         return {
+            **continuity,
             "direction": goal,
             "language": language,
             "fps": FPS,
@@ -249,7 +258,8 @@ INSTRUCTIONS = """Direct the selected rigged character in a 3D shot. The directi
 Write one short plain note in the requested language (1 to 140 printable characters; no markup or URLs). Describe your planned edit only.
 Return at most 32 cues TOTAL across all controls. Prefer 12 to 24 cues. Reuse existing curves whenever they already support the direction.
 Return cues using ONLY the supplied named controls. Only change requested controls. For a local_edit, write keys only inside [first_frame,last_frame] inclusive, using absolute shot frame numbers.
-A local edit overlays the underlying curve inside that range only. Match the underlying pose at its boundaries for a smooth join. A full edit replaces each edited lane.
+A local edit overlays only that range. Use source_pose_samples to plan relative changes. Each match_frames entry is anchored by the host at the original pose, even if you omit it.
+Provide meaningful interior keys. Count the matched boundaries on each edited lane toward the 32-key budget. A full edit replaces each edited lane.
 Use integer frame indices [first_frame,last_frame], integer values within the stated inclusive limits. Supply each control's cues in strictly increasing frame order.
 Angles in degrees. Positive Z faces the viewer. L and R are the character's anatomical left and right. Rest is the third number.
 Each outgoing ease is smooth, linear or hold. Values extend constantly before the first and after the last key.
@@ -290,6 +300,9 @@ def validate_direction(reply: Direction, request: Rehearsal) -> dict[str, Any]:
     try:
         source = request.source.model_dump()
         window = request.window.model_dump() if request.window else None
+        changes = match_joins(source, window, changes, REST)
+        if sum(len(row) for row in changes.values()) > MAX_CUES:
+            raise StudioError("invalid_proposal_count")
         Performance.model_validate(compose(source, changes, window))
         return {"scope": request.scope, "note": note, "tracks": changes, **({"window": window} if window else {})}
     except (ValueError, TypeError):
