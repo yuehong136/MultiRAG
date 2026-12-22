@@ -380,7 +380,7 @@ class ComponentBase(ABC):
                 self.set_exception_default_value()
             else:
                 self.set_output("_ERROR", str(e))
-            logging.exception(e)
+            logging.error("Component failed type=%s kind=%s", type(self).__name__, type(e).__name__)
         self._param.debug_inputs = {}
         self.set_output("_elapsed_time", time.perf_counter() - self.output("_created_time"))
         return self.output()
@@ -408,7 +408,7 @@ class ComponentBase(ABC):
                 self.set_exception_default_value()
             else:
                 self.set_output("_ERROR", str(e))
-            logging.exception(e)
+            logging.error("Component failed type=%s kind=%s", type(self).__name__, type(e).__name__)
         self._param.debug_inputs = {}
         self.set_output("_elapsed_time", time.perf_counter() - self.output("_created_time"))
         return self.output()

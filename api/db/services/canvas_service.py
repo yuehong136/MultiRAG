@@ -878,7 +878,7 @@ async def completion(
                     elif outcome == "unbound":
                         message += " Task runtime ownership is unavailable."
                 except Exception:
-                    logging.exception("Failed to finalize disconnected Agent runtime")
+                    logging.error("Failed to finalize disconnected Agent runtime")
                     message += " Task runtime finalization failed."
                 await db.rollback()
                 await persist_failure(message)
@@ -976,7 +976,7 @@ async def completion_openai(
         except Exception as e:
             if isinstance(e, McpDelegationError) and not received_event:
                 raise
-            logging.exception(e)
+            logging.error("Agent operation failed kind=%s", type(e).__name__)
             yield "data: " + json.dumps(error_payload(e), ensure_ascii=False) + "\n\n"
 
     else:
@@ -1008,5 +1008,5 @@ async def completion_openai(
         except Exception as e:
             if isinstance(e, McpDelegationError) and not received_event:
                 raise
-            logging.exception(e)
+            logging.error("Agent operation failed kind=%s", type(e).__name__)
             yield error_payload(e)

@@ -18,6 +18,35 @@ from common.exceptions import TaskCanceledException
 
 _logger = logging.getLogger(__name__)
 Outcome = Literal["completed", "interrupted", "failed", "cancelled"]
+_PRIVATE_FIELDS = {
+    "input",
+    "inputs",
+    "args",
+    "arguments",
+    "files",
+    "attachments",
+    "webhook_payload",
+    "state",
+    "audio_binary",
+    "error",
+    "exception",
+    "prompt",
+    "sys_prompt",
+    "system_prompt",
+    "system",
+    "messages",
+    "history",
+    "query",
+    "skills",
+    "methods",
+    "reasoning",
+    "reasoning_content",
+    "thinking",
+    "thoughts",
+    "tool_calls",
+    "tool_result",
+    "tool_results",
+}
 _METADATA = ("component_id", "component_type", "call_id", "tool_type", "status", "duration_ms", "elapsed_time")
 
 
@@ -36,8 +65,8 @@ def _safe_output(data: dict[str, Any]) -> dict[str, Any]:
         return {
             key: clean(item)
             for key, item in value.items()
-            if not key.lower().startswith(("env.", "_"))
-            and key.lower() not in {"inputs", "args", "files", "webhook_payload", "sys.files", "sys.file_refs", "sys.user_id", "state", "audio_binary", "error"}
+            if not key.lower().startswith(("env.", "sys.", "_"))
+            and key.lower().replace("-", "_") not in _PRIVATE_FIELDS
             and not key.lower().endswith("@download")
             and not any(marker in key.lower().replace("-", "_") for marker in ("password", "secret", "token", "api_key", "apikey", "auth", "cookie"))
         }
@@ -161,7 +190,8 @@ class CanvasRecorder:
                     kept["failed"] = True
                 if kind == "workflow_finished":
                     outcome = "cancelled" if data.get("outputs") == "Task has been canceled" else "completed"
-                    kept["usage"] = data["usage"]
+                    counts = data["usage"]
+                    kept["usage"] = {key: counts[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens", "calls") if isinstance(counts.get(key), int)}
                 elif kind == "user_inputs":
                     outcome = "interrupted"
                 if self._project is not None and kind in ("message", "node_finished", "tool_result"):
@@ -170,7 +200,7 @@ class CanvasRecorder:
             except Exception as exc:
                 # Do not cause the caller to retry completed side effects. A
                 # partial recording is never made available for replay.
-                self.error = exc.with_traceback(None)
+                self.error = TypeError("Invalid Canvas projection") if isinstance(exc, TypeError) else RuntimeError("Canvas recording failed")
                 _logger.warning("Canvas recording stopped (%s)", type(exc).__name__)
 
         try:

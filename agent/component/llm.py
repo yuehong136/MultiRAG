@@ -105,7 +105,7 @@ class LLM(ComponentBase):
         try:
             self.chat_mdl, self._model_selection = self._load_chat_model()
         except LookupError as e:
-            logging.warning("LLM component %s: model '%s' not found, will fail at run time: %s", component_id, self._param.llm_id, e)
+            logging.warning("LLM component %s: model '%s' not found, will fail at run time: %s", component_id, self._param.llm_id, type(e).__name__)
 
     def _bundle_options(self) -> dict[str, Any]:
         return {"max_retries": self._param.max_retries, "retry_interval": self._param.delay_after_error}
@@ -140,6 +140,7 @@ class LLM(ComponentBase):
             if self.chat_mdl is not None and selection == self._model_selection:
                 return self.chat_mdl, selection
             bundle = LLMBundle(db, tenant_id, config, **options)
+            bundle.agent_component = True
             bundle.db = None
             return bundle, selection
 
@@ -594,7 +595,7 @@ class LLM(ComponentBase):
                 ans = await self._generate_async(msg_fit, **extra_chat_kwargs)
                 msg_fit.pop(0)
                 if ans.find("**ERROR**") >= 0:
-                    logging.error(f"LLM response error: {ans}")
+                    logging.error("LLM response failed component_id=%s", self._id)
                     error = ans
                     continue
                 try:
@@ -624,7 +625,7 @@ class LLM(ComponentBase):
             ans = await self._generate_async(msg_fit, **extra_chat_kwargs)
             msg_fit.pop(0)
             if ans.find("**ERROR**") >= 0:
-                logging.error(f"LLM response error: {ans}")
+                logging.error("LLM response failed component_id=%s", self._id)
                 error = ans
                 continue
             self.set_output("content", ans)
@@ -651,7 +652,7 @@ class LLM(ComponentBase):
 
     async def add_memory(self, user: str, assist: str, func_name: str, params: dict, results: str, user_defined_prompt: dict = {}):
         summ = await tool_call_summary(self.chat_mdl, func_name, params, results, user_defined_prompt)
-        logging.info(f"[MEMORY]: {summ}")
+        logging.info("Agent memory summarized component_id=%s", self._id)
         self._canvas.add_memory(user, assist, summ)
 
     def thoughts(self) -> str:

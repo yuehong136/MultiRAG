@@ -81,7 +81,7 @@ async def llm_bundle_scope() -> AsyncIterator[None]:
             # cancellation during cleanup must not replace a business failure.
             pass
         except Exception:
-            logging.exception("Model cleanup failed while handling a task failure")
+            logging.error("Model cleanup failed while handling a task failure")
         raise
     else:
         await finish_owned_work(_close_bundles(bundles))
@@ -169,13 +169,24 @@ def initialize_tenant_models(db: Session, tenant_id: str) -> None:
 class _TraceObservation:
     """Keep tracing fail-open without swallowing provider/business failures."""
 
-    def __init__(self, observation: Any = None) -> None:
+    def __init__(self, observation: Any = None, *, metadata_only: bool = False) -> None:
+        self.metadata_only = metadata_only
         self.observation = observation
         self.ended = False
 
     def update(self, **kwargs: Any) -> None:
         if self.observation is not None and not self.ended:
             try:
+                if self.metadata_only and "output" in kwargs:
+                    result = kwargs["output"]
+                    # All error values here are exception class names, never exception messages.
+                    if "error" in result:
+                        kwargs["output"] = {"error": result["error"]}
+                    elif "images" in result:
+                        kwargs["output"] = {"images": result["images"]}
+                    else:
+                        text = result.get("output") or ""
+                        kwargs["output"] = {"characters": len(text), "failed": "**ERROR**" in text}
                 self.observation.update(**kwargs)
             except Exception:
                 logging.warning("Langfuse model observation update failed")
@@ -190,6 +201,9 @@ class _TraceObservation:
 
 
 class LLMBundle(LLM4Tenant):
+    # The home-page Agent uses CanvasMock without entering a Canvas run.
+    agent_component: bool = False
+
     def __init__(self, db: Session | None, tenant_id: str, model_config: dict[str, Any], lang: str = "Chinese", **kwargs: Any) -> None:
         inherit_trace = self._register_construction(tenant_id, kwargs)
         super().__init__(db, tenant_id, model_config, lang, **kwargs)
@@ -228,6 +242,15 @@ class LLMBundle(LLM4Tenant):
     def _start_langfuse_observation(self, **kwargs: Any) -> _TraceObservation:
         try:
             run = agent_run_usage.get()
+            # Decide privacy before dropping a foreign run's identity. A bundle
+            # with tool bindings can also run outside the Canvas context.
+            metadata_only = run is not None or self.agent_component or bool(getattr(getattr(self, "mdl", None), "is_tools", False))
+            if metadata_only:
+                if "input" in kwargs:
+                    payload = kwargs["input"]
+                    kwargs["input"] = {"messages": len(payload["history"])} if "history" in payload else {"fields": len(payload)}
+                if "metadata" in kwargs:
+                    kwargs["metadata"] = {"model": self.llm_name}
             tenant_id = getattr(self, "langfuse_trace_tenant_id", self.tenant_id)
             if run is not None and run.tenant_id != tenant_id:
                 run = None
@@ -238,7 +261,7 @@ class LLMBundle(LLM4Tenant):
                 user_id=getattr(self, "langfuse_user_id", None) or (run.user_id if run else None),
                 **kwargs,
             )
-            return _TraceObservation(observation)
+            return _TraceObservation(observation, metadata_only=metadata_only)
         except Exception:
             logging.warning("Langfuse model observation start failed")
             return _TraceObservation()

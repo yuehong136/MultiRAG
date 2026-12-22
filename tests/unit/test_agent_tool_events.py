@@ -116,7 +116,7 @@ async def test_tool_that_raises_is_a_failed_call_and_the_model_reads_only_that_i
     tool = tool_class()
     recorded = _Session({"failing_0": tool})
 
-    # What the tool raised is its builder's to read, in the event and the server log; the model would repeat it.
+    # The builder sees the exception in the event. Logs retain only its class and the model receives a fixed failure.
     assert await recorded.session.tool_call_async("failing_0", {}) == TOOL_FAILED
 
     ended = recorded.events[-1][1]

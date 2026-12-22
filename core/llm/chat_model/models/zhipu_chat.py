@@ -1,4 +1,3 @@
-import json
 import logging
 from collections.abc import Iterator
 from copy import deepcopy
@@ -46,7 +45,7 @@ class ZhipuChat(Base):
         ans = ""
         tk_count = 0
         try:
-            logging.info(json.dumps(history, ensure_ascii=False, indent=2))
+            logging.info("Model request messages=%d", len(history))
             response = self.client.chat.completions.create(model=self.model_name, messages=history, stream=True, **gen_conf)
             for resp in response:
                 if not resp.choices[0].delta.content:

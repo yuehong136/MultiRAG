@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -51,14 +52,15 @@ class Stream:
 @pytest.mark.parametrize("backend", ["base", "litellm"])
 @pytest.mark.parametrize("tools", [False, True])
 @pytest.mark.parametrize("stream", [False, True])
-async def test_driver_totals_count_one_snapshot_per_round(monkeypatch: pytest.MonkeyPatch, backend: str, tools: bool, stream: bool) -> None:
+async def test_driver_totals_count_one_snapshot_per_round(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, backend: str, tools: bool, stream: bool) -> None:
+    caplog.set_level(logging.DEBUG)
     requests: list[dict[str, Any]] = []
 
     async def create(**kwargs: Any) -> Any:
         requests.append(kwargs)
         first_round = tools and len(requests) == 1
         if first_round:
-            calls = [SimpleNamespace(index=0, id="call", type="function", function=SimpleNamespace(name="lookup", arguments="{}"))]
+            calls = [SimpleNamespace(index=0, id="call", type="function", function=SimpleNamespace(name="lookup", arguments='{"query":"SYNTH_H0_arguments"}'))]
         else:
             calls = None
         message = SimpleNamespace(content=None if calls else "answer", tool_calls=calls)
@@ -77,8 +79,8 @@ async def test_driver_totals_count_one_snapshot_per_round(monkeypatch: pytest.Mo
         model.model_name, model.max_retries, model.max_rounds = "test-model", 0, 1
         model.async_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     if tools:
-        model.bind_tools(SimpleNamespace(tool_call_async=AsyncMock(return_value="found")), [{"type": "function", "function": {"name": "lookup"}}])
-    history = [{"role": "user", "content": "question"}]
+        model.bind_tools(SimpleNamespace(tool_call_async=AsyncMock(return_value="SYNTH_H0_result")), [{"type": "function", "function": {"name": "lookup", "description": "SYNTH_H0_schema"}}])
+    history = [{"role": "user", "content": "SYNTH_H0_question"}]
     if stream:
         method = model.async_chat_streamly_with_tools if tools else model.async_chat_streamly
         *parts, tokens = [part async for part in method("", history, {})]
@@ -90,6 +92,8 @@ async def test_driver_totals_count_one_snapshot_per_round(monkeypatch: pytest.Mo
         answer, tokens = await method("", history, {})
         assert "answer" in answer
     assert len(requests) == (2 if tools else 1)
+    assert "SYNTH_H0_question" in repr(requests[0])
+    assert "SYNTH_H0_" not in caplog.text
     assert isinstance(tokens, ChatTokens)
     usage = AgentRunUsage("owner", "session", "user")
     marker = agent_run_usage.set(usage)

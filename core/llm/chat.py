@@ -324,7 +324,7 @@ class Base(ToolHistoryMixin, ABC):
 
     async def _async_chat_streamly(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[tuple[str, int]]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        logging.info("[HISTORY STREAMLY]" + json.dumps(history, ensure_ascii=False, indent=4))
+        logging.info("Model request messages=%d", len(history))
         reasoning_start = False
 
         request_kwargs = {"model": self.model_name, "messages": history, "stream": True, **gen_conf}
@@ -409,7 +409,6 @@ class Base(ToolHistoryMixin, ABC):
         return error_code in self._retryable_errors
 
     def _exceptions(self, e, attempt) -> str | None:
-        logging.exception("OpenAI chat_with_tools")
         # Classify the error
         error_code = self._classify_error(e)
         # max_retries=0（如添加模型时的探测）本就没有重试，报 MAX_RETRIES_EXCEEDED 会盖掉
@@ -426,11 +425,10 @@ class Base(ToolHistoryMixin, ABC):
             return None
 
         msg = f"{ERROR_PREFIX}: {error_code} - {e!s}"
-        logging.error(f"sync base giving up: {msg}")
+        logging.error("Model request failed code=%s", error_code)
         return msg
 
     async def _exceptions_async(self, e, attempt):
-        logging.exception("OpenAI async completion")
         error_code = self._classify_error(e)
         # max_retries=0（如添加模型时的探测）本就没有重试，报 MAX_RETRIES_EXCEEDED 会盖掉
         # 真正的分类（AUTH_ERROR / INVALID_REQUEST …），把用户往错方向引
@@ -446,7 +444,7 @@ class Base(ToolHistoryMixin, ABC):
             return None
 
         msg = f"{ERROR_PREFIX}: {error_code} - {e!s}"
-        logging.error(f"async base giving up: {msg}")
+        logging.error("Model request failed code=%s", error_code)
         return msg
 
     def _verbose_tool_use(self, name: str, args: dict[str, Any], res: Any) -> str:
@@ -472,7 +470,7 @@ class Base(ToolHistoryMixin, ABC):
             history = deepcopy(hist)
             try:
                 for _ in range(self.max_rounds + 1):
-                    logging.info(f"{self.tools=}")
+                    logging.info("[ToolLoop] tools=%d", len(self.tools or ()))
                     response = await self.async_client.chat.completions.create(
                         model=self.model_name, messages=history, tools=self.tools, tool_choice="auto", **_chat_template_request_options({**gen_conf, "chat_template_kwargs": chat_template_kwargs})
                     )
@@ -510,10 +508,10 @@ class Base(ToolHistoryMixin, ABC):
                                 result = await thread_pool_exec(self.toolcall_session.tool_call, name, args)
                             return tc, name, args, result, None
                         except Exception as e:
-                            logging.exception(f"Tool call failed: {tc}")
+                            logging.error("[ToolLoop] tool invocation failed")
                             return tc, name, {}, None, e
 
-                    logging.info(f"Response tool_calls={response.choices[0].message.tool_calls}")
+                    logging.info("[ToolLoop] tool_calls=%d", len(response.choices[0].message.tool_calls or ()))
                     results = await asyncio.gather(*[_exec_tool(tc) for tc in response.choices[0].message.tool_calls])
                     history = self._append_history_batch(history, results, reasoning_content=_reasoning if self._need_reasoning_content_back() else None)
                     for tc, name, args, result, err in results:
@@ -550,7 +548,7 @@ class Base(ToolHistoryMixin, ABC):
                 for _ in range(self.max_rounds + 1):
                     reasoning_start = False
                     reasoning_content = ""
-                    logging.info(f"{tools=}")
+                    logging.info("[ToolLoop] tools=%d", len(tools or ()))
 
                     response = await self.async_client.chat.completions.create(
                         model=self.model_name,
@@ -628,11 +626,11 @@ class Base(ToolHistoryMixin, ABC):
                                 result = await thread_pool_exec(self.toolcall_session.tool_call, name, args)
                             return tc, name, args, result, None
                         except Exception as e:
-                            logging.exception(f"Tool call failed: {tc}")
+                            logging.error("[ToolLoop] tool invocation failed")
                             return tc, name, {}, None, e
 
                     tcs = list(final_tool_calls.values())
-                    logging.info(f"[ToolLoop] executing {len(tcs)} tool(s): {[tc.function.name for tc in tcs]}")
+                    logging.info("[ToolLoop] executing %d tool(s)", len(tcs))
                     for tc in tcs:
                         try:
                             args = _parse_tool_arguments(tc.function.name, tc.function.arguments)
@@ -669,7 +667,6 @@ class Base(ToolHistoryMixin, ABC):
             except Exception as e:
                 e = await self._exceptions_async(e, attempt)
                 if e:
-                    logging.error(f"async_chat_streamly failed: {e}")
                     yield e
                     yield total_tokens
                     return
@@ -678,7 +675,7 @@ class Base(ToolHistoryMixin, ABC):
 
     async def _async_chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        logging.info("[HISTORY]" + json.dumps(history, ensure_ascii=False, indent=2))
+        logging.info("Model request messages=%d", len(history))
         if self.model_name.lower().find("qwq") >= 0:
             logging.info(f"[INFO] {self.model_name} detected as reasoning model, using async_chat_streamly")
 
@@ -1622,7 +1619,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
             if not hist or hist[0].get("role") != "system":
                 hist.insert(0, {"role": "system", "content": system})
 
-        logging.info("[HISTORY]" + json.dumps(hist, ensure_ascii=False, indent=2))
+        logging.info("Model request messages=%d", len(hist))
         modern_openai_limit = self.provider in {SupportedLiteLLMProvider.OpenAI, SupportedLiteLLMProvider.Azure_OpenAI} and uses_modern_openai_parameters(self.model_name)
         if modern_openai_limit:
             gen_conf, kwargs = _apply_model_family_policies(self.model_name, backend="litellm", provider=self.provider, gen_conf=gen_conf, request_kwargs=kwargs)
@@ -1654,7 +1651,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
         if system and history and history[0].get("role") != "system":
             history.insert(0, {"role": "system", "content": system})
-        logging.info("[HISTORY STREAMLY]" + json.dumps(history, ensure_ascii=False, indent=4))
+        logging.info("Model request messages=%d", len(history))
         gen_conf = self._clean_conf(gen_conf)
         reasoning_start = False
         total_tokens = 0
@@ -1727,7 +1724,6 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
         return error_code in self._retryable_errors
 
     async def _exceptions_async(self, e, attempt):
-        logging.exception("LiteLLMBase async completion")
         error_code = self._classify_error(e)
         # max_retries=0（如添加模型时的探测）本就没有重试，报 MAX_RETRIES_EXCEEDED 会盖掉
         # 真正的分类（AUTH_ERROR / INVALID_REQUEST …），把用户往错方向引
@@ -1742,7 +1738,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
             await asyncio.sleep(delay)
             return None
         msg = f"{ERROR_PREFIX}: {error_code} - {e!s}"
-        logging.error(f"async_chat_streamly giving up: {msg}")
+        logging.error("Model request failed code=%s", error_code)
         return msg
 
     def _verbose_tool_use(self, name: str, args: dict[str, Any], res: Any) -> str:
@@ -1768,7 +1764,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
             history = deepcopy(hist)
             try:
                 for _ in range(self.max_rounds + 1):
-                    logging.info(f"{self.tools=}")
+                    logging.info("[ToolLoop] tools=%d", len(self.tools or ()))
 
                     completion_args = self._construct_completion_args(history=history, stream=False, tools=True, **{**gen_conf, "chat_template_kwargs": chat_template_kwargs})
                     async with self._completion(completion_args) as response:
@@ -1806,10 +1802,10 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                                 result = await thread_pool_exec(self.toolcall_session.tool_call, name, args)
                             return tc, name, args, result, None
                         except Exception as e:
-                            logging.exception(f"Tool call failed: {tc}")
+                            logging.error("[ToolLoop] tool invocation failed")
                             return tc, name, {}, None, e
 
-                    logging.info(f"Response tool_calls={message.tool_calls}")
+                    logging.info("[ToolLoop] tool_calls=%d", len(message.tool_calls or ()))
                     results = await asyncio.gather(*[_exec_tool(tc) for tc in message.tool_calls])
                     history = self._append_history_batch(history, results, reasoning_content=_reasoning if self._need_reasoning_content_back() else None)
                     for tc, name, args, result, err in results:
@@ -1848,7 +1844,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                 for _ in range(self.max_rounds + 1):
                     reasoning_start = False
                     reasoning_content = ""
-                    logging.info(f"{tools=}")
+                    logging.info("[ToolLoop] tools=%d", len(tools or ()))
 
                     completion_args = self._construct_completion_args(history=history, stream=True, tools=True, **{**gen_conf, "chat_template_kwargs": chat_template_kwargs})
                     async with self._completion(completion_args) as response:
@@ -1918,11 +1914,11 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                                 result = await thread_pool_exec(self.toolcall_session.tool_call, name, args)
                             return tc, name, args, result, None
                         except Exception as e:
-                            logging.exception(f"Tool call failed: {tc}")
+                            logging.error("[ToolLoop] tool invocation failed")
                             return tc, name, {}, None, e
 
                     tcs = list(final_tool_calls.values())
-                    logging.info(f"[ToolLoop] executing {len(tcs)} tool(s): {[tc.function.name for tc in tcs]}")
+                    logging.info("[ToolLoop] executing %d tool(s)", len(tcs))
                     for tc in tcs:
                         try:
                             args = _parse_tool_arguments(tc.function.name, tc.function.arguments)

@@ -311,7 +311,7 @@ class Message(ComponentBase):
         try:
             content = template.render(kwargs)
         except Exception as e:
-            logging.warning("Jinja2 template rendering failed: %s", e)
+            logging.warning("Jinja2 template rendering failed kind=%s", type(e).__name__)
             content = rand_cnt
 
         if self.check_if_canceled("Message processing"):
@@ -555,7 +555,7 @@ class Message(ComponentBase):
                 excel_io.seek(0)
                 binary_content = excel_io.read()
 
-                logging.info(f"Generated Excel with {len(tables)} sheet(s): {[t[0] for t in tables]}")
+                logging.info("Generated Excel sheets=%d", len(tables))
 
             else:  # pdf, docx
                 with tempfile.NamedTemporaryFile(suffix=f".{self._param.output_format}", delete=False) as tmp:
@@ -590,7 +590,7 @@ class Message(ComponentBase):
             logging.info(f"Converted content uploaded as {doc_id} (format={self._param.output_format})")
 
         except Exception as e:
-            logging.error(f"Error converting content to {self._param.output_format}: {e}")
+            logging.error("Message conversion failed format=%s kind=%s", self._param.output_format, type(e).__name__)
 
     async def _save_to_memory(self, content: Any) -> tuple[bool, str]:
         """Save conversation to memory if memory_ids are configured."""

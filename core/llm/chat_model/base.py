@@ -123,7 +123,7 @@ class Base(ToolHistoryMixin, ABC):
 
     def _chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        logging.info("[HISTORY]" + json.dumps(history, ensure_ascii=False, indent=2))
+        logging.info("Model request messages=%d", len(history))
         if self.model_name.lower().find("qwen3") >= 0:
             kwargs["extra_body"] = {"enable_thinking": False}
         response = self.client.chat.completions.create(model=self.model_name, messages=history, **gen_conf, **kwargs)
@@ -137,7 +137,7 @@ class Base(ToolHistoryMixin, ABC):
 
     def _chat_streamly(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> Iterator[tuple[str, int]]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        logging.info("[HISTORY STREAMLY]" + json.dumps(history, ensure_ascii=False, indent=4))
+        logging.info("Model request messages=%d", len(history))
         reasoning_start = False
         if kwargs.get("stop") or "stop" in gen_conf:
             response = self.client.chat.completions.create(model=self.model_name, messages=history, stream=True, **gen_conf, stop=kwargs.get("stop"))
@@ -185,7 +185,6 @@ class Base(ToolHistoryMixin, ABC):
         return error_code in self._retryable_errors
 
     def _exceptions(self, e, attempt) -> str | None:
-        logging.exception("OpenAI chat_with_tools")
         # Classify the error
         error_code = self._classify_error(e)
         if attempt == self.max_retries:
@@ -197,6 +196,7 @@ class Base(ToolHistoryMixin, ABC):
             time.sleep(delay)
             return None
 
+        logging.error("Model request failed code=%s", error_code)
         return f"{ERROR_PREFIX}: {error_code} - {e!s}"
 
     def _verbose_tool_use(self, name, args, res):
@@ -222,7 +222,7 @@ class Base(ToolHistoryMixin, ABC):
             history = deepcopy(hist)
             try:
                 for _ in range(self.max_rounds + 1):
-                    logging.info(f"{self.tools=}")
+                    logging.info("[ToolLoop] tools=%d", len(self.tools or ()))
                     response = self.client.chat.completions.create(model=self.model_name, messages=history, tools=self.tools, tool_choice="auto", **gen_conf)
                     tk_count += self.total_token_count(response)
                     if not response.choices or not response.choices[0].message:
@@ -242,7 +242,7 @@ class Base(ToolHistoryMixin, ABC):
 
                     results: list[ToolResult] = []
                     for tool_call in message.tool_calls:
-                        logging.info(f"Response {tool_call=}")
+                        logging.info("[ToolLoop] processing tool call")
                         name = tool_call.function.name
                         try:
                             args = json_repair.loads(tool_call.function.arguments)
@@ -250,7 +250,7 @@ class Base(ToolHistoryMixin, ABC):
                             results.append((tool_call, name, args, tool_response, None))
                             ans += self._verbose_tool_use(name, args, tool_response)
                         except Exception as e:
-                            logging.exception(msg=f"Wrong JSON argument format in LLM tool call response: {tool_call}")
+                            logging.error("[ToolLoop] tool invocation failed")
                             results.append((tool_call, name, {}, None, e))
                             ans += self._verbose_tool_use(name, {}, tool_failure_text(e))
                     history = self._append_history_batch(history, results, reasoning_content=reasoning_content if self._need_reasoning_content_back() else None)
@@ -314,7 +314,7 @@ class Base(ToolHistoryMixin, ABC):
                 for _ in range(self.max_rounds + 1):
                     reasoning_start = False
                     reasoning_content = ""
-                    logging.info(f"{tools=}")
+                    logging.info("[ToolLoop] tools=%d", len(tools or ()))
                     response = self.client.chat.completions.create(model=self.model_name, messages=history, stream=True, tools=tools, tool_choice="auto", **gen_conf)
                     final_tool_calls = {}
                     answer = ""
@@ -384,7 +384,7 @@ class Base(ToolHistoryMixin, ABC):
                             results.append((tool_call, name, args, tool_response, None))
                             yield self._verbose_tool_use(name, args, tool_response)
                         except Exception as e:
-                            logging.exception(msg=f"Wrong JSON argument format in LLM tool call response: {tool_call}")
+                            logging.error("[ToolLoop] tool invocation failed")
                             results.append((tool_call, name, {}, None, e))
                             yield self._verbose_tool_use(name, {}, tool_failure_text(e))
                     history = self._append_history_batch(history, results, reasoning_content=reasoning_content if self._need_reasoning_content_back() else None)
