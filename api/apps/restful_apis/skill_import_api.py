@@ -44,14 +44,14 @@ async def _input(request: Request, tenant: str, space_id: str, svc: Service, *, 
         if not isinstance(raw, str) or any(k not in {"source", "file"} for k in form):
             raise SkillError(422, "INVALID_IMPORT_SOURCE", "Expected one source and optional file parts")
         spec = ImportSpec.model_validate_json(raw)
-        if install and (not spec.root or not spec.expected or (spec.kind == "github" and not spec.revision)):
-            raise SkillError(422, "IMPORT_PREVIEW_REQUIRED", "Confirm a specific preview and commit first")
+        if install and (not spec.root or not spec.expected or (spec.kind == "github" and not spec.revision) or (spec.kind == "clawhub" and not spec.release)):
+            raise SkillError(422, "IMPORT_PREVIEW_REQUIRED", "Confirm a specific preview and snapshot first")
         if not install and spec.expected:
             raise SkillError(422, "INVALID_IMPORT_SOURCE", "A preview does not take approval")
         uploads: list[bytes] = []
         total = 0
         for f in form.getlist("file"):
-            if not isinstance(f, UploadFile) or spec.kind == "github":
+            if not isinstance(f, UploadFile) or spec.kind in {"github", "clawhub"}:
                 raise SkillError(422, "INVALID_IMPORT_SOURCE", "Unexpected upload")
             part = await bounded_read(f, MAX_TOTAL_SIZE if spec.kind == "zip" else MAX_FILE_SIZE)
             total += len(part)
@@ -62,6 +62,8 @@ async def _input(request: Request, tenant: str, space_id: str, svc: Service, *, 
     imports.require(tenant)
     await svc.space(tenant, space_id)
     await svc.db.rollback()
+    if install and source.registry and source.registry["reason"]:
+        raise SkillError(422, "IMPORT_BLOCKED", "Publisher checks no longer pass")
     return spec, source, review
 
 

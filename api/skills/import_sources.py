@@ -8,12 +8,13 @@ import time
 import unicodedata
 import zipfile
 from dataclasses import dataclass
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import unquote
 
 import httpx2
 from pydantic import Field, model_validator
 
+from api.skills import clawhub
 from api.skills.github_snapshot import selected_files
 from api.skills.package import MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_SIZE, normalize_path, read_archive
 from api.skills.schemas import SkillError, StrictModel, UploadManifest
@@ -33,9 +34,10 @@ def invalid() -> SkillError:
 
 
 class ImportSpec(StrictModel):
-    kind: Literal["github", "zip", "directory", "markdown"]
+    kind: Literal["github", "clawhub", "zip", "directory", "markdown"]
     locator: str | None = Field(default=None, min_length=3, max_length=768)
     revision: Revision | None = None
+    release: str | None = Field(default=None, min_length=1, max_length=128)
     paths: list[str] = Field(default_factory=list, max_length=MAX_FILES)
     root: str | None = Field(default=None, min_length=1, max_length=512)
     version: str = Field(default="1.0.0", min_length=1, max_length=128)
@@ -43,8 +45,18 @@ class ImportSpec(StrictModel):
 
     @model_validator(mode="after")
     def fields(self) -> Self:
-        if (self.kind == "github") != bool(self.locator) or (self.kind == "directory") != bool(self.paths) or (self.revision and self.kind != "github"):
+        if (
+            (self.kind in {"github", "clawhub"}) != bool(self.locator)
+            or (self.kind == "directory") != bool(self.paths)
+            or (self.revision and self.kind != "github")
+            or (self.release and self.kind != "clawhub")
+            or (self.kind == "clawhub" and self.root not in (None, "."))
+        ):
             raise invalid()
+        if self.kind == "clawhub":
+            clawhub.address(self.locator or "")
+            if self.release:
+                UploadManifest(name="review", version=self.release)
         if self.root and self.root != ".":
             normalize_path(self.root)
         UploadManifest(name="review", version=self.version)
@@ -130,6 +142,7 @@ class Snapshot:
     commit: str | None
     roots: dict[str, FileBytes]
     selected: str | None
+    registry: dict[str, Any] | None = None
 
     def choices(self) -> list[dict[str, str | int]]:
         return [{"path": root, "files": len(items), "bytes": sum(len(v) for _, v in items)} for root, items in sorted(self.roots.items())]
@@ -178,9 +191,17 @@ def snapshot(spec: ImportSpec, uploads: list[bytes]) -> Snapshot:
     provider: str = spec.kind
     selected = spec.root
     source = None
-    if spec.kind == "github":
-        if uploads:
+    if uploads and spec.kind in {"github", "clawhub"}:
+        raise invalid()
+    if spec.kind == "clawhub":
+        release = clawhub.fetch(spec.locator or "", spec.release)
+        if release.proof["reason"]:
+            return Snapshot(provider, release.repository, None, {}, None, release.proof)
+        roots = collect(release.files)
+        if set(roots) != {"."}:
             raise invalid()
+        return Snapshot(provider, release.repository, None, roots, ".", release.proof)
+    if spec.kind == "github":
         source = resolve(spec.locator or "", spec.revision)
         repo = source.slug
         if source.catalog_slug:

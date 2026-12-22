@@ -315,6 +315,8 @@ def inspect(src: Snapshot, version: str) -> Review:
     extra = additional if isinstance(additional, dict) else {}
     scan = Scanner()
     scan.declarations(front, extra)
+    if src.registry and src.registry["warnings"]:
+        scan.flag("registry_warning", "SKILL.md")
     files = {entry.path: entry.data for entry in pkg.files}
     for path, data in files.items():
         scan.scan(path, data)
@@ -337,6 +339,7 @@ def inspect(src: Snapshot, version: str) -> Review:
     report = {
         "format": 1,
         "provider": src.provider,
+        **({"registry": src.registry} if src.registry else {}),
         "repository": src.repository,
         "revision": src.commit,
         "root": src.selected,

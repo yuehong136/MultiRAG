@@ -48,7 +48,10 @@ def difference(package: SkillPackage, metadata: Json, base: SkillVersion | None)
         "new_requirements": sorted(requirements - old_requirements),
         "removed_requirements": sorted(old_requirements - requirements),
         "new_findings": sorted({i["code"] for i in metadata["findings"]} - {i["code"] for i in before.get("findings", [])}),
-        "source_changed": bool(before) and any(before.get(k) != metadata[k] for k in ("provider", "repository", "root")),
+        "source_changed": bool(before)
+        and (
+            any(before.get(k) != metadata[k] for k in ("provider", "repository", "root")) or before.get("registry", {}).get("publisher_sha256") != metadata.get("registry", {}).get("publisher_sha256")
+        ),
     }
 
 
@@ -159,7 +162,15 @@ async def preview(db: AsyncSession, tenant: str, space: str, source: Snapshot, r
             "excerpt": review.excerpt,
             "truncated": len(review.excerpt.encode()) < next(len(f.data) for f in review.package.files if f.path == "SKILL.md"),
         }
-    return {"provider": source.provider, "repository": source.repository, "revision": source.commit, "choices": source.choices(), "selected": source.selected, "review": detail}
+    return {
+        "provider": source.provider,
+        "repository": source.repository,
+        "revision": source.commit,
+        "choices": source.choices(),
+        "selected": source.selected,
+        "review": detail,
+        **({"rejected": source.registry} if source.registry and source.registry["reason"] else {}),
+    }
 
 
 @dataclass(frozen=True)

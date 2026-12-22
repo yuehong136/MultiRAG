@@ -11,7 +11,7 @@ import requests
 from sqlalchemy import func, select
 
 from api.db.db_models import SkillOperation, SkillVersion
-from api.skills import import_sources
+from api.skills import clawhub, import_sources
 from common.app_config import get_app_config
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.skills_http import image_http_api as image_http_api
@@ -208,3 +208,76 @@ def test_inactive_comparison_never_resolves_dependencies_and_is_part_of_approval
     w.activate(v1, "disable-pose", False)
     assert w.request(show, future, [one])["review"]["difference"]["previous"]["id"] == v2["version_id"]
     assert w.request(show, first, [other])["review"]["related"][0]["status"] == "missing"
+
+
+def test_registry_rechecks_release_and_uses_the_existing_install_receipt(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Studio(skill_http, monkeypatch)
+    spec: Json = {"kind": "clawhub", "locator": "@studio/lan", "version": "1.0.0"}
+    loc = "/imports/preview"
+    add = "/imports/install"
+    calls: list[str | None] = []
+    entry = b"---\nname: lan\ndescription: Compare a held camera pose.\n---\nHold six frames."
+    proof: Json = {
+        "release": "3.1.1",
+        "published_at": 1797134498242,
+        "license": "MIT-0",
+        "verified": True,
+        "clawscan": "clean",
+        "status": "clean",
+        "skillspector": "clean",
+        "warnings": ["install_mechanism"],
+        "checked_at": 1797134666735,
+        "reason": None,
+        "archive_sha256": "e" * 64,
+        "publisher_sha256": "7" * 64,
+        "reported_sha256": "1" * 64,
+    }
+
+    def fetch(locator: str, release: str | None) -> clawhub.Release:
+        assert locator == "@studio/lan"
+        calls.append(release)
+        return clawhub.Release("studio/lan", proof.copy(), [] if proof["reason"] else [("SKILL.md", entry)])
+
+    monkeypatch.setattr(clawhub, "fetch", fetch)
+    w.request(loc, spec, status=403)
+    w.enable()
+    w.request(loc, spec, role="other", status=404)
+    w.request(loc, spec, role="key", status=403)
+    w.request(loc, spec, [entry], status=422)
+    w.request(loc, {**spec, "revision": SHA}, status=422)
+    w.request(loc, {**spec, "locator": "lan"}, status=422)
+    assert not calls
+    result = w.request(loc, spec)
+    review = result["review"]
+    assert result["repository"] == "studio/lan" and result["selected"] == "."
+    assert review["inspection"]["registry"] == proof and review["version"] == "1.0.0"
+    assert not result["revision"] and "rejected" not in result
+    missing = pinned(spec, result)
+    w.request(add, missing, key="floating", status=422)
+    assert calls == [None]
+    submit = {**missing, "release": "3.1.1"}
+    for key in ("publisher_sha256", "archive_sha256", "reported_sha256", "checked_at"):
+        old = proof[key]
+        proof[key] = 1797134666740 if key == "checked_at" else "5" * 64
+        assert w.request(add, submit, key="changed-" + key, status=409)["error_code"] == "IMPORT_CHANGED"
+        proof[key] = old
+    proof.update({"reason": "conflict", "skillspector": "suspicious", "archive_sha256": None})
+    rejected = w.request(loc, {**spec, "release": "3.1.1"})
+    assert rejected["rejected"] == proof and not rejected["choices"] and not rejected["selected"] and not rejected["review"]
+    assert w.request(add, submit, key="blocked", status=422)["error_code"] == "IMPORT_BLOCKED"
+    assert not list(skill_http["client"].list_objects(skill_http["bucket"], recursive=True))
+    with skill_http["engine"].connect() as db:
+        assert not db.scalar(select(func.count()).select_from(SkillOperation).where(SkillOperation.space_id == w.id))
+    proof.update({"reason": None, "skillspector": "clean", "archive_sha256": "e" * 64})
+    first = w.request(add, submit, key="install", status=202)
+    installed = skill_complete(w.env, first)["result"]
+    assert not w.discover()
+    receipt = f"/versions/{installed['version_id']}/inspection"
+    assert w.request(receipt)["inspection"] == review["inspection"]
+    w.request(receipt, role="other", status=404)
+    assert w.request(add, submit, key="install", status=202)["operation_id"] == first["operation_id"]
+    assert set(calls[1:]) == {"3.1.1"}
+    proof.update({"publisher_sha256": "3" * 64})
+    changed = w.request(loc, {**spec, "version": "1.1.0"})
+    assert changed["review"]["difference"]["source_changed"]
+    assert not skill_http["skill_calls"]
