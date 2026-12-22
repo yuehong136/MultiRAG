@@ -14,7 +14,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 Json = dict[str, Any]
 LIMIT = 8 * 1024 * 1024
@@ -94,23 +94,32 @@ def extract(sheet: Json, clip: int) -> Json:
     return pack
 
 
-def frame_offsets(times: list[int], span: int, edge: str | None = None, frames: int = 0) -> list[int]:
-    """Reserve the stationary frames, then scale the moving portion exactly once.
+class FrameRule(NamedTuple):
+    """A zero-based frame is start + round_half_up((N - omit) * part / whole)."""
 
-    span is the last frame index. With 96 frames, a 12-frame end hold begins at 84.
-    This function is also used by the API compiler.
-    """
+    start: int
+    omit: int
+    part: int
+    whole: int
+
+    def frame_index(self, count: int) -> int:
+        return self.start + ((count - self.omit) * self.part + self.whole // 2) // self.whole
+
+
+def frame_rules(times: list[int], edge: str | None = None, frames: int = 0) -> list[FrameRule]:
+    """One ordered rule for every key, shared by the compiler and exported documentation."""
     if not edge:
-        return [(t * span + 5000) // 10000 for t in times]
-    check(frames <= span, "The hold leaves no room for motion")
-    reserved = frames - 1
-    motion = span - reserved
+        return [FrameRule(0, 1, t, 10000) for t in times]
     if edge == "start":
         anchor = times[1]
-        width = 10000 - anchor
-        return [0] + [reserved + ((t - anchor) * motion + width // 2) // width for t in times[1:]]
-    width = times[-2]
-    return [(t * motion + width // 2) // width for t in times[:-1]] + [span]
+        return [FrameRule(0, 1, 0, 1)] + [FrameRule(frames - 1, frames, t - anchor, 10000 - anchor) for t in times[1:]]
+    return [FrameRule(0, frames, t, times[-2]) for t in times[:-1]] + [FrameRule(0, 1, 1, 1)]
+
+
+def frame_offsets(times: list[int], span: int, edge: str | None = None, frames: int = 0) -> list[int]:
+    """Span is the last frame index. At 96 frames a 12-frame end hold begins at 84."""
+    check(not edge or frames <= span, "The hold leaves no room for motion")
+    return [rule.frame_index(span + 1) for rule in frame_rules(times, edge, frames)]
 
 
 def project(pack: Json, span: int, start: int, strength: int, mirror: bool, reverse: bool) -> list[Json]:

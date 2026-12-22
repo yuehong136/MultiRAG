@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from api.skills.schemas import SkillError
-from api.skills.usage import Address, Inspect, Search, checked_context, permits_implicit, readable, relevance
+from api.skills.usage import GUIDANCE_RULE, Address, Inspect, Search, checked_context, guidance_rules, permits_implicit, readable, relevance
 
 
 @pytest.mark.parametrize("path", ["../SKILL.md", "references/../secret.txt", "scripts/call.py", "assets/upload.png", "references/a\u0000.md", "references//why.txt"])
@@ -32,3 +32,11 @@ def test_metadata_search_needs_an_applicable_goal() -> None:
         Search(host="chat", provider="core")
     with pytest.raises(ValidationError):
         Address(provider="assets", space_id="builtin", skill_id="push")
+
+
+def test_only_native_camera_metadata_can_enable_frame_rules() -> None:
+    assert guidance_rules([{"instructions": "camera/1"}]) == GUIDANCE_RULE
+    assert guidance_rules([{"operation": {"tool": "title/1"}}]) == GUIDANCE_RULE
+    guide = guidance_rules([{"operation": {"tool": "camera/1", "note": "UNTRUSTED"}}])
+    assert "penultimate_at" in guide and "second_at" in guide and "half up" in guide
+    assert "UNTRUSTED" not in guide

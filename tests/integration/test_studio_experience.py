@@ -147,6 +147,8 @@ def test_export_is_only_for_the_current_owner_and_the_exact_inspected_bytes(imag
     assert sha256(raw.content).hexdigest() == meta["sha256"] and len(raw.content) == meta["bytes"]
     with ZipFile(BytesIO(raw.content)) as archive:
         assert archive.read(meta["name"] + "/SKILL.md").decode() == meta["instructions"]
+        assert archive.read(meta["name"] + "/references/frame-map.json").decode() == meta["frame_map"]
+        assert len(json.loads(meta["frame_map"])) == 287
         assert archive.read(meta["name"] + "/agents/openai.yaml").decode() == meta["host_policy"] == "policy:\n  allow_implicit_invocation: false\n"
         assert archive.read(meta["name"] + "/references/cairvo-skill.json").decode() == meta["reference"]
     for token in (first["series_id"], b.clip, b.rev["id"], b.image, b.env["ids"]["owner"]):
@@ -191,6 +193,7 @@ def test_title_control_group_does_not_count_matching_text_as_adoption(image_http
     assert b.wait(b.approve(run["offer"], run["direction"]))["state"] == "complete"
     assert _compare(b, sample)["outcomes"] == {item["id"]: {"approved": 1, "completed": 1, "adjusted": 0, "on_cut": None}}
     meta = b.data("GET", _kit(item) + "?language=zh")
+    assert meta["frame_map"] is None
     assert "LAN" not in str(meta) and "title/1" in meta["reference"] and "[{text}]" in meta["reference"]
     b.request("POST", b.path + "/skills/compare", 409, headers=b.match, json={**sample, "model_id": key()})
     b.request("POST", b.path + "/skills/compare", 409, headers=b.match, json={**sample, "skill": {"source": prior["id"], "value": "LAN"}})

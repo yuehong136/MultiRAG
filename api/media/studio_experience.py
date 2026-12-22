@@ -4,17 +4,20 @@ import hashlib
 import json
 from dataclasses import dataclass
 from io import BytesIO
+from math import gcd
 from typing import Any, Literal
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
-from api.media.studio_direction import Direction
-from api.media.studio_protocol import Id, Strict, StudioError
+from api.media.studio_direction import MAX_SECONDS, Direction
+from api.media.studio_protocol import FPS, Id, Strict, StudioError
 from api.media.studio_recipe import Camera, Controls, Hold, Package, Point, Titles
+from api.media.studio_skill_cli import FrameRule, frame_rules
 from api.media.studio_skill_compile import project
 
 Language = Literal["zh", "en", "ko"]
 Json = dict[str, Any]
 REFERENCE = "references/cairvo-skill.json"
+FRAME_MAP = "references/frame-map.json"
 # Codex reads the host policy separately and defaults to implicit selection when it is absent.
 HOST_POLICY = "policy:\n  allow_implicit_invocation: false\n"
 
@@ -96,17 +99,70 @@ _TEMPLATES: dict[Language, tuple[str, str, str, str, str, str, str, str]] = {
 }
 
 
+# Export the actual time mapping. The anchor at the edge of a hold has a fixed
+# frame index relative to that edge, not a second proportional time constraint.
+_RETIME: dict[Language, str] = {
+    "zh": "对 N 帧，严格按下面的数组逐项代入 N，得到从 0 起算的全部 {count} 个帧号。如有停稳，已包含两端。不增删或移动关键帧。round 表示四舍五入，正好一半向上。N < {minimum} 或结果不严格递增时，此镜头不适用。不要再按 at 缩放。",
+    "en": "For N frames, substitute N into this ordered array to get exactly {count} zero-based indices. Any hold endpoints are already included. Never add, remove or shift keys. Round to nearest, ties up. Reject N < {minimum} or any non-increasing result. Do not scale again by at.",
+    "ko": "N프레임인 경우 다음 배열에 N을 대입해 0부터 시작하는 프레임 번호 {count}개를 구합니다. 고정 구간이 있다면 양 끝을 이미 포함하므로 키를 추가, 삭제, 이동하지 마세요. 절반은 올림으로 반올림합니다. N < {minimum}이거나 엄격히 증가하지 않으면 적용할 수 없습니다. at 값으로 다시 조정하지 마세요.",
+}
+
+
+def _formula(rule: FrameRule) -> str:
+    if not rule.part:
+        return str(rule.start)
+    if rule.part == rule.whole:
+        return f"N-{rule.omit - rule.start}"
+    factor = gcd(rule.part, rule.whole)
+    base = f"{rule.start}+" if rule.start else ""
+    return f"{base}round((N-{rule.omit})*{rule.part // factor}/{rule.whole // factor})"
+
+
+_LOOKUP: dict[Language, str] = {
+    "zh": "先按镜头总帧数 N 直接查表，逐项照录，不要重算。下方给出整秒镜长。完整表覆盖 2–288 帧，null 表示不适用。缺少对应行时请先取完整表。公式用于复核。",
+    "en": "Look up the total frame count N first and copy its array exactly. Whole seconds are listed below. The full map covers 2–288 frames. A null value rejects that duration. Request the map for missing rows. Formulas are for verification.",
+    "ko": "전체 프레임 수 N을 먼저 찾아 해당 배열을 그대로 사용하세요. 아래는 초 단위 표입니다. 전체 표는 2–288프레임을 포함하며 null이면 적용할 수 없습니다. 필요한 행이 없으면 전체 표를 요청하세요. 공식은 검산용입니다.",
+}
+
+
+def _indices(rules: list[FrameRule], count: int, minimum: int) -> list[int] | None:
+    if count < minimum:
+        return None
+    values = [rule.frame_index(count) for rule in rules]
+    return values if values == sorted(set(values)) else None
+
+
+def timing_guide(recipe: Camera, language: Language) -> tuple[str, str]:
+    hold = recipe.hold
+    points = [p.at for p in recipe.points]
+    rules = frame_rules(points, hold.edge if hold else None, hold.frames if hold else 0)
+    minimum = len(points) + (hold.frames - 2 if hold else 0)
+    text = _RETIME[language].format(count=len(points), minimum=minimum)
+    rows = {n: _indices(rules, n, minimum) for n in range(2, MAX_SECONDS * FPS + 1)}
+    samples = {k: v for k, v in rows.items() if k % FPS == 0}
+
+    # Keep each row intact, including explicit rejections. Never require an executable to use the kit.
+    def table(source: dict[int, list[int] | None]) -> str:
+        return "{\n" + ",\n".join(f'"{n}":' + json.dumps(v, separators=(",", ":")) for n, v in source.items()) + "\n}\n"
+
+    formulas = "`[" + ", ".join(map(_formula, rules)) + "]`"
+    return "\n\n".join([_LOOKUP[language], f"[N → frames]({FRAME_MAP})", "```json\n" + table(samples) + "```", text, formulas]), table(rows)
+
+
 @dataclass(frozen=True, slots=True)
 class Portable:
     name: str
     entry: str
     reference: str
+    frame_map: str | None
 
     def bundle(self) -> bytes:
         # Fixed order, permissions, time and encoding make preview bytes reproducible across hosts.
         with BytesIO() as body:
             with ZipFile(body, "w", compression=ZIP_STORED) as archive:
-                for path, content in (("SKILL.md", self.entry), (REFERENCE, self.reference), ("agents/openai.yaml", HOST_POLICY)):
+                for path, content in (("SKILL.md", self.entry), (REFERENCE, self.reference), (FRAME_MAP, self.frame_map), ("agents/openai.yaml", HOST_POLICY)):
+                    if content is None:
+                        continue
                     info = ZipInfo(f"{self.name}/{path}")
                     info.create_system = 3
                     info.external_attr = 0o100644 << 16
@@ -115,7 +171,15 @@ class Portable:
 
     def describe(self) -> Json:
         raw = self.bundle()
-        return {"name": self.name, "instructions": self.entry, "reference": self.reference, "host_policy": HOST_POLICY, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        return {
+            "name": self.name,
+            "instructions": self.entry,
+            "reference": self.reference,
+            "frame_map": self.frame_map,
+            "host_policy": HOST_POLICY,
+            "bytes": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
 
 
 def portable(package: Package, number: int, series: str, language: Language) -> Portable:
@@ -143,12 +207,14 @@ def portable(package: Package, number: int, series: str, language: Language) -> 
         method,
         "",
     ]
+    frame_map = None
     if isinstance(recipe, Camera):
         lines.extend([timing, "", "| at | x | y | zoom (%) |", "| ---: | ---: | ---: | ---: |"])
         lines.extend(f"| {p.at} | {p.x} | {p.y} | {p.zoom} |" for p in recipe.points)
         if recipe.hold:
             lines.extend(["", f"{still} · {recipe.hold.edge} · {recipe.hold.frames} @ 24 fps"])
-        lines.append("")
+        guide, frame_map = timing_guide(recipe, language)
+        lines.extend(["", guide, ""])
     lines.extend([check, "", guard, "", f"[cairvo-skill/1]({REFERENCE})", ""])
     reference = json.dumps(package.model_dump(), ensure_ascii=False, sort_keys=True, indent=2) + "\n"
-    return Portable(name, "\n".join(lines), reference)
+    return Portable(name, "\n".join(lines), reference, frame_map)

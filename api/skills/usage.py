@@ -200,6 +200,9 @@ def guidance_rules(methods: list[Json]) -> str:
     return GUIDANCE_RULE + (
         "\nFor camera/1, 'at' means progress from 0 to 10000 within each placement. Report it as at/100 percent, never milliseconds. "
         "No duration is implied. With N frames and no hold, frame index = round(at * (N-1) / 10000). "
-        "An explicit hold reserves fixed edge frames. 'zoom' is already percent. x and y specify framing from 0 to 1000, center 500. "
-        "Keep skill parameters exact unless the user asks to change them."
+        "'zoom' is already percent. x and y specify framing from 0 to 1000, center 500. "
+        "Keep skill parameters exact unless the user asks to change them. For an H-frame hold, both endpoints already exist. "
+        "End hold: map all but the last to round((N-H)*at/penultimate_at), then append N-1. "
+        "Start hold: keep 0 and map all remaining keys to H-1+round((N-H)*(at-second_at)/(10000-second_at)). "
+        "Round half up. Reject N<H+key_count-2 for a hold, and always reject collisions. Never insert extra keys."
     )

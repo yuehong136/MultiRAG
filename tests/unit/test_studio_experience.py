@@ -5,13 +5,13 @@ from zipfile import ZipFile
 
 import pytest
 
-from api.media.studio_experience import REFERENCE, Language, portable, recorded
+from api.media.studio_experience import FRAME_MAP, REFERENCE, Language, portable, recorded
 from api.media.studio_protocol import StudioError
 from api.media.studio_recipe import BUILTINS, Camera, Controls, Invocation, Package, Rehearse, Titles
 from api.media.studio_skill_compile import compile_trial, project
 from api.skills.import_review import inspect
 from api.skills.import_sources import ImportSpec, snapshot
-from api.skills.usage import permits_implicit
+from api.skills.usage import checked_context, permits_implicit
 
 
 def move(edge: str, frames: int = 6) -> Camera:
@@ -75,7 +75,13 @@ def test_export_is_reproducible_manual_guidance_and_typed_data(language: Languag
     assert meta["sha256"] == sha256(raw).hexdigest() and meta["bytes"] == len(raw)
     assert private not in str(meta) and package.title not in kit.entry
     with ZipFile(BytesIO(raw)) as z:
-        assert set(z.namelist()) == {kit.name + "/SKILL.md", kit.name + "/" + REFERENCE, kit.name + "/agents/openai.yaml"}
+        paths = {"SKILL.md", REFERENCE, "agents/openai.yaml"}
+        if isinstance(recipe, Camera):
+            paths.add(FRAME_MAP)
+            assert z.read(kit.name + "/" + FRAME_MAP).decode() == meta["frame_map"]
+        else:
+            assert meta["frame_map"] is None and FRAME_MAP not in kit.entry
+        assert set(z.namelist()) == {kit.name + "/" + name for name in paths}
         policy = z.read(kit.name + "/agents/openai.yaml")
         assert policy.decode() == meta["host_policy"] == "policy:\n  allow_implicit_invocation: false\n"
         assert not permits_implicit(kit.entry, None)
@@ -94,3 +100,44 @@ def test_personal_model_workflows_do_not_export() -> None:
     package = Package(schema_version="cairvo-skill/1", title="Never publish the model", recipe=BUILTINS["animate"])
     with pytest.raises(StudioError, match="skill_export_unsupported"):
         portable(package, 1, "a" * 32, "en")
+
+
+@pytest.mark.parametrize("edge", ["start", "end", "free"])
+def test_transfer_map_matches_both_integer_rule_and_independent_rounding(edge: str) -> None:
+    # Deliberately uneven intervals, endpoint holds, collisions and half frames.
+    stamps = [0, 1700, 3575, 5000, 6583, 8280, 8300, 10000]
+    body: dict[str, object] = {"tool": "camera/1", "points": [{"at": n, "zoom": 112, "x": 250, "y": 770} for n in stamps]}
+    if edge != "free":
+        body["hold"] = {"edge": edge, "frames": 8}
+    camera = Camera.model_validate(body)
+    kit = portable(Package(title="岚" * 80, schema_version="cairvo-skill/1", recipe=camera), 4, "b" * 32, "ko")
+    assert kit.frame_map
+    lookup = json.loads(kit.frame_map)
+    assert set(lookup) == {str(n) for n in range(2, 289)}
+    examples = json.loads(kit.entry.split("```json\n")[1].split("```")[0])
+    assert examples == {str(n): lookup[str(n)] for n in range(24, 289, 24)}
+    assert len(examples) == 12
+    checked_context([{"name": kit.name, "version": "4.0.0", "instructions": kit.entry, "references": [{"path": FRAME_MAP, "text": kit.frame_map}, {"path": REFERENCE, "text": kit.reference}]}])
+    for n in range(2, 289):
+        if edge == "end":
+            row = [int(t * (n - 8) / 8300 + 0.5) for t in stamps[:-1]] + [n - 1]
+        elif edge == "start":
+            row = [0] + [7 + int((t - 1700) * (n - 8) / 8300 + 0.5) for t in stamps[1:]]
+        else:
+            row = [int(t * (n - 1) / 10000 + 0.5) for t in stamps]
+        if row == sorted(set(row)):
+            assert lookup[str(n)] == row == [k.at for k in project(camera, Controls(), 0, n)]
+        else:
+            assert lookup[str(n)] is None
+            with pytest.raises(StudioError):
+                project(camera, Controls(), 0, n)
+
+
+def test_real_orrery_motion_exports_the_rule_for_the_exact_edge_and_rejects_short_cuts() -> None:
+    body = {"tool": "camera/1", "points": [{"at": n, "zoom": z, "x": 550, "y": 400} for n, z in [(0, 103), (5700, 132), (8300, 155), (10000, 155)]], "hold": {"edge": "end", "frames": 8}}
+    camera = Camera.model_validate(body)
+    kit = portable(Package(title="Motion", schema_version="cairvo-skill/1", recipe=camera), 2, "b" * 32, "zh")
+    assert "[0, round((N-8)*57/83), N-8, N-1]" in kit.entry
+    assert kit.frame_map
+    rows = json.loads(kit.frame_map)
+    assert [rows[str(n)] for n in [48, 72, 96, 8, 9]] == [[0, 27, 40, 47], [0, 44, 64, 71], [0, 60, 88, 95], None, None]
