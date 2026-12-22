@@ -335,7 +335,7 @@ async def full_question(tenant_id: Any = None, llm_id: Any = None, messages: lis
         language=language,
     )
 
-    ans = await chat_mdl.async_chat(rendered_prompt, [{"role": "user", "content": "Output: "}])
+    ans = await chat_mdl.async_chat(rendered_prompt, [{"role": "user", "content": "Output: "}], allow_tools=False)
     ans = re.sub(r"^.*</think>", "", ans, flags=re.DOTALL)
     return ans if ans.find("**ERROR**") < 0 else messages[-1]["content"]
 
@@ -561,12 +561,12 @@ def structured_output_prompt(schema=None) -> str:
     return template.render(schema=schema)
 
 
-async def tool_call_summary(chat_mdl, name: str, params: dict, result: str, user_defined_prompts: dict = {}) -> str:
+async def tool_call_summary(chat_mdl: Any, name: str, params: dict[str, Any], result: str, user_defined_prompts: dict[str, Any] | None = None) -> str:
     template = PROMPT_JINJA_ENV.from_string(SUMMARY4MEMORY)
     system_prompt = template.render(name=name, params=json.dumps(params, ensure_ascii=False, indent=2), result=result)
     user_prompt = "→ Summary: "
     _, msg = message_fit_in(form_message(system_prompt, user_prompt), chat_mdl.max_length)
-    ans = await chat_mdl.async_chat(msg[0]["content"], msg[1:])
+    ans = await chat_mdl.async_chat(msg[0]["content"], msg[1:], allow_tools=False)
     # 处理可能的元组返回值
     if isinstance(ans, tuple):
         ans = ans[0]

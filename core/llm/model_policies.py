@@ -28,3 +28,15 @@ def apply_claude_sampling_policy(model_name: str, *targets: dict[str, Any]) -> N
     if any("temperature" in target for target in targets) and any("top_p" in target for target in targets):
         for target in targets:
             target.pop("top_p", None)
+
+
+_TOOL_OPTIONS = frozenset({"tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"})
+
+
+def without_tool_options(options: dict[str, Any]) -> dict[str, Any]:
+    """Copy only request options. Keep tool history and unrelated generation settings intact."""
+    filtered = {key: value for key, value in options.items() if key not in _TOOL_OPTIONS}
+    for key in ("extra_body", "chat_template_kwargs"):
+        if isinstance(filtered.get(key), dict):
+            filtered[key] = without_tool_options(filtered[key])
+    return filtered

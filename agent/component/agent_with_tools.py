@@ -25,8 +25,6 @@ from functools import partial
 from timeit import default_timer as timer
 from typing import Any
 
-import json_repair
-
 from agent.component.llm import LLM, LLMParam
 from agent.tools.base import LLMToolPluginCallSession, ToolBase, ToolMeta, ToolParamBase
 from agent.tools.image_generation import store_runtime_image
@@ -39,7 +37,7 @@ from api.identity.mcp_interactions.tool_gate import maybe_serialize_interaction_
 from common.connection_utils import timeout
 from common.mcp_tool_call_conn import MCPToolBinding, MCPToolCallSession, mcp_tool_metadata_to_openai_tool
 from core.llm.image_generation import image_mime_type
-from core.prompts.generator import citation_plus, citation_prompt, full_question, kb_prompt, message_fit_in, structured_output_prompt
+from core.prompts.generator import citation_plus, citation_prompt, full_question, kb_prompt, structured_output_prompt
 
 _logger = logging.getLogger(__name__)
 
@@ -234,12 +232,6 @@ class Agent(LLM, ToolBase):
         if extra_prompt and msg and msg[0]["role"] == "system":
             msg[0]["content"] += "\n" + extra_prompt
 
-    @staticmethod
-    def _clean_formatted_answer(ans: str) -> str:
-        ans = re.sub(r"^.*</think>", "", ans, flags=re.DOTALL)
-        ans = re.sub(r"^.*```json", "", ans, flags=re.DOTALL)
-        return re.sub(r"```\n*$", "", ans, flags=re.DOTALL)
-
     def _load_tool_obj(self, cpn: dict) -> object:
         from agent.component import component_class
 
@@ -270,31 +262,6 @@ class Agent(LLM, ToolBase):
                 continue
             res.update(cpn.get_input_form())
         return res
-
-    def _get_output_schema(self):
-        try:
-            cand = self._param.outputs.get("structured")
-        except Exception:
-            return None
-
-        if isinstance(cand, dict):
-            if isinstance(cand.get("properties"), dict) and len(cand["properties"]) > 0:
-                return cand
-            for k in ("schema", "structured"):
-                if isinstance(cand.get(k), dict) and isinstance(cand[k].get("properties"), dict) and len(cand[k]["properties"]) > 0:
-                    return cand[k]
-
-        return None
-
-    async def _force_format_to_schema_async(self, text: str, schema_prompt: str) -> str:
-        fmt_msgs = [
-            {"role": "system", "content": schema_prompt + "\nIMPORTANT: Output ONLY valid JSON. No markdown, no extra text."},
-            {"role": "user", "content": text},
-        ]
-        _, fmt_msgs = message_fit_in(fmt_msgs, self.context_fit_budget(self.chat_mdl.max_length))
-        if fit_error := self.validate_fitted_messages(fmt_msgs):
-            return fit_error
-        return await self._generate_async(fmt_msgs)
 
     def _invoke(self, **kwargs):
         """同步版本 - 内部调用异步版本"""
@@ -373,20 +340,7 @@ class Agent(LLM, ToolBase):
             return
 
         if output_schema:
-            error = ""
-            for _ in range(self._param.max_retries + 1):
-                try:
-                    obj = json_repair.loads(self._clean_formatted_answer(ans))
-                    self.set_output("structured", obj)
-                    return obj
-                except Exception:
-                    error = "The answer cannot be parsed as JSON"
-                    ans = await self._force_format_to_schema_async(ans, schema_prompt)
-                    if ans.find("**ERROR**") >= 0:
-                        continue
-
-            self.set_output("_ERROR", error)
-            return
+            return await self._finish_structured(ans, output_schema, schema_prompt, repairs=self._param.max_retries + 1)
 
         artifact_md = self._collect_tool_artifact_markdown(existing_text=ans)
         if artifact_md:
@@ -466,7 +420,7 @@ class Agent(LLM, ToolBase):
         retrievals = {"chunks": list(retrievals["chunks"].values()), "doc_aggs": list(retrievals["doc_aggs"].values())}
         formated_refer = kb_prompt(retrievals, self.effective_context_length(self.chat_mdl.max_length), True)
         messages = [{"role": "system", "content": citation_plus("\n\n".join(formated_refer))}, {"role": "user", "content": text}]
-        async with aclosing(self._generate_streamly(messages)) as pieces:
+        async with aclosing(self._generate_streamly(messages, allow_tools=False)) as pieces:
             async for delta_ans in pieces:
                 yield delta_ans
 

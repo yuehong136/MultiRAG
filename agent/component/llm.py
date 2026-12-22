@@ -25,6 +25,9 @@ from functools import partial
 from typing import Any
 
 import json_repair
+from jsonschema import Draft202012Validator, SchemaError
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from agent.component.base import ComponentBase, ComponentParamBase
 from api.db.db_models import db_connection
@@ -440,6 +443,72 @@ class LLM(ComponentBase):
             self.set_output("_ERROR", "Model stream failed.")
             raise RuntimeError("Model stream failed.") from error
 
+    def _get_output_schema(self) -> dict[str, Any] | None:
+        structured = (self._param.outputs or {}).get("structured")
+        if isinstance(structured, dict):
+            for schema in (structured, structured.get("schema"), structured.get("structured")):
+                if isinstance(schema, dict) and isinstance(schema.get("properties"), dict) and schema["properties"]:
+                    # Legacy structures enumerate requested keys. An explicit
+                    # required list (including []) preserves optional fields.
+                    expected = {"required": list(schema["properties"]), **schema}
+                    expected.pop("value", None)  # persisted output of a previous invocation
+                    try:
+                        Draft202012Validator.check_schema(expected)
+                    except SchemaError:
+                        raise ValueError("Invalid structured output schema") from None
+                    return expected
+        return None
+
+    @staticmethod
+    def _match_output_structure(text: str, validator: Draft202012Validator) -> dict[str, Any] | None:
+        # A valid JSON string can itself contain a fence or a closing think tag.
+        try:
+            value = json.loads(text)
+        except ValueError:
+            text = re.sub(r"^.*</think>", "", text, flags=re.DOTALL)
+            text = re.sub(r"^.*```json", "", text, flags=re.DOTALL)
+            try:
+                value = json_repair.loads(re.sub(r"```\n*$", "", text, flags=re.DOTALL))
+            except (ValueError, TypeError, IndexError):
+                return None
+        if not isinstance(value, dict) or not validator.is_valid(value):
+            return None
+        # Python accepts NaN and infinity, which cannot be sent as JSON.
+        try:
+            json.dumps(value, allow_nan=False)
+        except ValueError:
+            return None
+        return value
+
+    async def _force_format_to_schema_async(self, text: str, schema_prompt: str) -> str:
+        messages, error = self.fit_messages(schema_prompt + "\nIMPORTANT: Output ONLY valid JSON. No markdown, no extra text.", [{"role": "user", "content": text}], self.chat_mdl.max_length)
+        if error:
+            return error
+        return await self._generate_async(messages, allow_tools=False)
+
+    async def _finish_structured(self, answer: str, schema: dict[str, Any], schema_prompt: str, *, repairs: int) -> dict[str, Any] | None:
+        # Use only the schema bundled in the DSL, never remote references.
+        validator = Draft202012Validator(schema, registry=Registry())
+        for attempt in range(repairs + 1):
+            if "**ERROR**" in answer:
+                logging.error("LLM response failed component_id=%s", self._id)
+                self.set_output("_ERROR", answer)
+                return None
+            try:
+                obj = self._match_output_structure(answer, validator)
+            except (Unresolvable, RecursionError):
+                self.set_output("_ERROR", "Invalid structured output schema")
+                return None
+            if obj is not None:
+                self.set_output("structured", obj)
+                return obj
+            if attempt < repairs:
+                if self.check_if_canceled("LLM format correction"):
+                    return None
+                answer = await self._force_format_to_schema_async(answer, schema_prompt)
+        self.set_output("_ERROR", "The answer does not match the requested JSON object")
+        return None
+
     async def _generate_async(self, msg: list[dict[str, Any]], **kwargs: Any) -> str:
         kwargs = {**self._get_chat_template_kwargs(), **kwargs}
         if not self.imgs:
@@ -479,6 +548,7 @@ class LLM(ComponentBase):
             request_kwargs = dict(stream_kwargs)
             if attempt:
                 request_kwargs["with_reasoning"] = False
+                request_kwargs["allow_tools"] = False
 
             stream = self.chat_mdl.async_chat_streamly_delta(
                 msg[0]["content"],
@@ -563,49 +633,23 @@ class LLM(ComponentBase):
         if self.check_if_canceled("LLM processing"):
             return
 
-        def clean_formated_answer(ans: str) -> str:
-            ans = re.sub(r"^.*</think>", "", ans, flags=re.DOTALL)
-            ans = re.sub(r"^.*```json", "", ans, flags=re.DOTALL)
-            return re.sub(r"```\n*$", "", ans, flags=re.DOTALL)
-
         # Prompt inspection (including thoughts()) never constructs a provider.
         prompt, msg, _ = await asyncio.to_thread(self._prepare_prompt_variables)
         # A previous close failure can clear the bundle. Resolve this turn's
         # registration before deciding whether a model is available.
         await self._prepare_chat_model()
         extra_chat_kwargs = self._get_chat_template_kwargs()
-        error: str = ""
-        output_structure = None
-        try:
-            output_structure = self._param.outputs["structured"]
-        except Exception:
-            pass
-        if output_structure and isinstance(output_structure, dict) and output_structure.get("properties") and len(output_structure["properties"]) > 0:
-            schema = json.dumps(output_structure, ensure_ascii=False, indent=2)
-            prompt_with_schema = prompt + structured_output_prompt(schema)
-            for _ in range(self._param.max_retries + 1):
-                if self.check_if_canceled("LLM processing"):
-                    return
-
-                msg_fit, fit_error = self.fit_messages(prompt_with_schema, msg, self.chat_mdl.max_length)
-                if fit_error:
-                    self.set_output("_ERROR", fit_error)
-                    return
-                error = ""
-                ans = await self._generate_async(msg_fit, **extra_chat_kwargs)
-                msg_fit.pop(0)
-                if ans.find("**ERROR**") >= 0:
-                    logging.error("LLM response failed component_id=%s", self._id)
-                    error = ans
-                    break
-                try:
-                    self.set_output("structured", json_repair.loads(clean_formated_answer(ans)))
-                    return
-                except Exception:
-                    msg_fit.append({"role": "user", "content": "The answer can't not be parsed as JSON"})
-                    error = "The answer can't not be parsed as JSON"
-            if error:
-                self.set_output("_ERROR", error)
+        output_structure = self._get_output_schema()
+        if output_structure:
+            if self.check_if_canceled("LLM processing"):
+                return
+            schema_prompt = structured_output_prompt(json.dumps(output_structure, ensure_ascii=False, indent=2))
+            msg_fit, fit_error = self.fit_messages(prompt + schema_prompt, msg, self.chat_mdl.max_length)
+            if fit_error:
+                self.set_output("_ERROR", fit_error)
+                return
+            ans = await self._generate_async(msg_fit, **extra_chat_kwargs)
+            await self._finish_structured(ans, output_structure, schema_prompt, repairs=1)
             return
 
         if self._defer_to_message():
