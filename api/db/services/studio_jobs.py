@@ -19,6 +19,7 @@ from api.db.services import studio_planner as planner
 from api.db.services import studio_team as team
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view, replay, required
+from api.media import studio_blocking as blocking
 from api.media import studio_storage as storage
 from api.media.model_use import hold_registration
 from api.media.studio_brief import Dispatch
@@ -52,6 +53,7 @@ def view(job: StudioJob) -> Json:
         "model": job.payload.get("model"),
         "clip_id": job.payload.get("clip_id"),
         "items": job.result.get("items", []),
+        **({"motion": {**job.payload["motion"], "patch": job.result.get("patch")}} if "motion" in job.payload else {}),
         "error": job.result.get("error"),
         "bytes": meta.get("bytes"),
         "sha256": meta.get("sha256"),
@@ -117,6 +119,8 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
         config, _ = await planner.configure(db, owner.tenant_id, body.model_id)
         # The brief stays in memory only, including while waiting for a slot.
         payload = {"model": config["llm_name"], "registration": planner.registration(config), "clip_id": body.clip_id}
+        if body.motion:
+            payload["motion"] = {"scope": body.motion.scope, "base": digest(body.motion.source.model_dump())}
     else:
         if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
             raise StudioError("media_unavailable", 503)
@@ -215,10 +219,16 @@ async def _plan(owner: Actor, job: StudioJob, body: Plan) -> Json:
             raise StudioError("model_unavailable", 409)
         await db.commit()
     owner.require(True)
-    raw, meter = await planner.invoke(config, content)
+    if body.motion:
+        raw, meter = await planner.structured(config, content, blocking.INSTRUCTIONS, blocking.Direction, "studio_motion", planner.MAX_OUTPUT)
+    else:
+        raw, meter = await planner.invoke(config, content)
     result = await planner.bill(body.model_id, meter, price)
     try:
-        result["items"] = planner.proposal(raw, body, doc, assets)
+        if body.motion:
+            result["patch"] = blocking.candidate(raw, body.motion)
+        else:
+            result["items"] = planner.proposal(raw, body, doc, assets)
     except StudioError as exc:
         result["error"] = exc.code
     return result

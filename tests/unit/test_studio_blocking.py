@@ -1,0 +1,114 @@
+"""P9. Only explicitly scoped numerical curves may cross into a draft."""
+
+import json
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from api.db.services.studio_planner import context
+from api.media.studio_blocking import Performance, Rehearsal, candidate
+from api.media.studio_protocol import Clip, Cut, Plan, Shot, StudioError, impact
+
+Json = dict[str, Any]
+SHOT, CLIP, COPY = ("a" * 32, "b" * 32, "c" * 32)
+
+
+def performance() -> Json:
+    return {
+        "version": "performance/1",
+        "rig": "lan/1",
+        "frames": 72,
+        "look": {"palette": "jade", "scarf": True, "armor": True, "height": 100, "shoulders": 100, "face": 100, "hair": 100},
+        "set": "terrace",
+        "prop": "left",
+        "bind": {"LeftForeArm": {"x": 0, "y": 2, "z": 0, "influence": 18}},
+        "pins": ["wristL"],
+        "tracks": {"bendL": [{"frame": 0, "value": 16, "ease": "smooth"}, {"frame": 55, "value": 81, "ease": "hold"}], "wristL": [{"frame": 0, "value": -9, "ease": "linear"}]},
+    }
+
+
+def test_placement_owns_rig_and_lock() -> None:
+    base = Cut(shots=[Shot(id=SHOT, title="private scene")], clips=[Clip(id=k, shot_id=SHOT, frames=72) for k in [CLIP, COPY]])
+    assert "performance" not in base.model_dump_json()
+    draft = base.model_copy(deep=True)
+    draft.clips[0].performance = Performance.model_validate(performance())
+    assert Cut.model_validate_json(draft.model_dump_json()) == draft
+    assert [p["id"] for p in impact(base, draft)["placements"]] == [CLIP]
+    draft.clips[0].locked = True
+    with pytest.raises(StudioError, match="placement_locked"):
+        impact(draft, base)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"rig": "remote"},
+        {"bind": {"LeftForeArm": {"x": 31, "y": 1, "z": 1, "influence": 0}}},
+        {"pins": ["root", "root"]},
+        {"pins": ["camera.url"]},
+        {"tracks": {"data": []}},
+        {"frames": 55},
+        {"frames": False},
+        {"frames": 73.3},
+        {"tracks": {"turn": [{"frame": 1, "value": 0, "ease": "hold"}] * 2}},
+        {"external": "https://example.com"},
+    ],
+)
+def test_reject_invalid_stage(bad: Json) -> None:
+    with pytest.raises(ValidationError):
+        Performance.model_validate({**performance(), **bad})
+
+
+def request() -> Rehearsal:
+    return Rehearsal(scope="action", source=Performance.model_validate(performance()))
+
+
+def test_preview_contains_no_other_context() -> None:
+    use = Clip(id=CLIP, shot_id=SHOT, frames=72)
+    doc = Cut(shots=[Shot(id=SHOT, title="private shot")], clips=[use])
+    spec = Plan(revision_id=CLIP, clip_id=CLIP, model_id=SHOT, goal="Lift with a pause", motion=request(), language="en", confirm_one_call=True)
+    data = context(spec, doc, {})
+    assert data["last_frame"] == 71 and "bendL" in data["controls_min_max_rest_meaning"]
+    for omitted in ["private", CLIP, SHOT, "bind", "wristL", "orbit", "look_id", "asset_id"]:
+        assert omitted not in str(data)
+    use.frames = 62
+    with pytest.raises(StudioError, match="invalid_plan"):
+        context(spec, doc, {})
+    use.locked = True
+    with pytest.raises(StudioError, match="placement_locked"):
+        context(spec, doc, {})
+
+
+def cue(channel: str = "liftL", frame: int = 10, value: int = 48) -> Json:
+    return {"control": channel, "frame": frame, "value": value, "ease": "smooth"}
+
+
+def test_generated_points_become_a_patch_only() -> None:
+    plan = request()
+    current = plan.model_dump()
+    result = candidate(json.dumps({"note": "Raise", "cues": [cue(), cue("bendL"), cue(frame=62, value=70)]}), plan)
+    assert list(result["tracks"]) == ["liftL", "bendL"]
+    assert result["tracks"]["liftL"][-1] == {"frame": 62, "value": 70, "ease": "smooth"}
+    assert plan.model_dump() == current
+
+
+@pytest.mark.parametrize(
+    "cues",
+    [
+        [],
+        [cue("wristL")],
+        [cue("orbit")],
+        [cue("sun")],
+        [cue("unknown")],
+        [cue(value=164)],
+        [cue(frame=72)],
+        [cue(), cue()],
+        [cue(), cue(frame=3)],
+        [{**cue(), "src": "x"}],
+        [cue(frame=i) for i in range(33)],
+    ],
+)
+def test_reject_whole_reply_on_any_unauthorized_or_invalid_point(cues: list[Json]) -> None:
+    with pytest.raises(StudioError, match="invalid_proposal"):
+        candidate(json.dumps({"note": "a", "cues": cues}), request())

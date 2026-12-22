@@ -32,6 +32,7 @@ async def editor_options() -> dict[str, Any]:
         "fps": FPS,
         "formats": SIZES,
         "pivots": True,
+        "performance": "performance/1",
         "media": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
         "fonts": [{"key": k, "family": v.family} for k, v in choices.items()],
     }

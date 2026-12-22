@@ -71,6 +71,13 @@ def registration(config: Json) -> str:
 def context(plan: Plan, doc: Cut, assets: dict[str, StudioAsset]) -> Json:
     if not plan.goal.strip() or len(set(plan.assets)) != len(plan.assets) or any(assets[k].kind == "audio" for k in plan.assets):
         raise StudioError("invalid_plan")
+    if plan.motion:
+        target_clip = next((c for c in doc.clips if c.id == plan.clip_id), None)
+        if not target_clip or plan.assets or assets:
+            raise StudioError("invalid_plan")
+        if target_clip.locked:
+            raise StudioError("placement_locked", 409)
+        return plan.motion.context(plan.goal, plan.language, target_clip.frames)
     target = None
     if plan.clip_id:
         clip = next((c for c in doc.clips if c.id == plan.clip_id), None)

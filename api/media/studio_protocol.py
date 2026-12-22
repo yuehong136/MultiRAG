@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import Field, model_validator
 
+from api.media.studio_blocking import Performance, Rehearsal
 from api.media.studio_script import FPS as FPS
 from api.media.studio_script import MAX_FRAMES as MAX_FRAMES
 from api.media.studio_script import TICK, Book, Script
@@ -98,6 +99,7 @@ class Clip(Strict):
     fit: Fit = "contain"
     locked: bool = False
     script: Script | None = Field(default=None, exclude_if=lambda v: v is None)
+    performance: Performance | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Audio(Strict):
@@ -147,7 +149,12 @@ class Cut(Strict):
         validate_script(self, ids)
         if len(set(ids)) != len(ids) or len(ids) > 10000:
             raise ValueError("duplicate or excessive objects")
+        points = 0
         for c in self.clips:
+            if c.performance:
+                points += sum(len(track) for track in c.performance.tracks.values())
+                if points > 16000:
+                    raise ValueError("excessive motion data")
             if c.shot_id not in takes or (c.take_id and c.take_id not in takes[c.shot_id]) or (not c.take_id and c.in_frame):
                 raise ValueError("invalid clip source")
         for track in ("a1", "a2"):
@@ -221,6 +228,7 @@ class Plan(Strict):
     assets: list[Id] = Field(default_factory=list, max_length=24)
     language: Literal["zh", "en"]
     confirm_one_call: Literal[True]
+    motion: Rehearsal | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 @dataclass(frozen=True, slots=True)
