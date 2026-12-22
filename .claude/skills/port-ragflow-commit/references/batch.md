@@ -14,10 +14,11 @@ uv run --no-sync python -B -m scripts.ragflow_batch replay "$OLD_BATCH"
 - `parentReviewItems` 提醒检查修改、删除或改名的既有非 Markdown 路径。`--brief` 也保留第一父 `parent`。按[父提交核对步骤](../SKILL.md#核对父提交的原有能力)判断实际依赖，新增文件也可能调用已有能力。
 - `--brief` 只精简屏幕输出。去掉该参数可查完整路径和后修。`sharedCalls` 在变动行搜集形如 `s.docEngine.UpdateChunks(...)` 的共同调用，提示不同文件可能依赖同一服务。检查实际类型、调用方向与测试替身，不能仅按名称排序或串行。
 - `history` 动态索引移植账本和历史判例中 7 至 40 位 SHA 引用，返回行号及摘要。命中时查原文、实际代码与回归，尤其提前采用、延期、已知缺陷和兼容退出。未命中时继续按接口、PR 和符号搜索。
+- `mappingIndex` 给出[长期映射表](../../../../docs/enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)路径和按 SHA 命中的行号。按变更文件、改名前后名称和目录前缀查表内反引号路径，支持一组花括号缩写。行号只供定位，表中未登记的别名、跨目录消费者与语义变化还要按[持续同步规则](dual-stack.md#持续同步与映射)追查。
 - `later` 在冻结范围内保留显式 SHA 引用，同路径修复候选和其他变动分别按标题词和路径重叠列前三项。需要完整时间顺序时给 plan 加 `--all-later`。跟进撤销、重做及调用方后修时查实际 diff，结合 `git log -S` 和文件演进补查。标题、摘要和计数只供定位。
 - `versions` 展示本地后端和 Web 的 HEAD、脏状态与消费者 pin。Web 缺失单列。开发 HEAD 与受验版本分开记录。
-- `webReviewItems` 提醒复核包含 Go、Python 或 Web 文件的提交。按[用户任务](web.md)判断哪些需要改 Web。配置、协议或其他路径也可能改变用户行为，按实际影响补查。
-- `replay` 可接多个已有 `scope.json` 和 `delivery-complete.json` 的旧批目录，兼容历史字段变体。核对第一父顺序、逐路径状态和游标范围，不重判原业务验收。
+- `webReviewItems` 提醒复核包含 Go、Python、Web 或构建配置的提交。按[用户任务](web.md)判断哪些需要改 Web。协议或其他路径也可能改变用户行为，按实际影响补查。
+- `replay` 可接多个已有 `scope.json` 和 `delivery-complete.json` 的旧批目录，兼容部分历史字段变体。核对第一父顺序、逐路径状态和游标范围，不重判原业务验收。缺少必要字段时回查原始记录，不能从计划末项推断已派或已验范围。
 
 ## 磁盘和缓存
 
@@ -40,25 +41,29 @@ python3 -B -m scripts.ragflow_batch space "$BATCH" "$EVIDENCE" "$PWD" &&
 
 ## 执行与交接
 
-用户要求执行或保存时，给 plan 增加 `--init "$BATCH"`，只向新的项目外目录写入 schema 1 模板。多条执行线共用同一冻结结果，旧目录不覆盖。按需使用[事前登记验证命令](../../../../docs/development.md#事前登记验证命令)。
+用户要求执行或保存时，给 plan 增加 `--init "$BATCH"`，只向新的项目外目录写入 schema 2 模板。各执行线共用同一冻结结果。旧批次继续按原 schema 1 的整笔 `reviews` 读取和交接，保留原证据、批次及游标，不自动升级或追认新规则。各文件版本必须一致。按需使用[事前登记验证命令](../../../../docs/development.md#事前登记验证命令)。
 
 | 文件 | 维护者与填写方式 |
 |---|---|
 | `scope.json` | 规划生成后保留原始输入。所有文件按 `n` 和完整 `sha` 关联 |
-| `dispatch.json` | 协调者在各项 `work` 列子能力 `capability`、唯一负责人 `owner`、本地路径 `writes`（带仓库前缀）、接续条件 `requires`。同编号的能力名唯一，跨项同路径单写者。实际派发后才把 `dispatchedLast` 从起点更新到已派末项 |
+| `dispatch.json` | 协调者在各项 `work` 列子能力 `capability`、上游路径 `sourcePaths`、汇总负责人 `owner`、本地路径 `writes`（带仓库前缀）、接续条件 `requires`。同编号的能力名唯一，跨项同路径单写者。实际派发后才把 `dispatchedLast` 从起点更新到已派末项 |
 | `handoffs/<owner>.json` | 用下方 handoff 命令生成初始内容。每项填 `backend` 和 `web` 的完整候选提交数组、`evidence` 和 `state`。已验证且交付的子项写 `ready`，部分交付写 `partial`，缺口写明原因。已有覆盖可无新提交。补验保留原始记录 |
-| `acceptance.json` | 集成人逐项填写 `note`、`state`（pending、partial、blocked、accepted）、`testedBackend`、受影响的 `testedWeb`、`evidence` 和 `reviews`。复用较早组合时在 `reuse` 说明输入、差异和适用范围。`remoteCi` 单列，默认 unverified |
+| `acceptance.json` | 集成人逐项填写 `note`、`state`（pending、partial、blocked、accepted）、`testedBackend`、受影响的 `testedWeb`、`evidence` 和按子能力名索引的 `capabilities`。复用较早组合时在 `reuse` 说明输入、差异和适用范围。`remoteCi` 单列，默认 unverified |
 
 ```sh
 uv run --no-sync python -B -m scripts.ragflow_batch handoff "$BATCH" "$OWNER"
 uv run --no-sync python -B -m scripts.ragflow_batch check "$BATCH"
 ```
 
-- 每个 `reviews` 条目写 `state`、`reason` 和独立 `evidence`。实现验收用 implemented，已有覆盖用 verified-existing，无影响用 not-applicable，范围限定用 out-of-scope，上游确为占位用 upstream-placeholder。混合提交逐能力说明，适用部分全部通过才可 accepted。按实际消费者补充模板未识别的栈。
-- 补接前置时在 `work[].requires` 列引入 SHA 和所需行为，交接证据逐项对应本地入口、缺失依赖、修复和分环节验证。在对应栈的 `reviews.reason` 摘要说明并用 `evidence` 定位。旧批次可沿用现有字段，检查工具无法判定运行可达性。
+- 初始 `main` 包含全部路径。拆分时同步复制并改名 `work` 项和 `capabilities.main`，如拆成 `execute` 和 `redelivery`。每项分配相关 `sourcePaths`，可以共享，同笔并集必须覆盖第一父差异的全部路径（含改名前后），不得混入其他文件。没有路径差异时允许空数组。按最终派工生成交接。
+- 每个 `capabilities.<名称>` 填 `upstream`（来源符号和可验收行为）及 `reviews`。Go 或构建配置变更另填 `syncCost`，写明下次上游修改影响的落点、必要差异和验证范围。每个子能力独立保留模板提示的所有端，按实际消费者增补。单项也要完成对应记录。
+- 每个 `reviews.<端>` 填 `state`、`reason`（具体调用链、差异或排除依据）和 `evidence`。新增或修改用 implemented，已有覆盖用 verified-existing，无影响用 not-applicable，用户明确限定范围用 out-of-scope，上游确为占位用 upstream-placeholder。有效能力与占位分别记录。未核实、尚未接通或缺少适用验证时保留 pending、partial 或 blocked 的整笔状态，不能用排除项代替。
+- Go、Python、Web 的 implemented 与 verified-existing 另填 `targets`（对应仓库相对文件路径数组，不带仓库前缀）和 `regression`（入口、样例与预期结果）。前者要求同一子能力交接的候选提交至少改动一个对应落点，删除可列旧路径。后者在受验提交树核实列出的文件，不要求产生新提交。共享配置需证明两端实际生效。不得用另一种语言、其他子项或只有测试的提交代替实现。
+- 补接前置时在 `work[].requires` 列引入 SHA 和所需行为，交接证据逐项对应本地入口、缺失依赖、修复和分环节验证。在对应栈的 `reviews.<端>.reason` 摘要说明并用 `evidence` 定位。旧批次可沿用现有字段，检查工具无法判定运行可达性。
 - 后端提交即使未改上游 Web，也填写 `reviews.web`。本地有 Web 候选提交时用 implemented。改动或验证已有体验时，填 `testedWeb`，证据指向用户任务、适用的设计取舍、浏览器结果和联调读回。无用户影响时说明原因，可引用同一份源码核对记录，无需运行浏览器。
 - `evidence` 为批次目录内非空文件的相对路径数组。报告可索引外部 CI、确切运行输入、命令、退出码、原始失败、端点业务结果和读回。多项复用时标明对应段落。凭据不入报告。
-- `check` 对照 Git 重算来源，按当前 checkout 的 HEAD 核验受验提交和候选可达性、适用 Web pin、交接齐备性和证据文件存在性。输出连续游标、缺口、后续已验项和范围限制。退出 0 表示记录完整且该批授权范围内无缺口，1 表示有缺口，2 表示输入或证据链不一致。未派项保留 pending。人工仍需核查语义、测试真实性、授权范围和实际部署边界。
+- `check` 只读重算 Git 来源，按当前 checkout 的 HEAD 核验受验提交和候选可达性、适用 Web pin、交接和证据文件。新批次还核对已派路径及 accepted 项的子能力集合、分端评审和落点。输出连续游标、缺口、后续已验项和范围限制。新批次 `limits` 按能力列出范围限定、上游占位，以及 Go 或构建配置改动判定 Python 无影响的理由。
+- 退出 0 表示记录完整且该批授权范围内无缺口，1 表示有缺口，2 表示输入或证据链不一致（如缺少 Python 评审仍标 accepted）。未派项保留 pending。人工仍需对照完整 diff 确认能力拆分，复核实际接线、语义、测试、授权与部署边界。
 
 ## 回归评测
 

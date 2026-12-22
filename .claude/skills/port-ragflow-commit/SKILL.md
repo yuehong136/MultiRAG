@@ -1,6 +1,6 @@
 ---
 name: port-ragflow-commit
-description: 评估或移植指定 RAGFlow commit、PR 到 MultiRAG，涵盖 Go 源码对齐、生产 Python 能力补齐与配套 Web 体验设计。
+description: 评估或移植指定 RAGFlow commit、PR 到 MultiRAG，逐能力对齐 Go 源码、补齐生产 Python、维护跨栈映射并设计配套 Web 体验。
 ---
 
 # RAGFlow 提交跟进
@@ -24,7 +24,7 @@ description: 评估或移植指定 RAGFlow commit、PR 到 MultiRAG，涵盖 Go 
 
 ## 每个提交先判断后端与用户任务
 
-按[双端跟进规则](references/dual-stack.md)拆出每项行为。Go 按目标树跟进，适用于生产的新增能力和修复同时在 Python 落地。
+所有模块按[双端跟进规则](references/dual-stack.md)拆出每项行为。Go 按目标树跟进，适用于生产的新增能力和修复同时在 Python 落地。混合提交也逐项核对，已有 Python 差异不能证明其余 Go 改动已覆盖。
 即使上游只改后端，也按 [Web 体验规则](references/web.md)检查用户入口。已授权移植时，同项完成必要的前端对接与体验验收。
 仅评估时列出两端差异和行动建议。明确限定单端时遵循限定，标记另一端的缺口。
 先查[历史索引](references/batch.md#只读分析)及现役调用链，区分提前采用、延期接续、兼容退出和后修，不凭历史结论跳过核对。
@@ -39,7 +39,7 @@ description: 评估或移植指定 RAGFlow commit、PR 到 MultiRAG，涵盖 Go 
 
 ## 保持上游结构与做法
 
-本节的文件、函数和实现路线约束适用于同语言后端移植。只有 Go 来源的 Python 实现按双端规则映射业务语义。独立 Web 按用户任务设计，前端目录、组件、布局、交互和技术栈均不要求与 RAGFlow 一致。
+本节的文件、函数和实现路线约束适用于同语言后端移植。只有 Go 来源时，生产 Python 按[持续同步规则](references/dual-stack.md#持续同步与映射)保留可对应的模块职责、接口和执行步骤，交付映射与回归。独立 Web 按用户任务设计，前端目录、组件、布局、交互和技术栈均不要求与 RAGFlow 一致。
 
 逐提交跟进既比较行为，也比较实现路线。函数名、函数职责、文件名、目录布局、模块/依赖、
 数据模型、状态机、接口与默认值都属于对齐合同，不能只让正常路径输出接近。
@@ -79,7 +79,7 @@ facade、Protocol、driver 抽象来替代上游做法。“本地已有等价�
 
 按 [AGENTS.md 验证表](../../../AGENTS.md#验证) 及所选栈验证，修复本次引入的失败；只读评估与纯文档不触发全套 Python 门禁。
 批次验证前按[磁盘和缓存](references/batch.md#磁盘和缓存)检查余量和隔离 Go 构建，按[交接格式](references/batch.md#执行与交接)提交证据，集成使用 [accept-ragflow-batch](../accept-ragflow-batch/SKILL.md)。
-报告采用的上游 SHA、实际行为变化、保留的本地适配、跳过项理由和本次验证证据。
+按原编号与子能力报告采用的上游 SHA、行为变化、映射、下一次跟进位置、候选提交及各端验证证据。仅有评估或跳过时给出依据。
 逐项区分已评估、部分实现、结构不同、上游自身未完成与已验证对齐；记录具体问题修复和
 提前采用改进的例外。不能只用“本地已有／已等价”、路径计数或旧批次完成记录作为完成证据。
 结构性映射变化更新 [RAGFLOW_PORTING_MAP](../../../docs/enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md) 对应项；程序状态按所属账本维护。

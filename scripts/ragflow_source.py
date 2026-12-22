@@ -14,6 +14,7 @@ Record = dict[str, Any]
 HASH = re.compile(r"(?<![\da-f])[\da-f]{7,40}(?![\da-f])", re.I)
 REPAIR = re.compile(r"\b(?:revert|re-?land|restore|fix|fixes|correct|regression|rollback|reapply)\b|修复|回退|恢复", re.I)
 PIN = ".github/consumer-web.json"
+PORTING_MAP = "docs/enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md"
 
 
 def git(repo: Path, *args: str) -> bytes:
@@ -69,6 +70,36 @@ def changed_paths(repo: Path, parent: str, sha: str) -> list[list[str]]:
     data = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "-M", parent, sha, "--")
     tokens = iter(data.decode().split("\0")[:-1])
     return [[status, next(tokens), next(tokens)] if status.startswith("R") else [status, next(tokens)] for status in tokens]
+
+
+def mapping_hints(backend: Path, items: list[Record]) -> dict[str, list[int]]:
+    """Locate stable mapping rows by changed file or directory, including both sides of renames."""
+    path = backend / PORTING_MAP
+    if not path.is_file():
+        return {}
+    by_path: dict[str, set[int]] = defaultdict(set)
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.startswith("|"):
+            continue
+        for token in re.findall(r"`([^`]+)`", line):
+            # The map groups paths such as internal/{handler,service}/agent.go.
+            group = re.fullmatch(r"([^{}]*)\{([^{}]+)\}([^{}]*)", token)
+            if group:
+                for part in group[2].split(","):
+                    by_path[group[1] + part + group[3]].add(number)
+            else:
+                by_path[token].add(number)
+    hints: dict[str, list[int]] = {}
+    for item in items:
+        hits: set[int] = set()
+        for _, *names in item["paths"]:
+            for name in names:
+                hits.update(by_path.get(name, ()))
+                for parent in Path(name).parents:
+                    hits.update(by_path.get(f"{parent}/", ()))
+        if hits:
+            hints[item["sha"]] = sorted(hits)
+    return hints
 
 
 def stacks(paths: set[str]) -> list[str]:

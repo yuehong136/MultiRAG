@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import ragflow_batch as batch
-from scripts.ragflow_source import PIN, Record, commit, git, history, read_object, replay, source
+from scripts.ragflow_source import PIN, PORTING_MAP, Record, commit, git, history, read_object, replay, source
 
 
 def save(path: Path, data: Record) -> None:
@@ -61,6 +61,7 @@ def test_frozen_merge_rename_history_and_revert(tmp_path: Path) -> None:
     assert frozen["items"][0]["reviewSplit"]
     assert frozen["items"][1]["paths"] == [["A", "web/app.ts"]]
     assert frozen["items"][1]["parent"] == renamed
+    assert batch.changed_files(upstream, merged) == {"web/app.ts"}
     assert source(upstream, base, reverted, 20)["sharedPaths"] == {"new name.go": [1, 3]}
     assert source(upstream, reverted, reverted, 20)["items"] == []
     later = batch.later_changes(upstream, frozen)
@@ -81,6 +82,9 @@ class Case:
     dispatch: Record
     decisions: Record
 
+    def reviews(self, n: int, name: str = "main") -> Record:
+        return self.decisions["items"][n - 1]["capabilities"][name]["reviews"]
+
     def check(self) -> Record:
         save(self.folder / "dispatch.json", self.dispatch)
         save(self.folder / "acceptance.json", self.decisions)
@@ -92,6 +96,8 @@ def case(tmp_path: Path) -> Case:
     upstream, backend, web = (repository(tmp_path / name) for name in ("upstream", "backend", "web"))
     pin = change(web, "web", "page.ts", "hello")
     change(web, "development", "page.ts", "new")
+    go = change(backend, "run", "internal/service.go", "package service")
+    python = change(backend, "resume", "core/worker.py", "def resume(): pass")
     tested = change(backend, "backend", PIN, json.dumps({"ref": pin}))
     start = change(upstream, "base", "start", "initial")
     change(upstream, "new capability", "internal/service.go", "new feature")
@@ -108,20 +114,29 @@ def case(tmp_path: Path) -> Case:
     dispatch["dispatchedLast"] = upper
     for item in dispatch["items"]:
         item["work"][0]["owner"] = "A"
-    dispatch["items"][1]["work"].append({"capability": "resume", "owner": "B", "writes": ["backend/api/resume.py"], "requires": ["main"]})
+    assert dispatch["schema"] == decisions["schema"] == frozen["schema"] == 2
+    dispatch["items"][1]["work"].append({"capability": "resume", "owner": "B", "sourcePaths": ["internal/service.go"], "writes": ["backend/core/worker.py"], "requires": ["main"]})
+    decisions["items"][1]["capabilities"]["resume"] = batch.capability_template(frozen["items"][1])
     for owner in ("A", "B"):
         receipt = batch.handoff(dispatch, owner)
         for job in receipt["items"]:
-            job.update(state="ready", evidence=["run.log"], backend=[tested] if job["n"] != 3 else [], web=[pin] if job["n"] == 3 else [])
+            candidate = go if owner == "A" else python
+            job.update(state="ready", evidence=["run.log"], backend=[candidate] if job["n"] != 3 else [], web=[pin] if job["n"] == 3 else [])
         save(folder / "handoffs" / f"{owner}.json", receipt)
     (folder / "run.log").write_text("fixture evidence", encoding="utf-8")
     for decision in decisions["items"]:
         decision.update(state="accepted", note="reviewed", evidence=["run.log"], testedBackend=tested, testedWeb=pin if decision["n"] == 3 else "")
-        for name, review in decision["reviews"].items():
-            if name == "web" and decision["n"] != 3:
-                review.update(state="not-applicable", reason="internal worker, no UI or API change", evidence=["run.log"])
-                continue
-            review.update(state="verified-existing" if name == "python" else "implemented", reason="reviewed behavior", evidence=["run.log"])
+        for name, cap in decision["capabilities"].items():
+            cap["upstream"] = "worker." + name
+            if "syncCost" in cap:
+                cap["syncCost"] = "Check worker retry on changes to service cancellation"
+            for stack, review in cap["reviews"].items():
+                if stack == "web" and decision["n"] != 3:
+                    review.update(state="not-applicable", reason="internal worker, no UI or API change", evidence=["run.log"])
+                    continue
+                existing = stack == ("go" if name == "resume" else "python")
+                target = {"go": "internal/service.go", "python": "core/worker.py", "web": "page.ts"}[stack]
+                review.update(state="verified-existing" if existing else "implemented", targets=[target], regression="cancel during " + name, reason="reviewed behavior", evidence=["run.log"])
     return Case(upstream, backend, web, folder, dispatch, decisions)
 
 
@@ -139,7 +154,7 @@ def test_independent_cursors_and_recovery(case: Case) -> None:
 
 
 def test_go_only_source_requires_python_decision(case: Case) -> None:
-    reviews = case.decisions["items"][0]["reviews"]
+    reviews = case.reviews(1)
     reviews["python"]["state"] = "pending"
     with pytest.raises(ValueError, match="python: unresolved"):
         case.check()
@@ -148,6 +163,153 @@ def test_go_only_source_requires_python_decision(case: Case) -> None:
         case.check()
     del reviews["python"]
     with pytest.raises(ValueError, match="incomplete stack"):
+        case.check()
+
+
+def test_same_file_capabilities_cannot_share_a_commit_level_review(case: Case) -> None:
+    decision = case.decisions["items"][1]
+    decision["reviews"] = case.reviews(2)
+    resume = decision["capabilities"].pop("resume")
+    with pytest.raises(ValueError, match="capability reviews must match"):
+        case.check()
+    decision["capabilities"]["resume"] = resume
+    python = resume["reviews"].pop("python")
+    with pytest.raises(ValueError, match="resume: incomplete stack"):
+        case.check()
+    resume["reviews"]["python"] = python
+    python["state"] = "pending"
+    with pytest.raises(ValueError, match="resume python: unresolved"):
+        case.check()
+    decision["state"] = "partial"
+    report = case.check()
+    assert report["continuousCount"] == 1 and report["gaps"] == [2] and report["acceptedAfterGap"] == [3]
+    decision["state"] = "accepted"
+    python.update(state="implemented", evidence=[])
+    with pytest.raises(ValueError, match="resume python: missing evidence"):
+        case.check()
+    python["evidence"] = ["run.log"]
+    assert case.check()["continuousCount"] == 3
+
+
+def test_go_only_or_sibling_receipt_cannot_prove_python_implementation(case: Case) -> None:
+    path = case.folder / "handoffs/B.json"
+    receipt = read_object(path)
+    resume = receipt["items"][0]
+    other = case.folder / "handoffs/A.json"
+    main = read_object(other)
+    go = main["items"][1]["backend"][0]
+    main["items"][1]["backend"].extend(resume["backend"])
+    save(other, main)
+    resume["backend"] = []
+    save(path, receipt)
+    with pytest.raises(ValueError, match="resume python: missing implementation commit"):
+        case.check()
+    resume["backend"] = [go]
+    save(path, receipt)
+    with pytest.raises(ValueError, match="resume python: no implementation commit touching"):
+        case.check()
+    case.reviews(2, "resume")["python"]["targets"] = ["internal/service.go"]
+    with pytest.raises(ValueError, match="resume python: Go target"):
+        case.check()
+
+
+def test_python_exclusion_is_visible_even_if_sibling_is_implemented(case: Case) -> None:
+    case.reviews(2)["python"].update(state="not-applicable", reason="Go compiler change")
+    assert case.check()["limits"] == [{"n": 2, "capability": "main", "stack": "python", "state": "not-applicable", "reason": "Go compiler change"}]
+    case.reviews(2)["python"]["evidence"] = []
+    with pytest.raises(ValueError, match="main python: missing evidence"):
+        case.check()
+
+
+def test_web_candidates_and_pin_are_checked_on_each_capability(case: Case) -> None:
+    receipt = case.folder / "handoffs/B.json"
+    data = read_object(receipt)
+    pin = case.decisions["items"][2]["testedWeb"]
+    data["items"][0]["web"] = [pin]
+    save(receipt, data)
+    case.decisions["items"][1]["testedWeb"] = pin
+    review = case.reviews(2, "resume")["web"]
+    with pytest.raises(ValueError, match="resume: Web changes require"):
+        case.check()
+    review.update(state="implemented", reason="resume button", targets=["page.ts"], regression="resume click")
+    assert case.check()["continuousCount"] == 3
+    case.reviews(2)["web"].update(review)
+    with pytest.raises(ValueError, match="main web: missing implementation commit"):
+        case.check()
+
+
+def test_mapping_and_entry_regression_required_for_existing_python(case: Case) -> None:
+    cap = case.decisions["items"][0]["capabilities"]["main"]
+    for key, message in (("upstream", "missing upstream"), ("syncCost", "missing syncCost")):
+        old = cap.pop(key)
+        with pytest.raises(ValueError, match=message):
+            case.check()
+        cap[key] = old
+    python = case.reviews(1)["python"]
+    python["regression"] = " "
+    with pytest.raises(ValueError, match="python: missing entry regression"):
+        case.check()
+    python["regression"] = "worker retry"
+    python["targets"] = []
+    with pytest.raises(ValueError, match="python: missing or invalid targets"):
+        case.check()
+    (case.backend / "core/next.py").write_text("pass", encoding="utf-8")
+    python["targets"] = ["core/next.py"]
+    with pytest.raises(ValueError, match="absent from tested tree"):
+        case.check()
+    python["targets"] = ["core/worker.py"]
+    assert case.check()["continuousCount"] == 3
+
+
+def test_rename_coverage_mapping_hints_and_config_review(tmp_path: Path) -> None:
+    repo = repository(tmp_path / "repo")
+    index = repo / PORTING_MAP
+    index.parent.mkdir(parents=True)
+    index.write_text("| `internal/{handler,service}/work.go` |\n| `internal/queue/` |\n| `internal/queues/` |\n", encoding="utf-8")
+    old, new = "internal/service/work.go", "internal/queue/run.go"
+    base = change(repo, "initial", old, "package work")
+    (repo / "internal/queue").mkdir()
+    git(repo, "mv", old, new)
+    moved = change(repo, "move", "api/task.py", "pass")
+    config = change(repo, "defaults", "conf/run.yaml", "retry: true")
+    web = tmp_path / "absent"
+    frozen = batch.plan(repo, repo, web, base, config, 2)
+    assert frozen["mappingIndex"] == {"file": PORTING_MAP, "lines": {moved: [1, 2]}}
+    assert frozen["webReviewItems"] == [1, 2]
+    folder = tmp_path / "batch"
+    batch.initialize(folder, frozen)
+    for item in read_object(folder / "acceptance.json")["items"]:
+        assert set(item["capabilities"]["main"]["reviews"]) == {"go", "python", "web"}
+    dispatch = read_object(folder / "dispatch.json")
+    dispatch["dispatchedLast"] = moved
+    job = dispatch["items"][0]["work"][0]
+    job["owner"] = "A"
+    assert job["sourcePaths"] == sorted((old, new, "api/task.py"))
+    job["sourcePaths"].remove(old)
+    save(folder / "dispatch.json", dispatch)
+    with pytest.raises(ValueError, match=r"unassigned source paths.*work\.go"):
+        batch.check(repo, repo, web, folder)
+    job["sourcePaths"].append("unrelated.go")
+    save(folder / "dispatch.json", dispatch)
+    with pytest.raises(ValueError, match="invalid sourcePaths"):
+        batch.check(repo, repo, web, folder)
+    assert batch.changed_files(repo, moved) == {old, new, "api/task.py"}
+
+
+def test_schema_mismatch_cannot_fall_back_to_legacy_reviews(case: Case) -> None:
+    case.decisions["schema"] = 1
+    with pytest.raises(ValueError, match=r"acceptance\.json: expected schema 2"):
+        case.check()
+    case.decisions["schema"] = 2
+    path = case.folder / "handoffs/B.json"
+    receipt = read_object(path)
+    receipt["schema"] = 1
+    save(path, receipt)
+    with pytest.raises(ValueError, match=r"B\.json: expected schema 2"):
+        case.check()
+    receipt["schema"] = 3
+    save(path, receipt)
+    with pytest.raises(ValueError, match="unsupported schema"):
         case.check()
 
 
@@ -173,8 +335,23 @@ def test_older_plan_without_parent_review_hints_still_checks(case: Case) -> None
     path = case.folder / "scope.json"
     frozen = read_object(path)
     assert frozen.pop("parentReviewItems") == [2]
+    del frozen["mappingIndex"]
+    frozen["schema"] = case.dispatch["schema"] = case.decisions["schema"] = 1
+    for item in case.dispatch["items"]:
+        for job in item["work"]:
+            del job["sourcePaths"]
+    for decision in case.decisions["items"]:
+        decision["reviews"] = decision.pop("capabilities")["main"]["reviews"]
+        for review in decision["reviews"].values():
+            del review["targets"], review["regression"]
+    for receipt in (case.folder / "handoffs").glob("*.json"):
+        data = read_object(receipt)
+        data["schema"] = 1
+        save(receipt, data)
     save(path, frozen)
-    assert case.check()["continuousCount"] == 3
+    assert batch.handoff(case.dispatch, "B")["schema"] == 1
+    report = case.check()
+    assert report["schema"] == 1 and report["continuousCount"] == 3
 
 
 def test_backend_only_plan_prompts_web_review(tmp_path: Path) -> None:
@@ -188,17 +365,17 @@ def test_backend_only_plan_prompts_web_review(tmp_path: Path) -> None:
     folder = tmp_path / "evidence"
     batch.initialize(folder, frozen)
     decisions = read_object(folder / "acceptance.json")["items"]
-    assert [item["reviews"]["web"]["state"] for item in decisions[:2]] == ["pending", "pending"]
-    assert "web" not in decisions[2]["reviews"]
+    assert [item["capabilities"]["main"]["reviews"]["web"]["state"] for item in decisions[:2]] == ["pending", "pending"]
+    assert "web" not in decisions[2]["capabilities"]["main"]["reviews"]
 
 
 def test_backend_only_web_review_requires_evidence_and_pin(case: Case) -> None:
     first = case.decisions["items"][0]
-    web = first["reviews"].pop("web")
+    web = case.reviews(1).pop("web")
     with pytest.raises(ValueError, match="incomplete stack"):
         case.check()
-    first["reviews"]["web"] = web
-    web.update(state="verified-existing", reason="existing resume button", evidence=[])
+    case.reviews(1)["web"] = web
+    web.update(state="verified-existing", reason="existing resume button", targets=["page.ts"], regression="resume click", evidence=[])
     with pytest.raises(ValueError, match="web: missing evidence"):
         case.check()
     web["evidence"] = ["run.log"]
@@ -209,7 +386,7 @@ def test_backend_only_web_review_requires_evidence_and_pin(case: Case) -> None:
 
 
 def test_local_web_change_cannot_be_marked_unaffected(case: Case) -> None:
-    case.decisions["items"][2]["reviews"]["web"]["state"] = "not-applicable"
+    case.reviews(3)["web"]["state"] = "not-applicable"
     with pytest.raises(ValueError, match="Web changes require an implementation review"):
         case.check()
 
@@ -237,7 +414,7 @@ def test_subtask_evidence_and_candidates(case: Case) -> None:
 
 
 def test_version_and_path_mismatches(case: Case) -> None:
-    case.dispatch["items"][0]["work"][0]["writes"] = ["backend/api/resume.py"]
+    case.dispatch["items"][0]["work"][0]["writes"] = ["backend/core/worker.py"]
     with pytest.raises(ValueError, match="conflicting writers"):
         case.check()
     case.dispatch["items"][0]["work"][0]["writes"] = []
@@ -322,9 +499,8 @@ def test_shared_calls_without_path_conflict(tmp_path: Path) -> None:
 
 
 def test_implementation_requires_commit_and_exclusions_remain_visible(case: Case) -> None:
-    first = case.decisions["items"][0]
-    first["reviews"]["python"].update(state="out-of-scope", reason="user limited to Go")
-    assert case.check()["limits"] == [{"n": 1, "stack": "python", "state": "out-of-scope", "reason": "user limited to Go"}]
+    case.reviews(1)["python"].update(state="out-of-scope", reason="user limited to Go")
+    assert case.check()["limits"] == [{"n": 1, "capability": "main", "stack": "python", "state": "out-of-scope", "reason": "user limited to Go"}]
     path = case.folder / "handoffs/A.json"
     receipt = read_object(path)
     receipt["items"][0]["backend"] = []

@@ -12,11 +12,13 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-from scripts.ragflow_source import PIN, Record, commit, git, history, later_changes, read_object, replay, source, versions
+from scripts.ragflow_source import PIN, PORTING_MAP, Record, commit, git, history, later_changes, mapping_hints, read_object, replay, source, versions
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
-DECISIONS = {"implemented", "verified-existing", "not-applicable", "out-of-scope", "upstream-placeholder"}
+DELIVERED = {"implemented", "verified-existing"}
+DECISIONS = DELIVERED | {"not-applicable", "out-of-scope", "upstream-placeholder"}
+SCHEMA = 2
 DEFAULT_FREE_GIB = 20
 
 
@@ -52,7 +54,9 @@ def disk_report(directory: Path, minimum: int = DEFAULT_FREE_GIB) -> Record:
 
 def plan(repo: Path, backend: Path, web: Path, after: str, upper: str, count: int, *, all_later: bool = False) -> Record:
     frozen = source(repo, after, upper, count)
-    # Keep review hints outside source(), whose exact records are compared with historical schema 1 plans.
+    # Version the batch files independently of the immutable first-parent footprint.
+    frozen["schema"] = SCHEMA
+    frozen["mappingIndex"] = {"file": PORTING_MAP, "lines": mapping_hints(backend, frozen["items"])}
     frozen["parentReviewItems"] = [item["n"] for item in frozen["items"] if any(status != "A" and not old.endswith((".md", ".mdx")) for status, old, *_ in item["paths"])]
     frozen["webReviewItems"] = [item["n"] for item in frozen["items"] if "web" in review_stacks(item)]
     frozen["versions"] = versions(backend, web)
@@ -61,10 +65,10 @@ def plan(repo: Path, backend: Path, web: Path, after: str, upper: str, count: in
     return frozen
 
 
-def review_stacks(item: Record) -> set[str]:
+def review_stacks(item: Record, *, schema: int = SCHEMA) -> set[str]:
     tags = set(item["stacks"])
     # An upstream backend-only change can still require a user-facing flow in our Web client.
-    if tags & {"go", "python"}:
+    if tags & {"go", "python"} or (schema == 2 and item["reviewPythonFromGo"]):
         tags.add("web")
     if item["reviewPythonFromGo"]:
         tags.update(("go", "python"))
@@ -77,24 +81,39 @@ def brief(frozen: Record) -> Record:
     return result
 
 
+def source_paths(item: Record) -> set[str]:
+    return {name for _, *names in item["paths"] for name in names}
+
+
+def capability_template(item: Record) -> Record:
+    reviews = {tag: {"state": "pending", "reason": "", "targets": [], "regression": "", "evidence": []} for tag in sorted(review_stacks(item))}
+    result: Record = {"upstream": "", "reviews": reviews}
+    if item["reviewPythonFromGo"]:
+        result["syncCost"] = ""
+    return result
+
+
 def initialize(directory: Path, frozen: Record) -> None:
     require(frozen["items"], "no remaining commits")
-    dispatch: Record = {"schema": 1, "dispatchedLast": frozen["afterExclusive"], "items": []}
-    acceptance: Record = {"schema": 1, "remoteCi": "unverified", "items": []}
+    require(frozen["schema"] == SCHEMA, "new batches require a current plan")
+    dispatch: Record = {"schema": SCHEMA, "dispatchedLast": frozen["afterExclusive"], "items": []}
+    acceptance: Record = {"schema": SCHEMA, "remoteCi": "unverified", "items": []}
     for item in frozen["items"]:
         ref = {"n": item["n"], "sha": item["sha"]}
-        dispatch["items"].append({**ref, "work": [{"capability": "main", "owner": "", "writes": [], "requires": []}]})
-        reviews = {tag: {"state": "pending", "reason": "", "evidence": []} for tag in sorted(review_stacks(item))}
-        acceptance["items"].append({**ref, "state": "pending", "note": "", "testedBackend": "", "testedWeb": "", "reuse": "", "evidence": [], "reviews": reviews})
+        work = {"capability": "main", "owner": "", "sourcePaths": sorted(source_paths(item)), "writes": [], "requires": []}
+        dispatch["items"].append({**ref, "work": [work]})
+        acceptance["items"].append({**ref, "state": "pending", "note": "", "testedBackend": "", "testedWeb": "", "reuse": "", "evidence": [], "capabilities": {"main": capability_template(item)}})
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
     (directory / "handoffs").mkdir()
     for name, contents in (("scope", frozen), ("dispatch", dispatch), ("acceptance", acceptance)):
         (directory / f"{name}.json").write_text(encode(contents), encoding="utf-8")
 
 
-def records(path: Path) -> Record:
+def records(path: Path, *, schema: int | None = None) -> Record:
     result = read_object(path)
-    require(result["schema"] == 1 and isinstance(result["items"], list), f"{path}: expected schema 1 and items")
+    version = result["schema"]
+    require(type(version) is int and version in (1, SCHEMA) and isinstance(result["items"], list), f"{path}: unsupported schema or missing items")
+    require(schema is None or schema == version, f"{path}: expected schema {schema}, got {version}")
     return result
 
 
@@ -108,7 +127,7 @@ def handoff(dispatch: Record, owner: str) -> Record:
         if job["owner"] == owner
     ]
     require(items, f"{owner} has no assigned work")
-    return {"schema": 1, "owner": owner, "items": items}
+    return {"schema": dispatch["schema"], "owner": owner, "items": items}
 
 
 def proof(directory: Path, paths: list[str], context: str) -> None:
@@ -126,19 +145,27 @@ def ancestor(repo: Path, candidate: str, target: str) -> None:
     require(result.returncode == 0, f"{candidate} is not reachable from {target} in {repo}")
 
 
-def assignments(dispatch: Record, through: int) -> dict[tuple[int, str], str]:
+def assignments(dispatch: Record, through: int, items: list[Record]) -> dict[tuple[int, str], str]:
     assigned: dict[tuple[int, str], str] = {}
     writers: dict[str, str] = {}
-    for item in dispatch["items"][:through]:
+    for item, original in zip(dispatch["items"][:through], items[:through], strict=True):
         n = item["n"]
         require(item["work"], f"#{n}: missing work")
+        expected = source_paths(original)
+        covered: set[str] = set()
         for job in item["work"]:
             owner, name = job["owner"], job["capability"]
             require(OWNER.fullmatch(owner) and filled(name) and (n, name) not in assigned, f"#{n}: invalid owner or duplicate capability")
+            if dispatch["schema"] == 2:
+                paths = job.get("sourcePaths")
+                require(isinstance(paths, list) and (paths or not expected) and all(path in expected for path in paths), f"#{n} {name}: invalid sourcePaths")
+                covered.update(paths)
             assigned[n, name] = owner
             require(isinstance(job["writes"], list) and isinstance(job["requires"], list), f"#{n}: expected writes and requires lists")
             for path in job["writes"]:
                 require(filled(path) and writers.setdefault(path, owner) == owner, f"#{n}: conflicting writers for {path}")
+        if dispatch["schema"] == 2:
+            require(expected == covered, f"#{n}: unassigned source paths {sorted(expected - covered)}")
     return assigned
 
 
@@ -148,7 +175,7 @@ def receipts(directory: Path, dispatch: Record, assigned: dict[tuple[int, str], 
         path = directory / "handoffs" / f"{owner}.json"
         if not path.exists():
             continue
-        doc = records(path)
+        doc = records(path, schema=dispatch["schema"])
         require(doc["owner"] == owner, f"{owner}: wrong receipt owner")
         for row in doc["items"]:
             key = row["n"], row["capability"]
@@ -158,50 +185,117 @@ def receipts(directory: Path, dispatch: Record, assigned: dict[tuple[int, str], 
     return found
 
 
-def verify_accepted(directory: Path, backend: Path, web: Path, current: Record, item: Record, decision: Record, jobs: list[Record], found: dict[tuple[int, str], Record]) -> None:
+@lru_cache(maxsize=4096)
+def changed_files(repo: Path, sha: str) -> frozenset[str]:
+    # Keep deletions and both rename paths. A merge contributes its first-parent delta.
+    raw = git(repo, "diff-tree", "--root", "-r", "--no-commit-id", "--diff-merges=first-parent", "--no-renames", "--name-only", "-z", sha, "--")
+    return frozenset(raw.decode().split("\0")[:-1])
+
+
+def verify_targets(repo: Path, tested: str, candidates: list[str], stack: str, review: Record, context: str) -> None:
+    targets = review.get("targets", [])
+    require(isinstance(targets, list) and targets and all(filled(p) and not Path(p).is_absolute() and ".." not in Path(p).parts for p in targets), f"{context}: missing or invalid targets")
+    require(filled(review.get("regression")), f"{context}: missing entry regression")
+    # Shared configuration may serve both runtimes. A Go-only file cannot prove a Python port or vice versa.
+    if stack == "python":
+        require(not any(p.endswith((".go", "go.mod", "go.sum", "go.work", "go.work.sum")) for p in targets), f"{context}: Go target in Python review")
+    if stack == "go":
+        require(not any(p.endswith((".py", ".pyi", "pyproject.toml", "uv.lock")) for p in targets), f"{context}: Python target in Go review")
+    if review["state"] == "implemented":
+        require(any(changed_files(repo, sha).intersection(targets) for sha in candidates), f"{context}: no implementation commit touching mapped targets")
+    else:
+        files = git(repo, "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", tested, "--", *targets)
+        missing = set(targets).difference(files.decode().split("\0"))
+        require(not missing, f"{context}: targets absent from tested tree {sorted(missing)}")
+
+
+def review_groups(item: Record, decision: Record, jobs: list[Record], schema: int) -> list[tuple[str, Record, list[Record]]]:
+    """Only legacy receipts pool implementation commits across a whole SHA."""
+    if schema == 1:
+        return [("", decision["reviews"], jobs)]
     context = f"#{item['n']}"
+    capabilities = decision.get("capabilities", {})
+    require(isinstance(capabilities, dict) and {job["capability"] for job in jobs} == capabilities.keys(), f"{context}: capability reviews must match dispatched work")
+    groups = []
+    for job in jobs:
+        name = job["capability"]
+        cap = capabilities[name]
+        require(isinstance(cap, dict) and filled(cap.get("upstream")), f"{context} {name}: missing upstream behavior")
+        if item["reviewPythonFromGo"]:
+            require(filled(cap.get("syncCost")), f"{context} {name}: missing syncCost")
+        groups.append((name, cap["reviews"], [job]))
+    return groups
+
+
+def candidate_commits(directory: Path, n: int, jobs: list[Record], found: dict[tuple[int, str], Record], repos: dict[str, tuple[Path, str]]) -> dict[str, list[str]]:
+    candidates: dict[str, list[str]] = {side: [] for side in repos}
+    for job in jobs:
+        key = n, job["capability"]
+        row = found.get(key, {})
+        require(row.get("state") == "ready", f"{key}: missing ready receipt from {job['owner']}")
+        proof(directory, row["evidence"], f"{key}")
+        for side, (repo, target) in repos.items():
+            require(isinstance(row[side], list) and (not row[side] or target), f"{key}: invalid {side} candidates or missing tested version")
+            for sha in row[side]:
+                ancestor(repo, sha, target)
+                candidates[side].append(sha)
+    return candidates
+
+
+def verify_accepted(directory: Path, backend: Path, web: Path, current: Record, item: Record, decision: Record, jobs: list[Record], found: dict[tuple[int, str], Record], schema: int) -> list[Record]:
+    n = item["n"]
+    context = f"#{n}"
     require(filled(decision["note"]), f"{context}: missing integration decision")
     proof(directory, decision["evidence"], context)
     actual = current["backend"]["head"]
     tested = decision["testedBackend"]
     ancestor(backend, tested, actual)
     require(tested == actual or filled(decision["reuse"]), f"{context}: explain reuse of earlier testedBackend")
-    reviews = decision["reviews"]
-    require(isinstance(reviews, dict) and review_stacks(item) <= reviews.keys(), f"{context}: incomplete stack reviews")
-    for name, review in reviews.items():
-        require(review["state"] in DECISIONS and filled(review["reason"]), f"{context} {name}: unresolved review")
-        proof(directory, review["evidence"], f"{context} {name}")
     tested_web = decision["testedWeb"]
-    if reviews.get("web", {}).get("state") in {"implemented", "verified-existing"}:
-        require(tested_web, f"{context}: missing testedWeb")
     if tested_web:
         require(current["web"] and tested_web == current["consumerPin"], f"{context}: current consumer pin mismatch")
         ancestor(web, tested_web, current["web"]["head"])
         for sha in {actual, tested}:
             require(json.loads(git(backend, "show", f"{sha}:{PIN}"))["ref"] == tested_web, f"{context}: consumer pin mismatch at {sha}")
-    candidates: set[str] = set()
-    for job in jobs:
-        key = item["n"], job["capability"]
-        row = found.get(key, {})
-        require(row.get("state") == "ready", f"{key}: missing ready receipt from {job['owner']}")
-        proof(directory, row["evidence"], f"{key}")
-        for name, repo, target in (("backend", backend, tested), ("web", web, tested_web)):
-            require(isinstance(row[name], list) and (not row[name] or target), f"{key}: invalid {name} candidates or missing tested version")
-            for sha in row[name]:
-                ancestor(repo, sha, target)
-                candidates.add(name)
-    for name, review in reviews.items():
-        if review["state"] == "implemented" and name in {"go", "python", "web"}:
-            require(("web" if name == "web" else "backend") in candidates, f"{context} {name}: missing implementation commit")
-    if "web" in candidates:
-        require(reviews.get("web", {}).get("state") == "implemented", f"{context}: Web changes require an implementation review")
+
+    limits: list[Record] = []
+    repos = {"backend": (backend, tested), "web": (web, tested_web)}
+    for capability, reviews, group in review_groups(item, decision, jobs, schema):
+        label = f"{context} {capability}" if capability else context
+        require(isinstance(reviews, dict) and review_stacks(item, schema=schema) <= reviews.keys(), f"{label}: incomplete stack reviews")
+        candidates = candidate_commits(directory, n, group, found, repos)
+        for name, review in reviews.items():
+            state = review["state"]
+            require(state in DECISIONS and filled(review["reason"]), f"{label} {name}: unresolved review")
+            proof(directory, review["evidence"], f"{label} {name}")
+            skipped_python = schema == 2 and item["reviewPythonFromGo"] and name == "python" and state == "not-applicable"
+            if skipped_python or state in {"out-of-scope", "upstream-placeholder"}:
+                limit = {"n": n, "stack": name, "state": state, "reason": review["reason"]}
+                if capability:
+                    limit["capability"] = capability
+                limits.append(limit)
+            if name not in {"go", "python", "web"} or state not in DELIVERED:
+                continue
+            side = "web" if name == "web" else "backend"
+            repo, target = repos[side]
+            if side == "web":
+                require(target, f"{label}: missing testedWeb")
+            if state == "implemented":
+                require(candidates[side], f"{label} {name}: missing implementation commit")
+            if schema == 2:
+                verify_targets(repo, target, candidates[side], name, review, f"{label} {name}")
+        if candidates["web"]:
+            require(reviews.get("web", {}).get("state") == "implemented", f"{label}: Web changes require an implementation review")
+    return limits
 
 
 def check(repo: Path, backend: Path, web: Path, directory: Path) -> Record:
     frozen = records(directory / "scope.json")
-    dispatched = records(directory / "dispatch.json")
-    decisions = records(directory / "acceptance.json")
+    schema = frozen["schema"]
+    dispatched = records(directory / "dispatch.json", schema=schema)
+    decisions = records(directory / "acceptance.json", schema=schema)
     actual = source(repo, frozen["afterExclusive"], frozen["upperFrozen"], len(frozen["items"]))
+    actual["schema"] = schema
     for key, value in actual.items():
         require(frozen[key] == value, f"frozen {key} differs from Git")
     order = [(x["n"], x["sha"]) for x in actual["items"]]
@@ -209,7 +303,7 @@ def check(repo: Path, backend: Path, web: Path, directory: Path) -> Record:
         require(order == [(x["n"], x["sha"]) for x in doc["items"]], f"{label} item order or SHA mismatch")
     chain = [actual["afterExclusive"], *(sha for _, sha in order)]
     through = chain.index(dispatched["dispatchedLast"])
-    assigned = assignments(dispatched, through)
+    assigned = assignments(dispatched, through, actual["items"])
     found = receipts(directory, dispatched, assigned)
     current = versions(backend, web)
     gaps, later = [], []
@@ -223,16 +317,13 @@ def check(repo: Path, backend: Path, web: Path, directory: Path) -> Record:
         if state != "accepted":
             gaps.append(n)
             continue
-        verify_accepted(directory, backend, web, current, item, decision, work["work"], found)
-        for name, review in decision["reviews"].items():
-            if review["state"] in {"out-of-scope", "upstream-placeholder"}:
-                limits.append({"n": n, "stack": name, "state": review["state"], "reason": review["reason"]})
+        limits.extend(verify_accepted(directory, backend, web, current, item, decision, work["work"], found, schema))
         if gaps:
             later.append(n)
         else:
             continuous = n
     return {
-        "schema": 1,
+        "schema": schema,
         "dispatchedLast": chain[through],
         "continuousLocalAcceptanceLast": chain[continuous],
         "continuousCount": continuous,
