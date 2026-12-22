@@ -27,6 +27,7 @@ pytestmark = pytest.mark.integration
 
 def character(b: Reel) -> None:
     doc = b.rev["document"]
+    doc["shots"][0]["title"] = "星引 · 岚"
     for clip, pose in zip((doc["clips"][i] for i in (0, 1, 3)), studio_character.POSES, strict=True):
         asset = b.data(
             "POST", b.path + "/uploads", 201, files={"file": ("lan.webp", b.request("GET", "/creative/samples/lan/" + pose + "/poster").content, "image/webp")}, headers={"Idempotency-Key": key()}
@@ -158,3 +159,56 @@ def test_repair_denied_after_review_is_preserved_as_advice(image_http_api: Json,
         assert model and model.used_tokens == 32
         children = list(db.scalars(select(StudioShoot).where(StudioShoot.project_id == b.path.split("/")[-1])))
         assert len(children) == 3 and not any(c.receipt.get("reframe_owner") for c in children)
+
+
+def test_compare_and_audition_do_not_replace_verified_placements(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Reel(image_http_api, monkeypatch)
+    before, brief = review(b, monkeypatch)
+    report = b.done(b.send("", b.prepare(brief), 202)["id"])
+    fixed = b.done(report["trial_id"])
+    base = "/" + fixed["id"]
+    url = b.base + base + "/comparison?branch_id="
+    page = url + b.rev["branch_id"]
+    b.request("GET", url + key(), 404)
+    b.request("GET", page, 404, actor="other")
+    b.request("GET", page.replace(fixed["id"], report["id"]), 409)
+    comparison = b.data("GET", page)
+    assert comparison["findings"] == report["proposal"]["findings"]
+    assert comparison["origin_id"] == before["mission"]["id"] and comparison["report_id"] == report["id"]
+    assert comparison["rule"] == "framing/1" and comparison["automatic"]
+    originals = [child["items"][0]["inspection"] for child in before["shoots"]]
+    assert comparison["before"] == originals
+    assert [a["digest"] for a in comparison["assets"]] == [r["digest"] for r in originals]
+    assert comparison["exceptions"] == [b.fourth]
+    assert comparison["retainable"] == [b.clip, b.fourth], [(f["verdict"], f["target_id"], v["flags"]) for f, v in zip(comparison["findings"], originals, strict=True)]
+    (new,) = comparison["after"]
+    assert new["target_id"] == b.second and new["digest"] != originals[1]["digest"]
+    assemble = base + "/assembly"
+    pick = {"picks": [{"shoot_id": new["shoot_id"], "variant": 0}], "comparison": comparison["proof"]}
+    joined = {**pick, "keep": [b.fourth, b.clip]}
+    b.send(assemble, {**joined, "comparison": None}, 422)
+    b.send(assemble, {**joined, "keep": [b.clip, b.clip]}, 422)
+    b.send(assemble, {**joined, "keep": [b.second]}, 409)
+    b.send(assemble, {**joined, "keep": [b.third]}, 409)
+    b.send(assemble, {**joined, "comparison": key() * 2}, 409)
+    b.send(assemble, {**joined, "picks": [{"shoot_id": originals[0]["shoot_id"], "variant": 0}]}, 409)
+    changed = b.send(assemble, pick)
+    assert [p["id"] for p in changed["impact"]["placements"]] == [b.second]
+    audition = b.send(assemble, joined)
+    assert audition == b.send(assemble, {**joined, "keep": list(reversed(joined["keep"]))})
+    assert audition["dispatches"] == 0 and {p["id"] for p in audition["impact"]["placements"]} == {b.clip, b.second, b.fourth}
+    previous = b.rev["document"]
+    cut = audition["document"]
+    assert cut["audio"] == previous["audio"] and cut["book"] == previous["book"]
+    assert [c.get("script") for c in cut["clips"]] == [c.get("script") for c in previous["clips"]]
+    assets = {take["id"]: take["asset_id"] for take in cut["shots"][0]["takes"]}
+    assert [assets[cut["clips"][i]["take_id"]] for i in (0, 1, 3)] == [originals[0]["asset_id"], new["asset_id"], originals[2]["asset_id"]]
+    assert b.full(before["mission"]["id"]) == before and b.data("GET", b.path)["revision"] == b.rev
+    with Session(b.env["engine"]) as db:
+        child = db.get(StudioShoot, new["shoot_id"])
+        assert child
+        child.receipt = {**child.receipt, "repair_from": {**child.receipt["repair_from"], "binding": key() * 2}}
+        db.commit()
+    b.request("GET", page, 409)
+    assert b.send(assemble, joined, 409)["detail"] == "evidence_changed"
+    assert b.calls == [{"count": 12}]

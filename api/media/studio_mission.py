@@ -166,11 +166,15 @@ class Pick(Strict):
 
 class Assembly(Strict):
     picks: list[Pick] = Field(min_length=1, max_length=MAX_SEQUENCE)
+    comparison: Proof | None = None
+    keep: list[Id] = Field(default_factory=list, max_length=MAX_REVIEW)
 
     @model_validator(mode="after")
     def distinct(self) -> Self:
         if len({p.shoot_id for p in self.picks}) != len(self.picks):
             raise ValueError("duplicate pick")
+        if self.keep and (not self.comparison or len(set(self.keep)) != len(self.keep)):
+            raise ValueError("expected distinct retained placements and a comparison")
         return self
 
 

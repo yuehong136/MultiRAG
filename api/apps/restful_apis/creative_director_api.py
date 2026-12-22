@@ -5,7 +5,7 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Response
 
 from api.apps.creative_dependencies import Database, Match, Owner, RequestKey, StudioRoute, _ok
-from api.db.services import studio_assembly, studio_continuity, studio_director, studio_evidence, studio_mission_worker, studio_missions, studio_schedule
+from api.db.services import studio_assembly, studio_comparison, studio_continuity, studio_director, studio_evidence, studio_mission_worker, studio_missions, studio_schedule
 from api.media.studio_continuity import Correction
 from api.media.studio_mission import Assembly, BatchRequest, Brief, Control, Draft, PlanRequest, Proof, ReceiptLookup
 from api.media.studio_protocol import Id
@@ -69,6 +69,11 @@ async def receipt(project_id: Id, body: ReceiptLookup, owner: Owner, db: Databas
 @router.get(MISSIONS + "/{mission_id}")
 async def detail(project_id: Id, mission_id: Id, owner: Owner, db: Database, branch_id: Id | None = None) -> dict[str, Any]:
     return _ok(await studio_missions.detail(db, owner, project_id, mission_id, branch_id))
+
+
+@router.get(MISSIONS + "/{mission_id}/comparison")
+async def comparison(project_id: Id, mission_id: Id, branch_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await studio_comparison.read(db, owner, project_id, mission_id, branch_id))
 
 
 @router.get(MISSIONS + "/{mission_id}/events")

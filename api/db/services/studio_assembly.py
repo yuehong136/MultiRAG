@@ -2,12 +2,23 @@
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.services import studio_evidence, studio_runs, studio_shoots, studio_store
+from api.db.services import studio_comparison, studio_evidence, studio_runs, studio_shoots, studio_store
 from api.db.services import studio_missions as jobs
 from api.db.services.artwork_store import digest
 from api.db.services.studio_store import Actor, Json
 from api.media.studio_mission import Assembly, Scope
-from api.media.studio_protocol import Cut, Edit, StudioError, Take
+from api.media.studio_protocol import Clip, Cut, Edit, Shot, StudioError, Take
+
+
+def _take(clip: Clip, shot: Shot, mid: str, sid: str, index: int, asset_id: str) -> None:
+    if clip.locked:
+        raise StudioError("mission_scope", 409)
+    if len(shot.takes) >= 32:
+        raise StudioError("take_limit", 409)
+    take = Take(id=digest(["studio-audition", mid, sid, index])[:32], asset_id=asset_id)
+    shot.takes.append(take)
+    clip.take_id = take.id
+    clip.in_frame = 0
 
 
 async def preview(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str, body: Assembly) -> Json:
@@ -27,6 +38,17 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str
     shots = {s.id: s for s in doc.shots}
     retained = {s["reused"]["asset_id"] for sid, s in steps.items() if sid in selected and s.get("reused")}
     assets = await actor.assets(db, pid, retained) if retained else {}
+    rev = await actor.revision(db, pid, row.revision_id)
+    if body.comparison:
+        comparison = await studio_comparison.read(db, actor, pid, mid, rev.branch_id)
+        if body.comparison != comparison["proof"]:
+            raise StudioError("evidence_changed", 409)
+        if not set(body.keep) <= set(comparison["retainable"]):
+            raise StudioError("mission_scope", 409)
+        for original in comparison["before"]:
+            if original["target_id"] in body.keep:
+                clip = clips[original["target_id"]]
+                _take(clip, shots[clip.shot_id], comparison["origin_id"], original["shoot_id"], original["variant"], original["asset_id"])
     # Stable order, even if the reviewer selects placements backwards.
     for child in await jobs.shoots(db, actor, pid, [sid for sid in members if sid in selected]):
         direction = child.scope["direction"]
@@ -50,15 +72,9 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str
                 raise StudioError("evidence_changed", 409)
         if target in clips:
             clip = clips[target]
-            if direction["action"] not in ("camera", "edit", "motion") or direction["start"] != 0 or direction["end"] != clip.frames or clip.locked:
+            if direction["action"] not in ("camera", "edit", "motion") or direction["start"] != 0 or direction["end"] != clip.frames:
                 raise StudioError("mission_scope", 409)
-            shot = shots[clip.shot_id]
-            if len(shot.takes) >= 32:
-                raise StudioError("take_limit", 409)
-            take = Take(id=digest(["studio-audition", mid, child.id, index])[:32], asset_id=asset_id)
-            shot.takes.append(take)
-            clip.take_id = take.id
-            clip.in_frame = 0
+            _take(clip, shots[clip.shot_id], mid, child.id, index, asset_id)
         elif target in layers:
             layer = layers[target]
             if layer.kind == "text" and direction["action"] == "layout" and direction["text_id"] == target:
@@ -71,10 +87,9 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str
         else:
             raise StudioError("mission_scope", 409)
     candidate = Cut.model_validate(doc.model_dump())
-    rev = await actor.revision(db, pid, row.revision_id)
     edit = Edit(label="Studio", document=candidate)
     check = await studio_store.preview(db, actor, pid, rev.branch_id, match, edit)
     delta = check["impact"]
-    if delta["duration"] != delta["previous_duration"] or not {x["id"] for x in delta["placements"]} <= {members[k] for k in selected}:
+    if delta["duration"] != delta["previous_duration"] or not {x["id"] for x in delta["placements"]} <= ({members[k] for k in selected} | set(body.keep)):
         raise StudioError("mission_scope", 409)
     return {"document": candidate.model_dump(), "base": check["base"], "impact": delta, "dispatches": 0}
