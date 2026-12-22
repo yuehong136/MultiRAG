@@ -26,6 +26,7 @@ from api.skills.search import SkillSearchRuntime
 from api.skills.search_types import SkillSearchError
 from api.skills.service import SkillService, public
 from api.skills.storage import SkillStorage
+from api.skills.usage import enabled
 from api.utils.api_utils import SDKAuthError, async_current_tenant_id
 
 
@@ -41,7 +42,7 @@ class SkillRoute(APIRoute):
 
         async def handle(request: Request) -> Response:
             # Bound raw multipart input before Starlette spools file parts to disk.
-            if request.method == "POST" and request.url.path.endswith("/versions"):
+            if request.method == "POST" and request.url.path.endswith(("/versions", "/imports/preview", "/imports/install")):
                 receive = request._receive
                 received = 0
 
@@ -103,6 +104,7 @@ async def capabilities(tenant: Tenant, svc: Service) -> JSONResponse:
             "writable": True,
             "schema_version": 1,
             "sources": ["local"],
+            "reviewed_imports": enabled(tenant, "imports"),
             "search_modes": ["keyword", "vector", "hybrid"] if supported else [],
             "search_available": supported,
             "storage_available": svc.storage.supported(),

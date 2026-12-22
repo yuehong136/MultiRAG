@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import File, Skill, SkillOperation, SkillSearchConfig, SkillSpace, SkillVersion, SkillVersionFile
 from api.skills.file_guard import file_folder_lock, ordinary_folders
+from api.skills.imports import Approval
 from api.skills.package import SkillPackage
 from api.skills.schemas import ActivateVersion, CreateSpace, SkillError, UpdateConfig, UpdateSpace, default_fields, idempotency_key
 from api.skills.storage import SkillStorage, zip_files
@@ -225,9 +226,13 @@ class SkillService:
         self.db.add(row)
         return row
 
-    async def install(self, tenant: str, space_id: str, package: SkillPackage, activate: bool, key: str | None) -> dict[str, Any]:
+    async def install(self, tenant: str, space_id: str, package: SkillPackage, activate: bool, key: str | None, *, approval: Approval | None = None) -> dict[str, Any]:
         key = idempotency_key(key)
         body = {"space_id": space_id, "name": package.name, "version": package.version, "content_digest": package.content_digest, "activate": activate}
+        if approval:
+            if activate:
+                raise SkillError(422, "IMPORT_ACTIVATION", "Activation requires a separate request")
+            body["inspection"] = {"receipt": approval.expected, "source": request_hash(approval.metadata)}
         previous = await self.replay(tenant, "install", key, body)
         if previous:
             return accepted(previous)
@@ -235,6 +240,8 @@ class SkillService:
         previous = await self.replay(tenant, "install", key, body)
         if previous:
             return accepted(previous)
+        if approval:
+            await approval.check(self.db, tenant, space_id, package)
         skill = await self.db.scalar(select(Skill).where(Skill.space_id == space_id, Skill.name == package.name, Skill.deleted_at.is_(None)))
         if skill is not None and skill.state != "active":
             raise SkillError(409, "RESOURCE_BUSY", "Skill is being deleted")
@@ -280,7 +287,7 @@ class SkillService:
             folder_id=version_folder.id,
             version=package.version,
             content_digest=package.content_digest,
-            manifest=package.manifest(),
+            manifest={**package.manifest(), **({"inspection": approval.metadata} if approval else {})},
             source_kind="local",
             state="staging",
             index_state="unindexed",

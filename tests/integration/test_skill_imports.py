@@ -1,0 +1,173 @@
+"""Session HTTP through the real asset queue, object store and read-time resolver."""
+
+import io
+import json
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import pytest
+import requests
+from sqlalchemy import func, select
+
+from api.db.db_models import SkillOperation, SkillVersion
+from api.skills import import_sources
+from common.app_config import get_app_config
+from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
+from tests.support.skills_http import image_http_api as image_http_api
+from tests.support.skills_http import image_http_database as image_http_database
+from tests.support.skills_http import image_resources as image_resources
+from tests.support.skills_http import skill_complete, skill_request
+from tests.support.skills_http import skill_http as skill_http
+
+pytestmark = pytest.mark.integration
+Json = dict[str, Any]
+SHA = "e" * 40
+
+
+class Studio:
+    def __init__(self, env: Json, patch: pytest.MonkeyPatch) -> None:
+        self.env = env
+        self.flags = get_app_config().skill_use
+        self.tenant = env["ids"]["owner"]
+        self.patch = patch
+        self.id = skill_request(env, "POST", "/spaces", body={"name": "Private skills"})["id"]
+        self.base = "/spaces/" + self.id
+
+    def enable(self) -> None:
+        for flag in ("discovery", "activation", "imports", "suggest"):
+            self.patch.setattr(self.flags, flag, frozenset([self.tenant, self.env["ids"]["other"]]))
+
+    def request(self, suffix: str, source: Json | None = None, files: list[bytes] | None = None, *, key: str = "", role: str = "owner", status: int = 200) -> Json:
+        token = self.env["skill_api_token"] if role == "key" else self.env["tokens"][role]
+        headers = {"Authorization": "Bearer " + token}
+        if key:
+            headers["Idempotency-Key"] = key
+        parts: list[Any] = [("source", (None, json.dumps(source)))] if source else []
+        for data in files or []:
+            parts.append(("file", ("upload", data)))
+        r = requests.request("POST" if source else "GET", self.env["base"] + "/api/v1/skill-assets" + self.base + suffix, headers=headers, files=parts, timeout=60)
+        assert r.status_code == status, (r.status_code, r.text[:180])
+        assert "no-store" in r.headers["Cache-Control"] and r.headers["X-Skills-Protocol"] == "multirag-assets-v1"
+        return r.json()["data"]
+
+    def activate(self, result: Json, key: str, active: bool = True) -> None:
+        url = self.base + "/skills/" + result["skill_id"]
+        skill = skill_request(self.env, "GET", url)["skill"]
+        body = {"version_id": result["version_id"] if active else None, "revision": skill["revision"]}
+        op = skill_request(self.env, "PUT", url + "/active-version", body=body, key=key, expected=202)
+        skill_complete(self.env, op)
+        assert skill_request(self.env, "GET", url)["skill"]["active_version_id"] == body["version_id"]
+
+    def discover(self) -> list[Json]:
+        body = {"host": "agent", "provider": "assets", "space_id": self.id, "query": ""}
+        r = requests.post(self.env["base"] + "/api/v1/skill-use/discover", headers={"Authorization": "Bearer " + self.env["tokens"]["owner"]}, json=body, timeout=30)
+        assert r.status_code == 200
+        return r.json()["data"]["items"]
+
+
+def pinned(spec: Json, report: Json) -> Json:
+    return {**spec, "revision": report["revision"], "root": report["selected"], "expected": report["review"]["receipt"]}
+
+
+def test_public_repo_replays_one_pin_not_siblings_and_does_not_grant_use(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Studio(skill_http, monkeypatch)
+    spec = {"kind": "github", "locator": "star/game"}
+    paths = ["skills/lan", "skills/lan/pose", "skills/teal"]
+    calls: list[str] = []
+
+    def github(repo: import_sources.Repository) -> bytes:
+        calls.append(repo.ref)
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            z.comment = SHA.encode()
+            for path in paths:
+                name = path.rpartition("/")[2]
+                z.writestr(f"game/{path}/SKILL.md", f"---\nname: {name}\ndescription: Test asset\n---\n{name} instruction")
+            z.writestr("game/skills/lan/references/look.md", "Teal")
+        return data.getvalue()
+
+    monkeypatch.setattr(import_sources, "_download", github)
+    show = "/imports/preview"
+    add = "/imports/install"
+    w.request(show, spec, status=403)
+    w.enable()
+    w.request(show, spec, role="other", status=404)
+    w.request(show, spec, role="key", status=403)
+    w.request(add, spec, key="no-preview", status=422)
+    assert not calls
+    catalog = w.request(show, spec)
+    assert catalog["revision"] == SHA and not catalog["review"] and [i["path"] for i in catalog["choices"]] == paths
+    pick = {**spec, "revision": SHA, "root": paths[0]}
+    report = w.request(show, pick)
+    details = report["review"]
+    assert details["inspection"]["revision"] == SHA and details["difference"]["added"] == ["SKILL.md", "references/look.md"]
+    assert details["inspection"]["guidance"] and details["inspection"]["decision"] == "text"
+    assert not list(skill_http["client"].list_objects(skill_http["bucket"], recursive=True))
+    submit = pinned(spec, report)
+    w.request(add, {**submit, "root": paths[1]}, key="swapped", status=409)
+    w.request(add, {**submit, "locator": "other/game"}, key="swapped-repo", status=409)
+    assert calls == ["HEAD", SHA, SHA, SHA]
+    with ThreadPoolExecutor(2) as pool:
+        first, again = pool.map(lambda _: w.request(add, submit, key="same-click", status=202), range(2))
+    assert first["operation_id"] == again["operation_id"]
+    assert w.request(add, {**submit, "version": "1.0.1"}, key="same-click", status=409)["error_code"] == "IDEMPOTENCY_CONFLICT"
+    done = skill_complete(w.env, first)["result"]
+    assert not w.discover()
+    vid = done["version_id"]
+    receipt = f"/versions/{vid}/inspection"
+    assert w.request(receipt)["inspection"] == details["inspection"]
+    w.request(receipt, role="other", status=404)
+    assert not w.env["skill_calls"]
+    with skill_http["engine"].connect() as db:
+        assert db.scalar(select(func.count()).select_from(SkillOperation).where(SkillOperation.space_id == w.id)) == 1
+        version = db.execute(select(SkillVersion.manifest, SkillVersion.content_digest).where(SkillVersion.id == vid)).one()
+        assert version.content_digest == details["digest"] and version.manifest["inspection"] == details["inspection"]
+        assert "instruction" not in str(version.manifest)
+    w.activate(done, "manual")
+    assert [x["name"] for x in w.discover()] == ["lan"]
+    assert w.request(add, submit, key="same-click", status=202)["operation_id"] == first["operation_id"]
+    assert w.request(show, pick)["review"]["conflict"]
+    download = skill_request(w.env, "GET", w.base + f"/versions/{vid}/download")
+    with zipfile.ZipFile(io.BytesIO(download)) as archive:
+        assert sorted(archive.namelist()) == ["SKILL.md", "references/look.md"] and archive.read("references/look.md") == b"Teal"
+    skill_complete(w.env, skill_request(w.env, "DELETE", w.base, key="remove", expected=202))
+    w.request(receipt, status=404)
+    assert not list(w.env["client"].list_objects(w.env["bucket"], recursive=True))
+
+
+def test_changed_media_and_dependency_baselines_require_review(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Studio(skill_http, monkeypatch)
+    w.enable()
+    show, add = "/imports/preview", "/imports/install"
+    spec = {"kind": "markdown"}
+    first = b"---\nname: lan\ndescription: actor\nrequires-skills: [pose]\n---\nfirst"
+    pending = w.request(show, spec, [first])
+    assert pending["review"]["related"][0]["status"] == "missing"
+    pick = pinned(spec, pending)
+    w.request(add, pick, [first + b"changed"], key="race", status=409)
+    created = skill_complete(w.env, w.request(add, pick, [first], key="first", status=202))["result"]
+    w.activate(created, "manual-lan")
+    other = b"---\nname: pose\ndescription: pose\nrequires-skills: [lan]\n---\nsecond"
+    dep = pinned(spec, w.request(show, spec, [other]))
+    dependent = skill_complete(w.env, w.request(add, dep, [other], key="pose", status=202))["result"]
+    changed = {"kind": "directory", "paths": ["folder/SKILL.md", "folder/scripts/card.py"], "version": "1.0.1"}
+    files = [first.replace(b"[pose]", b"[pose, pose@3.0.0]"), b"import PIL\n"]
+    stale = w.request(show, changed, files)
+    w.activate(dependent, "manual-pose")
+    w.request(add, pinned(changed, stale), files, key="stale", status=409)
+    fresh = w.request(show, changed, files)
+    detail = fresh["review"]
+    assert {e["status"] for e in detail["related"]} == {"found", "cycle", "mismatch"}
+    diff = detail["difference"]
+    assert diff["changed"] == ["SKILL.md"] and diff["added"] == ["scripts/card.py"]
+    assert diff["previous"]["id"] == created["version_id"] and "python:PIL" in diff["new_requirements"]
+    assert "script" in diff["new_findings"] and diff["source_changed"]
+    danger = w.request(show, changed, [first, b"rm -rf ~"])
+    assert danger["review"]["inspection"]["decision"] == "blocked"
+    assert w.request(add, pinned(changed, danger), [first, b"rm -rf ~"], key="no", status=422)["error_code"] == "IMPORT_BLOCKED"
+    result = skill_complete(w.env, w.request(add, pinned(changed, fresh), files, key="new", status=202))["result"]
+    assert result["skill_id"] == created["skill_id"] and result["version_id"] != created["version_id"]
+    assert next(it for it in w.discover() if it["name"] == "lan")["version"] == "1.0.0"
+    w.activate(created, "deactivate-lan", False)
+    assert not any(it["name"] == "lan" for it in w.discover())
