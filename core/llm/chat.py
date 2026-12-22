@@ -29,7 +29,6 @@ from enum import StrEnum
 from typing import Any
 
 import httpx2
-import json_repair
 import litellm
 import openai
 from openai import AsyncOpenAI, OpenAI
@@ -225,8 +224,17 @@ def _move_litellm_provider_body_fields(provider: SupportedLiteLLMProvider | str 
     return completion_args
 
 
+_INTERRUPTED_TOOL_FINISH = frozenset({"length", "content_filter"})
+
+
 def _parse_tool_arguments(name: str, raw: str) -> dict[str, Any]:
-    arguments = json_repair.loads(raw)
+    # A partially received argument is not permission to guess the rest and
+    # perform an external action. Fail the entire batch on malformed JSON.
+    try:
+        arguments = json.loads(raw)
+        json.dumps(arguments, allow_nan=False)
+    except (TypeError, ValueError):
+        raise ValueError("Incomplete or invalid tool arguments") from None
     if not isinstance(arguments, dict):
         raise ToolError(f"Tool arguments for {name} must be a JSON object, got {type(arguments).__name__}", code="invalid_arguments")
     return arguments
@@ -282,8 +290,10 @@ class _ToolRun:
         logging.warning("Exceed max rounds: %d", max_rounds)
         self.history.append({"role": "user", "content": f"Exceed max rounds: {max_rounds}"})
 
-    def prepare(self, calls: list[Any]) -> list[ToolResult]:
+    def prepare(self, calls: list[Any], *, interrupted: bool) -> list[ToolResult]:
         """Check the whole batch before starting any sibling."""
+        if interrupted:
+            raise ValueError("Tool request was cut short or filtered")
         batch: list[ToolResult] = []
         for call in calls:
             if not call.id or call.id in self.dispatched:
@@ -292,9 +302,7 @@ class _ToolRun:
             name = call.function.name
             try:
                 args = _parse_tool_arguments(name, call.function.arguments)
-            except TaskCanceledException:
-                raise
-            except Exception as error:
+            except ToolError as error:
                 batch.append((call, name, {}, None, error))
                 continue
             if self.uncertain and (name, json.dumps(args, sort_keys=True)) in self.uncertain:
@@ -479,7 +487,8 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
             # A failed tool, callback or history conversion can already have
             # external effects. Keep the entire batch outside model retry.
             try:
-                results = await run.execute(self.toolcall_session, run.prepare(calls))
+                batch = run.prepare(calls, interrupted=getattr(choice, "finish_reason", None) in _INTERRUPTED_TOOL_FINISH)
+                results = await run.execute(self.toolcall_session, batch)
                 self._append_history_batch(run.history, results, reasoning_content=reasoning if self._need_reasoning_content_back() else None)
                 for _, name, args, result, err in results:
                     ans += self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
@@ -502,6 +511,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 # Never re-emit even a reasoning fragment already handed out.
                 calls: dict[int, Any] = {}
                 reasoning = ""
+                interrupted = False
                 thinking = emitted = answered = False
                 usage = _StreamUsage()
                 try:
@@ -511,6 +521,8 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                             if not getattr(chunk, "choices", None):
                                 continue
                             choice = chunk.choices[0]
+                            finish_reason = getattr(choice, "finish_reason", None)
+                            interrupted |= finish_reason in _INTERRUPTED_TOOL_FINISH
                             delta = choice.delta
                             content = getattr(delta, "content", None) or ""
                             thought = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None) or ""
@@ -533,14 +545,19 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                                 emitted = True
                                 answered |= bool(content.strip())
                                 yield content
-                            if getattr(choice, "finish_reason", "") == "length":
+                            if finish_reason == "length" and not calls:
                                 emitted = True
                                 yield self._length_stop("")
                     tokens = tokens.plus(usage.total())
                     break
                 except Exception as error:
                     tokens = tokens.plus(usage.total())
-                    failure = self._terminal_error(error) if emitted else await self._exceptions_async(error, run.retries)
+                    # LiteLLM reports a stream without a finish frame as a
+                    # retryable 503, even after a non-resumable tool delta.
+                    if interrupted or getattr(error, "emitted_disqualifying_content", False):
+                        failure = self._terminal_error(ValueError("Interrupted tool response"))
+                    else:
+                        failure = self._terminal_error(error) if emitted else await self._exceptions_async(error, run.retries)
                     if failure:
                         yield ChatStreamFailure(failure, tokens)
                         yield tokens
@@ -555,7 +572,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 yield tokens
                 return
             try:
-                batch = run.prepare(list(calls.values()))
+                batch = run.prepare(list(calls.values()), interrupted=interrupted)
                 for _, name, args, _, _ in batch:
                     yield self._verbose_tool_use(name, args, "Begin to call...")
                 results = await run.execute(self.toolcall_session, batch)

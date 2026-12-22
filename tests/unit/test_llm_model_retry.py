@@ -420,3 +420,62 @@ async def test_cancellation_interrupts_retry_backoff(monkeypatch: pytest.MonkeyP
         with pytest.raises(asyncio.CancelledError):
             await task
     assert session.calls == ["send"] and len(requests) == 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("reason", ["length", "content_filter", None, "tool_calls"])
+@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize("complete", [False, True])
+async def test_only_complete_uninterrupted_tool_batches_dispatch(monkeypatch: pytest.MonkeyPatch, model: Any, stream: bool, reason: str | None, parallel: bool, complete: bool) -> None:
+    session = Session()
+    model.bind_tools(session, TOOLS)
+    names = ("send", "other") if parallel else ("send",)
+    step = turn(calls=names)
+    choice = step.choices[0]
+    choice.finish_reason = reason
+    choice.message.tool_calls[-1].function.arguments = '{"shot":"take-1"}' if complete else '{"shot":"take-'
+    requests = scripted(monkeypatch, model, step, turn("final"))
+    answer, tokens = await run(model, stream)
+    if reason in {"length", "content_filter"} or not complete:
+        assert not session.calls and len(requests) == 1
+        assert answer.startswith("**ERROR**") and "take-" not in answer
+        assert tokens == 7
+    else:
+        assert session.calls == list(names) and len(requests) == 2
+        assert answer.endswith("final") and tokens == 14
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter"])
+async def test_finish_only_chunk_blocks_preceding_calls_even_before_usage(monkeypatch: pytest.MonkeyPatch, model: Any, reason: str) -> None:
+    session = Session()
+    model.bind_tools(session, TOOLS)
+    calls, end = turn(calls=("send",)), turn()
+    calls.choices[0].finish_reason = None
+    end.choices[0].finish_reason = reason
+    last = SimpleNamespace(choices=[], usage={"prompt_tokens": 4, "completion_tokens": 5, "total_tokens": 9})
+    requests = scripted(monkeypatch, model, Stream(calls, end, last), turn("unexpected"))
+    answer, tokens = await run(model, True)
+    assert not session.calls and len(requests) == 1
+    assert answer.startswith("**ERROR**") and tokens == 9
+
+
+async def test_stream_sdk_missing_finish_does_not_retry_a_nonresumable_tool(monkeypatch: pytest.MonkeyPatch, model: Any) -> None:
+    session = Session()
+    model.bind_tools(session, TOOLS)
+    attempts = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        frame = response(request, stream=True, names=("send",))
+        data = json.loads(frame.text.splitlines()[0].removeprefix("data: "))
+        data["choices"][0]["finish_reason"] = None
+        data["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] = '{"shot":"take-'
+        return httpx.Response(200, text=f"data: {json.dumps(data)}\n\ndata: [DONE]\n\n", headers={"content-type": "text/event-stream"}, request=request)
+
+    intercept_chat(monkeypatch, respond)
+    answer, tokens = await run(model, True)
+    assert not session.calls and attempts == 1 and answer.startswith("**ERROR**") and "take-" not in answer
+    # LiteLLM strips usage from the tool delta and never publishes the final
+    # snapshot after a protocol error. Only charge what reached the driver.
+    assert tokens == (0 if isinstance(model, chat.LiteLLMBase) else 5)
