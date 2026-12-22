@@ -2,7 +2,7 @@
 
 ## 2026-12-22 · P8 第一条跨入口路径
 
-[S 与 A 的使用合同](CONTRACT.md#p8-技能使用)和[项目执行 D](../creative-studio/P8.md)可在显式启用的租户使用。下方 10 月边界按当时交付保留。当前版本不运行包内脚本。
+[S 与 A 的使用合同](CONTRACT.md#p8-技能使用)和[项目执行 D](../creative-studio/P8.md)可在显式启用的租户使用。下方 10 月边界按当时交付保留。安装和指导路径不运行包内脚本，另有下文独立授权的部件试渲染。
 
 | 切片 | MultiRAG | Web | 已验证 |
 | --- | --- | --- | --- |
@@ -44,6 +44,15 @@
 - `git log -S'ScanSkill('` 定位 [4ee0702aed1395e88fccf4b8b0aea68ce76b9d62](https://github.com/infiniflow/ragflow/commit/4ee0702aed1395e88fccf4b8b0aea68ce76b9d62)。入口仍是 `internal/cli/filesystem_command.go` 的安装分支，进入 `skill_install.go` 的 Execute 路径，先解析、获取、检查，再交给文件和技能服务。历史 [路径与准备区修正](https://github.com/infiniflow/ragflow/commit/e4070b48baea2880bd021071fe4227812bc6cf8b)、[修复未编译的规则](https://github.com/infiniflow/ragflow/commit/2eea5c5a82aa08e1b7801a7318248a64e1d0f37b) 和 [操作数范围修正](https://github.com/infiniflow/ragflow/commit/37bbb06ad0d606b1ae56927b6be1b9b669e62825) 分别复核。Web 安装使用固定内容、只读快照、原队列和独立的活动版本操作，未移植跳过检查、强制覆盖或服务器执行 CLI。
 - 只取 `37bbb06ad0d606b1ae56927b6be1b9b669e62825` 的 `patterns_test.go` 中传入 shell 文件的删除样例。按原测试顺序含重复，共 61 行，33 条应命中。独立 Go 模块使用三个版本原样的 `scanner.go`、`patterns.go`，在 `CGO_ENABLED=0 GOPROXY=off` 下运行内存扫描器。比较命中两条删除规则之一的布尔值与 Python 的阻断结果，不比较全部告警或严重度。未执行样例，未连接外部服务。
 - 前一版 `0973e0a1124ec209ecabef24efbe904a5da48eec` 符合 32 条，修复版和冻结版均符合 61 条。Python 原有 39 条，`a32e75958` 后 61 条一致。导入单测改后 83 项通过，其中新增的 22 个专项用例改前有 12 个失败。HTTP、存储与使用共 23 项通过，补测日志重定向可审阅、动态删除目标拒绝安装后重跑导入 HTTP 两项也通过。仅限有界静态文本匹配，不能据此开放代码执行。
+
+## 2026-12-22 · P8 隔离渲染 X
+
+[部件试渲染](../creative-studio/P8.md#部件试渲染)由 MultiRAG `857760899`、`6557daff3`、`dc84a2e18`、`7debd1ea7`、`4a079c29d` 与 Web `38d0a59c`、`ffd168bd`、`f92c5a29` 交付。限定两份原创版本，仅本机评估，未开放通用脚本、第三方执行、远程制作、商业部署或自动运行。
+
+- 通过 34 个单测、17 个受控集成、3 个连接独立真实工作进程的集成用例。另实测五次并发相同申请只有一条任务，取消不留可交付文件，执行中强制结束隔离工作进程再恢复时清理余留容器、回执停在中断、重放不自动续跑。运行类型检查警告已修复，重新运行 3 项集成。导入依赖、异步数据库、类型与格式检查通过。
+- 隔离浏览器八层《岚》举起姿势生成前臂 PNG 和青玉星仪 MP4，播放并保存两项。重新打开素材代理，3 秒播放完整。取消黄铜样本、撤销校对技能后隐藏原预览。双窗口把前臂从 −24° 改到 −47°，旧版提交得到 412。载入新版本仍是原先三条回执。Web 227 项组件和 70 项 Node 测试通过，两套协议均已在提交快照通过类型构建、循环、样式和体积检查。
+- 经单独授权，本机原验收租户在独立的本人空间启用两个固定版本，已逐一读回归档并拒绝分发身份。日常浏览器切到回望画板，前臂支点在画框下方 9.9%，可切至完整前臂。新生成 PNG 109,993 字节，星仪按 17° 渲染，MP4 1,032,355 字节。刷新接回同一次任务，内置浏览器实际播放，逐帧复验 72 帧互不相同。只保留临时运行，未向原项目写入素材或新版。退出时登录再次到期。
+- 对照 [即梦工具](https://jimeng.jianying.com/tutorials/custom-skill-toolkit)、[TapNow 授权范围](https://docs.tapnow.ai/zh/docs/agent/tapnow-agent)、[LibTV 的结果获取](https://github.com/libtv-labs/libtv-skills/blob/c609246c1eca69f6bc129bcbb5d64c36734e4a4a/README.md)、[Runway 的可复用操作](https://help.runwayml.com/hc/en-us/articles/53907039424915-Using-Agent-Skills)将意图、试用参数、执行和取回分离。[OpenAI Agents 的挂载边界](https://github.com/openai/openai-agents-python/blob/6f37546b009ece01ee6b82b4718d64c5eee2c924/src/agents/sandbox/sandboxes/docker.py)、[LangGraph 的重试处理](https://github.com/langchain-ai/langgraph/blob/88bcebd3ffcc98d1ddc0ec80ce65283b8f43e99e/libs/langgraph/langgraph/pregel/_retry.py)与 [Remotion 产物实现](https://github.com/remotion-dev/remotion/blob/4d51623ce1351334950e35cb29d9e6f2698d38e8/packages/renderer/src/render-media.ts)用于检查输入隔离、迟到结果和解码。公开功能介绍与源码对照不计入供应商实测。
 
 ## 2026-10-04 · 核心协议与资产扩展
 
