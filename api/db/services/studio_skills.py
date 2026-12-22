@@ -56,7 +56,7 @@ def available(actor: Actor) -> Select[tuple[StudioSkill]]:
     return select(StudioSkill).where(or_(own, shared), ~select(newer.id).where(newer.series_id == StudioSkill.series_id, newer.number > StudioSkill.number).exists())
 
 
-def _package(item: StudioSkill) -> Package:
+def package(item: StudioSkill) -> Package:
     return Package.model_validate({"schema_version": "cairvo-skill/1", "title": item.title, "recipe": item.recipe})
 
 
@@ -70,7 +70,7 @@ def _view(item: StudioSkill, actor: Actor) -> Json:
         "number": item.number,
         "mine": mine,
         "visibility": item.visibility,
-        "package": _package(item).model_dump(),
+        "package": package(item).model_dump(),
         "binding": binding,
         "created_at": item.created_at.astimezone(UTC),
     }
@@ -99,7 +99,7 @@ async def shelf(db: AsyncSession, actor: Actor, before: str | None = None) -> Js
     for row in page:
         if row.binding:
             live = bindings.get(row.binding["id"])
-            if row.owner_id != actor.owner_id or not live or any(live.get(k) != v for k, v in row.binding.items()) or route(_package(row).recipe) not in live["routes"]:
+            if row.owner_id != actor.owner_id or not live or any(live.get(k) != v for k, v in row.binding.items()) or route(package(row).recipe) not in live["routes"]:
                 needs_binding.append(row.id)
     return {
         "needs_binding": needs_binding,
@@ -192,7 +192,7 @@ async def resolve(db: AsyncSession, actor: Actor, key: str, model_id: str | None
             raise StudioError("skill_changed", 409)
     if row.visibility == "retired":
         raise StudioError("skill_retired", 409)
-    recipe = _package(row).recipe
+    recipe = package(row).recipe
     if row.binding and ((row.tenant_id, row.owner_id) != (actor.tenant_id, actor.owner_id) or row.binding["id"] != model_id):
         raise StudioError("skill_rebind", 409)
     return recipe, {"id": row.id, "series_id": row.series_id, "number": row.number, "title": row.title, "tool": recipe.tool}
