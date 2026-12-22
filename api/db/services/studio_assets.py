@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Protocol
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -138,8 +139,12 @@ async def practice_character(db: AsyncSession, actor: Actor, pid: str, key: str,
                 await finish_owned_work(storage.discard(space, pending))
 
 
+class PublicationGuard(Protocol):
+    async def validate(self, db: AsyncSession, owner: Actor, pid: str) -> None: ...
+
+
 async def _publish(
-    db: AsyncSession, actor: Actor, pid: str, key: str, fp: str, source: Path, title: str, origin: Json, *, replace: str | None = None, contribution: Contribution | None = None
+    db: AsyncSession, actor: Actor, pid: str, key: str, fp: str, source: Path, title: str, origin: Json, *, replace: str | None = None, contribution: PublicationGuard | None = None
 ) -> Json:
     media = await finish_owned_work(asyncio.to_thread(prepare, source))
     pending: list[Json] = []
@@ -182,6 +187,17 @@ async def _publish(
     finally:
         if pending:
             await finish_owned_work(storage.discard(space, pending))
+
+
+async def keep_render(db: AsyncSession, actor: Actor, pid: str, key: str, title: str, origin: Json, content: bytes, guard: PublicationGuard) -> Json:
+    """A user-approved, verified render is one new immutable asset. No edit of the cut."""
+    fp = digest(["render", pid, origin, title])
+    await db.commit()
+    async with _capacity:
+        with TemporaryDirectory(prefix="studio-checked-") as directory:
+            path = Path(directory) / "original"
+            await finish_owned_work(asyncio.to_thread(path.write_bytes, content))
+            return await _publish(db, actor, pid, key, fp, path, title, origin, contribution=guard)
 
 
 def _copy(upload: UploadFile, dest: Path) -> str:

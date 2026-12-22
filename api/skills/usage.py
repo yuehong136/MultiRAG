@@ -94,7 +94,7 @@ class Search(StrictModel):
         return self
 
 
-def enabled(tenant: str, feature: Literal["discovery", "activation", "suggest", "imports", "repair", "knowledge"] = "discovery") -> bool:
+def enabled(tenant: str, feature: Literal["discovery", "activation", "suggest", "imports", "repair", "knowledge", "render"] = "discovery") -> bool:
     config = get_app_config().skill_use
     groups = [config.discovery, getattr(config, feature)]
     return all(tenant in group or "*" in group for group in groups)

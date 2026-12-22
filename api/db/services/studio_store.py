@@ -110,7 +110,7 @@ def asset_view(item: StudioAsset) -> Json:
         "digest": item.digest,
         "properties": item.properties,
         "variants": sorted(item.files),
-        "origin": {k: v for k, v in item.origin.items() if k != "board"},
+        "origin": {k: v for k, v in item.origin.items() if k not in {"board", "render_receipt"}},
         "created_at": item.created_at.astimezone(UTC),
     }
 

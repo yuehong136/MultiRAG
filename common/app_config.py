@@ -1108,6 +1108,10 @@ class SkillUseConfig(_Section):
     imports: frozenset[str] = frozenset()
     repair: frozenset[str] = frozenset()
     knowledge: frozenset[str] = frozenset()
+    # Separate opt-in for the local, operator-pinned Studio media evaluator. No Docker access here.
+    render: frozenset[str] = frozenset()
+    render_socket: str = ""
+    render_image: str = ""
 
 
 class CreativeStudioConfig(_Section):
