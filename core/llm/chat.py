@@ -43,7 +43,7 @@ from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, Supporte
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
-from core.llm.model_policies import apply_claude_sampling_policy, uses_modern_openai_parameters
+from core.llm.model_policies import apply_claude_sampling_policy, uses_modern_openai_parameters, without_tool_options
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
 from core.llm.tool_decorator import resolve_tool_binding
@@ -362,7 +362,9 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
     async def _async_chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]: ...
 
     @abstractmethod
-    def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, chat_template_kwargs: dict[str, Any] | None) -> AbstractAsyncContextManager[Any]: ...
+    def _tool_response(
+        self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, allow_tools: bool, chat_template_kwargs: dict[str, Any] | None
+    ) -> AbstractAsyncContextManager[Any]: ...
 
     def _get_delay(self) -> float:
         return self.base_delay * random.uniform(10, 150)
@@ -453,12 +455,15 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
             summary = turn > self.max_rounds
             if summary:
                 run.finish(self.max_rounds)
+                conf = without_tool_options(conf)
+                if chat_template_kwargs is not None:
+                    chat_template_kwargs = without_tool_options(chat_template_kwargs)
             while True:
                 try:
                     if summary:
                         response, count = await self._async_chat(run.history, conf, chat_template_kwargs=chat_template_kwargs)
                         return ans + response, tokens.plus(count)
-                    async with self._tool_response(run.history, conf, stream=False, chat_template_kwargs=chat_template_kwargs) as response:
+                    async with self._tool_response(run.history, conf, stream=False, allow_tools=True, chat_template_kwargs=chat_template_kwargs) as response:
                         tokens = tokens.plus(chat_tokens_from_response(response) or total_token_count_from_response(response) or 0)
                         if not getattr(response, "choices", None) or not response.choices[0].message:
                             raise ValueError("500 response structure error.")
@@ -506,6 +511,9 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
             summary = turn > self.max_rounds
             if summary:
                 run.finish(self.max_rounds)
+                conf = without_tool_options(conf)
+                if chat_template_kwargs is not None:
+                    chat_template_kwargs = without_tool_options(chat_template_kwargs)
             while True:
                 # Only the unfinished model response is discarded on retry.
                 # Never re-emit even a reasoning fragment already handed out.
@@ -515,7 +523,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 thinking = emitted = answered = False
                 usage = _StreamUsage()
                 try:
-                    async with self._tool_response(run.history, conf, stream=True, chat_template_kwargs=chat_template_kwargs) as response:
+                    async with self._tool_response(run.history, conf, stream=True, allow_tools=not summary, chat_template_kwargs=chat_template_kwargs) as response:
                         async for chunk in response:
                             usage.observe(chunk)
                             if not getattr(chunk, "choices", None):
@@ -526,7 +534,8 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                             delta = choice.delta
                             content = getattr(delta, "content", None) or ""
                             thought = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None) or ""
-                            for call in getattr(delta, "tool_calls", None) or ():
+                            tool_calls = None if summary else getattr(delta, "tool_calls", None)
+                            for call in tool_calls or ():
                                 if call.index not in calls:
                                     call.function.arguments = call.function.arguments or ""
                                     calls[call.index] = call
@@ -706,11 +715,13 @@ class Base(_AsyncToolChat):
         return msg
 
     @asynccontextmanager
-    async def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, chat_template_kwargs: dict[str, Any] | None) -> AsyncIterator[Any]:
+    async def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, allow_tools: bool, chat_template_kwargs: dict[str, Any] | None) -> AsyncIterator[Any]:
         options = _chat_template_request_options({**conf, "chat_template_kwargs": chat_template_kwargs})
         if stream:
             options["stream"] = True
-        response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, tools=self.tools, tool_choice="auto", **options)
+        if allow_tools:
+            options.update(tools=self.tools, tool_choice="auto")
+        response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, **options)
         if stream:
             async with response:
                 yield response
@@ -1743,8 +1754,8 @@ class LiteLLMBase(_AsyncToolChat):
                     return
 
     @asynccontextmanager
-    async def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, chat_template_kwargs: dict[str, Any] | None) -> AsyncIterator[Any]:
-        options = self._construct_completion_args(history=history, stream=stream, tools=True, **{**conf, "chat_template_kwargs": chat_template_kwargs})
+    async def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, allow_tools: bool, chat_template_kwargs: dict[str, Any] | None) -> AsyncIterator[Any]:
+        options = self._construct_completion_args(history=history, stream=stream, tools=allow_tools, **{**conf, "chat_template_kwargs": chat_template_kwargs})
         async with self._completion(options) as response:
             yield response
 

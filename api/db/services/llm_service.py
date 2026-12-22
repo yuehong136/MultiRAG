@@ -26,6 +26,7 @@ from api.db.services.tenant_llm_service import LLM4Tenant, PreparedTenantLLM, Te
 from common.asyncio_utils import finish_owned_work
 from common.token_utils import ChatStreamFailure, ChatTokens, agent_run_usage, num_tokens_from_string
 from core.llm.image_generation import ImageRefusedError, ImageResult, InputImage
+from core.llm.model_policies import without_tool_options
 
 _owned_bundles: ContextVar[list["LLMBundle"] | None] = ContextVar("owned_llm_bundles", default=None)
 
@@ -742,17 +743,22 @@ class LLMBundle(LLM4Tenant):
         threading.Thread(target=worker, daemon=True).start()
         return queue
 
+    def _chat_request(self, gen_conf: dict[str, Any] | None, kwargs: dict[str, Any]) -> tuple[bool, dict[str, Any], dict[str, Any]]:
+        """Tool use is a per-request choice. Never unbind a shared provider for a helper call."""
+        if not kwargs.pop("allow_tools", True):
+            return False, without_tool_options(gen_conf or {}), without_tool_options(kwargs)
+        return self.is_tools and getattr(self.mdl, "is_tools", False), gen_conf or {}, kwargs
+
     async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> str:
         with self._using_provider():
             return await self._async_chat(system, history, gen_conf, **kwargs)
 
     async def _async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> str:
         """异步 chat 方法"""
-        if gen_conf is None:
-            gen_conf = {}
+        use_tools, gen_conf, kwargs = self._chat_request(gen_conf, kwargs)
 
         # 优先使用原生异步方法
-        if self.is_tools and getattr(self.mdl, "is_tools", False) and hasattr(self.mdl, "async_chat_with_tools"):
+        if use_tools and hasattr(self.mdl, "async_chat_with_tools"):
             base_fn = self.mdl.async_chat_with_tools
         elif hasattr(self.mdl, "async_chat"):
             base_fn = self.mdl.async_chat
@@ -795,15 +801,14 @@ class LLMBundle(LLM4Tenant):
 
     async def async_chat_streamly(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> AsyncIterator[str]:
         """异步流式 chat 方法"""
-        if gen_conf is None:
-            gen_conf = {}
+        use_tools, gen_conf, kwargs = self._chat_request(gen_conf, kwargs)
 
         total_tokens = 0
         failure: ChatStreamFailure | None = None
         ans = ""
 
         # 优先使用原生异步流式方法
-        if self.is_tools and getattr(self.mdl, "is_tools", False) and hasattr(self.mdl, "async_chat_streamly_with_tools"):
+        if use_tools and hasattr(self.mdl, "async_chat_streamly_with_tools"):
             stream_fn = getattr(self.mdl, "async_chat_streamly_with_tools", None)
         elif hasattr(self.mdl, "async_chat_streamly"):
             stream_fn = getattr(self.mdl, "async_chat_streamly", None)
@@ -857,14 +862,13 @@ class LLMBundle(LLM4Tenant):
 
     async def async_chat_streamly_delta(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> AsyncIterator[str]:
         """异步流式 chat 方法（增量输出）- 每次 yield 增量 txt，而非累积文本"""
-        if gen_conf is None:
-            gen_conf = {}
+        use_tools, gen_conf, kwargs = self._chat_request(gen_conf, kwargs)
 
         total_tokens = 0
         failure: ChatStreamFailure | None = None
         ans = ""
 
-        if self.is_tools and getattr(self.mdl, "is_tools", False) and hasattr(self.mdl, "async_chat_streamly_with_tools"):
+        if use_tools and hasattr(self.mdl, "async_chat_streamly_with_tools"):
             stream_fn = getattr(self.mdl, "async_chat_streamly_with_tools", None)
         elif hasattr(self.mdl, "async_chat_streamly"):
             stream_fn = getattr(self.mdl, "async_chat_streamly", None)
