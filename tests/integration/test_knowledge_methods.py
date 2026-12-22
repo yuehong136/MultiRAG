@@ -268,6 +268,29 @@ def recompile(w: Workshop, patch: pytest.MonkeyPatch) -> str:
             assert db.get(Task, task["id"]) is None
 
 
+def test_short_chinese_citations_and_tree_revocation(search_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Workshop(search_api, monkeypatch)
+    ref = w.form()["draft"]["checks"][0]["source"]
+    matching = w.call(w.sources, {"page": 1, "query": " 片名 "})
+    assert not matching["more"] and [i["source"] for i in matching["items"]] == [ref]
+    assert not w.call(w.sources, {"page": 2, "query": "片名"})["items"]
+    assert not w.call(w.sources, {"page": 1, "query": "行星带"})["items"]
+    base = f"/datasets/{w.kb}"
+    label = base + "/skills/" + w.content["skill_kwd"]
+    assert w.call(base + "/any_skill") == {"has": True}
+    assert w.call(base + "/skills")["skill_with_weight"]
+    assert w.call(label)["id"] == w.node
+    with Session(w.env["engine"]) as db:
+        doc = db.get(Document, w.doc)
+        assert doc
+        doc.status = "0"
+        db.commit()
+    w.call(w.sources, {"page": 1, "query": "片名"}, 404)
+    assert w.call(base + "/any_skill") == {"has": False}
+    assert w.call(base + "/skills") is None
+    assert w.call(label) is None
+
+
 def test_generated_manifest_tracks_regeneration_membership_and_cleanup(search_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     from api.db.db_models import Knowledgebase, UserTenant
     from api.db.services.compilation_service import detach_compilation, restore_compilation

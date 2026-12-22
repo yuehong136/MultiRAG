@@ -6,18 +6,20 @@ import json
 import re
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from api.apps.restful_apis.file_commit_api import CommitRoute, success
 from api.db.db_models import CompilationRow as Row
 from api.db.db_models import Document, Knowledgebase, Task, get_async_db
-from api.db.services.compilation_service import dataset, page_payload, page_version
+from api.db.services.compilation_service import dataset, document_mark, page_payload, page_version
 from api.db.services.file_commit_service import CommitError
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from api.utils.api_utils import async_current_tenant_id
+from common.constants import TaskStatus
 from common.misc_utils import thread_pool_exec
 from core.utils.compilation_index import CompilationIndex
 
@@ -88,26 +90,56 @@ async def has_artifact(db: DB, kb: Read) -> Data:
     return success({"has": bool(await db.scalar(select(Row.id).where(*_scope(kb), Row.kind == "artifact_page").limit(1)))})
 
 
+async def _skill_root(kb: Knowledgebase, db: DB) -> Data | None:
+    return await db.scalar(select(Row.payload).where(*_scope(kb), Row.domain == "skill", Row.kind == "skill_all"))
+
+
+async def _live_skills(kb: Knowledgebase, user: User, db: DB, root: Data) -> bool:
+    """Protect the ordinary tree and markdown views after a source is retired."""
+    if not await dataset(db, kb.id, user) or root != await _skill_root(kb, db):
+        return False
+    marks = root.get("method_generation", {}).get("documents", {})
+    ids = set(root.get("input_document_ids", [])) | set(marks)
+    if not ids:
+        return True  # Legacy trees did not always include an input receipt.
+    docs = await db.scalars(
+        select(Document)
+        .options(load_only(Document.id, Document.kb_id, Document.update_time, Document.content_hash, Document.auth, Document.run, Document.status))
+        .where(Document.kb_id == kb.id, Document.id.in_(ids), Document.status == "1", Document.run == TaskStatus.DONE.value)
+    )
+    current = {d.id: document_mark(d) for d in docs}
+    return current.keys() == ids and (not marks or marks == current)
+
+
 @router.get("/any_skill")
-async def has_skill(db: DB, kb: Read) -> Data:
-    return success({"has": bool(await db.scalar(select(Row.id).where(*_scope(kb), Row.kind == "skill_all").limit(1)))})
+async def has_skill(db: DB, kb: Read, user: User, response: Response) -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    root = await _skill_root(kb, db)
+    return success({"has": bool(root and await _live_skills(kb, user, db, root))})
 
 
 @router.get("/skills")
-async def skills(db: DB, kb: Read) -> Data:
-    row = await db.scalar(select(Row.payload).where(*_scope(kb), Row.kind == "skill_all"))
-    if not row:
+async def skills(db: DB, kb: Read, user: User, response: Response) -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    root = await _skill_root(kb, db)
+    if not root:
         return success(None)
-    row = (await _read(kb, [row]))[0]
+    row = (await _read(kb, [root]))[0]
+    if not await _live_skills(kb, user, db, root):
+        return success(None)
     return success({**{k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd")}, "skill_with_weight": json.loads(row["skill_with_weight"])})
 
 
 @router.get("/skills/{skill_kwd:path}")
-async def skill(db: DB, kb: Read, skill_kwd: str) -> Data:
-    found = await db.scalar(select(Row.payload).where(*_scope(kb), Row.kind == "skill", Row.payload["skill_kwd"].astext == skill_kwd))
-    if not found:
+async def skill(db: DB, kb: Read, skill_kwd: str, user: User, response: Response) -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    root = await _skill_root(kb, db)
+    found = await db.scalar(select(Row.payload).where(*_scope(kb), Row.domain == "skill", Row.kind == "skill", Row.payload["skill_kwd"].astext == skill_kwd))
+    if not root or not found:
         return success(None)
     row = (await _read(kb, [found]))[0]
+    if not await _live_skills(kb, user, db, root):
+        return success(None)
     return success({k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd", "skill_kwd", "depth_int", "children_kwd", "source_doc_ids", "md_with_weight")})
 
 

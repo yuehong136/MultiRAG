@@ -13,7 +13,7 @@ from api.db.db_models import CompilationRow, Document, Knowledgebase, UserTenant
 from api.db.services.compilation_service import document_mark
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.studio_store import Actor
-from api.skills.knowledge_rules import Fragment, MethodDraft
+from api.skills.knowledge_rules import Fragment, MethodDraft, normalized
 from api.skills.usage import Json, checksum, enabled, missing, stale
 from common import settings
 from common.constants import TaskStatus
@@ -167,13 +167,36 @@ async def fragments(db: AsyncSession, actor: Actor, kb: str, node: str, doc: str
     src = await origin(db, actor, kb, node)
     if doc not in src.documents:
         raise missing()
-    params: dict[str, Any] = {"doc_ids": [doc], "page": page, "size": 8, "question": query, "sort": not query, "available_int": 1}
-    hits = await settings.retriever.search(params, search.index_name(actor.tenant_id, [src.name]), [kb], emb_mdl=None, highlight=False)
+    # Tokenized matches can miss short Chinese terms, especially in an unindexed
+    # edit. Scan only a single, bounded page when the entire document fits.
+    needle = normalized(query)
+    params: dict[str, Any] = {
+        "doc_ids": [doc],
+        "available_int": 1,
+        "fields": ["doc_id", "kb_id", "available_int", "removed_kwd", "compile_kwd", "knowledge_graph_kwd", "raptor_kwd", "toc_kwd", "content_with_weight"],
+    }
+
+    async def read(number: int, size: int, question: str) -> Any:
+        return await settings.retriever.search(
+            {**params, "page": number, "size": size, "question": question, "sort": not question},
+            search.index_name(actor.tenant_id, [src.name]),
+            [kb],
+            emb_mdl=None,
+            highlight=False,
+        )
+
+    hits = await read(1, 32, "") if needle else await read(page, 8, "")
+    literal = bool(needle) and hits.total <= 32 and len(hits.ids) == hits.total
+    if needle and not literal:
+        hits = await read(page, 8, query)
     items = []
     for cid in hits.ids:
         value = _extract(hits.field[cid], kb, doc, cid)
-        if value:
+        if value and (not literal or needle in normalized(value)):
             items.append(_fragment(doc, cid, value))
+    total = len(items) if literal else hits.total
+    if literal:
+        items = items[(page - 1) * 8 : page * 8]
     if src.source != (await origin(db, actor, kb, node, lock=True)).source:
         raise stale()
-    return {"source": src.source, "items": items, "more": page * 8 < hits.total}
+    return {"source": src.source, "items": items, "more": page * 8 < total}
