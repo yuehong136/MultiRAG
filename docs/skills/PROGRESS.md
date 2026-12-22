@@ -22,6 +22,22 @@
 - 内置浏览器走隔离身份、实际 HTTP、原文和私有发布。验证六字换四字、禁用词不出现在外发规则、从首页回到固定发布版、撤权后清空旧视图，以及另一次撤回再发布不复用版号。无付费模型调用，未给日常租户导入资料。
 - Web 186 项相关组件、58 项 Node 测试、类型、文件体积、测试清单、隔离构建与打包门禁通过。保留并行变更。未做生产发布。
 
+## 2026-12-22 · P8 外部导入 I
+
+[接口与检查项](CONTRACT.md#外部包的预览与固定安装)由 MultiRAG `ee4effe6d`、`15e36097e`、`771c86094` 和 Web `74f0012c`、`8131c6a7` 实现。未引入新表、市场搜索、自动更新或脚本执行。
+
+- 隔离库通过 72 项包与检查单测、23 项 HTTP 与存储集成。HTTP 回归使用受控下载器，另外在内置浏览器实连 [Anthropic 固定提交](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/brand-guidelines)，列 20 个目录，仅安装 brand-guidelines 的两个文件，13,580 字节。对象存储及回读摘要 `19114a1b8aa68f6f56ccd7a206ad403b617fd90e931de9be80cfdc33286aea05` 一致。手动启用前无发现结果，启用后 Agent 与 Studio 的版本和上下文一致。此处未建向量索引。后续重复下载有一次因隔离测试环境的 DNS 白名单仍固定在旧地址而失败，未覆盖已安装包。
+- 模型对照独立使用上一步的受控正文和生产 `Guidance.append_to`、`LLMBundle`。两次相同原创游戏角色设计要求下，gpt-5.4-mini 启用指南读 SKILL.md 后匹配 5 个色值及 2 个字体，关闭后匹配 0 项。无关质检问题发现 0 项，计算正确。用量增量依次为 825、178、93 tokens。此处未从正式空间提交聊天，未外发图像或历史对话，未把单一案例推断为通用成功率。
+- 浏览器在隔离身份下测试单文件来源、改动、许可文件移除、工具与关联新增、版号冲突、键盘修改和窄屏深色界面。相关 211 项组件和 66 项 Node 通过。Web `7dafeb15` 独立修复知识选择器悬停颜色后，当前工作区完整 CI 通过 4,524 项，包含其他工作线未提交的三处韩语统计。提交快照另以两种协议通过构建、循环、样式和体积门禁。
+- 参考 [Vercel Skills 的固定版本记录](https://github.com/vercel-labs/skills/blob/fbf1a44bbc4ba991ba6efdba08580f82dbbb8c75/src/lock/local.ts)、[即梦的自定义技能](https://jimeng.jianying.com/tutorials/custom-skill-toolkit)和 [Runway Agent Skills](https://help.runwayml.com/hc/en-us/articles/53907039424915-Using-Agent-Skills)。只取公开产品交互与源码证据，未对这些商业平台做账号内实测。
+
+### 安装检查的源码对照
+
+- 独立专项冻结 [5afded04d2982f53f2519ec26f006103aca57a0e](https://github.com/infiniflow/ragflow/tree/5afded04d2982f53f2519ec26f006103aca57a0e/internal/cli/filesystem/skill_hub)。与第一次冻结的 `f2aba051258534fd94cf29268dbf552b0a5c5481` 比较，技能路径没有新差异。未修改 Go 源码、共享 schema 或逐提交游标。
+- `git log -S'ScanSkill('` 定位 [4ee0702aed1395e88fccf4b8b0aea68ce76b9d62](https://github.com/infiniflow/ragflow/commit/4ee0702aed1395e88fccf4b8b0aea68ce76b9d62)。入口仍是 `internal/cli/filesystem_command.go` 的安装分支，进入 `skill_install.go` 的 Execute 路径，先解析、获取、检查，再交给文件和技能服务。历史 [路径与准备区修正](https://github.com/infiniflow/ragflow/commit/e4070b48baea2880bd021071fe4227812bc6cf8b)、[修复未编译的规则](https://github.com/infiniflow/ragflow/commit/2eea5c5a82aa08e1b7801a7318248a64e1d0f37b) 和 [操作数范围修正](https://github.com/infiniflow/ragflow/commit/37bbb06ad0d606b1ae56927b6be1b9b669e62825) 分别复核。Web 安装使用固定内容、只读快照、原队列和独立的活动版本操作，未移植跳过检查、强制覆盖或服务器执行 CLI。
+- 只取 `37bbb06ad0d606b1ae56927b6be1b9b669e62825` 的 `patterns_test.go` 中传入 shell 文件的删除样例。按原测试顺序含重复，共 61 行，33 条应命中。独立 Go 模块使用三个版本原样的 `scanner.go`、`patterns.go`，在 `CGO_ENABLED=0 GOPROXY=off` 下运行内存扫描器。比较命中两条删除规则之一的布尔值与 Python 的阻断结果，不比较全部告警或严重度。未执行样例，未连接外部服务。
+- 前一版 `0973e0a1124ec209ecabef24efbe904a5da48eec` 符合 32 条，修复版和冻结版均符合 61 条。Python 原有 39 条，`a32e75958` 后 61 条一致。导入单测改后 83 项通过，其中新增的 22 个专项用例改前有 12 个失败。HTTP、存储与使用共 23 项通过，补测日志重定向可审阅、动态删除目标拒绝安装后重跑导入 HTTP 两项也通过。仅限有界静态文本匹配，不能据此开放代码执行。
+
 ## 2026-10-04 · 核心协议与资产扩展
 
 2026-10-04。本轮按“Go 跟源码、Python 跟核心行为并可增强”调整，核心及消费者已实现并验证。
