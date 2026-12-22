@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 
-from api.apps.creative_dependencies import CheckoutProof, Database, Interactive, Match, Owner, RequestKey, StudioRoute, _ok, _user, editor_options, media_form
+from api.apps.creative_dependencies import CheckoutProof, Database, Interactive, Match, Owner, RequestKey, StudioRoute, _ok, _user, editor_options, layer_form, media_form
 from api.db.services import studio_adapters, studio_dailies, studio_inputs, studio_missions, studio_render, studio_runner, studio_runs, studio_scene_worker, studio_shoots, studio_skills, studio_team
 from api.db.services import studio_assets as assets
 from api.db.services import studio_bakes as bakes
@@ -17,7 +17,8 @@ from api.db.services import studio_store as store
 from api.media import studio_character as character
 from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
-from api.media.studio_protocol import FPS, Bake, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Plan, SceneTitle, Windward
+from api.media.studio_frame_layers import Language
+from api.media.studio_protocol import FPS, Bake, Commit, Create, Edit, Export, Fork, Format, Freeze, Id, ImportSource, Plan, SceneTitle, Windward
 from api.skills.usage import Hash, Pin
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
@@ -112,6 +113,12 @@ async def upload(project_id: Id, key: RequestKey, request: Request, owner: Owner
 @router.get("/samples/lan/{pose}/poster")
 async def character_poster(pose: character.Pose, owner: Owner) -> Response:
     return Response(await asyncio.to_thread(character.poster, pose), media_type="image/webp")
+
+
+@router.post("/projects/{project_id}/stage-frames/uploads", status_code=201)
+async def upload_stage_frame(project_id: Id, key: RequestKey, request: Request, owner: Owner, db: Database, gate: Format, frame: int, language: Language) -> dict[str, Any]:
+    async with layer_form(request, gate, frame, language) as batch:
+        return _ok(await assets.frame_layers(db, owner, project_id, key, batch))
 
 
 @router.get("/projects/{project_id}/samples/lan/1/model")

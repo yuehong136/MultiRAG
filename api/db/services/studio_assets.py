@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import shutil
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -28,6 +29,8 @@ from api.media import studio_storage as storage
 from api.media.artwork_pixels import PixelError, render
 from api.media.studio_board import paint, poster
 from api.media.studio_codec import MAX_UPLOAD, Prepared, prepare, sha
+from api.media.studio_frame_layers import KIT as FRAME_KIT
+from api.media.studio_frame_layers import FrameLayers
 from api.media.studio_protocol import Cut, Freeze, ImportSource, StudioError, Windward
 from api.media.video_jobs import video_content
 from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
@@ -92,10 +95,13 @@ async def _kit_replay(db: AsyncSession, actor: Actor, pid: str, keys: dict[str, 
     return {"items": [asset_view(prior[k]) for k in keys.values()]}
 
 
-def _stage_kit(body: character.Character, space: str, pending: list[Json]) -> list[Json]:
+KitSources = Callable[[Path], Iterator[tuple[str, str, Path, Json]]]
+
+
+def _stage_kit(sources: KitSources, space: str, pending: list[Json]) -> list[Json]:
     items = []
     with TemporaryDirectory(prefix="studio-puppet-") as directory:
-        for _, title, path, origin in character.sources(Path(directory), body):
+        for _, title, path, origin in sources(Path(directory)):
             media = prepare(path)
             try:
                 files = _files(space, media, pending)
@@ -110,7 +116,18 @@ async def practice_character(db: AsyncSession, actor: Actor, pid: str, key: str,
     """One receipt for all parts and poses. Never attach half a puppet to the project."""
     await actor.project(db, pid)
     fp = digest([character.KIT, body.model_dump()])
-    keys = {piece: digest([character.KIT, key, piece]) if i else key for i, piece in enumerate(character.NAMES)}
+    return await _publish_kit(db, actor, pid, key, character.KIT, list(character.NAMES), fp, partial(character.sources, body=body))
+
+
+async def frame_layers(db: AsyncSession, actor: Actor, pid: str, key: str, frame: FrameLayers) -> Json:
+    await actor.project(db, pid)
+    await db.commit()
+    fp = digest(await finish_owned_work(asyncio.to_thread(frame.identity)))
+    return await _publish_kit(db, actor, pid, key, FRAME_KIT, list(frame.planes), fp, frame.sources)
+
+
+async def _publish_kit(db: AsyncSession, actor: Actor, pid: str, key: str, kit: str, parts: list[str], fp: str, sources: KitSources) -> Json:
+    keys = {piece: digest([kit, key, piece]) if i else key for i, piece in enumerate(parts)}
     if prior := await _kit_replay(db, actor, pid, keys, fp):
         return prior
     await _quota(db, pid, len(keys), 0)
@@ -119,7 +136,7 @@ async def practice_character(db: AsyncSession, actor: Actor, pid: str, key: str,
         pending: list[Json] = []
         space = _space(actor)
         try:
-            staged = await finish_owned_work(asyncio.to_thread(_stage_kit, body, space, pending))
+            staged = await finish_owned_work(asyncio.to_thread(_stage_kit, sources, space, pending))
             actor.require()
             project = await actor.project(db, pid, lock=True)
             if prior := await _kit_replay(db, actor, pid, keys, fp):

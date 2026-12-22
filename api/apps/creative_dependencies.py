@@ -4,7 +4,7 @@ import asyncio
 import shutil
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
-from typing import Annotated, Any
+from typing import Annotated, Any, BinaryIO
 
 from fastapi import Depends, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -17,10 +17,11 @@ from api.db.db_models import get_async_db
 from api.db.services import studio_store as store
 from api.db.services import studio_team as team
 from api.identity.principal import AuthenticationSource, Principal
+from api.media import studio_frame_layers as plates
 from api.media.artwork_pixels import fonts
 from api.media.studio_codec import MAX_UPLOAD
 from api.media.studio_collaboration import Secret
-from api.media.studio_protocol import FPS, SIZES, Id, Key, StudioError
+from api.media.studio_protocol import FPS, MAX_FRAMES, SIZES, Format, Id, Key, StudioError
 from api.utils.api_utils import async_current_user
 
 
@@ -33,6 +34,7 @@ async def editor_options() -> dict[str, Any]:
         "formats": SIZES,
         "pivots": True,
         "performance": "performance/1",
+        "frame_layers": plates.KIT,
         "media": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
         "fonts": [{"key": k, "family": v.family} for k, v in choices.items()],
     }
@@ -107,6 +109,29 @@ async def media_form(request: Request) -> AsyncIterator[UploadFile]:
         if not isinstance(file, UploadFile):
             raise StudioError("invalid_media")
         yield file
+
+
+@asynccontextmanager
+async def layer_form(request: Request, gate: Format, frame: int, language: plates.Language) -> AsyncIterator[plates.FrameLayers]:
+    length = request.headers.get("content-length", "")
+    if not length.isdecimal() or len(length) > 10 or int(length) > plates.LIMIT * len(plates.NAMES) + 65536:
+        raise StudioError("frame_too_large", 413)
+    if not 0 <= frame < MAX_FRAMES:
+        raise StudioError("invalid_media")
+    planes: dict[str, BinaryIO] = {}
+    async with request.form(max_files=len(plates.NAMES), max_fields=0, max_part_size=plates.LIMIT) as fields:
+        for key, file in fields.multi_items():
+            if key != "file" or not isinstance(file, UploadFile) or not file.filename or file.content_type != "image/png":
+                raise StudioError("invalid_media")
+            part = file.filename.removesuffix(".png")
+            if part not in plates.NAMES or part in planes or file.filename != part + ".png":
+                raise StudioError("invalid_media")
+            if not file.size or file.size > plates.LIMIT:
+                raise StudioError("frame_too_large", 413)
+            planes[part] = file.file
+        if not planes:
+            raise StudioError("invalid_media")
+        yield plates.FrameLayers(gate, frame, language, {part: planes[part] for part in plates.NAMES if part in planes})
 
 
 async def _read(project_id: Id, branch_id: Id, db: Database, user: Interactive) -> team.Access:
