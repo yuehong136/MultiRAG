@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -139,6 +139,7 @@ async def practice_character(db: AsyncSession, actor: Actor, pid: str, key: str,
                 await finish_owned_work(storage.discard(space, pending))
 
 
+@runtime_checkable
 class PublicationGuard(Protocol):
     async def validate(self, db: AsyncSession, owner: Actor, pid: str) -> None: ...
 
