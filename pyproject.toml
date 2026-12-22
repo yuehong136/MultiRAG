@@ -85,11 +85,11 @@ dependencies = [
     "markdown==3.8.2",
     "markdown-to-json==2.1.1",
     "markdownify>=1.2.0",
-    # Keep the MCP compatibility gate bound to exact stable security fixes:
-    # FastMCP GHSA-vqqp-x5qm-5qp4 and the MCP SDK 2.2 security line.
-    # MCP SDK 2 and httpx2 are direct consumers of our HTTP transport lifecycle.
-    "fastmcp==4.2.11",
-    "mcp==2.4.0",
+    # Use the stable FastMCP 4 / SDK 2 APIs. uv.lock records the tested build.
+    # Each upstream distribution requires an exact matching slim/types runtime.
+    "fastmcp>=4.2.11,<5",
+    "mcp>=2.4.0,<3",
+    "mcp-types>=2.4.0,<3",
     "httpx2>=2.10.0,<3.0.0",
     "mini-racer>=0.12.4,<0.13.0",
     "minio==7.2.4",
@@ -279,8 +279,8 @@ constraint-dependencies = [
     "accelerate @ git+https://github.com/huggingface/accelerate@a35af225361fe0097900680e850c84bae97340b7",
     # Bind the in-process embedding adapters to the verified Transformers 5 API.
     "sentence-transformers==5.6.0",
-    # Keep the wrapper and slim runtime on the same exact security release.
-    "fastmcp-slim==4.2.11",
+    # Keep the transitive runtime on the same fresh index as its wrapper.
+    "fastmcp-slim>=4.2.11,<5",
     # CVE-2026-30922: pyasn1 < 0.6.3 ASN.1 解码无界递归 DoS（CVSS 7.5）；
     # 依赖图内无任何 <0.6.3 上界的冲突方，constraint 即可钳住（曾误放 override，
     # 那会抹掉 pyasn1-modules 的 <0.7.0 上界，未来 0.7 破坏版会静默越界）
@@ -311,6 +311,7 @@ playwright = { index = "official-pypi" }
 fastmcp = { index = "official-pypi" }
 fastmcp-slim = { index = "official-pypi" }
 mcp = { index = "official-pypi" }
+mcp-types = { index = "official-pypi" }
 openai = { index = "official-pypi" }
 
 [[tool.uv.index]]

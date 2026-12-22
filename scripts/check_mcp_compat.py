@@ -12,9 +12,11 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -226,6 +228,23 @@ def _row(
         "outcome": outcome,
         "evidence": evidence,
     }
+
+
+def checked_runtime(lock: Path = ROOT / "uv.lock") -> dict[str, str]:
+    """Report the root interpreter actually exercising the wire, separately from the two oracles."""
+    pairs = (("fastmcp", "fastmcp-slim"), ("mcp", "mcp-types"))
+    with lock.open("rb") as file:
+        packages = tomllib.load(file)["package"]
+    installed: dict[str, str] = {}
+    for wrapper, runtime in pairs:
+        for name in (wrapper, runtime):
+            versions = {p["version"] for p in packages if p["name"] == name}
+            installed[name] = metadata.version(name)
+            if versions != {installed[name]}:
+                raise RuntimeError(f"{name} {installed[name]} does not match a single version in {lock.name}")
+        if installed[wrapper] != installed[runtime]:
+            raise RuntimeError(f"Review mismatched {wrapper} and {runtime} before running the protocol matrix")
+    return installed
 
 
 def run_matrix() -> list[dict[str, Any]]:
@@ -649,10 +668,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true", help="emit only the JSON report")
     args = parser.parse_args()
+    runtime = checked_runtime()
     rows = run_matrix()
     if not args.json:
+        print("Root " + ", ".join(f"{name} {version}" for name, version in runtime.items()))
         _print_markdown(rows)
-    print(json.dumps({"rows": rows}, ensure_ascii=False, sort_keys=True))
+    print(json.dumps({"rows": rows, "runtime": runtime}, ensure_ascii=False, sort_keys=True))
     if any(row["status"] != "PASS" for row in rows):
         raise SystemExit(1)
 
