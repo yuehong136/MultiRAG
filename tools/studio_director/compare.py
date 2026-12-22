@@ -20,6 +20,12 @@ def read(path: Path) -> Json:
     return dict(doc)
 
 
+def checked_digest(path: Path, checked: Json) -> str:
+    payload = path.read_bytes()
+    require(json.loads(payload) == checked, "Reviewed file changed")
+    return sha(payload)
+
+
 def check_receipt(folder: Path, summary: Json, identifier: str) -> Json:
     receipt = read(folder / "receipt.json")
     take = receipt["take"]
@@ -81,6 +87,7 @@ def verify_take(folder: Path, measured: Json, hashes: list[str]) -> str:
     for review in receipt["reviews"]:
         require(measured["rows"][review["frame"]]["composition"] == review["composition"], "Review sample diverged")
     frames = (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines()
+    require(len(frames) == n, "Picture list diverged")
     for i, (line, checksum) in enumerate(zip(frames, hashes, strict=True)):
         item = json.loads(line)
         require(item["frameIndex"] == i and item["sha256"] == checksum == digest(folder / f"frames/{i:06}.png"), "Picture diverged")
@@ -125,6 +132,8 @@ def main() -> None:
         "contract": observed["contract"],
         "timelineSha256": observed["timelineSha256"],
         "manifestSha256": observed["manifestSha256"],
+        "clockSha256": checked_digest(args.stage / "adapter/clock.json", clock),
+        "measurementSha256": checked_digest(args.measure / "measure.json", observed),
         "videoSha256": verify_take(args.take, observed, hashes),
         "frameListSha256": sha(bytes.fromhex("".join(hashes))),
     }

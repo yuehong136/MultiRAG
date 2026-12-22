@@ -66,6 +66,16 @@ def test_offline_desk_refuses_foreign_resources_and_partial_installs(tmp_path: P
         assert list(tmp_path.iterdir()) == [archive]
 
 
+def test_vertex_proof_cannot_refer_to_a_changed_measurement(tmp_path: Path) -> None:
+    expected = {"rows": [{"frame": 9, "camera": {"fov": 30}}]}
+    path = tmp_path / "measure.json"
+    stage.put(path, expected)
+    assert compare.checked_digest(path, expected) == compare.digest(path)
+    stage.put(path, {"rows": [{"frame": 9, "camera": {"fov": 31}}]})
+    with pytest.raises(ValueError, match="Reviewed file changed"):
+        compare.checked_digest(path, expected)
+
+
 def test_replay_detects_stale_bounds_even_for_identical_images() -> None:
     def sample(i: int) -> Json:
         return {"frame": i, "time": i / 24, "camera": {"fov": 46}, "horizonRoll": 0, "composition": {"center": [0.5, 0.5, 4.2]}}
