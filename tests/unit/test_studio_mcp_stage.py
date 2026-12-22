@@ -13,6 +13,9 @@ from api.skills.package import validate_package
 from api.skills.schemas import UploadManifest
 
 Json = dict[str, Any]
+SAMPLES = Path(__file__).resolve().parents[2] / "examples/studio"
+GUIDES = {k: (SAMPLES / k / "SKILL.md").read_bytes() for k in ("lan-performance", "camera-arc")}
+MODEL = b"glTF" + b"demo" * 15
 
 
 def sample() -> Json:
@@ -20,12 +23,13 @@ def sample() -> Json:
         "run": uuid4().hex,
         "purpose": "plan",
         "build": policy.build(),
-        "skill": policy.skill_digest(),
-        "asset": policy.FIGURE,
+        "methods": [{"name": name, "version": "1.0.0" if name == "lan-performance" else "1.1.0", "digest": policy.skill_digest(data)} for name, data in GUIDES.items()],
+        "asset": policy.sha(MODEL),
+        "profile": {"prefix": "Nova", "rig": "nova/2", "probe": "Jacket"},
         "engine": policy.ENGINE,
         "limits": {"turn": [-180, 180], "nod": [-44, 46]},
         "format": "wide",
-        "source": {"rig": "lan/1", "frames": 72, "tracks": {}, "set": "terrace", "pins": ["nod"], "prop": "left", "look": {"scarf": True, "armor": True}},
+        "source": {"rig": "nova/2", "frames": 72, "tracks": {}, "set": "terrace", "pins": ["nod"], "prop": "left", "look": {"scarf": True, "armor": True}},
     }
 
 
@@ -33,13 +37,15 @@ def sample() -> Json:
 def path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for module in [broker, runner]:
         monkeypatch.setattr(module, "compatible", lambda _p: True)
-    return broker.prepare(tmp_path, sample())
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / (policy.sha(MODEL) + ".glb")).write_bytes(MODEL)
+    return broker.prepare(tmp_path, sample(), GUIDES)
 
 
 def test_package() -> None:
-    pin = UploadManifest(name=policy.SKILL, version=policy.VERSION)
-    package = validate_package(pin, [("SKILL.md", policy.SCRIPT.read_bytes())])
-    assert package.content_digest == policy.skill_digest()
+    pin = UploadManifest(name="lan-performance", version="1.0.0")
+    package = validate_package(pin, [("SKILL.md", GUIDES[pin.name])])
+    assert package.content_digest == policy.skill_digest(GUIDES[pin.name])
     assert package.content_digest == "8a116a99afb6b550031b3b922ed952dc29db03675591b112d47a07d520f1a2fb"
 
 
@@ -47,32 +53,34 @@ async def test_scoped_discovery_and_edit(path: Path) -> None:
     scene = runner.Runner(path)
     server = bridge.service(scene)
     assert {x.name for x in await server.list_tools()} == set(broker.INSPECT + broker.PROPOSALS)
-    assert await server.get_resource(f"skill://{policy.SKILL}/SKILL.md")
+    for name in GUIDES:
+        assert await server.get_resource(f"skill://{name}/SKILL.md")
     result = await server.call_tool("inspect_scene")
     assert result.structured_content["result"]["source"] == policy.digest(scene.spec["source"])
     cue = {"control": "turn", "frame": 55, "value": 18, "ease": "smooth"}
     for action in broker.PROPOSALS:
-        proof = await server.call_tool(action, {"note": "Turn", "cues": [cue]})
+        proof = await server.call_tool(action, {"skill": "camera-arc", "note": "Turn", "cues": [cue]})
         data = proof.structured_content["result"]
+        assert data["skill"] == "camera-arc"
         assert data["tracks"] == {"turn": [{"frame": 55, "value": 18, "ease": "smooth"}]}
         assert data["steps"] == (list(policy.STEPS) if action == "stage_performance" else [])
         assert data["approval"] == policy.digest({**scene.spec["source"], "tracks": data["tracks"]})
     for changes in [{"control": "nod"}, {"frame": 72}, {"value": -181}, {"control": "x"}, {"value": "2"}, {"script": "shell"}]:
         with pytest.raises((ToolError, ValidationError, ValueError)):
-            await server.call_tool("stage_performance", {"note": "Test", "cues": [{**cue, **changes}]})
+            await server.call_tool("stage_performance", {"skill": "lan-performance", "note": "Test", "cues": [{**cue, **changes}]})
     assert not scene.status()["steps"]
 
 
 def test_manifest_cannot_be_rebound(path: Path) -> None:
     root = path.parent.parent
     bound = runner.Runner(path)
-    assert broker.prepare(root, bound.spec) == path
-    for diff in [{"run": "../bad"}, {"purpose": "production"}, {"build": "fake"}, {"skill": ""}, {"engine": "4"}, {"asset": "any"}]:
+    assert broker.prepare(root, bound.spec, GUIDES) == path
+    for diff in [{"run": "../bad"}, {"purpose": "production"}, {"build": "fake"}, {"methods": []}, {"engine": "4"}, {"asset": "any"}]:
         with pytest.raises(broker.Unavailable):
-            broker.prepare(root, {**bound.spec, **diff})
+            broker.prepare(root, {**bound.spec, **diff}, GUIDES)
     (root / "runs" / ("0" * 32)).symlink_to(path)
     with pytest.raises(broker.Unavailable):
-        broker.prepare(root, {**bound.spec, "run": "0" * 32})
+        broker.prepare(root, {**bound.spec, "run": "0" * 32}, GUIDES)
     broker.discard(root, "../bad")
     assert path.is_dir()
     broker.discard(root, path.name)
@@ -110,3 +118,26 @@ def test_each_stage_is_allowlisted(path: Path) -> None:
         runner.isolate(path, path, path, "python")
     with runner.exclusive(path), pytest.raises(BlockingIOError), runner.exclusive(path):
         pytest.fail("concurrent editing")
+
+
+def test_replace_or_forge_rejected(path: Path) -> None:
+    bound = runner.Runner(path)
+    with pytest.raises(broker.Unavailable):
+        broker.prepare(bound.root, bound.spec, {**GUIDES, "camera-arc": GUIDES["lan-performance"]})
+    model = policy.asset_file(bound.root, bound.spec["asset"])
+    model.write_bytes(MODEL + b"change")
+    with pytest.raises(ValueError, match="asset"):
+        bound.check_inputs()
+    model.write_bytes(MODEL)
+    (path / (bound.spec["methods"][1]["digest"] + ".md")).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Skill"):
+        bridge.service(bound)
+    assert not policy.valid_identity({**bound.spec, "profile": {**bound.spec["profile"], "rig": "lan/1"}})
+    with pytest.raises(ValueError):
+        policy.asset_file(bound.root, "../asset")
+
+
+async def test_unknown_method_rejected(path: Path) -> None:
+    server = bridge.service(runner.Runner(path))
+    with pytest.raises((ToolError, ValidationError, ValueError)):
+        await server.call_tool("stage_performance", {"skill": "missing", "note": "Turn", "cues": [{"control": "turn", "frame": 22, "value": 12, "ease": "linear"}]})

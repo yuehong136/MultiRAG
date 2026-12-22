@@ -1,4 +1,4 @@
-"""Reconstruct the pinned Lan source into native edit bones, weighted meshes and PBR materials."""
+"""Reconstruct a registered humanoid into native edit bones, weighted meshes and PBR materials."""
 
 import json
 import struct
@@ -24,7 +24,7 @@ def blender(v: Any) -> Vector:
 
 
 class Source:
-    """Only the bundled glTF layout is supported. Never called on an upload."""
+    """Only the curated humanoid glTF layout is supported. Never called on an upload."""
 
     def __init__(self, path: Path):
         raw = path.read_bytes()
@@ -73,10 +73,10 @@ def anchors(source: Source, take: Json) -> dict[str, Vector]:
     return {k: blender(v) for k, v in zip(source.names, rest, strict=True)}
 
 
-def rig(source: Source, take: Json, group: Any) -> Any:
+def rig(source: Source, take: Json, group: Any, prefix: str) -> Any:
     points = anchors(source, take)
-    arm = bpy.data.armatures.new("Lan_Skeleton")
-    actor = bpy.data.objects.new("Lan_Rig", arm)
+    arm = bpy.data.armatures.new(prefix + "_Skeleton")
+    actor = bpy.data.objects.new(prefix + "_Rig", arm)
     group.objects.link(actor)
     actor.show_in_front = True
     actor["cairvo_figure"] = take["rig"]
@@ -103,7 +103,7 @@ def rig(source: Source, take: Json, group: Any) -> Any:
         if name in take["bind"]:
             bone["cairvo_gain"] = take["bind"][name]["influence"]
     bpy.ops.object.mode_set(mode="OBJECT")
-    if len(arm.bones) != 56 or any(b.length < 0.001 for b in arm.bones):
+    if len(arm.bones) != len(source.bones) or any(b.length < 0.001 for b in arm.bones):
         raise ValueError("Unexpected armature")
     return actor
 
@@ -143,11 +143,11 @@ def surface(source: Source, primitive: Json, mesh: Any, palette: str) -> None:
         mat.node_tree.links.new(color.outputs[0], shader.inputs["Base Color"])
 
 
-def construct(path: Path, take: Json) -> Json:
+def construct(path: Path, take: Json, prefix: str) -> Json:
     source = Source(path)
-    collection = bpy.data.collections.new("01 · Lan")
+    collection = bpy.data.collections.new("01 · " + prefix)
     bpy.context.scene.collection.children.link(collection)
-    arm = rig(source, take, collection)
+    arm = rig(source, take, collection, prefix)
     gain = np.exp2(np.array([take["bind"].get(name, {}).get("influence", 0) for name in source.names]) / 30)
     maximum = 0.0
     vertices = 0
@@ -170,12 +170,12 @@ def construct(path: Path, take: Json) -> Json:
         mesh.from_pydata(points.tolist(), [], faces.tolist())
         mesh.update()
         mesh.polygons.foreach_set("use_smooth", np.ones(len(faces), dtype=bool))
-        ob = bpy.data.objects.new("Lan_" + name, mesh)
+        ob = bpy.data.objects.new(prefix + "_" + name, mesh)
         ob["part"] = part
         compartments[part].objects.link(ob)
         ob.parent = arm
         surface(source, prim, mesh, take["look"]["palette"])
-        skin = ob.modifiers.new(name="Lan Skin", type="ARMATURE")
+        skin = ob.modifiers.new(name=prefix + " Skin", type="ARMATURE")
         skin.object = arm
         joints = source.read(attrib["JOINTS_0"])
         weights = source.read(attrib["WEIGHTS_0"]) * gain[joints]

@@ -1114,6 +1114,21 @@ class SkillUseConfig(_Section):
     render_image: str = ""
 
 
+class StudioRig(BaseModel):
+    """An operator-curated humanoid asset grant. No paths or code in the project document."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    tenant_id: str = Field(min_length=1, max_length=32)
+    owner_id: str = Field(min_length=1, max_length=32)
+    projects: frozenset[str] = Field(min_length=1)
+    spaces: frozenset[str] = Field(min_length=1)
+    rig: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}/[1-9][0-9]{0,5}$")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    prefix: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,20}$")
+    probe: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,30}$")
+
+
 class CreativeStudioConfig(_Section):
     """Studio is independent of legacy drawing flags. Planning has its own opt-in."""
 
@@ -1125,9 +1140,10 @@ class CreativeStudioConfig(_Section):
     director: frozenset[str] = frozenset()
     sequence: frozenset[str] = frozenset()
 
-    # Blender executes fixed, local Skill recipes only. Empty values leave it unavailable.
+    # A grant scopes approved rig bytes and existing Skill Asset spaces to one Studio owner.
     blender: frozenset[str] = frozenset()
     blender_root: str = ""
+    blender_rigs: tuple[StudioRig, ...] = ()
 
     # Opaque registration id -> operator-verified operations on this instance.
     # Local extraction, camera moves and layout proofs need no provider grant.

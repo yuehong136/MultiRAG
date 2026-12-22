@@ -8,6 +8,7 @@ import json
 import os
 import time
 from io import BytesIO
+from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
 
@@ -18,7 +19,7 @@ from agent.sandbox.production import policy
 from api.db.db_models import StudioJob
 from api.db.services import studio_bakes, studio_performance, studio_planner
 from api.media.studio_protocol import StudioError
-from common.app_config import get_app_config
+from common.app_config import StudioRig, get_app_config
 from tests.support.creative_studio import key, registered
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.skills_http import image_http_api as image_http_api
@@ -30,17 +31,21 @@ from tests.support.studio_team import Team
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
+SAMPLES = Path(__file__).resolve().parents[2] / "examples/studio"
+ASSET = "85d32a80cdf3f35c09e657d19e76a9ea401c34b8bf18ff30e8775915b2dbfeef"
+FIRST = "lan-performance"
+SECOND = "camera-arc"
 
 
-def install(env: Json, space_id: str) -> None:
+def install(env: Json, space_id: str, name: str = FIRST, version: str = "1.0.0") -> None:
     archive = BytesIO()
     with ZipFile(archive, "w") as pack:
-        pack.writestr("SKILL.md", policy.SCRIPT.read_bytes())
+        pack.writestr("SKILL.md", (SAMPLES / name / "SKILL.md").read_bytes())
     receipt = skill_request(
         env,
         "POST",
         f"/spaces/{space_id}/versions",
-        data={"manifest": json.dumps({"name": policy.SKILL, "version": policy.VERSION, "activate": True})},
+        data={"manifest": json.dumps({"name": name, "version": version, "activate": True})},
         files={"archive": ("package.zip", archive.getvalue(), "application/zip")},
         key=key(),
         expected=202,
@@ -71,6 +76,10 @@ class Scene(Team):
         flags = get_app_config().creative_studio
         flags.skills = flags.blender = flags.collaboration
         flags.blender_root = os.environ.get("STUDIO_BLENDER_ROOT", "/unused")
+        self.grant = StudioRig(
+            tenant_id=self.ids["owner"], owner_id=self.ids["owner"], projects=frozenset([self.pid]), spaces=frozenset([self.space]), rig="lan/1", prefix="Lan", probe="Suit", sha256=ASSET
+        )
+        patch.setattr(flags, "blender_rigs", (self.grant,))
         shot = key()
         self.clip = key()
         self.rev["document"].update(shots=[{"id": shot, "title": "Hidden title"}], clips=[{"id": self.clip, "shot_id": shot, "frames": 15, "performance": sample()}])
@@ -81,8 +90,10 @@ class Scene(Team):
     def mount(self) -> Json:
         install(self.env, self.space)
         server = self.data("GET", self.route)
-        assert server["available"] and server["pin"]["digest"] == policy.skill_digest()
-        return {"pin": server["pin"], "source": sample(), "revision_id": self.rev["id"], "clip_id": self.clip, "quality": "review", "approve": True}
+        assert server["available"] and server["cast"][0]["asset"] == ASSET
+        pin = next(c["pin"] for c in server["choices"] if c["name"] == FIRST)
+        assert pin["digest"] == policy.skill_digest((SAMPLES / FIRST / "SKILL.md").read_bytes())
+        return {"pin": pin, "asset": ASSET, "source": sample(), "revision_id": self.rev["id"], "clip_id": self.clip, "quality": "review", "approve": True}
 
     def finish(self, rid: str) -> Json:
         end = time.monotonic() + 160
@@ -98,6 +109,7 @@ def test_performance_permission_and_fingerprint(skill_http: Json, monkeypatch: p
     s = Scene(skill_http, monkeypatch)
     flags = get_app_config().creative_studio
     monkeypatch.setattr(studio_performance, "ready", lambda: True)
+    monkeypatch.setattr(policy, "asset_file", lambda _p, _d: Path("/unused"))
     s.request("GET", s.route, 404, actor="other")
     s.request("GET", s.route, 403, actor="api")
     assert s.data("GET", s.route)["reason"] == "performance_skill_missing"
@@ -107,6 +119,8 @@ def test_performance_permission_and_fingerprint(skill_http: Json, monkeypatch: p
     for fields, code in [
         ({"approve": False}, 422),
         ({"path": "/bad"}, 422),
+        ({"asset": "a" * 64}, 409),
+        ({"source": {**sample(), "rig": "nova/1"}}, 409),
         ({"source": {**sample(), "frames": 16}}, 422),
         ({"plan_id": key()}, 404),
         ({"pin": {**bake["pin"], "digest": "e" * 64}}, 409),
@@ -114,6 +128,11 @@ def test_performance_permission_and_fingerprint(skill_http: Json, monkeypatch: p
         s.request("POST", url, code, json={**bake, **fields}, headers=headers)
     s.request("POST", url, 404, json=bake, actor="other", headers=headers)
     s.request("POST", url, 403, json=bake, actor="api", headers=headers)
+    for change in [{"owner_id": key()}, {"projects": frozenset([key()])}, {"tenant_id": key()}, {"spaces": frozenset([key()])}]:
+        flags.blender_rigs = (s.grant.model_copy(update=change),)
+        assert not s.data("GET", s.route)["available"]
+        s.request("POST", url, 409, json=bake, headers=headers)
+    flags.blender_rigs = (s.grant,)
     previous = flags.blender
     flags.blender = frozenset()
     assert not s.data("GET", s.route)["available"]
@@ -126,20 +145,23 @@ def test_performance_permission_and_fingerprint(skill_http: Json, monkeypatch: p
     assert not s.data("GET", s.job.rstrip("/"))["items"]
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires the opt-in local Blender process and pinned Lan.glb")
+@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires the opt-in local Blender process and pinned Scene.glb")
 def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Scene(skill_http, monkeypatch)
     bake = s.mount()
+    install(s.env, s.space, SECOND, "1.1.0")
+    other = next(c["pin"] for c in s.data("GET", s.route)["choices"] if c["name"] == SECOND)
     model = registered(s, monkeypatch)
     calls = []
 
     async def choose(config: Json, context: Json, rules: str, functions: list[Json]) -> tuple[str, str, Json]:
-        assert "Hidden title" not in str(context) and policy.SCRIPT.read_text() in rules
+        assert "Hidden title" not in str(context) and context["skills"] == {name: (SAMPLES / name / "SKILL.md").read_text() for name in [FIRST, SECOND]}
+        assert all(set(fn["parameters"]["properties"]["skill"]["enum"]) == {FIRST, SECOND} for fn in functions)
         assert "rollL" not in context["controls_min_max_rest_meaning"]
         assert {fn["name"] for fn in functions} == {"stage_performance", "draft_motion"}
         calls.append(config["id"])
         cues = [{"control": k, "frame": frame, "value": value, "ease": "smooth"} for k, v in [("turn", 18), ("bendL", 78), ("liftL", 32), ("float", 15)] for frame, value in [(0, 0), (14, v)]]
-        return "stage_performance", json.dumps({"note": "Lift", "cues": cues}), {"tokens": 100, "input": 40, "output": 60}
+        return "stage_performance", json.dumps({"skill": FIRST, "note": "Lift", "cues": cues}), {"tokens": 100, "input": 40, "output": 60}
 
     monkeypatch.setattr(studio_planner, "choose", choose)
     plan = {
@@ -149,13 +171,16 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
         "goal": "VeryPrivate",
         "confirm_one_call": True,
         "language": "en",
-        "blender": bake["pin"],
+        "blender": other,
+        "alternatives": [bake["pin"]],
+        "asset": ASSET,
         "motion": {"scope": "scene", "source": sample()},
     }
     headers = {"Idempotency-Key": key()}
     draft = s.data("POST", s.path + "/plans", 202, json=plan, headers=headers)
     result = s.finish(draft["id"])
     assert result["state"] == "complete", result
+    assert result["directive"]["skill"] == FIRST and result["directive"]["considered"] == [SECOND, FIRST]
     assert result["directive"]["calls"][-1] == "stage_performance" and result["tokens"] == 100
     assert s.data("POST", s.path + "/plans", 202, json=plan, headers=headers) == result
     s.request("POST", s.job + draft["id"] + "/resume", 409)
@@ -167,6 +192,7 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
     bake["plan_id"] = draft["id"]
     s.request("POST", url, 409, json=bake, headers=headers)
     bake["source"]["tracks"].update(result["motion"]["patch"]["tracks"])
+    s.request("POST", url, 409, json={**bake, "pin": other}, headers=headers)
     checkpoint = studio_bakes.checkpoint
     paused = []
 
@@ -210,8 +236,8 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
     with ZipFile(BytesIO(blob)) as pack:
         meta = json.loads(pack.read("performance.json"))
         assert meta["source"] == bake["source"] and meta["mcp"] == progress["mcp"]
-        assert pack.read("Lan.mp4") == movie and pack.read("Lan.glb").startswith(b"glTF")
-        assert pack.getinfo("Lan.blend").file_size > 65536
+        assert pack.read("Scene.mp4") == movie and pack.read("Scene.glb").startswith(b"glTF")
+        assert pack.getinfo("Scene.blend").file_size > 65536
         assert hashlib.sha256(pack.read("Camera.jpg")).hexdigest() == progress["steps"]["animate_scene"]["lab"]["poster"]
     keep = {"title": "Lan", "sha256": progress["movie_sha256"]}
     s.request("POST", endpoint + "/keep", 409, json={**keep, "sha256": "e" * 64})
@@ -219,3 +245,28 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
     assert s.data("POST", endpoint + "/keep", 201, json=keep) == saved
     assert saved["kind"] == "video" and saved["properties"]["frames"] == 15
     assert len(s.data("GET", s.path)["assets"]) == 1
+
+
+@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires local Blender and the approved sample rig")
+def test_alternate_skill_and_profile(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Scene(skill_http, monkeypatch)
+    flags = get_app_config().creative_studio
+    flags.blender_rigs = (s.grant.model_copy(update={"rig": "nova/2", "prefix": "Nova"}),)
+    install(s.env, s.space, SECOND, "1.1.0")
+    catalog = s.data("GET", s.route)
+    assert [c["name"] for c in catalog["choices"]] == [SECOND]
+    url = s.route + "/rigs/"
+    res = s.request("GET", url + ASSET)
+    assert "no-store" in res.headers["cache-control"] and res.headers["content-type"] == "model/gltf-binary"
+    assert hashlib.sha256(res.content).hexdigest() == ASSET
+    s.request("GET", url + "a" * 64, 404)
+    s.request("GET", url + ASSET, 404, actor="other")
+    s.request("GET", url + ASSET, 403, actor="api")
+    take = {**sample(), "rig": "nova/2"}
+    take["tracks"]["distance"].append({"frame": 14, "value": 356, "ease": "smooth"})
+    body = {"pin": catalog["choices"][0]["pin"], "source": take, "revision_id": s.rev["id"], "clip_id": s.clip, "asset": ASSET, "quality": "review", "approve": True}
+    launch = s.data("POST", s.route + "s", 202, json=body, headers={"Idempotency-Key": key()})
+    result = s.finish(launch["id"])
+    assert result["state"] == "complete", result
+    assert result["bake"]["mcp"]["skill"] == SECOND and result["bake"]["mcp"]["version"] == "1.1.0"
+    assert result["bake"]["steps"]["export_scene"]["lab"]["armature"] == "Nova_Rig"

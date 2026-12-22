@@ -37,17 +37,19 @@ def progress(job: StudioJob, step: str, done: int, steps: Json) -> Json:
     return {"quality": p["quality"], "source": digest(p["source"]), "plan_id": p["plan_id"], "stage": step, "done": done, "frames": p["source"]["frames"], "steps": steps}
 
 
-async def eligible(db: AsyncSession, owner: Actor, job: StudioJob, *, check_bytes: bool = False) -> tuple[Bake, str]:
+async def eligible(db: AsyncSession, owner: Actor, job: StudioJob, *, check_bytes: bool = False) -> tuple[Bake, str, dict[str, bytes]]:
     body = Bake.model_validate(job.payload["production"])
     if job.fingerprint != digest(["performance", body.model_dump()]) or not policy.valid_identity(job.payload["blender"]):
         raise StudioError("performance_changed", 409)
     rev = await owner.revision(db, job.project_id, job.revision_id)
     if (await owner.branch(db, job.project_id, rev.branch_id)).head != rev.number:
         raise StudioError("revision_changed", 412)
-    await performance.authority(db, owner, body.pin, check_bytes=check_bytes)
+    if job.payload["blender"]["pins"] != [body.pin.model_dump()] or job.payload["blender"]["asset"] != body.asset or job.payload["blender"]["profile"]["rig"] != body.source.rig:
+        raise StudioError("performance_changed", 409)
+    guides = await performance.authority(db, owner, job, check_bytes=check_bytes)
     doc = Cut.model_validate(rev.document)
     await performance.verify_take(db, owner, job.project_id, body, doc, job.payload["blender"])
-    return body, doc.format
+    return body, doc.format, guides
 
 
 async def checkpoint(job: StudioJob, view: Json) -> None:
@@ -95,17 +97,17 @@ def save(folder: Path, space: str, pending: list[Json], report: Json) -> Json:
 
 async def render(owner: Actor, job: StudioJob, space: str, pending: list[Json], stop: threading.Event) -> Json:
     async with async_db_connection() as db:
-        body, layout = await eligible(db, owner, job, check_bytes=True)
+        body, layout, guides = await eligible(db, owner, job, check_bytes=True)
         await db.commit()
     spec = performance.spec(job, body.source, layout, body.quality)
     home = performance.root()
     steps: Json = {}
     try:
-        async with asyncio.timeout(policy.DEADLINE), _capacity, broker.connect(home, spec) as stage:
+        async with asyncio.timeout(policy.DEADLINE), _capacity, broker.connect(home, spec, guides) as stage:
             await stage.call("job_status")
             for step in policy.STEPS:
                 async with async_db_connection() as db:
-                    await performance.authority(db, owner, body.pin)
+                    await performance.authority(db, owner, job)
                     await db.commit()
                 steps[step] = await invoke(stage, job, step, stop, steps)
             status = await stage.call("job_status")
@@ -171,7 +173,7 @@ async def keep(db: AsyncSession, owner: Actor, pid: str, jid: str, body: Keep) -
     await db.commit()
     origin = {"kind": "performance", "source_id": jid, "revision_id": job.revision_id, "clip_id": job.payload["clip_id"], "motion": job.result["bake"]["source"]}
     with TemporaryDirectory(prefix="studio-movie-") as folder:
-        path = Path(folder) / "Lan.mp4"
+        path = Path(folder) / "Scene.mp4"
         space = storage.bucket(owner.tenant_id, owner.owner_id)
         await finish_owned_work(asyncio.to_thread(storage.restore, space, job.result["movie"], path))
         return await studio_assets.keep_render(db, owner, pid, "performance_" + jid, body.title, origin, await asyncio.to_thread(path.read_bytes), Guard(jid, body.sha256))

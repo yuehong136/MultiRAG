@@ -14,7 +14,7 @@ from api.media.studio_script import Id as Id
 from api.media.studio_script import Name as Name
 from api.media.studio_script import Strict as Strict
 from api.media.studio_script import StudioError as StudioError
-from api.skills.usage import Pin
+from api.skills.usage import Hash, Pin
 
 Key = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{8,96}$")]
 Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
@@ -232,10 +232,15 @@ class Plan(Strict):
     motion: Rehearsal | None = Field(default=None, exclude_if=lambda v: v is None)
     blender: Pin | None = Field(default=None, exclude_if=lambda v: v is None)
 
+    asset: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
+    alternatives: list[Pin] = Field(default_factory=list, max_length=3, exclude_if=lambda v: not v)
+
     @model_validator(mode="after")
     def requires_motion(self) -> Self:
-        if self.blender and (not self.motion or self.blender.provider != "assets"):
+        if self.blender and (not self.motion or self.blender.provider != "assets" or not self.asset or any(item.provider != "assets" for item in self.alternatives)):
             raise ValueError("A performance needs a pinned skill and a motion scope")
+        if not self.blender and (self.asset or self.alternatives):
+            raise ValueError("Unexpected performance asset")
         return self
 
 
@@ -243,6 +248,7 @@ class Bake(Strict):
     revision_id: Id
     clip_id: Id
     pin: Pin
+    asset: Hash
     source: Performance
     quality: Literal["review", "fine"]
     plan_id: Id | None = None

@@ -12,12 +12,14 @@ import bpy
 Json = dict[str, Any]
 
 
-def deliver(take: Json) -> Json:
-    file = Path("Lan.part.glb").absolute()
+def deliver(take: Json, prefix: str) -> Json:
+    file = Path("Scene.part.glb").absolute()
     sc = bpy.context.scene
     sc.frame_set(1)
     # The glTF skin already positions a mesh. Keep it at scene root to avoid applying a parent twice.
-    for child in list(bpy.data.objects["Lan_Rig"].children):
+    arm = bpy.data.objects[prefix + "_Rig"]
+    expected = len(arm.data.bones)
+    for child in list(arm.children):
         if child.type == "MESH":
             child.parent = None
     bpy.ops.export_scene.gltf(
@@ -49,9 +51,9 @@ def deliver(take: Json) -> Json:
         gltf = json.loads(src.read(length))
     count = max(len(skin["joints"]) for skin in gltf["skins"])
     channels = sum(len(a["channels"]) for a in gltf.get("animations", []))
-    if count != 56 or not gltf.get("cameras") or (take["frames"] > 1 and not channels):
+    if count != expected or not gltf.get("cameras") or (take["frames"] > 1 and not channels):
         raise ValueError("Incomplete animation export")
-    file.replace("Lan.glb")
+    file.replace("Scene.glb")
     return {"joints": count, "channels": channels, "cameras": len(gltf["cameras"]), "glb_bytes": size}
 
 
@@ -75,7 +77,7 @@ def settings(quality: str) -> None:
     sc.render.film_transparent = False
     sc.render.image_settings.file_format = "JPEG"
     sc.render.image_settings.quality = 97
-    sc.render.filepath = "//frames/Lan-"
+    sc.render.filepath = "//frames/Scene-"
 
 
 def _fingerprint(path: Path) -> str:

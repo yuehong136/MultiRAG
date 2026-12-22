@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from agent.sandbox.production.policy import ENGINE, SCRIPT, STEPS, VERSION, Json, digest
+from agent.sandbox.production.policy import ENGINE, STEPS, VERSION, Json, digest, guide
 from agent.sandbox.production.runner import Runner
 
 READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
@@ -34,11 +34,13 @@ class Cue(BaseModel):
     ease: Literal["smooth", "linear", "hold"]
 
 
-def edit(runner: Runner, tool: str, note: str, cues: list[Cue]) -> Receipt:
+def edit(runner: Runner, tool: str, skill: str, note: str, cues: list[Cue]) -> Receipt:
     """Compute an immutable patch. No project state is mutated here."""
     spec = runner.spec
     if spec["purpose"] != "plan" or not 1 <= len(cues) <= 32 or not 1 <= len(note.strip()) <= 180 or not note.strip().isprintable():
         raise ValueError("Invalid take")
+    if skill not in {item["name"] for item in spec["methods"]}:
+        raise ValueError("Unapproved Skill")
     take = spec["source"]
     changes: dict[str, list[Json]] = {}
     for cue in cues:
@@ -52,7 +54,7 @@ def edit(runner: Runner, tool: str, note: str, cues: list[Cue]) -> Receipt:
     proposed = {**take, "tracks": {**take["tracks"], **changes}}
     if proposed == take or sum(len(keys) for keys in proposed["tracks"].values()) > 512:
         raise ValueError("Empty or excessive take")
-    return Receipt(run=spec["run"], stage=tool, result={"approval": digest(proposed), "tracks": changes, "steps": list(STEPS) if tool == "stage_performance" else []})
+    return Receipt(run=spec["run"], stage=tool, result={"skill": skill, "approval": digest(proposed), "tracks": changes, "steps": list(STEPS) if tool == "stage_performance" else []})
 
 
 def register_stage(server: FastMCP, runner: Runner, step: str, title: str) -> None:
@@ -63,9 +65,14 @@ def register_stage(server: FastMCP, runner: Runner, step: str, title: str) -> No
 
 def service(runner: Runner) -> FastMCP:
     spec = runner.spec
-    skill = Skill.from_files({"SKILL.md": SCRIPT.read_bytes()})
+    skills = []
+    for item in spec["methods"]:
+        skill = Skill.from_files({"SKILL.md": guide(runner.spec_path.parent, item)})
+        if skill.name != item["name"]:
+            raise ValueError("Unexpected Skill")
+        skills.append(skill)
     server = FastMCP(
-        "Cairvo Studio", version=VERSION, providers=[SkillCatalogProvider([skill])], strict_input_validation=True, mask_error_details=True, cache_ttl=15, cache_scope="private", tasks=False
+        "Cairvo Studio", version=VERSION, providers=[SkillCatalogProvider(skills)], strict_input_validation=True, mask_error_details=True, cache_ttl=15, cache_scope="private", tasks=False
     )
     run = spec["run"]
 
@@ -90,7 +97,7 @@ def service(runner: Runner) -> FastMCP:
                 "ribbon": source["look"]["scarf"],
                 "version": VERSION,
                 "source": digest(source),
-                "skill": spec["skill"],
+                "methods": spec["methods"],
                 "build": spec["build"],
                 "purpose": spec["purpose"],
             },
@@ -104,14 +111,14 @@ def service(runner: Runner) -> FastMCP:
     if spec["purpose"] == "plan":
 
         @server.tool(version=VERSION, annotations=READ)
-        def stage_performance(note: str, cues: list[Cue]) -> Receipt:
-            """Use lan-performance to propose editable curves and stage a Blender take for director approval. No render starts here."""
-            return edit(runner, "stage_performance", note, cues)
+        def stage_performance(skill: str, note: str, cues: list[Cue]) -> Receipt:
+            """Select one approved skill to propose editable curves and stage a Blender take for director approval. No render starts here."""
+            return edit(runner, "stage_performance", skill, note, cues)
 
         @server.tool(version=VERSION, annotations=READ)
-        def draft_motion(note: str, cues: list[Cue]) -> Receipt:
-            """Use lan-performance to sketch editable curves only when requested to skip Blender entirely."""
-            return edit(runner, "draft_motion", note, cues)
+        def draft_motion(skill: str, note: str, cues: list[Cue]) -> Receipt:
+            """Select one approved skill to sketch editable curves only when requested to skip Blender entirely."""
+            return edit(runner, "draft_motion", skill, note, cues)
     elif spec["purpose"] == "production":
         register_stage(server, runner, "build_character", "Rebuild costume parts, skeleton, bind and verify skin weights")
         register_stage(server, runner, "animate_scene", "Apply authorized curves, probe elbow deformations and compose the camera")

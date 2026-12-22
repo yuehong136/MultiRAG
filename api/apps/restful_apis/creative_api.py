@@ -17,7 +17,7 @@ from api.media import studio_character as character
 from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
 from api.media.studio_protocol import FPS, Bake, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Plan, Windward
-from api.skills.usage import Pin
+from api.skills.usage import Hash, Pin
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
 
@@ -156,6 +156,11 @@ async def propose(project_id: Id, body: Plan, key: RequestKey, owner: Owner, db:
 @router.get("/projects/{project_id}/performance")
 async def performance_options(project_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
     return _ok(await performance.options(db, owner, project_id))
+
+
+@router.get("/projects/{project_id}/performance/rigs/{sha256}")
+async def performance_model(project_id: Id, sha256: Hash, owner: Owner, db: Database) -> Response:
+    return Response(await performance.model(db, owner, project_id, sha256), media_type="model/gltf-binary", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/projects/{project_id}/performances", status_code=202)

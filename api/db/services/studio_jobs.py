@@ -127,13 +127,13 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
         if body.motion:
             payload["motion"] = {"scope": body.motion.scope, "base": digest(body.motion.source.model_dump())}
             if body.blender:
-                payload["blender"] = await performance.approve(db, owner, body.motion.source, body.blender)
+                payload["blender"] = await performance.approve(db, owner, pid, body.motion.source, body.asset, [body.blender, *body.alternatives])
     else:
         if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
             raise StudioError("media_unavailable", 503)
         if isinstance(body, Bake):
             await _current(db, owner, pid, revision)
-            identity = await performance.approve(db, owner, body.source, body.pin)
+            identity = await performance.approve(db, owner, pid, body.source, body.asset, [body.pin])
             await performance.verify_take(db, owner, pid, body, doc, identity)
             payload = {"blender": identity, "clip_id": body.clip_id, "production": body.model_dump()}
         else:
@@ -202,7 +202,7 @@ async def content(db: AsyncSession, owner: Actor, pid: str, jid: str, header: st
         job.result["file"],
         header,
         head,
-        "Lan.zip" if "production" in job.payload else "edit.zip" if "exchange" in job.payload else "handoff.zip" if job.kind == "package" else "review.mp4",
+        "Scene.zip" if "production" in job.payload else "edit.zip" if "exchange" in job.payload else "handoff.zip" if job.kind == "package" else "review.mp4",
     )
 
 

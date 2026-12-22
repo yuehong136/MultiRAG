@@ -13,14 +13,14 @@ Json = dict[str, Any]
 
 def assemble(folder: Path, frames: int, report: Json) -> tuple[Path, Path]:
     output = folder / "output"
-    movie = folder / "Lan.mp4"
-    archive = folder / "Lan.zip"
+    movie = folder / "Scene.mp4"
+    archive = folder / "Scene.zip"
     receipts = report["steps"]
     render = receipts["render_frames"]["receipt"]
     if render["frames"] != frames or render["engine"] != "CYCLES":
         raise StudioError("delivery_failed")
-    media = {"Lan.blend": output / "Lan.blend", "Lan.glb": output / "Lan.glb", "Lan.mp4": movie}
-    for name, step in [("Lan.blend", "animate_scene"), ("Lan.glb", "export_scene")]:
+    media = {"Scene.blend": output / "Scene.blend", "Scene.glb": output / "Scene.glb", "Scene.mp4": movie}
+    for name, step in [("Scene.blend", "animate_scene"), ("Scene.glb", "export_scene")]:
         path = media[name]
         if path.is_symlink() or not 0 < path.stat().st_size <= 128 << 20 or codec.sha(path) != receipts[step]["digest"]:
             raise StudioError("delivery_failed")

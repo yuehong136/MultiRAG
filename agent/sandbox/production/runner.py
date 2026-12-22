@@ -12,11 +12,11 @@ from typing import Any, Iterator
 
 from . import lab as upstream_lab
 from .install_lab import COMMIT
-from .policy import HOME, MAX_FRAMES, STEPS, compatible, digest, file_digest, receipt_file, valid_identity
+from .policy import HOME, MAX_FRAMES, STEPS, asset_file, compatible, guide, digest, file_digest, receipt_file, valid_identity
 
 Json = dict[str, Any]
 Progress = Callable[[float, float | None, str | None], Awaitable[None]]
-OUTPUTS = {"build_character": "Rig.blend", "animate_scene": "Lan.blend", "export_scene": "Lan.glb"}
+OUTPUTS = {"build_character": "Rig.blend", "animate_scene": "Scene.blend", "export_scene": "Scene.glb"}
 
 
 def isolate(root: Path, spec: Path, output: Path, step: str, *, official: bool = True) -> tuple[list[str], dict[str, str]]:
@@ -27,7 +27,7 @@ def isolate(root: Path, spec: Path, output: Path, step: str, *, official: bool =
     exe = python.resolve(strict=True)
     pyhome = exe.parent.parent
     code = HOME / "engine"
-    model = root / "Lan.glb"
+    model = asset_file(root, json.loads(spec.read_bytes())["asset"])
     lab = root / "lab"
     upstream = root / ("lab-" + COMMIT)
     env = {"LANG": "en_US.UTF-8", "PATH": "/usr/bin:/bin", "HOME": str(output), "TMPDIR": str(output), "BLENDER_USER_RESOURCES": str(output / "user")}
@@ -67,12 +67,18 @@ class Runner:
         self.root = path.parent.parent
         if not valid_identity(self.spec) or not compatible(self.root) or self.spec["run"] != path.name or not 1 <= self.spec["source"]["frames"] <= MAX_FRAMES:
             raise ValueError("Unverified engine")
+        self.check_inputs()
         self.scope = digest(self.spec)
         self.work = path / "output"
         self.work.mkdir(mode=0o700, exist_ok=True)
         if self.work.is_symlink():
             raise ValueError("Invalid workspace")
         self.total = self.spec["source"]["frames"]
+
+    def check_inputs(self) -> None:
+        asset_file(self.root, self.spec["asset"])
+        for method in self.spec["methods"]:
+            guide(self.spec_path.parent, method)
 
     def proof(self, step: str) -> str:
         if step == "render_frames":
@@ -99,6 +105,7 @@ class Runner:
     async def execute(self, step: str, notify: Progress) -> Json:
         if self.spec["purpose"] != "production" or step not in STEPS or not valid_identity(self.spec) or digest(json.loads(self.spec_path.read_bytes())) != self.scope or not compatible(self.root):
             raise ValueError("No authorization")
+        self.check_inputs()
         with exclusive(self.root):
             for prior in STEPS[: STEPS.index(step)]:
                 if not self.completed(prior):
@@ -108,7 +115,7 @@ class Runner:
             command, env = isolate(self.root, self.spec_path, self.work, step)
             await notify(0, self.total, step)
             async with asyncio.timeout(815 if step == "render_frames" else 110), asyncio.TaskGroup() as group:
-                call = group.create_task(upstream_lab.run(command, env, self.work, step, "Lan_Rig"))
+                call = group.create_task(upstream_lab.run(command, env, self.work, step, self.spec["profile"]["prefix"] + "_Rig"))
                 last = 0
                 while not call.done():
                     await asyncio.wait({call}, timeout=0.65)

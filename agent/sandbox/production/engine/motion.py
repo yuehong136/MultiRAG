@@ -165,14 +165,15 @@ def photograph(p: Json, stage: Json, position: Vector, frame: int) -> None:
     rim.data.keyframe_insert("energy", frame=frame)
 
 
-def animate(take: Json, orientation: str, rest: Json) -> Json:
+def animate(take: Json, orientation: str, rest: Json, profile: Json) -> Json:
     scene = bpy.context.scene
     scene.frame_start = 1
     scene.frame_end = take["frames"]
     scene.render.fps = 24
     scene.render.resolution_percentage = 100
     scene.render.resolution_x, scene.render.resolution_y = {"wide": (960, 540), "tall": (540, 960), "square": (720, 720)}[orientation]
-    arm = bpy.data.objects["Lan_Rig"]
+    prefix = profile["prefix"]
+    arm = bpy.data.objects[prefix + "_Rig"]
     rig = ControlRig(arm, take)
     stage = create_stage(take)
     for i in range(take["frames"]):
@@ -182,7 +183,7 @@ def animate(take: Json, orientation: str, rest: Json) -> Json:
         photograph(pose, stage, rig.ball(pose), i + 1)
     for ob in (arm, stage["camera"], stage["star"]):
         action = ob.animation_data.action
-        action.name = "Lan · " + ob.name
+        action.name = prefix + " · " + ob.name
         for layer in action.layers:
             for strip in layer.strips:
                 for bag in strip.channelbags:
@@ -191,7 +192,7 @@ def animate(take: Json, orientation: str, rest: Json) -> Json:
                             key.interpolation = "LINEAR"
     probes = []
     peak = 0.0
-    check = bpy.data.objects["Lan_Suit"]
+    check = bpy.data.objects[prefix + "_" + profile["probe"]]
     region = [v.index for v in check.data.vertices if (v.co - arm.data.bones["LeftForeArm"].head_local).length < 0.074]
     if not region:
         raise ValueError("Missing elbow influences")

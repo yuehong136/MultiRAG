@@ -16,7 +16,7 @@ from mcp.extensions.skills.client import SkillsClientExtension
 from mcp.shared.dispatcher import ProgressFnT
 from mcp_types import LATEST_PROTOCOL_VERSION
 
-from .policy import HOME, SCRIPT, SKILL, STEPS, VERSION, Json, compatible, digest, valid_identity
+from .policy import HOME, STEPS, VERSION, Json, compatible, digest, guide, skill_digest, valid_identity
 
 PROPOSALS = ("stage_performance", "draft_motion")
 INSPECT = ("inspect_scene", "job_status")
@@ -34,10 +34,24 @@ def _private(parent: Path, name: str) -> Path:
     return folder
 
 
-def prepare(root: Path, spec: Json) -> Path:
+def prepare(root: Path, spec: Json, guides: dict[str, bytes]) -> Path:
     if not re.fullmatch(r"[a-f0-9]{32}", spec["run"]) or not valid_identity(spec) or not compatible(root):
         raise Unavailable
     run = _private(_private(root.resolve(), "runs"), spec["run"])
+    if set(guides) != {m["name"] for m in spec["methods"]}:
+        raise Unavailable
+    for item in spec["methods"]:
+        data = guides[item["name"]]
+        if len(data) > 16384 or skill_digest(data) != item["digest"]:
+            raise Unavailable
+        file = run / (item["digest"] + ".md")
+        if file.is_symlink():
+            raise Unavailable
+        if not file.exists():
+            with file.open("xb") as stream:
+                stream.write(data)
+        elif guide(run, item) != data:
+            raise Unavailable
     manifest = run / "spec.json"
     encoded = json.dumps(spec, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
     if len(encoded) > 131072 or manifest.is_symlink():
@@ -68,15 +82,20 @@ class Session:
         self.path = path
         self.tools: dict[str, Tool] = {}
         self.calls: list[str] = []
-        self.instructions = ""
+        self.instructions: dict[str, str] = {}
         self.scene: Json = {}
 
-    def trace(self) -> Json:
+    def trace(self, name: str | None = None) -> Json:
+        methods = self.spec["methods"]
+        selected = next((m for m in methods if m["name"] == name or (not name and len(methods) == 1)), None)
+        if not selected:
+            raise Unavailable
         return {
             "protocol": self.client.protocol_version,
-            "skill": SKILL,
-            "version": VERSION,
-            "digest": self.spec["skill"],
+            "skill": selected["name"],
+            "version": selected["version"],
+            "digest": selected["digest"],
+            "considered": [m["name"] for m in methods],
             "engine": self.spec["engine"],
             "build": self.spec["build"],
             "asset": self.spec["asset"],
@@ -88,14 +107,17 @@ class Session:
             raise Unavailable
         reader = self.client.extension(SkillsClientExtension)
         listed = (await reader.list_skills()).skills
-        if len(listed) != 1 or listed[0].uri != f"skill://{SKILL}/SKILL.md":
+        methods = {f"skill://{m['name']}/SKILL.md": m for m in self.spec["methods"]}
+        if len(listed) != len(methods) or {item.uri for item in listed} != methods.keys():
             raise Unavailable
-        selected = (await reader.get_skill(listed[0].uri)).skill
-        approved = await reader.read_file(selected)
-        if approved.content != SCRIPT.read_bytes() or not valid_identity(self.spec):
-            raise Unavailable
-        self.instructions = approved.content.decode()
-        self.calls.extend(["skills/list", "skills/get", "resources/read"])
+        self.calls.append("skills/list")
+        for uri, method in methods.items():
+            selected = (await reader.get_skill(uri)).skill
+            approved = await reader.read_file(selected)
+            if selected.uri != uri or approved.content != guide(self.path, method) or not valid_identity(self.spec):
+                raise Unavailable
+            self.instructions[method["name"]] = approved.content.decode()
+            self.calls.extend(["skills/get", "resources/read"])
         expected = PROPOSALS if self.spec["purpose"] == "plan" else STEPS
         for tool in (await self.client.list_tools()).tools:
             hints = tool.annotations
@@ -115,7 +137,7 @@ class Session:
             raise Unavailable
         self.calls.append("tools/list")
         self.scene = await self.call("inspect_scene")
-        if self.scene.get("source") != digest(self.spec["source"]) or any(self.scene.get(k) != self.spec[k] for k in ("asset", "skill", "engine", "build", "purpose", "format")):
+        if self.scene.get("source") != digest(self.spec["source"]) or any(self.scene.get(k) != self.spec[k] for k in ("asset", "methods", "engine", "build", "purpose", "format")):
             raise Unavailable
 
     async def call(self, name: str, args: Json | None = None, progress: ProgressFnT | None = None) -> Json:
@@ -133,10 +155,10 @@ class Session:
 
 
 @asynccontextmanager
-async def connect(root: Path, spec: Json) -> AsyncIterator[Session]:
+async def connect(root: Path, spec: Json, guides: dict[str, bytes]) -> AsyncIterator[Session]:
     problem: Exception | None = None
     try:
-        path = await asyncio.to_thread(prepare, root, spec)
+        path = await asyncio.to_thread(prepare, root, spec, guides)
         server = StdioServerParameters(
             command=sys.executable,
             args=["-I", "-B", str(HOME / "bridge.py")],

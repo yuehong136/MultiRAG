@@ -53,21 +53,21 @@ def main(action: str, source: Path, spec: Path, *, initialized: bool = False) ->
 
         if not initialized:
             bpy.ops.wm.read_factory_settings(use_empty=True)
-        result = construct(source, take)
+        result = construct(source, take, job["profile"]["prefix"])
         save("Rig")
     elif action == "animate_scene":
         from delivery import settings
         from motion import animate
 
         bpy.ops.wm.open_mainfile(filepath=str(Path("Rig.blend").absolute()), load_ui=False, use_scripts=False)
-        result = animate(take, job["format"], job["rest"])
+        result = animate(take, job["format"], job["rest"], job["profile"])
         settings(job["quality"])
-        save("Lan")
+        save("Scene")
     elif action in {"render_frames", "export_scene"}:
         from delivery import deliver, render
 
-        bpy.ops.wm.open_mainfile(filepath=str(Path("Lan.blend").absolute()), load_ui=False, use_scripts=False)
-        result = deliver(take) if action == "export_scene" else render(take, job["quality"], emit)
+        bpy.ops.wm.open_mainfile(filepath=str(Path("Scene.blend").absolute()), load_ui=False, use_scripts=False)
+        result = deliver(take, job["profile"]["prefix"]) if action == "export_scene" else render(take, job["quality"], emit)
     else:
         raise ValueError("Unsupported stage")
     emit(action, result)

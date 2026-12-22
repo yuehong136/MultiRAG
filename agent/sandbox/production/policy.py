@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -10,9 +11,6 @@ from typing import Any
 from .install_lab import COMMIT
 
 HOME = Path(__file__).resolve().parent
-SCRIPT = HOME / "skills" / "lan-performance" / "SKILL.md"
-FIGURE = "85d32a80cdf3f35c09e657d19e76a9ea401c34b8bf18ff30e8775915b2dbfeef"
-SKILL = "lan-performance"
 VERSION = "1.0.0"
 ENGINE = "5.3.1"
 STEPS = ("build_character", "animate_scene", "render_frames", "export_scene")
@@ -34,8 +32,7 @@ def digest(obj: Json) -> str:
     return sha(json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode())
 
 
-def skill_digest() -> str:
-    body = SCRIPT.read_bytes()
+def skill_digest(body: bytes) -> str:
     return sha(f"SKILL.md\0{sha(body)}\0{len(body)}\n".encode())
 
 
@@ -54,7 +51,6 @@ def compatible(root: Path) -> bool:
             return False
     elif not (sys.platform == "linux" and shutil.which("bwrap")):
         return False
-    model = root / "Lan.glb"
     python = root / "runtime/bin/python"
     if (
         not (root / ("lab-" + COMMIT) / "blmcp/__init__.py").is_file()
@@ -62,7 +58,7 @@ def compatible(root: Path) -> bool:
         or (root / "lab/bin/python").resolve() != python.resolve()
     ):
         return False
-    return python.is_file() and (root / "runtime/pyvenv.cfg").is_file() and model.is_file() and model.stat().st_size == 4239092 and file_digest(model) == FIGURE
+    return python.is_file() and (root / "runtime/pyvenv.cfg").is_file()
 
 
 def receipt_file(path: Path) -> Json:
@@ -75,4 +71,48 @@ def receipt_file(path: Path) -> Json:
 
 
 def valid_identity(spec: Json) -> bool:
-    return spec["skill"] == skill_digest() and spec["build"] == build() and spec["asset"] == FIGURE and spec["engine"] == ENGINE
+    methods = spec.get("methods")
+    profile = spec.get("profile", {})
+    if not isinstance(methods, list) or not 1 <= len(methods) <= 4 or not isinstance(profile, dict):
+        return False
+    return bool(
+        all(
+            isinstance(item, dict)
+            and re.fullmatch("[a-z0-9]+(?:-[a-z0-9]+)*", item.get("name", ""))
+            and len(item["name"]) <= 64
+            and 0 < len(item.get("version", "")) <= 128
+            and re.fullmatch("[a-f0-9]{64}", item.get("digest", ""))
+            for item in methods
+        )
+        and len({item["name"] for item in methods}) == len(methods)
+        and spec.get("build") == build()
+        and re.fullmatch("[a-f0-9]{64}", spec.get("asset", ""))
+        and re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,20}", profile.get("prefix", ""))
+        and re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,30}", profile.get("probe", ""))
+        and re.fullmatch("[a-z][a-z0-9-]{0,47}/[1-9][0-9]{0,5}", profile.get("rig", ""))
+        and profile["rig"] == spec.get("source", profile).get("rig")
+        and spec.get("engine") == ENGINE
+    )
+
+
+def asset_file(root: Path, digest: str) -> Path:
+    assets = root / "assets"
+    if not re.fullmatch("[a-f0-9]{64}", digest) or assets.is_symlink():
+        raise ValueError("Unapproved asset")
+    path = assets / (digest + ".glb")
+    if path.is_symlink() or not path.is_file() or not 20 <= path.stat().st_size <= 64 << 20 or file_digest(path) != digest:
+        raise ValueError("Changed asset")
+    return path
+
+
+def guide(folder: Path, item: Json) -> bytes:
+    key = item["digest"]
+    if not re.fullmatch("[a-f0-9]{64}", key):
+        raise ValueError("Unexpected Skill")
+    source = folder / (key + ".md")
+    if source.is_symlink() or not source.is_file() or source.stat().st_size > 16384:
+        raise ValueError("Missing Skill")
+    data = source.read_bytes()
+    if skill_digest(data) != key:
+        raise ValueError("Changed Skill")
+    return data
