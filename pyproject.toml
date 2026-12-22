@@ -88,8 +88,8 @@ dependencies = [
     # Keep the MCP compatibility gate bound to exact stable security fixes:
     # FastMCP GHSA-vqqp-x5qm-5qp4 and the MCP SDK 2.2 security line.
     # MCP SDK 2 and httpx2 are direct consumers of our HTTP transport lifecycle.
-    "fastmcp==4.1.2",
-    "mcp==2.2.0",
+    "fastmcp==4.2.11",
+    "mcp==2.4.0",
     "httpx2>=2.10.0,<3.0.0",
     "mini-racer>=0.12.4,<0.13.0",
     "minio==7.2.4",
@@ -279,7 +279,7 @@ constraint-dependencies = [
     # Bind the in-process embedding adapters to the verified Transformers 5 API.
     "sentence-transformers==5.6.0",
     # Keep the wrapper and slim runtime on the same exact security release.
-    "fastmcp-slim==4.1.2",
+    "fastmcp-slim==4.2.11",
     # CVE-2026-30922: pyasn1 < 0.6.3 ASN.1 解码无界递归 DoS（CVSS 7.5）；
     # 依赖图内无任何 <0.6.3 上界的冲突方，constraint 即可钳住（曾误放 override，
     # 那会抹掉 pyasn1-modules 的 <0.7.0 上界，未来 0.7 破坏版会静默越界）
@@ -304,12 +304,15 @@ requires-dist = [
     "sentence-transformers",
 ]
 
-# The primary mirror lags Playwright patch releases. Scope PyPI to this wheel.
+# Scope PyPI to packages that lag on the primary mirror.
 [tool.uv.sources]
-playwright = { index = "playwright-pypi" }
+playwright = { index = "official-pypi" }
+fastmcp = { index = "official-pypi" }
+fastmcp-slim = { index = "official-pypi" }
+mcp = { index = "official-pypi" }
 
 [[tool.uv.index]]
-name = "playwright-pypi"
+name = "official-pypi"
 url = "https://pypi.org/simple"
 explicit = true
 
