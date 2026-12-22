@@ -131,6 +131,10 @@ async def render(owner: Actor, job: StudioJob, space: str, pending: list[Json], 
     except TimeoutError:
         raise StudioError("job_interrupted", 409) from None
     except broker.Unavailable:
+        # Keep resumable render output. Re-authorization and digest checks still
+        # run for every resume. A setup failure has no checkpoint to restore.
+        if "animate_scene" in steps:
+            raise StudioError("job_interrupted", 409) from None
         raise StudioError("engine_unavailable", 503) from None
 
 

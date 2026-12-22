@@ -17,7 +17,7 @@ def assemble(folder: Path, frames: int, report: Json) -> tuple[Path, Path]:
     archive = folder / "Scene.zip"
     receipts = report["steps"]
     render = receipts["render_frames"]["receipt"]
-    if render["frames"] != frames or render["engine"] != "CYCLES":
+    if render["frames"] != frames or render["engine"] != "CYCLES" or render.get("completed") != frames or render["cached"] + render["produced"] != frames:
         raise StudioError("delivery_failed")
     media = {"Scene.blend": output / "Scene.blend", "Scene.glb": output / "Scene.glb", "Scene.mp4": movie}
     for name, step in [("Scene.blend", "animate_scene"), ("Scene.glb", "export_scene")]:

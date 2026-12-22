@@ -143,7 +143,12 @@ class Session:
     async def call(self, name: str, args: Json | None = None, progress: ProgressFnT | None = None) -> Json:
         if name not in self.tools:
             raise Unavailable
-        response = await self.client.call_tool(name, arguments=args or {}, progress_callback=progress, read_timeout_seconds=870 if name == "render_frames" else 120)
+        try:
+            response = await self.client.call_tool(name, arguments=args or {}, progress_callback=progress, read_timeout_seconds=870 if name == "render_frames" else 120)
+        except Exception as exc:
+            # Normalize transport/protocol failures at the private process boundary.
+            # Cancellation continues to propagate as a BaseException.
+            raise Unavailable from exc
         value = response.structured_content
         if response.is_error or not value or value.get("run") != self.spec["run"] or value.get("stage") != name or not isinstance(value.get("result"), dict):
             raise Unavailable

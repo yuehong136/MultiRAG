@@ -1,5 +1,6 @@
 """The Lab process is private. All tool names and arguments below are chosen by the host."""
 
+import json
 import shutil
 from pathlib import Path
 
@@ -7,13 +8,13 @@ from mcp import Client, StdioServerParameters
 from mcp_types import LATEST_PROTOCOL_VERSION
 
 from .install_lab import COMMIT
-from .policy import Json, file_digest, receipt_file
+from .policy import MAX_FRAMES, Json, file_digest, receipt_file
 
 RECIPE = "from execute import authorized\nresult=authorized()"
 REQUIRED = {"execute_blender_code", "get_blendfile_summary_datablocks", "get_object_detail_summary", "render_viewport_to_path", "search_api_docs", "search_manual_docs"}
 
 
-async def run(command: list[str], env: dict[str, str], folder: Path, step: str, armature: str) -> Json:
+async def _once(command: list[str], env: dict[str, str], folder: Path, step: str, armature: str) -> Json:
     server = StdioServerParameters(command=command[0], args=command[1:], cwd=folder, env=env)
     calls: list[str] = []
     async with Client(server, mode="auto", read_timeout_seconds=45, validate_tool_results=True) as client:
@@ -60,3 +61,54 @@ async def run(command: list[str], env: dict[str, str], folder: Path, step: str, 
             shutil.copyfile(still, dest)
             proof["poster"] = file_digest(dest)
         return proof
+
+
+async def run(command: list[str], env: dict[str, str], folder: Path, step: str, armature: str) -> Json:
+    if step != "render_frames":
+        return await _once(command, env, folder, step, armature)
+    # One overall MCP deadline and one exclusive project lease cover all the
+    # private Lab sessions. Each collects evidence before the next one starts.
+    marker = folder / "render_frames.json"
+    scene = folder / "Scene.blend"
+    identity = file_digest(scene)
+    passes: list[Json] = []
+    calls: list[str] = []
+    previous = 0
+    made = 0
+    expected: tuple[int, ...] | None = None
+    for _ in range(8):
+        lab = await _once(command, env, folder, step, armature)
+        result = receipt_file(marker)
+        total, done, fresh = result["frames"], result["completed"], result["produced"]
+        header = (total, result["width"], result["height"], result["samples"])
+        if (
+            any(type(value) is not int for value in (*header, done, fresh, result["cached"], result["cpu_ms"]))
+            or result["cpu_ms"] < 0
+            or not 1 <= total <= MAX_FRAMES
+            or result["engine"] != "CYCLES"
+            or expected is not None
+            and header != expected
+            or not 0 <= fresh <= min(32, done - previous)
+            or not previous < done <= total
+            or fresh == 0
+            and done != total
+            or result["cached"] != done - fresh
+            or file_digest(scene) != identity
+        ):
+            raise ValueError("Invalid Lab frame checkpoint")
+        expected = header
+        calls.extend(lab["calls"])
+        passes.append({"done": done, "produced": fresh, "cpu_ms": result["cpu_ms"]})
+        made += fresh
+        previous = done
+        if done == total:
+            # A previous pass in this invocation is not a reused frame. Count
+            # only frames restored from an earlier interrupted invocation.
+            summary = {**result, "produced": made, "cached": total - made, "passes": passes, "cpu_ms": sum(p["cpu_ms"] for p in passes)}
+            temp = marker.with_suffix(".assembled")
+            if temp.is_symlink():
+                raise ValueError("Invalid summary path")
+            temp.write_text(json.dumps(summary, allow_nan=False), encoding="utf8")
+            temp.replace(marker)
+            return {**lab, "calls": calls}
+    raise TimeoutError("Frame budget exhausted")

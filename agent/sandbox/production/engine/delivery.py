@@ -3,6 +3,7 @@
 import hashlib
 import json
 import struct
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -91,24 +92,38 @@ def render(take: Json, quality: str, emit: Callable[[str, Json], None]) -> Json:
     frames = Path("frames")
     frames.mkdir(exist_ok=True)
     total = take["frames"]
-    copied = 0
+    # RLIMIT_CPU counts time across all threads. Yield at a frame boundary with
+    # ample headroom for Blender teardown. A fresh process can resume this scene.
+    copied, produced = 0, 0
     for i in range(total):
         dest = frames / f"{i:04d}.jpg"
         stamp = dest.with_suffix(".sha256")
+        if dest.is_symlink() or stamp.is_symlink():
+            raise ValueError("Unexpected frame link")
         if dest.is_file() and stamp.is_file() and stamp.stat().st_size == 64 and _fingerprint(dest) == stamp.read_text(encoding="ascii"):
             copied += 1
         else:
             partial = frames / f"{i:04d}.part.jpg"
+            if partial.is_symlink():
+                raise ValueError("Unexpected partial frame link")
             sc.frame_set(i + 1)
             sc.render.filepath = str(partial.absolute())
             bpy.ops.render.render(write_still=True)
             partial.replace(dest)
             stamp.write_text(_fingerprint(dest), encoding="ascii")
-        emit("progress", {"done": i + 1, "frames": total})
+            produced += 1
+            emit("progress", {"done": i + 1, "frames": total})
+            if produced >= 32 or time.process_time() >= 400:
+                break
+    done = copied + produced
+    emit("progress", {"done": done, "frames": total})
     return {
         "engine": "CYCLES",
         "frames": total,
         "cached": copied,
+        "completed": done,
+        "produced": produced,
+        "cpu_ms": int(1000 * time.process_time()),
         "samples": sc.cycles.samples,
         "width": sc.render.resolution_x * sc.render.resolution_percentage // 100,
         "height": sc.render.resolution_y * sc.render.resolution_percentage // 100,
