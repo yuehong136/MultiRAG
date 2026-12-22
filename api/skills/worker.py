@@ -15,6 +15,7 @@ from api.skills.schemas import SkillError
 from api.skills.search_types import SkillSearchError
 from api.skills.service import BACKEND, SkillService, new_id, public
 from api.skills.storage import SkillStorage
+from api.skills.worker_scope import Removal, installation, removal
 
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 90
@@ -54,7 +55,7 @@ class SkillWorker:
             )
             if operation is None:
                 return None
-            now = await db.scalar(select(func.now()))
+            now = (await db.execute(select(func.now()))).scalar_one()
             operation.state = "running"
             operation.attempts += 1
             operation.revision += 1
@@ -69,6 +70,7 @@ class SkillWorker:
             select(SkillOperation)
             .where(
                 SkillOperation.id == lease.id,
+                SkillOperation.backend_owner == BACKEND,
                 SkillOperation.state == "running",
                 SkillOperation.lease_owner == lease.owner,
                 SkillOperation.revision == lease.revision,
@@ -85,7 +87,7 @@ class SkillWorker:
             await asyncio.sleep(LEASE_SECONDS / 3)
             async with self.sessions() as db:
                 row = await self.locked(db, lease)
-                now = await db.scalar(select(func.now()))
+                now = (await db.execute(select(func.now()))).scalar_one()
                 row.lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
                 await db.commit()
 
@@ -126,7 +128,7 @@ class SkillWorker:
             operation.lease_owner = None
             operation.lease_expires_at = None
             if operation.kind == "install" and not operation.payload.get("publication_done"):
-                version = await db.get(SkillVersion, operation.resource_id)
+                version = await installation(db, operation)
                 if version is not None and version.state in {"staging", "installed"}:
                     version.index_state = "failed"
             await db.commit()
@@ -135,6 +137,10 @@ class SkillWorker:
         async with self.sessions() as db:
             operation = await self.locked(db, lease)
             kind, tenant, payload, resource = operation.kind, operation.tenant_id, dict(operation.payload), operation.resource_id
+            if operation.space_id != payload.get("space_id") or (kind == "activate" and (not resource or payload.get("resource_id") != resource)):
+                raise SkillError(409, "INVALID_OPERATION", "Action does not match the registered target")
+            if kind == "install" and await installation(db, operation) is None:
+                raise SkillError(409, "INVALID_OPERATION", "Release does not match the registered target")
         if kind == "install":
             await self.install(lease, tenant, payload)
         elif kind in {"activate", "reindex"}:
@@ -181,7 +187,7 @@ class SkillWorker:
         if payload["activate"]:
             await self.publish(lease, tenant, payload["space_id"], payload["skill_id"], payload["version_id"], activation=True)
         async with self.sessions() as db:
-            version = await db.get(SkillVersion, payload["version_id"])
+            version = await db.get_one(SkillVersion, payload["version_id"])
             index_state = version.index_state
         await self.finish(
             lease,
@@ -227,7 +233,7 @@ class SkillWorker:
                         old.state = "retired"
                     space.active_generation_id = None
                 if version_id:
-                    version = await db.get(SkillVersion, version_id)
+                    version = await service.version(tenant, space_id, version_id)
                     version.index_state = "unindexed"
                     skill.description, skill.tags = await self.version_metadata(version, db)
                 operation.payload = {**operation.payload, "publication_done": True}
@@ -286,16 +292,16 @@ class SkillWorker:
             operation.payload = {**operation.payload, "generations": [*operation.payload.get("generations", []), {"id": generation_id, "lease_revision": lease.revision}]}
             await db.commit()
         documents: list[Any] = []
-        for entry in snapshot:
+        for data in snapshot:
             parts: list[str] = []
-            for path, bucket, key, digest, size in entry.pop("addresses"):
+            for path, bucket, key, digest, size in data.pop("addresses"):
                 content = await self.storage.get(bucket, key, digest, size)
                 try:
                     decoded = content.decode("utf-8")
                 except UnicodeDecodeError:
                     continue
                 parts.append(f"\n=== {path} ===\n{decoded}")
-            documents.append(SkillIndexDocument(**entry, content="".join(parts)))
+            documents.append(SkillIndexDocument(**data, content="".join(parts)))
         try:
             dimension = await self.search.build(index_name, tenant, config, documents)
             async with self.sessions() as db:
@@ -304,22 +310,24 @@ class SkillWorker:
                 space = await service.space(tenant, space_id, write=True)
                 if space.revision != source_revision:
                     raise SkillError(409, "SOURCE_CHANGED", "Assets changed while the index was building; retry the operation")
-                generation = await db.get(SkillIndexGeneration, generation_id)
+                generation = await db.get_one(SkillIndexGeneration, generation_id)
                 generation.dimension = dimension
                 generation.state = "active"
                 previous = space.active_generation_id
                 space.active_generation_id = generation_id
                 if activation:
+                    if not skill_id:
+                        raise SkillError(409, "INVALID_OPERATION", "Activation requires a skill")
                     skill = await service.skill(tenant, space_id, skill_id)
                     skill.active_version_id = version_id
                     skill.revision += 1
                     if version_id:
-                        active_version = await db.get(SkillVersion, version_id)
+                        active_version = await service.version(tenant, space_id, version_id)
                         # Expose metadata belonging to the selected immutable version.
                         skill.description, skill.tags = await self.version_metadata(active_version, db)
                 space.revision += 1
                 for document in documents:
-                    version = await db.get(SkillVersion, document.version_id)
+                    version = await service.version(tenant, space_id, document.version_id)
                     version.index_state = "ready"
                 if previous and previous != generation_id:
                     old = await db.get(SkillIndexGeneration, previous)
@@ -330,17 +338,21 @@ class SkillWorker:
                 await db.commit()
         except Exception:
             async with self.sessions() as db:
-                generation = await db.get(SkillIndexGeneration, generation_id)
-                if generation is not None and generation.state == "building":
-                    generation.state = "failed"
-                    generation.error = {"error_code": "INDEX_BUILD_FAILED"}
+                failed = await db.get(SkillIndexGeneration, generation_id)
+                if failed is not None and failed.state == "building":
+                    failed.state = "failed"
+                    failed.error = {"error_code": "INDEX_BUILD_FAILED"}
                     await db.commit()
             raise
         await self.cleanup_generations(lease, tenant, space_id)
 
     async def version_metadata(self, version: SkillVersion, db: AsyncSession) -> tuple[str, list[str]]:
         # Metadata was validated before staging; retain it in the immutable install payload.
-        operation = await db.scalar(select(SkillOperation).where(SkillOperation.resource_id == version.id, SkillOperation.kind == "install").order_by(SkillOperation.create_time))
+        operation = await db.scalar(
+            select(SkillOperation)
+            .where(SkillOperation.resource_id == version.id, SkillOperation.tenant_id == version.tenant_id, SkillOperation.backend_owner == BACKEND, SkillOperation.kind == "install")
+            .order_by(SkillOperation.create_time)
+        )
         if operation is None or "description" not in operation.payload:
             raise SkillError(503, "CONTENT_INTEGRITY", "Version metadata is unavailable")
         return str(operation.payload["description"]), list(operation.payload.get("tags", []))
@@ -349,7 +361,7 @@ class SkillWorker:
         async with self.sessions() as db:
             operation = await self.locked(db, lease)
             fenced = [item["id"] for item in operation.payload.get("generations", []) if item["lease_revision"] < lease.revision]
-            space = await db.get(SkillSpace, space_id)
+            space = await db.get_one(SkillSpace, space_id)
             rows = await db.scalars(
                 select(SkillIndexGeneration).where(
                     SkillIndexGeneration.tenant_id == tenant,
@@ -363,14 +375,14 @@ class SkillWorker:
                 await self.search.delete(index_name)
                 async with self.sessions() as db:
                     await self.locked(db, lease)
-                    generation = await db.get(SkillIndexGeneration, identity)
+                    generation = await db.get_one(SkillIndexGeneration, identity)
                     generation.state = "deleted"
                     generation.error = None
                     await db.commit()
             except Exception as exc:
                 async with self.sessions() as db:
                     await self.locked(db, lease)
-                    generation = await db.get(SkillIndexGeneration, identity)
+                    generation = await db.get_one(SkillIndexGeneration, identity)
                     generation.state = "cleanup_failed"
                     generation.error = {"error_code": "INDEX_CLEANUP_FAILED"}
                     await db.commit()
@@ -387,11 +399,13 @@ class SkillWorker:
         completed = {item["id"] for item in prior if item["state"] == "succeeded" or not item.get("retryable", False)}
         results = {item["id"]: item for item in prior}
         for identity in targets:
+            if not isinstance(identity, str) or not identity:
+                raise SkillError(409, "INVALID_OPERATION", "Removal requires a target")
             if identity in completed:
                 continue
             unit_kind = "delete_space" if kind == "delete_spaces" else "delete_skill" if kind == "delete_skills" else kind
             try:
-                await self.remove_one(lease, tenant, unit_kind, payload.get("space_id"), identity)
+                await self.remove_one(lease, tenant, unit_kind, identity)
                 results[identity] = {"id": identity, "state": "succeeded", "retryable": False}
             except Exception as exc:
                 code = exc.code if isinstance(exc, SkillError) else exc.error_code if isinstance(exc, SkillSearchError) else "DELETE_FAILED"
@@ -399,12 +413,17 @@ class SkillWorker:
                     raise
                 results[identity] = {"id": identity, "state": "failed", "error_code": code, "retryable": True}
                 async with self.sessions() as db:
-                    await self.locked(db, lease)
-                    model = {"delete_space": SkillSpace, "delete_skill": Skill, "delete_version": SkillVersion}[unit_kind]
-                    asset = await db.get(model, identity)
-                    if asset is not None and asset.state != "deleted":
-                        asset.state = "delete_failed"
-                    await db.commit()
+                    operation = await self.locked(db, lease)
+                    service = SkillService(db, self.storage, self.search, session_owner=tenant if operation.payload.get("session_only") else None)
+                    try:
+                        _, asset = await removal(service, operation, unit_kind, identity)
+                    except SkillError:
+                        # No authority to mutate the asset. Record only the failed receipt.
+                        pass
+                    else:
+                        if asset.state == "deleting":
+                            asset.state = "delete_failed"
+                        await db.commit()
             async with self.sessions() as db:
                 operation = await self.locked(db, lease)
                 operation.result = {"items": list(results.values())}
@@ -415,35 +434,30 @@ class SkillWorker:
         state = "succeeded" if failed == 0 else "failed" if failed == len(items) else "partial"
         await self.finish(lease, {"items": items}, state)
 
-    async def remove_one(self, lease: Lease, tenant: str, kind: str, space_id: str | None, identity: str) -> None:
+    async def remove_one(self, lease: Lease, tenant: str, kind: str, identity: str) -> None:
         async with self.sessions() as db:
             operation = await self.locked(db, lease)
             service = SkillService(db, self.storage, self.search, session_owner=tenant if operation.payload.get("session_only") else None)
-            scope = identity if kind == "delete_space" else space_id
-            if not scope:
-                raise SkillError(409, "INVALID_OPERATION", "Removal requires a space")
-            space = await service.space(tenant, scope, write=True, hidden=True, resuming_cleanup=kind == "delete_space" and identity in operation.payload.get("cleanup_records", {}))
-            if kind == "delete_space":
-                asset = space
+            space, asset = await removal(service, operation, kind, identity)
+            if asset.state == "deleted":
+                return
+            if isinstance(asset, SkillSpace):
                 skills = list(await db.scalars(select(Skill).where(Skill.space_id == space.id, Skill.tenant_id == tenant, Skill.state != "deleted")))
                 versions = list(
                     await db.scalars(select(SkillVersion).where(SkillVersion.skill_id.in_([skill.id for skill in skills]), SkillVersion.tenant_id == tenant, SkillVersion.state != "deleted"))
                 )
                 root = space.root_folder_id
-            elif kind == "delete_skill":
-                asset = await service.skill(tenant, space.id, identity, hidden=True)
+            elif isinstance(asset, Skill):
                 skills = [asset]
                 versions = list(await db.scalars(select(SkillVersion).where(SkillVersion.skill_id == identity, SkillVersion.tenant_id == tenant, SkillVersion.state != "deleted")))
                 root = asset.folder_id
             else:
-                asset = await service.version(tenant, space.id, identity, hidden=True)
                 skills = []
                 versions = [asset]
                 root = asset.folder_id
-            if asset.state == "deleted":
-                return
             version_ids = [version.id for version in versions]
-            for row in [asset, *skills, *versions]:
+            affected: list[Removal] = [asset, *skills, *versions]
+            for row in affected:
                 row.state = "deleting"
             for skill in skills:
                 skill.active_version_id = None
@@ -473,7 +487,7 @@ class SkillWorker:
             if kind == "delete_space":
                 async with self.sessions() as db:
                     await self.locked(db, lease)
-                    generation = await db.get(SkillIndexGeneration, generation_id)
+                    generation = await db.get_one(SkillIndexGeneration, generation_id)
                     generation.state = "deleted"
                     await db.commit()
         async with self.sessions() as db:
@@ -501,7 +515,7 @@ class SkillWorker:
             await self.storage.remove(bucket, key)
         async with self.sessions() as db:
             await self.locked(db, lease)
-            now = await db.scalar(select(func.now()))
+            now = (await db.execute(select(func.now()))).scalar_one()
             await db.execute(delete(SkillVersionFile).where(SkillVersionFile.version_id.in_(version_ids), SkillVersionFile.tenant_id == tenant))
             await db.execute(update(SkillVersion).where(SkillVersion.id.in_(version_ids), SkillVersion.tenant_id == tenant, SkillVersion.state != "deleted").values(state="deleted", deleted_at=now))
             if kind == "delete_space":
@@ -514,7 +528,7 @@ class SkillWorker:
     async def recover_staging(self) -> None:
         # Staging is never executable. A bounded idle timeout records abandoned packages.
         async with self.sessions() as db:
-            cutoff = (await db.scalar(select(func.now()))) - timedelta(minutes=30)
+            cutoff = ((await db.execute(select(func.now()))).scalar_one()) - timedelta(minutes=30)
             rows = list(
                 await db.scalars(
                     select(SkillOperation)
@@ -531,9 +545,10 @@ class SkillWorker:
                     continue
                 operation.state = "failed"
                 operation.error = {"error_code": "INCOMPLETE_UPLOAD", "message": "Upload stopped before sealing", "retryable": False}
-                version = await db.get(SkillVersion, operation.resource_id)
-                if version is not None and version.state == "staging":
-                    version.state = "deleting"
+                version = await installation(db, operation)
+                if version is None or version.state not in {"staging", "install_failed"}:
+                    continue
+                version.state = "deleting"
                 service = SkillService(db, self.storage, self.search)
                 cleanup = service.new_operation(
                     operation.tenant_id,
@@ -554,7 +569,7 @@ class SkillWorker:
         is permanently in the sweep set; it can never overwrite an active collection.
         """
         async with self.sessions() as db:
-            now = await db.scalar(select(func.now()))
+            now = (await db.execute(select(func.now()))).scalar_one()
             operations = list(await db.scalars(select(SkillOperation).where(SkillOperation.backend_owner == BACKEND)))
             live: set[str] = set()
             known: set[str] = set()
@@ -575,15 +590,15 @@ class SkillWorker:
             try:
                 await self.search.delete(index_name)
                 async with self.sessions() as db:
-                    generation = await db.get(SkillIndexGeneration, identity)
-                    if generation is not None and generation.state != "active":
+                    generation = await db.get_one(SkillIndexGeneration, identity)
+                    if generation.state != "active":
                         generation.state = "deleted"
                         generation.error = None
                         await db.commit()
             except Exception:
                 async with self.sessions() as db:
-                    generation = await db.get(SkillIndexGeneration, identity)
-                    if generation is not None and generation.state != "active":
+                    generation = await db.get_one(SkillIndexGeneration, identity)
+                    if generation.state != "active":
                         generation.state = "cleanup_failed"
                         generation.error = {"error_code": "INDEX_CLEANUP_FAILED"}
                         await db.commit()

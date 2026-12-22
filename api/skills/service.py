@@ -64,7 +64,8 @@ class SkillService:
         # A leased cleanup may resume after it has already removed the managed folder.
         visibility = visible_root(self.session_owner)
         if resuming_cleanup and write and hidden:
-            visibility = or_(visibility, SkillSpace.state.in_(("deleting", "delete_failed", "deleted")))
+            missing = ~select(File.id).where(File.id == SkillSpace.root_folder_id).correlate(SkillSpace).exists()
+            visibility = or_(visibility, missing & SkillSpace.state.in_(("deleting", "delete_failed", "deleted")))
         query = query.where(visibility)
         if write:
             query = query.with_for_update()
