@@ -311,7 +311,8 @@ class ToolBase(ComponentBase):
         call = current_tool_call()
         if call is None:
             logging.error("[ToolCall] node failed tool=%s kind=%s", self.component_name, type(error).__name__)
-            self._param.outputs["_ERROR"] = {"value": str(error)}
+            # Agent has a public error output distinct from its in-process cause.
+            self.set_output("_ERROR", str(error))
             return str(error)
         if isinstance(error, TaskCanceledException):
             raise error

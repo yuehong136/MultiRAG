@@ -785,7 +785,7 @@ async def completion(
             async for ans in run_events:
                 ans["session_id"] = session_id
                 ans = normalize_agent_event(ans)
-                failure = agent_event_error(ans) or (str(canvas.error) if canvas.error else None)
+                failure = agent_event_error(ans) or (canvas.public_error if canvas.error else None)
                 if failure:
                     await persist_failure(failure)
                     yield failure_frame(failure)
@@ -818,8 +818,9 @@ async def completion(
                         a2ui_surface_ids.add(data["surface_id"])
                 yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
         if canvas.error:
-            await persist_failure(str(canvas.error))
-            yield failure_frame(str(canvas.error))
+            failure = canvas.public_error
+            await persist_failure(failure)
+            yield failure_frame(failure)
             return
 
         if prepared_run is not None and not aggregate.final and not (query or files or inputs or a2ui_messages or metadata or canvas.run_files):

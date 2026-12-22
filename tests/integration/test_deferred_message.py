@@ -352,3 +352,85 @@ def test_parallel_completion(release_api: dict[str, Any], monkeypatch: pytest.Mo
     else:
         assert response.json()["retcode"] == 0 and response.json()["data"]["data"]["content"] == text
     assert replica(env, agent)["dsl"] == state if surface == "draft" else replica(env, agent) == original
+
+
+@pytest.mark.parametrize("kind", ["Agent", "LLM"])
+@pytest.mark.parametrize(
+    "layout",
+    ["leaf", "business", "duo-fan-ab-source", "duo-fan-ba-source", "duo-fan-ab-both", "duo-fan-ba-both", "goto", "goto-ref", "goto-copy", "leaf-raise", "goto-raise", "early-cancel", "leaf-empty"],
+)
+@pytest.mark.parametrize("surface", ["draft", "session", "reader"])
+@pytest.mark.parametrize("stream", [True, False])
+def test_eager_model_error_projection(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str, layout: str, surface: str, stream: bool) -> None:
+    from agent.component.llm import LLM
+    from tests.support.deferred_message import eager_failure_graph
+
+    env = release_api
+    client, url = env["client"], env["base"] + "/api/v1/agents"
+    handled = layout.startswith("goto")
+    recovery = "recovered" if layout == "goto" else "recovered:Model execution failed."
+    dsl = eager_failure_graph(kind, layout)
+    case = layout if layout.startswith("duo-") else "eager-raise" if layout.endswith("-raise") else "failure"
+    probe = Probe(monkeypatch, case)
+    cancel = layout == "early-cancel"
+    if cancel:
+        # Cancel after the scheduler admitted the batch, before any model or tool starts.
+        monkeypatch.setattr(LLM, "is_canceled", lambda self: True)
+    public = "Task has been canceled" if cancel else "Model execution failed."
+    if layout == "leaf-empty":
+        public = "The user message is empty after prompt fitting. Check the model context limit."
+    models = dsl["components"]["begin"]["downstream"]
+    created = client.post(url, json={"title": "Private diagnostics", "dsl": dsl}, timeout=30).json()
+    assert created["retcode"] == 0
+    agent = created["data"]["id"]
+    req: dict[str, Any] = {"agent_id": agent, "query": "check", "stream": stream, "return_trace": True}
+    headers = {}
+    if surface == "session":
+        req["session_id"] = client.post(f"{url}/{agent}/sessions", json={}, timeout=30).json()["data"]["id"]
+    elif surface == "reader":
+        update(env, agent, {"release": True, "permission": "team"})
+        join_member(env, monkeypatch, 1, UserTenantRole.NORMAL)
+        headers = {"Authorization": f"Bearer {env['jwts'][1]}"}
+        req["release"] = True
+    saved, original = read_state(env, agent), replica(env, agent)
+    response = client.post(url + "/chat/completions", headers=headers, json=req, timeout=30)
+    assert response.status_code == 200
+    row = stored(env, agent)
+    assert read_state(env, agent) == saved
+    count = 0 if cancel or layout == "leaf-empty" else len(models)
+    assert probe.calls == ["eager"] * count and probe.tools == (count if kind == "Agent" else 0)
+    for text in (response.text, json.dumps(row), json.dumps(replica(env, agent))):
+        assert "controlled failure" not in text and "**ERROR**" not in text
+    failed = [node for node in models if node.endswith(":source") or layout.endswith("-both")]
+    for node in failed:
+        outputs = row["dsl"]["components"][node]["obj"]["params"]["outputs"]
+        assert outputs["_ERROR"]["value"] == public
+        if cancel and kind == "Agent":
+            assert not outputs.get("_created_time", {}).get("value")
+    if handled:
+        assert not row["error"] and row["messages"][-1]["content"] == recovery
+        assert row["dsl"]["history"][-1][1]["content"] == recovery
+        if layout == "goto-copy":
+            assert row["dsl"]["globals"]["env.copy"] == "Model execution failed."
+    else:
+        assert row["error"] == public and row["messages"][-1]["role"] == "user"
+        assert row["dsl"]["history"] == [["user", "check"]] and replica(env, agent) == original
+    if stream:
+        frames = sse_events(response.text)
+        names = [e["event"] for e in frames]
+        started = [e["data"]["component_id"] for e in frames if e["event"] == "node_started"]
+        finished = [e["data"] for e in frames if e["event"] == "node_finished"]
+        assert started == ["begin", *models, *([COPY] if layout == "goto-copy" else []), *([LAST] if handled else [])]
+        assert [entry["component_id"] for entry in finished] == started
+        assert [entry["component_id"] for entry in finished if entry.get("error")] == failed
+        assert all(entry["error"] == public and entry["elapsed_time"] >= 0 for entry in finished if entry.get("error"))
+        assert names.count("error") == int(not handled)
+        assert names.count("message_end") == names.count("workflow_finished") == response.text.count("[DONE]") == int(handled)
+        if surface == "reader":
+            assert all("inputs" not in entry and "thoughts" not in entry for entry in finished)
+    else:
+        result = response.json()
+        if handled:
+            assert result["retcode"] == 0 and result["data"]["data"]["content"] == recovery
+        else:
+            assert result["retcode"] == 102 and result["data"] is False

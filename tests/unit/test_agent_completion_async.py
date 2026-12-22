@@ -35,6 +35,12 @@ def _route_module(name: str):
 class _FakeCanvas:
     """构造即记录所在线程；run() 产出两帧。"""
 
+    model_failure: str | None = None
+
+    @property
+    def public_error(self) -> str:
+        return self.error
+
     built_on_worker: list[bool] = []
     task_ids: list[str | None] = []
 

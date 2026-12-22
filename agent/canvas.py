@@ -376,6 +376,14 @@ class Graph:
 
 
 class Canvas(Graph):
+    model_failure: str | None = None
+
+    @property
+    def public_error(self) -> str:
+        # Forward all completed siblings before surfacing the terminal error.
+        # The original model diagnostic in error stays with the run owner.
+        return (self.model_failure or self.error) if self.error else ""
+
     def __init__(
         self,
         dsl: str,
@@ -686,6 +694,8 @@ class Canvas(Graph):
         return True
 
     async def _run_impl(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        self.error = ""
+        self.model_failure = None
         chat_template_kwargs = kwargs.get("chat_template_kwargs")
         if chat_template_kwargs is not None and not isinstance(chat_template_kwargs, dict):
             raise ValueError("chat_template_kwargs must be a JSON object or null.")
@@ -912,6 +922,11 @@ class Canvas(Graph):
 
         def _node_finished(cpn_obj: ComponentBase) -> dict[str, Any]:
             outputs = cpn_obj.output()
+            started_at = cpn_obj.output("_created_time")
+            if not started_at and outputs.get("_ERROR") == "Task has been canceled":
+                # ToolBase can stop before invocation. Time the admitted batch
+                # without writing an invocation marker into the resume snapshot.
+                started_at = batch_started
             _logger.debug("Component finished: type=%s outputs=%d failed=%s", cpn_obj.component_name, len(outputs), bool(cpn_obj.error()))
             return decorate(
                 "node_finished",
@@ -921,9 +936,9 @@ class Canvas(Graph):
                     "component_id": cpn_obj._id,
                     "component_name": self.get_component_name(cpn_obj._id),
                     "component_type": self.get_component_type(cpn_obj._id),
-                    "error": cpn_obj.error(),
-                    "elapsed_time": time.perf_counter() - cpn_obj.output("_created_time"),
-                    "created_at": cpn_obj.output("_created_time"),
+                    "error": outputs.get("_ERROR"),
+                    "elapsed_time": time.perf_counter() - started_at,
+                    "created_at": started_at,
                 },
             )
 
@@ -939,11 +954,6 @@ class Canvas(Graph):
             # Invocation has joined. The unvisited suffix also owns completed
             # siblings and unopened templates. Earlier steps are already final
             # except for producers whose completion awaits a reader.
-            for node in remaining:
-                obj = self.get_component_obj(node)
-                if obj.component_name.lower() in {"agent", "llm"} and obj.error() and "Task has been canceled" not in str(obj.error()):
-                    obj.set_output("_ERROR", "Model execution failed.")
-                    obj.set_output("content", None)
             self._discard_unconsumed()
             for node in [*partials, *remaining]:
                 obj = self.get_component_obj(node)
@@ -951,11 +961,11 @@ class Canvas(Graph):
                     yield _node_finished(obj)
             yield from _fail_open_loops()
 
-        self.error = ""
         idx = 0
         partials = []
         tts_mdl = None
         while idx < len(self.path):
+            batch_started = time.perf_counter()
             waiting: list[str] = []
             try:
                 if routes:
@@ -1105,7 +1115,7 @@ class Canvas(Graph):
 
                 if cpn_obj.error():
                     ex = cpn_obj.exception_handler()
-                    if "Task has been canceled" in str(cpn_obj.error()):
+                    if "Task has been canceled" in str(cpn_obj.output("_ERROR")):
                         batch_error = str(cpn_obj.error())
                     elif ex and ex["goto"]:
                         if cpn_obj._id in open_loops:
@@ -1124,6 +1134,8 @@ class Canvas(Graph):
                         raise RuntimeError(self.error)
                     else:
                         batch_error = str(cpn_obj.error())
+                        if cpn_obj.component_name.lower() in {"agent", "llm"}:
+                            self.model_failure = str(cpn_obj.output("_ERROR"))
 
                 if batch_error:
                     # Do not open a sibling stream after failure or cancellation.
@@ -1170,7 +1182,7 @@ class Canvas(Graph):
             )
             self.history.append(("assistant", self.get_component_obj(self.path[-1]).output()))
             self.globals["sys.history"].append(f"{self.history[-1][0]}: {self.history[-1][1]}")
-        elif "Task has been canceled" in self.error:
+        elif "Task has been canceled" in self.public_error:
             yield decorate(
                 "workflow_finished",
                 {

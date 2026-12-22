@@ -898,7 +898,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
                 async for raw in run_events:
                     ans = normalize_agent_event(raw)
                     ans["session_id"] = session_id
-                    failure = agent_event_error(ans) or (str(canvas.error) if canvas.error else None)
+                    failure = agent_event_error(ans) or (canvas.public_error if canvas.error else None)
                     if failure:
                         raise RuntimeError(failure)
                     aggregate.add(ans)
@@ -928,6 +928,8 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
                         elif isinstance(data.get("surface_id"), str):
                             a2ui_surface_ids.add(data["surface_id"])
                     yield ans
+            if canvas.error and canvas.model_failure:
+                raise RuntimeError(canvas.model_failure)
             # An idle canvas may have no work for an empty opening request.
             # The session and its immutable snapshot were committed at setup.
             # Never turn an execution error or an unanswered input into success.
