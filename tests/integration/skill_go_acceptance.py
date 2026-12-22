@@ -171,10 +171,12 @@ def test_go_skill_assets_shared_storage_search_and_delete(go_skills: dict[str, A
         with env["engine"].begin() as connection:
             connection.execute(sa.text("ALTER TABLE usr_ai.t_ai_skills RENAME COLUMN unavailable_active_version TO active_version_id"))
     with Session(env["engine"]) as db:
-        generation = db.get(SkillSpace, sid).active_generation_id
-        index_name = db.get(SkillIndexGeneration, generation).index_name
+        generation = db.get_one(SkillSpace, sid).active_generation_id
+        assert generation is not None
+        index_name = db.get_one(SkillIndexGeneration, generation).index_name
         bindings = list(db.scalars(sa.select(SkillVersionFile).where(SkillVersionFile.version_id == version)))
-        addresses = [(db.get(File, item.file_id).parent_id, db.get(File, item.file_id).location) for item in bindings]
+        files_read = [db.get_one(File, item.file_id) for item in bindings]
+        addresses = [(row.parent_id, row.location) for row in files_read]
     assert env["skill_reader"].query(index_name, filter=f'version_id == "{version}"', output_fields=["version_id"])
     complete(env, skill_request(env, "DELETE", f"/spaces/{sid}/skills/{skill}", key=uuid4().hex, expected=202))
     assert skill_request(py, "GET", f"/spaces/{sid}/skills")["total"] == 0
@@ -189,7 +191,7 @@ def test_go_skills_cli_consumer(go_skills: dict[str, Any], tmp_path: Path) -> No
 
     sid = exercise_skills_cli(go_skills, tmp_path)
     with Session(go_skills["engine"]) as db:
-        assert db.get(SkillSpace, sid).state == "deleted"
+        assert db.get_one(SkillSpace, sid).state == "deleted"
         indexes = list(db.scalars(sa.select(SkillIndexGeneration.index_name).where(SkillIndexGeneration.space_id == sid)))
     assert all(not go_skills["skill_reader"].has_collection(index) for index in indexes)
 
@@ -205,7 +207,7 @@ def test_go_resume_published_operation_does_not_republish(go_skills: dict[str, A
     accepted, _ = install(env, sid, "recover")
     completed = complete(env, accepted)
     with Session(env["engine"]) as db:
-        before = db.get(SkillSpace, sid).active_generation_id
+        before = db.get_one(SkillSpace, sid).active_generation_id
         original_calls = len(env["skill_calls"])
         db.execute(
             sa.update(SkillOperation)
@@ -217,7 +219,7 @@ def test_go_resume_published_operation_does_not_republish(go_skills: dict[str, A
     assert recovered["attempts"] == completed["attempts"] + 1
     assert len(env["skill_calls"]) == original_calls
     with Session(env["engine"]) as db:
-        assert db.get(SkillSpace, sid).active_generation_id == before
+        assert db.get_one(SkillSpace, sid).active_generation_id == before
     complete(env, skill_request(env, "DELETE", f"/spaces/{sid}", key=uuid4().hex, expected=202))
 
 
@@ -258,7 +260,8 @@ def test_go_python_encrypted_object_cross_read(go_skills: dict[str, Any]) -> Non
         assert {path: archive.read(path) for path in archive.namelist()} == files
     with Session(env["engine"]) as db:
         binding = db.scalar(sa.select(SkillVersionFile).where(SkillVersionFile.version_id == done["result"]["version_id"]))
-        file = db.get(File, binding.file_id)
+        assert binding is not None
+        file = db.get_one(File, binding.file_id)
         key = f"image-read/{file.parent_id}/{file.location}"
     raw = env["client"].get_object(env["bucket"], key)
     try:
@@ -319,7 +322,7 @@ def test_go_staging_crash_cleans_exact_objects(go_skills: dict[str, Any]) -> Non
     done = complete(env, accepted)
     version = done["result"]["version_id"]
     with Session(env["engine"]) as db:
-        operation = db.get(SkillOperation, accepted["operation_id"])
+        operation = db.get_one(SkillOperation, accepted["operation_id"])
         addresses = [(item["bucket"], item["key"]) for item in operation.payload["objects"]]
         blocked_file = operation.payload["objects"][0]["file_id"]
         assert len(blocked_file) == 32 and all(c in "0123456789abcdef" for c in blocked_file)
@@ -337,7 +340,7 @@ def test_go_staging_crash_cleans_exact_objects(go_skills: dict[str, Any]) -> Non
     assert failed["error"]["error_code"] == "OPERATION_FAILED"
     assert failed["error"]["retryable"] is True
     with Session(env["engine"]) as db:
-        assert db.get(SkillVersion, version).state != "deleted"
+        assert db.get_one(SkillVersion, version).state != "deleted"
         db.execute(sa.text("DROP TRIGGER skills_cleanup_fault ON usr_ai.t_ai_files"))
         db.execute(sa.text("DROP FUNCTION usr_ai.skills_cleanup_fault()"))
         db.commit()
@@ -347,7 +350,7 @@ def test_go_staging_crash_cleans_exact_objects(go_skills: dict[str, Any]) -> Non
     assert failed["error"]["retryable"] is False
     assert skill_request(env, "POST", "/operations/" + accepted["operation_id"] + "/retry", expected=409)["error_code"] == "INCOMPLETE_UPLOAD"
     with Session(env["engine"]) as db:
-        assert db.get(SkillVersion, version).state == "deleted"
+        assert db.get_one(SkillVersion, version).state == "deleted"
         assert db.scalar(sa.select(sa.func.count()).select_from(SkillVersionFile).where(SkillVersionFile.version_id == version)) == 0
     assert all(env["storage"].get_bytes(bucket, key) is None for bucket, key in addresses)
     complete(env, skill_request(env, "DELETE", f"/spaces/{sid}", key=uuid4().hex, expected=202))

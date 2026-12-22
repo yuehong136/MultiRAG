@@ -29,7 +29,7 @@ def test_real_skill_distribution_and_tenant_revocation(skill_http: dict[str, Any
     hidden_uri = f"skill://{private['id']}-{hidden['skill_id']}-{hidden['version_id']}/SKILL.md"
     spec = importlib.util.spec_from_file_location("multirag_skill_live_mcp", Path(__file__).resolve().parents[2] / "mcp/server/server.py")
     assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
+    module: Any = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.MODE = module.LaunchMode.HOST
     module.BASE_URL = env["base"]
