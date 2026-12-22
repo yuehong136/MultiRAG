@@ -95,6 +95,8 @@ def test_capture_from_saved_cut_only_and_rebind_to_another_project(image_http_ap
     assert result["camera"]["hold"] == {"frames": 3, "edge": "end"}
     assert result["camera"]["points"][0] == {"at": 0, "zoom": 124, "x": 520, "y": 540}
     assert result["adjusted"] and not result["dispatches"]
+    assert result["plate"]["asset_id"] == b.image != aid
+    assert result["plate"]["in_frame"] == 0 and result["plate"]["fit"] == "cover" and result["plate"]["format"] == "wide"
     changed = _compare(b, _trial(b, first, target_id=target))
     assert changed["outcomes"][first["id"]]["on_cut"] == 1
     assert _rows(b) == rows
@@ -204,8 +206,27 @@ def test_manual_motion_can_be_recovered_but_inconsistent_evidence_cannot(image_h
     body = {"target_id": b.clip, "revision_id": b.rev["id"]}
     result = b.data("POST", path, headers=b.match, json=body)
     assert not result["adjusted"] and result["camera"]["points"][-1] == {**request["keys"][1], "at": 10000}
+    # Move a second time over a trimmed video. The plate follows the original placement, not the new trim.
+    b.rev["document"]["clips"][0].update(in_frame=2, frames=11)
+    _save(b)
+    again = {**request, "revision_id": b.rev["id"], "start": 2, "end": 9, "frame": 3, "keys": [{**request["keys"][0], "at": 2}, {**request["keys"][1], "at": 8}]}
+    fresh = b.wait(b.approve(b.quote(again), again))
+    new = _adopt(b, fresh, in_frame=1, frames=6)
+    body["revision_id"] = b.rev["id"]
+    info = b.data("POST", path, headers=b.match, json=body)
+    assert info["plate"]["asset_id"] == aid and info["plate"]["in_frame"] == 4 and info["asset_id"] == new and info["offset"] == 1
     with Session(b.env["engine"]) as db:
-        asset = db.get(StudioAsset, aid)
+        job_row = db.get(StudioShoot, fresh["id"])
+        assert job_row
+        scope = job_row.scope
+        job_row.scope = {**scope, "materials": "0" * 64}
+        db.commit()
+    b.request("POST", path, 409, headers=b.match, json=body)
+    with Session(b.env["engine"]) as db:
+        job_row = db.get(StudioShoot, fresh["id"])
+        assert job_row
+        job_row.scope = scope
+        asset = db.get(StudioAsset, new)
         assert asset
         asset.origin = {**asset.origin, "revision_id": key()}
         db.commit()

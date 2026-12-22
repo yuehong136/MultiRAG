@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioShoot, StudioSkill
 from api.db.services import studio_evidence, studio_shoots, studio_skills, studio_store
+from api.db.services.artwork_store import digest
 from api.db.services.studio_store import Actor, Json, required
 from api.media.studio_direction import Direction, bind, locate
 from api.media.studio_experience import Capture, Language, Portable, portable, recorded
@@ -36,6 +37,25 @@ async def _owned(db: AsyncSession, actor: Actor, edition: str, series: str | Non
     if not await db.scalar(studio_skills.available(actor).where(StudioSkill.id == edition)):
         raise StudioError("skill_changed", 409)
     return item
+
+
+async def _plate(db: AsyncSession, actor: Actor, pid: str, job: StudioShoot, spec: Direction) -> Json:
+    """Preview on the pre-camera input, never by moving the already rendered video a second time."""
+    before = await actor.revision(db, pid, job.revision_id)
+    doc = Cut.model_validate(before.document)
+    target, ids = bind(doc, spec)
+    if target.track != "v1" or not target.source or ids != {target.source} or target.source != job.scope.get("source_id"):
+        raise StudioError("evidence_changed", 409)
+    material = (await actor.assets(db, pid, ids))[target.source]
+    if digest({material.id: material.files["proxy"]["sha256"]}) != job.scope.get("materials") or material.kind not in ("image", "video"):
+        raise StudioError("evidence_changed", 409)
+    return {
+        "asset_id": material.id,
+        "digest": material.digest,
+        "in_frame": target.offset + spec.start if material.kind == "video" else 0,
+        "format": doc.format,
+        "fit": target.fit,
+    }
 
 
 async def capture(db: AsyncSession, actor: Actor, pid: str, body: Capture, match: str | None) -> Json:
@@ -75,6 +95,7 @@ async def capture(db: AsyncSession, actor: Actor, pid: str, body: Capture, match
         "offset": target.offset,
         "used": target.length,
         "camera": projected.model_dump(),
+        "plate": await _plate(db, actor, pid, receipt, spec),
         "adjusted": bool(spec.skill and spec.skill.controls != Controls()),
         "dispatches": 0,
     }
