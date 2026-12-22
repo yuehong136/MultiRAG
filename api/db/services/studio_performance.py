@@ -128,7 +128,10 @@ async def authorized(db: AsyncSession, actor: Actor, pid: str, rig: str, asset: 
     guides: dict[str, bytes] = {}
     try:
         if check_bytes:
-            selected = await resolve.activate(db, actor, "studio", [Use(pin=p) for p in pins], lock=lock)
+            # The worker reads and hashes every selected guide before any model
+            # request or Blender action, outside the project reservation lock.
+            async with asyncio.timeout(30):
+                selected = await resolve.activate(db, actor, "studio", [Use(pin=p) for p in pins], lock=lock)
             names = [item.name for item in selected]
             for item in selected:
                 data = item.context["instructions"].encode()
@@ -143,7 +146,11 @@ async def authorized(db: AsyncSession, actor: Actor, pid: str, rig: str, asset: 
                 if active != pin:
                     raise StudioError("performance_skill_changed", 409)
                 names.append(name)
-    except SkillError:
+    except TimeoutError:
+        raise StudioError("performance_skill_busy", 503) from None
+    except SkillError as exc:
+        if exc.code == "STORAGE_UNAVAILABLE":
+            raise StudioError("performance_skill_busy", 503) from None
         raise StudioError("performance_skill_changed", 409) from None
     identity = {
         "pins": [p.model_dump() for p in pins],
@@ -173,7 +180,9 @@ async def approve(db: AsyncSession, actor: Actor, pid: str, source: blocking.Per
         raise StudioError("performance_too_long", 413)
     if not await asyncio.to_thread(ready):
         raise StudioError("engine_unavailable", 503)
-    identity, _ = await authorized(db, actor, pid, source.rig, asset, pins, check_bytes=True, lock=True)
+    # Reserve under row locks using the current, visible pins. Slow object
+    # reads belong to the claimed worker. It must recheck grants after I/O.
+    identity, _ = await authorized(db, actor, pid, source.rig, asset, pins, check_bytes=False, lock=True)
     return identity
 
 

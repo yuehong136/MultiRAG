@@ -47,6 +47,7 @@ def view(job: StudioJob, *, detail: bool = False) -> Json:
     meta = job.result.get("file", {})
     return {
         "id": job.id,
+        **({"attempt": digest(["studio-attempt/1", job.request_id])} if "motion" in job.payload or "production" in job.payload else {}),
         "revision_id": job.revision_id,
         "kind": job.kind,
         "exchange": "exchange" in job.payload,
@@ -178,7 +179,7 @@ async def resume(db: AsyncSession, owner: Actor, pid: str, jid: str) -> tuple[Js
     if state(job) != "interrupted":
         return view(job), False
     if "production" in job.payload:
-        await bakes.eligible(db, owner, job, check_bytes=True)
+        await bakes.eligible(db, owner, job)
     await ensure_available(db, owner, pid, job.kind)
     job.state = "queued"
     job.lease = None
@@ -316,7 +317,8 @@ async def _publish(owner: Actor, pid: str, jid: str, lease: str, result: Json, p
         if not owner.allowed(job.kind == "plan") or ("exchange" in job.payload and not team.enabled(owner)):
             result = {"error": "studio_disabled"}
         error = result.get("error")
-        job.state = "interrupted" if error in ("dispatch_unknown", "job_interrupted") else "failed" if error else "complete"
+        recoverable = error in ("dispatch_unknown", "job_interrupted") or ("production" in job.payload and error == "performance_skill_busy")
+        job.state = "interrupted" if recoverable else "failed" if error else "complete"
         job.lease = job.due_at = None
         if "production" in job.payload and error and "bake" in job.result:
             result["bake"] = job.result["bake"]

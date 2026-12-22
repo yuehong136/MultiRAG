@@ -105,6 +105,36 @@ class Scene(Team):
         pytest.fail("Timed out")
 
 
+def test_hold_no_project_lock_for_skill_bytes_and_recover_by_attempt(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Scene(skill_http, monkeypatch)
+    monkeypatch.setattr(studio_performance, "ready", lambda: True)
+    monkeypatch.setattr(policy, "asset_file", lambda _p, _d: Path("/unused"))
+    body = s.mount()
+    attempts = []
+
+    async def offline(*args: Any, **kwargs: Any) -> None:
+        attempts.append(kwargs["lock"])
+        raise TimeoutError
+
+    monkeypatch.setattr(studio_performance.resolve, "activate", offline)
+    unique = key()
+    headers = {"Idempotency-Key": unique}
+    url = s.route + "s"
+    issued = s.data("POST", url, 202, json=body, headers=headers)
+    done = s.finish(issued["id"])
+    assert done["state"] == "interrupted" and done["error"] == "performance_skill_busy"
+    assert done["attempt"] == hashlib.sha256(f'["studio-attempt/1","{unique}"]'.encode()).hexdigest()
+    assert unique not in str(done)
+    assert attempts == [False]
+    assert s.data("POST", url, 202, json=body, headers=headers)["id"] == issued["id"]
+    assert attempts == [False]
+    listing = s.data("GET", s.job.rstrip("/"))["items"]
+    assert [r["attempt"] for r in listing] == [done["attempt"]]
+    s.request("POST", s.job + issued["id"] + "/resume", 202)
+    assert s.finish(issued["id"])["state"] == "interrupted"
+    assert attempts == [False, False]
+
+
 def test_performance_permission_and_fingerprint(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Scene(skill_http, monkeypatch)
     flags = get_app_config().creative_studio
