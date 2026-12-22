@@ -43,7 +43,25 @@ def test_personal_excludes_key_in_lists_files_mutations_and_receipts(skill_http:
         denied = requests.delete(env["base"] + "/api/v1/files", headers={"Authorization": "Bearer " + token}, json={"ids": [private["root_folder_id"]]}, timeout=15)
         assert denied.status_code in {401, 403} or denied.json()["code"] != 0
     op = install(env, sid, "1.0.0")
-    done = skill_complete(env, op)["result"]
+    completed = skill_complete(env, op)
+    done = completed["result"]
+    assert completed["installation"] == {
+        "skill_id": done["skill_id"],
+        "space_id": sid,
+        "name": "orange",
+        "active": True,
+        "index_state": "unindexed",
+        "version_id": done["version_id"],
+        "version": "1.0.0",
+    }
+    next_op = install(env, sid, "2.0.0", activate=False)
+    newer = skill_complete(env, next_op)
+    assert newer["installation"]["active"] is False and newer["installation"]["version_id"] == newer["resource_id"]
+    assert newer["resource_id"] != completed["resource_id"]
+    deleted_version = skill_request(env, "DELETE", base + "/versions/" + newer["resource_id"], key="remove-version", expected=202)
+    skill_complete(env, deleted_version)
+    after = skill_request(env, "GET", "/operations/" + next_op["operation_id"])
+    assert after["state"] == "succeeded" and "installation" not in after
     v = base + "/versions/" + done["version_id"]
     s = base + "/skills/" + done["skill_id"]
     query = {"host": "agent", "provider": "assets", "query": "orange"}
@@ -70,6 +88,7 @@ def test_personal_excludes_key_in_lists_files_mutations_and_receipts(skill_http:
     # Authorization on retries and idempotent replays survives cleanup of the root.
     deletion = skill_request(env, "POST", "/spaces/delete", body={"ids": [shared["id"], sid]}, key="batch", expected=202)
     skill_complete(env, deletion)
+    assert "installation" not in skill_request(env, "GET", "/operations/" + op["operation_id"])
     for saved in (op, deletion):
         skill_request(env, "GET", "/operations/" + saved["operation_id"], token=key, expected=404)
     skill_request(env, "POST", "/spaces/delete", body={"ids": [shared["id"], sid]}, key="batch", token=key, expected=404)

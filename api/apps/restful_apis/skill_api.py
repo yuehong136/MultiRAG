@@ -332,7 +332,7 @@ async def search(space_id: str, request: SearchRequest, tenant: Tenant, svc: Ser
 
 @router.get("/operations/{operation_id}")
 async def operation(operation_id: str, tenant: Tenant, svc: Service) -> JSONResponse:
-    return success(public(await svc.operation(tenant, operation_id)))
+    return success(await svc.operation_info(tenant, operation_id))
 
 
 @router.post("/operations/{operation_id}/retry")

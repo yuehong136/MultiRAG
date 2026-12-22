@@ -105,6 +105,45 @@ class SkillService:
         check_receipt(row, self.session_owner)
         return row
 
+    async def operation_info(self, tenant: str, identity: str) -> dict[str, Any]:
+        """A historical receipt only links to an exact, currently readable installation."""
+        operation = await self.operation(tenant, identity)
+        report = public(operation)
+        if operation.kind != "install" or operation.state != "succeeded" or not operation.space_id or not operation.resource_id:
+            return report
+        statement = (
+            select(Skill.name, Skill.id, Skill.active_version_id, SkillVersion.version, SkillVersion.index_state)
+            .join(SkillVersion, SkillVersion.skill_id == Skill.id)
+            .join(SkillSpace, SkillSpace.id == Skill.space_id)
+            .where(
+                SkillSpace.tenant_id == tenant,
+                SkillSpace.id == operation.space_id,
+                SkillSpace.backend_owner == BACKEND,
+                SkillSpace.state == "active",
+                visible_root(self.session_owner),
+                Skill.tenant_id == tenant,
+                Skill.state == "active",
+                Skill.id == operation.result.get("skill_id"),
+                SkillVersion.tenant_id == tenant,
+                SkillVersion.id == operation.resource_id,
+                SkillVersion.id == operation.result.get("version_id"),
+                SkillVersion.state == "installed",
+            )
+        )
+        hit = (await self.db.execute(statement)).one_or_none()
+        if hit:
+            name, skill_id, active, version, index_state = hit
+            report["installation"] = {
+                "space_id": operation.space_id,
+                "skill_id": skill_id,
+                "version_id": operation.resource_id,
+                "name": name,
+                "version": version,
+                "active": active == operation.resource_id,
+                "index_state": index_state,
+            }
+        return report
+
     async def config(self, tenant: str, space_id: str) -> SkillSearchConfig:
         row = await self.db.scalar(select(SkillSearchConfig).where(SkillSearchConfig.space_id == space_id, SkillSearchConfig.tenant_id == tenant))
         if row is None:
