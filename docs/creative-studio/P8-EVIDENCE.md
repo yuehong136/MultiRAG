@@ -1,5 +1,98 @@
 # Studio 实现依据复核 · 2026-12-22
 
+## 11:08–11:09 UTC · 更新复核
+
+2026 年 12 月 22 日，公开产品和接口页分三轮读取，时间为 10:44、10:52 和 11:03 UTC。11:04 UTC 查 npm 与 PyPI 的 19 个包。11:08–11:09 UTC 重新解析 30 个仓库的默认分支，核对 84 个相关源码、测试及说明文件。以上均为查阅时间。网页可由检索服务缓存，未标日期的页面不推断上线时间。产品预览、可调用接口、账号权限和本机实测分别记录。
+
+本轮增补前，Studio P7、P8 阶段文档、P8 指令、技能合同与进度中共有 157 个去重的 HTTPS 链接。其中 42 个公开页面已重新读取，56 个 GitHub 文件链接对应 38 个路径，均核对当前文件。另有 59 个提交、目录或标签链接，保留原引用用于追溯。下方较早的观察按检查当时保留，以本节修订为准。
+
+### 这轮改变了哪些判断
+
+- **产品开放和 API 资格分开核对。** [可灵现行页](https://kling.ai/release-note/release-notes/Kling_4_5_Preview)已把 4.5 Preview 的创作者入口扩至全体，列出 MCP、CLI、插件、最长 45 秒和先 480p 草稿再 1080p 的操作。[首发说明](https://kling.ai/blog/kling45preview-is-now-live-subscribers-get-early-access?tab=product-features)写的是订阅者与部分 API 用户。这次读取[开放平台](https://kling.ai/document-api/updates/api)只获得标题，仍不能确认所有 API 账号可调用。[火山方舟 12 月 22 日目录](https://console.volcengine.com/ark/region%3Acn-beijing/docs/model-release-announcement)列出 `doubao-seedance-2-6-261215`。[方舟教程](https://docs.volcengine.com/docs/ark/seedance-2-5-and-2-6?lang=zh)与 [Runway 接入说明](https://help.runwayml.com/hc/en-us/articles/58708917159315-Creating-videos-with-Seedance-2-6)按各自通道解释。没有开通或调用这些视频模型。
+- **从用户选中的对象发起修改。** [LibTV 首页](https://www.libtv.com/)现有意图、参考与技能入口，[Arena](https://www.libtv.com/arena)展示盲评。动态更新页这次只有促销和标题，早期公开仓也不能代表当前客户端。[TapNow 对比版本](https://docs.tapnow.ai/zh/docs/new-canvas/review-results-and-versions)、[即梦导演台](https://jimeng.jianying.com/tutorials/drama-studio/director)与 [FLORA 12 月 2 日更新](https://flora.ai/updates/fauna-on-every-node-2026-12-02)都能从现有作品或节点继续。Cairvo 用明确的项目、版本、剪辑和支点限定修改范围。长任务仍需分离保存、执行和用户采用。参见 [Runway 的授权步骤](https://help.runwayml.com/hc/en-us/articles/53645211363475-Building-and-running-Workflows-with-Agent)与 [Google Flow 12 月 15 日早期预览](https://blog.google/innovation-and-ai/models-and-research/google-labs/google-flow-agent-preview/)。后者的 60 秒多镜头方案只对符合条件的 Ultra 桌面用户早期开放。
+- **让结果能在别处继续编辑。** [即梦 12 月 16 日更新](https://jimeng.jianying.com/tutorials/changelog)有单图、最多六视角和白模贴图。[Runway 12 月 21 日更新](https://docs.dev.runwayml.com/changelog/)的 Tripo H3.5 可从文字或 1 至 4 个视图生成 GLB，同期还增加 Muse Video 2 音视频参考。[Krea 12 月 13 日制作案例](https://www.krea.ai/blog/touch)重视可带走的工程与指定帧，[Adobe 12 月 1 日案例](https://blog.adobe.com/en/publish/2026/12/01/let-them-cook-how-adobes-designers-built-world-behind-max-sneaks)展示看板与专业编辑工具的衔接。本轮用原创星仪交付可读回的网格、轨道、工程和帧对照。未运行竞品脚本，未通过外部平台生成模型。
+- **上游核验通过仍要读独立报告。** [ClawHub 当前实现](https://github.com/openclaw/clawhub/blob/fccb40b42916491c40c7bbdaedfd517fe9dfffe6/convex/httpApiV1/skillsV1.ts#L748-L760)的核验结果取自 ClawScan，[SkillSpector 另有字段](https://github.com/openclaw/clawhub/blob/fccb40b42916491c40c7bbdaedfd517fe9dfffe6/convex/httpApiV1/skillsV1.ts#L616-L667)。真实版本出现过两者分歧。[RAGFlow 下载路径](https://github.com/infiniflow/ragflow/blob/0d2d07afed4324cd896c9abf3d896ba2bd3fc141/internal/cli/filesystem/skill_hub/source/clawhub.go#L336)按名称和版本取包。Cairvo 另固定发布者、检查两份结论、逐文件核对，显示上游扫描日期，并将包内许可和平台许可分开。已安装版本不会因网页更新而漂移。
+- **运行时以实际入口为准。** [Codex 12 月 22 日变更](https://github.com/openai/codex/commit/157d33b49848f1155997c27723e67b6671f7bbb8)把 MCP 启动要求保留在当轮工作进程中。[OpenAI Agents](https://github.com/openai/openai-agents-python/commit/e17cff1b669da4351f7e9a384c5b2a972a3d9a4a)修正会话压缩的历史回滚。[LangGraph 持久化](https://docs.langchain.com/oss/python/langgraph/persistence)区分运行状态和恢复。Cairvo 仍由宿主重验权限和回执，明确区分可重查的公开报告与不能盲目重发的模型请求。没有引入第二套执行框架。
+- **源码可能比在线说明更新，也可能只改了示例。** [Remotion 当日文档修订](https://github.com/remotion-dev/remotion/commit/bd29dd0d26180cd571b4c70cbb03b0d1e1573a6b)强调 Node API 需直接传参，5.0 默认值仍属规划。本机 4.0.551 评估镜像直接传 `chromiumOptions.gl=swangle`，未套用桌面 GPU 建议。[Three.js 的更新](https://github.com/mrdoob/three.js/commit/8a3a51a5cd36721a46be488f0df8030a920fa71f)是示例。[Rolldown 预加载修复](https://github.com/rolldown/rolldown/commit/1643ef86f5c14d86c4c6dc56cfbf13127976a703)只处理预取失败，不证明项目锁定版本已包含修复。
+
+### 变化对当前实现的影响
+
+本轮较早已取过文件对象的 53 个路径里，51 个内容没变。2 个变化都在 RAGFlow，分别为[本体检索的路由](https://github.com/infiniflow/ragflow/commit/c368279a1be935a1aa1ef741702755120bc47fa3)和[知识数据读取](https://github.com/infiniflow/ragflow/commit/0d2d07afed4324cd896c9abf3d896ba2bd3fc141)。后者涉及 Wiki 索引名和读取片段时的知识库范围。这两处变动不修改此次技能安装接口。其余 31 个路径是增查项，未算作改动。
+
+单独核对 [RAGFlow 旧对照目录](https://github.com/infiniflow/ragflow/tree/5afded04d2982f53f2519ec26f006103aca57a0e/internal/cli/filesystem/skill_hub)和[本轮上游目录](https://github.com/infiniflow/ragflow/tree/0d2d07afed4324cd896c9abf3d896ba2bd3fc141/internal/cli/filesystem/skill_hub)。来源与检查两个子目录的 Git 树对象均未变，共 14 个文件。这支持沿用原差异试验，未在当前上游整仓重新跑 Go 服务，也未推进常规逐提交游标。Claude Code 公开日志、LibTV 三月的技能仓、早期一致性评测只能支持相应范围，不能代表当前私有实现或线上效果。
+
+### 星仪道具的独立交接试验
+
+这组本机交接样本复用批准的原始转台脚本、三姿势与每姿势八层的支点。自编转台脚本 SHA-256 为 `3041ec40c0b249b8e01cc4fbb3e747d7aaa4f6b979f2ddb96ac971f7e1759d9b`。回望的星仪为 +17°，前臂为 −47°，前臂支点在画面下方约 9.9%。换视角只改变道具展示。人物保持分层原画，九秒成片为镜内运镜和镜间姿势切换。
+
+- 独立抽出刚体几何及四条旋转公式，内圈的背面材质单独复制，避免底座翻面。每原始单位按 5 厘米设定。校验 50 个节点、35 个网格、9 份材质、134,848 个三角面。glTF 校验器报告错误与警告均为零。
+- 用 Blender 5.3.1 的后台接口读入 GLB，保存并重开工程，另导出并重读 USDZ。系统 `usdchecker` 标准及 ARKit 检查通过。检查器只覆盖部分时间采样，另按 24 fps 校验 14 组世界变换的第 0–72 帧，第 72 帧只用于闭环。八个时刻逐一比对 81,281 个顶点、三角面顺序和主要材质参数。最大世界坐标距离约 0.00012 毫米。
+- 在内置浏览器用本机回环 HTTP 验证单文件手记。检查 320、390 像素和桌面，按键定位第 23 与 52 帧，在可旋转模型、原始转台与新布光之间往返。两个视频均为三秒 72 帧。拿掉查看器的独立样本可直接切换视频。未测双击打开、手机 Quick Look 或 Blender 图形界面。
+- 独立工程包 SHA-256 为 `eb59d1335bed9b58c6ac1f79968b80e99828f94e8b19af1ded8c5d743d86348b`。解压后对照 57 项清单，用锁定的本地缓存重建。GLB 和手记逐字节相同，重建的工程及 USDZ 按几何和运动报告核对。没有把 DCC 文件导出或第三方脚本执行加入日常试渲染 API。
+
+### 发布版本和本机版本
+
+npm 记录 latest 标签，可能包含开发构建。PyPI 记录项目返回的当前发布版。空白用破折号代替，仅核对发布渠道。日常 SDK、项目工具链、独立验证环境分别标注。
+
+| 发布渠道 | 包 | 公开版本 | 已核本机版本 | 核对范围 |
+| --- | --- | --- | --- | --- |
+| npm latest | [three](https://registry.npmjs.org/three/latest) | 0.188.0 | 0.188.0 | 独立道具导出 |
+| npm latest | [@google/model-viewer](https://registry.npmjs.org/@google%2Fmodel-viewer/latest) | 4.4.0 | 4.4.0 | 手记内嵌的查看器 |
+| npm latest | [gltf-validator](https://registry.npmjs.org/gltf-validator/latest) | 2.0.0-dev.3.10 | 2.0.0-dev.3.10 | 按 latest 标签使用开发构建 |
+| npm latest | [@gltf-transform/core](https://registry.npmjs.org/@gltf-transform%2Fcore/latest) | 4.5.1 | 4.5.1 | 读取轨道 |
+| npm latest | [remotion](https://registry.npmjs.org/remotion/latest) | 4.0.551 | 4.0.551 | 评估镜像 |
+| npm latest | [@remotion/renderer](https://registry.npmjs.org/@remotion%2Frenderer/latest) | 4.0.551 | 4.0.551 | 评估镜像 |
+| npm latest | [@ant-design/x-markdown](https://registry.npmjs.org/@ant-design%2Fx-markdown/latest) | 2.10.0 | 2.10.0 | Web 实装 |
+| npm latest | [react](https://registry.npmjs.org/react/latest) | 19.3.1 | 19.3.1 | Web 实装 |
+| npm latest | [vite](https://registry.npmjs.org/vite/latest) | 8.4.5 | 8.3.8 | Web 实装 |
+| npm latest | [rolldown](https://registry.npmjs.org/rolldown/latest) | 1.5.1 | 1.3.2 | Web 实装 |
+| npm latest | [@openai/codex](https://registry.npmjs.org/@openai%2Fcodex/latest) | 0.179.0 | — | 公开发布通道 |
+| npm latest | [@anthropic-ai/claude-code](https://registry.npmjs.org/@anthropic-ai%2Fclaude-code/latest) | 2.1.355 | — | 公开发布通道 |
+| npm latest | [clawhub](https://registry.npmjs.org/clawhub/latest) | 0.28.0 | — | 使用 HTTP 接口，未运行 CLI |
+| PyPI | [bpy](https://pypi.org/pypi/bpy/json) | 5.3.1 | 5.3.1 | 独立 Blender 环境 |
+| PyPI | [openai](https://pypi.org/pypi/openai/json) | 3.74.1 | 3.74.1 | 隔离环境和日常 API |
+| PyPI | [openai-agents](https://pypi.org/pypi/openai-agents/json) | 0.29.0 | — | 仅参考 |
+| PyPI | [httpx2](https://pypi.org/pypi/httpx2/json) | 2.18.1 | 2.12.0 | 隔离环境和日常 API |
+| PyPI | [langgraph](https://pypi.org/pypi/langgraph/json) | 1.3.5 | — | 仅参考 |
+| PyPI | [usd-core](https://pypi.org/pypi/usd-core/json) | 26.11 | — | 仅核版本。另用系统 usdchecker |
+
+### 上游对应关系
+
+点击仓库可看核验时的默认分支提交。仓库更新时间与具体文件的最近变更时间分开。文件计数包括校验器、说明、声明和对照测试。
+
+| 仓库 | 提交 | 文件数 | 取舍 |
+| --- | --- | ---: | --- |
+| [adobe-research/MoviEdit-Bench](https://github.com/adobe-research/MoviEdit-Bench/commit/3e163506ae07b38cd933080d80e531d26431aa03) | `3e163506ae` | 1 | 编辑目标与保持要求分别验证，本轮未跑该基准。 |
+| [agentskills/agentskills](https://github.com/agentskills/agentskills/commit/83021e2be457a9b6679148719c1f6074f0ad975e) | `83021e2be4` | 1 | 通用指导与宿主配置分开。 |
+| [ant-design/x](https://github.com/ant-design/x/commit/c55073f0ec7410423257cd9bcb08b2a8fdb87a3c) | `c55073f0ec` | 1 | 以当前发布包跑解析断言，源码预览独立记录。 |
+| [anthropics/claude-code](https://github.com/anthropics/claude-code/commit/efbf289785ba5cb8c5fbfd199d41d5cab0948f4a) | `efbf289785` | 1 | 核对公开日志，未以此推断内部实现。 |
+| [anthropics/skills](https://github.com/anthropics/skills/commit/c82f95bc9d46711013adb11f692bcd915f559ce0) | `c82f95bc9d` | 4 | 官方品牌包、技能制作和对照样本。只执行自编样本。 |
+| [blender/blender](https://github.com/blender/blender/commit/bfafc5274f86293e0d9516afb1d4ce870e3a8e1c) | `bfafc5274f` | 4 | 核对节点动画导入、变换导出和 USD 参数，另跑正式版。 |
+| [donmccurdy/glTF-Transform](https://github.com/donmccurdy/glTF-Transform/commit/c5cfdeb0d57162b4d920104d2e8c203331f2810b) | `c5cfdeb0d5` | 1 | 独立解析导出产物的采样器和轨道。 |
+| [EsotericSoftware/spine-runtimes](https://github.com/EsotericSoftware/spine-runtimes/commit/36e3f89bd82a914f09b78b4ebfa6ede826ab3768) | `36e3f89bd8` | 1 | 骨骼姿态单独建模，现有画板只含局部支点。 |
+| [google/model-viewer](https://github.com/google/model-viewer/commit/5bdb3e823c5883feeaef87c6a76646a4c176c80a) | `5bdb3e823c` | 3 | 检查相机、动画时钟与包版本，另有视频降级。 |
+| [infiniflow/ragflow](https://github.com/infiniflow/ragflow/commit/0d2d07afed4324cd896c9abf3d896ba2bd3fc141) | `0d2d07afed` | 26 | 检索、导入、授权、索引、来源和知识数据的专项复核。逐提交游标不变。 |
+| [KhronosGroup/glTF](https://github.com/KhronosGroup/glTF/commit/5fee79829eb718a9a62c5913de82ef0b02f81f05) | `5fee79829e` | 1 | 采样器、插值与闭合时间点按规范检查。 |
+| [KhronosGroup/glTF-Blender-IO](https://github.com/KhronosGroup/glTF-Blender-IO/commit/18ed65a97898dd0d45f31ffca26513cf3460c2a6) | `18ed65a978` | 2 | 参考动画导入与节点映射，运行结果以实装 Blender 为准。 |
+| [KhronosGroup/glTF-Validator](https://github.com/KhronosGroup/glTF-Validator/commit/40a561dad1bfaee4f1adbcb3d0fb0718fdf6b200) | `40a561dad1` | 1 | 校验结构，另查动作、材质和几何。 |
+| [konvajs/konva](https://github.com/konvajs/konva/commit/3f6f51f7c3b1a99d0ddfabafe3a9d61b99bce9ce) | `3f6f51f7c3` | 1 | 画布位置与对象局部坐标分开。 |
+| [langchain-ai/langgraph](https://github.com/langchain-ai/langgraph/commit/88bcebd3ffcc98d1ddc0ec80ce65283b8f43e99e) | `88bcebd3ff` | 3 | 检查点、恢复与重试策略由操作性质决定。 |
+| [libtv-labs/libtv-skills](https://github.com/libtv-labs/libtv-skills/commit/c609246c1eca69f6bc129bcbb5d64c36734e4a4a) | `c609246c1e` | 1 | 该仓只有早期样本。当前产品另看首页与 Arena。 |
+| [mrdoob/three.js](https://github.com/mrdoob/three.js/commit/8a3a51a5cd36721a46be488f0df8030a920fa71f) | `8a3a51a5cd` | 2 | 对照导出器和真实发布包，变换再由其他程序读取。 |
+| [openai/codex](https://github.com/openai/codex/commit/157d33b49848f1155997c27723e67b6671f7bbb8) | `157d33b498` | 6 | 隐式调用策略和任务执行状态在宿主侧生效。 |
+| [openai/openai-agents-python](https://github.com/openai/openai-agents-python/commit/e17cff1b669da4351f7e9a384c5b2a972a3d9a4a) | `e17cff1b66` | 2 | 审批、执行循环和环境边界。没有移植第二套编排器。 |
+| [openai/openai-python](https://github.com/openai/openai-python/commit/2bdd5f620922cc96a54fd478bc6730db1496d8eb) | `2bdd5f6209` | 1 | 与注册表、后端依赖和服务环境交叉核对。 |
+| [openclaw/clawhub](https://github.com/openclaw/clawhub/commit/fccb40b42916491c40c7bbdaedfd517fe9dfffe6) | `fccb40b429` | 5 | 核对下载、平台扫描、文件清单与自动生成的说明卡。 |
+| [PixarAnimationStudios/OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD/commit/e6b4ddd586c93d16bb55a1c14b5509191f72976d) | `e6b4ddd586` | 2 | 包内依赖、检查器覆盖范围与时间采样。 |
+| [remotion-dev/remotion](https://github.com/remotion-dev/remotion/commit/e0cd35c3240317bdd0abea1a8c43997a9773ee2b) | `e0cd35c324` | 2 | 本地容器显式选渲染器，按实际输出验证。 |
+| [remotion-dev/skills](https://github.com/remotion-dev/skills/commit/2d814248b8204fd4ee081ec67a8d334f020a3b88) | `2d814248b8` | 2 | 场景与时间标记按帧定位。 |
+| [rolldown/rolldown](https://github.com/rolldown/rolldown/commit/1643ef86f5c14d86c4c6dc56cfbf13127976a703) | `1643ef86f5` | 2 | 分包和预取行为分别判断，性能以项目锁定环境复测。 |
+| [tats-u/markdown-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly/commit/3e5ccf50d5ea15aab84dd2e0f35f29b7b1247bdd) | `3e5ccf50d5` | 1 | 中日韩标点用例参考。 |
+| [Vchitect/VBench](https://github.com/Vchitect/VBench/commit/fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490) | `fd18b3d055` | 3 | 历史主体、多视角和人物指标只作维度参考，本轮未运行。 |
+| [vercel-labs/skills](https://github.com/vercel-labs/skills/commit/248fea646fa7fdc2ebee05b7c083550047bc884b) | `248fea646f` | 2 | 按本地来源与版本确认发现结果，不直接执行安装命令。 |
+| [vercel/streamdown](https://github.com/vercel/streamdown/commit/6a675eb51663f2c8c502cc7b0f874511ad581194) | `6a675eb516` | 1 | 流式 Markdown 的对照实现。 |
+| [zhang-haojie/MuSS](https://github.com/zhang-haojie/MuSS/commit/19f5808a776e9b12fcf5e5efa0cacc2f5e4886d8) | `19f5808a77` | 1 | 长片一致性评估维度参考，未作为项目模型成绩。 |
+
 ## 09:30 UTC · 从入口到核验
 
 在 09:29–09:30 UTC 再查 16 个默认分支，与 09:21 相同。下列产品在本阶段另从公开入口读取。未注明发布时间的页面只记录核对时间。历史说明保留原日期。冻结链接供复查，接入前还须复核默认分支和安装版本。
