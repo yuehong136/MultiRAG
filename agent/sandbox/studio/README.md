@@ -41,3 +41,39 @@ seccomp, isolated network, constrained tmpfs and cgroups. A second fresh
 invocation with no package mount decodes and rewrites one size-bounded file.
 Only this second output is eligible for preview. No raw generated files,
 additional streams or program logs are stored.
+
+## Dedicated evaluation worker
+
+Use a private, short, persistent directory outside the worktree. Keep the
+registry with its image and never restore an earlier copy over an active worker.
+Run one evaluator per directory. Keep the local Docker socket and CLI on this
+host only. The web client and API never receive them. Restrict the worker socket
+to the local Studio service account. Do not mount either socket in generated jobs.
+The local evaluator assumes a trusted operating-system account. It is not a
+multi-user service for arbitrary code.
+
+```sh
+python -m agent.sandbox.studio \
+  --root "$HOME/.cairvo-studio-eval" \
+  --engine unix:///var/run/docker.sock \
+  --image "$REVIEWED_IMAGE_ID" \
+  --allow-python c1f5cecd1cffb5fa95e8b36a2d20b6b0da4dc327e937b023113554275aea6d03 \
+  --allow-remotion 97e47bc593e4ef4b0be63fd2dbf34a6cbdddde6c6beaef600c279d9cbe5a4d99
+```
+
+The two digests above correspond to this checkout's reviewed examples. Verify
+them against the actual installed packages. Omit an option to disallow that
+profile. Change the engine path to the dedicated host's Unix socket as needed.
+The private listener appears at `render.sock` after the isolation probe.
+No public port, automatic model calls, downloads or fallbacks are provided.
+
+The registry uses the Run v2 lifecycle and holds one active slot per worker.
+Each approved job has 150 seconds for rendering and verification together.
+Containers have two CPUs, 1536 MiB, 128 processes, 512 MiB temporary space and
+24 MiB for local outputs. The transfer limit is 8 MiB. Stage output is volatile.
+Verified bytes and geometry digests expire one hour after acceptance. The worker
+keeps opaque request keys to reject duplicate operations. At most 32 recent jobs
+are admitted. Restarting cancels unstarted work, marks running work interrupted,
+and reconciles containers by the exact registry label before admitting new work.
+If the isolation check or cleanup fails, stop and inspect the dedicated host.
+Do not delete the registry to bypass an interruption.
