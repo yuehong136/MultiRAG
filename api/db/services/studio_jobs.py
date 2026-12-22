@@ -61,6 +61,7 @@ def view(job: StudioJob, *, detail: bool = False) -> Json:
         **({"directive": job.result["directive"]} if "directive" in job.result else {}),
         **({"bake": job.result.get("bake") or bakes.progress(job, state(job), 0, {})} if "production" in job.payload else {}),
         **({"source": job.payload["production"]["source"]} if detail and "production" in job.payload else {}),
+        **({"scene_title": job.payload["scenes"]["title"]} if detail and "scenes" in job.payload else {}),
         **({"scenes": job.result.get("scenes") or scenes.progress(job, state(job), 0)} if "scenes" in job.payload else {}),
         "error": job.result.get("error"),
         "bytes": meta.get("bytes"),

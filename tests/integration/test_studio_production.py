@@ -360,6 +360,7 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(studio_scene_packages, "checkpoint", pause)
     receipt = s.data("POST", url, 202, json=body, headers=headers)
     jid = receipt["id"]
+    assert "scene_title" not in receipt
     assert receipt["scenes"]["total"] == 1 and receipt["scenes"]["frames"] == 10 and receipt["scenes"]["titled"]
     report = s.finish(jid)
     assert report["state"] == "interrupted" and caught, report
@@ -370,6 +371,9 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     s.data("POST", endpoint + "/resume", 202)
     result = s.finish(jid)
     assert result["state"] == "complete", result
+    assert result["scene_title"] == options["title"]
+    s.request("GET", endpoint, 404, actor="other")
+    s.request("GET", endpoint, 403, actor="api")
     assert s.data("POST", url, 202, json=body, headers=headers)["id"] == jid
     s.request("POST", url, 409, json={**body, "scenes": {"jobs": [done["id"]]}}, headers=headers)
     s.request("GET", endpoint + "/movie", 404, actor="other")
@@ -399,4 +403,5 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
         timeline = otio.adapters.read_from_string(archive.read("Edit.otio").decode(), adapter_name="otio_json")
         assert timeline.duration().value == 10
         assert [clip.media_reference.target_url for clip in timeline.find_clips()] == ["S01/Scene.mp4", "Title.mov"]
-    assert len(s.data("GET", s.job.rstrip("/"))["items"]) == 2
+    items = s.data("GET", s.job.rstrip("/"))["items"]
+    assert len(items) == 2 and all("scene_title" not in row for row in items)

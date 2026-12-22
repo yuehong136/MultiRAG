@@ -197,7 +197,10 @@ async def receipts(project_id: Id, owner: Owner, db: Database, branch_id: Id | N
 
 @router.get("/projects/{project_id}/jobs/{job_id}")
 async def status(project_id: Id, job_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
-    return _ok(jobs.view(await jobs.find(db, owner, project_id, job_id), detail=True))
+    job = await jobs.find(db, owner, project_id, job_id)
+    if "scenes" in job.payload:
+        await studio_team.check_owner(db, owner)
+    return _ok(jobs.view(job, detail=True))
 
 
 @router.post("/projects/{project_id}/jobs/{job_id}/cancel")
