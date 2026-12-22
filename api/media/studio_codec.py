@@ -57,13 +57,15 @@ def ffmpeg(args: list[str], *, timeout: int = 120) -> bytes:
     return command("ffmpeg", ["-nostdin", "-y", "-filter_threads", "2", "-filter_complex_threads", "2", *args], timeout=timeout)
 
 
-def probe(path: Path, demux: str) -> Json:
+def probe(path: Path, demux: str, *, video_config: bool = False) -> Json:
+    extra = ",pix_fmt,sample_aspect_ratio,extradata_hash" if video_config else ""
     try:
         raw = command(
             "ffprobe",
             [
                 "-show_entries",
-                "stream=codec_type,codec_name,width,height,duration,nb_frames,avg_frame_rate,start_time,sample_rate,duration_ts,time_base:format=duration",
+                f"stream=codec_type,codec_name,width,height,duration,nb_frames,avg_frame_rate,start_time,sample_rate,duration_ts,time_base{extra}:format=duration",
+                *(["-show_data_hash", "sha256"] if video_config else []),
                 "-of",
                 "json",
                 *local_input(path, demux),

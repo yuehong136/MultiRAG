@@ -12,11 +12,12 @@ from api.db.services import studio_bakes as bakes
 from api.db.services import studio_jobs as jobs
 from api.db.services import studio_performance as performance
 from api.db.services import studio_planner as planner
+from api.db.services import studio_scene_packages as scenes
 from api.db.services import studio_store as store
 from api.media import studio_character as character
 from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
-from api.media.studio_protocol import FPS, Bake, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Plan, Windward
+from api.media.studio_protocol import FPS, Bake, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Plan, SceneTitle, Windward
 from api.skills.usage import Hash, Pin
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
@@ -180,6 +181,12 @@ async def performance_movie(project_id: Id, job_id: Id, owner: Owner, db: Databa
 @router.post("/projects/{project_id}/jobs/{job_id}/keep", status_code=201)
 async def performance_keep(project_id: Id, job_id: Id, body: bakes.Keep, owner: Owner, db: Database) -> dict[str, Any]:
     return _ok(await bakes.keep(db, owner, project_id, job_id, body))
+
+
+@router.post("/projects/{project_id}/revisions/{revision_id}/title-preview")
+async def title_preview(project_id: Id, revision_id: Id, body: SceneTitle, owner: Owner, db: Database) -> Response:
+    image = await scenes.title_proof(db, owner, project_id, revision_id, body)
+    return Response(image, media_type="image/png", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/projects/{project_id}/exports", status_code=202)

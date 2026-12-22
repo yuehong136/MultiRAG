@@ -394,7 +394,7 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     doc["clips"][0]["take_id"] = take
     old = s.save(s.path, s.rev, "Stale performance")
     url = s.path + "/exports"
-    options = {"jobs": [done["id"]], "title": {"name": "Lan", "caption": "Compass"}}
+    options: Json = {"jobs": [done["id"]], "title": {"name": "Lan", "caption": "Compass"}}
     body = {"kind": "package", "scenes": options, "revision_id": old["id"]}
     headers = {"Idempotency-Key": key()}
     s.request("POST", url, 409, json=body, headers=headers)
@@ -402,6 +402,13 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     rev = s.save(s.path, old, "Trim")
     s.request("POST", url, 412, json=body, headers=headers)
     body["revision_id"] = rev["id"]
+    path = s.path + f"/revisions/{rev['id']}/title-preview"
+    s.request("POST", path, 404, actor="other", json=options["title"])
+    s.request("POST", path, 403, actor="api", json=options["title"])
+    s.request("POST", path, 422, json={**options["title"], "path": "/not-an-input"})
+    preview = s.request("POST", path, json=options["title"])
+    assert preview.headers["content-type"] == "image/png" and "no-store" in preview.headers["cache-control"]
+    assert preview.content.startswith(b"\x89PNG") and int(preview.headers["content-length"]) == len(preview.content)
     s.request("POST", url, 404, actor="other", json=body, headers=headers)
     s.request("POST", url, 403, actor="api", json=body, headers=headers)
     s.request("POST", url, 404, json={**body, "scenes": {"jobs": [key()]}}, headers=headers)
@@ -448,6 +455,7 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
             assert hashlib.sha256(content).hexdigest() == stamp
             assert os.environ["STUDIO_BLENDER_ROOT"].encode() not in content and b"studio-assembly-" not in content
         assert archive.read("Film.mp4") == film
+        assert archive.read("Title.png") == preview.content
         audit = json.loads(archive.read("S01/Validation.json"))
         optics = audit["projection"]
         assert optics["file"] == "Scene.glb" and "S01/Playback.glb" not in stamps
@@ -459,6 +467,7 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
         assert skin["batches"] == 2 and skin["assignments"] >= skin["vertices"] == skin["scanned"] == 69240
         (check,) = result["scene_checks"]
         assert check["clip"] == s.clip and check["parts"] == skin["parts"] == 21
+        assert check["picture"] == "conform" and "yuv420p_framehash_sha256" not in json.loads(archive.read("Cut.json"))["shots"][0]
         assert check["source_frames"] == 15 and check["max_influences"] == 4 and check["weight_error"] < 1e-4
         assert audit["wardrobe"]["first"] == {"selection": "Armored", "visible": 19}
         assert audit["wardrobe"]["restored"] == {"selection": "Original", "visible": 14}

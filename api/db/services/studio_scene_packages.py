@@ -16,12 +16,25 @@ from api.db.services.artwork_store import digest
 from api.db.services.studio_store import Actor, Json, asset_view, replay
 from api.media import studio_handoff as handoff
 from api.media import studio_scene_pack as pack
-from api.media.studio_protocol import Cut, Export, ScenePack, StudioError
+from api.media import studio_title
+from api.media.studio_protocol import Cut, Export, ScenePack, SceneTitle, StudioError
 from api.media.studio_render import MAX_RESULT
 from api.skills.usage import Pin
 from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
 
 _capacity = LoopLocalSemaphore(1)
+_previews = LoopLocalSemaphore(2)
+
+
+async def title_proof(db: AsyncSession, owner: Actor, pid: str, revision: str, body: SceneTitle) -> bytes:
+    snapshot = await owner.revision(db, pid, revision)
+    await studio_team.check_owner(db, owner)
+    if not studio_performance.enabled(owner) or not studio_performance.grants(owner, pid):
+        raise StudioError("studio_disabled", 403)
+    layout = Cut.model_validate(snapshot.document).format
+    await db.commit()
+    async with _previews:
+        return await finish_owned_work(asyncio.to_thread(studio_title.lettering, layout, body))
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,7 +159,9 @@ async def deliver(owner: Actor, job: StudioJob, space: str, pending: list[Json],
                         raise StudioError("scene_binding_failed", 409) from exc
                 audits.append(pack.check_binding(take, policy.receipt_file(path / "Validation.json")))
             await checkpoint(job, "assemble", total)
-            files = await finish_owned_work(asyncio.to_thread(pack.prepare, root, space, doc, label, job.revision_id, options, approved.takes, approved.media, check))
+            files, modes = await finish_owned_work(asyncio.to_thread(pack.prepare, root, space, doc, label, job.revision_id, options, approved.takes, approved.media, check))
+            for audit, mode in zip(audits, modes, strict=True):
+                audit["picture"] = mode
             await runner.invoke(home, root, "assemble")
             check()
             await checkpoint(job, "reopen", total)

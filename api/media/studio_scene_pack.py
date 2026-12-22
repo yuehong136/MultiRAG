@@ -9,9 +9,9 @@ from zipfile import ZIP_STORED, ZipFile
 
 from api.media import studio_codec as codec
 from api.media import studio_handoff as handoff
+from api.media import studio_picture
 from api.media import studio_render as render
 from api.media import studio_storage as storage
-from api.media import studio_title
 from api.media.studio_protocol import FPS, Cut, ScenePack, StudioError
 
 Json = dict[str, Any]
@@ -79,27 +79,7 @@ def restore(root: Path, space: str, take: Take, layout: str) -> None:
         raise StudioError("invalid_scene_bundle", 409)
 
 
-def picture(root: Path, doc: Cut, files: dict[str, Path], check: Check) -> Path:
-    take = doc.selected()
-    clips = [files[take[c.take_id]] for c in doc.clips if c.take_id]
-    sizes = set()
-    whole = True
-    for clip, path in zip(doc.clips, clips, strict=True):
-        check()
-        stream = codec.probe(path, "mov")["streams"][0]
-        sizes.add((stream["width"], stream["height"]))
-        whole = whole and clip.in_frame == 0 and int(stream["nb_frames"]) == clip.frames and stream["avg_frame_rate"] == f"{FPS}/1"
-    if not whole or len(sizes) != 1 or doc.duration() != sum(c.frames for c in doc.clips):
-        return render.visuals(doc, root, files, {}, check)
-    # Avoid recompressing each direct cut in a native-resolution sequence.
-    target = root / "Picture.mp4"
-    listing = root / "Parts.txt"
-    listing.write_text("".join(f"file {path.relative_to(root).as_posix()}\n" for path in clips), encoding="ascii")
-    codec.ffmpeg(["-safe", "1", *codec.local_input(listing, "concat"), "-map", "0:v", "-c:v", "copy", "-movflags", "+faststart", str(target)])
-    return target
-
-
-def prepare(root: Path, space: str, doc: Cut, name: str, rev: str, request: ScenePack, takes: list[Take], media: dict[str, handoff.Media], check: Check) -> set[str]:
+def prepare(root: Path, space: str, doc: Cut, name: str, rev: str, request: ScenePack, takes: list[Take], media: dict[str, handoff.Media], check: Check) -> tuple[set[str], list[str]]:
     files = {}
     shots = []
     start = 0
@@ -136,20 +116,20 @@ def prepare(root: Path, space: str, doc: Cut, name: str, rev: str, request: Scen
         files[asset] = root / file
         storage.restore(space, item.files["proxy"], files[asset])
         names.add(file)
-    silent = picture(root, doc, files, check)
-    card = None
-    if request.title:
-        check()
-        silent, card = studio_title.composite(root, silent, doc.duration(), min(78, doc.clips[-1].frames), request.title)
+    silent, card, originals = studio_picture.picture(root, doc, files, request.title, check)
+    if card:
         names.update({"Title.png", "Title.mov"})
-    render.finish_audio(doc, root, files, check, silent).replace(root / "Film.mp4")
+    film = render.finish_audio(doc, root, files, check, silent).replace(root / "Film.mp4")
+    modes = studio_picture.verify(film, doc.duration(), shots, originals, bool(card), check)
+    for shot, mode in zip(shots, modes, strict=True):
+        shot["picture"] = mode
     if (root / "captions.srt").exists():
         names.add("captions.srt")
     paths = {k: path.relative_to(root).as_posix() for k, path in files.items()}
     edit = handoff.edit_list(doc, name, paths, {}, media, overlay=card)
     (root / "Edit.otio").write_text(edit, encoding="utf8")
     write(root / "Cut.json", {"schema": "studio-scene-pack/1", "revision": rev, "fps": FPS, "frames": doc.duration(), "shots": shots, "title": card})
-    return names
+    return names, modes
 
 
 def check_binding(take: Take, evidence: Json) -> Json:
