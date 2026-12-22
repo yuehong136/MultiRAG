@@ -661,6 +661,21 @@ async def completion(
 
     # 组件 __init__ 各自开连接查模型配置（reset 还打 Redis）——整体入线程池
     canvas = await asyncio.to_thread(_build_canvas)
+
+    def failure_frame(message: str) -> str:
+        return "data:" + json.dumps({"event": "error", "code": 100, "message": message, "data": {"error": message}, "session_id": session_id}, ensure_ascii=False) + "\n\n"
+
+    # A failed attempt is stored with the user's input but without a final
+    # assistant message. Its executed suffix is not a queue of pending work.
+    # Reject before registering a task or appending another conversation turn.
+    messages = conv.get("message") or []
+    last_message = messages[-1] if messages else {}
+    failed_attempt = bool(conv.get("errors") and last_message.get("role") == "user")
+    if (failed_attempt or last_message.get("runtime_pause")) and not canvas.prepare_form_attempt(failed_attempt=failed_attempt):
+        await db.rollback()
+        yield failure_frame("This form was already submitted. Check the previous attempt before starting a new session.")
+        return
+
     task_principal_id = prepared_run.caller_id if prepared_run is not None else run_context.platform_user_id if run_context is not None and run_context.principal is not None else tenant_id
     task_bound = False
     try:
@@ -724,9 +739,6 @@ async def completion(
     round_persisted = False
     prior_history = copy.deepcopy(canvas.history)
     prior_sys_history = copy.deepcopy(canvas.globals["sys.history"])
-
-    def failure_frame(message: str) -> str:
-        return "data:" + json.dumps({"event": "error", "code": 100, "message": message, "data": {"error": message}, "session_id": session_id}, ensure_ascii=False) + "\n\n"
 
     async def persist_failure(message: str) -> None:
         nonlocal round_persisted

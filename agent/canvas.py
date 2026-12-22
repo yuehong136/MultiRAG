@@ -649,6 +649,36 @@ class Canvas(Graph):
         self._active_nodes = set(incoming)
         return iter(batches)
 
+    def _resuming_form(self) -> bool:
+        return bool(
+            self.path
+            and isinstance(self.path[0], str)
+            and self.path[0] in self.components
+            and self.get_component_type(self.path[0]).lower() == "userfillup"
+            and (not self.history or self.history[-1][0] != "assistant")
+        )
+
+    def prepare_form_attempt(self, *, failed_attempt: bool) -> bool:
+        """Distinguish a suspended queue from the path retained after a failed submission.
+
+        Only an invocation sets _created_time. A pending sibling can still
+        carry a previous iteration's value. Drop that stale start before the
+        attempt, even if it fails before _run_impl can reset pending nodes.
+        Keep loop indices, elapsed markers and all data outputs intact.
+        """
+        if not self._resuming_form():
+            return True
+        for node in self.path:
+            if not isinstance(node, str) or node not in self.components:
+                continue  # _run_impl rejects invalid pending nodes.
+            obj = self.get_component_obj(node)
+            if obj.output("_created_time") in (None, ""):
+                continue
+            if failed_attempt and obj.component_name.lower() != "userfillup":
+                return False
+            obj.set_output("_created_time", None)
+        return True
+
     async def _run_impl(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         chat_template_kwargs = kwargs.get("chat_template_kwargs")
         if chat_template_kwargs is not None and not isinstance(chat_template_kwargs, dict):
@@ -669,7 +699,7 @@ class Canvas(Graph):
         if self.path and self.history and self.history[-1][0] != "assistant" and any(not isinstance(node, str) or node not in self.components for node in self.path):
             raise ValueError("Cannot resume workflow with a missing pending component")
         self.path = [node for node in self.path if isinstance(node, str) and self.components.get(node) is not None]
-        resuming = bool(self.path and self.get_component_type(self.path[0]).lower() == "userfillup" and (not self.history or self.history[-1][0] != "assistant"))
+        resuming = self._resuming_form()
         if not resuming:
             # A fresh turn must not resend uploads from a restored snapshot.
             self.globals["sys.files"] = []
