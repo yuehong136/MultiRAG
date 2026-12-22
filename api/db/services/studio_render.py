@@ -32,6 +32,7 @@ from api.db.services.studio_store import Actor
 from api.media.studio_protocol import Cut, Id, Name, Pivot, Strict, StudioError
 from api.skills import resolve, usage
 from api.skills.render_client import Client
+from api.skills.schemas import SkillError
 from api.skills.service import BACKEND, SkillService
 from api.skills.space_access import visible_root
 from api.skills.storage import SkillStorage
@@ -148,6 +149,25 @@ async def _pin(db: AsyncSession, actor: Actor, pin: Pin, *, lock: bool = False) 
     )
     if not installed:
         raise StudioError("render_skill_changed", 409)
+
+
+async def availability(db: AsyncSession, actor: Actor, pin: Pin) -> Json:
+    """Inspect a single installed version without reading files, listing projects or starting a run."""
+    if not actor.allowed() or not enabled(actor):
+        return {"state": "off"}
+    try:
+        await _pin(db, actor, pin)
+    except (SkillError, StudioError):
+        return {"state": "unavailable"}
+    await db.commit()
+    try:
+        info = await connection(actor).profile()
+    except ProviderError:
+        return {"state": "offline"}
+    for item in await _catalog(db, actor, info):
+        if item["pin"] == pin.model_dump():
+            return {"state": "available", "tool": item}
+    return {"state": "unavailable"}
 
 
 async def _files(db: AsyncSession, actor: Actor, pin: Pin, profile: Profile) -> dict[str, str]:

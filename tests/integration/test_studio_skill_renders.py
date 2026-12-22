@@ -17,7 +17,7 @@ from PIL import Image
 from sqlalchemy import select
 
 from agent.sandbox.studio.journal import Journal, Receipt
-from agent.sandbox.studio.protocol import ENTRY, Artifact, Launch, Permit, Profile, Provider, package_digest
+from agent.sandbox.studio.protocol import ENTRY, Artifact, Launch, Permit, Profile, Provider, ProviderError, package_digest
 from api.db.db_models import StudioAsset
 from api.db.services import studio_render
 from api.media.studio_codec import ffmpeg
@@ -152,6 +152,34 @@ class Bench(Workbench):
         assert self.data("GET", self.base)["jobs"][0] == job
         assert self.data("POST", address + "/cancel", json={}) == job
         return job
+
+
+def test_exact_version_availability_does_not_dispatch(skill_http: Json, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    b = Bench(skill_http, monkeypatch, tmp_path)
+    sample = b.install("python")
+    (selected,) = b.data("GET", b.base)["choices"]
+    pin = selected["pin"]
+    path = "/creative/skill-renders/availability"
+    unavailable = {"state": "unavailable"}
+    assert b.data("POST", path, json=pin) == {"state": "available", "tool": selected}
+    for field in ("version", "space_id", "skill_id", "version_id", "digest"):
+        assert b.data("POST", path, json={**pin, field: "0" * len(pin[field])}) == unavailable
+    assert b.data("POST", path, json={**pin, "provider": "core"}) == unavailable
+    assert b.data("POST", path, actor="other", json=pin) in (unavailable, {"state": "off"})
+    b.request("POST", path, 422, json={**pin, "approve": True})
+    assert b.data("GET", b.base)["jobs"] == []
+    if b.controlled:
+
+        async def offline() -> Provider:
+            raise ProviderError(503)
+
+        assert b.controlled.dispatched == 0
+        monkeypatch.setattr(b.controlled, "profile", offline)
+        assert b.data("POST", path, json=pin) == {"state": "offline"}
+    b.space.activate(sample, key(), False)
+    assert b.data("POST", path, json=pin) == unavailable
+    monkeypatch.setattr(b.flags, "render", frozenset())
+    assert b.data("POST", path, json=pin) == {"state": "off"}
 
 
 def test_render_status_storage_and_revocation(skill_http: Json, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

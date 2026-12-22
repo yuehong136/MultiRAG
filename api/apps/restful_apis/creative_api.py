@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 
-from api.apps.creative_dependencies import CheckoutProof, Database, Match, Owner, RequestKey, StudioRoute, _ok, _user, editor_options, media_form
+from api.apps.creative_dependencies import CheckoutProof, Database, Interactive, Match, Owner, RequestKey, StudioRoute, _ok, _user, editor_options, media_form
 from api.db.services import studio_adapters, studio_dailies, studio_inputs, studio_missions, studio_render, studio_runner, studio_runs, studio_scene_worker, studio_shoots, studio_skills, studio_team
 from api.db.services import studio_assets as assets
 from api.db.services import studio_jobs as jobs
@@ -15,6 +15,7 @@ from api.media import studio_character as character
 from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
 from api.media.studio_protocol import FPS, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Plan, Windward
+from api.skills.usage import Pin
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
 
@@ -40,6 +41,11 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             "lan": await asyncio.to_thread(character.available),
         }
     )
+
+
+@router.post("/skill-renders/availability")
+async def render_availability(body: Pin, actor: Interactive, db: Database) -> dict[str, Any]:
+    return _ok(await studio_render.availability(db, actor, body))
 
 
 @router.get("/projects")
