@@ -13,7 +13,7 @@ from api.apps.services.canvas_replica_service import CanvasReplicaService
 from api.db.db_models import API4Conversation
 from tests.support.agent_update_release import read_state, sse_events, update
 from tests.support.agent_update_release import release_api as release_api
-from tests.support.canvas_path_reset import dag_dsl
+from tests.support.canvas_path_reset import dag_dsl, nested_assignment_dsl
 
 COPY = "VariableAssigner:copy"
 DRAFT = "Message:draft"
@@ -64,13 +64,37 @@ def dependency_dsl(case: str) -> dict[str, Any]:
     return dsl
 
 
-@pytest.mark.parametrize("case", ["terminal", "preview", "unset", "append", "extend", "late", "target", "template", "good-first", "bad-first", "sibling-first", "copy-first", "upstream", "literal"])
+NESTED_REJECTED = ("clear", "overwrite", "set", "empty", "append", "drop-head", "drop-tail", "remove-first", "remove-last", "dynamic")
+NESTED_LITERAL = ("shared", "extend", "index", "json", "none", "increment", "known-null", "list", "literal-json")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        *(f"nested-{change}" for change in (*NESTED_REJECTED, *NESTED_LITERAL)),
+        "terminal",
+        "preview",
+        "unset",
+        "append",
+        "extend",
+        "late",
+        "target",
+        "template",
+        "good-first",
+        "bad-first",
+        "sibling-first",
+        "copy-first",
+        "upstream",
+        "literal",
+    ],
+)
 @pytest.mark.parametrize("surface", ["draft", "session"])
 @pytest.mark.parametrize("stream", [True, False])
 def test_http_batch_dependencies(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str, surface: str, stream: bool) -> None:
     env = release_api
     url = f"{env['base']}/api/v1/agents"
-    dsl = dependency_dsl(case)
+    nested = case.startswith("nested-")
+    dsl = nested_assignment_dsl(case.removeprefix("nested-")) if nested else dependency_dsl(case)
     created = env["client"].post(url, json={"title": case, "dsl": dsl}, timeout=30)
     assert created.status_code == 200 and created.json()["retcode"] == 0, created.text
     agent_id = created.json()["data"]["id"]
@@ -105,10 +129,12 @@ def test_http_batch_dependencies(release_api: dict[str, Any], monkeypatch: pytes
     names = [event.get("event") for event in events]
     started = [event["data"]["component_id"] for event in events if event.get("event") == "node_started"]
     finished = [event["data"]["component_id"] for event in events if event.get("event") == "node_finished"]
-    if case in {"literal", "upstream"}:
+    if case in {"literal", "upstream"} or (nested and case.removeprefix("nested-") in NESTED_LITERAL):
         value = "ready" if case == "upstream" else f"{DRAFT}@content"
+        if nested:
+            value = "copy:{Message:draft@content}"
         answer = ("ready" if case == "upstream" else "") + "dest=" + value
-        assert calls == [COPY] and not error
+        assert calls == (["VariableAssigner:a", "VariableAssigner:b"] if nested else [COPY]) and not error
         assert stored["globals"]["env.dest"] == value
         assert stored["history"][-1][1]["content"] == "dest=" + value
         assert messages[-1]["role"] == "assistant" and messages[-1]["content"] == answer
@@ -124,16 +150,18 @@ def test_http_batch_dependencies(release_api: dict[str, Any], monkeypatch: pytes
             assert replica() == replica_before
         return
 
+    expected_calls = ["VariableAssigner:a"] if nested else []
+    expected_path = ["begin", *expected_calls]
     if stream:
         assert events[-1]["message"] == "Workflow input dependency has not completed"
         assert events[-1]["code"] == (500 if surface == "draft" else 100)
-        assert started == finished == ["begin"]
+        assert started == finished == expected_path
         assert names[-1] == "error" and names.count("error") == 1 and "[DONE]" not in response.text
         assert not {"message", "workflow_finished", "message_end"}.intersection(names)
     else:
         assert response.json()["retcode"] != 0 and not response.json().get("data")
-    assert stored["path"] == ["begin"]
-    assert not calls and error and "dependency" in error.lower()
+    assert stored["path"] == expected_path
+    assert calls == expected_calls and error and "dependency" in error.lower()
     assert messages[-1]["role"] == "user" and messages[-1]["content"] == "test"
     assert not any(role == "assistant" for role, _ in stored["history"])
     assert not any(item.startswith("assistant:") for item in stored["globals"]["sys.history"])

@@ -22,7 +22,7 @@ from typing import Any
 
 from agent.component.base import ComponentBase, ComponentParamBase
 from api.utils.api_utils import timeout
-from common.variable_utils import normalize_variable_ref
+from common.variable_utils import get_variable_param_value, normalize_variable_ref
 
 
 class VariableAssignerParam(ComponentParamBase):
@@ -41,6 +41,115 @@ class VariableAssignerParam(ComponentParamBase):
         return {"items": {"type": "json", "name": "Items"}}
 
 
+# Distinct from a stored null. In particular, append/extend turn a real
+# null into a list but cannot assume that an unresolved value is a list.
+_UNKNOWN = object()
+
+
+def _cleared_value(variable: Any) -> Any:
+    if isinstance(variable, list):
+        return []
+    elif isinstance(variable, str):
+        return ""
+    elif isinstance(variable, dict):
+        return {}
+    elif isinstance(variable, bool):
+        return False
+    elif isinstance(variable, int):
+        return 0
+    elif isinstance(variable, float):
+        return 0.0
+    else:
+        return None
+
+
+def _removed_value(variable: Any, *, first: bool) -> list[Any] | str:
+    if not isinstance(variable, list):
+        return "ERROR:VARIABLE_NOT_LIST"
+    # Removing from an empty list preserves aliases for later in-place appends.
+    if not variable:
+        return variable
+    return variable[1:] if first else variable[:-1]
+
+
+class _AssignmentPreview:
+    """Inspect stored types in operation order without invoking Canvas getters or setters."""
+
+    def __init__(self, canvas: Any) -> None:
+        self._canvas = canvas
+        self._roots: dict[str, Any] = {}
+        # Preserve shared containers on overwrite. Keep originals alive so a
+        # later replacement cannot reuse an earlier container's identity.
+        self._views: dict[int, tuple[Any, Any]] = {}
+        self._uncertain_lists: set[int] = set()
+
+    def _view(self, value: Any) -> Any:
+        if not isinstance(value, (dict, list)):
+            return value
+        if id(value) not in self._views:
+            local = dict.copy(value) if isinstance(value, dict) else list.copy(value)
+            self._views[id(value)] = (value, local)
+            self._views[id(local)] = (local, local)
+        local = self._views[id(value)][1]
+        return _UNKNOWN if id(local) in self._uncertain_lists else local
+
+    def uncertain_append(self, items: Any) -> None:
+        # An append whose type check depends on a rendered value might
+        # also change any other reference to the same list.
+        if isinstance(items, list):
+            self._uncertain_lists.add(id(items))
+
+    def _path(self, ref: str) -> tuple[str, list[str]]:
+        # Canvas has checked the owner before resuming the reference iterator.
+        # Dots in a global name are literal, only component outputs have paths.
+        ref = normalize_variable_ref(ref)
+        owner, sep, path = ref.partition("@")
+        if not sep:
+            if ref not in self._roots:
+                self._roots[ref] = self._canvas.globals.get(ref, _UNKNOWN)
+            return ref, []
+        root, _, rest = path.partition(".")
+        key = f"{owner}@{root}"
+        if key not in self._roots:
+            outputs = self._canvas.get_component_obj(owner).get_param("outputs")
+            self._roots[key] = outputs.get(root, {}).get("value", "")
+        return key, rest.split(".") if rest else []
+
+    def read(self, ref: str) -> Any:
+        key, children = self._path(ref)
+        value = self._view(self._roots[key])
+        for child in children:
+            # Reuse JSON decoding and list indexing, but never traverse an
+            # arbitrary object's properties or consume a lazy component output.
+            if value is None:
+                return None
+            if not child or type(value) not in (dict, list, tuple, str):
+                return _UNKNOWN
+            value = self._view(get_variable_param_value(value, child))
+        return value
+
+    def write(self, ref: str, value: Any) -> None:
+        key, children = self._path(ref)
+        if not children:
+            self._roots[key] = value
+            return
+        # Graph.set_variable_value replaces an empty root. Nested dictionaries,
+        # including empty ones, instead keep their identity on a child write.
+        parent = self._view(self._roots[key])
+        if parent is _UNKNOWN:
+            return
+        if type(parent) is not dict or not parent:
+            parent = self._roots[key] = {}
+        for child in children[:-1]:
+            node = self._view(parent.get(child))
+            if node is _UNKNOWN:
+                return
+            if type(node) is not dict:
+                node = parent[child] = {}
+            parent = node
+        parent[children[-1]] = value
+
+
 class VariableAssigner(ComponentBase, ABC):
     _param: VariableAssignerParam
     component_name = "VariableAssigner"
@@ -51,40 +160,73 @@ class VariableAssigner(ComponentBase, ABC):
         # reference operands are read during invocation, even for overwrite.
         if not isinstance(self._param.variables, list):
             return
-        written: set[str] = set()
-        for item in self._param.variables:
+        # Only set templates need a view of earlier writes. In particular,
+        # do not inspect outputs for ordinary counters or plain copies.
+        last_template = -1
+        for index, item in enumerate(self._param.variables):
+            if isinstance(item, dict) and item.get("operator") == "set" and isinstance(item.get("parameter"), str) and "{" in item["parameter"]:
+                last_template = index
+        preview = _AssignmentPreview(self._canvas)
+        for index, item in enumerate(self._param.variables):
             if not isinstance(item, dict) or not isinstance(item.get("variable"), str):
                 continue
-            yield item["variable"]
-            target = normalize_variable_ref(item["variable"])
+            target = item["variable"]
+            yield target
             operator, parameter = item.get("operator"), item.get("parameter")
-            if isinstance(parameter, str):
-                if operator in ("overwrite", "append", "extend"):
-                    yield parameter
-                elif operator == "set" and "{" in parameter:
-                    # Only string/null destinations interpolate. An earlier
-                    # write can change the type before this operation runs.
-                    if target in written or self._may_interpolate(target):
-                        for match in re.finditer(self.variable_ref_patt, parameter):
-                            yield match.group(1)
-            if operator != "clear":
-                written.add(target)
+            if operator in ("overwrite", "append", "extend") and isinstance(parameter, str):
+                yield parameter
+            if index > last_template:
+                continue
 
-    def _may_interpolate(self, target: str) -> bool:
-        # Canvas has already checked the owner. Inspect stored types only,
-        # without evaluating a reference, descriptor or lazy output.
-        owner, sep, path = target.partition("@")
-        if not sep:
-            value = self._canvas.globals.get(target)
-        else:
-            root, *keys = path.split(".")
-            outputs = self._canvas.get_component_obj(owner).get_param("outputs")
-            value = outputs.get(root, {}).get("value")
-            for key in keys:
-                if not isinstance(value, dict):
-                    return True
-                value = value.get(key)
-        return value is None or isinstance(value, str)
+            current = preview.read(target)
+            if operator == "set" and (current is _UNKNOWN or self._interpolates(current)):
+                # Do not render the template. Its text might later be parsed
+                # as JSON, so a nested read cannot assume a missing child.
+                result: Any = parameter if current is not _UNKNOWN else _UNKNOWN
+                if isinstance(parameter, str):
+                    for match in re.finditer(self.variable_ref_patt, parameter):
+                        yield match.group(1)
+                        result = _UNKNOWN
+            elif index < last_template:
+                result = self._preview_result(preview, current, operator, parameter)
+            else:
+                continue
+            if index < last_template:
+                preview.write(target, result)
+
+    def _preview_result(self, preview: _AssignmentPreview, current: Any, operator: str, parameter: Any) -> Any:
+        # Overwrite replaces even an unknown value. Other operations must
+        # not turn uncertainty into a definite type that bypasses a check.
+        if operator == "overwrite" and isinstance(parameter, str):
+            return preview.read(parameter)
+        if current is _UNKNOWN:
+            return _UNKNOWN
+        if operator == "set":
+            return parameter
+        if operator == "clear":
+            return _cleared_value(current)
+        if operator in ("+=", "-=", "*=", "/="):
+            # Only the numeric type matters. Invalid operations return text.
+            if self.is_number(current) and self.is_number(parameter) and not (operator == "/=" and parameter == 0):
+                return 0.0 if operator == "/=" or isinstance(current, float) or isinstance(parameter, float) else 0
+            return ""
+        if operator in ("append", "extend") and isinstance(parameter, str):
+            source = preview.read(parameter)
+            items = [] if current is None else current
+            if source is _UNKNOWN:
+                if operator == "append":
+                    preview.uncertain_append(items)
+                return _UNKNOWN
+            if error := self._list_error(items, source, extend=operator == "extend"):
+                return error
+            if operator == "append":
+                # Only the private view changes. Extend creates a new list.
+                items.append(source)
+                return items
+            return items + source
+        if operator in ("remove_first", "remove_last"):
+            return _removed_value(current, first=operator == "remove_first")
+        return _UNKNOWN
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
     def _invoke(self, **kwargs: Any) -> None:
@@ -135,73 +277,47 @@ class VariableAssigner(ComponentBase, ABC):
         return self._canvas.get_variable_value(parameter)
 
     def _clear(self, variable: Any) -> Any:
-        if isinstance(variable, list):
-            return []
-        elif isinstance(variable, str):
-            return ""
-        elif isinstance(variable, dict):
-            return {}
-        elif isinstance(variable, bool):
-            return False
-        elif isinstance(variable, int):
-            return 0
-        elif isinstance(variable, float):
-            return 0.0
-        else:
-            return None
+        return _cleared_value(variable)
 
-    def _set(self, variable, parameter):
-        if variable is None:
-            return self._canvas.get_value_with_variable(parameter)
-        elif isinstance(variable, str):
-            return self._canvas.get_value_with_variable(parameter)
-        elif isinstance(variable, bool):
-            return parameter
-        elif isinstance(variable, int):
-            return parameter
-        elif isinstance(variable, float):
-            return parameter
-        else:
-            return parameter
+    @staticmethod
+    def _interpolates(variable: Any) -> bool:
+        return variable is None or isinstance(variable, str)
 
-    def _append(self, variable, parameter):
-        parameter = self._canvas.get_variable_value(parameter)
-        if variable is None:
-            variable = []
+    def _set(self, variable: Any, parameter: Any) -> Any:
+        if self._interpolates(variable):
+            return self._canvas.get_value_with_variable(parameter)
+        return parameter
+
+    @staticmethod
+    def _list_error(variable: Any, parameter: Any, *, extend: bool) -> str | None:
         if not isinstance(variable, list):
             return "ERROR:VARIABLE_NOT_LIST"
-        elif len(variable) != 0 and not isinstance(parameter, type(variable[0])):
-            return "ERROR:PARAMETER_NOT_LIST_ELEMENT_TYPE"
-        else:
-            variable.append(parameter)
-            return variable
-
-    def _extend(self, variable, parameter):
-        parameter = self._canvas.get_variable_value(parameter)
-        if variable is None:
-            variable = []
-        if not isinstance(variable, list):
-            return "ERROR:VARIABLE_NOT_LIST"
-        elif not isinstance(parameter, list):
+        if extend and not isinstance(parameter, list):
             return "ERROR:PARAMETER_NOT_LIST"
-        elif len(variable) != 0 and len(parameter) != 0 and not isinstance(parameter[0], type(variable[0])):
+        if variable and (not extend or parameter) and not isinstance(parameter[0] if extend else parameter, type(variable[0])):
             return "ERROR:PARAMETER_NOT_LIST_ELEMENT_TYPE"
-        else:
-            return variable + parameter
+        return None
+
+    def _append(self, variable: Any, parameter: str) -> list[Any] | str:
+        value = self._canvas.get_variable_value(parameter)
+        items = [] if variable is None else variable
+        if error := self._list_error(items, value, extend=False):
+            return error
+        items.append(value)
+        return items
+
+    def _extend(self, variable: Any, parameter: str) -> list[Any] | str:
+        value = self._canvas.get_variable_value(parameter)
+        items = [] if variable is None else variable
+        if error := self._list_error(items, value, extend=True):
+            return error
+        return items + value
 
     def _remove_first(self, variable: Any) -> list[Any] | str:
-        if not isinstance(variable, list):
-            return "ERROR:VARIABLE_NOT_LIST"
-        if len(variable) == 0:
-            return variable
-        return variable[1:]
+        return _removed_value(variable, first=True)
 
     def _remove_last(self, variable: Any) -> list[Any] | str:
-        if not isinstance(variable, list):
-            return "ERROR:VARIABLE_NOT_LIST"
-        if len(variable) == 0:
-            return variable
-        return variable[:-1]
+        return _removed_value(variable, first=False)
 
     def is_number(self, value):
         if isinstance(value, bool):

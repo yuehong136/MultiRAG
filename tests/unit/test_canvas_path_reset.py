@@ -12,7 +12,7 @@ from agent.canvas import Canvas
 from agent.component.message import Message
 from agent.component.variable_assigner import VariableAssigner
 from core.utils.redis_conn import REDIS_CONN
-from tests.support.canvas_path_reset import dag_dsl, paused_dsl, paused_loop_dsl
+from tests.support.canvas_path_reset import dag_dsl, nested_assignment_dsl, paused_dsl, paused_loop_dsl
 
 
 @pytest.fixture
@@ -477,3 +477,142 @@ async def test_assignment_completed_nested_read_write_and_literals_resolve_once(
     assert canvas.get_component_obj(A).output("payload")["nested"]["number"] == "{VariableAssigner:x@unused}"
     assert canvas.globals["env.array"] == ["new", "second"]
     assert canvas.globals["env.literal"] == "VariableAssigner:x@unused" and canvas.globals["env.b"] == "{VariableAssigner:x@unused}"
+
+
+@pytest.mark.parametrize("change", ["clear", "overwrite", "set", "none", "increment"])
+async def test_nested_assignment_checks_the_type_at_the_set_operation(runtime: list[Canvas], monkeypatch: pytest.MonkeyPatch, change: str) -> None:
+    canvas = load(runtime, nested_assignment_dsl(change))
+    get, put = canvas.get_variable_value, canvas.set_variable_value
+    reads: list[str] = []
+    writes: list[str] = []
+
+    def read(ref: str) -> Any:
+        reads.append(ref)
+        return get(ref)
+
+    def write(ref: str, value: Any) -> None:
+        writes.append(ref)
+        put(ref, value)
+
+    monkeypatch.setattr(canvas, "get_variable_value", read)
+    monkeypatch.setattr(canvas, "set_variable_value", write)
+    events: list[dict[str, Any]] = []
+    if change in {"none", "increment"}:
+        events = [event async for event in canvas.run(query="check")]
+        assert node_events(events, "node_started") == node_events(events, "node_finished") == ["begin", A, B, "Message:answer"]
+        assert writes == ["begin@payload", *(["{begin@payload.n}"] if change == "increment" else []), "begin@payload.n", "env.dest"]
+        assert reads.count("begin@payload.n") == 2
+        assert canvas.globals["env.dest"] == "copy:{Message:draft@content}"
+        assert messages(events) == "dest=copy:{Message:draft@content}"
+    else:
+        with pytest.raises(ValueError, match="dependency"):
+            async for event in canvas.run(query="check"):
+                events.append(event)
+        assert node_events(events, "node_started") == node_events(events, "node_finished") == ["begin", A]
+        assert reads == ["begin@payload", "env.start"] and writes == ["begin@payload"]
+        assert canvas.get_component_obj("begin").output("payload") == canvas.globals["env.start"] == {"n": 0}
+        assert canvas.globals["env.dest"] == "initial" and canvas.globals["env.source"] == {"n": "after"}
+        assert not messages(events) and canvas.history == [("user", "check")]
+    assert "Message:draft@content" not in reads
+
+
+@pytest.mark.parametrize(
+    ("prior", "interpolates"),
+    [
+        ([("begin@payload", "clear", None)], True),
+        ([(" {{begin@payload.left}} ", "overwrite", "env.source")], True),
+        ([("begin@payload.left", "set", {"n": 42})], False),
+        ([("begin@payload.left", "set", {"n": "changed"})], True),
+        ([("begin@payload.left", "clear", None), ("begin@payload.left", "overwrite", "env.start")], False),
+        ([("begin@payload.left.n", "set", "first"), ("begin@payload", "overwrite", "env.other")], False),
+        ([("begin@payload.left.n", "clear", None)], False),
+        ([("begin@payload.left.n", "/=", 0)], True),
+        ([("begin@payload.left.n", "+=", 1)], False),
+        ([("begin@payload.leftover", "clear", None)], False),
+        ([("begin@payload.right", "clear", None)], False),
+        ([("begin@payload2", "clear", None)], False),
+        ([("env.source", "overwrite", "env.start"), ("begin@payload.left", "overwrite", "env.source")], False),
+    ],
+)
+def test_nested_assignment_preview_respects_key_boundaries_and_replacements(runtime: list[Canvas], prior: list[tuple[str, str, Any]], interpolates: bool) -> None:
+    canvas = load(runtime, nested_assignment_dsl("none"))
+    canvas.globals["env.other"] = {"left": {"n": 9}}
+    begin = canvas.get_component_obj("begin")
+    begin.set_output("payload", {"left": {"n": 0}, "right": {"n": 1}, "leftover": {"n": 2}})
+    begin.set_output("payload2", {"left": {"n": "other"}})
+    obj = canvas.get_component_obj(B)
+    template = {"variable": "{begin@payload.left.n}", "operator": "set", "parameter": "copy:{Message:draft@content}"}
+    obj.get_param("variables")[:] = [*({"variable": ref, "operator": op, "parameter": value} for ref, op, value in prior), template]
+    before = str(canvas)
+    assert ("Message:draft@content" in list(obj.iter_variable_references())) is interpolates
+    assert str(canvas) == before
+    # Compare with the real operation on this isolated Canvas, independent of scheduling.
+    obj._invoke()
+    assert begin.output("payload")["left"]["n"] == ("copy:inactive-preview" if interpolates else template["parameter"])
+
+
+@pytest.mark.parametrize("change", ["empty", "shared", "append", "drop-head", "drop-tail", "extend", "index", "json", "remove-first", "remove-last", "dynamic", "known-null", "list", "literal-json"])
+async def test_nested_assignment_tracks_aliases_without_live_reads_or_writes(runtime: list[Canvas], monkeypatch: pytest.MonkeyPatch, change: str) -> None:
+    canvas = load(runtime, nested_assignment_dsl(change))
+    events: list[dict[str, Any]] = []
+    stream = canvas.run(query="check")
+    async for event in stream:
+        events.append(event)
+        if event["event"] == "node_finished" and event["data"]["component_id"] == A:
+            break
+    begin = canvas.get_component_obj("begin")
+    node = canvas.get_component_obj(B)
+    before = str(canvas)
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("preflight must not evaluate templates, run operators or use live getters/setters")
+
+    with monkeypatch.context() as patch:
+        for method in ("get_value_with_variable", "get_variable_value", "set_variable_value"):
+            patch.setattr(canvas, method, unexpected)
+        for method in ("_invoke", "_operate", "_clear", "_set", "_append", "_extend"):
+            patch.setattr(node, method, unexpected)
+        for method in ("output", "set_output"):
+            patch.setattr(begin, method, unexpected)
+        references = list(node.iter_variable_references())
+    assert str(canvas) == before
+    blocked = change in {"empty", "append", "drop-head", "drop-tail", "remove-first", "remove-last", "dynamic"}
+    assert ("Message:draft@content" in references) is blocked
+    if blocked:
+        with pytest.raises(ValueError, match="dependency"):
+            async for event in stream:
+                events.append(event)
+        assert node_events(events, "node_started") == node_events(events, "node_finished") == ["begin", A]
+        assert begin.output("other") == canvas.globals["env.start"] == {"empty": {}, "append": [], "drop-head": [], "drop-tail": []}.get(change, 0)
+        assert canvas.globals["env.dest"] == "initial" and not messages(events)
+    else:
+        events.extend([event async for event in stream])
+        assert events[-1]["event"] == "workflow_finished"
+        assert node_events(events, "node_started") == node_events(events, "node_finished") == ["begin", A, B, "Message:answer"]
+        assert messages(events) == "dest=copy:{Message:draft@content}"
+
+
+@pytest.mark.parametrize(
+    ("operator", "parameter", "needs_source"),
+    [
+        ("append", "env.num", True),
+        ("extend", "env.items", True),
+        ("remove_first", None, True),
+        ("remove_last", None, True),
+        ("+=", 1, True),
+        ("clear", None, True),
+        ("overwrite", "env.num", False),
+    ],
+)
+def test_unknown_rendered_child_is_not_a_stored_null(runtime: list[Canvas], monkeypatch: pytest.MonkeyPatch, operator: str, parameter: Any, needs_source: bool) -> None:
+    canvas = load(runtime, nested_assignment_dsl("dynamic"))
+    node = canvas.get_component_obj(B)
+    node.get_param("variables")[2].update(operator=operator, parameter=parameter)
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("preview rendered a template")
+
+    monkeypatch.setattr(canvas, "get_value_with_variable", unexpected)
+    refs = list(node.iter_variable_references())
+    assert ("Message:draft@content" in refs) is needs_source
+    assert canvas.globals["env.dest"] == "initial"
