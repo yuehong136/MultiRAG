@@ -178,3 +178,33 @@ def test_changed_media_and_dependency_baselines_require_review(skill_http: Json,
     assert next(it for it in w.discover() if it["name"] == "lan")["version"] == "1.0.0"
     w.activate(created, "deactivate-lan", False)
     assert not any(it["name"] == "lan" for it in w.discover())
+
+
+def test_inactive_comparison_never_resolves_dependencies_and_is_part_of_approval(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Studio(skill_http, monkeypatch)
+    w.enable()
+    show, add = "/imports/preview", "/imports/install"
+    first = {"kind": "markdown", "version": "1.0.0"}
+    one = b"---\nname: pose\ndescription: hand pose\n---\nRecord the wrist."
+    two = one + b" Mark the occluded fingertip."
+    approval = pinned(first, w.request(show, first, [one]))
+    v1 = skill_complete(w.env, w.request(add, approval, [one], key="initial-pose", status=202))["result"]
+    next_spec = {**first, "version": "2.0.0"}
+    other = b"---\nname: hero\ndescription: actor\nrequires-skills: [pose]\n---\nReference."
+    assert w.request(show, first, [other])["review"]["related"][0]["status"] == "missing"
+    assert not any(it["name"] == "pose" for it in w.discover())
+    a = w.request(show, next_spec, [two])
+    changes = a["review"]["difference"]
+    assert changes["previous"]["id"] == v1["version_id"] and changes["previous"]["active"] is False
+    assert changes["changed"] == ["SKILL.md"] and not changes["added"]
+    w.activate(v1, "changed-status")
+    w.request(add, pinned(next_spec, a), [two], key="obsolete-baseline", status=409)
+    b = w.request(show, next_spec, [two])
+    assert b["review"]["difference"]["previous"].get("active", True)
+    assert a["review"]["receipt"] != b["review"]["receipt"]
+    v2 = skill_complete(w.env, w.request(add, pinned(next_spec, b), [two], key="new-pose", status=202))["result"]
+    future = {**first, "version": "3.0.0"}
+    assert w.request(show, future, [two])["review"]["difference"]["previous"]["id"] == v1["version_id"]
+    w.activate(v1, "disable-pose", False)
+    assert w.request(show, future, [one])["review"]["difference"]["previous"]["id"] == v2["version_id"]
+    assert w.request(show, first, [other])["review"]["related"][0]["status"] == "missing"

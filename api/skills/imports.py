@@ -52,21 +52,32 @@ def difference(package: SkillPackage, metadata: Json, base: SkillVersion | None)
     }
 
 
-async def _active(db: AsyncSession, tenant: str, space: str, name: str) -> SkillVersion | None:
-    return await db.scalar(
-        select(SkillVersion)
-        .join(Skill, Skill.active_version_id == SkillVersion.id)
-        .where(
-            Skill.tenant_id == tenant,
-            Skill.space_id == space,
-            Skill.state == "active",
-            Skill.name == name,
-            SkillVersion.tenant_id == tenant,
-            SkillVersion.skill_id == Skill.id,
-            SkillVersion.state == "installed",
+async def _installed(db: AsyncSession, tenant: str, space: str, name: str, *, comparison: bool = False) -> tuple[SkillVersion | None, bool]:
+    # Only a visual comparison can fall back to an inactive installation.
+    eligible = Skill.active_version_id == SkillVersion.id
+    if comparison:
+        eligible = eligible | Skill.active_version_id.is_(None)
+    row = (
+        await db.execute(
+            select(SkillVersion, Skill.active_version_id)
+            .join(Skill, Skill.id == SkillVersion.skill_id)
+            .where(
+                Skill.tenant_id == tenant,
+                Skill.space_id == space,
+                Skill.state == "active",
+                Skill.name == name,
+                SkillVersion.tenant_id == tenant,
+                eligible,
+                SkillVersion.state == "installed",
+            )
+            .order_by(SkillVersion.create_time.desc().nulls_last(), SkillVersion.id)
+            .limit(1)
+            .execution_options(populate_existing=True)
         )
-        .execution_options(populate_existing=True)
-    )
+    ).one_or_none()
+    if not row:
+        return None, False
+    return row[0], row[1] == row[0].id
 
 
 async def related(db: AsyncSession, tenant: str, space: str, name: str, metadata: Json) -> list[Json]:
@@ -93,7 +104,7 @@ async def related(db: AsyncSession, tenant: str, space: str, name: str, metadata
                 item["status"] = "limit"
             else:
                 if target not in seen:
-                    seen[target] = await _active(db, tenant, space, target)
+                    seen[target], _ = await _installed(db, tenant, space, target)
                 match = seen[target]
                 if match:
                     item.update(active=match.version, digest=match.content_digest)
@@ -111,7 +122,10 @@ async def related(db: AsyncSession, tenant: str, space: str, name: str, metadata
 
 async def plan(db: AsyncSession, tenant: str, space: str, package: SkillPackage, metadata: Json) -> Json:
     name = package.name
-    current = await _active(db, tenant, space, name)
+    current, active = await _installed(db, tenant, space, name, comparison=True)
+    changes = difference(package, metadata, current)
+    if current and not active:
+        changes["previous"]["active"] = False
     conflict = await db.scalar(
         select(SkillVersion.id)
         .join(Skill, Skill.id == SkillVersion.skill_id)
@@ -123,7 +137,7 @@ async def plan(db: AsyncSession, tenant: str, space: str, package: SkillPackage,
         "description": package.description,
         "digest": package.content_digest,
         "inspection": metadata,
-        "difference": difference(package, metadata, current),
+        "difference": changes,
         "related": await related(db, tenant, space, name, metadata),
         "conflict": bool(conflict),
     }
@@ -160,7 +174,7 @@ class Approval:
         if self.metadata["decision"] == "blocked":
             raise SkillError(422, "IMPORT_BLOCKED", "Address the package findings before importing")
         if self.expected != receipt(tenant, space, info):
-            raise SkillError(409, "IMPORT_CHANGED", "Package, active release or dependencies changed. Preview again")
+            raise SkillError(409, "IMPORT_CHANGED", "Package, comparison version or dependencies changed. Preview again")
         if info["conflict"]:
             raise SkillError(409, "VERSION_CONFLICT", "Choose an unused local version")
 
