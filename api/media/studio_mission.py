@@ -56,6 +56,8 @@ class Scope(Strict):
     arc: Arc | None = Field(default=None, exclude_if=lambda v: v is None)
     methods: Methods | None = Field(default=None, exclude_if=lambda v: v is None)
     inspect_id: Id | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Explicit permission for a single local camera alternative on this subset.
+    reframe: list[Id] = Field(default_factory=list, max_length=MAX_REVIEW, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def unique(self) -> Self:
@@ -68,6 +70,8 @@ class Scope(Strict):
             custom = [*self.skills, *self.methods.native]
             if len(custom) > MAX_SKILLS or len(set(custom)) != len(custom):
                 raise ValueError("Choose distinct operations")
+        if self.reframe and (not self.inspect_id or len(set(self.reframe)) != len(self.reframe) or not set(self.reframe) <= set(self.targets)):
+            raise ValueError("explicit repair scope")
         if self.inspect_id:
             if self.arc or self.previous_id or self.references or self.skills or self.image_id or self.video_id:
                 raise ValueError("separate read set")

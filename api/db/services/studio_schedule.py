@@ -6,7 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioAsset, StudioMission, StudioShoot
-from api.db.services import studio_evidence, studio_inputs, studio_reuse, studio_runs, studio_shoots
+from api.db.services import studio_evidence, studio_inputs, studio_reframe, studio_reuse, studio_runs, studio_shoots
 from api.db.services import studio_missions as jobs
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, replay
@@ -22,7 +22,7 @@ def _check_plan(plan: StudioMission, token: str | None) -> None:
     if plan.kind != "plan":
         raise StudioError("mission_not_ready", 409)
     if token:
-        if jobs.state(plan) != "running" or plan.lease != token or not (plan.scope["selection"].get("arc") or {}).get("auto_trial"):
+        if jobs.state(plan) != "running" or plan.lease != token or not ((plan.scope["selection"].get("arc") or {}).get("auto_trial") or plan.scope["selection"].get("reframe")):
             raise StudioError("run_changed", 409)
     elif jobs.state(plan) != "ready":
         raise StudioError("mission_not_ready", 409)
@@ -74,12 +74,14 @@ async def compile_steps(
             skill=Invocation(source=choice.source, controls=choice.controls, value=choice.value),
         )
         specs.append(compile_trial(recipe, request))
+    if scope.inspect_id:
+        studio_reframe.validate(actor, pid, plan, specs, automatic=bool(token))
     if token and (any(d.calls or d.model_id or d.action != "camera" for d in specs) or draft != proposed_draft(plan)):
         raise StudioError("mission_scope", 409)
     if sum(d.calls for d in specs) > MAX_PAID:
         raise StudioError("mission_call_limit", 409)
     if draft.reuse_from:
-        if token or retained is None:
+        if scope.inspect_id or token or retained is None:
             raise StudioError("mission_scope", 409)
         retained.update(await studio_reuse.matching(db, actor, pid, plan, draft.reuse_from, specs, match))
     expected = sum(len(d.variants) * (2 if d.action == "motion" else 1) for d in specs if not retained or d.target_id not in retained)
@@ -117,6 +119,9 @@ def _offer(actor: Actor, pid: str, mid: str, match: str, draft: Draft, quotes: l
 
 def proposed_draft(plan: StudioMission) -> Draft | None:
     items = [{k: b[k] for k in ("target_id", "source", "controls", "value")} for b in plan.receipt["proposal"]["beats"] if b["source"]]
+    if selected := plan.scope["selection"].get("reframe"):
+        qualified = studio_reframe.qualified(plan.receipt["proposal"], selected)
+        items = [s for s in items if s["target_id"] in qualified]
     return Draft.model_validate({"steps": items}) if items else None
 
 
@@ -124,6 +129,10 @@ async def preflight(db: AsyncSession, actor: Actor, pid: str, mid: str, match: s
     plan = await jobs.find(db, actor, pid, mid)
     retained: dict[str, studio_reuse.Retained] = {}
     specs = await compile_steps(db, actor, pid, plan, match, draft, token=token, retained=retained)
+    review = plan.scope["selection"].get("inspect_id")
+    if review:
+        doc = await studio_runs.current(db, actor, pid, plan.revision_id, match)
+        await studio_evidence.verify_pixels(db, actor, pid, doc, plan)
     quotes = []
     for i, spec in enumerate(specs):
         if token:
@@ -133,7 +142,7 @@ async def preflight(db: AsyncSession, actor: Actor, pid: str, mid: str, match: s
             quotes.append(old.receipt)
             continue
         request = digest(["mission-offer", mid, key, i])
-        offer = await studio_shoots.quote(db, actor, pid, match, request, spec)
+        offer = await studio_shoots.quote(db, actor, pid, match, request, spec, review=plan.id if review else None)
         if offer["state"] != "quoted":
             raise StudioError("plan_expired", 409)
         quotes.append(offer)
@@ -197,6 +206,10 @@ async def reserve(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str
     # Body has been checked against the exact proposal or editable local fields.
     scope = {**summary, "selection": plan.scope["selection"], "title": plan.receipt["proposal"]["title"], "draft": body.draft.model_dump(), "consent": body.consent.model_dump()}
     job = StudioMission(**actor.fields(key, fp), project_id=pid, revision_id=plan.revision_id, parent_id=mid, kind="batch", epoch=0, scope=scope, receipt={})
+    if scope["selection"].get("inspect_id"):
+        await studio_reframe.reserve(db, actor, plan, job, specs, children, automatic=bool(token))
+    elif any(c.receipt.get("review") for c in children):
+        raise StudioError("mission_scope", 409)
     steps = []
     for spec, child in zip(specs, children, strict=True):
         assert spec.skill
@@ -212,6 +225,9 @@ async def reserve(db: AsyncSession, actor: Actor, pid: str, mid: str, match: str
     fresh = len(retained) < len(steps)
     jobs.write(job, "queued" if fresh else "complete", steps=steps)
     if token:
+        _check_plan(plan, token)
+        if plan.scope["selection"].get("reframe") and plan.scope["expires"] <= now().timestamp():
+            raise StudioError("plan_expired", 409)
         if summary["budget"]["calls"] or summary["budget"]["previous"]:
             raise StudioError("mission_scope", 409)
         jobs.write(plan, "ready", trial_id=job.id)

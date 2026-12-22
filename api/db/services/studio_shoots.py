@@ -113,11 +113,13 @@ async def unresolved(db: AsyncSession, actor: Actor, pid: str, fp: str) -> bool:
     return bool(last and status(last) in ("uncertain", "recoverable"))
 
 
-async def quote(db: AsyncSession, actor: Actor, pid: str, match: str, key: str, spec: Direction) -> Json:
+async def quote(db: AsyncSession, actor: Actor, pid: str, match: str, key: str, spec: Direction, *, review: str | None = None) -> Json:
     fp = fingerprint(spec, match)
     query = actor.rows(StudioShoot).where(StudioShoot.project_id == pid, StudioShoot.request_id == key)
     if previous := await db.scalar(query):
         replay(previous, fp)
+        if previous.receipt.get("review") != review:
+            raise StudioError("request_conflict", 409)
         return view(previous)
     scene = await studio_inputs.scene(db, actor, pid, spec, match)
     await db.commit()
@@ -125,6 +127,8 @@ async def quote(db: AsyncSession, actor: Actor, pid: str, match: str, key: str, 
     await actor.project(db, pid, lock=True)
     if previous := await db.scalar(query):
         replay(previous, fp)
+        if previous.receipt.get("review") != review:
+            raise StudioError("request_conflict", 409)
         return view(previous)
     active = actor.rows(StudioShoot).where(StudioShoot.project_id == pid, StudioShoot.state == "quoted", StudioShoot.expires_at > now()).with_only_columns(func.count())
     if (await db.scalar(active) or 0) >= 64:
@@ -146,7 +150,7 @@ async def quote(db: AsyncSession, actor: Actor, pid: str, match: str, key: str, 
         state="quoted",
         expires_at=now() + APPROVAL_WINDOW,
         scope=scope,
-        receipt={"items": [{"state": "waiting"} for _ in spec.variants]},
+        receipt={"items": [{"state": "waiting"} for _ in spec.variants], **({"review": review} if review else {})},
     )
     db.add(row)
     await db.commit()
@@ -174,7 +178,7 @@ async def capacity(db: AsyncSession, actor: Actor, pid: str) -> None:
 async def approve(db: AsyncSession, actor: Actor, pid: str, sid: str, match: str, key: str, body: Approval, *, reservation: str | None = None) -> tuple[Json, bool]:
     await actor.project(db, pid, lock=True)
     job = await find(db, actor, pid, sid, lock=True)
-    if job.receipt.get("reservation") != reservation:
+    if job.receipt.get("reservation") != reservation or (job.receipt.get("review") and not reservation):
         raise StudioError("already_approved", 409)
     replay(job, fingerprint(body.direction, match))
     if body.proof != view(job)["proof"]:

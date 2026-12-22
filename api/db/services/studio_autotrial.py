@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 from api.db.db_models import StudioMission, async_db_connection
-from api.db.services import studio_lease, studio_mission_worker, studio_schedule
+from api.db.services import studio_lease, studio_mission_worker, studio_reframe, studio_schedule
 from api.db.services import studio_missions as jobs
 from api.db.services.artwork_store import digest
 from api.db.services.studio_store import Actor, Json
@@ -13,7 +13,8 @@ from api.media.studio_protocol import StudioError
 
 def prepare(row: StudioMission, proposal: Json) -> str | None:
     arc = row.scope["selection"].get("arc")
-    if arc and arc["auto_trial"] and any(b["source"] for b in proposal["beats"]):
+    reframe = row.scope["selection"].get("reframe")
+    if (arc and arc["auto_trial"] and any(b["source"] for b in proposal["beats"])) or (reframe and studio_reframe.qualified(proposal, reframe)):
         row.lease = uuid4().hex
         jobs.write(row, "running", proposal=proposal)
         return row.lease

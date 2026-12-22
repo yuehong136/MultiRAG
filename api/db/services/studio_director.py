@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioMission, async_db_connection
-from api.db.services import studio_adapters, studio_autotrial, studio_evidence, studio_inputs, studio_lease, studio_planner, studio_runs
+from api.db.services import studio_adapters, studio_autotrial, studio_evidence, studio_inputs, studio_lease, studio_planner, studio_reframe, studio_runs
 from api.db.services import studio_missions as jobs
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json
@@ -40,7 +40,12 @@ def can_review(model_id: str) -> bool:
 async def models(db: AsyncSession, actor: Actor) -> list[Json]:
     jobs.require(actor)
     return [
-        {**model, "vision": "ideas" in model["routes"] and vision(model["id"]), "review": jobs.sequence_enabled(actor) and "ideas" in model["routes"] and can_review(model["id"])}
+        {
+            **model,
+            "vision": "ideas" in model["routes"] and vision(model["id"]),
+            "review": jobs.sequence_enabled(actor) and "ideas" in model["routes"] and can_review(model["id"]),
+            "repair": studio_reframe.available(actor) and "ideas" in model["routes"] and can_review(model["id"]),
+        }
         for model in await studio_adapters.catalog(db, actor)
     ]
 
@@ -119,6 +124,7 @@ class Preview:
         return {
             **{k: self.snapshot[k] for k in ("proof", "model", "cost", "budget", "expires")},
             "context": {k: v for k, v in self.content.items() if k != "goal"},
+            **({"repair_rule": self.snapshot["repair_rule"], "reframe": self.snapshot["selection"]["reframe"]} if "repair_rule" in self.snapshot else {}),
             "stills": [b64encode(p).decode("ascii") for p in images],
         }
 
@@ -171,6 +177,7 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
     # Origin and suggestion status affect admission but they do not change what would be bought.
     # Keep both in selection/proof. Two independently previewed surfaces must share one prior attempt.
     purchase = brief.model_dump()
+    purchase["scope"].pop("reframe", None)
     if scope.methods:
         pins = purchase["scope"]["methods"]
         pins.pop("host")
@@ -217,6 +224,9 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, brief: Brief, match:
     }
     if evidence:
         snap["evidence"] = evidence
+        if scope.reframe:
+            await studio_reframe.permit(db, actor, pid, doc, scope.reframe, evidence)
+            snap["repair_rule"] = studio_reframe.RULE
     snap["proof"] = jobs.identity(actor, pid, "plan", snap)
     return Preview(rows, catalog, payload, config, price, snap, spec)
 
@@ -330,7 +340,7 @@ async def run(actor: Actor, pid: str, mid: str, body: PlanRequest, images: tuple
             proposal = None
         status = "uncertain" if error == "dispatch_unknown" else "stopped" if row.state == "stopping" else "ready" if proposal else "failed"
         lease = None
-        if not late and proposal and status == "ready" and body.brief.scope.arc:
+        if not late and proposal and status == "ready" and (body.brief.scope.arc or body.brief.scope.reframe):
             row.receipt = {**row.receipt, "usage": usage, "error": error}
             lease = studio_autotrial.prepare(row, proposal)
         else:

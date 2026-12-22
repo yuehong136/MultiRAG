@@ -163,6 +163,10 @@ async def reviewed(db: AsyncSession, actor: Actor, pid: str, doc: Cut, batch_id:
     batch = await jobs.find(db, actor, pid, batch_id)
     if batch.kind != "batch" or batch.revision_id != rid or jobs.state(batch) in jobs.LIVE:
         raise StudioError("mission_not_ready", 409)
+    if batch.scope["selection"].get("methods"):
+        from api.media.studio_mission import Scope
+
+        await jobs.methods(db, actor, Scope.model_validate(batch.scope["selection"]))
     steps = {s["target_id"]: s for s in batch.receipt["steps"] if s["state"] not in ("skipped", "pending")}
     by_target = {k: s["shoot_id"] for k, s in steps.items()}
     if not set(ids) <= by_target.keys():
@@ -230,6 +234,18 @@ async def verify_repair(db: AsyncSession, actor: Actor, pid: str, doc: Cut, plan
     for clip, stamp in zip(actual, evidence, strict=True):
         if any(stamp.get(k) != v for k, v in clip.stamp().items()) or [s["frame"] for s in stamp["samples"][1:]] != clip.sample():
             raise StudioError("evidence_changed", 409)
+
+
+async def verify_pixels(db: AsyncSession, actor: Actor, pid: str, doc: Cut, plan: StudioMission) -> None:
+    """Before quoting any correction, reconstruct all references without holding a DB lock."""
+    source = plan.scope["selection"]["inspect_id"]
+    stamps = plan.scope["evidence"]
+    targets = [s["target_id"] for s in stamps]
+    clips = await reviewed(db, actor, pid, doc, source, plan.revision_id, targets)
+    frames = await samples(db, actor, pid, doc, clips)
+    expected = [entry for stamp in stamps for entry in stamp["samples"]]
+    if len(frames) != len(expected) or any(s["image"] != i or hashlib.sha256(jpeg).hexdigest() != s["sha256"] for i, (jpeg, s) in enumerate(zip(frames, expected, strict=True), 1)):
+        raise StudioError("evidence_changed", 409)
 
 
 async def citation(db: AsyncSession, actor: Actor, pid: str, mid: str, number: int, proof: str) -> bytes:

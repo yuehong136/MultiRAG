@@ -126,6 +126,10 @@ class Lease:
                         await studio_missions.methods(db, self.actor, Scope.model_validate(batch.scope["selection"]), lock=True)
                     if job.receipt.get("sequence"):
                         studio_missions.require_sequence(self.actor)
+                    if job.receipt.get("repair_from"):
+                        from api.db.services import studio_reframe
+
+                        await studio_reframe.authorize(db, self.actor, job)
                 if job.receipt.get("stop"):
                     raise StudioError("stopped", 409)
                 if now() >= job.expires_at:
