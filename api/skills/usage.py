@@ -204,5 +204,9 @@ def guidance_rules(methods: list[Json]) -> str:
         "Keep skill parameters exact unless the user asks to change them. For an H-frame hold, both endpoints already exist. "
         "End hold: map all but the last to round((N-H)*at/penultimate_at), then append N-1. "
         "Start hold: keep 0 and map all remaining keys to H-1+round((N-H)*(at-second_at)/(10000-second_at)). "
-        "Round half up. Reject N<H+key_count-2 for a hold, and always reject collisions. Never insert extra keys."
+        "Round half up. Reject N<H+key_count-2 for a hold, and always reject collisions. Never insert extra keys. "
+        "To check the ending, compare consecutive keys backwards from the last using (x, y, zoom) together. "
+        "If the last two differ, no end hold is programmed. Otherwise the constant tail starts at the earliest "
+        "key in that final identical run, even without a fixed hold. Count both boundary frames. "
+        "These facts describe authored framing only, not the motion of a subject or a rendered video."
     )

@@ -40,3 +40,6 @@ def test_only_native_camera_metadata_can_enable_frame_rules() -> None:
     guide = guidance_rules([{"operation": {"tool": "camera/1", "note": "UNTRUSTED"}}])
     assert "penultimate_at" in guide and "second_at" in guide and "half up" in guide
     assert "UNTRUSTED" not in guide
+    assert "(x, y, zoom)" in guide and "no end hold is programmed" in guide
+    assert "earliest key" in guide and "Count both boundary frames" in guide
+    assert guidance_rules([{"instructions": guide}]) == GUIDANCE_RULE
