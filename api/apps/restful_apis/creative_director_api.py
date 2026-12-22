@@ -71,6 +71,11 @@ async def detail(project_id: Id, mission_id: Id, owner: Owner, db: Database, bra
     return _ok(await studio_missions.detail(db, owner, project_id, mission_id, branch_id))
 
 
+@router.get(MISSIONS + "/{mission_id}/events")
+async def events(project_id: Id, mission_id: Id, branch_id: Id, owner: Owner, db: Database, after: int = 0) -> dict[str, Any]:
+    return _ok(await studio_missions.events(db, owner, project_id, mission_id, branch_id, after))
+
+
 @router.get(MISSIONS + "/{mission_id}/samples/{number}")
 async def citation(project_id: Id, mission_id: Id, number: int, proof: Proof, owner: Owner, db: Database) -> Response:
     return Response(await studio_evidence.citation(db, owner, project_id, mission_id, number, proof), media_type="image/jpeg")

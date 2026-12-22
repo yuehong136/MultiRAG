@@ -7,7 +7,7 @@ from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import StudioMission, StudioRevision, StudioShoot
-from api.db.services import studio_checkpoint, studio_shoots, studio_skills
+from api.db.services import studio_activity, studio_checkpoint, studio_shoots, studio_skills
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view, replay, required
 from api.media.studio_mission import Consent, Scope
@@ -148,12 +148,13 @@ def write(row: StudioMission, status: str, **items: Any) -> None:
         row.lease = None
     if items:
         row.receipt = {**row.receipt, **items}
+    studio_activity.record(row, resumed="resumed" in items)
 
 
 def remainder(row: StudioMission, steps: list[Json] | None = None) -> Json | None:
     steps = row.receipt.get("steps", []) if steps is None else steps
     pending = [s for s in steps if s["state"] == "pending"]
-    if not pending:
+    if not pending or any(s["state"] not in ("pending", "complete") for s in steps):
         return None
     amount = budget([s["cost"] for s in pending], any(s["previous"] for s in pending))
     approval = [row.scope["proof"], row.epoch, [s["shoot_id"] for s in pending], amount]
@@ -197,6 +198,7 @@ def view(row: StudioMission, children: dict[str, StudioShoot] | None = None) -> 
         "kind": row.kind,
         "state": status,
         "epoch": row.epoch,
+        **({"event_seq": receipt["events"][-1]["seq"]} if receipt.get("events") else {}),
         "scope": row.scope["selection"],
         "options": row.scope.get("options", []),
         "model": row.scope.get("model"),
@@ -268,6 +270,13 @@ async def shoots(db: AsyncSession, actor: Actor, pid: str, keys: list[str]) -> l
     if len(found) != len(keys):
         raise StudioError("studio_not_found", 404)
     return [found[key] for key in keys]
+
+
+async def events(db: AsyncSession, actor: Actor, pid: str, mid: str, branch_id: str, after: int) -> Json:
+    row = await find(db, actor, pid, mid)
+    if (await actor.revision(db, pid, row.revision_id)).branch_id != branch_id:
+        raise StudioError("mission_unavailable", 404)
+    return studio_activity.read(row, branch_id, after)
 
 
 async def detail(db: AsyncSession, actor: Actor, pid: str, mid: str, branch_id: str | None = None) -> Json:

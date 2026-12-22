@@ -126,6 +126,22 @@ def test_resume_same_local_approval_after_crash(image_http_api: Json, monkeypatc
         with pytest.raises(StudioError):
             asyncio.run(old.update(0, state="failed"))
     result = b.full(case.mid)
+    base = f"{b.base}/{case.mid}/events?branch_id="
+    url = base + b.rev["branch_id"]
+    b.request("GET", url, 404, actor="other")
+    b.request("GET", base + key(), 404)
+    trail = b.data("GET", url)
+    cursor = trail["cursor"]
+    assert trail["mission_id"] == case.mid and trail["revision_id"] == b.rev["id"] and not trail["truncated"]
+    assert cursor == result["mission"]["event_seq"]
+    assert [item["seq"] for item in trail["events"]] == list(range(1, cursor + 1))
+    assert all(set(item) == {"seq", "at", "state", "completed", "pending", "action", "target_id"} for item in trail["events"])
+    assert trail["events"][-1]["completed"] == 2
+    assert b.data("GET", f"{url}&after={cursor}")["events"] == []
+    b.request("GET", f"{url}&after={cursor + 1}", 409)
+    delta = b.data("GET", f"{url}&after={before['mission']['event_seq']}")["events"]
+    assert [item["action"] for item in delta if item["action"]] == ["resume", "restart_local"]
+    assert delta[1]["target_id"] == case.spec.target_id and delta[1]["completed"] == int(finish_first)
     assert seen == case.shots[int(finish_first) :]
     assert [s["id"] for s in result["shoots"]] == case.shots
     assert len(b.recent()["items"]) == 2 and not b.calls
