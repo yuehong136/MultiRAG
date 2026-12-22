@@ -590,8 +590,8 @@ class MCPToolCallSession(ToolCallSession):
         """Phase 4: MCP logging notification callback.
 
         当服务端通过 ctx.info() / ctx.log() 发送日志通知时触发。
-        日志同时写入 Python logging 和 _recent_logs 列表，
-        后者在 _call_mcp_tool 中附加到工具返回结果。
+        Python logging 只记级别与服务标识。_recent_logs 保留服务端通知，
+        在 _call_mcp_tool 中附加到工具返回结果。
 
         如果服务端不发送日志通知，此回调永远不会被调用（零开销）。
         """
@@ -599,7 +599,7 @@ class MCPToolCallSession(ToolCallSession):
         level_str = getattr(level, "value", str(level))
         data = getattr(params, "data", "")
         py_level = _MCP_LEVEL_MAP.get(level_str, logging.INFO)
-        logging.log(py_level, f"[MCP:{self._mcp_server.id}] {data}")
+        logging.log(py_level, "MCP server notification server=%s", self._mcp_server.id)
         self._recent_logs.append(f"[{level_str}] {data}")
         del self._recent_logs[:-100]
 
@@ -1038,7 +1038,7 @@ class MCPToolCallSession(ToolCallSession):
             logging.error(f"Timeout waiting for MCP server {self._mcp_server.id} to initialize")
             return False
         except Exception as e:
-            logging.exception(f"Error waiting for MCP server {self._mcp_server.id}: {e}")
+            logging.error("MCP initialization failed server=%s kind=%s", self._mcp_server.id, type(e).__name__)
             return False
 
     def is_ready(self) -> bool:
@@ -1058,7 +1058,7 @@ class MCPToolCallSession(ToolCallSession):
         try:
             reference = await asyncio.to_thread(image_sink, data, item.mime_type)
         except Exception:
-            logging.exception("An image returned by an MCP tool could not be kept")
+            logging.error("An image returned by an MCP tool could not be kept")
             return placeholder
         return f"[Image: {item.mime_type}, shown to the user, file ID {reference}]" if reference else placeholder
 
@@ -1168,13 +1168,13 @@ class MCPToolCallSession(ToolCallSession):
             return future.result(timeout=timeout + 10)
         except MCPToolTimeoutError as e:
             # 内层 MCP 调用超时（从协程内部抛出），说明 MCP 服务端在 timeout 秒内未响应
-            logging.error(f"MCP tool '{name}' timed out on server {self._mcp_server.id}: {e}")
+            logging.error("MCP tool timed out server=%s timeout=%s", self._mcp_server.id, timeout)
             _call_failed(str(e))
             return f"Timeout calling tool '{name}' (timeout={timeout}s). The MCP server did not respond in time."
         except FuturesTimeoutError:
             # 外层 future 超时（调度层面），一般不会触发（因为外层 timeout 更大）
             future.cancel()
-            logging.error(f"Future timeout calling tool '{name}' on MCP server: {self._mcp_server.id} (timeout={timeout})")
+            logging.error("MCP tool scheduling timed out server=%s timeout=%s", self._mcp_server.id, timeout)
             _call_failed(f"Timeout calling tool '{name}' (timeout={timeout}).")
             return f"Timeout calling tool '{name}' (timeout={timeout})."
         except MCPConnectionError as error:
@@ -1194,17 +1194,17 @@ class MCPToolCallSession(ToolCallSession):
                 "is_error": True,
                 "connection_status": error.status_code,
             }
-            logging.error(text)
+            logging.error("MCP connection failed server=%s status=%s", self._mcp_server.id, error.status_code)
             _call_failed(text)
             return text
         except ToolError as error:
             # Written to be read, such as the identity policy refusing the call: the model is told as much.
-            logging.warning("MCP tool '%s' refused on server %s: %s (%s)", name, self._mcp_server.id, error, error.code)
+            logging.warning("MCP tool refused server=%s code=%s", self._mcp_server.id, error.code)
             _call_failed(str(error))
             return str(error)
         except Exception as e:
             # Not a failure anyone wrote a message for: the model is told only that the tool failed.
-            logging.exception(f"Error calling tool '{name}' on MCP server: {self._mcp_server.id}")
+            logging.error("MCP tool failed server=%s kind=%s", self._mcp_server.id, type(e).__name__)
             _call_failed(f"{type(e).__name__}: {e}")
             return TOOL_FAILED
 

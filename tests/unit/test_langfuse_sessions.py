@@ -192,3 +192,32 @@ async def test_auxiliary_query_models_inherit_isolated_trace_and_close_owned_res
     outside = LLMBundle(db, "first", {"llm_name": "unrelated", "llm_factory": "Builtin"})
     assert outside.db is db and outside.langfuse_session_id is None and outside.trace_context == {}
     await outside.aclose()
+
+
+async def test_agent_sdk_exports_counts_without_content_or_foreign_identity(sdk: tuple[Langfuse, InMemorySpanExporter]) -> None:
+    from common.token_utils import AgentRunUsage, agent_run_usage
+
+    client, exporter = sdk
+
+    class Model:
+        async def async_chat(self, *args: Any, **kwargs: Any) -> tuple[str, int]:
+            assert "SYNTH_H0_method" in repr(args)
+            return "SYNTH_H0_answer", 7
+
+    bundle: Any = object.__new__(LLMBundle)
+    bundle.langfuse, bundle.tenant_id, bundle.llm_name = client, "owner", "fixture"
+    bundle.is_tools, bundle.verbose_tool_use, bundle.mdl = False, False, Model()
+    bundle.model_config = {"llm_factory": "Builtin"}
+    for tenant in ("owner", "foreign"):
+        bundle.trace_context = {"trace_id": client.create_trace_id()}
+        marker = agent_run_usage.set(AgentRunUsage(tenant, "session", "user"))
+        try:
+            assert await bundle.async_chat("SYNTH_H0_system", [{"role": "user", "content": "SYNTH_H0_method"}]) == "SYNTH_H0_answer"
+        finally:
+            agent_run_usage.reset(marker)
+    client.flush()
+    spans = [dict(span.attributes or {}) for span in exporter.get_finished_spans() if span.name == "chat"]
+    assert len(spans) == 2
+    assert spans[0].get("session.id") and "session.id" not in spans[1] and "user.id" not in spans[1]
+    assert "SYNTH_H0_" not in repr(spans)
+    assert all("messages" in repr(span) and "characters" in repr(span) and "fixture" in repr(span) for span in spans)

@@ -992,7 +992,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
                 return get_json_result(data={"session_id": session_id})
             return get_json_result(data=aggregate.finish(require_terminal=True))
         except Exception:
-            logging.exception("Agent runtime completion failed")
+            logging.error("Agent runtime completion failed")
             return JSONResponse(content={"retcode": RetCode.DATA_ERROR, "retmsg": "Agent runtime completion failed.", "data": False, "session_id": session_id})
 
     async def sse() -> AsyncGenerator[str, None]:
@@ -1001,7 +1001,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
                 async for event in events:
                     yield "data:" + json.dumps(event, ensure_ascii=False) + "\n\n"
         except Exception as error:
-            logging.exception("Agent runtime stream failed")
+            logging.error("Agent runtime stream failed")
             yield "data:" + json.dumps({"event": "error", "code": 500, "message": str(error), "data": False, "session_id": session_id}, ensure_ascii=False) + "\n\n"
             return
         yield "data:[DONE]\n\n"
@@ -1056,7 +1056,7 @@ async def exp_agent_completion(
         return preparation_error("Agent completion returned no events.", RetCode.EXCEPTION_ERROR, 500)
     except Exception:
         await db.rollback()
-        logging.exception("Failed to prepare agent completion")
+        logging.error("Failed to prepare agent completion")
         return preparation_error("Agent completion failed.", RetCode.EXCEPTION_ERROR, 500)
 
     def parse_answer(answer: str | dict[str, Any]) -> dict[str, Any]:
@@ -1084,7 +1084,7 @@ async def exp_agent_completion(
             answer = aggregate.finish()
             return get_json_result(data=answer if prepared.builder else public_agent_event(answer))
         except Exception:
-            logging.exception("Agent completion failed")
+            logging.error("Agent completion failed")
             return get_data_error_result(retmsg="Agent completion failed.")
         finally:
             await answers.aclose()
@@ -1123,7 +1123,7 @@ async def exp_agent_completion(
                     # How a node is set up is its builder's to correct; a viewer of the published Agent is not told.
                     yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
         except Exception:
-            logging.exception("Agent stream failed")
+            logging.error("Agent stream failed")
             yield "data:" + json.dumps({"event": "error", "code": 100, "message": "Agent completion failed.", "data": {"error": "Agent completion failed."}}) + "\n\n"
             return
         finally:

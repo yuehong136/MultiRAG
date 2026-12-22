@@ -121,7 +121,7 @@ class LLMToolPluginCallSession(ToolCallSession):
                 data["expected_output"] = expected
         except Exception:
             # What a row shows of a call must never decide whether the call runs.
-            logging.exception("[ToolCall] could not describe call name=%s", name)
+            logging.warning("[ToolCall] could not describe call call_id=%s", call.call_id)
         self.emit("tool_call", data)
 
     def _emit_result(self, call: ToolCall, name: str, tool_obj: object, elapsed: float) -> None:
@@ -162,10 +162,10 @@ class LLMToolPluginCallSession(ToolCallSession):
             raise ToolError(f"Tool {name} does not exist", code="unknown_tool")
         if not isinstance(arguments, Mapping):
             raise ToolError(f"Tool arguments for {name} must be an object, got {type(arguments).__name__}", code="invalid_arguments")
-        logging.info("[ToolCall] invoke name=%s", name)
         st = timer()
         tool_obj = self.tools_map[name]
         call = ToolCall(get_uuid())
+        logging.info("[ToolCall] invoke call_id=%s", call.call_id)
         token = _CURRENT_CALL.set(call)
         self._emit_call(call, name, tool_obj, arguments)
         try:
@@ -179,7 +179,7 @@ class LLMToolPluginCallSession(ToolCallSession):
             _CURRENT_CALL.reset(token)
 
         elapsed = timer() - st
-        logging.info(f"[ToolCall] done name={name} elapsed={elapsed:.2f}s result={str(resp)[:200]}")
+        logging.info("[ToolCall] done call_id=%s elapsed=%.2fs failed=%s", call.call_id, elapsed, bool(call.error or call.error_code))
         self.callback(name, arguments, resp, elapsed_time=elapsed)
         self._emit_result(call, name, tool_obj, elapsed)
         return resp
@@ -224,7 +224,7 @@ class LLMToolPluginCallSession(ToolCallSession):
                         resp = fallback_output["content"]
                     else:
                         resp = fallback_output
-                    logging.warning("[ToolCall] void invoke, using component output name=%s", name)
+                    logging.warning("[ToolCall] void invoke, using component output")
         return resp
 
     def get_tool_obj(self, name):
@@ -300,14 +300,14 @@ class ToolBase(ComponentBase):
         """
         call = current_tool_call()
         if call is None:
-            logging.exception(error)
+            logging.error("[ToolCall] node failed tool=%s kind=%s", self.component_name, type(error).__name__)
             self._param.outputs["_ERROR"] = {"value": str(error)}
             return str(error)
         call.fail(error)
         if isinstance(error, ToolError):
             logging.info("[ToolCall] failed call_id=%s tool=%s code=%s", call.call_id, self.component_name, error.code)
         else:
-            logging.error("[ToolCall] failed call_id=%s tool=%s", call.call_id, self.component_name, exc_info=error)
+            logging.error("[ToolCall] failed call_id=%s tool=%s kind=%s", call.call_id, self.component_name, type(error).__name__)
         return tool_failure_text(error)
 
     def invoke(self, **kwargs):

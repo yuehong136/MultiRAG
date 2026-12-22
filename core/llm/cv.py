@@ -676,7 +676,7 @@ class Zhipu4V(GptV4):
 
         gen_conf = self._clean_conf(gen_conf)
 
-        logging.info(json.dumps(history, ensure_ascii=False, indent=2))
+        logging.info("Vision request messages=%d", len(history))
         response = await self.async_client.chat.completions.create(model=self.model_name, messages=self._form_history(system, history, images), stream=False, **gen_conf)
         content = response.choices[0].message.content.strip()
 
@@ -694,7 +694,7 @@ class Zhipu4V(GptV4):
         ans = ""
         tk_count = 0
         try:
-            logging.info(json.dumps(history, ensure_ascii=False, indent=2))
+            logging.info("Vision request messages=%d", len(history))
             response = await self.async_client.chat.completions.create(model=self.model_name, messages=self._form_history(system, history, images), stream=True, **gen_conf)
             async with response:
                 async for resp in response:
@@ -1165,18 +1165,18 @@ class GeminiCV(Base):
         if video_bytes:
             try:
                 size = len(video_bytes) if video_bytes else 0
-                logging.info(f"[GeminiCV] async_chat called with video: filename={filename} size={size}")
+                logging.info(f"[GeminiCV] async_chat called with video: size={size}")
                 summary, summary_num_tokens = await thread_pool_exec(self._process_video, video_bytes, filename)
                 return summary, summary_num_tokens
             except Exception as e:
-                logging.info(f"[GeminiCV] async_chat video error: {e}")
+                logging.info(f"[GeminiCV] async_chat video error: {type(e).__name__}")
                 return "**ERROR**: " + str(e), 0
 
         from google.genai import types
 
         history_len = len(history) if history else 0
         images_len = len(images) if images else 0
-        logging.info(f"[GeminiCV] async_chat called: history_len={history_len} images_len={images_len} gen_conf={gen_conf}")
+        logging.info(f"[GeminiCV] async_chat called: history_len={history_len} images_len={images_len}")
 
         generation_config = types.GenerateContentConfig(
             temperature=gen_conf.get("temperature", 0.3),
@@ -1194,7 +1194,7 @@ class GeminiCV(Base):
         except Exception as e:
             if self._FACTORY_NAME == "Google Cloud":
                 e = vertex_request_error(e)
-            logging.warning(f"[GeminiCV] async_chat error: {e}")
+            logging.warning(f"[GeminiCV] async_chat error: {type(e).__name__}")
             return "**ERROR**: " + str(e), 0
 
     async def async_chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, **kwargs: Any) -> AsyncIterator[str | int]:
@@ -1210,7 +1210,7 @@ class GeminiCV(Base):
             )
             history_len = len(history) if history else 0
             images_len = len(images) if images else 0
-            logging.info(f"[GeminiCV] async_chat_streamly called: history_len={history_len} images_len={images_len} gen_conf={gen_conf}")
+            logging.info(f"[GeminiCV] async_chat_streamly called: history_len={history_len} images_len={images_len}")
 
             response_stream = await self.client.aio.models.generate_content_stream(
                 model=self.model_name,
@@ -1226,7 +1226,7 @@ class GeminiCV(Base):
         except Exception as e:
             if self._FACTORY_NAME == "Google Cloud":
                 e = vertex_request_error(e)
-            logging.warning(f"[GeminiCV] chat_streamly error: {e}")
+            logging.warning(f"[GeminiCV] chat_streamly error: {type(e).__name__}")
             yield ans + "\n**ERROR**: " + str(e)
 
         yield total_token_count_from_response(response)
@@ -1237,7 +1237,7 @@ class GeminiCV(Base):
 
         video_size_mb = len(video_bytes) / (1024 * 1024)
         client = self.client if hasattr(self, "client") else genai.Client(api_key=self.api_key)
-        logging.info(f"[GeminiCV] _process_video called: filename={filename} size_mb={video_size_mb:.2f}")
+        logging.info(f"[GeminiCV] _process_video called: size_mb={video_size_mb:.2f}")
 
         tmp_path = None
         try:
@@ -1257,10 +1257,10 @@ class GeminiCV(Base):
                 response = client.models.generate_content(model="gemini-2.5-flash", contents=[uploaded_file, "Please summarize this video in proper sentences."])
 
             summary = response.text or ""
-            logging.info(f"[GeminiCV] Video summarized: {summary[:32]}...")
+            logging.info("[GeminiCV] Video summarized")
             return summary, num_tokens_from_string(summary)
         except Exception as e:
-            logging.warning(f"[GeminiCV] Video processing failed: {e}")
+            logging.warning(f"[GeminiCV] Video processing failed: {type(e).__name__}")
             raise
         finally:
             if tmp_path and tmp_path.exists():

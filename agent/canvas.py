@@ -189,7 +189,7 @@ class Graph:
             REDIS_CONN.delete(f"{self.task_id}-logs")
             REDIS_CONN.delete(f"{self.task_id}-cancel")
         except Exception as e:
-            logging.exception(e)
+            logging.error("Canvas runtime operation failed kind=%s", type(e).__name__)
 
     def get_component_name(self, cid):
         for n in self.dsl.get("graph", {}).get("nodes", []):
@@ -355,7 +355,7 @@ class Graph:
             key = f"{self.task_id}-cancel"
             return REDIS_CONN.set_if_absent(key, "x") or bool(REDIS_CONN.exist(key))
         except Exception as e:
-            logging.exception(e)
+            logging.error("Canvas runtime operation failed kind=%s", type(e).__name__)
             return False
 
 
@@ -532,7 +532,7 @@ class Canvas(Graph):
             try:
                 await session.close()
             except Exception:
-                _logger.exception("MCP session cleanup failed")
+                _logger.error("MCP session cleanup failed")
 
         try:
             if self._mcp_openers:
@@ -1265,7 +1265,7 @@ class Canvas(Graph):
                 # Only the server can bind this canvas/message pair to an execution task.
                 REDIS_CONN.set_obj(f"agent-log-task:{self._id}:{self.message_id}", self.task_id, 60 * 10)
         except Exception as e:
-            logging.exception(e)
+            logging.error("Canvas runtime operation failed kind=%s", type(e).__name__)
 
     def add_reference(self, chunks: list[object], doc_infos: list[object]):
         if not self.retrieval:

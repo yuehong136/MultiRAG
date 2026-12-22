@@ -138,7 +138,7 @@ class ChatAgentAdapter:
                 self.memory.append((user, assist, summ))
 
             def tool_use_callback(self, component_id, *args, **kwargs):
-                logging.debug(f"Tool callback: component_id={component_id}, args={args}")
+                logging.debug("Tool callback component_id=%s", component_id)
                 # 仅捕获真正的工具调用（name 在已注册工具名集合中），
                 # 过滤掉 "Multi-turn conversation optimization"/"gen_citations" 等伪事件。
                 name = args[0] if args else None
@@ -258,7 +258,7 @@ class ChatAgentAdapter:
                         if cached_tools:
                             mcp_config.append({"mcp_id": mcp_id, "tools": cached_tools})
                 except Exception as e:
-                    logging.warning(f"Failed to load MCP server {mcp_id}: {e}")
+                    logging.warning("MCP server load failed kind=%s", type(e).__name__)
 
         return mcp_config
 
@@ -290,7 +290,7 @@ class ChatAgentAdapter:
             if any(not isinstance(item, str) or not item.strip() for item in parsed):
                 raise ValueError("Empty attachment content")
         except Exception as exc:
-            logging.exception("Runtime attachment parsing failed")
+            logging.error("Runtime attachment parsing failed kind=%s", type(exc).__name__)
             raise RuntimeAttachmentError("Failed to read or parse attachment.") from exc
         self._prepared_file_ids = list(file_ids)
         self._prepared_files = parsed
@@ -650,7 +650,7 @@ async def prepare_knowledge_context(db: AsyncSession, messages: list[dict], tavi
                 knowledge_context = "\n------\n" + "\n\n------\n\n".join(knowledges)
 
         except Exception as e:
-            logging.warning(f"Tavily search failed: {e}")
+            logging.warning("Tavily search failed kind=%s", type(e).__name__)
 
     return knowledge_context
 
@@ -1920,7 +1920,7 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
 
             tenant_id = tenants[0]["tenant_id"]
         except Exception as e:
-            logging.error(f"Failed to get tenant info: {e}")
+            logging.error("Agent tenant lookup failed kind=%s", type(e).__name__)
             raise HTTPException(status_code=500, detail="Failed to get tenant information")
 
         model_types = await db.run_sync(lambda session: _requested_model_types(session, tenant_id, request.llm_name))  # TODO(async-phase4): legacy resolver
@@ -2054,7 +2054,7 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
                 if guidance:
                     yield 'data: {"retcode":500,"retmsg":"SKILL_TURN_FAILED","data":false}\n\n'
                     return
-                logging.exception(f"Stream error: {e}")
+                logging.error("Agent stream failed kind=%s", type(e).__name__)
                 error_data = {"retcode": 500, "retmsg": str(e), "data": {"answer": f"**ERROR**: {e!s}"}}
                 yield f"data: {json.dumps(error_data, ensure_ascii=False)}\n\n"
 
@@ -2080,7 +2080,7 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
             raise e
         if request.methods:
             raise HTTPException(status_code=500, detail="SKILL_TURN_FAILED") from None
-        logging.exception(f"Unexpected error: {e}")
+        logging.error("Agent request failed kind=%s", type(e).__name__)
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         # 清理MCP会话
@@ -2088,4 +2088,4 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
             try:
                 close_multiple_mcp_toolcall_sessions(mcp_sessions)
             except Exception as e:
-                logging.warning(f"Error closing MCP sessions: {e}")
+                logging.warning("MCP cleanup failed kind=%s", type(e).__name__)
