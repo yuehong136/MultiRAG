@@ -1,7 +1,6 @@
 """Native, editable sets and practical lights. Metres, Z-up in Blender."""
 
 from math import cos, pi, sin
-from random import Random
 from typing import Any
 
 import bpy
@@ -36,18 +35,20 @@ def sphere(group: Any, name: str, mat: Any, center: tuple[float, float, float], 
     return ob
 
 
-def halo(group: Any, material: Any, x: float, y: float, z: float, r: float, width: float, rx: float = 0, ry: float = 0, parent: Any = None) -> Any:
+def halo(group: Any, material: Any, x: float, y: float, z: float, r: float, width: float, rx: float = 0, ry: float = 0, parent: Any = None, *, gallery: bool = False) -> Any:
     n, steps = (128, 8) if r > 0.3 else (64, 8)
     vertices = []
     faces = []
-    for i in range(n):
+    for i in range(n + int(gallery)):
         for j in range(steps):
-            a = i * 2 * pi / n
+            a = pi * (1.4 * i / n - 0.2) if gallery else i * 2 * pi / n
             b = j * 2 * pi / steps
             radius = r + width * cos(b)
             vertices.append((radius * cos(a), radius * sin(a), width * sin(b)))
+            if i == n:
+                continue
             bottom = i * steps
-            next_row = (i + 1) % n * steps
+            next_row = (i + 1 if gallery else (i + 1) % n) * steps
             k = (j + 1) % steps
             faces.append((bottom + j, next_row + j, next_row + k, bottom + k))
     obj = solid(group, "Orbit", material, vertices, faces, parent)
@@ -76,29 +77,35 @@ def fixture(group: Any, name: str, point: tuple[float, float, float], strength: 
 
 
 def landscape(group: Any, night: bool, bronze: Any) -> None:
-    rng = Random(46)
+    # Match Three.js down to individual ridge samples and star positions.
+    seed = 46
+
+    def rand() -> float:
+        nonlocal seed
+        seed = (seed * 1664525 + 1013904223) % (1 << 32)
+        return seed / (1 << 32)
+
     gold = pbr("Lantern", rgb("ffd68f"), 0, 0.6, 4.0)
     moon = pbr("Sky disc", rgb("ffbb78" if night else "ffe2b1"), 0, 0.64, 2.6)
-    sphere(group, "Moon", moon, (5.4, 12, 4.1), 1.29)
+    sphere(group, "Moon", moon, (7.42, 27, 4.61), 1.42)
     if night:
         shadow = pbr("Umbra", rgb("17132c"), 0, 0.97)
-        sphere(group, "Eclipse", shadow, (5.08, 10.84, 3.84), 1.12)
+        sphere(group, "Eclipse", shadow, (7.14, 25.1, 4.42), 1.27)
     for i in range(2):
-        halo(group, moon, 5.4, 12.0, 4.1, 1.53 + 0.08 * i, 0.008, pi / 2)
+        halo(group, moon, 7.42, 27.0, 4.61, 1.74 + 0.10 * i, 0.012, pi / 2)
     # Three successive layers of painted basalt hills, modelled all around the stage.
     for index in range(3):
         tint = (("866165", "594250", "392d43") if night else ("617e8c", "385c72", "19394c"))[index]
         mat = pbr("Ridges", rgb(tint), 0, 0.95, 0.52)
-        count = 384
+        count = 768
         vertices = []
         faces = []
         for j in range(count):
             a = 2 * pi * j / count
-            radius = 9.4 - 2 * index + 0.3 * cos(4 * a + index)
-            h = 2.26 - 0.52 * index + 0.52 * cos(8 * a + index) + 0.15 * cos(21 * a) + 0.23 * rng.random()
-            if h < 0.43:
-                h = 0.43
-            for r, z in [(radius, h), (radius - 0.67, 0.31 * h), (radius - 1.15, -2.2)]:
+            radius = 21.6 - 3 * index + 0.3 * cos(4 * a + index)
+            h = 3.25 - 1.14 * index + 0.96 * cos(8 * a + index) + 0.34 * cos(21 * a) + 0.25 * sin(46 * a) + 0.23 * rand()
+            h = max(-0.32, h)
+            for r, z in [(radius, h), (radius - 0.67, 0.31 * h - 0.45), (radius - 1.15, -6)]:
                 vertices.append((r * sin(a), r * cos(a), z))
             for k in range(2):
                 u = 3 * j + k
@@ -109,16 +116,18 @@ def landscape(group: Any, night: bool, bronze: Any) -> None:
     vertices = []
     faces = []
     for i in range(330):
-        a = 2 * pi * rng.random()
-        r = 15 if i < 250 else 4.36
-        h = 2.6 + rng.random() * 10 if i < 250 else 0.15 + 0.70 * rng.random()
-        size = (0.009 + 0.016 * rng.random()) * (1 if i < 250 else 0.5)
+        a = 2 * pi * rand()
+        r = 31 if i < 250 else 12.7
+        h = 3.2 + rand() * 12 if i < 250 else -0.25 + 1.13 * rand()
+        size = (0.017 + 0.031 * rand()) * (1 if i < 250 else 0.5)
         x, y = sin(a) * r, cos(a) * r
         offset = len(vertices)
         vertices.extend([(x + size, y, h), (x - size, y, h), (x, y + size, h), (x, y, h + 1.7 * size)])
         faces.extend(tuple(offset + j for j in row) for row in [(0, 1, 2), (0, 3, 1), (0, 2, 3), (1, 3, 2)])
     solid(group, "Witness lights", gold, vertices, faces)
     for i in range(40):
+        if 14 < i < 26:
+            continue
         a = 2 * pi * i / 40
         x, y = sin(a) * 2.91, cos(a) * 2.91
         top = 0.57 if i % 5 == 0 else 0.43
@@ -134,7 +143,33 @@ def landscape(group: Any, night: bool, bronze: Any) -> None:
             sphere(group, "Beacon", gold, (x, y, 0.62), 0.029)
             halo(group, bronze, x, y, 0.62, 0.058, 0.006, pi / 2, a)
     for z in (0.12, 0.39, 0.42):
-        halo(group, bronze, 0, 0, z, 2.91, 0.018 if z != 0.39 else 0.006)
+        halo(group, bronze, 0, 0, z, 2.91, 0.018 if z != 0.39 else 0.006, gallery=True)
+
+
+def horizon(world: Any, bg: Any, night: bool) -> None:
+    # A separate camera gradient preserves the bounce and rim light on screen and in reflections.
+    nodes = world.node_tree.nodes
+    link = world.node_tree.links.new
+    direction = nodes.new("ShaderNodeTexCoord")
+    split = nodes.new("ShaderNodeSeparateXYZ")
+    ramp = nodes.new("ShaderNodeValToRGB")
+    light = nodes.new("ShaderNodeLightPath")
+    mix = nodes.new("ShaderNodeMixRGB")
+    for i, node in enumerate((direction, split, ramp, light, mix)):
+        node.location = (-1080 + i * 232, 270 if node == light else -130)
+    bg.location = (200, 0)
+    nodes.get("World Output").location = (450, 0)
+    a, b = ramp.color_ramp.elements
+    a.position, b.position = 0.035, 0.32
+    a.color = (*rgb("ff9d6b" if night else "81c2dc"), 1)
+    b.color = (*rgb("261739" if night else "14294e"), 1)
+    ramp.color_ramp.interpolation = "EASE"
+    mix.inputs[1].default_value = bg.inputs[0].default_value
+    link(direction.outputs["Generated"], split.inputs[0])
+    link(split.outputs["Z"], ramp.inputs[0])
+    link(light.outputs["Is Camera Ray"], mix.inputs[0])
+    link(ramp.outputs[0], mix.inputs[2])
+    link(mix.outputs[0], bg.inputs[0])
 
 
 def create_stage(take: dict[str, Any]) -> dict[str, Any]:
@@ -177,6 +212,7 @@ def create_stage(take: dict[str, Any]) -> dict[str, Any]:
     r = 75 if neutral else 3.15
     solid(set_group, "Stage", floor, [(r * cos(i * 2 * pi / 128), r * sin(i * 2 * pi / 128), 0) for i in range(128)], [tuple(range(128))])
     if not neutral:
+        horizon(sc.world, bg, night)
         landscape(set_group, night, bronze)
         for radius in [0.633, 0.69, 1.34, 1.38, 2.88]:
             halo(set_group, bronze, 0, 0, 0.001, radius, 0.004)
