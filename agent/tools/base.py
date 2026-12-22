@@ -27,7 +27,7 @@ from timeit import default_timer as timer
 from typing import Any, NotRequired, TypedDict
 
 from agent.component.base import ComponentBase, ComponentParamBase
-from common.exceptions import ToolError, tool_failure_text
+from common.exceptions import TaskCanceledException, ToolError, UnknownToolOutcome, tool_failure_text
 from common.mcp_tool_call_conn import MCP_TOOL_CALL_TIMEOUT, MCPToolBinding, MCPToolCallSession, ToolCallSession, mcp_call_outcome
 from common.misc_utils import get_uuid, hash_str2int, thread_pool_exec
 from core.prompts.generator import kb_prompt
@@ -303,11 +303,14 @@ class ToolBase(ComponentBase):
             logging.error("[ToolCall] node failed tool=%s kind=%s", self.component_name, type(error).__name__)
             self._param.outputs["_ERROR"] = {"value": str(error)}
             return str(error)
+        if isinstance(error, TaskCanceledException):
+            raise error
         call.fail(error)
         if isinstance(error, ToolError):
             logging.info("[ToolCall] failed call_id=%s tool=%s code=%s", call.call_id, self.component_name, error.code)
         else:
             logging.error("[ToolCall] failed call_id=%s tool=%s kind=%s", call.call_id, self.component_name, type(error).__name__)
+            return UnknownToolOutcome(tool_failure_text(error))
         return tool_failure_text(error)
 
     def invoke(self, **kwargs):

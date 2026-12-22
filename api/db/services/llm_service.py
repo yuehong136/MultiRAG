@@ -24,7 +24,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.image_usage_service import ImageUsageContext, prefetch_image_prices, record_image_usage
 from api.db.services.tenant_llm_service import LLM4Tenant, PreparedTenantLLM, TenantLLMService, start_langfuse_observation
 from common.asyncio_utils import finish_owned_work
-from common.token_utils import ChatTokens, agent_run_usage, num_tokens_from_string
+from common.token_utils import ChatStreamFailure, ChatTokens, agent_run_usage, num_tokens_from_string
 from core.llm.image_generation import ImageRefusedError, ImageResult, InputImage
 
 _owned_bundles: ContextVar[list["LLMBundle"] | None] = ContextVar("owned_llm_bundles", default=None)
@@ -799,6 +799,7 @@ class LLMBundle(LLM4Tenant):
             gen_conf = {}
 
         total_tokens = 0
+        failure: ChatStreamFailure | None = None
         ans = ""
 
         # 优先使用原生异步流式方法
@@ -821,6 +822,9 @@ class LLMBundle(LLM4Tenant):
                 use_kwargs = self._clean_param(chat_partial, **kwargs)
                 try:
                     async for txt in chat_partial(**use_kwargs):
+                        if isinstance(txt, ChatStreamFailure):
+                            total_tokens, failure = txt.tokens, txt
+                            break
                         if isinstance(txt, int):
                             total_tokens = txt
                             break
@@ -843,7 +847,9 @@ class LLMBundle(LLM4Tenant):
                     logging.error("Could not record CHAT usage for %d tokens", total_tokens)
 
                 if generation:
-                    generation.update(output={"output": ans}, usage_details=usage)
+                    generation.update(output={"error": "ModelError"} if failure else {"output": ans}, usage_details=usage)
+                if failure:
+                    yield ans + failure
                 return
         finally:
             if self.langfuse:
@@ -855,6 +861,7 @@ class LLMBundle(LLM4Tenant):
             gen_conf = {}
 
         total_tokens = 0
+        failure: ChatStreamFailure | None = None
         ans = ""
 
         if self.is_tools and getattr(self.mdl, "is_tools", False) and hasattr(self.mdl, "async_chat_streamly_with_tools"):
@@ -880,6 +887,9 @@ class LLMBundle(LLM4Tenant):
                     stream = chat_partial(**use_kwargs)
                     async with aclosing(stream) if hasattr(stream, "aclose") else nullcontext():
                         async for txt in stream:
+                            if isinstance(txt, ChatStreamFailure):
+                                total_tokens, failure = txt.tokens, txt
+                                break
                             if isinstance(txt, int):
                                 total_tokens = txt
                                 break
@@ -902,7 +912,9 @@ class LLMBundle(LLM4Tenant):
                     logging.error("Could not record CHAT usage for %d tokens", total_tokens)
 
                 if generation:
-                    generation.update(output={"output": ans}, usage_details=usage)
+                    generation.update(output={"error": "ModelError"} if failure else {"output": ans}, usage_details=usage)
+                if failure:
+                    yield str(failure)
                 return
         finally:
             if self.langfuse:
