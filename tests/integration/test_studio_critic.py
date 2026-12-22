@@ -30,9 +30,9 @@ def assessment(content: Json) -> str:
         findings["shot_" + str(slot["slot"])] = {
             "subject": "unknown",
             "framing": {"concern": "watch", "reframe": {"option": 3, "strength": 78, "mirror": False, "reverse": False}} if active else "clear",
-            "continuity": "clear",
+            "continuity": "unknown",
             "primary": slot["evidence"][-1]["image"],
-            "supporting": [slot["image"]],
+            "supporting": [],
             "observation": "A tight crop",
             "recommendation": "Allow more space",
         }

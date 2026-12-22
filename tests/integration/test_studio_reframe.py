@@ -42,8 +42,8 @@ def defect(content: Json) -> str:
     out = json.loads(assessment(content))
     for index in range(len(content["slots"])):
         finding = out[f"shot_{index + 1}"]
-        finding["subject"] = "clear"
-        finding["supporting"].append(6 if index == 0 else 2)
+        finding["subject"] = {"grade": "clear", "image": content["slots"][index]["image"]}
+        finding["continuity"] = {"grade": "clear", "image": 6 if index == 0 else 2}
     out["shot_2"]["framing"]["concern"] = "defect"
     return json.dumps(out)
 
@@ -121,7 +121,7 @@ def test_citations_and_concern_are_not_blanket_permission(image_http_api: Json, 
 
     async def cautious(cfg: Json, content: Json, *args: Any, stills: tuple[bytes, ...]) -> tuple[str, Json]:
         out = json.loads(defect(content))
-        out["shot_2"]["supporting"] = [2]
+        out["shot_2"]["subject"] = "unknown"
         b.calls.append({"count": len(stills)})
         return json.dumps(out), {"tokens": 45, "input": 19, "output": 26}
 

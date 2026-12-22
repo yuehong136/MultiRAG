@@ -26,12 +26,17 @@ class CompositionAlert(Strict):
     reframe: Reframe | None
 
 
+class Comparison(Strict):
+    image: int
+    grade: Literal["clear", "watch", "defect"]
+
+
 class Finding(Strict):
-    subject: Grade
+    subject: Comparison | Literal["unknown"]
     framing: Literal["clear", "unknown"] | CompositionAlert
-    continuity: Grade
+    continuity: Comparison | Literal["unknown"]
     primary: int
-    supporting: list[int] = Field(max_length=5)
+    supporting: list[int] = Field(max_length=2)
     observation: str = Field(min_length=1, max_length=210)
     recommendation: str = Field(min_length=1, max_length=180)
 
@@ -41,16 +46,32 @@ class Headline(Strict):
     overview: str = Field(min_length=1, max_length=320)
 
 
+def _match(name: str, images: list[int], description: str) -> Any:
+    # Allow abstaining. Being shown a reference does not imply the
+    # reviewer actually compared the candidate to that reference.
+    if not images:
+        return Literal["unknown"]
+    comparison = create_model(name, __base__=Comparison, image=(int, Field(description=description, json_schema_extra={"enum": [*images]})))
+    return comparison | Literal["unknown"]
+
+
 def schema(content: Json) -> type[Headline]:
-    """A required property per slot and a candidate-only primary image. No variable-length decision list."""
+    """Issue distinct citation choices for the subject, composition and cut."""
     fields: Json = {}
     for slot in content["slots"]:
         alias = slot["slot"]
         own = [sample["image"] for sample in slot["evidence"]]
+        peers = [s["image"] for other in content["slots"] if other["slot"] != alias for s in other["evidence"]]
         model = create_model(
             f"Shot{alias}",
             __base__=Finding,
-            primary=(int, Field(description="The most informative image of THIS candidate, not its source.", json_schema_extra={"enum": own})),
+            subject=(_match(f"Original{alias}", [slot["image"]], "Original still compared against primary."), ...),
+            continuity=(_match(f"Peer{alias}", peers, "Candidate still of another shot compared against primary."), ...),
+            primary=(int, Field(description="The most informative image of THIS candidate.", json_schema_extra={"enum": own})),
+            supporting=(
+                list[int],
+                Field(max_length=2, description="Additional stills of this candidate only, excluding primary. Prefer [] unless needed.", json_schema_extra={"items": {"type": "integer", "enum": own}}),
+            ),
         )
         fields[f"shot_{alias}"] = (model, ...)
     return create_model("VisualReview", __base__=Headline, **fields)
@@ -65,9 +86,11 @@ A planned change of shot, perspective or scale is not itself an error. Honor sta
 Grade each dimension clear if supported, watch if a possible issue, defect only for a visible problem, unknown when evidence is insufficient.
 Sparse images cannot establish smooth motion, full duration, audio, or every-frame quality. Never claim they do.
 For each shot_N return the assessment for input slot N. Return image ordinals, NEVER frame offsets. Primary MUST be one of that slot's actual candidate image numbers, never the source.
-Supporting is a list of 0 to 5 OTHER unique image numbers in the range 1 to the last supplied image. Exclude the primary.
-To grade subject, supporting MUST cite this slot's original image. To grade continuity, supporting MUST cite a CANDIDATE image of a different selected slot.
-When there is just one shot or a required counterpart is missing, return unknown for that comparison.
+For subject compare primary to this slot's ORIGINAL. Return the original image number alongside the grade.
+For continuity compare primary to an adjacent shot's CANDIDATE. Return that candidate image number alongside the grade.
+For either comparison return "unknown" if the required comparison was not made or the stills do not establish it. For a single shot continuity is always "unknown".
+Supporting is only for additional stills of THIS candidate. Unless needed, use []. Exclude primary, originals and other shots. Do not repeat image numbers.
+The overview must reflect uncertainty. Do not present an unknown comparison as established in text.
 Give one short observation (<=160 chars) and one concrete recommendation (<=140) per slot. Do not repeat the brief.
 Framing is "clear" or "unknown" unless there is a visible concern. For a concern, identify watch or defect, then use reframe null unless a new local reframe FROM THE ORIGINAL can help.
 Only for such a fix choose one of this slot's camera option numbers, strength 30..125, mirror for flipped focal position, reverse for reversed zoom.
@@ -135,7 +158,6 @@ def proposal(raw: str, rows: list[Json], catalog: artist.Tools, evidence: list[J
         raise StudioError("review_shape", 502) from None
     if not isinstance(report, Headline) or len(rows) != len(evidence) or len(contract.model_fields) != len(rows) + 2:
         raise StudioError("review_shape", 502)
-    numbers = {f["image"] for item in evidence for f in item["samples"]}
     candidates = {s["image"] for item in evidence for s in item["samples"][1:]}
     findings = []
     beats = []
@@ -145,12 +167,22 @@ def proposal(raw: str, rows: list[Json], catalog: artist.Tools, evidence: list[J
             raise StudioError("review_shape", 502)
         own = {s["image"] for s in source["samples"][1:]}
         cites = [f.primary, *f.supporting]
-        if f.primary not in own or len(set(cites)) != len(cites) or not set(cites) <= numbers or row["id"] != source["target_id"]:
+        if len(set(cites)) != len(cites) or not set(cites) <= own or row["id"] != source["target_id"]:
             raise StudioError("review_citation", 502)
-        # Presence in the model context alone is not a citation. Preserve
-        # valid framing advice even when the comparisons lack a counterpart.
-        subject: Grade = f.subject if source["samples"][0]["image"] in cites else "unknown"
-        continuity: Grade = f.continuity if (candidates - own).intersection(cites) else "unknown"
+        # Field enums constrain generation. Validate again for endpoints
+        # that return valid JSON but ignore parts of the schema.
+        subject: Grade = "unknown"
+        continuity: Grade = "unknown"
+        if isinstance(f.subject, Comparison):
+            if f.subject.image != source["samples"][0]["image"]:
+                raise StudioError("review_citation", 502)
+            subject = f.subject.grade
+            cites.append(f.subject.image)
+        if isinstance(f.continuity, Comparison):
+            if f.continuity.image not in candidates - own:
+                raise StudioError("review_citation", 502)
+            continuity = f.continuity.grade
+            cites.append(f.continuity.image)
         framing: Grade = f.framing if isinstance(f.framing, str) else f.framing.concern
         change = None if isinstance(f.framing, str) else f.framing.reframe
         advice = _sentence(f.recommendation, 180)
