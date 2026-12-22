@@ -1,5 +1,6 @@
 """Native GLB animation export and cancellable deterministic Cycles frames."""
 
+import hashlib
 import json
 import struct
 from collections.abc import Callable
@@ -77,6 +78,11 @@ def settings(quality: str) -> None:
     sc.render.filepath = "//frames/Lan-"
 
 
+def _fingerprint(path: Path) -> str:
+    with path.open("rb") as src:
+        return hashlib.file_digest(src, "sha256").hexdigest()
+
+
 def render(take: Json, quality: str, emit: Callable[[str, Json], None]) -> Json:
     settings(quality)
     sc = bpy.context.scene
@@ -86,7 +92,8 @@ def render(take: Json, quality: str, emit: Callable[[str, Json], None]) -> Json:
     copied = 0
     for i in range(total):
         dest = frames / f"{i:04d}.jpg"
-        if dest.is_file():
+        stamp = dest.with_suffix(".sha256")
+        if dest.is_file() and stamp.is_file() and stamp.stat().st_size == 64 and _fingerprint(dest) == stamp.read_text(encoding="ascii"):
             copied += 1
         else:
             partial = frames / f"{i:04d}.part.jpg"
@@ -94,6 +101,7 @@ def render(take: Json, quality: str, emit: Callable[[str, Json], None]) -> Json:
             sc.render.filepath = str(partial.absolute())
             bpy.ops.render.render(write_still=True)
             partial.replace(dest)
+            stamp.write_text(_fingerprint(dest), encoding="ascii")
         emit("progress", {"done": i + 1, "frames": total})
     return {
         "engine": "CYCLES",

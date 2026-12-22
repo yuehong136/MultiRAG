@@ -1,0 +1,112 @@
+"""Capability-scoped MCP server with the real Skill manifest. No Blender or credentials in CI."""
+
+import json
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from fastmcp.exceptions import ToolError, ValidationError
+
+from agent.sandbox.production import bridge, broker, policy, runner
+from api.skills.package import validate_package
+from api.skills.schemas import UploadManifest
+
+Json = dict[str, Any]
+
+
+def sample() -> Json:
+    return {
+        "run": uuid4().hex,
+        "purpose": "plan",
+        "build": policy.build(),
+        "skill": policy.skill_digest(),
+        "asset": policy.FIGURE,
+        "engine": policy.ENGINE,
+        "limits": {"turn": [-180, 180], "nod": [-44, 46]},
+        "format": "wide",
+        "source": {"rig": "lan/1", "frames": 72, "tracks": {}, "set": "terrace", "pins": ["nod"], "prop": "left", "look": {"scarf": True, "armor": True}},
+    }
+
+
+@pytest.fixture
+def path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for module in [broker, runner]:
+        monkeypatch.setattr(module, "compatible", lambda _p: True)
+    return broker.prepare(tmp_path, sample())
+
+
+def test_package() -> None:
+    pin = UploadManifest(name=policy.SKILL, version=policy.VERSION)
+    package = validate_package(pin, [("SKILL.md", policy.SCRIPT.read_bytes())])
+    assert package.content_digest == policy.skill_digest()
+    assert package.content_digest == "8a116a99afb6b550031b3b922ed952dc29db03675591b112d47a07d520f1a2fb"
+
+
+async def test_scoped_discovery_and_edit(path: Path) -> None:
+    scene = runner.Runner(path)
+    server = bridge.service(scene)
+    assert {x.name for x in await server.list_tools()} == set(broker.INSPECT + broker.PROPOSALS)
+    assert await server.get_resource(f"skill://{policy.SKILL}/SKILL.md")
+    result = await server.call_tool("inspect_scene")
+    assert result.structured_content["result"]["source"] == policy.digest(scene.spec["source"])
+    cue = {"control": "turn", "frame": 55, "value": 18, "ease": "smooth"}
+    for action in broker.PROPOSALS:
+        proof = await server.call_tool(action, {"note": "Turn", "cues": [cue]})
+        data = proof.structured_content["result"]
+        assert data["tracks"] == {"turn": [{"frame": 55, "value": 18, "ease": "smooth"}]}
+        assert data["steps"] == (list(policy.STEPS) if action == "stage_performance" else [])
+        assert data["approval"] == policy.digest({**scene.spec["source"], "tracks": data["tracks"]})
+    for changes in [{"control": "nod"}, {"frame": 72}, {"value": -181}, {"control": "x"}, {"value": "2"}, {"script": "shell"}]:
+        with pytest.raises((ToolError, ValidationError, ValueError)):
+            await server.call_tool("stage_performance", {"note": "Test", "cues": [{**cue, **changes}]})
+    assert not scene.status()["steps"]
+
+
+def test_manifest_cannot_be_rebound(path: Path) -> None:
+    root = path.parent.parent
+    bound = runner.Runner(path)
+    assert broker.prepare(root, bound.spec) == path
+    for diff in [{"run": "../bad"}, {"purpose": "production"}, {"build": "fake"}, {"skill": ""}, {"engine": "4"}, {"asset": "any"}]:
+        with pytest.raises(broker.Unavailable):
+            broker.prepare(root, {**bound.spec, **diff})
+    (root / "runs" / ("0" * 32)).symlink_to(path)
+    with pytest.raises(broker.Unavailable):
+        broker.prepare(root, {**bound.spec, "run": "0" * 32})
+    broker.discard(root, "../bad")
+    assert path.is_dir()
+    broker.discard(root, path.name)
+    assert not path.exists()
+
+
+async def test_verified_checkpoint(path: Path) -> None:
+    spec = sample()
+    spec.update(run=path.name, purpose="production")
+    (path / "spec.json").write_text(json.dumps(spec))
+    bound = runner.Runner(path)
+    server = bridge.service(bound)
+    assert {x.name for x in await server.list_tools()} == set(broker.INSPECT + policy.STEPS)
+
+    async def no_launch(progress: float, total: float | None, message: str | None) -> None:
+        pytest.fail("Unexpected launch")
+
+    with pytest.raises(ValueError, match="prerequisite"):
+        await bound.execute("render_frames", no_launch)
+    rig = bound.work / "Rig.blend"
+    rig.write_bytes(b"known")
+    marker = {"scope": bound.scope, "digest": policy.file_digest(rig), "receipt": {"bones": 56}}
+    (path / "build_character.ok").write_text(json.dumps(marker))
+    assert (await bound.execute("build_character", no_launch)) == {**marker, "replayed": True}
+    rig.write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="changed"):
+        await bound.execute("build_character", no_launch)
+    bound.spec_path.write_text("{}")
+    with pytest.raises(ValueError, match="authorization"):
+        await bound.execute("build_character", no_launch)
+
+
+def test_each_stage_is_allowlisted(path: Path) -> None:
+    with pytest.raises(ValueError):
+        runner.isolate(path, path, path, "python")
+    with runner.exclusive(path), pytest.raises(BlockingIOError), runner.exclusive(path):
+        pytest.fail("concurrent editing")
