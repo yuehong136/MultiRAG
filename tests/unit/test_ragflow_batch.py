@@ -114,8 +114,13 @@ def case(tmp_path: Path) -> Case:
     dispatch["dispatchedLast"] = upper
     for item in dispatch["items"]:
         item["work"][0]["owner"] = "A"
-    assert dispatch["schema"] == decisions["schema"] == frozen["schema"] == 2
-    dispatch["items"][1]["work"].append({"capability": "resume", "owner": "B", "sourcePaths": ["internal/service.go"], "writes": ["backend/core/worker.py"], "requires": ["main"]})
+    assert dispatch["schema"] == decisions["schema"] == frozen["schema"] == 3
+    assert dispatch["items"][0]["work"][0]["retirement"] == {"scope": "", "candidates": {}}
+    assert decisions["items"][0]["capabilities"]["main"]["retirement"] == {"reason": "", "evidence": [], "items": {}}
+    dispatch["items"][1]["work"].append({**dispatch["items"][1]["work"][0], "capability": "resume", "owner": "B", "writes": ["backend/core/worker.py"], "requires": ["main"]})
+    for item in dispatch["items"]:
+        for work in item["work"]:
+            work["retirement"] = {"scope": "Check worker routes and UI defaults", "candidates": {}}
     decisions["items"][1]["capabilities"]["resume"] = batch.capability_template(frozen["items"][1])
     for owner in ("A", "B"):
         receipt = batch.handoff(dispatch, owner)
@@ -128,6 +133,7 @@ def case(tmp_path: Path) -> Case:
         decision.update(state="accepted", note="reviewed", evidence=["run.log"], testedBackend=tested, testedWeb=pin if decision["n"] == 3 else "")
         for name, cap in decision["capabilities"].items():
             cap["upstream"] = "worker." + name
+            cap["retirement"].update(reason="No replaced worker routes or defaults", evidence=["run.log"])
             if "syncCost" in cap:
                 cap["syncCost"] = "Check worker retry on changes to service cancellation"
             for stack, review in cap["reviews"].items():
@@ -151,6 +157,157 @@ def test_independent_cursors_and_recovery(case: Case) -> None:
     second["state"] = "accepted"
     assert case.check()["continuousCount"] == 3
     assert report["remoteCi"] == "unverified"
+
+
+def test_additions_also_require_independent_retirement_evidence(case: Case) -> None:
+    scope = read_object(case.folder / "scope.json")
+    assert scope["items"][0]["paths"] == [["A", "internal/service.go"]]
+    assert scope["retirementReview"] == {"required": "per-capability", "oldPaths": {}}
+    job = case.dispatch["items"][0]["work"][0]
+    job["retirement"]["scope"] = " "
+    with pytest.raises(ValueError, match="missing retirement scope"):
+        batch.handoff(case.dispatch, "A")
+    with pytest.raises(ValueError, match="missing retirement scope"):
+        case.check()
+    job["retirement"]["scope"] = "old worker defaults"
+    decision = case.decisions["items"][1]
+    review = decision["capabilities"]["resume"].pop("retirement")
+    with pytest.raises(ValueError, match="resume retirement: missing review"):
+        case.check()
+    decision["capabilities"]["resume"]["retirement"] = review
+    review["evidence"] = []
+    with pytest.raises(ValueError, match="resume retirement: missing evidence"):
+        case.check()
+    decision["state"] = "blocked"
+    report = case.check()
+    assert report["continuousCount"] == 1 and report["gaps"] == [2] and report["acceptedAfterGap"] == [3]
+
+
+def review_legacy(case: Case, candidate: Record, state: str) -> Record:
+    job = case.dispatch["items"][1]["work"][1]
+    job["retirement"] = {"scope": "model registration, defaults and consumers", "candidates": {"legacy": candidate}}
+    assert batch.handoff(case.dispatch, "B")["items"][0]["retirement"] == {"legacy": "pending"}
+    path = case.folder / "handoffs/B.json"
+    receipt = read_object(path)
+    receipt["items"][0]["retirement"] = {"legacy": state}
+    save(path, receipt)
+    review = case.decisions["items"][1]["capabilities"]["resume"]["retirement"]
+    review["reason"] = "model service closure notice and registered consumer inventory"
+    result = {"state": state, "evidence": ["run.log"], "regression": "reject old registration, existing jobs read the replacement", "migration": "no active bindings or stored vectors"}
+    review["items"]["legacy"] = result
+    return result
+
+
+def test_retirement_matches_dispatch_and_receipt_per_capability(case: Case) -> None:
+    old = {"stack": "python", "path": "core/obsolete.py"}
+    result = review_legacy(case, old, "verified-absent")
+    assert case.check()["continuousCount"] == 3
+    old["path"] = "core/worker.py"
+    with pytest.raises(ValueError, match="verified-absent conflicts"):
+        case.check()
+    old["path"] = "../worker.py"
+    with pytest.raises(ValueError, match="invalid retirement path"):
+        case.check()
+    old["path"] = "core/obsolete.py"
+    result["state"] = "retained"
+    with pytest.raises(ValueError, match="inconsistent disposition"):
+        case.check()
+    result["state"] = "verified-absent"
+    result["evidence"] = ["absent.log"]
+    with pytest.raises(ValueError, match="legacy: unavailable evidence"):
+        case.check()
+    case.decisions["items"][1]["capabilities"]["resume"]["retirement"]["items"].clear()
+    with pytest.raises(ValueError, match="candidates must match"):
+        case.check()
+
+
+def test_each_retirement_candidate_requires_its_own_decision_and_regression(case: Case) -> None:
+    review_legacy(case, {"stack": "python", "path": "core/obsolete.py"}, "verified-absent")
+    case.dispatch["items"][1]["work"][1]["retirement"]["candidates"]["old-go"] = {"stack": "go", "path": "internal/service.go", "entry": "func StartV1("}
+    path = case.folder / "handoffs/B.json"
+    receipt = read_object(path)
+    receipt["items"][0]["retirement"]["old-go"] = "pending"
+    save(path, receipt)
+    review = case.decisions["items"][1]["capabilities"]["resume"]["retirement"]
+    review["items"]["old-go"] = {"state": "pending", "evidence": ["run.log"], "migration": "no v1 consumers"}
+    with pytest.raises(ValueError, match="old-go: unresolved"):
+        case.check()
+    receipt["items"][0]["retirement"]["old-go"] = review["items"]["old-go"]["state"] = "verified-absent"
+    save(path, receipt)
+    with pytest.raises(ValueError, match="old-go: missing regression"):
+        case.check()
+    review["items"]["old-go"]["regression"] = "no v1 start, current worker starts once"
+    assert case.check()["continuousCount"] == 3
+
+
+@pytest.mark.parametrize("whole_file", [True, False])
+def test_retired_driver_or_catalog_entry_requires_actual_removal_and_no_reintroduction(case: Case, whole_file: bool) -> None:
+    name = "core/retired.py" if whole_file else "configs/providers.json"
+    old: Record = {"stack": "python", "path": name}
+    if not whole_file:
+        old["entry"] = '"old-model"'
+    previous = change(case.backend, "old model", name, '["old-model", "current"]')
+    if whole_file:
+        (case.backend / name).unlink()
+        removed = change(case.backend, "remove obsolete driver", "core/worker.py", "def resume(): return True")
+    else:
+        removed = change(case.backend, "drop one registration", name, '["current"]')
+    for item in case.decisions["items"]:
+        item["testedBackend"] = removed
+    review = case.reviews(2, "resume")["python"]
+    review["targets"].append(name)
+    result = review_legacy(case, old, "removed")
+    path = case.folder / "handoffs/B.json"
+    receipt = read_object(path)
+    receipt["items"][0]["backend"].append(previous)
+    save(path, receipt)
+    with pytest.raises(ValueError, match="no candidate removed"):
+        case.check()
+    receipt["items"][0]["backend"].append(removed)
+    save(path, receipt)
+    result["migration"] = ""
+    with pytest.raises(ValueError, match="missing migration"):
+        case.check()
+    result["migration"] = "tenant defaults switched and no index bindings remain"
+    assert case.check()["continuousCount"] == 3
+    receipt["items"][0]["retirement"]["legacy"] = result["state"] = "verified-absent"
+    save(path, receipt)
+    with pytest.raises(ValueError, match="cannot be verified-absent"):
+        case.check()
+    receipt["items"][0]["retirement"]["legacy"] = result["state"] = "removed"
+    save(path, receipt)
+    change(case.backend, "silently restore obsolete registration", name, '["old-model"]')
+    for item in case.decisions["items"]:
+        item["reuse"] = "prior combination"
+    with pytest.raises(ValueError, match="removed conflicts"):
+        case.check()
+
+
+def test_retained_consumer_needs_evidence_exit_and_reporting(case: Case) -> None:
+    old = {"stack": "python", "path": "core/worker.py", "entry": "def resume("}
+    result = review_legacy(case, old, "retained")
+    result["consumer"] = "deployed private workers still resume stored jobs"
+    with pytest.raises(ValueError, match="missing consumer or exitWhen"):
+        case.check()
+    result["exitWhen"] = "drain last v1 queue"
+    result["regression"] = "replay stored v1 job, disallow new v1 jobs"
+    report = case.check()
+    assert report["limits"] == [{"n": 2, "capability": "resume", "stack": "python", "candidate": "legacy", "state": "retained", "reason": result["consumer"], "exitWhen": result["exitWhen"]}]
+    old["entry"] = "missing"
+    with pytest.raises(ValueError, match="retained conflicts"):
+        case.check()
+
+
+def test_web_retirement_checks_pin_instead_of_development_head(case: Case) -> None:
+    old = {"stack": "web", "path": "page.ts", "entry": "hello"}
+    review_legacy(case, old, "verified-absent")
+    with pytest.raises(ValueError, match="missing testedWeb"):
+        case.check()
+    case.decisions["items"][1]["testedWeb"] = case.decisions["items"][2]["testedWeb"]
+    with pytest.raises(ValueError, match="verified-absent conflicts"):
+        case.check()
+    old["entry"] = "new"
+    assert case.check()["continuousCount"] == 3
 
 
 def test_go_only_source_requires_python_decision(case: Case) -> None:
@@ -284,6 +441,7 @@ def test_rename_coverage_mapping_hints_and_config_review(tmp_path: Path) -> None
     dispatch["dispatchedLast"] = moved
     job = dispatch["items"][0]["work"][0]
     job["owner"] = "A"
+    job["retirement"]["scope"] = "check old worker path"
     assert job["sourcePaths"] == sorted((old, new, "api/task.py"))
     job["sourcePaths"].remove(old)
     save(folder / "dispatch.json", dispatch)
@@ -297,19 +455,32 @@ def test_rename_coverage_mapping_hints_and_config_review(tmp_path: Path) -> None
 
 
 def test_schema_mismatch_cannot_fall_back_to_legacy_reviews(case: Case) -> None:
-    case.decisions["schema"] = 1
-    with pytest.raises(ValueError, match=r"acceptance\.json: expected schema 2"):
-        case.check()
     case.decisions["schema"] = 2
+    with pytest.raises(ValueError, match=r"acceptance\.json: expected schema 3"):
+        case.check()
+    case.decisions["schema"] = 3
     path = case.folder / "handoffs/B.json"
     receipt = read_object(path)
     receipt["schema"] = 1
     save(path, receipt)
-    with pytest.raises(ValueError, match=r"B\.json: expected schema 2"):
+    with pytest.raises(ValueError, match=r"B\.json: expected schema 3"):
         case.check()
-    receipt["schema"] = 3
+    receipt["schema"] = 4
     save(path, receipt)
     with pytest.raises(ValueError, match="unsupported schema"):
+        case.check()
+
+
+def test_retirement_hints_are_frozen_and_cannot_be_downgraded(case: Case) -> None:
+    path = case.folder / "scope.json"
+    frozen = read_object(path)
+    frozen["retirementReview"]["oldPaths"] = {frozen["last"]: ["unrelated.go"]}
+    save(path, frozen)
+    with pytest.raises(ValueError, match="retirementReview differs from Git"):
+        case.check()
+    frozen["schema"] = case.dispatch["schema"] = case.decisions["schema"] = 2
+    save(path, frozen)
+    with pytest.raises(ValueError, match="retirementReview requires schema 3"):
         case.check()
 
 
@@ -327,31 +498,47 @@ def test_parent_review_uses_first_parent_and_existing_paths(tmp_path: Path) -> N
 
     plan = batch.brief(batch.plan(repo, repo, tmp_path / "absent", base, upper, 20))
     assert plan["parentReviewItems"] == [1, 2, 3]
+    assert plan["retirementReview"] == {"required": "per-capability", "oldPaths": {moved: ["worker.py"], removed: ["finalizer.py"]}}
     assert [item["parent"] for item in plan["items"]] == [base, renamed, moved, removed]
     assert b"use_raptor" in git(repo, "show", f"{plan['items'][0]['parent']}:worker.py")
 
 
-def test_older_plan_without_parent_review_hints_still_checks(case: Case) -> None:
+@pytest.mark.parametrize("schema", [1, 2])
+def test_older_plan_without_retirement_review_still_checks(case: Case, schema: int) -> None:
     path = case.folder / "scope.json"
     frozen = read_object(path)
     assert frozen.pop("parentReviewItems") == [2]
     del frozen["mappingIndex"]
-    frozen["schema"] = case.dispatch["schema"] = case.decisions["schema"] = 1
+    del frozen["retirementReview"]
+    frozen["schema"] = case.dispatch["schema"] = case.decisions["schema"] = schema
     for item in case.dispatch["items"]:
         for job in item["work"]:
-            del job["sourcePaths"]
+            del job["retirement"]
+            if schema == 1:
+                del job["sourcePaths"]
     for decision in case.decisions["items"]:
-        decision["reviews"] = decision.pop("capabilities")["main"]["reviews"]
-        for review in decision["reviews"].values():
-            del review["targets"], review["regression"]
+        for cap in decision["capabilities"].values():
+            del cap["retirement"]
+        if schema == 1:
+            decision["reviews"] = decision.pop("capabilities")["main"]["reviews"]
+            for review in decision["reviews"].values():
+                del review["targets"], review["regression"]
     for receipt in (case.folder / "handoffs").glob("*.json"):
         data = read_object(receipt)
-        data["schema"] = 1
+        data["schema"] = schema
+        for row in data["items"]:
+            del row["retirement"]
         save(receipt, data)
     save(path, frozen)
-    assert batch.handoff(case.dispatch, "B")["schema"] == 1
+    template = batch.handoff(case.dispatch, "B")
+    assert template["schema"] == schema and "retirement" not in template["items"][0]
     report = case.check()
-    assert report["schema"] == 1 and report["continuousCount"] == 3
+    assert report["schema"] == schema and report["continuousCount"] == 3
+    assert report["continuousLocalAcceptanceLast"] == report["dispatchedLast"] == frozen["last"]
+    if schema == 2:
+        del case.reviews(2, "resume")["python"]
+        with pytest.raises(ValueError, match="resume: incomplete stack reviews"):
+            case.check()
 
 
 def test_backend_only_plan_prompts_web_review(tmp_path: Path) -> None:

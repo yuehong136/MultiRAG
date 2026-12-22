@@ -1,6 +1,6 @@
 ---
 name: port-ragflow-commit
-description: 评估或移植指定 RAGFlow commit、PR 到 MultiRAG，逐能力对齐 Go 源码、补齐生产 Python、维护跨栈映射并设计配套 Web 体验。
+description: 评估或移植指定 RAGFlow commit、PR 到 MultiRAG，逐能力对齐 Go 源码、补齐生产 Python、清理过时实现、维护跨栈映射并设计配套 Web 体验。
 ---
 
 # RAGFlow 提交跟进
@@ -25,6 +25,7 @@ description: 评估或移植指定 RAGFlow commit、PR 到 MultiRAG，逐能力�
 ## 每个提交先判断后端与用户任务
 
 所有模块按[双端跟进规则](references/dual-stack.md)拆出每项行为。Go 按目标树跟进，适用于生产的新增能力和修复同时在 Python 落地。混合提交也逐项核对，已有 Python 差异不能证明其余 Go 改动已覆盖。
+逐能力[同步清理过时实现](references/dual-stack.md#同步清理过时实现)。迁移消费者后删除被替代的旧路径，检查失效默认、停服供应商、目录与真实驱动。新发现的候选补入原子能力，交接逐项给出退役结论、引用处置和正反向回归。
 即使上游只改后端，也按 [Web 体验规则](references/web.md)检查用户入口。已授权移植时，同项完成必要的前端对接与体验验收。
 仅评估时列出两端差异和行动建议。明确限定单端时遵循限定，标记另一端的缺口。
 先查[历史索引](references/batch.md#只读分析)及现役调用链，区分提前采用、延期接续、兼容退出和后修，不凭历史结论跳过核对。

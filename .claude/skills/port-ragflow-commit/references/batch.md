@@ -12,6 +12,7 @@ uv run --no-sync python -B -m scripts.ragflow_batch replay "$OLD_BATCH"
 
 - `plan` 排除起点，确认起点在上限第一父链上。逐项列 SHA、父提交、标题、含重命名的路径、完整 diff 哈希、涉及栈、共享路径、历史和后修候选。上游路径要映射到本地后再派工。`reviewSplit` 在变动达 30 条、跨至少 4 个目录或涉及多端时提示拆分，实际按能力判断。`reviewPythonFromGo` 提醒检查 Go 或共用配置对生产端的影响，不能代替读 diff。
 - `parentReviewItems` 提醒检查修改、删除或改名的既有非 Markdown 路径。`--brief` 也保留第一父 `parent`。按[父提交核对步骤](../SKILL.md#核对父提交的原有能力)判断实际依赖，新增文件也可能调用已有能力。
+- `retirementReview` 在完整和简版计划中均提示逐能力[同步清理过时实现](dual-stack.md#同步清理过时实现)。`oldPaths` 按 SHA 列出上游删除、改名的旧路径。纯新增、文件内替换和本地独有的旧实现也须核对，不能用空提示判定无候选。
 - `--brief` 只精简屏幕输出。去掉该参数可查完整路径和后修。`sharedCalls` 在变动行搜集形如 `s.docEngine.UpdateChunks(...)` 的共同调用，提示不同文件可能依赖同一服务。检查实际类型、调用方向与测试替身，不能仅按名称排序或串行。
 - `history` 动态索引移植账本和历史判例中 7 至 40 位 SHA 引用，返回行号及摘要。命中时查原文、实际代码与回归，尤其提前采用、延期、已知缺陷和兼容退出。未命中时继续按接口、PR 和符号搜索。
 - `mappingIndex` 给出[长期映射表](../../../../docs/enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)路径和按 SHA 命中的行号。按变更文件、改名前后名称和目录前缀查表内反引号路径，支持一组花括号缩写。行号只供定位，表中未登记的别名、跨目录消费者与语义变化还要按[持续同步规则](dual-stack.md#持续同步与映射)追查。
@@ -41,12 +42,12 @@ python3 -B -m scripts.ragflow_batch space "$BATCH" "$EVIDENCE" "$PWD" &&
 
 ## 执行与交接
 
-用户要求执行或保存时，给 plan 增加 `--init "$BATCH"`，只向新的项目外目录写入 schema 2 模板。各执行线共用同一冻结结果。旧批次继续按原 schema 1 的整笔 `reviews` 读取和交接，保留原证据、批次及游标，不自动升级或追认新规则。各文件版本必须一致。按需使用[事前登记验证命令](../../../../docs/development.md#事前登记验证命令)。
+用户要求执行或保存时，给 plan 增加 `--init "$BATCH"`，只向新的项目外目录写入 schema 3 模板。各执行线共用同一冻结结果。旧批次沿用原格式读取、交接和检查，schema 1 按整笔 `reviews`，schema 2 按子能力评审。保留原证据、批次及游标，不自动升级、补填或追认新规则。各文件版本必须一致。按需使用[事前登记验证命令](../../../../docs/development.md#事前登记验证命令)。
 
 | 文件 | 维护者与填写方式 |
 |---|---|
 | `scope.json` | 规划生成后保留原始输入。所有文件按 `n` 和完整 `sha` 关联 |
-| `dispatch.json` | 协调者在各项 `work` 列子能力 `capability`、上游路径 `sourcePaths`、汇总负责人 `owner`、本地路径 `writes`（带仓库前缀）、接续条件 `requires`。同编号的能力名唯一，跨项同路径单写者。实际派发后才把 `dispatchedLast` 从起点更新到已派末项 |
+| `dispatch.json` | 协调者在各项 `work` 列子能力 `capability`、上游路径 `sourcePaths`、汇总负责人 `owner`、本地路径 `writes`（带仓库前缀）、接续条件 `requires` 和[退役核查](#退役核查)。同编号的能力名唯一，跨项同路径单写者。实际派发后才把 `dispatchedLast` 从起点更新到已派末项 |
 | `handoffs/<owner>.json` | 用下方 handoff 命令生成初始内容。每项填 `backend` 和 `web` 的完整候选提交数组、`evidence` 和 `state`。已验证且交付的子项写 `ready`，部分交付写 `partial`，缺口写明原因。已有覆盖可无新提交。补验保留原始记录 |
 | `acceptance.json` | 集成人逐项填写 `note`、`state`（pending、partial、blocked、accepted）、`testedBackend`、受影响的 `testedWeb`、`evidence` 和按子能力名索引的 `capabilities`。复用较早组合时在 `reuse` 说明输入、差异和适用范围。`remoteCi` 单列，默认 unverified |
 
@@ -64,6 +65,45 @@ uv run --no-sync python -B -m scripts.ragflow_batch check "$BATCH"
 - `evidence` 为批次目录内非空文件的相对路径数组。报告可索引外部 CI、确切运行输入、命令、退出码、原始失败、端点业务结果和读回。多项复用时标明对应段落。凭据不入报告。
 - `check` 只读重算 Git 来源，按当前 checkout 的 HEAD 核验受验提交和候选可达性、适用 Web pin、交接和证据文件。新批次还核对已派路径及 accepted 项的子能力集合、分端评审和落点。输出连续游标、缺口、后续已验项和范围限制。新批次 `limits` 按能力列出范围限定、上游占位，以及 Go 或构建配置改动判定 Python 无影响的理由。
 - 退出 0 表示记录完整且该批授权范围内无缺口，1 表示有缺口，2 表示输入或证据链不一致（如缺少 Python 评审仍标 accepted）。未派项保留 pending。人工仍需对照完整 diff 确认能力拆分，复核实际接线、语义、测试、授权与部署边界。
+
+## 退役核查
+
+schema 3 的每项子能力都要独立填写。退役对象是本地旧实现，与测试临时资源清理分别验收。
+
+1. 派发前在 `work[].retirement.scope` 写核查范围，`candidates` 按候选名列 `stack`、仓库相对文件 `path`。同一能力的不同端、不同落点分别列名。整文件退出省略 `entry`，共享文件填可唯一定位旧注册或旧分支的精确源码片段，避免泛用词、历史展示名和凭据。端名对应 `reviews`，`web` 查独立 Web 仓，其余查后端仓。
+2. `handoff` 为各候选生成 `retirement.<候选名>`，初始值 `pending`。负责人完成后填写下表的处置值，交接证据覆盖每项。执行中发现漏项，在同一子能力补齐派工与交接，保留已有证据。
+3. 集成人独立填写 `capabilities.<名称>.retirement` 的 `reason`、`evidence` 和 `items`。每个 `items.<候选名>` 填 `state`、`regression`、`evidence` 及下表字段。三处候选名完全对应，结论与交接一致。无候选时三处映射均为 `{}`，仍需核查范围、无候选依据和证据。
+
+| 处置值 | 必要证据及检查 |
+|---|---|
+| `removed` | `migration` 说明引用迁移或无引用依据。对应端为 implemented，`targets` 包含旧路径。同能力候选提交相对第一父实际移除旧文件或片段，受验树中已消失 |
+| `verified-absent` | `migration` 说明此前已退出或本地从未引入的依据和引用检查。受验树中不存在，不得用它掩盖本项实际删除 |
+| `retained` | 仅限有依据的保留。填 `consumer` 说明实际消费者或兼容承诺，`exitWhen` 说明退出或重评触发条件。受验树仍有该项，报告 `limits` 列出例外。缺证据或迁移未完成时维持整笔缺口 |
+
+例如从共享目录删除一条注册，派工的 `retirement` 可填
+
+```json
+{"scope":"核对旧供应商目录、默认值、手动注册和存量引用","candidates":{"legacy-model":{"stack":"python","path":"configs/llm_factories.json","entry":"\"llm_name\": \"legacy-model\""}}}
+```
+
+对应交接的 `retirement` 为 `{"legacy-model":"removed"}`，集成人的 `retirement` 可填
+
+```json
+{
+  "reason": "官方已停服，核对该渠道并保留独立自部署入口",
+  "evidence": ["catalog-review.md"],
+  "items": {
+    "legacy-model": {
+      "state": "removed",
+      "migration": "默认值已切换，读回无活动绑定，历史记录仍可查看",
+      "regression": "发现和手动注册均不能启用旧型号，旧请求不外发，替代型号调用成功",
+      "evidence": ["registration.log"]
+    }
+  }
+}
+```
+
+工具按受验 Git 对象检查，后端复用较早组合时也查当前 HEAD，Web 以受验 pin 为准。文件和片段检查无法识别换名、格式改写、动态回退或存量引用。人工必须核对官方依据、真实入口和副作用，不能仅凭文字消失或脚本通过判定退役完成。
 
 ## 回归评测
 

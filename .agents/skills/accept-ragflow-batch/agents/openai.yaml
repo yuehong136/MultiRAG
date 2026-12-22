@@ -1,4 +1,4 @@
 interface:
   display_name: "RAGFlow 批次验收"
-  short_description: "逐能力复核 Go、生产 Python 和 Web 交付证据及连续验收进度"
-  default_prompt: "用 $accept-ragflow-batch 逐提交逐能力复核最近一批的 Go 与生产 Python 对应关系、Web 联调证据、待补项和连续验收进度。"
+  short_description: "逐能力复核双端交付、过时实现清理、Web 证据及连续验收进度"
+  default_prompt: "用 $accept-ragflow-batch 逐提交逐能力复核最近一批的 Go 与生产 Python 对应关系、过时实现清理及保留依据、Web 联调证据、待补项和连续验收进度。"

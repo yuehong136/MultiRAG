@@ -1,4 +1,4 @@
 interface:
   display_name: "RAGFlow 批次规划"
-  short_description: "按子能力规划 Go 与生产 Python 同步、后续成本和 Web 用户任务"
-  default_prompt: "用 $plan-ragflow-batch 核对上一批进度，规划 RAGFlow 后续 20 项，逐能力列出 Go 与生产 Python 的映射、后续同步成本和 Web 体验设计。"
+  short_description: "按子能力规划双端同步、过时实现清理、后续成本和 Web 用户任务"
+  default_prompt: "用 $plan-ragflow-batch 核对上一批进度，规划 RAGFlow 后续 20 项，逐能力列出 Go 与生产 Python 的映射、退役候选、后续同步成本和 Web 体验设计。"
