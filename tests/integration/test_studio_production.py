@@ -326,6 +326,7 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     assert s.data("GET", s.route)["interchange"] is True
     bake["source"]["look"].update(armor=False, scarf=False)
     bake["source"].update(prop="off")
+    bake["source"]["tracks"]["lens"] = [{"frame": 0, "value": 48, "ease": "linear"}, {"frame": 14, "value": 54, "ease": "linear"}]
     draft = s.data("POST", s.route + "s", 202, json=bake, headers={"Idempotency-Key": key()})
     done = s.finish(draft["id"])
     assert done["state"] == "complete", done
@@ -387,6 +388,10 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
             assert os.environ["STUDIO_BLENDER_ROOT"].encode() not in content and b"studio-assembly-" not in content
         assert archive.read("Film.mp4") == film
         audit = json.loads(archive.read("S01/Validation.json"))
+        optics = audit["projection"]
+        assert optics["file"] == "Scene.glb" and "S01/Playback.glb" not in stamps
+        assert optics["lens_keys"] == 15 and len(optics["yfov_rad"]) == 15 and optics["yfov_error"] < 2e-6
+        assert json.loads(archive.read("Cut.json"))["shots"][0]["playback"] == "Scene.glb"
         assert audit["frames"] == 15 and audit["bones"] == 56 and not audit["prop_visible"]
         assert audit["wardrobe"]["first"] == {"selection": "Armored", "visible": 19}
         assert audit["wardrobe"]["restored"] == {"selection": "Original", "visible": 14}

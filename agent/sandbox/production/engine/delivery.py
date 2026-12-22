@@ -1,14 +1,13 @@
 """Native GLB animation export and cancellable deterministic Cycles frames."""
 
 import hashlib
-import json
-import struct
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import bpy
+import optics
 
 Json = dict[str, Any]
 
@@ -16,18 +15,29 @@ Json = dict[str, Any]
 def deliver(take: Json, prefix: str) -> Json:
     file = Path("Scene.part.glb").absolute()
     sc = bpy.context.scene
+    lenses = []
+    for frame in range(1, take["frames"] + 1):
+        sc.frame_set(frame)
+        lenses.append(sc.camera.data.lens)
     sc.frame_set(1)
+    receipt = export_animation(file, bpy.data.objects[prefix + "_Rig"], lenses)
+    file.replace("Scene.glb")
+    return receipt
+
+
+def export_animation(file: Path, arm: Any, lenses: list[float]) -> Json:
+    sc = bpy.context.scene
     # The glTF skin already positions a mesh. Keep it at scene root to avoid applying a parent twice.
-    arm = bpy.data.objects[prefix + "_Rig"]
     expected = len(arm.data.bones)
     for child in list(arm.children):
         if child.type == "MESH":
             child.parent = None
-    bpy.ops.export_scene.gltf(
+    status = bpy.ops.export_scene.gltf(
         filepath=str(file),
         check_existing=False,
         export_format="GLB",
         export_cameras=True,
+        export_pointer_animation=True,
         export_lights=True,
         use_visible=True,
         export_yup=True,
@@ -45,17 +55,9 @@ def deliver(take: Json, prefix: str) -> Json:
         export_optimize_animation_size=True,
         export_leaf_bone=False,
     )
-    with file.open("rb") as src:
-        magic, version, size, length, typ = struct.unpack("<4sIII4s", src.read(20))
-        if magic != b"glTF" or version != 2 or size != file.stat().st_size or typ != b"JSON" or length > 16 * 1024 * 1024:
-            raise ValueError("Invalid glTF")
-        gltf = json.loads(src.read(length))
-    count = max(len(skin["joints"]) for skin in gltf["skins"])
-    channels = sum(len(a["channels"]) for a in gltf.get("animations", []))
-    if count != expected or not gltf.get("cameras") or (take["frames"] > 1 and not channels):
-        raise ValueError("Incomplete animation export")
-    file.replace("Scene.glb")
-    return {"joints": count, "channels": channels, "cameras": len(gltf["cameras"]), "glb_bytes": size}
+    if status != {"FINISHED"}:
+        raise ValueError("GLB export failed")
+    return optics.inspect(file, expected, sc.render.resolution_x / sc.render.resolution_y, lenses)
 
 
 def settings(quality: str) -> None:

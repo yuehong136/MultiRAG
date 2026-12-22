@@ -107,10 +107,16 @@ def prepare(root: Path, space: str, doc: Cut, name: str, rev: str, request: Scen
     for i, (take, clip) in enumerate(zip(takes, doc.clips, strict=True), 1):
         folder = f"S{i:02d}"
         names.update(f"{folder}/{key}" for key in SCENE)
+        playback = json.loads((root / folder / "Validation.json").read_bytes())["projection"]["file"]
+        if playback == "Playback.glb":
+            names.add(f"{folder}/Playback.glb")
+        elif playback != "Scene.glb":
+            raise StudioError("invalid_scene_bundle", 409)
         files[take.asset] = root / folder / "Scene.mp4"
         shots.append(
             {
                 "job": take.job,
+                "playback": playback,
                 "clip": clip.id,
                 "folder": folder,
                 "start": start,

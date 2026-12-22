@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import Any
 
 import bpy
+import optics
+from delivery import export_animation
 
 
 def flat(matrix: Any) -> list[float]:
@@ -61,5 +63,20 @@ def extract() -> None:
     )
     if status != {"FINISHED"} or not out.is_file() or not parts or not pose[0]["bones"]:
         raise ValueError("Incomplete USD")
-    data = {"version": bpy.app.version_string, "fps": scene.render.fps, "show_prop": show_prop, "parts": parts, "pose": pose}
+    # Preserve the accepted GLB's hash. For older exports with a varying
+    # lens and no projection track, derive a new preview from the same .blend.
+    lenses = [sample["focal"] for sample in pose]
+    aspect = scene.render.resolution_x / scene.render.resolution_y
+    playback = Path("Scene.glb")
+    try:
+        audit = optics.inspect(playback, len(arm.data.bones), aspect, lenses)
+    except optics.MissingZoom:
+        playback = Path("Playback.glb")
+        # Reset USD-only visibility changes before a second export.
+        bpy.ops.wm.open_mainfile(filepath=str(Path("Scene.blend").absolute()), load_ui=False, use_scripts=False)
+        bpy.context.scene.frame_set(1)
+        (rig,) = [o for o in bpy.context.scene.objects if o.type == "ARMATURE"]
+        audit = export_animation(playback.absolute(), rig, lenses)
+    projection = {"file": playback.name, "aspect": aspect, "yfov_rad": [optics.yfov(aspect, f) for f in lenses], **audit}
+    data = {"projection": projection, "version": bpy.app.version_string, "fps": 24, "show_prop": show_prop, "parts": parts, "pose": pose}
     Path("reference.json").write_text(json.dumps(data, allow_nan=False, separators=(",", ":")), encoding="utf8")

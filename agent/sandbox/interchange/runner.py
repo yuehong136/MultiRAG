@@ -11,6 +11,7 @@ from pathlib import Path
 from agent.sandbox.production import policy
 
 HOME = Path(__file__).resolve().parent
+ENGINE = policy.HOME / "engine"
 STEPS = ("extract", "compose", "restore", "verify", "assemble", "reopen")
 
 
@@ -43,7 +44,17 @@ def command(root: Path, work: Path, step: str) -> tuple[list[str], dict[str, str
     entry = [str(python), "-I", "-B", "-u", str(HOME / "worker.py"), step]
     if sys.platform == "darwin":
         args = ["/usr/bin/sandbox-exec"]
-        for key, value in {"VENV": venv, "LAB": venv, "UPSTREAM": venv, "PYHOME": base, "PYTHON": exe, "CODE": HOME, "SPEC": HOME / "worker.py", "MODEL": HOME / "worker.py", "OUT": work}.items():
+        for key, value in {
+            "VENV": venv,
+            "LAB": venv,
+            "UPSTREAM": ENGINE if step == "extract" else venv,
+            "PYHOME": base,
+            "PYTHON": exe,
+            "CODE": HOME,
+            "SPEC": HOME / "worker.py",
+            "MODEL": HOME / "worker.py",
+            "OUT": work,
+        }.items():
             args.extend(["-D", f"{key}={value}"])
         return [*args, "-f", str(policy.HOME / "macos.sb"), *entry], env
     if sys.platform == "linux" and (bwrap := shutil.which("bwrap")):
@@ -51,6 +62,8 @@ def command(root: Path, work: Path, step: str) -> tuple[list[str], dict[str, str
         for path in (Path("/usr"), Path("/lib"), Path("/lib64"), Path("/etc/ld.so.cache"), venv, base, HOME):
             if path.exists() and path != Path("/"):
                 args.extend(["--ro-bind", str(path), str(path)])
+        if step == "extract":
+            args.extend(["--ro-bind", str(ENGINE), str(ENGINE)])
         return [*args, "--bind", str(work), str(work), "--chdir", str(work), "--", *entry], env
     raise ValueError("Isolation required")
 

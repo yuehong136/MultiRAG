@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 def main(step: str) -> None:
     if step == "extract":
+        sys.path.append(str(Path(__file__).resolve().parents[1] / "production" / "engine"))
         from native import extract
 
         extract()
