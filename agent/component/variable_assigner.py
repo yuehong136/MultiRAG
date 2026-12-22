@@ -18,11 +18,13 @@ import os
 import re
 from abc import ABC
 from collections.abc import Iterator
+from copy import deepcopy
 from typing import Any
 
+from agent.component.assignment_state import _current, _VariableWrites, publish_assignments, root_path
 from agent.component.base import ComponentBase, ComponentParamBase
 from api.utils.api_utils import timeout
-from common.variable_utils import get_variable_param_value, normalize_variable_ref
+from common.variable_utils import get_variable_param_value
 
 
 class VariableAssignerParam(ComponentParamBase):
@@ -89,7 +91,7 @@ class _AssignmentPreview:
         if id(value) not in self._views:
             local = dict.copy(value) if isinstance(value, dict) else list.copy(value)
             self._views[id(value)] = (value, local)
-            self._views[id(local)] = (local, local)
+            self._views[id(local)] = (value, local)
         local = self._views[id(value)][1]
         return _UNKNOWN if id(local) in self._uncertain_lists else local
 
@@ -99,21 +101,57 @@ class _AssignmentPreview:
         if isinstance(items, list):
             self._uncertain_lists.add(id(items))
 
-    def _path(self, ref: str) -> tuple[str, list[str]]:
+    def _path(self, ref: str) -> tuple[str, tuple[str, ...]]:
         # Canvas has checked the owner before resuming the reference iterator.
         # Dots in a global name are literal, only component outputs have paths.
-        ref = normalize_variable_ref(ref)
-        owner, sep, path = ref.partition("@")
-        if not sep:
-            if ref not in self._roots:
-                self._roots[ref] = self._canvas.globals.get(ref, _UNKNOWN)
-            return ref, []
-        root, _, rest = path.partition(".")
-        key = f"{owner}@{root}"
+        key, children = root_path(ref)
         if key not in self._roots:
-            outputs = self._canvas.get_component_obj(owner).get_param("outputs")
-            self._roots[key] = outputs.get(root, {}).get("value", "")
-        return key, rest.split(".") if rest else []
+            owner, sep, name = key.partition("@")
+            if not sep:
+                self._roots[key] = self._canvas.globals.get(key, _UNKNOWN)
+            else:
+                outputs = self._canvas.get_component_obj(owner).get_param("outputs")
+                self._roots[key] = outputs.get(name, {}).get("value", "")
+        return key, children
+
+    def record_access(self, ref: str, operator: str | None, reads: set[tuple[Any, ...]], writes: set[tuple[Any, ...]]) -> None:
+        """Record the paths and aliases observed before this operation changes the view."""
+        key, parts = self._path(ref)
+        reads.add((key, *parts))
+        writing = operator is not None
+        if writing:
+            writes.add((key, *parts))
+        value = self._view(self._roots[key])
+        for index, child in enumerate(parts):
+            if not isinstance(value, (dict, list, tuple)):
+                return
+            identity = self._identity(value)
+            if index == 0 and writing and not value:
+                # The setter tests root emptiness before detaching. A sibling
+                # can populate it via a nested alias, changing that decision.
+                # Two detached roots do not write the original container.
+                reads.add((identity,))
+                writing = False
+            path = (identity, *parts[index:])
+            reads.add(path)
+            if writing:
+                writes.add(path)
+            value = self._view(get_variable_param_value(value, child))
+        if writing and operator == "append" and isinstance(value, list):
+            writes.add((self._identity(value),))
+        # Reading an object as a whole also observes its nested aliases.
+        seen: set[int] = set()
+        pending = [value]
+        while pending:
+            current = self._view(pending.pop())
+            if not isinstance(current, (list, tuple, dict)) or id(current) in seen:
+                continue
+            seen.add(id(current))
+            reads.add((self._identity(current),))
+            pending.extend(current.values() if isinstance(current, dict) else current)
+
+    def _identity(self, value: Any) -> int:
+        return id(self._views[id(value)][0]) if id(value) in self._views else id(value)
 
     def read(self, ref: str) -> Any:
         key, children = self._path(ref)
@@ -156,26 +194,34 @@ class VariableAssigner(ComponentBase, ABC):
     _NO_PARAMETER_OPERATORS = {"clear", "remove_first", "remove_last"}
 
     def iter_variable_references(self) -> Iterator[str]:
+        for ref, _ in self._references():
+            yield ref
+
+    def _references(self, preview: _AssignmentPreview | None = None) -> Iterator[tuple[str, str | None]]:
         # Assignments bypass ComponentBase.inputs. Both the destination and
         # reference operands are read during invocation, even for overwrite.
         if not isinstance(self._param.variables, list):
             return
-        # Only set templates need a view of earlier writes. In particular,
-        # do not inspect outputs for ordinary counters or plain copies.
-        last_template = -1
-        for index, item in enumerate(self._param.variables):
-            if isinstance(item, dict) and item.get("operator") == "set" and isinstance(item.get("parameter"), str) and "{" in item["parameter"]:
-                last_template = index
-        preview = _AssignmentPreview(self._canvas)
+        # Ordered conflict checks also need to follow aliases created by
+        # an earlier operation. For ordinary dependency checks only templates
+        # require a view of the earlier assignments.
+        if preview is not None:
+            last_use = len(self._param.variables) - 1
+        else:
+            preview = _AssignmentPreview(self._canvas)
+            last_use = -1
+            for index, item in enumerate(self._param.variables):
+                if isinstance(item, dict) and item.get("operator") == "set" and isinstance(item.get("parameter"), str) and "{" in item["parameter"]:
+                    last_use = index
         for index, item in enumerate(self._param.variables):
             if not isinstance(item, dict) or not isinstance(item.get("variable"), str):
                 continue
             target = item["variable"]
-            yield target
             operator, parameter = item.get("operator"), item.get("parameter")
+            yield target, operator
             if operator in ("overwrite", "append", "extend") and isinstance(parameter, str):
-                yield parameter
-            if index > last_template:
+                yield parameter, None
+            if index > last_use:
                 continue
 
             current = preview.read(target)
@@ -185,16 +231,16 @@ class VariableAssigner(ComponentBase, ABC):
                 result: Any = parameter if current is not _UNKNOWN else _UNKNOWN
                 if isinstance(parameter, str):
                     for match in re.finditer(self.variable_ref_patt, parameter):
-                        yield match.group(1)
+                        yield match.group(1), None
                         result = _UNKNOWN
-            elif index < last_template:
+            elif index < last_use:
                 result = self._preview_result(preview, current, operator, parameter)
             else:
                 continue
-            if index < last_template:
+            if index < last_use:
                 preview.write(target, result)
 
-    def _preview_result(self, preview: _AssignmentPreview, current: Any, operator: str, parameter: Any) -> Any:
+    def _preview_result(self, preview: _AssignmentPreview, current: Any, operator: str | None, parameter: Any) -> Any:
         # Overwrite replaces even an unknown value. Other operations must
         # not turn uncertainty into a definite type that bypasses a check.
         if operator == "overwrite" and isinstance(parameter, str):
@@ -228,11 +274,28 @@ class VariableAssigner(ComponentBase, ABC):
             return _removed_value(current, first=operator == "remove_first")
         return _UNKNOWN
 
-    @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
-    def _invoke(self, **kwargs: Any) -> None:
+    def _invoke(self, *, _assignment_batch: list[_VariableWrites] | None = None, **kwargs: Any) -> None:
         if not isinstance(self._param.variables, list):
             return
+        writes = _VariableWrites(self._canvas)
+        self._evaluate(writes)
+        if _assignment_batch is None:
+            publish_assignments(self._canvas, [writes])
+        else:
+            _assignment_batch.append(writes)
 
+    @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
+    def _evaluate(self, writes: _VariableWrites) -> None:
+        # timeout executes this body on a worker that may outlive its caller.
+        # Only the waiting caller can publish after a successful return.
+        token = _current.set(writes)
+        try:
+            self._apply()
+            writes.check_result()
+        finally:
+            _current.reset(token)
+
+    def _apply(self) -> None:
         for item in self._param.variables:
             if not isinstance(item, dict):
                 raise ValueError("Variable is not complete.")
@@ -247,7 +310,7 @@ class VariableAssigner(ComponentBase, ABC):
             new_variable = self._operate(variable_value, operator, parameter)
             self._canvas.set_variable_value(variable, new_variable)
 
-    def _operate(self, variable, operator, parameter):
+    def _operate(self, variable: Any, operator: str, parameter: Any) -> Any:
         if operator == "overwrite":
             return self._overwrite(parameter)
         elif operator == "clear":
@@ -271,7 +334,7 @@ class VariableAssigner(ComponentBase, ABC):
         elif operator == "/=":
             return self._divide(variable, parameter)
         else:
-            return
+            raise ValueError("Unsupported variable operator.")
 
     def _overwrite(self, parameter):
         return self._canvas.get_variable_value(parameter)
@@ -286,7 +349,7 @@ class VariableAssigner(ComponentBase, ABC):
     def _set(self, variable: Any, parameter: Any) -> Any:
         if self._interpolates(variable):
             return self._canvas.get_value_with_variable(parameter)
-        return parameter
+        return deepcopy(parameter)
 
     @staticmethod
     def _list_error(variable: Any, parameter: Any, *, extend: bool) -> str | None:
@@ -353,3 +416,28 @@ class VariableAssigner(ComponentBase, ABC):
 
     def thoughts(self) -> str:
         return "Assign variables from canvas."
+
+
+def check_assignment_conflicts(nodes: list[ComponentBase]) -> None:
+    """A node can read its own writes. Siblings cannot rely on executor order."""
+    if len(nodes) < 2 or not any(isinstance(node, VariableAssigner) for node in nodes):
+        return
+
+    def overlaps(a: set[tuple[Any, ...]], b: set[tuple[Any, ...]]) -> bool:
+        return any(p[:n] in other for paths, other in ((a, b), (b, a)) for p in paths for n in range(1, len(p) + 1))
+
+    prior_reads: set[tuple[Any, ...]] = set()
+    prior_writes: set[tuple[Any, ...]] = set()
+    # Retain each view for the check so local container identities cannot
+    # be reused while comparing another node.
+    previews = [_AssignmentPreview(node._canvas) for node in nodes]
+    for node, preview in zip(nodes, previews, strict=True):
+        reads: set[tuple[Any, ...]] = set()
+        writes: set[tuple[Any, ...]] = set()
+        references = node._references(preview) if isinstance(node, VariableAssigner) else ((ref, None) for ref in node.iter_variable_references())
+        for ref, operator in references:
+            preview.record_access(ref, operator, reads, writes)
+        if overlaps(writes, prior_reads) or overlaps(reads, prior_writes):
+            raise ValueError("Conflicting variable assignments")
+        prior_reads.update(reads)
+        prior_writes.update(writes)

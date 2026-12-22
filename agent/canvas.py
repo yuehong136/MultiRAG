@@ -35,7 +35,9 @@ from anyio import CancelScope
 
 from agent.a2ui import A2UI_EVENT
 from agent.component import component_class
+from agent.component.assignment_state import _VariableWrites, assignment_root, publish_assignments, stage_assignment
 from agent.component.base import ComponentBase
+from agent.component.variable_assigner import VariableAssigner, check_assignment_conflicts
 from agent.dsl_migration import normalize_chunker_dsl
 from agent.harness import CanvasRecorder
 from agent.multibranch import MultiBranch
@@ -103,6 +105,8 @@ class Graph:
         }
     }
     """
+
+    globals: dict[str, Any]
 
     # The loop of the run in progress, and what its nodes raise through ``emit_run_event``.
     _completed_in_route: set[str] | None = None
@@ -306,7 +310,7 @@ class Graph:
             raise ValueError("Workflow input dependency has not completed")
         exp = normalize_variable_ref(exp)
         if exp.find("@") < 0:
-            return self.globals[exp]
+            return assignment_root(self, exp, self.globals[exp])
         cpn_id, var_nm = exp.split("@", 1)
         cpn = self.get_component(cpn_id)
         if not cpn:
@@ -314,7 +318,7 @@ class Graph:
         parts = var_nm.split(".", 1)
         root_key = parts[0]
         rest = parts[1] if len(parts) > 1 else ""
-        root_val = cpn["obj"].output(root_key)
+        root_val = assignment_root(self, f"{cpn_id}@{root_key}", cpn["obj"].output(root_key))
 
         if not rest:
             return root_val
@@ -324,6 +328,8 @@ class Graph:
         return get_variable_param_value(obj, path)
 
     def set_variable_value(self, exp: str, value: Any) -> None:
+        if stage_assignment(self, exp, value):
+            return
         exp = normalize_variable_ref(exp)
         if exp.find("@") < 0:
             self.globals[exp] = value
@@ -802,14 +808,17 @@ class Canvas(Graph):
         self._completed_in_route = completed if routes else None
         open_loops: dict[str, None] = dict.fromkeys(routes.open_loops(self.path)) if routes and resuming else {}
 
-        async def _run_batch(f: int, t: int, prepared: dict[str, dict[str, Any]]) -> None:
+        def _check_batch_cancellation() -> None:
             if self.is_canceled():
                 msg = f"Task {self.task_id} has been canceled during batch execution."
                 logging.info(msg)
                 raise TaskCanceledException(msg)
 
+        async def _run_batch(f: int, t: int, prepared: dict[str, dict[str, Any]]) -> None:
+            _check_batch_cancellation()
             loop = asyncio.get_running_loop()
             tasks = []
+            assignments: list[tuple[VariableAssigner, list[_VariableWrites]]] = []
 
             max_concurrency = getattr(self._thread_pool, "_max_workers", 5)
             sem = asyncio.Semaphore(max_concurrency)
@@ -827,6 +836,11 @@ class Canvas(Graph):
                 if cpn.component_name.lower() in ["begin", "userfillup"]:
                     call_kwargs = {"inputs": kwargs.get("inputs", {})}
 
+                if isinstance(cpn, VariableAssigner):
+                    # Submit in path order even when the workers finish out of order.
+                    pending: list[_VariableWrites] = []
+                    assignments.append((cpn, pending))
+                    call_kwargs = {**(call_kwargs or {}), "_assignment_batch": pending}
                 fn_invoke_async = getattr(cpn, "_invoke_async", None)
                 use_async = (fn_invoke_async and asyncio.iscoroutinefunction(fn_invoke_async)) or asyncio.iscoroutinefunction(getattr(cpn, "_invoke", None))
                 _logger.debug("Invoking component: step=%d type=%s inputs=%d async=%s", i, cpn.component_name, len(call_kwargs or {}), use_async)
@@ -834,6 +848,9 @@ class Canvas(Graph):
 
             if tasks:
                 await asyncio.gather(*tasks)
+                if assignments:
+                    _check_batch_cancellation()
+                    publish_assignments(self, [writes for node, ready in assignments if not node.error() for writes in ready])
 
         def _require_completed(owner: str) -> None:
             if owner not in completed:
@@ -888,6 +905,7 @@ class Canvas(Graph):
 
         async def _prepare_dag_inputs(nodes: list[str]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
             _validate_references(nodes)
+            check_assignment_conflicts([self.get_component_obj(node) for node in nodes])
             visible = {node: _node_inputs(self.get_component_obj(node)) for node in nodes}
             calls = {node: {} if self.get_component_type(node).lower() in {"begin", "userfillup"} else self.get_component_obj(node).get_input() for node in nodes}
             return [await _node_started(node, visible[node]) for node in nodes], calls
