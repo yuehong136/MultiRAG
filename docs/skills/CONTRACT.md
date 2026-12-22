@@ -37,6 +37,12 @@ RAGFlow 兼容核心另见 [CORE_CONTRACT](CORE_CONTRACT.md)，不得把两种�
 
 编译器保存每次构建标识与输入文档标记。旧产物缺少标记时以清单摘要绑定，仍要求有效原文、明确引用和试用。所有涉及的文档、成员资格、批次、原文和活动发布在使用时重新核对。源文改变后旧版暂停，需重新引用、试用和发布。普通树和节点读取也核对已记录的输入。旧清单无完整输入记录时无法复原早期所有来源。停用文档时已打开的视图可能在下次刷新前短暂留存，服务端不会仅凭前端缓存批准请求。
 
+### 本人登录可见的空间
+
+`capabilities.session_spaces` 仅在 Python 的资产管理会话中为真。创建空间时可指定 `session_only=true`，由现有受管根目录 `skill_session_space` 绑定创建者。列表和详情会返回该标记。默认不选中，不提供就地转换。选择后只允许本人 Web 会话按原权限访问。使用 API Key、MCP 分发（包括转发会话）和旧 Go 资产读取时，空间、文件、版本、搜索以及个人任务均不可见。客户端只能主动降低权限，不能自行声明 Web 身份。
+
+安装、启用、删除、批量任务和重试均保留可见范围。删除后仍在回执中保留限制。根目录缺失或归属异常时拒绝正常读取。已登记且匹配根目录的清理任务在目录已消失时可继续核查残留。后台重读任务目标的租户、空间、发布状态与版本身份。已启用的版本不能单独删除。拒绝清理时不修改无权操作的资源。过期上传仅对同一任务绑定的暂存或安装失败版本安排清理。
+
 ### 外部包的预览与固定安装
 
 仅在 Python 资产空间的登录会话可用。租户同时开启 `skill_use.discovery` 和 `skill_use.imports` 后，`reviewed_imports` 为真。路径前缀为 `/api/v1/skill-assets/spaces/{space_id}`。核心协议、匿名请求和 API Key 不复用此入口。所有响应禁用缓存。普通本地上传与历史发布不自动获得检查记录。
@@ -47,16 +53,15 @@ RAGFlow 兼容核心另见 [CORE_CONTRACT](CORE_CONTRACT.md)，不得把两种�
 | POST /imports/install | 重新提交来源、内容与选择，同时带上 `expected=review.receipt` 和 `Idempotency-Key`。远端还必须带预览给出的完整 `revision`。返回 202，沿用安装任务 |
 | GET /versions/{version_id}/inspection | 返回已安装版本、内容摘要、当时的静态记录和按当前权限核对的关联项。早期版本检查记录可为空 |
 
-- `kind=github` 指向公开的 `owner/repo`、GitHub 目录、文件或 skills.sh 详情链接。`skills.sh` 仅提供仓库和末级目录名。只从 GitHub 公开快照取文件，固定公网地址，禁用重定向、环境代理和隐式凭证。确认时核对 ZIP 注释的完整 40 位提交。可指定提交和子目录，切换相邻目录保留固定提交。无任意下载 URL、远端写操作或自动跟新。
+- `kind=github` 指向公开的 `owner/repo`、GitHub 目录、文件或 skills.sh 详情链接。`skills.sh` 仅提供仓库和末级目录名。只从 GitHub 公开快照取文件，固定公网地址，禁用重定向、环境代理和隐式凭证。归档路径核对 ZIP 注释的完整 40 位提交。可指定提交和子目录，切换相邻目录保留固定提交。无任意下载 URL、远端写操作或自动跟新。
+- 明确指定 GitHub 子目录和 40 位提交时，可先查 [Trees](https://docs.github.com/en/rest/git/trees) 校验提交、条目类型和路径。目录树至多 2 MiB，不接受截断。目标至多 6 个文件时仅取选定的 [Blobs](https://docs.github.com/en/rest/git/blobs)，逐个校验长度、Git 对象标识，最终仍按 SHA-256 清单签收。文件更多时走受限归档路径。网络故障、限流或内容不一致时拒绝本次下载。匿名请求适用 [GitHub 额度](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)，检查和确认各自重新读取。可改用下载好的 ZIP。
 - `kind=zip|markdown|directory` 通过重复 `file` 字段上传。目录传同序 `paths`，根目录写为 `.`。最多 100 个技能根和 1000 个文件，单文件 5 MiB，压缩包与展开内容各最多 50 MiB。仅接受存储或 Deflate 的普通文件。路径正规化，拒绝链接、特殊文件、根外路径与别名冲突。内嵌技能单独列出，不并入外层包。
-- 本地 `version` 使用 SemVer，独立保留上游声明。预览列出目录、摘要、文件、作者与许可声明、只读正文节选、工具和依赖、定位到文件的风险提示，并与已启用的版本对照。最多各 96 个依赖或检查项。同空间关联最多三层、16 条边，显式展示缺失、循环、无检查记录和版号不符。不下载、启用或运行关联项。
-- 安装在已有空间锁内、幂等重放判断后重算签收内容。选定包、活动基线或关联结果变化返回 409，必须重新核对。静态检查阻断项不可安装。其余版本只保存快照，写入原有 `manifest.inspection`，无新增表。用户另行启用后才可进入已有发现和指导流程。脚本、二进制与未知指令不会获得工具权限。静态检查不能证明运行安全，模型是否正确使用需要独立验证。
+- 本地 `version` 使用 SemVer，独立保留上游声明。预览列出目录、摘要、文件、作者与许可声明、只读正文节选、工具和依赖、定位到文件的风险提示，优先与已启用的版本对照，没有活动版本才取最近创建且安装成功的版本。后者返回 `difference.previous.active=false`，只参与差异计算。未启用的安装项不能满足关联依赖。最多各 96 个依赖或检查项。同空间关联最多三层、16 条边，显式展示缺失、循环、无检查记录和版号不符。不下载、启用或运行关联项。
+- 安装在已有空间锁内、幂等重放判断后重算签收内容。选定包、对照版本、启用状态或关联结果变化返回 409，必须重新核对。静态检查阻断项不可安装。其余版本只保存快照，写入原有 `manifest.inspection`，无新增表。用户另行启用后才可进入已有发现和指导流程。脚本、二进制与未知指令不会获得工具权限。静态检查不能证明运行安全，模型是否正确使用需要独立验证。
 
 ## 范围与所有权
 
-首期提供空间 CRUD、不可变版本包、目录/文件读取和下载、本地目录/ZIP 安装、
-显式活动版本、模型配置、索引/检索、重建、卸载及空间删除。不执行技能代码，
-不把技能自动注入 Agent。GitHub 固定 revision、其他外部来源为后续独立阶段。
+资产管理提供空间 CRUD、不可变版本包、目录和文件读取、下载、安装、显式活动版本、模型配置、索引和检索、重建、卸载及空间删除。安装本身不执行代码，也不向 Agent 注入正文。P8 使用与来源能力以本页上方各段及租户开关为准。
 
 Python 继续是当前生产入口。Python 与 Go 使用独立数据库和文件、对象、索引命名空间，
 不再直接跨端读写资产或共用任务。下述七表与物理索引格式是 Python 扩展实现，
@@ -139,14 +144,16 @@ space锁，统一operation→space顺序，避免上传去重与worker死锁。
 | POST /operations/{operation_id}/retry | — | accepted operation，失败项重试，已完成步骤不重复计数 |
 
 `space`：id,name,description,backend_owner,state,revision,root_folder_id,
-active_generation_id（可null）,create_time,update_time。
+active_generation_id（可null）,create_time,update_time,session_only?。
 `skill`：id,space_id,name,description,tags,active_version_id（可null）,state,revision,
 create_time,update_time。`version`：id,skill_id,version,content_digest,state,index_state,
 file_count,total_size,create_time,update_time。
 `accepted operation`：operation_id,state,resource_id（可null）。
-`operation`：id,kind,state,phase,attempts,resource_id,progress,result,error,create_time,update_time。
+`operation`：id,kind,state,phase,attempts,resource_id,progress,result,error,create_time,update_time,installation?。
 state 为 pending/running/succeeded/partial/failed；result含逐项
 `{id,state,error_code?,retryable}`。非终态 GET 不具副作用；客户端可轮询，终态停止。
+
+成功安装的任务可附 `installation={space_id,skill_id,version_id,name,version,active,index_state}`。服务端每次读取都核对当前可见的受管根目录、任务目标、技能、成功安装版本及结果中的身份。失效后省略，原始任务结果仍保留。前端仅在这些标识一致时给出固定版本链接，过期链接要求明确重选，禁止悄悄切到其他版本。窗口间只广播失效信号，实际内容与权限须重新请求。
 
 search.skills每项为 `{skill_id,version_id,name,description,tags,version,score}`。
 progress固定为`{completed:int,total:int}`；error为null或`{error_code,message,retryable}`。

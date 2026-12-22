@@ -31,6 +31,13 @@
 - 浏览器在隔离身份下测试单文件来源、改动、许可文件移除、工具与关联新增、版号冲突、键盘修改和窄屏深色界面。相关 211 项组件和 66 项 Node 通过。Web `7dafeb15` 独立修复知识选择器悬停颜色后，当前工作区完整 CI 通过 4,524 项，包含其他工作线未提交的三处韩语统计。提交快照另以两种协议通过构建、循环、样式和体积门禁。
 - 参考 [Vercel Skills 的固定版本记录](https://github.com/vercel-labs/skills/blob/fbf1a44bbc4ba991ba6efdba08580f82dbbb8c75/src/lock/local.ts)、[即梦的自定义技能](https://jimeng.jianying.com/tutorials/custom-skill-toolkit)和 [Runway Agent Skills](https://help.runwayml.com/hc/en-us/articles/53907039424915-Using-Agent-Skills)。只取公开产品交互与源码证据，未对这些商业平台做账号内实测。
 
+### 个人验收、版本回执与恢复保护
+
+- 后端 `343922c63`、`813109a6e`、`fc5009cd9`、`2302af67b`、`d1cb52123` 和 `ef9125fc6`。Web `fc9fd7d6`、`3a849aeb`、`9eacd5d4` 和 `d021179f`。详见[个人空间](CONTRACT.md#本人登录可见的空间)。未迁移表或更改旧空间。
+- 本机原验收租户开启知识提炼与外部导入。因飞书登录超时，使用本机后端服务按原身份保存一份独立的品牌指南。重启后核对清单、ZIP、原文和安装回执，只存一份，保持未启用，分发身份不可读取。真实 GitHub 目录下载经 566 个条目的树选择两个文件。没有上传项目内容、对外发布或运行该包。
+- 内置浏览器在隔离环境使用真实 HTTP、对象存储和队列验证个人空间、窄屏安装与原文、指定版号和已删除的失效链接。另用原创样本的两个版本核对未启用差异，旧窗口的删除对话框在另一页启用目标后自动关闭。Web 221 项组件、66 项 Node，两协议提交快照的类型构建、循环、样式及体积检查通过。
+- 不一致历史任务的 5 个隔离用例在修复前均失败。修复后，安装与清理等 27 项、使用与真实 MCP、Go 只读及核心 CLI 共 6 项集成通过。Go 检查采用 `CGO_ENABLED=0 GOPROXY=off`，未启用旧 Go 写端。另通过 183 项相关单测、9 项导入约束、异步数据库检查、常规 mypy 和本次所改 worker 及验收文件的单独类型检查。
+
 ### 安装检查的源码对照
 
 - 独立专项冻结 [5afded04d2982f53f2519ec26f006103aca57a0e](https://github.com/infiniflow/ragflow/tree/5afded04d2982f53f2519ec26f006103aca57a0e/internal/cli/filesystem/skill_hub)。与第一次冻结的 `f2aba051258534fd94cf29268dbf552b0a5c5481` 比较，技能路径没有新差异。未修改 Go 源码、共享 schema 或逐提交游标。
