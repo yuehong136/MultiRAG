@@ -4,6 +4,10 @@ import json
 from typing import Any
 
 
+def normalize_variable_ref(exp: str) -> str:
+    return exp.strip("{").strip("}").strip(" ").strip("{").strip("}")
+
+
 def get_variable_param_value(obj: Any, path: str) -> Any:
     cur = obj
     if not path:

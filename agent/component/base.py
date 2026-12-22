@@ -510,6 +510,10 @@ class ComponentBase(ABC):
             }
         return res
 
+    def iter_variable_references(self) -> Iterator[str]:
+        """References to check before resolving inputs. Never read outputs or render templates here."""
+        return iter(())
+
     def get_input_elements(self) -> dict[str, Any]:
         return self._param.inputs
 
