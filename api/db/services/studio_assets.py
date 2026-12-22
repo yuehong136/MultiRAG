@@ -9,13 +9,14 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import Protocol, runtime_checkable
+from tempfile import TemporaryDirectory, TemporaryFile
+from typing import BinaryIO, Protocol, runtime_checkable
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from api.db.db_models import ImageBatch, StudioAsset, VideoJob
 from api.db.services import studio_team as team
@@ -25,6 +26,7 @@ from api.db.services.file_service import RuntimeAttachmentError
 from api.db.services.image_request import ImageGenerationError
 from api.db.services.studio_store import Actor, Json, asset_view, replay, required
 from api.media import studio_character as character
+from api.media import studio_openraster as ora
 from api.media import studio_storage as storage
 from api.media.artwork_pixels import PixelError, render
 from api.media.studio_board import paint, poster
@@ -303,12 +305,67 @@ async def board_poster(db: AsyncSession, actor: Actor, pid: str, rid: str) -> Re
     return Response(data, media_type="image/webp", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
-def _paint(space: str, work: Path, doc: Cut, sources: dict[str, StudioAsset], dest: Path) -> None:
+def _originals(space: str, work: Path, sources: dict[str, StudioAsset]) -> dict[str, Path]:
     files = {}
     for k, item in sources.items():
         files[k] = work / k
         storage.restore(space, item.files["original"], files[k])
-    paint(doc.board, files, dest)
+    return files
+
+
+class _LayerFile(StreamingResponse):
+    """Complete the archive before sending headers. Close even on disconnect."""
+
+    def __init__(self, stream: BinaryIO) -> None:
+        self.stream = stream
+        size = stream.tell()
+        stream.seek(0)
+        headers = {
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": 'attachment; filename="Cairvo.ora"',
+            "Content-Length": str(size),
+            "X-Content-Type-Options": "nosniff",
+        }
+        super().__init__(iter(partial(stream.read, 256 * 1024), b""), media_type=ora.MIME, headers=headers)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.stream.close()
+
+
+def _write_ora(space: str, stream: BinaryIO, doc: Cut, sources: dict[str, StudioAsset], hidden: bool) -> None:
+    with TemporaryDirectory(prefix="studio-plates-") as folder:
+        files = _originals(space, Path(folder), sources)
+        ora.write(stream, doc.board, files, {k: item.name for k, item in sources.items()}, hidden=hidden)
+
+
+async def layered_board(db: AsyncSession, actor: Actor, pid: str, rid: str, *, hidden: bool) -> Response:
+    revision = await actor.revision(db, pid, rid)
+    doc = Cut.model_validate(revision.document)
+    parts = ora.selected(doc.board, hidden)
+    if not parts:
+        raise StudioError("invalid_document")
+    sources = await actor.assets(db, pid, {layer.asset_id for layer in parts if layer.asset_id})
+    if any(item.kind != "image" for item in sources.values()):
+        raise StudioError("invalid_media")
+    if sum(item.size for item in sources.values()) > 384 * 1024**2:
+        raise StudioError("media_too_large", 413)
+    await db.commit()
+    async with _capacity:
+        stream = TemporaryFile("w+b")
+        try:
+            await finish_owned_work(asyncio.to_thread(_write_ora, _space(actor), stream, doc, sources, hidden))
+            actor.require()
+            return _LayerFile(stream)
+        except BaseException:
+            stream.close()
+            raise
+
+
+def _paint(space: str, work: Path, doc: Cut, sources: dict[str, StudioAsset], dest: Path) -> None:
+    paint(doc.board, _originals(space, work, sources), dest)
 
 
 async def freeze(db: AsyncSession, actor: Actor, pid: str, key: str, body: Freeze) -> Json:

@@ -59,24 +59,37 @@ def _place(canvas: Image.Image, tile: Image.Image, layer: Layer) -> None:
         canvas.alpha_composite(rotated)
 
 
+def _draw(canvas: Image.Image, layer: Layer, assets: dict[str, Path]) -> None:
+    size = max(1, round(canvas.width * layer.width / 1000)), max(1, round(canvas.height * layer.height / 1000))
+    with _tile(layer, size, assets) as tile:
+        _place(canvas, tile, layer)
+
+
 @contextmanager
-def _canvas(board: Board, assets: dict[str, Path]) -> Iterator[Image.Image]:
+def single_plane(board: Board, layer: Layer, assets: dict[str, Path]) -> Iterator[Image.Image]:
+    """Clip to the board. Opacity stays editable in the target application."""
+    with Image.new("RGBA", SIZES[board.format]) as plane:
+        _draw(plane, layer.model_copy(update={"opacity": 100}), assets)
+        yield plane
+
+
+@contextmanager
+def composite(board: Board, assets: dict[str, Path]) -> Iterator[Image.Image]:
     w, h = SIZES[board.format]
     with Image.new("RGBA", (w, h), board.color) as canvas:
         for layer in board.layers:
             if layer.visible and layer.opacity:
-                with _tile(layer, (max(1, round(w * layer.width / 1000)), max(1, round(h * layer.height / 1000))), assets) as tile:
-                    _place(canvas, tile, layer)
+                _draw(canvas, layer, assets)
         yield canvas
 
 
 def paint(board: Board, assets: dict[str, Path], destination: Path) -> None:
-    with _canvas(board, assets) as canvas:
+    with composite(board, assets) as canvas:
         canvas.save(destination, format="PNG")
 
 
 def poster(board: Board, assets: dict[str, Path]) -> bytes:
     # Text layout, rotation about an off-canvas pivot and clipping use the original board coordinates.
-    with _canvas(board, assets) as canvas, BytesIO() as buffer:
+    with composite(board, assets) as canvas, BytesIO() as buffer:
         write_poster(canvas, buffer)
         return buffer.getvalue()

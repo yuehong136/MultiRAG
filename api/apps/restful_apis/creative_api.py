@@ -18,6 +18,7 @@ from api.media import studio_character as character
 from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
 from api.media.studio_frame_layers import Language
+from api.media.studio_openraster import VERSION as BOARD_EXPORT
 from api.media.studio_protocol import FPS, Bake, Commit, Create, Edit, Export, Fork, Format, Freeze, Id, ImportSource, Plan, SceneTitle, Windward
 from api.skills.usage import Hash, Pin
 
@@ -34,6 +35,7 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             **await editor_options(),
             "planner": actor.allowed(True),
             "shoots": True,
+            "board_export": BOARD_EXPORT,
             "production": studio_dailies.enabled(actor),
             "blender": performance.enabled(actor),
             "skills": studio_skills.enabled(actor),
@@ -83,6 +85,11 @@ async def read_revision(project_id: Id, revision_id: Id, owner: Owner, db: Datab
 @router.get("/projects/{project_id}/revisions/{revision_id}/board-poster")
 async def board_poster(project_id: Id, revision_id: Id, owner: Owner, db: Database) -> Response:
     return await assets.board_poster(db, owner, project_id, revision_id)
+
+
+@router.get("/projects/{project_id}/revisions/{revision_id}/board.ora")
+async def layered_board(project_id: Id, revision_id: Id, owner: Owner, db: Database, include_hidden: Literal["yes", "no"] = "no") -> Response:
+    return await assets.layered_board(db, owner, project_id, revision_id, hidden=include_hidden == "yes")
 
 
 @router.post("/projects/{project_id}/branches/{branch_id}/preview")
