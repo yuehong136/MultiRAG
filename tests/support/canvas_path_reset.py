@@ -48,3 +48,26 @@ def paused_loop_dsl() -> dict[str, Any]:
         "history": [],
         "retrieval": [],
     }
+
+
+def dag_dsl(edges: dict[str, list[str]]) -> dict[str, Any]:
+    """Use real side effects for invocation counts and distinct terminal messages."""
+    components: dict[str, Any] = {}
+    variables: dict[str, Any] = {}
+    for node, downstream in edges.items():
+        kind, _, name = node.partition(":")
+        params: dict[str, Any] = {}
+        if kind == "VariableAssigner":
+            variables[name] = {"type": "number", "value": 0}
+            params["variables"] = [{"variable": f"env.{name}", "operator": "+=", "parameter": 1}]
+        elif kind == "Message":
+            params["content"] = [name]
+        components[node] = {
+            "obj": {"component_name": "Begin" if node == "begin" else kind, "params": params},
+            "upstream": [source for source, targets in edges.items() if node in targets],
+            "downstream": downstream,
+        }
+    # Draft runs consume the Web serializer's initialized globals directly.
+    globals_ = {"sys.query": "", "sys.user_id": "", "sys.conversation_turns": 0, "sys.files": [], "sys.file_refs": [], "sys.history": []}
+    globals_.update({f"env.{name}": variable["value"] for name, variable in variables.items()})
+    return {"components": components, "variables": variables, "globals": globals_, "path": [], "history": [], "retrieval": []}

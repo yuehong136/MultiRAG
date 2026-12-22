@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 from collections.abc import Iterator
 from typing import Any
 
@@ -9,8 +10,9 @@ import pytest
 
 from agent.canvas import Canvas
 from agent.component.message import Message
+from agent.component.variable_assigner import VariableAssigner
 from core.utils.redis_conn import REDIS_CONN
-from tests.support.canvas_path_reset import paused_dsl, paused_loop_dsl
+from tests.support.canvas_path_reset import dag_dsl, paused_dsl, paused_loop_dsl
 
 
 @pytest.fixture
@@ -217,3 +219,157 @@ async def test_fresh_turn_keeps_only_begin_and_unvisited_inputs(runtime: list[Ca
     assert canvas.get_component_obj("Message:draft").get_input_value("cached") is None
     assert canvas.get_component_obj("Message:unvisited").get_input_value("cached") == "first"
     assert messages([event async for event in events]) == "Draft:second"
+
+
+A, B, C, JOIN, X = (f"VariableAssigner:{name}" for name in ("a", "b", "c", "join", "x"))
+
+
+def node_events(events: list[dict[str, Any]], kind: str) -> list[str]:
+    return [event["data"]["component_id"] for event in events if event["event"] == kind]
+
+
+@pytest.mark.parametrize("deep", [False, True])
+async def test_dag_join_runs_once_after_all_active_predecessors(runtime: list[Canvas], monkeypatch: pytest.MonkeyPatch, deep: bool) -> None:
+    edges = {"begin": [A, B], A: [JOIN, X], B: [C] if deep else [JOIN], JOIN: ["Message:answer"], X: [], "Message:answer": []}
+    if deep:
+        edges[C] = [JOIN]
+    dsl = dag_dsl(edges)
+    dsl["components"]["Message:answer"]["obj"]["params"]["content"] = ["count={env.join}"]
+    canvas = load(runtime, dsl)
+    canvas.reset()
+    assert not canvas.get_component_obj(JOIN).get_input_elements()
+    blocked, release = threading.Event(), threading.Event()
+    calls: list[str] = []
+    original = VariableAssigner._invoke
+
+    def track(self: VariableAssigner, **kwargs: Any) -> None:
+        calls.append(self._id)
+        if self._id == C:
+            blocked.set()
+            assert release.wait(timeout=10)
+        original(self, **kwargs)
+
+    monkeypatch.setattr(VariableAssigner, "_invoke", track)
+    events: list[dict[str, Any]] = []
+
+    async def collect() -> None:
+        async for event in canvas.run(query="join"):
+            events.append(event)
+
+    task = asyncio.create_task(collect())
+    try:
+        if deep:
+            assert await asyncio.to_thread(blocked.wait, 5)
+            assert JOIN not in node_events(events, "node_started")
+            assert JOIN not in calls and canvas.globals["env.join"] == 0
+    finally:
+        release.set()
+        await task
+    expected = ["begin", A, B, X, *([C] if deep else []), JOIN, "Message:answer"]
+    assert calls.count(JOIN) == 1 and canvas.globals["env.join"] == 1
+    assert node_events(events, "node_started") == node_events(events, "node_finished") == canvas.path == expected
+    assert messages(events) == "count=1"
+    assert events[-1]["event"] == "workflow_finished" and not canvas.error
+
+
+async def test_dag_ignores_unreachable_predecessor_and_isolated_draft(runtime: list[Canvas]) -> None:
+    canvas = load(runtime, dag_dsl({"begin": [A], A: [JOIN], X: [JOIN], C: [], JOIN: ["Message:answer"], "Message:answer": []}))
+    canvas.reset()
+    events = [event async for event in canvas.run(query="drafts")]
+    assert node_events(events, "node_started") == node_events(events, "node_finished") == canvas.path == ["begin", A, JOIN, "Message:answer"]
+    assert canvas.globals["env.join"] == 1 and canvas.globals["env.x"] == canvas.globals["env.c"] == 0
+    assert messages(events) == "answer"
+
+
+@pytest.mark.parametrize("slow", ["Message:join", "Message:x"])
+@pytest.mark.parametrize(
+    ("left", "right", "ordered"),
+    [
+        (["Message:join", "Message:x"], ["Message:join"], ["Message:x", "Message:join"]),
+        (["Message:x", "Message:join"], ["Message:join"], ["Message:x", "Message:join"]),
+        (["Message:join"], ["Message:join", "Message:x"], ["Message:join", "Message:x"]),
+        (["Message:join"], ["Message:x"], ["Message:join", "Message:x"]),
+    ],
+)
+async def test_dag_multiple_terminals_keep_last_path_answer(runtime: list[Canvas], monkeypatch: pytest.MonkeyPatch, slow: str, left: list[str], right: list[str], ordered: list[str]) -> None:
+    canvas = load(runtime, dag_dsl({"begin": [A, B], A: left, B: right, "Message:join": [], "Message:x": []}))
+    canvas.reset()
+    first_done = asyncio.Event()
+    completed: list[str] = []
+    original = Message._invoke_async
+
+    async def track(self: Message, **kwargs: Any) -> None:
+        if self._id == slow:
+            await asyncio.wait_for(first_done.wait(), timeout=5)
+        await original(self, **kwargs)
+        completed.append(self._id)
+        first_done.set()
+
+    monkeypatch.setattr(Message, "_invoke_async", track)
+    events = [event async for event in canvas.run(query="answers")]
+    assert completed == [next(node for node in ordered if node != slow), slow]
+    assert node_events(events, "node_started") == node_events(events, "node_finished") == canvas.path == ["begin", A, B, *ordered]
+    assert messages(events) == "".join(node.split(":")[1] for node in ordered)
+    assert events[-1]["event"] == "workflow_finished"
+    expected = ordered[-1].split(":")[1]
+    assert events[-1]["data"]["outputs"]["content"] == expected
+    assert canvas.history[-1][1]["content"] == expected
+    assert canvas.globals["sys.history"][-1] == f"assistant: {canvas.history[-1][1]}"
+
+
+@pytest.mark.parametrize("problem", ["missing edge", "cycle", "draft input", "sibling input"])
+async def test_invalid_dag_cannot_report_success_or_start_invalid_node(runtime: list[Canvas], problem: str) -> None:
+    dsl = dag_dsl({"begin": [A], A: ["Message:answer"], X: [], "Message:answer": []})
+    nodes = dsl["components"]
+    if problem == "missing edge":
+        nodes[A]["downstream"].append("Message:missing")
+    elif problem == "cycle":
+        nodes["Message:answer"]["downstream"] = [A]
+    else:
+        if problem == "sibling input":
+            nodes[A]["downstream"].insert(0, X)
+        nodes["Message:answer"]["obj"]["params"]["content"] = [f"{{{X}@result}}"]
+    canvas = load(runtime, dsl)
+    canvas.reset()
+    events: list[dict[str, Any]] = []
+    with pytest.raises(ValueError, match=r"missing|cycle|dependency"):
+        async for event in canvas.run(query="invalid"):
+            events.append(event)
+            assert len(events) < 20
+    assert "Message:answer" not in node_events(events, "node_started")
+    assert not any(event["event"] == "workflow_finished" for event in events)
+    assert all(role != "assistant" for role, _ in canvas.history)
+
+
+async def test_dag_failed_predecessor_never_releases_join(runtime: list[Canvas]) -> None:
+    dsl = dag_dsl({"begin": [A, B], A: [JOIN], B: [C], C: [JOIN], JOIN: ["Message:answer"], "Message:answer": []})
+    dsl["components"][C]["obj"]["params"]["variables"] = [{}]
+    canvas = load(runtime, dsl)
+    events = [event async for event in canvas.run(query="error")]
+    assert JOIN not in node_events(events, "node_started") and canvas.globals["env.join"] == 0
+    assert canvas.error and not messages(events)
+    assert not any(event["event"] == "workflow_finished" for event in events)
+    assert [role for role, _ in canvas.history] == ["user"]
+
+
+async def test_exception_goto_still_selects_only_the_error_path(runtime: list[Canvas]) -> None:
+    dsl = dag_dsl({"begin": [A], A: [JOIN], JOIN: [], "Message:error": []})
+    dsl["components"][A]["obj"]["params"].update(variables=[{}], exception_method="goto", exception_goto=["Message:error"])
+    canvas = load(runtime, dsl)
+    events = [event async for event in canvas.run(query="error")]
+    assert node_events(events, "node_started") == ["begin", A, "Message:error"]
+    assert messages(events) == "error" and events[-1]["event"] == "workflow_finished"
+
+
+async def test_close_between_batches_does_not_release_pending_join(runtime: list[Canvas]) -> None:
+    canvas = load(runtime, dag_dsl({"begin": [A, B], A: [JOIN], B: [C], C: [JOIN], JOIN: []}))
+    events = canvas.run(query="close")
+    async for event in events:
+        assert event["event"] != "workflow_finished"
+        if event["event"] == "node_finished" and event["data"]["component_id"] == C:
+            await events.aclose()
+            break
+    else:
+        pytest.fail("the longer branch never finished")
+    assert JOIN not in canvas.path and canvas.globals["env.join"] == 0
+    assert [role for role, _ in canvas.history] == ["user"]

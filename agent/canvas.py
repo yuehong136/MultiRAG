@@ -23,7 +23,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing, asynccontextmanager, nullcontext
 from contextvars import copy_context
@@ -528,6 +528,54 @@ class Canvas(Graph):
                     record(event)
                 yield event
 
+    def _prepare_next_tasks_dag(self) -> Iterator[list[str]] | None:
+        """Plan batches after Begin for an unconditional run. Dynamic routes choose their own successors."""
+        # Only execution edges from Begin are active. The editor also saves
+        # disconnected roots, including drafts with edges into a live join.
+        incoming = {"begin": 0}
+        pending = ["begin"]
+        while pending:
+            node = pending.pop()
+            component = self.components.get(node)
+            if component is None:
+                raise ValueError("Workflow has a missing component")
+            obj = component["obj"]
+            if component.get("parent_id") or obj.component_name.lower() in {"switch", "categorize", "loop", "loopitem", "exitloop", "iteration", "iterationitem", "userfillup"}:
+                return None
+            handler = obj.exception_handler()
+            if handler and handler["goto"]:
+                return None
+            targets = component.get("downstream")
+            if not isinstance(targets, list):
+                raise ValueError("Workflow component is missing its downstream list")
+            for target in targets:
+                if not isinstance(target, str) or not target:
+                    raise ValueError("Workflow edge has a missing destination")
+                if target not in incoming:
+                    incoming[target] = 0
+                    pending.append(target)
+                incoming[target] += 1
+
+        # Like Pregel AllPredecessor, release a node only at its last incoming
+        # edge. Preserve edge order within each batch: path[-1] owns the answer.
+        batches: list[list[str]] = []
+        ready = ["begin"] if incoming["begin"] == 0 else []
+        scheduled = 0
+        while ready:
+            scheduled += len(ready)
+            following: list[str] = []
+            for node in ready:
+                for target in self.components[node]["downstream"]:
+                    incoming[target] -= 1
+                    if incoming[target] == 0:
+                        following.append(target)
+            if following:
+                batches.append(following)
+            ready = following
+        if scheduled != len(incoming):
+            raise ValueError("Workflow contains a cycle in its execution edges")
+        return iter(batches)
+
     async def _run_impl(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         chat_template_kwargs = kwargs.get("chat_template_kwargs")
         if chat_template_kwargs is not None and not isinstance(chat_template_kwargs, dict):
@@ -638,6 +686,9 @@ class Canvas(Graph):
                     with CancelScope(shield=True):
                         await asyncio.wait({task})
 
+        dag_batches = None if resuming else self._prepare_next_tasks_dag()
+        completed: set[str] = set()
+
         async def _run_batch(f: int, t: int) -> int:
             if self.is_canceled():
                 msg = f"Task {self.task_id} has been canceled during batch execution."
@@ -660,31 +711,23 @@ class Canvas(Graph):
             i = f
             while i < t:
                 cpn = self.get_component_obj(self.path[i])
-                task_fn = None
-                call_kwargs = None
-
                 if cpn.component_name.lower() in ["begin", "userfillup"]:
                     call_kwargs = {"inputs": kwargs.get("inputs", {})}
-                    task_fn = cpn.invoke
-                    i += 1
                 else:
-                    for _, ele in cpn.get_input_elements().items():
-                        if isinstance(ele, dict) and ele.get("_cpn_id") and ele.get("_cpn_id") not in self.path[:i] and not resuming:
+                    if dag_batches is None:
+                        # Dynamic routes can legitimately skip an unselected input.
+                        elements = cpn.get_input_elements()
+                        if not resuming and any(isinstance(ele, dict) and ele.get("_cpn_id") and ele["_cpn_id"] not in self.path[:i] for ele in elements.values()):
                             self.path.pop(i)
                             t -= 1
-                            break
-                    else:
-                        call_kwargs = cpn.get_input()
-                        task_fn = cpn.invoke
-                        i += 1
-
-                if task_fn is None:
-                    continue
+                            continue
+                    call_kwargs = cpn.get_input()
+                i += 1
 
                 fn_invoke_async = getattr(cpn, "_invoke_async", None)
                 use_async = (fn_invoke_async and asyncio.iscoroutinefunction(fn_invoke_async)) or asyncio.iscoroutinefunction(getattr(cpn, "_invoke", None))
                 _logger.debug("Invoking component: step=%d type=%s inputs=%d async=%s", i, cpn.component_name, len(call_kwargs or {}), use_async)
-                tasks.append(asyncio.create_task(_invoke_one(cpn, task_fn, call_kwargs, use_async)))
+                tasks.append(asyncio.create_task(_invoke_one(cpn, cpn.invoke, call_kwargs, use_async)))
 
             if tasks:
                 await asyncio.gather(*tasks)
@@ -693,7 +736,14 @@ class Canvas(Graph):
         def _node_inputs(cpn_obj: ComponentBase, *, finished: bool = False) -> dict[str, Any]:
             # Resolve prompt references before invocation, without exporting the
             # canvas state, webhook payload, credentials or uploaded files.
-            values = {key: item.get("value") for key, item in cpn_obj.get_input_elements().items() if isinstance(item, dict)}
+            elements = cpn_obj.get_input_elements()
+            # An explicit reference is not an execution edge. A saved draft
+            # value or a sibling scheduled in this batch is not a ready input.
+            if dag_batches is not None and not finished and cpn_obj._id != "begin":
+                for item in elements.values():
+                    if isinstance(item, dict) and item.get("_cpn_id") and item["_cpn_id"] not in completed:
+                        raise ValueError("Workflow input dependency has not completed")
+            values = {key: item.get("value") for key, item in elements.items() if isinstance(item, dict)}
             if finished:
                 values.update(cpn_obj.get_input_values())
             values = {
@@ -859,6 +909,9 @@ class Canvas(Graph):
                     else:
                         yield _node_finished(cpn_obj)
 
+                if dag_batches is not None:
+                    continue
+
                 def _append_path(cpn_id):
                     nonlocal other_branch
                     if other_branch:
@@ -889,10 +942,16 @@ class Canvas(Graph):
                 else:
                     _extend_path(cpn["downstream"])
 
+            if dag_batches is not None:
+                completed.update(self.path[idx:to])
             idx = to
             if self.error:
                 logging.error("Workflow execution failed for task %s", self.task_id)
                 break
+
+            if dag_batches is not None:
+                self.path.extend(next(dag_batches, []))
+                continue
 
             if any(self.get_component_obj(c).component_name.lower() == "userfillup" for c in self.path[idx:]):
                 path = [c for c in self.path[idx:] if self.get_component(c)["obj"].component_name.lower() == "userfillup"]

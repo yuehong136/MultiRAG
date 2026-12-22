@@ -12,7 +12,7 @@ from api.apps.services.canvas_replica_service import CanvasReplicaService
 from api.db.db_models import API4Conversation
 from tests.support.agent_update_release import read_state, sse_events
 from tests.support.agent_update_release import release_api as release_api
-from tests.support.canvas_path_reset import paused_dsl, paused_loop_dsl
+from tests.support.canvas_path_reset import dag_dsl, paused_dsl, paused_loop_dsl
 
 
 def saved_dsl(env: dict[str, Any], agent_id: str, session_id: str | None, caller: int = 0) -> dict[str, Any]:
@@ -152,3 +152,98 @@ def test_http_loop_pauses_after_each_iteration_and_stops_at_limit(release_api: d
     stored = saved_dsl(env, agent_id, request.get("session_id"))
     assert output(stored, "Message:result") == "Result: second"
     assert output(stored, "UserFillUp:answer", "answer") == "second"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("surface", ["session", "runtime"])
+@pytest.mark.parametrize("shape", ["duplicate", "swapped", "baseline", "drafts", "deep"])
+def test_http_dag_answers_and_saved_history(release_api: dict[str, Any], stream: bool, surface: str, shape: str) -> None:
+    env = release_api
+    a, b, c, join, draft = (f"VariableAssigner:{name}" for name in ("a", "b", "c", "join", "draft"))
+    last, other = "Message:answer", "Message:other"
+    edges = {"begin": [a, b], a: [last, other], b: [last], last: [], other: []}
+    terminals = [other, last]
+    if shape == "swapped":
+        edges[a], edges[b] = [last], [last, other]
+        terminals = [last, other]
+    elif shape == "baseline":
+        edges[a], edges[b] = [last], [other]
+        terminals = [last, other]
+    elif shape == "drafts":
+        edges = {"begin": [a], a: [join], draft: [join], c: [], join: [last], last: []}
+        terminals = [last]
+    elif shape == "deep":
+        edges = {"begin": [a, b], a: [join], b: [c], c: [join], join: [last], last: []}
+        terminals = [last]
+    dsl = dag_dsl(edges)
+    created = env["client"].post(f"{env['base']}/api/v1/agents", json={"title": "DAG", "dsl": dsl}, timeout=30)
+    assert created.status_code == 200 and created.json()["retcode"] == 0, created.text
+    agent_id = created.json()["data"]["id"]
+    before = read_state(env, agent_id)
+    assert {node: component["downstream"] for node, component in before["dsl"]["components"].items()} == edges
+    request: dict[str, Any] = {"agent_id": agent_id, "query": "run", "stream": stream}
+    if surface == "session":
+        response = env["client"].post(f"{env['base']}/api/v1/agents/{agent_id}/sessions", json={}, timeout=30)
+        assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
+        request["session_id"] = response.json()["data"]["id"]
+    answer = "".join(node.split(":")[1] for node in terminals)
+    expected = terminals[-1].split(":")[1]
+    if stream:
+        response = env["client"].post(f"{env['base']}/api/v1/agents/chat/completions", json=request, timeout=30)
+        assert response.status_code == 200 and response.text.endswith("data:[DONE]\n\n"), response.text
+        events = sse_events(response.text)
+        assert not any(event.get("event") == "error" for event in events)
+        (result,) = [event for event in events if event.get("event") == "workflow_finished"]
+        assert result["data"]["outputs"]["content"] == expected
+        assert "".join(event["data"]["content"] for event in events if event.get("event") == "message") == answer
+        assert sum(event.get("event") == "message_end" for event in events) == len(terminals)
+    else:
+        result = run(env, request)
+        assert result["event"] == ("message_end" if surface == "session" else "workflow_finished")
+        assert result["data"]["content"] == answer
+    stored = saved_dsl(env, agent_id, request.get("session_id"))
+    assert stored["path"][-len(terminals) :] == terminals
+    assert len(stored["path"]) == len(set(stored["path"]))
+    if stream:
+        for kind in ("node_started", "node_finished"):
+            assert [event["data"]["component_id"] for event in events if event.get("event") == kind] == stored["path"]
+    if join in edges:
+        assert stored["globals"]["env.join"] == 1
+    if shape == "drafts":
+        assert stored["path"] == ["begin", a, join, last]
+        assert stored["globals"]["env.draft"] == stored["globals"]["env.c"] == 0
+    assert stored["history"][-1][1]["content"] == expected
+    assert stored["globals"]["sys.history"][-1] == f"assistant: {stored['history'][-1][1]}"
+    with Session(env["engine"]) as db:
+        conversation = db.get(API4Conversation, result["session_id"])
+        assert conversation is not None and not conversation.errors
+        assert conversation.message and conversation.message[-1]["content"] == answer
+        assert (json.loads(conversation.dsl) if isinstance(conversation.dsl, str) else conversation.dsl) == stored
+    assert read_state(env, agent_id) == before
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_http_dag_unreachable_input_cannot_commit_success(release_api: dict[str, Any], stream: bool) -> None:
+    env = release_api
+    dsl = dag_dsl({"begin": ["Message:answer"], "Message:answer": [], "Message:draft": []})
+    dsl["components"]["Message:answer"]["obj"]["params"]["content"] = ["{Message:draft@content}"]
+    created = env["client"].post(f"{env['base']}/api/v1/agents", json={"title": "Missing dependency", "dsl": dsl}, timeout=30)
+    assert created.status_code == 200 and created.json()["retcode"] == 0, created.text
+    agent_id = created.json()["data"]["id"]
+    before = read_state(env, agent_id)
+    new_session = env["client"].post(f"{env['base']}/api/v1/agents/{agent_id}/sessions", json={}, timeout=30)
+    assert new_session.status_code == 200 and new_session.json()["retcode"] == 0, new_session.text
+    session_id = new_session.json()["data"]["id"]
+    request = {"agent_id": agent_id, "session_id": session_id, "query": "invalid", "stream": stream}
+    response = env["client"].post(f"{env['base']}/api/v1/agents/chat/completions", json=request, timeout=30)
+    if stream:
+        events = sse_events(response.text)
+        assert any(event.get("event") == "error" for event in events) and "[DONE]" not in response.text
+        assert not any(event.get("event") in {"message", "message_end", "workflow_finished"} for event in events)
+    else:
+        assert response.json()["retcode"] != 0 and not response.json().get("data")
+    with Session(env["engine"]) as db:
+        conversation = db.get(API4Conversation, session_id)
+        assert conversation is not None and conversation.errors
+        assert conversation.message and conversation.message[-1]["role"] == "user"
+    assert read_state(env, agent_id) == before
