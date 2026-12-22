@@ -26,6 +26,8 @@ CONTROLS: dict[str, tuple[int, int, int, str]] = {
     "silk": (-50, 50, 0, "Sash wind"),
     "orb": (-360, 360, 0, "Astrolabe spin"),
     "float": (-6, 36, 0, "Astrolabe extra height in cm"),
+    "orbX": (-45, 45, 0, "Prop offset from its anchor in stage X cm, positive toward stage +X"),
+    "orbZ": (-45, 45, 0, "Prop offset from its anchor in stage Z cm, positive toward front"),
     "clavicleL": (-12, 18, 0, "Left Shoulder shrug"),
     "liftL": (-42, 163, 0, "Left Arm lifts forward from down, 90 horizontal"),
     "openL": (-8, 142, 9, "Left Arm opens sideways from down"),

@@ -256,6 +256,8 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
     progress = final["bake"]
     assert progress["steps"]["build_character"]["replayed"] and progress["steps"]["animate_scene"]["replayed"]
     assert progress["steps"]["render_frames"]["receipt"]["cached"] >= paused[0]
+    check = progress["steps"]["animate_scene"]["receipt"]["prop_check"]
+    assert check["frames"] == 15 and 0 in check["hits"] and 14 not in check["hits"]
     for stage in policy.STEPS:
         lab = progress["steps"][stage]["lab"]
         assert lab["server"] == "blender-mcp" and lab["protocol"] == progress["mcp"]["protocol"]
@@ -305,13 +307,18 @@ def test_alternate_skill_and_profile(skill_http: Json, monkeypatch: pytest.Monke
     s.request("GET", url + ASSET, 403, actor="api")
     take = {**sample(), "rig": "nova/2", "pickups": [{"start": 3, "end": 11, "tracks": {"bendL": [{"frame": 7, "value": 89, "ease": "smooth"}]}}]}
     take["tracks"]["distance"].append({"frame": 14, "value": 356, "ease": "smooth"})
+    take["tracks"]["orbX"] = [{"frame": 0, "value": 25, "ease": "smooth"}, {"frame": 14, "value": 36, "ease": "smooth"}]
+    take["tracks"]["orbZ"] = [{"frame": 0, "value": 8, "ease": "smooth"}, {"frame": 14, "value": -9, "ease": "smooth"}]
     body = {"pin": catalog["choices"][0]["pin"], "source": take, "revision_id": s.rev["id"], "clip_id": s.clip, "asset": ASSET, "quality": "review", "approve": True}
     launch = s.data("POST", s.route + "s", 202, json=body, headers={"Idempotency-Key": key()})
     result = s.finish(launch["id"])
     assert result["state"] == "complete", result
     assert result["bake"]["mcp"]["skill"] == SECOND and result["bake"]["mcp"]["version"] == "1.1.0"
     assert result["bake"]["steps"]["export_scene"]["lab"]["armature"] == "Nova_Rig"
-    probes = result["bake"]["steps"]["animate_scene"]["receipt"]["probes"]
+    receipt = result["bake"]["steps"]["animate_scene"]["receipt"]
+    probes = receipt["probes"]
+    assert receipt["prop_check"] == {"frames": 15, "hits": []}
+    assert [b - a for a, b in zip(probes[0]["star"], probes[-1]["star"], strict=True)] == pytest.approx([0.11, 0, -0.17], abs=1e-6)
     assert probes[0]["wrist"] == pytest.approx(probes[-1]["wrist"]) and abs(probes[0]["wrist"][1] - probes[1]["wrist"][1]) > 0.05
 
 
@@ -387,6 +394,7 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     draft = s.data("POST", s.route + "s", 202, json=bake, headers={"Idempotency-Key": key()})
     done = s.finish(draft["id"])
     assert done["state"] == "complete", done
+    assert done["bake"]["steps"]["animate_scene"]["receipt"]["prop_check"] == {"frames": 0, "hits": []}
     saved = s.data("POST", s.job + done["id"] + "/keep", 201, json={"title": "Hidden layers", "sha256": done["bake"]["movie_sha256"]})
     doc = s.rev["document"]
     take = key()

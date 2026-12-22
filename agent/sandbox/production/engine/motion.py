@@ -4,6 +4,7 @@ from math import cos, pi, sin
 from typing import Any
 
 import bpy
+from contacts import scan_contacts
 from curves import evaluate
 from geometry import blender
 from mathutils import Euler, Matrix, Quaternion, Vector
@@ -90,20 +91,21 @@ class ControlRig:
             r[key + "Leg"] = rotate(X, knee - 4)
             r[key + "Foot"] = euler(stride - knee + 4 + p["heel" + s], 0, -spread)
             point, angle = self.absolute(key + "Foot")
-            for i in (-0.027, 0.027):
+            for dx in (-0.027, 0.027):
                 for z in (0.008, 0.19):
-                    offset = Vector((d * 0.18 + i, -0.004 * self.take["look"]["height"] / 100, z)) - self.rest[key + "Foot"]
+                    offset = Vector((d * 0.18 + dx, -0.004 * self.take["look"]["height"] / 100, z)) - self.rest[key + "Foot"]
                     floor = min(floor, (point + angle @ offset).y)
         self.offset.y = p["rise"] / 100 - floor
 
     def ball(self, p: Json) -> Vector:
         side = self.take["prop"]
+        x, z = p["orbX"] / 100, p["orbZ"] / 100
         if side in ("free", "off"):
-            return Vector((0.43, 1.39 + p["float"] / 100, 0.19))
+            return Vector((0.43 + x, 1.39 + p["float"] / 100, 0.19 + z))
         hand = side.title() + "Hand"
         a = self.absolute(hand + "Index1")[0]
         b = self.absolute(hand + "Pinky1")[0]
-        return a.lerp(b, 0.42) + Vector((0, 0.146 + p["float"] / 100, 0))
+        return a.lerp(b, 0.42) + Vector((x, 0.146 + p["float"] / 100, z))
 
     def bake(self, frame: int) -> None:
         for name, transform in self.rot.items():
@@ -194,9 +196,10 @@ def animate(take: Json, orientation: str, rest: Json, profile: Json) -> Json:
         elbow = arm.pose.bones["LeftForeArm"].head
         peak = max(peak, max((skin.vertices[j].co - elbow).length for j in region))
         probes.append({"frame": i, "wrist": list(viewer(wrist)), "star": list(viewer(stage["star"].location)), "camera": list(viewer(stage["camera"].location))})
+    contacts = scan_contacts(scene, arm, stage["star"])
     scene.frame_set(1)
     bpy.context.view_layer.objects.active = arm
     for area in bpy.context.screen.areas if bpy.context.screen else []:
         if area.type == "VIEW_3D":
             area.spaces.active.region_3d.view_perspective = "CAMERA"
-    return {"probes": probes, "frames": take["frames"], "elbow_vertices": len(region), "elbow_radius": round(peak, 6)}
+    return {"prop_check": contacts, "probes": probes, "frames": take["frames"], "elbow_vertices": len(region), "elbow_radius": round(peak, 6)}

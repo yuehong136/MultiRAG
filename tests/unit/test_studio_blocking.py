@@ -86,6 +86,20 @@ def cue(channel: str = "liftL", frame: int = 10, value: int = 48) -> Json:
     return {"control": channel, "frame": frame, "value": value, "ease": "smooth"}
 
 
+def test_prop_offsets_are_bounded_independent_of_camera_and_finger_permissions() -> None:
+    stage = request().source
+    prop = Rehearsal(scope="action", channels=["orbX", "orbZ"], source=stage)
+    data = json.dumps({"note": "Offset", "cues": [cue("orbX", value=-45), cue("orbZ", value=45)]})
+    assert set(candidate(data, prop)["tracks"]) == {"orbX", "orbZ"}
+    for scope, allowed in [("camera", ["distance"]), ("action", ["gripL"])]:
+        with pytest.raises(StudioError, match="invalid_proposal"):
+            candidate(data, Rehearsal.model_validate({"scope": scope, "channels": allowed, "source": stage}))
+    with pytest.raises(StudioError, match="invalid_proposal"):
+        candidate(json.dumps({"note": "Far", "cues": [cue("orbX", value=46)]}), prop)
+    with pytest.raises(ValidationError):
+        Rehearsal(scope="action", channels=["orbZ"], source=stage.model_copy(update={"pins": ["orbZ"]}))
+
+
 def guided(low: list[int], **overrides: Any) -> Rehearsal:
     return Rehearsal.model_validate(
         {"source": performance(), "scope": "camera", "channels": ["distance"], "window": {"start": 10, "end": 22}, "dolly": {"format": "wide", "minimum_cm": low}, **overrides}
