@@ -44,9 +44,9 @@ def authorized() -> dict[str, Any]:
 def main(action: str, source: Path, spec: Path, *, initialized: bool = False) -> dict[str, Any]:
     import bpy
 
-    if bpy.app.version != (5, 3, 1):
-        raise ValueError("Expected bpy 5.3.1")
     job = json.loads(spec.read_text(encoding="utf8"))
+    if ".".join(map(str, bpy.app.version)) != job.get("engine"):
+        raise ValueError("Installed Blender does not match the approved runtime")
     take = job["source"]
     if action == "build_character":
         from geometry import construct

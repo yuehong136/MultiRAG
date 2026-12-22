@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from . import lab as upstream_lab
-from .install_lab import COMMIT
+from .install_lab import DISTRIBUTION
 from .policy import HOME, MAX_FRAMES, STEPS, asset_file, compatible, guide, digest, file_digest, receipt_file, valid_identity
 
 Json = dict[str, Any]
@@ -29,7 +29,7 @@ def isolate(root: Path, spec: Path, output: Path, step: str, *, official: bool =
     code = HOME / "engine"
     model = asset_file(root, json.loads(spec.read_bytes())["asset"])
     lab = root / "lab"
-    upstream = root / ("lab-" + COMMIT)
+    upstream = root / DISTRIBUTION
     env = {"LANG": "en_US.UTF-8", "PATH": "/usr/bin:/bin", "HOME": str(output), "TMPDIR": str(output), "BLENDER_USER_RESOURCES": str(output / "user")}
     command = [str(python), "-I", "-B", "-u", str(code / "execute.py"), step, str(model), str(spec)]
     if official:

@@ -16,7 +16,7 @@ from blender_mcp_addon import mcp_to_blender_server as addon
 def main() -> None:
     import execute
 
-    if not bpy.app.background or bpy.app.version != (5, 3, 1):
+    if not bpy.app.background:
         raise RuntimeError("A background Blender runtime is required")
     bpy.ops.wm.read_factory_settings(use_empty=True)
     blender_mcp_addon.register()

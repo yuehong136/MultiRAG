@@ -8,15 +8,28 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Any
-from .install_lab import COMMIT
+from .install_lab import DISTRIBUTION
 
 HOME = Path(__file__).resolve().parent
 VERSION = "1.0.0"
-ENGINE = "5.3.1"
 STEPS = ("build_character", "animate_scene", "render_frames", "export_scene")
 MAX_FRAMES = 144
 DEADLINE = 1200
 Json = dict[str, Any]
+
+
+def engine_version(lock: Path) -> str:
+    """Use the reproducible worker resolution as the single version source.
+    A host without the optional lock can still serve other API features.
+    """
+    try:
+        entries = re.findall(r"^bpy==(\d+\.\d+\.\d+)(?=\s|$)", lock.read_text(encoding="utf8"), re.MULTILINE)
+    except OSError:
+        return ""
+    return entries[0] if len(entries) == 1 else ""
+
+
+ENGINE = engine_version(HOME / "requirements.lock")
 
 
 def sha(data: bytes) -> str:
@@ -53,12 +66,16 @@ def compatible(root: Path) -> bool:
         return False
     python = root / "runtime/bin/python"
     if (
-        not (root / ("lab-" + COMMIT) / "blmcp/__init__.py").is_file()
-        or not (root / ("lab-" + COMMIT) / "blender_mcp_addon/__init__.py").is_file()
+        not ENGINE
+        or not (root / DISTRIBUTION / "blmcp/__init__.py").is_file()
+        or not (root / DISTRIBUTION / "blender_mcp_addon/__init__.py").is_file()
         or (root / "lab/bin/python").resolve() != python.resolve()
     ):
         return False
-    return python.is_file() and (root / "runtime/pyvenv.cfg").is_file()
+    # Do not offer a paid planning call when the background interpreter is
+    # clearly out of sync. The sandbox checks bpy.app.version again on use.
+    runtimes = list((root / "runtime/lib").glob("python*/site-packages/bpy-*.dist-info"))
+    return python.is_file() and (root / "runtime/pyvenv.cfg").is_file() and len(runtimes) == 1 and runtimes[0].name == f"bpy-{ENGINE}.dist-info" and (runtimes[0] / "METADATA").is_file()
 
 
 def receipt_file(path: Path) -> Json:
@@ -91,6 +108,7 @@ def valid_identity(spec: Json) -> bool:
         and re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,30}", profile.get("probe", ""))
         and re.fullmatch("[a-z][a-z0-9-]{0,47}/[1-9][0-9]{0,5}", profile.get("rig", ""))
         and profile["rig"] == spec.get("source", profile).get("rig")
+        and ENGINE
         and spec.get("engine") == ENGINE
     )
 
