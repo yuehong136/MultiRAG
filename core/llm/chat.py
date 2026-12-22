@@ -21,23 +21,22 @@ import os
 import random
 import re
 import time
-from abc import ABC
+from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
-from contextlib import aclosing, asynccontextmanager, closing
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing, asynccontextmanager, closing
 from copy import deepcopy
 from enum import StrEnum
 from typing import Any
 
 import httpx2
-import json_repair
 import litellm
 import openai
 from openai import AsyncOpenAI, OpenAI
 
-from common.exceptions import ToolError, tool_failure_text
+from common.exceptions import TaskCanceledException, ToolError, UnknownToolOutcome, tool_failure_text
 from common.llm_request_context import current_llm_user
 from common.misc_utils import thread_pool_exec
-from common.token_utils import ChatTokens, chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response
+from common.token_utils import ChatStreamFailure, ChatTokens, chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
 from common.volc_auth import decode_volc_key
 from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider
@@ -225,8 +224,17 @@ def _move_litellm_provider_body_fields(provider: SupportedLiteLLMProvider | str 
     return completion_args
 
 
+_INTERRUPTED_TOOL_FINISH = frozenset({"length", "content_filter"})
+
+
 def _parse_tool_arguments(name: str, raw: str) -> dict[str, Any]:
-    arguments = json_repair.loads(raw)
+    # A partially received argument is not permission to guess the rest and
+    # perform an external action. Fail the entire batch on malformed JSON.
+    try:
+        arguments = json.loads(raw)
+        json.dumps(arguments, allow_nan=False)
+    except (TypeError, ValueError):
+        raise ValueError("Incomplete or invalid tool arguments") from None
     if not isinstance(arguments, dict):
         raise ToolError(f"Tool arguments for {name} must be a JSON object, got {type(arguments).__name__}", code="invalid_arguments")
     return arguments
@@ -267,28 +275,104 @@ class _StreamUsage:
         return self.snapshot or ChatTokens(self.estimate)
 
 
-class Base(ToolHistoryMixin, ABC):
-    _use_openai_clients = True
+class _ToolRun:
+    """One generation owns its continuation, retry budget and dispatched calls."""
 
-    def __init__(self, key: Any, model_name: str, base_url: str | None, **kwargs: Any) -> None:
-        if self._use_openai_clients:
-            base_url = ensure_api_version(base_url) or None
-            timeout = int(os.environ.get("LLM_TIMEOUT_SECONDS", 600))
-            self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout)
-            self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=timeout)
-        self.model_name = model_name
-        # Configure retry parameters
-        self.max_retries = kwargs.get("max_retries", int(os.environ.get("LLM_MAX_RETRIES", 5)))
-        self.base_delay = kwargs.get("retry_interval", float(os.environ.get("LLM_BASE_DELAY", 2.0)))
-        self.max_rounds = kwargs.get("max_rounds", 5)
-        self.is_tools = False
-        self.tools = []
-        self.toolcall_sessions = {}
+    def __init__(self, system: str, history: list[dict[str, Any]]) -> None:
+        self.history = deepcopy(history)
+        if system and self.history and self.history[0].get("role") != "system":
+            self.history.insert(0, {"role": "system", "content": system})
+        self.retries = 0
+        self.dispatched: set[str] = set()
+        self.uncertain: set[tuple[str, str]] = set()
 
-    def _get_delay(self):
+    def finish(self, max_rounds: int) -> None:
+        logging.warning("Exceed max rounds: %d", max_rounds)
+        self.history.append({"role": "user", "content": f"Exceed max rounds: {max_rounds}"})
+
+    def prepare(self, calls: list[Any], *, interrupted: bool) -> list[ToolResult]:
+        """Check the whole batch before starting any sibling."""
+        if interrupted:
+            raise ValueError("Tool request was cut short or filtered")
+        batch: list[ToolResult] = []
+        for call in calls:
+            if not call.id or call.id in self.dispatched:
+                raise ValueError("Missing or repeated tool call ID")
+            self.dispatched.add(call.id)
+            name = call.function.name
+            try:
+                args = _parse_tool_arguments(name, call.function.arguments)
+            except ToolError as error:
+                batch.append((call, name, {}, None, error))
+                continue
+            if self.uncertain and (name, json.dumps(args, sort_keys=True)) in self.uncertain:
+                raise ValueError("Previous tool outcome is unknown")
+            batch.append((call, name, args, None, None))
+        return batch
+
+    async def execute(self, session: Any, batch: list[ToolResult]) -> list[ToolResult]:
+        async def invoke(item: ToolResult) -> ToolResult:
+            call, name, args, _, error = item
+            if error is not None:
+                return item
+            # Some tools mutate arguments. Remember the request as dispatched.
+            signature = (name, json.dumps(args, sort_keys=True))
+            try:
+                if hasattr(session, "tool_call_async"):
+                    result = await session.tool_call_async(name, args)
+                else:
+                    result = await thread_pool_exec(session.tool_call, name, args)
+                if isinstance(result, UnknownToolOutcome):
+                    self.uncertain.add(signature)
+                return call, name, args, result, None
+            except TaskCanceledException:
+                raise
+            except Exception as exc:
+                # ToolError is an explicit, model-readable rejection. Other
+                # failures may occur after the operation actually took effect.
+                if not isinstance(exc, ToolError):
+                    self.uncertain.add(signature)
+                logging.error("[ToolLoop] tool invocation failed")
+                return call, name, {}, None, exc
+
+        logging.info("[ToolLoop] executing %d tool(s)", len(batch))
+        tasks = [asyncio.create_task(invoke(item)) for item in batch]
+        try:
+            return list(await asyncio.gather(*tasks))
+        except BaseException:
+            # Preserve the original pause/cancel signal (no ExceptionGroup)
+            # and drain the other tasks before handing control back.
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+
+
+class _AsyncToolChat(ToolHistoryMixin, ABC):
+    """Retry one model request with the same transcript, outside tool execution."""
+
+    max_retries: int
+    max_rounds: int
+    base_delay: float
+
+    @abstractmethod
+    def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]: ...
+
+    @abstractmethod
+    async def _async_chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]: ...
+
+    @abstractmethod
+    def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, chat_template_kwargs: dict[str, Any] | None) -> AbstractAsyncContextManager[Any]: ...
+
+    def _get_delay(self) -> float:
         return self.base_delay * random.uniform(10, 150)
 
-    def _classify_error(self, error):
+    def _classify_error(self, error: Exception) -> str:
+        status = getattr(error, "status_code", None) or getattr(getattr(error, "response", None), "status_code", None)
+        if status in (500, 502, 503, 504):
+            return LLMErrorCode.ERROR_SERVER
+        if status in (400, 401, 403):
+            return LLMErrorCode.ERROR_INVALID_REQUEST if status == 400 else LLMErrorCode.ERROR_AUTHENTICATION
         error_str = str(error).lower()
 
         keywords_mapping = [
@@ -308,6 +392,216 @@ class Base(ToolHistoryMixin, ABC):
                 return code
 
         return LLMErrorCode.ERROR_GENERIC
+
+    def _length_stop(self, ans: str) -> str:
+        if is_chinese([ans]):
+            return ans + LENGTH_NOTIFICATION_CN
+        return ans + LENGTH_NOTIFICATION_EN
+
+    @property
+    def _retryable_errors(self) -> set[str]:
+        return {
+            LLMErrorCode.ERROR_RATE_LIMIT,
+            LLMErrorCode.ERROR_SERVER,
+        }
+
+    def _should_retry(self, error_code: str) -> bool:
+        return error_code in self._retryable_errors
+
+    def _terminal_error(self, e: Exception, error_code: str | None = None) -> str:
+        if isinstance(e, TaskCanceledException):
+            raise e
+        code = error_code or self._classify_error(e)
+        logging.error("Model request failed code=%s", code)
+        return f"{ERROR_PREFIX}: {code} - {e!s}"
+
+    async def _exceptions_async(self, e: Exception, attempt: int) -> str | None:
+        if isinstance(e, TaskCanceledException):
+            raise e
+        error_code = self._classify_error(e)
+        # max_retries=0（如添加模型时的探测）本就没有重试，报 MAX_RETRIES_EXCEEDED 会盖掉
+        # 真正的分类（AUTH_ERROR / INVALID_REQUEST …），把用户往错方向引
+        if self._should_retry(error_code) and attempt == self.max_retries and self.max_retries > 0:
+            error_code = LLMErrorCode.ERROR_MAX_RETRIES
+
+        # 必须同时看「还有剩余次数」：max_retries=0（探测）时分类仍可能落在可重试集合里，
+        # 只判分类会白睡一次 20~300s 的退避、并且一个 chunk 都不 yield（错误被整条吞掉）
+        if self._should_retry(error_code) and attempt < self.max_retries:
+            delay = self._get_delay()
+            logging.warning(f"Error: {error_code}. Retrying in {delay:.2f} seconds... (Attempt {attempt + 1}/{self.max_retries})")
+            await asyncio.sleep(delay)
+            return None
+
+        return self._terminal_error(e, error_code)
+
+    def _verbose_tool_use(self, name: str, args: dict[str, Any], res: Any) -> str:
+        return "<tool_call>" + json.dumps({"name": name, "args": args, "result": str(res) if isinstance(res, Exception) else res}, ensure_ascii=False, indent=2) + "</tool_call>"
+
+    def bind_tools(self, toolcall_session: Any = None, tools: list[Any] | None = None) -> None:
+        binding = resolve_tool_binding(toolcall_session, tools)
+        if binding is None:
+            return
+        self.toolcall_session, self.tools = binding
+        self.is_tools = bool(self.tools)
+
+    async def async_chat_with_tools(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, *, chat_template_kwargs: dict[str, Any] | None = None) -> tuple[str, int]:
+        conf = self._clean_conf(deepcopy(gen_conf or {}))
+        run = _ToolRun(system, history)
+        ans = ""
+        tokens = ChatTokens(0)
+        for turn in range(self.max_rounds + 2):
+            summary = turn > self.max_rounds
+            if summary:
+                run.finish(self.max_rounds)
+            while True:
+                try:
+                    if summary:
+                        response, count = await self._async_chat(run.history, conf, chat_template_kwargs=chat_template_kwargs)
+                        return ans + response, tokens.plus(count)
+                    async with self._tool_response(run.history, conf, stream=False, chat_template_kwargs=chat_template_kwargs) as response:
+                        tokens = tokens.plus(chat_tokens_from_response(response) or total_token_count_from_response(response) or 0)
+                        if not getattr(response, "choices", None) or not response.choices[0].message:
+                            raise ValueError("500 response structure error.")
+                        choice = response.choices[0]
+                    break
+                except Exception as error:
+                    failure = await self._exceptions_async(error, run.retries)
+                    if failure:
+                        return failure, tokens
+                    run.retries += 1
+
+            message = choice.message
+            reasoning = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None) or ""
+            calls = getattr(message, "tool_calls", None)
+            if not calls:
+                content = message.content or ""
+                if not content.strip():
+                    if not ans.strip():
+                        return f"{ERROR_PREFIX}: {LLMErrorCode.ERROR_MODEL} - Model returned an empty final answer without tool calls (finish_reason={choice.finish_reason}).", tokens
+                    content = ""
+                if reasoning:
+                    ans += f"<think>{reasoning}</think>"
+                ans += content
+                return self._length_stop(ans) if choice.finish_reason == "length" else ans, tokens
+
+            # A failed tool, callback or history conversion can already have
+            # external effects. Keep the entire batch outside model retry.
+            try:
+                batch = run.prepare(calls, interrupted=getattr(choice, "finish_reason", None) in _INTERRUPTED_TOOL_FINISH)
+                results = await run.execute(self.toolcall_session, batch)
+                self._append_history_batch(run.history, results, reasoning_content=reasoning if self._need_reasoning_content_back() else None)
+                for _, name, args, result, err in results:
+                    ans += self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
+            except Exception as error:
+                return self._terminal_error(error), tokens
+        raise AssertionError("Unreachable after the last model request")
+
+    async def async_chat_streamly_with_tools(
+        self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, *, chat_template_kwargs: dict[str, Any] | None = None
+    ) -> AsyncIterator[str | int]:
+        conf = self._clean_conf(deepcopy(gen_conf or {}))
+        run = _ToolRun(system, history)
+        tokens = ChatTokens(0)
+        for turn in range(self.max_rounds + 2):
+            summary = turn > self.max_rounds
+            if summary:
+                run.finish(self.max_rounds)
+            while True:
+                # Only the unfinished model response is discarded on retry.
+                # Never re-emit even a reasoning fragment already handed out.
+                calls: dict[int, Any] = {}
+                reasoning = ""
+                interrupted = False
+                thinking = emitted = answered = False
+                usage = _StreamUsage()
+                try:
+                    async with self._tool_response(run.history, conf, stream=True, chat_template_kwargs=chat_template_kwargs) as response:
+                        async for chunk in response:
+                            usage.observe(chunk)
+                            if not getattr(chunk, "choices", None):
+                                continue
+                            choice = chunk.choices[0]
+                            finish_reason = getattr(choice, "finish_reason", None)
+                            interrupted |= finish_reason in _INTERRUPTED_TOOL_FINISH
+                            delta = choice.delta
+                            content = getattr(delta, "content", None) or ""
+                            thought = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None) or ""
+                            for call in getattr(delta, "tool_calls", None) or ():
+                                if call.index not in calls:
+                                    call.function.arguments = call.function.arguments or ""
+                                    calls[call.index] = call
+                                else:
+                                    calls[call.index].function.arguments += call.function.arguments or ""
+                            if content or thought:
+                                usage.count_content(chunk, content, tool_round=True)
+                            if thought and not summary:
+                                if self._need_reasoning_content_back():
+                                    reasoning += thought
+                                emitted = True
+                                yield ("" if thinking else "<think>") + thought + "</think>"
+                                thinking = True
+                            if content:
+                                thinking = False
+                                emitted = True
+                                answered |= bool(content.strip())
+                                yield content
+                            if finish_reason == "length" and not calls:
+                                emitted = True
+                                yield self._length_stop("")
+                    tokens = tokens.plus(usage.total())
+                    break
+                except Exception as error:
+                    tokens = tokens.plus(usage.total())
+                    # LiteLLM reports a stream without a finish frame as a
+                    # retryable 503, even after a non-resumable tool delta.
+                    if interrupted or getattr(error, "emitted_disqualifying_content", False):
+                        failure = self._terminal_error(ValueError("Interrupted tool response"))
+                    else:
+                        failure = self._terminal_error(error) if emitted else await self._exceptions_async(error, run.retries)
+                    if failure:
+                        yield ChatStreamFailure(failure, tokens)
+                        yield tokens
+                        return
+                    run.retries += 1
+
+            if summary or not calls:
+                # A reasoning-only first turn may use the component's answer
+                # fallback. After a tool, that fallback would omit its result.
+                if turn and not answered:
+                    yield ChatStreamFailure(f"{ERROR_PREFIX}: {LLMErrorCode.ERROR_MODEL} - Model returned an empty final answer after tool use.", tokens)
+                yield tokens
+                return
+            try:
+                batch = run.prepare(list(calls.values()), interrupted=interrupted)
+                for _, name, args, _, _ in batch:
+                    yield self._verbose_tool_use(name, args, "Begin to call...")
+                results = await run.execute(self.toolcall_session, batch)
+                self._append_history_batch(run.history, results, reasoning_content=reasoning if self._need_reasoning_content_back() else None)
+                for _, name, args, result, err in results:
+                    yield self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
+            except Exception as error:
+                yield ChatStreamFailure(self._terminal_error(error), tokens)
+                yield tokens
+                return
+
+
+class Base(_AsyncToolChat):
+    _use_openai_clients = True
+
+    def __init__(self, key: Any, model_name: str, base_url: str | None, **kwargs: Any) -> None:
+        if self._use_openai_clients:
+            base_url = ensure_api_version(base_url) or None
+            timeout = int(os.environ.get("LLM_TIMEOUT_SECONDS", 600))
+            self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0)
+            self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0)
+        self.model_name = model_name
+        # Configure retry parameters
+        self.max_retries = kwargs.get("max_retries", int(os.environ.get("LLM_MAX_RETRIES", 5)))
+        self.base_delay = kwargs.get("retry_interval", float(os.environ.get("LLM_BASE_DELAY", 2.0)))
+        self.max_rounds = kwargs.get("max_rounds", 5)
+        self.is_tools = False
+        self.tools = []
+        self.toolcall_sessions = {}
 
     def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
         gen_conf, request_options = _apply_model_family_policies(
@@ -335,7 +629,7 @@ class Base(ToolHistoryMixin, ABC):
         request_kwargs = _chat_template_request_options({**request_kwargs, "chat_template_kwargs": kwargs.get("chat_template_kwargs")})
         response = await self.async_client.chat.completions.create(**request_kwargs)
 
-        usage = _StreamUsage()
+        usage = kwargs.get("_usage") or _StreamUsage()
         async with response:
             async for resp in response:
                 usage.observe(resp)
@@ -370,43 +664,26 @@ class Base(ToolHistoryMixin, ABC):
         if system and history and history[0].get("role") != "system":
             history.insert(0, {"role": "system", "content": system})
         gen_conf = self._clean_conf(gen_conf)
-        ans = ""
-        total_tokens = 0
-
+        total_tokens = ChatTokens(0)
         for attempt in range(self.max_retries + 1):
+            usage = _StreamUsage()
+            emitted = False
             try:
-                async for delta_ans, tol in self._async_chat_streamly(history, gen_conf, **kwargs):
-                    ans = delta_ans
-                    if isinstance(tol, ChatTokens):
-                        total_tokens = tol
-                    else:
-                        total_tokens += tol
-                    if ans or not isinstance(tol, ChatTokens):
-                        yield ans
-
+                async with aclosing(self._async_chat_streamly(history, gen_conf, _usage=usage, **kwargs)) as stream:
+                    async for answer, count in stream:
+                        total_tokens = total_tokens.plus(count)
+                        if answer or not isinstance(count, ChatTokens):
+                            emitted |= bool(answer)
+                            yield answer
                 yield total_tokens
                 return
-            except Exception as e:
-                e = await self._exceptions_async(e, attempt)
-                if e:
-                    yield e
+            except Exception as error:
+                total_tokens = total_tokens.plus(usage.total())
+                failure = self._terminal_error(error) if emitted else await self._exceptions_async(error, attempt)
+                if failure:
+                    yield ChatStreamFailure(failure, total_tokens)
                     yield total_tokens
                     return
-
-    def _length_stop(self, ans):
-        if is_chinese([ans]):
-            return ans + LENGTH_NOTIFICATION_CN
-        return ans + LENGTH_NOTIFICATION_EN
-
-    @property
-    def _retryable_errors(self) -> set[str]:
-        return {
-            LLMErrorCode.ERROR_RATE_LIMIT,
-            LLMErrorCode.ERROR_SERVER,
-        }
-
-    def _should_retry(self, error_code: str) -> bool:
-        return error_code in self._retryable_errors
 
     def _exceptions(self, e, attempt) -> str | None:
         # Classify the error
@@ -428,250 +705,17 @@ class Base(ToolHistoryMixin, ABC):
         logging.error("Model request failed code=%s", error_code)
         return msg
 
-    async def _exceptions_async(self, e, attempt):
-        error_code = self._classify_error(e)
-        # max_retries=0（如添加模型时的探测）本就没有重试，报 MAX_RETRIES_EXCEEDED 会盖掉
-        # 真正的分类（AUTH_ERROR / INVALID_REQUEST …），把用户往错方向引
-        if attempt == self.max_retries and self.max_retries > 0:
-            error_code = LLMErrorCode.ERROR_MAX_RETRIES
-
-        # 必须同时看「还有剩余次数」：max_retries=0（探测）时分类仍可能落在可重试集合里，
-        # 只判分类会白睡一次 20~300s 的退避、并且一个 chunk 都不 yield（错误被整条吞掉）
-        if self._should_retry(error_code) and attempt < self.max_retries:
-            delay = self._get_delay()
-            logging.warning(f"Error: {error_code}. Retrying in {delay:.2f} seconds... (Attempt {attempt + 1}/{self.max_retries})")
-            await asyncio.sleep(delay)
-            return None
-
-        msg = f"{ERROR_PREFIX}: {error_code} - {e!s}"
-        logging.error("Model request failed code=%s", error_code)
-        return msg
-
-    def _verbose_tool_use(self, name: str, args: dict[str, Any], res: Any) -> str:
-        return "<tool_call>" + json.dumps({"name": name, "args": args, "result": str(res) if isinstance(res, Exception) else res}, ensure_ascii=False, indent=2) + "</tool_call>"
-
-    def bind_tools(self, toolcall_session: Any = None, tools: list[Any] | None = None) -> None:
-        binding = resolve_tool_binding(toolcall_session, tools)
-        if binding is None:
-            return
-        self.toolcall_session, self.tools = binding
-        self.is_tools = bool(self.tools)
-
-    async def async_chat_with_tools(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, *, chat_template_kwargs: dict[str, Any] | None = None) -> tuple[str, int]:
-        gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        gen_conf = self._clean_conf(gen_conf)
-        if system and history and history[0].get("role") != "system":
-            history.insert(0, {"role": "system", "content": system})
-
-        ans = ""
-        tk_count = ChatTokens(0)
-        hist = deepcopy(history)
-        for attempt in range(self.max_retries + 1):
-            history = deepcopy(hist)
-            try:
-                for _ in range(self.max_rounds + 1):
-                    logging.info("[ToolLoop] tools=%d", len(self.tools or ()))
-                    response = await self.async_client.chat.completions.create(
-                        model=self.model_name, messages=history, tools=self.tools, tool_choice="auto", **_chat_template_request_options({**gen_conf, "chat_template_kwargs": chat_template_kwargs})
-                    )
-                    tk_count = tk_count.plus(chat_tokens_from_response(response) or total_token_count_from_response(response) or 0)
-                    if not response.choices or not response.choices[0].message:
-                        raise Exception(f"500 response structure error. Response: {response}")
-
-                    message = response.choices[0].message
-                    _reasoning = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None) or ""
-                    if not hasattr(message, "tool_calls") or not message.tool_calls:
-                        content = message.content
-                        if not content or not content.strip():
-                            if not ans.strip():
-                                return (
-                                    f"{ERROR_PREFIX}: {LLMErrorCode.ERROR_MODEL} - Model returned an empty final answer without tool calls (finish_reason={response.choices[0].finish_reason}).",
-                                    tk_count,
-                                )
-                            content = ""
-                        if _reasoning:
-                            ans += "<think>" + _reasoning + "</think>"
-
-                        ans += content
-                        if response.choices[0].finish_reason == "length":
-                            ans = self._length_stop(ans)
-
-                        return ans, tk_count
-
-                    async def _exec_tool(tc: Any) -> ToolResult:
-                        name = tc.function.name
-                        try:
-                            args = _parse_tool_arguments(tc.function.name, tc.function.arguments)
-                            if hasattr(self.toolcall_session, "tool_call_async"):
-                                result = await self.toolcall_session.tool_call_async(name, args)
-                            else:
-                                result = await thread_pool_exec(self.toolcall_session.tool_call, name, args)
-                            return tc, name, args, result, None
-                        except Exception as e:
-                            logging.error("[ToolLoop] tool invocation failed")
-                            return tc, name, {}, None, e
-
-                    logging.info("[ToolLoop] tool_calls=%d", len(response.choices[0].message.tool_calls or ()))
-                    results = await asyncio.gather(*[_exec_tool(tc) for tc in response.choices[0].message.tool_calls])
-                    history = self._append_history_batch(history, results, reasoning_content=_reasoning if self._need_reasoning_content_back() else None)
-                    for tc, name, args, result, err in results:
-                        ans += self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
-
-                logging.warning(f"Exceed max rounds: {self.max_rounds}")
-                history.append({"role": "user", "content": f"Exceed max rounds: {self.max_rounds}"})
-                response, token_count = await self._async_chat(history, gen_conf, chat_template_kwargs=chat_template_kwargs)
-                ans += response
-                tk_count = tk_count.plus(token_count)
-                return ans, tk_count
-            except Exception as e:
-                e = await self._exceptions_async(e, attempt)
-                if e:
-                    return e, tk_count
-
-        raise AssertionError("Shouldn't be here.")
-
-    async def async_chat_streamly_with_tools(
-        self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, *, chat_template_kwargs: dict[str, Any] | None = None
-    ) -> AsyncIterator[str | int]:
-        gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        gen_conf = self._clean_conf(gen_conf)
-        tools = self.tools
-        if system and history and history[0].get("role") != "system":
-            history.insert(0, {"role": "system", "content": system})
-
-        total_tokens = ChatTokens(0)
-        hist = deepcopy(history)
-
-        for attempt in range(self.max_retries + 1):
-            history = deepcopy(hist)
-            try:
-                for _ in range(self.max_rounds + 1):
-                    reasoning_start = False
-                    reasoning_content = ""
-                    logging.info("[ToolLoop] tools=%d", len(tools or ()))
-
-                    response = await self.async_client.chat.completions.create(
-                        model=self.model_name,
-                        messages=history,
-                        stream=True,
-                        tools=tools,
-                        tool_choice="auto",
-                        **_chat_template_request_options({**gen_conf, "chat_template_kwargs": chat_template_kwargs}),
-                    )
-
-                    final_tool_calls = {}
-                    answer = ""
-
-                    async with response:
-                        usage = _StreamUsage()
-                        async for resp in response:
-                            usage.observe(resp)
-                            if not hasattr(resp, "choices") or not resp.choices:
-                                continue
-
-                            delta = resp.choices[0].delta
-                            _reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None) or ""
-                            if self._need_reasoning_content_back():
-                                reasoning_content += _reasoning
-
-                            if hasattr(delta, "tool_calls") and delta.tool_calls:
-                                for tool_call in delta.tool_calls:
-                                    index = tool_call.index
-                                    if index not in final_tool_calls:
-                                        if not tool_call.function.arguments:
-                                            tool_call.function.arguments = ""
-                                        final_tool_calls[index] = tool_call
-                                    else:
-                                        final_tool_calls[index].function.arguments += tool_call.function.arguments or ""
-
-                            if not hasattr(delta, "content") or delta.content is None:
-                                delta.content = ""
-
-                            if getattr(delta, "tool_calls", None) and not delta.content and not _reasoning:
-                                continue
-                            if _reasoning:
-                                ans = ""
-                                if not reasoning_start:
-                                    reasoning_start = True
-                                    ans = "<think>"
-                                ans += _reasoning + "</think>"
-                                yield ans
-                                if delta.content:
-                                    reasoning_start = False
-                                    answer += delta.content
-                                    yield delta.content
-                            else:
-                                reasoning_start = False
-                                answer += delta.content
-                                yield delta.content
-
-                            usage.count_content(resp, delta.content, tool_round=True)
-
-                            finish_reason = getattr(resp.choices[0], "finish_reason", "")
-                            if finish_reason == "length":
-                                yield self._length_stop("")
-
-                    total_tokens = total_tokens.plus(usage.total())
-                    if answer and not final_tool_calls:
-                        yield total_tokens
-                        return
-
-                    async def _exec_tool(tc: Any) -> ToolResult:
-                        name = tc.function.name
-                        try:
-                            args = _parse_tool_arguments(tc.function.name, tc.function.arguments)
-                            if hasattr(self.toolcall_session, "tool_call_async"):
-                                result = await self.toolcall_session.tool_call_async(name, args)
-                            else:
-                                result = await thread_pool_exec(self.toolcall_session.tool_call, name, args)
-                            return tc, name, args, result, None
-                        except Exception as e:
-                            logging.error("[ToolLoop] tool invocation failed")
-                            return tc, name, {}, None, e
-
-                    tcs = list(final_tool_calls.values())
-                    logging.info("[ToolLoop] executing %d tool(s)", len(tcs))
-                    for tc in tcs:
-                        try:
-                            args = _parse_tool_arguments(tc.function.name, tc.function.arguments)
-                        except Exception:
-                            args = {}
-                        yield self._verbose_tool_use(tc.function.name, args, "Begin to call...")
-                    results = await asyncio.gather(*[_exec_tool(tc) for tc in tcs])
-                    history = self._append_history_batch(history, results, reasoning_content=reasoning_content if self._need_reasoning_content_back() else None)
-                    for tc, name, args, result, err in results:
-                        yield self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
-
-                logging.warning(f"Exceed max rounds: {self.max_rounds}")
-                history.append({"role": "user", "content": f"Exceed max rounds: {self.max_rounds}"})
-
-                response = await self.async_client.chat.completions.create(
-                    model=self.model_name, messages=history, stream=True, tools=tools, tool_choice="auto", **_chat_template_request_options({**gen_conf, "chat_template_kwargs": chat_template_kwargs})
-                )
-
-                async with response:
-                    usage = _StreamUsage()
-                    async for resp in response:
-                        usage.observe(resp)
-                        if not hasattr(resp, "choices") or not resp.choices:
-                            continue
-                        delta = resp.choices[0].delta
-                        if not hasattr(delta, "content") or delta.content is None:
-                            continue
-                        usage.count_content(resp, delta.content, tool_round=True)
-                        yield delta.content
-
-                yield total_tokens.plus(usage.total())
-                return
-
-            except Exception as e:
-                e = await self._exceptions_async(e, attempt)
-                if e:
-                    yield e
-                    yield total_tokens
-                    return
-
-        raise AssertionError("Shouldn't be here.")
+    @asynccontextmanager
+    async def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, chat_template_kwargs: dict[str, Any] | None) -> AsyncIterator[Any]:
+        options = _chat_template_request_options({**conf, "chat_template_kwargs": chat_template_kwargs})
+        if stream:
+            options["stream"] = True
+        response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, tools=self.tools, tool_choice="auto", **options)
+        if stream:
+            async with response:
+                yield response
+        else:
+            yield response
 
     async def _async_chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
@@ -1009,6 +1053,9 @@ class NewAPIChat(Base):
         super().__init__(key, new_api.wire_name(model_name), base_url, **kwargs)
         self.client = new_api.sync_client(key, base_url)
         self.async_client = new_api.async_client(key, base_url)
+        # This chat instance owns retries. Other New API modalities keep
+        # their independent transport policies.
+        self.async_client.max_retries = 0
 
 
 class Xiaomi(Base):
@@ -1475,7 +1522,7 @@ class FuturMixChat(Base):
         super().__init__(key, model_name, base_url or "https://futurmix.ai/v1", **kwargs)
 
 
-class LiteLLMBase(ToolHistoryMixin, ABC):
+class LiteLLMBase(_AsyncToolChat):
     _FACTORY_NAME = [
         "Tongyi-Qianwen",
         "Bedrock",
@@ -1551,30 +1598,6 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
             self.api_key, self.group_id = decode_minimax_key(key)
             self.base_url = base_url or FACTORY_DEFAULT_BASE_URL[self.provider]
 
-    def _get_delay(self):
-        return self.base_delay * random.uniform(10, 150)
-
-    def _classify_error(self, error):
-        error_str = str(error).lower()
-
-        keywords_mapping = [
-            (["quota", "capacity", "credit", "billing", "balance", "欠费"], LLMErrorCode.ERROR_QUOTA),
-            (["rate limit", "429", "tpm limit", "too many requests", "requests per minute"], LLMErrorCode.ERROR_RATE_LIMIT),
-            (["auth", "key", "apikey", "401", "forbidden", "permission"], LLMErrorCode.ERROR_AUTHENTICATION),
-            (["invalid", "bad request", "400", "format", "malformed", "parameter"], LLMErrorCode.ERROR_INVALID_REQUEST),
-            (["server", "503", "502", "504", "500", "unavailable"], LLMErrorCode.ERROR_SERVER),
-            (["timeout", "timed out"], LLMErrorCode.ERROR_TIMEOUT),
-            (["connect", "network", "unreachable", "dns"], LLMErrorCode.ERROR_CONNECTION),
-            (["filter", "content", "policy", "blocked", "safety", "inappropriate"], LLMErrorCode.ERROR_CONTENT_FILTER),
-            (["model", "not found", "does not exist", "not available"], LLMErrorCode.ERROR_MODEL),
-            (["max rounds"], LLMErrorCode.ERROR_MODEL),
-        ]
-        for words, code in keywords_mapping:
-            if re.search("({})".format("|".join(words)), error_str):
-                return code
-
-        return LLMErrorCode.ERROR_GENERIC
-
     def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
         gen_conf, _ = _apply_model_family_policies(
             self.model_name,
@@ -1598,19 +1621,27 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
         A request hook adds encoded query values after SDK endpoint construction;
         SDK default_query would rename repeated keys and drop empty values.
         """
-        if self.provider != SupportedLiteLLMProvider.MiniMax:
-            completion_args = _move_litellm_provider_body_fields(self.provider, dict(completion_args))
-            yield await litellm.acompletion(**completion_args, drop_params=True, timeout=self.timeout)
-            return
-        options = dict(completion_args)
-        query = options.pop("extra_query", {})
+        async with AsyncExitStack() as stack:
+            options = _move_litellm_provider_body_fields(self.provider, dict(completion_args))
+            if self.provider == SupportedLiteLLMProvider.MiniMax:
+                query = options.pop("extra_query", {})
 
-        async def apply_query(request: httpx2.Request) -> None:
-            request.url = request.url.copy_merge_params(query)
+                async def apply_query(request: httpx2.Request) -> None:
+                    request.url = request.url.copy_merge_params(query)
 
-        http_client = httpx2.AsyncClient(event_hooks={"request": [apply_query]})
-        async with AsyncOpenAI(api_key=self.api_key, base_url=options["api_base"], http_client=http_client, timeout=self.timeout, max_retries=self.max_retries) as client:
-            yield await litellm.acompletion(**options, client=client, drop_params=True, timeout=self.timeout)
+                http_client = httpx2.AsyncClient(event_hooks={"request": [apply_query]})
+                client = AsyncOpenAI(api_key=self.api_key, base_url=options["api_base"], http_client=http_client, timeout=self.timeout, max_retries=0)
+                options["client"] = await stack.enter_async_context(client)
+
+            response = await litellm.acompletion(**options, drop_params=True, timeout=self.timeout)
+            if options.get("stream"):
+                # Close even when the consumer aborts before exhausting the
+                # SDK iterator, and before any retry opens a new stream.
+                if hasattr(response, "__aenter__"):
+                    response = await stack.enter_async_context(response)
+                elif hasattr(response, "aclose"):
+                    stack.push_async_callback(response.aclose)
+            yield response
 
     async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
@@ -1619,7 +1650,17 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
             if not hist or hist[0].get("role") != "system":
                 hist.insert(0, {"role": "system", "content": system})
 
-        logging.info("Model request messages=%d", len(hist))
+        for attempt in range(self.max_retries + 1):
+            try:
+                return await self._async_chat(hist, gen_conf, **kwargs)
+            except Exception as error:
+                failure = await self._exceptions_async(error, attempt)
+                if failure:
+                    return failure, 0
+        raise AssertionError("Unreachable after the last model request")
+
+    async def _async_chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
+        logging.info("Model request messages=%d", len(history))
         modern_openai_limit = self.provider in {SupportedLiteLLMProvider.OpenAI, SupportedLiteLLMProvider.Azure_OpenAI} and uses_modern_openai_parameters(self.model_name)
         if modern_openai_limit:
             gen_conf, kwargs = _apply_model_family_policies(self.model_name, backend="litellm", provider=self.provider, gen_conf=gen_conf, request_kwargs=kwargs)
@@ -1627,25 +1668,15 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
         if "extra_body" in gen_conf and "extra_body" in kwargs:
             kwargs["extra_body"] = {**gen_conf["extra_body"], **kwargs["extra_body"]}
 
-        completion_args = self._construct_completion_args(history=hist, stream=False, tools=False, **{**gen_conf, **kwargs})
-
-        for attempt in range(self.max_retries + 1):
-            try:
-                async with self._completion(completion_args) as response:
-                    tokens = chat_tokens_from_response(response) or total_token_count_from_response(response) or 0
-                    if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
-                        return "", tokens
-                    ans = response.choices[0].message.content.strip()
-                    if response.choices[0].finish_reason == "length":
-                        ans = self._length_stop(ans)
-
-                    return ans, tokens
-            except Exception as e:
-                e = await self._exceptions_async(e, attempt)
-                if e:
-                    return e, 0
-
-        raise AssertionError("Shouldn't be here.")
+        completion_args = self._construct_completion_args(history=history, stream=False, tools=False, **{**gen_conf, **kwargs})
+        async with self._completion(completion_args) as response:
+            tokens = chat_tokens_from_response(response) or total_token_count_from_response(response) or 0
+            if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
+                return "", tokens
+            ans = response.choices[0].message.content.strip()
+            if response.choices[0].finish_reason == "length":
+                ans = self._length_stop(ans)
+            return ans, tokens
 
     async def async_chat_streamly(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[str | int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
@@ -1654,7 +1685,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
         logging.info("Model request messages=%d", len(history))
         gen_conf = self._clean_conf(gen_conf)
         reasoning_start = False
-        total_tokens = 0
+        total_tokens = ChatTokens(0)
 
         request_options = {key: kwargs[key] for key in ("extra_headers", "extra_query", "chat_template_kwargs") if key in kwargs}
         completion_args = self._construct_completion_args(history=history, stream=True, tools=False, **{**gen_conf, **request_options})
@@ -1663,9 +1694,10 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
             completion_args["stop"] = stop
 
         for attempt in range(self.max_retries + 1):
+            emitted = False
+            usage = _StreamUsage()
             try:
                 async with self._completion(completion_args) as stream:
-                    usage = _StreamUsage()
                     async for resp in stream:
                         usage.observe(resp)
                         if not hasattr(resp, "choices") or not resp.choices:
@@ -1695,273 +1727,26 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                             else:
                                 ans += LENGTH_NOTIFICATION_EN
 
+                        emitted |= bool(ans)
                         yield ans
                         if kwargs.get("with_reasoning", True) and _reasoning and delta.content:
                             reasoning_start = False
                             yield delta.content
-                yield usage.total()
-                return
-            except Exception as e:
-                e = await self._exceptions_async(e, attempt)
-                if e:
-                    yield e
-                    yield total_tokens
-                    return
-
-    def _length_stop(self, ans):
-        if is_chinese([ans]):
-            return ans + LENGTH_NOTIFICATION_CN
-        return ans + LENGTH_NOTIFICATION_EN
-
-    @property
-    def _retryable_errors(self) -> set[str]:
-        return {
-            LLMErrorCode.ERROR_RATE_LIMIT,
-            LLMErrorCode.ERROR_SERVER,
-        }
-
-    def _should_retry(self, error_code: str) -> bool:
-        return error_code in self._retryable_errors
-
-    async def _exceptions_async(self, e, attempt):
-        error_code = self._classify_error(e)
-        # max_retries=0（如添加模型时的探测）本就没有重试，报 MAX_RETRIES_EXCEEDED 会盖掉
-        # 真正的分类（AUTH_ERROR / INVALID_REQUEST …），把用户往错方向引
-        if attempt == self.max_retries and self.max_retries > 0:
-            error_code = LLMErrorCode.ERROR_MAX_RETRIES
-
-        # 必须同时看「还有剩余次数」：max_retries=0（探测）时分类仍可能落在可重试集合里，
-        # 只判分类会白睡一次 20~300s 的退避、并且一个 chunk 都不 yield（错误被整条吞掉）
-        if self._should_retry(error_code) and attempt < self.max_retries:
-            delay = self._get_delay()
-            logging.warning(f"Error: {error_code}. Retrying in {delay:.2f} seconds... (Attempt {attempt + 1}/{self.max_retries})")
-            await asyncio.sleep(delay)
-            return None
-        msg = f"{ERROR_PREFIX}: {error_code} - {e!s}"
-        logging.error("Model request failed code=%s", error_code)
-        return msg
-
-    def _verbose_tool_use(self, name: str, args: dict[str, Any], res: Any) -> str:
-        return "<tool_call>" + json.dumps({"name": name, "args": args, "result": str(res) if isinstance(res, Exception) else res}, ensure_ascii=False, indent=2) + "</tool_call>"
-
-    def bind_tools(self, toolcall_session: Any = None, tools: list[Any] | None = None) -> None:
-        binding = resolve_tool_binding(toolcall_session, tools)
-        if binding is None:
-            return
-        self.toolcall_session, self.tools = binding
-        self.is_tools = bool(self.tools)
-
-    async def async_chat_with_tools(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, *, chat_template_kwargs: dict[str, Any] | None = None) -> tuple[str, int]:
-        gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        gen_conf = self._clean_conf(gen_conf)
-        if system and history and history[0].get("role") != "system":
-            history.insert(0, {"role": "system", "content": system})
-
-        ans = ""
-        tk_count = ChatTokens(0)
-        hist = deepcopy(history)
-        for attempt in range(self.max_retries + 1):
-            history = deepcopy(hist)
-            try:
-                for _ in range(self.max_rounds + 1):
-                    logging.info("[ToolLoop] tools=%d", len(self.tools or ()))
-
-                    completion_args = self._construct_completion_args(history=history, stream=False, tools=True, **{**gen_conf, "chat_template_kwargs": chat_template_kwargs})
-                    async with self._completion(completion_args) as response:
-                        tk_count = tk_count.plus(chat_tokens_from_response(response) or total_token_count_from_response(response) or 0)
-
-                    if not hasattr(response, "choices") or not response.choices or not response.choices[0].message:
-                        raise Exception(f"500 response structure error. Response: {response}")
-
-                    message = response.choices[0].message
-                    _reasoning = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None) or ""
-
-                    if not hasattr(message, "tool_calls") or not message.tool_calls:
-                        content = message.content
-                        if not content or not content.strip():
-                            if not ans.strip():
-                                return (
-                                    f"{ERROR_PREFIX}: {LLMErrorCode.ERROR_MODEL} - Model returned an empty final answer without tool calls (finish_reason={response.choices[0].finish_reason}).",
-                                    tk_count,
-                                )
-                            content = ""
-                        if _reasoning:
-                            ans += f"<think>{_reasoning}</think>"
-                        ans += content
-                        if response.choices[0].finish_reason == "length":
-                            ans = self._length_stop(ans)
-                        return ans, tk_count
-
-                    async def _exec_tool(tc: Any) -> ToolResult:
-                        name = tc.function.name
-                        try:
-                            args = _parse_tool_arguments(tc.function.name, tc.function.arguments)
-                            if hasattr(self.toolcall_session, "tool_call_async"):
-                                result = await self.toolcall_session.tool_call_async(name, args)
-                            else:
-                                result = await thread_pool_exec(self.toolcall_session.tool_call, name, args)
-                            return tc, name, args, result, None
-                        except Exception as e:
-                            logging.error("[ToolLoop] tool invocation failed")
-                            return tc, name, {}, None, e
-
-                    logging.info("[ToolLoop] tool_calls=%d", len(message.tool_calls or ()))
-                    results = await asyncio.gather(*[_exec_tool(tc) for tc in message.tool_calls])
-                    history = self._append_history_batch(history, results, reasoning_content=_reasoning if self._need_reasoning_content_back() else None)
-                    for tc, name, args, result, err in results:
-                        ans += self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
-
-                logging.warning(f"Exceed max rounds: {self.max_rounds}")
-                history.append({"role": "user", "content": f"Exceed max rounds: {self.max_rounds}"})
-
-                response, token_count = await self.async_chat("", history, gen_conf, chat_template_kwargs=chat_template_kwargs)
-                ans += response
-                tk_count = tk_count.plus(token_count)
-                return ans, tk_count
-
-            except Exception as e:
-                e = await self._exceptions_async(e, attempt)
-                if e:
-                    return e, tk_count
-
-        raise AssertionError("Shouldn't be here.")
-
-    async def async_chat_streamly_with_tools(
-        self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, *, chat_template_kwargs: dict[str, Any] | None = None
-    ) -> AsyncIterator[str | int]:
-        gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        gen_conf = self._clean_conf(gen_conf)
-        tools = self.tools
-        if system and history and history[0].get("role") != "system":
-            history.insert(0, {"role": "system", "content": system})
-
-        total_tokens = ChatTokens(0)
-        hist = deepcopy(history)
-
-        for attempt in range(self.max_retries + 1):
-            history = deepcopy(hist)
-            try:
-                for _ in range(self.max_rounds + 1):
-                    reasoning_start = False
-                    reasoning_content = ""
-                    logging.info("[ToolLoop] tools=%d", len(tools or ()))
-
-                    completion_args = self._construct_completion_args(history=history, stream=True, tools=True, **{**gen_conf, "chat_template_kwargs": chat_template_kwargs})
-                    async with self._completion(completion_args) as response:
-                        final_tool_calls = {}
-                        answer = ""
-
-                        usage = _StreamUsage()
-                        async for resp in response:
-                            usage.observe(resp)
-                            if not hasattr(resp, "choices") or not resp.choices:
-                                continue
-
-                            delta = resp.choices[0].delta
-                            _reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None) or ""
-                            if self._need_reasoning_content_back():
-                                reasoning_content += _reasoning
-
-                            if hasattr(delta, "tool_calls") and delta.tool_calls:
-                                for tool_call in delta.tool_calls:
-                                    index = tool_call.index
-                                    if index not in final_tool_calls:
-                                        if not tool_call.function.arguments:
-                                            tool_call.function.arguments = ""
-                                        final_tool_calls[index] = tool_call
-                                    else:
-                                        final_tool_calls[index].function.arguments += tool_call.function.arguments or ""
-
-                            if not hasattr(delta, "content") or delta.content is None:
-                                delta.content = ""
-
-                            if getattr(delta, "tool_calls", None) and not delta.content and not _reasoning:
-                                continue
-                            if _reasoning:
-                                ans = ""
-                                if not reasoning_start:
-                                    reasoning_start = True
-                                    ans = "<think>"
-                                ans += _reasoning + "</think>"
-                                yield ans
-                                if delta.content:
-                                    reasoning_start = False
-                                    answer += delta.content
-                                    yield delta.content
-                            else:
-                                reasoning_start = False
-                                answer += delta.content
-                                yield delta.content
-
-                            usage.count_content(resp, delta.content, tool_round=True)
-
-                            finish_reason = getattr(resp.choices[0], "finish_reason", "")
-                            if finish_reason == "length":
-                                yield self._length_stop("")
-
-                    total_tokens = total_tokens.plus(usage.total())
-                    if answer and not final_tool_calls:
-                        yield total_tokens
-                        return
-
-                    async def _exec_tool(tc: Any) -> ToolResult:
-                        name = tc.function.name
-                        try:
-                            args = _parse_tool_arguments(tc.function.name, tc.function.arguments)
-                            if hasattr(self.toolcall_session, "tool_call_async"):
-                                result = await self.toolcall_session.tool_call_async(name, args)
-                            else:
-                                result = await thread_pool_exec(self.toolcall_session.tool_call, name, args)
-                            return tc, name, args, result, None
-                        except Exception as e:
-                            logging.error("[ToolLoop] tool invocation failed")
-                            return tc, name, {}, None, e
-
-                    tcs = list(final_tool_calls.values())
-                    logging.info("[ToolLoop] executing %d tool(s)", len(tcs))
-                    for tc in tcs:
-                        try:
-                            args = _parse_tool_arguments(tc.function.name, tc.function.arguments)
-                        except Exception:
-                            args = {}
-                        yield self._verbose_tool_use(tc.function.name, args, "Begin to call...")
-                    results = await asyncio.gather(*[_exec_tool(tc) for tc in tcs])
-                    history = self._append_history_batch(history, results, reasoning_content=reasoning_content if self._need_reasoning_content_back() else None)
-                    for tc, name, args, result, err in results:
-                        yield self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
-
-                logging.warning(f"Exceed max rounds: {self.max_rounds}")
-                history.append({"role": "user", "content": f"Exceed max rounds: {self.max_rounds}"})
-
-                completion_args = self._construct_completion_args(history=history, stream=True, tools=True, **{**gen_conf, "chat_template_kwargs": chat_template_kwargs})
-                response = await litellm.acompletion(
-                    **completion_args,
-                    drop_params=True,
-                    timeout=self.timeout,
-                )
-
-                usage = _StreamUsage()
-                async for resp in response:
-                    usage.observe(resp)
-                    if not hasattr(resp, "choices") or not resp.choices:
-                        continue
-                    delta = resp.choices[0].delta
-                    if not hasattr(delta, "content") or delta.content is None:
-                        continue
-                    usage.count_content(resp, delta.content, tool_round=True)
-                    yield delta.content
-
                 yield total_tokens.plus(usage.total())
                 return
-
-            except Exception as e:
-                e = await self._exceptions_async(e, attempt)
-                if e:
-                    yield e
+            except Exception as error:
+                total_tokens = total_tokens.plus(usage.total())
+                failure = self._terminal_error(error) if emitted else await self._exceptions_async(error, attempt)
+                if failure:
+                    yield ChatStreamFailure(failure, total_tokens)
                     yield total_tokens
                     return
 
-        raise AssertionError("Shouldn't be here.")
+    @asynccontextmanager
+    async def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, chat_template_kwargs: dict[str, Any] | None) -> AsyncIterator[Any]:
+        options = self._construct_completion_args(history=history, stream=stream, tools=True, **{**conf, "chat_template_kwargs": chat_template_kwargs})
+        async with self._completion(options) as response:
+            yield response
 
     def _construct_completion_args(self, history: list[dict[str, Any]], stream: bool, tools: bool, **kwargs: Any) -> dict[str, Any]:
         if self.provider in {SupportedLiteLLMProvider.Anthropic, SupportedLiteLLMProvider.Bedrock}:
@@ -1970,8 +1755,9 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
             "model": self.model_name,
             "messages": history,
             "api_key": self.api_key,
-            "num_retries": self.max_retries,
             **kwargs,
+            "num_retries": 0,
+            "max_retries": 0,
         }
         # An explicit value, including an empty string, wins over the
         # per-turn identifier and can opt out of forwarding it.

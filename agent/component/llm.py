@@ -597,7 +597,7 @@ class LLM(ComponentBase):
                 if ans.find("**ERROR**") >= 0:
                     logging.error("LLM response failed component_id=%s", self._id)
                     error = ans
-                    continue
+                    break
                 try:
                     self.set_output("structured", json_repair.loads(clean_formated_answer(ans)))
                     return
@@ -612,24 +612,18 @@ class LLM(ComponentBase):
             self.set_output("content", partial(self._deferred_content, self._stream_output_async, prompt, deepcopy(msg)))
             return
 
-        error = ""
-        for _ in range(self._param.max_retries + 1):
-            if self.check_if_canceled("LLM processing"):
-                return
-
-            msg_fit, fit_error = self.fit_messages(prompt, msg, self.chat_mdl.max_length)
-            if fit_error:
-                error = fit_error
-                break
-            error = ""
+        # The provider owns retries. Starting another generation here would
+        # multiply its request budget and could repeat an entire tool turn.
+        if self.check_if_canceled("LLM processing"):
+            return
+        msg_fit, error = self.fit_messages(prompt, msg, self.chat_mdl.max_length)
+        if not error:
             ans = await self._generate_async(msg_fit, **extra_chat_kwargs)
-            msg_fit.pop(0)
-            if ans.find("**ERROR**") >= 0:
-                logging.error("LLM response failed component_id=%s", self._id)
-                error = ans
-                continue
-            self.set_output("content", ans)
-            break
+            if "**ERROR**" not in ans:
+                self.set_output("content", ans)
+                return
+            logging.error("LLM response failed component_id=%s", self._id)
+            error = ans
 
         if error:
             if self.get_exception_default_value():

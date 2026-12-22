@@ -113,6 +113,17 @@ class ChatTokens(int):
         return result
 
 
+class ChatStreamFailure(str):
+    """Preserve incurred usage even when a consumer stops at the error frame."""
+
+    tokens: ChatTokens
+
+    def __new__(cls, message: str, tokens: ChatTokens) -> "ChatStreamFailure":
+        result = super().__new__(cls, message)
+        result.tokens = tokens
+        return result
+
+
 def chat_tokens_from_response(response: Any) -> ChatTokens:
     """Read a provider snapshot, including usage-only final streaming chunks."""
     usage = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)

@@ -66,7 +66,7 @@ MCP_OWNER_LOOP_START_TIMEOUT = 5.0
 MCP_APPEND_SERVER_LOGS_TO_RESULT = os.environ.get("MCP_APPEND_SERVER_LOGS_TO_RESULT", "false").lower() in {"1", "true", "yes", "on"}
 
 from common.constants import MCPServerType
-from common.exceptions import TOOL_FAILED, ToolError
+from common.exceptions import TOOL_FAILED, ToolError, UnknownToolOutcome
 
 # How the MCP tool call made in this context ended, for a caller that needs more than the text it returns.
 # Calls made at once may share a session, so the session's own record of its last call cannot tell them apart.
@@ -1170,13 +1170,13 @@ class MCPToolCallSession(ToolCallSession):
             # 内层 MCP 调用超时（从协程内部抛出），说明 MCP 服务端在 timeout 秒内未响应
             logging.error("MCP tool timed out server=%s timeout=%s", self._mcp_server.id, timeout)
             _call_failed(str(e))
-            return f"Timeout calling tool '{name}' (timeout={timeout}s). The MCP server did not respond in time."
+            return UnknownToolOutcome(f"Timeout calling tool '{name}' (timeout={timeout}s). The MCP server did not respond in time.")
         except FuturesTimeoutError:
             # 外层 future 超时（调度层面），一般不会触发（因为外层 timeout 更大）
             future.cancel()
             logging.error("MCP tool scheduling timed out server=%s timeout=%s", self._mcp_server.id, timeout)
             _call_failed(f"Timeout calling tool '{name}' (timeout={timeout}).")
-            return f"Timeout calling tool '{name}' (timeout={timeout})."
+            return UnknownToolOutcome(f"Timeout calling tool '{name}' (timeout={timeout}).")
         except MCPConnectionError as error:
             if error.status_code == 401:
                 text = f"Authentication required for MCP server {self._mcp_server.id} (HTTP 401)."
@@ -1196,7 +1196,7 @@ class MCPToolCallSession(ToolCallSession):
             }
             logging.error("MCP connection failed server=%s status=%s", self._mcp_server.id, error.status_code)
             _call_failed(text)
-            return text
+            return text if error.status_code in (401, 403) else UnknownToolOutcome(text)
         except ToolError as error:
             # Written to be read, such as the identity policy refusing the call: the model is told as much.
             logging.warning("MCP tool refused server=%s code=%s", self._mcp_server.id, error.code)
@@ -1206,7 +1206,7 @@ class MCPToolCallSession(ToolCallSession):
             # Not a failure anyone wrote a message for: the model is told only that the tool failed.
             logging.error("MCP tool failed server=%s kind=%s", self._mcp_server.id, type(e).__name__)
             _call_failed(f"{type(e).__name__}: {e}")
-            return TOOL_FAILED
+            return UnknownToolOutcome(TOOL_FAILED)
 
     async def _close_on_event_loop(self, timeout: float = 5) -> None:
         """Close the SDK client on the loop that owns its async resources."""

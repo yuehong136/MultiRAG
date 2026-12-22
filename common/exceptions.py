@@ -22,6 +22,14 @@ class ModelException(Exception):
         self.retryable = retryable
 
 
+class UnknownToolOutcome(str):
+    """Existing tool failure text when the action may already have taken effect.
+
+    Only the current generation needs the distinction. Model history, callbacks
+    and wire consumers receive the same text as before.
+    """
+
+
 class ToolError(Exception):
     """A tool failure written for the model to read: its message becomes the result of the call.
 
