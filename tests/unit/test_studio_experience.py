@@ -11,6 +11,7 @@ from api.media.studio_recipe import BUILTINS, Camera, Controls, Invocation, Pack
 from api.media.studio_skill_compile import compile_trial, project
 from api.skills.import_review import inspect
 from api.skills.import_sources import ImportSpec, snapshot
+from api.skills.usage import permits_implicit
 
 
 def move(edge: str, frames: int = 6) -> Camera:
@@ -74,7 +75,11 @@ def test_export_is_reproducible_manual_guidance_and_typed_data(language: Languag
     assert meta["sha256"] == sha256(raw).hexdigest() and meta["bytes"] == len(raw)
     assert private not in str(meta) and package.title not in kit.entry
     with ZipFile(BytesIO(raw)) as z:
-        assert set(z.namelist()) == {kit.name + "/SKILL.md", kit.name + "/" + REFERENCE}
+        assert set(z.namelist()) == {kit.name + "/SKILL.md", kit.name + "/" + REFERENCE, kit.name + "/agents/openai.yaml"}
+        policy = z.read(kit.name + "/agents/openai.yaml")
+        assert policy.decode() == meta["host_policy"] == "policy:\n  allow_implicit_invocation: false\n"
+        assert not permits_implicit(kit.entry, None)
+        assert not permits_implicit(kit.entry.replace("disable-model-invocation: true", ""), policy)
         assert z.read(kit.name + "/SKILL.md").decode() == kit.entry
         assert json.loads(z.read(kit.name + "/" + REFERENCE)) == package.model_dump()
     selection = snapshot(ImportSpec(kind="zip"), [raw])

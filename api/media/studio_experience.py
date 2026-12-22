@@ -15,6 +15,8 @@ from api.media.studio_skill_compile import project
 Language = Literal["zh", "en", "ko"]
 Json = dict[str, Any]
 REFERENCE = "references/cairvo-skill.json"
+# Codex reads the host policy separately and defaults to implicit selection when it is absent.
+HOST_POLICY = "policy:\n  allow_implicit_invocation: false\n"
 
 
 class Capture(Strict):
@@ -104,7 +106,7 @@ class Portable:
         # Fixed order, permissions, time and encoding make preview bytes reproducible across hosts.
         with BytesIO() as body:
             with ZipFile(body, "w", compression=ZIP_STORED) as archive:
-                for path, content in (("SKILL.md", self.entry), (REFERENCE, self.reference)):
+                for path, content in (("SKILL.md", self.entry), (REFERENCE, self.reference), ("agents/openai.yaml", HOST_POLICY)):
                     info = ZipInfo(f"{self.name}/{path}")
                     info.create_system = 3
                     info.external_attr = 0o100644 << 16
@@ -113,7 +115,7 @@ class Portable:
 
     def describe(self) -> Json:
         raw = self.bundle()
-        return {"name": self.name, "instructions": self.entry, "reference": self.reference, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        return {"name": self.name, "instructions": self.entry, "reference": self.reference, "host_policy": HOST_POLICY, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
 def portable(package: Package, number: int, series: str, language: Language) -> Portable:
