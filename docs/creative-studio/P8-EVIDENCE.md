@@ -1,6 +1,16 @@
 # Studio 实现依据复核 · 2026-12-22
 
-## 这次检查改变了什么
+## 09:30 UTC · 从入口到核验
+
+在 09:29–09:30 UTC 再查 16 个默认分支，与 09:21 相同。下列产品在本阶段另从公开入口读取。未注明发布时间的页面只记录核对时间。历史说明保留原日期。冻结链接供复查，接入前还须复核默认分支和安装版本。
+
+- [TapNow 版本对照](https://docs.tapnow.ai/zh/docs/new-canvas/review-results-and-versions)的反斜线键用于上一版。这里按住比较当前版和上版，无上版才看原片，并处理触控取消、窗口失焦、输入框和只读预览。[Runway 自定义 Agent 技能](https://help.runwayml.com/hc/en-us/articles/56372725479955-Creating-Custom-Agent-Skills)和[即梦片场导演](https://jimeng.jianying.com/tutorials/drama-studio/director)提供从创作任务进入的参考。用本人已采用的剪辑提炼时，原底片留在原项目。
+- [Flow 12 月 15 日公告](https://blog.google/innovation-and-ai/models-and-research/google-labs/google-flow-agent-preview/)的多镜头 Agent 面向符合资格的 Ultra 桌面用户早期开放。[Runway 12 月 21 日更新](https://docs.dev.runwayml.com/changelog/)公布 Muse Video 2 的视频和音频参考、Tripo H3.5 的 GLB 输出。[LibTV 更新页](https://www.libtv.com/feature-updates)展示的 Arena 和预览入口另记。均未在第三方付费产品上试做，不由这些页面推断本项目可用、可导出骨骼或已接入供应商。
+- [Codex 技能策略](https://github.com/openai/codex/blob/5724afb4a6b58ac06794e1cbae1ab4c633555245/codex-rs/skills/src/metadata.rs#L26-L55)与[模型](https://github.com/openai/codex/blob/5724afb4a6b58ac06794e1cbae1ab4c633555245/codex-rs/skills/src/model.rs#L22-L27)显示隐式调用有独立默认值。导出增加 `agents/openai.yaml` 显式关闭它。保留 Claude Code 的独立字段。这里只验证文件与解析，没有在每个宿主运行。
+- [XMarkdown 主干解析器](https://github.com/ant-design/x/blob/c55073f0ec7410423257cd9bcb08b2a8fdb87a3c/packages/x-markdown/src/XMarkdown/core/Parser.ts)与当时发布的 2.10.0 有差异。对照[中日韩标点处理](https://github.com/tats-u/markdown-cjk-friendly/tree/3e5ccf50d5ea15aab84dd2e0f35f29b7b1247bdd)和 [Streamdown](https://github.com/vercel/streamdown/tree/6a675eb51663f2c8c502cc7b0f874511ad581194)，在项目当前解析器验证强调标记。通过[分包选项](https://github.com/rolldown/rolldown/blob/885b10405918170881125dbfe03393cd4c140f4c/packages/rolldown/src/options/output-options.ts#L844)调整图标共享，复测空对话和 Studio 的加载与循环依赖。
+- [RAGFlow](https://github.com/infiniflow/ragflow/commit/822aafe5097433bb4e740b40102b4a12c92fa480)改动涉及知识页面写入时的词法检索，[Remotion](https://github.com/remotion-dev/remotion/commit/d26f9b84cd69677b60c13058b04d122c1e6b4de5)涉及 Web 渲染器 CI。均未改变此处使用的安装与渲染合同。[OpenAI Agents](https://github.com/openai/openai-agents-python/commit/e17cff1b669da4351f7e9a384c5b2a972a3d9a4a)更新的是会话压缩回退。[Vercel Skills](https://github.com/vercel-labs/skills/commit/248fea646fa7fdc2ebee05b7c083550047bc884b)主干到 v1.12.2。没有推进 RAGFlow 逐提交游标。
+
+## 06:49–07:08 UTC · 初次检查
 
 检查时间为 06:49 至 07:08 UTC。每一轮讨论与合入前，需要同时看当前公开的产品说明、实际调用路径和源码。下表固定的是检查现场。后续核对请重新从默认分支取提交，再对比受影响的文件和调用方。最上方提交的日期不能替代文件变更日期。旧实现可用来测试迁移和判断行为是否改变。
 
