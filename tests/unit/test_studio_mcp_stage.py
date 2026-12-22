@@ -141,3 +141,22 @@ async def test_unknown_method_rejected(path: Path) -> None:
     server = bridge.service(runner.Runner(path))
     with pytest.raises((ToolError, ValidationError, ValueError)):
         await server.call_tool("stage_performance", {"skill": "missing", "note": "Turn", "cues": [{"control": "turn", "frame": 22, "value": 12, "ease": "linear"}]})
+
+
+async def test_blender_directive_binds_the_window(path: Path) -> None:
+    from agent.sandbox.production.edits import compose
+
+    start = sample()
+    start.update(run=path.name, window={"start": 4, "end": 12})
+    (path / "spec.json").write_text(json.dumps(start))
+    server = bridge.service(runner.Runner(path))
+    cue = {"control": "turn", "frame": 10, "value": 18, "ease": "smooth"}
+    args = {"skill": "lan-performance", "note": "Turn locally", "cues": [cue]}
+    result = await server.call_tool("stage_performance", args)
+    receipt = result.structured_content["result"]
+    expected = compose(start["source"], receipt["tracks"], start["window"])
+    assert not expected["tracks"] and expected["pickups"][0]["start"] == 4
+    assert receipt["approval"] == policy.digest(expected)
+    for frame in [3, 12]:
+        with pytest.raises((ToolError, ValidationError, ValueError)):
+            await server.call_tool("stage_performance", {**args, "cues": [{**cue, "frame": frame}]})

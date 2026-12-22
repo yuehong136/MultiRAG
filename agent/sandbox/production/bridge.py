@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from agent.sandbox.production.edits import compose
 from agent.sandbox.production.policy import ENGINE, STEPS, VERSION, Json, digest, guide
 from agent.sandbox.production.runner import Runner
 
@@ -51,9 +52,7 @@ def edit(runner: Runner, tool: str, skill: str, note: str, cues: list[Cue]) -> R
         if not 0 <= cue.frame < runner.total or not low <= cue.value <= high or (keys and keys[-1]["frame"] >= cue.frame):
             raise ValueError("Invalid cue")
         keys.append(cue.model_dump(exclude={"control"}))
-    proposed = {**take, "tracks": {**take["tracks"], **changes}}
-    if proposed == take or sum(len(keys) for keys in proposed["tracks"].values()) > 512:
-        raise ValueError("Empty or excessive take")
+    proposed = compose(take, changes, spec.get("window"))
     return Receipt(run=spec["run"], stage=tool, result={"skill": skill, "approval": digest(proposed), "tracks": changes, "steps": list(STEPS) if tool == "stage_performance" else []})
 
 

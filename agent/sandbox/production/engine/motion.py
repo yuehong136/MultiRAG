@@ -28,6 +28,14 @@ def sample(row: list[Json], frame: int) -> float:
     return float(row[-1]["value"])
 
 
+def evaluate(take: Json, frame: int, rest: Json) -> Json:
+    tracks = dict(take["tracks"])
+    for pickup in take.get("pickups", []):
+        if pickup["start"] <= frame < pickup["end"]:
+            tracks.update(pickup["tracks"])
+    return {**rest, **{k: sample(row, frame) for k, row in tracks.items()}}
+
+
 def rotate(axis: Vector, degrees: float) -> Quaternion:
     return Quaternion(axis, degrees * pi / 180)
 
@@ -177,7 +185,7 @@ def animate(take: Json, orientation: str, rest: Json, profile: Json) -> Json:
     rig = ControlRig(arm, take)
     stage = create_stage(take)
     for i in range(take["frames"]):
-        pose = {**rest, **{k: sample(row, i) for k, row in take["tracks"].items()}}
+        pose = evaluate(take, i, rest)
         rig.pose(pose)
         rig.bake(i + 1)
         photograph(pose, stage, rig.ball(pose), i + 1)
@@ -198,7 +206,7 @@ def animate(take: Json, orientation: str, rest: Json, profile: Json) -> Json:
         raise ValueError("Missing elbow influences")
     for i in sorted({0, take["frames"] // 2, take["frames"] - 1}):
         scene.frame_set(i + 1)
-        rig.pose({**rest, **{k: sample(row, i) for k, row in take["tracks"].items()}})
+        rig.pose(evaluate(take, i, rest))
         wrist = arm.pose.bones["LeftHand"].head
         error = (viewer(wrist) - rig.absolute("LeftHand")[0]).length
         if error > 0.0002:

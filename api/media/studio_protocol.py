@@ -153,7 +153,7 @@ class Cut(Strict):
         points = 0
         for c in self.clips:
             if c.performance:
-                points += sum(len(track) for track in c.performance.tracks.values())
+                points += sum(len(track) for block in [c.performance, *c.performance.pickups] for track in block.tracks.values())
                 if points > 16000:
                     raise ValueError("excessive motion data")
             if c.shot_id not in takes or (c.take_id and c.take_id not in takes[c.shot_id]) or (not c.take_id and c.in_frame):

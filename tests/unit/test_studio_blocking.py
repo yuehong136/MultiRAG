@@ -112,3 +112,37 @@ def test_generated_points_become_a_patch_only() -> None:
 def test_reject_whole_reply_on_any_unauthorized_or_invalid_point(cues: list[Json]) -> None:
     with pytest.raises(StudioError, match="invalid_proposal"):
         candidate(json.dumps({"note": "a", "cues": cues}), request())
+
+
+def test_local_edit_preserves_smooth_curve_and_restricts_lane_and_frames() -> None:
+    from agent.sandbox.production.edits import compose
+
+    initial = performance()
+    window = {"start": 24, "end": 48}
+    plan = Rehearsal.model_validate({"scope": "action", "source": initial, "window": window, "channels": ["bendL"]})
+    context = plan.context("seventh second", "en", 72)
+    assert context["first_frame"] == 24 and context["last_frame"] == 47 and context["local_edit"]
+    assert set(context["controls_min_max_rest_meaning"]) == {"bendL"}
+    for invalid in [cue("bendL", 23), cue("bendL", 48), cue("bendR", 25)]:
+        with pytest.raises(StudioError, match="invalid_proposal"):
+            candidate(json.dumps({"note": "cue", "cues": [invalid]}), plan)
+    change = candidate(json.dumps({"note": "cue", "cues": [cue("bendL", 24), cue("bendL", 36, 89), cue("bendL", 47, 79)]}), plan)
+    assert change["window"] == window
+    final = compose(initial, change["tracks"], window)
+    assert {k: v for k, v in final.items() if k != "pickups"} == initial
+    assert Performance.model_validate(final).model_dump() == final
+    replacement = compose(final, {"bendL": [{"frame": 35, "value": 33, "ease": "linear"}]}, window)
+    assert len(replacement["pickups"]) == 1
+    assert "pickups" not in compose(replacement, change["tracks"], None)
+    with pytest.raises(ValueError, match="Overlapping"):
+        compose(final, change["tracks"], {"start": 23, "end": 48})
+    with pytest.raises(ValidationError):
+        Performance.model_validate({**final, "pickups": final["pickups"] * 2})
+
+
+@pytest.mark.parametrize(
+    "bad", [{"channels": []}, {"channels": ["bendL", "bendL"]}, {"channels": ["wristL"]}, {"channels": ["other"]}, {"window": {"start": 28, "end": 28}}, {"window": {"start": 0, "end": 73}}]
+)
+def test_invalid_region_cannot_expand_to_full_motion(bad: Json) -> None:
+    with pytest.raises(ValidationError):
+        Rehearsal.model_validate({"scope": "action", "source": performance(), **bad})

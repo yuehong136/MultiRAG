@@ -262,7 +262,7 @@ def test_alternate_skill_and_profile(skill_http: Json, monkeypatch: pytest.Monke
     s.request("GET", url + "a" * 64, 404)
     s.request("GET", url + ASSET, 404, actor="other")
     s.request("GET", url + ASSET, 403, actor="api")
-    take = {**sample(), "rig": "nova/2"}
+    take = {**sample(), "rig": "nova/2", "pickups": [{"start": 3, "end": 11, "tracks": {"bendL": [{"frame": 7, "value": 89, "ease": "smooth"}]}}]}
     take["tracks"]["distance"].append({"frame": 14, "value": 356, "ease": "smooth"})
     body = {"pin": catalog["choices"][0]["pin"], "source": take, "revision_id": s.rev["id"], "clip_id": s.clip, "asset": ASSET, "quality": "review", "approve": True}
     launch = s.data("POST", s.route + "s", 202, json=body, headers={"Idempotency-Key": key()})
@@ -270,3 +270,5 @@ def test_alternate_skill_and_profile(skill_http: Json, monkeypatch: pytest.Monke
     assert result["state"] == "complete", result
     assert result["bake"]["mcp"]["skill"] == SECOND and result["bake"]["mcp"]["version"] == "1.1.0"
     assert result["bake"]["steps"]["export_scene"]["lab"]["armature"] == "Nova_Rig"
+    probes = result["bake"]["steps"]["animate_scene"]["receipt"]["probes"]
+    assert probes[0]["wrist"] == pytest.approx(probes[-1]["wrist"]) and abs(probes[0]["wrist"][1] - probes[1]["wrist"][1]) > 0.05

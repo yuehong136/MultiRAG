@@ -125,7 +125,7 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
         # The brief stays in memory only, including while waiting for a slot.
         payload = {"model": config["llm_name"], "registration": planner.registration(config), "clip_id": body.clip_id}
         if body.motion:
-            payload["motion"] = {"scope": body.motion.scope, "base": digest(body.motion.source.model_dump())}
+            payload["motion"] = {**body.motion.model_dump(exclude={"source"}), "base": digest(body.motion.source.model_dump())}
             if body.blender:
                 payload["blender"] = await performance.approve(db, owner, pid, body.motion.source, body.asset, [body.blender, *body.alternatives])
     else:

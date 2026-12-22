@@ -189,6 +189,7 @@ def spec(job: StudioJob, source: blocking.Performance, layout: str, quality: str
         "format": layout,
         "quality": quality,
         "rest": {k: v[2] for k, v in blocking.CONTROLS.items()},
+        "window": request.window.model_dump() if request and request.window else None,
         "limits": {k: list(blocking.CONTROLS[k][:2]) for k in request.writable()} if request else {},
         "binding": digest([job.tenant_id, job.owner_id, job.project_id, job.revision_id, job.payload["clip_id"], job.fingerprint]),
     }
@@ -246,8 +247,7 @@ Use one discovered tool. Prefer stage_performance unless the director requests a
                 raise StudioError("invalid_proposal")
             patch = blocking.candidate(selection.model_dump_json(exclude={"skill"}), motion)
             response = await stage.call(tool, selection.model_dump())
-            proposed = motion.source.model_dump()
-            proposed["tracks"].update(patch["tracks"])
+            proposed = blocking.compose(motion.source.model_dump(), patch["tracks"], patch.get("window"))
             if (
                 response["skill"] != selection.skill
                 or response["tracks"] != patch["tracks"]
