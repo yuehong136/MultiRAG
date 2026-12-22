@@ -1103,6 +1103,10 @@ async def exp_agent_completion(
                 if ans.keys() == {"session_id", "data"} and ans["session_id"] and ans["data"] == {}:
                     yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
                 elif event == "node_finished":
+                    # Project before building cumulative traces so a later
+                    # failure cannot replay private inputs from earlier steps.
+                    if not prepared.builder:
+                        ans = public_agent_event(ans)
                     if return_trace:
                         data = ans.get("data", {})
                         trace_items.append({"component_id": data.get("component_id"), "trace": [copy.deepcopy(data)]})

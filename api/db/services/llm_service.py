@@ -7,7 +7,7 @@ import re
 import threading
 import time
 from collections.abc import AsyncIterator, Generator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -852,19 +852,23 @@ class LLMBundle(LLM4Tenant):
                 chat_partial = partial(stream_fn, system, history, gen_conf)
                 use_kwargs = self._clean_param(chat_partial, **kwargs)
                 try:
-                    async for txt in chat_partial(**use_kwargs):
-                        if isinstance(txt, int):
-                            total_tokens = txt
-                            break
+                    # The consumer may stop at a provider error or a token
+                    # count. Close the provider here, in the task that opened it.
+                    stream = chat_partial(**use_kwargs)
+                    async with aclosing(stream) if hasattr(stream, "aclose") else nullcontext():
+                        async for txt in stream:
+                            if isinstance(txt, int):
+                                total_tokens = txt
+                                break
 
-                        if txt.endswith("</think>") and ans.endswith("</think>"):
-                            ans = ans[: -len("</think>")]
+                            if txt.endswith("</think>") and ans.endswith("</think>"):
+                                ans = ans[: -len("</think>")]
 
-                        if not self.verbose_tool_use:
-                            txt = re.sub(r"<tool_call>.*?</tool_call>", "", txt, flags=re.DOTALL)
+                            if not self.verbose_tool_use:
+                                txt = re.sub(r"<tool_call>.*?</tool_call>", "", txt, flags=re.DOTALL)
 
-                        ans += txt
-                        yield txt
+                            ans += txt
+                            yield txt
                 except Exception as e:
                     if generation:
                         generation.update(output={"error": type(e).__name__})

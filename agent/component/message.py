@@ -29,6 +29,7 @@ import random
 import re
 import tempfile
 from collections.abc import AsyncIterator, Iterator
+from contextlib import aclosing
 from functools import partial
 from typing import Any
 
@@ -43,6 +44,7 @@ from api.db.joint_services.memory_message_service import queue_save_to_memory_ta
 from common import settings
 from common.asyncio_utils import finish_owned_work
 from common.connection_utils import timeout
+from common.exceptions import TaskCanceledException
 from common.misc_utils import get_uuid
 
 
@@ -146,6 +148,16 @@ class Message(ComponentBase):
                 return str(value)
             return ""
 
+    def consumes_component(self, component_id: str) -> bool:
+        # The template is picked at invocation. Every possible choice must
+        # consume this exact content stream through the async renderer.
+        if not self._param.stream or not self._param.content:
+            return False
+        for text in self._param.content:
+            if self._is_jinjia2(text) or not any(ref == f"{component_id}@content" for _, ref in self._iter_input_references(text)):
+                return False
+        return True
+
     def iter_variable_references(self) -> Iterator[str]:
         for _, ref in self._iter_input_references("".join(self._param.content)):
             yield ref
@@ -207,7 +219,7 @@ class Message(ComponentBase):
         downloads: list[dict[str, Any]] = []
         for r, ref in self._iter_input_references(rand_cnt):
             if self.check_if_canceled("Message streaming"):
-                return
+                raise TaskCanceledException("Task has been canceled")
 
             all_content += rand_cnt[s : r.start()]
             yield rand_cnt[s : r.start()]
@@ -225,21 +237,23 @@ class Message(ComponentBase):
                 cnt = ""
                 iter_obj = v()
                 if inspect.isasyncgen(iter_obj):
-                    async for t in iter_obj:
-                        if self.check_if_canceled("Message streaming"):
-                            return
+                    async with aclosing(iter_obj) as pieces:
+                        async for t in pieces:
+                            if self.check_if_canceled("Message streaming"):
+                                raise TaskCanceledException("Task has been canceled")
 
-                        all_content += t
-                        cnt += t
-                        yield t
+                            all_content += t
+                            cnt += t
+                            yield t
                 else:
                     for t in iter_obj:
                         if self.check_if_canceled("Message streaming"):
-                            return
+                            raise TaskCanceledException("Task has been canceled")
 
                         all_content += t
                         cnt += t
                         yield t
+                cache[exp] = cnt
                 self.set_input_value(exp, cnt)
                 continue
             elif inspect.isawaitable(v):
@@ -252,7 +266,7 @@ class Message(ComponentBase):
 
         if s < len(rand_cnt):
             if self.check_if_canceled("Message streaming"):
-                return
+                raise TaskCanceledException("Task has been canceled")
 
             all_content += rand_cnt[s:]
             yield rand_cnt[s:]
