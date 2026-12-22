@@ -6,6 +6,7 @@ import mimetypes
 import stat
 import unicodedata
 import zipfile
+import zlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -69,10 +70,17 @@ def read_archive(data: bytes) -> list[tuple[str, bytes]]:
                 raise SkillError(413, "TOO_MANY_FILES", "Archive contains too many entries")
             for item in archive.infolist():
                 mode = item.external_attr >> 16
-                if item.flag_bits & 1 or stat.S_ISLNK(mode) or (stat.S_IFMT(mode) not in {0, stat.S_IFREG, stat.S_IFDIR}):
+                if (
+                    item.orig_filename != item.filename
+                    or item.flag_bits & 1
+                    or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                    or stat.S_IFMT(mode) not in ({0, stat.S_IFDIR} if item.is_dir() else {0, stat.S_IFREG})
+                ):
                     raise SkillError(422, "INVALID_ARCHIVE", "Encrypted or special archive entries are not allowed")
                 path = normalize_path(item.filename[:-1] if item.is_dir() else item.filename)
                 if item.is_dir():
+                    if item.file_size:
+                        raise SkillError(422, "INVALID_ARCHIVE", "Archive directory contains data")
                     continue
                 if len(files) >= MAX_FILES or item.file_size > MAX_FILE_SIZE:
                     raise SkillError(413, "PACKAGE_TOO_LARGE", "Package exceeds file limits")
@@ -82,7 +90,7 @@ def read_archive(data: bytes) -> list[tuple[str, bytes]]:
                 if len(content) > MAX_FILE_SIZE or total > MAX_TOTAL_SIZE:
                     raise SkillError(413, "PACKAGE_TOO_LARGE", "Expanded package exceeds limit")
                 files.append((path, content))
-    except (zipfile.BadZipFile, RuntimeError, OSError, NotImplementedError) as exc:
+    except (zipfile.BadZipFile, RuntimeError, OSError, NotImplementedError, ValueError, EOFError, zlib.error) as exc:
         raise SkillError(422, "INVALID_ARCHIVE", "Invalid or unsupported ZIP archive") from exc
     return files
 
