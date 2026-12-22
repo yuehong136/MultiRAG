@@ -96,6 +96,12 @@ def test_pixels_and_video_roles(tmp_path: Path) -> None:
     assert not multi.first_frame and len(multi.references) == 2 and multi.seconds == 5
 
 
+def _rgb(image: Image.Image, point: tuple[int, int]) -> tuple[int, ...]:
+    pixel = image.getpixel(point)
+    assert isinstance(pixel, tuple) and len(pixel) >= 3
+    return pixel[:3]
+
+
 def test_movie_patch_and_camera(tmp_path: Path) -> None:
     file = tmp_path / "in.png"
     Image.new("RGB", (448, 252), "red").save(file)
@@ -111,11 +117,47 @@ def test_movie_patch_and_camera(tmp_path: Path) -> None:
     result = tmp_path / "patch.mp4"
     footage.conform(base, spec(mode="mask", marks=[BOX], feather=8), change, 0, result)
     with Image.open(BytesIO(footage.Footage(target, result, True).still(22))) as edited:
-        assert edited.getpixel((2, 2))[0] > 230
-        assert edited.getpixel((180, 184))[2] > 230
+        assert _rgb(edited, (2, 2))[0] > 230
+        assert _rgb(edited, (180, 184))[2] > 230
     footage.conform(base, spec(action="motion", end=15), result, 24, tmp_path / "adjusted.mp4")
     assert probe(tmp_path / "adjusted.mp4", "mov")["streams"][0]["nb_frames"] == "15"
     film = tmp_path / "colour.mp4"
     ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=448x252:r=24:d=4", "-c:v", "libx264", "-threads", "2", str(film)])
     footage.conform(base, spec(action="motion", mode="mask", marks=[{**BOX, "note": ""}]), film, 96, tmp_path / "overlay.mp4")
     assert probe(tmp_path / "overlay.mp4", "mov")["streams"][0]["nb_frames"] == "24"
+
+
+def test_framing_is_a_camera_only_per_placement_setting() -> None:
+    plain = spec(action="camera", variants=[{}], model_id=None, keys=KEYS)
+    assert "crop" not in plain.persist()
+    assert Direction.model_validate({**plain.model_dump(), "crop": 500}).persist() == plain.persist()
+    for crop in (-1, 1001, None, "40", True):
+        with pytest.raises(ValidationError):
+            Direction.model_validate({**plain.model_dump(), "crop": crop})
+    with pytest.raises(ValidationError):
+        spec(crop=0)
+    doc = cut()
+    doc.clips[0].fit = "contain"
+    with pytest.raises(StudioError, match="camera_crop_fit"):
+        bind(doc, plain.model_copy(update={"crop": 250}))
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_framing_moves_the_source_and_only_on_the_overflowing_axis(tmp_path: Path, axis: str) -> None:
+    plate = tmp_path / "plate.png"
+    columns = Image.new("RGB", (420, 140), "green")
+    columns.paste("red", (0, 0, 140, 140))
+    columns.paste("blue", (280, 0, 420, 140))
+    (columns if axis == "x" else columns.transpose(Image.Transpose.TRANSPOSE)).save(plate)
+    w, h = (96, 164) if axis == "x" else (164, 96)
+    target = Target("v1", ASSET, (w, h), 0, 24, "cover", 0)
+    for position, dominant in [(0, 0), (500, 1), (1000, 2)]:
+        path = tmp_path / f"take-{position}.mp4"
+        request = spec(action="camera", variants=[{}], model_id=None, keys=KEYS, crop=position)
+        footage.camera(footage.Footage(target, plate, False), request, path)
+        take = footage.Footage(target, path, True)
+        for i in (0, 23):
+            with Image.open(BytesIO(take.still(i))) as im:
+                for xy in [(12, 12), (w // 2, h // 2), (w - 12, h - 12)]:
+                    rgb = _rgb(im, xy)
+                    assert rgb[dominant] >= 120 and max(v for k, v in enumerate(rgb) if k != dominant) < 12

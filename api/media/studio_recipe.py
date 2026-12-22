@@ -125,6 +125,7 @@ class Rehearse(Strict):
     language: Literal["zh", "en"]
     model_id: Id | None = None
     skill: Invocation
+    crop: Coord = Field(default=500, exclude_if=lambda v: v == 500)
 
 
 def path(*points: tuple[int, int, int, int]) -> Camera:

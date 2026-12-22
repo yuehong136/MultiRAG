@@ -47,6 +47,8 @@ class Direction(Strict):
     use_last: bool = False
     resolution: Literal["480p", "720p"] = "480p"
     keys: list[Keyframe] = Field(default_factory=list, max_length=8)
+    # Source alignment is a per-shot choice. Omit the centre to preserve existing proofs.
+    crop: Coord = Field(default=500, exclude_if=lambda v: v == 500)
     language: Literal["en", "zh"] = "zh"
     skill: Invocation | None = Field(default=None, exclude_if=lambda ref: ref is None)
 
@@ -89,7 +91,7 @@ class Direction(Strict):
             times = [k.at for k in self.keys]
             if len(times) < 2 or times != sorted(set(times)) or times[0] != self.start or times[-1] != self.end - 1:
                 raise ValueError("camera_keys")
-        elif self.keys:
+        elif self.keys or self.crop != 500:
             raise ValueError("unexpected_camera")
         if self.action != "motion" and (self.first_id or self.last_id or self.use_last or self.resolution != "480p"):
             raise ValueError("motion_only")
@@ -161,6 +163,8 @@ def locate(doc: Cut, target_id: str, *, read_only: bool = False) -> Target:
 
 def bind(doc: Cut, request: Direction) -> tuple[Target, set[str]]:
     target = locate(doc, request.target_id)
+    if request.crop != 500 and target.fit != "cover":
+        raise StudioError("camera_crop_fit")
     if request.end > target.length:
         raise StudioError("frame_range")
     ids = request.input_ids()

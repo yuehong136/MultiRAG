@@ -47,9 +47,15 @@ def slates(doc: Cut, root: Path) -> dict[str, Path]:
     return frames
 
 
-def framing(size: tuple[int, int], fit: str) -> str:
+def framing(size: tuple[int, int], fit: str, crop: int = 500) -> str:
     w, h = size
     layout = "increase:force_divisible_by=2,crop=" + f"{w}:{h}" if fit == "cover" else f"decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
+    if crop != 500:
+        if fit != "cover" or type(crop) is not int or not 0 <= crop <= 1000:
+            raise StudioError("camera_crop_fit")
+        # After cover, only the overflowing axis moves. Use the same proportion of
+        # excess width or height as CSS object-position on the proxy.
+        layout += f":(iw-ow)*{crop}/1000:(ih-oh)*{crop}/1000"
     return f"scale={w}:{h}:force_original_aspect_ratio={layout},setsar=1"
 
 

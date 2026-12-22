@@ -131,7 +131,7 @@ def curve(spec: Direction, field: str, scale: int) -> str:
 
 def camera(source: Footage, spec: Direction, dest: Path) -> None:
     w, h = source.target.size
-    conform = framing((w, h), source.target.fit)
+    conform = framing((w, h), source.target.fit, spec.crop)
     z, x, y = curve(spec, "zoom", 100), curve(spec, "x", 1000), curve(spec, "y", 1000)
     path = f"{conform},scale=iw*2:ih*2,format=yuv444p,zoompan=z='{z}':x='(iw-iw/zoom)*({x})':y='(ih-ih/zoom)*({y})':d=1:s={w}x{h}:fps={FPS}"
     _movie(source.source(spec.start, repeat=True), ["-vf", path], spec.frames, dest)

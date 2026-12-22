@@ -94,7 +94,7 @@ def test_capture_from_saved_cut_only_and_rebind_to_another_project(image_http_ap
     assert (result["offset"], result["used"], result["frames"]) == (2, 12, 16)
     assert result["camera"]["hold"] == {"frames": 3, "edge": "end"}
     assert result["camera"]["points"][0] == {"at": 0, "zoom": 124, "x": 520, "y": 540}
-    assert result["adjusted"] and not result["dispatches"]
+    assert result["controls"] == controls and not result["dispatches"]
     assert result["plate"]["asset_id"] == b.image != aid
     assert result["plate"]["in_frame"] == 0 and result["plate"]["fit"] == "cover" and result["plate"]["format"] == "wide"
     changed = _compare(b, _trial(b, first, target_id=target))
@@ -110,20 +110,24 @@ def test_capture_from_saved_cut_only_and_rebind_to_another_project(image_http_ap
     baseline = _rows(c)
     too_short = _compare(c, _trial(c, copy))
     assert too_short["previous"]["problem"] == "skill_hold_fit" and "keys" not in too_short["previous"]
-    rebound = _trial(c, copy, start=0, end=48)
+    rebound = _trial(c, copy, start=0, end=48, crop=735)
     before = _compare(c, rebound)
-    assert before["format"] == "tall" and not before["dispatches"] and not before["outcomes"]
+    assert before["crop"] == 735 and before["format"] == "tall" and not before["dispatches"] and not before["outcomes"]
     assert before["target_id"] == c.clip and before["target_id"] != b.clip
     assert [k["at"] for k in before["current"]["keys"]] == [0, 45, 47]
     assert [k["at"] for k in before["previous"]["keys"]] == [0, 19, 47]
     assert before["previous"]["id"] == prior["id"] and before["current"]["digest"] == checksum(copy["package"])
     assert _rows(c) == baseline
-    bound = c.trial(copy["id"], start=0, end=48)
+    bound = c.trial(copy["id"], start=0, end=48, crop=735)
+    assert bound["direction"]["crop"] == 735 and bound["offer"]["scope"]["direction"]["crop"] == 735
     assert bound["direction"]["keys"] == before["current"]["keys"]
     assert not bound["offer"]["scope"]["cost"]["calls"]
     done = c.wait(c.approve(bound["offer"], bound["direction"]))
     assert done["state"] == "complete"
-    assert _compare(c, rebound)["outcomes"] == {copy["id"]: {"approved": 1, "completed": 1, "adjusted": 0, "on_cut": 0}}
+    assert _compare(c, rebound)["outcomes"] == {copy["id"]: {"approved": 1, "completed": 1, "adjusted": 1, "on_cut": 0}}
+    _adopt(c, done, frames=48)
+    rec = c.data("POST", c.path + "/skills/capture", headers=c.match, json={"target_id": c.clip, "revision_id": c.rev["id"]})
+    assert rec["plate"]["crop"] == 735 and rec["camera"] == result["camera"] and "crop" not in rec["camera"]
     assert _compare(b, _trial(b, first, target_id=target)) == changed
     b.retire(first)
     b.request("POST", path, 409, headers=b.match, json=body)
@@ -205,7 +209,7 @@ def test_manual_motion_can_be_recovered_but_inconsistent_evidence_cannot(image_h
     path = b.path + "/skills/capture"
     body = {"target_id": b.clip, "revision_id": b.rev["id"]}
     result = b.data("POST", path, headers=b.match, json=body)
-    assert not result["adjusted"] and result["camera"]["points"][-1] == {**request["keys"][1], "at": 10000}
+    assert result["controls"] is None and result["camera"]["points"][-1] == {**request["keys"][1], "at": 10000}
     # Move a second time over a trimmed video. The plate follows the original placement, not the new trim.
     b.rev["document"]["clips"][0].update(in_frame=2, frames=11)
     _save(b)

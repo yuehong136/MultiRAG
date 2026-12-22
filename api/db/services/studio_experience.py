@@ -55,6 +55,7 @@ async def _plate(db: AsyncSession, actor: Actor, pid: str, job: StudioShoot, spe
         "in_frame": target.offset + spec.start if material.kind == "video" else 0,
         "format": doc.format,
         "fit": target.fit,
+        "crop": spec.crop,
     }
 
 
@@ -96,7 +97,7 @@ async def capture(db: AsyncSession, actor: Actor, pid: str, body: Capture, match
         "used": target.length,
         "camera": projected.model_dump(),
         "plate": await _plate(db, actor, pid, receipt, spec),
-        "adjusted": bool(spec.skill and spec.skill.controls != Controls()),
+        "controls": spec.skill.controls.model_dump() if spec.skill else None,
         "dispatches": 0,
     }
 
@@ -126,7 +127,8 @@ async def _outcomes(db: AsyncSession, actor: Actor, pid: str, cut: Cut, ids: lis
     selected = cut.selected()
     active = {selected[c.take_id] for c in cut.clips if c.take_id}
     skill = StudioShoot.scope["skill"]["id"].astext
-    adjusted = StudioShoot.scope["direction"]["skill"]["controls"] != Controls().model_dump()
+    direction = StudioShoot.scope["direction"]
+    adjusted = (direction["skill"]["controls"] != Controls().model_dump()) | direction["crop"].astext.is_not(None)
     output = StudioShoot.receipt["items"][0]["asset_id"].astext
     complete = StudioShoot.state == "complete"
     stmt = (
@@ -180,6 +182,7 @@ async def compare(db: AsyncSession, actor: Actor, pid: str, trial: Rehearse, mat
         "target_id": trial.target_id,
         "start": trial.start,
         "end": trial.end,
+        "crop": trial.crop,
         "format": doc.format if current.recipe.tool == "camera/1" else doc.board.format,
         "dispatches": 0,
         "current": result,
