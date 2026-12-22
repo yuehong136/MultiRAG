@@ -118,7 +118,7 @@ dependencies = [
     # 服务端只装 headless（双装时 cv2 归属取决于安装顺序，曾是隐患）；
     # deepdoc/vision 已核实无任何 GUI 调用（imshow/waitKey/VideoCapture 零命中）
     "opencv-python-headless==4.10.0.84",
-    "openai==3.74.1",
+    "openai>=3.75.0",
     "opentimelineio==0.18.1",
     "openpyxl>=3.1.0,<4.0.0",
     "opensearch-py==2.7.1",
@@ -311,6 +311,7 @@ playwright = { index = "official-pypi" }
 fastmcp = { index = "official-pypi" }
 fastmcp-slim = { index = "official-pypi" }
 mcp = { index = "official-pypi" }
+openai = { index = "official-pypi" }
 
 [[tool.uv.index]]
 name = "official-pypi"

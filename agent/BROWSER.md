@@ -13,7 +13,7 @@ accounting. Check provider support separately from model registration.
 
 ## Engine and model requirements
 
-The [OpenAI 3 SDK](https://github.com/openai/openai-python/releases/tag/v3.74.1)
+The [OpenAI 3 SDK](https://github.com/openai/openai-python/releases/tag/v3.75.0)
 owns the model connection. The [Playwright driver](browser_runtime.py) owns the
 page and enforces the action schema. A model turn can request one of Navigate,
 Interact, Fill, Press, Upload, Browse, SwitchTab or Finish. Upload uses an
