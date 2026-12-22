@@ -153,7 +153,7 @@ def _pricing_view(model: DirectoryModel) -> dict[str, Any]:
 async def _requests_by_model(db: AsyncSession, tenant_id: str, since: datetime) -> dict[str, int]:
     log = GatewayRequestLog
     query = select(log.upstream_model_id, func.count()).where(log.tenant_id == tenant_id, log.started_at >= since, log.upstream_model_id.is_not(None)).group_by(log.upstream_model_id)
-    return {model_id: int(count) for model_id, count in (await db.execute(query)).all()}
+    return {model_id: int(count) for model_id, count in (await db.execute(query)).all() if model_id is not None}
 
 
 async def _health_by_model(db: AsyncSession, tenant_id: str) -> dict[str, dict[str, Any]]:
@@ -581,10 +581,8 @@ async def _usage_from_logs(db: AsyncSession, tenant_id: str, bucket: str, start:
         ).all()
     }
     by_model: dict[datetime, dict[str, tuple[int, int, float]]] = {}
-    for at, model_id, model_requests, tokens, model_spend in (
-        await db.execute(select(truncated, log.upstream_model_id, func.count(), _zero(log.total_tokens), _zero(log.cost)).where(in_window).group_by(truncated, log.upstream_model_id))
-    ).all():
-        by_model.setdefault(at.replace(tzinfo=UTC), {})[model_id or ""] = (int(model_requests), int(tokens), float(model_spend))
+    for row in (await db.execute(select(truncated, log.upstream_model_id, func.count(), _zero(log.total_tokens), _zero(log.cost)).where(in_window).group_by(truncated, log.upstream_model_id))).all():
+        by_model.setdefault(row[0].replace(tzinfo=UTC), {})[row[1] or ""] = (int(row[2]), int(row[3]), float(row[4]))
     ranking = (_zero(log.total_tokens).desc(), func.count().desc())
     models = (
         await db.execute(
@@ -630,10 +628,8 @@ async def _usage_from_days(db: AsyncSession, tenant_id: str, start: datetime, da
         ).all()
     }
     by_model: dict[datetime, dict[str, tuple[int, int, float]]] = {}
-    for date, model_id, model_requests, tokens, model_spend in (
-        await db.execute(select(day.date, day.model_id, _zero(day.api_requests), _zero(day.total_tokens), _zero(day.spend)).where(in_window).group_by(day.date, day.model_id))
-    ).all():
-        by_model.setdefault(datetime.combine(date, datetime.min.time(), tzinfo=UTC), {})[model_id] = (int(model_requests), int(tokens), float(model_spend))
+    for row in (await db.execute(select(day.date, day.model_id, _zero(day.api_requests), _zero(day.total_tokens), _zero(day.spend)).where(in_window).group_by(day.date, day.model_id))).all():
+        by_model.setdefault(datetime.combine(row[0], datetime.min.time(), tzinfo=UTC), {})[row[1]] = (int(row[2]), int(row[3]), float(row[4]))
     ranking = (_zero(day.total_tokens).desc(), _zero(day.api_requests).desc())
     models = (
         await db.execute(
@@ -674,7 +670,7 @@ async def _latency(db: AsyncSession, in_window: Any, bucket: str) -> tuple[tuple
     truncated = func.date_trunc(bucket, func.timezone("UTC", log.started_at))
     rows = (await db.execute(select(truncated, p50, p95, first_token).where(answered).group_by(truncated))).all()
     return (_milliseconds(window[0]), _milliseconds(window[1])), {
-        at.replace(tzinfo=UTC): {"p50_ms": _milliseconds(median), "p95_ms": _milliseconds(tail), "first_token_p50_ms": _milliseconds(first)} for at, median, tail, first in rows
+        row[0].replace(tzinfo=UTC): {"p50_ms": _milliseconds(row[1]), "p95_ms": _milliseconds(row[2]), "first_token_p50_ms": _milliseconds(row[3])} for row in rows
     }
 
 

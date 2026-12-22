@@ -537,11 +537,18 @@ class SqlGatewayStore:
 
     async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
         usage = GatewayDailyUsage
-        sums = [usage.api_requests, usage.prompt_tokens, usage.completion_tokens, usage.cache_read_input_tokens, usage.total_tokens, usage.spend]
-        query = select(*(func.coalesce(func.sum(column), 0) for column in sums)).where(usage.key_id == key_id, usage.date >= since.astimezone(UTC).date())
+        # Keep a fixed result tuple so the token totals and decimal spend retain their types.
+        query = select(
+            func.coalesce(func.sum(usage.api_requests), 0),
+            func.coalesce(func.sum(usage.prompt_tokens), 0),
+            func.coalesce(func.sum(usage.completion_tokens), 0),
+            func.coalesce(func.sum(usage.cache_read_input_tokens), 0),
+            func.coalesce(func.sum(usage.total_tokens), 0),
+            func.coalesce(func.sum(usage.spend), Decimal(0)),
+        ).where(usage.key_id == key_id, usage.date >= since.astimezone(UTC).date())
         async with self._sessions() as db:
-            requests, prompt, completion, cached, total, spend = (await db.execute(query)).one()
-        return KeyUsage(int(requests), int(prompt), int(completion), int(cached), int(total), Decimal(spend))
+            totals = (await db.execute(query)).one()
+        return KeyUsage(int(totals[0]), int(totals[1]), int(totals[2]), int(totals[3]), int(totals[4]), Decimal(totals[5]))
 
     async def health_targets(self) -> list[HealthTarget]:
         """Every callable model of the owners that have a usable key, with the capability to probe."""
