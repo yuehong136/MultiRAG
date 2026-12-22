@@ -116,7 +116,7 @@ def test_performance_permission_and_fingerprint(skill_http: Json, monkeypatch: p
     bake = s.mount()
     url = s.route + "s"
     headers = {"Idempotency-Key": key()}
-    for fields, code in [
+    rejected: list[tuple[Json, int]] = [
         ({"approve": False}, 422),
         ({"path": "/bad"}, 422),
         ({"asset": "a" * 64}, 409),
@@ -124,11 +124,13 @@ def test_performance_permission_and_fingerprint(skill_http: Json, monkeypatch: p
         ({"source": {**sample(), "frames": 16}}, 422),
         ({"plan_id": key()}, 404),
         ({"pin": {**bake["pin"], "digest": "e" * 64}}, 409),
-    ]:
+    ]
+    for fields, code in rejected:
         s.request("POST", url, code, json={**bake, **fields}, headers=headers)
     s.request("POST", url, 404, json=bake, actor="other", headers=headers)
     s.request("POST", url, 403, json=bake, actor="api", headers=headers)
-    for change in [{"owner_id": key()}, {"projects": frozenset([key()])}, {"tenant_id": key()}, {"spaces": frozenset([key()])}]:
+    other_grants: list[Json] = [{"owner_id": key()}, {"projects": frozenset([key()])}, {"tenant_id": key()}, {"spaces": frozenset([key()])}]
+    for change in other_grants:
         flags.blender_rigs = (s.grant.model_copy(update=change),)
         assert not s.data("GET", s.route)["available"]
         s.request("POST", url, 409, json=bake, headers=headers)
@@ -158,6 +160,12 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
         assert "Hidden title" not in str(context) and context["skills"] == {name: (SAMPLES / name / "SKILL.md").read_text() for name in [FIRST, SECOND]}
         assert all(set(fn["parameters"]["properties"]["skill"]["enum"]) == {FIRST, SECOND} for fn in functions)
         assert "rollL" not in context["controls_min_max_rest_meaning"]
+        for fn in functions:
+            field = fn["parameters"]["properties"]["cues"]
+            assert (field["minItems"], field["maxItems"]) == (1, 32)
+            cue = field["items"]["properties"]
+            assert set(cue["control"]["enum"]) == set(context["controls_min_max_rest_meaning"])
+            assert (cue["frame"]["minimum"], cue["frame"]["maximum"]) == (context["first_frame"], context["last_frame"])
         assert {fn["name"] for fn in functions} == {"stage_performance", "draft_motion"}
         calls.append(config["id"])
         cues = [{"control": k, "frame": frame, "value": value, "ease": "smooth"} for k, v in [("turn", 18), ("bendL", 78), ("liftL", 32), ("float", 15)] for frame, value in [(0, 0), (14, v)]]
@@ -194,7 +202,7 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
     bake["source"]["tracks"].update(result["motion"]["patch"]["tracks"])
     s.request("POST", url, 409, json={**bake, "pin": other}, headers=headers)
     checkpoint = studio_bakes.checkpoint
-    paused = []
+    paused: list[int] = []
 
     async def interrupt(job: StudioJob, view: Json) -> None:
         await checkpoint(job, view)

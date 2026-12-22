@@ -146,3 +146,16 @@ def test_local_edit_preserves_smooth_curve_and_restricts_lane_and_frames() -> No
 def test_invalid_region_cannot_expand_to_full_motion(bad: Json) -> None:
     with pytest.raises(ValidationError):
         Rehearsal.model_validate({"scope": "action", "source": performance(), **bad})
+
+
+@pytest.mark.parametrize(("patch", "code"), [({"control": "wristL"}, "scope"), ({"value": 146}, "value"), ({"frame": 48}, "frame"), ({"frame": 23}, "frame")])
+def test_direction_rejects_with_only_a_bounded_diagnostic(patch: Json, code: str) -> None:
+    from api.media.studio_blocking import Direction, validate_direction
+
+    source = Performance.model_validate(performance())
+    motion = Rehearsal.model_validate({"source": source.model_dump(), "scope": "action", "window": {"start": 24, "end": 48}})
+    cue = {"control": "bendL", "frame": 32, "value": 54, "ease": "smooth"}
+    proposal = Direction.model_validate({"note": "private-example", "cues": [{**cue, **patch}]})
+    with pytest.raises(StudioError) as exc:
+        validate_direction(proposal, motion)
+    assert str(exc.value) == "invalid_proposal_" + code
