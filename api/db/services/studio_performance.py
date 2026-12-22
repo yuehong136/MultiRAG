@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent.sandbox.interchange import runner as interchange
 from agent.sandbox.production import broker, policy
 from api.db.db_models import Skill, SkillSpace, SkillVersion, StudioJob, async_db_connection
 from api.db.services import studio_planner, studio_skills, studio_team
@@ -103,6 +104,7 @@ async def options(db: AsyncSession, actor: Actor, pid: str) -> Json:
         return {"available": False, "reason": "performance_skill_missing"}
     return {
         "available": True,
+        "interchange": await asyncio.to_thread(interchange.available, root()),
         "choices": choices,
         "engine": policy.ENGINE,
         "max_frames": policy.MAX_FRAMES,

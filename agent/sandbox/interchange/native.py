@@ -37,7 +37,8 @@ def extract() -> None:
     scene.frame_set(1)
     # Capture authored visibility in a non-destructive composition layer.
     # Keep all skinned parts in the source, even if a take hid its armor.
-    for o in surfaces:
+    show_prop = not prop.hide_render
+    for o in [*surfaces, prop, *prop.children_recursive]:
         o.hide_render = False
         o.hide_set(False)
     out = Path("Shot.usdc").absolute()
@@ -60,5 +61,5 @@ def extract() -> None:
     )
     if status != {"FINISHED"} or not out.is_file() or not parts or not pose[0]["bones"]:
         raise ValueError("Incomplete USD")
-    data = {"version": bpy.app.version_string, "fps": scene.render.fps, "parts": parts, "pose": pose}
+    data = {"version": bpy.app.version_string, "fps": scene.render.fps, "show_prop": show_prop, "parts": parts, "pose": pose}
     Path("reference.json").write_text(json.dumps(data, allow_nan=False, separators=(",", ":")), encoding="utf8")

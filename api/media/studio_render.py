@@ -75,7 +75,7 @@ def _video(file: Path, out: Path, size: tuple[int, int], start: int, frames: int
         raise StudioError("frame_mismatch", 409)
 
 
-def _visuals(doc: Cut, root: Path, files: dict[str, Path], cards: dict[str, Path], check: _CHECK, *, parts: list[Path] | None = None) -> Path:
+def visuals(doc: Cut, root: Path, files: dict[str, Path], cards: dict[str, Path], check: _CHECK, *, parts: list[Path] | None = None) -> Path:
     take = doc.selected()
     sources = [(files[take[c.take_id]] if c.take_id else cards[c.shot_id], c.in_frame, c.frames, c.fit) for c in doc.clips]
     tail = doc.duration() - sum(c.frames for c in doc.clips)
@@ -127,7 +127,11 @@ def _audio(args: list[str], filters: list[str], items: list[Sound], files: dict[
 
 def render(doc: Cut, root: Path, files: dict[str, Path], cards: dict[str, Path], check: _CHECK, *, parts: list[Path] | None = None) -> Path:
     """No implicit audio on a video. An extracted original is an independent placement."""
-    video = _visuals(doc, root, files, cards, check, parts=parts)
+    return finish_audio(doc, root, files, check, visuals(doc, root, files, cards, check, parts=parts))
+
+
+def finish_audio(doc: Cut, root: Path, files: dict[str, Path], check: _CHECK, video: Path) -> Path:
+    """Apply the same frame-exact audio and caption mix to an already composed picture."""
     check()
     path = root / "review.mp4"
     args = local_input(video, "mov")

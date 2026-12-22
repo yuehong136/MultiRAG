@@ -40,7 +40,7 @@ def budget(doc: Cut, kind: str, assets: dict[str, Media]) -> None:
         raise StudioError("delivery_limit", 413)
 
 
-def _otio(doc: Cut, title: str, paths: dict[str, str], cards: dict[str, Path], media: dict[str, Media]) -> str:
+def edit_list(doc: Cut, title: str, paths: dict[str, str], cards: dict[str, Path], media: dict[str, Media], *, overlay: Json | None = None) -> str:
     import opentimelineio as otio
 
     def rt(frame: int) -> Any:
@@ -79,6 +79,14 @@ def _otio(doc: Cut, title: str, paths: dict[str, str], cards: dict[str, Path], m
     tail = doc.duration() - sum(c.frames for c in doc.clips)
     if tail:
         video.append(otio.schema.Gap(duration=rt(tail)))
+    if overlay:
+        top = otio.schema.Track(name="V2", kind=otio.schema.TrackKind.Video)
+        if overlay["start"]:
+            top.append(otio.schema.Gap(duration=rt(overlay["start"])))
+        available = span(0, overlay["frames"])
+        title_ref = otio.schema.ExternalReference(target_url="Title.mov", available_range=available)
+        top.append(otio.schema.Clip(name=overlay["name"], media_reference=title_ref, source_range=available, metadata={"cairvo_title": overlay}))
+        timeline.tracks.append(top)
     for name in ("a1", "a2"):
         track = otio.schema.Track(name=name.upper(), kind=otio.schema.TrackKind.Audio)
         end = 0
@@ -159,7 +167,7 @@ def deliver(directory: Path, space: str, kind: str, revision: str, title: str, d
         paint(doc.board, originals, board)
         archive[board.name] = board
     otio_path = directory / "cut.otio"
-    otio_path.write_text(_otio(doc, title, paths, cards, media), encoding="utf-8")
+    otio_path.write_text(edit_list(doc, title, paths, cards, media), encoding="utf-8")
     archive[otio_path.name] = otio_path
     manifest = {
         "schema_version": "studio-package/1",

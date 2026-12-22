@@ -72,6 +72,8 @@ def compose(ref: Meta) -> None:
     base = stage.DefinePrim("/Stage", "Xform")
     require(base.GetReferences().AddReference("./Shot.usdc", "/Stage"))
     stage.SetDefaultPrim(base)
+    if not ref["show_prop"]:
+        UsdGeom.Imageable(stage.GetPrimAtPath("/Stage/Armillary")).MakeInvisible()
     parts = ref["parts"]
     require(skins(stage).keys() == parts.keys())
     options = base.GetVariantSets().AddVariantSet(WARDROBE)
@@ -201,7 +203,9 @@ def run(step: str) -> None:
     else:
         stage = Usd.Stage.Open(str(Path(TARGET).absolute()))
         check_portable(TARGET)
+        show_prop = UsdGeom.Imageable(stage.GetPrimAtPath("/Stage/Armillary")).ComputeVisibility(1) != UsdGeom.Tokens.invisible
+        require(show_prop == ref["show_prop"])
         shown = appearance(stage, ref["parts"], "Original")
         receipt = {"tool": TOOL, "transport": "adapter-in-process", "first": read("variant.json"), "restored": {"selection": "Original", "visible": shown}}
         versions = {k: version(k) for k in ("usd-core", "dcc-mcp-core", "dcc-mcp-openusd", "opentimelineio")}
-        write("Validation.json", {"versions": {"bpy": ref["version"], **versions}, "wardrobe": receipt, **inspect(stage, ref)})
+        write("Validation.json", {"versions": {"bpy": ref["version"], **versions}, "wardrobe": receipt, "prop_visible": show_prop, **inspect(stage, ref)})

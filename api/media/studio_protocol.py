@@ -153,7 +153,8 @@ class Cut(Strict):
         points = 0
         for c in self.clips:
             if c.performance:
-                points += sum(len(track) for block in [c.performance, *c.performance.pickups] for track in block.tracks.values())
+                points += sum(len(track) for track in c.performance.tracks.values())
+                points += sum(len(track) for pickup in c.performance.pickups for track in pickup.tracks.values())
                 if points > 16000:
                     raise ValueError("excessive motion data")
             if c.shot_id not in takes or (c.take_id and c.take_id not in takes[c.shot_id]) or (not c.take_id and c.in_frame):
@@ -209,14 +210,40 @@ class Exchange(Strict):
     cameras: dict[Id, Id] = Field(default_factory=dict, max_length=MAX_ITEMS)
 
 
+class SceneTitle(Strict):
+    name: str = Field(min_length=1, max_length=16, pattern=r"^[^\x00-\x1f\x7f]+$")
+    caption: str = Field(min_length=1, max_length=40, pattern=r"^[^\x00-\x1f\x7f]+$")
+
+    @model_validator(mode="after")
+    def printable(self) -> Self:
+        if any(not s.strip() or not s.isprintable() for s in (self.name, self.caption)):
+            raise ValueError("invalid title")
+        return self
+
+
+class ScenePack(Strict):
+    jobs: list[Id] = Field(min_length=1, max_length=8)
+    title: SceneTitle | None = None
+
+    @model_validator(mode="after")
+    def unique(self) -> Self:
+        if len(set(self.jobs)) != len(self.jobs):
+            raise ValueError("duplicate take")
+        return self
+
+
 class Export(Strict):
     revision_id: Id
     kind: Literal["review", "package"]
     exchange: Exchange | None = Field(default=None, exclude_if=lambda v: v is None)
 
+    scenes: ScenePack | None = Field(default=None, exclude_if=lambda v: v is None)
+
     @model_validator(mode="after")
     def package_only(self) -> Self:
-        if self.exchange is not None and self.kind != "package":
+        if self.scenes is not None and self.exchange is not None:
+            raise ValueError("ambiguous export")
+        if (self.exchange is not None or self.scenes is not None) and self.kind != "package":
             raise ValueError("not a package")
         return self
 

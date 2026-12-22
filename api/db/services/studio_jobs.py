@@ -18,6 +18,7 @@ from api.db.db_models import StudioJob, StudioRevision, async_db_connection
 from api.db.services import studio_bakes as bakes
 from api.db.services import studio_performance as performance
 from api.db.services import studio_planner as planner
+from api.db.services import studio_scene_packages as scenes
 from api.db.services import studio_team as team
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view, replay, required
@@ -47,7 +48,7 @@ def view(job: StudioJob, *, detail: bool = False) -> Json:
     meta = job.result.get("file", {})
     return {
         "id": job.id,
-        **({"attempt": digest(["studio-attempt/1", job.request_id])} if "motion" in job.payload or "production" in job.payload else {}),
+        **({"attempt": digest(["studio-attempt/1", job.request_id])} if "motion" in job.payload or "production" in job.payload or "scenes" in job.payload else {}),
         "revision_id": job.revision_id,
         "kind": job.kind,
         "exchange": "exchange" in job.payload,
@@ -60,6 +61,7 @@ def view(job: StudioJob, *, detail: bool = False) -> Json:
         **({"directive": job.result["directive"]} if "directive" in job.result else {}),
         **({"bake": job.result.get("bake") or bakes.progress(job, state(job), 0, {})} if "production" in job.payload else {}),
         **({"source": job.payload["production"]["source"]} if detail and "production" in job.payload else {}),
+        **({"scenes": job.result.get("scenes") or scenes.progress(job, state(job), 0)} if "scenes" in job.payload else {}),
         "error": job.result.get("error"),
         "bytes": meta.get("bytes"),
         "sha256": meta.get("sha256"),
@@ -106,7 +108,7 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
     owner.require(kind == "plan")
     await owner.project(db, pid, lock=True)
     is_kit = isinstance(body, Export) and body.exchange is not None
-    if is_kit:
+    if is_kit or (isinstance(body, Export) and body.scenes is not None):
         await team.check_owner(db, owner)
     fp = digest(["performance" if isinstance(body, Bake) else kind, body.model_dump()])
     existing = await db.scalar(owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.request_id == key))
@@ -137,6 +139,9 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
             identity = await performance.approve(db, owner, pid, body.source, body.asset, [body.pin])
             await performance.verify_take(db, owner, pid, body, doc, identity)
             payload = {"blender": identity, "clip_id": body.clip_id, "production": body.model_dump()}
+        elif body.scenes is not None:
+            await _current(db, owner, pid, revision)
+            payload = await scenes.reserve(db, owner, pid, doc, body.scenes)
         else:
             if body.exchange is not None:
                 check_map(doc, body.exchange)
@@ -174,12 +179,14 @@ async def resume(db: AsyncSession, owner: Actor, pid: str, jid: str) -> tuple[Js
     job = await find(db, owner, pid, jid, lock=True)
     if job.kind == "plan":
         raise StudioError("paid_retry_forbidden", 409)
-    if "exchange" in job.payload:
+    if "exchange" in job.payload or "scenes" in job.payload:
         await team.check_owner(db, owner)
     if state(job) != "interrupted":
         return view(job), False
     if "production" in job.payload:
         await bakes.eligible(db, owner, job)
+    if "scenes" in job.payload:
+        await scenes.recheck(db, owner, job)
     await ensure_available(db, owner, pid, job.kind)
     job.state = "queued"
     job.lease = None
@@ -191,7 +198,7 @@ async def resume(db: AsyncSession, owner: Actor, pid: str, jid: str) -> tuple[Js
 
 async def content(db: AsyncSession, owner: Actor, pid: str, jid: str, header: str | None, head: bool) -> Response:
     job = await find(db, owner, pid, jid)
-    if "exchange" in job.payload:
+    if "exchange" in job.payload or "scenes" in job.payload:
         await team.check_owner(db, owner)
     if "production" in job.payload:
         await team.check_owner(db, owner)
@@ -203,7 +210,15 @@ async def content(db: AsyncSession, owner: Actor, pid: str, jid: str, header: st
         job.result["file"],
         header,
         head,
-        "Scene.zip" if "production" in job.payload else "edit.zip" if "exchange" in job.payload else "handoff.zip" if job.kind == "package" else "review.mp4",
+        "Studio.zip"
+        if "scenes" in job.payload
+        else "Scene.zip"
+        if "production" in job.payload
+        else "edit.zip"
+        if "exchange" in job.payload
+        else "handoff.zip"
+        if job.kind == "package"
+        else "review.mp4",
     )
 
 
@@ -314,14 +329,21 @@ async def _publish(owner: Actor, pid: str, jid: str, lease: str, result: Json, p
             except StudioError as exc:
                 result = {k: v for k, v in result.items() if k in {"tokens", "cost_usd", "price_source"}}
                 result["error"] = exc.code
+        if "scenes" in job.payload and not result.get("error"):
+            try:
+                await scenes.recheck(db, owner, job, lock=True)
+            except StudioError as exc:
+                result = {"error": exc.code}
         if not owner.allowed(job.kind == "plan") or ("exchange" in job.payload and not team.enabled(owner)):
             result = {"error": "studio_disabled"}
         error = result.get("error")
-        recoverable = error in ("dispatch_unknown", "job_interrupted") or ("production" in job.payload and error == "performance_skill_busy")
+        recoverable = error in ("dispatch_unknown", "job_interrupted") or (("production" in job.payload or "scenes" in job.payload) and error == "performance_skill_busy")
         job.state = "interrupted" if recoverable else "failed" if error else "complete"
         job.lease = job.due_at = None
         if "production" in job.payload and error and "bake" in job.result:
             result["bake"] = job.result["bake"]
+        if "scenes" in job.payload and error and "scenes" in job.result:
+            result["scenes"] = job.result["scenes"]
         job.result = result
         await db.flush()
         if "file" in result:
@@ -348,6 +370,8 @@ async def run(owner: Actor, pid: str, jid: str, plan: Plan | Dispatch | None = N
                     raise StudioError("invalid_plan")
                 if "production" in job.payload:
                     result = await bakes.render(owner, job, space, pending, stop)
+                elif "scenes" in job.payload:
+                    result = await scenes.deliver(owner, job, space, pending, stop)
                 elif isinstance(plan, Dispatch):
                     from api.db.services.studio_briefs import execute
 

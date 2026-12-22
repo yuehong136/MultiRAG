@@ -313,3 +313,85 @@ def test_alternate_skill_and_profile(skill_http: Json, monkeypatch: pytest.Monke
     assert result["bake"]["steps"]["export_scene"]["lab"]["armature"] == "Nova_Rig"
     probes = result["bake"]["steps"]["animate_scene"]["receipt"]["probes"]
     assert probes[0]["wrist"] == pytest.approx(probes[-1]["wrist"]) and abs(probes[0]["wrist"][1] - probes[1]["wrist"][1]) > 0.05
+
+
+@pytest.mark.skipif(not os.getenv("STUDIO_TEST_INTERCHANGE"), reason="Requires installed Blender and USD environments")
+def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    import opentimelineio as otio
+
+    from api.db.services import studio_scene_packages
+
+    s = Scene(skill_http, monkeypatch)
+    bake = s.mount()
+    assert s.data("GET", s.route)["interchange"] is True
+    bake["source"]["look"].update(armor=False, scarf=False)
+    bake["source"].update(prop="off")
+    draft = s.data("POST", s.route + "s", 202, json=bake, headers={"Idempotency-Key": key()})
+    done = s.finish(draft["id"])
+    assert done["state"] == "complete", done
+    saved = s.data("POST", s.job + done["id"] + "/keep", 201, json={"title": "Hidden layers", "sha256": done["bake"]["movie_sha256"]})
+    doc = s.rev["document"]
+    take = key()
+    doc["shots"][0]["takes"] = [{"id": take, "asset_id": saved["id"]}]
+    doc["clips"][0]["take_id"] = take
+    old = s.save(s.path, s.rev, "Stale performance")
+    url = s.path + "/exports"
+    options = {"jobs": [done["id"]], "title": {"name": "Lan", "caption": "Compass"}}
+    body = {"kind": "package", "scenes": options, "revision_id": old["id"]}
+    headers = {"Idempotency-Key": key()}
+    s.request("POST", url, 409, json=body, headers=headers)
+    old["document"]["clips"][0].update(performance=bake["source"], in_frame=3, frames=10)
+    rev = s.save(s.path, old, "Trim")
+    s.request("POST", url, 412, json=body, headers=headers)
+    body["revision_id"] = rev["id"]
+    s.request("POST", url, 404, actor="other", json=body, headers=headers)
+    s.request("POST", url, 403, actor="api", json=body, headers=headers)
+    s.request("POST", url, 404, json={**body, "scenes": {"jobs": [key()]}}, headers=headers)
+    caught = []
+    original = studio_scene_packages.checkpoint
+
+    async def pause(row: StudioJob, step: str, done: int) -> None:
+        await original(row, step, done)
+        if step == "compose" and not caught:
+            caught.append(step)
+            raise StudioError("job_interrupted", 409)
+
+    monkeypatch.setattr(studio_scene_packages, "checkpoint", pause)
+    receipt = s.data("POST", url, 202, json=body, headers=headers)
+    jid = receipt["id"]
+    assert receipt["scenes"]["total"] == 1 and receipt["scenes"]["frames"] == 10 and receipt["scenes"]["titled"]
+    report = s.finish(jid)
+    assert report["state"] == "interrupted" and caught, report
+    endpoint = s.job + jid
+    s.request("GET", endpoint + "/content", 404)
+    s.request("GET", endpoint + "/movie", 404)
+    s.data("POST", endpoint + "/resume", 202)
+    s.data("POST", endpoint + "/resume", 202)
+    result = s.finish(jid)
+    assert result["state"] == "complete", result
+    assert s.data("POST", url, 202, json=body, headers=headers)["id"] == jid
+    s.request("POST", url, 409, json={**body, "scenes": {"jobs": [done["id"]]}}, headers=headers)
+    s.request("GET", endpoint + "/movie", 404, actor="other")
+    blob = s.request("GET", endpoint + "/content").content
+    film = s.request("GET", endpoint + "/movie").content
+    assert s.request("GET", endpoint + "/movie", 206, headers={"Range": "bytes=4-8"}).content == film[4:9]
+    assert hashlib.sha256(film).hexdigest() == result["scenes"]["movie_sha256"]
+    s.request("POST", endpoint + "/keep", 404, json={"title": "Combined", "sha256": result["scenes"]["movie_sha256"]})
+    assert hashlib.sha256(blob).hexdigest() == result["sha256"]
+    with ZipFile(BytesIO(blob)) as archive:
+        stamps = json.loads(archive.read("Checksums.json"))
+        assert set(stamps) == set(archive.namelist()) - {"Checksums.json"}
+        for name, stamp in stamps.items():
+            content = archive.read(name)
+            assert hashlib.sha256(content).hexdigest() == stamp
+            assert os.environ["STUDIO_BLENDER_ROOT"].encode() not in content and b"studio-assembly-" not in content
+        assert archive.read("Film.mp4") == film
+        audit = json.loads(archive.read("S01/Validation.json"))
+        assert audit["frames"] == 15 and audit["bones"] == 56 and not audit["prop_visible"]
+        assert audit["wardrobe"]["first"] == {"selection": "Armored", "visible": 19}
+        assert audit["wardrobe"]["restored"] == {"selection": "Original", "visible": 14}
+        assert json.loads(archive.read("Readback.json"))["cuts"][0]["in"] == 3
+        timeline = otio.adapters.read_from_string(archive.read("Edit.otio").decode(), adapter_name="otio_json")
+        assert timeline.duration().value == 10
+        assert [clip.media_reference.target_url for clip in timeline.find_clips()] == ["S01/Scene.mp4", "Title.mov"]
+    assert len(s.data("GET", s.job.rstrip("/"))["items"]) == 2

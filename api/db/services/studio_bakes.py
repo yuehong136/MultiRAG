@@ -150,16 +150,16 @@ async def cleanup(run: str) -> None:
         _log.warning("Studio render cleanup incomplete type=%s", type(exc).__name__)
 
 
-async def completed(db: AsyncSession, actor: Actor, pid: str, jid: str) -> StudioJob:
+async def completed(db: AsyncSession, actor: Actor, pid: str, jid: str, *, allow_film: bool = False) -> StudioJob:
     job = await required(db, actor.rows(StudioJob).where(StudioJob.id == jid, StudioJob.project_id == pid))
     await studio_team.check_owner(db, actor)
-    if job.state != "complete" or "production" not in job.payload or "movie" not in job.result:
+    if job.state != "complete" or ("production" not in job.payload and not (allow_film and "scenes" in job.payload)) or "movie" not in job.result:
         raise StudioError("delivery_missing", 404)
     return job
 
 
 async def preview(db: AsyncSession, owner: Actor, pid: str, jid: str, header: str | None, head: bool) -> Response:
-    job = await completed(db, owner, pid, jid)
+    job = await completed(db, owner, pid, jid, allow_film=True)
     await db.commit()
     return await storage.content(storage.bucket(owner.tenant_id, owner.owner_id), job.result["movie"], header, head)
 
