@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, StringConstraints, model_validator
 
-from api.skills.schemas import StrictModel
+from api.skills.schemas import SkillError, StrictModel
 from api.skills.usage import Hash, Identity, Json, checked_context, checksum
 
 NodeId = Annotated[str, Field(pattern=r"^[0-9a-f]{16}(?:[0-9a-f]{16})?$")]
@@ -29,7 +29,7 @@ class Fragment(StrictModel):
 class Check(StrictModel):
     source: Fragment
     instruction: Text
-    kind: Literal["max_chars", "max_lines", "include", "exclude"]
+    kind: Literal["max_chars", "max_lines", "include", "exclude", "private_exclude"]
     value: Short
     basis: Literal["direct", "interpretation"]
 
@@ -72,7 +72,19 @@ class MethodDraft(StrictModel):
         # Keep quotations, source names, input examples and local addresses out of host prompts.
         title = json.dumps(self.title, ensure_ascii=False)
         description = json.dumps(self.trigger, ensure_ascii=False)
-        steps = [{**c.model_dump(exclude={"source"}), "evidence": i} for i, c in enumerate(self.checks, 1)]
+        steps = []
+        visible = [self.title, self.trigger, self.exclude, self.inputs, self.deliverable]
+        local = []
+        for i, c in enumerate(self.checks, 1):
+            visible.append(c.instruction)
+            if c.kind == "private_exclude":
+                local.append(normalized(c.value))
+                steps.append({"instruction": c.instruction, "basis": c.basis, "evidence": i})
+            else:
+                visible.append(c.value)
+                steps.append({**c.model_dump(exclude={"source"}), "evidence": i})
+        if any(term in normalized(value) for term in local for value in visible):
+            raise SkillError(422, "METHOD_PRIVATE_VALUE", "A local check also appears in the visible guidance")
         content = {
             "when": self.trigger,
             "unless": self.exclude,

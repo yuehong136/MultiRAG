@@ -37,3 +37,19 @@ def test_receipt_binds_examples_without_disclosing_them() -> None:
     assert key != review_key({}, "g2", d)
     assert key != review_key({"owner": 1}, "g1", d)
     assert key != review_key({}, "g1", d.model_copy(update={"example": "举起星仪"}))
+
+
+def test_local_word_is_checked_but_never_interpolated_into_host_guidance() -> None:
+    from api.skills.schemas import SkillError
+
+    d = sample()
+    c = d.checks[0].model_copy(update={"kind": "private_exclude", "value": "Lan-01", "instruction": "Keep the project code private"})
+    private = d.model_copy(update={"checks": [c]})
+    assert private.test()["passed"]
+    assert not c.accepts("请输入 Ｌａｎ-01")
+    assert "lan-01" not in json.dumps(private.context("1")).lower()
+    assert review_key({}, "a", private) != review_key({}, "a", private.model_copy(update={"checks": [c.model_copy(update={"value": "Lan-02"})]}))
+    for leak in ({"title": "ＬＡＮ-01"}, {"inputs": "lan-01"}, {"checks": [c, c.model_copy(update={"kind": "include"})]}):
+        with pytest.raises(SkillError) as problem:
+            private.model_copy(update=leak).instructions()
+        assert problem.value.code == "METHOD_PRIVATE_VALUE"

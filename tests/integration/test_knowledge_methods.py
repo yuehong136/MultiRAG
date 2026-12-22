@@ -156,6 +156,10 @@ def test_knowledge_guidance_disappears_when_an_input_changes(search_api: Json, m
     trial = w.path + "/rehearse"
     publish = w.path + "/publish"
     form = w.form()
+    local = {**form["draft"]["checks"][0], "kind": "private_exclude", "value": "LAN-01", "instruction": "不泄露内部代号"}
+    form["draft"]["checks"].append(local)
+    leaking = {**form, "draft": {**form["draft"], "title": "岚 lan-01"}}
+    assert call(trial, leaking, 422)["error_code"] == "METHOD_PRIVATE_VALUE"
     live = call(publish, approval(call(trial, form)))
     pin = live["active"]["pin"]
     scope = {"provider": "knowledge", "space_id": w.kb}
@@ -170,7 +174,7 @@ def test_knowledge_guidance_disappears_when_an_input_changes(search_api: Json, m
     for host in ("studio", "chat", "agent"):
         data = call(preview, {"host": host, "address": key, "expected": pin})
         assert data["compiled_node"] == w.node and data["pin"] == pin and "片名不超过六字" in data["context"]["instructions"]
-        assert "项目代号" not in str(data) and not data["automatic"] and not data["can_render"]
+        assert "项目代号" not in str(data) and "LAN-01" not in str(data) and not data["automatic"] and not data["can_render"]
     call(preview, {"host": "agent", "address": key, "files": ["references/proof.md"]}, 404)
     call(preview, {"host": "agent", "address": key, "implicit": True}, 404)
 
@@ -185,7 +189,7 @@ def test_knowledge_guidance_disappears_when_an_input_changes(search_api: Json, m
     w.change("片名最多四字。保留星仪。")
     assert call(find, query)["items"] == []
     before = call(w.path)
-    assert before["active"]["status"] == "outdated" and before["active"]["changed"] == [0]
+    assert before["active"]["status"] == "outdated" and before["active"]["changed"] == [0, 1]
     call(preview, {"host": "chat", "address": key, "expected": pin}, 409)
     with pytest.raises(SkillError):
         asyncio.run(resolve_again(pin))
