@@ -1,5 +1,14 @@
 # Skills 调整交付状态
 
+## 2026-12-22 · P8 外部导入的版本检查
+
+[安装合同](CONTRACT.md#外部包的预览与固定安装)与[来源复核](../creative-studio/P8-EVIDENCE.md)。MultiRAG `bf8f25594`、`6fa206eec`，Web `74a48807`、`3cd4aed3`、`89522058`。未改表、发布、引入第三个技能目录或改变 RAGFlow 逐提交游标。
+
+- 在真实公开接口上复验发布者和指定版号。[ai-director](https://clawhub.ai/ueiran/skills/ai-director) 1.0.0 省略发布者时出现歧义。指定发布者后平台核验通过，SkillSpector 为可疑。[storyboard-creation](https://clawhub.ai/okaris/skills/storyboard-creation) 0.1.5 核验未通过。两者均停在下载前。这些是当时的版本记录，未判断作者或内容是否有害。
+- [cinematic-scroll](https://clawhub.ai/mustbesimo/skills/cinematic-scroll) 3.1.1 实际取回 13 个作者文件，共 73,199 字节。平台扫描时间为 12 月 13 日 04:04 UTC，平台许可标记为 MIT-0，包内未声明。首次浏览器请求收到 502，未确定上游原因。后续真实核对成功。日常入口只预览，**仅隔离空间**安装为本地 1.0.0 并启用，内容摘要为 `fc1fbcffe699f3255772966084990fba416b12aca88ec37aad7eabb6cdc3d612`。撤销后发现结果为 0，普通对话和 Studio 重新读取均为 404。
+- 两个入口对同版读取正文和 `references/story-direction.md`。单独用已登记的 gpt-5.4-mini 做三次文字试验。关闭指导、开启指导、补入角度与切点后再开启的用量增量分别为 695、3,764、4,034 tokens。前两次对同题都假定光线变化，第三次改为按三姿势组织内容。没有传入图像，没有运行包内代码，不能从三条结果推断通用胜率。
+- 后端相关 132 项单元与 4 项集成、Ruff 和定向 mypy 通过。Web 导入相关 33 项 Node 和 37 项 Vitest 通过。内置浏览器检查实际来源、冲突和 320 像素窄屏，英文和韩文浅色视图另用受控样本。Web `3cd4aed3` 两种协议构建与五轮性能检查通过，共 219 项指标。另在同一提交的日常工作区跑本地完整测试，1,409 项 Node、3,024 项 Vitest、95 项桌面和 55 项工具测试通过，ESLint 0 错误、644 条警告。这次全测包含并行工作区未提交的锁文件与韩语状态词条，未验证远端 CI。
+
 ## 2026-12-22 · P8 作品中的技能 E
 
 [提炼、对照与导出](../creative-studio/P8.md#从作品提炼与复用技能)沿用同一套系列、预演、申请与候选合同。[产品与源码复查](../creative-studio/P8-EVIDENCE.md)分开记录仓库版本和实测。

@@ -54,11 +54,14 @@ RAGFlow 兼容核心另见 [CORE_CONTRACT](CORE_CONTRACT.md)，不得把两种�
 | 请求 | 行为 |
 | --- | --- |
 | POST /imports/preview | multipart 中的 `source` 是一个 JSON 字符串。多目录先返回 `choices`，指定一个 `root` 以后才生成该目录的检查结果 |
-| POST /imports/install | 重新提交来源、内容与选择，同时带上 `expected=review.receipt` 和 `Idempotency-Key`。远端还必须带预览给出的完整 `revision`。返回 202，沿用安装任务 |
+| POST /imports/install | 重新提交来源、内容与选择，同时带上 `expected=review.receipt` 和 `Idempotency-Key`。GitHub 带预览返回的完整 `revision`，ClawHub 带固定的 `release`。返回 202，沿用安装任务 |
 | GET /versions/{version_id}/inspection | 返回已安装版本、内容摘要、当时的静态记录和按当前权限核对的关联项。早期版本检查记录可为空 |
 
 - `kind=github` 指向公开的 `owner/repo`、GitHub 目录、文件或 skills.sh 详情链接。`skills.sh` 仅提供仓库和末级目录名。只从 GitHub 公开快照取文件，固定公网地址，禁用重定向、环境代理和隐式凭证。归档路径核对 ZIP 注释的完整 40 位提交。可指定提交和子目录，切换相邻目录保留固定提交。无任意下载 URL、远端写操作或自动跟新。
 - 明确指定 GitHub 子目录和 40 位提交时，可先查 [Trees](https://docs.github.com/en/rest/git/trees) 校验提交、条目类型和路径。目录树至多 2 MiB，不接受截断。目标至多 6 个文件时仅取选定的 [Blobs](https://docs.github.com/en/rest/git/blobs)，逐个校验长度、Git 对象标识，最终仍按 SHA-256 清单签收。文件更多时走受限归档路径。网络故障、限流或内容不一致时拒绝本次下载。匿名请求适用 [GitHub 额度](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)，检查和确认各自重新读取。可改用下载好的 ZIP。
+- `kind=clawhub` 接受 `@owner/slug` 或 `https://clawhub.ai/owner/skills/slug`。只接受单根 `.`。预览可留空 `release` 以解析当时的版号，也可指定完整上游版号。本地 `version` 独立。请求限制在固定 HTTPS 主机，按已核验的公网地址连接，不跟随重定向，不转发环境凭据。每次检查共用 25 秒截止时间。仅报告查询的连接或读取超时、无 `Retry-After` 的 502、503、504 在还剩至少 2 秒时可等待 250 毫秒后重试一次。限流、判定、包下载和安装均不自动重试。
+- [读取和检查](../../api/skills/clawhub.py)在每步指定 `ownerHandle`，核对发布者、技能名、版号和发布时间。分别读取技能级限制、版本扫描和固定版本的 `/verify`。`/verify` 使用 ClawScan 的结果，不能代替 SkillSpector。已知限制、结论矛盾、可疑、扫描不全或核验不通过时，预览返回 `rejected` 和空的 `review`，在下载前停止。安装复查被拦截返回 422。来源或文件不一致返回 409。上游不可用时不得改用上次报告。
+- 检查通过后对照版本与核验清单，逐项匹配 ZIP 的路径、字节数与 SHA-256。另核对 `_meta.json`，仅当清单明确标记时允许额外的自动生成 `skill-card.md`。两者均不进入作者文件。回执分别记录平台摘要与下载包摘要，不将两者等同或宣称验证了作者签名。检查结果包含上游扫描时间、许可标记和风险提示，包内许可独立显示。存档使用安装时的记录，权限与关联另查。复验见[单元](../../tests/unit/test_skill_clawhub.py)与[集成](../../tests/integration/test_skill_imports.py)。
 - `kind=zip|markdown|directory` 通过重复 `file` 字段上传。目录传同序 `paths`，根目录写为 `.`。最多 100 个技能根和 1000 个文件，单文件 5 MiB，压缩包与展开内容各最多 50 MiB。仅接受存储或 Deflate 的普通文件。路径正规化，拒绝链接、特殊文件、根外路径与别名冲突。内嵌技能单独列出，不并入外层包。
 - 本地 `version` 使用 SemVer，独立保留上游声明。预览列出目录、摘要、文件、作者与许可声明、只读正文节选、工具和依赖、定位到文件的风险提示，优先与已启用的版本对照，没有活动版本才取最近创建且安装成功的版本。后者返回 `difference.previous.active=false`，只参与差异计算。未启用的安装项不能满足关联依赖。最多各 96 个依赖或检查项。同空间关联最多三层、16 条边，显式展示缺失、循环、无检查记录和版号不符。不下载、启用或运行关联项。
 - 安装在已有空间锁内、幂等重放判断后重算签收内容。选定包、对照版本、启用状态或关联结果变化返回 409，必须重新核对。静态检查阻断项不可安装。其余版本只保存快照，写入原有 `manifest.inspection`，无新增表。用户另行启用后才可进入已有发现和指导流程。脚本、二进制与未知指令不会获得工具权限。静态检查不能证明运行安全，模型是否正确使用需要独立验证。
