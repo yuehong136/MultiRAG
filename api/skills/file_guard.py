@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import File, PythonSkillCoreSpace
 
-SKILL_SOURCES = ("skill_space", "skill", "skill_version", "skill_file", "skill_space_core")
+SESSION_SPACE = "skill_session_space"
+SKILL_SOURCES = ("skill_space", SESSION_SPACE, "skill", "skill_version", "skill_file", "skill_space_core")
 
 
 def file_folder_lock(tenant: str) -> Select[Any]:

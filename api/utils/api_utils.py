@@ -457,7 +457,12 @@ async def async_beta_token_required(request: Request, db: AsyncSession = Depends
 
 
 async def async_current_tenant_id(request: Request, db: AsyncSession = Depends(get_async_db)) -> str:
-    """current_tenant_id 的 AsyncSession 版:web JWT 优先,SDK API-key 兜底,返回 tenant_id。"""
+    """Preserve the tenant-only interface for callers without per-credential restrictions."""
+    return (await async_tenant_auth(request, db))[0]
+
+
+async def async_tenant_auth(request: Request, db: AsyncSession = Depends(get_async_db)) -> tuple[str, AuthenticationSource]:
+    """Resolve the tenant and its verified credential type together, including raw SDK keys."""
     authorization_str = request.headers.get("Authorization")
     if not authorization_str:
         raise SDKAuthError("`Authorization` can't be empty")
@@ -476,7 +481,7 @@ async def async_current_tenant_id(request: Request, db: AsyncSession = Depends(g
         user_id = await db.run_sync(lambda s: getattr(_session_user(s, payload), "id", None))  # TODO(async-phase4)
         if not user_id:
             raise SDKAuthError("Authentication error: invalid credentials!")
-        return str(user_id)
+        return str(user_id), AuthenticationSource.WEB_SESSION
 
     # 2) fallback:SDK API-key
     if os.environ.get("DISABLE_SDK"):
@@ -489,7 +494,7 @@ async def async_current_tenant_id(request: Request, db: AsyncSession = Depends(g
     tenant_id = await db.run_sync(_tenant_of_token)  # TODO(async-phase4)
     if not tenant_id:
         raise SDKAuthError("Authentication error: invalid credentials!")
-    return tenant_id
+    return tenant_id, AuthenticationSource.SDK_API_TOKEN
 
 
 def _authenticated_session(db: Session, token: str) -> tuple[Principal, str | None]:

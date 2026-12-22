@@ -16,6 +16,7 @@ from api.skills.core_service import SkillCoreService
 from api.skills.resolve import inspect
 from api.skills.schemas import SkillError
 from api.skills.service import BACKEND
+from api.skills.space_access import visible_root
 from api.skills.storage import SkillStorage
 from api.skills.usage import Address, Inspect, Json, Search, enabled, missing, relevance, require
 
@@ -31,7 +32,7 @@ async def options(db: AsyncSession, actor: Actor) -> Json:
     for model, provider in domains:
         stmt = select(model.id, model.name).where(model.tenant_id == t, model.state == "active").order_by(model.name, model.id)
         if model is SkillSpace:
-            stmt = stmt.where(SkillSpace.backend_owner == BACKEND)
+            stmt = stmt.where(SkillSpace.backend_owner == BACKEND, visible_root(actor.owner_id))
         for sid, name in await db.execute(stmt):
             result.append({"id": sid, "name": name, "provider": provider})
     flags: Json = {}
@@ -74,6 +75,7 @@ async def _visible(db: AsyncSession, actor: Actor, s: Search) -> AsyncIterator[J
                 SkillSpace.tenant_id == t,
                 SkillSpace.state == "active",
                 SkillSpace.backend_owner == BACKEND,
+                visible_root(actor.owner_id),
                 SkillVersion.skill_id == Skill.id,
                 SkillVersion.tenant_id == t,
                 SkillVersion.state == "installed",

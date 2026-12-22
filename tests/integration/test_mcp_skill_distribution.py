@@ -24,6 +24,9 @@ def test_real_skill_distribution_and_tenant_revocation(skill_http: dict[str, Any
     env = skill_http
     space = skill_request(env, "POST", "/spaces", body={"name": "MCP distribution"})
     completed = skill_complete(env, install(env, space["id"], "1.0.0"))
+    private = skill_request(env, "POST", "/spaces", body={"name": "Session only", "session_only": True})
+    hidden = skill_complete(env, install(env, private["id"], "2.0.0"))["result"]
+    hidden_uri = f"skill://{private['id']}-{hidden['skill_id']}-{hidden['version_id']}/SKILL.md"
     spec = importlib.util.spec_from_file_location("multirag_skill_live_mcp", Path(__file__).resolve().parents[2] / "mcp/server/server.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -52,6 +55,12 @@ def test_real_skill_distribution_and_tenant_revocation(skill_http: dict[str, Any
                 assert len(skills) == 1
                 skill = skills[0]
                 assert completed["result"]["version_id"] in skill.uri
+                with pytest.raises(MCPError):
+                    await client.read_resource(hidden_uri)
+                async with Client(address, auth=env["tokens"]["owner"]) as forwarded:
+                    assert [r.uri for r in await list_skills(forwarded)] == [skill.uri]
+                    with pytest.raises(MCPError):
+                        await forwarded.read_resource(hidden_uri)
                 manifest = await get_skill_manifest(client, skill.name)
                 assert len(manifest.files) == 3
                 downloaded = await download_skill(client, skill.name, tmp_path)

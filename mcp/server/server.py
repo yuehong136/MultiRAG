@@ -199,11 +199,11 @@ class MultiRAGConnector:
         if not api_key:
             return None
         client = await self._get_client()
-        return await client.get(
-            url=self.api_url + path,
-            params=params,
-            headers={"Authorization": f"Bearer {api_key}"},
-        )
+        headers = {"Authorization": f"Bearer {api_key}"}
+        if path.startswith("/skill-assets/"):
+            # A forwarded login must never turn the distribution catalog into a personal browser.
+            headers["X-Skills-Client"] = "mcp"
+        return await client.get(url=self.api_url + path, params=params, headers=headers)
 
     async def _post(self, path: str, api_key: str, json: dict | None = None):
         if not api_key:

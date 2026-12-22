@@ -25,9 +25,18 @@ func (s *Service) Ready(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Only the Python session adapter can authorize personal roots. Keep ordinary
+// cross-backend reads, but deny a missing or unknown root in this adapter.
+const distributableSpace = `EXISTS (SELECT 1 FROM t_ai_files AS root
+ WHERE root.id = t_ai_skill_spaces.root_folder_id AND root.tenant_id = t_ai_skill_spaces.tenant_id
+ AND root.type = 'folder' AND root.source_type = 'skill_space')`
+
+const distributableReceipt = "COALESCE(payload->>'session_only', 'false') = 'false'"
+
 func spaceIn(db *gorm.DB, tenant, id string, write bool) (Space, error) {
 	var v Space
-	err := db.Where("id = ? AND tenant_id = ? AND state = ?", id, tenant, "active").First(&v).Error
+	err := db.Where(distributableSpace).Where("id = ? AND tenant_id = ? AND state = ?", id, tenant, "active").First(&v).Error
 	if err != nil {
 		return v, missing(err)
 	}
@@ -69,7 +78,7 @@ func (s *Service) CreateSpace(ctx context.Context, tenant, name, description str
 			return e
 		}
 		var root entity.File
-		e := tx.Where("tenant_id = ? AND parent_id = id AND (source_type IS NULL OR source_type NOT IN ?)", tenant, []string{"skill_space", "skill", "skill_version", "skill_file"}).First(&root).Error
+		e := tx.Where("tenant_id = ? AND parent_id = id AND (source_type IS NULL OR source_type NOT IN ?)", tenant, []string{"skill_space", "skill_session_space", "skill", "skill_version", "skill_file"}).First(&root).Error
 		if errors.Is(e, gorm.ErrRecordNotFound) {
 			id, e := createFolder(tx, tenant, "", "/", "")
 			if e != nil {
@@ -303,7 +312,7 @@ func existingOperation(db *gorm.DB, tenant, kind, key, hash string) (*Operation,
 		return nil, e
 	}
 	var o Operation
-	err := db.Where("tenant_id = ? AND kind = ? AND (idempotency_key = ? OR jsonb_exists(payload->'idempotency_aliases', ?))", tenant, kind, key, key).First(&o).Error
+	err := db.Where(distributableReceipt).Where("tenant_id = ? AND kind = ? AND (idempotency_key = ? OR jsonb_exists(payload->'idempotency_aliases', ?))", tenant, kind, key, key).First(&o).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -327,7 +336,7 @@ func makeOperation(tenant, kind, key string, payload JSON) Operation {
 }
 func (s *Service) Operation(ctx context.Context, tenant, id string) (Operation, error) {
 	var o Operation
-	e := s.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenant).First(&o).Error
+	e := s.DB.WithContext(ctx).Where(distributableReceipt).Where("id = ? AND tenant_id = ?", id, tenant).First(&o).Error
 	return o, missing(e)
 }
 func (s *Service) Retry(ctx context.Context, tenant, id string) (Operation, error) {

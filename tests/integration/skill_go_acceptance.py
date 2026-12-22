@@ -113,6 +113,21 @@ def install(env: dict[str, Any], space: str, name: str, version: str = "1.0.0", 
     return accepted, files
 
 
+def test_go_asset_reader_respects_personal_roots(go_skills: dict[str, Any]) -> None:
+    from tests.support.skills_http import skill_complete
+
+    py = {**go_skills, "base": go_skills["python_base"]}
+    space = skill_request(py, "POST", "/spaces", body={"name": "Personal " + uuid4().hex, "session_only": True})
+    accepted, _ = install(py, space["id"], "personal")
+    done = skill_complete(py, accepted)["result"]
+    base = "/spaces/" + space["id"]
+    assert skill_request(go_skills, "GET", "/spaces")["total"] == 0
+    for path in (base, base + "/skills", base + "/versions/" + done["version_id"] + "/download", "/operations/" + accepted["operation_id"]):
+        skill_request(go_skills, "GET", path, expected=404)
+    ordinary = skill_request(py, "POST", "/spaces", body={"name": "Ordinary " + uuid4().hex})
+    assert skill_request(go_skills, "GET", "/spaces/" + ordinary["id"])["id"] == ordinary["id"]
+
+
 def test_go_skill_assets_shared_storage_search_and_delete(go_skills: dict[str, Any]) -> None:
     env = go_skills
     py = {**env, "base": env["python_base"]}

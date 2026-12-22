@@ -15,6 +15,7 @@ from api.skills import knowledge_methods
 from api.skills.core_service import SkillCoreService
 from api.skills.schemas import SkillError
 from api.skills.service import BACKEND, SkillService
+from api.skills.space_access import visible_root
 from api.skills.storage import SkillStorage
 from api.skills.usage import MAX_GUIDES, Address, Host, Inspect, Json, Pin, Use, checked_context, checksum, missing, permits_implicit, readable, reference, require, stale
 from common import resources
@@ -56,7 +57,8 @@ def _document(pin: Pin, name: str, description: str, files: dict[str, bytes], ma
     return Method(pin, name, description, automatic, visible, context, revision)
 
 
-async def active(db: AsyncSession, tenant: str, address: Address, *, lock: bool = False) -> tuple[Pin, str, str]:
+async def active(db: AsyncSession, actor: Actor, address: Address, *, lock: bool = False) -> tuple[Pin, str, str]:
+    tenant = actor.tenant_id
     stmt = (
         select(Skill.active_version_id, Skill.name, Skill.description, SkillVersion.version, SkillVersion.content_digest)
         .join(SkillSpace, SkillSpace.id == Skill.space_id)
@@ -66,6 +68,7 @@ async def active(db: AsyncSession, tenant: str, address: Address, *, lock: bool 
             Skill.tenant_id == tenant,
             SkillVersion.tenant_id == tenant,
             SkillSpace.backend_owner == BACKEND,
+            visible_root(actor.owner_id),
             SkillSpace.id == address.space_id,
             Skill.id == address.skill_id,
             SkillVersion.skill_id == Skill.id,
@@ -82,18 +85,19 @@ async def active(db: AsyncSession, tenant: str, address: Address, *, lock: bool 
     return Pin(**address.model_dump(), version_id=row[0], version=row[3], digest=row[4]), row[1], row[2]
 
 
-async def _assets(db: AsyncSession, t: str, storage: SkillStorage, s: Inspect) -> Method:
-    pin, name, desc = await active(db, t, s.address)
+async def _assets(db: AsyncSession, actor: Actor, storage: SkillStorage, s: Inspect) -> Method:
+    t = actor.tenant_id
+    pin, name, desc = await active(db, actor, s.address)
     if s.expected and s.expected != pin:
         raise stale()
-    svc = SkillService(db, storage, None)
+    svc = SkillService(db, storage, None, session_owner=actor.owner_id)
     manifest = await svc.files(t, pin.space_id, pin.version_id)
     names = {row["path"] for row in manifest}
     files = {}
     for path in ["SKILL.md", *s.files, "agents/openai.yaml"]:
         if path in names:
             files[path] = (await svc.content(t, pin.space_id, pin.version_id, path))[0]
-    if (await active(db, t, s.address))[0] != pin:
+    if (await active(db, actor, s.address))[0] != pin:
         raise stale()
     return _document(pin, name, desc, files, manifest, s)
 
@@ -143,8 +147,7 @@ async def inspect(db: AsyncSession, actor: Actor, s: Inspect, storage: Any = Non
     else:
         objects = SkillStorage(storage if storage is not None else resources.storage())
         async with async_sessionmaker(db.bind, expire_on_commit=False)() as reader:
-            fn = _core if s.address.provider == "core" else _assets
-            method = await fn(reader, actor.tenant_id, objects, s)
+            method = await _core(reader, actor.tenant_id, objects, s) if s.address.provider == "core" else await _assets(reader, actor, objects, s)
     if s.expected and s.expected != method.pin:
         raise stale()
     if s.implicit and not method.automatic:
@@ -173,7 +176,7 @@ async def activate(db: AsyncSession, actor: Actor, host: Host, uses: list[Use], 
             authority, _, _ = await knowledge_methods.current(db, actor, pin.space_id, pin.skill_id, lock=lock)
             same = authority == pin.model_dump()
         elif pin.provider == "assets":
-            same = (await active(db, actor.tenant_id, addr, lock=lock))[0] == pin
+            same = (await active(db, actor, addr, lock=lock))[0] == pin
         elif pin.provider == "core":
             svc = SkillCoreService(db, SkillStorage(storage), None)
             same = (await svc.space(actor.tenant_id, pin.space_id, lock=lock)).revision == item.revision

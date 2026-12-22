@@ -143,7 +143,7 @@ func (s *Service) RegisterAt(engine *gin.Engine, secret func() string, base stri
 		if e != nil {
 			return nil, e
 		}
-		q := s.DB.WithContext(c.Request.Context()).Model(&Space{}).Where("tenant_id = ? AND state = 'active'", t)
+		q := s.DB.WithContext(c.Request.Context()).Model(&Space{}).Where(distributableSpace).Where("tenant_id = ? AND state = 'active'", t)
 		if k := c.Query("keywords"); k != "" {
 			q = q.Where("name ILIKE ?", "%"+k+"%")
 		}

@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.apps.deps import get_storage
 from api.db.db_models import Skill, SkillIndexGeneration, SkillVersion, get_async_db
+from api.identity.principal import AuthenticationSource
 from api.skills.package import MAX_FILE_SIZE, MAX_TOTAL_SIZE, read_archive, validate_package
 from api.skills.protocol import ASSETS_PROTOCOL, PROTOCOL, response_protocol
 from api.skills.runtime import get_search_runtime
@@ -27,7 +28,7 @@ from api.skills.search_types import SkillSearchError
 from api.skills.service import SkillService, public
 from api.skills.storage import SkillStorage
 from api.skills.usage import enabled
-from api.utils.api_utils import SDKAuthError, async_current_tenant_id
+from api.utils.api_utils import SDKAuthError, async_tenant_auth
 
 
 def failure(status: int, code: str, message: str) -> JSONResponse:
@@ -72,6 +73,7 @@ class SkillRoute(APIRoute):
 
         async def with_protocol(request: Request) -> Response:
             response = await handle(request)
+            response.headers["Cache-Control"] = "private, no-store"
             response.headers["X-Skills-Protocol"] = response_protocol(request.url.path)
             return response
 
@@ -79,13 +81,22 @@ class SkillRoute(APIRoute):
 
 
 router = APIRouter(route_class=SkillRoute)
-Tenant = Annotated[str, Depends(async_current_tenant_id)]
+TenantAuth = Annotated[tuple[str, AuthenticationSource], Depends(async_tenant_auth)]
+
+
+def tenant_id(auth: TenantAuth) -> str:
+    return auth[0]
+
+
+Tenant = Annotated[str, Depends(tenant_id)]
 DB = Annotated[AsyncSession, Depends(get_async_db)]
 Key = Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[!-~]{1,128}$")]
 
 
-def service(db: DB, storage: Annotated[Any, Depends(get_storage)], search: Annotated[SkillSearchRuntime, Depends(get_search_runtime)]) -> SkillService:
-    return SkillService(db, SkillStorage(storage), search)
+def service(request: Request, auth: TenantAuth, db: DB, storage: Annotated[Any, Depends(get_storage)], search: Annotated[SkillSearchRuntime, Depends(get_search_runtime)]) -> SkillService:
+    # A distribution client may reduce its scope, never turn a key into an interactive login.
+    interactive = auth[1] is AuthenticationSource.WEB_SESSION and "x-skills-client" not in request.headers
+    return SkillService(db, SkillStorage(storage), search, session_owner=auth[0] if interactive else None)
 
 
 Service = Annotated[SkillService, Depends(service)]
@@ -105,6 +116,7 @@ async def capabilities(tenant: Tenant, svc: Service) -> JSONResponse:
             "schema_version": 1,
             "sources": ["local"],
             "reviewed_imports": enabled(tenant, "imports"),
+            "session_spaces": svc.session_owner == tenant,
             "search_modes": ["keyword", "vector", "hybrid"] if supported else [],
             "search_available": supported,
             "storage_available": svc.storage.supported(),
@@ -134,7 +146,7 @@ async def delete_spaces(request: DeleteMany, tenant: Tenant, svc: Service, key: 
 
 @router.get("/spaces/{space_id}")
 async def get_space(space_id: str, tenant: Tenant, svc: Service) -> JSONResponse:
-    return success(public(await svc.space(tenant, space_id)))
+    return success(await svc.space_info(tenant, space_id))
 
 
 @router.patch("/spaces/{space_id}")

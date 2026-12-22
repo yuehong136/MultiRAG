@@ -14,10 +14,11 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import File, Skill, SkillOperation, SkillSearchConfig, SkillSpace, SkillVersion, SkillVersionFile
-from api.skills.file_guard import file_folder_lock, ordinary_folders
+from api.skills.file_guard import SESSION_SPACE, file_folder_lock, ordinary_folders
 from api.skills.imports import Approval
 from api.skills.package import SkillPackage
 from api.skills.schemas import ActivateVersion, CreateSpace, SkillError, UpdateConfig, UpdateSpace, default_fields, idempotency_key
+from api.skills.space_access import check_receipt, personal_root, personal_targets, scoped_payload, visible_root
 from api.skills.storage import SkillStorage, zip_files
 
 BACKEND = "python"
@@ -52,13 +53,19 @@ def accepted(operation: SkillOperation) -> dict[str, Any]:
 
 
 class SkillService:
-    def __init__(self, db: AsyncSession, storage: SkillStorage, search: Any) -> None:
+    def __init__(self, db: AsyncSession, storage: SkillStorage, search: Any, *, session_owner: str | None = None) -> None:
         self.db = db
         self.storage = storage
         self.search = search
+        self.session_owner = session_owner
 
-    async def space(self, tenant: str, identity: str, *, write: bool = False, hidden: bool = False) -> SkillSpace:
+    async def space(self, tenant: str, identity: str, *, write: bool = False, hidden: bool = False, resuming_cleanup: bool = False) -> SkillSpace:
         query = select(SkillSpace).where(SkillSpace.id == identity, SkillSpace.tenant_id == tenant, SkillSpace.backend_owner == BACKEND)
+        # A leased cleanup may resume after it has already removed the managed folder.
+        visibility = visible_root(self.session_owner)
+        if resuming_cleanup and write and hidden:
+            visibility = or_(visibility, SkillSpace.state.in_(("deleting", "delete_failed", "deleted")))
+        query = query.where(visibility)
         if write:
             query = query.with_for_update()
         row = await self.db.scalar(query)
@@ -67,6 +74,10 @@ class SkillService:
         if write and row.backend_owner != BACKEND:
             raise SkillError(409, "BACKEND_OWNER_MISMATCH", "Space belongs to another backend")
         return row
+
+    async def space_info(self, tenant: str, identity: str) -> dict[str, Any]:
+        row = await self.space(tenant, identity)
+        return scoped_payload(public(row), await personal_targets(self.db, tenant, [row.id]))
 
     async def skill(self, tenant: str, space_id: str, identity: str, *, hidden: bool = False) -> Skill:
         row = await self.db.scalar(select(Skill).where(Skill.id == identity, Skill.space_id == space_id, Skill.tenant_id == tenant))
@@ -91,6 +102,7 @@ class SkillService:
         row = await self.db.scalar(select(SkillOperation).where(SkillOperation.id == identity, SkillOperation.tenant_id == tenant, SkillOperation.backend_owner == BACKEND))
         if row is None:
             raise SkillError(404, "NOT_FOUND", "Operation not found")
+        check_receipt(row, self.session_owner)
         return row
 
     async def config(self, tenant: str, space_id: str) -> SkillSearchConfig:
@@ -100,13 +112,15 @@ class SkillService:
         return row
 
     async def create_space(self, tenant: str, request: CreateSpace) -> dict[str, Any]:
+        if request.session_only and self.session_owner != tenant:
+            raise SkillError(403, "INTERACTIVE_LOGIN_REQUIRED", "Create a personal space from a signed-in account")
         # A transaction-scoped advisory lock also serializes creation of the tenant root.
         await self.db.execute(file_folder_lock(tenant))
         root = await self.db.scalar(ordinary_folders(tenant).where(File.parent_id == File.id).limit(1))
         if root is None:
             root = folder(tenant, "/", None, "")
             self.db.add(root)
-        space_folder = folder(tenant, request.name, root.id, "skill_space")
+        space_folder = folder(tenant, request.name, root.id, SESSION_SPACE if request.session_only else "skill_space")
         row = SkillSpace(
             id=new_id(),
             tenant_id=tenant,
@@ -136,15 +150,15 @@ class SkillService:
             )
         )
         await self.db.commit()
-        return public(row)
+        return scoped_payload(public(row), request.session_only)
 
     async def list_spaces(self, tenant: str, page: int, page_size: int, keywords: str) -> dict[str, Any]:
-        where = [SkillSpace.tenant_id == tenant, SkillSpace.state == "active", SkillSpace.backend_owner == BACKEND]
+        where = [SkillSpace.tenant_id == tenant, SkillSpace.state == "active", SkillSpace.backend_owner == BACKEND, visible_root(self.session_owner)]
         if keywords:
             where.append(SkillSpace.name.icontains(keywords, autoescape=True))
         total = await self.db.scalar(select(func.count()).select_from(SkillSpace).where(*where))
-        rows = await self.db.scalars(select(SkillSpace).where(*where).order_by(SkillSpace.create_time.desc(), SkillSpace.id).offset((page - 1) * page_size).limit(page_size))
-        return {"spaces": [public(row) for row in rows], "total": total, "page": page, "page_size": page_size}
+        rows = await self.db.execute(select(SkillSpace, personal_root()).where(*where).order_by(SkillSpace.create_time.desc(), SkillSpace.id).offset((page - 1) * page_size).limit(page_size))
+        return {"spaces": [scoped_payload(public(row), private) for row, private in rows], "total": total, "page": page, "page_size": page_size}
 
     async def update_space(self, tenant: str, identity: str, request: UpdateSpace) -> dict[str, Any]:
         row = await self.space(tenant, identity, write=True)
@@ -165,7 +179,7 @@ class SkillService:
             row.description = request.description
         row.revision += 1
         await self.db.commit()
-        return public(row)
+        return await self.space_info(tenant, identity)
 
     async def list_skills(self, tenant: str, space_id: str, page: int, page_size: int, keywords: str, sort: str, descending: bool) -> dict[str, Any]:
         await self.space(tenant, space_id)
@@ -200,12 +214,15 @@ class SkillService:
         if row is not None:
             if row.backend_owner != BACKEND:
                 raise SkillError(409, "BACKEND_OWNER_MISMATCH", "Operation belongs to another backend")
+            check_receipt(row, self.session_owner)
             bound_hash = row.request_hash if row.idempotency_key == key else row.payload["idempotency_aliases"][key]
             if bound_hash != request_hash(body):
                 raise SkillError(409, "IDEMPOTENCY_CONFLICT", "Idempotency key was used for a different request")
         return row
 
-    def new_operation(self, tenant: str, kind: str, key: str, body: dict[str, Any], space_id: str | None, resource_id: str | None, *, phase: str = "sealed") -> SkillOperation:
+    def new_operation(
+        self, tenant: str, kind: str, key: str, body: dict[str, Any], space_id: str | None, resource_id: str | None, *, phase: str = "sealed", session_only: bool = False
+    ) -> SkillOperation:
         row = SkillOperation(
             id=new_id(),
             tenant_id=tenant,
@@ -217,7 +234,7 @@ class SkillService:
             phase=phase,
             idempotency_key=key,
             request_hash=request_hash(body),
-            payload=body,
+            payload=scoped_payload(body, session_only),
             progress={"completed": 0, "total": 1},
             result={"items": []},
             attempts=0,
@@ -296,9 +313,9 @@ class SkillService:
         )
         self.db.add_all([version_folder, version])
         await self.db.flush()
-        operation = self.new_operation(tenant, "install", key, body, space_id, version.id, phase="staging")
+        operation = self.new_operation(tenant, "install", key, body, space_id, version.id, phase="staging", session_only=await personal_targets(self.db, tenant, [space_id]))
         operation.payload = {
-            **body,
+            **operation.payload,
             "version_id": version.id,
             "skill_id": skill.id,
             "skipped_binary_count": package.skipped_binary_count,
@@ -397,7 +414,7 @@ class SkillService:
         else:
             raise SkillError(400, "INVALID_OPERATION", "Unsupported operation")
         space.revision += 1
-        operation = self.new_operation(tenant, kind, key, body, space_id, resource_id or space_id)
+        operation = self.new_operation(tenant, kind, key, body, space_id, resource_id or space_id, session_only=await personal_targets(self.db, tenant, [space_id]))
         await self.db.commit()
         return accepted(operation)
 
@@ -427,8 +444,8 @@ class SkillService:
                 targets.append(identity)
             except SkillError as exc:
                 items.append({"id": identity, "state": "failed", "error_code": exc.code, "retryable": False})
-        operation = self.new_operation(tenant, kind, key, body, space_id, None)
-        operation.payload = {**body, "targets": targets}
+        operation = self.new_operation(tenant, kind, key, body, space_id, None, session_only=await personal_targets(self.db, tenant, [space_id] if space_id else targets))
+        operation.payload = {**operation.payload, "targets": targets}
         operation.result = {"items": items}
         operation.progress = {"completed": 0, "total": len(ids)}
         await self.db.commit()
@@ -481,6 +498,7 @@ class SkillService:
         operation = await self.db.scalar(select(SkillOperation).where(SkillOperation.id == identity, SkillOperation.tenant_id == tenant).with_for_update())
         if operation is None:
             raise SkillError(404, "NOT_FOUND", "Operation not found")
+        check_receipt(operation, self.session_owner)
         if key is not None and key in operation.payload.get("retry_keys", []):
             return accepted(operation)
         if operation.backend_owner != BACKEND:

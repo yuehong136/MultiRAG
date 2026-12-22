@@ -171,7 +171,7 @@ class SkillWorker:
             await self.storage.get(obj["bucket"], obj["key"], obj["sha256"], obj["size"])
         async with self.sessions() as db:
             await self.locked(db, lease)
-            service = SkillService(db, self.storage, self.search)
+            service = SkillService(db, self.storage, self.search, session_owner=tenant if payload.get("session_only") else None)
             space = await service.space(tenant, payload["space_id"], write=True)
             version = await service.version(tenant, space.id, payload["version_id"], hidden=True)
             if version.state not in {"staging", "installed", "install_failed"}:
@@ -199,7 +199,7 @@ class SkillWorker:
 
         async with self.sessions() as db:
             operation = await self.locked(db, lease)
-            service = SkillService(db, self.storage, self.search)
+            service = SkillService(db, self.storage, self.search, session_owner=tenant if operation.payload.get("session_only") else None)
             space = await service.space(tenant, space_id, write=True)
             if operation.payload.get("publication_done"):
                 await db.rollback()
@@ -300,7 +300,7 @@ class SkillWorker:
             dimension = await self.search.build(index_name, tenant, config, documents)
             async with self.sessions() as db:
                 operation = await self.locked(db, lease)
-                service = SkillService(db, self.storage, self.search)
+                service = SkillService(db, self.storage, self.search, session_owner=tenant if operation.payload.get("session_only") else None)
                 space = await service.space(tenant, space_id, write=True)
                 if space.revision != source_revision:
                     raise SkillError(409, "SOURCE_CHANGED", "Assets changed while the index was building; retry the operation")
@@ -417,9 +417,12 @@ class SkillWorker:
 
     async def remove_one(self, lease: Lease, tenant: str, kind: str, space_id: str | None, identity: str) -> None:
         async with self.sessions() as db:
-            await self.locked(db, lease)
-            service = SkillService(db, self.storage, self.search)
-            space = await service.space(tenant, identity if kind == "delete_space" else space_id, write=True, hidden=True)
+            operation = await self.locked(db, lease)
+            service = SkillService(db, self.storage, self.search, session_owner=tenant if operation.payload.get("session_only") else None)
+            scope = identity if kind == "delete_space" else space_id
+            if not scope:
+                raise SkillError(409, "INVALID_OPERATION", "Removal requires a space")
+            space = await service.space(tenant, scope, write=True, hidden=True, resuming_cleanup=kind == "delete_space" and identity in operation.payload.get("cleanup_records", {}))
             if kind == "delete_space":
                 asset = space
                 skills = list(await db.scalars(select(Skill).where(Skill.space_id == space.id, Skill.tenant_id == tenant, Skill.state != "deleted")))
@@ -539,6 +542,7 @@ class SkillWorker:
                     {"space_id": operation.space_id, "resource_id": operation.resource_id},
                     operation.space_id,
                     operation.resource_id,
+                    session_only=bool(operation.payload.get("session_only")),
                 )
                 operation.payload = {**operation.payload, "cleanup_operation_id": cleanup.id}
             await db.commit()

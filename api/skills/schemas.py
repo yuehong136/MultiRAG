@@ -24,6 +24,7 @@ class StrictModel(BaseModel):
 class CreateSpace(StrictModel):
     name: str = Field(min_length=1, max_length=128)
     description: str = ""
+    session_only: bool = Field(default=False, strict=True)
 
     @field_validator("name")
     @classmethod
