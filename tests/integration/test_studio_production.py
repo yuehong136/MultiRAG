@@ -315,6 +315,63 @@ def test_alternate_skill_and_profile(skill_http: Json, monkeypatch: pytest.Monke
     assert probes[0]["wrist"] == pytest.approx(probes[-1]["wrist"]) and abs(probes[0]["wrist"][1] - probes[1]["wrist"][1]) > 0.05
 
 
+@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires the private MCP subprocess")
+def test_dolly_approval_uses_verified_fitted_path(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent.sandbox.production.engine.curves import sample as interpolate
+
+    s = Scene(skill_http, monkeypatch)
+    bake = s.mount()
+    model = registered(s, monkeypatch)
+    calls = []
+
+    async def choose(config: Json, context: Json, rules: str, functions: list[Json]) -> tuple[str, str, Json]:
+        assert context["framing_guide"]["bands"] == [[0, 5, 198], [6, 11, 260], [12, 14, 230]]
+        assert "minimum_cm" not in str(context)
+        assert all(fn["parameters"]["properties"]["cues"]["items"]["properties"]["control"]["enum"] == ["distance"] for fn in functions)
+        calls.append(config["id"])
+        cues = [{"control": "distance", "frame": 0, "value": 195, "ease": "smooth"}, {"control": "distance", "frame": 14, "value": 140, "ease": "smooth"}]
+        return "stage_performance", json.dumps({"skill": FIRST, "note": "Dolly", "cues": cues}), {"tokens": 100, "input": 40, "output": 60}
+
+    monkeypatch.setattr(studio_planner, "choose", choose)
+    samples = [198] * 6 + [260] * 6 + [230] * 3
+    dolly = {"format": "wide", "minimum_cm": samples}
+    plan = {
+        "model_id": model,
+        "revision_id": s.rev["id"],
+        "clip_id": s.clip,
+        "goal": "Private aim",
+        "confirm_one_call": True,
+        "language": "en",
+        "blender": bake["pin"],
+        "asset": ASSET,
+        "motion": {"scope": "camera", "source": sample(), "dolly": dolly, "channels": ["distance"]},
+    }
+    url = s.path + "/plans"
+    headers = {"Idempotency-Key": key()}
+    wrong = {**plan, "motion": {**plan["motion"], "dolly": {**dolly, "format": "tall"}}}
+    s.request("POST", url, 422, json=wrong, headers=headers)
+    assert not calls
+    draft = s.data("POST", url, 202, json=plan, headers=headers)
+    result = s.finish(draft["id"])
+    assert result["state"] == "complete", result
+    patch = result["motion"]["patch"]
+    assert patch["fit"]["under"] == 15 and patch["fit"]["peak_cm"] == 260
+    assert list(patch["tracks"]) == ["distance"]
+    assert all(interpolate(patch["tracks"]["distance"], i) >= v - 1e-7 for i, v in enumerate(samples))
+    assert "dolly" not in result["motion"]
+    assert result["directive"]["calls"][-1] == "stage_performance"
+    take = sample()
+    take["tracks"].update(patch["tracks"])
+    assert result["directive"]["approval"] == policy.digest(take)
+    assert s.data("POST", url, 202, json=plan, headers=headers) == result and len(calls) == 1
+    with Session(skill_http["engine"]) as db:
+        row = db.get_one(StudioJob, draft["id"])
+        assert "minimum_cm" not in str((row.payload, row.result))
+    samples[2] += 1
+    s.request("POST", url, 409, json=plan, headers=headers)
+    assert len(calls) == 1
+
+
 @pytest.mark.skipif(not os.getenv("STUDIO_TEST_INTERCHANGE"), reason="Requires installed Blender and USD environments")
 def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     import opentimelineio as otio

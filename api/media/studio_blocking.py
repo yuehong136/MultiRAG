@@ -6,6 +6,7 @@ from pydantic import Field, model_validator
 
 from agent.sandbox.production.edits import compose
 from agent.sandbox.production.engine.curves import joins, match_joins, pose_at
+from api.media import studio_dolly
 from api.media.studio_script import FPS, MAX_FRAMES, Strict, StudioError
 
 # Names address rig controls, never file names, object paths or arbitrary engine properties.
@@ -51,7 +52,7 @@ CONTROLS: dict[str, tuple[int, int, int, str]] = {
     "heelR": (-38, 45, 0, "Right Foot pitch"),
     "orbit": (-180, 180, 12, "Camera azimuth"),
     "elevation": (-35, 75, 5, "Camera elevation"),
-    "distance": (45, 980, 310, "Camera distance in cm"),
+    "distance": (studio_dolly.MIN_CM, studio_dolly.MAX_CM, 310, "Camera distance in cm"),
     "target": (15, 245, 106, "Camera target height cm"),
     "pan": (-180, 180, 0, "Camera target X cm"),
     "lens": (18, 105, 48, "Focal length mm, 36mm sensor"),
@@ -181,6 +182,7 @@ REST = {name: limit[2] for name, limit in CONTROLS.items()}
 class Rehearsal(Strict):
     scope: Scope
     source: Performance
+    dolly: studio_dolly.Dolly | None = Field(default=None, exclude_if=lambda v: v is None)
 
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
     channels: list[str] | None = Field(default=None, min_length=1, max_length=len(CONTROLS), exclude_if=lambda v: v is None)
@@ -191,6 +193,10 @@ class Rehearsal(Strict):
             raise ValueError("Region outside take")
         if self.channels and (len(self.channels) != len(set(self.channels)) or set(self.channels) - self.writable()):
             raise ValueError("Invalid channels")
+        if self.dolly:
+            first, last = self.interval()
+            if self.scope != "camera" or self.channels != ["distance"] or len(self.dolly.minimum_cm) != last - first + 1 or self.source.frames > studio_dolly.MAX_LENGTH:
+                raise ValueError("Dolly requires one explicit camera channel and one minimum per frame")
         return self
 
     def writable(self) -> set[str]:
@@ -215,11 +221,16 @@ class Rehearsal(Strict):
             raise StudioError("invalid_plan")
         first, last = self.interval()
         continuity: dict[str, Any] = {}
+        take = scene.model_dump()
         if self.window:
-            take = scene.model_dump()
             protected = joins(take, self.window.model_dump())
             points = sorted({first, (first + last + 1) // 2, last})
             continuity = {"match_frames": protected, "source_pose_samples": [{"frame": f, "pose": {k: v for k, v in pose_at(take, f, REST).items() if k in allowed}} for f in points]}
+        if self.dolly:
+            for f in continuity.get("match_frames", []):
+                if pose_at(take, f, REST)["distance"] < self.dolly.minimum_cm[f - first]:
+                    raise StudioError("framing_infeasible")
+            continuity["framing_guide"] = self.dolly.guide(first)
         return {
             **continuity,
             "direction": goal,
@@ -303,7 +314,10 @@ def validate_direction(reply: Direction, request: Rehearsal) -> dict[str, Any]:
         changes = match_joins(source, window, changes, REST)
         if sum(len(row) for row in changes.values()) > MAX_CUES:
             raise StudioError("invalid_proposal_count")
+        patch: dict[str, Any] = {"scope": request.scope, "note": note, "tracks": changes, **({"window": window} if window else {})}
+        if request.dolly:
+            changes["distance"], patch["fit"] = studio_dolly.fit(changes["distance"], request.dolly, start, joins(source, window), MAX_CUES)
         Performance.model_validate(compose(source, changes, window))
-        return {"scope": request.scope, "note": note, "tracks": changes, **({"window": window} if window else {})}
+        return patch
     except (ValueError, TypeError):
         raise StudioError("invalid_proposal") from None

@@ -6,7 +6,9 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from agent.sandbox.production.engine.curves import sample
 from api.db.services.studio_planner import context
+from api.media import studio_dolly
 from api.media.studio_blocking import Performance, Rehearsal, candidate
 from api.media.studio_protocol import Clip, Cut, Plan, Shot, StudioError, impact
 
@@ -82,6 +84,65 @@ def test_preview_contains_no_other_context() -> None:
 
 def cue(channel: str = "liftL", frame: int = 10, value: int = 48) -> Json:
     return {"control": channel, "frame": frame, "value": value, "ease": "smooth"}
+
+
+def guided(low: list[int], **overrides: Any) -> Rehearsal:
+    return Rehearsal.model_validate(
+        {"source": performance(), "scope": "camera", "channels": ["distance"], "window": {"start": 10, "end": 22}, "dolly": {"format": "wide", "minimum_cm": low}, **overrides}
+    )
+
+
+def test_anchored_camera_clearance_checked_before_dispatch_and_after_interpolation() -> None:
+    limits = [180] * 12
+    limits[4] = 370
+    blocked = guided([311, *limits[1:]])
+    with pytest.raises(StudioError, match="framing_infeasible"):
+        blocked.context("Follow", "en", 72)
+    motion = guided(limits)
+    support = motion.context("Follow", "en", 72)
+    assert support["match_frames"] == [10, 21]
+    assert support["framing_guide"]["bands"] == [[10, 15, 370], [16, 21, 180]]
+    raw = json.dumps({"note": "Follow", "cues": [cue("distance", 12, 145), cue("distance", 20, 110)]})
+    patch = candidate(raw, motion)
+    assert patch["fit"]["under"] > 0
+    row = patch["tracks"]["distance"]
+    assert len(row) <= 32 and (row[0]["frame"], row[-1]["frame"]) == (10, 21)
+    assert (row[0]["value"], row[-1]["value"]) == (310, 310)
+    assert all(sample(row, 10 + i) >= v - 1e-7 for i, v in enumerate(limits))
+
+
+def test_camera_does_not_rewrite_a_compliant_move_or_disclose_disabled_constraints() -> None:
+    assert "dolly" not in request().model_dump() and "framing_guide" not in request().context("Go", "en", 72)
+    row = [{"frame": 1, "value": 218, "ease": "smooth"}, {"frame": 55, "value": 270, "ease": "hold"}]
+    result, proof = studio_dolly.fit(row, studio_dolly.Dolly(format="square", minimum_cm=[218] * 72), 0, [], 32)
+    assert result == row and proof == {"under": 0, "lift_cm": 0, "frames": 72, "peak_cm": 218}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"scope": "scene"},
+        {"channels": ["lens"]},
+        {"channels": ["distance", "pan"]},
+        {"channels": None},
+        {"source": {**performance(), "pins": ["distance"]}},
+        {"dolly": {"format": "wide", "minimum_cm": [120] * 11}},
+        {"dolly": {"format": "wide", "minimum_cm": [120] * 11 + [981]}},
+        {"dolly": {"format": "wide", "minimum_cm": [120] * 11 + ["102"]}},
+        {"dolly": {"format": "wide", "minimum_cm": [120] * 12, "geometry": "not an allowed field"}},
+    ],
+)
+def test_camera_floor_is_strict_and_cannot_expand_write_access(overrides: Json) -> None:
+    with pytest.raises(ValidationError):
+        guided([170] * 12, **overrides)
+
+
+def test_camera_budget_never_drops_a_measured_peak() -> None:
+    rail = studio_dolly.Dolly(format="wide", minimum_cm=[200, 240, 200])
+    with pytest.raises(StudioError, match="framing_too_complex"):
+        studio_dolly.fit([{"frame": 0, "value": 200, "ease": "hold"}], rail, 0, [0, 2], 2)
+    with pytest.raises(ValidationError):
+        Plan(revision_id=CLIP, clip_id=CLIP, model_id=SHOT, goal="Closer", motion=guided([130] * 12), language="en", confirm_one_call=True)
 
 
 def test_generated_points_become_a_patch_only() -> None:

@@ -266,7 +266,7 @@ class Plan(Strict):
     def requires_motion(self) -> Self:
         if self.blender and (not self.motion or self.blender.provider != "assets" or not self.asset or any(item.provider != "assets" for item in self.alternatives)):
             raise ValueError("A performance needs a pinned skill and a motion scope")
-        if not self.blender and (self.asset or self.alternatives):
+        if not self.blender and (self.asset or self.alternatives or (self.motion and self.motion.dolly)):
             raise ValueError("Unexpected performance asset")
         return self
 

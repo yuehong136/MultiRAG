@@ -78,6 +78,8 @@ def context(plan: Plan, doc: Cut, assets: dict[str, StudioAsset]) -> Json:
             raise StudioError("invalid_plan")
         if target_clip.locked:
             raise StudioError("placement_locked", 409)
+        if plan.motion.dolly and plan.motion.dolly.format != doc.format:
+            raise StudioError("framing_infeasible")
         return plan.motion.context(plan.goal, plan.language, target_clip.frames)
     target = None
     if plan.clip_id:
