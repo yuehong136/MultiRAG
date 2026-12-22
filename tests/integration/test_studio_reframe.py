@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from api.db.db_models import StudioMission, StudioShoot
+from api.db.db_models import StudioMission, StudioShoot, TenantModel
 from api.db.services import studio_planner, studio_reframe
 from api.db.services.studio_store import Json
 from api.media import studio_character
@@ -100,6 +100,8 @@ def test_single_bound_reframe_only_after_explicit_grant(image_http_api: Json, mo
     again = {**brief, "scope": {**brief["scope"], "targets": [b.second], "inspect_id": fixed["id"]}}
     assert b.send("/quote", again, 409)["detail"] == "repair_spent"
     with Session(b.env["engine"]) as db:
+        model = db.get(TenantModel, brief["model_id"])
+        assert model and model.used_tokens == result["usage"]["tokens"] == 43
         row = db.get(StudioMission, result["id"])
         assert row and [e["state"] for e in row.receipt["events"]] == ["queued", "sending", "running", "ready"]
         children = list(db.scalars(select(StudioShoot).where(StudioShoot.project_id == row.project_id)))
@@ -152,5 +154,7 @@ def test_repair_denied_after_review_is_preserved_as_advice(image_http_api: Json,
     assert plan["usage"]["tokens"] == 32 and plan["proposal"]["findings"][1]["framing"] == "defect"
     assert b.full(before["mission"]["id"]) == before and len(b.calls) == 1
     with Session(b.env["engine"]) as db:
+        model = db.get(TenantModel, brief["model_id"])
+        assert model and model.used_tokens == 32
         children = list(db.scalars(select(StudioShoot).where(StudioShoot.project_id == b.path.split("/")[-1])))
         assert len(children) == 3 and not any(c.receipt.get("reframe_owner") for c in children)

@@ -8,6 +8,7 @@ import requests
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api.db import db_models
+from api.db.services import tenant_llm_service
 from common import resources
 from common.app_config import CreativeStudioConfig, get_app_config
 
@@ -23,7 +24,10 @@ class Workbench:
         self.env = env
         allowed = frozenset([env["ids"]["owner"], env["ids"]["other"]])
         monkeypatch.setattr(get_app_config(), "creative_studio", CreativeStudioConfig(enabled=allowed, planner=allowed))
-        monkeypatch.setattr(db_models, "async_session_factory", async_sessionmaker(env["async_engine"], expire_on_commit=False))
+        sessions = async_sessionmaker(env["async_engine"], expire_on_commit=False)
+        monkeypatch.setattr(db_models, "async_session_factory", sessions)
+        # Usage accounting imports its own factory binding. Keep both on this HTTP test database.
+        monkeypatch.setattr(tenant_llm_service, "async_session_factory", sessions)
         monkeypatch.setattr(resources, "media_storage", lambda: env["storage"])
 
     def request(self, method: str, path: str, expected: int = 200, actor: str = "owner", **opts: Any) -> requests.Response:
