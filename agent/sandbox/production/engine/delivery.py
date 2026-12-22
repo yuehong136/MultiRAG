@@ -76,6 +76,12 @@ def settings(quality: str) -> None:
     sc.view_settings.exposure = 0.12
     sc.render.resolution_percentage = 100 if quality == "fine" else 70
     sc.render.film_transparent = False
+    # Blender embeds stamps as JPEG comments even when the visible overlay is off.
+    # The artist's copy should never inherit a worker path or machine identity.
+    sc.render.use_stamp_filename = False
+    sc.render.use_stamp_hostname = False
+    sc.render.use_stamp_date = False
+    sc.render.use_stamp_render_time = False
     sc.render.image_settings.file_format = "JPEG"
     sc.render.image_settings.quality = 97
     sc.render.filepath = "//frames/Scene-"

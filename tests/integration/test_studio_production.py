@@ -246,7 +246,10 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
         assert meta["source"] == bake["source"] and meta["mcp"] == progress["mcp"]
         assert pack.read("Scene.mp4") == movie and pack.read("Scene.glb").startswith(b"glTF")
         assert pack.getinfo("Scene.blend").file_size > 65536
-        assert hashlib.sha256(pack.read("Camera.jpg")).hexdigest() == progress["steps"]["animate_scene"]["lab"]["poster"]
+        poster = pack.read("Camera.jpg")
+        assert hashlib.sha256(poster).hexdigest() == progress["steps"]["animate_scene"]["lab"]["poster"]
+        for marker in (b"Blender:File:", b"Blender:Host", os.environ["STUDIO_BLENDER_ROOT"].encode()):
+            assert marker not in poster
     keep = {"title": "Lan", "sha256": progress["movie_sha256"]}
     s.request("POST", endpoint + "/keep", 409, json={**keep, "sha256": "e" * 64})
     saved = s.data("POST", endpoint + "/keep", 201, json=keep)

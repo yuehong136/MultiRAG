@@ -57,6 +57,9 @@ async def _once(command: list[str], env: dict[str, str], folder: Path, step: str
             still = Path(shot["filepath"]).resolve(strict=True)
             if not still.is_relative_to(folder.resolve()) or still.name != "Camera.jpg" or not 0 < still.stat().st_size < 4 << 20:
                 raise RuntimeError("Unexpected Blender Lab render")
+            raw = still.read_bytes()
+            if not raw.startswith(b"\xff\xd8") or any(key in raw for key in (b"Blender:File:", b"Blender:Host", str(folder.resolve()).encode())):
+                raise RuntimeError("Unsafe Blender Lab poster metadata")
             dest = folder / "Camera.jpg"
             shutil.copyfile(still, dest)
             proof["poster"] = file_digest(dest)
