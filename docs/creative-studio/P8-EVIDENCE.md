@@ -1,10 +1,10 @@
 # Studio 实现依据复核 · 2026-12-22
 
-## 11:08–11:09 UTC · 更新复核
+## 11:32 UTC · 更新复核
 
-2026 年 12 月 22 日，公开产品和接口页分三轮读取，时间为 10:44、10:52 和 11:03 UTC。11:04 UTC 查 npm 与 PyPI 的 19 个包。11:08–11:09 UTC 重新解析 30 个仓库的默认分支，核对 84 个相关源码、测试及说明文件。以上均为查阅时间。网页可由检索服务缓存，未标日期的页面不推断上线时间。产品预览、可调用接口、账号权限和本机实测分别记录。
+2026 年 12 月 22 日，公开产品和接口页于 10:44、10:52 和 11:03 UTC 分批读取，11:23 UTC 又核对其中 18 个入口。11:04 UTC 查 npm 与 PyPI 的 19 个包。11:24 UTC 重新解析 30 个仓库的默认分支，核对 84 个相关源码、测试及说明文件。以上均为查阅时间。网页可由检索服务缓存，未标日期的页面不推断上线时间。产品预览、可调用接口、账号权限和本机实测分别记录。
 
-本轮增补前，Studio P7、P8 阶段文档、P8 指令、技能合同与进度中共有 157 个去重的 HTTPS 链接。其中 42 个公开页面已重新读取，56 个 GitHub 文件链接对应 38 个路径，均核对当前文件。另有 59 个提交、目录或标签链接，保留原引用用于追溯。下方较早的观察按检查当时保留，以本节修订为准。
+首轮增补前，Studio P7、P8 阶段文档、P8 指令、技能合同与进度中共有 157 个去重的 HTTPS 链接。其中 42 个公开页面已重新读取，56 个 GitHub 文件链接对应 38 个路径，均核对当前文件。另有 59 个提交、目录或标签链接，保留原引用用于追溯。下方较早的观察按检查当时保留，以本节修订为准。
 
 ### 这轮改变了哪些判断
 
@@ -21,6 +21,23 @@
 
 单独核对 [RAGFlow 旧对照目录](https://github.com/infiniflow/ragflow/tree/5afded04d2982f53f2519ec26f006103aca57a0e/internal/cli/filesystem/skill_hub)和[本轮上游目录](https://github.com/infiniflow/ragflow/tree/0d2d07afed4324cd896c9abf3d896ba2bd3fc141/internal/cli/filesystem/skill_hub)。来源与检查两个子目录的 Git 树对象均未变，共 14 个文件。这支持沿用原差异试验，未在当前上游整仓重新跑 Go 服务，也未推进常规逐提交游标。Claude Code 公开日志、LibTV 三月的技能仓、早期一致性评测只能支持相应范围，不能代表当前私有实现或线上效果。
 
+11:24 UTC 与 11:09 UTC 的结果相比，三个仓库有新提交，84 个目标文件的 Git 对象均未再变。[Remotion 的编辑器示例](https://github.com/remotion-dev/remotion/commit/3b77e2b9901a47104e53df9a8940a1a2f0596232)修正拖动动画属性时的预览，回到当前源帧写关键帧。Studio 的手动运镜只替换同帧的点，技能编辑保留其余点并联动明确锁定的停留端点。复跑运镜和技能的 9 个 Web 测试文件，35 项通过。评估容器不使用这个示例。[Blender](https://github.com/blender/blender/commit/d812e0543394c5b4ad2141769d70d7bdfa3e1eb0)改动 GPU 节点图接口，[Streamdown](https://github.com/vercel/streamdown/commit/a025b57d2eac4417e5b60b1d8088d64a539db1ff)在高亮器加载失败后删除对应的缓存项。这两条不能用作本机导出器或 Markdown 组件已升级的证据。
+
+### 页面时间与正文改动
+
+72 个网页入口跳转后指向 71 个地址。[Codex 原技能地址](https://developers.openai.com/codex/skills/)与[当前 ChatGPT 指南](https://learn.chatgpt.com/docs/build-skills)指向同一份内容。42 个入口未核到明确的资料日期。近 30 天内有日期依据的 82 条记录包括 22 条网页、47 个跟踪文件和 13 个发布包。统计按记录计数，同一产品可能出现多次。首发资料和历史报道只用来解释变化。
+
+11:31–11:32 UTC 另查 Remotion 六个页面的日期和对应正文。网页页脚均为 12 月 22 日。下表采用对应文档文件最近一次提交，这只能证明该文件发生过修改，不能推断功能在当天发布。文档日期的交叉核对不增加主清单的 84 个跟踪文件数。
+
+| 入口 | 网页页脚 | 正文文件最近提交 | 文档文件 |
+| --- | --- | --- | --- |
+| [Remotion 技能](https://www.remotion.dev/docs/agents/skills) | 2026-12-22 | [2026-12-16](https://github.com/remotion-dev/remotion/commit/39fe60c35ccbda14feeec113dd04945d15d8d669) | [agents/skills.mdx](https://github.com/remotion-dev/remotion/blob/3b77e2b9901a47104e53df9a8940a1a2f0596232/packages/docs/docs/agents/skills.mdx) |
+| [Remotion Three.js](https://www.remotion.dev/docs/three) | 2026-12-22 | [2026-12-22](https://github.com/remotion-dev/remotion/commit/bd29dd0d26180cd571b4c70cbb03b0d1e1573a6b) | [three.mdx](https://github.com/remotion-dev/remotion/blob/3b77e2b9901a47104e53df9a8940a1a2f0596232/packages/docs/docs/three.mdx) |
+| [Remotion 渲染后端](https://www.remotion.dev/docs/gl-options) | 2026-12-22 | [2026-11-12](https://github.com/remotion-dev/remotion/commit/47a821e5e314837972da5546bb0ddd4a1e37f015) | [open-gl.mdx](https://github.com/remotion-dev/remotion/blob/3b77e2b9901a47104e53df9a8940a1a2f0596232/packages/docs/docs/open-gl.mdx) |
+| [Remotion 容器](https://www.remotion.dev/docs/docker) | 2026-12-22 | [2026-11-12](https://github.com/remotion-dev/remotion/commit/e1cc7ad7b4dd12265f7bdf1de29bc4ad2354a6c2) | [docker.mdx](https://github.com/remotion-dev/remotion/blob/3b77e2b9901a47104e53df9a8940a1a2f0596232/packages/docs/docs/docker.mdx) |
+| [Remotion 许可](https://www.remotion.dev/docs/license) | 2026-12-22 | [2026-10-28](https://github.com/remotion-dev/remotion/commit/0b150be12d86b991f1b47fe6ae38f534cbe0ee9c) | [license.mdx](https://github.com/remotion-dev/remotion/blob/3b77e2b9901a47104e53df9a8940a1a2f0596232/packages/docs/docs/license.mdx) |
+| [Remotion 时间标记](https://www.remotion.dev/docs/marker) | 2026-12-22 | [2026-12-11](https://github.com/remotion-dev/remotion/commit/50f0fc2bd736f0ad52d44ec4ab6b3713131b1f3f) | [marker.mdx](https://github.com/remotion-dev/remotion/blob/3b77e2b9901a47104e53df9a8940a1a2f0596232/packages/docs/docs/marker.mdx) |
+
 ### 星仪道具的独立交接试验
 
 这组本机交接样本复用批准的原始转台脚本、三姿势与每姿势八层的支点。自编转台脚本 SHA-256 为 `3041ec40c0b249b8e01cc4fbb3e747d7aaa4f6b979f2ddb96ac971f7e1759d9b`。回望的星仪为 +17°，前臂为 −47°，前臂支点在画面下方约 9.9%。换视角只改变道具展示。人物保持分层原画，九秒成片为镜内运镜和镜间姿势切换。
@@ -32,29 +49,35 @@
 
 ### 发布版本和本机版本
 
+11:13 UTC 补查 npm 版本日期，11:14 UTC 另核 12 个 GitHub 发布页。需要分开看三个例子。
+
+- [glTF 校验器](https://github.com/KhronosGroup/glTF-Validator/releases/tag/2.0.0-dev.3.10)的 npm latest 仍是 2024 年 10 月 22 日的预发布版本。仓库 2026 年还有变更，不能把源码日期写成包的发布日。
+- [OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD/releases/tag/v26.11.1) 标签为 v26.11.1，[PyPI 的 usd-core](https://pypi.org/project/usd-core/26.11/) 为 26.11。项目独立试验用的是系统提供的 usdchecker，未用该 Python 包代替。
+- [Claude Code](https://github.com/anthropics/claude-code/releases/tag/v2.1.355) 于 12 月 22 日发布 v2.1.355。[OpenAI Python SDK](https://github.com/openai/openai-python/releases/tag/v3.74.1) 于 12 月 18 日发布 v3.74.1，已核本机版本。Vite、Rolldown、HTTPX2 的实装版本与当前发布版有差异，本轮资料核对没有变更锁文件。
+
 npm 记录 latest 标签，可能包含开发构建。PyPI 记录项目返回的当前发布版。空白用破折号代替，仅核对发布渠道。日常 SDK、项目工具链、独立验证环境分别标注。
 
-| 发布渠道 | 包 | 公开版本 | 已核本机版本 | 核对范围 |
-| --- | --- | --- | --- | --- |
-| npm latest | [three](https://registry.npmjs.org/three/latest) | 0.188.0 | 0.188.0 | 独立道具导出 |
-| npm latest | [@google/model-viewer](https://registry.npmjs.org/@google%2Fmodel-viewer/latest) | 4.4.0 | 4.4.0 | 手记内嵌的查看器 |
-| npm latest | [gltf-validator](https://registry.npmjs.org/gltf-validator/latest) | 2.0.0-dev.3.10 | 2.0.0-dev.3.10 | 按 latest 标签使用开发构建 |
-| npm latest | [@gltf-transform/core](https://registry.npmjs.org/@gltf-transform%2Fcore/latest) | 4.5.1 | 4.5.1 | 读取轨道 |
-| npm latest | [remotion](https://registry.npmjs.org/remotion/latest) | 4.0.551 | 4.0.551 | 评估镜像 |
-| npm latest | [@remotion/renderer](https://registry.npmjs.org/@remotion%2Frenderer/latest) | 4.0.551 | 4.0.551 | 评估镜像 |
-| npm latest | [@ant-design/x-markdown](https://registry.npmjs.org/@ant-design%2Fx-markdown/latest) | 2.10.0 | 2.10.0 | Web 实装 |
-| npm latest | [react](https://registry.npmjs.org/react/latest) | 19.3.1 | 19.3.1 | Web 实装 |
-| npm latest | [vite](https://registry.npmjs.org/vite/latest) | 8.4.5 | 8.3.8 | Web 实装 |
-| npm latest | [rolldown](https://registry.npmjs.org/rolldown/latest) | 1.5.1 | 1.3.2 | Web 实装 |
-| npm latest | [@openai/codex](https://registry.npmjs.org/@openai%2Fcodex/latest) | 0.179.0 | — | 公开发布通道 |
-| npm latest | [@anthropic-ai/claude-code](https://registry.npmjs.org/@anthropic-ai%2Fclaude-code/latest) | 2.1.355 | — | 公开发布通道 |
-| npm latest | [clawhub](https://registry.npmjs.org/clawhub/latest) | 0.28.0 | — | 使用 HTTP 接口，未运行 CLI |
-| PyPI | [bpy](https://pypi.org/pypi/bpy/json) | 5.3.1 | 5.3.1 | 独立 Blender 环境 |
-| PyPI | [openai](https://pypi.org/pypi/openai/json) | 3.74.1 | 3.74.1 | 隔离环境和日常 API |
-| PyPI | [openai-agents](https://pypi.org/pypi/openai-agents/json) | 0.29.0 | — | 仅参考 |
-| PyPI | [httpx2](https://pypi.org/pypi/httpx2/json) | 2.18.1 | 2.12.0 | 隔离环境和日常 API |
-| PyPI | [langgraph](https://pypi.org/pypi/langgraph/json) | 1.3.5 | — | 仅参考 |
-| PyPI | [usd-core](https://pypi.org/pypi/usd-core/json) | 26.11 | — | 仅核版本。另用系统 usdchecker |
+| 发布渠道 | 包 | 公开版本 | 发布日期 | 已核本机版本 | 核对范围 |
+| --- | --- | --- | --- | --- | --- |
+| npm latest | [three](https://registry.npmjs.org/three/latest) | 0.188.0 | 2026-12-21 | 0.188.0 | 独立道具导出 |
+| npm latest | [@google/model-viewer](https://registry.npmjs.org/@google%2Fmodel-viewer/latest) | 4.4.0 | 2026-10-09 | 4.4.0 | 手记内嵌的查看器 |
+| npm latest | [gltf-validator](https://registry.npmjs.org/gltf-validator/latest) | 2.0.0-dev.3.10 | 2024-10-22 | 2.0.0-dev.3.10 | 按 latest 标签使用开发构建 |
+| npm latest | [@gltf-transform/core](https://registry.npmjs.org/@gltf-transform%2Fcore/latest) | 4.5.1 | 2026-09-28 | 4.5.1 | 读取轨道 |
+| npm latest | [remotion](https://registry.npmjs.org/remotion/latest) | 4.0.551 | 2026-12-21 | 4.0.551 | 评估镜像 |
+| npm latest | [@remotion/renderer](https://registry.npmjs.org/@remotion%2Frenderer/latest) | 4.0.551 | 2026-12-21 | 4.0.551 | 评估镜像 |
+| npm latest | [@ant-design/x-markdown](https://registry.npmjs.org/@ant-design%2Fx-markdown/latest) | 2.10.0 | 2026-10-29 | 2.10.0 | Web 实装 |
+| npm latest | [react](https://registry.npmjs.org/react/latest) | 19.3.1 | 2026-10-14 | 19.3.1 | Web 实装 |
+| npm latest | [vite](https://registry.npmjs.org/vite/latest) | 8.4.5 | 2026-12-21 | 8.3.8 | Web 实装 |
+| npm latest | [rolldown](https://registry.npmjs.org/rolldown/latest) | 1.5.1 | 2026-12-16 | 1.3.2 | Web 实装 |
+| npm latest | [@openai/codex](https://registry.npmjs.org/@openai%2Fcodex/latest) | 0.179.0 | 2026-12-17 | — | 公开发布通道 |
+| npm latest | [@anthropic-ai/claude-code](https://registry.npmjs.org/@anthropic-ai%2Fclaude-code/latest) | 2.1.355 | 2026-12-22 | — | 公开发布通道 |
+| npm latest | [clawhub](https://registry.npmjs.org/clawhub/latest) | 0.28.0 | 2026-12-09 | — | 使用 HTTP 接口，未运行 CLI |
+| PyPI | [bpy](https://pypi.org/pypi/bpy/json) | 5.3.1 | 2026-12-08 | 5.3.1 | 独立 Blender 环境 |
+| PyPI | [openai](https://pypi.org/pypi/openai/json) | 3.74.1 | 2026-12-18 | 3.74.1 | 隔离环境和日常 API |
+| PyPI | [openai-agents](https://pypi.org/pypi/openai-agents/json) | 0.29.0 | 2026-12-21 | — | 仅参考 |
+| PyPI | [httpx2](https://pypi.org/pypi/httpx2/json) | 2.18.1 | 2026-12-07 | 2.12.0 | 隔离环境和日常 API |
+| PyPI | [langgraph](https://pypi.org/pypi/langgraph/json) | 1.3.5 | 2026-12-18 | — | 仅参考 |
+| PyPI | [usd-core](https://pypi.org/pypi/usd-core/json) | 26.11 | 2026-10-21 | — | 仅核版本。另用系统 usdchecker |
 
 ### 上游对应关系
 
@@ -67,7 +90,7 @@ npm 记录 latest 标签，可能包含开发构建。PyPI 记录项目返回的
 | [ant-design/x](https://github.com/ant-design/x/commit/c55073f0ec7410423257cd9bcb08b2a8fdb87a3c) | `c55073f0ec` | 1 | 以当前发布包跑解析断言，源码预览独立记录。 |
 | [anthropics/claude-code](https://github.com/anthropics/claude-code/commit/efbf289785ba5cb8c5fbfd199d41d5cab0948f4a) | `efbf289785` | 1 | 核对公开日志，未以此推断内部实现。 |
 | [anthropics/skills](https://github.com/anthropics/skills/commit/c82f95bc9d46711013adb11f692bcd915f559ce0) | `c82f95bc9d` | 4 | 官方品牌包、技能制作和对照样本。只执行自编样本。 |
-| [blender/blender](https://github.com/blender/blender/commit/bfafc5274f86293e0d9516afb1d4ce870e3a8e1c) | `bfafc5274f` | 4 | 核对节点动画导入、变换导出和 USD 参数，另跑正式版。 |
+| [blender/blender](https://github.com/blender/blender/commit/d812e0543394c5b4ad2141769d70d7bdfa3e1eb0) | `d812e05433` | 4 | 核对节点动画导入、变换导出和 USD 参数，另跑正式版。 |
 | [donmccurdy/glTF-Transform](https://github.com/donmccurdy/glTF-Transform/commit/c5cfdeb0d57162b4d920104d2e8c203331f2810b) | `c5cfdeb0d5` | 1 | 独立解析导出产物的采样器和轨道。 |
 | [EsotericSoftware/spine-runtimes](https://github.com/EsotericSoftware/spine-runtimes/commit/36e3f89bd82a914f09b78b4ebfa6ede826ab3768) | `36e3f89bd8` | 1 | 骨骼姿态单独建模，现有画板只含局部支点。 |
 | [google/model-viewer](https://github.com/google/model-viewer/commit/5bdb3e823c5883feeaef87c6a76646a4c176c80a) | `5bdb3e823c` | 3 | 检查相机、动画时钟与包版本，另有视频降级。 |
@@ -84,13 +107,13 @@ npm 记录 latest 标签，可能包含开发构建。PyPI 记录项目返回的
 | [openai/openai-python](https://github.com/openai/openai-python/commit/2bdd5f620922cc96a54fd478bc6730db1496d8eb) | `2bdd5f6209` | 1 | 与注册表、后端依赖和服务环境交叉核对。 |
 | [openclaw/clawhub](https://github.com/openclaw/clawhub/commit/fccb40b42916491c40c7bbdaedfd517fe9dfffe6) | `fccb40b429` | 5 | 核对下载、平台扫描、文件清单与自动生成的说明卡。 |
 | [PixarAnimationStudios/OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD/commit/e6b4ddd586c93d16bb55a1c14b5509191f72976d) | `e6b4ddd586` | 2 | 包内依赖、检查器覆盖范围与时间采样。 |
-| [remotion-dev/remotion](https://github.com/remotion-dev/remotion/commit/e0cd35c3240317bdd0abea1a8c43997a9773ee2b) | `e0cd35c324` | 2 | 本地容器显式选渲染器，按实际输出验证。 |
+| [remotion-dev/remotion](https://github.com/remotion-dev/remotion/commit/3b77e2b9901a47104e53df9a8940a1a2f0596232) | `3b77e2b990` | 2 | 评估环境直接给渲染 API 传参。另核对起步模板修复，编辑动画属性应保留已有关键帧。 |
 | [remotion-dev/skills](https://github.com/remotion-dev/skills/commit/2d814248b8204fd4ee081ec67a8d334f020a3b88) | `2d814248b8` | 2 | 场景与时间标记按帧定位。 |
 | [rolldown/rolldown](https://github.com/rolldown/rolldown/commit/1643ef86f5c14d86c4c6dc56cfbf13127976a703) | `1643ef86f5` | 2 | 分包和预取行为分别判断，性能以项目锁定环境复测。 |
 | [tats-u/markdown-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly/commit/3e5ccf50d5ea15aab84dd2e0f35f29b7b1247bdd) | `3e5ccf50d5` | 1 | 中日韩标点用例参考。 |
 | [Vchitect/VBench](https://github.com/Vchitect/VBench/commit/fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490) | `fd18b3d055` | 3 | 历史主体、多视角和人物指标只作维度参考，本轮未运行。 |
 | [vercel-labs/skills](https://github.com/vercel-labs/skills/commit/248fea646fa7fdc2ebee05b7c083550047bc884b) | `248fea646f` | 2 | 按本地来源与版本确认发现结果，不直接执行安装命令。 |
-| [vercel/streamdown](https://github.com/vercel/streamdown/commit/6a675eb51663f2c8c502cc7b0f874511ad581194) | `6a675eb516` | 1 | 流式 Markdown 的对照实现。 |
+| [vercel/streamdown](https://github.com/vercel/streamdown/commit/a025b57d2eac4417e5b60b1d8088d64a539db1ff) | `a025b57d2e` | 1 | 流式 Markdown 对照。本次新提交会在高亮器加载失败后移除该项缓存。 |
 | [zhang-haojie/MuSS](https://github.com/zhang-haojie/MuSS/commit/19f5808a776e9b12fcf5e5efa0cacc2f5e4886d8) | `19f5808a77` | 1 | 长片一致性评估维度参考，未作为项目模型成绩。 |
 
 ## 09:30 UTC · 从入口到核验
