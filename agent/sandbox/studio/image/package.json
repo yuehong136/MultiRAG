@@ -1,0 +1,14 @@
+{
+  "name": "cairvo-studio-render-profile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fixed dependencies for isolated Studio media evaluation",
+  "dependencies": {
+    "@remotion/bundler": "4.0.551",
+    "@remotion/renderer": "4.0.551",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.551",
+    "three": "0.188.0"
+  }
+}
