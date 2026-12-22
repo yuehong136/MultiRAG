@@ -1,13 +1,17 @@
 """Studio tests use real HTTP, PostgreSQL, a private file bucket and web identities."""
 
+import time
 from typing import Any
 from uuid import uuid4
 
 import pytest
 import requests
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.orm import Session
 
 from api.db import db_models
+from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
+from api.db.model_contract import MODEL_TYPE_BITS
 from api.db.services import tenant_llm_service
 from common import resources
 from common.app_config import CreativeStudioConfig, get_app_config
@@ -51,3 +55,25 @@ class Workbench:
         headers = {"If-Match": '"' + rev["id"] + '"'}
         plan = self.data("POST", base + "/preview", json=body, headers=headers)
         return self.data("POST", base + "/commits", 201, headers={**headers, "Idempotency-Key": key()}, json={**body, "proof": plan["proof"]})
+
+
+def registered(s: Workbench, patch: pytest.MonkeyPatch) -> str:
+    provider, instance, model = key(), key(), key()
+    patch.setattr(tenant_llm_service, "async_session_factory", async_sessionmaker(s.env["async_engine"], expire_on_commit=False))
+    with Session(s.env["engine"]) as db:
+        db.add(TenantModelProvider(id=provider, tenant_id=s.env["ids"]["owner"], provider_name="OpenAI"))
+        db.flush()
+        db.add(TenantModelInstance(id=instance, provider_id=provider, instance_name="test", api_key="test-only-secret", base_url="https://example.invalid/v1"))
+        db.flush()
+        db.add(TenantModel(id=model, provider_id=provider, instance_id=instance, model_name="gpt-5.4-mini", model_type=MODEL_TYPE_BITS["chat"]))
+        db.commit()
+    return model
+
+
+def wait(s: Workbench, path: str) -> dict[str, Any]:
+    for _ in range(100):
+        job = s.data("GET", path)
+        if job["state"] not in ["queued", "running"]:
+            return job
+        time.sleep(0.1)
+    pytest.fail("no receipt")

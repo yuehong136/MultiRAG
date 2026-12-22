@@ -9,8 +9,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import StudioJob
 from api.db.services import studio_planner
 from api.db.services.artwork_store import digest
-from tests.integration.test_creative_jobs import registered, wait
-from tests.support.creative_studio import Workbench, key
+from tests.support.creative_studio import Workbench, key, registered, wait
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database

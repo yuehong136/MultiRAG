@@ -9,8 +9,7 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import StudioReview, StudioReviewPass
 from api.db.services.artwork_store import now
-from tests.integration.test_creative_jobs import wait
-from tests.support.creative_studio import key
+from tests.support.creative_studio import key, wait
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database

@@ -2,7 +2,6 @@
 
 import json
 import shutil
-import time
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from threading import Event
@@ -10,15 +9,13 @@ from typing import Any
 from zipfile import ZipFile
 
 import pytest
-from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import Session
 
-from api.db.db_models import StudioJob, TenantModel, TenantModelInstance, TenantModelProvider
-from api.db.model_contract import MODEL_TYPE_BITS
-from api.db.services import studio_jobs, studio_planner, tenant_llm_service
+from api.db.db_models import StudioJob, TenantModel
+from api.db.services import studio_jobs, studio_planner
 from api.media.studio_protocol import StudioError
 from tests.integration.test_creative_assets import picture
-from tests.support.creative_studio import Workbench, key
+from tests.support.creative_studio import Workbench, key, registered, wait
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
@@ -26,28 +23,6 @@ from tests.support.document_image_read_service import image_resources as image_r
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
-
-
-def registered(s: Workbench, patch: pytest.MonkeyPatch) -> str:
-    provider, instance, model = key(), key(), key()
-    patch.setattr(tenant_llm_service, "async_session_factory", async_sessionmaker(s.env["async_engine"], expire_on_commit=False))
-    with Session(s.env["engine"]) as db:
-        db.add(TenantModelProvider(id=provider, tenant_id=s.env["ids"]["owner"], provider_name="OpenAI"))
-        db.flush()
-        db.add(TenantModelInstance(id=instance, provider_id=provider, instance_name="test", api_key="test-only-secret", base_url="https://example.invalid/v1"))
-        db.flush()
-        db.add(TenantModel(id=model, provider_id=provider, instance_id=instance, model_name="gpt-5.4-mini", model_type=MODEL_TYPE_BITS["chat"]))
-        db.commit()
-    return model
-
-
-def wait(s: Workbench, path: str) -> Json:
-    for _ in range(100):
-        job = s.data("GET", path)
-        if job["state"] not in ["queued", "running"]:
-            return job
-        time.sleep(0.1)
-    pytest.fail("no receipt")
 
 
 def test_bounded_plan(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
