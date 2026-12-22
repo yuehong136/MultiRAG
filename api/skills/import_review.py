@@ -110,36 +110,90 @@ def _field(meta: Json, extra: Json, key: str) -> str | None:
     return bounded(meta.get(key)) or bounded(extra.get(key))
 
 
+# The upstream CLI's 37bbb06ad0d6 fixtures distinguish removal operands from
+# redirect targets. Match complete, bounded words before removing quotes so that
+# a quoted separator or a '#' embedded in a filename cannot split the command.
+_ATOM = re.compile(r"""[^ \t<>&|;()'"\\]++|'[^']*+'|"(?:[^"\\]++|\\.)*+"|\\.""")
+_SHELL_TOKEN = re.compile(
+    r"(?P<space>[ \t]++)|(?P<comment>#.*)|(?P<redirect>[0-9]*+(?:<>|[<>]{1,2}[&|]?)|&>>?)"
+    r"|(?P<boundary>[;&|()])|(?P<word>(?:" + _ATOM.pattern + r")++)"
+)
+_COMMAND_PREFIXES = {"sudo", "exec", "command", "time", "env", "then", "do", "if", "else"}
+
+
+def _expanded(raw: str) -> bool:
+    for part in _ATOM.finditer(raw):
+        word = part[0]
+        if word.startswith(("'", "\\")):
+            continue
+        if word.startswith('"'):
+            word = re.sub(r"\\.", "", word)
+        if "$" in word or "\x60" in word:
+            return True
+    return False
+
+
+def _removal_line(line: str) -> str | None:
+    """Heuristic, not a shell. No expansion, path resolution or command execution."""
+    cursor = 0
+    command = ""
+    risk = None
+    options = True
+    redirect = recursive = False
+    while cursor < len(line):
+        match = _SHELL_TOKEN.match(line, cursor)
+        if not match:
+            return "unparsed_script"
+        cursor = match.end()
+        if match.lastgroup == "space":
+            continue
+        if match.lastgroup == "comment":
+            break
+        if match.lastgroup == "boundary":
+            command = ""
+            options = True
+            redirect = recursive = False
+            continue
+        if match.lastgroup == "redirect":
+            redirect = True
+            continue
+        if redirect:
+            redirect = False
+            continue
+        if command == "other":
+            continue
+        raw = match[0]
+        arg = shlex.split(raw, comments=False)[0] if any(c in raw for c in "'\"\\") else raw
+        if not command:
+            if arg in _COMMAND_PREFIXES or re.match(r"^[A-Za-z_]\w*=", arg):
+                continue
+            name = arg.rpartition("/")[2]
+            command = name if name in ("rm", "rmdir") else "other"
+        elif options and arg == "--":
+            options = False
+        elif options and arg.startswith("-"):
+            recursive |= (arg.startswith("--rec") and "--recursive".startswith(arg)) or (not arg.startswith("--") and "r" in arg.casefold())
+        elif recursive or command == "rmdir":
+            if arg.rstrip("/*") in {"", "~"} or arg.startswith("~/") or _expanded(raw):
+                return "destructive"
+            if recursive:
+                risk = "recursive_deletion"
+    return risk
+
+
 def _removal(text: str) -> str | None:
-    """Look at individual operands only. Ignore shell comments and unrelated arguments."""
     risk = None
     for line in text.splitlines():
-        if "rm " not in line and "rm\t" not in line:
+        if "rm" not in line:
             continue
-        if len(line) > 4096:
-            return "unparsed_script"
         try:
-            lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|")
-            lexer.whitespace_split = True
-            args = list(lexer)
+            finding = "unparsed_script" if len(line) > 4096 else _removal_line(line)
         except ValueError:
-            return "unparsed_script"
-        active = recursive = False
-        options = True
-        for arg in args:
-            if arg and arg[0] in ";&|":
-                active = recursive = False
-                options = True
-            elif not active:
-                active = arg in {"rm", "/bin/rm", "/usr/bin/rm"}
-            elif options and arg == "--":
-                options = False
-            elif options and arg.startswith("-"):
-                recursive |= arg == "--recursive" or (not arg.startswith("--") and "r" in arg.casefold())
-            elif recursive:
-                if arg.rstrip("/*") in {"", "~", "$HOME", "${HOME}"}:
-                    return "destructive"
-                risk = "recursive_deletion"
+            finding = "unparsed_script"
+        if finding == "destructive":
+            return finding
+        if not risk or finding == "unparsed_script":
+            risk = finding
     return risk
 
 

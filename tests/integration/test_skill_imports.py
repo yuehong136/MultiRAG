@@ -163,6 +163,13 @@ def test_changed_media_and_dependency_baselines_require_review(skill_http: Json,
     assert diff["changed"] == ["SKILL.md"] and diff["added"] == ["scripts/card.py"]
     assert diff["previous"]["id"] == created["version_id"] and "python:PIL" in diff["new_requirements"]
     assert "script" in diff["new_findings"] and diff["source_changed"]
+    sample = {"kind": "directory", "paths": ["folder/SKILL.md", "folder/scripts/export.sh"], "version": "1.0.1"}
+    safe = w.request(show, sample, [first, b'rm -r build > "$HOME" # $ART'])
+    assert safe["review"]["inspection"]["decision"] == "review"
+    dynamic = [first, b'rm --rec build 2>&1 "$ART"']
+    flagged = w.request(show, sample, dynamic)
+    assert flagged["review"]["inspection"]["decision"] == "blocked" and "$ART" not in str(flagged)
+    assert w.request(add, pinned(sample, flagged), dynamic, key="blocked", status=422)["error_code"] == "IMPORT_BLOCKED"
     danger = w.request(show, changed, [first, b"rm -rf ~"])
     assert danger["review"]["inspection"]["decision"] == "blocked"
     assert w.request(add, pinned(changed, danger), [first, b"rm -rf ~"], key="no", status=422)["error_code"] == "IMPORT_BLOCKED"

@@ -86,3 +86,38 @@ def test_report_does_not_return_commands_or_secrets() -> None:
 )
 def test_matching_is_bounded_to_operands(line: str, finding: str | None) -> None:
     assert _removal(line) == finding
+
+
+# RAGFlow 37bbb06ad0d606b1ae56927b6be1b9b669e62825. These are inert arguments only.
+@pytest.mark.parametrize(
+    ("line", "danger"),
+    [
+        ('rm --rec "$ART"', True),
+        ('rm --force -r "$HOME/frames"', True),
+        ('rmdir "$HOME/poses"', True),
+        ('rm -R "draft; #01" "$ART"', True),
+        ('rm -r drafts > /tmp/file#id "$ART"', True),
+        ('rm -r drafts 2>&1 "${ART}"', True),
+        ('rm -r drafts > "$LOG" "$HOME"', True),
+        ('rm -r "draft#${ART}" # asset', True),
+        ('rm -r drafts >> "$HOME"', False),
+        ('rm -r drafts 2>/dev/null > "$LOG"', False),
+        ('rm -r drafts && echo "$ART"', False),
+        ("rm -r drafts # $ART", False),
+        ('transform -rf "$HOME"', False),
+        ('# rmdir "$HOME/drafts"', False),
+        ('rm -rf drafts >"$HOME/run.log" && rmdir empty', False),
+        ('rm -r "$HOME"\nrm -r drafts', True),
+        ('rm -r "cut\nrm -rf "$HOME"', True),
+        ("rm -" + "r" * 4100 + "\nrm -rf /", True),
+        ("rm -rf 'draft;$ART'", False),
+        (r"rm -rf draft\$ART", False),
+        ("echo rm -rf /", False),
+        ('sudo /bin/rm -r "$ART"', True),
+    ],
+)
+def test_removal_review_only_flags_real_expanded_operands(line: str, danger: bool) -> None:
+    info = review(files={"scripts/clean.sh": line.encode()})
+    assert (info["decision"] == "blocked") is danger
+    assert (info["guidance"] is False) is danger
+    assert not any("ART" in str(i) or "HOME" in str(i) for i in info["findings"])
