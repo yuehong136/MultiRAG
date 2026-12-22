@@ -18,7 +18,8 @@ import json
 import logging
 import os
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from copy import deepcopy
 from functools import partial
 from timeit import default_timer as timer
@@ -346,13 +347,9 @@ class Agent(LLM, ToolBase):
             schema = json.dumps(output_schema, ensure_ascii=False, indent=2)
             schema_prompt = structured_output_prompt(schema)
 
-        component = self._canvas.get_component(self._id)
-        downstreams = component["downstream"] if component else []
-        ex = self.exception_handler()
-        has_message_downstream = any(self._canvas.get_component_obj(cid).component_name.lower() == "message" for cid in downstreams)
-        if has_message_downstream and not (ex and ex["goto"]) and not output_schema:
+        if not output_schema and self._defer_to_message():
             _logger.debug("Streaming agent output to downstream message")
-            self.set_output("content", partial(self.stream_output_with_tools_async, prompt, deepcopy(msg), user_defined_prompt))
+            self.set_output("content", partial(self._deferred_content, self.stream_output_with_tools_async, prompt, deepcopy(msg), user_defined_prompt))
             return
 
         fitted, fit_error = self._fit_messages(prompt, msg)
@@ -398,7 +395,7 @@ class Agent(LLM, ToolBase):
         self.set_output("content", ans)
         return ans
 
-    async def stream_output_with_tools_async(self, prompt: str, msg: list[dict[str, Any]], user_defined_prompt: dict[str, Any] = {}) -> AsyncIterator[str]:
+    async def stream_output_with_tools_async(self, prompt: str, msg: list[dict[str, Any]], user_defined_prompt: dict[str, Any] = {}) -> AsyncGenerator[str, None]:
         if len(msg) > 3:
             st = timer()
             user_request = await full_question(messages=msg, chat_mdl=self.chat_mdl)
@@ -423,22 +420,23 @@ class Agent(LLM, ToolBase):
             cited = True
 
         answer = ""
-        async for delta in self._generate_streamly(msg):
-            if self.check_if_canceled("Agent streaming"):
-                return
-            if delta.find("**ERROR**") >= 0:
-                fallback = self.get_exception_default_value()
-                if fallback:
-                    self.set_output("content", fallback)
-                    yield fallback
-                else:
-                    self.set_output("_ERROR", delta)
-                    self.set_output("content", delta)
+        async with aclosing(self._generate_streamly(msg)) as pieces:
+            async for delta in pieces:
+                if self.check_if_canceled("Agent streaming"):
+                    return
+                if delta.find("**ERROR**") >= 0:
+                    fallback = self.get_exception_default_value()
+                    if fallback:
+                        self.set_output("content", fallback)
+                        yield fallback
+                    else:
+                        self.set_output("_ERROR", delta)
+                        self.set_output("content", delta)
+                        yield delta
+                    return
+                if not need2cite or cited:
                     yield delta
-                return
-            if not need2cite or cited:
-                yield delta
-            answer += delta
+                answer += delta
 
         if not need2cite or cited:
             artifact_md = self._collect_tool_artifact_markdown(existing_text=answer)
@@ -450,11 +448,12 @@ class Agent(LLM, ToolBase):
 
         st = timer()
         cited_answer = ""
-        async for delta in self._gen_citations_async(answer):
-            if self.check_if_canceled("Agent streaming"):
-                return
-            yield delta
-            cited_answer += delta
+        async with aclosing(self._gen_citations_async(answer)) as pieces:
+            async for delta in pieces:
+                if self.check_if_canceled("Agent streaming"):
+                    return
+                yield delta
+                cited_answer += delta
         artifact_md = self._collect_tool_artifact_markdown(existing_text=cited_answer)
         if artifact_md:
             yield "\n\n" + artifact_md
@@ -462,12 +461,14 @@ class Agent(LLM, ToolBase):
         self.callback("gen_citations", {}, cited_answer, elapsed_time=timer() - st)
         self.set_output("content", cited_answer)
 
-    async def _gen_citations_async(self, text):
+    async def _gen_citations_async(self, text: str) -> AsyncGenerator[str, None]:
         retrievals = self._canvas.get_reference()
         retrievals = {"chunks": list(retrievals["chunks"].values()), "doc_aggs": list(retrievals["doc_aggs"].values())}
         formated_refer = kb_prompt(retrievals, self.effective_context_length(self.chat_mdl.max_length), True)
-        async for delta_ans in self._generate_streamly([{"role": "system", "content": citation_plus("\n\n".join(formated_refer))}, {"role": "user", "content": text}]):
-            yield delta_ans
+        messages = [{"role": "system", "content": citation_plus("\n\n".join(formated_refer))}, {"role": "user", "content": text}]
+        async with aclosing(self._generate_streamly(messages)) as pieces:
+            async for delta_ans in pieces:
+                yield delta_ans
 
     async def _with_tool_context(self, prompt: str) -> str:
         """Add what a tool has to tell the model about this run, as LibreChat's toolContextMap does."""

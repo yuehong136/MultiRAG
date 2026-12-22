@@ -391,7 +391,48 @@ class Canvas(Graph):
         self._id = canvas_id
         self._event_recorder = event_recorder
 
+    @staticmethod
+    def _content_readers(components: dict[str, Any]) -> dict[str, set[str]]:
+        """Index possible readers outside execution edges without resolving their inputs."""
+        readers: dict[str, set[str]] = {}
+        # A sibling's business successor may copy an output by its bare
+        # variable name. It must never receive the Message's stream handle.
+        pattern = re.compile(r"([\w:-]+)@content\b")
+
+        def references(value: Any) -> Iterator[str]:
+            if isinstance(value, str):
+                if "@content" in value:
+                    yield from pattern.findall(value)
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    if is_assigner and key == "parameter" and value.get("operator") == "set" and isinstance(item, str):
+                        # VariableAssigner.set only reads braced substitutions.
+                        # A bare component name is stored literally.
+                        for match in re.finditer(ComponentBase.variable_ref_patt, item):
+                            yield from references(match.group(1))
+                    else:
+                        yield from references(item)
+            elif isinstance(value, list):
+                for item in value:
+                    yield from references(item)
+
+        for node, component in components.items():
+            is_assigner = component["obj"]["component_name"].lower() == "variableassigner"
+            for key, value in component["obj"]["params"].items():
+                # Saved results are not declarations of another consumer.
+                if key in {"outputs", "debug_inputs", "custom_header"}:
+                    continue
+                for source in references(value):
+                    if source in components:
+                        readers.setdefault(source, set()).add(node)
+        return readers
+
+    def has_other_content_reader(self, source: str, message: str) -> bool:
+        return any(reader != message and reader in self._active_nodes for reader in self._readers.get(source, ()))
+
     def load(self) -> None:
+        self._readers = self._content_readers(self.dsl["components"])
+        self._active_nodes = set(self.dsl["components"])
         self._mcp_openers: list[Callable[[list[MCPToolCallSession]], None]] = []
         # Only components built from this DSL are owned by Canvas.run.
         self._loading_components = True
@@ -508,25 +549,41 @@ class Canvas(Graph):
         usage = AgentRunUsage(self._tenant_id, self.artifact_session_id or self._id or self.task_id, self.artifact_owner_id)
         recorder = self._event_recorder
         observation = recorder.turn(self._tenant_id, self.artifact_owner_id) if recorder is not None else nullcontext()
-        async with observation as record, self.mcp_sessions(), aclosing(self._run_impl(**kwargs)) as events:
-            while True:
-                # Do not expose this turn's context to the consumer between yields.
-                token = agent_run_usage.set(usage)
-                # Only the server-bound session/owner is trustworthy. Caller
-                # inputs (including legacy user_id) are ordinary workflow data.
-                request_token = set_llm_request_context(self.artifact_session_id, self.artifact_owner_id)
-                try:
-                    event = await anext(events, None)
-                finally:
-                    reset_llm_request_context(request_token)
-                    agent_run_usage.reset(token)
-                if event is None:
-                    break
-                if event.get("event") == "workflow_finished":
-                    event["data"]["usage"] = usage.snapshot()
-                if record is not None:
-                    record(event)
-                yield event
+        try:
+            async with observation as record, self.mcp_sessions(), aclosing(self._run_impl(**kwargs)) as events:
+                while True:
+                    # Do not expose this turn's context to the consumer between yields.
+                    token = agent_run_usage.set(usage)
+                    # Only the server-bound session/owner is trustworthy. Caller
+                    # inputs (including legacy user_id) are ordinary workflow data.
+                    request_token = set_llm_request_context(self.artifact_session_id, self.artifact_owner_id)
+                    try:
+                        event = await anext(events, None)
+                    finally:
+                        reset_llm_request_context(request_token)
+                        agent_run_usage.reset(token)
+                    if event is None:
+                        break
+                    if event.get("event") == "workflow_finished":
+                        event["data"]["usage"] = usage.snapshot()
+                    if record is not None:
+                        record(event)
+                    yield event
+        except BaseException:
+            # The client can leave at any yield, even before Message opens
+            # the first producer. No callable belongs in a persisted run.
+            self._discard_unconsumed()
+            raise
+
+    def _discard_unconsumed(self) -> None:
+        for node in self.path:
+            component = self.get_component(node)
+            if component is None:
+                continue
+            obj = component["obj"]
+            if obj.component_name.lower() in {"llm", "agent", "message"} and isinstance(obj.output("content"), partial):
+                obj.set_output("content", None)
+                obj.set_output("_ERROR", obj.error() or "Stream was not consumed.")
 
     def _prepare_next_tasks_dag(self) -> Iterator[list[str]] | None:
         """Plan batches after Begin for an unconditional run. Dynamic routes choose their own successors."""
@@ -574,6 +631,7 @@ class Canvas(Graph):
             ready = following
         if scheduled != len(incoming):
             raise ValueError("Workflow contains a cycle in its execution edges")
+        self._active_nodes = set(incoming)
         return iter(batches)
 
     async def _run_impl(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -687,6 +745,8 @@ class Canvas(Graph):
                         await asyncio.wait({task})
 
         dag_batches = None if resuming else self._prepare_next_tasks_dag()
+        if dag_batches is None:
+            self._active_nodes = set(self.components)
         completed: set[str] = set()
 
         async def _run_batch(f: int, t: int, prepared: dict[str, dict[str, Any]] | None) -> int:
@@ -867,16 +927,31 @@ class Canvas(Graph):
 
                             async def _pump(pieces: AsyncIterator[Any] = stream) -> None:
                                 # One task reads the whole answer, so what the model's stream opens it also closes there.
-                                async for m in pieces:
-                                    run_events.put_nowait((answer_piece, m))
+                                async with aclosing(pieces):
+                                    async for m in pieces:
+                                        run_events.put_nowait((answer_piece, m))
 
                             pump = asyncio.ensure_future(_pump())
-                            async with aclosing(_arrivals_while(pump)) as arrivals:
-                                async for kind, payload in arrivals:
-                                    ev = await _process_stream(payload) if kind is answer_piece else decorate(kind, payload)
-                                    if ev:
-                                        yield ev
-                            pump.result()
+                            try:
+                                async with aclosing(_arrivals_while(pump)) as arrivals:
+                                    async for kind, payload in arrivals:
+                                        ev = await _process_stream(payload) if kind is answer_piece else decorate(kind, payload)
+                                        if ev:
+                                            yield ev
+                                pump.result()
+                            except (asyncio.CancelledError, GeneratorExit):
+                                cpn_obj.set_output("content", None)
+                                raise
+                            except Exception as error:
+                                cpn_obj.set_output("content", None)
+                                cpn_obj.set_output("_ERROR", str(error))
+                                # One template can own several streams. Keep completed
+                                # results and retire unopened streams without calling them.
+                                self._discard_unconsumed()
+                                for source in partials:
+                                    yield _node_finished(self.get_component_obj(source))
+                                yield _node_finished(cpn_obj)
+                                raise
                         else:
                             for m in stream:
                                 ev = await _process_stream(m)
@@ -926,13 +1001,30 @@ class Canvas(Graph):
                     elif ex and ex["default_value"]:
                         yield decorate("message", {"content": ex["default_value"]})
                         yield decorate("message_end", {})
+                    elif (
+                        cpn_obj.component_name.lower() in {"agent", "llm"}
+                        and "Task has been canceled" not in str(cpn_obj.error())
+                        and any(self.get_component(target) and self.get_component_type(target).lower() == "message" for target in cpn["downstream"])
+                    ):
+                        # Both HTTP transports stop at the first canvas error.
+                        # Deliver the failed step before failing the turn, just
+                        # as for a producer consumed inside Message._stream.
+                        failure = "Model execution failed."
+                        cpn_obj.set_output("_ERROR", failure)
+                        cpn_obj.set_output("content", None)
+                        self._discard_unconsumed()
+                        for source in partials:
+                            yield _node_finished(self.get_component_obj(source))
+                        yield _node_finished(cpn_obj)
+                        self.error = failure
+                        raise RuntimeError(failure)
                     else:
                         self.error = cpn_obj.error()
 
                 if cpn_obj.component_name.lower() not in ("iteration", "loop"):
                     if isinstance(cpn_obj.output("content"), partial):
                         if self.error:
-                            cpn_obj.set_output("content", None)
+                            self._discard_unconsumed()
                             yield _node_finished(cpn_obj)
                         else:
                             partials.append(self.path[i])
@@ -976,6 +1068,9 @@ class Canvas(Graph):
                 completed.update(self.path[idx:to])
             idx = to
             if self.error:
+                self._discard_unconsumed()
+                for source in partials:
+                    yield _node_finished(self.get_component_obj(source))
                 logging.error("Workflow execution failed for task %s", self.task_id)
                 break
 

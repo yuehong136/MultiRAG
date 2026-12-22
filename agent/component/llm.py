@@ -18,7 +18,8 @@ import json
 import logging
 import os
 import re
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing, nullcontext
 from copy import deepcopy
 from functools import partial
 from typing import Any
@@ -33,6 +34,7 @@ from api.db.services.llm_service import LLMBundle
 from common.asyncio_utils import finish_owned_work
 from common.connection_utils import timeout
 from common.constants import LLMType
+from common.exceptions import TaskCanceledException
 from core.prompts.generator import citation_prompt, message_fit_in, structured_output_prompt, tool_call_summary
 
 
@@ -399,6 +401,44 @@ class LLM(ComponentBase):
             sys_prompt = re.sub(rf"<{tag}>(.*?)</{tag}>", "", sys_prompt, flags=re.DOTALL | re.IGNORECASE)
         return pts, sys_prompt
 
+    def _defer_to_message(self) -> bool:
+        """Only one guaranteed streaming reader may own a lazy producer.
+
+        Other consumers share the materialized output of this invocation. In
+        particular, an exception route needs the real outcome before dispatch.
+        """
+        component = self._canvas.get_component(self._id)
+        downstream = component.get("downstream", []) if component else []
+        if len(downstream) != 1 or self.exception_handler() or self._param.output_structure or getattr(self._param, "json_output", False):
+            return False
+        target = self._canvas.get_component(downstream[0])
+        if not target or target["downstream"]:
+            return False
+        message = target["obj"]
+        return message.component_name.lower() == "message" and message.consumes_component(self._id) and not self._canvas.has_other_content_reader(self._id, downstream[0])
+
+    async def _deferred_content(self, generate: Callable[..., AsyncGenerator[str, None]], *args: Any) -> AsyncGenerator[str, None]:
+        # Some model adapters set _ERROR and stop, others yield the error
+        # marker first. Neither may be rendered as a successful template.
+        try:
+            async with aclosing(generate(*args)) as stream:
+                async for piece in stream:
+                    if self.error() or "**ERROR**" in piece:
+                        raise RuntimeError("Model stream failed.")
+                    yield piece
+                if self.is_canceled():
+                    raise TaskCanceledException("Task has been canceled")
+                if self.error():
+                    raise RuntimeError("Model stream failed.")
+        except (asyncio.CancelledError, GeneratorExit, TaskCanceledException):
+            self.set_output("content", None)
+            self.set_output("_ERROR", "Task has been canceled")
+            raise
+        except Exception as error:
+            self.set_output("content", None)
+            self.set_output("_ERROR", "Model stream failed.")
+            raise RuntimeError("Model stream failed.") from error
+
     async def _generate_async(self, msg: list[dict[str, Any]], **kwargs: Any) -> str:
         kwargs = {**self._get_chat_template_kwargs(), **kwargs}
         if not self.imgs:
@@ -413,8 +453,9 @@ class LLM(ComponentBase):
         stream_kwargs = {"images": self.imgs} if self.imgs else {}
         stream_kwargs.update(self._get_chat_template_kwargs())
         stream_kwargs.update(kwargs)
-        async for value in self._reasoning_safe_stream(msg, stream_kwargs):
-            yield value
+        async with aclosing(self._reasoning_safe_stream(msg, stream_kwargs)) as pieces:
+            async for value in pieces:
+                yield value
 
     async def _reasoning_safe_stream(
         self,
@@ -447,17 +488,18 @@ class LLM(ComponentBase):
             in_reasoning = False
             saw_visible_answer = False
             saw_error = False
-            async for kind, value, _state in _stream_with_think_delta(
-                stream,
-                min_tokens=0,
-            ):
-                if kind == "marker":
-                    in_reasoning = value == "<think>"
-                elif value.strip() and not in_reasoning:
-                    saw_visible_answer = True
-                if "**ERROR**" in value:
-                    saw_error = True
-                yield value
+            async with aclosing(stream) if hasattr(stream, "aclose") else nullcontext():
+                async for kind, value, _state in _stream_with_think_delta(
+                    stream,
+                    min_tokens=0,
+                ):
+                    if kind == "marker":
+                        in_reasoning = value == "<think>"
+                    elif value.strip() and not in_reasoning:
+                        saw_visible_answer = True
+                    if "**ERROR**" in value:
+                        saw_error = True
+                    yield value
 
             if saw_visible_answer or saw_error:
                 return
@@ -496,20 +538,21 @@ class LLM(ComponentBase):
 
         stream_kwargs = {"images": self.imgs} if self.imgs else {}
         stream_kwargs.update(self._get_chat_template_kwargs())
-        async for ans in self._reasoning_safe_stream(msg, stream_kwargs):
-            if self.check_if_canceled("LLM streaming"):
-                return
+        async with aclosing(self._reasoning_safe_stream(msg, stream_kwargs)) as pieces:
+            async for ans in pieces:
+                if self.check_if_canceled("LLM streaming"):
+                    return
 
-            if ans.find("**ERROR**") >= 0:
-                if self.get_exception_default_value():
-                    self.set_output("content", self.get_exception_default_value())
-                    yield self.get_exception_default_value()
-                else:
-                    self.set_output("_ERROR", ans)
-                return
+                if ans.find("**ERROR**") >= 0:
+                    if self.get_exception_default_value():
+                        self.set_output("content", self.get_exception_default_value())
+                        yield self.get_exception_default_value()
+                    else:
+                        self.set_output("_ERROR", ans)
+                    return
 
-            answer += ans
-            yield ans
+                answer += ans
+                yield ans
 
         self.set_output("content", answer)
 
@@ -564,10 +607,8 @@ class LLM(ComponentBase):
                 self.set_output("_ERROR", error)
             return
 
-        downstreams = self._canvas.get_component(self._id)["downstream"] if self._canvas.get_component(self._id) else []
-        ex = self.exception_handler()
-        if any(self._canvas.get_component_obj(cid).component_name.lower() == "message" for cid in downstreams if self._canvas.get_component(cid)) and not (ex and ex["goto"]):
-            self.set_output("content", partial(self._stream_output_async, prompt, deepcopy(msg)))
+        if self._defer_to_message():
+            self.set_output("content", partial(self._deferred_content, self._stream_output_async, prompt, deepcopy(msg)))
             return
 
         error = ""
