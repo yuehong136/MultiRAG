@@ -54,6 +54,12 @@
 - 经单独授权，本机原验收租户在独立的本人空间启用两个固定版本，已逐一读回归档并拒绝分发身份。日常浏览器切到回望画板，前臂支点在画框下方 9.9%，可切至完整前臂。新生成 PNG 109,993 字节，星仪按 17° 渲染，MP4 1,032,355 字节。刷新接回同一次任务，内置浏览器实际播放，逐帧复验 72 帧互不相同。只保留临时运行，未向原项目写入素材或新版。退出时登录再次到期。
 - 对照 [即梦工具](https://jimeng.jianying.com/tutorials/custom-skill-toolkit)、[TapNow 授权范围](https://docs.tapnow.ai/zh/docs/agent/tapnow-agent)、[LibTV 的结果获取](https://github.com/libtv-labs/libtv-skills/blob/c609246c1eca69f6bc129bcbb5d64c36734e4a4a/README.md)、[Runway 的可复用操作](https://help.runwayml.com/hc/en-us/articles/53907039424915-Using-Agent-Skills)将意图、试用参数、执行和取回分离。[OpenAI Agents 的挂载边界](https://github.com/openai/openai-agents-python/blob/6f37546b009ece01ee6b82b4718d64c5eee2c924/src/agents/sandbox/sandboxes/docker.py)、[LangGraph 的重试处理](https://github.com/langchain-ai/langgraph/blob/88bcebd3ffcc98d1ddc0ec80ce65283b8f43e99e/libs/langgraph/langgraph/pregel/_retry.py)与 [Remotion 产物实现](https://github.com/remotion-dev/remotion/blob/4d51623ce1351334950e35cb29d9e6f2698d38e8/packages/renderer/src/render-media.ts)用于检查输入隔离、迟到结果和解码。公开功能介绍与源码对照不计入供应商实测。
 
+## 2026-12-22 · 技能详情到作品
+
+- MultiRAG `ee47cf2e1`、`10cf8c709` 与 Web `905890e6`、`556c973e`、`9aa8e746` 增加了[按固定版本选画板](../creative-studio/P8.md#从技能反查画板)和可见图层的同版缩略图。参考来源、日期、最新文件差异及开放范围见[本轮复核](../creative-studio/P8-EVIDENCE.md)。原 P8 指令、旧文档日期与迁移批次保留原貌。
+- 新增或重跑 9 项 HTTP 集成、异步数据库检查和 9 项导入约束，覆盖版本与账号越界、已隐藏源图缺失、已定稿和旧版本不混用。Web 本轮 72 个 Node 用例与 231 项组件检查，重复项目名再加一例独立复测；两套协议构建、样式分层、依赖环和体积预算通过。
+- 内置浏览器在六分支隔离样本中用键盘搜索并选择，停用的前臂版本不自动替换，后台为零次运行。另一次选择星仪并点确认，实际渲染和循环播放 3 秒成片。原验收租户已恢复登录，在日常 5173 实际从技能进入同名作品中的「回望」第 3 版，命中星仪和 17°。此轮未对日常样本重复派单。
+
 ## 2026-10-04 · 核心协议与资产扩展
 
 2026-10-04。本轮按“Go 跟源码、Python 跟核心行为并可增强”调整，核心及消费者已实现并验证。
