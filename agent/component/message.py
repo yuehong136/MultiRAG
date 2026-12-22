@@ -28,7 +28,7 @@ import os
 import random
 import re
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from functools import partial
 from typing import Any
 
@@ -145,6 +145,10 @@ class Message(ComponentBase):
             if fallback_to_str:
                 return str(value)
             return ""
+
+    def iter_variable_references(self) -> Iterator[str]:
+        for _, ref in self._iter_input_references("".join(self._param.content)):
+            yield ref
 
     def get_input_elements(self) -> dict[str, Any]:
         return self.get_input_elements_from_text("".join(self._param.content))

@@ -15,11 +15,14 @@
 #
 import numbers
 import os
+import re
 from abc import ABC
+from collections.abc import Iterator
 from typing import Any
 
 from agent.component.base import ComponentBase, ComponentParamBase
 from api.utils.api_utils import timeout
+from common.variable_utils import normalize_variable_ref
 
 
 class VariableAssignerParam(ComponentParamBase):
@@ -42,6 +45,46 @@ class VariableAssigner(ComponentBase, ABC):
     _param: VariableAssignerParam
     component_name = "VariableAssigner"
     _NO_PARAMETER_OPERATORS = {"clear", "remove_first", "remove_last"}
+
+    def iter_variable_references(self) -> Iterator[str]:
+        # Assignments bypass ComponentBase.inputs. Both the destination and
+        # reference operands are read during invocation, even for overwrite.
+        if not isinstance(self._param.variables, list):
+            return
+        written: set[str] = set()
+        for item in self._param.variables:
+            if not isinstance(item, dict) or not isinstance(item.get("variable"), str):
+                continue
+            yield item["variable"]
+            target = normalize_variable_ref(item["variable"])
+            operator, parameter = item.get("operator"), item.get("parameter")
+            if isinstance(parameter, str):
+                if operator in ("overwrite", "append", "extend"):
+                    yield parameter
+                elif operator == "set" and "{" in parameter:
+                    # Only string/null destinations interpolate. An earlier
+                    # write can change the type before this operation runs.
+                    if target in written or self._may_interpolate(target):
+                        for match in re.finditer(self.variable_ref_patt, parameter):
+                            yield match.group(1)
+            if operator != "clear":
+                written.add(target)
+
+    def _may_interpolate(self, target: str) -> bool:
+        # Canvas has already checked the owner. Inspect stored types only,
+        # without evaluating a reference, descriptor or lazy output.
+        owner, sep, path = target.partition("@")
+        if not sep:
+            value = self._canvas.globals.get(target)
+        else:
+            root, *keys = path.split(".")
+            outputs = self._canvas.get_component_obj(owner).get_param("outputs")
+            value = outputs.get(root, {}).get("value")
+            for key in keys:
+                if not isinstance(value, dict):
+                    return True
+                value = value.get(key)
+        return value is None or isinstance(value, str)
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
     def _invoke(self, **kwargs: Any) -> None:

@@ -373,3 +373,107 @@ async def test_close_between_batches_does_not_release_pending_join(runtime: list
         pytest.fail("the longer branch never finished")
     assert JOIN not in canvas.path and canvas.globals["env.join"] == 0
     assert [role for role, _ in canvas.history] == ["user"]
+
+
+@pytest.mark.parametrize("op", ["overwrite", "append", "extend", "target", "template", "missing"])
+@pytest.mark.parametrize("first", [True, False])
+async def test_assignment_checks_the_whole_batch_before_reading_draft_outputs(runtime: list[Canvas], monkeypatch: pytest.MonkeyPatch, op: str, first: bool) -> None:
+    draft = "Message:draft"
+    dsl = dag_dsl({"begin": [A, B] if first else [B, A], A: [], B: [], draft: []})
+    ref = " {{Message:draft@payload.nested.items}} "
+    assignment = {"variable": "env.b", "operator": op, "parameter": ref}
+    if op == "target":
+        assignment.update(variable=ref, operator="clear")
+    elif op == "template":
+        dsl["components"][B]["obj"]["params"]["variables"][0].update(operator="overwrite", parameter="sys.query")
+        assignment.update(operator="set", parameter="text {Message:draft@content}")
+    elif op == "missing":
+        assignment.update(operator="overwrite", parameter="Message:missing@content")
+    dsl["components"][B]["obj"]["params"]["variables"].append(assignment)
+    canvas = load(runtime, dsl)
+    canvas.get_component_obj(draft).set_output("payload", {"nested": {"items": ["inactive-preview"]}})
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("rejected batch read or invoked a component")
+
+    monkeypatch.setattr(canvas.get_component_obj(draft), "output", forbidden)
+    for node in (A, B):
+        obj = canvas.get_component_obj(node)
+        monkeypatch.setattr(obj, "thoughts", forbidden)
+        monkeypatch.setattr(obj, "get_input", forbidden)
+        monkeypatch.setattr(obj, "_invoke", forbidden)
+    events: list[dict[str, Any]] = []
+    with pytest.raises(ValueError, match="dependency"):
+        async for event in canvas.run(query="invalid"):
+            events.append(event)
+    assert canvas.path == node_events(events, "node_started") == node_events(events, "node_finished") == ["begin"]
+    assert canvas.globals["env.a"] == canvas.globals["env.b"] == 0
+    assert "inactive-preview" not in json.dumps(events)
+
+
+@pytest.mark.parametrize("failure", ["message", "descriptor", "arguments", "thoughts"])
+async def test_late_input_error_precedes_all_batch_starts(runtime: list[Canvas], monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    bad = "Message:bad" if failure == "message" else B
+    dsl = dag_dsl({"begin": [A, bad], A: [], bad: [], X: []})
+    params = dsl["components"][bad]["obj"]["params"]
+    if failure == "message":
+        params["content"] = [f"{{{X}@preview}}"]
+    elif failure == "descriptor":
+        params["inputs"] = {"source": {"_cpn_id": X, "value": "inactive-preview"}}
+    canvas = load(runtime, dsl)
+
+    def fail_input(*args: Any, **kwargs: Any) -> None:
+        raise ValueError("bad arguments")
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("must not read or invoke before admission")
+
+    monkeypatch.setattr(canvas.get_component_obj(X), "output", unexpected)
+    monkeypatch.setattr(canvas.get_component_obj(A), "_invoke", unexpected)
+    if failure in {"arguments", "thoughts"}:
+        monkeypatch.setattr(canvas.get_component_obj(bad), "get_input" if failure == "arguments" else "thoughts", fail_input)
+    events: list[dict[str, Any]] = []
+    with pytest.raises(ValueError, match="bad arguments" if failure in {"arguments", "thoughts"} else "dependency"):
+        async for event in canvas.run(query="invalid"):
+            events.append(event)
+    assert node_events(events, "node_started") == node_events(events, "node_finished") == canvas.path == ["begin"]
+    assert canvas.globals["env.a"] == 0
+
+
+async def test_assignment_completed_nested_read_write_and_literals_resolve_once(runtime: list[Canvas], monkeypatch: pytest.MonkeyPatch) -> None:
+    dsl = dag_dsl({"begin": [A], A: [B], B: [], X: []})
+    dsl["globals"].update({"env.dest": "", "env.array": [], "env.literal": ""})
+    dsl["components"][B]["obj"]["params"]["variables"] = [
+        {"variable": "{{VariableAssigner:a@payload.nested.text}}", "operator": "overwrite", "parameter": "sys.query"},
+        {"variable": "env.dest", "operator": "overwrite", "parameter": "{VariableAssigner:a@payload.nested.text}"},
+        {"variable": "env.array", "operator": "append", "parameter": "env.dest"},
+        {"variable": "env.array", "operator": "extend", "parameter": "VariableAssigner:a@payload.nested.items"},
+        {"variable": "env.literal", "operator": "set", "parameter": "VariableAssigner:x@unused"},
+        {"variable": "env.b", "operator": "set", "parameter": "{VariableAssigner:x@unused}"},
+        {"variable": "VariableAssigner:a@payload.nested.number", "operator": "set", "parameter": "{VariableAssigner:x@unused}"},
+    ]
+    canvas = load(runtime, dsl)
+    canvas.get_component_obj(A).set_output("payload", {"nested": {"text": "old", "items": ["second"], "number": 0}})
+    obj = canvas.get_component_obj(B)
+    get_input, get_value = obj.get_input, canvas.get_variable_value
+    calls, refs = [], []
+
+    def inputs() -> dict[str, Any]:
+        calls.append(B)
+        return get_input()
+
+    def value(ref: str) -> Any:
+        refs.append(ref)
+        return get_value(ref)
+
+    monkeypatch.setattr(obj, "get_input", inputs)
+    monkeypatch.setattr(canvas, "get_variable_value", value)
+    events = [event async for event in canvas.run(query="new")]
+    assert calls == [B]
+    assert refs.count("sys.query") == refs.count("{VariableAssigner:a@payload.nested.text}") == 1
+    assert not any("VariableAssigner:x" in ref for ref in refs)
+    assert node_events(events, "node_started") == node_events(events, "node_finished") == ["begin", A, B]
+    assert canvas.get_component_obj(A).output("payload")["nested"]["text"] == canvas.globals["env.dest"] == "new"
+    assert canvas.get_component_obj(A).output("payload")["nested"]["number"] == "{VariableAssigner:x@unused}"
+    assert canvas.globals["env.array"] == ["new", "second"]
+    assert canvas.globals["env.literal"] == "VariableAssigner:x@unused" and canvas.globals["env.b"] == "{VariableAssigner:x@unused}"

@@ -49,7 +49,7 @@ from common.exceptions import TaskCanceledException
 from common.llm_request_context import reset_llm_request_context, set_llm_request_context
 from common.misc_utils import get_uuid, hash_str2int
 from common.token_utils import AgentRunUsage, agent_run_usage
-from common.variable_utils import get_variable_param_value
+from common.variable_utils import get_variable_param_value, normalize_variable_ref
 from core.prompts.generator import chunks_format
 from core.utils.redis_conn import REDIS_CONN
 from core.utils.tts_cache import TTSModel, synthesize_with_cache
@@ -294,7 +294,7 @@ class Graph:
         return "".join(out_parts)
 
     def get_variable_value(self, exp: str) -> Any:
-        exp = exp.strip("{").strip("}").strip(" ").strip("{").strip("}")
+        exp = normalize_variable_ref(exp)
         if exp.find("@") < 0:
             return self.globals[exp]
         cpn_id, var_nm = exp.split("@", 1)
@@ -314,7 +314,7 @@ class Graph:
         return get_variable_param_value(obj, path)
 
     def set_variable_value(self, exp: str, value: Any) -> None:
-        exp = exp.strip("{").strip("}").strip(" ").strip("{").strip("}")
+        exp = normalize_variable_ref(exp)
         if exp.find("@") < 0:
             self.globals[exp] = value
             return
@@ -689,7 +689,7 @@ class Canvas(Graph):
         dag_batches = None if resuming else self._prepare_next_tasks_dag()
         completed: set[str] = set()
 
-        async def _run_batch(f: int, t: int) -> int:
+        async def _run_batch(f: int, t: int, prepared: dict[str, dict[str, Any]] | None) -> int:
             if self.is_canceled():
                 msg = f"Task {self.task_id} has been canceled during batch execution."
                 logging.info(msg)
@@ -713,14 +713,15 @@ class Canvas(Graph):
                 cpn = self.get_component_obj(self.path[i])
                 if cpn.component_name.lower() in ["begin", "userfillup"]:
                     call_kwargs = {"inputs": kwargs.get("inputs", {})}
+                elif prepared is not None:
+                    call_kwargs = prepared[cpn._id]
                 else:
-                    if dag_batches is None:
-                        # Dynamic routes can legitimately skip an unselected input.
-                        elements = cpn.get_input_elements()
-                        if not resuming and any(isinstance(ele, dict) and ele.get("_cpn_id") and ele["_cpn_id"] not in self.path[:i] for ele in elements.values()):
-                            self.path.pop(i)
-                            t -= 1
-                            continue
+                    # Dynamic routes can legitimately skip an unselected input.
+                    elements = cpn.get_input_elements()
+                    if not resuming and any(isinstance(ele, dict) and ele.get("_cpn_id") and ele["_cpn_id"] not in self.path[:i] for ele in elements.values()):
+                        self.path.pop(i)
+                        t -= 1
+                        continue
                     call_kwargs = cpn.get_input()
                 i += 1
 
@@ -733,6 +734,10 @@ class Canvas(Graph):
                 await asyncio.gather(*tasks)
             return t
 
+        def _require_completed(owner: str) -> None:
+            if owner not in completed:
+                raise ValueError("Workflow input dependency has not completed")
+
         def _node_inputs(cpn_obj: ComponentBase, *, finished: bool = False) -> dict[str, Any]:
             # Resolve prompt references before invocation, without exporting the
             # canvas state, webhook payload, credentials or uploaded files.
@@ -741,8 +746,8 @@ class Canvas(Graph):
             # value or a sibling scheduled in this batch is not a ready input.
             if dag_batches is not None and not finished and cpn_obj._id != "begin":
                 for item in elements.values():
-                    if isinstance(item, dict) and item.get("_cpn_id") and item["_cpn_id"] not in completed:
-                        raise ValueError("Workflow input dependency has not completed")
+                    if isinstance(item, dict) and item.get("_cpn_id"):
+                        _require_completed(item["_cpn_id"])
             values = {key: item.get("value") for key, item in elements.items() if isinstance(item, dict)}
             if finished:
                 values.update(cpn_obj.get_input_values())
@@ -755,6 +760,33 @@ class Canvas(Graph):
                 and not any(part in key.lower() for part in ("password", "secret", "token", "api_key", "auth", "cookie"))
             }
             return self.redact_sensitive_data(values)
+
+        async def _node_started(node: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
+            # Prompt assembly can make synchronous model metadata queries.
+            thoughts = await asyncio.to_thread(self.get_component_thoughts, node)
+            return decorate(
+                "node_started",
+                {
+                    "inputs": inputs if inputs is not None else _node_inputs(self.get_component_obj(node)),
+                    "created_at": int(time.time()),
+                    "component_id": node,
+                    "component_name": self.get_component_name(node),
+                    "component_type": self.get_component_type(node),
+                    "thoughts": thoughts,
+                },
+            )
+
+        async def _prepare_dag_inputs(nodes: list[str]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+            # Validate references across the whole batch before resolving a
+            # template, collecting thoughts or announcing even the first node.
+            for node in nodes:
+                for ref in self.get_component_obj(node).iter_variable_references():
+                    owner, sep, _ = normalize_variable_ref(ref).partition("@")
+                    if sep:
+                        _require_completed(owner)
+            visible = {node: _node_inputs(self.get_component_obj(node)) for node in nodes}
+            calls = {node: self.get_component_obj(node).get_input() for node in nodes if node != "begin"}
+            return [await _node_started(node, visible[node]) for node in nodes], calls
 
         def _node_finished(cpn_obj: ComponentBase) -> dict[str, Any]:
             outputs = cpn_obj.output()
@@ -782,21 +814,19 @@ class Canvas(Graph):
             if resuming and idx == 0:
                 # Siblings may read submitted values. Finish the forms first.
                 to = next((i for i, node in enumerate(self.path) if self.get_component_type(node).lower() != "userfillup"), to)
-            for i in range(idx, to):
-                # thoughts 会走组件的同步 prompt 组装（内含自开连接的模型查询）——入线程池
-                thoughts = await asyncio.to_thread(self.get_component_thoughts, self.path[i])
-                yield decorate(
-                    "node_started",
-                    {
-                        "inputs": _node_inputs(self.get_component_obj(self.path[i])),
-                        "created_at": int(time.time()),
-                        "component_id": self.path[i],
-                        "component_name": self.get_component_name(self.path[i]),
-                        "component_type": self.get_component_type(self.path[i]),
-                        "thoughts": thoughts,
-                    },
-                )
-            batch = asyncio.ensure_future(_run_batch(idx, to))
+            prepared = None
+            if dag_batches is not None:
+                try:
+                    starts, prepared = await _prepare_dag_inputs(self.path[idx:to])
+                except Exception:
+                    del self.path[idx:to]
+                    raise
+                for start in starts:
+                    yield start
+            else:
+                for i in range(idx, to):
+                    yield await _node_started(self.path[i])
+            batch = asyncio.ensure_future(_run_batch(idx, to, prepared))
             async with aclosing(_arrivals_while(batch)) as arrivals:
                 async for kind, payload in arrivals:
                     yield decorate(kind, payload)
