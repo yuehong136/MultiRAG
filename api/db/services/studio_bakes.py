@@ -34,7 +34,12 @@ class Keep(Strict):
 
 def progress(job: StudioJob, step: str, done: int, steps: Json) -> Json:
     p = job.payload["production"]
-    return {"quality": p["quality"], "source": digest(p["source"]), "plan_id": p["plan_id"], "stage": step, "done": done, "frames": p["source"]["frames"], "steps": steps}
+    frames = p["source"]["frames"]
+    # Only render_frames sends frame progress. Preserve its verified count
+    # during export, including the checkpoint a client sees on reconnect.
+    if steps.get("render_frames", {}).get("receipt", {}).get("completed") == frames:
+        done = frames
+    return {"quality": p["quality"], "source": digest(p["source"]), "plan_id": p["plan_id"], "stage": step, "done": done, "frames": frames, "steps": steps}
 
 
 async def eligible(db: AsyncSession, owner: Actor, job: StudioJob, *, check_bytes: bool = False) -> tuple[Bake, str, dict[str, bytes]]:
