@@ -24,6 +24,10 @@ def assemble(folder: Path, frames: int, report: Json) -> tuple[Path, Path]:
         path = media[name]
         if path.is_symlink() or not 0 < path.stat().st_size <= 128 << 20 or codec.sha(path) != receipts[step]["digest"]:
             raise StudioError("delivery_failed")
+    poster = output / "Camera.jpg"
+    if poster.is_symlink() or not 0 < poster.stat().st_size < 4 << 20 or codec.sha(poster) != receipts["animate_scene"]["lab"]["poster"]:
+        raise StudioError("delivery_failed")
+    media["Camera.jpg"] = poster
     codec.ffmpeg(
         [
             "-protocol_whitelist",

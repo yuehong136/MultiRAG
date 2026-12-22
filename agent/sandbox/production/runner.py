@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from . import lab as upstream_lab
+from .install_lab import COMMIT
 from .policy import HOME, MAX_FRAMES, STEPS, compatible, digest, file_digest, receipt_file, valid_identity
 
 Json = dict[str, Any]
@@ -17,7 +19,7 @@ Progress = Callable[[float, float | None, str | None], Awaitable[None]]
 OUTPUTS = {"build_character": "Rig.blend", "animate_scene": "Lan.blend", "export_scene": "Lan.glb"}
 
 
-def isolate(root: Path, spec: Path, output: Path, step: str) -> tuple[list[str], dict[str, str]]:
+def isolate(root: Path, spec: Path, output: Path, step: str, *, official: bool = True) -> tuple[list[str], dict[str, str]]:
     if step not in STEPS:
         raise ValueError("Unsupported step")
     venv = root / "runtime"
@@ -26,17 +28,21 @@ def isolate(root: Path, spec: Path, output: Path, step: str) -> tuple[list[str],
     pyhome = exe.parent.parent
     code = HOME / "engine"
     model = root / "Lan.glb"
+    lab = root / "lab"
+    upstream = root / ("lab-" + COMMIT)
     env = {"LANG": "en_US.UTF-8", "PATH": "/usr/bin:/bin", "HOME": str(output), "TMPDIR": str(output), "BLENDER_USER_RESOURCES": str(output / "user")}
     command = [str(python), "-I", "-B", "-u", str(code / "execute.py"), step, str(model), str(spec)]
+    if official:
+        command = [str(lab / "bin/python"), "-I", "-B", "-u", str(code / "lab_stdio.py"), str(upstream), str(python), step, str(model), str(spec)]
     if sys.platform == "darwin":
-        params = {"VENV": venv, "PYTHON": exe, "PYHOME": pyhome, "CODE": code, "MODEL": model, "SPEC": spec, "OUT": output}
+        params = {"LAB": lab, "UPSTREAM": upstream, "VENV": venv, "PYTHON": exe, "PYHOME": pyhome, "CODE": code, "MODEL": model, "SPEC": spec, "OUT": output}
         prefix = ["/usr/bin/sandbox-exec"]
         for key, file in params.items():
             prefix.extend(["-D", f"{key}={file}"])
         return [*prefix, "-f", str(HOME / "macos.sb"), *command], env
     if sys.platform == "linux" and (binary := shutil.which("bwrap")):
         prefix = [binary, "--die-with-parent", "--new-session", "--unshare-all", "--cap-drop", "ALL", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
-        for path in (Path("/usr"), Path("/lib"), Path("/lib64"), Path("/etc/ld.so.cache"), pyhome, venv, code, model, spec):
+        for path in (Path("/usr"), Path("/lib"), Path("/lib64"), Path("/etc/ld.so.cache"), pyhome, venv, lab, upstream, code, model, spec):
             if path.exists() and path != Path("/"):
                 prefix.extend(["--ro-bind", str(path), str(path)])
         return [*prefix, "--bind", str(output), str(output), "--chdir", str(output), "--", *command], env
@@ -101,24 +107,15 @@ class Runner:
                 return {**data, "replayed": True}
             command, env = isolate(self.root, self.spec_path, self.work, step)
             await notify(0, self.total, step)
-            process = await asyncio.create_subprocess_exec(*command, env=env, cwd=self.work, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-            try:
-                async with asyncio.timeout(780 if step == "render_frames" else 100):
-                    last = 0
-                    while process.returncode is None:
-                        try:
-                            await asyncio.wait_for(process.wait(), timeout=0.65)
-                        except TimeoutError:
-                            if step == "render_frames" and (done := self.progress()) > last:
-                                await notify(done, self.total, step)
-                                last = done
-                if process.returncode != 0:
-                    raise RuntimeError("Blender did not produce an approved result")
-            finally:
-                if process.returncode is None:
-                    process.kill()
-                    await process.wait()
-            data = {"scope": self.scope, "digest": self.proof(step), "receipt": receipt_file(self.work / (step + ".json"))}
+            async with asyncio.timeout(815 if step == "render_frames" else 110), asyncio.TaskGroup() as group:
+                call = group.create_task(upstream_lab.run(command, env, self.work, step, "Lan_Rig"))
+                last = 0
+                while not call.done():
+                    await asyncio.wait({call}, timeout=0.65)
+                    if step == "render_frames" and (done := self.progress()) > last:
+                        await notify(done, self.total, step)
+                        last = done
+            data = {"scope": self.scope, "digest": self.proof(step), "receipt": receipt_file(self.work / (step + ".json")), "lab": call.result()}
             marker = self.spec_path.parent / (step + ".ok")
             temp = marker.with_suffix(".tmp")
             temp.write_text(json.dumps(data, allow_nan=False), encoding="utf8")

@@ -192,6 +192,11 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
     progress = final["bake"]
     assert progress["steps"]["build_character"]["replayed"] and progress["steps"]["animate_scene"]["replayed"]
     assert progress["steps"]["render_frames"]["receipt"]["cached"] >= paused[0]
+    for stage in policy.STEPS:
+        lab = progress["steps"][stage]["lab"]
+        assert lab["server"] == "blender-mcp" and lab["protocol"] == progress["mcp"]["protocol"]
+        assert lab["data"]["armatures"] == 1 and "get_object_detail_summary" in lab["calls"]
+    assert "render_viewport_to_path" in progress["steps"]["animate_scene"]["lab"]["calls"]
     assert calls == [model] and progress["mcp"]["calls"][-1] == "job_status"
     assert s.data("GET", s.path)["revision"] == s.rev
     assert len(s.data("GET", s.job.rstrip("/"))["items"]) == 2
@@ -207,6 +212,7 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
         assert meta["source"] == bake["source"] and meta["mcp"] == progress["mcp"]
         assert pack.read("Lan.mp4") == movie and pack.read("Lan.glb").startswith(b"glTF")
         assert pack.getinfo("Lan.blend").file_size > 65536
+        assert hashlib.sha256(pack.read("Camera.jpg")).hexdigest() == progress["steps"]["animate_scene"]["lab"]["poster"]
     keep = {"title": "Lan", "sha256": progress["movie_sha256"]}
     s.request("POST", endpoint + "/keep", 409, json={**keep, "sha256": "e" * 64})
     saved = s.data("POST", endpoint + "/keep", 201, json=keep)

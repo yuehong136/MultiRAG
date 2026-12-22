@@ -32,7 +32,16 @@ def save(name: str) -> None:
     file.replace(target)
 
 
-def main(action: str, source: Path, spec: Path) -> None:
+selection: tuple[str, Path, Path] | None = None
+
+
+def authorized() -> dict[str, Any]:
+    if selection is None:
+        raise RuntimeError("No production request")
+    return main(*selection, initialized=True)
+
+
+def main(action: str, source: Path, spec: Path, *, initialized: bool = False) -> dict[str, Any]:
     import bpy
 
     if bpy.app.version != (5, 3, 1):
@@ -42,7 +51,8 @@ def main(action: str, source: Path, spec: Path) -> None:
     if action == "build_character":
         from geometry import construct
 
-        bpy.ops.wm.read_factory_settings(use_empty=True)
+        if not initialized:
+            bpy.ops.wm.read_factory_settings(use_empty=True)
         result = construct(source, take)
         save("Rig")
     elif action == "animate_scene":
@@ -61,6 +71,7 @@ def main(action: str, source: Path, spec: Path) -> None:
     else:
         raise ValueError("Unsupported stage")
     emit(action, result)
+    return result
 
 
 if __name__ == "__main__":

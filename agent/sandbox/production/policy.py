@@ -7,6 +7,7 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Any
+from .install_lab import COMMIT
 
 HOME = Path(__file__).resolve().parent
 SCRIPT = HOME / "skills" / "lan-performance" / "SKILL.md"
@@ -39,7 +40,7 @@ def skill_digest() -> str:
 
 
 def build() -> str:
-    files = [HOME / "requirements.lock", HOME / "macos.sb", *sorted((HOME / "engine").glob("*.py")), *sorted(HOME.glob("*.py"))]
+    files = [HOME / "requirements.lock", HOME / "lab.lock", HOME / "macos.sb", *sorted((HOME / "engine").glob("*.py")), *sorted(HOME.glob("*.py"))]
     return digest({p.relative_to(HOME).as_posix(): file_digest(p) for p in files})
 
 
@@ -55,6 +56,12 @@ def compatible(root: Path) -> bool:
         return False
     model = root / "Lan.glb"
     python = root / "runtime/bin/python"
+    if (
+        not (root / ("lab-" + COMMIT) / "blmcp/__init__.py").is_file()
+        or not (root / ("lab-" + COMMIT) / "blender_mcp_addon/__init__.py").is_file()
+        or (root / "lab/bin/python").resolve() != python.resolve()
+    ):
+        return False
     return python.is_file() and (root / "runtime/pyvenv.cfg").is_file() and model.is_file() and model.stat().st_size == 4239092 and file_digest(model) == FIGURE
 
 
