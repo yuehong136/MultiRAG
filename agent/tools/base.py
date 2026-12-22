@@ -54,6 +54,8 @@ class ToolCall:
     files: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
     error_code: str | None = None
+    # Only the in-process callback can read this value, never a public Canvas event.
+    mcp_result: Any = field(default=None, repr=False)
 
     def fail(self, error: BaseException) -> None:
         """Record why the call failed, for whoever builds the Agent: the model reads ``tool_failure_text`` instead."""
@@ -167,31 +169,39 @@ class LLMToolPluginCallSession(ToolCallSession):
         call = ToolCall(get_uuid())
         logging.info("[ToolCall] invoke call_id=%s", call.call_id)
         token = _CURRENT_CALL.set(call)
-        self._emit_call(call, name, tool_obj, arguments)
         try:
+            self._emit_call(call, name, tool_obj, arguments)
             resp = await self._dispatch(name, tool_obj, arguments)
         except Exception as error:
             # The caller turns what is raised here into the model's text with ``tool_failure_text``.
             call.fail(error)
             self._emit_result(call, name, tool_obj, timer() - st)
             raise
+        else:
+            elapsed = timer() - st
+            logging.info("[ToolCall] done call_id=%s elapsed=%.2fs failed=%s", call.call_id, elapsed, bool(call.error or call.error_code))
+            # Correlate the private result with its start before clearing the call context.
+            try:
+                self.callback(name, arguments, resp, elapsed_time=elapsed)
+            finally:
+                self._emit_result(call, name, tool_obj, elapsed)
+            return resp
         finally:
             _CURRENT_CALL.reset(token)
-
-        elapsed = timer() - st
-        logging.info("[ToolCall] done call_id=%s elapsed=%.2fs failed=%s", call.call_id, elapsed, bool(call.error or call.error_code))
-        self.callback(name, arguments, resp, elapsed_time=elapsed)
-        self._emit_result(call, name, tool_obj, elapsed)
-        return resp
 
     @staticmethod
     async def _call_mcp(session: Any, name: str, arguments: Mapping[str, Any]) -> Any:
         """Call an MCP tool; what its server says of a failure is for the model, and the call counts as failed."""
-        with mcp_call_outcome() as outcome:
+        with mcp_call_outcome(include_result=True) as outcome:
             resp = await thread_pool_exec(session.tool_call, name, arguments, MCP_TOOL_CALL_TIMEOUT)
-        if outcome.get("is_error") and (call := current_tool_call()) is not None:
-            call.error = call.error or str(outcome.get("error") or resp)
-            call.error_code = call.error_code or MCP_ERROR
+        if (call := current_tool_call()) is not None:
+            if outcome.get("is_error"):
+                call.error = call.error or str(outcome.get("error") or resp)
+                call.error_code = call.error_code or MCP_ERROR
+            elif isinstance(resp, UnknownToolOutcome):
+                call.error_code = call.error_code or MCP_ERROR
+            else:
+                call.mcp_result = outcome.get("result")
         return resp
 
     async def _dispatch(self, name: str, tool_obj: Any, arguments: Mapping[str, Any]) -> Any:

@@ -74,9 +74,9 @@ _CALL_OUTCOME: ContextVar[dict[str, Any] | None] = ContextVar("mcp_call_outcome"
 
 
 @contextmanager
-def mcp_call_outcome() -> Iterator[dict[str, Any]]:
-    """Collect how the MCP tool call made inside the block ended: ``is_error`` and the ``error`` text, when it failed."""
-    outcome: dict[str, Any] = {}
+def mcp_call_outcome(*, include_result: bool = False) -> Iterator[dict[str, Any]]:
+    """Track failure, optionally keeping the caller's result apart from model-only logs and metadata."""
+    outcome: dict[str, Any] = {"result": None} if include_result else {}
     token = _CALL_OUTCOME.set(outcome)
     try:
         yield outcome
@@ -824,7 +824,9 @@ class MCPToolCallSession(ToolCallSession):
             self._last_tool_call_meta = None
             handler = getattr(self, "_interaction_handler", None)
             if handler is None or credential is None:
-                return "MCP interaction requires an enabled interaction host."
+                error = "MCP interaction requires an enabled interaction host."
+                _call_failed(error)
+                return error
             request = self._interaction_request(
                 name=name,
                 arguments=arguments,
@@ -847,11 +849,11 @@ class MCPToolCallSession(ToolCallSession):
             result=result,
         )
         if legacy_envelope is not None:
-            if credential is None:
-                return "MCP interaction requires an enabled interaction host."
             handler = getattr(self, "_interaction_handler", None)
-            if handler is None:
-                return "MCP interaction requires an enabled interaction host."
+            if handler is None or credential is None:
+                error = "MCP interaction requires an enabled interaction host."
+                _call_failed(error)
+                return error
             guard_digest, input_requests = legacy_envelope
             request = self._interaction_request(
                 name=name,
@@ -906,6 +908,9 @@ class MCPToolCallSession(ToolCallSession):
         else:
             # 兼容性：content 为空列表时不再 IndexError（修复现有隐患）
             parts.append("(empty response)")
+
+        if (outcome := _CALL_OUTCOME.get()) is not None and "result" in outcome:
+            outcome["result"] = result.structured_content if result.structured_content is not None else "\n".join(parts) if result.content else ""
 
         # Phase 3: 附加 meta 信息（如缓存标识 cached=True/False）
         # 兼容性：不提供 meta 的服务器此字段为 None，自动跳过
