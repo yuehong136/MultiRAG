@@ -38,6 +38,7 @@ from agent.component import component_class
 from agent.component.base import ComponentBase
 from agent.dsl_migration import normalize_chunker_dsl
 from agent.harness import CanvasRecorder
+from agent.multibranch import MultiBranch
 from agent.persondata_input import redact_persondata_inputs
 from api.db.joint_services.tenant_model_service import build_default_bundle_async
 from api.db.services.file_service import FileService
@@ -104,6 +105,7 @@ class Graph:
     """
 
     # The loop of the run in progress, and what its nodes raise through ``emit_run_event``.
+    _completed_in_route: set[str] | None = None
     _loop: asyncio.AbstractEventLoop | None = None
     _run_events: asyncio.Queue[tuple[Any, Any]] | None = None
 
@@ -293,7 +295,15 @@ class Graph:
         out_parts.append(value[last:])
         return "".join(out_parts)
 
+    def variable_available(self, exp: str) -> bool:
+        owner, separator, _ = normalize_variable_ref(exp).partition("@")
+        return not separator or self._completed_in_route is None or owner in self._completed_in_route
+
     def get_variable_value(self, exp: str) -> Any:
+        # Some expressions are conditional, e.g. a short-circuited Switch.
+        # Check them only when the component actually evaluates the selector.
+        if self._completed_in_route is not None and not self.variable_available(exp):
+            raise ValueError("Workflow input dependency has not completed")
         exp = normalize_variable_ref(exp)
         if exp.find("@") < 0:
             return self.globals[exp]
@@ -427,8 +437,10 @@ class Canvas(Graph):
                         readers.setdefault(source, set()).add(node)
         return readers
 
-    def has_other_content_reader(self, source: str, message: str) -> bool:
-        return any(reader != message and reader in self._active_nodes for reader in self._readers.get(source, ()))
+    _interruptible_route = False
+
+    def can_defer_to_reader(self, source: str, message: str) -> bool:
+        return not self._interruptible_route and not any(reader != message and reader in self._active_nodes for reader in self._readers.get(source, ()))
 
     def load(self) -> None:
         self._readers = self._content_readers(self.dsl["components"])
@@ -574,6 +586,9 @@ class Canvas(Graph):
             # the first producer. No callable belongs in a persisted run.
             self._discard_unconsumed()
             raise
+        finally:
+            self._completed_in_route = None
+            self._interruptible_route = False
 
     def _discard_unconsumed(self) -> None:
         for node in self.path:
@@ -665,7 +680,12 @@ class Canvas(Graph):
         path_set = set(self.path)
         for k, cpn in self.components.items():
             if k in path_set:
-                cpn["obj"].reset(only_output=cpn["obj"].component_name.lower() == "begin")
+                kind = cpn["obj"].component_name.lower()
+                if resuming and kind in {"loopitem", "iterationitem"}:
+                    # A parallel form can catch the marker on its way back
+                    # from a completed body. It still owns the saved index.
+                    continue
+                cpn["obj"].reset(only_output=kind == "begin")
 
         if kwargs.get("webhook_payload"):
             for k, cpn in self.components.items():
@@ -747,9 +767,12 @@ class Canvas(Graph):
         dag_batches = None if resuming else self._prepare_next_tasks_dag()
         if dag_batches is None:
             self._active_nodes = set(self.components)
-        completed: set[str] = set()
+        routes = MultiBranch(self) if dag_batches is None else None
+        completed = routes.completed_before_pause(self.path) if routes and resuming else set()
+        self._completed_in_route = completed if routes else None
+        open_loops: dict[str, None] = dict.fromkeys(routes.open_loops(self.path)) if routes and resuming else {}
 
-        async def _run_batch(f: int, t: int, prepared: dict[str, dict[str, Any]] | None) -> int:
+        async def _run_batch(f: int, t: int, prepared: dict[str, dict[str, Any]]) -> None:
             if self.is_canceled():
                 msg = f"Task {self.task_id} has been canceled during batch execution."
                 logging.info(msg)
@@ -768,22 +791,11 @@ class Canvas(Graph):
                         return
                     await loop.run_in_executor(self._thread_pool, copy_context().run, partial(sync_fn, **(call_kwargs or {})))
 
-            i = f
-            while i < t:
+            for i in range(f, t):
                 cpn = self.get_component_obj(self.path[i])
+                call_kwargs = prepared[cpn._id]
                 if cpn.component_name.lower() in ["begin", "userfillup"]:
                     call_kwargs = {"inputs": kwargs.get("inputs", {})}
-                elif prepared is not None:
-                    call_kwargs = prepared[cpn._id]
-                else:
-                    # Dynamic routes can legitimately skip an unselected input.
-                    elements = cpn.get_input_elements()
-                    if not resuming and any(isinstance(ele, dict) and ele.get("_cpn_id") and ele["_cpn_id"] not in self.path[:i] for ele in elements.values()):
-                        self.path.pop(i)
-                        t -= 1
-                        continue
-                    call_kwargs = cpn.get_input()
-                i += 1
 
                 fn_invoke_async = getattr(cpn, "_invoke_async", None)
                 use_async = (fn_invoke_async and asyncio.iscoroutinefunction(fn_invoke_async)) or asyncio.iscoroutinefunction(getattr(cpn, "_invoke", None))
@@ -792,7 +804,6 @@ class Canvas(Graph):
 
             if tasks:
                 await asyncio.gather(*tasks)
-            return t
 
         def _require_completed(owner: str) -> None:
             if owner not in completed:
@@ -804,7 +815,7 @@ class Canvas(Graph):
             elements = cpn_obj.get_input_elements()
             # An explicit reference is not an execution edge. A saved draft
             # value or a sibling scheduled in this batch is not a ready input.
-            if dag_batches is not None and not finished and cpn_obj._id != "begin":
+            if not finished and cpn_obj._id != "begin":
                 for item in elements.values():
                     if isinstance(item, dict) and item.get("_cpn_id"):
                         _require_completed(item["_cpn_id"])
@@ -836,7 +847,7 @@ class Canvas(Graph):
                 },
             )
 
-        async def _prepare_dag_inputs(nodes: list[str]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+        def _validate_references(nodes: list[str]) -> None:
             # Validate references across the whole batch before resolving a
             # template, collecting thoughts or announcing even the first node.
             for node in nodes:
@@ -844,8 +855,11 @@ class Canvas(Graph):
                     owner, sep, _ = normalize_variable_ref(ref).partition("@")
                     if sep:
                         _require_completed(owner)
+
+        async def _prepare_dag_inputs(nodes: list[str]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+            _validate_references(nodes)
             visible = {node: _node_inputs(self.get_component_obj(node)) for node in nodes}
-            calls = {node: self.get_component_obj(node).get_input() for node in nodes if node != "begin"}
+            calls = {node: {} if self.get_component_type(node).lower() in {"begin", "userfillup"} else self.get_component_obj(node).get_input() for node in nodes}
             return [await _node_started(node, visible[node]) for node in nodes], calls
 
         def _node_finished(cpn_obj: ComponentBase) -> dict[str, Any]:
@@ -865,6 +879,14 @@ class Canvas(Graph):
                 },
             )
 
+        def _fail_open_loops() -> Iterator[dict[str, Any]]:
+            for parent in reversed(open_loops):
+                obj = self.get_component_obj(parent)
+                if not obj.error():
+                    obj.set_output("_ERROR", "Loop execution stopped.")
+                yield _node_finished(obj)
+            open_loops.clear()
+
         def _finish_failed_batch(remaining: list[str]) -> Iterator[dict[str, Any]]:
             # Invocation has joined. The unvisited suffix also owns completed
             # siblings and unopened templates. Earlier steps are already final
@@ -879,38 +901,67 @@ class Canvas(Graph):
                 obj = self.get_component_obj(node)
                 if obj.component_name.lower() not in ("iteration", "loop"):
                     yield _node_finished(obj)
+            yield from _fail_open_loops()
 
         self.error = ""
         idx = 0
         partials = []
         tts_mdl = None
         while idx < len(self.path):
-            to = len(self.path)
-            if resuming and idx == 0:
-                # Siblings may read submitted values. Finish the forms first.
-                to = next((i for i, node in enumerate(self.path) if self.get_component_type(node).lower() != "userfillup"), to)
-            prepared = None
-            if dag_batches is not None:
-                try:
-                    starts, prepared = await _prepare_dag_inputs(self.path[idx:to])
-                except Exception:
-                    del self.path[idx:to]
-                    raise
-                for start in starts:
-                    yield start
-            else:
-                for i in range(idx, to):
-                    yield await _node_started(self.path[i])
+            waiting: list[str] = []
+            try:
+                if routes:
+                    ready, waiting = routes.prepare_next_tasks(self.path[idx:], completed)
+                    self._interruptible_route = routes.interruptible
+                    forms = [node for node in ready if routes.kinds[node] == "userfillup"]
+                    if forms:
+                        other = [node for node in ready if node not in forms]
+                        # Form submissions precede siblings that can refer to
+                        # their answers. Never prompt for a blocked form.
+                        if resuming and idx == 0:
+                            ready, waiting = forms, other + waiting
+                        else:
+                            _validate_references(forms)
+                            another_inputs: dict[str, Any] = {}
+                            tips = ""
+                            for node in forms:
+                                obj = self.get_component_obj(node)
+                                obj.prepare_form()
+                                another_inputs.update({k: v for k, v in obj.get_input_elements().items() if not self._is_input_field_satisfied(v)})
+                                if obj.get_param("enable_tips"):
+                                    tips = obj.output("tips")
+                            if another_inputs:
+                                self.path = forms + other + waiting
+                                yield decorate("user_inputs", {"inputs": self.redact_sensitive_data(another_inputs), "tips": tips})
+                                return
+                    self.path[idx:] = ready
+                    for node in ready:
+                        obj = self.get_component_obj(node)
+                        if obj.error():
+                            # A handled error belongs to its own loop round.
+                            obj.set_output("_ERROR", None)
+                to = len(self.path)
+                starts, prepared = await _prepare_dag_inputs(self.path[idx:to])
+            except Exception:
+                del self.path[idx:]
+                for event in _finish_failed_batch([]):
+                    yield event
+                raise
+            for start in starts:
+                yield start
             batch = asyncio.ensure_future(_run_batch(idx, to, prepared))
             async with aclosing(_arrivals_while(batch)) as arrivals:
                 async for kind, payload in arrivals:
                     yield decorate(kind, payload)
-            to = batch.result()
+            batch.result()
+            if routes:
+                open_loops.update(dict.fromkeys(node for node in self.path[idx:to] if routes.kinds[node] in {"iteration", "loop"}))
+            batch_error = ""
             # post-processing of components invocation
             for i in range(idx, to):
                 cpn = self.get_component(self.path[i])
                 cpn_obj = self.get_component_obj(self.path[i])
-                if cpn_obj.component_name.lower() == "message":
+                if cpn_obj.component_name.lower() == "message" and not cpn_obj.error():
                     if cpn_obj.get_param("auto_play"):
                         tts_mdl = await build_default_bundle_async(self._tenant_id, LLMType.TTS)
                     if isinstance(cpn_obj.output("content"), partial):
@@ -994,28 +1045,29 @@ class Canvas(Graph):
                         },
                     )
 
-                if cpn_obj.component_name.lower() == "switch" and not cpn_obj.error():
+                if cpn_obj.component_name.lower() in {"switch", "categorize"} and not cpn_obj.error():
                     # A saved Switch can still select deleted nodes. Filter
                     # before scheduling, including branches without a form.
                     targets = [node for node in cpn_obj.output("_next") if isinstance(node, str) and self.components.get(node) is not None]
                     cpn_obj.set_output("_next", targets)
-                    cpn_obj.set_output("next", [self.get_component_name(node) for node in targets])
+                    if cpn_obj.component_name.lower() == "switch":
+                        cpn_obj.set_output("next", [self.get_component_name(node) for node in targets])
                     if not targets:
-                        cpn_obj.set_output("_ERROR", "Switch has no valid destination.")
+                        cpn_obj.set_output("_ERROR", f"{cpn_obj.component_name} has no valid destination.")
 
-                other_branch = False
                 if cpn_obj.error():
                     ex = cpn_obj.exception_handler()
-                    if ex and ex["goto"]:
-                        self.path.extend(ex["goto"])
-                        other_branch = True
+                    if "Task has been canceled" in str(cpn_obj.error()):
+                        batch_error = str(cpn_obj.error())
+                    elif ex and ex["goto"]:
+                        if cpn_obj._id in open_loops:
+                            del open_loops[cpn_obj._id]
+                            yield _node_finished(cpn_obj)
                     elif ex and ex["default_value"]:
                         yield decorate("message", {"content": ex["default_value"]})
                         yield decorate("message_end", {})
-                    elif (
-                        cpn_obj.component_name.lower() in {"agent", "llm"}
-                        and "Task has been canceled" not in str(cpn_obj.error())
-                        and any(self.get_component(target) and self.get_component_type(target).lower() == "message" for target in cpn["downstream"])
+                    elif cpn_obj.component_name.lower() in {"agent", "llm"} and any(
+                        self.get_component(target) and self.get_component_type(target).lower() == "message" for target in cpn["downstream"]
                     ):
                         # HTTP stops forwarding frames as soon as self.error is set.
                         for event in _finish_failed_batch(self.path[i:to]):
@@ -1023,82 +1075,40 @@ class Canvas(Graph):
                         self.error = "Model execution failed."
                         raise RuntimeError(self.error)
                     else:
-                        self.error = cpn_obj.error()
+                        batch_error = str(cpn_obj.error())
 
+                if batch_error:
+                    # Do not open a sibling stream after failure or cancellation.
+                    for event in _finish_failed_batch(self.path[i:to]):
+                        yield event
+                    break
                 if cpn_obj.component_name.lower() not in ("iteration", "loop"):
                     if isinstance(cpn_obj.output("content"), partial):
-                        if self.error:
-                            self._discard_unconsumed()
-                            yield _node_finished(cpn_obj)
-                        else:
-                            partials.append(self.path[i])
+                        partials.append(self.path[i])
                     else:
                         yield _node_finished(cpn_obj)
 
-                if dag_batches is not None:
-                    continue
-
-                def _append_path(cpn_id):
-                    nonlocal other_branch
-                    if other_branch:
-                        return
-                    if self.path[-1] == cpn_id:
-                        return
-                    self.path.append(cpn_id)
-
-                def _extend_path(cpn_ids):
-                    nonlocal other_branch
-                    if other_branch:
-                        return
-                    for cpn_id in cpn_ids:
-                        _append_path(cpn_id)
-
-                if cpn_obj.component_name.lower() in ("iterationitem", "loopitem") and cpn_obj.end():
-                    iter = cpn_obj.get_parent()
-                    yield _node_finished(iter)
-                    _extend_path(self.get_component(cpn["parent_id"])["downstream"])
-                elif cpn_obj.component_name.lower() in ["categorize", "switch"]:
-                    _extend_path(cpn_obj.output("_next") or [])
-                elif cpn_obj.component_name.lower() in ("iteration", "loop"):
-                    _append_path(cpn_obj.get_start())
-                elif cpn_obj.component_name.lower() == "exitloop" and cpn_obj.get_parent().component_name.lower() == "loop":
-                    _extend_path(self.get_component(cpn["parent_id"])["downstream"])
-                elif not cpn["downstream"] and cpn_obj.get_parent():
-                    _append_path(cpn_obj.get_parent().get_start())
-                else:
-                    _extend_path(cpn["downstream"])
-
-            if dag_batches is not None:
+            if routes and not batch_error:
+                try:
+                    finished, following = routes.advance(self.path[idx:to], waiting, completed)
+                except Exception:
+                    for event in _finish_failed_batch([]):
+                        yield event
+                    raise
+                for parent in finished:
+                    open_loops.pop(parent, None)
+                    yield _node_finished(self.get_component_obj(parent))
+                self.path.extend(following)
+            else:
                 completed.update(self.path[idx:to])
             idx = to
-            if self.error:
-                self._discard_unconsumed()
-                for source in partials:
-                    yield _node_finished(self.get_component_obj(source))
+            if batch_error:
+                self.error = batch_error
                 logging.error("Workflow execution failed for task %s", self.task_id)
                 break
 
             if dag_batches is not None:
                 self.path.extend(next(dag_batches, []))
-                continue
-
-            if any(self.get_component_obj(c).component_name.lower() == "userfillup" for c in self.path[idx:]):
-                path = [c for c in self.path[idx:] if self.get_component(c)["obj"].component_name.lower() == "userfillup"]
-                path.extend([c for c in self.path[idx:] if self.get_component(c)["obj"].component_name.lower() != "userfillup"])
-                another_inputs = {}
-                tips = ""
-                for c in path:
-                    o = self.get_component_obj(c)
-                    if o.component_name.lower() == "userfillup":
-                        o.invoke()
-                        another_inputs.update({k: v for k, v in o.get_input_elements().items() if not self._is_input_field_satisfied(v)})
-                        if o.get_param("enable_tips"):
-                            tips = o.output("tips")
-                if not another_inputs:
-                    continue
-                self.path = path
-                yield decorate("user_inputs", {"inputs": self.redact_sensitive_data(another_inputs), "tips": tips})
-                return
         self.path = self.path[:idx]
         if not self.error:
             yield decorate(

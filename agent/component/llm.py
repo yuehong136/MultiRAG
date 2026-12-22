@@ -419,7 +419,7 @@ class LLM(ComponentBase):
         if not target or target["downstream"]:
             return False
         message = target["obj"]
-        return message.component_name.lower() == "message" and message.consumes_component(self._id) and not self._canvas.has_other_content_reader(self._id, downstream[0])
+        return message.component_name.lower() == "message" and message.consumes_component(self._id) and self._canvas.can_defer_to_reader(self._id, downstream[0])
 
     async def _deferred_content(self, generate: Callable[..., AsyncGenerator[str, None]], *args: Any) -> AsyncGenerator[str, None]:
         # Some model adapters set _ERROR and stop, others yield the error
