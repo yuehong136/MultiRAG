@@ -5,6 +5,20 @@ Python 的版本、活动发布、任务与索引增强继续使用此协议。
 RAGFlow 兼容核心另见 [CORE_CONTRACT](CORE_CONTRACT.md)，不得把两种协议混合解释。
 当前验证及部署限制见 [PROGRESS](PROGRESS.md)。
 
+## P8 技能使用
+
+`/api/v1/skill-use` 是登录会话使用现有技能的只读入口。发布、索引和权限沿用各自协议，别名不参与解析。租户开关 `skill_use.discovery`、`activation`、`suggest` 分别控制发现、激活和推荐。核心目录要求明确的授权空间，资产按活动发布，Studio 按现有个人、团队和内置范围。MCP 的读取权限不授予使用或执行权限。
+
+| 请求 | 行为 |
+| --- | --- |
+| GET /options | 可用来源、空间与宿主能力 |
+| POST /discover | 按 `provider`、`space_id`、`host` 和查询筛选名称与描述，普通页最多 24 条，按目标建议最多 3 条 |
+| POST /preview | 以 `address`、`host`、`files` 和可选 `expected` 核对版本与实际内容。只允许 `references/` 下最多三个不同的 UTF-8 文本、Markdown、JSON 或 CSV 文件。返回可核对的版本与使用上下文 |
+
+`pin` 含 `provider`、`space_id`、`skill_id`、`version_id`、`version`、`digest`。资产使用活动版本与包摘要，核心使用当前目录内容并核实空间修订，Studio 映射可用的 `cairvo-skill/1` 运镜或片名。激活传 `{pin, files, implicit}`，最多四个不同技能。合并上下文按服务端 UTF-8 JSON 最多 16384 字节。自动建议尊重显式触发策略，激活时重验。引用、资源或权限失效会阻止使用，禁止回退到另一个版本。
+
+`POST /v1/llm/enhanced_chat_sse` 的可选 `methods` 只允许当前 Web 用户、当前租户的纯文字轮次，禁与文件、图像、MCP 或搜索工具组合。模板处理后才把不可信资料作为最后一条用户消息的数据注入。流响应头 `X-Cairvo-Methods` 是排序键、紧凑 UTF-8 JSON `{"receipts":[...]}` 的 SHA-256，各项只包含固定引用、实际路径及推荐标记。非流结果返回 `method_receipts`。这份回执只证明接收了选定资源。返回内容和作品须另行评估。项目端接入详见 [P8](../creative-studio/P8.md)。
+
 ## 范围与所有权
 
 首期提供空间 CRUD、不可变版本包、目录/文件读取和下载、本地目录/ZIP 安装、
