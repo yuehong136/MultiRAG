@@ -12,7 +12,7 @@ from sqlalchemy import delete, or_, select, text
 from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, Document, Knowledgebase, Task
-from api.db.services.compilation_service import page_version
+from api.db.services.compilation_service import document_mark, page_version
 from api.db.services.compilation_template_group_service import resolve_pipeline_templates, resolve_templates
 from api.db.services.document_ingest_service import writable_kb
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, has_canceled
@@ -207,6 +207,8 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
             # which produced no entities or wiki pages.
             receipt = next((m for m in manifest if m["compile_kwd"] in {"artifact_compilation_plan", "skill_all"}), manifest[0])
             receipt["input_document_ids"] = sorted(ids)
+            if domain == "skill":
+                receipt["method_generation"] = {"build": current.id, "documents": {key: document_mark(value) for key, value in docs.items()}}
         for row, entry in zip(rows, manifest, strict=True):
             if row["compile_kwd"] == "artifact_page":
                 old = previous.get(row["id"], {}).get("content_with_weight", "")

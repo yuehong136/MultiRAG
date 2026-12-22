@@ -1107,6 +1107,7 @@ class SkillUseConfig(_Section):
     suggest: frozenset[str] = frozenset()
     imports: frozenset[str] = frozenset()
     repair: frozenset[str] = frozenset()
+    knowledge: frozenset[str] = frozenset()
 
 
 class CreativeStudioConfig(_Section):

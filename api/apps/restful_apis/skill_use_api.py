@@ -1,8 +1,9 @@
 """Session-bound discovery and disclosure. Skill bodies never grant tool execution."""
 
+from collections.abc import Callable, Coroutine
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 
 from api.apps.deps import get_storage
 from api.apps.restful_apis.skill_api import DB, SkillRoute, success
@@ -25,6 +26,16 @@ Interactive = Annotated[Actor, Depends(owner)]
 
 class UseRoute(SkillRoute):
     protocol_header = False
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def private(request: Request) -> Response:
+            result = await original(request)
+            result.headers["Cache-Control"] = "private, no-store"
+            return result
+
+        return private
 
 
 router = APIRouter(prefix="/skill-use", route_class=UseRoute)

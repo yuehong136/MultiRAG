@@ -11,6 +11,7 @@ from api.db.services import studio_skills
 from api.db.services.studio_store import Actor
 from api.media.studio_protocol import StudioError
 from api.media.studio_recipe import Camera, Titles
+from api.skills import knowledge_methods
 from api.skills.core_service import SkillCoreService
 from api.skills.schemas import SkillError
 from api.skills.service import BACKEND, SkillService
@@ -28,9 +29,11 @@ class Method:
     resources: list[Json]
     context: Json
     revision: int | None = None
+    compiled_node: str | None = None
 
     def preview(self, host: Host) -> Json:
         return {
+            **({"compiled_node": self.compiled_node} if self.compiled_node else {}),
             "pin": self.pin.model_dump(),
             "name": self.name,
             "description": self.description,
@@ -126,7 +129,14 @@ async def native(db: AsyncSession, actor: Actor, address: Address, *, lock: bool
 async def inspect(db: AsyncSession, actor: Actor, s: Inspect, storage: Any = None) -> Method:
     require(actor.tenant_id, implicit=s.implicit)
     # The domain readers end their own snapshots before slow object IO. Never roll back project locks.
-    if s.address.provider == "studio":
+    if s.address.provider == "knowledge":
+        if s.files or s.implicit:
+            raise missing()
+        authority, plan, node = await knowledge_methods.current(db, actor, s.address.space_id, s.address.skill_id)
+        pin = Pin.model_validate(authority)
+        listing = [{"path": "SKILL.md", "size": len(plan.instructions().encode()), "readable": False}]
+        method = Method(pin, plan.title, plan.trigger, False, listing, plan.context(pin.version), compiled_node=node)
+    elif s.address.provider == "studio":
         if s.files:
             raise missing()
         method = await native(db, actor, s.address)
@@ -159,7 +169,10 @@ async def activate(db: AsyncSession, actor: Actor, host: Host, uses: list[Use], 
     for item in sorted(result, key=lambda item: (item.pin.provider, item.pin.space_id, item.pin.skill_id)):
         pin = item.pin
         addr = Address(provider=pin.provider, space_id=pin.space_id, skill_id=pin.skill_id)
-        if pin.provider == "assets":
+        if pin.provider == "knowledge":
+            authority, _, _ = await knowledge_methods.current(db, actor, pin.space_id, pin.skill_id, lock=lock)
+            same = authority == pin.model_dump()
+        elif pin.provider == "assets":
             same = (await active(db, actor.tenant_id, addr, lock=lock))[0] == pin
         elif pin.provider == "core":
             svc = SkillCoreService(db, SkillStorage(storage), None)

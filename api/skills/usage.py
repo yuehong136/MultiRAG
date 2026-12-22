@@ -14,7 +14,7 @@ from api.skills.schemas import SkillError, StrictModel
 from common.app_config import get_app_config
 
 Json = dict[str, Any]
-Provider = Literal["assets", "core", "studio"]
+Provider = Literal["assets", "core", "studio", "knowledge"]
 Host = Literal["chat", "agent", "studio"]
 Identity = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 Locator = Annotated[str, Field(pattern=r"^(?:[0-9a-f]{32}|builtin|push|drift|reveal|cover)$")]
@@ -85,8 +85,8 @@ class Search(StrictModel):
 
     @model_validator(mode="after")
     def scoped(self) -> Self:
-        if self.provider == "core" and not self.space_id:
-            raise ValueError("A core space is required")
+        if self.provider in {"core", "knowledge"} and not self.space_id:
+            raise ValueError("Choose a source space")
         if self.provider == "studio" and self.space_id:
             raise ValueError("Studio uses project-owner scope")
         if self.implicit and not self.query.strip():
@@ -94,7 +94,7 @@ class Search(StrictModel):
         return self
 
 
-def enabled(tenant: str, feature: Literal["discovery", "activation", "suggest", "imports", "repair"] = "discovery") -> bool:
+def enabled(tenant: str, feature: Literal["discovery", "activation", "suggest", "imports", "repair", "knowledge"] = "discovery") -> bool:
     config = get_app_config().skill_use
     groups = [config.discovery, getattr(config, feature)]
     return all(tenant in group or "*" in group for group in groups)

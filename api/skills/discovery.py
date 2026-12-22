@@ -3,13 +3,15 @@
 from collections.abc import AsyncIterator
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import File, PythonSkillCoreSpace, Skill, SkillSpace, SkillVersion, StudioSkill
+from api.db.db_models import CompilationRow, File, Knowledgebase, PythonSkillCoreSpace, Skill, SkillSpace, SkillVersion, StudioSkill
 from api.db.services import studio_skills
+from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.studio_store import Actor
 from api.media.studio_recipe import BUILTINS
+from api.skills import knowledge_methods
 from api.skills.core_service import SkillCoreService
 from api.skills.resolve import inspect
 from api.skills.schemas import SkillError
@@ -32,11 +34,31 @@ async def options(db: AsyncSession, actor: Actor) -> Json:
             stmt = stmt.where(SkillSpace.backend_owner == BACKEND)
         for sid, name in await db.execute(stmt):
             result.append({"id": sid, "name": name, "provider": provider})
-    return {"enabled": True, "activation": enabled(t, "activation"), "suggest": enabled(t, "suggest"), "studio": actor.allowed() and studio_skills.enabled(actor), "spaces": result}
+    flags: Json = {}
+    if enabled(t, "knowledge"):
+        flags["knowledge"] = True
+        spaces = (
+            select(Knowledgebase.id, Knowledgebase.name)
+            .where(Knowledgebase.tenant_id == t, KnowledgebaseService._visibility_and_status_filter(actor.owner_id), _personal(actor).where(CompilationRow.kb_id == Knowledgebase.id).exists())
+            .order_by(Knowledgebase.name, Knowledgebase.id)
+        )
+        for sid, name in await db.execute(spaces):
+            result.append({"id": sid, "name": name, "provider": "knowledge"})
+    return {**flags, "enabled": True, "activation": enabled(t, "activation"), "suggest": enabled(t, "suggest"), "studio": actor.allowed() and studio_skills.enabled(actor), "spaces": result}
 
 
 def card(where: Address, space: str, name: str, description: str = "", version: str | None = None, tool: str | None = None) -> Json:
     return {"address": where.model_dump(), "space": space, "name": name, "description": description[:512], "version": version, "tool": tool}
+
+
+def _personal(actor: Actor) -> Select[tuple[str]]:
+    return select(CompilationRow.id).where(
+        CompilationRow.tenant_id == actor.tenant_id,
+        CompilationRow.domain == "method",
+        CompilationRow.kind == "skill_method",
+        CompilationRow.payload["subject"]["owner"].astext == actor.owner_id,
+        CompilationRow.payload["active"]["id"].astext.is_not(None),
+    )
 
 
 async def _visible(db: AsyncSession, actor: Actor, s: Search) -> AsyncIterator[Json]:
@@ -61,6 +83,18 @@ async def _visible(db: AsyncSession, actor: Actor, s: Search) -> AsyncIterator[J
             stmt = stmt.where(Skill.space_id == s.space_id)
         async for sid, uid, name, desc, space, version in await db.stream(stmt.execution_options(yield_per=100)):
             yield card(Address(provider=s.provider, space_id=sid, skill_id=uid), space, name, desc, version)
+    elif s.provider == "knowledge":
+        if not enabled(t, "knowledge") or not s.space_id or s.implicit:
+            return
+        kb = await db.scalar(select(Knowledgebase.name).where(Knowledgebase.id == s.space_id, Knowledgebase.tenant_id == t, KnowledgebaseService._visibility_and_status_filter(actor.owner_id)))
+        if not kb:
+            return
+        for uid in await db.scalars(_personal(actor).where(CompilationRow.kb_id == s.space_id)):
+            try:
+                pin, plan, _ = await knowledge_methods.current(db, actor, s.space_id, uid.removeprefix("method:"))
+            except SkillError:
+                continue
+            yield card(Address(provider=s.provider, space_id=s.space_id, skill_id=pin["skill_id"]), kb, plan.title, plan.trigger, pin["version"])
     elif s.provider == "core":
         if not s.space_id:
             raise missing()
