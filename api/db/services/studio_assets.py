@@ -26,7 +26,7 @@ from api.db.services.studio_store import Actor, Json, asset_view, replay, requir
 from api.media import studio_character as character
 from api.media import studio_storage as storage
 from api.media.artwork_pixels import PixelError, render
-from api.media.studio_board import paint
+from api.media.studio_board import paint, poster
 from api.media.studio_codec import MAX_UPLOAD, Prepared, prepare, sha
 from api.media.studio_protocol import Cut, Freeze, ImportSource, StudioError, Windward
 from api.media.video_jobs import video_content
@@ -34,6 +34,7 @@ from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
 from common.video_protocol import VideoError
 
 _capacity = LoopLocalSemaphore(2)
+_preview_capacity = LoopLocalSemaphore(2)
 _STILLS = tuple(Path(__file__).resolve().parents[2] / "media" / "windward" / f"windward-{i}.jpg" for i in (1, 2, 3))
 
 
@@ -258,6 +259,31 @@ async def read(db: AsyncSession, actor: Actor, pid: str, asset_id: str, variant:
     desc = item.files[variant]
     await db.commit()
     return await storage.content(_space(actor), desc, header, head, "source.png" if variant == "original" and item.origin["kind"] == "board" else "source" if variant == "original" else None)
+
+
+def _preview(space: str, doc: Cut, posters: dict[str, Json]) -> bytes:
+    with TemporaryDirectory(prefix="studio-cover-") as folder:
+        files = {key: Path(folder) / key for key in posters}
+        for key, meta in posters.items():
+            storage.restore(space, meta, files[key])
+        return poster(doc.board, files)
+
+
+async def board_poster(db: AsyncSession, actor: Actor, pid: str, rid: str) -> Response:
+    """Private, revision-specific thumbnail. No source files, saved assets or model calls."""
+    revision = await actor.revision(db, pid, rid)
+    doc = Cut.model_validate(revision.document)
+    if not doc.board.layers:
+        raise StudioError("studio_not_found", 404)
+    visible = {layer.asset_id for layer in doc.board.layers if layer.visible and layer.opacity and layer.asset_id}
+    sources = await actor.assets(db, pid, visible)
+    posters = {k: a.files["poster"] for k, a in sources.items() if a.kind == "image" and "poster" in a.files}
+    if posters.keys() != visible or any(p["mime"] != "image/webp" or not 0 < p["bytes"] <= 1024**2 for p in posters.values()):
+        raise StudioError("media_offline", 409)
+    await db.commit()
+    async with _preview_capacity:
+        data = await finish_owned_work(asyncio.to_thread(_preview, _space(actor), doc, posters))
+    return Response(data, media_type="image/webp", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 def _paint(space: str, work: Path, doc: Cut, sources: dict[str, StudioAsset], dest: Path) -> None:

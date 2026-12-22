@@ -152,11 +152,13 @@ async def list_projects(db: AsyncSession, actor: Actor) -> Json:
         .where(StudioBranch.project_id.in_(items.keys()), StudioRevision.tenant_id == actor.tenant_id, StudioRevision.owner_id == actor.owner_id)
         .join(StudioRevision, (StudioRevision.branch_id == StudioBranch.id) & (StudioRevision.number == StudioBranch.head))
         .outerjoin(covers, (covers.c.revision_id == StudioRevision.id) & (covers.c.project_id == StudioBranch.project_id))
-        .with_only_columns(StudioBranch, StudioRevision.label, card, previous, covers.c.cover_id)
+        .with_only_columns(StudioBranch, StudioRevision.id, StudioRevision.label, card, previous, covers.c.cover_id)
         .order_by(StudioBranch.updated_at.desc(), StudioBranch.id)
     )
-    for branch, label, summary, legacy, cover in await db.execute(heads):
+    for branch, rid, label, summary, legacy, cover in await db.execute(heads):
         brief = summary or library_card(Cut.model_validate(legacy))
+        if brief["layers"]:
+            brief = {**brief, "board_preview": {"revision_id": rid, "frozen_id": cover}}
         if cover and not brief["clips"] and brief["layers"]:
             brief = {**brief, "cover_id": cover}
         items[branch.project_id]["branches"].append({**branch_view(branch), **brief, "head_label": label})

@@ -75,6 +75,11 @@ async def read_revision(project_id: Id, revision_id: Id, owner: Owner, db: Datab
     return _ok(store.revision_view(await owner.revision(db, project_id, revision_id)))
 
 
+@router.get("/projects/{project_id}/revisions/{revision_id}/board-poster")
+async def board_poster(project_id: Id, revision_id: Id, owner: Owner, db: Database) -> Response:
+    return await assets.board_poster(db, owner, project_id, revision_id)
+
+
 @router.post("/projects/{project_id}/branches/{branch_id}/preview")
 async def preview(project_id: Id, branch_id: Id, body: Edit, owner: Owner, db: Database, match: Match = None) -> dict[str, Any]:
     return _ok(await store.preview(db, owner, project_id, branch_id, match, body))

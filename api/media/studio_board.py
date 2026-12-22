@@ -1,12 +1,15 @@
 """Deterministic board output. Existing font registry keeps glyphs and versioned faces explicit."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from io import BytesIO
 from math import cos, radians, sin
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from api.media.artwork_pixels import fonts
-from api.media.studio_codec import photo
+from api.media.studio_codec import photo, write_poster
 from api.media.studio_protocol import SIZES, Board, Layer, StudioError
 
 
@@ -56,11 +59,24 @@ def _place(canvas: Image.Image, tile: Image.Image, layer: Layer) -> None:
         canvas.alpha_composite(rotated)
 
 
-def paint(board: Board, assets: dict[str, Path], destination: Path) -> None:
+@contextmanager
+def _canvas(board: Board, assets: dict[str, Path]) -> Iterator[Image.Image]:
     w, h = SIZES[board.format]
     with Image.new("RGBA", (w, h), board.color) as canvas:
         for layer in board.layers:
             if layer.visible and layer.opacity:
                 with _tile(layer, (max(1, round(w * layer.width / 1000)), max(1, round(h * layer.height / 1000))), assets) as tile:
                     _place(canvas, tile, layer)
+        yield canvas
+
+
+def paint(board: Board, assets: dict[str, Path], destination: Path) -> None:
+    with _canvas(board, assets) as canvas:
         canvas.save(destination, format="PNG")
+
+
+def poster(board: Board, assets: dict[str, Path]) -> bytes:
+    # Text layout, rotation about an off-canvas pivot and clipping use the original board coordinates.
+    with _canvas(board, assets) as canvas, BytesIO() as buffer:
+        write_poster(canvas, buffer)
+        return buffer.getvalue()

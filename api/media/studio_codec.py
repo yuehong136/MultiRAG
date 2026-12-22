@@ -90,7 +90,7 @@ def photo(path: Path) -> Image.Image:
         raise StudioError("invalid_media") from None
 
 
-def _poster(image: Image.Image, dest: Path) -> None:
+def write_poster(image: Image.Image, dest: Path | BytesIO) -> None:
     image.thumbnail((420, 320), Image.Resampling.LANCZOS)
     image.save(dest, format="WEBP", quality=82)
 
@@ -100,7 +100,7 @@ def movie_poster(movie: Path) -> Path:
     poster = ffmpeg([*local_input(movie, "mov"), "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"])
     thumb = movie.with_suffix(".poster.webp")
     with Image.open(BytesIO(poster)) as image:
-        _poster(image, thumb)
+        write_poster(image, thumb)
     return thumb
 
 
@@ -111,7 +111,7 @@ def _image(path: Path) -> Prepared:
         w, h = image.size
         image.thumbnail((1920, 1920), Image.Resampling.LANCZOS)
         image.save(proxy, format="PNG")
-        _poster(image, thumb)
+        write_poster(image, thumb)
     with Image.open(path) as im:
         mime = Image.MIME[im.format or "PNG"]
     return Prepared("image", {"width": w, "height": h, "frames": 0, "sound": False}, {"original": (path, mime), "proxy": (proxy, "image/png"), "poster": (thumb, "image/webp")})
