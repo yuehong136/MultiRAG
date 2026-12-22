@@ -3,8 +3,9 @@
 import asyncio
 import json
 import re
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from openai.types.responses import Response, ResponseInputParam, ToolParam
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,9 +16,6 @@ from api.db.services.model_provider_service import models_for_owner, resolve_con
 from api.db.services.tenant_llm_service import TenantLLMService
 from api.media.studio_protocol import FPS, Cut, Plan, Shot, StudioError
 from api.model_gateway.pricing import ModelPrice, custom_price, resolve_price
-
-if TYPE_CHECKING:
-    from openai.types.responses import Response, ResponseInputParam, ToolParam
 
 Json = dict[str, Any]
 MAX_OUTPUT = 2400
@@ -138,7 +136,7 @@ async def invoke(config: Json, content: Json) -> tuple[str, Json]:
 
 
 async def structured(config: Json, content: Json, instructions: str, schema: type[BaseModel], name: str, limit: int, *, stills: tuple[bytes, ...] = ()) -> tuple[str, Json]:
-    from openai.types.responses import ResponseInputContentParam, ResponseInputParam
+    from openai.types.responses import ResponseInputContentParam
 
     text = json.dumps(content, ensure_ascii=False)
     payload: str | ResponseInputParam = text
@@ -164,8 +162,8 @@ async def choose(config: Json, content: Json, instructions: str, functions: list
 
 
 async def _reply(
-    config: Json, payload: "str | ResponseInputParam", instructions: str, limit: int, *, schema: type[BaseModel] | None = None, name: str = "", tools: list["ToolParam"] | None = None
-) -> tuple["Response", Json]:
+    config: Json, payload: str | ResponseInputParam, instructions: str, limit: int, *, schema: type[BaseModel] | None = None, name: str = "", tools: list[ToolParam] | None = None
+) -> tuple[Response, Json]:
     import httpx2
     from openai import APIStatusError, AsyncOpenAI
 
