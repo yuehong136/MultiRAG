@@ -4,6 +4,7 @@ import io
 import json
 import zipfile
 from hashlib import sha256
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -74,6 +75,7 @@ class Public:
         self.responses: dict[str, Json] = {DETAIL: self.owner, EXACT: self.exact, VERIFY: self.verify}
         self.headers: dict[str, str] = {}
         self.status = 200
+        self.failures: dict[int, Exception | int] = {}
         self.raw: bytes | None = None
         client = httpx2.Client
 
@@ -95,6 +97,11 @@ class Public:
         self.visits.append(route)
         mime = "application/zip" if route == ZIP else "application/json"
         assert req.headers["accept"] == mime
+        failure = self.failures.get(len(self.visits))
+        if isinstance(failure, Exception):
+            raise failure
+        if failure:
+            return httpx2.Response(failure, headers={"Set-Cookie": "a=1; Path=/"})
         if route == ZIP:
             out = io.BytesIO()
             with zipfile.ZipFile(out, "w") as arc:
@@ -262,6 +269,7 @@ def test_identity_and_all_three_file_lists_must_match(public: Public, change: st
         (404, {}, None, "IMPORT_NOT_FOUND"),
         (410, {}, None, "IMPORT_NOT_FOUND"),
         (429, {}, None, "IMPORT_BUSY"),
+        (503, {"Retry-After": "60"}, None, "IMPORT_SOURCE_UNAVAILABLE"),
         (409, {}, None, "IMPORT_REVISION_CHANGED"),
         (302, {"Location": "https://other.invalid"}, None, "IMPORT_SOURCE_UNAVAILABLE"),
         (200, {"Content-Type": "text/html"}, None, "IMPORT_SOURCE_UNAVAILABLE"),
@@ -289,3 +297,48 @@ def test_cumulative_limits(public: Public, monkeypatch: pytest.MonkeyPatch) -> N
     with httpx2.Client(follow_redirects=False, trust_env=False) as client, pytest.raises(TimeoutError):
         hub._read(client, DETAIL, 0.0)
     assert public.visits == [DETAIL]
+
+
+@pytest.mark.parametrize(
+    ("step", "issue"),
+    [(1, httpx2.ConnectTimeout("private")), (2, httpx2.ReadTimeout("private")), (3, 502), (1, 503), (2, 504)],
+)
+def test_once_per_resolution_retry_only_the_missing_report(public: Public, monkeypatch: pytest.MonkeyPatch, step: int, issue: Exception | int) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(hub, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=sleeps.append))
+    public.failures[step] = issue
+    result = hub.fetch(LOCATOR, None)
+    visits = [DETAIL, EXACT, VERIFY, ZIP]
+    visits.insert(step, visits[step - 1])
+    assert public.visits == visits and sleeps == [0.25]
+    assert result.proof["release"] == RELEASE and result.files == [("SKILL.md", ENTRY)]
+
+
+@pytest.mark.parametrize(
+    ("failures", "visits"),
+    [
+        ({1: 502, 2: 503}, [DETAIL, DETAIL]),
+        ({1: 504, 4: httpx2.ReadTimeout("private")}, [DETAIL, DETAIL, EXACT, VERIFY]),
+        ({2: httpx2.ConnectTimeout("private"), 4: 502}, [DETAIL, EXACT, EXACT, VERIFY]),
+        ({4: httpx2.ReadTimeout("private")}, [DETAIL, EXACT, VERIFY, ZIP]),
+        ({4: 503}, [DETAIL, EXACT, VERIFY, ZIP]),
+    ],
+)
+def test_no_new_budget_per_report_and_no_download_retry(public: Public, monkeypatch: pytest.MonkeyPatch, failures: dict[int, Exception | int], visits: list[str]) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(hub, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=sleeps.append))
+    public.failures = failures
+    with pytest.raises(SkillError) as e:
+        hub.fetch(LOCATOR, RELEASE)
+    assert e.value.status == 502 and "private" not in str(e.value)
+    assert public.visits == visits and sleeps == ([0.25] if len(failures) > 1 else [])
+
+
+def test_stop_when_remaining_budget_is_too_short(public: Public, monkeypatch: pytest.MonkeyPatch) -> None:
+    ticks = iter([0.0, 22.0, 23.1])
+    sleeps: list[float] = []
+    monkeypatch.setattr(hub, "time", SimpleNamespace(monotonic=lambda: next(ticks), sleep=sleeps.append))
+    public.failures[1] = httpx2.ReadTimeout("private")
+    with pytest.raises(SkillError) as e:
+        hub.fetch(LOCATOR, RELEASE)
+    assert e.value.status == 502 and public.visits == [DETAIL] and not sleeps

@@ -44,6 +44,10 @@ def address(locator: str) -> tuple[str, str]:
     return match[1].lower(), match[2].lower()
 
 
+class _TransientReport(ValueError):
+    """Upstream reported temporary unavailability without a retry schedule."""
+
+
 def _read(client: httpx2.Client, path: str, deadline: float, *, archive: bool = False) -> bytes:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -52,6 +56,8 @@ def _read(client: httpx2.Client, path: str, deadline: float, *, archive: bool = 
     accept = "application/zip" if archive else "application/json"
     client.cookies.clear()
     with client.stream("GET", BASE + path, headers={"Accept": accept}, timeout=min(7, remaining)) as response:
+        if not archive and response.status_code in (502, 503, 504) and "retry-after" not in response.headers:
+            raise _TransientReport
         if response.status_code in (404, 410):
             raise SkillError(404, "IMPORT_NOT_FOUND", "Public skill release not found")
         if response.status_code == 409:
@@ -219,19 +225,34 @@ def _unpack(raw: bytes, proof: Json, slug: str, manifest: Manifest, source: Mani
 
 
 def _resolve(client: httpx2.Client, deadline: float, owner: str, slug: str, release: str | None) -> Release:
+    # A stalled public report is safe to fetch again once, within the same
+    # lookup and deadline. Never replay a download, a verdict or an install.
+    retried = False
+
+    def report(path: str) -> Json:
+        nonlocal retried
+        try:
+            return _json(_read(client, path, deadline))
+        except (httpx2.ConnectTimeout, httpx2.ReadTimeout, _TransientReport):
+            if retried or deadline - time.monotonic() < 2:
+                raise
+            retried = True
+            time.sleep(0.25)
+            return _json(_read(client, path, deadline))
+
     name = f"{owner}/{slug}"
     base = f"skills/{slug}"
     query = f"?ownerHandle={owner}"
-    record = _json(_read(client, base + query, deadline))
+    record = report(base + query)
     publisher = _object(record["owner"])
     _match(_object(record["skill"]).get("slug") == slug and _id(publisher["handle"]).lower() == owner)
     if not release:
         release = UploadManifest(name="review", version=_object(record["latestVersion"])["version"]).version
     selection = urlencode({"ownerHandle": owner, "version": release})
-    exact = _json(_read(client, f"{base}/versions/{quote(release, safe='')}{query}", deadline))
+    exact = report(f"{base}/versions/{quote(release, safe='')}{query}")
     version = _object(exact["version"])
     _match(_object(exact["skill"]).get("slug") == slug and version.get("version") == release)
-    verify = _json(_read(client, f"{base}/verify?{selection}", deadline))
+    verify = report(f"{base}/verify?{selection}")
     created = _millis(version["createdAt"])
     _match(
         verify.get("schema") == "clawhub.skill.verify.v1"
