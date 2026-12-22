@@ -14,6 +14,7 @@ from api.media.studio_script import Id as Id
 from api.media.studio_script import Name as Name
 from api.media.studio_script import Strict as Strict
 from api.media.studio_script import StudioError as StudioError
+from api.skills.usage import Pin
 
 Key = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{8,96}$")]
 Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
@@ -229,6 +230,29 @@ class Plan(Strict):
     language: Literal["zh", "en"]
     confirm_one_call: Literal[True]
     motion: Rehearsal | None = Field(default=None, exclude_if=lambda v: v is None)
+    blender: Pin | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def requires_motion(self) -> Self:
+        if self.blender and (not self.motion or self.blender.provider != "assets"):
+            raise ValueError("A performance needs a pinned skill and a motion scope")
+        return self
+
+
+class Bake(Strict):
+    revision_id: Id
+    clip_id: Id
+    pin: Pin
+    source: Performance
+    quality: Literal["review", "fine"]
+    plan_id: Id | None = None
+    approve: Literal[True]
+
+    @model_validator(mode="after")
+    def compatible(self) -> Self:
+        if self.pin.provider != "assets":
+            raise ValueError("Invalid pin")
+        return self
 
 
 @dataclass(frozen=True, slots=True)

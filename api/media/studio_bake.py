@@ -1,0 +1,83 @@
+"""Promote only a complete Blender take. No renderer-supplied filenames or host paths."""
+
+import json
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from api.media import studio_codec as codec
+from api.media.studio_protocol import FPS, StudioError
+
+Json = dict[str, Any]
+
+
+def assemble(folder: Path, frames: int, report: Json) -> tuple[Path, Path]:
+    output = folder / "output"
+    movie = folder / "Lan.mp4"
+    archive = folder / "Lan.zip"
+    receipts = report["steps"]
+    render = receipts["render_frames"]["receipt"]
+    if render["frames"] != frames or render["engine"] != "CYCLES":
+        raise StudioError("delivery_failed")
+    media = {"Lan.blend": output / "Lan.blend", "Lan.glb": output / "Lan.glb", "Lan.mp4": movie}
+    for name, step in [("Lan.blend", "animate_scene"), ("Lan.glb", "export_scene")]:
+        path = media[name]
+        if path.is_symlink() or not 0 < path.stat().st_size <= 128 << 20 or codec.sha(path) != receipts[step]["digest"]:
+            raise StudioError("delivery_failed")
+    codec.ffmpeg(
+        [
+            "-protocol_whitelist",
+            "file",
+            "-framerate",
+            str(FPS),
+            "-start_number",
+            "0",
+            "-f",
+            "image2",
+            "-vcodec",
+            "mjpeg",
+            "-threads",
+            "2",
+            "-i",
+            str(output / "frames/%04d.jpg"),
+            "-frames:v",
+            str(frames),
+            "-an",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "2",
+            "-vf",
+            "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p",
+            "-pix_fmt",
+            "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-preset",
+            "fast",
+            "-crf",
+            "16",
+            "-movflags",
+            "+faststart",
+            str(movie),
+        ]
+    )
+    video = codec.probe(movie, "mov")["streams"][0]
+    if (
+        video.get("codec_name") != "h264"
+        or video.get("nb_frames") != str(frames)
+        or video["width"] != render["width"]
+        or video["height"] != render["height"]
+        or movie.stat().st_size > codec.MAX_UPLOAD
+    ):
+        raise StudioError("delivery_failed")
+    manifest = {"schema_version": "studio-performance/1", "fps": FPS, "frames": frames, **report, "checksums": {k: codec.sha(p) for k, p in media.items()}}
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as out:
+        out.writestr("performance.json", json.dumps(manifest, allow_nan=False, sort_keys=True, indent=2))
+        for name, path in media.items():
+            out.write(path, name)
+    return archive, movie

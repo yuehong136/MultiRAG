@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select
@@ -15,6 +15,9 @@ from api.db.services.model_provider_service import models_for_owner, resolve_con
 from api.db.services.tenant_llm_service import TenantLLMService
 from api.media.studio_protocol import FPS, Cut, Plan, Shot, StudioError
 from api.model_gateway.pricing import ModelPrice, custom_price, resolve_price
+
+if TYPE_CHECKING:
+    from openai.types.responses import Response, ResponseInputParam, ToolParam
 
 Json = dict[str, Any]
 MAX_OUTPUT = 2400
@@ -135,8 +138,6 @@ async def invoke(config: Json, content: Json) -> tuple[str, Json]:
 
 
 async def structured(config: Json, content: Json, instructions: str, schema: type[BaseModel], name: str, limit: int, *, stills: tuple[bytes, ...] = ()) -> tuple[str, Json]:
-    import httpx2
-    from openai import APIStatusError, AsyncOpenAI
     from openai.types.responses import ResponseInputContentParam, ResponseInputParam
 
     text = json.dumps(content, ensure_ascii=False)
@@ -148,6 +149,26 @@ async def structured(config: Json, content: Json, instructions: str, schema: typ
         for frame in stills:
             parts.append({"type": "input_image", "detail": "low", "image_url": "data:image/jpeg;base64," + b64encode(frame).decode("ascii")})
         payload = [{"role": "user", "content": parts}]
+    response, meter = await _reply(config, payload, instructions, limit, schema=schema, name=name)
+    return (response.output_text if response.status == "completed" else ""), meter
+
+
+async def choose(config: Json, content: Json, instructions: str, functions: list[Json]) -> tuple[str, str, Json]:
+    """Only propose. The MCP catalog for this step contains no execution capability."""
+    tools: list[ToolParam] = [{"type": "function", "name": tool["name"], "description": tool["description"], "strict": True, "parameters": tool["parameters"]} for tool in functions]
+    response, meter = await _reply(config, json.dumps(content, ensure_ascii=False), instructions, MAX_OUTPUT, tools=tools)
+    calls = [item for item in response.output if item.type == "function_call"]
+    if response.status != "completed" or len(calls) != 1:
+        return "", "", meter
+    return calls[0].name, calls[0].arguments, meter
+
+
+async def _reply(
+    config: Json, payload: "str | ResponseInputParam", instructions: str, limit: int, *, schema: type[BaseModel] | None = None, name: str = "", tools: list["ToolParam"] | None = None
+) -> tuple["Response", Json]:
+    import httpx2
+    from openai import APIStatusError, AsyncOpenAI
+
     try:
         async with (
             asyncio.timeout(110),
@@ -159,19 +180,31 @@ async def structured(config: Json, content: Json, instructions: str, schema: typ
                 http_client=httpx2.AsyncClient(trust_env=False, follow_redirects=False),
             ) as client,
         ):
-            response = await client.responses.create(
-                model=config["llm_name"],
-                instructions=instructions,
-                input=payload,
-                store=False,
-                max_output_tokens=limit,
-                text={"format": {"type": "json_schema", "strict": True, "name": name, "schema": schema.model_json_schema()}},
-            )
+            if schema is not None:
+                response = await client.responses.create(
+                    model=config["llm_name"],
+                    instructions=instructions,
+                    input=payload,
+                    store=False,
+                    max_output_tokens=limit,
+                    text={"format": {"type": "json_schema", "strict": True, "name": name, "schema": schema.model_json_schema()}},
+                )
+            else:
+                response = await client.responses.create(
+                    model=config["llm_name"],
+                    instructions=instructions,
+                    input=payload,
+                    store=False,
+                    max_output_tokens=limit,
+                    tools=tools or [],
+                    parallel_tool_calls=False,
+                    tool_choice="required",
+                )
         usage = response.usage
         meter = {}
         if usage:
             meter = {"tokens": usage.total_tokens, "input": usage.input_tokens, "output": usage.output_tokens, "cached": getattr(usage.input_tokens_details, "cached_tokens", 0)}
-        return (response.output_text if response.status == "completed" else ""), meter
+        return response, meter
     except APIStatusError as exc:
         raise StudioError("provider_rejected" if 400 <= exc.status_code < 500 and exc.status_code != 408 else "dispatch_unknown", 502) from None
     except Exception:

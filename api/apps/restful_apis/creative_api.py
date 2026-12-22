@@ -8,13 +8,15 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 from api.apps.creative_dependencies import CheckoutProof, Database, Interactive, Match, Owner, RequestKey, StudioRoute, _ok, _user, editor_options, media_form
 from api.db.services import studio_adapters, studio_dailies, studio_inputs, studio_missions, studio_render, studio_runner, studio_runs, studio_scene_worker, studio_shoots, studio_skills, studio_team
 from api.db.services import studio_assets as assets
+from api.db.services import studio_bakes as bakes
 from api.db.services import studio_jobs as jobs
+from api.db.services import studio_performance as performance
 from api.db.services import studio_planner as planner
 from api.db.services import studio_store as store
 from api.media import studio_character as character
 from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
-from api.media.studio_protocol import FPS, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Plan, Windward
+from api.media.studio_protocol import FPS, Bake, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Plan, Windward
 from api.skills.usage import Pin
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
@@ -31,6 +33,7 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             "planner": actor.allowed(True),
             "shoots": True,
             "production": studio_dailies.enabled(actor),
+            "blender": performance.enabled(actor),
             "skills": studio_skills.enabled(actor),
             "skill_render": studio_render.enabled(actor),
             "director": studio_missions.enabled(actor),
@@ -150,6 +153,30 @@ async def propose(project_id: Id, body: Plan, key: RequestKey, owner: Owner, db:
     return _ok(item)
 
 
+@router.get("/projects/{project_id}/performance")
+async def performance_options(project_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await performance.options(db, owner, project_id))
+
+
+@router.post("/projects/{project_id}/performances", status_code=202)
+async def perform(project_id: Id, body: Bake, key: RequestKey, owner: Owner, db: Database, tasks: BackgroundTasks) -> dict[str, Any]:
+    item, start = await jobs.reserve(db, owner, project_id, key, body)
+    if start:
+        tasks.add_task(jobs.run, owner, project_id, item["id"])
+    return _ok(item)
+
+
+@router.head("/projects/{project_id}/jobs/{job_id}/movie", include_in_schema=False)
+@router.get("/projects/{project_id}/jobs/{job_id}/movie")
+async def performance_movie(project_id: Id, job_id: Id, owner: Owner, db: Database, request: Request) -> Response:
+    return await bakes.preview(db, owner, project_id, job_id, request.headers.get("range"), request.method == "HEAD")
+
+
+@router.post("/projects/{project_id}/jobs/{job_id}/keep", status_code=201)
+async def performance_keep(project_id: Id, job_id: Id, body: bakes.Keep, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await bakes.keep(db, owner, project_id, job_id, body))
+
+
 @router.post("/projects/{project_id}/exports", status_code=202)
 async def export(project_id: Id, body: Export, key: RequestKey, owner: Owner, db: Database, tasks: BackgroundTasks) -> dict[str, Any]:
     item, start = await jobs.reserve(db, owner, project_id, key, body)
@@ -165,7 +192,7 @@ async def receipts(project_id: Id, owner: Owner, db: Database, branch_id: Id | N
 
 @router.get("/projects/{project_id}/jobs/{job_id}")
 async def status(project_id: Id, job_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
-    return _ok(jobs.view(await jobs.find(db, owner, project_id, job_id)))
+    return _ok(jobs.view(await jobs.find(db, owner, project_id, job_id), detail=True))
 
 
 @router.post("/projects/{project_id}/jobs/{job_id}/cancel")

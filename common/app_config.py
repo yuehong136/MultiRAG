@@ -1125,11 +1125,15 @@ class CreativeStudioConfig(_Section):
     director: frozenset[str] = frozenset()
     sequence: frozenset[str] = frozenset()
 
+    # Blender executes fixed, local Skill recipes only. Empty values leave it unavailable.
+    blender: frozenset[str] = frozenset()
+    blender_root: str = ""
+
     # Opaque registration id -> operator-verified operations on this instance.
     # Local extraction, camera moves and layout proofs need no provider grant.
     trial_models: dict[str, frozenset[str]] = Field(default_factory=dict)
 
-    @field_validator("enabled", "planner", "production", "collaboration", "skills", "director", "sequence", mode="before")
+    @field_validator("enabled", "planner", "production", "collaboration", "skills", "director", "sequence", "blender", mode="before")
     @classmethod
     def parse_tenants(cls, value: Any) -> Any:
         if isinstance(value, str):

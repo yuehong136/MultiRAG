@@ -1,0 +1,215 @@
+"""The opt-in local run uses real FastMCP, bpy, FFmpeg, HTTP, SQL and private objects.
+
+Only the planner is controlled. Set STUDIO_BLENDER_ROOT to an installed, isolated test runtime.
+"""
+
+import hashlib
+import json
+import os
+import time
+from io import BytesIO
+from typing import Any
+from zipfile import ZipFile
+
+import pytest
+from sqlalchemy.orm import Session
+
+from agent.sandbox.production import policy
+from api.db.db_models import StudioJob
+from api.db.services import studio_bakes, studio_performance, studio_planner
+from api.media.studio_protocol import StudioError
+from common.app_config import get_app_config
+from tests.support.creative_studio import key, registered
+from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
+from tests.support.skills_http import image_http_api as image_http_api
+from tests.support.skills_http import image_http_database as image_http_database
+from tests.support.skills_http import image_resources as image_resources
+from tests.support.skills_http import skill_complete, skill_request
+from tests.support.skills_http import skill_http as skill_http
+from tests.support.studio_team import Team
+
+pytestmark = pytest.mark.integration
+Json = dict[str, Any]
+
+
+def install(env: Json, space_id: str) -> None:
+    archive = BytesIO()
+    with ZipFile(archive, "w") as pack:
+        pack.writestr("SKILL.md", policy.SCRIPT.read_bytes())
+    receipt = skill_request(
+        env,
+        "POST",
+        f"/spaces/{space_id}/versions",
+        data={"manifest": json.dumps({"name": policy.SKILL, "version": policy.VERSION, "activate": True})},
+        files={"archive": ("package.zip", archive.getvalue(), "application/zip")},
+        key=key(),
+        expected=202,
+    )
+    skill_complete(env, receipt)
+
+
+def sample() -> Json:
+    return {
+        "version": "performance/1",
+        "rig": "lan/1",
+        "frames": 15,
+        "look": {"palette": "jade", "scarf": True, "armor": True, "height": 100, "shoulders": 100, "face": 100, "hair": 100},
+        "set": "terrace",
+        "prop": "left",
+        "bind": {"LeftForeArm": {"x": 0, "y": 2, "z": 0, "influence": 18}},
+        "pins": ["rollL"],
+        "tracks": {"distance": [{"frame": 0, "value": 510, "ease": "smooth"}]},
+    }
+
+
+class Scene(Team):
+    def __init__(self, env: Json, patch: pytest.MonkeyPatch) -> None:
+        super().__init__(env, patch)
+        self.space = skill_request(env, "POST", "/spaces", body={"name": "Lan performances", "session_only": True})["id"]
+        for feature in ("discovery", "activation"):
+            patch.setattr(get_app_config().skill_use, feature, frozenset([self.ids["owner"]]))
+        flags = get_app_config().creative_studio
+        flags.skills = flags.blender = flags.collaboration
+        flags.blender_root = os.environ.get("STUDIO_BLENDER_ROOT", "/unused")
+        shot = key()
+        self.clip = key()
+        self.rev["document"].update(shots=[{"id": shot, "title": "Hidden title"}], clips=[{"id": self.clip, "shot_id": shot, "frames": 15, "performance": sample()}])
+        self.rev = self.save(self.path, self.rev)
+        self.route = self.path + "/performance"
+        self.job = self.path + "/jobs/"
+
+    def mount(self) -> Json:
+        install(self.env, self.space)
+        server = self.data("GET", self.route)
+        assert server["available"] and server["pin"]["digest"] == policy.skill_digest()
+        return {"pin": server["pin"], "source": sample(), "revision_id": self.rev["id"], "clip_id": self.clip, "quality": "review", "approve": True}
+
+    def finish(self, rid: str) -> Json:
+        end = time.monotonic() + 160
+        while time.monotonic() < end:
+            status = self.data("GET", self.job + rid)
+            if status["state"] not in {"queued", "running"}:
+                return status
+            time.sleep(0.2)
+        pytest.fail("Timed out")
+
+
+def test_performance_permission_and_fingerprint(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Scene(skill_http, monkeypatch)
+    flags = get_app_config().creative_studio
+    monkeypatch.setattr(studio_performance, "ready", lambda: True)
+    s.request("GET", s.route, 404, actor="other")
+    s.request("GET", s.route, 403, actor="api")
+    assert s.data("GET", s.route)["reason"] == "performance_skill_missing"
+    bake = s.mount()
+    url = s.route + "s"
+    headers = {"Idempotency-Key": key()}
+    for fields, code in [
+        ({"approve": False}, 422),
+        ({"path": "/bad"}, 422),
+        ({"source": {**sample(), "frames": 16}}, 422),
+        ({"plan_id": key()}, 404),
+        ({"pin": {**bake["pin"], "digest": "e" * 64}}, 409),
+    ]:
+        s.request("POST", url, code, json={**bake, **fields}, headers=headers)
+    s.request("POST", url, 404, json=bake, actor="other", headers=headers)
+    s.request("POST", url, 403, json=bake, actor="api", headers=headers)
+    previous = flags.blender
+    flags.blender = frozenset()
+    assert not s.data("GET", s.route)["available"]
+    s.request("POST", url, 403, json=bake, headers=headers)
+    flags.blender = previous
+    s.rev["document"]["clips"][0]["locked"] = True
+    locked = s.save(s.path, s.rev, "Lock")
+    s.request("POST", url, 412, json=bake, headers=headers)
+    s.request("POST", url, 409, json={**bake, "revision_id": locked["id"]}, headers=headers)
+    assert not s.data("GET", s.job.rstrip("/"))["items"]
+
+
+@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires the opt-in local Blender process and pinned Lan.glb")
+def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Scene(skill_http, monkeypatch)
+    bake = s.mount()
+    model = registered(s, monkeypatch)
+    calls = []
+
+    async def choose(config: Json, context: Json, rules: str, functions: list[Json]) -> tuple[str, str, Json]:
+        assert "Hidden title" not in str(context) and policy.SCRIPT.read_text() in rules
+        assert "rollL" not in context["controls_min_max_rest_meaning"]
+        assert {fn["name"] for fn in functions} == {"stage_performance", "draft_motion"}
+        calls.append(config["id"])
+        cues = [{"control": k, "frame": frame, "value": value, "ease": "smooth"} for k, v in [("turn", 18), ("bendL", 78), ("liftL", 32), ("float", 15)] for frame, value in [(0, 0), (14, v)]]
+        return "stage_performance", json.dumps({"note": "Lift", "cues": cues}), {"tokens": 100, "input": 40, "output": 60}
+
+    monkeypatch.setattr(studio_planner, "choose", choose)
+    plan = {
+        "model_id": model,
+        "revision_id": s.rev["id"],
+        "clip_id": s.clip,
+        "goal": "VeryPrivate",
+        "confirm_one_call": True,
+        "language": "en",
+        "blender": bake["pin"],
+        "motion": {"scope": "scene", "source": sample()},
+    }
+    headers = {"Idempotency-Key": key()}
+    draft = s.data("POST", s.path + "/plans", 202, json=plan, headers=headers)
+    result = s.finish(draft["id"])
+    assert result["state"] == "complete", result
+    assert result["directive"]["calls"][-1] == "stage_performance" and result["tokens"] == 100
+    assert s.data("POST", s.path + "/plans", 202, json=plan, headers=headers) == result
+    s.request("POST", s.job + draft["id"] + "/resume", 409)
+    with Session(skill_http["engine"]) as db:
+        row = db.get_one(StudioJob, draft["id"])
+        assert "VeryPrivate" not in str((row.result, row.payload)) and "test-only-secret" not in str(row.result)
+    url = s.route + "s"
+    headers = {"Idempotency-Key": key()}
+    bake["plan_id"] = draft["id"]
+    s.request("POST", url, 409, json=bake, headers=headers)
+    bake["source"]["tracks"].update(result["motion"]["patch"]["tracks"])
+    checkpoint = studio_bakes.checkpoint
+    paused = []
+
+    async def interrupt(job: StudioJob, view: Json) -> None:
+        await checkpoint(job, view)
+        if not paused and view["stage"] == "render_frames" and view["done"] >= 2:
+            paused.append(view["done"])
+            raise StudioError("job_interrupted", 409)
+
+    monkeypatch.setattr(studio_bakes, "checkpoint", interrupt)
+    first = s.data("POST", url, 202, json=bake, headers=headers)
+    jid = first["id"]
+    item = s.finish(jid)
+    assert item["state"] == "interrupted" and paused, item
+    assert s.data("POST", url, 202, json=bake, headers=headers)["id"] == jid
+    s.request("POST", url, 409, json={**bake, "quality": "fine"}, headers=headers)
+    endpoint = s.job + jid
+    s.request("GET", endpoint + "/movie", 404)
+    s.request("POST", endpoint + "/resume", 202)
+    s.request("POST", endpoint + "/resume", 202)
+    final = s.finish(jid)
+    assert final["state"] == "complete" and final["source"] == bake["source"], final
+    progress = final["bake"]
+    assert progress["steps"]["build_character"]["replayed"] and progress["steps"]["animate_scene"]["replayed"]
+    assert progress["steps"]["render_frames"]["receipt"]["cached"] >= paused[0]
+    assert calls == [model] and progress["mcp"]["calls"][-1] == "job_status"
+    assert s.data("GET", s.path)["revision"] == s.rev
+    assert len(s.data("GET", s.job.rstrip("/"))["items"]) == 2
+    s.request("GET", endpoint + "/movie", 404, actor="other")
+    s.request("GET", endpoint + "/content", 403, actor="api")
+    movie = s.request("GET", endpoint + "/movie").content
+    assert hashlib.sha256(movie).hexdigest() == progress["movie_sha256"]
+    assert s.request("GET", endpoint + "/movie", 206, headers={"Range": "bytes=2-5"}).content == movie[2:6]
+    blob = s.request("GET", endpoint + "/content").content
+    assert hashlib.sha256(blob).hexdigest() == final["sha256"]
+    with ZipFile(BytesIO(blob)) as pack:
+        meta = json.loads(pack.read("performance.json"))
+        assert meta["source"] == bake["source"] and meta["mcp"] == progress["mcp"]
+        assert pack.read("Lan.mp4") == movie and pack.read("Lan.glb").startswith(b"glTF")
+        assert pack.getinfo("Lan.blend").file_size > 65536
+    keep = {"title": "Lan", "sha256": progress["movie_sha256"]}
+    s.request("POST", endpoint + "/keep", 409, json={**keep, "sha256": "e" * 64})
+    saved = s.data("POST", endpoint + "/keep", 201, json=keep)
+    assert s.data("POST", endpoint + "/keep", 201, json=keep) == saved
+    assert saved["kind"] == "video" and saved["properties"]["frames"] == 15
+    assert len(s.data("GET", s.path)["assets"]) == 1

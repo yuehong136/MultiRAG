@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
 from api.db.db_models import StudioJob, StudioRevision, async_db_connection
+from api.db.services import studio_bakes as bakes
+from api.db.services import studio_performance as performance
 from api.db.services import studio_planner as planner
 from api.db.services import studio_team as team
 from api.db.services.artwork_store import digest, now
@@ -26,7 +28,7 @@ from api.media.studio_brief import Dispatch
 from api.media.studio_codec import movie_poster, sha
 from api.media.studio_exchange import check_map
 from api.media.studio_handoff import Media, budget, deliver, selected
-from api.media.studio_protocol import Cut, Exchange, Export, Plan, StudioError
+from api.media.studio_protocol import Bake, Cut, Exchange, Export, Plan, StudioError
 from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
 
 _log = logging.getLogger(__name__)
@@ -41,7 +43,7 @@ def state(job: StudioJob) -> str:
     return "interrupted" if job.state in _ACTIVE and job.due_at and job.due_at <= now() else job.state
 
 
-def view(job: StudioJob) -> Json:
+def view(job: StudioJob, *, detail: bool = False) -> Json:
     meta = job.result.get("file", {})
     return {
         "id": job.id,
@@ -54,6 +56,9 @@ def view(job: StudioJob) -> Json:
         "clip_id": job.payload.get("clip_id"),
         "items": job.result.get("items", []),
         **({"motion": {**job.payload["motion"], "patch": job.result.get("patch")}} if "motion" in job.payload else {}),
+        **({"directive": job.result["directive"]} if "directive" in job.result else {}),
+        **({"bake": job.result.get("bake") or bakes.progress(job, state(job), 0, {})} if "production" in job.payload else {}),
+        **({"source": job.payload["production"]["source"]} if detail and "production" in job.payload else {}),
         "error": job.result.get("error"),
         "bytes": meta.get("bytes"),
         "sha256": meta.get("sha256"),
@@ -95,14 +100,14 @@ async def _inputs(db: AsyncSession, owner: Actor, pid: str, kind: str, doc: Cut)
     return inputs
 
 
-async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan | Export) -> tuple[Json, bool]:
-    kind = "plan" if isinstance(body, Plan) else body.kind
+async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan | Export | Bake) -> tuple[Json, bool]:
+    kind = "plan" if isinstance(body, Plan) else "package" if isinstance(body, Bake) else body.kind
     owner.require(kind == "plan")
     await owner.project(db, pid, lock=True)
     is_kit = isinstance(body, Export) and body.exchange is not None
     if is_kit:
         await team.check_owner(db, owner)
-    fp = digest([kind, body.model_dump()])
+    fp = digest(["performance" if isinstance(body, Bake) else kind, body.model_dump()])
     existing = await db.scalar(owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.request_id == key))
     if existing:
         replay(existing, fp)
@@ -121,16 +126,25 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
         payload = {"model": config["llm_name"], "registration": planner.registration(config), "clip_id": body.clip_id}
         if body.motion:
             payload["motion"] = {"scope": body.motion.scope, "base": digest(body.motion.source.model_dump())}
+            if body.blender:
+                payload["blender"] = await performance.approve(db, owner, body.motion.source, body.blender)
     else:
         if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
             raise StudioError("media_unavailable", 503)
-        if body.exchange is not None:
-            check_map(doc, body.exchange)
-            payload = {"exchange": body.exchange.model_dump()}
-        await _inputs(db, owner, pid, "review" if is_kit else kind, doc)
+        if isinstance(body, Bake):
+            await _current(db, owner, pid, revision)
+            identity = await performance.approve(db, owner, body.source, body.pin)
+            await performance.verify_take(db, owner, pid, body, doc, identity)
+            payload = {"blender": identity, "clip_id": body.clip_id, "production": body.model_dump()}
+        else:
+            if body.exchange is not None:
+                check_map(doc, body.exchange)
+                payload = {"exchange": body.exchange.model_dump()}
+            await _inputs(db, owner, pid, "review" if is_kit else kind, doc)
         # Also bound retained derivatives, separately from the original media quota.
         delivered = owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.kind != "plan", StudioJob.state == "complete")
         size = StudioJob.result["file"]["bytes"].as_integer() + func.coalesce(StudioJob.result["poster"]["bytes"].as_integer(), 0)
+        size += func.coalesce(StudioJob.result["movie"]["bytes"].as_integer(), 0)
         used = await db.scalar(delivered.with_only_columns(func.sum(size)))
         if (used or 0) >= 8 * 1024**3:
             raise StudioError("delivery_limit", 413)
@@ -142,12 +156,15 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
 
 async def cancel(db: AsyncSession, owner: Actor, pid: str, jid: str) -> Json:
     job = await find(db, owner, pid, jid, lock=True)
-    if state(job) in _ACTIVE:
+    expired = "production" in job.payload and state(job) == "interrupted"
+    if state(job) in _ACTIVE or expired:
         if job.kind == "plan" and job.state == "running":
             raise StudioError("already_dispatched", 409)
         job.state = "cancelled"
         job.lease = job.due_at = None
         await db.commit()
+        if expired:
+            await bakes.cleanup(jid)
     return view(job)
 
 
@@ -160,6 +177,8 @@ async def resume(db: AsyncSession, owner: Actor, pid: str, jid: str) -> tuple[Js
         await team.check_owner(db, owner)
     if state(job) != "interrupted":
         return view(job), False
+    if "production" in job.payload:
+        await bakes.eligible(db, owner, job, check_bytes=True)
     await ensure_available(db, owner, pid, job.kind)
     job.state = "queued"
     job.lease = None
@@ -173,11 +192,17 @@ async def content(db: AsyncSession, owner: Actor, pid: str, jid: str, header: st
     job = await find(db, owner, pid, jid)
     if "exchange" in job.payload:
         await team.check_owner(db, owner)
+    if "production" in job.payload:
+        await team.check_owner(db, owner)
     if job.state != "complete" or "file" not in job.result:
         raise StudioError("delivery_missing", 404)
     await db.commit()
     return await storage.content(
-        storage.bucket(owner.tenant_id, owner.owner_id), job.result["file"], header, head, "edit.zip" if "exchange" in job.payload else "handoff.zip" if job.kind == "package" else "review.mp4"
+        storage.bucket(owner.tenant_id, owner.owner_id),
+        job.result["file"],
+        header,
+        head,
+        "Lan.zip" if "production" in job.payload else "edit.zip" if "exchange" in job.payload else "handoff.zip" if job.kind == "package" else "review.mp4",
     )
 
 
@@ -219,6 +244,8 @@ async def _plan(owner: Actor, job: StudioJob, body: Plan) -> Json:
             raise StudioError("model_unavailable", 409)
         await db.commit()
     owner.require(True)
+    if body.blender:
+        return await performance.direct(owner, job, body, doc, config, price, content)
     if body.motion:
         raw, meter = await planner.structured(config, content, blocking.INSTRUCTIONS, blocking.Direction, "studio_motion", planner.MAX_OUTPUT)
     else:
@@ -275,21 +302,30 @@ async def _export(owner: Actor, job: StudioJob, space: str, pending: list[Json],
             await finish_owned_work(storage.discard(space, preview))
 
 
-async def _publish(owner: Actor, pid: str, jid: str, lease: str, result: Json, pending: list[Json]) -> None:
+async def _publish(owner: Actor, pid: str, jid: str, lease: str, result: Json, pending: list[Json]) -> bool:
     async with async_db_connection() as db:
         job = await find(db, owner, pid, jid, lock=True)
         if job.lease != lease or state(job) != "running":
-            return
+            return job.state == "cancelled"
+        if "blender" in job.payload and not result.get("error"):
+            try:
+                await performance.recheck(db, owner, job)
+            except StudioError as exc:
+                result = {k: v for k, v in result.items() if k in {"tokens", "cost_usd", "price_source"}}
+                result["error"] = exc.code
         if not owner.allowed(job.kind == "plan") or ("exchange" in job.payload and not team.enabled(owner)):
             result = {"error": "studio_disabled"}
         error = result.get("error")
         job.state = "interrupted" if error in ("dispatch_unknown", "job_interrupted") else "failed" if error else "complete"
         job.lease = job.due_at = None
+        if "production" in job.payload and error and "bake" in job.result:
+            result["bake"] = job.result["bake"]
         job.result = result
         await db.flush()
         if "file" in result:
             pending.clear()
         await db.commit()
+        return job.state != "interrupted"
 
 
 async def run(owner: Actor, pid: str, jid: str, plan: Plan | Dispatch | None = None) -> None:
@@ -308,7 +344,9 @@ async def run(owner: Actor, pid: str, jid: str, plan: Plan | Dispatch | None = N
                 owner.require(plan is not None)
                 if (job.kind == "plan") != (plan is not None):
                     raise StudioError("invalid_plan")
-                if isinstance(plan, Dispatch):
+                if "production" in job.payload:
+                    result = await bakes.render(owner, job, space, pending, stop)
+                elif isinstance(plan, Dispatch):
                     from api.db.services.studio_briefs import execute
 
                     result = await execute(owner, job, plan)
@@ -323,7 +361,9 @@ async def run(owner: Actor, pid: str, jid: str, plan: Plan | Dispatch | None = N
                 worker.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker
-            await _publish(owner, pid, jid, lease, result, pending)
+            terminal = await _publish(owner, pid, jid, lease, result, pending)
+            if terminal and "production" in job.payload:
+                await bakes.cleanup(jid)
     except Exception as exc:
         _log.warning("Studio receipt interrupted type=%s", type(exc).__name__)
     finally:

@@ -38,7 +38,7 @@ class Actor:
         if not self.allowed(planner):
             raise StudioError("planner_disabled" if planner else "studio_disabled", 403)
 
-    def rows(self, model: type[T]) -> Select[tuple[T]]:
+    def rows(self, model: type[T]) -> Select[T]:
         return select(model).where(model.tenant_id == self.tenant_id, model.owner_id == self.owner_id)
 
     def fields(self, key: str, fingerprint: str) -> Json:
@@ -67,7 +67,7 @@ class Actor:
         return result
 
 
-async def required(db: AsyncSession, q: Select[tuple[Row]], *, lock: bool = False) -> Row:
+async def required(db: AsyncSession, q: Select[Row], *, lock: bool = False) -> Row:
     item = await db.scalar(q.with_for_update().execution_options(populate_existing=True) if lock else q)
     if item is None:
         raise StudioError("studio_not_found", 404)
@@ -155,8 +155,9 @@ async def list_projects(db: AsyncSession, actor: Actor) -> Json:
         .with_only_columns(StudioBranch, StudioRevision.id, StudioRevision.label, card, previous, covers.c.cover_id)
         .order_by(StudioBranch.updated_at.desc(), StudioBranch.id)
     )
-    for branch, rid, label, summary, legacy, cover in await db.execute(heads):
-        brief = summary or library_card(Cut.model_validate(legacy))
+    for head in await db.execute(heads):
+        branch, rid, label, cover = head[0], head[1], head[2], head[5]
+        brief: Json = head[3] or library_card(Cut.model_validate(head[4]))
         if brief["layers"]:
             brief = {**brief, "board_preview": {"revision_id": rid, "frozen_id": cover}}
         if cover and not brief["clips"] and brief["layers"]:
@@ -289,8 +290,9 @@ async def locate(db: AsyncSession, actor: Actor, pid: str, asset_id: str) -> Jso
         .join(StudioRevision, (StudioRevision.branch_id == StudioBranch.id) & (StudioRevision.number == StudioBranch.head))
         .add_columns(StudioRevision.document)
     )
-    for branch, data in await db.execute(heads):
-        doc = Cut.model_validate(data)
+    for head in await db.execute(heads):
+        branch = head[0]
+        doc = Cut.model_validate(head[1])
         refs.extend({"branch_id": branch.id, "title": branch.title, "id": cid, "track": "v1", "start": start} for cid, start in references(doc, asset_id))
         for item in uses(doc):
             if item.get("asset_id") == asset_id:
