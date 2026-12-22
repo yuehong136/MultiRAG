@@ -4484,6 +4484,7 @@ dependencies = [
     { name = "pluginlib" },
     { name = "portalocker" },
     { name = "prometheus-client" },
+    { name = "psd-tools" },
     { name = "psutil" },
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg2-binary" },
@@ -4672,6 +4673,7 @@ requires-dist = [
     { name = "pluginlib", specifier = ">=0.10.0" },
     { name = "portalocker", specifier = ">=2.10.1,<4" },
     { name = "prometheus-client", specifier = ">=0.21.0" },
+    { name = "psd-tools", specifier = ">=1.28.0" },
     { name = "psutil", specifier = ">=5.9.8" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3,<4" },
     { name = "psycopg2-binary", specifier = ">=2.9.11,<3.0.0" },
@@ -6237,6 +6239,35 @@ wheels = [
     { url = "https://mirrors.aliyun.com/pypi/packages/b7/d7/48cbf6b0c3c39761e47a99cb483405f0fde2be22cf00d71ef316ce52b458/protobuf-5.29.6-cp38-abi3-manylinux2014_aarch64.whl", hash = "sha256:a8866b2cff111f0f863c1b3b9e7572dc7eaea23a7fae27f6fc613304046483e6" },
     { url = "https://mirrors.aliyun.com/pypi/packages/e3/dd/cadd6ec43069247d91f6345fa7a0d2858bef6af366dbd7ba8f05d2c77d3b/protobuf-5.29.6-cp38-abi3-manylinux2014_x86_64.whl", hash = "sha256:e3387f44798ac1106af0233c04fb8abf543772ff241169946f698b3a9a3d3ab9" },
     { url = "https://mirrors.aliyun.com/pypi/packages/5a/cb/e3065b447186cb70aa65acc70c86baf482d82bf75625bf5a2c4f6919c6a3/protobuf-5.29.6-py3-none-any.whl", hash = "sha256:6b9edb641441b2da9fa8f428760fc136a49cf97a52076010cf22a2ff73438a86" },
+]
+
+[[package]]
+name = "psd-tools"
+version = "1.28.0"
+source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
+dependencies = [
+    { name = "attrs" },
+    { name = "numpy", version = "1.26.4", source = { registry = "https://mirrors.aliyun.com/pypi/simple" }, marker = "python_full_version < '3.13'" },
+    { name = "numpy", version = "2.1.3", source = { registry = "https://mirrors.aliyun.com/pypi/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "pillow" },
+]
+wheels = [
+    { url = "https://mirrors.aliyun.com/pypi/packages/87/40/f69a840ba284ee728c1a34135d0a7af5ee5b0a92ed5ae9b6f85bcd387dca/psd_tools-1.28.0-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:872c22ec1b0ca794410d0c48eb7b4ba361cd8c3c3a6997e59c5b12358368753d" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/d0/f5/0c5d858bc580bf8b348872df349632b9be41d74166568d7315be1655954e/psd_tools-1.28.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:5b32a0edb6aa3f87363917b507ae11b99beae7d6eb1e3a78571a239882d42822" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/00/85/3f3b8b692bba23b2c0d066f1cc2b3a7c53751be65280ff56b80a4f3e5229/psd_tools-1.28.0-cp312-cp312-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:88c59c9683a3e4bf0eb0df155b8a23e46d25f2c6b2298bfbfb08b1237e9b22c5" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/78/9a/48e1fbb8cc0cd3b6579503463b3902ac8e52369b95e819fbac5b11cccca1/psd_tools-1.28.0-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:34223f796bac831dfdc6bbfa1e783416c515c997ce283a2010f933027a68ccbf" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/65/87/eae07dd7607f79c6272a41cb522b3099179395ec13a1ebcc2e9c856fa305/psd_tools-1.28.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:a9aeba7a9d300bab37a8918ad427c79380094ba859fe86cec30ab9ec07de15d6" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/74/61/c3cd329a095605925b9f896431dee1abdce7b55806815ea1239421ecef49/psd_tools-1.28.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:ffe1d7fef6abdea4ab687025d89260909fbdc56dfa52aa90305f28f8eecfcd39" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/28/d8/47ce1bcde507bdd96994f908cdfa428e854e2e97980ec7f10eacd76c353d/psd_tools-1.28.0-cp312-cp312-win_amd64.whl", hash = "sha256:fafbd1d2b7bafe15002da224477c676bba9d88fa0d95c6ba774211c48b8d3e50" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/43/ec/d656a06f58a9ecdf141e3537907c4e91a753a07c30d848daa82f66ceaed1/psd_tools-1.28.0-cp312-cp312-win_arm64.whl", hash = "sha256:b6b818363f3b9a7f02355b024f9418efd0055dd4934a434f07c510351e7743ec" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/cd/1d/0a5ac04b9ce7a80484b038a311836baca7f15d344cef4a08f72878912cbb/psd_tools-1.28.0-cp313-abi3-macosx_10_13_x86_64.whl", hash = "sha256:8cf89aa1474e44d3366ddf642fd9fda5d3ca21871bcc5839b69eb17c3f81706a" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/ad/82/1149c5ed8e1cbd6549eaa2c9a7f5605a2833b1f4af67d1beaa5c39cc5f8c/psd_tools-1.28.0-cp313-abi3-macosx_11_0_arm64.whl", hash = "sha256:5e8870c4f3c781b6babe9d059a8c2bef2b41cf4fc25588ec26e13968afcce347" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/e9/09/3becffc3125c07202ee36a3defbd01f27c65009ae9249200f79d7b7bf0bb/psd_tools-1.28.0-cp313-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e8b9806de12906a16402b7c8f2c5a8da4417cffd96ce57fc5f321a22373a4702" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/85/3f/fcbccc0a483a4f7939fe2160e96f29f178303c62486d033ded25dafab8a2/psd_tools-1.28.0-cp313-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b0038d3f36263e0d853b8b543eac759014b2e81b3213b706b8eaa526424ead46" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/1e/89/9d84e9bacd0ebdfc800f9fb40d2a413b485ef8adb22631ee896e1d7f4dfd/psd_tools-1.28.0-cp313-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:d402cc38e4e8018f3df09a30320dcbf1a228f1c3d098c3da90d6ce4b85085e50" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/68/3d/3cf1c50278138b0fd06dbae077fe417fcfcfdc3430f8c6c1a962f854c38f/psd_tools-1.28.0-cp313-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:0b9d320aece3da09b4e07e02c523a7fbc90de544fc1bf32032ae109178e7116f" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/cc/35/3009144199fa26838179820983aa048fcc4a97c8d68449795f9ad8fd27d6/psd_tools-1.28.0-cp313-cp313-win_amd64.whl", hash = "sha256:6530aea674d4f08a2abfa856f1af806fe6371dcad203da025bb7d366f7443908" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/1d/02/1d07270a470b12b0f52c5c87ae6c46a9e3c14a6c8c2462e419156da67094/psd_tools-1.28.0-cp313-cp313-win_arm64.whl", hash = "sha256:8e6e83ebd72beafe4c0d28873fb1b917e015b9e6a8a5e6e1e8d6e1ac43428cf2" },
 ]
 
 [[package]]

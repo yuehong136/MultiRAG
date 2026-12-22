@@ -25,8 +25,8 @@ from api.db.services.artwork_store import Owner, digest, now
 from api.db.services.file_service import RuntimeAttachmentError
 from api.db.services.image_request import ImageGenerationError
 from api.db.services.studio_store import Actor, Json, asset_view, replay, required
+from api.media import studio_board_files as layers
 from api.media import studio_character as character
-from api.media import studio_openraster as ora
 from api.media import studio_storage as storage
 from api.media.artwork_pixels import PixelError, render
 from api.media.studio_board import paint, poster
@@ -316,17 +316,17 @@ def _originals(space: str, work: Path, sources: dict[str, StudioAsset]) -> dict[
 class _LayerFile(StreamingResponse):
     """Complete the archive before sending headers. Close even on disconnect."""
 
-    def __init__(self, stream: BinaryIO) -> None:
+    def __init__(self, stream: BinaryIO, kind: layers.Kind) -> None:
         self.stream = stream
         size = stream.tell()
         stream.seek(0)
         headers = {
             "Cache-Control": "private, no-store",
-            "Content-Disposition": 'attachment; filename="Cairvo.ora"',
+            "Content-Disposition": f'attachment; filename="Cairvo.{kind}"',
             "Content-Length": str(size),
             "X-Content-Type-Options": "nosniff",
         }
-        super().__init__(iter(partial(stream.read, 256 * 1024), b""), media_type=ora.MIME, headers=headers)
+        super().__init__(iter(partial(stream.read, 256 * 1024), b""), media_type=layers.MIME[kind], headers=headers)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
@@ -335,16 +335,16 @@ class _LayerFile(StreamingResponse):
             self.stream.close()
 
 
-def _write_ora(space: str, stream: BinaryIO, doc: Cut, sources: dict[str, StudioAsset], hidden: bool) -> None:
+def _write_layers(space: str, stream: BinaryIO, doc: Cut, sources: dict[str, StudioAsset], hidden: bool, kind: layers.Kind) -> None:
     with TemporaryDirectory(prefix="studio-plates-") as folder:
         files = _originals(space, Path(folder), sources)
-        ora.write(stream, doc.board, files, {k: item.name for k, item in sources.items()}, hidden=hidden)
+        layers.write(stream, doc.board, files, {k: item.name for k, item in sources.items()}, kind=kind, hidden=hidden)
 
 
-async def layered_board(db: AsyncSession, actor: Actor, pid: str, rid: str, *, hidden: bool) -> Response:
+async def layered_board(db: AsyncSession, actor: Actor, pid: str, rid: str, *, kind: layers.Kind, hidden: bool) -> Response:
     revision = await actor.revision(db, pid, rid)
     doc = Cut.model_validate(revision.document)
-    parts = ora.selected(doc.board, hidden)
+    parts = layers.selected(doc.board, hidden)
     if not parts:
         raise StudioError("invalid_document")
     sources = await actor.assets(db, pid, {layer.asset_id for layer in parts if layer.asset_id})
@@ -356,9 +356,9 @@ async def layered_board(db: AsyncSession, actor: Actor, pid: str, rid: str, *, h
     async with _capacity:
         stream = TemporaryFile("w+b")
         try:
-            await finish_owned_work(asyncio.to_thread(_write_ora, _space(actor), stream, doc, sources, hidden))
+            await finish_owned_work(asyncio.to_thread(_write_layers, _space(actor), stream, doc, sources, hidden, kind))
             actor.require()
-            return _LayerFile(stream)
+            return _LayerFile(stream, kind)
         except BaseException:
             stream.close()
             raise

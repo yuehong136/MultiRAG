@@ -127,6 +127,7 @@ dependencies = [
     "paramiko>=5.0.0,<6",
     "pdfplumber==0.10.4",
     "pillow>=13.0.0,<14.0.0",
+    "psd-tools>=1.28.0",
     # Browser nodes use Playwright AI snapshots and native element references.
     "playwright==1.66.1",
     "portalocker>=2.10.1,<4",

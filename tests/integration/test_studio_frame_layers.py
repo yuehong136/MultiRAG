@@ -8,6 +8,7 @@ from zipfile import ZIP_STORED, ZipFile
 
 import pytest
 from PIL import Image, ImageChops, PngImagePlugin
+from psd_tools import PSDImage
 
 from api.media import studio_storage as storage
 from api.media.studio_protocol import SIZES
@@ -75,9 +76,9 @@ def test_frame_replay_order_privacy_and_pixel_placement(image_http_api: Json, mo
         assert not ImageChops.difference(output.convert("RGB"), reference.convert("RGB")).getbbox()
 
 
-def test_board_ora_is_an_immutable_private_stack_with_opt_in_hidden_layers(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_board_files_are_immutable_private_stacks_with_opt_in_hidden_layers(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Workbench(image_http_api, monkeypatch)
-    assert s.data("GET", "/creative/capabilities")["board_export"] == "openraster/1"
+    assert s.data("GET", "/creative/capabilities")["board_exports"] == ["psd", "ora"]
     pid = s.start()
     rev = s.data("GET", pid)["revision"]
     s.request("GET", pid + "/revisions/" + rev["id"] + "/board.ora", 422)
@@ -105,6 +106,20 @@ def test_board_ora_is_an_immutable_private_stack_with_opt_in_hidden_layers(image
     assert visible.content == s.request("GET", path + "?include_hidden=no").content
     before = s.data("GET", pid)
     explicit = s.request("GET", path + "?include_hidden=yes")
+    psd_path = path.removesuffix(".ora") + ".psd"
+    s.request("GET", psd_path, 404, actor="other")
+    s.request("GET", psd_path.removesuffix(".psd") + ".exe", 422)
+    simple = s.request("GET", psd_path)
+    assert simple.headers["content-type"] == "image/vnd.adobe.photoshop"
+    assert simple.content[:4] == b"8BPS" and item["id"].encode() not in simple.content
+    native = PSDImage.open(BytesIO(simple.content))
+    assert native.size == image.size and len(native) == 3
+    assert native[2].name == item["name"] and native[2].opacity == 153
+    assert native[2].locks is not None and native[2].locks.complete
+    assert native[1].locks is None and native[2].visible and not native[2].has_mask()
+    assert native[1].bbox == (0, 0, 256, 360)
+    with_hidden = PSDImage.open(BytesIO(s.request("GET", psd_path + "?include_hidden=yes").content))
+    assert len(with_hidden) == 5 and not with_hidden[3].visible and with_hidden[4].opacity == 0
     assert s.data("GET", pid) == before
     assert item["id"].encode() not in explicit.content
     with ZipFile(BytesIO(visible.content)) as z:
@@ -133,6 +148,9 @@ def test_board_ora_is_an_immutable_private_stack_with_opt_in_hidden_layers(image
         still = s.data("POST", pid + "/boards", 201, json={"name": "Freeze", "revision_id": rev["id"]}, headers={"Idempotency-Key": key()})
         with Image.open(BytesIO(s.request("GET", pid + "/assets/" + still["id"] + "/content/original").content)) as png, Image.open(BytesIO(z.read("mergedimage.png"))) as other:
             assert png.size == other.size and png.convert("RGBA").tobytes() == other.convert("RGBA").tobytes()
+            for file in (native, with_hidden):
+                document = file.topil()
+                assert document and document.convert("RGB").tobytes() == png.convert("RGB").tobytes()
 
 
 def test_reject_and_rollback_whole_stack(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

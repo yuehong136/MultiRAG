@@ -14,11 +14,11 @@ from api.db.services import studio_performance as performance
 from api.db.services import studio_planner as planner
 from api.db.services import studio_scene_packages as scenes
 from api.db.services import studio_store as store
+from api.media import studio_board_files as board_files
 from api.media import studio_character as character
 from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
 from api.media.studio_frame_layers import Language
-from api.media.studio_openraster import VERSION as BOARD_EXPORT
 from api.media.studio_protocol import FPS, Bake, Commit, Create, Edit, Export, Fork, Format, Freeze, Id, ImportSource, Plan, SceneTitle, Windward
 from api.skills.usage import Hash, Pin
 
@@ -35,7 +35,7 @@ async def capabilities(actor: store.Actor = Depends(_user)) -> dict[str, Any]:
             **await editor_options(),
             "planner": actor.allowed(True),
             "shoots": True,
-            "board_export": BOARD_EXPORT,
+            "board_exports": list(board_files.MIME),
             "production": studio_dailies.enabled(actor),
             "blender": performance.enabled(actor),
             "skills": studio_skills.enabled(actor),
@@ -87,9 +87,9 @@ async def board_poster(project_id: Id, revision_id: Id, owner: Owner, db: Databa
     return await assets.board_poster(db, owner, project_id, revision_id)
 
 
-@router.get("/projects/{project_id}/revisions/{revision_id}/board.ora")
-async def layered_board(project_id: Id, revision_id: Id, owner: Owner, db: Database, include_hidden: Literal["yes", "no"] = "no") -> Response:
-    return await assets.layered_board(db, owner, project_id, revision_id, hidden=include_hidden == "yes")
+@router.get("/projects/{project_id}/revisions/{revision_id}/board.{kind}")
+async def layered_board(project_id: Id, revision_id: Id, kind: board_files.Kind, owner: Owner, db: Database, include_hidden: Literal["yes", "no"] = "no") -> Response:
+    return await assets.layered_board(db, owner, project_id, revision_id, kind=kind, hidden=include_hidden == "yes")
 
 
 @router.post("/projects/{project_id}/branches/{branch_id}/preview")
