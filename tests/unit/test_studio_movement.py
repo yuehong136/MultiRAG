@@ -199,3 +199,25 @@ def test_semantic_joint_mapping_grounding_and_arm_mirror() -> None:
             Mapping.model_validate({**spec, "joints": {**joints, "samples": v}})
     with pytest.raises(StudioError):
         retarget(Mapping.model_validate({**spec, "joints": {**joints, "samples": [first, [0] * 51]}}))
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_gaze_uses_the_active_prop_anchor_and_preserves_the_cut_pose(side: str) -> None:
+    from api.media.studio_blocking import Rehearsal
+
+    original = Performance.model_validate({**actor(), "prop": side})
+    arrival = preview(Preview(source=original, preset=score("approach")))
+    g = arrival["contacts"]["grasp"]
+    assert g["side"] == side.upper()[0] and g["x"] * (1 if side == "left" else -1) > 0
+    pickup = preview(Preview(source=original, preset=score("collect")))
+    a, b = evaluate(arrival, 119, REST), evaluate(pickup, 0, REST)
+    assert a["look"] * g["x"] > 0 and a["nod"] > 10
+    assert a == b
+    # Rehearse with a manually moved prop without resetting its world position.
+    g["z"] += 180
+    custom = Performance.model_validate(arrival)
+    context = Rehearsal(source=custom, scope="action", intent="sequence").context("Pick up", "en", 120)
+    manual = preview(Preview(source=custom, preset=score("collect")))
+    assert context["pedestal_guide"]["target_mm"]["z"] == manual["contacts"]["grasp"]["z"] == g["z"]
+    assert abs(evaluate(manual, 0, REST)["look"]) < abs(a["look"])
+    assert "pedestal_guide" not in Rehearsal(source=custom, scope="action").context("Wave", "en", 120)

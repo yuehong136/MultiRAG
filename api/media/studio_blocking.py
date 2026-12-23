@@ -8,7 +8,7 @@ from agent.sandbox.production.anchors import PROP, Contacts, reach
 from agent.sandbox.production.edits import compose
 from agent.sandbox.production.engine.curves import joins, match_joins, pose_at
 from agent.sandbox.production.locomotion.direct import allowed as locomotion_choices
-from agent.sandbox.production.phrases import adjustable
+from agent.sandbox.production.phrases import TABLE, adjustable, prop_cues
 from api.media import studio_dolly
 from api.media.studio_script import FPS, MAX_FRAMES, Strict, StudioError
 
@@ -255,6 +255,12 @@ class Rehearsal(Strict):
             continuity["available_actions"] = locomotion_choices(take, allowed)
         if self.intent == "sequence":
             continuity["available_actions"] = adjustable(take, allowed)
+        if TABLE.intersection(continuity.get("available_actions", [])):
+            cue = prop_cues(take)
+            continuity["pedestal_guide"] = {
+                "target_mm": cue["target_mm"],
+                "arrival_pose": {k: cue[k] for k in ("look", "nod") if k in allowed},
+            }
         if self.intent == "retime" and scene.contacts and scene.contacts.grasp:
             g = scene.contacts.grasp
             continuity["grasp"] = {k: getattr(g, k) for k in ("start", "touch", "lift", "end", "side")}

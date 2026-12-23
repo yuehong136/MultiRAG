@@ -1,6 +1,6 @@
 """A bounded score in body space, shared by library previews and the private MCP tool."""
 
-from math import floor
+from math import atan2, degrees, floor, hypot
 from typing import Any, Literal
 
 from pydantic import Field
@@ -46,6 +46,24 @@ class Retime(Strict):
 
 def hand(take: Json) -> str:
     return "R" if take["prop"] == "right" else "L"
+
+
+def prop_cues(take: Json) -> Json:
+    """Aim from an upright eye line towards the prop at arrival. Stage +X is actor left."""
+    old = take.get("contacts", {}).get("grasp")
+    side = hand(take)
+    if old and old["side"] == side:
+        point = {k: old[k] for k in LOCATORS}
+    else:
+        point = {k: nearest(v * take["look"]["height"] / 100) for k, v in LOCATORS.items()}
+        if side == "R":
+            point["x"] *= -1
+    x, y, z = (point[k] for k in ("x", "y", "z"))
+    eye = 16.3 * take["look"]["height"]
+    # Leave the eyes and upper spine room to finish the turn.
+    yaw = nearest(degrees(atan2(x, max(1, z))) * 0.76)
+    down = nearest(degrees(atan2(eye - y, max(1, hypot(x, z)))) * 0.8) - 3
+    return {"target_mm": point, "look": max(-56, min(56, yaw)), "nod": max(-34, min(38, down))}
 
 
 def adjustable(take: Json, allowed: set[str]) -> list[str]:
@@ -159,7 +177,11 @@ def gesture(take: Json, score: Score, limits: dict[str, list[int]]) -> Json:
                     set_key("knee" + s, f, 32 if f == mid and swing > 0 else 7)
         if action in TABLE:
             pose(0, orbX=0, orbZ=0, float=0, orb=0)
-            pos = {**LOCATORS, "x": d * LOCATORS["x"], "side": side}
+            cue = prop_cues(take)
+            pos = {**cue["target_mm"], "side": side}
+            if walking:
+                pose(nearest(home * 0.64), look=cue["look"] * 0.32)
+            pose(home if walking else 0, look=cue["look"], nod=cue["nod"], kneeL=7, kneeR=7)
             if action == "approach":
                 anchors["grasp"] = {**pos, "start": frames, "touch": frames, "lift": frames, "end": frames}
     if action in ("collect", "cross"):
@@ -170,9 +192,9 @@ def gesture(take: Json, score: Score, limits: dict[str, list[int]]) -> Json:
         lift = t + min(5, max(2, span // 16))
         end = min(n - 1, lift + 10)
         anchors["grasp"] = {**pos, "start": start, "touch": t, "lift": lift, "end": end}
-        pose(start, look=17 * d, nod=20, bow=7, twist=4 * d, turn=0)
-        pose(t, look=10 * d, nod=24, bow=12, lean=d * 3, twist=d * 5, turn=d * 4)
-        pose(lift, look=10 * d, nod=21, bow=11)
+        pose(start, look=cue["look"] - d * 4, nod=cue["nod"], bow=7, twist=4 * d, turn=0)
+        pose(t, look=cue["look"] - d * 9, nod=cue["nod"] - 4, bow=12, lean=d * 3, twist=d * 5, turn=d * 4)
+        pose(lift, look=cue["look"] - d * 9, nod=cue["nod"] - 4, bow=11)
         pose(end, nod=-4, look=6 * d, bow=0, twist=-3 * d, lean=0, turn=score.facing, orb=42)
         pose(n, nod=-1, look=0, orb=54)
         arm(side, a, -6, 10, 17)

@@ -22,7 +22,10 @@ walk = forward travel without a pedestal. bow = nod and bow. salute = hand to te
 The current prop arm is used for pickup. lead is the first stepping foot. travel_cm = total forward travel (e.g. 72); strength = acting intensity percent (e.g. 94).
 facing is the final signed turn, positive to the actor's left. beat is the peak timing as percent of the action duration; for cross, percent of the pickup half.
 For a standing pickup timed to the second second of a five-second shot, choose beat 27. Add 2 to 8 creative acting accents, using only the authorized
-control names and individual value limits. Use absolute local frames and emphasize anticipation, gaze and follow-through."""
+control names and individual value limits. Use absolute local frames and emphasize anticipation, gaze and follow-through.
+For pedestal actions use pedestal_guide. Anatomical left (+X) needs POSITIVE look, right (-X) NEGATIVE look. Positive nod looks DOWN.
+The approach ends and collect begins at arrival_pose. The host already turns the head to the prop. Keep that shared cut pose unless the user explicitly overrides it.
+Use secondary accents for the sash, hair and small torso shifts. Do not invent an opposite gaze. Do not recycle old terminal keys as instructions."""
 GAIT = """\nUse the numeric walking model. Only the actions listed in available_actions are possible. Keep the ankles grounded.
 For approach, let the actor come to a complete stop and leave the prop on its stand. For cross, add the pickup.
 Do not mention computed contact errors or speculate about collisions."""
