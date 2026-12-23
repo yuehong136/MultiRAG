@@ -1,0 +1,94 @@
+"""Convert a generated lower and upper body performance to an editable, director-approved patch."""
+
+from typing import Any
+
+from ..anchors import LEGS
+from ..engine.curves import sample
+from ..footsteps import stride
+from ..phrases import WALK, Phrase, Score, adjustable, gesture, nearest
+from ..policy import digest
+from ..retarget import Joints, compress, transfer
+from .install import REV, SNAPSHOT, TAG, WEIGHTS
+
+Json = dict[str, Any]
+
+
+def length(frames: int, action: str) -> int:
+    return 1 + nearest((frames - 1) * 0.46) if action == "cross" else frames
+
+
+def allowed(take: Json, limits: set[str]) -> list[str]:
+    if not 60 <= take["frames"] <= 144 or not limits >= LEGS:
+        return []
+    return [k for k in adjustable(take, limits) if k in WALK]
+
+
+def config(spec: Json, choice: Phrase) -> dict[str, int]:
+    score = choice.score
+    src = spec["source"]
+    if (
+        spec["purpose"] != "plan"
+        or spec.get("intent") != "locomotion"
+        or spec.get("window")
+        or choice.skill not in {m["name"] for m in spec["methods"]}
+        or score.action not in allowed(src, set(spec["limits"]) - set(src["pins"]))
+    ):
+        raise ValueError("Wrong generation scope")
+    return {"samples": nearest(length(src["frames"], score.action) * 30 / 24), "cm": score.travel_cm, "right": int(score.lead == "R"), "seed": int(spec["run"][:8], 16) & 0x7FFFFFFF}
+
+
+def adapt(take: Json, limits: dict[str, list[int]], score: Score, source: Joints, seed: int) -> tuple[Json, Json]:
+    total = take["frames"]
+    height = take["look"]["height"]
+    n = length(total, score.action)
+    if len(source.samples) != nearest(n * 30 / 24):
+        raise ValueError("Different clock")
+    poses = source.fit(n)
+    data, scale = transfer(poses, height)
+    face = score.facing if score.action == "walk" else 0
+    floor = stride(poses, scale, score.lead, total, score.travel_cm, height, face)
+    # Existing stage actions provide the pickup, final stance and explicit accent keys.
+    # Kimodo owns the actual pelvis, torso, legs, shoulder and elbow motion during the walk.
+    base = gesture(take, score, limits)
+    base["contacts"]["floor"] = floor
+    distance = nearest(score.travel_cm * height / 100)
+    depth = data[-1]["depth"]
+    if depth < distance * 0.44 or depth > distance * 1.65:
+        raise ValueError("Root disagrees with the path")
+    keys = base["tracks"]
+    for i, p in enumerate(data):
+        t = i / (n - 1)
+        p["depth"] = (p["depth"] / depth - 1) * distance
+        p["rise"] -= 1
+        p["turn"] += t * face
+        for side in ("L", "R"):
+            p["open" + side] = max(9.0, p["open" + side])
+            p["swivel" + side] = min(32.0, max(-32.0, p["swivel" + side]))
+        # Ease into the exact standing pose at the cut, preserving any following pickup.
+        w = max(0.0, 1 - (n - 1 - i) / max(5.0, 0.1 * n))
+        w = w * w * (3 - 2 * w)
+        for k in p.keys() & keys.keys():
+            p[k] += w * (sample(keys[k], n - 1) - p[k])
+    tracks, limited = compress(data, limits, 268)
+    for name, row in tracks.items():
+        keys[name] = row + [v for v in keys.get(name, []) if v["frame"] >= n]
+    for item in score.accents:
+        if item.control in tracks:
+            k = item.control
+            updates = {v["frame"]: v for v in keys[k]}
+            updates[item.frame] = {"frame": item.frame, "value": item.value, "ease": "smooth"}
+            keys[k] = [updates[f] for f in sorted(updates)]
+    return base, {
+        "name": TAG,
+        "revision": REV,
+        "snapshot": SNAPSHOT,
+        "weights": WEIGHTS,
+        "seed": seed,
+        "fps": 30,
+        "samples": len(source.samples),
+        "frames": n,
+        "landmarks": 17,
+        "digest": digest(source.model_dump()),
+        "limited": limited,
+        "steps": len(floor["L"]) + len(floor["R"]) - 2,
+    }

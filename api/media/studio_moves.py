@@ -6,7 +6,9 @@ from typing import Any, Literal, Self
 from pydantic import Field, model_validator
 
 from agent.sandbox.production.anchors import LEGS, Contacts, reach
+from agent.sandbox.production.footsteps import detect
 from agent.sandbox.production.phrases import Score, gesture, nearest
+from agent.sandbox.production.retarget import Joints, compress, transfer
 from api.media.studio_blocking import BODY, CONTROLS, Keyframe, Performance, Pickup, validate_tracks
 from api.media.studio_script import Id, Name, Strict, StudioError
 
@@ -185,4 +187,38 @@ def preview(body: Preview) -> Json:
             raise ValueError("Missing input")
         return Performance.model_validate(result).model_dump()
     except ValueError:
+        raise StudioError("motion_infeasible") from None
+
+
+class Mapping(Strict):
+    source: Performance
+    joints: Joints
+    region: Literal["body", "upper", "lower"] = "body"
+    mirror: bool = False
+    plant: bool = True
+
+
+def retarget(body: Mapping) -> Json:
+    """BVH and local inference use the same semantic frame convention and control decomposition."""
+    try:
+        take = body.source
+        poses = body.joints.fit(take.frames)
+        data, scale = transfer(poses, take.look.height)
+        tracks, limited = compress(data, {k: list(CONTROLS[k][:2]) for k in BODY}, 342)
+        use_floor = body.plant and body.region != "upper"
+        floor = detect(poses, scale) if use_floor else None
+        item = Movement.model_validate(
+            {
+                "id": "0" * 32,
+                "name": "BVH",
+                "rig": "semantic/1",
+                "frames": take.frames,
+                "height": take.look.height,
+                "tracks": tracks,
+                **({"contacts": {"version": "contacts/1", "floor": floor}} if floor else {}),
+            }
+        )
+        target = preview(Preview(source=take, movement=item, region=body.region, mirror=body.mirror))
+        return {"draft": target, "source_frames": len(body.joints.samples), "scale": round(scale, 5), "limited": limited, "ground": "detected" if floor else "unresolved" if use_floor else "omitted"}
+    except (ValueError, StudioError):
         raise StudioError("motion_infeasible") from None

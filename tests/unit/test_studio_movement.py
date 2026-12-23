@@ -158,3 +158,44 @@ def test_cut_preserves_reference_clock_on_mirror_and_refit() -> None:
     assert c["floor"]["R"][-1]["end"] == 120
     with pytest.raises(StudioError):
         preview(Preview(source=target, movement=source, region="lower"))
+
+
+def sample_pose() -> list[int]:
+    row = [0, 960, 0, 0, 1440, 0, 0, 1580, 0]
+    for d in (1, -1):
+        row.extend([d * 210, 1390, 0, d * 239, 1120, 15, d * 239, 868, 64, d * 90, 900, 0, d * 97, 475, 28, d * 101, 60, 0, d * 101, 21, 135])
+    return row
+
+
+def test_semantic_joint_mapping_grounding_and_arm_mirror() -> None:
+    from api.media.studio_moves import Mapping, retarget
+
+    first = sample_pose()
+    raised = first.copy()
+    raised[12:18] = [239, 1280, 238, 239, 1510, 338]
+    joints = {"version": "joints/1", "samples": [first, raised, first]}
+    spec = {"source": actor(61), "joints": joints}
+    result = retarget(Mapping.model_validate(spec))
+    assert result["ground"] == "detected"
+    assert result["source_frames"] == 3 and 0.9 < result["scale"] < 1.1
+    t = result["draft"]
+    assert t["contacts"]["floor"]["L"][0]["end"] == 61
+    assert t["tracks"]["lens"] == actor(61)["tracks"]["lens"]
+    assert evaluate(t, 30, REST)["liftL"] > 53 and evaluate(t, 30, REST)["bendL"] > 80
+    alt = retarget(Mapping.model_validate({**spec, "mirror": True, "region": "upper"}))
+    assert alt["ground"] == "omitted" and "contacts" not in alt["draft"]
+    assert evaluate(alt["draft"], 30, REST)["liftR"] > 53
+    target = actor(61)
+    target["pins"] = ["strideL"]
+    with pytest.raises(StudioError):
+        retarget(Mapping.model_validate({**spec, "source": target}))
+    jump = first.copy()
+    jump[1::3] = [v + 300 for v in jump[1::3]]
+    joints["samples"] = [first, jump, first]
+    air = retarget(Mapping.model_validate(spec))
+    assert air["ground"] == "unresolved" and "contacts" not in air["draft"]
+    for v in [[first] * 181, [first[:-1], raised], [first, [190000] * 51], [[True] * 51, first]]:
+        with pytest.raises(ValidationError):
+            Mapping.model_validate({**spec, "joints": {**joints, "samples": v}})
+    with pytest.raises(StudioError):
+        retarget(Mapping.model_validate({**spec, "joints": {**joints, "samples": [first, [0] * 51]}}))

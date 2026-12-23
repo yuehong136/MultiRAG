@@ -118,3 +118,14 @@ def test_motion_shelf_is_private_reversible_and_survives_reload(image_http_api: 
     saved["document"].pop("motions")
     s.save(path, saved, "Remove")
     assert "motions" not in s.data("GET", path)["revision"]["document"]
+    frame = [0, 960, 0, 0, 1440, 0, 0, 1580, 0]
+    for d in (1, -1):
+        frame.extend([d * 210, 1390, 0, d * 239, 1120, 15, d * 239, 868, 64, d * 90, 900, 0, d * 97, 475, 28, d * 101, 60, 0, d * 101, 21, 135])
+    body = {"source": source, "joints": {"version": "joints/1", "samples": [frame, frame]}}
+    route = path + "/performance/retarget"
+    s.request("POST", route, 404, actor="other", json=body)
+    s.request("POST", route, 422, json={**body, "url": "https://invalid.example"})
+    before = s.data("GET", path)["revision"]
+    mapped = s.data("POST", route, json=body)
+    assert mapped["ground"] == "detected" and mapped["draft"]["rig"] == "second/5"
+    assert before == s.data("GET", path)["revision"]

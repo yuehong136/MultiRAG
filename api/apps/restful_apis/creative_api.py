@@ -188,6 +188,13 @@ async def preview_movement(project_id: Id, body: moves.Preview, owner: Owner, db
     return _ok(moves.preview(body))
 
 
+@router.post("/projects/{project_id}/performance/retarget")
+async def retarget_movement(project_id: Id, body: moves.Mapping, owner: Owner, db: Database) -> dict[str, Any]:
+    """Transient semantic joints only, never the source BVH, paths or remote references."""
+    await owner.project(db, project_id)
+    return _ok(moves.retarget(body))
+
+
 @router.get("/projects/{project_id}/performance/rigs/{sha256}")
 async def performance_model(project_id: Id, sha256: Hash, owner: Owner, db: Database) -> Response:
     return Response(await performance.model(db, owner, project_id, sha256), media_type="model/gltf-binary", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
