@@ -14,6 +14,8 @@
 #  limitations under the License.
 #
 from abc import ABC
+from collections.abc import Iterator
+from typing import Any
 
 from agent.component.base import ComponentBase, ComponentParamBase
 
@@ -53,10 +55,18 @@ class Iteration(ComponentBase, ABC):
             if self._canvas.get_component(cid)["parent_id"] == self._id:
                 return cid
 
-    def _invoke(self, **kwargs):
+    def iter_variable_references(self) -> Iterator[str]:
+        yield self._param.items_ref
+
+    def _invoke(self, **kwargs: Any) -> None:
         if self.check_if_canceled("Iteration processing"):
             return
 
+        if start := self.get_start():
+            self._canvas.get_component_obj(start).reset()
+        for name, output in self._param.outputs.items():
+            if "ref" in output:
+                self.set_output(name, [])
         arr = self._canvas.get_variable_value(self._param.items_ref)
         if not isinstance(arr, list):
             self.set_output("_ERROR", self._param.items_ref + " must be an array, but its type is " + str(type(arr)))

@@ -17,6 +17,7 @@ from abc import ABC
 from typing import Any
 
 from agent.component.base import ComponentBase, ComponentParamBase
+from common.variable_utils import normalize_variable_ref
 
 
 class LoopItemParam(ComponentParamBase):
@@ -58,6 +59,10 @@ class LoopItem(ComponentBase, ABC):
             if self.check_if_canceled("LoopItem processing"):
                 return
         self._idx += 1
+        # Resolve termination inside the component so a malformed predicate
+        # fails this marker before Canvas reports its completion.
+        if self._should_end():
+            self._idx = -1
 
     def evaluate_condition(self, var: Any, operator: str, value: Any) -> bool:
         if isinstance(var, str):
@@ -131,28 +136,35 @@ class LoopItem(ComponentBase, ABC):
             if operator == "empty":
                 return True
             return False
-        elif var is None:
-            if operator == "empty":
-                return True
-            return False
 
         raise Exception(f"Invalid operator: {operator}")
 
     def end(self) -> bool:
-        if self._idx == -1:
-            return True
+        return self._idx == -1
+
+    def _condition_value(self, ref: str) -> Any:
+        # The body has no value at the first marker or on a skipped branch.
+        # Never read a preview or an earlier iteration to decide termination.
+        if not self._canvas.variable_available(ref):
+            owner = normalize_variable_ref(ref).partition("@")[0]
+            node = self._canvas.get_component(owner)
+            if node and node.get("parent_id") == self.get_parent()._id:
+                return None
+        return self._canvas.get_variable_value(ref)
+
+    def _should_end(self) -> bool:
         parent = self.get_parent()
         logical_operator = parent._param.logical_operator if hasattr(parent._param, "logical_operator") else "and"
         conditions = []
         for item in parent._param.loop_termination_condition:
             if not item.get("variable") or not item.get("operator"):
                 raise ValueError("Loop condition is incomplete.")
-            var = self._canvas.get_variable_value(item["variable"])
+            var = self._condition_value(item["variable"])
             operator = item["operator"]
             input_mode = item.get("input_mode", "constant")
 
             if input_mode == "variable":
-                value = self._canvas.get_variable_value(item.get("value", ""))
+                value = self._condition_value(item.get("value", ""))
             elif input_mode == "constant":
                 value = item.get("value", "")
             else:
@@ -163,11 +175,7 @@ class LoopItem(ComponentBase, ABC):
             raise ValueError("Invalid logical operator,should be 'and' or 'or'.")
 
         # Without predicates the configured iteration limit is the only stop condition.
-        if conditions and should_end:
-            self._idx = -1
-            return True
-
-        return False
+        return bool(conditions and should_end)
 
     def next(self):
         if self._idx == -1:

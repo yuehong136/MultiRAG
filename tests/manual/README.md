@@ -65,6 +65,18 @@ PYTHONPATH=. uv run --no-sync python tests/manual/model_gateway_socket_limit.py
 都以 `ValueError: too many file descriptors in select()` 退出。其他平台默认没有连接数上限，`flood` 全部得到 200
 （先把 `ulimit -n` 调到 `--connections` 的两倍以上），可以加 `--max-connections 200` 验证上限本身。
 
+## 跨进程恢复同一个 Canvas 表单
+
+`agent_resume_ownership` 用三个独立 API 进程验证 `UserFillUp`。第一个请求在合成工具写下收据后等待，另一个进程向同一会话或草稿提交相同或不同的答案。另测任务绑定过期、进程退出后重新提交、跨用户访问和已撤销的发布版本。API 使用真实 HTTP、PostgreSQL 和 Valkey，仅模型与工具使用本地测试替身。
+
+请先准备专用临时服务。将 `MULTIRAG_CONFIG_OVERLAY_FILE` 指向私有 JSON 覆盖文件，完整指定 PostgreSQL、Valkey（配置键 `redis`）、MinIO 和 Milvus 的 `127.0.0.1` 非默认端口。测试账号须能创建临时数据库，指定的 Valkey 数据库须空闲且无数据。仅在确认服务可丢弃后传入 `--disposable`。不要使用业务实例。输出目录必须尚不存在。
+
+```bash
+uv run --no-sync python -m tests.manual.agent_resume_ownership --disposable --out /tmp/agent-resume-check
+```
+
+每个场景保留合成请求的 HTTP 响应、进程号、工具收据、独立读取的 SQL 历史与草稿副本。`ledger/` 和 `*.database.json` 记录资源回收。若 `summary.json` 的 `violations` 非空，程序以 1 退出。当前运行时允许重复派单，出现 `repeated-tool` 即为失败。没有汇总文件表示检查未完成。单次请求的取消绑定过期只检验终态处理，无法模拟持久化执行权交接。真实外部动作的幂等与结果核对仍需单独验证。
+
 ## 真实生图夜间冒烟（默认关闭，启用后产生费用）
 
 [Image provider canary](../../.github/workflows/image-canary.yml) 独立于 PR 和本地模型质量回归。

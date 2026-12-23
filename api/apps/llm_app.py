@@ -5,14 +5,16 @@ import logging
 import re
 from array import array
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from datetime import datetime
 from typing import Any, Literal
 
+from anyio import CancelScope
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
-from starlette.responses import StreamingResponse
+from starlette.responses import JSONResponse, StreamingResponse
 
 from api.apps import manager
 from api.db.db_models import db_connection, get_async_db, get_db
@@ -25,12 +27,15 @@ from api.db.services.user_service import TenantService
 from api.skills import agent_context
 from api.skills.schemas import SkillError
 from api.skills.usage import MAX_GUIDES, Use
+from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import Principal, async_current_user, get_json_result
 from api.utils.chat_request_validation import validate_chat_messages
 from api.utils.web_utils import CONTENT_TYPE_MAP
 from common import settings
+from common.asyncio_utils import finish_owned_work
 from common.constants import LLMType
-from common.mcp_tool_call_conn import close_multiple_mcp_toolcall_sessions
+from common.exceptions import TOOL_FAILED
+from common.log_utils import sanitize_message
 from common.misc_utils import get_uuid, thread_pool_exec
 from core.prompts.generator import kb_prompt
 from core.utils.tavily_conn import Tavily
@@ -50,6 +55,29 @@ def _preview_stream_text(value: Any, limit: int = 120) -> str:
     if len(text) > limit:
         return f"{text[:limit]}..."
     return text
+
+
+_HOME_PRIVATE = re.compile(r"(?i)credential|cookie|headers?|request_?state|_meta|server_?logs?|authorization|password|secret|api[_-]?key|token")
+_MODEL_FAILURE = "Model generation failed."
+
+
+def _home_tool_value(value: Any) -> Any:
+    """Only send bounded, non-sensitive JSON values to the authenticated Home client."""
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        if len(encoded.encode()) <= 2048 and not _HOME_PRIVATE.search(encoded) and sanitize_message(encoded) == encoded:
+            return json.loads(encoded)
+    except (TypeError, ValueError, RecursionError):
+        pass
+    return "[hidden]"
+
+
+class _ToolChatFailure(RuntimeError):
+    """A model failure can follow completed tool calls. Keep only their Home projections."""
+
+    def __init__(self, result: dict[str, Any]) -> None:
+        super().__init__(_MODEL_FAILURE)
+        self.data = {"answer": "", "tool_calls": result["tool_calls"], "tool_results": result["tool_results"]}
 
 
 class ChatAgentAdapter:
@@ -90,16 +118,20 @@ class ChatAgentAdapter:
 
         # 创建Agent实例，直接复用完整的Agent功能
         self._agent_param = agent_param
-        self.agent = Agent(self.canvas_mock, "chat_agent", agent_param)
-        # 让 canvas_mock 知道有哪些真实工具名，以便 tool_use_callback 过滤伪事件
-        self.canvas_mock.tool_names = set(self.agent.tools.keys())
+        # Validate delegation immediately, but open clients only in the owned turn.
+        self.canvas_mock._loading_components = True
+        try:
+            self.agent = Agent(self.canvas_mock, "chat_agent", agent_param)
+        finally:
+            self.canvas_mock._loading_components = False
 
-    def _create_canvas_mock(self):
+    def _create_canvas_mock(self) -> Any:
         """创建最小化的Canvas mock，满足Agent的依赖"""
         from agent.canvas import Canvas
+        from agent.tools.base import current_tool_call
 
         class CanvasMock(Canvas):
-            def __init__(self, tenant_id):
+            def __init__(self, tenant_id: str) -> None:
                 # 使用最小化的DSL初始化Canvas
                 minimal_dsl = json.dumps(
                     {
@@ -117,10 +149,9 @@ class ChatAgentAdapter:
                 self.retrieval = {"chunks": [], "doc_aggs": []}
                 self.memory = []
                 self.globals = {"sys.query": "", "sys.user_id": tenant_id, "sys.conversation_turns": 0, "sys.files": []}
-                # 原生 function-calling 下，工具调用经 tool_use_callback 上报，
-                # 这里缓冲真实工具调用记录供 SSE 层 drain 出 tool_call/tool_result 事件。
-                self.tool_events = []
-                self.tool_names = set()
+                # Private results stay off the public Canvas run-event channel.
+                self.tool_events: dict[str, dict[str, Any]] = {}
+                self.tool_names: set[str] = set()
 
             def get_tenant_id(self):
                 return self._tenant_id
@@ -137,21 +168,15 @@ class ChatAgentAdapter:
             def add_memory(self, user, assist, summ):
                 self.memory.append((user, assist, summ))
 
-            def tool_use_callback(self, component_id, *args, **kwargs):
-                logging.debug("Tool callback component_id=%s", component_id)
-                # 仅捕获真正的工具调用（name 在已注册工具名集合中），
-                # 过滤掉 "Multi-turn conversation optimization"/"gen_citations" 等伪事件。
+            def tool_use_callback(self, component_id: str, *args: Any, **kwargs: Any) -> None:
+                call = current_tool_call()
                 name = args[0] if args else None
-                if name and name in self.tool_names:
-                    arguments = args[1] if len(args) > 1 else {}
-                    results = args[2] if len(args) > 2 else ""
-                    self.tool_events.append(
-                        {
-                            "name": name,
-                            "arguments": arguments if isinstance(arguments, dict) else {},
-                            "results": results,
-                        }
-                    )
+                if call is None or name not in self.tool_names or len(args) < 3:
+                    return
+                projection = self.tool_events[call.call_id] = {"name": name, "arguments": _home_tool_value(args[1])}
+                if not (call.error or call.error_code):
+                    value = call.mcp_result if call.mcp_result is not None else args[2]
+                    projection["result"] = _home_tool_value(value)
 
             def get_variable_value(self, var_name):
                 return self.globals.get(var_name, "")
@@ -330,6 +355,86 @@ class ChatAgentAdapter:
         if self.agent.error():
             raise RuntimeError("Model generation failed.")
 
+    async def _tool_stream(self) -> AsyncGenerator[dict[str, Any], None]:
+        """Home bypasses Canvas.run. Listen for the same starts and outcomes even between model deltas."""
+        from core.prompts.generator import message_fit_in
+
+        canvas = self.canvas_mock
+        prompt, msg, _ = await asyncio.to_thread(self.agent._prepare_prompt_variables)
+        _, msg = message_fit_in([{"role": "system", "content": prompt}, *msg], int(self.agent.chat_mdl.max_length * 0.97))
+        if schema_prompt := self._get_schema_prompt():
+            self.agent._append_system_prompt(msg, schema_prompt)
+
+        events: asyncio.Queue[tuple[Any, Any]] = asyncio.Queue()
+        piece, done = object(), object()
+        resume = asyncio.Event()
+
+        async def generate() -> None:
+            # Keep the model iterator and its context in one task. Backpressure each text delta.
+            async with aclosing(self.agent._generate_streamly(msg)) as pieces:
+                async for delta in pieces:
+                    if "**ERROR**" in delta:
+                        raise RuntimeError(_MODEL_FAILURE)
+                    if delta:
+                        resume.clear()
+                        events.put_nowait((piece, delta))
+                        await resume.wait()
+            self._raise_model_error()
+
+        calls: dict[str, str] = {}
+        finished: set[str] = set()
+        canvas.tool_events.clear()
+        self.agent._last_use_tools = []
+        async with canvas.mcp_sessions():
+            canvas.tool_names = set(self.agent.tools)
+            yield {"type": "tool_start", "content": "Starting tool analysis..."}
+            canvas._loop = asyncio.get_running_loop()
+            canvas._run_events = events
+            task = asyncio.create_task(generate())
+            task.add_done_callback(lambda _: events.put_nowait((done, None)))
+            try:
+                while True:
+                    kind, data = await events.get()
+                    if kind is done:
+                        task.result()
+                        if len(finished) != len(calls):
+                            raise RuntimeError(_MODEL_FAILURE)
+                        break
+                    if kind is piece:
+                        yield {"type": "text", "content": data}
+                        resume.set()
+                        continue
+                    call_id, name = data.get("call_id"), data.get("tool")
+                    if not call_id or name not in canvas.tool_names or data.get("component_id") != "chat_agent":
+                        continue
+                    if kind == "tool_call" and data.get("status") == "running" and call_id not in calls:
+                        calls[call_id] = name
+                        args = _home_tool_value(data.get("args"))
+                        yield {"type": kind, "content": {"tool_name": name, "arguments": args if isinstance(args, dict) else {}, "call_id": call_id}}
+                    elif kind == "tool_result" and calls.get(call_id) == name and call_id not in finished:
+                        finished.add(call_id)
+                        success = data.get("status") == "completed"
+                        end = {"tool_name": name, "call_id": call_id, "success": success, "result": None}
+                        if success:
+                            end["result"] = canvas.tool_events.pop(call_id, {}).get("result", "[hidden]")
+                        else:
+                            end["error"] = TOOL_FAILED
+                        self.agent._last_use_tools.append(end)
+                        yield {"type": kind, "content": end}
+            finally:
+                canvas._run_events = canvas._loop = None
+                canvas.tool_events.clear()
+                canvas.tool_names.clear()
+                if not task.done():
+                    task.cancel()
+                with CancelScope(shield=True):
+                    await finish_owned_work(asyncio.gather(task, return_exceptions=True))
+
+        if calls:
+            self.agent.set_output("use_tools", self.agent._last_use_tools)
+        # Selecting an MCP server starts analysis even when the model answers directly.
+        yield {"type": "tool_end", "content": {"total_calls": len(calls), "summary": f"Used {len(calls)} tool(s)"}}
+
     async def chat_with_tools_stream_async(self, query: str, messages: list[dict] | None = None, knowledge_context: str = "", files: list[str] | None = None) -> AsyncGenerator[str, None]:
         """
         异步版本的工具流式对话，直接复用Agent的异步流式能力
@@ -356,60 +461,19 @@ class ChatAgentAdapter:
             self.agent._param.sys_prompt = "You are a helpful AI assistant."
 
         try:
-            kwargs = {"user_prompt": query, "reasoning": "Direct chat request", "context": "Chat conversation context"}
-
-            if self.agent.tools:
-                prompt, msg, _ = await asyncio.to_thread(self.agent._prepare_prompt_variables)
-
-                from core.prompts.generator import message_fit_in
-
-                _, msg = message_fit_in([{"role": "system", "content": prompt}, *msg], int(self.agent.chat_mdl.max_length * 0.97))
-
-                schema_prompt = self._get_schema_prompt()
-                if schema_prompt:
-                    self.agent._append_system_prompt(msg, schema_prompt)
-
-                yield "🔧 Starting tool analysis...\n"
-
-                # 原生 function-calling：工具在 chat_mdl 内执行，经 tool_use_callback 上报到缓冲
-                self.canvas_mock.tool_events = []
-                previous_tool_count = 0
-
-                def _drain_tool_events():
-                    nonlocal previous_tool_count
-                    out = []
-                    while len(self.canvas_mock.tool_events) > previous_tool_count:
-                        tool_call = self.canvas_mock.tool_events[previous_tool_count]
-                        previous_tool_count += 1
-                        tool_name = tool_call.get("name", "Unknown")
-                        tool_args = tool_call.get("arguments", {})
-                        args_preview = ""
-                        if isinstance(tool_args, dict) and tool_args:
-                            key_args = [f"{k}={v}" for k, v in list(tool_args.items())]
-                            args_preview = f"({', '.join(key_args)})"
-                        out.append(f"\n🔧 **工具调用**: {tool_name}{args_preview}\n")
-                        tool_results = tool_call.get("results", "")
-                        if tool_results:
-                            out.append(f"📋 **结果**: {tool_results!s}\n\n")
-                    return out
-
-                async for delta_ans in self.agent._generate_streamly(msg):
-                    if "**ERROR**" in delta_ans:
-                        raise RuntimeError("Model generation failed.")
-                    for ev in _drain_tool_events():
-                        yield ev
-                    if delta_ans:
-                        yield delta_ans
-
-                # 流结束后再 drain 一次，捕获最后一轮工具事件
-                for ev in _drain_tool_events():
-                    yield ev
-
-                use_tools = self.canvas_mock.tool_events
-                self.agent._last_use_tools = use_tools
-                if use_tools:
-                    self.agent.set_output("use_tools", use_tools)
-
+            if self.agent.tools or self.canvas_mock._mcp_openers:
+                async with aclosing(self._tool_stream()) as events:
+                    async for event in events:
+                        kind, content = event["type"], event["content"]
+                        if kind == "tool_start":
+                            yield f"🔧 {content}\n"
+                        elif kind == "tool_call":
+                            yield f"\n🔧 **工具调用**: {content['tool_name']}\n"
+                        elif kind == "tool_result":
+                            result = content["result"] if content["success"] else content["error"]
+                            yield f"📋 **结果**: {result!s}\n\n"
+                        elif kind == "text":
+                            yield content
             else:
                 prompt, msg = await self._plain_messages(query)
 
@@ -492,67 +556,20 @@ class ChatAgentAdapter:
             self.canvas_mock.history = history
             in_think = False
 
-            if self.agent.tools:
-                from core.prompts.generator import message_fit_in
-
-                prompt, msg, _ = await asyncio.to_thread(self.agent._prepare_prompt_variables)
-
-                _, msg = message_fit_in([{"role": "system", "content": prompt}, *msg], int(self.agent.chat_mdl.max_length * 0.97))
-
-                schema_prompt = self._get_schema_prompt()
-                if schema_prompt:
-                    self.agent._append_system_prompt(msg, schema_prompt)
-
-                yield {"type": "tool_start", "content": "Starting tool analysis..."}
-
-                # 原生 function-calling：工具在 chat_mdl 内执行，经 tool_use_callback 上报到缓冲
-                self.canvas_mock.tool_events = []
-                previous_tool_count = 0
-                call_id_counter = 0
-
-                def _drain_tool_events():
-                    nonlocal previous_tool_count, call_id_counter
-                    out = []
-                    while len(self.canvas_mock.tool_events) > previous_tool_count:
-                        tool_call = self.canvas_mock.tool_events[previous_tool_count]
-                        previous_tool_count += 1
-                        call_id_counter += 1
-                        call_id = f"call_{call_id_counter}"
-                        tool_name = tool_call.get("name", "Unknown")
-                        tool_args = tool_call.get("arguments", {})
-                        out.append({"type": "tool_call", "content": {"tool_name": tool_name, "arguments": tool_args, "call_id": call_id}})
-                        tool_results = tool_call.get("results", "")
-                        if tool_results:
-                            out.append({"type": "tool_result", "content": {"tool_name": tool_name, "result": tool_results, "call_id": call_id, "success": True}})
-                    return out
-
-                async for delta_ans in self.agent._generate_streamly(msg):
-                    if "**ERROR**" in delta_ans:
-                        raise RuntimeError("Model generation failed.")
-                    for ev in _drain_tool_events():
-                        yield ev
-                    if delta_ans:
-                        events, in_think = _emit_text_delta(delta_ans, in_think)
-                        for event in events:
-                            yield event
-
-                # 流结束后再 drain 一次，捕获最后一轮工具事件
-                for ev in _drain_tool_events():
-                    yield ev
-
-                # 兜底：流结束时若仍处于未闭合的 think 块，补发 end_to_think
+            if self.agent.tools or self.canvas_mock._mcp_openers:
+                async with aclosing(self._tool_stream()) as stream:
+                    async for item in stream:
+                        if item["type"] == "text":
+                            events, in_think = _emit_text_delta(item["content"], in_think)
+                            for event in events:
+                                yield event
+                        else:
+                            if item["type"] == "tool_end" and in_think:
+                                yield {"end_to_think": True}
+                                in_think = False
+                            yield item
                 if in_think:
-                    in_think = False
                     yield {"end_to_think": True}
-
-                use_tools = self.canvas_mock.tool_events
-                if use_tools:
-                    yield {"type": "tool_end", "content": {"total_calls": len(use_tools), "summary": f"Used {len(use_tools)} tool(s)"}}
-
-                self.agent._last_use_tools = use_tools
-                if use_tools:
-                    self.agent.set_output("use_tools", use_tools)
-
             else:
                 prompt, msg = await self._plain_messages(query)
 
@@ -571,7 +588,8 @@ class ChatAgentAdapter:
             self._raise_model_error()
 
         except Exception as e:
-            yield {"type": "error", "content": {"error": str(e), "code": 500}}
+            logging.error("Agent generation failed kind=%s", type(e).__name__)
+            yield {"type": "error", "content": {"error": _MODEL_FAILURE, "code": 500}}
 
         finally:
             if knowledge_context:
@@ -609,19 +627,21 @@ class ChatAgentAdapter:
         Returns:
             dict: 包含最终文本和工具使用信息的字典
         """
-        result = {"text": "", "tool_calls": [], "tool_results": []}
-        async for message in self.chat_with_tools_stream_structured_async(query=query, messages=messages, knowledge_context=knowledge_context, files=files):
-            msg_type = message.get("type")
-            content = message.get("content")
+        result: dict[str, Any] = {"text": "", "tool_calls": [], "tool_results": []}
+        stream = self.chat_with_tools_stream_structured_async(query=query, messages=messages, knowledge_context=knowledge_context, files=files)
+        async with aclosing(stream):
+            async for message in stream:
+                msg_type = message.get("type")
+                content = message.get("content")
 
-            if msg_type == "text":
-                result["text"] += content
-            elif msg_type == "tool_call":
-                result["tool_calls"].append(content)
-            elif msg_type == "tool_result":
-                result["tool_results"].append(content)
-            elif msg_type == "error":
-                raise Exception(content.get("error", "Unknown error"))
+                if msg_type == "text":
+                    result["text"] += content
+                elif msg_type == "tool_call":
+                    result["tool_calls"].append(content)
+                elif msg_type == "tool_result":
+                    result["tool_results"].append(content)
+                elif msg_type == "error":
+                    raise _ToolChatFailure(result)
 
         return result
 
@@ -1909,8 +1929,6 @@ async def fill_fields(req: FillFieldsRequest, db: Session = Depends(get_db), use
 @router.post("/enhanced_chat_sse")
 async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> Any:
 
-    mcp_sessions: list[Any] = []
-
     try:
         # 获取租户信息(遗留同步 service 经 run_sync 桥接)
         try:
@@ -1977,7 +1995,10 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
             except Exception as e:
                 if guidance:
                     raise HTTPException(status_code=500, detail="SKILL_TURN_FAILED") from None
-                raise HTTPException(status_code=500, detail=f"Chat error: {e!s}")
+                detail = f"Chat error: {_MODEL_FAILURE}"
+                if isinstance(e, _ToolChatFailure) and e.data["tool_calls"]:
+                    return JSONResponse(status_code=500, content={"detail": detail, "data": e.data})
+                raise HTTPException(status_code=500, detail=detail) from None
 
         # 流式响应 - 使用原生异步方法，减少线程开销
         async def sse_stream() -> AsyncGenerator[str, None]:
@@ -1985,31 +2006,33 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
                 if request.structured_output:
                     # 结构化输出模式 - 使用异步方法
                     accumulated_text = ""
-                    async for message in chat_agent.chat_with_tools_stream_structured_async(
+                    stream = chat_agent.chat_with_tools_stream_structured_async(
                         query=request.messages[-1]["content"] if request.messages else "",
                         messages=request.messages[:-1] if request.messages else [],
                         knowledge_context=knowledge_context,
                         files=request.files,
-                    ):
-                        if message.get("type") == "error":
-                            if guidance:
-                                raise RuntimeError("Skill turn failed")
-                            error = message.get("content") or {}
-                            yield f"data: {json.dumps({'retcode': 500, 'retmsg': error.get('error', 'Chat failed.'), 'data': message}, ensure_ascii=False)}\n\n"
-                            return
-                        if "start_to_think" in message or "end_to_think" in message:
-                            # think 标记提升到 SSE 顶层，与其他端点格式一致
-                            key = "start_to_think" if "start_to_think" in message else "end_to_think"
-                            yield f"data: {json.dumps({'retcode': 0, 'retmsg': '', 'data': '', key: True}, ensure_ascii=False)}\n\n"
-                        elif isinstance(message, dict) and message.get("type") == "text":
-                            if request.delta_stream:
-                                out = message
+                    )
+                    async with aclosing(stream):
+                        async for message in stream:
+                            if message.get("type") == "error":
+                                if guidance:
+                                    raise RuntimeError("Skill turn failed")
+                                error = message.get("content") or {}
+                                yield f"data: {json.dumps({'retcode': 500, 'retmsg': error.get('error', 'Chat failed.'), 'data': message}, ensure_ascii=False)}\n\n"
+                                return
+                            if "start_to_think" in message or "end_to_think" in message:
+                                # think 标记提升到 SSE 顶层，与其他端点格式一致
+                                key = "start_to_think" if "start_to_think" in message else "end_to_think"
+                                yield f"data: {json.dumps({'retcode': 0, 'retmsg': '', 'data': '', key: True}, ensure_ascii=False)}\n\n"
+                            elif isinstance(message, dict) and message.get("type") == "text":
+                                if request.delta_stream:
+                                    out = message
+                                else:
+                                    accumulated_text += message["content"]
+                                    out = {**message, "content": accumulated_text}
+                                yield f"data: {json.dumps({'retcode': 0, 'retmsg': '', 'data': out}, ensure_ascii=False)}\n\n"
                             else:
-                                accumulated_text += message["content"]
-                                out = {**message, "content": accumulated_text}
-                            yield f"data: {json.dumps({'retcode': 0, 'retmsg': '', 'data': out}, ensure_ascii=False)}\n\n"
-                        else:
-                            yield f"data: {json.dumps({'retcode': 0, 'retmsg': '', 'data': message}, ensure_ascii=False)}\n\n"
+                                yield f"data: {json.dumps({'retcode': 0, 'retmsg': '', 'data': message}, ensure_ascii=False)}\n\n"
 
                     # 发送完成消息
                     end_data = {"retcode": 0, "retmsg": "Stream completed", "data": True}
@@ -2024,17 +2047,18 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
                         files=request.files,
                     )
                     accumulated_content = ""
-                    async for kind, value, state in _stream_with_think_delta(stream_iter):
-                        if kind == "marker":
-                            flags = {"start_to_think": True} if value == "<think>" else {"end_to_think": True}
-                            yield f"data: {json.dumps({'retcode': 0, 'retmsg': '', 'data': '', **flags}, ensure_ascii=False)}\n\n"
-                        else:
-                            if request.delta_stream:
-                                text_data = value
+                    async with aclosing(stream_iter):
+                        async for kind, value, state in _stream_with_think_delta(stream_iter):
+                            if kind == "marker":
+                                flags = {"start_to_think": True} if value == "<think>" else {"end_to_think": True}
+                                yield f"data: {json.dumps({'retcode': 0, 'retmsg': '', 'data': '', **flags}, ensure_ascii=False)}\n\n"
                             else:
-                                accumulated_content += value
-                                text_data = accumulated_content
-                            yield f"data: {json.dumps({'retcode': 0, 'retmsg': '', 'data': text_data}, ensure_ascii=False)}\n\n"
+                                if request.delta_stream:
+                                    text_data = value
+                                else:
+                                    accumulated_content += value
+                                    text_data = accumulated_content
+                                yield f"data: {json.dumps({'retcode': 0, 'retmsg': '', 'data': text_data}, ensure_ascii=False)}\n\n"
 
                     # 添加工具使用摘要（如果启用）
                     if request.verbose_tool_use and chat_agent.agent.tools:
@@ -2055,10 +2079,10 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
                     yield 'data: {"retcode":500,"retmsg":"SKILL_TURN_FAILED","data":false}\n\n'
                     return
                 logging.error("Agent stream failed kind=%s", type(e).__name__)
-                error_data = {"retcode": 500, "retmsg": str(e), "data": {"answer": f"**ERROR**: {e!s}"}}
+                error_data = {"retcode": 500, "retmsg": _MODEL_FAILURE, "data": {"answer": f"**ERROR**: {_MODEL_FAILURE}"}}
                 yield f"data: {json.dumps(error_data, ensure_ascii=False)}\n\n"
 
-        return StreamingResponse(
+        return AgentStreamingResponse(
             sse_stream(),
             media_type="text/event-stream",
             headers={
@@ -2081,11 +2105,4 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
         if request.methods:
             raise HTTPException(status_code=500, detail="SKILL_TURN_FAILED") from None
         logging.error("Agent request failed kind=%s", type(e).__name__)
-        raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        # 清理MCP会话
-        if mcp_sessions:
-            try:
-                close_multiple_mcp_toolcall_sessions(mcp_sessions)
-            except Exception as e:
-                logging.warning("MCP cleanup failed kind=%s", type(e).__name__)
+        raise HTTPException(status_code=500, detail=_MODEL_FAILURE) from None

@@ -31,8 +31,15 @@ class IterationItemParam(ComponentParamBase):
 class IterationItem(ComponentBase, ABC):
     component_name = "IterationItem"
 
-    def __init__(self, canvas, id, param: ComponentParamBase):
+    def __init__(self, canvas: Any, id: str, param: ComponentParamBase) -> None:
         super().__init__(canvas, id, param)
+        # An input pause persists the current index, not Python attributes.
+        # The next marker first collates that item, then advances.
+        index = self.output("index")
+        self._idx = index + 1 if type(index) is int and index >= 0 else 0
+
+    def reset(self, only_output: bool = False) -> None:
+        super().reset(only_output)
         self._idx = 0
 
     def _invoke(self, **kwargs: Any) -> None:
@@ -86,7 +93,7 @@ class IterationItem(ComponentBase, ABC):
                 res = p.output(k)
                 if not res:
                     res = []
-                res.append(obj.output(var))
+                res.append(obj.output(var) if cid == self._id or self._canvas.variable_available(o["ref"]) else None)
                 p.set_output(k, res)
 
     def end(self):
