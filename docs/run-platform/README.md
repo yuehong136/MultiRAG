@@ -8,6 +8,10 @@
 和其他受信调用面如何创建、观察、恢复和取消一次长期运行。它不替代 Dialog/Canvas 的业务执行
 实现，也不复制 Channel Provider、企业身份或 MCP 授权文档。
 
+**Canvas / Agent Harness 交接**　[H0 试点计划与选型复审](HARNESS-PLAN.md) 收录跨机器接手步骤、
+未合入候选和 05.2 前的决策。[验收设计](HARNESS-ACCEPTANCE.md) 与
+[能力索引](HARNESS-COVERAGE.md) 随计划评审。实施进度与发布状态仍以路线图及对应版本的证据为准。
+
 ## 1. 先区分当前 v1 与目标 v2
 
 ### 当前 v1：request-bound SSE
