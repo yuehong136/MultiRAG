@@ -6,10 +6,11 @@ import json
 import math
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal, NoReturn, Self
 from uuid import uuid4
 
-from pydantic import Field, TypeAdapter, ValidationError, model_validator
+from pydantic import Field, RootModel, ValidationError, model_validator
 
 from api.run_platform.domain import DesiredRunState, RunStatus
 from api.run_platform.schemas import AwareDatetime, RunContractModel
@@ -55,7 +56,10 @@ class InteractionBinding(RunContractModel):
 
 
 Binding = Annotated[MessageBinding | RunBinding | InteractionBinding, Field(discriminator="operation")]
-BINDING = TypeAdapter(Binding)
+
+
+class BindingDocument(RootModel[Binding]):
+    """One discriminator for public input and trusted stored bindings."""
 
 
 class TextPart(RunContractModel):
@@ -146,10 +150,10 @@ class RunSnapshot(RunState):
     target: CanvasTarget
     created_at: AwareDatetime
     updated_at: AwareDatetime
-    started_at: AwareDatetime | None
-    terminal_at: AwareDatetime | None
-    interaction: Waiting | None
-    previous_id: Identifier | None
+    started_at: AwareDatetime | None = None
+    terminal_at: AwareDatetime | None = None
+    interaction: Waiting | None = None
+    previous_id: Identifier | None = None
 
 
 class RunResult(RunContractModel):
@@ -217,7 +221,10 @@ def _unique(fields: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _finite(token: str) -> float:
     value = float(token)
-    if not math.isfinite(value):
+    try:
+        if not math.isfinite(value) or Decimal(token) != Decimal(str(value)):
+            invalid()
+    except InvalidOperation:
         invalid()
     return value
 
@@ -256,7 +263,7 @@ def binding_from(data: dict[str, Any]) -> Binding:
     if data.get("operation") == "regenerate":
         raise Refused(422, "RUN_OPERATION_UNSUPPORTED")
     try:
-        return BINDING.validate_python(data, strict=True)
+        return BindingDocument.model_validate(data, strict=True).root
     except ValidationError:
         invalid()
 

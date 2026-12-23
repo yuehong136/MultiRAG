@@ -45,9 +45,12 @@ class Original:
 
 
 class Keyring:
-    def __init__(self, generation: str, current: str, keys: Mapping[str, KeyMaterial]) -> None:
+    def __init__(self, generation: str, current: str, keys: Mapping[str, KeyMaterial], *, canonical_version: int = 1) -> None:
         if not _VERSION.fullmatch(generation) or current not in keys or not all(_VERSION.fullmatch(k) for k in keys):
             raise ValueError("Invalid authority configuration")
+        if type(canonical_version) is not int or canonical_version not in {1, 2}:
+            raise ValueError("Unsupported command digest format")
+        self.canonical_version = canonical_version
         self.generation = generation
         self.current = current
         self.keys = MappingProxyType(dict(keys))

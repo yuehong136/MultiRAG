@@ -544,7 +544,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "default": null
         },
         "last_event_seq": {
           "maximum": 9007199254740991,
@@ -564,6 +565,7 @@
               "type": "null"
             }
           ],
+          "default": null,
           "title": "Previous Id"
         },
         "started_at": {
@@ -576,6 +578,7 @@
               "type": "null"
             }
           ],
+          "default": null,
           "title": "Started At"
         },
         "status": {
@@ -594,6 +597,7 @@
               "type": "null"
             }
           ],
+          "default": null,
           "title": "Terminal At"
         },
         "thread_id": {
@@ -633,11 +637,7 @@
         "history_revision",
         "target",
         "created_at",
-        "updated_at",
-        "started_at",
-        "terminal_at",
-        "interaction",
-        "previous_id"
+        "updated_at"
       ],
       "title": "RunSnapshot",
       "type": "object"

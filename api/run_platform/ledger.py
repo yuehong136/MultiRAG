@@ -1,0 +1,287 @@
+"""Lifecycle transitions run under the caller's PostgreSQL transaction.
+
+Only the admission port can create a Run. No dispatcher or business-worker
+path exists here. Waiting is a trusted form checkpoint, never an HTTP verb.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import uuid4
+
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from api.db.run_models import Run, RunEvent, RunInteraction, RunIssuer, RunOutbox
+from api.db.services.agent_execution_service import snapshot_digest
+from api.run_platform.access import Access
+from api.run_platform.canvas import Source, conflict, existing
+from api.run_platform.commands import CanvasTarget, Refused, RunSnapshot, RunState, SubmitInteraction, Waiting, invalid, unavailable
+from api.run_platform.domain import DesiredRunState, RunLifecycle, RunStatus
+from api.run_platform.forms import first_position, validate_answer, validate_position
+from api.run_platform.schemas import RunEventEnvelope
+
+
+async def clock(db: AsyncSession) -> datetime:
+    now: datetime | None = await db.scalar(sa.select(sa.func.clock_timestamp()))
+    if now is None or now.tzinfo is None:
+        unavailable()
+    return now.astimezone(UTC)
+
+
+async def authority(db: AsyncSession, generation: str, *, lock: bool) -> RunIssuer:
+    gate = await db.get(RunIssuer, 1, populate_existing=True, with_for_update={"read": True} if lock else None)
+    if gate is None or gate.generation != generation or gate.mode not in {"open", "drain"} or await db.scalar(sa.select(sa.func.pg_is_in_recovery())) or (await clock(db)).date() < gate.open_day:
+        unavailable()
+    return gate
+
+
+def state_conflict() -> Refused:
+    return Refused(409, "RUN_STATE_CONFLICT")
+
+
+def lifecycle(run: Run) -> RunLifecycle:
+    desired = DesiredRunState.CANCELLED if run.cancel_at else DesiredRunState.RUNNING
+    return RunLifecycle(RunStatus(run.status), desired, run.version)
+
+
+def event_envelope(run: Run, event: RunEvent) -> RunEventEnvelope:
+    return RunEventEnvelope(v=2, event_id=event.id, run_id=run.id, thread_id=run.scope_id, turn_id=run.turn_id, seq=event.seq, type=event.kind, created_at=event.created_at, data=event.data)
+
+
+async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target: RunStatus | None = None, data: dict[str, Any] | None = None) -> None:
+    if target is not None:
+        step = lifecycle(run).transition(target, expected_version=run.version)
+        run.version, run.status = step.version, step.status.value
+        if step.terminal:
+            run.terminal_at = now
+        if target == RunStatus.RUNNING and run.started_at is None:
+            run.started_at = now
+    elif run.last_seq != 0 or kind != "run.accepted":
+        unavailable()
+    run.updated_at = now
+    run.last_seq += 1
+    event = RunEvent(id=uuid4().hex, tenant_id=run.tenant_id, run_id=run.id, seq=run.last_seq, kind=kind, data=data or {}, created_at=now)
+    event_envelope(run, event)
+    # Flush in dependency order. There are intentionally no lazy relationships.
+    await db.flush()
+    db.add(event)
+    await db.flush()
+    db.add(RunOutbox(event_id=event.id, topic="event", next_at=now))
+    if target == RunStatus.QUEUED:
+        db.add(RunOutbox(event_id=event.id, topic="ready", next_at=now))
+
+
+async def create(db: AsyncSession, access: Access, source: Source, target: CanvasTarget, history_revision: int, payload: dict[str, Any], previous: Run | None = None) -> Run:
+    try:
+        first_position(source.snapshot)
+    except ValueError:
+        raise Refused(422, "RUN_OPERATION_UNSUPPORTED") from None
+    scope = await source.bind_scope(db, access, history_revision)
+    if await db.scalar(sa.select(Run.id).where(Run.tenant_id == scope.tenant_id, Run.scope_id == scope.id, Run.terminal_at.is_(None))) is not None:
+        raise state_conflict()
+    now = await clock(db)
+    run = Run(
+        id=uuid4().hex,
+        tenant_id=scope.tenant_id,
+        scope_id=scope.id,
+        turn_id=uuid4().hex,
+        actor_ref=access.actor_ref,
+        history_revision=history_revision,
+        previous_id=previous.id if previous else None,
+        target=target.model_dump(exclude_none=True),
+        graph_digest=source.digest,
+        payload=payload,
+        status=RunStatus.ACCEPTED.value,
+        version=1,
+        last_seq=0,
+        fence=0,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(run)
+    await append(db, run, now, "run.accepted", data={"operation": "retry" if previous else "message", "target_type": target.type, "mode": target.mode})
+    await append(db, run, now, "run.queued", target=RunStatus.QUEUED)
+    return run
+
+
+async def last_wait(db: AsyncSession, run: Run, *, lock: bool) -> RunInteraction | None:
+    stmt = (
+        sa.select(RunInteraction)
+        .where(RunInteraction.run_id == run.id, RunInteraction.tenant_id == run.tenant_id)
+        .order_by(RunInteraction.occurrence.desc(), RunInteraction.revision.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    return await db.scalar(stmt.with_for_update() if lock else stmt)
+
+
+def checked_position(wait: RunInteraction, run: Run) -> dict[str, Any]:
+    check = wait.checkpoint
+    if (
+        check.get("v") != 1
+        or check.get("graph") != run.graph_digest
+        or check.get("id") != wait.id
+        or check.get("revision") != wait.revision
+        or check.get("run_id") != run.id
+        or check.get("occurrence") != wait.occurrence
+        or snapshot_digest(check) != wait.checkpoint_digest
+    ):
+        unavailable()
+    return check
+
+
+async def snapshot(db: AsyncSession, run: Run) -> RunSnapshot:
+    step = lifecycle(run)
+    pending = None
+    if step.status == RunStatus.WAITING_INPUT:
+        wait = await last_wait(db, run, lock=False)
+        if not wait or wait.state != "open":
+            unavailable()
+        pending = Waiting(interaction_id=wait.id, revision=wait.revision, expires_at=wait.expires_at, forms=checked_position(wait, run)["forms"])
+    return RunSnapshot(
+        id=run.id,
+        status=step.status,
+        desired_state=step.desired_state,
+        version=run.version,
+        last_event_seq=run.last_seq,
+        thread_id=run.scope_id,
+        turn_id=run.turn_id,
+        history_revision=run.history_revision,
+        target=CanvasTarget.model_validate(run.target),
+        created_at=run.created_at,
+        updated_at=run.updated_at,
+        started_at=run.started_at,
+        terminal_at=run.terminal_at,
+        interaction=pending,
+        previous_id=run.previous_id,
+    )
+
+
+async def open_wait(
+    db: AsyncSession,
+    access: Access,
+    generation: str,
+    run_id: str,
+    *,
+    expected_version: int,
+    previous_submission: str | None = None,
+    position: tuple[str, ...] | None = None,
+    lifetime: timedelta = timedelta(minutes=30),
+) -> RunSnapshot:
+    """Commit a host-selected no-send form boundary in the caller transaction.
+
+    Only the first direct Begin -> forms position can be derived here. A later
+    host must supply the prior submission and the next stable position together.
+    Nothing invokes a component, tool, model or scheduling loop.
+    """
+    gate = await authority(db, generation, lock=True)
+    if gate.mode != "open" or lifetime <= timedelta() or lifetime > timedelta(days=1):
+        unavailable()
+    run, source = await existing(db, access, run_id, "interaction", lock=True)
+    if run.status != RunStatus.QUEUED or run.version != expected_version or run.cancel_at or run.payload is None:
+        raise state_conflict()
+    if not source.scope or source.scope.frozen or source.digest != run.graph_digest or source.scope.history_revision != run.history_revision:
+        raise conflict()
+    prior = await last_wait(db, run, lock=True)
+    occurrence = 1
+    if prior is None:
+        if previous_submission is not None or position is not None or run.started_at is not None:
+            raise state_conflict()
+        position = first_position(source.snapshot)
+    else:
+        if not previous_submission or prior.state != "submitted" or prior.submission_id != previous_submission or prior.applied_at or not position or prior.response is None:
+            raise state_conflict()
+        validate_answer(checked_position(prior, run)["forms"], prior.response)
+        occurrence = prior.occurrence + 1
+    forms = validate_position(source.snapshot, position)
+    now = await clock(db)
+    run.fence += 1
+    await append(db, run, now, "run.started", target=RunStatus.RUNNING, data={"stage": "form_checkpoint"})
+    wait_id = uuid4().hex
+    checkpoint = {
+        "id": wait_id,
+        "v": 1,
+        "run_id": run.id,
+        "graph": run.graph_digest,
+        "path": list(position),
+        "forms": forms,
+        "occurrence": occurrence,
+        "revision": 1,
+        "applied_submission": previous_submission,
+    }
+    if prior is not None:
+        prior.applied_at = now
+        # Store the validated output of this one pure form group, separately
+        # from the next group even when both have the same component names.
+        checkpoint["answers"] = prior.response
+    wait = RunInteraction(
+        id=wait_id,
+        tenant_id=run.tenant_id,
+        run_id=run.id,
+        occurrence=occurrence,
+        revision=1,
+        checkpoint=checkpoint,
+        checkpoint_digest=snapshot_digest(checkpoint),
+        state="open",
+        created_at=now,
+        expires_at=now + lifetime,
+    )
+    db.add(wait)
+    run.fence += 1
+    await append(db, run, now, "interaction.required", target=RunStatus.WAITING_INPUT, data={"interaction_id": wait_id, "revision": 1, "expires_at": wait.expires_at.isoformat(), "forms": forms})
+    return await snapshot(db, run)
+
+
+async def submit(db: AsyncSession, run: Run, source: Source, command: SubmitInteraction) -> RunInteraction:
+    wait = await last_wait(db, run, lock=True)
+    if not wait or wait.id != command.interaction_id or wait.revision != command.revision:
+        raise Refused(409, "INTERACTION_STATE_CONFLICT")
+    now = await clock(db)
+    if wait.state == "expired" or (wait.state == "open" and now >= wait.expires_at):
+        raise Refused(410, "INTERACTION_EXPIRED")
+    if run.status != RunStatus.WAITING_INPUT or wait.state != "open":
+        raise Refused(409, "INTERACTION_STATE_CONFLICT")
+    if not source.scope or source.scope.frozen or source.digest != run.graph_digest or source.scope.history_revision != run.history_revision:
+        raise conflict()
+    check = checked_position(wait, run)
+    if check["forms"] != validate_position(source.snapshot, tuple(check["path"])):
+        unavailable()
+    try:
+        validate_answer(check["forms"], command.response)
+    except ValueError:
+        invalid()
+    wait.state = "submitted"
+    wait.submitted_at = now
+    wait.submission_id = uuid4().hex
+    wait.response = command.response
+    await append(db, run, now, "interaction.submitted", target=RunStatus.QUEUED, data={"interaction_id": wait.id, "revision": wait.revision, "form_count": len(command.response)})
+    return wait
+
+
+async def cancel(db: AsyncSession, run: Run, actor: str, reason: str, observed: int | None) -> tuple[int, RunState]:
+    step = lifecycle(run)
+    if step.terminal or step.status == RunStatus.CANCEL_REQUESTED:
+        return (200 if step.terminal else 202), RunState(id=run.id, status=step.status, version=run.version)
+    if observed is not None and observed != run.version:
+        raise state_conflict()
+    if step.status not in {RunStatus.QUEUED, RunStatus.WAITING_INPUT} or run.cancel_at or run.fence % 2 or (run.payload or {}).get("protocol") != "forms-v1":
+        # This slice cannot prove that an active executor has stopped.
+        unavailable()
+    wait = await last_wait(db, run, lock=True)
+    if step.status == RunStatus.WAITING_INPUT:
+        if not wait or wait.state != "open":
+            unavailable()
+        wait.state = "expired" if reason == "expired" else "cancelled"
+    elif wait and wait.state != "submitted":
+        unavailable()
+    now = await clock(db)
+    run.cancel_at = now
+    run.cancel_cutoff = now + timedelta(seconds=30)
+    run.cancel_actor = actor
+    run.cancel_reason = reason
+    run.fence += 2
+    await append(db, run, now, "run.cancel_requested", target=RunStatus.CANCEL_REQUESTED, data={"reason_code": reason})
+    await append(db, run, now, "run.cancelled", target=RunStatus.CANCELLED, data={"stage": "no_dispatch"})
+    return 200, RunState(id=run.id, status=RunStatus.CANCELLED, version=run.version)

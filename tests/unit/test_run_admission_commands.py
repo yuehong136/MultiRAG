@@ -86,6 +86,8 @@ def test_unreadable_stored_fingerprint_gives_a_safe_lookup_error() -> None:
         b'{"x":Infinity}',
         b'{"x":-Infinity}',
         b'{"x":1e999}',
+        b'{"x":1e-999}',
+        b'{"x":3.1415926535897932384626}',
         rb'{"x":"before\u0000after"}',
         rb'{"a":[{"\u0000":"value"}]}',
         b'{"x":"\x00"}',
