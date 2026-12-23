@@ -9,6 +9,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
+from api.run_platform.commands import Binding, Command, Receipt, Rejection, Reservation, RunResult, Ticket
 from api.run_platform.schemas import (
     MessageDeltaEvent,
     RunEventEnvelope,
@@ -17,6 +18,7 @@ from api.run_platform.schemas import (
 SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parents[1] / "api" / "run_platform" / "protocol" / "generated"
 SCHEMA_TYPES: dict[str, Any] = {
+    "admission.schema.json": Binding | Command | Receipt | Reservation | Ticket | RunResult | Rejection,
     "message-delta-event.schema.json": MessageDeltaEvent,
     "run-event-envelope.schema.json": RunEventEnvelope,
 }

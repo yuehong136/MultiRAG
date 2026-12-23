@@ -1,0 +1,187 @@
+{
+  "bindings": [
+    {
+      "operation": "message",
+      "target": {
+        "type": "multirag.canvas",
+        "mode": "draft",
+        "id": "canvas1"
+      },
+      "history_revision": 0
+    },
+    {
+      "operation": "message",
+      "target": {
+        "type": "multirag.canvas",
+        "mode": "published",
+        "id": "canvas1",
+        "revision": "release1"
+      },
+      "history_revision": 0
+    },
+    {
+      "operation": "message",
+      "target": {
+        "type": "multirag.canvas",
+        "mode": "session",
+        "id": "canvas1",
+        "thread_id": "session1"
+      },
+      "history_revision": 0
+    },
+    {
+      "operation": "interaction",
+      "run_id": "run1",
+      "interaction_id": "wait1",
+      "revision": 1
+    },
+    {
+      "operation": "cancel",
+      "run_id": "run1"
+    },
+    {
+      "operation": "retry",
+      "run_id": "run1"
+    }
+  ],
+  "create": {
+    "operation": "message",
+    "target": {
+      "type": "multirag.canvas",
+      "mode": "draft",
+      "id": "canvas1"
+    },
+    "history_revision": 0,
+    "input": {
+      "parts": [
+        {
+          "type": "text",
+          "text": "question"
+        }
+      ]
+    }
+  },
+  "answer": {
+    "interaction_id": "wait1",
+    "revision": 1,
+    "response": {
+      "UserFillUp:first": {
+        "name": "",
+        "approved": false
+      },
+      "UserFillUp:second": {
+        "name": "n",
+        "count": 0
+      }
+    }
+  },
+  "cancel": {
+    "reason_code": "user_requested",
+    "observed_run_version": 8
+  },
+  "retry": {
+    "operation": "retry"
+  },
+  "pending": {
+    "http": 503,
+    "code": "RUN_CONTROL_PLANE_UNAVAILABLE",
+    "details": {
+      "reason": "request_outcome_pending",
+      "next_action": "retry_lookup"
+    }
+  },
+  "timing": [
+    [
+      "before",
+      "reserved",
+      200,
+      "recover_original"
+    ],
+    [
+      "before_commit",
+      "reserved",
+      503,
+      "retry_lookup"
+    ],
+    [
+      "after_commit",
+      "accepted",
+      200,
+      "observe"
+    ],
+    [
+      "after_rollback",
+      "reserved",
+      503,
+      "retry_lookup"
+    ],
+    [
+      "after_seal",
+      "closed_unused",
+      200,
+      "confirm_new_intent"
+    ]
+  ],
+  "cancel_cases": [
+    [
+      "other_principal",
+      8,
+      404,
+      false
+    ],
+    [
+      "closed",
+      8,
+      410,
+      false
+    ],
+    [
+      "changed_after_accept",
+      8,
+      409,
+      false
+    ],
+    [
+      "terminal",
+      12,
+      200,
+      true
+    ],
+    [
+      "cancel_requested",
+      7,
+      202,
+      true
+    ],
+    [
+      "new",
+      7,
+      409,
+      false
+    ],
+    [
+      "new",
+      12,
+      409,
+      false
+    ],
+    [
+      "new",
+      8,
+      200,
+      true
+    ],
+    [
+      "new_omitted",
+      null,
+      200,
+      true
+    ],
+    [
+      "new",
+      "8",
+      400,
+      false
+    ]
+  ]
+}
