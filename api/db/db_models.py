@@ -5680,6 +5680,7 @@ from api.db import memory_maintenance_models as _memory_maintenance_models  # no
 from api.db import memory_revision_models as _memory_revision_models  # noqa: F401
 from api.db import memory_verification_models as _memory_verification_models  # noqa: F401
 from api.db import memory_writer_models as _memory_writer_models  # noqa: F401
+from api.db import run_models as _run_models  # noqa: F401
 
 
 class PostgreSQLDatabaseLock:

@@ -7,11 +7,14 @@ ChannelRuntimeStatus 都外键引用 ChatChannel，字母序上 "Chann..." < "Ch
 这条路径只在空库首启建表，已有库走 skip，所以本地长期不暴露、CI 每次新库必然复现。
 """
 
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.schema import AddConstraint, CreateTable
+
 from api.db.db_models import Base, models_in_fk_creation_order
 
 
 def test_parent_tables_are_created_before_their_children() -> None:
-    """任何被外键引用的表，都必须排在引用它的表之前。"""
+    """跨表引用必须先建父表。自引用必须包含在本表的 CREATE 语句内。"""
     order = {model.__tablename__: index for index, model in enumerate(models_in_fk_creation_order())}
 
     for table in Base.metadata.sorted_tables:
@@ -26,6 +29,12 @@ def test_parent_tables_are_created_before_their_children() -> None:
                 continue
             parent = order.get(fk.column.table.name)
             if parent is None:
+                continue
+            if fk.column.table is table:
+                dialect = postgresql.dialect()
+                create = str(CreateTable(table).compile(dialect=dialect))
+                reference = str(AddConstraint(fk.constraint, isolate_from_table=False).compile(dialect=dialect))
+                assert parent == child and reference.split(" ADD ", 1)[1] in create
                 continue
             assert parent < child, f"{table.name} 外键引用 {fk.column.table.name}，但父表被排在了后面（{parent} >= {child}）"
 
