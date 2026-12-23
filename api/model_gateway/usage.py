@@ -1,6 +1,7 @@
 """Token usage read from upstream responses without re-serialising them."""
 
 import json
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -40,6 +41,10 @@ class Usage:
     input_images: int | None = None
     generated_images: int | None = None
     image_pixels: tuple[int, ...] = ()
+    # The audio tokens a transcription read, which are priced apart from the text of its prompt; part of ``prompt_tokens``.
+    input_audio_tokens: int | None = None
+    # The audio a transcription was charged for, when its service counts time and not tokens.
+    audio_seconds: Decimal | None = None
     # A hosted tool's price is additional to the base model's price.
     hosted_image_cost: Decimal | None = None
     layer_decomposition: bool = False
@@ -446,13 +451,105 @@ def image_usage_from_payload(payload: Any, *, images: int | None = None) -> Usag
     )
 
 
+_SUMMED = (int, float, Decimal)
+
+
 def _added(first: Any, second: Any) -> Any:
     """Two usages' values as one: counts add up, objects are added key by key, anything else is the later one."""
     if isinstance(first, dict) and isinstance(second, dict):
         return {name: _added(first.get(name), second.get(name)) for name in {**first, **second}}
-    if type(first) is int and type(second) is int:
+    if type(first) in _SUMMED and type(second) in _SUMMED:
         return first + second
     return first if second is None else second
+
+
+# Under this name in a call's usage details: how much audio a transcription was charged for.
+AUDIO_SECONDS = "audio_seconds"
+# Next to it, what the request says of its recording: the size of the file.
+AUDIO_BYTES = "audio_bytes"
+
+
+def _seconds(value: Any) -> Decimal | None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+        return None
+    return Decimal(str(value))
+
+
+def as_number(seconds: Decimal) -> int | float:
+    """Seconds as JSON writes them: ``8``, not ``8.0``."""
+    return int(seconds) if seconds == seconds.to_integral_value() else float(seconds)
+
+
+def transcription_usage_from_payload(payload: Any) -> Usage:
+    """The usage of a transcription: of a whole answer, of the event that ends a streamed one, or of a turn of a live session.
+
+    OpenAI counts either tokens (``{"type": "tokens", "input_tokens", ...}``, the audio among them in
+    ``input_token_details``) or time (``{"type": "duration", "seconds"}``). Services that report no usage may still say
+    how long the recording was, as ``duration`` in a ``verbose_json`` answer; vLLM counts tokens under the names of a
+    chat completion.
+    """
+    if not isinstance(payload, dict):
+        return UNAVAILABLE
+    reported = payload.get("usage")
+    usage: dict[str, Any] = reported if isinstance(reported, dict) else {}
+    seconds = _seconds(usage.get("seconds"))
+    if seconds is None:
+        seconds = _seconds(payload.get("duration"))
+    prompt, completion, total = _count(usage.get("input_tokens")), _count(usage.get("output_tokens")), _count(usage.get("total_tokens"))
+    if prompt is None and completion is None:
+        prompt, completion = _count(usage.get("prompt_tokens")), _count(usage.get("completion_tokens"))
+    if seconds is None and prompt is None and completion is None and total is None:
+        return UNAVAILABLE
+    details: dict[str, Any] = {name: value for name, value in usage.items() if name.endswith("_details") and isinstance(value, dict)}
+    if seconds is not None:
+        details[AUDIO_SECONDS] = as_number(seconds)
+    return Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=total,
+        details=details or None,
+        source="reported",
+        input_audio_tokens=_count(details.get("input_token_details", {}).get("audio_tokens")),
+        audio_seconds=seconds,
+    )
+
+
+def transcriptions_together(first: Usage, second: Usage) -> Usage:
+    """The usage of two turns of one live session."""
+    if first is UNAVAILABLE:
+        return second
+    if second is UNAVAILABLE:
+        return first
+    return Usage(
+        prompt_tokens=_added(first.prompt_tokens, second.prompt_tokens),
+        completion_tokens=_added(first.completion_tokens, second.completion_tokens),
+        total_tokens=_added(first.total_tokens, second.total_tokens),
+        details=_added(first.details, second.details),
+        source="reported",
+        input_audio_tokens=_added(first.input_audio_tokens, second.input_audio_tokens),
+        audio_seconds=_added(first.audio_seconds, second.audio_seconds),
+    )
+
+
+class TranscriptionUsageTap(SSEUsageTap):
+    """Pass a transcription's event stream through untouched while reading its usage.
+
+    OpenAI puts the usage on ``transcript.text.done`` and ends the stream with ``[DONE]``, which its documentation of
+    this endpoint does not mention. The stream is over with ``[DONE]`` or when the service closes it, not with the
+    event that carries the usage.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(hide_usage_only_chunk=False)
+
+    def _keep(self, event: bytes) -> bool:
+        if _DONE_EVENT.search(event):
+            self.finished = True
+        elif _USAGE_OBJECT.search(event):
+            usage = transcription_usage_from_payload(_event_payload(event))
+            if usage.source == "reported":
+                self.usage = usage
+        return True
 
 
 # How much of an image event's start and end is kept to read: its type, and its usage after the image.

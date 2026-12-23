@@ -14,13 +14,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.model_gateway import anthropic, clients, codex, errors, installers, overload, responses_bridge, videos, web_search
 from api.model_gateway.affinity import Affinity
-from api.model_gateway.catalog import IMAGE_GENERATION, VIDEO_GENERATION, takes_reference_images
+from api.model_gateway.catalog import IMAGE_GENERATION, SPEECH_TO_TEXT, TRANSCRIPTIONS, VIDEO_GENERATION, takes_reference_images
 from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.health import HealthChecker, HealthStore
@@ -50,7 +50,9 @@ def _architecture(model: PublicModel) -> dict[str, Any]:
     reads = model.vision and "chat" in model.endpoints
     edits = IMAGE_GENERATION in model.endpoints and takes_reference_images(model.provider)
     inputs = ["text", "image"] if reads or edits or VIDEO_GENERATION in model.endpoints else ["text"]
-    modalities = {"chat": "text", "embedding": "embeddings", IMAGE_GENERATION: "image", VIDEO_GENERATION: "video", "rerank": "scores"}
+    if SPEECH_TO_TEXT in model.endpoints:
+        inputs = ["audio"] if len(model.endpoints) == 1 else [*inputs, "audio"]
+    modalities = {"chat": "text", "embedding": "embeddings", IMAGE_GENERATION: "image", VIDEO_GENERATION: "video", "rerank": "scores", SPEECH_TO_TEXT: "transcription"}
     outputs = [name for kind, name in modalities.items() if kind in model.endpoints] or ["scores"]
     return {"modality": f"{'+'.join(inputs)}->{'+'.join(outputs)}", "input_modalities": inputs, "output_modalities": outputs}
 
@@ -235,6 +237,18 @@ def create_app(
         """OpenAI's image edits: a multipart form with the images to work from, relayed part by part to a service that has the endpoint."""
         relay: Relay = request.app.state.relay
         return await relay.handle(request, endpoint=EDITS, model_type=IMAGE_GENERATION, multipart=True)
+
+    @app.post("/v1/audio/transcriptions")
+    async def audio_transcriptions(request: Request) -> Response:
+        """OpenAI's transcriptions: a multipart form with a recording, relayed part by part; the recording is not kept here."""
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint=TRANSCRIPTIONS, model_type=SPEECH_TO_TEXT, multipart=True)
+
+    @app.websocket("/v1/realtime")
+    async def live_transcription(websocket: WebSocket) -> None:
+        """A transcription session of OpenAI's Realtime API: audio goes in as it is spoken, and its text comes back."""
+        relay: Relay = websocket.app.state.relay
+        await relay.live(websocket)
 
     @app.post("/v1/responses")
     async def responses(request: Request) -> Response:

@@ -1,10 +1,12 @@
 """Naming and exposure rules of the model gateway catalog, without a database."""
 
+from dataclasses import replace
+
 import pytest
 
 from api.db.db_models import GatewayModelSetting
-from api.model_gateway.catalog import RegisteredModel
-from api.model_gateway.directory import CALLABLE, CLOSED, UNAVAILABLE, NameSource, assign_names, build_directory, supports_vision
+from api.model_gateway.catalog import RegisteredModel, relay_types
+from api.model_gateway.directory import CALLABLE, CLOSED, UNAVAILABLE, NameSource, assign_names, build_directory, speech_endpoints, supports_vision
 from api.model_gateway.limits import Limits
 from api.model_gateway.pricing import PriceTable
 from api.model_gateway.store import Caller
@@ -126,10 +128,34 @@ def test_servable_types_are_the_endpoints_that_serve_the_registered_capabilities
 
 
 def test_a_vision_only_registration_is_a_callable_chat_model():
-    vision, speech = build_directory([_registered(1, "qwen-vl", types=("image2text",)), _registered(2, "paraformer", types=("speech2text",))], {}, new_models_enabled=True).models
+    vision, voice = build_directory([_registered(1, "qwen-vl", types=("image2text",)), _registered(2, "cosyvoice", types=("tts",))], {}, new_models_enabled=True).models
 
     assert (vision.servable_types, vision.reason, vision.state) == (("chat",), None, CALLABLE)
-    assert (speech.servable_types, speech.reason) == ((), "endpoint_not_supported")
+    assert (voice.servable_types, voice.reason) == ((), "endpoint_not_supported")
+
+
+def test_a_speech_model_is_callable_where_the_gateway_relays_speech():
+    # Tongyi-Qianwen's speech models speak a protocol of DashScope's own.
+    registered = [_registered(1, "gpt-transcribe", provider="OpenAI", types=("speech2text",)), _registered(2, "qwen3-asr-flash", types=("speech2text",))]
+    openai, dashscope = build_directory([replace(model, relay_types=relay_types(model.provider)) for model in registered], {}, new_models_enabled=True).models
+
+    assert (openai.servable_types, openai.state) == (("speech2text",), CALLABLE)
+    assert (dashscope.servable_types, dashscope.reason) == ((), "endpoint_not_supported")
+
+
+def test_what_a_speech_model_is_called_with_is_read_from_litellms_list():
+    listed = {
+        "file-only": ["/v1/audio/transcriptions"],
+        "live-only": ["/v1/realtime", "/v1/realtime/transcription_sessions"],
+        "both": ["/v1/audio/transcriptions", "/v1/realtime/transcription_sessions"],
+    }
+    table = PriceTable({name: {"litellm_provider": "openai", "supported_endpoints": paths} for name, paths in listed.items()})
+
+    assert speech_endpoints("OpenAI", "file-only", table) == ("audio.transcriptions",)
+    assert speech_endpoints("OpenAI", "live-only", table) == ("realtime",)
+    assert speech_endpoints("OpenAI", "both", table) == ("audio.transcriptions", "realtime")
+    # Nothing is listed for a model of the owner's own, and no other service was found to have such sessions.
+    assert speech_endpoints("OpenAI", "a-model-of-next-year", table) == speech_endpoints("VLLM", "both", table) == ("audio.transcriptions",)
 
 
 def test_a_model_reads_images_when_registered_so_or_listed_so_by_litellm():

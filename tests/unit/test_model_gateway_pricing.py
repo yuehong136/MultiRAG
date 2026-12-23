@@ -178,8 +178,8 @@ def test_a_model_without_image_rates_charges_image_tokens_like_text():
     assert price.cost(10, 5, input_image_tokens=99, output_image_tokens=99) == price.cost(10, 5)
 
 
-def _listed(name: str, price: ModelPrice | None = None, provider: str = "OpenAI") -> dict[str, Any]:
-    model = DirectoryModel(name, name, provider, "instance", provider, ("image_generation",), ("image_generation",), None, True, True, None, False, None, Limits(), (name,), False, 0, price)
+def _listed(name: str, price: ModelPrice | None = None, provider: str = "OpenAI", kind: str = "image_generation") -> dict[str, Any]:
+    model = DirectoryModel(name, name, provider, "instance", provider, (kind,), (kind,), None, True, True, None, False, None, Limits(), (name,), False, 0, price)
     return management._pricing_view(model)["pricing"]
 
 
@@ -197,6 +197,8 @@ def test_the_price_shown_for_a_model_names_what_its_image_tokens_cost(monkeypatc
         "output_cost_per_image_token": 3e-05,
         "input_cost_per_image": None,
         "output_cost_per_image": None,
+        "cost_per_second": None,
+        "input_cost_per_audio_token": None,
         "tiered": False,
     }
     # Where a price has no image rates, they are absent, not zero: such tokens are charged like text.
@@ -344,6 +346,8 @@ def test_the_price_shown_for_a_model_priced_by_the_image_is_per_image(monkeypatc
         "output_cost_per_image_token": None,
         "input_cost_per_image": 0.007142857,
         "output_cost_per_image": [0.018571429, 0.032857143],
+        "cost_per_second": None,
+        "input_cost_per_audio_token": None,
         "tiered": False,
     }
     flat = _listed("dall-e-3")
@@ -360,3 +364,55 @@ def test_the_bundled_cost_map_prices_the_current_openai_image_models():
     price = default_table().lookup("OpenAI", "gpt-image-2")
 
     assert price is not None and price.base.output_image is not None and price.base.output_image > price.base.input
+
+
+# Speech-to-text as LiteLLM's cost map lists it: OpenAI's current models by the second, the ones before them by the token.
+_BY_THE_SECOND = {"litellm_provider": "openai", "mode": "audio_transcription", "input_cost_per_second": 7.5e-05, "output_cost_per_second": 0.0}
+_BY_THE_TOKEN = {"litellm_provider": "openai", "mode": "audio_transcription", "input_cost_per_token": 2.5e-06, "input_cost_per_audio_token": 6e-06, "output_cost_per_token": 1e-05}
+
+
+def _speech(entry: dict[str, Any]) -> pricing.ModelPrice:
+    price = PriceTable({"heard": entry}).lookup("OpenAI", "heard")
+    assert price is not None
+    return price
+
+
+def test_a_transcription_is_charged_by_the_seconds_or_the_tokens_its_service_reports_and_never_both():
+    timed, counted, both = _speech(_BY_THE_SECOND), _speech(_BY_THE_TOKEN), _speech({**_BY_THE_TOKEN, "input_cost_per_second": 1e-04})
+
+    assert (timed.timed, counted.timed, both.timed) == (True, False, False)
+    assert timed.cost(None, None, audio_seconds=D("8")) == 8 * D("0.000075")
+    # Tokens of a model that is charged for time cost nothing by themselves, and without the time the cost is not known.
+    assert timed.cost(100, 20, audio_seconds=D("8")) == 8 * D("0.000075")
+    assert timed.cost(100, 20) is None and timed.cost(None, None) is None
+
+    # The audio an answer read, the text of its prompt and the text it wrote.
+    assert counted.cost(110, 20, input_audio_tokens=100) == 100 * D("0.000006") + 10 * D("0.0000025") + 20 * D("0.00001")
+    assert counted.cost(None, None, audio_seconds=D("8")) is None
+    assert both.cost(100, 0, input_audio_tokens=100, audio_seconds=D("8")) == 100 * D("0.000006")
+    assert both.cost(None, None, audio_seconds=D("8")) == 8 * D("0.0001")
+
+
+def test_only_the_price_of_a_transcription_is_read_as_a_price_per_second_of_audio():
+    # Elsewhere the map uses the same name for the seconds a machine ran, and for the seconds of a video.
+    assert PriceTable({"heard": {**_BY_THE_SECOND, "mode": "chat"}}).lookup("OpenAI", "heard") is None
+    assert _speech({**_BY_THE_SECOND, "output_cost_per_second": 0.0002}).per_second == D("0.0002")
+
+
+def test_the_price_shown_for_a_speech_model_is_per_second_or_names_its_audio_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pricing, "default_table", lambda: PriceTable({"timed": _BY_THE_SECOND, "counted": _BY_THE_TOKEN}))
+
+    timed, counted = _listed("timed", kind="speech2text"), _listed("counted", kind="speech2text")
+    # No price per token: zero would read as free.
+    assert (timed["cost_per_second"], timed["input_cost_per_token"], timed["output_cost_per_token"], timed["input_cost_per_audio_token"]) == (7.5e-05, None, None, None)
+    assert (counted["cost_per_second"], counted["input_cost_per_token"], counted["output_cost_per_token"], counted["input_cost_per_audio_token"]) == (None, 2.5e-06, 1e-05, 6e-06)
+    # What a chat model hears is charged like the text it reads, so no other rate is shown for it.
+    assert _listed("counted", kind="chat")["input_cost_per_audio_token"] is None
+
+
+def test_the_bundled_cost_map_prices_openais_current_speech_models():
+    prices = {name: default_table().lookup("OpenAI", name) for name in ("gpt-transcribe", "gpt-live-transcribe", "whisper-1")}
+
+    assert all(price is not None and price.timed for price in prices.values())
+    # OpenAI's price page: $0.0045 and $0.017 a minute.
+    assert [round(60 * price.per_second, 6) for price in prices.values() if price is not None and price.per_second is not None][:2] == [D("0.0045"), D("0.017")]

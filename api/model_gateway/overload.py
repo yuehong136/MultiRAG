@@ -44,6 +44,8 @@ _LINGER_SECONDS = 1.0
 # Sockets kept that way at once. They cost a handle each, not a place on the loop; a flood beyond this is cut off unanswered.
 _MAX_LINGERING = 512
 _WARNING_INTERVAL_SECONDS = 10.0
+# How long a WebSocket may take to close after its session ended. The server itself waits 10 seconds for the caller's close frame.
+_FAREWELL_SECONDS = 15.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +135,52 @@ class ConnectionGate:
             "model gateway: at the limit of %s caller connections; %s refused with 503 since the last notice (model_gateway.max_connections)", self.limit, self.refused - self._refused_at_warning
         )
         self._warned_at, self._refused_at_warning = now, self.refused
+
+
+def counted(protocol: Callable[..., asyncio.Protocol], gate: ConnectionGate) -> type[asyncio.Protocol]:
+    """A WebSocket protocol whose connections give their place at ``gate`` back when they end.
+
+    A connection is let in as HTTP (``gated``). When it becomes a WebSocket the server puts this protocol in the
+    place of that one, so from then on only this one is told that the connection is gone.
+
+    A session has a socket to its service too, which outlives the caller while the last of it is accounted for. The
+    place is therefore given back when the connection is gone *and* the session has ended.
+    """
+    assert isinstance(protocol, type)
+
+    class Counted(protocol):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._line: asyncio.Transport | None = None
+            self._in_session = False
+            self._cut: asyncio.TimerHandle | None = None
+
+        def connection_made(self, transport: asyncio.BaseTransport) -> None:
+            self._line = cast(asyncio.Transport, transport)
+            super().connection_made(transport)
+
+        def connection_lost(self, exc: Exception | None) -> None:
+            self._line = None
+            if self._cut is not None:
+                self._cut.cancel()
+            if not self._in_session:
+                gate.leave()
+            super().connection_lost(exc)
+
+        async def run_asgi(self) -> None:
+            self._in_session = True
+            try:
+                await super().run_asgi()
+            finally:
+                self._in_session = False
+                if self._line is None:
+                    gate.leave()
+                else:
+                    # The server closes a connection once everything written has gone out, which a caller that reads
+                    # nothing can put off for ever.
+                    self._cut = asyncio.get_running_loop().call_later(_FAREWELL_SECONDS, self._line.abort)
+
+    return Counted
 
 
 def gated(protocol: Callable[..., asyncio.Protocol], gate: ConnectionGate) -> type[asyncio.Protocol]:

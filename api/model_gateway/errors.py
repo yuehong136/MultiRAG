@@ -104,6 +104,11 @@ def upstream_timeout() -> GatewayError:
     return GatewayError(504, "The model service did not respond in time.", error_type="upstream_error", code="upstream_timeout")
 
 
+def upstream_closed() -> GatewayError:
+    """A live session the service broke off; its text so far reached the caller."""
+    return GatewayError(502, "The model service ended the session unexpectedly.", error_type="upstream_error", code="upstream_stream_error")
+
+
 def rate_limit_exceeded(subject: str, unit: str, limit: int, retry_after: int, *, remaining: int = 0) -> GatewayError:
     """A per-minute limit on requests, images or tokens is reached until the window ends."""
     headers = {"retry-after": str(retry_after), f"x-ratelimit-limit-{unit}": str(limit), f"x-ratelimit-remaining-{unit}": str(remaining)}

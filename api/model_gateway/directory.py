@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import GatewayModelSetting, GatewaySetting
 from api.model_gateway import catalog
-from api.model_gateway.catalog import VISION, Connection, RegisteredModel, endpoints_of
+from api.model_gateway.catalog import REALTIME, TRANSCRIPTIONS, VISION, Connection, RegisteredModel, endpoints_of
 from api.model_gateway.limits import NO_LIMITS, Limits
 from api.model_gateway.pricing import ModelPrice, PriceTable, custom_price, default_table
 
@@ -148,6 +148,20 @@ def supports_vision(model: DirectoryModel, table: PriceTable | None = None) -> b
     generation only, where a request is text, so such a model is not shown as one that reads images.
     """
     return VISION in model.model_types or ("chat" in model.model_types and (table or default_table()).supports_vision(model.provider, model.model_name))
+
+
+def speech_endpoints(provider: str, model_name: str, table: PriceTable | None = None) -> tuple[str, ...]:
+    """The data plane endpoints a speech-to-text model can be called on: for recordings, for live audio, or both.
+
+    OpenAI's current models differ in this (``gpt-live-transcribe`` takes live audio only) and its model list does not
+    say so; LiteLLM's cost map does. A model the map does not list is called with recordings, the endpoint every
+    service with such models has.
+    """
+    listed = (table or default_table()).supported_endpoints(provider, model_name)
+    live = catalog.transcribes_live(provider) and any(path.startswith("/v1/realtime") for path in listed)
+    if not live:
+        return (TRANSCRIPTIONS,)
+    return (TRANSCRIPTIONS, REALTIME) if "/v1/audio/transcriptions" in listed else (REALTIME,)
 
 
 @dataclass(frozen=True, slots=True)

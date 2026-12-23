@@ -1,7 +1,9 @@
 """Background health checks against a controlled upstream and an in-memory store."""
 
 import asyncio
+import io
 import json
+import wave
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -10,7 +12,7 @@ import pytest
 
 from api.model_gateway import loops
 from api.model_gateway.catalog import UpstreamTarget
-from api.model_gateway.health import HEALTHY, RATE_LIMITED, UNHEALTHY, HealthChecker, HealthResult, HealthTarget, classify
+from api.model_gateway.health import HEALTHY, RATE_LIMITED, UNHEALTHY, HealthChecker, HealthResult, HealthTarget, classify, silence
 from api.model_gateway.router import Router
 
 
@@ -268,4 +270,16 @@ async def test_a_reasoning_model_gets_enough_tokens_to_answer():
 
     store, _ = await _round(reasoning, [_target("a", "chat.test")])
 
+    assert [(result.status, result.status_code) for result in store.recorded] == [(HEALTHY, 200)]
+
+
+async def test_a_speech_model_is_probed_with_a_second_of_silence():
+    store, seen = await _round(_by_host({"speech.test": 200}), [_target("a", "speech.test", "speech2text")])
+
+    request = seen[0]
+    assert (request.url.path, request.headers["content-type"].partition(";")[0]) == ("/v1/audio/transcriptions", "multipart/form-data")
+    assert b'name="model"\r\n\r\na-upstream' in request.content
+    with wave.open(io.BytesIO(silence())) as recording:
+        assert (recording.getnframes() / recording.getframerate(), set(recording.readframes(16000))) == (1.0, {0})
+    assert silence() in request.content
     assert [(result.status, result.status_code) for result in store.recorded] == [(HEALTHY, 200)]

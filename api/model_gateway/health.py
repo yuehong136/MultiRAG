@@ -8,7 +8,9 @@ gateways rather than inventing rules:
   and ``max_tokens: 1`` for chat, one short input for embeddings. OpenAI's
   reasoning models refuse ``max_tokens`` and cannot answer in one token, so a
   rejected chat probe is sent once more with ``max_completion_tokens: 16``,
-  the value new-api's channel test uses for them.
+  the value new-api's channel test uses for them. A speech-to-text model is
+  sent a second of silence, as LiteLLM sends it a short recording; one that
+  takes live audio only has a session opened under its name, without audio.
 - **Classification** (Bifrost's ``failureclass.go``): a failure is a rate
   limit, a rejected credential, an exhausted quota, a model the upstream does
   not have, a server error, a timeout, or an unreachable host. Quota wording
@@ -30,24 +32,31 @@ logs and does not count towards any limit.
 """
 
 import asyncio
+import functools
+import io
+import json
 import logging
 import time
+import wave
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
+from websockets.exceptions import ConnectionClosed
 
-from api.model_gateway import loops, rerank
-from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, UpstreamTarget
+from api.model_gateway import loops, realtime, rerank
+from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, SPEECH_TO_TEXT, TRANSCRIPTIONS, UpstreamTarget
+from api.model_gateway.directory import speech_endpoints
+from api.model_gateway.errors import GatewayError
 from api.model_gateway.router import Router
 
 logger = logging.getLogger(__name__)
 
 # LiteLLM's defaults (litellm/constants.py).
 DEFAULT_HEALTH_CHECK_INTERVAL = 300
-HEALTH_CHECK_TIMEOUT_SECONDS = 60
+HEALTH_CHECK_TIMEOUT_SECONDS = 60.0
 HEALTH_CHECK_PROMPT = "test"
 # new-api's channel test: what a reasoning model needs to answer at all.
 REASONING_PROBE_TOKENS = 16
@@ -130,6 +139,19 @@ def probe_body(target: HealthTarget, *, reasoning: bool = False) -> dict[str, An
     else:
         body["max_tokens"] = 1
     return body
+
+
+@functools.cache
+def silence() -> bytes:
+    """One second of silence as a WAV file: the shortest time OpenAI charges for."""
+    rate = 16_000
+    recording = io.BytesIO()
+    with wave.open(recording, "wb") as written:
+        written.setnchannels(1)
+        written.setsampwidth(2)
+        written.setframerate(rate)
+        written.writeframes(bytes(2 * rate))
+    return recording.getvalue()
 
 
 def classify(status_code: int, body: str = "") -> tuple[str, str | None]:
@@ -234,7 +256,7 @@ class HealthChecker:
     async def _probe(self, target: HealthTarget) -> tuple[HealthResult, float | None]:
         upstream = target.upstream
         # A connection that points at this gateway brings the probe back in; it must not be routed to the probed model again.
-        headers = {"content-type": "application/json", "accept": "application/json", **upstream.credential_headers(), loops.VISITED_HEADER: loops.visiting({}, target.model_id)}
+        headers = {"accept": "application/json", **upstream.credential_headers(), loops.VISITED_HEADER: loops.visiting({}, target.model_id)}
         if upstream.dialect == ANTHROPIC:
             headers["anthropic-version"] = ANTHROPIC_VERSION
         started, checked_at = time.monotonic(), datetime.now(UTC)
@@ -245,15 +267,27 @@ class HealthChecker:
         failure: str | None = UNREACHABLE
         try:
             async with asyncio.timeout(self._timeout):
-                url = upstream.endpoint_url(target.model_type)
-                response = await self._client.post(url, json=probe_body(target), headers=headers)
-                if response.status_code in _REQUEST_REJECTED and target.model_type == "chat" and upstream.dialect != ANTHROPIC:
-                    response = await self._client.post(url, json=probe_body(target, reasoning=True), headers=headers)
-            status_code = response.status_code
-            status, failure = classify(status_code, response.text if status_code >= 400 else "")
-            if status != HEALTHY:
-                error = response.text[:_MAX_ERROR_LENGTH] or None
-                retry_after = _retry_after_seconds(response)
+                if target.model_type == SPEECH_TO_TEXT and TRANSCRIPTIONS not in speech_endpoints(upstream.factory, upstream.model_name):
+                    status_code, said = await self._open_session(target, headers)
+                else:
+                    url = upstream.endpoint_url(target.model_type)
+                    if target.model_type == SPEECH_TO_TEXT:
+                        form = {"data": {"model": upstream.model_name, "response_format": "json"}, "files": {"file": ("silence.wav", silence(), "audio/wav")}}
+                        response = await self._client.post(url, headers=headers, **form)  # type: ignore[arg-type]
+                    else:
+                        response = await self._client.post(url, json=probe_body(target), headers=headers)
+                    if response.status_code in _REQUEST_REJECTED and target.model_type == "chat" and upstream.dialect != ANTHROPIC:
+                        response = await self._client.post(url, json=probe_body(target, reasoning=True), headers=headers)
+                    status_code, said = response.status_code, response.text if response.status_code >= 400 else ""
+                    retry_after = _retry_after_seconds(response)
+            status, failure = classify(status_code, said)
+            if status == HEALTHY:
+                retry_after = None
+            else:
+                error = said[:_MAX_ERROR_LENGTH] or None
+        except GatewayError as problem:
+            # The session could not be opened at all.
+            failure, error = TIMEOUT if problem.code == "upstream_timeout" else UNREACHABLE, problem.message
         except (TimeoutError, httpx.TimeoutException):
             failure, error = TIMEOUT, "The model service did not respond in time."
         except httpx.HTTPError as problem:
@@ -269,3 +303,26 @@ class HealthChecker:
             failure_class=failure,
         )
         return result, retry_after
+
+    async def _open_session(self, target: HealthTarget, headers: dict[str, str]) -> tuple[int, str]:
+        """Name the model in a live session and send no audio, which costs nothing: the status the answer amounts to, and what it said."""
+        opening = {"type": "session.update", "session": {"type": "transcription", "audio": {"input": {"transcription": {"model": target.upstream.model_name}}}}}
+        try:
+            service, _ = await realtime.open_session(target.upstream.realtime_url(), headers, connect_seconds=self._timeout, answer_seconds=self._timeout)
+        except realtime.ServiceRefused as refused:
+            # A rejected request says nothing against a model that was asked for something; nothing was asked for yet.
+            opened = refused.status_code < 400 or refused.status_code in _REQUEST_REJECTED
+            return 502 if opened else refused.status_code, refused.body or f"The model service answered the session with status {refused.status_code}."
+        try:
+            await service.send(json.dumps(opening))
+            async for message in service:
+                refusal = realtime.refusal_status(message)
+                if refusal is not None:
+                    return refusal, str(message)
+                if realtime.kind_of(message) == "session.updated":
+                    return 200, ""
+        except ConnectionClosed:
+            pass
+        finally:
+            await realtime.hang_up(service)
+        return 502, "The model service closed the session."

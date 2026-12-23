@@ -11,6 +11,7 @@ from typing import Any
 import uvicorn
 from fastapi import FastAPI
 from uvicorn.protocols.http.auto import AutoHTTPProtocol
+from uvicorn.protocols.websockets.auto import AutoWebSocketsProtocol
 
 from api.middleware.request_context import AccessLogMiddleware
 from api.model_gateway import overload
@@ -32,8 +33,11 @@ def server_options(settings: ModelGatewayConfig) -> dict[str, Any]:
     }
     room = overload.capacity(settings.max_connections)
     if room is not None:
-        # The gate stands in front of uvicorn's HTTP protocol; a protocol switch would take a connection out of its count, and nothing here speaks WebSocket.
-        options.update(http=overload.gated(AutoHTTPProtocol, overload.ConnectionGate(room.connections)), ws="none")
+        # The gate stands in front of uvicorn's HTTP protocol. A live transcription switches its connection to
+        # uvicorn's WebSocket protocol, which then has to report its end to the same gate.
+        gate = overload.ConnectionGate(room.connections)
+        assert AutoWebSocketsProtocol is not None
+        options.update(http=overload.gated(AutoHTTPProtocol, gate), ws=overload.counted(AutoWebSocketsProtocol, gate))
         logging.info("Model gateway takes at most %s caller connections at once", room.connections)
     return options
 
