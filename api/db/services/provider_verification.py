@@ -262,6 +262,9 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
 
                 valid = await _blocking(recognize)
             elif capability == "speech2text":
+                from websockets.exceptions import InvalidHandshake
+
+                from core.llm.sequence2txt import RecordingsNotServed
 
                 def transcribe() -> bool:
                     data = io.BytesIO()
@@ -276,6 +279,13 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
                         answer, _usage = model.transcription(path)
                         # Silence may correctly transcribe to an empty string.
                         return isinstance(answer, str) and "**ERROR**" not in answer
+                    except RecordingsNotServed as refusal:
+                        # A model for live audio: that it answers to its name in a live session is the check.
+                        try:
+                            return bool(model.check_live(seconds))
+                        except InvalidHandshake:
+                            # No sessions either, so it is not such a model: the address is wrong, as the first answer said.
+                            raise (refusal.__cause__ or refusal) from None
                     finally:
                         os.unlink(path)
 

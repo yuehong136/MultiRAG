@@ -18,11 +18,12 @@ import io
 import json
 import os
 import re
+import threading
 from abc import ABC
 from typing import Any
 
 import requests
-from openai import OpenAI
+from openai import NotFoundError, OpenAI
 from openai.lib.azure import AzureOpenAI
 
 from common.token_utils import num_tokens_from_string
@@ -51,6 +52,10 @@ class Base(ABC):
         raise TypeError("The input audio file should be in binary format.")
 
 
+class RecordingsNotServed(ValueError):
+    """The service has the model but does not transcribe recordings with it."""
+
+
 class GPTSeq2txt(Base):
     _FACTORY_NAME = "OpenAI"
 
@@ -59,6 +64,44 @@ class GPTSeq2txt(Base):
             base_url = "https://api.openai.com/v1"
         self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
+
+    def transcription(self, audio_path: Any, **kwargs: Any) -> tuple[str, int]:
+        try:
+            return super().transcription(audio_path, **kwargs)
+        except NotFoundError as error:
+            # OpenAI answers a model that takes live audio only, like gpt-live-transcribe, with "Invalid URL" and no
+            # code; a model it does not have, with "model_not_found". Pushing the recording into a live session is no
+            # way out: of 177 seconds sent at once it heard 34 and reported no error (2026-12-24).
+            if self._FACTORY_NAME != "OpenAI" or error.code == "model_not_found":
+                raise
+            raise RecordingsNotServed(
+                f"The model {self.model_name} takes no recordings at this service; it may transcribe live audio only. Choose a model for recordings, such as gpt-transcribe."
+            ) from error
+
+    def check_live(self, seconds: float = 25.0) -> bool:
+        """Open a live session under the model's name and send no audio, which costs nothing."""
+        late = threading.Event()
+        with self.client.realtime.connect(extra_query={"intent": "transcription"}, websocket_connection_options={"open_timeout": seconds, "close_timeout": 2.0}) as connection:
+
+            def give_up() -> None:
+                late.set()
+                connection.close()
+
+            # The SDK reads without a limit: a service that is there and never answers would be waited for without end.
+            timer = threading.Timer(seconds, give_up)
+            timer.start()
+            try:
+                connection.session.update(session={"type": "transcription", "audio": {"input": {"transcription": {"model": self.model_name}}}})
+                for event in connection:
+                    if event.type == "error":
+                        raise ValueError(event.error.message)
+                    if event.type == "session.updated":
+                        return True
+            finally:
+                timer.cancel()
+        if late.is_set():
+            raise TimeoutError("The service did not answer the session.")
+        return False
 
 
 class NewAPISeq2txt(GPTSeq2txt):

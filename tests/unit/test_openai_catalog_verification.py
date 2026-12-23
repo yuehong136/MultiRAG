@@ -1,6 +1,9 @@
 """Production catalog, probe selection and credential-safe provider failures."""
 
+import asyncio
+import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -10,12 +13,15 @@ import openai
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
+from websockets.asyncio.server import ServerConnection, serve
 
 from api.db.db_models import get_async_db
 from api.db.model_contract import ModelRegistration
 from api.db.services import model_provider_service, provider_verification
 from common import settings
 from common.app_config import get_factory_llm_infos
+from core.llm.sequence2txt import GPTSeq2txt, RecordingsNotServed
+from tests.support.live_transcription import Service, listening
 
 
 def test_openai_catalog_lists_current_models_and_excludes_retired_or_incompatible_ones(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,7 +54,9 @@ def test_openai_catalog_lists_current_models_and_excludes_retired_or_incompatibl
     # need reasoning_effort=none; the 6.2 and 6.3 model pages list function calling with no such condition.
     tools = {name for name, model in models.items() if name.startswith("gpt-6") and model.is_tools}
     assert tools == {"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"}
-    assert models["gpt-transcribe"].model_types == ["speech2text"]
+    # One model for recordings, one for live audio; gpt-realtime-whisper is not recommended for new work.
+    assert models["gpt-transcribe"].model_types == models["gpt-live-transcribe"].model_types == ["speech2text"]
+    assert not models.keys() & {"gpt-realtime-whisper", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-transcribe-diarize"}
     assert models["gpt-transcribe"].max_tokens == models["whisper-1"].max_tokens == 0
     # The Go catalog follows upstream commit by commit and is not compared here.
     for name in ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"):
@@ -58,7 +66,7 @@ def test_openai_catalog_lists_current_models_and_excludes_retired_or_incompatibl
     images = [name for name, model in models.items() if model.model_types == ["image_generation"]]
     assert images == ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]
     assert all(models[name].max_tokens == 0 and not models[name].is_tools for name in images)
-    assert len(models) == 24
+    assert len(models) == 25
 
 
 @pytest.mark.parametrize(
@@ -159,3 +167,68 @@ async def test_gpt6_chat_does_not_send_unsupported_sampling_parameters(monkeypat
     assert not {"temperature", "top_p", "logprobs", "top_logprobs"} & seen[0].keys()
     assert seen[0]["reasoning_effort"] == "low"
     assert config["temperature"] == 0.3 and config["top_logprobs"] == 2
+
+
+def _without_recordings(monkeypatch: pytest.MonkeyPatch, code: str | None) -> None:
+    """OpenAI's answer to a recording for a model that takes none (``code`` is null) or that it does not have."""
+    body = {"message": "Invalid URL (POST /v1/audio/transcriptions)", "type": "invalid_request_error", "param": None, "code": code}
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise openai.NotFoundError(body["message"], response=httpx.Response(404, request=httpx.Request("POST", "https://api.openai.com/v1/audio/transcriptions")), body=body)
+
+    monkeypatch.setattr("openai.resources.audio.transcriptions.Transcriptions.create", refuse)
+
+
+@pytest.mark.parametrize(
+    ("key", "known", "code", "verified"),
+    [
+        ("upstream-key", ("gpt-live-transcribe",), None, True),
+        ("wrong", ("gpt-live-transcribe",), None, False),
+        ("upstream-key", (), None, False),
+        ("upstream-key", ("gpt-live-transcribe",), "model_not_found", False),
+    ],
+)
+async def test_a_model_that_takes_live_audio_only_is_verified_in_a_session(monkeypatch: pytest.MonkeyPatch, key: str, known: tuple[str, ...], code: str | None, verified: bool) -> None:
+    declaration = ModelRegistration(model_name="gpt-live-transcribe", model_types=["speech2text"], max_tokens=0)
+    service = Service(known=known)
+    async with listening(service) as root:
+        _without_recordings(monkeypatch, code)
+        if verified:
+            assert (await provider_verification.verify_model("OpenAI", key, root, declaration))["verified"] is True
+            # No audio was sent, so the check costs nothing.
+            assert [event["type"] for event in service.events] == ["session.update"]
+        else:
+            with pytest.raises(ValueError):
+                await provider_verification.verify_model("OpenAI", key, root, declaration)
+    assert bool(service.handshakes) == (code is None)
+
+
+async def test_a_service_that_opens_a_session_and_says_nothing_is_not_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def silent(connection: ServerConnection) -> None:
+        await connection.send(json.dumps({"type": "session.created", "event_id": "event_1", "session": {"type": "transcription"}}))
+        await connection.wait_closed()
+
+    monkeypatch.setenv("LLM_PROBE_TIMEOUT_SECONDS", "1")
+    _without_recordings(monkeypatch, None)
+    async with listening(silent) as root, asyncio.timeout(10):
+        with pytest.raises(ValueError, match="timed out"):
+            await provider_verification.verify_model("OpenAI", "key", root, ModelRegistration(model_name="gpt-live-transcribe", model_types=["speech2text"], max_tokens=0))
+
+
+async def test_an_address_that_serves_neither_recordings_nor_sessions_is_named_as_the_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    _without_recordings(monkeypatch, None)
+    async with serve(Service(), "127.0.0.1", 0, process_request=lambda connection, _request: connection.respond(404, "nothing here")) as server:
+        root = f"http://127.0.0.1:{next(iter(server.sockets)).getsockname()[1]}/v1"
+        with pytest.raises(ValueError, match="endpoint is unavailable"):
+            await provider_verification.verify_model("OpenAI", "key", root, ModelRegistration(model_name="whisper-1", model_types=["speech2text"], max_tokens=0))
+
+
+def test_a_recording_for_a_model_that_takes_none_is_refused_with_what_to_do(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    recording = tmp_path / "order.wav"
+    recording.write_bytes(b"RIFF")
+    _without_recordings(monkeypatch, None)
+    with pytest.raises(RecordingsNotServed, match="gpt-transcribe"):
+        GPTSeq2txt("key", "gpt-live-transcribe").transcription(str(recording))
+    _without_recordings(monkeypatch, "model_not_found")
+    with pytest.raises(openai.NotFoundError):
+        GPTSeq2txt("key", "no-such-model").transcription(str(recording))

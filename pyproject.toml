@@ -183,6 +183,8 @@ dependencies = [
     "torch>=2.5.0,<3.0.0",
     "transformers==5.23.0",
     "uvicorn>=0.30.1",
+    # Live transcription in the model gateway: its client side, and uvicorn's WebSocket protocol.
+    "websockets>=15.0.1",
     "valkey==6.0.2",
     "volcengine==1.0.194",
     "volcengine-python-sdk[ark]>=5.0.5",
