@@ -13,7 +13,9 @@ from pydantic import BaseModel, ConfigDict
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from agent.sandbox.production.choreography import proposal
 from agent.sandbox.production.edits import compose
+from agent.sandbox.production.phrases import Phrase, Retime, Score
 from agent.sandbox.production.engine.curves import match_joins
 from agent.sandbox.production.policy import ENGINE, STEPS, VERSION, Json, digest, guide
 from agent.sandbox.production.runner import Runner
@@ -113,7 +115,19 @@ def service(runner: Runner) -> FastMCP:
         """Read completed stages and frame count for the active take only."""
         return Receipt(run=run, stage="job_status", result=runner.status())
 
-    if spec["purpose"] == "plan":
+    if spec["purpose"] == "plan" and spec.get("intent") == "sequence":
+
+        @server.tool(version=VERSION, annotations=READ)
+        def compose_movement(skill: str, note: str, score: Score) -> Receipt:
+            """Generate a body movement with editable timing, acting accents, floor support and optional prop handoff. No render or project mutation."""
+            return Receipt(run=run, stage="compose_movement", result=proposal(spec, "compose_movement", Phrase(skill=skill, note=note, score=score)))
+    elif spec["purpose"] == "plan" and spec.get("intent") == "retime":
+
+        @server.tool(version=VERSION, annotations=READ)
+        def retime_grasp(skill: str, note: str, delay: int) -> Receipt:
+            """Shift the handoff by a signed number of frames inside the approved interval. Keep unrelated tracks and the shot clock."""
+            return Receipt(run=run, stage="retime_grasp", result=proposal(spec, "retime_grasp", Retime(skill=skill, note=note, delay=delay)))
+    elif spec["purpose"] == "plan" and not spec.get("intent"):
 
         @server.tool(version=VERSION, annotations=READ)
         def stage_performance(skill: str, note: str, cues: list[Cue]) -> Receipt:

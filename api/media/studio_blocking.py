@@ -4,9 +4,10 @@ from typing import Any, Literal, Self
 
 from pydantic import Field, model_validator
 
-from agent.sandbox.production.anchors import Contacts
+from agent.sandbox.production.anchors import PROP, Contacts, reach
 from agent.sandbox.production.edits import compose
 from agent.sandbox.production.engine.curves import joins, match_joins, pose_at
+from agent.sandbox.production.phrases import adjustable
 from api.media import studio_dolly
 from api.media.studio_script import FPS, MAX_FRAMES, Strict, StudioError
 
@@ -188,6 +189,7 @@ REST = {name: limit[2] for name, limit in CONTROLS.items()}
 class Rehearsal(Strict):
     scope: Scope
     source: Performance
+    intent: Literal["sequence", "retime"] | None = Field(default=None, exclude_if=lambda v: v is None)
     dolly: studio_dolly.Dolly | None = Field(default=None, exclude_if=lambda v: v is None)
 
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -199,6 +201,23 @@ class Rehearsal(Strict):
             raise ValueError("Region outside take")
         if self.channels and (len(self.channels) != len(set(self.channels)) or set(self.channels) - self.writable()):
             raise ValueError("Invalid channels")
+        if self.intent:
+            if self.dolly or self.scope != "action" or not 36 <= self.source.frames <= 144:
+                raise ValueError("Body intent requires a supported action clip")
+            if self.intent == "sequence":
+                if self.window or not adjustable(self.source.model_dump(), self.writable()):
+                    raise ValueError("No supported phrase")
+            elif self.intent == "retime":
+                g = self.source.contacts.grasp if self.source.contacts else None
+                if (
+                    not g
+                    or not self.window
+                    or not self.window.start <= g.start < g.end < self.window.end
+                    or self.window.end - self.window.start > 48
+                    or self.writable() != reach(g.side) - PROP
+                    or (g.touch - g.start < 2 and g.end - g.lift < 2)
+                ):
+                    raise ValueError("Select just the gripping arm and include the handoff")
         if self.dolly:
             first, last = self.interval()
             if self.scope != "camera" or self.channels != ["distance"] or len(self.dolly.minimum_cm) != last - first + 1 or self.source.frames > studio_dolly.MAX_LENGTH:
@@ -228,10 +247,16 @@ class Rehearsal(Strict):
         first, last = self.interval()
         continuity: dict[str, Any] = {}
         take = scene.model_dump()
+        if self.intent == "sequence":
+            continuity["available_actions"] = adjustable(take, allowed)
+        if self.intent == "retime" and scene.contacts and scene.contacts.grasp:
+            g = scene.contacts.grasp
+            continuity["grasp"] = {k: getattr(g, k) for k in ("start", "touch", "lift", "end", "side")}
+            continuity["delay_range"] = [max(-24, g.start - g.touch + 1), min(24, g.end - g.lift - 1)]
         if self.window:
             protected = joins(take, self.window.model_dump())
             points = sorted({first, (first + last + 1) // 2, last})
-            continuity = {"match_frames": protected, "source_pose_samples": [{"frame": f, "pose": {k: v for k, v in pose_at(take, f, REST).items() if k in allowed}} for f in points]}
+            continuity = {**continuity, "match_frames": protected, "source_pose_samples": [{"frame": f, "pose": {k: v for k, v in pose_at(take, f, REST).items() if k in allowed}} for f in points]}
         if self.dolly:
             for f in continuity.get("match_frames", []):
                 if pose_at(take, f, REST)["distance"] < self.dolly.minimum_cm[f - first]:

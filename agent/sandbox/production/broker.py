@@ -16,6 +16,7 @@ from mcp.extensions.skills.client import SkillsClientExtension
 from mcp.shared.dispatcher import ProgressFnT
 from mcp_types import LATEST_PROTOCOL_VERSION
 
+from .choreography import TOOLS
 from .policy import HOME, STEPS, VERSION, Json, compatible, digest, guide, skill_digest, valid_identity
 
 PROPOSALS = ("stage_performance", "draft_motion")
@@ -118,7 +119,11 @@ class Session:
                 raise Unavailable
             self.instructions[method["name"]] = approved.content.decode()
             self.calls.extend(["skills/get", "resources/read"])
-        expected = PROPOSALS if self.spec["purpose"] == "plan" else STEPS
+        expected: tuple[str, ...] = PROPOSALS if self.spec["purpose"] == "plan" else STEPS
+        if self.spec.get("intent"):
+            if self.spec["purpose"] != "plan" or self.spec["intent"] not in TOOLS:
+                raise Unavailable
+            expected = (TOOLS[self.spec["intent"]],)
         for tool in (await self.client.list_tools()).tools:
             hints = tool.annotations
             if (

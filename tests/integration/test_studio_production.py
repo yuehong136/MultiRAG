@@ -485,3 +485,57 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
         assert [clip.media_reference.target_url for clip in timeline.find_clips()] == ["S01/Scene.mp4", "Title.mov"]
     items = s.data("GET", s.job.rstrip("/"))["items"]
     assert len(items) == 2 and all("scene_title" not in row and "scene_checks" not in row for row in items)
+
+
+@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Needs an isolated installed Studio engine")
+def test_scoped_grasp_mcp_plan(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent.sandbox.production.anchors import ARM
+    from agent.sandbox.production.edits import compose
+
+    s = Scene(skill_http, monkeypatch)
+    skill = "grounded-acting"
+    install(s.env, s.space, skill)
+    pin = next(c["pin"] for c in s.data("GET", s.route)["choices"] if c["name"] == skill)
+    origin = {**sample(), "frames": 120, "pins": ["lens"]}
+    s.rev = s.data("GET", s.path)["revision"]
+    s.rev["document"]["clips"][0].update(frames=120, performance=origin)
+    rev = s.save(s.path, s.rev)
+    model = registered(s, monkeypatch)
+    calls = []
+
+    async def choose(config: Json, context: Json, rules: str, functions: list[Json]) -> tuple[str, str, Json]:
+        assert list(context["skills"]) == [skill] and len(functions) == 1
+        name = functions[0]["name"]
+        args: Json = {"skill": skill, "note": "Lift the instrument"}
+        schema = functions[0]["parameters"]["properties"]
+        if name == "compose_movement":
+            assert "collect" in schema["score"]["properties"]["action"]["enum"]
+            args["score"] = {"action": "collect", "travel_cm": 70, "beat": 27, "strength": 100, "lead": "L", "facing": 5, "accents": [{"control": "nod", "frame": 82, "value": 1}]}
+        else:
+            assert name == "retime_grasp" and 6 in schema["delay"]["enum"]
+            assert context["grasp"]["touch"] == 32
+            args["delay"] = 6
+        calls.append(name)
+        return name, json.dumps(args), {"tokens": 90, "input": 50, "output": 40}
+
+    monkeypatch.setattr(studio_planner, "choose", choose)
+    body: Json = {"revision_id": rev["id"], "clip_id": s.clip, "model_id": model, "language": "en", "goal": "Lift, then wait", "confirm_one_call": True, "asset": ASSET, "blender": pin}
+    src = origin
+    for intent in ("sequence", "retime"):
+        motion: Json = {"scope": "action", "source": src, "intent": intent}
+        if intent == "retime":
+            motion.update(window={"start": 24, "end": 48}, channels=[k + "L" for k in ARM])
+        body["motion"] = motion
+        headers = {"Idempotency-Key": key()}
+        first = s.data("POST", s.path + "/plans", 202, json=body, headers=headers)
+        result = s.finish(first["id"])
+        assert result["state"] == "complete", result.get("error")
+        assert result == s.data("POST", s.path + "/plans", 202, json=body, headers=headers)
+        assert result["directive"]["calls"][-1] == calls[-1]
+        p = result["motion"]["patch"]
+        src = compose(src, p["tracks"], p.get("window"), p["contacts"])
+        assert policy.digest(src) == result["directive"]["approval"]
+    assert calls == ["compose_movement", "retime_grasp"]
+    assert src["contacts"]["grasp"]["touch"] == 38
+    assert src["tracks"]["distance"] == origin["tracks"]["distance"]
+    assert s.data("GET", s.path)["revision"]["document"]["clips"][0]["performance"] == origin
