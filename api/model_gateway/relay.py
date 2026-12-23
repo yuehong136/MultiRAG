@@ -1082,6 +1082,10 @@ class Relay:
         # Should this upstream be the gateway itself, the call is not routed to this deployment a second time.
         headers[loops.VISITED_HEADER] = loops.visiting(request.headers, resolved.model_id)
         upstream_request = self._client.build_request("POST", url, content=content, headers=headers)
+        # The client's read timeout is for the gaps within an answer. An answer that is not streamed starts when it is
+        # finished, so its first byte is given longer; the transport reads this value again for the body.
+        timeouts = upstream_request.extensions["timeout"]
+        gap, timeouts["read"] = timeouts["read"], self._settings.first_response_timeout_seconds
         try:
             async with asyncio.timeout(self._settings.first_response_timeout_seconds):
                 return await self._client.send(upstream_request, stream=True)
@@ -1089,6 +1093,8 @@ class Relay:
             raise errors.upstream_timeout() from None
         except httpx.HTTPError:
             raise errors.upstream_unreachable() from None
+        finally:
+            timeouts["read"] = gap
 
     async def _deliver(
         self,
