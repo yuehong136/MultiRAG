@@ -1,6 +1,6 @@
 # Run Platform v2 契约
 
-> 状态：RUN-F1a 进行中；v2 envelope、`message.delta` schema 与纯 reducer 已落地，**路由、表、投递和远程事件服务尚未实现**
+> RUN-F1a 已有 envelope、`message.delta` 和纯 reducer。H0-05.1 只冻结[隔离受理子集](ADMISSION.md)，主应用未启用 v2。
 > 目标前缀：`/api/v2/runs`
 > 当前 v1 仍以代码和 [Channel CONTRACT](../channel-program/CONTRACT.md) 为准
 
@@ -12,7 +12,7 @@ F1 必须把最终 Schema 变成机器可校验的唯一真相源，并由客户
 1. API 是资源式控制面；SSE 是同一资源的事件投影，不是执行所有者。
 2. 创建成功的定义是 PostgreSQL 已持久化，不是 worker 已开始或首 token 已到达。
 3. 所有 server-controlled identity、tenant、target revision、policy decision 不接受客户端覆盖。
-4. 每次写操作使用 `Idempotency-Key`；重复网络请求不产生第二个 Run/取消/恢复。
+4. 受理命令使用已登记的 `Idempotency-Key`。试点先取不可执行的预约票，再用它幂等登记。放弃只封存原引用。
 5. 事件按 Run 严格排序；客户端只用 `seq` 驱动 reducer，不用到达时间猜状态。
 6. 未知事件类型可按协商规则忽略，但未知 schema major 必须拒绝，不能错误解释。
 7. v2 接受 Run 后不自动回退 v1，避免模型/tool 双执行。
@@ -303,6 +303,7 @@ Content-Type: application/json
 ```json
 {
   "interaction_id": "interaction_...",
+  "revision": 1,
   "response": {
     "type": "confirmation",
     "decision": "confirm"
@@ -335,9 +336,11 @@ Content-Type: application/json
 ```
 
 - 服务端先加载 Run 再按当前 Principal/membership/target policy 授权；
-- `observed_run_version` 用于向用户暴露 stale UI，但不得取代服务端 CAS；
-- 接受取消返回 `202` 和 `cancel_requested` snapshot；尚未 dispatch 时可在同事务直接 `cancelled`；
-- 重复 cancel key 返回同一结果；不同 key 的重复取消也必须幂等地返回当前状态；
+- 发起首次新取消时，提供的 `observed_run_version` 必须**等于**锁内版本。超前或落后均为
+  `409 RUN_STATE_CONFLICT`，不消费键。省略时仍执行服务端版本检查。已消费键改参先判冲突。
+- 在办回 `202 cancel_requested`。可证无主、无在途委托时同一事务依次记录意图与 `cancelled`，提交后回 200。
+- 合法同参重放、新键关联和已终态按[首个命中条件](ADMISSION.md#取消的唯一裁决顺序)返回当前事实。
+  不增加意图或顺延截止。取消权不含他人键的使用及查回权，也不授予输出读取权。
 - Run 已 terminal 时返回 `200` 当前实际 terminal，不修改历史；
 - cancel 与 completion 并发时返回 PostgreSQL 实际胜者；
 - `cancel_requested` 不承诺撤销已经提交的 DB/MCP/OA 副作用。
@@ -390,10 +393,15 @@ policy decision 也只能由 EIM/目标领域产生。Run Platform 可以持久�
 | 403/404 | policy-controlled non-enumerable result | 无权访问/跨租户 |
 | 409 | `IDEMPOTENCY_KEY_REUSED`, `RUN_STATE_CONFLICT`, `TARGET_REVISION_CONFLICT` | 幂等或状态冲突 |
 | 410 | `EVENT_CURSOR_EXPIRED` | 事件已按已公布保留策略归档 |
+| 410 | `REQUEST_KEY_CLOSED`、`RESERVATION_BATCH_CLOSED` | 写窗口或首建批次关闭，只读查回另验权限 |
 | 409/410 | `INTERACTION_STATE_CONFLICT`, `INTERACTION_EXPIRED` | interaction 已消费、漂移或过期 |
 | 422 | `RUN_OPERATION_UNSUPPORTED` | target 不支持请求的 operation |
 | 429 | `RUN_CAPACITY_EXCEEDED` | 有界准入/租户配额 |
 | 503 | `RUN_CONTROL_PLANE_UNAVAILABLE` | 无法可信持久化/授权/排队 |
+
+若只读查回在首用到期后仍看见预留、没有已提交的未用封存，固定返回
+`503 RUN_CONTROL_PLANE_UNAVAILABLE`，`details.reason=request_outcome_pending`，
+`details.next_action=retry_lookup`。禁止按时钟推测 `closed_unused`。两种查回及样本见[受理协议](ADMISSION.md)。
 
 `retryable` 只能作为安全提示；客户端不得对创建、tool dispatch 或结果未知的 `interrupted` Run
 无条件自动重试。
