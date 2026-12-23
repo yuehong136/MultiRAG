@@ -50,7 +50,15 @@ def skill_digest(body: bytes) -> str:
 
 
 def build() -> str:
-    files = [HOME / "requirements.lock", HOME / "lab.lock", HOME / "macos.sb", *sorted((HOME / "engine").glob("*.py")), *sorted(HOME.glob("*.py"))]
+    files = [
+        HOME / "requirements.lock",
+        HOME / "lab.lock",
+        HOME / "macos.sb",
+        *sorted((HOME / "engine").glob("*.py")),
+        *sorted(HOME.glob("*.py")),
+        *sorted((HOME / "locomotion").glob("*.py")),
+        HOME / "locomotion/requirements.lock",
+    ]
     return digest({p.relative_to(HOME).as_posix(): file_digest(p) for p in files})
 
 

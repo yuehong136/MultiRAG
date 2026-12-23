@@ -34,15 +34,21 @@ def isolate(root: Path, spec: Path, output: Path, step: str, *, official: bool =
     command = [str(python), "-I", "-B", "-u", str(code / "execute.py"), step, str(model), str(spec)]
     if official:
         command = [str(lab / "bin/python"), "-I", "-B", "-u", str(code / "lab_stdio.py"), str(upstream), str(python), step, str(model), str(spec)]
+    params = {"LAB": lab, "UPSTREAM": upstream, "VENV": venv, "PYTHON": exe, "PYHOME": pyhome, "CODE": code, "MODEL": model, "SPEC": spec, "OUT": output}
+    return confine(command, env, params)
+
+
+def confine(command: list[str], env: dict[str, str], params: dict[str, Path]) -> tuple[list[str], dict[str, str]]:
+    """Internal fixed executables only. One writable scratch folder, no network."""
+    output = params["OUT"]
     if sys.platform == "darwin":
-        params = {"LAB": lab, "UPSTREAM": upstream, "VENV": venv, "PYTHON": exe, "PYHOME": pyhome, "CODE": code, "MODEL": model, "SPEC": spec, "OUT": output}
         prefix = ["/usr/bin/sandbox-exec"]
         for key, file in params.items():
             prefix.extend(["-D", f"{key}={file}"])
         return [*prefix, "-f", str(HOME / "macos.sb"), *command], env
     if sys.platform == "linux" and (binary := shutil.which("bwrap")):
         prefix = [binary, "--die-with-parent", "--new-session", "--unshare-all", "--cap-drop", "ALL", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
-        for path in (Path("/usr"), Path("/lib"), Path("/lib64"), Path("/etc/ld.so.cache"), pyhome, venv, lab, upstream, code, model, spec):
+        for path in (Path("/usr"), Path("/lib"), Path("/lib64"), Path("/etc/ld.so.cache"), *dict.fromkeys(params[k] for k in ("PYHOME", "VENV", "LAB", "UPSTREAM", "CODE", "MODEL", "SPEC"))):
             if path.exists() and path != Path("/"):
                 prefix.extend(["--ro-bind", str(path), str(path)])
         return [*prefix, "--bind", str(output), str(output), "--chdir", str(output), "--", *command], env
