@@ -167,6 +167,41 @@ def sample_pose() -> list[int]:
     return row
 
 
+@pytest.mark.parametrize("action", ["approach", "collect"])
+@pytest.mark.parametrize("region", ["upper", "body", "lower"])
+def test_body_only_motion_keeps_existing_world_prop_and_handoff(action: Action, region: str) -> None:
+    from api.media.studio_moves import Mapping, retarget
+
+    origin = perform(action)
+    pos = origin["contacts"]["grasp"]
+    # There is no prop information in a BVH skeleton. Even a mirrored import
+    # must not move a standing prop from its pedestal into the actor's hand.
+    joints = {"version": "joints/1", "samples": [sample_pose(), sample_pose()]}
+    mapped = retarget(Mapping.model_validate({"source": origin, "joints": joints, "region": region, "mirror": True}))
+    assert mapped["draft"]["contacts"]["grasp"] == pos
+    assert mapped["draft"]["prop"] == origin["prop"]
+    assert mapped["draft"]["tracks"]["lens"] == origin["tracks"]["lens"]
+    if region == "upper":
+        assert mapped["draft"]["contacts"]["floor"] == origin["contacts"]["floor"]
+    if region == "body":
+        source = asset(perform("salute"))
+        restored = preview(Preview(source=Performance.model_validate(origin), movement=source))
+        assert restored["contacts"]["grasp"] == pos
+
+
+def test_rebase_static_world_grip_across_contact_clocks_but_never_lose_a_timed_handoff() -> None:
+    clip = perform("walk")
+    clip["contacts"]["clock"] = {"span": 120, "ticks": list(range(120))}
+    shelf = asset(clip)
+    origin = perform("approach", frames=72)
+    result = preview(Preview(source=Performance.model_validate(origin), movement=shelf))
+    assert result["contacts"]["grasp"] == {**origin["contacts"]["grasp"], "start": 120, "touch": 120, "lift": 120, "end": 120}
+    roundtrip = preview(Preview(source=Performance.model_validate(result), movement=asset(perform("walk"))))
+    assert roundtrip["contacts"]["grasp"] == origin["contacts"]["grasp"]
+    with pytest.raises(StudioError):
+        preview(Preview(source=Performance.model_validate(perform("collect")), movement=shelf))
+
+
 def test_semantic_joint_mapping_grounding_and_arm_mirror() -> None:
     from api.media.studio_moves import Mapping, retarget
 

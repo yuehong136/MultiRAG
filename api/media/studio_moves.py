@@ -145,9 +145,14 @@ def _fit(body: Preview, item: Movement) -> Json:
         # Never silently drop an unrelated contact when a partial movement uses a different source clock.
         if c.get("floor") and not (floor_in or written & LEGS):
             raise ValueError("A stance still uses the previous clock")
-        if (prior := c.get("grasp")) and not (hand_in or written.intersection(reach(prior["side"]))):
-            raise ValueError("A grip still uses the previous clock")
         c = {}
+        if (prior := original.get("grasp")) and not hand_in:
+            # A static world prop or permanent carry has no phase to retime. A
+            # timed handoff must never be implicitly erased by a body-only clip.
+            if prior["start"] != prior["end"]:
+                raise ValueError("A grip still uses the previous clock")
+            at = (clock.span if clock else src.frames) if prior["end"] else 0
+            c["grasp"] = {**prior, "start": at, "touch": at, "lift": at, "end": at}
     if body.region != "upper" and (floor_in or written & LEGS):
         c.pop("floor", None)
         if floor_in:
@@ -160,8 +165,8 @@ def _fit(body: Preview, item: Movement) -> Json:
             raise ValueError("Locked feet")
     if body.region != "lower":
         old = c.get("grasp")
-        if old and written.intersection(reach(old["side"])):
-            c.pop("grasp")
+        # A BVH or body-only take can change the wrist, but cannot re-parent
+        # a world prop or delete a handoff. Only an explicit grip replaces it.
         if hand_in:
             g = hand_in
             c["grasp"] = {**g.model_dump(), "side": name(g.side), "x": flip * g.x, **{k: tick(getattr(g, k)) for k in ("start", "touch", "lift", "end")}}

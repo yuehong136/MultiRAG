@@ -128,4 +128,9 @@ def test_motion_shelf_is_private_reversible_and_survives_reload(image_http_api: 
     before = s.data("GET", path)["revision"]
     mapped = s.data("POST", route, json=body)
     assert mapped["ground"] == "detected" and mapped["draft"]["rig"] == "second/5"
+    for kind in ("approach", "collect"):
+        shot = s.data("POST", path + "/performance/preview", json={**request, "preset": {**request["preset"], "action": kind}})
+        partner = s.data("POST", route, json={**body, "source": shot, "mirror": True})
+        assert partner["draft"]["contacts"]["grasp"] == shot["contacts"]["grasp"]
+        assert partner["draft"]["prop"] == shot["prop"]
     assert before == s.data("GET", path)["revision"]
