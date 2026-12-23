@@ -27,7 +27,7 @@ class Movement(Strict):
 
     @model_validator(mode="after")
     def valid(self) -> Self:
-        if not (self.tracks or self.pickups) or any(set(row) - BODY for row in [self.tracks, *(p.tracks for p in self.pickups)]):
+        if not (self.tracks or self.pickups or self.contacts) or any(set(row) - BODY for row in [self.tracks, *(p.tracks for p in self.pickups)]):
             raise ValueError("Body tracks required")
         grasp = self.contacts.grasp if self.contacts else None
         Performance.model_validate(
@@ -111,8 +111,10 @@ def _fit(body: Preview, item: Movement) -> Json:
     incoming = rows(item.tracks)
     overlay: list[Json] = [{"start": frame(p.start), "end": frame(p.end), "tracks": data} for p in item.pickups if (data := rows(p.tracks))]
     written = set(incoming).union(*(p["tracks"] for p in overlay))
-    if not written:
-        raise ValueError("No editable tracks")
+    floor_in = item.contacts.floor if item.contacts and body.region != "upper" else None
+    hand_in = item.contacts.grasp if item.contacts and body.region != "lower" else None
+    if not (written or floor_in or hand_in):
+        raise ValueError("No editable tracks or matching contacts")
     # A pickup-only source must not inherit an unrelated curve in the destination.
     target["tracks"] = {k: v for k, v in target["tracks"].items() if k not in written} | incoming
     windows: dict[tuple[int, int], Json] = {}
@@ -140,11 +142,16 @@ def _fit(body: Preview, item: Movement) -> Json:
     if c.get("clock") or clock:
         if body.region != "body" or (src.pins and set(src.pins) & BODY):
             raise ValueError("Cannot mix cropped contact clocks")
+        # Never silently drop an unrelated contact when a partial movement uses a different source clock.
+        if c.get("floor") and not (floor_in or written & LEGS):
+            raise ValueError("A stance still uses the previous clock")
+        if (prior := c.get("grasp")) and not (hand_in or written.intersection(reach(prior["side"]))):
+            raise ValueError("A grip still uses the previous clock")
         c = {}
-    if body.region != "upper" and written & LEGS:
+    if body.region != "upper" and (floor_in or written & LEGS):
         c.pop("floor", None)
-        if item.contacts and item.contacts.floor:
-            fl = item.contacts.floor
+        if floor_in:
+            fl = floor_in
             floor_row: Json = {"clearance": max(15, min(180, nearest(fl.clearance * scale)))}
             for s, track in (("L", fl.L), ("R", fl.R)):
                 floor_row[name(s)] = [{"start": tick(p.start), "end": tick(p.end), "x": nearest(p.x * scale * flip), "z": nearest(p.z * scale), "yaw": p.yaw * flip} for p in track]
@@ -155,8 +162,8 @@ def _fit(body: Preview, item: Movement) -> Json:
         old = c.get("grasp")
         if old and written.intersection(reach(old["side"])):
             c.pop("grasp")
-        if item.contacts and item.contacts.grasp:
-            g = item.contacts.grasp
+        if hand_in:
+            g = hand_in
             c["grasp"] = {**g.model_dump(), "side": name(g.side), "x": flip * g.x, **{k: tick(getattr(g, k)) for k in ("start", "touch", "lift", "end")}}
         if c.get("grasp") != old:
             for grip in (old, c.get("grasp")):

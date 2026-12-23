@@ -226,6 +226,7 @@ class Rehearsal(Strict):
                     or not self.window.start <= g.start < g.end < self.window.end
                     or self.window.end - self.window.start > 48
                     or self.writable() != reach(g.side) - PROP
+                    or not any(self.writable().intersection(row) for row in [self.source.tracks, *(p.tracks for p in self.source.pickups)])
                     or (g.touch - g.start < 2 and g.end - g.lift < 2)
                 ):
                     raise ValueError("Select just the gripping arm and include the handoff")

@@ -1,7 +1,7 @@
 """Movements stay editable, bounded and body-local across takes."""
 
 from copy import deepcopy
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 
 import pytest
 from pydantic import ValidationError
@@ -242,3 +242,40 @@ def test_frame_pin_is_a_host_instruction_and_cannot_be_changed_by_the_generated_
         Rehearsal(scope="action", source=origin, cue=goal, intent="locomotion")
     with pytest.raises(ValidationError):
         Rehearsal(scope="action", source=origin, cue=goal)
+
+
+def test_contact_only_assets_transfer_without_erasing_body_curves_or_other_effectors() -> None:
+    from api.media.studio_blocking import Rehearsal
+
+    source = actor()
+    sample = perform("cross")["contacts"]
+    steps = asset({**source, "contacts": {"version": "contacts/1", "floor": sample["floor"]}})
+    pickup = asset({**source, "contacts": {"version": "contacts/1", "grasp": sample["grasp"]}})
+    assert steps.size() == pickup.size() == 0
+    assert Cut.model_validate_json(Cut(motions=[steps]).model_dump_json()).motions == [steps]
+    target = perform("salute")
+    fixed = preview(Preview(source=Performance.model_validate(target), movement=steps, region="lower"))
+    caught = preview(Preview(source=Performance.model_validate(fixed), movement=pickup, region="upper"))
+    assert caught["contacts"] == sample
+    assert caught["tracks"] == target["tracks"]
+    assert caught["pins"] == target["pins"]
+    assert preview(Preview(source=Performance.model_validate(source), movement=pickup, mirror=True))["prop"] == "right"
+    invalid: list[tuple[list[str], Movement, Literal["lower", "upper"]]] = [(["heelR"], steps, "lower"), (["rollL"], pickup, "upper"), ([], pickup, "lower"), ([], steps, "upper")]
+    for pins, item, region in invalid:
+        with pytest.raises(StudioError):
+            preview(Preview(source=Performance.model_validate({**source, "pins": pins}), movement=item, region=region))
+    with pytest.raises(ValidationError):
+        asset(source)
+    # A pure IK handoff has no authored arm channels to retime. Reject that request before GPT.
+    bare = {**source, "contacts": {"version": "contacts/1", "grasp": {"side": "L", "x": 342, "y": 1234, "z": 402, "start": 24, "touch": 32, "lift": 37, "end": 47}}}
+    channels = [k + "L" for k in ("clavicle", "lift", "open", "swivel", "bend", "roll", "wrist", "grip")]
+    with pytest.raises(ValidationError):
+        Rehearsal.model_validate({"source": bare, "scope": "action", "channels": channels, "intent": "retime", "window": {"start": 24, "end": 48}})
+
+
+def test_cropped_contact_only_motion_cannot_discard_other_effector() -> None:
+    source = perform("collect")
+    shelf = asset({**actor(), "contacts": {"version": "contacts/1", "floor": source["contacts"]["floor"], "clock": {"ticks": list(range(120)), "span": 120}}})
+    with pytest.raises(StudioError):
+        preview(Preview(source=Performance.model_validate(source), movement=shelf))
+    assert preview(Preview(source=Performance.model_validate(actor(72)), movement=shelf))["contacts"]["clock"]["ticks"][-1] == 119
