@@ -6,13 +6,15 @@ from typing import Any, Literal, Self
 from pydantic import Field, model_validator
 
 from agent.sandbox.production.anchors import LEGS, Contacts, reach
+from agent.sandbox.production.engine.curves import pose_at
 from agent.sandbox.production.footsteps import detect
 from agent.sandbox.production.phrases import Score, gesture, nearest
 from agent.sandbox.production.retarget import Joints, compress, transfer
-from api.media.studio_blocking import BODY, CONTROLS, Keyframe, Performance, Pickup, validate_tracks
+from api.media.studio_blocking import BODY, CONTROLS, REST, Keyframe, Performance, Pickup, validate_tracks
 from api.media.studio_script import Id, Name, Strict, StudioError
 
 Json = dict[str, Any]
+type Alignment = Literal["source", "start", "end"]
 
 
 class Movement(Strict):
@@ -57,12 +59,41 @@ class Preview(Strict):
     movement: Movement | None = None
     region: Literal["body", "upper", "lower"] = "body"
     mirror: bool = False
+    alignment: Alignment = "source"
 
     @model_validator(mode="after")
     def check(self) -> Self:
+        if self.alignment != "source" and (self.preset or self.region == "upper"):
+            raise ValueError("Root placement requires body or lower body")
         if (self.preset is None) == (self.movement is None) or self.source.frames > 144 or (self.preset and (self.mirror or self.region != "body")):
             raise ValueError("One movement required")
         return self
+
+
+def _align(body: Preview, target: Json, written: set[str], has_floor: bool) -> None:
+    """Translate the *new* path as a whole. Feet use mm, the root uses cm. Props stay in scene space."""
+    if body.alignment == "source":
+        return
+    if body.region == "upper" or not written.intersection({"shift", "depth"}):
+        raise ValueError("No editable root trajectory")
+    frame = 0 if body.alignment == "start" else body.source.frames - 1
+    aim = pose_at(body.source.model_dump(), frame, REST)
+    pose = pose_at(target, frame, REST)
+    for key, axis in (("shift", "x"), ("depth", "z")):
+        if key not in written:
+            continue
+        delta = aim[key] - pose[key]
+        if not delta:
+            continue
+        for layer in [target, *target.get("pickups", [])]:
+            for k in layer["tracks"].get(key, []):
+                k["value"] += delta
+        if has_floor:
+            for side in ("L", "R"):
+                for plant in target["contacts"]["floor"][side]:
+                    plant[axis] += 10 * delta
+    # Performance.model_validate checks the entire translated path and all foot coordinates.
+    # Clamping individual keys would shorten strides while leaving foot plants in place.
 
 
 def _fit(body: Preview, item: Movement) -> Json:
@@ -161,7 +192,7 @@ def _fit(body: Preview, item: Movement) -> Json:
             for s, track in (("L", fl.L), ("R", fl.R)):
                 floor_row[name(s)] = [{"start": tick(p.start), "end": tick(p.end), "x": nearest(p.x * scale * flip), "z": nearest(p.z * scale), "yaw": p.yaw * flip} for p in track]
             c["floor"] = floor_row
-        if c.get("floor") != original.get("floor") and LEGS.intersection(src.pins):
+        if (c.get("floor") != original.get("floor") or body.alignment != "source") and LEGS.intersection(src.pins):
             raise ValueError("Locked feet")
     if body.region != "lower":
         old = c.get("grasp")
@@ -181,6 +212,7 @@ def _fit(body: Preview, item: Movement) -> Json:
         c["clock"] = {"span": clock.span, "ticks": [clock.ticks[nearest(f * (item.frames - 1) / max(1, last))] for f in range(src.frames)]}
     if c.get("floor") or c.get("grasp"):
         target["contacts"] = {**c, "version": "contacts/1"}
+    _align(body, target, written, floor_in is not None)
     return target
 
 
@@ -207,6 +239,7 @@ class Mapping(Strict):
     joints: Joints
     region: Literal["body", "upper", "lower"] = "body"
     mirror: bool = False
+    alignment: Alignment = "source"
     plant: bool = True
 
 
@@ -230,7 +263,7 @@ def retarget(body: Mapping) -> Json:
                 **({"contacts": {"version": "contacts/1", "floor": floor}} if floor else {}),
             }
         )
-        target = preview(Preview(source=take, movement=item, region=body.region, mirror=body.mirror))
+        target = preview(Preview(source=take, movement=item, region=body.region, mirror=body.mirror, alignment=body.alignment))
         return {"draft": target, "source_frames": len(body.joints.samples), "scale": round(scale, 5), "limited": limited, "ground": "detected" if floor else "unresolved" if use_floor else "omitted"}
     except (ValueError, StudioError):
         raise StudioError("motion_infeasible") from None

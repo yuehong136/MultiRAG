@@ -202,6 +202,47 @@ def test_rebase_static_world_grip_across_contact_clocks_but_never_lose_a_timed_h
         preview(Preview(source=Performance.model_validate(perform("collect")), movement=shelf))
 
 
+@pytest.mark.parametrize("alignment, frame", [("start", 0), ("end", 119)])
+@pytest.mark.parametrize("mirror", [True, False])
+def test_root_placement_translates_both_feet_and_entire_trajectory_only(alignment: str, frame: int, mirror: bool) -> None:
+    from api.media.studio_moves import Mapping, retarget
+
+    origin = perform("approach")
+    origin["tracks"]["shift"] = [{"frame": 0, "value": -18, "ease": "linear"}, {"frame": 119, "value": 23, "ease": "linear"}]
+    first = sample_pose()
+    last = first.copy()
+    last[0], last[2] = 12, 35
+    spec = {"source": origin, "joints": {"version": "joints/1", "samples": [first, last]}, "mirror": mirror}
+    raw = retarget(Mapping.model_validate(spec))["draft"]
+    result = retarget(Mapping.model_validate({**spec, "alignment": alignment}))["draft"]
+    assert result["contacts"]["grasp"] == origin["contacts"]["grasp"]
+    assert result["tracks"]["lens"] == origin["tracks"]["lens"]
+    for k, axis in (("shift", "x"), ("depth", "z")):
+        dest = evaluate(origin, frame, REST)[k]
+        offset = dest - evaluate(raw, frame, REST)[k]
+        assert evaluate(result, frame, REST)[k] == dest
+        for f in (0, 58, 119):
+            assert evaluate(result, f, REST)[k] == pytest.approx(evaluate(raw, f, REST)[k] + offset)
+        for side in "LR":
+            assert result["contacts"]["floor"][side][0][axis] == raw["contacts"]["floor"][side][0][axis] + offset * 10
+
+
+def test_align_library_trajectory_preserves_range_and_refuses_pinned_or_out_of_bounds_steps() -> None:
+    moving = asset(perform("walk"))
+    origin = actor(86)
+    origin["tracks"]["depth"] = [{"frame": 0, "value": 40, "ease": "smooth"}]
+    request = Preview(source=Performance.model_validate(origin), movement=moving, alignment="end")
+    assert evaluate(preview(request), 85, REST)["depth"] == 40
+    with pytest.raises(ValidationError):
+        Preview(source=request.source, movement=moving, region="upper", alignment="end")
+    request.source.pins = ["kneeL"]
+    with pytest.raises(StudioError):
+        preview(request)
+    origin["tracks"]["depth"][0]["value"] = -172
+    with pytest.raises(StudioError):
+        preview(Preview(source=Performance.model_validate(origin), movement=moving, alignment="end"))
+
+
 def test_semantic_joint_mapping_grounding_and_arm_mirror() -> None:
     from api.media.studio_moves import Mapping, retarget
 
