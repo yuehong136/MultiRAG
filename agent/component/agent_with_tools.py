@@ -361,7 +361,7 @@ class Agent(LLM, ToolBase):
             fallback = self.get_exception_default_value()
             if not fallback:
                 self.set_output("_ERROR", fit_error)
-            answer = fallback or fit_error or "**ERROR**: Invalid prompt"
+            answer = fallback or str(self.output("_ERROR") or "Invalid prompt")
             self.set_output("content", answer)
             yield answer
             return

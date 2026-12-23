@@ -55,14 +55,18 @@ class VariableAggregator(ComponentBase):
     component_name = "VariableAggregator"
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 3)))
-    def _invoke(self, **kwargs):
+    def _invoke(self, **kwargs: Any) -> None:
         # Group mode: for each group, pick the first available variable
         for group in self._param.groups:
             gname = group.get("group_name")
 
             # record candidate selectors within this group
             self.set_input_value(f"{gname}.variables", list(group.get("variables", [])))
+            if gname in self._param.outputs:
+                self.set_output(gname, None)
             for selector in group.get("variables", []):
+                if not self._canvas.variable_available(selector["value"]):
+                    continue
                 val = self._canvas.get_variable_value(selector["value"])
                 if val:
                     self.set_output(gname, val)

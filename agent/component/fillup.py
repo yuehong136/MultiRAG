@@ -15,6 +15,7 @@
 #
 import json
 import re
+from collections.abc import Iterator
 from functools import partial
 from typing import Any
 
@@ -68,10 +69,16 @@ class UserFillUp(ComponentBase):
                 return raw
         return raw
 
-    def _invoke(self, **kwargs: Any) -> None:
-        if self.check_if_canceled("UserFillUp processing"):
-            return
+    def iter_variable_references(self) -> Iterator[str]:
+        if self.component_name == "UserFillUp" and self._param.enable_tips:
+            for _, ref in self._iter_input_references(self._param.tips):
+                yield ref
 
+    def prepare_form(self) -> None:
+        self._clear_form_values()
+        self._render_tips()
+
+    def _render_tips(self) -> None:
         if self._param.enable_tips:
             content = self._param.tips
             for k, v in self.get_input_elements_from_text(self._param.tips).items():
@@ -94,6 +101,12 @@ class UserFillUp(ComponentBase):
                 content = re.sub(r"\{%s\}" % k, ans, content)
 
             self.set_output("tips", content)
+
+    def _invoke(self, **kwargs: Any) -> None:
+        if self.check_if_canceled("UserFillUp processing"):
+            return
+
+        self._render_tips()
         self._param.file_refs = {}
         layout_recognize = self._param.layout_recognize or None
         merged_inputs = self._merge_runtime_inputs(kwargs.get("inputs"))

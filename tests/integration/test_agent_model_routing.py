@@ -22,6 +22,7 @@ from api.db.services import tenant_llm_service
 from core.llm import CvModel
 from core.llm.chat import LiteLLMBase
 from core.utils.redis_conn import REDIS_CONN
+from tests.support.openai_http import intercept_chat
 from tests.support.registered_model import register_model
 from tests.support.resource_journal import ResourceJournal
 
@@ -77,11 +78,14 @@ async def routing(bootstrapped_engine: Engine, bootstrapped_async_engine: AsyncE
     tool = Tool()
     monkeypatch.setattr(agent_with_tools.Agent, "_load_tool_obj", lambda *_args: tool)
     wire: list[dict[str, Any]] = []
+    answers: list[str] = []
 
     def response(body: dict[str, Any]) -> dict[str, Any]:
         wire.append(body)
         needs_tool = bool(body.get("tools")) and not any(message["role"] == "tool" for message in body["messages"])
         message: dict[str, Any] = {"role": "assistant", "content": "" if needs_tool else "answer"}
+        if not needs_tool and answers:
+            message["content"] = answers.pop(0)
         if needs_tool:
             message["tool_calls"] = [{"id": "controlled-tool", "type": "function", "function": {"name": body["tools"][0]["function"]["name"], "arguments": '{"value":"called"}'}}]
         return {
@@ -96,23 +100,21 @@ async def routing(bootstrapped_engine: Engine, bootstrapped_async_engine: AsyncE
     async def completion(**kwargs: Any) -> Any:
         return litellm.ModelResponse(**response(kwargs))
 
-    async def sdk(request: httpx.Request) -> httpx.Response:
+    def sdk(request: httpx.Request) -> httpx.Response:
         assert request.url.host == "fixture.invalid"
         return httpx.Response(200, json=response(json.loads(request.content)), request=request)
 
     monkeypatch.setattr(litellm, "acompletion", completion)
-    transport = httpx.MockTransport(sdk)
-    monkeypatch.setattr(httpx.AsyncClient, "_transport_for_url", lambda _self, _url: transport)
+    intercept_chat(monkeypatch, sdk)
     canvases: list[Canvas] = []
     try:
-        yield {"engine": engine, "owner": owner, "id": identifier, "provider": provider_id, "instance": instance_id, "wire": wire, "tool": tool, "canvases": canvases}
+        yield {"engine": engine, "owner": owner, "id": identifier, "provider": provider_id, "instance": instance_id, "wire": wire, "answers": answers, "tool": tool, "canvases": canvases}
     finally:
         for canvas in canvases:
             for node in canvas.components.values():
                 if isinstance(component := node["obj"], llm.LLM) and component.chat_mdl is not None:
                     await component.chat_mdl.aclose()
             canvas._thread_pool.shutdown(wait=True)
-        await transport.aclose()
         with Session(engine) as writer:
             writer.execute(delete(TenantModel).where(TenantModel.id == identifier))
             writer.execute(delete(TenantModelInstance).where(TenantModelInstance.id == instance_id))
@@ -194,6 +196,37 @@ async def test_registered_chat_and_cv_invocation_restores_text_and_reuses_tools(
     assert not env["wire"][-1].get("tools")
     if kind == "Agent":
         assert env["tool"].calls == ["called"] * 3
+
+
+@pytest.mark.parametrize("kind", ["LLM", "Agent"])
+async def test_registered_vision_failure_is_private_and_next_text_turn_recovers(routing: dict[str, Any], kind: str) -> None:
+    canvas, component = load(routing, kind)
+    marker = "synthetic-vision-diagnostic"
+    routing["answers"].append(f"**ERROR**: {marker}")
+    canvas.globals["sys.visual_files"] = [IMAGE]
+    failed = [event async for event in canvas.run(query="image")]
+    assert marker in canvas.error and component.error() == canvas.error
+    assert marker not in str(canvas) and marker not in json.dumps(failed)
+    assert not any(event["event"] in {"workflow_finished", "message_end"} for event in failed)
+    errors = [event["data"] for event in failed if event["event"] == "node_finished" and event["data"]["error"]]
+    assert len(errors) == 1 and errors[0]["component_id"] == "node"
+    assert errors[0]["error"] == errors[0]["outputs"]["_ERROR"] == canvas.public_error == "Model execution failed."
+    vision = component.chat_mdl
+    assert vision is not None and isinstance(vision.mdl, CvModel["OpenAI"])
+    assert IMAGE in json.dumps(routing["wire"][0]["messages"])
+    calls = ["called"] if kind == "Agent" else []
+    assert routing["tool"].calls == calls
+    assert len(routing["wire"]) == 1 + len(calls)
+
+    canvas.globals["sys.visual_files"] = []
+    resumed = [event async for event in canvas.run(query="text")]
+    assert vision._provider_closed and component.chat_mdl is not None and isinstance(component.chat_mdl.mdl, LiteLLMBase)
+    assert not canvas.error and not canvas.public_error and component.error() is None
+    assert resumed[-1]["event"] == "workflow_finished" and resumed[-1]["data"]["outputs"]["content"] == "answer"
+    assert marker not in str(canvas) and marker not in json.dumps(resumed)
+    assert all(marker not in json.dumps(body["messages"]) for body in routing["wire"])
+    assert routing["tool"].calls == calls * 2
+    assert len(routing["wire"]) == 2 * (1 + len(calls))
 
 
 @pytest.mark.parametrize("kind", ["LLM", "Agent"])

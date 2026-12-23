@@ -40,6 +40,9 @@ from common.constants import LLMType
 from common.exceptions import TaskCanceledException
 from core.prompts.generator import citation_prompt, message_fit_in, structured_output_prompt, tool_call_summary
 
+_EMPTY_PROMPT_ERROR = "**ERROR**: LLM user message is empty after prompt fitting; check model max_tokens context setting"
+_EMPTY_PROMPT_NOTICE = "The user message is empty after prompt fitting. Check the model context limit."
+
 
 class LLMParam(ComponentParamBase):
     """
@@ -97,9 +100,30 @@ class LLMParam(ComponentParamBase):
 
 class LLM(ComponentBase):
     component_name = "LLM"
+    _model_diagnostic: str | None = None
+
+    def set_output(self, key: str, value: Any) -> None:
+        # A goto branch can read _ERROR directly, copy it into another variable
+        # or include it in history. Only the owner may see the original cause.
+        if key == "_ERROR" and self.component_name in {"LLM", "Agent"}:
+            self._model_diagnostic = str(value) if value else None
+            if value:
+                super().set_output("content", None)
+                if value == _EMPTY_PROMPT_ERROR:
+                    value = _EMPTY_PROMPT_NOTICE
+                elif value not in ("Task has been canceled", "Stream was not consumed.", "Model stream failed.", _EMPTY_PROMPT_NOTICE):
+                    value = "Model execution failed."
+        super().set_output(key, value)
+
+    def error(self) -> str | None:
+        visible = super().error()
+        return self._model_diagnostic if visible and self._model_diagnostic else visible
 
     def __init__(self, canvas: Any, component_id: str, param: ComponentParamBase) -> None:
         super().__init__(canvas, component_id, param)
+        if previous_error := self.error():
+            # Older interrupted snapshots can still carry a provider diagnostic.
+            self.set_output("_ERROR", previous_error)
         self.chat_mdl = None
         self.imgs: list[str] = []
         self._model_selection: tuple[str, str, str, dict[str, Any]] | None = None
@@ -228,7 +252,7 @@ class LLM(ComponentBase):
             return "**ERROR**: message_fit_in produced insufficient messages for LLM"
         last = msg_fit[-1]
         if last.get("role") != "user" or not str(last.get("content") or "").strip():
-            return "**ERROR**: LLM user message is empty after prompt fitting; check model max_tokens context setting"
+            return _EMPTY_PROMPT_ERROR
         return None
 
     @classmethod
@@ -419,7 +443,7 @@ class LLM(ComponentBase):
         if not target or target["downstream"]:
             return False
         message = target["obj"]
-        return message.component_name.lower() == "message" and message.consumes_component(self._id) and not self._canvas.has_other_content_reader(self._id, downstream[0])
+        return message.component_name.lower() == "message" and message.consumes_component(self._id) and self._canvas.can_defer_to_reader(self._id, downstream[0])
 
     async def _deferred_content(self, generate: Callable[..., AsyncGenerator[str, None]], *args: Any) -> AsyncGenerator[str, None]:
         # Some model adapters set _ERROR and stop, others yield the error

@@ -147,6 +147,8 @@ class Model:
         p.producers.append(self.node)
         if self.session:
             assert await self.session.tool_call_async("count_0", {}) == "counted"
+        if p.case == "eager-raise":
+            raise RuntimeError("controlled failure")
         if p.case.startswith("duo-"):
             fault = p.case.split("-")[-1]
             if fault == "both" or self.node.endswith(":" + fault):
@@ -181,3 +183,41 @@ class Model:
         finally:
             p.close_count += 1
             p.closed.set()
+
+
+def eager_failure_graph(kind: str, layout: str) -> dict[str, Any]:
+    """A terminal model, a normal downstream step or two independently executed models."""
+    source, second = kind + ":source", kind + ":second"
+    if layout.startswith("goto"):
+        dsl = message_graph(kind, "goto")
+        nodes = dsl["components"]
+        if layout in ("goto-ref", "goto-raise"):
+            nodes[LAST]["obj"]["params"]["content"] = ["recovered:{" + source + "@_ERROR}"]
+        elif layout == "goto-copy":
+            branch = dag_dsl({COPY: [LAST], LAST: []})
+            nodes[source]["obj"]["params"]["exception_goto"] = [COPY]
+            nodes[COPY] = branch["components"][COPY]
+            nodes[COPY]["obj"]["params"]["variables"] = [{"variable": "env.copy", "operator": "overwrite", "parameter": source + "@_ERROR"}]
+            dsl["variables"]["copy"] = {"type": "string", "value": ""}
+            dsl["globals"]["env.copy"] = ""
+            nodes[LAST]["upstream"] = [COPY]
+            nodes[LAST]["obj"]["params"]["content"] = ["recovered:{env.copy}"]
+        return dsl
+    parallel = layout.startswith("duo-")
+    dsl = message_graph(kind, layout if parallel else "mixed")
+    nodes = dsl["components"]
+    if layout == "leaf-empty":
+        # A blank Agent template falls back to sys.query. This valid reference
+        # becomes blank only when the user's prompt is rendered.
+        dsl["variables"]["blank"] = {"type": "string", "value": " "}
+        dsl["globals"]["env.blank"] = " "
+        nodes[source]["obj"]["params"]["prompts"] = [{"role": "user", "content": "{env.blank}"}]
+    del nodes[FIRST], nodes[LAST]
+    nodes[source]["downstream"] = [COPY] if layout == "business" else []
+    if parallel:
+        nodes[second]["downstream"] = []
+    elif layout == "business":
+        nodes[COPY]["downstream"] = []
+    else:
+        del nodes[COPY]
+    return dsl

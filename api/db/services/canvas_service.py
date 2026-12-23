@@ -661,6 +661,21 @@ async def completion(
 
     # 组件 __init__ 各自开连接查模型配置（reset 还打 Redis）——整体入线程池
     canvas = await asyncio.to_thread(_build_canvas)
+
+    def failure_frame(message: str) -> str:
+        return "data:" + json.dumps({"event": "error", "code": 100, "message": message, "data": {"error": message}, "session_id": session_id}, ensure_ascii=False) + "\n\n"
+
+    # A failed attempt is stored with the user's input but without a final
+    # assistant message. Its executed suffix is not a queue of pending work.
+    # Reject before registering a task or appending another conversation turn.
+    messages = conv.get("message") or []
+    last_message = messages[-1] if messages else {}
+    failed_attempt = bool(conv.get("errors") and last_message.get("role") == "user")
+    if (failed_attempt or last_message.get("runtime_pause")) and not canvas.prepare_form_attempt(failed_attempt=failed_attempt):
+        await db.rollback()
+        yield failure_frame("This form was already submitted. Check the previous attempt before starting a new session.")
+        return
+
     task_principal_id = prepared_run.caller_id if prepared_run is not None else run_context.platform_user_id if run_context is not None and run_context.principal is not None else tenant_id
     task_bound = False
     try:
@@ -725,9 +740,6 @@ async def completion(
     prior_history = copy.deepcopy(canvas.history)
     prior_sys_history = copy.deepcopy(canvas.globals["sys.history"])
 
-    def failure_frame(message: str) -> str:
-        return "data:" + json.dumps({"event": "error", "code": 100, "message": message, "data": {"error": message}, "session_id": session_id}, ensure_ascii=False) + "\n\n"
-
     async def persist_failure(message: str) -> None:
         nonlocal round_persisted
         # Keep the attempted user input and failure, without an assistant success.
@@ -773,7 +785,7 @@ async def completion(
             async for ans in run_events:
                 ans["session_id"] = session_id
                 ans = normalize_agent_event(ans)
-                failure = agent_event_error(ans) or (str(canvas.error) if canvas.error else None)
+                failure = agent_event_error(ans) or (canvas.public_error if canvas.error else None)
                 if failure:
                     await persist_failure(failure)
                     yield failure_frame(failure)
@@ -806,8 +818,9 @@ async def completion(
                         a2ui_surface_ids.add(data["surface_id"])
                 yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
         if canvas.error:
-            await persist_failure(str(canvas.error))
-            yield failure_frame(str(canvas.error))
+            failure = canvas.public_error
+            await persist_failure(failure)
+            yield failure_frame(failure)
             return
 
         if prepared_run is not None and not aggregate.final and not (query or files or inputs or a2ui_messages or metadata or canvas.run_files):

@@ -286,3 +286,77 @@ async def test_parallel_failure_finishes_exactly_the_started_invocations(build: 
             else:
                 assert not step["error"] and step["outputs"]["content"] in ("alpha-beta", "alpha-two")
     assert "controlled failure" not in json.dumps(events)
+
+
+@pytest.mark.parametrize("kind", ["LLM", "Agent"])
+@pytest.mark.parametrize("layout", ["leaf", "business", "duo-fan-ab-both", "duo-fan-ba-both"])
+async def test_eager_failure_keeps_diagnostics_private_between_turns(monkeypatch: pytest.MonkeyPatch, kind: str, layout: str) -> None:
+    from tests.support.deferred_message import FAILURE, eager_failure_graph
+
+    monkeypatch.setattr(Canvas, "is_canceled", lambda self: False)
+    monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)
+    probe = Probe(monkeypatch, layout if layout.startswith("duo-") else "failure")
+    canvas = Canvas(json.dumps(eager_failure_graph(kind, layout)), tenant_id="controlled")
+    models = canvas.components["begin"]["downstream"]
+    try:
+        events = [event async for event in canvas.run(query="check")]
+        assert canvas.error == FAILURE
+        assert canvas.public_error == "Model execution failed."
+        assert all(canvas.get_component_obj(node).error() == canvas.error for node in models)
+        assert FAILURE not in str(canvas) and FAILURE not in json.dumps(events)
+        failed = [event["data"] for event in events if event["event"] == "node_finished" and event["data"]["error"]]
+        assert [entry["component_id"] for entry in failed] == models
+        assert all(entry["error"] == entry["outputs"]["_ERROR"] == "Model execution failed." for entry in failed)
+        assert probe.calls == ["eager"] * len(models)
+        assert not any(event["event"] == "workflow_finished" for event in events)
+        probe.case = "plain"
+        events = [event async for event in canvas.run(query="retry")]
+        assert events[-1]["event"] == "workflow_finished" and not canvas.error
+        assert not any(canvas.get_component_obj(node).error() for node in models)
+        assert not canvas.public_error and not canvas.model_failure
+        assert len(probe.calls) == 2 * len(models)
+        assert probe.tools == (2 * len(models) if kind == "Agent" else 0)
+    finally:
+        canvas._thread_pool.shutdown(wait=True)
+
+
+@pytest.mark.parametrize("kind", ["LLM", "Agent"])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_model_cancellation_is_distinct_from_a_provider_mention(monkeypatch: pytest.MonkeyPatch, kind: str, cancel: bool) -> None:
+    from tests.support.deferred_message import FAILURE, eager_failure_graph
+
+    monkeypatch.setattr(Canvas, "is_canceled", lambda self: False)
+    monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)
+    probe = Probe(monkeypatch, "plain")
+    probe.answer = FAILURE + " Task has been canceled"
+    canvas = Canvas(json.dumps(eager_failure_graph(kind, "leaf")), tenant_id="controlled")
+    try:
+        producer = canvas.get_component_obj(kind + ":source")
+        monkeypatch.setattr(producer, "is_canceled", lambda: cancel)
+        events = [event async for event in canvas.run(query="check")]
+        public = "Task has been canceled" if cancel else "Model execution failed."
+        assert canvas.public_error == producer.output("_ERROR") == public
+        assert canvas.error == producer.error() == ("Task has been canceled" if cancel else probe.answer)
+        assert (events[-1]["event"] == "workflow_finished") is cancel
+        assert probe.calls == ([] if cancel else ["eager"])
+        assert probe.answer not in str(canvas) and probe.answer not in json.dumps(events)
+    finally:
+        canvas._thread_pool.shutdown(wait=True)
+
+
+@pytest.mark.parametrize("kind", ["LLM", "Agent"])
+def test_restored_model_error_is_not_a_variable_or_history_source(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    from tests.support.deferred_message import FAILURE, eager_failure_graph
+
+    probe = Probe(monkeypatch, "plain")
+    dsl = eager_failure_graph(kind, "goto-ref")
+    source = kind + ":source"
+    dsl["components"][source]["obj"]["params"]["outputs"] = {"_ERROR": {"value": FAILURE}, "content": {"value": "stale"}}
+    canvas = Canvas(json.dumps(dsl), tenant_id="controlled")
+    try:
+        assert canvas.get_component_obj(source).error() == FAILURE
+        assert canvas.get_variable_value(source + "@_ERROR") == "Model execution failed."
+        assert canvas.get_variable_value(source + "@content") is None
+        assert FAILURE not in str(canvas) and probe.calls == []
+    finally:
+        canvas._thread_pool.shutdown(wait=True)
