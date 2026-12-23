@@ -1,10 +1,12 @@
 # Cairvo Studio · 创作平台与镜头试拍
 
+[进度与后续计划](ROADMAP.md)汇总绘画一期至 3.3B、Studio P0 至 P10A、P8 工作包、P10B 首个可交付切片及 P11 至 P13 的验收方向。
+
 [2026-12-23 合并前检查](INTEGRATION-20261223.md)记录两仓候选、补丁等价性和后端迁移分叉，供合并人按实际提交复核。
 
-## P2 镜头与图层试拍
+## 分期合同
 
-`studio-shoot/1` 把一次授权绑定到一个已保存版本的一处画面。试拍只产生项目素材、回执或文字建议。采用与保存沿用项目的预览和版本协议，执行器没有改动剪辑的权力。接口定义见 [creative_api.py](../../api/apps/restful_apis/creative_api.py)，参数见 [studio_direction.py](../../api/media/studio_direction.py)。
+P0 / P1 的项目、分支、预览与版本从[项目协议](../../api/media/studio_protocol.py)、[存储](../../api/db/services/studio_store.py)和[项目 HTTP 回归](../../tests/integration/test_creative_projects.py)进入。下方为 P2 试拍合同及后续各期入口。
 
 [P3 场次、对白与执行回执](./P3.md)说明跨场编辑、按场预览、审稿和配音所需的额外配置及恢复规则。
 
@@ -22,7 +24,11 @@
 
 [P10A 动作、重定向与接触](P10A.md)说明部署本机步态模型、曲线迁移、足底与掌心约束及中断恢复。[《岚》验收记录](P10A-EVIDENCE.md)列出实际运行的版本、复验方法和限制。
 
-## 启用与回退
+## P2 镜头与图层试拍
+
+`studio-shoot/1` 把一次授权绑定到一个已保存版本的一处画面。试拍只产生项目素材、回执或文字建议。采用与保存沿用项目的预览和版本协议，执行器没有改动剪辑的权力。接口定义见 [creative_api.py](../../api/apps/restful_apis/creative_api.py)，参数见 [studio_direction.py](../../api/media/studio_direction.py)。
+
+### 启用与回退
 
 [迁移 e5428c4716af](../../configs/alembic/versions/e5428c4716af_studio_shoots.py) 继承 `8ca1f0d2b619`，只新增 `usr_ai.t_ai_studio_shoot`、近期记录与活跃任务索引、项目内预检及审批幂等约束。无回填。有回执时降级会被拒绝。需要暂停时先撤掉对应能力，保留回执以便核对已发出的请求。
 
@@ -42,7 +48,7 @@ creative_studio:
 - `frame`、`camera`、`layout` 走本地媒体处理。模型调用数为零。项目可通过 `POST /projects/{project_id}/samples/windward` 和独立幂等键复制[示例图](../../api/media/windward/README.md)，每次传入 `index`（0–2）和 `name`。
 - 视频的 `first`、`pair`、`references` 分别开放。先确认实例已经开通，再用独立的短片核实对应角色、返回任务号、取回结果和用量。模型出现在公开目录不代表有推理权限。未验收的角色保持关闭。新增模型时同步核对[适配器](../../api/db/services/studio_adapters.py)的价表、输入约束和响应解析。
 
-## 请求与执行
+### 请求与执行
 
 路径前缀为 `/api/v1/creative`。下表的 `P` 表示 `/projects/{project_id}`，`R` 表示 `P/shoots/{shoot_id}`。所有项目读写都受租户和所有者约束。
 
@@ -62,14 +68,14 @@ creative_studio:
 
 [执行器](../../api/db/services/studio_runner.py)由 API 后台任务启动。[租约](../../api/db/services/studio_lease.py)在处理媒体后、实际提交前复核权限、当前版本、授权期限和报价计划。每个候选在出站前先登记已提交状态。进程中断时，尚未发出的候选不会自动补发。已持有任务号或暂存文件的结果可以取回，无法证明出站结果时标记 `uncertain`。先查供应商记录，再决定是否另行授权。已完成候选可独立使用。
 
-## 金额与媒体
+### 金额与媒体
 
 - 金额以各币种百万分之一为单位。`max_calls` 硬限制提交次数。`budget_micros` 限制审批时接受的估算，不能限制供应商最终账单。`metered`、`unknown` 分别要求用量同意和未知价格同意。两币种分列，缺价不算零。回执 `submitted` 是保守的发送标记，不证明成功收费。
 - [方舟定价](https://docs.volcengine.com/docs/ark/model-pricing?lang=zh)按快照维护。视频按分辨率、整秒时长和每秒 24 帧预估，回收后有计量才给出结果估算。重新核价后再开放新型号。模型支持边界见[视频生成说明](https://docs.volcengine.com/docs/ark/video-generation-tutorial?lang=zh)。
 - [画面处理](../../api/media/studio_footage.py)按镜内整数帧 `[start, end)` 工作，最长 288 帧。取帧为单帧，运镜使用 2–8 个包含首末帧的关键帧。精修和本地排版最多四版。视频一次一条，时长向上取整且至少 4 秒，回收后适配选中时段，不移动后续镜头。视频首尾帧和多参考互斥，方形素材不能发起片段生成。
 - 静帧与运动画面不同。视频上固定的遮罩按屏幕位置合成，未跟踪物体。静态补丁不会凭空产生物体运动。保留原声和相邻剪辑，输出重新编码可能改变像素。严格的保护区逐像素检查适用于无损静帧。
 
-## 复验
+### 复验
 
 使用独立测试库和存储，按[本仓测试约定](../../tests/README.md)准备 PostgreSQL、对象存储与 FFmpeg。以下测试以受控供应商响应覆盖计量、超时和恢复，不能据此开放真实模型。
 
