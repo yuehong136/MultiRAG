@@ -1,4 +1,8 @@
-# Cairvo Studio · 镜头与图层试拍
+# Cairvo Studio · 创作平台与镜头试拍
+
+[2026-12-23 合并前检查](INTEGRATION-20261223.md)记录两仓候选、补丁等价性和后端迁移分叉，供合并人按实际提交复核。
+
+## P2 镜头与图层试拍
 
 `studio-shoot/1` 把一次授权绑定到一个已保存版本的一处画面。试拍只产生项目素材、回执或文字建议。采用与保存沿用项目的预览和版本协议，执行器没有改动剪辑的权力。接口定义见 [creative_api.py](../../api/apps/restful_apis/creative_api.py)，参数见 [studio_direction.py](../../api/media/studio_direction.py)。
 
