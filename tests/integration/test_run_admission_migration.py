@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 import sqlalchemy as sa
 from alembic import command
@@ -82,7 +83,7 @@ def test_run_migration_matches_bootstrap_and_accepts_model_first(ledger: sa.Engi
     # Check both an interrupted ORM bootstrap and a full model-first startup.
     with ledger.begin() as db:
         models = _TABLES[:3] if partial else _TABLES
-        Base.metadata.create_all(db, tables=[model.__table__ for model in models])
+        Base.metadata.create_all(db, tables=[Base.metadata.tables[f"usr_ai.{model.__tablename__}"] for model in models])
     with ledger.begin() as db:
         command.upgrade(_cfg(db), _REVISION)
         command.stamp(_cfg(db), _PARENT)
@@ -117,6 +118,7 @@ def test_model_first_rejects_weakened_schema_without_advancing(ledger: sa.Engine
 def _denied(db: sa.Connection, statement: sa.Executable, constraint: str) -> None:
     with pytest.raises(sa.exc.IntegrityError) as caught, db.begin_nested():
         db.execute(statement)
+    assert isinstance(caught.value.orig, psycopg.IntegrityError)
     assert caught.value.orig.diag.constraint_name == constraint
 
 
@@ -170,6 +172,7 @@ def test_admission_constraints_bind_the_history_wait_and_terminal(ledger: sa.Eng
         with pytest.raises(sa.exc.OperationalError) as blocked, ledger.begin() as contender:
             contender.exec_driver_sql("SET LOCAL lock_timeout = '300ms'")
             contender.execute(rival)
+        assert isinstance(blocked.value.orig, psycopg.errors.LockNotAvailable)
         assert blocked.value.orig.sqlstate == "55P03"
     with ledger.begin() as db:
         _denied(db, rival, "uq_run_active_scope")
@@ -254,6 +257,7 @@ def test_downgrade_serializes_with_first_reservation_and_keeps_the_tombstone(led
         with pytest.raises(sa.exc.OperationalError) as blocked, ledger.begin() as contender:
             contender.exec_driver_sql("SET LOCAL lock_timeout = '300ms'")
             command.downgrade(_cfg(contender), _PARENT)
+        assert isinstance(blocked.value.orig, psycopg.errors.LockNotAvailable)
         assert blocked.value.orig.sqlstate == "55P03"
     with pytest.raises(RuntimeError, match="Cannot discard"), ledger.begin() as db:
         command.downgrade(_cfg(db), _PARENT)
