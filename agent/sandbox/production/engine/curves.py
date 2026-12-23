@@ -6,7 +6,7 @@ from typing import Any
 Json = dict[str, Any]
 
 
-def sample(row: list[Json], frame: int) -> float:
+def sample(row: list[Json], frame: float) -> float:
     if frame <= row[0]["frame"]:
         return float(row[0]["value"])
     for a, b in zip(row, row[1:], strict=False):
@@ -20,7 +20,7 @@ def sample(row: list[Json], frame: int) -> float:
     return float(row[-1]["value"])
 
 
-def evaluate(take: Json, frame: int, rest: Json) -> Json:
+def evaluate(take: Json, frame: float, rest: Json) -> Json:
     tracks = dict(take["tracks"])
     for pickup in take.get("pickups", []):
         if pickup["start"] <= frame < pickup["end"]:

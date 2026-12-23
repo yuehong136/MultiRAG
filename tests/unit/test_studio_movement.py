@@ -1,0 +1,141 @@
+"""Movements stay editable, bounded and body-local across takes."""
+
+from copy import deepcopy
+from typing import Any, get_args
+
+import pytest
+from pydantic import ValidationError
+
+from agent.sandbox.production.anchors import LEGS
+from agent.sandbox.production.edits import compose
+from agent.sandbox.production.engine.curves import evaluate
+from agent.sandbox.production.phrases import Action, Score, retime
+from api.media.studio_blocking import BODY, CONTROLS, REST, Performance
+from api.media.studio_moves import Movement, Preview, preview
+from api.media.studio_protocol import Cut, StudioError
+
+Json = dict[str, Any]
+
+
+def actor(frames: int = 120) -> Json:
+    return {
+        "version": "performance/1",
+        "rig": "person/2",
+        "frames": frames,
+        "look": {"height": 100, "palette": "jade", "face": 100, "hair": 100, "shoulders": 100, "scarf": True, "armor": True},
+        "set": "terrace",
+        "prop": "left",
+        "pins": ["lens"],
+        "bind": {},
+        "tracks": {"lens": [{"frame": 0, "value": 50, "ease": "smooth"}]},
+    }
+
+
+def score(action: Action, beat: int = 27) -> Score:
+    return Score(action=action, travel_cm=80, beat=beat, strength=90, lead="L", facing=12, accents=[])
+
+
+def perform(action: Action, frames: int = 120, beat: int = 27) -> Json:
+    return preview(Preview(source=Performance.model_validate(actor(frames)), preset=score(action, beat)))
+
+
+def asset(take: Json) -> Movement:
+    return Movement.model_validate(
+        {
+            "id": "a" * 32,
+            "name": "Library",
+            "frames": take["frames"],
+            "height": take["look"]["height"],
+            "rig": take["rig"],
+            "tracks": {k: v for k, v in take["tracks"].items() if k in BODY},
+            "pickups": take.get("pickups", []),
+            "contacts": take.get("contacts"),
+        }
+    )
+
+
+@pytest.mark.parametrize("action", get_args(Action))
+@pytest.mark.parametrize(("frames", "beat"), [(36, 24), (48, 78), (120, 27), (144, 53)])
+def test_every_preset_is_bounded(action: Action, frames: int, beat: int) -> None:
+    take = perform(action, frames, beat)
+    assert take["tracks"]["lens"] == actor()["tracks"]["lens"]
+    for key in ("pins", "bind", "look", "prop", "set"):
+        assert take[key] == actor()[key]
+    shelf = asset(take)
+    doc = Cut(motions=[shelf])
+    assert Cut.model_validate_json(doc.model_dump_json()) == doc
+    assert set(shelf.tracks) <= BODY
+    assert "motions" not in Cut().model_dump()
+    with pytest.raises(ValidationError):
+        Cut(motions=[shelf, shelf])
+
+
+def test_retarget_time_body_size_and_mirror_without_camera_or_source_pins() -> None:
+    src = perform("cross")
+    target = actor(84)
+    target["look"].update(height=108, scarf=False)
+    target.update(rig="another/8", set="eclipse", pins=["wristR", "lens"])
+    req = Preview(source=Performance.model_validate(target), movement=asset(src), mirror=True)
+    with pytest.raises(StudioError, match="motion_infeasible"):
+        preview(req)
+    req.source.pins = ["lens"]
+    result = preview(req)
+    assert result["rig"] == "another/8" and result["look"]["height"] == 108
+    assert result["tracks"]["depth"][0]["value"] == -86
+    assert result["tracks"]["lens"] == target["tracks"]["lens"]
+    assert result["contacts"]["floor"]["R"][-1]["end"] == 84
+    assert result["prop"] == "right"
+    assert result["contacts"]["grasp"]["x"] == -src["contacts"]["grasp"]["x"]
+    assert result["contacts"]["grasp"]["y"] == src["contacts"]["grasp"]["y"]
+    req.region = "upper"
+    upper = preview(req)
+    assert "floor" not in upper["contacts"] and not LEGS.intersection(upper["tracks"])
+    assert upper["prop"] == "right"
+    req.region = "lower"
+    lower = preview(req)
+    assert "grasp" not in lower["contacts"] and lower["prop"] == "left"
+    assert "liftR" not in lower["tracks"]
+
+
+def test_contact_boundaries_and_library_validation() -> None:
+    source = perform("cross")
+    for key, value in (("prop", "right"), ("frames", 119), ("frames", 145)):
+        with pytest.raises(ValidationError):
+            Performance.model_validate({**source, key: value})
+    for key, value in (("x", 3000), ("touch", 120), ("lift", 1), ("path", "no")):
+        bad = deepcopy(source)
+        bad["contacts"]["grasp"][key] = value
+        with pytest.raises(ValidationError):
+            Performance.model_validate(bad)
+    bad = deepcopy(source)
+    bad["contacts"]["floor"]["L"][0]["end"] = 0
+    with pytest.raises(ValidationError):
+        Performance.model_validate(bad)
+    with pytest.raises(ValidationError):
+        Movement.model_validate({**asset(source).model_dump(), "tracks": source["tracks"]})
+    with pytest.raises(StudioError):
+        preview(Preview(source=Performance.model_validate({**actor(), "pins": ["kneeL"]}), preset=score("walk")))
+
+
+def test_second_seven_retime_preserves_surrounding_frames_and_other_lanes() -> None:
+    source = perform("collect")
+    window = {"start": 24, "end": 48}
+    original = deepcopy(source)
+    limits = {k: list(v[:2]) for k, v in CONTROLS.items()}
+    patch = retime(source, 6, window, limits, REST)
+    changed = compose(source, patch["tracks"], window, patch["contacts"])
+    Performance.model_validate(changed)
+    assert original == source
+    assert changed["contacts"]["grasp"]["touch"] == source["contacts"]["grasp"]["touch"] + 6
+    assert changed["tracks"] == source["tracks"]
+    assert changed["contacts"]["floor"] == source["contacts"]["floor"]
+    assert all(name.endswith("L") for name in patch["tracks"])
+    for f in range(120):
+        if f < 24 or f >= 48:
+            assert evaluate(changed, f, REST) == evaluate(source, f, REST)
+    for delay in (0, -20, 22):
+        with pytest.raises(ValueError):
+            retime(source, delay, window, limits, REST)
+    del limits["gripL"]
+    with pytest.raises(ValueError):
+        retime(source, 4, window, limits, REST)

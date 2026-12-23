@@ -85,3 +85,36 @@ def test_pose_version_and_pinned_take(image_http_api: Json, monkeypatch: pytest.
     assert updated["document"]["clips"][0]["performance"]["tracks"]["bendL"][0]["value"] == 58
     s.request("POST", path + "/plans", 412, json=body, headers={"Idempotency-Key": key()})
     assert calls == [1, 1]
+
+
+def test_motion_shelf_is_private_reversible_and_survives_reload(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Workbench(image_http_api, monkeypatch)
+    path = s.start()
+    rev = s.data("GET", path)["revision"]
+    source = {
+        "version": "performance/1",
+        "rig": "second/5",
+        "frames": 120,
+        "look": {"palette": "jade", "scarf": True, "armor": True, "height": 100, "shoulders": 100, "face": 100, "hair": 100},
+        "set": "terrace",
+        "prop": "left",
+        "bind": {},
+        "pins": [],
+        "tracks": {},
+    }
+    request = {"source": source, "preset": {"action": "cross", "lead": "R", "travel_cm": 64, "beat": 47, "facing": 8, "strength": 95, "accents": []}}
+    route = path + "/performance/preview"
+    s.request("POST", route, 404, actor="other", json=request)
+    s.request("POST", route, 422, json={**request, "source": {**source, "pins": ["strideL"]}})
+    take = s.data("POST", route, json=request)
+    assert s.data("GET", path)["revision"] == rev
+    item = {"id": key(), "name": "Cross", "height": 100, **{k: take[k] for k in ("rig", "frames", "tracks", "contacts")}}
+    rev["document"]["motions"] = [item]
+    s.save(path, rev)
+    saved = s.data("GET", path)["revision"]
+    assert saved["document"]["motions"] == [item]
+    result = s.data("POST", route, json={"source": {**source, "frames": 96}, "movement": item, "mirror": True})
+    assert result["prop"] == "right" and result["contacts"]["floor"]["L"][-1]["end"] == 96
+    saved["document"].pop("motions")
+    s.save(path, saved, "Remove")
+    assert "motions" not in s.data("GET", path)["revision"]["document"]

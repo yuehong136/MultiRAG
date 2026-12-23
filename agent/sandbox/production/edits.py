@@ -5,7 +5,7 @@ from typing import Any
 Json = dict[str, Any]
 
 
-def compose(take: Json, changes: Json, window: Json | None) -> Json:
+def compose(take: Json, changes: Json, window: Json | None, contacts: Json | None = None) -> Json:
     """Replace the named lanes in one range. Never split a cubic curve at an approximate key."""
     if not changes or set(take["pins"]) & changes.keys():
         raise ValueError("Locked or empty edit")
@@ -13,6 +13,8 @@ def compose(take: Json, changes: Json, window: Json | None) -> Json:
     if not 0 <= start < end <= take["frames"] or any(not start <= key["frame"] < end for keys in changes.values() for key in keys):
         raise ValueError("Out of range")
     result = {**take, "tracks": dict(take["tracks"])}
+    if contacts is not None:
+        result["contacts"] = contacts
     pickups = []
     replacement = None
     for old in take.get("pickups", []):

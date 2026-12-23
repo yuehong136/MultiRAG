@@ -1,0 +1,176 @@
+"""Project motion shelf and read-only retargeting. Stored movements contain no URLs or renderer authority."""
+
+from copy import deepcopy
+from typing import Any, Literal, Self
+
+from pydantic import Field, model_validator
+
+from agent.sandbox.production.anchors import LEGS, Contacts, reach
+from agent.sandbox.production.phrases import Score, gesture, nearest
+from api.media.studio_blocking import BODY, CONTROLS, Keyframe, Performance, Pickup, validate_tracks
+from api.media.studio_script import Id, Name, Strict, StudioError
+
+Json = dict[str, Any]
+
+
+class Movement(Strict):
+    id: Id
+    name: Name
+    rig: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}/[1-9][0-9]{0,5}$")
+    frames: int = Field(ge=1, le=144)
+    height: int = Field(ge=90, le=112)
+    tracks: dict[str, list[Keyframe]] = Field(max_length=len(BODY))
+    pickups: list[Pickup] = Field(default_factory=list, max_length=24, exclude_if=lambda v: not v)
+    contacts: Contacts | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def valid(self) -> Self:
+        if not (self.tracks or self.pickups) or any(set(row) - BODY for row in [self.tracks, *(p.tracks for p in self.pickups)]):
+            raise ValueError("Body tracks required")
+        grasp = self.contacts.grasp if self.contacts else None
+        Performance.model_validate(
+            {
+                "version": "performance/1",
+                "rig": self.rig,
+                "frames": self.frames,
+                "contacts": self.contacts,
+                "look": {"height": self.height, "palette": "jade", "face": 100, "hair": 100, "shoulders": 100, "scarf": False, "armor": False},
+                "set": "cyclorama",
+                "prop": "right" if grasp and grasp.side == "R" else "left",
+                "pins": [],
+                "bind": {},
+                "tracks": self.tracks,
+                "pickups": self.pickups,
+            }
+        )
+        return self
+
+    def size(self) -> int:
+        return validate_tracks(self.tracks, 0, self.frames) + sum(sum(len(keys) for keys in p.tracks.values()) for p in self.pickups)
+
+
+class Preview(Strict):
+    source: Performance
+    preset: Score | None = None
+    movement: Movement | None = None
+    region: Literal["body", "upper", "lower"] = "body"
+    mirror: bool = False
+
+    @model_validator(mode="after")
+    def check(self) -> Self:
+        if (self.preset is None) == (self.movement is None) or self.source.frames > 144 or (self.preset and (self.mirror or self.region != "body")):
+            raise ValueError("One movement required")
+        return self
+
+
+def _fit(body: Preview, item: Movement) -> Json:
+    """Retime in ticks. Express handedness once in character space and keep world props fixed."""
+    src = body.source
+    last = src.frames - 1
+    scale = src.look.height / item.height
+    flip = -1 if body.mirror else 1
+
+    def frame(f: int) -> int:
+        if f == item.frames:
+            return src.frames
+        return nearest(f * last / max(1, item.frames - 1))
+
+    def name(k: str) -> str:
+        if not body.mirror or not k.endswith(("L", "R")):
+            return k
+        return k[:-1] + ("R" if k[-1] == "L" else "L")
+
+    def eligible(k: str) -> bool:
+        return body.region == "body" or (k in LEGS) == (body.region == "lower")
+
+    def rows(tracks: dict[str, list[Keyframe]]) -> Json:
+        result: Json = {}
+        for k, keys in tracks.items():
+            if not eligible(k):
+                continue
+            dest = name(k)
+            if dest in src.pins:
+                continue
+            coeff = scale if k in ("shift", "rise", "depth") else 1
+            if k in ("turn", "shift", "lean", "twist", "look", "tilt", "pony", "silk", "orbX", "orb"):
+                coeff *= flip
+            lo, hi = CONTROLS[dest][:2]
+            samples = {}
+            for key in keys:
+                value = nearest(key.value * coeff)
+                if not lo <= value <= hi:
+                    raise ValueError("Requested scale exceeds body range")
+                f = frame(key.frame)
+                samples[f] = {"frame": f, "ease": key.ease, "value": value}
+            result[dest] = list(samples.values())
+        return result
+
+    target = src.model_dump()
+    incoming = rows(item.tracks)
+    overlay: list[Json] = [{"start": frame(p.start), "end": frame(p.end), "tracks": data} for p in item.pickups if (data := rows(p.tracks))]
+    written = set(incoming).union(*(p["tracks"] for p in overlay))
+    if not written:
+        raise ValueError("No editable tracks")
+    # A pickup-only source must not inherit an unrelated curve in the destination.
+    target["tracks"] = {k: v for k, v in target["tracks"].items() if k not in written} | incoming
+    windows: dict[tuple[int, int], Json] = {}
+    for p in target.pop("pickups", []):
+        kept = {k: v for k, v in p["tracks"].items() if k not in written}
+        if kept:
+            windows[p["start"], p["end"]] = {**p, "tracks": kept}
+    for p in overlay:
+        start, end = p["start"], p["end"]
+        if start == end or (end - start) < len(max(p["tracks"].values(), key=len)):
+            raise ValueError("Compressed pickup")
+        q = windows.setdefault((start, end), {"start": start, "end": end, "tracks": {}})
+        if q["tracks"].keys() & p["tracks"].keys():
+            raise ValueError("Overlapping pickup")
+        q["tracks"].update(p["tracks"])
+    if windows:
+        target["pickups"] = list(windows.values())
+    c = target.pop("contacts", {})
+    original = deepcopy(c)
+    if body.region != "upper" and written & LEGS:
+        c.pop("floor", None)
+        if item.contacts and item.contacts.floor:
+            fl = item.contacts.floor
+            floor_row: Json = {"clearance": max(15, min(180, nearest(fl.clearance * scale)))}
+            for s, track in (("L", fl.L), ("R", fl.R)):
+                floor_row[name(s)] = [{"start": frame(p.start), "end": frame(p.end), "x": nearest(p.x * scale * flip), "z": nearest(p.z * scale), "yaw": p.yaw * flip} for p in track]
+            c["floor"] = floor_row
+        if c.get("floor") != original.get("floor") and LEGS.intersection(src.pins):
+            raise ValueError("Locked feet")
+    if body.region != "lower":
+        old = c.get("grasp")
+        if old and written.intersection(reach(old["side"])):
+            c.pop("grasp")
+        if item.contacts and item.contacts.grasp:
+            g = item.contacts.grasp
+            c["grasp"] = {**g.model_dump(), "side": name(g.side), "x": flip * g.x, **{k: frame(getattr(g, k)) for k in ("start", "touch", "lift", "end")}}
+        if c.get("grasp") != old:
+            for grip in (old, c.get("grasp")):
+                if grip and reach(grip["side"]).intersection(src.pins):
+                    raise ValueError("Locked grip")
+            if "grasp" in c:
+                target["prop"] = "left" if c["grasp"]["side"] == "L" else "right"
+    if c.get("floor") or c.get("grasp"):
+        target["contacts"] = {**c, "version": "contacts/1"}
+    return target
+
+
+def preview(body: Preview) -> Json:
+    from agent.sandbox.production.edits import compose
+
+    try:
+        if body.movement:
+            result = _fit(body, body.movement)
+        elif body.preset:
+            take = body.source.model_dump()
+            limits = {k: list(CONTROLS[k][:2]) for k in BODY - set(body.source.pins)}
+            change = gesture(take, body.preset, limits)
+            result = compose(take, change["tracks"], None, change.get("contacts"))
+        else:
+            raise ValueError("Missing input")
+        return Performance.model_validate(result).model_dump()
+    except ValueError:
+        raise StudioError("motion_infeasible") from None

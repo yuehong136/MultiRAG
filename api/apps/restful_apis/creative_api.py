@@ -16,6 +16,7 @@ from api.db.services import studio_scene_packages as scenes
 from api.db.services import studio_store as store
 from api.media import studio_board_files as board_files
 from api.media import studio_character as character
+from api.media import studio_moves as moves
 from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
 from api.media.studio_frame_layers import Language
@@ -178,6 +179,13 @@ async def propose(project_id: Id, body: Plan, key: RequestKey, owner: Owner, db:
 @router.get("/projects/{project_id}/performance")
 async def performance_options(project_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
     return _ok(await performance.options(db, owner, project_id))
+
+
+@router.post("/projects/{project_id}/performance/preview")
+async def preview_movement(project_id: Id, body: moves.Preview, owner: Owner, db: Database) -> dict[str, Any]:
+    """Private, deterministic preview. The source may include unsaved edits. No render, storage or model access."""
+    await owner.project(db, project_id)
+    return _ok(moves.preview(body))
 
 
 @router.get("/projects/{project_id}/performance/rigs/{sha256}")

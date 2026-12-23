@@ -4,6 +4,7 @@ from typing import Any, Literal, Self
 
 from pydantic import Field, model_validator
 
+from agent.sandbox.production.anchors import Contacts
 from agent.sandbox.production.edits import compose
 from agent.sandbox.production.engine.curves import joins, match_joins, pose_at
 from api.media import studio_dolly
@@ -157,6 +158,7 @@ class Performance(Strict):
     prop: Literal["left", "right", "free", "off"]
     bind: dict[str, Bind] = Field(max_length=len(JOINTS))
     pins: list[str] = Field(max_length=len(CONTROLS))
+    contacts: Contacts | None = Field(default=None, exclude_if=lambda v: v is None)
     tracks: dict[str, list[Keyframe]] = Field(max_length=len(CONTROLS))
     pickups: list[Pickup] = Field(default_factory=list, max_length=24, exclude_if=lambda v: not v)
 
@@ -164,6 +166,8 @@ class Performance(Strict):
     def valid(self) -> Self:
         if self.bind.keys() - JOINTS or set(self.pins) - CONTROLS.keys() or len(self.pins) != len(set(self.pins)):
             raise ValueError("invalid rig selection")
+        if self.contacts:
+            self.contacts.validate_for(self.frames, self.prop)
         total = validate_tracks(self.tracks, 0, self.frames)
         for i, component in enumerate(self.pickups):
             if component.end > self.frames:

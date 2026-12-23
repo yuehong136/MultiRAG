@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import Field, model_validator
 
 from api.media.studio_blocking import Performance, Rehearsal
+from api.media.studio_moves import Movement
 from api.media.studio_script import FPS as FPS
 from api.media.studio_script import MAX_FRAMES as MAX_FRAMES
 from api.media.studio_script import TICK, Book, Script
@@ -122,6 +123,7 @@ class Cut(Strict):
     clips: list[Clip] = Field(default_factory=list, max_length=MAX_ITEMS)
     audio: list[Audio] = Field(default_factory=list, max_length=512)
 
+    motions: list[Movement] = Field(default_factory=list, max_length=32, exclude_if=lambda v: not v)
     book: Book | None = Field(default=None, exclude_if=lambda v: v is None)
 
     def voices(self) -> set[str]:
@@ -147,9 +149,12 @@ class Cut(Strict):
         ids = [s.id for s in self.shots] + [a.id for a in self.audio] + [c.id for c in self.clips] + [layer.id for layer in self.board.layers]
         takes = {s.id: {t.id for t in s.takes} for s in self.shots}
         ids.extend(t.id for s in self.shots for t in s.takes)
+        ids.extend(m.id for m in self.motions)
         validate_script(self, ids)
         if len(set(ids)) != len(ids) or len(ids) > 10000:
             raise ValueError("duplicate or excessive objects")
+        if sum(m.size() for m in self.motions) > 6000:
+            raise ValueError("Duplicate or excessive motion library")
         points = 0
         for c in self.clips:
             if c.performance:
