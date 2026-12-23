@@ -28,7 +28,7 @@ _OPENAI_BASE_URLS = ["", "https://api.openai.com/v1", "https://api.openai.com/v1
 # OpenAI and Tongyi-Qianwen have their own rules and driver shapes, tested below; so has VolcEngine, whose image
 # models alone are relayed.
 _SELF_HOSTED = ["LM-Studio", "LocalAI", "OpenAI-API-Compatible", "VLLM", "Xinference"]
-# Hosted OpenAI-protocol providers: the driver uses the stored base URL verbatim.
+# Hosted OpenAI-protocol providers: some drivers use the stored base URL as it is, others add ``/v1`` to one without a version.
 _MEDIA_ONLY = {"BFL", "Gemini", "Google Cloud", "Kling", "VolcEngine"}
 _HOSTED = sorted(RELAY_FACTORIES - {"OpenAI", "Tongyi-Qianwen", *_MEDIA_ONLY, *_SELF_HOSTED})
 _HOSTED_WITH_EMBEDDING = sorted(factory for factory in _HOSTED if "embedding" in relay_types(factory))

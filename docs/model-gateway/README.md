@@ -934,10 +934,10 @@ Codex 的搜索是 Responses 协议里的托管工具，网关原样透传：上
 | 厂商 | 上游根地址 |
 |---|---|
 | `VLLM`、`OpenAI-API-Compatible`、`Xinference`、`LocalAI`、`LM-Studio` | 登记的地址经 `common/url_utils.py` 的 `ensure_api_version()` 补上版本段 |
-| `OpenAI` | 登记的地址原样使用；留空时为 `https://api.openai.com/v1` |
-| `Tongyi-Qianwen` | DashScope 的 OpenAI 兼容根地址，聊天和向量都走它：留空时为 `https://dashscope.aliyuncs.com/compatible-mode/v1`；阿里云主机（`*.aliyuncs.com`）上的原生地址（裸主机或 `/api/v1`）换成同一主机的 `/compatible-mode/v1`；其他地址原样使用；其他主机上的 `/api/v1` 只支持原生协议，网关不能服务 |
-| `DeepSeek`、`Moonshot`、`ZHIPU-AI`、`SILICONFLOW`、`StepFun`、`01.AI`、`BaiduYiyan`、`Tencent Hunyuan`、`PPIO`、`NovitaAI`、`GiteeAI`、`302.AI`、`Jiekou.AI`、`LongCat`、`n1n`、`Avian` | 只转发对话。登记的地址原样使用；留空时为该厂商的公开根地址，与 `core.llm.FACTORY_DEFAULT_BASE_URL` 和驱动构造函数的默认值逐个一致。这些厂商的向量驱动登记的是另一种地址形态，网关不转发其向量模型（`endpoint_not_supported`） |
-| `CometAPI`、`DeerAPI`、`PerfXCloud`、`Upstage`、`Astraflow`、`Astraflow-CN`、`FuturMix` | 对话和向量都转发：向量驱动是同一根地址上的 OpenAI 协议。地址规则同上一行 |
+| `OpenAI` | 登记的地址没有版本段时补上 `/v1`，与它的对话、视觉和向量驱动一致；只有图像模型原样使用登记的地址。留空时为 `https://api.openai.com/v1` |
+| `Tongyi-Qianwen` | DashScope 的 OpenAI 兼容根地址，聊天和向量都走它：留空时为 `https://dashscope.aliyuncs.com/compatible-mode/v1`；阿里云主机（`*.aliyuncs.com`）上的原生地址（裸主机或 `/api/v1`）换成同一主机的 `/compatible-mode/v1`；其他地址原样使用，纯视觉登记没有版本段时补上 `/v1`；其他主机上的 `/api/v1` 只支持原生协议，网关不能服务 |
+| `DeepSeek`、`Moonshot`、`ZHIPU-AI`、`SILICONFLOW`、`StepFun`、`01.AI`、`BaiduYiyan`、`Tencent Hunyuan`、`PPIO`、`NovitaAI`、`GiteeAI`、`302.AI`、`Jiekou.AI`、`LongCat`、`n1n`、`Avian` | 转发对话，有视觉驱动的也转发视觉登记。对话原样使用登记的地址（`n1n` 和 `Avian` 补上版本段），视觉登记补上版本段（`ZHIPU-AI` 不补）；留空时为该厂商的公开根地址，与 `core.llm.FACTORY_DEFAULT_BASE_URL` 和驱动构造函数的默认值逐个一致。这些厂商的向量驱动登记的是另一种地址形态，网关不转发其向量模型（`endpoint_not_supported`） |
+| `CometAPI`、`DeerAPI`、`PerfXCloud`、`Upstage`、`Astraflow`、`Astraflow-CN`、`FuturMix` | 对话和向量都转发：向量驱动是同一根地址上的 OpenAI 协议。向量和视觉补上版本段；对话在 `Astraflow`、`Astraflow-CN`、`FuturMix` 上补，其余原样使用。留空时的规则同上一行 |
 
 | `Anthropic` | Messages 协议，只在 `/v1/messages` 上原样透传，见上面的「Anthropic 协议的上游」。登记的地址去掉末尾的 `/v1`；留空时为 `https://api.anthropic.com` |
 
@@ -945,6 +945,7 @@ Codex 的搜索是 Responses 协议里的托管工具，网关原样透传：上
 对话调用按凭据里的接入点寻址，需要先解析）、
 `xAI`、`Groq`、`TogetherAI`、`DeepInfra`、`NVIDIA`（驱动把地址交给 LiteLLM 内置表，本仓库没有可对照的默认值）。
 
+- 同一家厂商的各个驱动不一定都补版本段，所以规则按能力声明（`_AddressRule.verbatim` 列出原样使用地址的能力），不是一家一个开关。
 - 上游模型名去掉登记时追加的 `___` 后缀。
 - 这些规则与 `core/llm` 里对应驱动的现有行为一致，用契约测试钉住
   （`tests/unit/test_model_gateway_catalog.py`）：同一条模型配置，网关算出的地址和模型名必须与驱动一致。
