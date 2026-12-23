@@ -509,8 +509,9 @@ def test_scoped_grasp_mcp_plan(skill_http: Json, monkeypatch: pytest.MonkeyPatch
         args: Json = {"skill": skill, "note": "Lift the instrument"}
         schema = functions[0]["parameters"]["properties"]
         if name == "compose_movement":
-            assert "collect" in schema["score"]["properties"]["action"]["enum"]
-            args["score"] = {"action": "collect", "travel_cm": 70, "beat": 27, "strength": 100, "lead": "L", "facing": 5, "accents": [{"control": "nod", "frame": 82, "value": 1}]}
+            assert ["collect"] == schema["score"]["properties"]["action"]["enum"]
+            assert context["pinned_action"] == {"action": "collect", "touch": 32}
+            args["score"] = {"action": "collect", "travel_cm": 70, "beat": 62, "strength": 100, "lead": "L", "facing": 5, "accents": [{"control": "nod", "frame": 82, "value": 1}]}
         else:
             assert name == "retime_grasp" and 6 in schema["delay"]["enum"]
             assert context["grasp"]["touch"] == 32
@@ -523,6 +524,8 @@ def test_scoped_grasp_mcp_plan(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     src = origin
     for intent in ("sequence", "retime"):
         motion: Json = {"scope": "action", "source": src, "intent": intent}
+        if intent == "sequence":
+            motion["cue"] = {"action": "collect", "touch": 32}
         if intent == "retime":
             motion.update(window={"start": 24, "end": 48}, channels=[k + "L" for k in ARM])
         body["motion"] = motion

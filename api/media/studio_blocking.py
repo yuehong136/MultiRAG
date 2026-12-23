@@ -9,6 +9,7 @@ from agent.sandbox.production.edits import compose
 from agent.sandbox.production.engine.curves import joins, match_joins, pose_at
 from agent.sandbox.production.locomotion.direct import allowed as locomotion_choices
 from agent.sandbox.production.phrases import TABLE, adjustable, prop_cues
+from agent.sandbox.production.phrases import Cue as ActionCue
 from api.media import studio_dolly
 from api.media.studio_script import FPS, MAX_FRAMES, Strict, StudioError
 
@@ -190,6 +191,7 @@ REST = {name: limit[2] for name, limit in CONTROLS.items()}
 class Rehearsal(Strict):
     scope: Scope
     source: Performance
+    cue: ActionCue | None = Field(default=None, exclude_if=lambda v: v is None)
     intent: Literal["sequence", "retime", "locomotion"] | None = Field(default=None, exclude_if=lambda v: v is None)
     dolly: studio_dolly.Dolly | None = Field(default=None, exclude_if=lambda v: v is None)
 
@@ -202,6 +204,11 @@ class Rehearsal(Strict):
             raise ValueError("Region outside take")
         if self.channels and (len(self.channels) != len(set(self.channels)) or set(self.channels) - self.writable()):
             raise ValueError("Invalid channels")
+        if self.cue:
+            if self.intent not in ("sequence", "locomotion"):
+                raise ValueError("A pinned action requires an entire movement")
+            choose = locomotion_choices if self.intent == "locomotion" else adjustable
+            self.cue.check(self.source.frames, choose(self.source.model_dump(), self.writable()))
         if self.intent:
             if self.dolly or self.scope != "action" or not 36 <= self.source.frames <= 144:
                 raise ValueError("Body intent requires a supported action clip")
@@ -255,6 +262,9 @@ class Rehearsal(Strict):
             continuity["available_actions"] = locomotion_choices(take, allowed)
         if self.intent == "sequence":
             continuity["available_actions"] = adjustable(take, allowed)
+        if self.cue:
+            continuity["pinned_action"] = self.cue.model_dump()
+            continuity["available_actions"] = [self.cue.action]
         if TABLE.intersection(continuity.get("available_actions", [])):
             cue = prop_cues(take)
             continuity["pedestal_guide"] = {

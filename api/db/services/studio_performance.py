@@ -200,6 +200,7 @@ def spec(job: StudioJob, source: blocking.Performance, layout: str, quality: str
         **{k: identity[k] for k in ("methods", "build", "asset", "profile", "engine")},
         "source": source.model_dump(),
         **({"intent": request.intent} if request and request.intent else {}),
+        **({"cue": request.cue.model_dump()} if request and request.cue else {}),
         "format": layout,
         "quality": quality,
         "rest": {k: v[2] for k, v in blocking.CONTROLS.items()},

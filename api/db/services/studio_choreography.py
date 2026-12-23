@@ -17,6 +17,9 @@ Do not claim to have seen the scene, rendered, saved or verified a shot. The hos
 Angles are degrees. The clock is shot-local at 24 fps. L and R are anatomical sides. Never propose camera, costume or light changes.
 """
 COMPOSE = """Direct the entire action. Pick one available action:
+A pinned_action from the host controls action and exact touch frame, and takes precedence over the direction and old curves.
+If pinned, use that action and time the accents around its touch. The host applies the exact touch independent of beat.
+An actor already standing beside the prop should use collect, never cross, unless asked to walk.
 approach = walk then stop at the pedestal without picking up the prop. collect = standing pickup only. cross = walk, stop then pick up the prop.
 walk = forward travel without a pedestal. bow = nod and bow. salute = hand to temple. offer = present with an upturned palm. guard = raise both arms to guard.
 The current prop arm is used for pickup. lead is the first stepping foot. travel_cm = total forward travel (e.g. 72); strength = acting intensity percent (e.g. 94).
@@ -42,7 +45,7 @@ def functions(session: broker.Session, motion: Rehearsal) -> list[Json]:
     if motion.intent in ("sequence", "locomotion"):
         score = fields["score"]["properties"]
         choose = direct.allowed if motion.intent == "locomotion" else phrases.adjustable
-        score["action"]["enum"] = choose(motion.source.model_dump(), motion.writable())
+        score["action"]["enum"] = [motion.cue.action] if motion.cue else choose(motion.source.model_dump(), motion.writable())
         accent = score["accents"]["items"]["properties"]
         choices = sorted(phrases.ACCENTS & motion.writable())
         if choices:
@@ -67,7 +70,7 @@ async def propose(session: broker.Session, motion: Rehearsal, tool: str, raw: st
         if motion.intent == "locomotion" and isinstance(selection, phrases.Phrase):
             direct.config(session.spec, selection)
             # Compute the patch a second time from the returned measurements, without another model call.
-            phrases.gesture(session.spec["source"], selection.score, session.spec["limits"])
+            phrases.gesture(session.spec["source"], selection.score, session.spec["limits"], motion.cue)
             if not 1 <= len(selection.note.strip()) <= 140 or not selection.note.strip().isprintable() or any(v in selection.note for v in ("<", ">", "://")):
                 raise ValueError("Invalid note")
             response = await studio_locomotion.execute(job, session, tool, selection, usage)

@@ -5,7 +5,7 @@ from typing import Any
 from .edits import compose
 from .locomotion.direct import adapt, config
 from .retarget import Joints
-from .phrases import Phrase, Retime, gesture, retime
+from .phrases import Cue, Phrase, Retime, gesture, retime
 from .policy import STEPS, digest
 
 Json = dict[str, Any]
@@ -22,14 +22,17 @@ def proposal(spec: Json, tool: str, selection: Phrase | Retime, joint_data: Json
     window = spec.get("window")
     limits = {k: v for k, v in spec["limits"].items() if k not in src["pins"]}
     extra: Json = {}
+    cue = Cue.model_validate(spec["cue"]) if spec.get("cue") else None
+    if cue and isinstance(selection, Retime):
+        raise ValueError("Retiming cannot replace the action")
     if tool == "generate_locomotion" and isinstance(selection, Phrase) and not window:
         request = config(spec, selection)
         if joint_data is None:
             raise ValueError("Missing measured gait")
-        patch, receipt = adapt(src, limits, selection.score, Joints.model_validate(joint_data), request["seed"])
+        patch, receipt = adapt(src, limits, selection.score, Joints.model_validate(joint_data), request["seed"], cue)
         extra = {"generator": receipt}
     elif tool == "compose_movement" and isinstance(selection, Phrase) and not window:
-        patch = gesture(src, selection.score, limits)
+        patch = gesture(src, selection.score, limits, cue)
     elif tool == "retime_grasp" and isinstance(selection, Retime) and window:
         patch = retime(src, selection.delay, window, limits, spec["rest"])
     else:

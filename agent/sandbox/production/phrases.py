@@ -32,6 +32,21 @@ class Score(Strict):
     accents: list[Accent] = Field(max_length=10)
 
 
+class Cue(Strict):
+    """A director pin, kept outside model-generated arguments."""
+
+    action: Action
+    touch: int | None = Field(default=None, ge=0, le=143, exclude_if=lambda v: v is None)
+
+    def check(self, frames: int, eligible: list[str]) -> None:
+        if self.action not in eligible:
+            raise ValueError("Unsupported action pin")
+        if self.touch is not None:
+            start = nearest((frames - 1) * 0.46) if self.action == "cross" else 0
+            if self.action not in ("cross", "collect") or not start + 2 <= self.touch <= frames - 9:
+                raise ValueError("Infeasible handoff time")
+
+
 class Phrase(Strict):
     skill: str
     note: str
@@ -95,12 +110,14 @@ def nearest(x: float) -> int:
     return floor(x + 0.5)
 
 
-def gesture(take: Json, score: Score, limits: dict[str, list[int]]) -> Json:
+def gesture(take: Json, score: Score, limits: dict[str, list[int]], cue: Cue | None = None) -> Json:
     """Anchor an arrival at stage zero. Author a stepped root and an independent arm performance."""
     frames = take["frames"]
     action = score.action
     if not 36 <= frames <= 144 or action not in adjustable(take, set(limits)):
         raise ValueError("Unsupported phrase")
+    if cue:
+        cue.check(frames, [action])
     n = frames - 1
     side = hand(take)
     d = 1 if side == "L" else -1
@@ -177,24 +194,24 @@ def gesture(take: Json, score: Score, limits: dict[str, list[int]]) -> Json:
                     set_key("knee" + s, f, 32 if f == mid and swing > 0 else 7)
         if action in TABLE:
             pose(0, orbX=0, orbZ=0, float=0, orb=0)
-            cue = prop_cues(take)
-            pos = {**cue["target_mm"], "side": side}
+            gaze = prop_cues(take)
+            pos = {**gaze["target_mm"], "side": side}
             if walking:
-                pose(nearest(home * 0.64), look=cue["look"] * 0.32)
-            pose(home if walking else 0, look=cue["look"], nod=cue["nod"], kneeL=7, kneeR=7)
+                pose(nearest(home * 0.64), look=gaze["look"] * 0.32)
+            pose(home if walking else 0, look=gaze["look"], nod=gaze["nod"], kneeL=7, kneeR=7)
             if action == "approach":
                 anchors["grasp"] = {**pos, "start": frames, "touch": frames, "lift": frames, "end": frames}
     if action in ("collect", "cross"):
         a = home if action == "cross" else 0
         span = n - a
-        t = a + nearest(span * min(0.67, max(0.24, score.beat / 100)))
+        t = cue.touch if cue and cue.touch is not None else a + nearest(span * min(0.67, max(0.24, score.beat / 100)))
         start = max(a + 1, t - 8)
         lift = t + min(5, max(2, span // 16))
         end = min(n - 1, lift + 10)
         anchors["grasp"] = {**pos, "start": start, "touch": t, "lift": lift, "end": end}
-        pose(start, look=cue["look"] - d * 4, nod=cue["nod"], bow=7, twist=4 * d, turn=0)
-        pose(t, look=cue["look"] - d * 9, nod=cue["nod"] - 4, bow=12, lean=d * 3, twist=d * 5, turn=d * 4)
-        pose(lift, look=cue["look"] - d * 9, nod=cue["nod"] - 4, bow=11)
+        pose(start, look=gaze["look"] - d * 4, nod=gaze["nod"], bow=7, twist=4 * d, turn=0)
+        pose(t, look=gaze["look"] - d * 9, nod=gaze["nod"] - 4, bow=12, lean=d * 3, twist=d * 5, turn=d * 4)
+        pose(lift, look=gaze["look"] - d * 9, nod=gaze["nod"] - 4, bow=11)
         pose(end, nod=-4, look=6 * d, bow=0, twist=-3 * d, lean=0, turn=score.facing, orb=42)
         pose(n, nod=-1, look=0, orb=54)
         arm(side, a, -6, 10, 17)

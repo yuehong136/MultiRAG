@@ -5,7 +5,7 @@ from typing import Any
 from ..anchors import LEGS
 from ..engine.curves import sample
 from ..footsteps import stride
-from ..phrases import WALK, Phrase, Score, adjustable, gesture, nearest
+from ..phrases import WALK, Cue, Phrase, Score, adjustable, gesture, nearest
 from ..policy import digest
 from ..retarget import Joints, compress, transfer
 from .install import REV, SNAPSHOT, TAG, WEIGHTS
@@ -34,10 +34,12 @@ def config(spec: Json, choice: Phrase) -> dict[str, int]:
         or score.action not in allowed(src, set(spec["limits"]) - set(src["pins"]))
     ):
         raise ValueError("Wrong generation scope")
+    if spec.get("cue"):
+        Cue.model_validate(spec["cue"]).check(src["frames"], [score.action])
     return {"samples": nearest(length(src["frames"], score.action) * 30 / 24), "cm": score.travel_cm, "right": int(score.lead == "R"), "seed": int(spec["run"][:8], 16) & 0x7FFFFFFF}
 
 
-def adapt(take: Json, limits: dict[str, list[int]], score: Score, source: Joints, seed: int) -> tuple[Json, Json]:
+def adapt(take: Json, limits: dict[str, list[int]], score: Score, source: Joints, seed: int, cue: Cue | None = None) -> tuple[Json, Json]:
     total = take["frames"]
     height = take["look"]["height"]
     n = length(total, score.action)
@@ -49,7 +51,7 @@ def adapt(take: Json, limits: dict[str, list[int]], score: Score, source: Joints
     floor = stride(poses, scale, score.lead, total, score.travel_cm, height, face)
     # Existing stage actions provide the pickup, final stance and explicit accent keys.
     # Kimodo owns the actual pelvis, torso, legs, shoulder and elbow motion during the walk.
-    base = gesture(take, score, limits)
+    base = gesture(take, score, limits, cue)
     base["contacts"]["floor"] = floor
     distance = nearest(score.travel_cm * height / 100)
     depth = data[-1]["depth"]

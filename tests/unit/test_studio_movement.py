@@ -221,3 +221,24 @@ def test_gaze_uses_the_active_prop_anchor_and_preserves_the_cut_pose(side: str) 
     assert context["pedestal_guide"]["target_mm"]["z"] == manual["contacts"]["grasp"]["z"] == g["z"]
     assert abs(evaluate(manual, 0, REST)["look"]) < abs(a["look"])
     assert "pedestal_guide" not in Rehearsal(source=custom, scope="action").context("Wave", "en", 120)
+
+
+def test_frame_pin_is_a_host_instruction_and_cannot_be_changed_by_the_generated_score() -> None:
+    from agent.sandbox.production.phrases import Cue, gesture
+    from api.media.studio_blocking import Rehearsal
+
+    origin = Performance.model_validate(actor())
+    goal = Cue(action="collect", touch=41)
+    shot = Rehearsal(scope="action", source=origin, cue=goal, intent="sequence")
+    controls = {k: list(CONTROLS[k][:2]) for k in shot.writable()}
+    assert shot.context("At the table", "en", 120)["available_actions"] == ["collect"]
+    assert gesture(origin.model_dump(), score("collect", 71), controls, goal)["contacts"]["grasp"]["touch"] == 41
+    with pytest.raises(ValueError):
+        gesture(origin.model_dump(), score("cross"), controls, goal)
+    for bad in (Cue(action="collect", touch=119), Cue(action="cross", touch=32), Cue(action="walk", touch=65)):
+        with pytest.raises(ValidationError):
+            Rehearsal(scope="action", source=origin, cue=bad, intent="sequence")
+    with pytest.raises(ValidationError):
+        Rehearsal(scope="action", source=origin, cue=goal, intent="locomotion")
+    with pytest.raises(ValidationError):
+        Rehearsal(scope="action", source=origin, cue=goal)
