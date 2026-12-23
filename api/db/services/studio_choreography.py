@@ -3,7 +3,10 @@
 from copy import deepcopy
 
 from agent.sandbox.production import broker, choreography, phrases
+from agent.sandbox.production.locomotion import direct
 from agent.sandbox.production.policy import Json
+from api.db.db_models import StudioJob
+from api.db.services import studio_locomotion
 from api.media.studio_blocking import Performance, Rehearsal, compose
 from api.media.studio_script import StudioError
 
@@ -20,6 +23,9 @@ The current prop arm is used for pickup. lead is the first stepping foot. travel
 facing is the final signed turn, positive to the actor's left. beat is the peak timing as percent of the action duration; for cross, percent of the pickup half.
 For a standing pickup timed to the second second of a five-second shot, choose beat 27. Add 2 to 8 creative acting accents, using only the authorized
 control names and individual value limits. Use absolute local frames and emphasize anticipation, gaze and follow-through."""
+GAIT = """\nUse the numeric walking model. Only the actions listed in available_actions are possible. Keep the ankles grounded.
+For approach, let the actor come to a complete stop and leave the prop on its stand. For cross, add the pickup.
+Do not mention computed contact errors or speculate about collisions."""
 RETIME = """Retime only the existing handoff. Output a nonzero signed delay in frames within delay_range. Positive means later, negative earlier.
 Respect an exact requested frame count. One quarter second is six frames at 24 fps. Preserve the clip length."""
 
@@ -30,9 +36,10 @@ def functions(session: broker.Session, motion: Rehearsal) -> list[Json]:
     fields = schema["properties"]
     fields["skill"]["enum"] = list(session.instructions)
     fields["note"].update(minLength=1, maxLength=140)
-    if motion.intent == "sequence":
+    if motion.intent in ("sequence", "locomotion"):
         score = fields["score"]["properties"]
-        score["action"]["enum"] = phrases.adjustable(motion.source.model_dump(), motion.writable())
+        choose = direct.allowed if motion.intent == "locomotion" else phrases.adjustable
+        score["action"]["enum"] = choose(motion.source.model_dump(), motion.writable())
         accent = score["accents"]["items"]["properties"]
         choices = sorted(phrases.ACCENTS & motion.writable())
         if choices:
@@ -45,24 +52,41 @@ def functions(session: broker.Session, motion: Rehearsal) -> list[Json]:
     return [{"name": name, "description": session.tools[name].description, "parameters": schema}]
 
 
-async def propose(session: broker.Session, motion: Rehearsal, tool: str, raw: str) -> Json:
+async def propose(session: broker.Session, motion: Rehearsal, tool: str, raw: str, job: StudioJob, usage: Json) -> Json:
     if tool != choreography.TOOLS.get(motion.intent or "") or not raw or len(raw) > 8000:
         raise StudioError("invalid_proposal_tool")
+    response: Json | None = None
+    joints: Json | None = None
     try:
-        selection = phrases.Phrase.model_validate_json(raw) if motion.intent == "sequence" else phrases.Retime.model_validate_json(raw)
+        selection = phrases.Phrase.model_validate_json(raw) if motion.intent in ("sequence", "locomotion") else phrases.Retime.model_validate_json(raw)
         if selection.skill not in session.instructions:
             raise StudioError("invalid_proposal_skill")
-        expected = choreography.proposal(session.spec, tool, selection)
+        if motion.intent == "locomotion" and isinstance(selection, phrases.Phrase):
+            direct.config(session.spec, selection)
+            # Compute the patch a second time from the returned measurements, without another model call.
+            phrases.gesture(session.spec["source"], selection.score, session.spec["limits"])
+            if not 1 <= len(selection.note.strip()) <= 140 or not selection.note.strip().isprintable() or any(v in selection.note for v in ("<", ">", "://")):
+                raise ValueError("Invalid note")
+            response = await studio_locomotion.execute(job, session, tool, selection, usage)
+            joints = response.pop("source_joints", None)
+        expected = choreography.proposal(session.spec, tool, selection, joints)
         source = motion.source.model_dump()
         if set(expected["tracks"]) - motion.writable():
             raise ValueError("Scope mismatch")
         Performance.model_validate(compose(source, expected["tracks"], expected.get("window"), expected.get("contacts")))
     except (ValueError, TypeError, KeyError):
         raise StudioError("invalid_proposal") from None
-    response = await session.call(tool, selection.model_dump())
+    if response is None:
+        response = await session.call(tool, selection.model_dump())
     if response != expected:
         raise StudioError("invalid_proposal")
     return {
         "patch": {"scope": "action", "note": selection.note.strip(), **{k: expected[k] for k in ("tracks", "contacts", "window") if k in expected}},
-        "directive": {**session.trace(selection.skill), "tool": tool, "approval": expected["approval"], "steps": expected["steps"]},
+        "directive": {
+            **session.trace(selection.skill),
+            "tool": tool,
+            "approval": expected["approval"],
+            "steps": expected["steps"],
+            **({"generator": expected["generator"]} if "generator" in expected else {}),
+        },
     }

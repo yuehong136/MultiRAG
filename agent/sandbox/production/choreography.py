@@ -3,14 +3,16 @@
 from typing import Any
 
 from .edits import compose
+from .locomotion.direct import adapt, config
+from .retarget import Joints
 from .phrases import Phrase, Retime, gesture, retime
 from .policy import STEPS, digest
 
 Json = dict[str, Any]
-TOOLS = {"sequence": "compose_movement", "retime": "retime_grasp"}
+TOOLS = {"locomotion": "generate_locomotion", "sequence": "compose_movement", "retime": "retime_grasp"}
 
 
-def proposal(spec: Json, tool: str, selection: Phrase | Retime) -> Json:
+def proposal(spec: Json, tool: str, selection: Phrase | Retime, joint_data: Json | None = None) -> Json:
     if spec["purpose"] != "plan" or TOOLS.get(spec.get("intent", "")) != tool or selection.skill not in {m["name"] for m in spec["methods"]}:
         raise ValueError("Unapproved movement")
     note = selection.note.strip()
@@ -19,11 +21,18 @@ def proposal(spec: Json, tool: str, selection: Phrase | Retime) -> Json:
     src = spec["source"]
     window = spec.get("window")
     limits = {k: v for k, v in spec["limits"].items() if k not in src["pins"]}
-    if tool == "compose_movement" and isinstance(selection, Phrase) and not window:
+    extra: Json = {}
+    if tool == "generate_locomotion" and isinstance(selection, Phrase) and not window:
+        request = config(spec, selection)
+        if joint_data is None:
+            raise ValueError("Missing measured gait")
+        patch, receipt = adapt(src, limits, selection.score, Joints.model_validate(joint_data), request["seed"])
+        extra = {"generator": receipt}
+    elif tool == "compose_movement" and isinstance(selection, Phrase) and not window:
         patch = gesture(src, selection.score, limits)
     elif tool == "retime_grasp" and isinstance(selection, Retime) and window:
         patch = retime(src, selection.delay, window, limits, spec["rest"])
     else:
         raise ValueError("Unexpected movement scope")
     result = compose(src, patch["tracks"], window, patch.get("contacts"))
-    return {**patch, "skill": selection.skill, "steps": list(STEPS), "approval": digest(result)}
+    return {**patch, **extra, "skill": selection.skill, "steps": list(STEPS), "approval": digest(result)}

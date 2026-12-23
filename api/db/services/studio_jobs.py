@@ -16,6 +16,7 @@ from starlette.responses import Response
 
 from api.db.db_models import StudioJob, StudioRevision, async_db_connection
 from api.db.services import studio_bakes as bakes
+from api.db.services import studio_locomotion as gait
 from api.db.services import studio_performance as performance
 from api.db.services import studio_planner as planner
 from api.db.services import studio_scene_packages as scenes
@@ -51,6 +52,7 @@ def view(job: StudioJob, *, detail: bool = False) -> Json:
         **({"attempt": digest(["studio-attempt/1", job.request_id])} if "motion" in job.payload or "production" in job.payload or "scenes" in job.payload else {}),
         "revision_id": job.revision_id,
         "kind": job.kind,
+        **({"motion_phase": job.result.get("phase", "waiting")} if gait.numeric(job) and state(job) in (*_ACTIVE, "interrupted") else {}),
         "exchange": "exchange" in job.payload,
         "state": state(job),
         "created_at": job.created_at.astimezone(UTC),
@@ -164,10 +166,13 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
 
 async def cancel(db: AsyncSession, owner: Actor, pid: str, jid: str) -> Json:
     job = await find(db, owner, pid, jid, lock=True)
-    expired = "production" in job.payload and state(job) == "interrupted"
+    expired = ("production" in job.payload or gait.numeric(job)) and state(job) == "interrupted"
     if state(job) in _ACTIVE or expired:
-        if job.kind == "plan" and job.state == "running":
+        if job.kind == "plan" and job.state == "running" and not gait.numeric(job):
             raise StudioError("already_dispatched", 409)
+        if gait.numeric(job):
+            job.result = job.payload["gait"]["usage"]
+            job.payload = {k: v for k, v in job.payload.items() if k != "gait"}
         job.state = "cancelled"
         job.lease = job.due_at = None
         await db.commit()
@@ -179,12 +184,14 @@ async def cancel(db: AsyncSession, owner: Actor, pid: str, jid: str) -> Json:
 async def resume(db: AsyncSession, owner: Actor, pid: str, jid: str) -> tuple[Json, bool]:
     await owner.project(db, pid, lock=True)
     job = await find(db, owner, pid, jid, lock=True)
-    if job.kind == "plan":
+    if job.kind == "plan" and not gait.numeric(job):
         raise StudioError("paid_retry_forbidden", 409)
     if "exchange" in job.payload or "scenes" in job.payload:
         await team.check_owner(db, owner)
     if state(job) != "interrupted":
         return view(job), False
+    if gait.numeric(job):
+        await gait.eligible(db, owner, job)
     if "production" in job.payload:
         await bakes.eligible(db, owner, job)
     if "scenes" in job.payload:
@@ -193,7 +200,7 @@ async def resume(db: AsyncSession, owner: Actor, pid: str, jid: str) -> tuple[Js
     job.state = "queued"
     job.lease = None
     job.due_at = now() + QUEUE_WINDOW
-    job.result = {}
+    job.result = {**job.payload["gait"]["usage"], "phase": "waiting"} if gait.numeric(job) else {}
     await db.commit()
     return view(job), True
 
@@ -339,13 +346,19 @@ async def _publish(owner: Actor, pid: str, jid: str, lease: str, result: Json, p
         if not owner.allowed(job.kind == "plan") or ("exchange" in job.payload and not team.enabled(owner)):
             result = {"error": "studio_disabled"}
         error = result.get("error")
-        recoverable = error in ("dispatch_unknown", "job_interrupted") or (("production" in job.payload or "scenes" in job.payload) and error == "performance_skill_busy")
+        recoverable = error in ("dispatch_unknown", "job_interrupted", "locomotion_interrupted") or (("production" in job.payload or "scenes" in job.payload) and error == "performance_skill_busy")
         job.state = "interrupted" if recoverable else "failed" if error else "complete"
         job.lease = job.due_at = None
         if "production" in job.payload and error and "bake" in job.result:
             result["bake"] = job.result["bake"]
         if "scenes" in job.payload and error and "scenes" in job.result:
             result["scenes"] = job.result["scenes"]
+        if gait.numeric(job):
+            result = {**job.payload["gait"]["usage"], **result}
+            if recoverable:
+                result["phase"] = job.result.get("phase", "waiting")
+            else:
+                job.payload = {k: v for k, v in job.payload.items() if k != "gait"}
         job.result = result
         await db.flush()
         if "file" in result:
@@ -367,10 +380,12 @@ async def run(owner: Actor, pid: str, jid: str, plan: Plan | Dispatch | None = N
                 return
             worker = asyncio.create_task(_heartbeat(owner, pid, jid, lease, stop))
             try:
-                owner.require(plan is not None)
-                if (job.kind == "plan") != (plan is not None):
+                owner.require(job.kind == "plan")
+                if (job.kind == "plan") != (plan is not None or gait.numeric(job)):
                     raise StudioError("invalid_plan")
-                if "production" in job.payload:
+                if gait.numeric(job):
+                    result = await gait.resume(owner, job)
+                elif "production" in job.payload:
                     result = await bakes.render(owner, job, space, pending, stop)
                 elif "scenes" in job.payload:
                     result = await scenes.deliver(owner, job, space, pending, stop)

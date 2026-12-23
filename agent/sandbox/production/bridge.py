@@ -14,6 +14,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from agent.sandbox.production.choreography import proposal
+from agent.sandbox.production.locomotion import direct, worker
 from agent.sandbox.production.edits import compose
 from agent.sandbox.production.phrases import Phrase, Retime, Score
 from agent.sandbox.production.engine.curves import match_joins
@@ -115,7 +116,23 @@ def service(runner: Runner) -> FastMCP:
         """Read completed stages and frame count for the active take only."""
         return Receipt(run=run, stage="job_status", result=runner.status())
 
-    if spec["purpose"] == "plan" and spec.get("intent") == "sequence":
+    if spec["purpose"] == "plan" and spec.get("intent") == "locomotion":
+
+        @server.tool(version=VERSION, annotations=READ, timeout=78)
+        async def generate_locomotion(ctx: Context, skill: str, note: str, score: Score) -> Receipt:
+            """Generate a new local Kimodo walking performance with approved footfalls. Return editable tracks. Never start a render or publish anything."""
+            choice = Phrase(skill=skill, note=note, score=score)
+            request = direct.config(spec, choice)
+            if not note.strip().isprintable() or not 1 <= len(note.strip()) <= 140:
+                raise ValueError("Invalid direction")
+            runner.check_inputs()
+            await ctx.report_progress(0, 2, "locomotion")
+            data = await worker.sample(runner.root, runner.spec_path.parent, request, runner.scope)
+            await ctx.report_progress(1, 2, "retarget")
+            result = proposal(spec, "generate_locomotion", choice, data)
+            await ctx.report_progress(2, 2, "retarget")
+            return Receipt(run=run, stage="generate_locomotion", result={**result, "source_joints": data})
+    elif spec["purpose"] == "plan" and spec.get("intent") == "sequence":
 
         @server.tool(version=VERSION, annotations=READ)
         def compose_movement(skill: str, note: str, score: Score) -> Receipt:

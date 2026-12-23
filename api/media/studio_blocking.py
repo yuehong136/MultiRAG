@@ -7,6 +7,7 @@ from pydantic import Field, model_validator
 from agent.sandbox.production.anchors import PROP, Contacts, reach
 from agent.sandbox.production.edits import compose
 from agent.sandbox.production.engine.curves import joins, match_joins, pose_at
+from agent.sandbox.production.locomotion.direct import allowed as locomotion_choices
 from agent.sandbox.production.phrases import adjustable
 from api.media import studio_dolly
 from api.media.studio_script import FPS, MAX_FRAMES, Strict, StudioError
@@ -189,7 +190,7 @@ REST = {name: limit[2] for name, limit in CONTROLS.items()}
 class Rehearsal(Strict):
     scope: Scope
     source: Performance
-    intent: Literal["sequence", "retime"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    intent: Literal["sequence", "retime", "locomotion"] | None = Field(default=None, exclude_if=lambda v: v is None)
     dolly: studio_dolly.Dolly | None = Field(default=None, exclude_if=lambda v: v is None)
 
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -204,7 +205,10 @@ class Rehearsal(Strict):
         if self.intent:
             if self.dolly or self.scope != "action" or not 36 <= self.source.frames <= 144:
                 raise ValueError("Body intent requires a supported action clip")
-            if self.intent == "sequence":
+            if self.intent == "locomotion":
+                if self.window or not locomotion_choices(self.source.model_dump(), self.writable()):
+                    raise ValueError("A local gait requires a supported walking shot")
+            elif self.intent == "sequence":
                 if self.window or not adjustable(self.source.model_dump(), self.writable()):
                     raise ValueError("No supported phrase")
             elif self.intent == "retime":
@@ -247,6 +251,8 @@ class Rehearsal(Strict):
         first, last = self.interval()
         continuity: dict[str, Any] = {}
         take = scene.model_dump()
+        if self.intent == "locomotion":
+            continuity["available_actions"] = locomotion_choices(take, allowed)
         if self.intent == "sequence":
             continuity["available_actions"] = adjustable(take, allowed)
         if self.intent == "retime" and scene.contacts and scene.contacts.grasp:

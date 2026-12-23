@@ -539,3 +539,76 @@ def test_scoped_grasp_mcp_plan(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     assert src["contacts"]["grasp"]["touch"] == 38
     assert src["tracks"]["distance"] == origin["tracks"]["distance"]
     assert s.data("GET", s.path)["revision"]["document"]["clips"][0]["performance"] == origin
+
+
+@pytest.mark.skipif(not os.getenv("STUDIO_KIMODO_ROOT"), reason="Needs the local verified SOMA worker and Blender installation")
+def test_local_gait_resume_and_no_second_gpt_dispatch(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent.sandbox.production import broker
+    from agent.sandbox.production.edits import compose
+
+    s = Scene(skill_http, monkeypatch)
+    skill = "grounded-acting"
+    install(s.env, s.space, skill)
+    options = s.data("GET", s.route)
+    assert options["locomotion"]
+    pin = next(c["pin"] for c in options["choices"] if c["name"] == skill)
+    origin = {**sample(), "frames": 120, "pins": ["lens", "wristR"]}
+    rev = s.data("GET", s.path)["revision"]
+    rev["document"]["clips"][0].update(frames=120, performance=origin)
+    rev = s.save(s.path, rev)
+    model = registered(s, monkeypatch)
+    chosen = []
+    called = []
+
+    async def choose(config: Json, context: Json, rules: str, functions: list[Json]) -> tuple[str, str, Json]:
+        assert set(context["available_actions"]) == {"walk", "approach", "cross"}
+        assert len(functions) == 1 and functions[0]["name"] == "generate_locomotion"
+        chosen.append(True)
+        args = {
+            "skill": skill,
+            "note": "Stop beside the plinth",
+            "score": {"action": "approach", "travel_cm": 81, "lead": "L", "strength": 96, "beat": 33, "facing": 4, "accents": [{"control": "nod", "frame": 83, "value": 8}]},
+        }
+        return "generate_locomotion", json.dumps(args), {"tokens": 60, "input": 41, "output": 19}
+
+    call = broker.Session.call
+
+    async def interrupted(self: broker.Session, name: str, *args: Any, **kwargs: Any) -> Json:
+        if name == "generate_locomotion":
+            called.append(name)
+            if len(called) == 1:
+                raise broker.Unavailable
+        return await call(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(studio_planner, "choose", choose)
+    monkeypatch.setattr(broker.Session, "call", interrupted)
+    body = {
+        "revision_id": rev["id"],
+        "clip_id": s.clip,
+        "model_id": model,
+        "language": "en",
+        "goal": "Move and stop",
+        "confirm_one_call": True,
+        "asset": ASSET,
+        "blender": pin,
+        "motion": {"scope": "action", "intent": "locomotion", "source": origin},
+    }
+    headers = {"Idempotency-Key": key()}
+    first = s.data("POST", s.path + "/plans", 202, json=body, headers=headers)
+    paused = s.finish(first["id"])
+    assert paused["state"] == "interrupted" and paused["tokens"] == 60 and paused["motion_phase"] == "sampling", paused.get("error")
+    endpoint = s.job + first["id"] + "/resume"
+    s.request("POST", endpoint, 404, actor="other")
+    s.data("POST", endpoint, 202)
+    done = s.finish(first["id"])
+    assert done["state"] == "complete", done.get("error")
+    assert done == s.data("POST", s.path + "/plans", 202, json=body, headers=headers)
+    assert len(chosen) == 1 and len(called) == 2 and done["tokens"] == 60
+    assert "source_joints" not in str(done) and "motion_phase" not in done
+    tool = done["directive"]
+    assert tool["calls"][-1] == "generate_locomotion" and tool["generator"]["samples"] == 150
+    p = done["motion"]["patch"]
+    proposed = compose(origin, p["tracks"], None, p["contacts"])
+    assert p["contacts"]["floor"] and p["contacts"]["grasp"]["lift"] == 120
+    assert policy.digest(proposed) == tool["approval"] and "wristR" not in p["tracks"]
+    s.request("POST", endpoint, 409)
