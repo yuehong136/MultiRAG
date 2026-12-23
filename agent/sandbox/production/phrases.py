@@ -53,6 +53,8 @@ def adjustable(take: Json, allowed: set[str]) -> list[str]:
 
     options = []
     for key in get_args(Action):
+        if take.get("contacts", {}).get("clock") and (key in WALK or key in TABLE):
+            continue
         required: set[str] = set()
         if key in WALK or key == "collect":
             required.update(LEGS)
@@ -174,11 +176,11 @@ def gesture(take: Json, score: Score, limits: dict[str, list[int]]) -> Json:
         pose(end, nod=-4, look=6 * d, bow=0, twist=-3 * d, lean=0, turn=score.facing, orb=42)
         pose(n, nod=-1, look=0, orb=54)
         arm(side, a, -6, 10, 17)
-        arm(side, start, 1, 16, 29, 40, 20)
-        arm(side, t, 15, 22, 39, 86, 4, 6)
-        arm(side, lift, 16, 23, 44, 86, 38, 7)
-        arm(side, end, 22 + 9 * intensity, 33, 70, 84, 31, 4)
-        arm(side, n, 22 + 9 * intensity, 33, 70, 84, 27, 4)
+        arm(side, start, 7, 17, 36, 56, 19, 4, -8)
+        arm(side, t, 18, 15, 48, 100, 11, 10, -8)
+        arm(side, lift, 20, 16, 49, 100, 26, 10, -9)
+        arm(side, end, 28 + 5 * intensity, 24, 68, 100, 25, -25, 7)
+        arm(side, n, 29 + 5 * intensity, 24, 73, 100, 18, -31, 5)
     elif action not in WALK:
         pose(0, nod=3, lean=0, twist=0, bow=2, look=0)
         pose(beat, nod=5, twist=score.facing, look=score.facing / 2)

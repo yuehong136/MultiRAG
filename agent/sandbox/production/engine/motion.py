@@ -4,6 +4,7 @@ from math import cos, pi, sin
 from typing import Any
 
 import bpy
+import supports
 from contacts import scan_contacts
 from curves import evaluate
 from geometry import blender
@@ -57,7 +58,7 @@ class ControlRig:
         point, q = self.absolute(self.parents[name])
         return point + q @ self.local[name], q @ self.rot[name]
 
-    def pose(self, p: Json) -> None:
+    def pose(self, p: Json, frame: int = 0) -> None:
         r = self.rot
         r["Hips"] = rotate(Y, p["turn"])
         for name, k in [("Spine", 0.24), ("Spine1", 0.38), ("Spine2", 0.38)]:
@@ -96,8 +97,11 @@ class ControlRig:
                     offset = Vector((d * 0.18 + dx, -0.004 * self.take["look"]["height"] / 100, z)) - self.rest[key + "Foot"]
                     floor = min(floor, (point + angle @ offset).y)
         self.offset.y = p["rise"] / 100 - floor
+        supports.apply(self, p, frame)
 
-    def ball(self, p: Json) -> Vector:
+    def ball(self, p: Json, frame: int = 0) -> Vector:
+        if self.take.get("contacts", {}).get("grasp"):
+            return supports.prop(self, p, frame)
         side = self.take["prop"]
         x, z = p["orbX"] / 100, p["orbZ"] / 100
         if side in ("free", "off"):
@@ -167,9 +171,9 @@ def animate(take: Json, orientation: str, rest: Json, profile: Json) -> Json:
     stage = create_stage(take)
     for i in range(take["frames"]):
         pose = evaluate(take, i, rest)
-        rig.pose(pose)
+        rig.pose(pose, i)
         rig.bake(i + 1)
-        photograph(pose, stage, rig.ball(pose), i + 1)
+        photograph(pose, stage, rig.ball(pose, i), i + 1)
     for ob in (arm, stage["camera"], stage["star"]):
         action = ob.animation_data.action
         action.name = prefix + " · " + ob.name
@@ -187,7 +191,7 @@ def animate(take: Json, orientation: str, rest: Json, profile: Json) -> Json:
         raise ValueError("Missing elbow influences")
     for i in sorted({0, take["frames"] // 2, take["frames"] - 1}):
         scene.frame_set(i + 1)
-        rig.pose(evaluate(take, i, rest))
+        rig.pose(evaluate(take, i, rest), i)
         wrist = arm.pose.bones["LeftHand"].head
         error = (viewer(wrist) - rig.absolute("LeftHand")[0]).length
         if error > 0.0002:
@@ -196,7 +200,7 @@ def animate(take: Json, orientation: str, rest: Json, profile: Json) -> Json:
         elbow = arm.pose.bones["LeftForeArm"].head
         peak = max(peak, max((skin.vertices[j].co - elbow).length for j in region))
         probes.append({"frame": i, "wrist": list(viewer(wrist)), "star": list(viewer(stage["star"].location)), "camera": list(viewer(stage["camera"].location))})
-    contacts = scan_contacts(scene, arm, stage["star"])
+    contacts = scan_contacts(scene, arm, stage["star"], take)
     scene.frame_set(1)
     bpy.context.view_layer.objects.active = arm
     for area in bpy.context.screen.areas if bpy.context.screen else []:

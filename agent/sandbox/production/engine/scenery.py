@@ -58,6 +58,25 @@ def halo(group: Any, material: Any, x: float, y: float, z: float, r: float, widt
     return obj
 
 
+def plinth(group: Any, bronze: Any, grasp: dict[str, Any]) -> None:
+    x, y = grasp["x"] / 1000, -grasp["z"] / 1000
+    top = grasp["y"] / 1000 - 0.215
+    stone = pbr("Jade slate", rgb("263945"), 0.32, 0.28)
+    for name, z0, z1, r0, r1, mat in (
+        ("Dais", 0, 0.058, 0.208, 0.187, stone),
+        ("Skirt", 0.058, 0.071, 0.184, 0.18, bronze),
+        ("Column", 0.071, top - 0.066, 0.117, 0.086, stone),
+        ("Collar", top - 0.066, top - 0.048, 0.115, 0.122, bronze),
+        ("Table", top - 0.048, top, 0.157, 0.174, stone),
+    ):
+        n = 12
+        vertices = [(x + r * cos(pi * 2 * i / n), y + r * sin(pi * 2 * i / n), z) for z, r in ((z0, r0), (z1, r1)) for i in range(n)]
+        sides = [(i, (i + 1) % n, (i + 1) % n + n, i + n) for i in range(n)]
+        solid(group, name, mat, vertices, [*sides, tuple(reversed(range(n))), tuple(range(n, 2 * n))])
+    halo(group, bronze, x, y, top, 0.147, 0.003)
+    halo(group, pbr("Cradle", rgb("66eccd"), 0.25, 0.23, 1.3), x, y, top, 0.075, 0.002)
+
+
 def fixture(group: Any, name: str, point: tuple[float, float, float], strength: float, color: str, size: float, parent: Any = None) -> Any:
     data = bpy.data.lights.new(name, type="POINT" if parent else "AREA")
     data.energy = strength
@@ -211,6 +230,8 @@ def create_stage(take: dict[str, Any]) -> dict[str, Any]:
     floor = pbr("Stone floor", rgb("98999f" if neutral else "291d33" if night else "152737"), 0.25, 0.37)
     r = 75 if neutral else 3.15
     solid(set_group, "Stage", floor, [(r * cos(i * 2 * pi / 128), r * sin(i * 2 * pi / 128), 0) for i in range(128)], [tuple(range(128))])
+    if grip := take.get("contacts", {}).get("grasp"):
+        plinth(set_group, bronze, grip)
     if not neutral:
         horizon(sc.world, bg, night)
         landscape(set_group, night, bronze)

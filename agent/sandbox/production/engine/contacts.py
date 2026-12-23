@@ -4,6 +4,7 @@ from typing import Any
 
 import bpy
 import numpy as np
+import supports
 from mathutils.bvhtree import BVHTree
 
 
@@ -20,11 +21,17 @@ def world(ob: Any) -> np.ndarray:
     return points.reshape((-1, 3)) @ m[:3, :3].T + m[:3, 3]
 
 
-def scan_contacts(scene: Any, arm: Any, star: Any) -> dict[str, Any]:
+def scan_contacts(scene: Any, arm: Any, star: Any, take: dict[str, Any]) -> dict[str, Any]:
     """Report possible triangle intersections, including intentional contact. Do not change animation."""
     parts = [o for o in star.children if o.type == "MESH" and not o.hide_render]
     if not parts:
-        return {"frames": 0, "hits": []}
+        if not take.get("contacts"):
+            return {"frames": 0, "hits": []}
+        feet: dict[str, Any] = {}
+        for frame in range(scene.frame_start, scene.frame_end + 1):
+            scene.frame_set(frame)
+            supports.measure(feet, arm, take, frame - scene.frame_start)
+        return {"frames": scene.frame_end - scene.frame_start + 1, "hits": [], "anchors": feet}
     skin = [o for o in scene.objects if o.type == "MESH" and not o.hide_render and any(m.type == "ARMATURE" and m.object == arm for m in o.modifiers)]
     if not skin:
         raise ValueError("Missing bound mesh")
@@ -34,8 +41,11 @@ def scan_contacts(scene: Any, arm: Any, star: Any) -> dict[str, Any]:
     indices = np.concatenate([faces[o.name] + n for o, n in zip(parts, offsets, strict=True)]).tolist()
     graph = bpy.context.evaluated_depsgraph_get()
     hits = []
+    residuals: dict[str, Any] = {}
     for frame in range(scene.frame_start, scene.frame_end + 1):
         scene.frame_set(frame)
+        if take.get("contacts"):
+            supports.measure(residuals, arm, take, frame - scene.frame_start)
         vertices = np.concatenate([world(o.evaluated_get(graph)) for o in parts])
         low, high = vertices.min(axis=0) - 1e-6, vertices.max(axis=0) + 1e-6
         prop = None
@@ -56,4 +66,4 @@ def scan_contacts(scene: Any, arm: Any, star: Any) -> dict[str, Any]:
             if prop.overlap(surface):
                 hits.append(frame - scene.frame_start)
                 break
-    return {"frames": scene.frame_end - scene.frame_start + 1, "hits": hits}
+    return {"frames": scene.frame_end - scene.frame_start + 1, "hits": hits, **({"anchors": residuals} if residuals else {})}

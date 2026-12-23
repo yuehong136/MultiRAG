@@ -208,7 +208,7 @@ class Rehearsal(Strict):
                 if self.window or not adjustable(self.source.model_dump(), self.writable()):
                     raise ValueError("No supported phrase")
             elif self.intent == "retime":
-                g = self.source.contacts.grasp if self.source.contacts else None
+                g = self.source.contacts.grasp if self.source.contacts and not self.source.contacts.clock else None
                 if (
                     not g
                     or not self.window

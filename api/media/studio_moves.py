@@ -130,13 +130,22 @@ def _fit(body: Preview, item: Movement) -> Json:
         target["pickups"] = list(windows.values())
     c = target.pop("contacts", {})
     original = deepcopy(c)
+    clock = item.contacts.clock if item.contacts else None
+
+    def tick(f: int) -> int:
+        return f if clock else frame(f)
+
+    if c.get("clock") or clock:
+        if body.region != "body" or (src.pins and set(src.pins) & BODY):
+            raise ValueError("Cannot mix cropped contact clocks")
+        c = {}
     if body.region != "upper" and written & LEGS:
         c.pop("floor", None)
         if item.contacts and item.contacts.floor:
             fl = item.contacts.floor
             floor_row: Json = {"clearance": max(15, min(180, nearest(fl.clearance * scale)))}
             for s, track in (("L", fl.L), ("R", fl.R)):
-                floor_row[name(s)] = [{"start": frame(p.start), "end": frame(p.end), "x": nearest(p.x * scale * flip), "z": nearest(p.z * scale), "yaw": p.yaw * flip} for p in track]
+                floor_row[name(s)] = [{"start": tick(p.start), "end": tick(p.end), "x": nearest(p.x * scale * flip), "z": nearest(p.z * scale), "yaw": p.yaw * flip} for p in track]
             c["floor"] = floor_row
         if c.get("floor") != original.get("floor") and LEGS.intersection(src.pins):
             raise ValueError("Locked feet")
@@ -146,13 +155,16 @@ def _fit(body: Preview, item: Movement) -> Json:
             c.pop("grasp")
         if item.contacts and item.contacts.grasp:
             g = item.contacts.grasp
-            c["grasp"] = {**g.model_dump(), "side": name(g.side), "x": flip * g.x, **{k: frame(getattr(g, k)) for k in ("start", "touch", "lift", "end")}}
+            c["grasp"] = {**g.model_dump(), "side": name(g.side), "x": flip * g.x, **{k: tick(getattr(g, k)) for k in ("start", "touch", "lift", "end")}}
         if c.get("grasp") != old:
             for grip in (old, c.get("grasp")):
                 if grip and reach(grip["side"]).intersection(src.pins):
                     raise ValueError("Locked grip")
             if "grasp" in c:
                 target["prop"] = "left" if c["grasp"]["side"] == "L" else "right"
+    if clock and c:
+        # Keep the original clock for both effectors. Re-time only the mapping.
+        c["clock"] = {"span": clock.span, "ticks": [clock.ticks[nearest(f * (item.frames - 1) / max(1, last))] for f in range(src.frames)]}
     if c.get("floor") or c.get("grasp"):
         target["contacts"] = {**c, "version": "contacts/1"}
     return target

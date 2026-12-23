@@ -139,3 +139,22 @@ def test_second_seven_retime_preserves_surrounding_frames_and_other_lanes() -> N
     del limits["gripL"]
     with pytest.raises(ValueError):
         retime(source, 4, window, limits, REST)
+
+
+def test_cut_preserves_reference_clock_on_mirror_and_refit() -> None:
+    src = perform("collect")
+    src["contacts"]["clock"] = {"span": 120, "ticks": list(range(20, 100))}
+    src["frames"] = 80
+    for k, keys in src["tracks"].items():
+        src["tracks"][k] = [v for v in keys if v["frame"] < 80]
+    with pytest.raises(ValidationError):
+        Performance.model_validate({**src, "frames": 81})
+    source = asset(src)
+    target = Performance.model_validate(actor(40))
+    new = preview(Preview(source=target, movement=source, mirror=True))
+    c = new["contacts"]
+    assert c["clock"]["ticks"][0] == 20 and c["clock"]["ticks"][-1] == 99
+    assert c["grasp"]["side"] == "R" and c["grasp"]["touch"] == 32
+    assert c["floor"]["R"][-1]["end"] == 120
+    with pytest.raises(StudioError):
+        preview(Preview(source=target, movement=source, region="lower"))

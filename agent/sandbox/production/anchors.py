@@ -75,7 +75,13 @@ class Grasp(Strict):
         return self
 
 
+class Clock(Strict):
+    span: Tick
+    ticks: list[Tick] = Field(min_length=1, max_length=144)
+
+
 class Contacts(Strict):
+    clock: Clock | None = Field(default=None, exclude_if=lambda v: v is None)
     version: Literal["contacts/1"]
     floor: Floor | None = Field(default=None, exclude_if=lambda v: v is None)
     grasp: Grasp | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -83,6 +89,10 @@ class Contacts(Strict):
     def validate_for(self, frames: int, prop: str) -> None:
         if not (self.floor or self.grasp) or not 1 <= frames <= 144:
             raise ValueError("Empty or oversized contact track")
+        if self.clock:
+            if len(self.clock.ticks) != frames or sorted(self.clock.ticks) != self.clock.ticks or self.clock.ticks[-1] >= self.clock.span:
+                raise ValueError("Invalid contact clock")
+            frames = self.clock.span
         if self.floor and self.floor.L[-1].end != frames:
             raise ValueError("Mismatched floor clock")
         g = self.grasp
