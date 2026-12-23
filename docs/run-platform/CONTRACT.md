@@ -1,11 +1,14 @@
 # Run Platform v2 契约
 
-> RUN-F1a 已有 envelope、`message.delta` 和纯 reducer。H0-05.1 只冻结[隔离受理子集](ADMISSION.md)，主应用未启用 v2。
+> RUN-F1a 已有 envelope、`message.delta` 和纯 reducer。H0-05.1 已验证[隔离受理子集](ADMISSION.md)，主应用未启用 v2。
 > 目标前缀：`/api/v2/runs`
 > 当前 v1 仍以代码和 [Channel CONTRACT](../channel-program/CONTRACT.md) 为准
 
-本文独占远程 Run API 与事件 Schema。示例用于冻结语义，不代表已经生成 OpenAPI 或数据库模型；
-F1 必须把最终 Schema 变成机器可校验的唯一真相源，并由客户端生成类型，禁止手工复制 shape。
+本文定义通用远程 Run API 的目标契约。下文 Dialog、多模态、公开路由与订阅示例仍待实现。
+隔离宿主只接受 [ADMISSION](ADMISSION.md) 所列十个方法和路径。受理模型在
+[commands.py](../../api/run_platform/commands.py)，[生成 Schema](../../api/run_platform/protocol/generated/admission.schema.json)
+用于结构检查。目标与操作的联合约束、版本有无、摘要、身份和时限还须按运行时校验器及事务裁决执行。
+当前没有公开 OpenAPI 或生成客户端，后续从后端机器契约生成类型。
 
 ## 1. 契约原则
 
@@ -439,8 +442,8 @@ F1 必须建立：
 - N/N-1 producer-consumer 契约测试；
 - 安全测试：跨租户枚举、伪造 principal/tenant、过期 membership、workload 越权、日志脱敏。
 
-RUN-F1a 当前只把已冻结的公共 envelope 与 `message.delta` data 变成机器 schema。
-创建请求和 snapshot 的示例继续作为语义草案：artifact/upload part、opaque ID 约束、input limits、
+RUN-F1a 的公共机器契约覆盖 envelope 与 `message.delta`。隔离 Canvas 的受理、原票和结果类型单列，
+不由该子集推导通用协议。通用创建请求和 snapshot 的示例继续作为语义草案。artifact/upload part、opaque ID 约束、input limits、
 target revision、terminal/output/timestamp 条件以及授权可见字段尚未冻结，不生成公开 JSON Schema。
 `message.snapshot`、interaction、terminal summary 等尚未冻结 exact `data` shape 的事件只通过 envelope
 兼容，不得因已有事件名就推断其 payload 已稳定；它们需后续 ADR/schema 评审后再进入 typed union。

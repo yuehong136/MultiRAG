@@ -1,16 +1,18 @@
 # MultiRAG Run Platform
 
-> 状态：**F0 已完成；RUN-F1 机器契约/纯状态机垂直切片进行中；目标 v2 路由与持久化尚未实现**
-> 最后核验：2026-08-13
+> **当前生产使用 v1。H0-05.1 已实现隔离的 HTTP 受理与 PostgreSQL 持久化。** 通用 F1、F2 仍在进行，主应用没有启用 v2。
+> 核验日期为 2026-12-23。
 > 维护范围：远程 Run API、持久化状态机、事件协议、事务 outbox、Valkey Streams 投递、取消授权与发布顺序
 
 本目录是 MultiRAG **远程 Run Platform** 的权威文档入口。它定义 Web、未来桌面客户端、Channel
 和其他受信调用面如何创建、观察、恢复和取消一次长期运行。它不替代 Dialog/Canvas 的业务执行
 实现，也不复制 Channel Provider、企业身份或 MCP 授权文档。
 
-**Canvas / Agent Harness 交接**　[H0 试点计划与选型复审](HARNESS-PLAN.md) 收录跨机器接手步骤、
-未合入候选和 05.2 前的决策。[验收设计](HARNESS-ACCEPTANCE.md) 与
-[能力索引](HARNESS-COVERAGE.md) 随计划评审。实施进度与发布状态仍以路线图及对应版本的证据为准。
+**Windows 与 Claude Code 从[两仓交接与复验](HARNESS-HANDOFF.md)开始。**
+九笔专项改动已进入后端 main 和 Web master。H0-05.1 的[隔离协议与实现](ADMISSION.md)
+只处理无发送的受理与等待。v1 发出外部请求后崩溃仍有重复风险。
+[V4.3 R1 计划](HARNESS-PLAN.md)和[验收设计](HARNESS-ACCEPTANCE.md)记录 05.2 前的决策，
+[能力索引](HARNESS-COVERAGE.md)保留逐项来源。发布状态以[路线图](ROADMAP.md)为准。
 
 ## 1. 先区分当前 v1 与目标 v2
 
@@ -31,8 +33,8 @@ POST /api/v1/internal/channel-bindings/{binding_id}/executions
 - `api/channels/runtime_client.py` 在同一连接内读取并校验 SSE；
 - Channel 的 `queued/running/final/error/cancelled` 主要是 worker 进程内回复状态；
 - CHN-U16 已覆盖可协作停机，但不承诺 `kill -9`、机器故障、跨实例接管或断线后事件重放；
-- 当前没有通用 `run` / `run_event` / `run_outbox` 持久化实体，没有可查询的远程 Run API，
-  也没有以 PostgreSQL 为真相源的 `Last-Event-ID` 续传。
+- 这条生产路径尚未接到隔离试点的 `Run`、`RunEvent` 和 `RunOutbox`。当前不提供远程 Run 查询或
+  以 PostgreSQL 为真相源的 `Last-Event-ID` 续传。
 
 这条 v1 路径继续是现状契约，不能把本目录的目标设计描述成已上线能力。
 
@@ -58,6 +60,9 @@ SSE 回放。慢消费者必须收到 `slow_consumer + cursor` 后主动重连�
 
 | 文档 | 唯一回答的问题 |
 |---|---|
+| [HARNESS-HANDOFF](HARNESS-HANDOFF.md) | 两仓合入点、本次复验、旧失败和下一次接手顺序 |
+| [HARNESS-PLAN](HARNESS-PLAN.md) | 业务入口、职责分工、分期和框架维护成本 |
+| [ADMISSION](ADMISSION.md) | 已实现的隔离试点能做什么、查回和取消怎样判定 |
 | [ARCHITECTURE](ARCHITECTURE.md) | 当前 v1 与目标 v2 的组件、实体、状态机、事务和故障边界 |
 | [CONTRACT](CONTRACT.md) | v2 API、事件 envelope、游标/续传、幂等、取消授权和兼容规则 |
 | [ROADMAP](ROADMAP.md) | 阶段、依赖、工作量、验收、部署顺序和 v1/v2 灰度 |
@@ -110,21 +115,19 @@ SSE 回放。慢消费者必须收到 `slow_consumer + cursor` 后主动重连�
 
 ## 5. 当前交付边界
 
-F0 已建立文档基线。RUN-F1 当前只新增无副作用的协议核心：
+F0 已建立文档基线。RUN-F1a 的核心可以单独导入。
 
 - `api/run_platform/domain.py`：九状态、四终态和完整合法转换表；
 - `api/run_platform/schemas.py`：九字段 v2 envelope 与 `message.delta` data 的 strict schema；
 - `api/run_platform/events.py`：按 `seq` 的纯投影、identity 稳定、terminal 不可追加；
-- `api/run_platform/protocol/generated/`：两份由 Pydantic 真源生成并可 `--check` 的 JSON Schema。
+- [生成目录](../../api/run_platform/protocol/generated/)保留两份 F1a Schema，另有 H0-05.1 的 `admission.schema.json`。
 
-仍未实现且不得宣称具备：
+按 [ADR-14](DECISIONS.md#run-adr-14--无发送受理试点)，[显式宿主](../../api/run_platform/http.py)复用以上核心，
+持久化[七张表](../../api/db/run_models.py)，只在隔离环境用受控表单验证协议。
+宿主不自动注册，迁移不初始化签发权限。客户端继续使用原接口。
 
-- `/api/v2/runs` 路由、PostgreSQL Run/Event/Outbox 表、dispatcher、worker claim、WS/SSE gateway；
-- EIM/Channel/SDK 的 Principal 或 workload 映射、团队角色策略、OIDC provider-subject 绑定；
-- 不改变当前 Channel v1 SSE wire；
-- 不启动 CHN-O14 的接入，也不宣称已有 durable recovery；
-- 后续任何实现阶段必须在 [ROADMAP](ROADMAP.md) 记账，并在改变上述不变量前新增或修订
-  [DECISIONS](DECISIONS.md) 中的 ADR。
+尚缺通用 dispatcher、worker 领取与恢复、WS/SSE 回放、外部动作裁决、完整 EIM/Channel/SDK 映射和对外灰度。
+CHN-O14 未启动。后续在 [ROADMAP](ROADMAP.md) 记账，改变不变量前修订[决策](DECISIONS.md)。
 
 ## 6. 冷启动阅读顺序
 

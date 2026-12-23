@@ -1,9 +1,26 @@
 # H0-05.1 · 受理、等待与取消
 
 2026-12-23 · [RUN-ADR-14](DECISIONS.md#run-adr-14--无发送受理试点) 在[通用契约](CONTRACT.md)上的隔离子集。
-[验收草案](HARNESS-ACCEPTANCE.md)的两处待定细节以本页为准。
+本页冻结[验收设计](HARNESS-ACCEPTANCE.md)中的首用截止与取消裁决。已测范围和可重复命令见[交接记录](HARNESS-HANDOFF.md)。
 只允许受信宿主显式装配在独立库。没有 v1 回退、公开历史写入、模型、工具、审批、worker 或 dispatcher。
 用原生 UserFillUp 稳定位置验证等待契约。图恢复与有发送风险的取消另审。
+
+## 代码与启用条件
+
+- [独立应用工厂](../../api/run_platform/http.py) `create_admission_app(keyring, authenticate)` 仅供宿主显式装配。
+  [Web 会话授权](../../api/db/services/canvas_run_access.py)使用已有认证链，锁内重读用户、租户、成员与 Canvas 权限。
+  管理员还需受信的逐资源取消授权，受托服务须单独验受众与委托。测试宿主的授权列和 workload 身份仅为受控夹具。
+- [迁移](../../configs/alembic/versions/1adf052be406_run_admission.py)创建七张空表，不提供签发密钥，也不插入 `RunIssuer`。
+  由隔离宿主提供可信世代、每日 UTC 屏障、当前写版本、旧读版本、分开的加密及摘要密钥。禁止回退到应用 JWT 密钥。
+  无法核实世代或权威主库、世代隔离、缺少必要读密钥都应停写。不得在生产库手工初始化本试点。
+- [消息与交互](../../api/run_platform/admission.py)经[当前来源](../../api/run_platform/canvas.py)校验后落库。
+  [图位置](../../api/run_platform/forms.py)只认普通 Begin 直连一组静态标量 UserFillUp。每个组件 ID 仅有一份回答，
+  支持 line、paragraph、number、boolean，拒绝动态模板、文件和含糊边。后续位置由宿主提供，不能由客户端指定。
+  [状态机适配](../../api/run_platform/ledger.py)的 `open_wait` 把已验证的上一组答案与下一稳定点一次提交。
+  它不负责决定通用图的下一步。原图用摘要绑定，来源版本变化会阻止推进。
+- [机器契约](../../api/run_platform/commands.py)和[请求样本](../../tests/fixtures/run_platform/v2/admission.json)
+  与 [HTTP 回归](../../tests/unit/test_run_admission_http.py)共同检查输入。运行时仍需校验分支条件、权限和数据库事实。
+  默认应用未挂载这十条路由，旧 SDK、bot、共享页和 Channel 均没有被接入或取得 v2 执行权。
 
 ## 调用边界
 
@@ -50,7 +67,8 @@ POST 业务体为 UTF-8 JSON，限制 64 KiB，禁止重复字段、非有限数
 首用 `[t0,t0+10min)`，同参重放 `[t0,t0+24h)`。预留未用、主动封存、已过重放期的写裁决分别按
 首用期、封存事实、重放期拒绝。首用、放弃、到期扫描锁同一行，锁后用 PostgreSQL 的
 [clock_timestamp()](https://www.postgresql.org/docs/current/functions-datetime.html) 判条件更新，再以事务提交定结果。
-[Read Committed](https://www.postgresql.org/docs/current/transaction-iso.html) 下，甲在第 599.9 秒完成条件更新，
+[隔离级别](https://www.postgresql.org/docs/current/transaction-iso.html)按读写区分。写事务用 Read Committed，GET 和取票用 Repeatable Read 只读快照。
+甲在第 599.9 秒完成条件更新且尚未提交，
 乙在第 600.1 秒可能仍只读到旧预留。两条 GET 唯一允许的待核对响应如下，HTTP 503。
 
 ```json
@@ -63,7 +81,17 @@ POST 业务体为 UTF-8 JSON，限制 64 KiB，禁止重复字段、非有限数
 终态加 48 小时、原批次关闭、兼容和在途期限的最晚者。活跃、争议、未决、审计和恢复依赖延长保留。
 删除先关闭写入并擦除正文，再保留不可执行的最小事实。清除后原键无补建权。引用与预约唯一域独立于密钥及摘要版本。
 先部署双读、再切写。无法验证旧版、时钟、主库、恢复世代时 503。恢复和切主必须由库外控制面隔离旧主并重新确认可信基线。
-不声称可仅靠回档库中一行自动识别数据丢失。
+只读旧库里的世代行无法独立识别回档。已测的是宿主更换世代后拒绝使用陈旧的 open 库。
+
+[维护事务](../../api/run_platform/maintenance.py)均由宿主显式调用并提交。没有新增守护进程。
+`advance_day` 与首次登记互斥。未知时钟、未换日不能签发跨批新票。每主体每操作最多 64 个仍可首用的预留。
+`seal_expired` 和 `collect_receipts` 默认每次 100 条、上限 512，跳过持锁行。
+`oldest_unsealed` 供宿主检测积压，须再次调度扫描才会收敛。超期并不自动成为已封存。
+`settle_ownerless` 在原等待 ID、revision 和 Run 版本仍吻合时到期收尾，撤权另需重新取得锁内治理事实。
+`erase_closed_scope` 限排空且已无活跃 Run，擦除私有输入、回答与检查点，冻结别名范围。原资源删除由原域处理。
+核验 `hold` 和全局保留门槛后才能回收。未用的交互、重试和取消键也查绑定原 Run，重试另查新 Run，
+仍活跃或缺失终态证据时继续保留。已删除的请求键不能补建。升级先双读，出问题时关闭新写、保留查回、
+取消和封存。正常排空仅限已知可信世代，回档待定时先隔离。非空试点拒绝破坏性降级。
 
 ## 取消的唯一裁决顺序
 

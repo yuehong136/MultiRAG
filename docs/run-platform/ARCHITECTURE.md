@@ -1,6 +1,6 @@
 # Run Platform 架构
 
-> 状态：F0 已完成，RUN-F1a 纯协议/状态核心进行中；除当前 v1 与文中明确列出的 F1a 切片外，其余仍是目标架构
+> 已落地 v1、F1a 协议核心与 H0-05.1 隔离子集。通用执行、投递、回放与迁移仍是目标架构。
 > 权威入口：[README](README.md)
 > API/事件细节：[CONTRACT](CONTRACT.md)
 
@@ -69,6 +69,29 @@ Channel 进程内有界队列和合作式取消；但它不是 durable Run Platf
 | 查询 | 无通用 `GET run` | 按租户/主体查询状态和事件 |
 
 因此，v2 上线前不能对外宣称“断点续跑”“跨实例取消”或“客户端重启后恢复”。
+
+## H0-05.1 实际边界
+
+[独立应用](../../api/run_platform/http.py)通过 `get_async_db` 开启请求事务。
+[Web 授权适配](../../api/db/services/canvas_run_access.py)先验证当前会话，再锁内复核成员与目标权限。
+[原票登记](../../api/run_platform/reservations.py)和[命令受理](../../api/run_platform/admission.py)
+分两次提交。[来源解析](../../api/run_platform/canvas.py)将草稿别名和已有会话归到同一可写历史。
+[状态与事件](../../api/run_platform/ledger.py)在写入稳定点时使用原有状态机，快照和 outbox 同事务落库。
+
+| [持久化模型](../../api/db/run_models.py) | 隔离范围内的职责 |
+|---|---|
+| `RunIssuer`、`RunRequest` | 可信世代、UTC 日批次、原票唯一映射、取回材料、受理结果与封存保留 |
+| `CanvasScope`、`Run` | 租户内的历史、私有输入、来源摘要、事件头、唯一活跃行和第一次取消意图 |
+| `RunInteraction` | 同轮表单组、原生位置、回答编号与一次应用。后续位置由受信宿主给出 |
+| `RunEvent`、`RunOutbox` | 每 Run 连续序号。每事件一份通知，进入 queued 另有 ready 记录。尚无投递者 |
+
+常规写入按签发屏障、请求、历史、权限和来源、Run、等待的顺序裁决。
+历史写者使用 PostgreSQL `FOR NO KEY UPDATE`，保留与外键检查的兼容，防止历史锁和兄弟终结事务相互等待。
+读者在只读可重复读事务里取同一水位。授权、解析、条件更新或提交失败都不能返回未提交的成功。
+已提交但回复丢失时，按[原票协议](ADMISSION.md)查回。
+
+本片的 `fence` 只识别受控稳定点，不能用作跨服务租约。没有引入第二套图调度、审批、执行凭据或外部发送者。
+[05.2 的责任划分](HARNESS-PLAN.md#052-前的必决项)在通用恢复之前单独决定。
 
 ## 3. 目标 v2 组件
 
@@ -169,7 +192,7 @@ Target adapter 只负责将 Run 输入/取消意图映射到 Dialog、Canvas 或
 
 ## 4. 目标实体
 
-以下是 F0 逻辑实体；表名、字段类型和索引在 F1 migration 评审时冻结。
+以下是 F0 逻辑实体。隔离子集的物理约束以[迁移 1adf052be406](../../configs/alembic/versions/1adf052be406_run_admission.py)为准。
 
 ### 4.1 `Run`
 
@@ -204,9 +227,10 @@ reference、publish state、attempt count、next retry、published_at。事件�
 
 ### 4.4 `RunRequestDedup`
 
-幂等记录以 server-resolved tenant、authenticated subject、operation 和 `Idempotency-Key` 定位，保存
-canonical request digest 与 `run_id`。相同 key + 相同 digest 返回原 Run；相同 key + 不同 digest
-返回冲突。其保留期不能短于客户端安全重试窗口。
+逻辑去重职责由试点 `RunRequest` 承担。原票按世代、批次和服务器生成的预约 ID 唯一。
+主体、操作、租户和目标是不可替换的绑定，不能靠改变操作再建一条同票记录。
+业务键另行生成。每次先验主体与权限，在有效窗口内按原版本比较实参摘要。
+相同意图只返回已提交事实，改参拒绝。保留与查询见[受理协议](ADMISSION.md)。
 
 ## 5. PostgreSQL 状态机
 

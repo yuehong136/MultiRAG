@@ -1,7 +1,7 @@
 # Run Platform 路线图
 
-> 状态：F0 已完成；RUN-F1a 进行中
-> 最后更新：2026-12-23。H0-05.1 仅推进隔离的 F1b/F2 子集。
+> 2026-12-23 · F0 完成，F1 与 F2 部分实现。H0-05.1 隔离子集已验证，生产继续用 v1。
+> [两仓合入点、实际验证和未验范围](HARNESS-HANDOFF.md)记录本次进度。
 > 说明：工作量为工程估算，不是承诺日期；实施前必须按当前代码、依赖和环境重新校准
 
 ## 1. 维护协议
@@ -22,8 +22,8 @@
 | ID | 阶段 | 状态 | 估算 | 核心交付 |
 |---|---|---:|---:|---|
 | RUN-F0 | 架构/契约/ADR 基线 | ✅ 完成（2026-08-13） | 后端 2–3 人日 | 本目录五份权威文档 + README 入口；两仓 F0 总计 4–6 人日 |
-| RUN-F1 | 机器契约与领域骨架 | 🔵 进行中（2026-08-13） | 6–8 人日 | F1a Python schema/reducer/JSON Schema 已落；完整事件 data、TS 生成/消费与 N/N-1 fixture 待完成 |
-| RUN-F2 | PostgreSQL ledger + outbox | ⬜ | 10–14 人日 | additive migration、Run/event/dedup/outbox、CAS |
+| RUN-F1 | 机器契约与领域骨架 | 🔵 部分实现 | 6–8 人日 | F1a 与隔离受理 Schema 已入库。完整事件、TS 生成和 N/N−1 消费待验 |
+| RUN-F2 | PostgreSQL ledger + outbox | 🔵 部分实现 | 10–14 人日 | 05.1 已有迁移、受理、等待、无主取消与 outbox 写入。通用历史、执行权、投递与恢复另验 |
 | RUN-F3 | Dispatcher + Valkey Streams | ⬜ | 7–10 人日 | transactional outbox publisher、去重、backpressure、对账 |
 | RUN-F4 | Worker claim 与 target adapter | ⬜ | 11–16 人日 | lease/fence、Dialog 首适配、四终态、崩溃收口 |
 | RUN-F5 | v2 API、interaction、WS/SSE 与取消授权 | ⬜ | 13–22 人日 | create/get/events/interactions/cancel、多 Run WS、SSE fallback、policy |
@@ -72,7 +72,7 @@
 - import-linter/架构测试确保 protocol 不依赖 route/DB/Valkey/Channel；
 - feature flag 默认关闭。
 
-当前切片（RUN-F1a，2026-08-13）：`domain.py/schemas.py/events.py`、两份生成 JSON Schema、schema
+原切片（RUN-F1a，2026-08-13）：`domain.py/schemas.py/events.py`、两份生成 JSON Schema、schema
 drift 检查、合法/非法转换与 envelope/replay 单测已落地；没有路由、migration、worker、配置或生产流量。
 只冻结文档已有 exact shape 的 envelope 与 `message.delta`，没有猜创建请求、snapshot、interaction、
 terminal summary 或 `message.snapshot` 的 wire ABI。身份依赖只记录为 EIM 前置，未实现 SDK service principal、
@@ -90,9 +90,13 @@ N/N-1 additive fixtures、默认关闭的 composition flag。上述证据齐全�
 
 ### RUN-F2 · PostgreSQL ledger 与 transactional outbox
 
-🔵 **H0-05.1** 先冻结[受理协议及样本](ADMISSION.md)和 [ADR-14](DECISIONS.md#run-adr-14--无发送受理试点)。
-只做隔离建库、受理、等待、回答、无主取消、原票查回及清理验证。没有真实发送或主站注册。
-不更改 F1/F2 整体完成条件。F3–F5、客户端灰度与执行恢复仍独立验收。
+**已完成的隔离子集 H0-05.1** 按[受理协议](ADMISSION.md)及 [ADR-14](DECISIONS.md#run-adr-14--无发送受理试点)
+验证建库、原票查回、等待消费、无主取消、封存与回收。入口仅在独立宿主显式挂载，主站未注册。
+它与 F1b、F2 共用成果，不能作为通用阶段全部完成的依据。九笔业务修复与 05.1 分开核验。
+
+**下一决策** 是 [05.2 的图恢复分工](HARNESS-PLAN.md#052-前的必决项)。
+先核 05.2 执行责任和跨入口防重方案，再决定是否批准开发。05.3 消费端、D12 试验、依赖变化及任何流量切换均须另批。
+通用 Dialog、F3–F5 的完整验收不因这次 Canvas 试点免除。
 
 范围：
 

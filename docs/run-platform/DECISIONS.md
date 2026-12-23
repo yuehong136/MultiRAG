@@ -284,7 +284,8 @@ tenant、service identity、外部 actor 绑定和团队角色属于 EIM/Channel
 **决策**：Run Platform 的 wire 永不接受可信 tenant/principal/policy 字段；service 层未来只消费由 EIM
 稳定 port 产出的 authenticated execution context 和授权结果。Run 只拥有自身的 immutable owner reference、
 状态机和授权调用点，不拥有 Principal 构造、credential 映射、membership 语义或 Channel candidate capability。
-EIM port 未冻结时，RUN-F1 只实现纯协议/状态机；涉及身份的 API 与 cancel policy 保持未实现并 fail closed。
+EIM port 未冻结时，通用对外 API 和 cancel policy 保持关闭。仅 [ADR-14](#run-adr-14--无发送受理试点)
+允许在独立宿主验证特定调用者的受理与取消，不据此推断通用 EIM 授权已具备。
 
 **否决**：
 
@@ -298,12 +299,14 @@ EIM port 未冻结时，RUN-F1 只实现纯协议/状态机；涉及身份的 AP
 
 ## RUN-ADR-14 · 无发送受理试点
 
-2026-12-23。在 RUN-F1b/F2 内先验证[受理协议](ADMISSION.md)。显式装配独立应用和专用 PostgreSQL，
+2026-12-23。已在 RUN-F1b/F2 内实施[受理协议](ADMISSION.md)。显式装配独立应用和专用 PostgreSQL，
 禁止主站自动注册。沿用 ADR-13 的隔离，调用方提供受信身份与目标授权适配。缺失证据就拒绝。
 不引入新的角色系统、公开历史写者或审批服务。既有 v1 不读试点历史，试点不派发业务。
 
 空预留先提交，首用、主动放弃和清扫按同一行裁决。把预约票与业务键分开以支持两跳丢包。
 按 PostgreSQL 已提交事实区分未用与不可判定。仅靠 TTL、通知、随机客户端键或先查再插都不能裁决在途写入。
 取消以发出方的身份消费自己的键。意图与范围释放在可证无风险时一起提交。版本、事件号和等待实例分开计。
-所有权、投递、动作许可、未知效果对账和恢复归属留给 05.2，客户端及 v1 切换留给 05.3。
+过首用截止但未见封存提交时只允许原票核对。首次新取消如带版本，超前或落后均不消费键。
+封存记录如果绑定了旧 Run，清理同时服从旧 Run 和结果 Run 的保护时间。缺任一可判定依据时保留。
+有外部风险的执行所有权、投递、动作许可、未知效果对账和恢复归属留给 05.2，客户端及 v1 切换留给 05.3。
 未能证明独占范围、授权连续性或恢复世代时停止新写。多写者、后台执行或放宽数据隔离须另审。
