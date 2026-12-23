@@ -1,5 +1,7 @@
 # Cairvo Studio · 创作平台与镜头试拍
 
+**换机开发从[Windows 与 Claude Code 交接](WINDOWS-HANDOFF.md)开始。** Web 对应入口为 `src/pages/creative/CONTINUE.md`。
+
 [进度与后续计划](ROADMAP.md)汇总绘画一期至 3.3B、Studio P0 至 P10A、P8 工作包、P10B 首个可交付切片及 P11 至 P13 的验收方向。
 
 [2026-12-23 合并前检查](INTEGRATION-20261223.md)记录两仓候选、补丁等价性和后端迁移分叉，供合并人按实际提交复核。

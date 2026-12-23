@@ -280,6 +280,7 @@ Most of the detailed guides are in Chinese.
 | Choose and manage models | [Adapters](./core/llm/README.md) · [Model lifecycle](./docs/model-provider-lifecycle.md) |
 | Integrate media APIs | [Images and video](./docs/model-gateway/media.md) · [Image usage](./docs/references/image-usage.md) |
 | Manage memory and reusable skills | [Verification](./docs/references/memory-verification.md) · [Startup context](./docs/references/memory-startup.md) · [Skill library](./docs/skills/README.md) |
+| Continue work on Cairvo Studio | [Creative workspace](./docs/creative-studio/README.md) · [Progress and roadmap](./docs/creative-studio/ROADMAP.md) · [Windows and Claude Code](./docs/creative-studio/WINDOWS-HANDOFF.md) |
 | Operate a deployment | [HTTPS and containers](./docker/README.md) · [Database migration](./docs/database-migration.md) · [Channel supervisor](./api/channels/README.md) |
 | Review designs and implementation status | [Enterprise identity and MCP delegation](./docs/enterprise-identity-mcp/README.md) · [Remote run platform design](./docs/run-platform/README.md) |
 

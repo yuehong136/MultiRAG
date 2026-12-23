@@ -281,6 +281,7 @@ docker compose -f docker/docker-compose-base.yml --profile milvus up -d
 | 选择与管理模型 | [模型适配](./core/llm/README.md) · [模型配置生命周期](./docs/model-provider-lifecycle.md) |
 | 调用多媒体接口 | [图片与视频 API](./docs/model-gateway/media.md) · [平台生图用量](./docs/references/image-usage.md) |
 | 管理可复用的知识与技能 | [记忆核验](./docs/references/memory-verification.md) · [启动上下文](./docs/references/memory-startup.md) · [技能资产库](./docs/skills/README.md) |
+| 接手 Cairvo Studio | [创作平台](./docs/creative-studio/README.md) · [进度与计划](./docs/creative-studio/ROADMAP.md) · [Windows 与 Claude Code](./docs/creative-studio/WINDOWS-HANDOFF.md) |
 | 部署与运维 | [HTTPS 与容器配置](./docker/README.md) · [数据库迁移](./docs/database-migration.md) · [Channel supervisor](./api/channels/README.md) |
 | 了解设计与实现进度 | [企业身份与 MCP 委托](./docs/enterprise-identity-mcp/README.md) · [远程运行平台设计](./docs/run-platform/README.md) |
 
