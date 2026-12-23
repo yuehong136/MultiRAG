@@ -6,6 +6,7 @@ import bpy
 import numpy as np
 import supports
 from mathutils.bvhtree import BVHTree
+from soles import Soles
 
 
 def triangles(mesh: Any) -> np.ndarray:
@@ -21,36 +22,42 @@ def world(ob: Any) -> np.ndarray:
     return points.reshape((-1, 3)) @ m[:3, :3].T + m[:3, 3]
 
 
-def scan_contacts(scene: Any, arm: Any, star: Any, take: dict[str, Any]) -> dict[str, Any]:
+def scan_contacts(scene: Any, arm: Any, star: Any, take: dict[str, Any], soles: Soles) -> dict[str, Any]:
     """Report possible triangle intersections, including intentional contact. Do not change animation."""
     parts = [o for o in star.children if o.type == "MESH" and not o.hide_render]
-    if not parts:
-        if not take.get("contacts"):
-            return {"frames": 0, "hits": []}
-        feet: dict[str, Any] = {}
-        for frame in range(scene.frame_start, scene.frame_end + 1):
-            scene.frame_set(frame)
-            supports.measure(feet, arm, take, frame - scene.frame_start)
-        return {"frames": scene.frame_end - scene.frame_start + 1, "hits": [], "anchors": feet}
+    if not parts and not take.get("contacts"):
+        return {"frames": 0, "hits": []}
     skin = [o for o in scene.objects if o.type == "MESH" and not o.hide_render and any(m.type == "ARMATURE" and m.object == arm for m in o.modifiers)]
     if not skin:
         raise ValueError("Missing bound mesh")
     # Only the armature deformation and rigid child transforms vary in the approved scene.
     faces = {o.name: triangles(o.data) for o in skin + parts}
     offsets = np.cumsum([0, *(len(o.data.vertices) for o in parts[:-1])])
-    indices = np.concatenate([faces[o.name] + n for o, n in zip(parts, offsets, strict=True)]).tolist()
+    indices = np.concatenate([faces[o.name] + n for o, n in zip(parts, offsets, strict=True)]).tolist() if parts else []
     graph = bpy.context.evaluated_depsgraph_get()
+    cache: dict[str, np.ndarray] = {}
+
+    def vertices_at(mesh: Any) -> np.ndarray:
+        if mesh.name not in cache:
+            cache[mesh.name] = world(mesh.evaluated_get(graph))
+        return cache[mesh.name]
+
     hits = []
     residuals: dict[str, Any] = {}
     for frame in range(scene.frame_start, scene.frame_end + 1):
         scene.frame_set(frame)
+        cache.clear()
         if take.get("contacts"):
-            supports.measure(residuals, arm, take, frame - scene.frame_start)
+            index = frame - scene.frame_start
+            supports.measure(residuals, arm, take, index, soles.bias)
+            soles.observe(index, supports.clock(take["contacts"], index), vertices_at)
+        if not parts:
+            continue
         vertices = np.concatenate([world(o.evaluated_get(graph)) for o in parts])
         low, high = vertices.min(axis=0) - 1e-6, vertices.max(axis=0) + 1e-6
         prop = None
         for mesh in skin:
-            v = world(mesh.evaluated_get(graph))
+            v = vertices_at(mesh)
             if (v.min(axis=0) > high).any() or (v.max(axis=0) < low).any():
                 continue
             face = faces[mesh.name]
@@ -66,4 +73,11 @@ def scan_contacts(scene: Any, arm: Any, star: Any, take: dict[str, Any]) -> dict
             if prop.overlap(surface):
                 hits.append(frame - scene.frame_start)
                 break
-    return {"frames": scene.frame_end - scene.frame_start + 1, "hits": hits, **({"anchors": residuals} if residuals else {})}
+    result: dict[str, Any] = {"frames": scene.frame_end - scene.frame_start + 1, "hits": hits}
+    if not parts:
+        result["prop_visible"] = False
+    if residuals:
+        result["anchors"] = residuals
+    if soles.readings:
+        result["soles"] = soles.report()
+    return result

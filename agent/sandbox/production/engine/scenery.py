@@ -118,7 +118,7 @@ def landscape(group: Any, night: bool, bronze: Any) -> None:
         mat = pbr("Ridges", rgb(tint), 0, 0.95, 0.52)
         count = 768
         vertices = []
-        faces = []
+        faces: list[tuple[int, ...]] = []
         for j in range(count):
             a = 2 * pi * j / count
             radius = 21.6 - 3 * index + 0.3 * cos(4 * a + index)
@@ -237,7 +237,7 @@ def create_stage(take: dict[str, Any]) -> dict[str, Any]:
         landscape(set_group, night, bronze)
         for radius in [0.633, 0.69, 1.34, 1.38, 2.88]:
             halo(set_group, bronze, 0, 0, 0.001, radius, 0.004)
-        marks = []
+        marks: list[tuple[float, float, float]] = []
         for i in range(112):
             a = i * 2 * pi / 112
             marks.extend(((r * cos(b), r * sin(b), 0.002) for b, r in [(a, 0.7), (a + 0.005, 0.7), (a + 0.005, 0.739 + (i % 7 == 0) * 0.066), (a, 0.739 + (i % 7 == 0) * 0.066)]))

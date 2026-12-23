@@ -75,13 +75,13 @@ def apply(rig: Any, p: Json, frame: int) -> None:
         return
     f = clock(data, frame)
     if floor := data.get("floor"):
-        bias = 0.004 * rig.take["look"]["height"] / 100
+        bias = rig.soles.bias
         rig.offset.y = 0
-        dy = bias + p["rise"] / 100
+        dy = min(bias.values()) + p["rise"] / 100
         placements = []
         for side, name in (("L", "Left"), ("R", "Right")):
             bones = (name + "UpLeg", name + "Leg", name + "Foot")
-            target, yaw, _ = support(floor, side, f, rig.rest[bones[2]].y + bias)
+            target, yaw, _ = support(floor, side, f, rig.rest[bones[2]].y + bias[side])
             hip = rig.absolute(bones[0])[0]
             extent = rig.local[bones[1]].length + rig.local[bones[2]].length - 0.0015
             radius = extent**2 - (hip.x - target.x) ** 2 - (hip.z - target.z) ** 2
@@ -116,7 +116,7 @@ def prop(rig: Any, p: Json, frame: int) -> Vector:
     return target
 
 
-def measure(report: Json, arm: Any, take: Json, frame: int) -> None:
+def measure(report: Json, arm: Any, take: Json, frame: int, bias: dict[str, float]) -> None:
     """Read back actually evaluated joint heads, including native f-curves, in world millimetres."""
     data = take["contacts"]
     f = clock(data, frame)
@@ -134,7 +134,7 @@ def measure(report: Json, arm: Any, take: Json, frame: int) -> None:
 
     if floor := data.get("floor"):
         for side, name in (("L", "LeftFoot"), ("R", "RightFoot")):
-            target, _, planted = support(floor, side, f, point(name, True).y + 0.004 * take["look"]["height"] / 100)
+            target, _, planted = support(floor, side, f, point(name, True).y + bias[side])
             if planted:
                 record(side, (point(name) - target).length)
     if (g := data.get("grasp")) and g["start"] != g["end"] and g["touch"] <= f <= g["lift"]:

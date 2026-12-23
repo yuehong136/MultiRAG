@@ -10,6 +10,7 @@ from curves import evaluate
 from geometry import blender
 from mathutils import Euler, Matrix, Quaternion, Vector
 from scenery import create_stage
+from soles import Soles
 
 Json = dict[str, Any]
 X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
@@ -44,6 +45,7 @@ class ControlRig:
         self.arm = arm
         self.take = take
         self.offset = Vector((0, 0, 0))
+        self.soles = Soles(arm, take)
         self.parents = {b.name: b.parent.name for b in arm.data.bones if b.parent}
         self.rest = {b.name: viewer(b.head_local) for b in arm.data.bones}
         self.local = {k: v - self.rest[self.parents[k]] if k in self.parents else v for k, v in self.rest.items()}
@@ -200,7 +202,7 @@ def animate(take: Json, orientation: str, rest: Json, profile: Json) -> Json:
         elbow = arm.pose.bones["LeftForeArm"].head
         peak = max(peak, max((skin.vertices[j].co - elbow).length for j in region))
         probes.append({"frame": i, "wrist": list(viewer(wrist)), "star": list(viewer(stage["star"].location)), "camera": list(viewer(stage["camera"].location))})
-    contacts = scan_contacts(scene, arm, stage["star"], take)
+    contacts = scan_contacts(scene, arm, stage["star"], take, soles=rig.soles)
     scene.frame_set(1)
     bpy.context.view_layer.objects.active = arm
     for area in bpy.context.screen.areas if bpy.context.screen else []:

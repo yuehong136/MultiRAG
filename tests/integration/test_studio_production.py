@@ -290,6 +290,33 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
     assert len(s.data("GET", s.path)["assets"]) == 1
 
 
+@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires isolated Blender and the weighted exercise asset")
+def test_measured_sole_height_and_slide_without_a_prop(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    scene = Scene(skill_http, monkeypatch)
+    body = scene.mount()
+    take = body["source"]
+    take["prop"] = "off"
+    take["look"]["height"] = 108
+    take["contacts"] = {
+        "version": "contacts/1",
+        "floor": {
+            "clearance": 60,
+            "L": [{"start": 0, "end": 4, "x": 170, "z": -143, "yaw": 0}, {"start": 9, "end": 15, "x": 160, "z": 48, "yaw": 23}],
+            "R": [{"start": 0, "end": 15, "x": -164, "z": 34, "yaw": -10}],
+        },
+    }
+    launch = scene.data("POST", scene.route + "s", 202, json=body, headers={"Idempotency-Key": key()})
+    result = scene.finish(launch["id"])
+    assert result["state"] == "complete", result
+    evidence = result["bake"]["steps"]["animate_scene"]["receipt"]["prop_check"]
+    assert evidence["frames"] == 15 and evidence["hits"] == [] and not evidence["prop_visible"]
+    for k, count in (("L", 10), ("R", 15)):
+        row = evidence["soles"][k]
+        assert row["points"] > 2 and row["samples"] == count == evidence["anchors"][k]["samples"]
+        assert abs(row["height_mm"]) < 0.01 and row["slide_mm"] < 0.01
+        assert max(row["height_frame"], row["slide_frame"]) < 15
+
+
 @pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires local Blender and the approved sample rig")
 def test_alternate_skill_and_profile(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Scene(skill_http, monkeypatch)
