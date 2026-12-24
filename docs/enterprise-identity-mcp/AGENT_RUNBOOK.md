@@ -916,7 +916,7 @@ integration；FastMCP/MCP 升级任务还要跑协议版本、legacy client 和 
   主/legacy lock 摘要和每格协商分支；新增或减少格子必须说明协议风险，不能只改分母换绿。
 - timeout/caller cancel 必须证明本地等待有界、同 server 快调用不被慢调用阻塞；远端取消是协作式，
   远端仍完成不等于矩阵失败，但必须被观测，副作用路径还要另证业务幂等与结果未知处置。
-- 两仓分别执行各自 `AGENTS.md` 的完整 verify；matrix 通过不能替代任一仓本地门禁，skip 也不能
+- 两仓分别跑完整 verify（MultiRAG 为 `make verify`，Web 见其 `AGENTS.md`）；matrix 通过不能替代任一仓本地门禁，skip 也不能
   记作通过。
 
 ### 6.4 手工/线上验证
