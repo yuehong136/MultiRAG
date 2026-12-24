@@ -581,6 +581,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         - release: true 选择发布版本；已有 session 始终恢复其首次执行版本
         - return_trace: true 在结果中包含节点执行 trace，并保存到会话消息
         - stream: 是否使用 SSE（默认 false）
+        - audio_output: none 只返回文字，不为开了自动播放的 Message 合成语音；默认 configured
         - user_id: 实验用户标记（可选），不改变认证身份
 
     返回：
@@ -622,6 +623,11 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
     req = dict(request_body)
     if req.get("chat_template_kwargs") is not None and not isinstance(req["chat_template_kwargs"], dict):
         return get_data_error_result(retmsg="chat_template_kwargs must be a JSON object or null.")
+    if req.setdefault("audio_output", "configured") not in ("configured", "none"):
+        return get_data_error_result(retmsg="audio_output must be configured or none.")
+    if not req.get("stream", False):
+        # The complete answer has no place for sound, so none is made.
+        req["audio_output"] = "none"
     req.pop("run_context", None)
     req.pop("prepared_run", None)
     agent_id = req.pop("agent_id", None)
@@ -894,7 +900,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         a2ui_surface_ids: set[str] = set()
         logged_content = ""
         try:
-            async with aclosing(canvas.run(query=query, files=files, inputs=inputs, chat_template_kwargs=req.get("chat_template_kwargs"))) as run_events:
+            async with aclosing(canvas.run(query=query, files=files, inputs=inputs, chat_template_kwargs=req.get("chat_template_kwargs"), audio_output=req["audio_output"])) as run_events:
                 async for raw in run_events:
                     ans = normalize_agent_event(raw)
                     ans["session_id"] = session_id
@@ -2662,7 +2668,7 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
 
         async def background_run() -> None:
             try:
-                async with aclosing(canvas.run(query="", user_id=owner_id, webhook_payload=clean_request)) as events:
+                async with aclosing(canvas.run(query="", user_id=owner_id, webhook_payload=clean_request, audio_output="none")) as events:
                     async for ans in events:
                         if is_test:
                             append_webhook_trace(agent_id, start_ts, ans)
@@ -2731,6 +2737,7 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
                         query="",
                         user_id=owner_id,
                         webhook_payload=clean_request,
+                        audio_output="none",
                     )
                 ) as events:
                     async for ans in events:

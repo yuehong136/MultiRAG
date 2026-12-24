@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Generator
 from contextlib import aclosing
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -44,7 +44,7 @@ from api.db.services.search_service import SearchService
 from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.user_service import TenantService, UserTenantService
 from api.identity.principal import Principal
-from api.utils.agent_streaming import sound_response
+from api.utils.agent_streaming import AgentStreamingResponse, sound_response
 from api.utils.api_utils import async_current_tenant_id, async_current_user, check_duplicate_ids, get_error_data_result, get_result
 from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
@@ -159,6 +159,7 @@ class SessionCompletionRequest(GenerationParameters):
     stream: StrictBool = True
     legacy: bool = Field(False, description="Stream accumulated answer snapshots with inline thinking tags.")
     internet: StrictBool | None = None
+    audio_output: Literal["configured", "none"] = Field("configured", description="`none` answers with text only, whatever the chat's text-to-speech setting says.")
 
     @field_validator("legacy", mode="before")
     @classmethod
@@ -1416,6 +1417,7 @@ async def session_completion(
     chat_model_id = req.pop("llm_id", "")
     stream_mode = req.pop("stream", True)
     legacy = req.pop("legacy", False)
+    text_only = req.pop("audio_output", "configured") == "none"
 
     chat_model_config = pop_generation_config(req)
 
@@ -1475,6 +1477,8 @@ async def session_completion(
         # Downstream generation may adjust JSON settings (for example token caps).
         # Keep both those edits and request overrides outside the persisted ORM.
         dialog = Dialog(**deepcopy(_model_to_dict(dialog)))
+        if text_only:
+            dialog.prompt_config = {**(dialog.prompt_config or {}), "tts": False}
         if chat_model_id:
             try:
                 override_model_types = await db.run_sync(lambda s: resolve_model_type(s, dialog.tenant_id, chat_model_id))  # TODO(async-phase4)
@@ -1531,7 +1535,7 @@ async def session_completion(
                             if text:
                                 answer_parts.append(text)
                             if legacy:
-                                if not text:
+                                if not text and not chunk.get("audio_binary"):
                                     continue
                                 chunk = {**chunk, "answer": "".join(answer_parts)}
                                 chunk.pop("start_to_think", None)
@@ -1567,7 +1571,7 @@ async def session_completion(
             yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
 
         if stream_mode:
-            resp = StreamingResponse(stream_response(), media_type="text/event-stream")
+            resp = AgentStreamingResponse(stream_response(), keep_alive_seconds=None, media_type="text/event-stream")
             resp.headers["Cache-control"] = "no-cache"
             resp.headers["Connection"] = "keep-alive"
             resp.headers["X-Accel-Buffering"] = "no"

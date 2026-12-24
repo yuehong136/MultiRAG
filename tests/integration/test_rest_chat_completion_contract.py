@@ -24,6 +24,7 @@ def test_legacy_text_only_completion_preserves_saved_tts_and_history(rest_chat_c
     import core.llm as providers
 
     ctx = rest_chat_contract
+    ctx.provider["pieces"] = ["Controlled ", "answer"]
     synthesis: list[str] = []
 
     class ControlledTTS:

@@ -729,6 +729,7 @@ async def completion(
         "a2ui": a2ui_messages,
         "metadata": metadata,
         "chat_template_kwargs": chat_template_kwargs,
+        "audio_output": kwargs.get("audio_output"),
     }
     if run_context is None or run_context.principal is None:
         run_kwargs["user_id"] = legacy_user_id
@@ -928,7 +929,8 @@ async def completion_openai(
     """
     tiktoken_encoder = tiktoken.get_encoding("cl100k_base")
     prompt_tokens = len(tiktoken_encoder.encode(str(question)))
-    run_kwargs = {**kwargs, "query": question}
+    # The answer has no place for sound, so none is made.
+    run_kwargs = {**kwargs, "query": question, "audio_output": "none"}
     run_kwargs.setdefault("user_id", "")
     received_event = False
 

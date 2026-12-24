@@ -203,6 +203,8 @@ async def openai_chat_completions(
     if not dia_list:
         return get_error_data_result(retmsg=f"You don't own the chat {chat_id}")
     dia = copy.deepcopy(dia_list[0])
+    # The answer has no place for sound, so none is made.
+    dia.prompt_config = {**(dia.prompt_config or {}), "tts": False}
     requested_model = req["model"]
     if requested_model == "model":
         requested_model = dia.llm_id or "model"

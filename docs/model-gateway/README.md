@@ -1674,8 +1674,6 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 - 通义、火山、MiniMax、ElevenLabs 等不是 OpenAI 形状的服务各需一个转换器。
 - OpenAI 以外的厂商只核对了地址，没有用真实的 Key 调用过。
 - `/v1/realtime` 仍只做转写会话，语音对话没有做。
-- 对话和 Agent 的「文字转语音」开关：文字要等本句的声音合成完才继续往下发；模型的思考过程也会被朗读；
-  网页目前没有播放返回的 `audio_binary`。
 
 **待做：Messages 到 Responses 的转换（2026-12-01 记录）。** `/v1/messages` 的请求现在一律转成 chat completion。OpenAI 的新模型把一部分能力只放在 Responses API 上（例如 `gpt-6.1-terra` 在 chat completions 上不允许函数工具与推理同时使用），目前的处理是带工具时关闭推理（第 4 节）。对提供 Responses 的上游，应当把 Messages 请求转成 Responses 请求，流式事件逐类对应；反方向的「Responses 到 chat completion」已经做了（第 4 节），事件的对应关系可以照它反过来写。
 

@@ -2,7 +2,11 @@
 
 import asyncio
 import re
+from collections import deque
+from collections.abc import AsyncIterator, Iterator
 from threading import Event
+from types import TracebackType
+from typing import Self
 
 from anyio import CancelScope
 
@@ -100,3 +104,50 @@ async def read_aloud(tts_mdl: TTSModel | None, text: str) -> str | None:
             left.set()
             with CancelScope(shield=True):
                 await asyncio.wait({work})
+
+
+class Voice:
+    """Reads an answer aloud beside the stream that writes it, so that the text does not wait for the sound.
+
+    The readings are made one after another, in the order they were asked for. The stream passes on the sounds that are
+    ``ready`` between two pieces of text, and the ``rest`` of them before it ends. A stream that ends earlier, because
+    its listener has left or it failed, stops the reading that is being made and begins none of the others.
+    """
+
+    def __init__(self, tts_mdl: TTSModel | None) -> None:
+        self._tts_mdl = tts_mdl
+        self._readings: deque[asyncio.Task[str | None]] = deque()
+        # Whoever waits for it first has it first.
+        self._turn = asyncio.Lock()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
+        if self._readings:
+            for reading in self._readings:
+                reading.cancel()
+            with CancelScope(shield=True):
+                await asyncio.wait(self._readings)
+
+    def read(self, text: str) -> None:
+        """Have a text read after those before it. Without a model nothing is read."""
+        if self._tts_mdl and text:
+            self._readings.append(asyncio.create_task(self._reading(text)))
+
+    async def _reading(self, text: str) -> str | None:
+        async with self._turn:
+            return await read_aloud(self._tts_mdl, text)
+
+    def ready(self) -> Iterator[str]:
+        """The sounds that are made by now, as hex."""
+        while self._readings and self._readings[0].done():
+            if sound := self._readings.popleft().result():
+                yield sound
+
+    async def rest(self) -> AsyncIterator[str]:
+        """All the other sounds, each as soon as it is made."""
+        while self._readings:
+            await asyncio.wait({self._readings[0]})
+            for sound in self.ready():
+                yield sound

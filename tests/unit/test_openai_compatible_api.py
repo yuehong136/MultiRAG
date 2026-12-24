@@ -31,13 +31,13 @@ def test_routes_registered_once_and_legacy_alias_removed(client: Any) -> None:
 @pytest.fixture
 def openai_route(client: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, SimpleNamespace, list[dict[str, Any]]]:
     route = sys.modules["api.apps.restful_apis.openai"]
-    dialog = SimpleNamespace(id="dlg-1", tenant_id="tenant-unit", llm_id="configured-model", tenant_llm_id=1, kb_ids=["kb-1"], prompt_config={})
+    dialog = SimpleNamespace(id="dlg-1", tenant_id="tenant-unit", llm_id="configured-model", tenant_llm_id=1, kb_ids=["kb-1"], prompt_config={"tts": True})
     calls: list[dict[str, Any]] = []
     client.app.dependency_overrides[async_token_required] = lambda: "tenant-unit"
     monkeypatch.setattr(DialogService, "query", classmethod(lambda cls, db, **kwargs: [dialog]))
 
     async def fake_chat(dia: Any, messages: list[dict[str, Any]], db: Any, stream: bool, **kwargs: Any) -> Any:
-        calls.append({"model": dia.llm_id, "model_id": dia.tenant_llm_id, "messages": messages, "stream": stream, **kwargs})
+        calls.append({"model": dia.llm_id, "model_id": dia.tenant_llm_id, "messages": messages, "stream": stream, "tts": dia.prompt_config["tts"], **kwargs})
         if stream:
             yield {"answer": "part", "final": False}
             yield {"answer": "part done", "reference": {"chunks": []}, "final": True}
@@ -190,6 +190,15 @@ def test_stream_final_chunk_carries_reference_metadata_once(openai_route: tuple[
     assert final["finish_reason"] == "stop"
     assert final["delta"]["final_content"] == "part done"
     assert final["delta"]["reference"][0]["document_metadata"] == {"author": "bob"}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_no_sound_is_made_for_an_answer_that_cannot_carry_it(openai_route: tuple[Any, Any, SimpleNamespace, list[dict[str, Any]]], stream: bool) -> None:
+    client, _, dialog, calls = openai_route
+    response = client.post("/api/v1/openai/dlg-1/chat/completions", json={"model": "model", "messages": [{"role": "user", "content": "hi"}], "stream": stream})
+    assert response.status_code == 200 and "part" in response.text
+    assert [call["tts"] for call in calls] == [False]
+    assert dialog.prompt_config == {"tts": True}
 
 
 def test_metadata_filter_no_match_excludes_all_documents(openai_route: tuple[Any, Any, SimpleNamespace, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch) -> None:

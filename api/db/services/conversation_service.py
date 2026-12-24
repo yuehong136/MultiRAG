@@ -2,6 +2,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Iterator
+from contextlib import aclosing
 from copy import deepcopy
 from typing import Any
 from uuid import uuid4
@@ -289,9 +290,10 @@ async def async_completion(
     kwargs["trace_user_id"] = tenant_id
     if stream:
         try:
-            async for ans in async_chat(dia, msg, db, True, **kwargs):
-                ans = structure_answer(conv, ans, message_id, session_id)
-                yield "data:" + json.dumps({"code": 0, "data": ans}, ensure_ascii=False) + "\n\n"
+            async with aclosing(async_chat(dia, msg, db, True, **kwargs)) as answers:
+                async for ans in answers:
+                    ans = structure_answer(conv, ans, message_id, session_id)
+                    yield "data:" + json.dumps({"code": 0, "data": ans}, ensure_ascii=False) + "\n\n"
             await db.run_sync(lambda s: ConversationService.update_by_id(s, conv.id, conv.to_dict()))  # TODO(async-phase4)
         except Exception as e:
             yield "data:" + json.dumps({"code": 500, "message": str(e), "data": {"answer": "**ERROR**: " + str(e), "reference": []}}, ensure_ascii=False) + "\n\n"
@@ -444,9 +446,10 @@ async def async_iframe_completion(
     kwargs["trace_user_id"] = tenant_id
     if stream:
         try:
-            async for ans in async_chat(dia, msg, db, True, **kwargs):
-                ans = structure_answer(conv, ans, message_id, session_id)
-                yield "data:" + json.dumps({"code": 0, "message": "", "data": ans}, ensure_ascii=False) + "\n\n"
+            async with aclosing(async_chat(dia, msg, db, True, **kwargs)) as answers:
+                async for ans in answers:
+                    ans = structure_answer(conv, ans, message_id, session_id)
+                    yield "data:" + json.dumps({"code": 0, "message": "", "data": ans}, ensure_ascii=False) + "\n\n"
             await db.run_sync(lambda s: API4ConversationService.append_message(s, conv.id, conv.to_dict()))  # TODO(async-phase4)
         except Exception as e:
             yield "data:" + json.dumps({"code": 500, "message": str(e), "data": {"answer": "**ERROR**: " + str(e), "reference": []}}, ensure_ascii=False) + "\n\n"

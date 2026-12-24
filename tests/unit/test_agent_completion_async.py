@@ -893,6 +893,40 @@ async def test_completion_passes_template_object_to_canvas(completion_stubs: dic
     assert '"event": "message_end"' in frames[-1] and seen == [value]
 
 
+@pytest.mark.parametrize(("requested", "stream", "given"), [(None, True, "configured"), ("configured", True, "configured"), ("none", True, "none"), ("configured", False, "none")])
+def test_a_shared_bot_makes_sound_only_for_a_stream_that_takes_it(
+    agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, completion_stubs: dict[str, Any], requested: str | None, stream: bool, given: str
+) -> None:
+    seen: list[Any] = []
+
+    async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
+        seen.append(kwargs["audio_output"])
+        yield 'data:{"event":"message","data":{"content":"answer"}}\n\n'
+        yield 'data:{"event":"message_end","data":{}}\n\n'
+
+    monkeypatch.setattr(_route_module("api.apps.restful_apis.bot"), "agent_completion", source)
+    request: dict[str, Any] = {"query": "hi", "stream": stream}
+    if requested is not None:
+        request["audio_output"] = requested
+    response = agent_route_stubs.post("/api/v1/agentbots/agent-1/completions", json=request)
+    assert "answer" in response.text and seen == [given]
+    assert agent_route_stubs.post("/api/v1/agentbots/agent-1/completions", json={"query": "hi", "audio_output": "typo"}).status_code == 422
+
+
+@pytest.mark.parametrize("audio_output", [None, "none"])
+async def test_completion_passes_the_audio_output_to_canvas(completion_stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, audio_output: str | None) -> None:
+    seen: list[Any] = []
+
+    async def run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+        seen.append(kwargs["audio_output"])
+        yield {"event": "message_end", "data": {}}
+
+    monkeypatch.setattr(_FakeCanvas, "run", run)
+    async for _ in canvas_service.completion(_RecordingAsyncSession({}), "tenant-unit", "agent-1", session_id="sess-1", audio_output=audio_output):
+        pass
+    assert seen == [audio_output]
+
+
 @pytest.mark.parametrize("invalid", ["{}", [], False, 0])
 async def test_completion_rejects_invalid_template_before_database(monkeypatch: pytest.MonkeyPatch, invalid: Any) -> None:
     db = _RecordingAsyncSession({})
@@ -912,6 +946,7 @@ def test_restful_agent_template_object_reaches_execution(agent_route_stubs: Test
     module = _route_module("api.apps.restful_apis.agent")
     principal = agent_route_stubs.app.dependency_overrides[async_current_user]()
     seen: list[Any] = []
+    audio: list[Any] = []
 
     class DebugDB(_RecordingAsyncSession):
         async def execute(self, *args: Any, **kwargs: Any) -> Any:
@@ -920,11 +955,13 @@ def test_restful_agent_template_object_reaches_execution(agent_route_stubs: Test
     class DebugCanvas(_FakeCanvas):
         async def run(self, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
             seen.append(kwargs["chat_template_kwargs"])
+            audio.append(kwargs["audio_output"])
             async for event in super().run(**kwargs):
                 yield event
 
     async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
         seen.append(kwargs["chat_template_kwargs"])
+        audio.append(kwargs["audio_output"])
         yield 'data:{"event":"message","data":{"content":"answer"}}\n\n'
         yield 'data:{"event":"message_end","data":{}}\n\n'
 
@@ -957,6 +994,8 @@ def test_restful_agent_template_object_reaches_execution(agent_route_stubs: Test
         payload.update({"openai-compatible": True, "model": "model", "messages": [{"role": "user", "content": "question"}]})
     response = agent_route_stubs.post("/api/v1/agents/chat/completions", json=payload)
     assert response.status_code == 200 and seen == [value]
+    # Neither a complete answer nor an OpenAI-shaped one has a place for sound.
+    assert audio == ["configured" if stream and mode != "openai" else "none"]
     assert "hello" in response.text if mode == "draft" else "answer" in response.text
 
 
