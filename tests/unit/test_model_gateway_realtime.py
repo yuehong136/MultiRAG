@@ -477,6 +477,8 @@ async def test_a_service_that_takes_nothing_any_more_ends_the_session(monkeypatc
                 async def talk() -> None:
                     while True:
                         await _tell(connection, {"type": "input_audio_buffer.append", "audio": "A" * 100_000})
+                        # A send that is taken at once does not yield, and this loop also has to read the farewell.
+                        await asyncio.sleep(0)
 
                 talking = asyncio.create_task(talk())
                 assert await _closed(connection) == (1011, "upstream_error.upstream_timeout")
