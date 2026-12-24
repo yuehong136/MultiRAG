@@ -83,15 +83,15 @@ Channel 进程内有界队列和合作式取消；但它不是 durable Run Platf
 | `RunIssuer`、`RunRequest` | 可信世代、UTC 日批次、原票唯一映射、取回材料、受理结果与封存保留 |
 | `CanvasScope`、`Run` | 租户内的历史、私有输入、来源摘要、事件头、唯一活跃行和第一次取消意图 |
 | `RunInteraction` | 同轮表单组、原生位置、回答编号与一次应用。后续位置由受信宿主给出 |
-| `RunEvent`、`RunOutbox` | 每 Run 连续序号。每事件一份通知，进入 queued 另有 ready 记录。尚无投递者 |
+| `RunEvent`、`RunOutbox` | 每 Run 连续序号。每事件一份通知，进入 queued 另有 ready 记录。由[独立进程](EXECUTION.md#投递)投递 |
+| `RunLease`、`RunProgress`、`RunNodeResult` | [执行权](EXECUTION.md#状态)与[已保存的步骤](PROGRESS.md#存储) |
 
 常规写入按签发屏障、请求、历史、权限和来源、Run、等待的顺序裁决。
 历史写者使用 PostgreSQL `FOR NO KEY UPDATE`，保留与外键检查的兼容，防止历史锁和兄弟终结事务相互等待。
 读者在只读可重复读事务里取同一水位。授权、解析、条件更新或提交失败都不能返回未提交的成功。
 已提交但回复丢失时，按[原票协议](ADMISSION.md)查回。
 
-本片的 `fence` 只识别受控稳定点，不能用作跨服务租约。没有引入第二套图调度、审批、执行凭据或外部发送者。
-[05.2 的责任划分](HARNESS-PLAN.md#052-前的必决项)在通用恢复之前单独决定。
+`fence` 单独不能证明执行者还活着，要和[租约](EXECUTION.md#状态)一起核对。没有引入第二套图调度、审批、执行凭据或外部发送者。
 
 ## 3. 目标 v2 组件
 
@@ -388,6 +388,7 @@ multirag/
 
 截至 2026-08-13，只有 `domain.py`、`schemas.py`、`events.py` 与生成 JSON Schema 的 RUN-F1a
 切片已落地；图中的 service/repository/outbox/stream/authorization/runners/route 均仍是目标目录。
+隔离试点的实际文件见[受理](ADMISSION.md#代码与启用条件)与[执行合同](EXECUTION.md)。
 Run 的 authorization port 只消费 EIM 产出的认证上下文，不负责构造 SDK、Channel、OIDC 或团队角色语义。
 
 禁止：

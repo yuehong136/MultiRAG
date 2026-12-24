@@ -94,8 +94,8 @@ N/N-1 additive fixtures、默认关闭的 composition flag。上述证据齐全�
 验证建库、原票查回、等待消费、无主取消、封存与回收。入口仅在独立宿主显式挂载，主站未注册。
 它与 F1b、F2 共用成果，不能作为通用阶段全部完成的依据。九笔业务修复与 05.1 分开核验。
 
-**05.2 的图恢复分工已定**，见 [ADR-15](DECISIONS.md#run-adr-15--保留-canvas按批次保存进度)。只批准了 S0 到 S2，进展见[进度合同](PROGRESS.md)。
-S3 到 S5、05.3 消费端、D12 试验、依赖变化及任何流量切换均须另批。
+**05.2 的图恢复分工已定**，见 [ADR-15](DECISIONS.md#run-adr-15--保留-canvas按批次保存进度)。已批准 S0 到 S3，见[进度合同](PROGRESS.md)和[执行合同](EXECUTION.md)。
+S4、S5、05.3 消费端、D12 试验、依赖变化及任何流量切换均须另批。
 通用 Dialog、F3–F5 的完整验收不因这次 Canvas 试点免除。
 
 范围：
@@ -118,7 +118,7 @@ S3 到 S5、05.3 消费端、D12 试验、依赖变化及任何流量切换均�
 
 范围：
 
-- 独立 dispatcher 生命周期；有界 batch、claim、retry/backoff、dead-letter/告警；
+- 独立 dispatcher 生命周期；有界 batch、claim、retry/backoff、积压告警（不设 dead-letter，见 [ADR-16](DECISIONS.md#run-adr-16--由-postgresql-租约决定谁能执行)）；
 - `event_id` 稳定投递、partition key、stream trim 与 PG watermark 对账；
 - Valkey outage/recovery；
 - ready/event topic 分离，避免 UI 慢消费者影响 worker 调度。
@@ -128,7 +128,7 @@ S3 到 S5、05.3 消费端、D12 试验、依赖变化及任何流量切换均�
 - commit 前永不发布；commit 后最终可发布；dispatcher crash 可重复但不丢；
 - Valkey flush/trim/重启后从 PostgreSQL 重建，不改变 Run 状态；
 - 重复 `XADD` 不触发第二次 target 执行；
-- backlog、publish latency、retry/dead-letter 有无 PII 的指标和告警；
+- backlog、publish latency、retry 有无 PII 的指标和告警；
 - dispatcher 停止时 v1 完全不受影响。
 
 ### RUN-F4 · Worker claim 与首个 target adapter
