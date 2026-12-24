@@ -106,7 +106,9 @@ def _serve(pipe: Connection, options: dict[str, Any], hold: Any, observed: Any) 
         tokens["service"] = options["service"]
         pipe.send((listener.getsockname()[1], tokens))
         pipe.close()
-        server = uvicorn.Server(uvicorn.Config(wire, lifespan="off", access_log=False, log_level="error", proxy_headers=False))
+        # Async psycopg cannot run on the Proactor loop Uvicorn picks on Windows.
+        loop = "asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto"
+        server = uvicorn.Server(uvicorn.Config(wire, loop=loop, lifespan="off", access_log=False, log_level="error", proxy_headers=False))
         # Preserve the actual request dependency and rollback path. Change
         # only the session factory's engine in this isolated child process.
         with patch.object(db_models, "async_session_factory", sessions):

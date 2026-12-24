@@ -192,7 +192,7 @@ Target adapter 只负责将 Run 输入/取消意图映射到 Dialog、Canvas 或
 
 ## 4. 目标实体
 
-以下是 F0 逻辑实体。隔离子集的物理约束以[迁移 1adf052be406](../../configs/alembic/versions/1adf052be406_run_admission.py)为准。
+以下是 F0 逻辑实体。隔离子集的物理约束以[迁移 1adf052be406](../../configs/alembic/versions/1adf052be406_run_admission.py)为准，进度的两张表见[进度合同](PROGRESS.md#存储)。
 
 ### 4.1 `Run`
 

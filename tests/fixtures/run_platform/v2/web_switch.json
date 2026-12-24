@@ -1,0 +1,360 @@
+{
+ "source": "Web f2352570 serializeGraphToDsl, reopened with deserializeDslToGraph and saved again. The editor's own graph block is left out.",
+ "alone": {
+  "history": [],
+  "messages": [],
+  "reference": [],
+  "globals": {
+   "sys.query": "",
+   "sys.user_id": "",
+   "sys.conversation_turns": 0,
+   "sys.files": [],
+   "sys.file_refs": [],
+   "sys.history": [],
+   "sys.date": ""
+  },
+  "variables": {},
+  "retrieval": [],
+  "path": [],
+  "components": {
+   "begin": {
+    "obj": {
+     "component_name": "Begin",
+     "params": {
+      "enablePrologue": true,
+      "mode": "conversational",
+      "prologue": "Hi! I'm your assistant. What can I do for you?",
+      "inputs": {},
+      "layout_recognize": "DeepDOC",
+      "methods": [
+       "GET"
+      ],
+      "content_types": "application/json",
+      "security": {
+       "auth_type": "basic",
+       "ip_whitelist": [],
+       "token": {
+        "token_header": "",
+        "token_value": ""
+       },
+       "basic_auth": {
+        "username": "",
+        "password": ""
+       },
+       "rate_limit": {
+        "limit": 10,
+        "per": "second"
+       },
+       "max_body_size": "1MB",
+       "jwt": {
+        "algorithm": "HS256",
+        "secret": "",
+        "issuer": "",
+        "audience": "",
+        "required_claims": []
+       },
+       "hmac": {
+        "header": "",
+        "secret": ""
+       }
+      },
+      "schema": {
+       "query": [],
+       "headers": [],
+       "body": []
+      },
+      "response": {
+       "status": 200,
+       "body_template": ""
+      },
+      "execution_mode": "Immediately",
+      "outputs": {}
+     }
+    },
+    "downstream": [
+     "UserFillUp:ask"
+    ],
+    "upstream": []
+   },
+   "UserFillUp:ask": {
+    "obj": {
+     "component_name": "UserFillUp",
+     "params": {
+      "enable_tips": true,
+      "tips": "Continue?",
+      "inputs": {
+       "approved": {
+        "name": "Approved",
+        "type": "line",
+        "optional": false
+       }
+      },
+      "layout_recognize": "DeepDOC",
+      "outputs": {}
+     }
+    },
+    "downstream": [
+     "Switch:route"
+    ],
+    "upstream": [
+     "begin"
+    ]
+   },
+   "Switch:route": {
+    "obj": {
+     "component_name": "Switch",
+     "params": {
+      "conditions": [
+       {
+        "logical_operator": "and",
+        "items": [
+         {
+          "cpn_id": "sys.query",
+          "operator": "=",
+          "value": "only-b"
+         }
+        ],
+        "to": [
+         "Message:b"
+        ]
+       }
+      ],
+      "end_cpn_ids": [
+       "Message:a"
+      ]
+     }
+    },
+    "downstream": [
+     "Message:b",
+     "Message:a"
+    ],
+    "upstream": [
+     "UserFillUp:ask"
+    ]
+   },
+   "Message:a": {
+    "obj": {
+     "component_name": "Message",
+     "params": {
+      "content": [
+       "A"
+      ],
+      "output_format": "",
+      "auto_play": false,
+      "status": 200,
+      "structured_memory": false,
+      "memory_ids": [],
+      "user_id": ""
+     }
+    },
+    "downstream": [
+     "Message:b"
+    ],
+    "upstream": [
+     "Switch:route"
+    ]
+   },
+   "Message:b": {
+    "obj": {
+     "component_name": "Message",
+     "params": {
+      "content": [
+       "B needs {Message:a@content}"
+      ],
+      "output_format": "",
+      "auto_play": false,
+      "status": 200,
+      "structured_memory": false,
+      "memory_ids": [],
+      "user_id": ""
+     }
+    },
+    "downstream": [],
+    "upstream": [
+     "Switch:route",
+     "Message:a"
+    ]
+   }
+  }
+ },
+ "both": {
+  "history": [],
+  "messages": [],
+  "reference": [],
+  "globals": {
+   "sys.query": "",
+   "sys.user_id": "",
+   "sys.conversation_turns": 0,
+   "sys.files": [],
+   "sys.file_refs": [],
+   "sys.history": [],
+   "sys.date": ""
+  },
+  "variables": {},
+  "retrieval": [],
+  "path": [],
+  "components": {
+   "begin": {
+    "obj": {
+     "component_name": "Begin",
+     "params": {
+      "enablePrologue": true,
+      "mode": "conversational",
+      "prologue": "Hi! I'm your assistant. What can I do for you?",
+      "inputs": {},
+      "layout_recognize": "DeepDOC",
+      "methods": [
+       "GET"
+      ],
+      "content_types": "application/json",
+      "security": {
+       "auth_type": "basic",
+       "ip_whitelist": [],
+       "token": {
+        "token_header": "",
+        "token_value": ""
+       },
+       "basic_auth": {
+        "username": "",
+        "password": ""
+       },
+       "rate_limit": {
+        "limit": 10,
+        "per": "second"
+       },
+       "max_body_size": "1MB",
+       "jwt": {
+        "algorithm": "HS256",
+        "secret": "",
+        "issuer": "",
+        "audience": "",
+        "required_claims": []
+       },
+       "hmac": {
+        "header": "",
+        "secret": ""
+       }
+      },
+      "schema": {
+       "query": [],
+       "headers": [],
+       "body": []
+      },
+      "response": {
+       "status": 200,
+       "body_template": ""
+      },
+      "execution_mode": "Immediately",
+      "outputs": {}
+     }
+    },
+    "downstream": [
+     "UserFillUp:ask"
+    ],
+    "upstream": []
+   },
+   "UserFillUp:ask": {
+    "obj": {
+     "component_name": "UserFillUp",
+     "params": {
+      "enable_tips": true,
+      "tips": "Continue?",
+      "inputs": {
+       "approved": {
+        "name": "Approved",
+        "type": "line",
+        "optional": false
+       }
+      },
+      "layout_recognize": "DeepDOC",
+      "outputs": {}
+     }
+    },
+    "downstream": [
+     "Switch:route"
+    ],
+    "upstream": [
+     "begin"
+    ]
+   },
+   "Switch:route": {
+    "obj": {
+     "component_name": "Switch",
+     "params": {
+      "conditions": [
+       {
+        "logical_operator": "and",
+        "items": [
+         {
+          "cpn_id": "sys.query",
+          "operator": "=",
+          "value": "only-b"
+         }
+        ],
+        "to": [
+         "Message:b",
+         "Message:a"
+        ]
+       }
+      ],
+      "end_cpn_ids": [
+       "Message:a"
+      ]
+     }
+    },
+    "downstream": [
+     "Message:b",
+     "Message:a",
+     "Message:a"
+    ],
+    "upstream": [
+     "UserFillUp:ask"
+    ]
+   },
+   "Message:a": {
+    "obj": {
+     "component_name": "Message",
+     "params": {
+      "content": [
+       "A"
+      ],
+      "output_format": "",
+      "auto_play": false,
+      "status": 200,
+      "structured_memory": false,
+      "memory_ids": [],
+      "user_id": ""
+     }
+    },
+    "downstream": [
+     "Message:b"
+    ],
+    "upstream": [
+     "Switch:route",
+     "Switch:route"
+    ]
+   },
+   "Message:b": {
+    "obj": {
+     "component_name": "Message",
+     "params": {
+      "content": [
+       "B needs {Message:a@content}"
+      ],
+      "output_format": "",
+      "auto_play": false,
+      "status": 200,
+      "structured_memory": false,
+      "memory_ids": [],
+      "user_id": ""
+     }
+    },
+    "downstream": [],
+    "upstream": [
+     "Switch:route",
+     "Message:a"
+    ]
+   }
+  }
+ }
+}

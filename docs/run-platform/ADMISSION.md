@@ -17,7 +17,7 @@
   [图位置](../../api/run_platform/forms.py)只认普通 Begin 直连一组静态标量 UserFillUp。每个组件 ID 仅有一份回答，
   支持 line、paragraph、number、boolean，拒绝动态模板、文件和含糊边。后续位置由宿主提供，不能由客户端指定。
   [状态机适配](../../api/run_platform/ledger.py)的 `open_wait` 把已验证的上一组答案与下一稳定点一次提交。
-  它不负责决定通用图的下一步。原图用摘要绑定，来源版本变化会阻止推进。
+  它不负责决定通用图的下一步。由图执行到达的等待见[进度合同](PROGRESS.md#进度与继续)。原图用摘要绑定，来源版本变化会阻止推进。
 - [机器契约](../../api/run_platform/commands.py)和[请求样本](../../tests/fixtures/run_platform/v2/admission.json)
   与 [HTTP 回归](../../tests/unit/test_run_admission_http.py)共同检查输入。运行时仍需校验分支条件、权限和数据库事实。
   默认应用未挂载这十条路由，旧 SDK、bot、共享页和 Channel 均没有被接入或取得 v2 执行权。

@@ -2,6 +2,7 @@
 
 Only the admission port can create a Run. No dispatcher or business-worker
 path exists here. Waiting is a trusted form checkpoint, never an HTTP verb.
+Version 1 is a host-selected form position. Version 2 names a saved step.
 """
 
 from __future__ import annotations
@@ -20,7 +21,10 @@ from api.run_platform.canvas import Source, conflict, existing
 from api.run_platform.commands import CanvasTarget, Refused, RunSnapshot, RunState, SubmitInteraction, Waiting, invalid, unavailable
 from api.run_platform.domain import DesiredRunState, RunLifecycle, RunStatus
 from api.run_platform.forms import first_position, validate_answer, validate_position
+from api.run_platform.preflight import GraphRefused, check_graph
 from api.run_platform.schemas import RunEventEnvelope
+
+MAX_WAIT = timedelta(days=1)
 
 
 async def clock(db: AsyncSession) -> datetime:
@@ -76,6 +80,9 @@ async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target
 async def create(db: AsyncSession, access: Access, source: Source, target: CanvasTarget, history_revision: int, payload: dict[str, Any], previous: Run | None = None) -> Run:
     try:
         first_position(source.snapshot)
+        check_graph(source.snapshot)
+    except GraphRefused as error:
+        raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details=error.details) from None
     except ValueError:
         raise Refused(422, "RUN_OPERATION_UNSUPPORTED") from None
     scope = await source.bind_scope(db, access, history_revision)
@@ -120,7 +127,7 @@ async def last_wait(db: AsyncSession, run: Run, *, lock: bool) -> RunInteraction
 def checked_position(wait: RunInteraction, run: Run) -> dict[str, Any]:
     check = wait.checkpoint
     if (
-        check.get("v") != 1
+        check.get("v") not in (1, 2)
         or check.get("graph") != run.graph_digest
         or check.get("id") != wait.id
         or check.get("revision") != wait.revision
@@ -159,6 +166,46 @@ async def snapshot(db: AsyncSession, run: Run) -> RunSnapshot:
     )
 
 
+async def claim(db: AsyncSession, access: Access, generation: str, run_id: str, expected_version: int) -> tuple[Run, Source, RunInteraction | None]:
+    """Lock a queued Run for its trusted host. The caller decides what starts."""
+    gate = await authority(db, generation, lock=True)
+    if gate.mode != "open":
+        unavailable()
+    run, source = await existing(db, access, run_id, "interaction", lock=True)
+    if run.status != RunStatus.QUEUED or run.version != expected_version or run.cancel_at or run.payload is None:
+        raise state_conflict()
+    if not source.scope or source.scope.frozen or source.digest != run.graph_digest or source.scope.history_revision != run.history_revision:
+        raise conflict()
+    prior = await last_wait(db, run, lock=True)
+    if prior is not None:
+        if prior.state != "submitted" or prior.applied_at or prior.response is None:
+            raise state_conflict()
+        validate_answer(checked_position(prior, run)["forms"], prior.response)
+    return run, source, prior
+
+
+async def add_wait(db: AsyncSession, run: Run, now: datetime, check: dict[str, Any], lifetime: timedelta) -> None:
+    """Open one form group and give up execution. The caller holds the Run lock."""
+    wait_id = uuid4().hex
+    checkpoint = check | {"id": wait_id, "run_id": run.id, "graph": run.graph_digest, "revision": 1}
+    wait = RunInteraction(
+        id=wait_id,
+        tenant_id=run.tenant_id,
+        run_id=run.id,
+        occurrence=check["occurrence"],
+        revision=1,
+        checkpoint=checkpoint,
+        checkpoint_digest=snapshot_digest(checkpoint),
+        state="open",
+        created_at=now,
+        expires_at=now + lifetime,
+    )
+    db.add(wait)
+    run.fence += 1
+    data = {"interaction_id": wait_id, "revision": 1, "expires_at": wait.expires_at.isoformat(), "forms": check["forms"]}
+    await append(db, run, now, "interaction.required", target=RunStatus.WAITING_INPUT, data=data)
+
+
 async def open_wait(
     db: AsyncSession,
     access: Access,
@@ -176,61 +223,30 @@ async def open_wait(
     host must supply the prior submission and the next stable position together.
     Nothing invokes a component, tool, model or scheduling loop.
     """
-    gate = await authority(db, generation, lock=True)
-    if gate.mode != "open" or lifetime <= timedelta() or lifetime > timedelta(days=1):
+    if lifetime <= timedelta() or lifetime > MAX_WAIT:
         unavailable()
-    run, source = await existing(db, access, run_id, "interaction", lock=True)
-    if run.status != RunStatus.QUEUED or run.version != expected_version or run.cancel_at or run.payload is None:
-        raise state_conflict()
-    if not source.scope or source.scope.frozen or source.digest != run.graph_digest or source.scope.history_revision != run.history_revision:
-        raise conflict()
-    prior = await last_wait(db, run, lock=True)
+    run, source, prior = await claim(db, access, generation, run_id, expected_version)
     occurrence = 1
     if prior is None:
         if previous_submission is not None or position is not None or run.started_at is not None:
             raise state_conflict()
         position = first_position(source.snapshot)
     else:
-        if not previous_submission or prior.state != "submitted" or prior.submission_id != previous_submission or prior.applied_at or not position or prior.response is None:
+        # A Run with saved progress continues from its step, never from here.
+        if not previous_submission or prior.submission_id != previous_submission or not position or prior.checkpoint["v"] != 1:
             raise state_conflict()
-        validate_answer(checked_position(prior, run)["forms"], prior.response)
         occurrence = prior.occurrence + 1
     forms = validate_position(source.snapshot, position)
     now = await clock(db)
     run.fence += 1
     await append(db, run, now, "run.started", target=RunStatus.RUNNING, data={"stage": "form_checkpoint"})
-    wait_id = uuid4().hex
-    checkpoint = {
-        "id": wait_id,
-        "v": 1,
-        "run_id": run.id,
-        "graph": run.graph_digest,
-        "path": list(position),
-        "forms": forms,
-        "occurrence": occurrence,
-        "revision": 1,
-        "applied_submission": previous_submission,
-    }
-    if prior is not None:
+    checkpoint = {"v": 1, "path": list(position), "forms": forms, "occurrence": occurrence, "applied_submission": previous_submission}
+    if prior is not None and prior.response is not None:
         prior.applied_at = now
         # Store the validated output of this one pure form group, separately
         # from the next group even when both have the same component names.
         checkpoint["answers"] = prior.response
-    wait = RunInteraction(
-        id=wait_id,
-        tenant_id=run.tenant_id,
-        run_id=run.id,
-        occurrence=occurrence,
-        revision=1,
-        checkpoint=checkpoint,
-        checkpoint_digest=snapshot_digest(checkpoint),
-        state="open",
-        created_at=now,
-        expires_at=now + lifetime,
-    )
-    db.add(wait)
-    run.fence += 1
-    await append(db, run, now, "interaction.required", target=RunStatus.WAITING_INPUT, data={"interaction_id": wait_id, "revision": 1, "expires_at": wait.expires_at.isoformat(), "forms": forms})
+    await add_wait(db, run, now, checkpoint, lifetime)
     return await snapshot(db, run)
 
 
@@ -246,7 +262,7 @@ async def submit(db: AsyncSession, run: Run, source: Source, command: SubmitInte
     if not source.scope or source.scope.frozen or source.digest != run.graph_digest or source.scope.history_revision != run.history_revision:
         raise conflict()
     check = checked_position(wait, run)
-    if check["forms"] != validate_position(source.snapshot, tuple(check["path"])):
+    if check["forms"] != validate_position(source.snapshot, tuple(check["forms"])):
         unavailable()
     try:
         validate_answer(check["forms"], command.response)

@@ -132,6 +132,16 @@ def _merge_key(dest: dict[str, Any], key: str, value: Any) -> None:
         raise ValueError("Conflicting variable assignments")
 
 
+def changed_slots(original: Any, local: Any, aliases: dict[int, Any]) -> Any:
+    """What one invocation changed in place. None for an untouched container."""
+    if isinstance(original, tuple):
+        return None
+    if isinstance(original, list):
+        # Append is the only in-place array operator.
+        return local if len(local) != len(original) else None
+    return {key: value for key, value in local.items() if aliases.get(id(value), value) is not original.get(key, _MISSING)} or None
+
+
 def publish_assignments(canvas: Graph, completed: list[_VariableWrites]) -> None:
     """Merge changed slots only. A failed or timed-out node never enters this list."""
     if not completed:
@@ -144,17 +154,13 @@ def publish_assignments(canvas: Graph, completed: list[_VariableWrites]) -> None
         for key in writes.replaced:
             _merge_key(roots, key, writes.roots[key])
         for original, local in writes.copies.values():
-            if isinstance(original, tuple):
-                continue
-            if isinstance(original, list):
-                # Append is the only in-place array operator.
-                if len(local) != len(original):
-                    if id(original) in changes:
-                        raise ValueError("Conflicting variable assignments")
-                    changes[id(original)] = local
-                continue
-            for key, value in local.items():
-                if aliases.get(id(value), value) is not original.get(key, _MISSING):
+            changed = changed_slots(original, local, aliases)
+            if isinstance(changed, list):
+                if id(original) in changes:
+                    raise ValueError("Conflicting variable assignments")
+                changes[id(original)] = changed
+            elif changed is not None:
+                for key, value in changed.items():
                     _merge_key(changes.setdefault(id(original), {}), key, value)
 
     resolved: dict[int, Any] = {}

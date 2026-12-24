@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
@@ -147,6 +149,30 @@ def test_admission_binds_source_digest_and_release(lab: Lab) -> None:
         assert db.scalar(sa.select(CanvasScope.id).where(CanvasScope.agent_id == lab.agent)) is None
         assert db.get_one(RunRequest, other["request_ref"]).accepted_at is None
         assert db.get_one(RunRequest, key["request_ref"]).accepted_at is None
+
+
+@pytest.mark.parametrize("mode", ["published", "draft"])
+def test_unfinishable_graph_is_named_and_leaves_the_key_unused(lab: Lab, mode: str) -> None:
+    saved = json.loads((Path(__file__).parents[1] / "fixtures/run_platform/v2/web_switch.json").read_text(encoding="utf-8"))
+    refused = []
+    for name in ("alone", "both"):
+        lab.canvas()
+        with Session(lab.engine) as db, db.begin():
+            db.get_one(UserCanvas, lab.agent).dsl = saved[name]
+            db.get_one(UserCanvasVersion, lab.version).dsl = saved[name]
+        binding = lab.message(mode)
+        key = lab.a.reserve(binding)
+        response = lab.b.send(key, body=lab.create_body(binding))
+        if name == "both":
+            assert check(response, 202)["run"]["status"] == "queued"
+            break
+        error = check(response, 422, "RUN_OPERATION_UNSUPPORTED")["error"]
+        refused.append(error["details"])
+        assert check(lab.a.lookup(key), 200)["status"] == "reserved"
+        with Session(lab.engine) as db:
+            assert db.get_one(RunRequest, key["request_ref"]).accepted_at is None
+            assert db.scalar(sa.select(CanvasScope.id).where(CanvasScope.agent_id == lab.agent)) is None
+    assert refused == [{"reason": "branch_dependency_not_selected", "switch_id": "Switch:route", "component_id": "Message:b", "requires": "Message:a"}]
 
 
 def test_same_ticket_same_key_cross_version_and_unambiguous_intent(lab: Lab) -> None:
