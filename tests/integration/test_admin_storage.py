@@ -23,8 +23,8 @@ from api.utils import health_utils
 from common import resources
 from core.utils.milvus_conn import MilvusConnection
 from core.utils.minio_conn import MultiRAGMinio
-from tests.integration.test_sandbox_provider_settings import sandbox_admin_runtime as sandbox_admin_runtime
 from tests.support.resource_journal import ResourceJournal
+from tests.support.sandbox_admin import sandbox_admin_runtime as sandbox_admin_runtime
 
 
 def test_admin_probes_and_scoped_listing(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

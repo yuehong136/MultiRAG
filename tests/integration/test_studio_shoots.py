@@ -1,6 +1,5 @@
 """Authenticated Studio contract over PostgreSQL, private storage and FFmpeg."""
 
-import time
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from threading import Event
@@ -10,92 +9,20 @@ import pytest
 from PIL import Image
 from sqlalchemy.orm import Session
 
-from api.db.db_models import StudioShoot, TenantModel, TenantModelInstance, TenantModelProvider
-from api.db.model_contract import MODEL_TYPE_BITS
+from api.db.db_models import StudioShoot, TenantModel
 from api.db.services import studio_adapters, studio_assets, studio_runner
 from api.media.studio_protocol import StudioError
 from common.app_config import get_app_config
 from common.image_providers import GeneratedImage, ImageResult
-from tests.integration.test_creative_assets import picture
-from tests.support.creative_studio import Workbench, key
+from tests.support.creative_studio import key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.studio_bench import Bench, picture
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
-
-
-class Bench(Workbench):
-    def __init__(self, env: Json, patch: pytest.MonkeyPatch) -> None:
-        super().__init__(env, patch)
-        self.path = self.start()
-        self.runs = self.path + "/shoots"
-        rev = self.data("GET", self.path)["revision"]
-        self.clip, self.layer, self.shot = key(), key(), key()
-        self.image = self.upload("red")
-        take = key()
-        doc = rev["document"]
-        doc["board"]["layers"] = [{"kind": "image", "asset_id": self.image, "id": self.layer}]
-        doc["shots"] = [{"id": self.shot, "title": "Editor", "takes": [{"id": take, "asset_id": self.image}]}]
-        doc["clips"] = [{"id": self.clip, "shot_id": self.shot, "take_id": take, "fit": "cover", "frames": 72}]
-        self.rev = self.save(self.path, rev)
-        self.match = {"If-Match": '"' + self.rev["id"] + '"'}
-        self.initial: Json = {"revision_id": self.rev["id"], "target_id": self.clip, "variants": [{}], "action": "frame", "start": 20, "end": 21, "frame": 20}
-
-    def upload(self, color: str) -> str:
-        item = self.data("POST", self.path + "/uploads", 201, files={"file": ("frame.png", picture(color), "image/png")}, headers={"Idempotency-Key": key()})
-        return str(item["id"])
-
-    def model(self, video: bool = False) -> str:
-        model, instance, provider = key(), key(), key()
-        with Session(self.env["engine"]) as db:
-            db.add(TenantModelProvider(id=provider, tenant_id=self.env["ids"]["owner"], provider_name="VolcEngine" if video else "OpenAI"))
-            db.flush()
-            db.add(TenantModelInstance(id=instance, provider_id=provider, instance_name="trial", api_key="test-only-secret"))
-            db.flush()
-            db.add(
-                TenantModel(
-                    id=model,
-                    provider_id=provider,
-                    instance_id=instance,
-                    model_name="doubao-seedance-2-5-flash-261115" if video else "gpt-image-2.5-flare",
-                    model_type=MODEL_TYPE_BITS["video_generation" if video else "image_generation"],
-                )
-            )
-            db.commit()
-        get_app_config().creative_studio.trial_models[model] = frozenset(["pair", "first", "references"] if video else ["mask", "whole", "markup"])
-        return model
-
-    def quote(self, payload: Json, request: str | None = None) -> Json:
-        return self.data("POST", self.runs, 201, headers={**self.match, "Idempotency-Key": request or key()}, json=payload)
-
-    def approve(self, offer: Json, payload: Json, expected: int = 202, request: str | None = None, **overrides: Any) -> Json:
-        cost = offer["scope"]["cost"]
-        body = {
-            "direction": payload,
-            "proof": offer["proof"],
-            "max_calls": cost["calls"],
-            "currency": cost["currency"],
-            "budget_micros": cost["amount_micros"],
-            "accept_metered": True,
-            "accept_unknown": True,
-            **overrides,
-        }
-        r = self.request("POST", self.runs + "/" + offer["id"] + "/approve", expected, headers={**self.match, "Idempotency-Key": request or key()}, json=body)
-        return r.json().get("data", r.json())
-
-    def wait(self, job: Json) -> Json:
-        for _ in range(180):
-            status = self.data("GET", self.runs + "/" + job["id"])
-            if status["state"] not in ("queued", "running"):
-                return status
-            time.sleep(0.08)
-        pytest.fail("receipt timeout")
-
-    def recent(self) -> Json:
-        return self.data("GET", self.runs + "?branch_id=" + self.rev["branch_id"])
 
 
 def test_materialization_and_scope(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

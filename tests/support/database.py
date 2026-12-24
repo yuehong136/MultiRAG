@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import pytest
 import sqlalchemy as sa
 
 from common.config_utils import CONFIGS
@@ -134,4 +135,11 @@ def scratch_database(evidence: Path, *, bootstrap: bool = True) -> Iterator[sa.E
                 cfg = _alembic_config()
                 cfg.attributes["connection"] = connection
                 command.stamp(cfg, "head")
+        yield engine
+
+
+@pytest.fixture
+def bootstrapped_engine(postgres_service: None, tmp_path: Path) -> Iterator[sa.Engine]:
+    evidence = Path(os.environ.get("MULTIRAG_G_EVIDENCE_DIR", str(tmp_path)))
+    with scratch_database(evidence) as engine:
         yield engine

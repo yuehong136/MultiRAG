@@ -1,19 +1,14 @@
 """Owned PostgreSQL and HTTP evidence for provider-instance model lifecycles."""
 
-import errno
 import json
-import socket
-import threading
-from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from collections.abc import AsyncIterator
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
@@ -26,44 +21,13 @@ from api.db.model_contract import MODEL_TYPE_BITS, ConnectionCandidate, ModelReg
 from api.db.services import provider_verification
 from common import resources, settings
 from common.constants import ActiveStatusEnum
-from tests.support.provider_instances import REAL_VERIFY_MODEL, tenant, use_owned_provider_probe
+from tests.support.provider_instances import REAL_VERIFY_MODEL, create, registered_provider, tenant, use_owned_provider_probe
 from tests.support.provider_instances import http as http
 from tests.support.provider_instances import owned_engine as owned_engine
 from tests.support.registered_model import register_model
 from tests.support.resource_journal import ResourceJournal
 
 pytestmark = pytest.mark.integration
-
-
-@contextmanager
-def registered_provider(handler: type[BaseHTTPRequestHandler], case: str) -> Iterator[str]:
-    journal = ResourceJournal(case)
-    for attempt in range(32):
-        address = ("127.0.0.1", 30000 + int(uuid4().hex[:4], 16) % 20000)
-        journal.event("reserve-listener", address=list(address), attempt=attempt + 1)
-        server = ThreadingHTTPServer(address, handler, bind_and_activate=False)
-        try:
-            server.server_bind()
-            server.server_activate()
-        except OSError as error:
-            server.server_close()
-            if error.errno != errno.EADDRINUSE or attempt == 31:
-                raise
-            continue
-        break
-    journal.event("reserve-thread", name=case, listener=list(address))
-    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, name=case)
-    worker.start()
-    try:
-        yield f"http://{address[0]}:{address[1]}"
-    finally:
-        server.shutdown()
-        worker.join(5)
-        server.server_close()
-        assert not worker.is_alive()
-        with socket.socket() as reader:
-            assert reader.connect_ex(address) != 0
-        journal.event("listener-independent-readback", address=list(address), absent=True, worker_joined=True)
 
 
 def _exercise_discovery(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, web_checkout: Path | None = None) -> None:
@@ -225,23 +189,6 @@ def test_discovery_pinned_web_consumer_and_independent_sql(http: tuple[Any, ...]
     checkout = Path(os.environ["WEB_COMPLETION_CHECKOUT"])
     assert (checkout / "scripts/verify-provider-discovery-routes.ts").is_file()
     _exercise_discovery(http, monkeypatch, tmp_path, checkout)
-
-
-def create(client: TestClient, name: str = "first", *, models: list[str] | None = None) -> dict[str, Any]:
-    provider = client.put("/api/v1/providers", json={"provider_name": "OpenAI"})
-    assert provider.status_code in {200, 409}, provider.text
-    body = {"instance_name": name, "api_key": "fixture-shared-key", "base_url": f"https://{name}.invalid/v1", "region": ""}
-    if models is not None:
-        body["model_ids"] = models
-    if models == []:
-        body["custom_model"] = {"model_name": "verified-fixture-model", "model_types": ["chat"], "max_tokens": 0}
-    response = client.post("/api/v1/providers/OpenAI/instances", json=body)
-    assert response.status_code == 200, response.text
-    if models == []:
-        items = client.get(f"/api/v1/providers/OpenAI/instances/{name}/models").json()["data"]["items"]
-        assert len(items) == 1
-        assert client.request("DELETE", f"/api/v1/providers/OpenAI/instances/{name}/models", json={"model_name": [items[0]["name"]]}).status_code == 200
-    return response.json()["data"]
 
 
 @pytest.mark.parametrize("suffix", ["", "@Builtin"])

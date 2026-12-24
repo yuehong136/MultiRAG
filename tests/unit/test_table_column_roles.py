@@ -164,7 +164,10 @@ async def test_dataflow_keywords_use_the_same_delimiters_and_whitespace_filter(m
         return True
 
     monkeypatch.setattr(pipeline_module, "Pipeline", Pipeline)
-    monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", dsl="{}"))
+    monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", canvas_category="dataflow_canvas", dsl="{}"))
+    # The worker runs a dataset flow only while the document is still bound to it.
+    binding = SimpleNamespace(digest=None, pipeline_id="pipeline", default_flow=None, parser_config={}, name="pipeline.txt")
+    monkeypatch.setattr(db, "execute", lambda *a, **kw: SimpleNamespace(one_or_none=lambda: binding))
     monkeypatch.setattr(task_executor, "set_progress", lambda *a, **kw: None)
     monkeypatch.setattr(task_executor, "get_schema", AsyncMock(return_value={}))
     monkeypatch.setattr(task_executor, "insert_chunks", insert)
@@ -172,7 +175,7 @@ async def test_dataflow_keywords_use_the_same_delimiters_and_whitespace_filter(m
     monkeypatch.setattr(task_executor, "record_task_pipeline", lambda *a: None)
     monkeypatch.setattr(task_executor.KnowledgebaseService, "get_by_id", lambda *a: SimpleNamespace(name="scratch"))
     monkeypatch.setattr(db, "get_bind", lambda: None)
-    task = {"id": "task", "doc_id": "doc", "kb_id": "kb", "tenant_id": "tenant", "dataflow_id": "pipeline", "task_type": "dataflow", "name": "pipeline.txt"}
+    task = {"id": "task", "doc_id": "doc", "kb_id": "kb", "tenant_id": "tenant", "dataflow_id": "pipeline", "pipeline_id": "pipeline", "task_type": "dataflow", "name": "pipeline.txt"}
     await task_executor.run_dataflow(db, task)
     assert len(inserted) == 1 and inserted[0]["important_kwd"] == ["功能", "配置", "参数", "问题", "排查"]
     assert inserted[0]["important_tks"] == task_executor.rag_tokenizer.tokenize("功能 配置 参数 问题 排查")

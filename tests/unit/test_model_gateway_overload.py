@@ -11,7 +11,6 @@ from contextlib import closing, contextmanager
 
 import pytest
 from fastapi import FastAPI, WebSocket
-from websockets.exceptions import InvalidMessage, InvalidStatus
 from websockets.sync.client import connect
 
 from api.model_gateway import overload, server
@@ -230,6 +229,9 @@ def _get(connection: socket.socket) -> bytes:
     return answer
 
 
+_UPGRADE = b"GET /echo HTTP/1.1\r\nhost: gateway\r\nconnection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n"
+
+
 def _until_closed(connection: socket.socket) -> bytes:
     answer = b""
     while chunk := connection.recv(4096):
@@ -270,11 +272,11 @@ def test_a_websocket_keeps_its_place_until_it_ends():
                 live.send("hello")
                 assert live.recv(timeout=10) == "hello"
                 # The only place is taken, by a connection that is no longer HTTP.
-                with closing(socket.create_connection(("127.0.0.1", port), timeout=10)) as other:
-                    other.sendall(b"GET /healthz HTTP/1.1\r\nhost: gateway\r\n\r\n")
-                    assert _until_closed(other).startswith(b"HTTP/1.1 503")
-                with pytest.raises((InvalidStatus, InvalidMessage)):
-                    connect(f"ws://127.0.0.1:{port}/echo", open_timeout=10)
+                # The gate answers before it reads, which the WebSocket client cannot take, so both callers are plain sockets.
+                for request in (b"GET /healthz HTTP/1.1\r\nhost: gateway\r\n\r\n", _UPGRADE):
+                    with closing(socket.create_connection(("127.0.0.1", port), timeout=10)) as other:
+                        other.sendall(request)
+                        assert _until_closed(other).startswith(b"HTTP/1.1 503")
             deadline = time.monotonic() + 10
             while True:
                 with closing(socket.create_connection(("127.0.0.1", port), timeout=10)) as again:

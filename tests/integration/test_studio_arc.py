@@ -1,6 +1,5 @@
 """Exercise planning and local camera continuation through real Studio HTTP boundaries."""
 
-import json
 from typing import Any
 
 import pytest
@@ -9,28 +8,15 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import StudioMission, StudioShoot
 from api.db.services import studio_planner
-from tests.integration.test_studio_continuity import Reel
-from tests.integration.test_studio_missions import consent
 from tests.support.creative_studio import key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.studio_bench import Reel, consent, sequence, suggest
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
-
-
-def sequence(b: Reel, model: str | None = None, automatic: bool = True) -> Json:
-    return b.brief(
-        model, targets=[b.fourth, b.second, b.clip], arc={"pace": "rise", "samples": [b.fourth, b.clip] if model else [], "auto_trial": automatic}, fields=["looks", "frames"] if model else []
-    )
-
-
-def suggest(content: Json) -> str:
-    links = [{"scene": g["scene"], "entry": "Harbour", "exit": "Wake", "match": "Pale sky"} for g in content["sequence"]["groups"] if g["editable"]]
-    beats = [{"slot": c["slot"], "option": 1, "reason": "Pull closer", "value": "", "strength": 90, "reverse": False, "mirror": False} for c in content["slots"] if c["editable"]]
-    return json.dumps({"title": "Return", "overview": "Build tension", "attention": [], "beats": beats, "links": links})
 
 
 def test_camera_autotrial_uses_one_receipt_and_no_network(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

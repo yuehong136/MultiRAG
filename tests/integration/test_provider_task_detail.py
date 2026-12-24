@@ -8,9 +8,9 @@ from uuid import uuid4
 
 import pytest
 
-from tests.integration.test_provider_instances import registered_provider
 from tests.support.provider_instances import http as http
 from tests.support.provider_instances import owned_engine as owned_engine
+from tests.support.provider_instances import registered_provider
 
 
 def test_owned_task_detail(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:

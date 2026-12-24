@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 import requests
 
-from tests.integration.test_skill_use import call, grant
+from tests.support.skill_use import call, grant
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.skills_http import image_http_api as image_http_api
 from tests.support.skills_http import image_http_database as image_http_database

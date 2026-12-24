@@ -8,36 +8,13 @@ import pytest
 import requests
 
 from common.app_config import get_app_config
-from tests.integration.test_image_artworks import ROOT, Studio, key
-from tests.integration.test_image_template_http import _start
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.image_artworks import ROOT, create_series, key, match
 
 pytestmark = pytest.mark.integration
-
-
-def create_series(env: dict[str, Any], patch: pytest.MonkeyPatch, *, flat: bool = False) -> tuple[Studio, str, str, dict[str, Any]]:
-    s, w, _, args, _ = _start(env, patch, flat=flat)
-    saved = s.data("POST", w + "/templates", 201, json=args)
-    s.request("GET", w + "/series", 403)
-    cfg = get_app_config().image_artwork
-    patch.setattr(cfg, "series", cfg.read)
-    s.request("GET", w + "/project-assets", 403)
-    patch.setattr(cfg, "project_assets", cfg.read)
-    cmd = {"template_id": saved["id"], "request_id": key()}
-    first = s.request("POST", w + "/series", 201, json=cmd)
-    assert first.headers["etag"] == '"series-1"'
-    sheet = first.json()["data"]
-    assert s.data("POST", w + "/series", 201, json=cmd) == sheet
-    assert len(s.data("GET", w + "/series")["items"]) == 1
-    assert len(sheet["sheet"]["rows"]) == 2 and sheet["revision"] == 1
-    return s, w, w + "/series/" + sheet["id"], sheet
-
-
-def match(revision: int) -> dict[str, str]:
-    return {"If-Match": f'"series-{revision}"'}
 
 
 def test_private_sheet_conflict_and_recovery(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

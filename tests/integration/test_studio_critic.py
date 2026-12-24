@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-import json
 from typing import Any
 
 import pytest
@@ -10,33 +9,15 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import StudioMission, StudioShoot
 from api.db.services import studio_planner
-from tests.integration.test_studio_arc import sequence
-from tests.integration.test_studio_continuity import Reel
-from tests.integration.test_studio_missions import consent
 from tests.support.creative_studio import key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.studio_bench import Reel, assessment, consent, sequence
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
-
-
-def assessment(content: Json) -> str:
-    findings: Json = {"title": "Compare takes", "overview": "Check the horizon"}
-    for slot in content["slots"]:
-        active = slot["slot"] == 2
-        findings["shot_" + str(slot["slot"])] = {
-            "subject": "unknown",
-            "framing": {"concern": "watch", "reframe": {"option": 3, "strength": 78, "mirror": False, "reverse": False}} if active else "clear",
-            "continuity": "unknown",
-            "primary": slot["evidence"][-1]["image"],
-            "supporting": [],
-            "observation": "A tight crop",
-            "recommendation": "Allow more space",
-        }
-    return json.dumps(findings)
 
 
 def test_grounded_review_checks_actual_candidate_and_repair_scope(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

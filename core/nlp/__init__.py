@@ -1147,7 +1147,8 @@ def naive_merge(sections: str | list, chunk_token_num: int = 128, delimiter: str
 
 
 def _sentence_pieces(text: str, delimiters: str, budget: int) -> list[str]:
-    if not delimiters or num_tokens_from_string(text) < budget:
+    # Without a budget nothing is oversized: layout parsers pass 0 to keep each of their blocks as one chunk.
+    if not delimiters or budget <= 0 or num_tokens_from_string(text) < budget:
         return [text]
     # Keep punctuation attached to its sentence, including runs such as “？！”.
     return re.split(rf"(?<={delimiters})(?!{delimiters})", text)

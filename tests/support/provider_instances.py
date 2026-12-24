@@ -1,9 +1,14 @@
 """Shared owned PostgreSQL and HTTP fixtures for provider-instance contracts."""
 
 import asyncio
+import errno
 import hashlib
+import socket
 import sys
+import threading
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -108,3 +113,51 @@ def http(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[tupl
         finally:
             assert client.portal is not None
             client.portal.call(engine.dispose)
+
+
+@contextmanager
+def registered_provider(handler: type[BaseHTTPRequestHandler], case: str) -> Iterator[str]:
+    journal = ResourceJournal(case)
+    for attempt in range(32):
+        address = ("127.0.0.1", 30000 + int(uuid4().hex[:4], 16) % 20000)
+        journal.event("reserve-listener", address=list(address), attempt=attempt + 1)
+        server = ThreadingHTTPServer(address, handler, bind_and_activate=False)
+        try:
+            server.server_bind()
+            server.server_activate()
+        except OSError as error:
+            server.server_close()
+            if error.errno != errno.EADDRINUSE or attempt == 31:
+                raise
+            continue
+        break
+    journal.event("reserve-thread", name=case, listener=list(address))
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, name=case)
+    worker.start()
+    try:
+        yield f"http://{address[0]}:{address[1]}"
+    finally:
+        server.shutdown()
+        worker.join(5)
+        server.server_close()
+        assert not worker.is_alive()
+        with socket.socket() as reader:
+            assert reader.connect_ex(address) != 0
+        journal.event("listener-independent-readback", address=list(address), absent=True, worker_joined=True)
+
+
+def create(client: TestClient, name: str = "first", *, models: list[str] | None = None) -> dict[str, Any]:
+    provider = client.put("/api/v1/providers", json={"provider_name": "OpenAI"})
+    assert provider.status_code in {200, 409}, provider.text
+    body = {"instance_name": name, "api_key": "fixture-shared-key", "base_url": f"https://{name}.invalid/v1", "region": ""}
+    if models is not None:
+        body["model_ids"] = models
+    if models == []:
+        body["custom_model"] = {"model_name": "verified-fixture-model", "model_types": ["chat"], "max_tokens": 0}
+    response = client.post("/api/v1/providers/OpenAI/instances", json=body)
+    assert response.status_code == 200, response.text
+    if models == []:
+        items = client.get(f"/api/v1/providers/OpenAI/instances/{name}/models").json()["data"]["items"]
+        assert len(items) == 1
+        assert client.request("DELETE", f"/api/v1/providers/OpenAI/instances/{name}/models", json={"model_name": [items[0]["name"]]}).status_code == 200
+    return response.json()["data"]

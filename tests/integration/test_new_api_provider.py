@@ -13,10 +13,9 @@ from api.db.joint_services.tenant_model_service import get_model_config_by_id
 from api.db.services.tenant_llm_service import TenantLLMService
 from common import settings
 from common.app_config import get_factory_llm_infos
-from tests.integration.test_provider_instances import registered_provider
 from tests.support.provider_instances import http as http
 from tests.support.provider_instances import owned_engine as owned_engine
-from tests.support.provider_instances import use_owned_provider_probe
+from tests.support.provider_instances import registered_provider, use_owned_provider_probe
 from tests.support.resource_journal import ResourceJournal
 
 TYPES = {"gateway-chat": ["chat"], "gateway-vision": ["chat", "image2text"], "gateway-embed": ["embedding"], "gateway-rerank": ["rerank"], "gateway-whisper": ["speech2text"], "gateway-tts": ["tts"]}

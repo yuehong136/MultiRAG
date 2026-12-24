@@ -17,13 +17,13 @@ from PIL import Image, ImageDraw
 
 from api.media.artwork_pixels import png
 from common.app_config import get_app_config
-from tests.integration import test_image_artworks as cases
 from tests.integration.conftest import _require_services as _require_services
-from tests.integration.test_image_artworks import ROOT, Studio, _input, key
+from tests.support import image_artworks as cases
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.image_artworks import ROOT, Studio, image_input, key
 
 pytestmark = pytest.mark.integration
 
@@ -50,7 +50,7 @@ def _seed(studio: Studio, patch: pytest.MonkeyPatch, edits: bool = False) -> tup
     patch.setattr(cases, "_png", bitmap)
     initial = studio.generate(studio.payload())
     artwork = initial["artwork"]["id"]
-    source = studio.generate(studio.payload(work=artwork, inputs=[_input(initial)], operation="split"))
+    source = studio.generate(studio.payload(work=artwork, inputs=[image_input(initial)], operation="split"))
     parent = source["artwork"]["version_ids"][0]
     work = ROOT + "/" + artwork
     versions = work + "/versions"

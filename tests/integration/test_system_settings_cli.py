@@ -11,8 +11,8 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from api.db.db_models import SystemSettings, User
-from tests.integration.test_agent_db_probe_transition import bootstrapped_engine as bootstrapped_engine
 from tests.support.agent_update_release import release_api as release_api
+from tests.support.database import bootstrapped_engine as bootstrapped_engine
 
 
 def test_settings_require_active_admin_session_and_commit_only_valid_updates(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

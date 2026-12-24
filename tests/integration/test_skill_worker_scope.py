@@ -12,9 +12,9 @@ from api.skills.schemas import CreateSpace, UploadManifest
 from api.skills.service import SkillService
 from api.skills.storage import SkillStorage
 from api.skills.worker import SkillWorker
-from tests.integration.test_skill_assets import NoModels
-from tests.integration.test_skill_assets import isolate_worker_queue as isolate_worker_queue
 from tests.support.skill_objects import MemoryObjects
+from tests.support.skill_queue import NoModels
+from tests.support.skill_queue import isolate_worker_queue as isolate_worker_queue
 
 
 @pytest.mark.parametrize("scope", ["different_tenant", "other_space", "private", "active"])

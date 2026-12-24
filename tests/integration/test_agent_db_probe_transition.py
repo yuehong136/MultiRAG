@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -12,14 +11,7 @@ import requests
 import sqlalchemy as sa
 
 from tests.support.agent_update_release import release_api as release_api
-from tests.support.database import scratch_database
-
-
-@pytest.fixture
-def bootstrapped_engine(postgres_service: None, tmp_path: Path) -> Iterator[sa.Engine]:
-    evidence = Path(os.environ.get("MULTIRAG_G_EVIDENCE_DIR", str(tmp_path)))
-    with scratch_database(evidence) as engine:
-        yield engine
+from tests.support.database import bootstrapped_engine as bootstrapped_engine
 
 
 def snapshot(engine: sa.Engine) -> str:

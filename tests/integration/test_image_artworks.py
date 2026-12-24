@@ -1,132 +1,29 @@
 """Real HTTP, authorization, ephemeral PostgreSQL and storage. Only the paid transport is substituted."""
 
 import asyncio
-import time
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from io import BytesIO
 from typing import Any
-from uuid import uuid4
 
 import pytest
-import requests
 from PIL import Image
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import Session
 
 from api.db import db_models
-from api.db.db_models import ImageArtworkCommand, ImageBatch, ImageVersion, ImageVersionRef, TenantModel, TenantModelInstance, TenantModelProvider
-from api.db.model_contract import MODEL_TYPE_BITS
+from api.db.db_models import ImageArtworkCommand, ImageBatch, ImageVersion, ImageVersionRef
 from api.db.services import artwork_links
 from api.db.services.file_service import FileService
-from api.media.artwork_pixels import png
-from common.app_config import ImageArtworkConfig, get_app_config
-from core.llm.image_generation import GeneratedImage, ImageResult, InputImage, OpenAIImage, VolcEngineImage
+from common.app_config import get_app_config
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.image_artworks import BATCH, ROOT, Studio, image_input, key
 from tests.unit.test_image_artwork_protocol import VERSION
 
 pytestmark = pytest.mark.integration
-ROOT = "/image-artworks"
-BATCH = "/image-generations"
-
-
-def key() -> str:
-    return uuid4().hex
-
-
-def _png(width: int, height: int, color: str) -> bytes:
-    return png(Image.new("RGBA", (width, height), color))
-
-
-class Studio:
-    def __init__(self, env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-        self.env = env
-        self.owner = env["ids"]["owner"]
-        self.calls: list[str] = []
-        self.openai, self.volc = key(), key()
-        monkeypatch.setattr(db_models, "async_session_factory", async_sessionmaker(env["async_engine"], expire_on_commit=False))
-        allowed = frozenset([self.owner, env["ids"]["other"]])
-        monkeypatch.setattr(get_app_config(), "image_artwork", ImageArtworkConfig(read=allowed, write=allowed, render=allowed))
-        with Session(env["engine"]) as db:
-            for provider_name, model, name in (("OpenAI", self.openai, "gpt-image-2.6-sunburst"), ("VolcEngine", self.volc, "doubao-seedream-5-5-261028")):
-                provider, instance = key(), key()
-                db.add(TenantModelProvider(id=provider, tenant_id=self.owner, provider_name=provider_name))
-                db.flush()
-                db.add(TenantModelInstance(id=instance, provider_id=provider, instance_name="test", api_key="test-only-secret", base_url="https://example.invalid/v1"))
-                db.flush()
-                db.add(TenantModel(id=model, provider_id=provider, instance_id=instance, model_name=name, model_type=MODEL_TYPE_BITS["image_generation"]))
-            db.commit()
-
-        async def vendor(driver: Any, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
-            self.calls.append(driver.model_name)
-            if prompt == "timeout":
-                raise TimeoutError
-            if params.get("layer_decomposition"):
-                return ImageResult(
-                    [
-                        GeneratedImage(
-                            _png(512, 360, "red"),
-                            "image/png",
-                            {"z_index": 1, "bounding_box": {"absolute": [36, 80, 292, 260]}, "text_recognition": {"text": "  FORGE\r\n2026  ", "lines": [{"font": "ignored-raw-style"}]}},
-                        ),
-                        GeneratedImage(_png(72, 64, "yellow"), "image/png", {"z_index": 2, "bounding_box": {"absolute": [160, 80, 232, 144]}}),
-                        GeneratedImage(_png(768, 512, "blue"), "image/png", {"z_index": 0}),
-                    ]
-                )
-            return ImageResult([GeneratedImage(_png(768, 512, color), "image/png") for color in ["green", "yellow"][: params.get("n", 1)]])
-
-        monkeypatch.setattr(OpenAIImage, "async_generate", vendor)
-        monkeypatch.setattr(VolcEngineImage, "async_generate", vendor)
-
-    def request(self, method: str, path: str, expected: int = 200, actor: str = "owner", **args: Any) -> requests.Response:
-        headers = {"Authorization": "Bearer " + self.env["tokens"][actor], **args.pop("headers", {})}
-        response = requests.request(method, self.env["base"] + "/api/v1" + path, headers=headers, timeout=30, **args)
-        assert response.status_code == expected, (response.status_code, response.text[:250])
-        if path.startswith(ROOT):
-            assert "no-store" in response.headers["cache-control"]
-        return response
-
-    def data(self, method: str, path: str, expected: int = 200, **args: Any) -> dict[str, Any]:
-        data: dict[str, Any] = self.request(method, path, expected, **args).json()["data"]
-        return data
-
-    def wait(self, path: str, *, ready: bool = False) -> dict[str, Any]:
-        for _ in range(120):
-            row = self.data("GET", path)
-            if (row["state"] not in {"queued", "running"}) if not ready else (row["versions"]["items"] and all(v["thumbnail_file_id"] for v in row["versions"]["items"])):
-                return row
-            time.sleep(0.08)
-        raise AssertionError("Image timeout")
-
-    def payload(self, *, work: str | None = None, inputs: list[dict[str, Any]] | None = None, operation: str = "generate", n: int = 1) -> dict[str, Any]:
-        inputs = inputs or []
-        split = operation == "split"
-        params = {"layer_decomposition": True, "size": "1K", "layer_decomposition_options": {"max_images": 3, "text_recognition": True}} if split else {"n": n}
-        return {
-            "request_id": key(),
-            "model_id": self.volc if split else self.openai,
-            "prompt": "" if split else "test",
-            "params": params,
-            "image_ids": [i["file_id"] for i in inputs],
-            "artwork_context": {"schema_version": 1, "operation": operation, "artwork_id": work, "parent_version_id": inputs[0]["version_id"] if operation != "generate" else None, "inputs": inputs},
-        }
-
-    def generate(self, body: dict[str, Any]) -> dict[str, Any]:
-        ticket = self.data("POST", BATCH, 202, json=body)
-        row = self.wait(BATCH + "/" + ticket["id"])
-        assert row["state"] == "succeeded", row["error_code"]
-        return row
-
-    def image(self, file: str, status: int = 200, actor: str = "owner") -> bytes:
-        return self.request("GET", f"/documents/runtime/{file}/image", status, actor).content
-
-
-def _input(row: dict[str, Any], index: int = 0, role: str = "base") -> dict[str, Any]:
-    return {"version_id": row["artwork"]["version_ids"][index], "file_id": row["images"][index]["id"], "role": role}
 
 
 def test_branching_conditions_and_compatibility(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -150,7 +47,7 @@ def test_branching_conditions_and_compatibility(image_http_api: dict[str, Any], 
     s.request("GET", work, 404, "other")
     s.image(one["thumbnail_file_id"], 404, "other")
     s.request("POST", BATCH, 409, json={**body, "prompt": "changed"})
-    edit = s.payload(work=w, inputs=[_input(row, 1), _input(row, 0, "reference")], operation="edit")
+    edit = s.payload(work=w, inputs=[image_input(row, 1), image_input(row, 0, "reference")], operation="edit")
     wrong = deepcopy(edit)
     wrong["artwork_context"]["inputs"][0]["file_id"] = row["images"][0]["id"]
     wrong["image_ids"] = wrong["image_ids"][:1]
@@ -158,12 +55,15 @@ def test_branching_conditions_and_compatibility(image_http_api: dict[str, Any], 
     wrong["image_ids"][0] = row["images"][0]["id"]
     s.request("POST", BATCH, 422, json=wrong)
     c = s.generate(edit)
-    d = s.generate(s.payload(work=w, inputs=[_input(row, 1)], operation="edit"))
+    d = s.generate(s.payload(work=w, inputs=[image_input(row, 1)], operation="edit"))
     s.request(
         "POST",
         BATCH,
         409,
-        json={**edit, "artwork_context": {**edit["artwork_context"], "operation": "generate", "parent_version_id": None, "inputs": [_input(row, 1, "reference"), _input(row, 0, "reference")]}},
+        json={
+            **edit,
+            "artwork_context": {**edit["artwork_context"], "operation": "generate", "parent_version_id": None, "inputs": [image_input(row, 1, "reference"), image_input(row, 0, "reference")]},
+        },
     )
     assert len(s.calls) == 3
     child_id = c["artwork"]["version_ids"][0]
@@ -210,7 +110,7 @@ def test_layer_branches_renders_and_safe_removal(image_http_api: dict[str, Any],
     s = Studio(image_http_api, monkeypatch)
     row = s.generate(s.payload())
     artwork = row["artwork"]["id"]
-    split = s.generate(s.payload(work=artwork, inputs=[_input(row)], operation="split"))
+    split = s.generate(s.payload(work=artwork, inputs=[image_input(row)], operation="split"))
     assert len(split["images"]) == 3 and len(split["artwork"]["version_ids"]) == 1
     parent = split["artwork"]["version_ids"][0]
     work = ROOT + "/" + artwork
@@ -372,7 +272,7 @@ def test_repair_no_recharge_import_cursor_and_flags(image_http_api: dict[str, An
     b = s.data("POST", ROOT + "/import", json={**imp, "request_id": key(), "output_index": 1})
     assert a["artwork_id"] == b["artwork_id"] and a["version_id"] != b["version_id"]
     assert s.data("GET", BATCH + "/" + old["id"])["artwork"]["version_ids"] == [a["version_id"], b["version_id"]]
-    wrong = s.payload(work=a["artwork_id"], inputs=[_input(after)], operation="edit")
+    wrong = s.payload(work=a["artwork_id"], inputs=[image_input(after)], operation="edit")
     s.request("POST", BATCH, 404, json=wrong)
     first = s.data("POST", ROOT + "/search", json={"limit": 1})
     more = {"limit": 1, "cursor": first["next_cursor"]}

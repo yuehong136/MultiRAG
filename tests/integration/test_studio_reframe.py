@@ -12,15 +12,12 @@ from api.db.services import studio_planner, studio_reframe
 from api.db.services.studio_store import Json
 from api.media import studio_character
 from common.app_config import get_app_config
-from tests.integration.test_studio_arc import sequence
-from tests.integration.test_studio_continuity import Reel
-from tests.integration.test_studio_critic import assessment
-from tests.integration.test_studio_missions import consent
 from tests.support.creative_studio import key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.studio_bench import Reel, assessment, consent, sequence
 
 pytestmark = pytest.mark.integration
 

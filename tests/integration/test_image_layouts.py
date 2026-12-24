@@ -17,35 +17,14 @@ from api.db.services import layout_background, layout_delivery
 from api.db.services.file_service import FileService
 from api.media.layout_protocol import SIZES
 from common.app_config import get_app_config
-from tests.integration.test_image_artworks import BATCH, ROOT, VERSION, Studio, _input, key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.image_artworks import BATCH, ROOT, draft, key, setup
+from tests.unit.test_image_artwork_protocol import VERSION
 
 pytestmark = pytest.mark.integration
-
-
-def setup(env: dict[str, Any], patch: pytest.MonkeyPatch, *, flat: bool = False) -> tuple[Studio, str, str, dict[str, Any]]:
-    studio = Studio(env, patch)
-    access = get_app_config().image_artwork
-    initial = studio.generate(studio.payload())
-    artwork = initial["artwork"]["id"]
-    work = ROOT + "/" + artwork
-    source = initial if flat else studio.generate(studio.payload(work=artwork, inputs=[_input(initial)], operation="split"))
-    base = source["artwork"]["version_ids"][0]
-    studio.request("GET", work + "/drafts", 403, params={"base_version_id": base})
-    for option in ("layouts", "background"):
-        patch.setattr(access, option, access.read)
-    output = None if flat else studio.data("GET", work + "/versions/" + base)["output"]
-    state: dict[str, Any] = {"output": output, "boards": [{"id": name, "selected": name != "wide"} for name in SIZES]}
-    return studio, work, base, {"request_id": key(), "base_version_id": base, "state": state}
-
-
-def draft(s: Studio, work: str, new: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, str]]:
-    response = s.request("POST", work + "/drafts", 201, json=new)
-    data = response.json()["data"]
-    return work + "/drafts/" + data["id"], data, {"If-Match": response.headers["etag"]}
 
 
 def test_revision_conflict_fork_deletion_and_original_checks(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

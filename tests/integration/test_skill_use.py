@@ -6,35 +6,18 @@ from typing import Any
 from zipfile import ZipFile
 
 import pytest
-import requests
 
-from common.app_config import get_app_config
-from tests.integration.test_studio_skills import Lab
+from tests.support.skill_use import call, grant
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.skills_http import image_http_api as image_http_api
 from tests.support.skills_http import image_http_database as image_http_database
 from tests.support.skills_http import image_resources as image_resources
 from tests.support.skills_http import install, skill_complete, skill_request
 from tests.support.skills_http import skill_http as skill_http
+from tests.support.studio_bench import Lab
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
-
-
-def grant(env: Json, patch: pytest.MonkeyPatch) -> None:
-    flags = get_app_config().skill_use
-    for name in ("discovery", "activation", "suggest"):
-        patch.setattr(flags, name, frozenset([env["ids"]["owner"], env["ids"]["other"]]))
-
-
-def call(env: Json, url: str, status: int = 200, role: str = "owner", method: str = "POST", **kw: Any) -> Json:
-    auth = role if role == env.get("skill_api_token") else env["tokens"][role]
-    response = requests.request(method, env["base"] + "/api/v1" + url, headers={"Authorization": "Bearer " + auth}, timeout=30, **kw)
-    assert response.status_code == status, (response.status_code, response.text[:400])
-    if url.startswith("/skill-use/"):
-        assert response.headers.get("X-Skills-Protocol") is None
-    data: Json = response.json()["data"]
-    return data
 
 
 def test_active_package_only_and_selected_files(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:

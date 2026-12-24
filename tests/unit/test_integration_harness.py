@@ -626,6 +626,8 @@ def test_integration_modules_do_not_import_other_test_modules() -> None:
                 module = node.module or ""
                 if module.startswith("tests.integration.test_") or (node.level and module.startswith("test_")):
                     violations.append(f"{path.name}:{node.lineno}: {module}")
+                elif module == "tests.integration" or (node.level and not module):
+                    violations.extend(f"{path.name}:{node.lineno}: {alias.name}" for alias in node.names if alias.name.startswith("test_"))
             elif isinstance(node, ast.Import):
                 violations.extend(f"{path.name}:{node.lineno}: {alias.name}" for alias in node.names if alias.name.startswith("tests.integration.test_"))
     assert not violations, "Move shared fixtures/helpers to tests/support:\n" + "\n".join(violations)
