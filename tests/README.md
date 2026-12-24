@@ -23,6 +23,9 @@
 经确认后才能加入数据库或并行分组。标签负责用例筛选，文件分组负责避免收集无关模块。
 
 Infinity、Elasticsearch 和 `external_consumer` 由各自的 CI 必过 job 验证。
+`studio_engine` 标记的创作台用例要用本机安装的 Blender 或走位模型，CI 没有这些引擎，不验证它们。
+设置标记里写的环境变量（`STUDIO_BLENDER_ROOT`、`STUDIO_KIMODO_ROOT`、`STUDIO_TEST_INTERCHANGE`）后才会选中，
+未设置时列在执行报告的 `excluded` 中；改动烘焙、渲染或走位时在装有引擎的机器上运行，并在交付里写明结果。
 依赖 SQL 或组合搜索后端的 ES 测试仍在核心或消费者分片。涉及独立分片契约的修改运行对应专项。
 `test_provider_web_consumers.py` 在 consumer 专项中使用固定 `WEB_COMPLETION_CHECKOUT`
 （HEAD 与 `.github/consumer-web.json` 一致且相关源码/config 干净），执行实际 Web 模型与

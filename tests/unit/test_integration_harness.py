@@ -602,6 +602,30 @@ def test_optional_consumer_is_reported_as_deselected_then_fails_when_selected(tm
     assert result.returncode == 1, result.stdout + result.stderr
 
 
+def test_studio_engine_is_reported_as_deselected_then_runs_when_configured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = "\n".join(
+        [
+            "import pytest",
+            "def test_core():",
+            "    pass",
+            "@pytest.mark.integration",
+            "@pytest.mark.studio_engine('STUDIO_BLENDER_ROOT', reason='needs Blender')",
+            "def test_engine():",
+            "    pytest.skip('broken engine')",
+            "",
+        ]
+    )
+    monkeypatch.delenv("STUDIO_BLENDER_ROOT", raising=False)
+    result = _pytest(tmp_path, source, strict=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads((tmp_path / "reports/execution-main.json").read_text())
+    assert [nodeid.split("::")[-1] for nodeid in report["excluded"]] == ["test_engine"]
+    monkeypatch.setenv("STUDIO_BLENDER_ROOT", str(tmp_path))
+    result = _pytest(tmp_path, source, strict=True)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Selected integration test skipped" in result.stdout
+
+
 def test_integration_marker_does_not_capture_unit_tests() -> None:
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-qq", "-m", "integration", "tests/unit/test_app_config.py", "tests/integration/test_services_connectivity.py"],

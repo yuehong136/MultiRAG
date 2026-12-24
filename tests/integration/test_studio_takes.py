@@ -25,14 +25,14 @@ from api.db.services import studio_performance, studio_planner
 from api.media.studio_blocking import Performance
 from api.media.studio_moves import Preview, preview
 from common.app_config import get_app_config
-from tests.integration.test_studio_production import ASSET, Scene, sample
-from tests.integration.test_studio_production import install as publish
 from tests.support.creative_studio import key
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.skills_http import image_http_api as image_http_api
 from tests.support.skills_http import image_http_database as image_http_database
 from tests.support.skills_http import image_resources as image_resources
 from tests.support.skills_http import skill_http as skill_http
+from tests.support.studio_performance import ASSET, Scene, sample
+from tests.support.studio_performance import install as publish
 from tests.support.studio_walk import walk
 
 pytestmark = pytest.mark.integration
@@ -428,7 +428,7 @@ def test_a_walk_is_refused_before_it_is_queued(pair: Pair, monkeypatch: pytest.M
     assert not s.data("GET", s.job.rstrip("/"))["items"] and not s.stage.calls
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Needs an isolated installed Studio engine")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Needs an isolated installed Studio engine")
 def test_two_takes_through_the_private_server(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Pair(skill_http, monkeypatch, engine=True)
     calm, rush = s.pair()
@@ -455,7 +455,7 @@ def samplers() -> list[int]:
     return sorted(found)
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_KIMODO_ROOT"), reason="Needs the local verified SOMA worker and Blender installation")
+@pytest.mark.studio_engine("STUDIO_KIMODO_ROOT", reason="Needs the local verified SOMA worker and Blender installation")
 def test_a_cancelled_sample_gives_the_machine_to_the_one_that_waits(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Pair(skill_http, monkeypatch, engine=True)
     first, second = s.order(s.body(**WALK))
@@ -474,7 +474,7 @@ def test_a_cancelled_sample_gives_the_machine_to_the_one_that_waits(skill_http: 
     s.draft(done)
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_KIMODO_ROOT"), reason="Needs the local verified SOMA worker and Blender installation")
+@pytest.mark.studio_engine("STUDIO_KIMODO_ROOT", reason="Needs the local verified SOMA worker and Blender installation")
 def test_a_killed_sample_continues_as_if_it_had_never_stopped(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Pair(skill_http, monkeypatch, engine=True)
     calm, rush = s.order(s.body(**WALK))

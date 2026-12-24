@@ -6,7 +6,6 @@ Only the planner is controlled. Set STUDIO_BLENDER_ROOT to an installed, isolate
 import hashlib
 import json
 import os
-import time
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -19,90 +18,17 @@ from agent.sandbox.production import policy
 from api.db.db_models import StudioJob
 from api.db.services import studio_bakes, studio_performance, studio_planner
 from api.media.studio_protocol import StudioError
-from common.app_config import StudioRig, get_app_config
+from common.app_config import get_app_config
 from tests.support.creative_studio import key, registered
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.skills_http import image_http_api as image_http_api
 from tests.support.skills_http import image_http_database as image_http_database
 from tests.support.skills_http import image_resources as image_resources
-from tests.support.skills_http import skill_complete, skill_request
 from tests.support.skills_http import skill_http as skill_http
-from tests.support.studio_team import Team
+from tests.support.studio_performance import ASSET, FIRST, SAMPLES, SECOND, Scene, install, sample
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
-SAMPLES = Path(__file__).resolve().parents[2] / "examples/studio"
-ASSET = "85d32a80cdf3f35c09e657d19e76a9ea401c34b8bf18ff30e8775915b2dbfeef"
-FIRST = "lan-performance"
-SECOND = "camera-arc"
-
-
-def install(env: Json, space_id: str, name: str = FIRST, version: str = "1.0.0") -> None:
-    archive = BytesIO()
-    with ZipFile(archive, "w") as pack:
-        pack.writestr("SKILL.md", (SAMPLES / name / "SKILL.md").read_bytes())
-    receipt = skill_request(
-        env,
-        "POST",
-        f"/spaces/{space_id}/versions",
-        data={"manifest": json.dumps({"name": name, "version": version, "activate": True})},
-        files={"archive": ("package.zip", archive.getvalue(), "application/zip")},
-        key=key(),
-        expected=202,
-    )
-    skill_complete(env, receipt)
-
-
-def sample() -> Json:
-    return {
-        "version": "performance/1",
-        "rig": "lan/1",
-        "frames": 15,
-        "look": {"palette": "jade", "scarf": True, "armor": True, "height": 100, "shoulders": 100, "face": 100, "hair": 100},
-        "set": "terrace",
-        "prop": "left",
-        "bind": {"LeftForeArm": {"x": 0, "y": 2, "z": 0, "influence": 18}},
-        "pins": ["rollL"],
-        "tracks": {"distance": [{"frame": 0, "value": 510, "ease": "smooth"}]},
-    }
-
-
-class Scene(Team):
-    def __init__(self, env: Json, patch: pytest.MonkeyPatch) -> None:
-        super().__init__(env, patch)
-        self.space = skill_request(env, "POST", "/spaces", body={"name": "Lan performances", "session_only": True})["id"]
-        for feature in ("discovery", "activation"):
-            patch.setattr(get_app_config().skill_use, feature, frozenset([self.ids["owner"]]))
-        flags = get_app_config().creative_studio
-        flags.skills = flags.blender = flags.collaboration
-        flags.blender_root = os.environ.get("STUDIO_BLENDER_ROOT", "/unused")
-        self.grant = StudioRig(
-            tenant_id=self.ids["owner"], owner_id=self.ids["owner"], projects=frozenset([self.pid]), spaces=frozenset([self.space]), rig="lan/1", prefix="Lan", probe="Suit", sha256=ASSET
-        )
-        patch.setattr(flags, "blender_rigs", (self.grant,))
-        shot = key()
-        self.clip = key()
-        self.rev["document"].update(shots=[{"id": shot, "title": "Hidden title"}], clips=[{"id": self.clip, "shot_id": shot, "frames": 15, "performance": sample()}])
-        self.rev = self.save(self.path, self.rev)
-        self.route = self.path + "/performance"
-        self.job = self.path + "/jobs/"
-
-    def mount(self) -> Json:
-        install(self.env, self.space)
-        server = self.data("GET", self.route)
-        assert server["available"] and server["cast"][0]["asset"] == ASSET
-        pin = next(c["pin"] for c in server["choices"] if c["name"] == FIRST)
-        assert pin["digest"] == policy.skill_digest((SAMPLES / FIRST / "SKILL.md").read_bytes())
-        return {"pin": pin, "asset": ASSET, "source": sample(), "revision_id": self.rev["id"], "clip_id": self.clip, "quality": "review", "approve": True}
-
-    def finish(self, rid: str) -> Json:
-        end = time.monotonic() + 160
-        while time.monotonic() < end:
-            status = self.data("GET", self.job + rid)
-            if status["state"] not in {"queued", "running"}:
-                return status
-            time.sleep(0.2)
-        pytest.fail("Timed out")
 
 
 def test_hold_no_project_lock_for_skill_bytes_and_recover_by_attempt(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -177,7 +103,7 @@ def test_performance_permission_and_fingerprint(skill_http: Json, monkeypatch: p
     assert not s.data("GET", s.job.rstrip("/"))["items"]
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires the opt-in local Blender process and pinned Scene.glb")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Requires the opt-in local Blender process and pinned Scene.glb")
 def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Scene(skill_http, monkeypatch)
     bake = s.mount()
@@ -290,7 +216,7 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
     assert len(s.data("GET", s.path)["assets"]) == 1
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires isolated Blender and the weighted exercise asset")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Requires isolated Blender and the weighted exercise asset")
 def test_measured_sole_height_and_slide_without_a_prop(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     scene = Scene(skill_http, monkeypatch)
     body = scene.mount()
@@ -317,7 +243,7 @@ def test_measured_sole_height_and_slide_without_a_prop(skill_http: Json, monkeyp
         assert max(row["height_frame"], row["slide_frame"]) < 15
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires local Blender and the approved sample rig")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Requires local Blender and the approved sample rig")
 def test_alternate_skill_and_profile(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Scene(skill_http, monkeypatch)
     flags = get_app_config().creative_studio
@@ -349,7 +275,7 @@ def test_alternate_skill_and_profile(skill_http: Json, monkeypatch: pytest.Monke
     assert probes[0]["wrist"] == pytest.approx(probes[-1]["wrist"]) and abs(probes[0]["wrist"][1] - probes[1]["wrist"][1]) > 0.05
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires the private MCP subprocess")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Requires the private MCP subprocess")
 def test_dolly_approval_uses_verified_fitted_path(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     from agent.sandbox.production.engine.curves import sample as interpolate
 
@@ -406,7 +332,7 @@ def test_dolly_approval_uses_verified_fitted_path(skill_http: Json, monkeypatch:
     assert len(calls) == 1
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_TEST_INTERCHANGE"), reason="Requires installed Blender and USD environments")
+@pytest.mark.studio_engine("STUDIO_TEST_INTERCHANGE", reason="Requires installed Blender and USD environments")
 def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     import opentimelineio as otio
 
@@ -514,7 +440,7 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     assert len(items) == 2 and all("scene_title" not in row and "scene_checks" not in row for row in items)
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Needs an isolated installed Studio engine")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Needs an isolated installed Studio engine")
 def test_scoped_grasp_mcp_plan(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     from agent.sandbox.production.anchors import ARM
     from agent.sandbox.production.edits import compose
@@ -571,7 +497,7 @@ def test_scoped_grasp_mcp_plan(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     assert s.data("GET", s.path)["revision"]["document"]["clips"][0]["performance"] == origin
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_KIMODO_ROOT"), reason="Needs the local verified SOMA worker and Blender installation")
+@pytest.mark.studio_engine("STUDIO_KIMODO_ROOT", reason="Needs the local verified SOMA worker and Blender installation")
 def test_local_gait_resume_and_no_second_gpt_dispatch(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     from agent.sandbox.production import broker
     from agent.sandbox.production.edits import compose
