@@ -230,7 +230,7 @@ def test_actual_web_document_save_reload_download(runtime_upload_api: dict[str, 
         generator = object.__new__(DocGenerator)
         generator._param = DocGeneratorParam()
         generator._param.update(values)
-        generator._canvas = SimpleNamespace(get_tenant_id=lambda: env["owners"][0])
+        generator._canvas = SimpleNamespace(get_tenant_id=lambda: env["owners"][0], artifact_owner_id=env["owners"][0])
         generator._default_output_directory = str(tmp_path / "generated")
         expected = b"controlled document conversion\n"
         # Only the external converter is controlled; component, Message and storage are real.

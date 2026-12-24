@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import Memory, TenantModel
 from api.db.services.tenant_llm_service import TenantLLMService
 from tests.support.agent_update_release import release_api as release_api
+from tests.support.memory_native_llm import UNSELECTED_ANSWER, UNSELECTED_SYSTEM
 from tests.support.memory_writes_http import WriteChat
 from tests.support.memory_writes_http import writes_api as writes_api
 
@@ -32,13 +33,23 @@ def native_api(writes_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> I
         db.commit()
 
     class NativeChat(WriteChat):
-        async def async_chat_streamly(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[str | int]:
+        async def answer(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], kwargs: dict[str, Any]) -> str:
             env["native_calls"].append({"system": system, "history": history, "generation": gen_conf, "kwargs": kwargs})
             assert gen_conf["max_tokens"] == 512
             if "native_started" in env:
                 env["native_started"].set()
                 assert await asyncio.to_thread(env["native_release"].wait, 20), "Controlled provider was not released"
-            text = env["native_text"]
+            return UNSELECTED_ANSWER if system.startswith(UNSELECTED_SYSTEM) else env["native_text"]
+
+        async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
+            # Only an Agent node sends the limit set in its form. Memory
+            # extraction shares this model and keeps its own answer.
+            if "max_tokens" not in gen_conf:
+                return await super().async_chat(system, history, gen_conf)
+            return await self.answer(system, history, gen_conf, kwargs), 0
+
+        async def async_chat_streamly(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[str | int]:
+            text = await self.answer(system, history, gen_conf, kwargs)
             for piece in (text[:7], text[7:20], text[20:]):
                 yield piece
                 await asyncio.sleep(0)
