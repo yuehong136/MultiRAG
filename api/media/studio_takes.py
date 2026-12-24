@@ -275,6 +275,21 @@ def eligible(motion: Rehearsal, feet: str) -> list[str]:
     return fits
 
 
+def arrivals(motion: Rehearsal, feet: str, actions: list[str]) -> dict[str, int]:
+    """The frame at which each walk comes to rest, measured on its footsteps. The distance hardly moves it, so one stands for all."""
+    found = {}
+    for action in actions:
+        if action not in WALK:
+            continue
+        try:
+            _, floor = agree(motion, feet, Move.model_validate({**PLAIN, "action": action, "beat": 50, "facing": 0}))
+        except (StudioError, ValueError):
+            continue
+        if floor:
+            found[action] = max(floor[side][-1]["start"] for side in "LR") + 1
+    return found
+
+
 def divide(raw: str, motion: Rehearsal, feet: str, skills: Collection[str]) -> tuple[str, Json | None, list[tuple[Acting, Score] | str]]:
     """Split the one answer in two. A fault in what they share stops both takes. A fault in one leaves its partner usable, and its code takes that place."""
     try:

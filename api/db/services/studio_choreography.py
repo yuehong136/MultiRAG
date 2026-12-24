@@ -68,7 +68,9 @@ note is one short, plain, printable sentence in the requested language on what t
 strength is lower for restraint and higher for urgency.
 accents push this take away from the shared movement. way is the direction, named from the actor's own side: head_down lowers the face, chest_forward bends the body the way
 the actor walks, chest_lean_left only tips it sideways. degrees is how far, added on top of the shared movement at that frame, swelling and fading over 14 frames on either
-side. To hold a pose, repeat the same way every 14 frames. Give each take 3 to 8 accents.
+side. To hold a pose, repeat the same way every 14 frames. Give each take 3 to 10 accents.
+arrival_frames says when the actor of a walking action comes to rest. What the direction places after the stop begins there, and what it places on the way ends before.
+When that frame closes the shot, there is no time left to stand: hold the earlier pose right up to it, and leave out of note what no longer fits.
 Let the two takes read apart in the upper body: at some frame the head or the chest should differ by 8 degrees or more. Beats at different frames also tell them apart.
 Use hair and sash only as follow-through. Keep both hands and the gaze on the prop around a pickup: at most 6 degrees within 10 frames of the touch."""
 )

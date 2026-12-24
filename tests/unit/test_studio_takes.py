@@ -18,7 +18,7 @@ from api.db.services import studio_choreography
 from api.media.studio_blocking import CAMERA, CONTROLS, LIGHT, REST, Performance
 from api.media.studio_moves import Preview, preview
 from api.media.studio_script import StudioError
-from api.media.studio_takes import WAYS, Ask, Move, Takes, act, divide, eligible, follow, rehearse, settle, steady
+from api.media.studio_takes import WAYS, Ask, Move, Takes, act, arrivals, divide, eligible, follow, rehearse, settle, steady
 from mcp import Tool
 from tests.support.studio_walk import movement_schema, said, walk
 
@@ -396,6 +396,20 @@ def test_only_actions_that_fit_the_kept_footsteps_are_offered() -> None:
         with pytest.raises(StudioError) as failure:
             offered(source, feet, intent, cue)
         assert failure.value.code == code
+
+
+def test_the_model_learns_when_each_walk_stops() -> None:
+    def stops(source: Json, feet: str = "new", intent: str = "sequence") -> Json:
+        motion = rehearse(asked(source, feet, intent))
+        return arrivals(motion, feet, eligible(motion, feet))
+
+    # The preset fills the shot with steps. A sampled walk stands before the cut, and a pickup on the way needs time to reach.
+    assert stops(actor()) == {"approach": 119, "cross": 55, "walk": 119}
+    sampled = stops(actor(), intent="locomotion")
+    assert sampled.keys() == {"approach", "cross", "walk"} and 40 < sampled["cross"] < sampled["approach"] < 112
+    source = walked()
+    assert stops(source, "source") == {"approach": max(source["contacts"]["floor"][side][-1]["start"] for side in "LR") + 1}
+    assert stops(walked(action="collect"), "source") == {}
 
 
 @pytest.mark.parametrize(

@@ -100,6 +100,7 @@ def test_one_call_makes_two_ordinary_takes(asked: Asked) -> None:
 
     context, rules, [function] = s.paid.requests[0]
     assert context["direction"] == GOAL and context["available_actions"] == ["approach"] and list(context["skills"]) == ["grounded-acting"]
+    assert context["arrival_frames"].keys() == {"approach"}
     assert rules == studio_choreography.PAIR + studio_choreography.KEPT
     assert function["name"] == "direct_two_takes" and "travel_cm" not in function["parameters"]["properties"]["move"]["properties"]
     # Counted once, on the first take. Both say which model directed them.
