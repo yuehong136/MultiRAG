@@ -263,33 +263,42 @@ def gesture(take: Json, score: Score, limits: dict[str, list[int]], cue: Cue | N
 
 def shade(take: Json, tracks: Json, shades: list[Shade], limits: dict[str, list[int]], rest: Json) -> Json:
     """Act on top of a finished movement. The first and last pose belong to the cut.
-    A beat beside an existing key moves that key, so no joint has to jump between two neighbours."""
+    A beat swells and fades over the keys around it, however dense they are, so no joint has to jump."""
     n = take["frames"] - 1
     whole = {**take, "tracks": {**take["tracks"], **tracks}, "pickups": [{**p, "tracks": {k: v for k, v in p["tracks"].items() if k not in tracks}} for p in take.get("pickups", [])]}
-    rows: dict[str, dict[int, Json]] = {}
-
-    def key(name: str, frame: int, by: int = 0) -> Json:
-        low, high = limits[name]
-        return {"frame": frame, "value": max(low, min(high, nearest(evaluate(whole, frame, rest)[name] + by))), "ease": "smooth"}
-
+    lanes: dict[str, list[Shade]] = {}
     for item in shades:
-        name = item.control
-        if name not in ACCENTS or name not in limits or not NEAR <= item.frame <= n - NEAR:
+        if item.control not in ACCENTS or item.control not in limits or not NEAR <= item.frame <= n - NEAR:
             raise ValueError("Unauthorized accent")
-        if name not in rows:
-            local = [p for p in whole["pickups"] if name in p["tracks"]]
-            rows[name] = {k["frame"]: k for k in whole["tracks"].get(name, [])}
-            for f in sorted({f for p in local for f in (p["start"], p["end"] - 1, *(k["frame"] for k in p["tracks"][name]))}):
-                rows[name][f] = key(name, f)
-        keys = rows[name]
-        close = min((f for f in keys if 0 < f < n), key=lambda f: (abs(f - item.frame), f), default=item.frame)
-        at = close if abs(close - item.frame) < NEAR else item.frame
-        if not any(at - SWING <= f < at for f in keys):
-            keys[max(0, at - SWING)] = key(name, max(0, at - SWING))
-        if not any(at < f <= at + SWING for f in keys):
-            keys[min(n, at + SWING)] = key(name, min(n, at + SWING))
-        keys[at] = key(name, at, item.by)
-    return {**tracks, **{name: [keys[f] for f in sorted(keys)] for name, keys in rows.items()}}
+        lanes.setdefault(item.control, []).append(item)
+    rows = {}
+    for name, items in lanes.items():
+        # Local edits of the lane become part of the whole curve.
+        keys = {k["frame"]: k["ease"] for k in whole["tracks"].get(name, [])}
+        for p in whole["pickups"]:
+            if name in p["tracks"]:
+                keys |= {p["start"]: "smooth", p["end"] - 1: "smooth", **{k["frame"]: k["ease"] for k in p["tracks"][name]}}
+        beats = []
+        for item in items:
+            at = min((f for f in keys if NEAR <= f <= n - NEAR), key=lambda f: (abs(f - item.frame), f), default=item.frame)
+            at = at if abs(at - item.frame) <= NEAR else item.frame
+            first, last = max(0, at - SWING), min(n, at + SWING)
+            for f in (first, at, last):
+                if f not in keys and (f == at or all(abs(f - k) >= NEAR for k in keys)):
+                    ease = keys[max(earlier)] if (earlier := [k for k in keys if k < f]) else "smooth"
+                    keys[f] = "smooth" if ease == "hold" else ease
+            beats.append((first, at, last, item.by))
+        low, high = limits[name]
+        row = []
+        for f in sorted(keys):
+            value = evaluate(whole, f, rest)[name]
+            for first, at, last, by in beats:
+                if first < f < last:
+                    t = (f - first) / (at - first) if f <= at else (last - f) / (last - at)
+                    value += by * t * t * (3 - 2 * t)
+            row.append({"frame": f, "value": max(low, min(high, nearest(value))), "ease": keys[f]})
+        rows[name] = row
+    return {**tracks, **rows}
 
 
 def retime(take: Json, delay: int, window: Json, limits: dict[str, list[int]], rest: Json) -> Json:

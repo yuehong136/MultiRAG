@@ -3,12 +3,14 @@
 import asyncio
 import json
 import os
+import signal
 import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import pytest
@@ -17,18 +19,21 @@ from sqlalchemy.orm import Session
 
 from agent.sandbox.production import broker, choreography, phrases, policy
 from agent.sandbox.production.edits import compose
+from agent.sandbox.production.locomotion import direct, install, worker
 from api.db.db_models import StudioJob
 from api.db.services import studio_performance, studio_planner
 from api.media.studio_blocking import Performance
 from api.media.studio_moves import Preview, preview
 from common.app_config import get_app_config
-from tests.integration.test_studio_production import ASSET, Scene, install, sample
+from tests.integration.test_studio_production import ASSET, Scene, sample
+from tests.integration.test_studio_production import install as publish
 from tests.support.creative_studio import key
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.skills_http import image_http_api as image_http_api
 from tests.support.skills_http import image_http_database as image_http_database
 from tests.support.skills_http import image_resources as image_resources
 from tests.support.skills_http import skill_http as skill_http
+from tests.support.studio_walk import walk
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
@@ -46,6 +51,8 @@ class Stage:
         self.wrong: set[str] = set()
         self.held: str | None = None
         self.release = threading.Event()
+        self.seeds: list[int] = []
+        self.sampling = self.most = 0
 
     @asynccontextmanager
     async def connect(self, root: Path, spec: Json, guides: dict[str, bytes]) -> AsyncIterator[Any]:
@@ -65,17 +72,28 @@ class Stage:
                     **{k: method[k] for k in ("version", "digest")},
                     "considered": [name],
                     **{k: spec[k] for k in ("engine", "build", "asset")},
-                    "calls": ["compose_movement"],
+                    "calls": [choreography.TOOLS[spec["intent"]]],
                 }
 
             async def call(self, tool: str, args: Json, progress: Any = None) -> Json:
-                assert tool == "compose_movement"
+                assert tool == choreography.TOOLS[spec["intent"]]
                 stage.calls.append(args["note"])
-                if stage.held == args["note"]:
-                    await asyncio.to_thread(stage.release.wait, 30)
+                stage.sampling += 1
+                stage.most = max(stage.most, stage.sampling)
+                try:
+                    if stage.held == args["note"]:
+                        await asyncio.to_thread(stage.release.wait, 30)
+                finally:
+                    stage.sampling -= 1
                 if args["note"] in stage.broken:
                     raise broker.Unavailable
-                result = choreography.proposal(spec, tool, phrases.Phrase.model_validate(args))
+                choice = phrases.Phrase.model_validate(args)
+                joints = None
+                if tool == "generate_locomotion":
+                    request = direct.config(spec, choice)
+                    stage.seeds.append(request["seed"])
+                    joints = walk(request)
+                result = {**choreography.proposal(spec, tool, choice, joints), **({"source_joints": joints} if joints else {})}
                 return {**result, "approval": "0" * 64} if args["note"] in stage.wrong else result
 
         yield Take()
@@ -89,13 +107,14 @@ class Pair(Scene):
             patch.setattr(studio_performance, "ready", lambda: True)
             patch.setattr(policy, "asset_file", lambda _p, _d: Path("/unused"))
             patch.setattr(broker, "connect", self.stage.connect)
+            patch.setattr(install, "runtime", lambda _root: True)
 
         async def paid(*args: Any, **kwargs: Any) -> None:
             pytest.fail("A model was called")
 
         for name in ("choose", "structured", "invoke"):
             patch.setattr(studio_planner, name, paid)
-        install(env, self.space, SKILL)
+        publish(env, self.space, SKILL)
         self.pin = next(c["pin"] for c in self.data("GET", self.route)["choices"] if c["name"] == SKILL)
         walk = phrases.Score.model_validate({"action": "approach", "travel_cm": 80, "beat": 33, "strength": 94, "lead": "L", "facing": 0, "accents": []})
         self.source = preview(Preview(source=Performance.model_validate({**sample(), "frames": 120, "pins": ["distance"]}), preset=walk))
@@ -324,6 +343,91 @@ def test_lost_worker_and_revoked_grant(pair: Pair) -> None:
     assert s.request("POST", s.url, 409, json=s.body(), headers={"Idempotency-Key": key()}).json()["detail"] == "placement_locked"
 
 
+WALK: Json = {"intent": "locomotion", "feet": "new", "move": {"action": "approach", "travel_cm": 81, "beat": 33, "lead": "L", "facing": 0}}
+
+
+def until(ready: Any, limit: int = 25) -> None:
+    end = time.monotonic() + limit
+    while not ready():
+        assert time.monotonic() < end
+        time.sleep(0.05)
+
+
+def test_two_samples_share_the_footsteps_agreed_with_the_order(pair: Pair) -> None:
+    s = pair
+    calm, rush = s.pair(**WALK)
+    assert [j["state"] for j in (calm, rush)] == ["complete", "complete"], (calm["error"], rush["error"])
+    first, second = s.draft(calm), s.draft(rush)
+    assert first["contacts"]["floor"] == second["contacts"]["floor"] != s.source["contacts"]["floor"]
+    assert first["tracks"]["distance"] == second["tracks"]["distance"] == s.source["tracks"]["distance"]
+    assert s.stage.seeds == [int(j["id"][:8], 16) & 0x7FFFFFFF for j in (calm, rush)] and s.stage.most == 1, "One sample at a time"
+    for job in (calm, rush):
+        assert job["motion"]["intent"] == "locomotion" and "motion_phase" not in job and job["tokens"] is None
+        assert job["directive"]["calls"][-1] == "generate_locomotion" and job["directive"]["generator"]["seed"] in s.stage.seeds
+        assert job["group"]["feet"]["origin"] == "new"
+    assert s.edit(first, 409)["detail"] == "take_not_chosen"
+    s.choose(rush)
+    saved = s.adopt(second)
+    assert s.data("GET", f"{s.path}/revisions/{saved['id']}")["impact"]["takes"][0]["key"] == "B"
+    # The next pair may keep the steps of this one.
+    s.source = second
+    third, fourth = s.pair(intent="locomotion")
+    assert s.draft(third)["contacts"]["floor"] == s.draft(fourth)["contacts"]["floor"] == second["contacts"]["floor"]
+
+
+def test_an_interrupted_sample_repeats_itself_and_its_partner_stands(pair: Pair) -> None:
+    s = pair
+    s.stage.broken.add("Press on")
+    calm, rush = s.pair(**WALK)
+    assert calm["state"] == "complete" and (rush["state"], rush["error"], rush["motion_phase"]) == ("interrupted", "locomotion_interrupted", "sampling")
+    s.choose(calm)
+    s.stage.broken.clear()
+    s.request("POST", s.job + rush["id"] + "/resume", 404, actor="other")
+    s.data("POST", s.job + rush["id"] + "/resume", 202)
+    again = s.finish(rush["id"])
+    assert again["state"] == "complete", again["error"]
+    assert s.stage.calls == ["Hold back", "Press on", "Press on"]
+    assert again["directive"]["generator"]["seed"] == int(rush["id"][:8], 16) & 0x7FFFFFFF == s.stage.seeds[-1]
+    kept = s.data("GET", s.job + calm["id"])
+    assert (kept["directive"], kept["motion"]) == (calm["directive"], calm["motion"])
+    assert s.draft(again)["contacts"]["floor"] == s.draft(calm)["contacts"]["floor"]
+    s.request("POST", s.job + rush["id"] + "/resume", 409)
+
+
+@pytest.mark.parametrize("stopped", [0, 1])
+def test_either_sample_is_cancelled_alone(pair: Pair, stopped: int) -> None:
+    """The first one is being sampled, the second one is waiting for the machine."""
+    s = pair
+    s.stage.held = "Hold back"
+    items = s.order(s.body(**WALK))
+    until(lambda: s.stage.calls)
+    assert [s.data("GET", s.job + i["id"]).get("motion_phase") for i in items] == ["sampling", "waiting"]
+    assert s.data("POST", s.job + items[stopped]["id"] + "/cancel")["state"] == "cancelled"
+    if stopped:
+        s.stage.release.set()
+    other = s.finish(items[1 - stopped]["id"])
+    assert other["state"] == "complete", other["error"]
+    s.stage.release.set()
+    late = s.data("GET", s.job + items[stopped]["id"])
+    assert late["state"] == "cancelled" and late["motion"]["patch"] is None
+    assert s.stage.calls == (["Hold back"] if stopped else ["Hold back", "Press on"])
+    assert s.choose(other)["data"]["items"][1 - stopped]["id"] == other["id"]
+
+
+def test_a_walk_is_refused_before_it_is_queued(pair: Pair, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = pair
+    fresh = {"Idempotency-Key": key()}
+    for fields, code, detail in (
+        ({**WALK, "feet": "source"}, 422, "feet_mismatch"),
+        ({**WALK, "move": {**WALK["move"], "action": "collect"}}, 422, "invalid_plan"),
+        ({**WALK, "intent": "retime"}, 422, "invalid_studio_request"),
+    ):
+        assert s.request("POST", s.url, code, json=s.body(**fields), headers=fresh).json()["detail"] == detail
+    monkeypatch.setattr(install, "runtime", lambda _root: False)
+    assert s.request("POST", s.url, 503, json=s.body(**WALK), headers=fresh).json()["detail"] == "locomotion_unavailable"
+    assert not s.data("GET", s.job.rstrip("/"))["items"] and not s.stage.calls
+
+
 @pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Needs an isolated installed Studio engine")
 def test_two_takes_through_the_private_server(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Pair(skill_http, monkeypatch, engine=True)
@@ -335,3 +439,63 @@ def test_two_takes_through_the_private_server(skill_http: Json, monkeypatch: pyt
     assert calm["directive"]["approval"] != rush["directive"]["approval"]
     s.choose(calm)
     s.adopt(s.draft(calm))
+
+
+def samplers() -> list[int]:
+    """Inference processes of the engine under test, outermost first."""
+    package = str(Path(os.environ["STUDIO_KIMODO_ROOT"]).resolve() / "locomotion").encode()
+    found = []
+    for item in Path("/proc").glob("[0-9]*"):
+        try:
+            words = (item / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if package in words and any(w.endswith(b"/infer.py") for w in words):
+            found.append(int(item.name))
+    return sorted(found)
+
+
+@pytest.mark.skipif(not os.getenv("STUDIO_KIMODO_ROOT"), reason="Needs the local verified SOMA worker and Blender installation")
+def test_a_cancelled_sample_gives_the_machine_to_the_one_that_waits(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Pair(skill_http, monkeypatch, engine=True)
+    first, second = s.order(s.body(**WALK))
+    until(samplers, 60)
+    gone = samplers()
+    os.kill(gone[-1], signal.SIGKILL)
+    assert s.finish(first["id"])["error"] == "locomotion_interrupted"
+    until(lambda: samplers() and not set(samplers()) & set(gone), 60)
+    s.data("POST", s.job + first["id"] + "/resume", 202)
+    until(lambda: s.data("GET", s.job + first["id"])["state"] == "running")
+    time.sleep(4)  # Long enough to open its private server and queue behind the running sample.
+    assert s.data("POST", s.job + second["id"] + "/cancel")["state"] == "cancelled"
+    done = s.finish(first["id"])
+    assert done["state"] == "complete", done["error"]
+    assert s.data("GET", s.job + second["id"])["state"] == "cancelled"
+    s.draft(done)
+
+
+@pytest.mark.skipif(not os.getenv("STUDIO_KIMODO_ROOT"), reason="Needs the local verified SOMA worker and Blender installation")
+def test_a_killed_sample_continues_as_if_it_had_never_stopped(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Pair(skill_http, monkeypatch, engine=True)
+    calm, rush = s.order(s.body(**WALK))
+    calm = s.finish(calm["id"])
+    assert calm["state"] == "complete", calm["error"]
+    until(samplers, 60)
+    os.kill(samplers()[-1], signal.SIGKILL)
+    paused = s.finish(rush["id"])
+    assert (paused["state"], paused["error"], paused["motion"]["patch"]) == ("interrupted", "locomotion_interrupted", None)
+    until(lambda: not samplers())
+    with Session(s.env["engine"]) as db:
+        saved = db.scalars(select(StudioJob).where(StudioJob.id == rush["id"])).one().payload["gait"]["request"]
+    s.data("POST", s.job + rush["id"] + "/resume", 202)
+    again = s.finish(rush["id"])
+    assert again["state"] == "complete", again["error"]
+    assert s.data("GET", s.job + calm["id"])["directive"] == calm["directive"]
+    first, second = s.draft(calm), s.draft(again)
+    assert first["contacts"]["floor"] == second["contacts"]["floor"] and first != second
+
+    # The same seed sampled on its own, without any interruption.
+    root = Path(os.environ["STUDIO_KIMODO_ROOT"]).resolve()
+    with TemporaryDirectory(dir=root / "runs") as folder:
+        joints = asyncio.run(worker.sample(root, Path(folder), saved, "alone"))
+    assert policy.digest(joints) == again["directive"]["generator"]["digest"]
