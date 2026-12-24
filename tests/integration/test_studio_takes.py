@@ -25,6 +25,7 @@ from api.db.services import studio_performance, studio_planner
 from api.media.studio_blocking import Performance
 from api.media.studio_moves import Preview, preview
 from common.app_config import get_app_config
+from mcp import Tool
 from tests.integration.test_studio_production import ASSET, Scene, sample
 from tests.integration.test_studio_production import install as publish
 from tests.support.creative_studio import key
@@ -33,7 +34,7 @@ from tests.support.skills_http import image_http_api as image_http_api
 from tests.support.skills_http import image_http_database as image_http_database
 from tests.support.skills_http import image_resources as image_resources
 from tests.support.skills_http import skill_http as skill_http
-from tests.support.studio_walk import walk
+from tests.support.studio_walk import movement_schema, walk
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
@@ -63,6 +64,10 @@ class Stage:
 
             def __init__(self) -> None:
                 self.spec = spec
+                name = choreography.TOOLS[spec["intent"]]
+                self.tools = {name: Tool(name=name, description="Move", input_schema=movement_schema())}
+                source = spec["source"]
+                self.scene = {"rig": source["rig"], "format": spec["format"], "armor": True, "ribbon": True, "pinned": source["pins"]}
 
             def trace(self, name: str) -> Json:
                 method = spec["methods"][0]
@@ -107,7 +112,7 @@ class Pair(Scene):
             patch.setattr(studio_performance, "ready", lambda: True)
             patch.setattr(policy, "asset_file", lambda _p, _d: Path("/unused"))
             patch.setattr(broker, "connect", self.stage.connect)
-            patch.setattr(install, "runtime", lambda _root: True)
+            patch.setattr(install, "runtime", lambda _root, verify=False: True)
 
         async def paid(*args: Any, **kwargs: Any) -> None:
             pytest.fail("A model was called")
@@ -371,7 +376,9 @@ def test_two_samples_share_the_footsteps_agreed_with_the_order(pair: Pair) -> No
     assert s.data("GET", f"{s.path}/revisions/{saved['id']}")["impact"]["takes"][0]["key"] == "B"
     # The next pair may keep the steps of this one.
     s.source = second
-    third, fourth = s.pair(intent="locomotion")
+    # Its acting differs from the source, or a stand-in sample could repeat the source exactly and be no take at all.
+    third, fourth = s.pair(intent="locomotion", versions=[CALM, {**RUSH, "accents": [{"control": "silk", "frame": 40, "by": 24}]}])
+    assert [j["state"] for j in (third, fourth)] == ["complete", "complete"], (third["error"], fourth["error"])
     assert s.draft(third)["contacts"]["floor"] == s.draft(fourth)["contacts"]["floor"] == second["contacts"]["floor"]
 
 

@@ -2,6 +2,8 @@
 
 import asyncio
 import shutil
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from pathlib import Path
 
@@ -201,7 +203,7 @@ def spec(job: StudioJob, source: blocking.Performance, layout: str, quality: str
         "source": source.model_dump(),
         **({"intent": request.intent} if request and request.intent else {}),
         **({"cue": request.cue.model_dump()} if request and request.cue else {}),
-        **({"feet": pair["feet"]["floor"], "acting": pair["acting"]} if request and (pair := job.payload.get("pair")) else {}),
+        **({"feet": pair["feet"]["floor"], "acting": pair["acting"]} if request and "acting" in (pair := job.payload.get("pair", {})) else {}),
         "format": layout,
         "quality": quality,
         "rest": {k: v[2] for k, v in blocking.CONTROLS.items()},
@@ -236,13 +238,11 @@ class Selection(blocking.Direction):
     skill: str
 
 
-async def direct(actor: Actor, job: StudioJob, plan: Plan, doc: Cut, config: Json, price: ModelPrice | None, content: Json) -> Json:
-    motion, pin = plan.motion, plan.blender
-    if not pin or not motion:
-        raise StudioError("invalid_plan")
-    request = spec(job, motion.source, doc.format, "review", motion)
+@asynccontextmanager
+async def consult(actor: Actor, job: StudioJob, motion: blocking.Rehearsal, layout: str) -> AsyncIterator[broker.Session]:
+    """A private session for one paid call. It only opens while every grant, the engine and the version still stand."""
     home = root()
-    result: Json = {}
+    request = spec(job, motion.source, layout, "review", motion)
     try:
         async with async_db_connection() as db:
             guides = await authority(db, actor, job, check_bytes=True)
@@ -257,7 +257,23 @@ async def direct(actor: Actor, job: StudioJob, plan: Plan, doc: Cut, config: Jso
                     raise StudioError("revision_changed", 412)
                 await db.commit()
             actor.require(True)
-            context = {**content, "scene": {k: stage.scene[k] for k in ("rig", "format", "armor", "ribbon", "pinned")}, "skills": stage.instructions}
+            yield stage
+    finally:
+        await finish_owned_work(asyncio.to_thread(broker.discard, home, job.id))
+
+
+def scenery(stage: broker.Session) -> Json:
+    return {"scene": {k: stage.scene[k] for k in ("rig", "format", "armor", "ribbon", "pinned")}, "skills": stage.instructions}
+
+
+async def direct(actor: Actor, job: StudioJob, plan: Plan, doc: Cut, config: Json, price: ModelPrice | None, content: Json) -> Json:
+    motion, pin = plan.motion, plan.blender
+    if not pin or not motion:
+        raise StudioError("invalid_plan")
+    result: Json = {}
+    try:
+        async with consult(actor, job, motion, doc.format) as stage:
+            context = {**content, **scenery(stage)}
             rules = (
                 blocking.INSTRUCTIONS
                 + """
@@ -306,8 +322,6 @@ The local host checks the proposed path per frame and may pull it back before pr
         return {**result, "error": err.code}
     except broker.Unavailable:
         return {**result, "error": "engine_unavailable"}
-    finally:
-        await finish_owned_work(asyncio.to_thread(broker.discard, home, job.id))
     return result
 
 

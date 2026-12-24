@@ -5,6 +5,7 @@ from math import hypot, pi, sin, sqrt
 from typing import Any
 
 from agent.sandbox.production.footsteps import beats
+from agent.sandbox.production.phrases import Score
 
 THIGH, SHIN, SOLE = 426.0, 416.0, 60.0
 
@@ -44,3 +45,11 @@ def walk(request: dict[str, int]) -> dict[str, Any]:
             row += [x + d * 90, 855, z, d * 97, bent[0], bent[1], d * 101, y, far, d * 101, y - 39, far + 135]
         samples.append([round(v) for v in row])
     return {"version": "joints/1", "samples": samples}
+
+
+def movement_schema() -> dict[str, Any]:
+    """The arguments of a movement tool as its server lists them, with every reference resolved."""
+    score = Score.model_json_schema()
+    accents = score["properties"]["accents"]
+    accents["items"] = score.pop("$defs")[accents["items"]["$ref"].rsplit("/", 1)[1]]
+    return {"type": "object", "properties": {"skill": {"type": "string"}, "note": {"type": "string"}, "score": score}, "required": ["skill", "note", "score"], "additionalProperties": False}

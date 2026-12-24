@@ -31,6 +31,7 @@ from api.media.studio_codec import movie_poster, sha
 from api.media.studio_exchange import check_map
 from api.media.studio_handoff import Media, budget, deliver, selected
 from api.media.studio_protocol import Bake, Cut, Exchange, Export, Plan, StudioError
+from api.media.studio_takes import Ask
 from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
 
 _log = logging.getLogger(__name__)
@@ -46,9 +47,19 @@ def state(job: StudioJob) -> str:
 
 
 def group_view(job: StudioJob) -> Json:
-    """The first take of a pair holds the choice. The footsteps themselves are in the editable patch. A brief already keeps a digest under `group`."""
+    """The first take of a pair holds the choice. The footsteps themselves are in the editable patch. A brief already keeps a digest under `group`.
+    A pair that waits for its one answer has neither names nor agreed footsteps yet."""
     group = job.payload["pair"]
-    return {**{k: group[k] for k in ("id", "key", "label")}, "feet": {k: group["feet"][k] for k in ("origin", "digest")}, **({"choice": job.payload["choice"]} if "choice" in job.payload else {})}
+    return {
+        **{k: group[k] for k in ("id", "key", "label") if k in group},
+        "feet": {k: v for k, v in group["feet"].items() if k != "floor"},
+        **({"choice": job.payload["choice"]} if "choice" in job.payload else {}),
+    }
+
+
+def unanswered(job: StudioJob) -> bool:
+    """Until the one paid answer is stored, both takes are a single piece of work."""
+    return "pair" in job.payload and "acting" not in job.payload["pair"]
 
 
 def view(job: StudioJob, *, detail: bool = False) -> Json:
@@ -94,6 +105,13 @@ async def recent(db: AsyncSession, owner: Actor, pid: str, bid: str | None) -> J
 
 async def find(db: AsyncSession, owner: Actor, pid: str, jid: str, *, lock: bool = False) -> StudioJob:
     return await required(db, owner.rows(StudioJob).where(StudioJob.id == jid, StudioJob.project_id == pid), lock=lock)
+
+
+async def together(db: AsyncSession, owner: Actor, job: StudioJob) -> list[StudioJob]:
+    """Both takes, locked in one order whoever asks."""
+    letter = StudioJob.payload["pair"]["key"].as_string()
+    query = owner.rows(StudioJob).where(StudioJob.project_id == job.project_id, StudioJob.payload["pair"]["id"].as_string() == job.payload["pair"]["id"])
+    return list(await db.scalars(query.order_by(letter).with_for_update().execution_options(populate_existing=True)))
 
 
 async def ensure_available(db: AsyncSession, owner: Actor, pid: str, kind: str, group: str | None = None) -> None:
@@ -175,6 +193,16 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
 
 
 async def cancel(db: AsyncSession, owner: Actor, pid: str, jid: str) -> Json:
+    job = await find(db, owner, pid, jid)
+    rows = await together(db, owner, job) if unanswered(job) else []
+    if rows and unanswered(job):
+        if any(state(row) == "running" for row in rows):
+            raise StudioError("already_dispatched", 409)
+        for row in rows:
+            if state(row) in _ACTIVE:
+                row.state, row.lease, row.due_at = "cancelled", None, None
+        await db.commit()
+        return view(job)
     job = await find(db, owner, pid, jid, lock=True)
     expired = ("production" in job.payload or gait.numeric(job)) and state(job) == "interrupted"
     if state(job) in _ACTIVE or expired:
@@ -241,10 +269,10 @@ async def content(db: AsyncSession, owner: Actor, pid: str, jid: str, header: st
     )
 
 
-async def _claim(owner: Actor, pid: str, jid: str, lease: str) -> StudioJob | None:
+async def _claim(owner: Actor, pid: str, jid: str, lease: str, asking: bool) -> StudioJob | None:
     async with async_db_connection() as db:
         job = await find(db, owner, pid, jid, lock=True)
-        if state(job) != "queued":
+        if state(job) != "queued" or (unanswered(job) and not asking):
             return None
         job.lease = lease
         job.due_at = now() + _lease
@@ -341,6 +369,7 @@ async def _publish(owner: Actor, pid: str, jid: str, lease: str, result: Json, p
     async with async_db_connection() as db:
         job = await find(db, owner, pid, jid, lock=True)
         if job.lease != lease or state(job) != "running":
+            # Cancelled, taken over, or an answered pair that already went back to the queue.
             return job.state == "cancelled"
         if "blender" in job.payload and not result.get("error"):
             try:
@@ -371,13 +400,18 @@ async def _publish(owner: Actor, pid: str, jid: str, lease: str, result: Json, p
                 job.payload = {k: v for k, v in job.payload.items() if k != "gait"}
         job.result = result
         await db.flush()
+        if unanswered(job):
+            # Without an answer there is no second take either. The one call is counted once.
+            for row in (await together(db, owner, job))[1:]:
+                if row.state in _ACTIVE:
+                    row.state, row.lease, row.due_at, row.result = job.state, None, None, {"error": error}
         if "file" in result:
             pending.clear()
         await db.commit()
         return job.state != "interrupted"
 
 
-async def run(owner: Actor, pid: str, jid: str, plan: Plan | Dispatch | None = None) -> None:
+async def run(owner: Actor, pid: str, jid: str, plan: Plan | Dispatch | Ask | None = None) -> None:
     """Run only the reservation this process won. A killed planner is never automatically redispatched."""
     lease = uuid4().hex
     pending: list[Json] = []
@@ -385,7 +419,7 @@ async def run(owner: Actor, pid: str, jid: str, plan: Plan | Dispatch | None = N
     stop = threading.Event()
     try:
         async with _plans if plan else _renders:
-            job = await _claim(owner, pid, jid, lease)
+            job = await _claim(owner, pid, jid, lease, isinstance(plan, Ask))
             if not job:
                 return
             worker = asyncio.create_task(_heartbeat(owner, pid, jid, lease, stop))
@@ -403,6 +437,10 @@ async def run(owner: Actor, pid: str, jid: str, plan: Plan | Dispatch | None = N
                     from api.db.services.studio_briefs import execute
 
                     result = await execute(owner, job, plan)
+                elif isinstance(plan, Ask):
+                    from api.db.services.studio_takes import ask
+
+                    result = await ask(owner, job, plan)
                 else:
                     result = await _plan(owner, job, plan) if plan else await _export(owner, job, space, pending, stop)
             except StudioError as exc:
