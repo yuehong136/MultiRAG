@@ -48,11 +48,12 @@ def state(job: StudioJob) -> str:
 
 def group_view(job: StudioJob) -> Json:
     """The first take of a pair holds the choice. The footsteps themselves are in the editable patch. A brief already keeps a digest under `group`.
-    A pair that waits for its one answer has neither names nor agreed footsteps yet."""
+    Until a take has its answer, the name and the footsteps only hold a place."""
     group = job.payload["pair"]
     return {
-        **{k: group[k] for k in ("id", "key", "label") if k in group},
-        "feet": {k: v for k, v in group["feet"].items() if k != "floor"},
+        **{k: group[k] for k in ("id", "key", "label")},
+        "feet": {k: group["feet"][k] for k in ("origin", "digest")},
+        **({"answered": False} if unanswered(job) else {}),
         **({"choice": job.payload["choice"]} if "choice" in job.payload else {}),
     }
 

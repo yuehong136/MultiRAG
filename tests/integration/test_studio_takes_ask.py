@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from agent.sandbox.production.locomotion import install
 from api.db.db_models import StudioJob
 from api.db.services import studio_choreography, studio_jobs, studio_planner
+from api.db.services.artwork_store import digest
 from api.media.studio_protocol import StudioError
 from common.app_config import get_app_config
 from tests.integration.test_studio_production import ASSET, SECOND
@@ -148,7 +149,9 @@ def test_until_the_answer_both_takes_are_one_piece_of_work(asked: Asked) -> None
     until(lambda: s.paid.requests)
     waiting = s.both(items)
     assert [j["state"] for j in waiting] == ["running", "queued"]
-    assert all(j["group"]["feet"] == {"origin": "source"} and "label" not in j["group"] and "motion_phase" not in j for j in waiting)
+    # Whatever becomes of the pair, a reader that knows nothing of questions still finds a name and a digest.
+    assert [(j["group"]["label"], j["group"]["answered"]) for j in waiting] == [("A", False), ("B", False)]
+    assert all(j["group"]["feet"] == {"origin": "source", "digest": digest(None)} and "motion_phase" not in j for j in waiting)
     for item in items:
         assert s.request("POST", s.job + item["id"] + "/cancel", 409).json()["detail"] == "already_dispatched"
         assert s.request("POST", s.job + item["id"] + "/resume", 409).json()["detail"] == "paid_retry_forbidden"
@@ -156,7 +159,8 @@ def test_until_the_answer_both_takes_are_one_piece_of_work(asked: Asked) -> None
     assert s.request("POST", s.url, 409, json=s.body(goal="Another"), headers={"Idempotency-Key": unique}).json()["detail"] == "request_conflict"
     assert [j["id"] for j in s.order(unique=unique)] == [j["id"] for j in items]
     s.paid.release.set()
-    assert [s.finish(item["id"])["state"] for item in items] == ["complete", "complete"]
+    done = [s.finish(item["id"]) for item in items]
+    assert [(j["state"], "answered" in j["group"]) for j in done] == [("complete", False)] * 2
     assert len(s.paid.requests) == 1
 
 
@@ -193,7 +197,7 @@ def test_a_fault_in_one_part_of_the_answer_leaves_the_other_take(asked: Asked, w
     s.paid.reply = {"move": MOVE, "A": CALM, "B": RUSH, "AB"[wrong]: {**CALM, "note": "See https://example.com"}}
     done = s.pair()
     bad, good = done[wrong], done[1 - wrong]
-    assert (bad["state"], bad["error"]) == ("failed", "invalid_proposal") and "label" not in bad["group"]
+    assert (bad["state"], bad["error"]) == ("failed", "invalid_proposal") and bad["group"]["answered"] is False
     assert good["state"] == "complete", good["error"]
     assert (done[0]["tokens"], done[1]["tokens"]) == (60, None)
     s.choose(good)

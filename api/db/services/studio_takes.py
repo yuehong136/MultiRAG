@@ -73,7 +73,8 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Take
             "clip_id": body.clip_id,
             "motion": {**motion.model_dump(exclude={"source", "dolly"}), "base": digest(body.source.model_dump())},
             "blender": identity,
-            "pair": {"id": rows[0].id if rows else fields["id"], "key": letter, "feet": {"origin": body.feet}},
+            # A pair that is never answered stays in the list, so its name and footsteps are always filled in for older readers.
+            "pair": {"id": rows[0].id if rows else fields["id"], "key": letter, "label": letter, "feet": {"origin": body.feet, "digest": digest(None), "floor": None}},
         }
         if isinstance(body, Takes):
             payload = _acted(payload, fields["id"], body, identity["methods"][0]["name"], floor, body.versions[i], scores[i])
