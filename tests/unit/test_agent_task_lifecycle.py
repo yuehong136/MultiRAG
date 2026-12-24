@@ -81,7 +81,7 @@ async def test_webhook_survives_request_db_close_and_closes_stream(monkeypatch: 
     monkeypatch.setattr(Canvas, "__str__", lambda self: json.dumps({"executed": True}))
 
     async def run(self: Canvas, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        assert kwargs["user_id"] == "owner"
+        assert kwargs["user_id"] == "owner" and kwargs["audio_output"] == "none"
         started.set()
         try:
             await proceed.wait()

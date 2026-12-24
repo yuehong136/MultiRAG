@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Generator
 from contextlib import aclosing
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -159,6 +159,7 @@ class SessionCompletionRequest(GenerationParameters):
     stream: StrictBool = True
     legacy: bool = Field(False, description="Stream accumulated answer snapshots with inline thinking tags.")
     internet: StrictBool | None = None
+    audio_output: Literal["configured", "none"] = Field("configured", description="`none` answers with text only, whatever the chat's text-to-speech setting says.")
 
     @field_validator("legacy", mode="before")
     @classmethod
@@ -1416,6 +1417,7 @@ async def session_completion(
     chat_model_id = req.pop("llm_id", "")
     stream_mode = req.pop("stream", True)
     legacy = req.pop("legacy", False)
+    text_only = req.pop("audio_output", "configured") == "none"
 
     chat_model_config = pop_generation_config(req)
 
@@ -1475,6 +1477,8 @@ async def session_completion(
         # Downstream generation may adjust JSON settings (for example token caps).
         # Keep both those edits and request overrides outside the persisted ORM.
         dialog = Dialog(**deepcopy(_model_to_dict(dialog)))
+        if text_only:
+            dialog.prompt_config = {**(dialog.prompt_config or {}), "tts": False}
         if chat_model_id:
             try:
                 override_model_types = await db.run_sync(lambda s: resolve_model_type(s, dialog.tenant_id, chat_model_id))  # TODO(async-phase4)

@@ -8,11 +8,11 @@ import re
 import tempfile
 from collections.abc import AsyncGenerator, Generator
 from contextlib import aclosing
-from typing import Any
+from typing import Any, Literal, Self
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -132,6 +132,14 @@ class AgentCompletionRequest(BaseModel):
     release: bool | str | None = None
     user_id: str | None = ""
     custom_header: str | None = ""
+    audio_output: Literal["configured", "none"] = "configured"
+
+    @model_validator(mode="after")
+    def sound_needs_a_stream(self) -> Self:
+        # The complete answer has no place for sound, so none is made.
+        if not self.stream:
+            self.audio_output = "none"
+        return self
 
 
 class AskRequest(BaseModel):

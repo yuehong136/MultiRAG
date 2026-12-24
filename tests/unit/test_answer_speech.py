@@ -252,6 +252,48 @@ async def test_a_listener_that_leaves_ends_the_session(answers: Answers) -> None
     assert service.texts == _SPOKEN[:1] and len(service.handshakes) == 1
 
 
+@pytest.fixture
+def two_messages(monkeypatch: pytest.MonkeyPatch) -> Iterator[Canvas]:
+    """A flow whose first Message plays by itself and whose second does not."""
+    monkeypatch.setenv("RAGFLOW_TTS_CACHE_TTL_SECONDS", "0")
+    monkeypatch.setattr(Canvas, "is_canceled", lambda self: False)
+    monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)
+    Probe(monkeypatch, "parallel")
+    graph = message_graph("LLM", "parallel")
+    graph["components"][FIRST]["obj"]["params"]["auto_play"] = True
+    flow = Canvas(json.dumps(graph), tenant_id="tenant-unit")
+    yield flow
+    flow._thread_pool.shutdown(wait=True)
+
+
+async def test_only_the_message_that_plays_by_itself_is_read(two_messages: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    driver = _Clauses()
+    driver.loop = asyncio.get_running_loop()
+
+    async def build(*_: Any) -> LLMBundle:
+        return _bundle(driver)
+
+    monkeypatch.setattr(canvas_module, "build_default_bundle_async", build)
+    async with aclosing(two_messages.run(query="hi")) as events:
+        ends = [event["data"] async for event in events if event["event"] == "message_end"]
+
+    assert "".join(driver.texts).startswith("A[") and "B[" not in "".join(driver.texts)
+    assert [end.get("auto_play") for end in ends] == [True, None]
+
+
+async def test_a_run_for_text_only_makes_no_sound_and_says_what_plays_by_itself(two_messages: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def build(*_: Any) -> LLMBundle:
+        raise AssertionError("no speech model is needed")
+
+    monkeypatch.setattr(canvas_module, "build_default_bundle_async", build)
+    async with aclosing(two_messages.run(query="hi", audio_output="none")) as events:
+        seen = [event async for event in events if event["event"] in ("message", "message_end")]
+
+    assert "".join(event["data"].get("content", "") for event in seen).count("[") == 2
+    assert not any(event["data"].get("audio_binary") for event in seen)
+    assert [event["data"].get("auto_play") for event in seen if event["event"] == "message_end"] == [True, None]
+
+
 def _speaker(whole: bool) -> Any:
     return SimpleNamespace(mdl=SimpleNamespace(reads_whole_text=whole))
 

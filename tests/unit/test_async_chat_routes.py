@@ -215,6 +215,36 @@ def test_session_completion_streams(client, monkeypatch, chat_route_stubs):
     assert chat_route_stubs.updates == ["conv-1"]
 
 
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("audio_output", [None, "configured", "none"])
+def test_session_completion_with_text_only_makes_no_sound(client: TestClient, monkeypatch: pytest.MonkeyPatch, chat_route_stubs: Any, audio_output: str | None, stream: bool) -> None:
+    chat_api = _route_module("api.apps.restful_apis.chat")
+    dialog = Dialog(id="dlg-1", tenant_id="tenant-unit", llm_id="fake-llm", kb_ids=[], llm_setting={}, prompt_config={"tts": True, "quote": True})
+    given: list[dict[str, Any]] = []
+
+    async def generate(request_dialog: Dialog, messages: list[dict[str, Any]], db: AsyncSession, stream: bool = True, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        assert "audio_output" not in kwargs
+        given.append(request_dialog.prompt_config)
+        yield {"answer": "answer", "reference": {}, "final": True}
+
+    monkeypatch.setattr(chat_api, "_owned_chat_exists", lambda *_args: True)
+    monkeypatch.setattr(DialogService, "get_by_id", classmethod(lambda cls, db, did: dialog))
+    monkeypatch.setattr(chat_api, "async_chat", generate)
+    request: dict[str, Any] = {"chat_id": "dlg-1", "session_id": "conv-1", "question": "hi", "stream": stream}
+    if audio_output is not None:
+        request["audio_output"] = audio_output
+    response = client.post("/api/v1/chat/completions", json=request)
+
+    assert response.status_code == 200 and "answer" in response.text
+    assert given == [{"tts": audio_output != "none", "quote": True}]
+    # The preference is this request's, not the chat's.
+    assert dialog.prompt_config == {"tts": True, "quote": True}
+
+
+def test_session_completion_rejects_an_unknown_audio_output(client: TestClient, chat_route_stubs: Any) -> None:
+    assert client.post("/api/v1/chat/completions", json={"question": "hi", "audio_output": "typo"}).status_code == 422
+
+
 @pytest.mark.parametrize("legacy_flag, legacy", [(None, False), (False, False), (True, True), (" YES ", True), ("false", False)])
 @pytest.mark.parametrize("final_text", ["", "<think>reason</think>answer", "<think>reason</think>answer ##0$$"])
 def test_session_completion_stream_wire_mode_and_persisted_answer(

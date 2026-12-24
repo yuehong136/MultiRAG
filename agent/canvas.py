@@ -699,6 +699,7 @@ class Canvas(Graph):
         chat_template_kwargs = kwargs.get("chat_template_kwargs")
         if chat_template_kwargs is not None and not isinstance(chat_template_kwargs, dict):
             raise ValueError("chat_template_kwargs must be a JSON object or null.")
+        text_only = kwargs.get("audio_output") == "none"
         # Request-scoped overrides must not survive a restored DSL or next turn.
         self.globals["sys.chat_template_kwargs"] = deepcopy(chat_template_kwargs)
         self.globals["sys.date"] = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d %H:%M:%S")
@@ -963,7 +964,6 @@ class Canvas(Graph):
 
         idx = 0
         partials = []
-        tts_mdl = None
         while idx < len(self.path):
             batch_started = time.perf_counter()
             waiting: list[str] = []
@@ -1020,7 +1020,8 @@ class Canvas(Graph):
                 cpn = self.get_component(self.path[i])
                 cpn_obj = self.get_component_obj(self.path[i])
                 if cpn_obj.component_name.lower() == "message" and not cpn_obj.error():
-                    if cpn_obj.get_param("auto_play"):
+                    tts_mdl = None
+                    if cpn_obj.get_param("auto_play") and not text_only:
                         tts_mdl = await build_default_bundle_async(self._tenant_id, LLMType.TTS)
                     if isinstance(cpn_obj.output("content"), partial):
                         _m = ""
@@ -1340,6 +1341,9 @@ class Canvas(Graph):
             message_end["downloads"] = downloads
         if self._has_reference():
             message_end["reference"] = self.get_reference()
+        if cpn_obj.get_param("auto_play"):
+            # For a client that asked for text only and reads the answer aloud itself.
+            message_end["auto_play"] = True
         return message_end
 
     def add_memory(self, user: str, assist: str, summ: str):

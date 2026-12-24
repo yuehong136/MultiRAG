@@ -228,6 +228,7 @@ class SqlAlchemyCanvasTargetDriver:
             "query": question,
             "release": True,
             "run_context": run_context,
+            "audio_output": "none",
         }
         if run_context.principal is None:
             completion_kwargs["user_id"] = ""
@@ -320,6 +321,8 @@ class SqlAlchemyDialogTargetDriver:
             tenant_id=tenant_id,
             target_id=target.target_id,
         )
+        # A Channel sends text, so no sound is made.
+        dialog.prompt_config = {**(dialog.prompt_config or {}), "tts": False}
         prepared = await self._history.prepare(
             target_id=target.target_id,
             session_id=session_id,

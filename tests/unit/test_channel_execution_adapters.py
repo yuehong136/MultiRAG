@@ -160,7 +160,7 @@ def _install_dialog_snapshot(
     async def _snapshot(*, tenant_id: str, target_id: str) -> SimpleNamespace:
         assert tenant_id == "tenant-1"
         assert target_id == "dialog-1"
-        return SimpleNamespace(prompt_config={"prologue": "prologue"})
+        return SimpleNamespace(prompt_config={"prologue": "prologue", "tts": True})
 
     monkeypatch.setattr(adapter, "_load_dialog_snapshot", _snapshot)
 
@@ -557,6 +557,7 @@ async def test_canvas_adapter_guards_latest_release_without_extending_canvas_con
 
     assert captured["release"] is True
     assert captured["session_id"] == "candidate-canvas"
+    assert captured["audio_output"] == "none"
     assert captured["run_context"] is run_context
     assert "regenerate" not in captured
     assert "persist_reasoning" not in captured
@@ -661,6 +662,8 @@ async def test_dialog_driver_commits_complete_answer_from_detached_working_copy(
     ]
 
     assert captured["stream"] is True
+    # A Channel sends text. The chat's text-to-speech setting makes no sound for it.
+    assert captured["dialog"].prompt_config == {"prologue": "prologue", "tts": False}
     assert captured["db"] is db
     assert captured["run_context"] is run_context
     assert captured["messages"] == [{"content": "same question", "role": "user", "id": captured["messages"][0]["id"]}]
