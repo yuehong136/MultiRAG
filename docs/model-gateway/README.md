@@ -808,7 +808,8 @@ OpenAI 和方舟使用下列透传规则。万相、Gemini 与 FLUX 走[原生�
 - OpenAI 的使用政策要求告诉最终用户，他们听到的是 AI 生成的声音。
 
 平台自己的「朗读」（`core/llm/tts.py`）对这两个模型走同一套代码，音色用 `marin`。其他模型仍是按标点拆开逐句请求；这两个模型改为整段给它，
-语气才连贯，拆分由 `LLMBundle.speech_parts` 决定。创作台的逐句配音（`api/db/services/studio_dailies.py`）直接调用本节的 `read_aloud`，
+语气才连贯，拆分由 `LLMBundle.speech_parts` 决定。对话和 Agent 边回答边朗读时还没有整段，这两个模型按整句给，
+见[会话语音缓存](../../core/llm/README.md#会话语音缓存)。创作台的逐句配音（`api/db/services/studio_dailies.py`）直接调用本节的 `read_aloud`，
 估价和音色见 [P3](../creative-studio/P3.md)。
 
 真实上游（2026-12-24，默认地址，OpenAI Python SDK 经网关）：两个模型和六种格式都能解码，长度正确，录音再用 `gpt-transcribe` 转写与原文一致；
@@ -1673,8 +1674,8 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 - 通义、火山、MiniMax、ElevenLabs 等不是 OpenAI 形状的服务各需一个转换器。
 - OpenAI 以外的厂商只核对了地址，没有用真实的 Key 调用过。
 - `/v1/realtime` 仍只做转写会话，语音对话没有做。
-- 对话和 Agent 的「文字转语音」开关把回答切成十几个 token 的小段逐段合成，而且在事件循环上同步等待。这早已如此，
-  用会话模型时每段要新开一次会话，等得更久；应当移到线程里，并攒成整句再读。
+- 对话和 Agent 的「文字转语音」开关：文字要等本句的声音合成完才继续往下发；模型的思考过程也会被朗读；
+  网页目前没有播放返回的 `audio_binary`。
 
 **待做：Messages 到 Responses 的转换（2026-12-01 记录）。** `/v1/messages` 的请求现在一律转成 chat completion。OpenAI 的新模型把一部分能力只放在 Responses API 上（例如 `gpt-6.1-terra` 在 chat completions 上不允许函数工具与推理同时使用），目前的处理是带工具时关闭推理（第 4 节）。对提供 Responses 的上游，应当把 Messages 请求转成 Responses 请求，流式事件逐类对应；反方向的「Responses 到 chat completion」已经做了（第 4 节），事件的对应关系可以照它反过来写。
 
