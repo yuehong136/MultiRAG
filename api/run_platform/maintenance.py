@@ -1,4 +1,4 @@
-"""Bounded, host-only operations for no-dispatch Runs.
+"""Bounded, host-only operations for Runs without outside effects.
 
 Each call participates in one explicit transaction. No public cleanup routes,
 background tasks, broker or fallback writes during recovery quarantine.
@@ -13,17 +13,20 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from api.db.run_models import CanvasScope, Run, RunInteraction, RunIssuer, RunNodeResult, RunProgress, RunRequest
+from agent.progress import ENGINE
+from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunNodeResult, RunProgress, RunRequest
 from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.commands import unavailable
-from api.run_platform.domain import RunStatus
-from api.run_platform.ledger import authority, cancel, clock, last_wait, state_conflict
+from api.run_platform.domain import TERMINAL_RUN_STATUSES, RunStatus
+from api.run_platform.lease import end_interrupted
+from api.run_platform.ledger import authority, bound_locks, cancel, clock, last_wait, state_conflict
 from api.run_platform.reservations import RETAIN
 
 Guard = Callable[[AsyncSession, Run], Awaitable[bool]]
 
 
 async def _exclusive(db: AsyncSession, generation: str) -> RunIssuer:
+    await bound_locks(db)
     gate = await db.get(RunIssuer, 1, with_for_update=True, populate_existing=True)
     if not gate:
         unavailable()
@@ -75,6 +78,15 @@ async def oldest_unsealed(db: AsyncSession, generation: str) -> timedelta:
     return max(timedelta(), (await clock(db)) - first) if first else timedelta()
 
 
+async def _locked(db: AsyncSession, run_id: str) -> Run | None:
+    """The history first, as every other decision about this Run does."""
+    scope_id = await db.scalar(sa.select(Run.scope_id).where(Run.id == run_id))
+    if not scope_id:
+        return None
+    await db.get(CanvasScope, scope_id, with_for_update={"key_share": True}, populate_existing=True)
+    return await db.get(Run, run_id, with_for_update=True, populate_existing=True)
+
+
 async def settle_ownerless(
     db: AsyncSession,
     generation: str,
@@ -90,11 +102,7 @@ async def settle_ownerless(
     created for the user. A failed authority lookup must raise, not revoke.
     """
     await authority(db, generation, lock=True)
-    scope_id = await db.scalar(sa.select(Run.scope_id).where(Run.id == run_id))
-    if not scope_id:
-        return False
-    await db.get(CanvasScope, scope_id, with_for_update={"key_share": True}, populate_existing=True)
-    run = await db.get(Run, run_id, with_for_update=True, populate_existing=True)
+    run = await _locked(db, run_id)
     if not run or run.version != expected_version or run.status not in {RunStatus.QUEUED, RunStatus.WAITING_INPUT}:
         return False
     wait = await last_wait(db, run, lock=True)
@@ -110,6 +118,32 @@ async def settle_ownerless(
             return False
         reason = "revoked"
     await cancel(db, run, "governance:" + reason, reason, expected_version)
+    return True
+
+
+async def stranded(db: AsyncSession, generation: str, *, engine: int | None = None, limit: int = 100) -> list[tuple[str, int | None]]:
+    """Unfinished Runs of another engine. This release neither continues nor ends them by itself."""
+    await authority(db, generation, lock=False)
+    query = sa.select(Run.id, RunLease.engine).join(RunLease, RunLease.run_id == Run.id).where(Run.terminal_at.is_(None), RunLease.engine != ENGINE)
+    if engine is not None:
+        query = query.where(RunLease.engine == engine)
+    return [(run_id, found) for run_id, found in await db.execute(query.order_by(Run.updated_at, Run.id).limit(_bound(limit)))]
+
+
+async def retire(db: AsyncSession, generation: str, run_id: str, *, engine: int) -> bool:
+    """End a Run after the last host of its engine is gone. Only the operator knows when.
+
+    A process that still executes it loses its fence and can write nothing more.
+    """
+    await authority(db, generation, lock=True)
+    run = await _locked(db, run_id)
+    lease = await db.get(RunLease, run_id, populate_existing=True)
+    if engine == ENGINE or run is None or lease is None or lease.engine != engine or run.status in TERMINAL_RUN_STATUSES:
+        return False
+    if run.status == RunStatus.RUNNING:
+        await end_interrupted(db, run, "engine_retired")
+    else:
+        await cancel(db, run, "governance:engine_retired", "engine_retired", None)
     return True
 
 
@@ -148,6 +182,9 @@ async def erase_closed_scope(db: AsyncSession, generation: str, scope_id: str) -
             row.closed_at = now
             row.sealed_key = None
     await db.execute(sa.update(Run).where(Run.scope_id == scope.id).values(payload=None))
+    await db.execute(sa.update(RunLease).where(RunLease.run_id.in_(run_ids)).values(principal=None))
+    # The fact and the order of the answer stay. Its text goes.
+    await db.execute(sa.update(RunEvent).where(RunEvent.run_id.in_(run_ids), RunEvent.kind == "message.snapshot").values(data={"redacted": True}))
     for wait in await db.scalars(sa.select(RunInteraction).where(RunInteraction.run_id.in_(run_ids)).with_for_update()):
         wait.response = None
         wait.checkpoint = {"redacted": True}

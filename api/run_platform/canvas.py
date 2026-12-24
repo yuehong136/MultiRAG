@@ -42,6 +42,8 @@ class Source:
     snapshot: dict[str, Any]
     scope: CanvasScope | None
     history_key: str
+    # Earlier turns that a new Run would have to know about.
+    spoken: bool = False
 
     @property
     def digest(self) -> str:
@@ -78,7 +80,7 @@ class Source:
 
 async def _legacy(
     db: AsyncSession, access: Access, canvas: UserCanvas, thread: str, *, lock: bool, owner: str, action: Action, run_id: str | None, proof_only: bool
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> tuple[dict[str, Any], dict[str, Any], bool]:
     session = await fetch(db, API4Conversation, thread, lock=lock)
     origin = await fetch(db, AgentExecutionOrigin, thread, lock=lock)
     if session.source != "agent" or session.dialog_id != canvas.id or origin.agent_id != canvas.id or origin.tenant_id != canvas.user_id or not origin.platform_user_id:
@@ -89,7 +91,7 @@ async def _legacy(
     if origin.execution_mode != "published" or not origin.agent_revision_id:
         raise conflict()
     if proof_only:
-        return {"mode": "published", "revision": origin.agent_revision_id, "session": thread}, origin.snapshot_dsl
+        return {"mode": "published", "revision": origin.agent_revision_id, "session": thread}, origin.snapshot_dsl, False
     # No claiming an open, failed or ambiguous legacy wait. A draft is reached
     # only by its private workspace alias, never by importing an old replica.
     messages = session.message or []
@@ -113,6 +115,8 @@ async def _legacy(
             "history": snapshot_digest({"messages": messages, "runtime": runtime}),
         },
         origin.snapshot_dsl,
+        # The greeting of a new session is not a turn, and v1 keeps it out of the runtime too.
+        len(messages) > 1 or bool(runtime.get("history")),
     )
 
 
@@ -157,8 +161,9 @@ async def source_for(
     owner = scope.actor_ref if scope else access.actor_ref
     run_id = run.id if run else None
     snapshot = canvas.dsl
+    spoken = False
     if thread:
-        origin, snapshot = await _legacy(db, access, canvas, thread, lock=lock, owner=owner, action=action, run_id=run_id, proof_only=proof_only)
+        origin, snapshot, spoken = await _legacy(db, access, canvas, thread, lock=lock, owner=owner, action=action, run_id=run_id, proof_only=proof_only)
         if scope and proof_only:
             if any(scope.origin.get(k) != v for k, v in origin.items()):
                 hidden()
@@ -180,7 +185,7 @@ async def source_for(
         hidden()
     if not isinstance(snapshot, dict) or (scope is not None and scope.origin != origin):
         raise conflict()
-    return Source(canvas, origin, snapshot, scope, scope.history_key if scope else history)
+    return Source(canvas, origin, snapshot, scope, scope.history_key if scope else history, spoken)
 
 
 async def existing(db: AsyncSession, access: Access, run_id: str, action: Action, *, lock: bool, proof_only: bool = False) -> tuple[Run, Source]:

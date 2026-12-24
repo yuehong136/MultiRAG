@@ -5,25 +5,28 @@ import random
 from collections import Counter
 from collections.abc import Iterator
 from copy import deepcopy
+from itertools import count as numbers
 from typing import Any
 
 import pytest
 
-from agent.canvas import Canvas
+from agent.canvas import Canvas, Graph
 from agent.component.base import ComponentBase
 from agent.component.variable_assigner import VariableAssigner
-from agent.progress import ProgressError, TurnProgress
+from agent.progress import ENGINE, ProgressError, ProgressUnreadable, ProgressUnsavable, TurnProgress, finished_answer
+from common.exceptions import TaskCanceledException
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.canvas_path_reset import dag_dsl, nested_assignment_dsl, paused_loop_dsl
 from tests.support.canvas_routes import ANSWER, FORM, ITEM, JOIN, LOOP, A, B, C, X, parallel_loop_dsl, route_dsl
-from tests.support.run_progress import GRAPH, Answers, Memory, drive, plain, run, state, story
+from tests.support.run_progress import GRAPH, Answers, Memory, answer, drive, plain, run, said, state, story
+from tests.support.run_progress_samples import SAMPLES, continued
 
 Op = dict[str, Any]
 
 
 @pytest.fixture(autouse=True)
 def calls(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> Iterator[list[str]]:
-    monkeypatch.setattr(Canvas, "is_canceled", lambda self: False)
+    monkeypatch.setattr(Graph, "is_canceled", lambda self: False)
     monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)
     invoked: list[str] = []
     sync, native = ComponentBase.invoke, ComponentBase.invoke_async
@@ -99,11 +102,27 @@ def switch_message() -> dict[str, Any]:
     return dsl
 
 
+def chorus() -> dict[str, Any]:
+    """Two messages of one batch, one in every round of a loop, and one at the end."""
+    left, right, step, inner = "Message:left", "Message:right", "LoopItem:step", "Message:round"
+    dsl = dag_dsl({"begin": [left, right], left: [LOOP], right: [LOOP], LOOP: [ANSWER], step: [A], A: [inner], inner: [], ANSWER: []})
+    nodes = dsl["components"]
+    for child in (step, A, inner):
+        nodes[child]["parent_id"] = LOOP
+    nodes[LOOP]["obj"]["params"]["maximum_loop_count"] = 3
+    variables(dsl, n=0, one=1)
+    assign(dsl, A, op("env.n", "+=", 1))
+    for node, text in {left: "<think>left", right: "right\n", inner: "[{env.n}]", ANSWER: "end {env.n}"}.items():
+        nodes[node]["obj"]["params"]["content"] = [text]
+    return dsl
+
+
 _STRAIGHT = {
     **{f"{case}{'-reverse' * flip}": route_dsl(case, flip) for case in ("deep", "wide", "late", "exception", "success", "loop", "iteration", "exit") for flip in (False, True)},
     "shared": shared(),
     "configured-list": configured_list(),
     "nested-iteration": nested_iteration(),
+    "chorus": chorus(),
 }
 _YES = {FORM: {"confirm": "yes"}}
 
@@ -140,6 +159,10 @@ async def test_uninterrupted_run_equals_the_existing_one(calls: list[str], name:
     assert Counter(calls) == before
     assert [plain(event) for _, event in turns[0].events] == [plain(event) for _, event in expected.events]
     assert Counter(kind for kind, _, _ in memory.log) == {"boundary": memory.step, "result": len(calls)}
+    # JSONB cannot hold half a character, and nothing could display it either.
+    assert finished_answer(memory.document) == said(event for _, event in expected.events).replace("\ud800", "\ufffd")
+    if name == "chorus":
+        assert finished_answer(memory.document) == "<think>leftright\n[1][2][3]end 3"
 
 
 @pytest.mark.parametrize("name", [*_STRAIGHT, *_PAUSED])
@@ -147,6 +170,8 @@ async def test_losing_any_write_changes_nothing(calls: list[str], name: str) -> 
     dsl, replies, text = _PAUSED[name] if name in _PAUSED else (_STRAIGHT[name], [], None)
     turns, whole = await drive(dsl, replies)
     expected, events, count = state(turns[-1].canvas), story(turns), Counter(calls)
+    spoken = finished_answer(whole.document)
+    assert spoken == answer(turns).replace("\ud800", "\ufffd") and spoken
     assert turns[-1].ended and len(turns) == len(replies) + 1 and whole.applied == replies
     if text is not None:
         assert turns[-1].canvas.history[-1][1]["content"] == text
@@ -156,6 +181,7 @@ async def test_losing_any_write_changes_nothing(calls: list[str], name: str) -> 
             turns, memory = await drive(dsl, replies, memory=Memory((number, committed)))
             assert state(turns[-1].canvas) == expected, (number, committed)
             assert story(turns) == events, (number, committed)
+            assert finished_answer(memory.document) == spoken, (number, committed)
             # Only a node whose own result was lost runs again.
             again = Counter(node for kind, _, node in memory.log if kind == "lost" and node)
             assert Counter(calls) == count + again, (number, committed)
@@ -205,6 +231,73 @@ async def test_only_the_failed_sibling_runs_again(calls: list[str], monkeypatch:
     turns, memory = await drive(dsl, memory=memory)
     assert state(turns[-1].canvas) == expected
     assert Counter(calls)[good] == 1 and Counter(calls)[bad] == 4 and Counter(calls)["begin"] == 1
+
+
+@pytest.mark.parametrize("name", ["chorus", "wide", "iteration", "same-names", "beside-loop"])
+async def test_a_stop_saves_nothing_more_and_loses_nothing(calls: list[str], monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    dsl, replies, _ = _PAUSED[name] if name in _PAUSED else (_STRAIGHT[name], [], None)
+    turns, whole = await drive(dsl, replies)
+    expected, events, spoken = state(turns[-1].canvas), story(turns), finished_answer(whole.document)
+    monkeypatch.setattr("agent.canvas.has_canceled", lambda task: pytest.fail("The cache was asked"))
+    for limit in numbers(1):
+        asked, saved = [0], [0]
+
+        def stopped(asked: list[int] = asked, saved: list[int] = saved, limit: int = limit) -> bool:
+            asked[0] += 1
+            if asked[0] == limit:
+                saved[0] = memory.writes
+            return asked[0] >= limit
+
+        memory = Memory(stopped=stopped)
+        turn = await run(dsl, memory.progress(), query="run")
+        if asked[0] < limit:
+            assert limit > 10 and (turn.ended or memory.forms is not None)
+            break
+        # From the first yes on, not one more write. The first form can come before the last question.
+        assert memory.writes == saved[0], limit
+        memory.stopped = lambda: False
+        if memory.forms is not None:
+            memory.answers, memory.forms = replies[0], None
+        elif not turn.ended:
+            assert isinstance(turn.error, (ProgressError, TaskCanceledException)) and not isinstance(turn.error, (ProgressUnreadable, ProgressUnsavable))
+        later, memory = await drive(dsl, replies[1:] if memory.answers else replies, memory=memory)
+        assert state(later[-1].canvas) == expected and finished_answer(memory.document) == spoken, limit
+        assert story([turn, *later]) == events, limit
+
+
+@pytest.mark.parametrize("name", ["chorus", "wide", "iteration", "same-names", "beside-loop"])
+async def test_leaving_ends_at_a_saved_step_and_repeats_no_node(calls: list[str], name: str) -> None:
+    dsl, replies, _ = _PAUSED[name] if name in _PAUSED else (_STRAIGHT[name], [], None)
+    turns, whole = await drive(dsl, replies)
+    expected, events, count, spoken = state(turns[-1].canvas), story(turns), Counter(calls), finished_answer(whole.document)
+    calls.clear()
+    turns, memory = await drive(dsl, replies, memory=Memory(leaving=lambda: True))
+    # Every process saves exactly one more step, and the first one also the start.
+    assert len(turns) >= whole.step - 1 and memory.step == whole.step
+    assert state(turns[-1].canvas) == expected and story(turns) == events and finished_answer(memory.document) == spoken
+    assert Counter(calls) == count
+
+
+def test_only_a_finished_step_has_an_answer() -> None:
+    def text(**change: Any) -> str:
+        return json.dumps({"v": ENGINE, "pending": [], "last": ANSWER, "answer": "a\0b\ud800c\U0001f600"} | change)
+
+    assert finished_answer(text()) == "a\ufffdb\ufffdc\U0001f600"
+    for document in (None, "", "[]", "{}", text(v=ENGINE + 1), text(pending=[ANSWER]), text(last=None)):
+        with pytest.raises(ProgressUnreadable):
+            finished_answer(document)
+
+
+async def test_saved_samples_of_this_engine_still_continue() -> None:
+    """A step saved by an earlier commit must continue as that commit would have continued it.
+
+    If this fails, the change is a new engine: raise ``ENGINE`` and record new
+    samples with tests/support/run_progress_samples.py. Never edit old ones.
+    """
+    samples = json.loads(SAMPLES.read_text(encoding="utf-8"))
+    assert len(samples) >= 20
+    for sample in samples:
+        assert await continued(sample) == sample["expected"], sample["name"]
 
 
 async def test_a_handled_error_is_a_result(calls: list[str]) -> None:
@@ -305,7 +398,9 @@ async def _stopped() -> Memory:
 
 
 _DOCUMENT: dict[str, Any] = {
-    "newer-version": lambda saved: saved.update(v=2),
+    "newer-version": lambda saved: saved.update(v=ENGINE + 1),
+    "older-version": lambda saved: saved.update(v=ENGINE - 1),
+    "missing-answer": lambda saved: saved.pop("answer"),
     "boolean-version": lambda saved: saved.update(v=True),
     "other-graph": lambda saved: saved.update(graph="b" * 64),
     "other-step": lambda saved: saved.update(step=saved["step"] + 1),
@@ -323,7 +418,7 @@ _DOCUMENT: dict[str, Any] = {
     "finished-node-not-pending": lambda saved: saved.update(pending=[C]),
 }
 _RESULT: dict[str, Any] = {
-    "newer-version": lambda saved: saved.update(v=2),
+    "newer-version": lambda saved: saved.update(v=ENGINE + 1),
     "other-graph": lambda saved: saved.update(graph="b" * 64),
     "other-step": lambda saved: saved.update(step=saved["step"] - 1),
     "other-node": lambda saved: saved.update(node=C),
@@ -351,7 +446,7 @@ async def test_damaged_progress_stops_before_any_node(calls: list[str], part: st
     calls.clear()
     writes = memory.writes
     turn = await run(_STRAIGHT["shared"], memory.progress(), query="run")
-    assert isinstance(turn.error, ProgressError) and not turn.ended
+    assert isinstance(turn.error, ProgressUnreadable) and not turn.ended
     # Not even the sibling that comes first in the batch may start.
     assert calls == [] and memory.writes == writes
     if part == "document":

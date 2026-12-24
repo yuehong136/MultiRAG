@@ -14,16 +14,17 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from agent.progress import ProgressError
+from agent.progress import ENGINE, ProgressError, ProgressUnreadable
 from api.db.db_models import User, UserCanvasVersion
 from api.db.run_models import Run, RunInteraction, RunIssuer, RunNodeResult, RunProgress
 from api.run_platform import maintenance
 from api.run_platform.commands import Refused
-from api.run_platform.progress import Held, PostgresJournal
+from api.run_platform.lease import Held
+from api.run_platform.progress import PostgresJournal
 from tests.support.run_admission import GENER, SECRET_TEXT, Lab, answer_binding, cancel_binding, check
 from tests.support.run_admission import lab as lab
 from tests.support.run_admission import pair_lab as pair_lab
-from tests.support.run_progress_host import AGAIN, BAD, COUNT, GOOD, LEFT, RIGHT, Job, calls, execute, flow, hosted, recorded, refused, rows, saved, spawned, take, until
+from tests.support.run_progress_host import AGAIN, BAD, COUNT, GOOD, LEFT, RIGHT, Job, calls, execute, expire, flow, hosted, recorded, refused, rows, saved, spawned, take, until
 
 pytestmark = pytest.mark.integration
 
@@ -43,6 +44,11 @@ class Subject:
     def job(self, held: Held | None = None, hang: str = "") -> Job:
         version = None if held else self.lab.a.read(self.id).json()["run"]["version"]
         return Job(self.lab.engine.url.render_as_string(hide_password=False), self.lab.owner, self.id, self.log, version, held, hang)
+
+    def behind(self, hang: str = "") -> Job:
+        """The next host after the current one has gone silent."""
+        expire(self.lab.engine, self.id)
+        return Job(self.lab.engine.url.render_as_string(hide_password=False), self.lab.owner, self.id, self.log, hang=hang, behind=self.fence)
 
     def go(self, held: Held | None = None) -> tuple[str, list[tuple[int, dict[str, Any]]]]:
         job = self.job(held)
@@ -90,8 +96,8 @@ def test_every_stretch_moves_to_another_process_and_nothing_runs_twice(subject: 
         second.kill()
     assert saved(lab.engine, subject.id) == (3, {GOOD})
     lab.proof(subject.id)
-    with spawned(subject.job(second.held)) as third:
-        assert third.held == second.held and third.finish()[0] == "waiting_input"
+    with spawned(subject.behind()) as third:
+        assert third.held.fence == second.held.fence + 2 and third.finish()[0] == "waiting_input"
     subject.answer({AGAIN: {"name": "round one"}})
     assert subject.go()[0] == "waiting_input"
     subject.answer({AGAIN: {"name": "round two"}})
@@ -103,7 +109,7 @@ def test_every_stretch_moves_to_another_process_and_nothing_runs_twice(subject: 
     count = calls(subject.log)
     assert count == {"begin": 1, LEFT: 1, RIGHT: 1, GOOD: 1, BAD: 2, "Loop:repeat": 1, "LoopItem:step": 3, AGAIN: 2, COUNT: 2, "Message:answer": 1}
     proof = lab.proof(subject.id)
-    # The graph is through, but nothing in this slice may finish the Run.
+    # The graph is through and saved. Ending the Run is a transaction of its own.
     assert proof["status"] == "running" and proof["terminal"] is None and proof["fence"] == fifth.held.fence
     assert [wait[1] for wait in proof["waits"]] == ["submitted"] * 3 and all(wait[3] for wait in proof["waits"])
     with Session(lab.engine) as reader:
@@ -293,13 +299,13 @@ def _withdrawn(db: Session, subject: Subject) -> None:
 @pytest.mark.parametrize(
     ("damage", "message"),
     [
-        (_bytes, "RUN_CONTROL_PLANE_UNAVAILABLE"),
-        (_node_bytes, "RUN_CONTROL_PLANE_UNAVAILABLE"),
+        (_bytes, "missing or damaged"),
+        (_node_bytes, "damaged"),
         (_node_content, "cannot be read"),
-        (_missing, "RUN_CONTROL_PLANE_UNAVAILABLE"),
-        (_other_answer, "RUN_CONTROL_PLANE_UNAVAILABLE"),
-        (_payload, "RUN_CONTROL_PLANE_UNAVAILABLE"),
-        (_progress(lambda content: content.update(v=2)), "cannot be read"),
+        (_missing, "missing or damaged"),
+        (_other_answer, "used another answer"),
+        (_payload, "does not belong"),
+        (_progress(lambda content: content.update(v=ENGINE + 1)), "cannot be read"),
         (_progress(lambda content: content.update(graph="b" * 64)), "cannot be read"),
         (_progress(lambda content: content["nodes"].pop(BAD)), "cannot be read"),
         (_republished, "TARGET_REVISION_CONFLICT"),
@@ -313,7 +319,7 @@ def test_unreadable_or_foreign_progress_stops_before_any_node(halfway: tuple[Sub
         damage(db, subject)
     before, count = subject.rows, calls(subject.log)
     for _ in range(2):
-        with pytest.raises((Refused, ProgressError), match=message):
+        with pytest.raises((Refused, ProgressUnreadable), match=message):
             subject.go(held)
     assert subject.rows == before
     assert calls(subject.log) == count
