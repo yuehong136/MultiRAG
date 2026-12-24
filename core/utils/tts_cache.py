@@ -5,7 +5,9 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Generator
+from contextlib import closing
+from threading import Event
 from typing import Any, Protocol
 
 from core.utils.redis_conn import REDIS_CONN
@@ -19,7 +21,7 @@ class TTSModel(Protocol):
     model_config: dict[str, Any]
     tenant_id: str
 
-    def tts(self, text: str) -> Iterator[bytes]: ...
+    def tts(self, text: str) -> Generator[bytes, None, None]: ...
 
 
 def _ttl_seconds() -> int:
@@ -65,14 +67,16 @@ def _to_hex_string(value: object) -> str | None:
     return None
 
 
-def synthesize_with_cache(tts_mdl: TTSModel | None, cleaned_text: str) -> str | None:
+def synthesize_with_cache(tts_mdl: TTSModel | None, cleaned_text: str, left: Event | None = None) -> str | None:
     """Return complete hex audio, or None on empty/failed synthesis.
 
     A hit skips the bundle's provider call and usage recording. Nonpositive TTL
     disables both reads and writes. Redis failures preserve uncached synthesis;
     concurrent misses may synthesize independently, as without the cache.
+    Once ``left`` is set nobody waits for the audio: the synthesis is not begun,
+    or is closed at its next chunk.
     """
-    if not tts_mdl or not cleaned_text:
+    if not tts_mdl or not cleaned_text or (left is not None and left.is_set()):
         return None
     ttl = _ttl_seconds()
     key = _build_key(tts_mdl, cleaned_text) if ttl else None
@@ -86,10 +90,13 @@ def synthesize_with_cache(tts_mdl: TTSModel | None, cleaned_text: str) -> str | 
 
     audio = bytearray()
     try:
-        for chunk in tts_mdl.tts(cleaned_text):
-            if not isinstance(chunk, (bytes, bytearray)):
-                raise TypeError("TTS returned a non-audio chunk")
-            audio.extend(chunk)
+        with closing(tts_mdl.tts(cleaned_text)) as chunks:
+            for chunk in chunks:
+                if left is not None and left.is_set():
+                    return None
+                if not isinstance(chunk, (bytes, bytearray)):
+                    raise TypeError("TTS returned a non-audio chunk")
+                audio.extend(chunk)
     except Exception as error:
         logging.error("TTS failed (%s; text length=%d)", type(error).__name__, len(cleaned_text))
         return None

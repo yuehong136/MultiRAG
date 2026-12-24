@@ -54,8 +54,8 @@ from common.misc_utils import get_uuid, hash_str2int
 from common.token_utils import AgentRunUsage, agent_run_usage
 from common.variable_utils import get_variable_param_value, normalize_variable_ref
 from core.prompts.generator import chunks_format
+from core.utils.answer_speech import SpeechText, read_aloud
 from core.utils.redis_conn import REDIS_CONN
-from core.utils.tts_cache import TTSModel, synthesize_with_cache
 
 if TYPE_CHECKING:
     from api.identity.run_context import RunContext
@@ -1024,26 +1024,25 @@ class Canvas(Graph):
                         tts_mdl = await build_default_bundle_async(self._tenant_id, LLMType.TTS)
                     if isinstance(cpn_obj.output("content"), partial):
                         _m = ""
-                        buff_m = ""
+                        speech = SpeechText(tts_mdl, over=16)
                         stream = cpn_obj.output("content")()
 
                         async def _process_stream(m):
-                            nonlocal buff_m, _m, tts_mdl
+                            nonlocal _m
                             if not m:
                                 return
+                            if m in ("<think>", "</think>"):
+                                speech.turn()
                             if m == "<think>":
                                 return decorate("message", {"content": "", "start_to_think": True})
 
                             elif m == "</think>":
                                 return decorate("message", {"content": "", "end_to_think": True})
 
-                            buff_m += m
                             _m += m
 
-                            if len(buff_m) > 16:
-                                ev = decorate("message", {"content": m, "audio_binary": self.tts(tts_mdl, buff_m)})
-                                buff_m = ""
-                                return ev
+                            if due := speech.due(m):
+                                return decorate("message", {"content": m, "audio_binary": await read_aloud(tts_mdl, due)})
 
                             return decorate("message", {"content": m})
 
@@ -1077,9 +1076,8 @@ class Canvas(Graph):
                                 ev = await _process_stream(m)
                                 if ev:
                                     yield ev
-                        if buff_m:
-                            yield decorate("message", {"content": "", "audio_binary": self.tts(tts_mdl, buff_m)})
-                            buff_m = ""
+                        if rest := speech.rest():
+                            yield decorate("message", {"content": "", "audio_binary": await read_aloud(tts_mdl, rest)})
                         cpn_obj.set_output("content", _m)
                     else:
                         yield decorate("message", {"content": cpn_obj.output("content")})
@@ -1214,36 +1212,6 @@ class Canvas(Graph):
         if self.get_component(arr[0]) is None:
             return False
         return True
-
-    def tts(self, tts_mdl: TTSModel | None, text: str) -> str | None:
-        def clean_tts_text(text: str) -> str:
-            if not text:
-                return ""
-
-            text = text.encode("utf-8", "ignore").decode("utf-8", "ignore")
-
-            text = re.sub(r"[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]", "", text)
-
-            emoji_pattern = re.compile(
-                "[\U0001f600-\U0001f64f\U0001f300-\U0001f5ff\U0001f680-\U0001f6ff\U0001f1e0-\U0001f1ff\U00002700-\U000027bf\U0001f900-\U0001f9ff\U0001fa70-\U0001faff\U0001fad0-\U0001faff]+",
-                flags=re.UNICODE,
-            )
-            text = emoji_pattern.sub("", text)
-
-            text = re.sub(r"\s+", " ", text).strip()
-
-            MAX_LEN = 500
-            if len(text) > MAX_LEN:
-                text = text[:MAX_LEN]
-
-            return text
-
-        if not tts_mdl or not text:
-            return None
-        text = clean_tts_text(text)
-        if not text:
-            return None
-        return synthesize_with_cache(tts_mdl, text)
 
     def get_history(self, window_size):
         convs = []

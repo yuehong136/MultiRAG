@@ -1,5 +1,6 @@
 """Real Redis audio reuse and independent SQL usage readback, with owned resources."""
 
+import asyncio
 import json
 import time
 from collections.abc import Iterator
@@ -13,13 +14,13 @@ import redis
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from agent.canvas import Canvas
 from api.db.db_models import TenantModel
 from api.db.joint_services.tenant_model_service import get_model_config_by_id
 from api.db.services import tenant_llm_service as tenant_models
 from api.db.services.dialog_service import tts
 from api.db.services.llm_service import LLMBundle
 from core.utils import tts_cache as module
+from core.utils.answer_speech import read_aloud
 from tests.support.database import scratch_database
 from tests.support.registered_model import register_model
 
@@ -105,7 +106,7 @@ def test_canvas_dialog_share_redis_and_only_real_synthesis_increments_sql_usage(
     env = speech_cache
     first = env["bundle"]()
     key = env["register"](first, "Hello world")
-    assert Canvas.tts(None, first, " Hello\n\U0001f600 world ") == b"controlled-audio".hex()
+    assert asyncio.run(read_aloud(first, " Hello\n\U0001f600 world ")) == b"controlled-audio".hex()
     assert env["reader"].get(key) in (b"controlled-audio".hex(), b"controlled-audio".hex().encode())
     assert 0 < env["reader"].ttl(key) <= 604800
     assert env["usage"]() == 7

@@ -1,5 +1,6 @@
 """Shared speech cache isolation, cost semantics and failure boundaries."""
 
+import asyncio
 from collections.abc import Iterator
 from copy import deepcopy
 from typing import Any
@@ -7,9 +8,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent.canvas import Canvas
 from api.db.services.dialog_service import tts
 from core.utils import tts_cache as module
+from core.utils.answer_speech import read_aloud
 
 
 class Speech:
@@ -43,17 +44,17 @@ def cache(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return client
 
 
-def test_both_entry_points_share_cleaned_audio_without_a_second_call(cache: Mock) -> None:
+async def test_both_entry_points_share_cleaned_audio_without_a_second_call(cache: Mock) -> None:
     speech = Speech()
     expected = b"audio-end".hex()
-    assert Canvas.tts(None, speech, "  Hello\x00\n\U0001f600 world  ") == expected
+    assert await read_aloud(speech, "  Hello\x00\n\U0001f600 world  ") == expected
     assert tts(speech, "Hello world") == expected
     assert speech.calls == ["Hello world"]
     assert cache.set.call_args.kwargs == {"exp": 604800}
     assert cache.set.call_count == 1
 
 
-@pytest.mark.parametrize("entry", [tts, lambda speech, text: Canvas.tts(None, speech, text)])
+@pytest.mark.parametrize("entry", [tts, lambda speech, text: asyncio.run(read_aloud(speech, text))])
 def test_cleaned_empty_input_has_no_io(cache: Mock, entry: Any) -> None:
     speech = Speech()
     assert entry(speech, "\x00\U0001f600\n ") is None

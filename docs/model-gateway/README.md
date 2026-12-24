@@ -808,7 +808,8 @@ OpenAI 和方舟使用下列透传规则。万相、Gemini 与 FLUX 走[原生�
 - OpenAI 的使用政策要求告诉最终用户，他们听到的是 AI 生成的声音。
 
 平台自己的「朗读」（`core/llm/tts.py`）对这两个模型走同一套代码，音色用 `marin`。其他模型仍是按标点拆开逐句请求；这两个模型改为整段给它，
-语气才连贯，拆分由 `LLMBundle.speech_parts` 决定。
+语气才连贯，拆分由 `LLMBundle.speech_parts` 决定。对话和 Agent 边回答边朗读时还没有整段，这两个模型按整句给，
+见[会话语音缓存](../../core/llm/README.md#会话语音缓存)。
 
 真实上游（2026-12-24，默认地址，OpenAI Python SDK 经网关）：两个模型和六种格式都能解码，长度正确，录音再用 `gpt-transcribe` 转写与原文一致；
 从发出请求到第一段声音约 2.8 秒，其中约 2 秒是从本机到 OpenAI 建立连接，同一时刻 `gpt-4o-mini-tts` 是 2.0 秒。53 个字符、约 5 秒的声音，

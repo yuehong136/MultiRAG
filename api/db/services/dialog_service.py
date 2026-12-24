@@ -40,6 +40,7 @@ from core.advanced_rag.knowlege_compile.mind_map_extractor import MindMapExtract
 from core.app.tag import label_question
 from core.nlp.search import index_name
 from core.prompts.generator import ASK_SUMMARY, PROMPT_JINJA_ENV, chunks_format, citation_prompt, cross_languages, full_question, kb_prompt, keyword_extraction, message_fit_in
+from core.utils.answer_speech import SpeechText, clean_tts_text, read_aloud
 from core.utils.tavily_conn import Tavily
 from core.utils.tts_cache import TTSModel, synthesize_with_cache
 
@@ -498,6 +499,7 @@ async def async_chat_solo(
     if prompt_config.get("tts"):
         tts_model_config = get_tenant_default_model_by_type(db, dialog.tenant_id, LLMType.TTS)
         tts_mdl = LLMBundle(db, dialog.tenant_id, tts_model_config, trace_context=chat_mdl.trace_context, langfuse_session_id=session_id, langfuse_user_id=trace_user_id)
+        tts_mdl.db = None  # 合成在工作线程里进行，不得带着请求的 session
     msg = [{"role": m["role"], "content": re.sub(r"##\d+\$\$", "", m["content"])} for m in messages if m["role"] != "system"]
     if attachments and msg:
         msg[-1]["content"] += attachments
@@ -508,12 +510,16 @@ async def async_chat_solo(
             stream_iter = chat_mdl.async_chat_streamly_delta(prompt_config.get("system", ""), msg, dialog.llm_setting)
         else:
             stream_iter = chat_mdl.async_chat_streamly_delta(prompt_config.get("system", ""), msg, dialog.llm_setting, images=image_files)
+        speech = SpeechText(tts_mdl)
         async for kind, value, state in _stream_with_think_delta(stream_iter):
             if kind == "marker":
+                speech.turn()
                 flags = {"start_to_think": True} if value == "<think>" else {"end_to_think": True}
                 yield {"answer": "", "reference": {}, "audio_binary": None, "prompt": "", "created_at": time.time(), "final": False, **flags}
                 continue
-            yield {"answer": value, "reference": {}, "audio_binary": tts(tts_mdl, value), "prompt": "", "created_at": time.time(), "final": False}
+            yield {"answer": value, "reference": {}, "audio_binary": await read_aloud(tts_mdl, speech.due(value)), "prompt": "", "created_at": time.time(), "final": False}
+        if rest := speech.rest():
+            yield {"answer": "", "reference": {}, "audio_binary": await read_aloud(tts_mdl, rest), "prompt": "", "created_at": time.time(), "final": False}
     else:
         if llm_type == "chat":
             answer = await chat_mdl.async_chat(prompt_config.get("system", ""), msg, dialog.llm_setting)
@@ -521,7 +527,7 @@ async def async_chat_solo(
             answer = await chat_mdl.async_chat(prompt_config.get("system", ""), msg, dialog.llm_setting, images=image_files)
         user_content = msg[-1].get("content", "[content not available]")
         logging.debug(f"User: {user_content}|Assistant: {answer}")
-        yield {"answer": answer, "reference": {}, "audio_binary": tts(tts_mdl, answer), "prompt": "", "created_at": time.time()}
+        yield {"answer": answer, "reference": {}, "audio_binary": await read_aloud(tts_mdl, answer), "prompt": "", "created_at": time.time()}
 
 
 def _dataset_embedding(db: Session, kbs: list[Any], *, detached: bool = False) -> Any:
@@ -1390,7 +1396,7 @@ async def async_chat(
     retrieval_ts = timer()
     if has_retrieval_source and _empty_response_applies(knowledges, attachments_, image_attachments, image_files) and prompt_config.get("empty_response"):
         empty_res = prompt_config["empty_response"]
-        yield {"answer": retrieval_trace + empty_res, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": tts(tts_mdl, empty_res), "final": True}
+        yield {"answer": retrieval_trace + empty_res, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": await read_aloud(tts_mdl, empty_res), "final": True}
         return
 
     knowledge_text = "\n\n------\n\n".join(knowledges)
@@ -1528,20 +1534,22 @@ async def async_chat(
             else:
                 stream_iter = chat_mdl.async_chat_streamly_delta(prompt + prompt4citation, msg[1:], gen_conf, images=image_files)
             last_state = None
+            speech = SpeechText(tts_mdl)
             async for kind, value, state in _stream_with_think_delta(stream_iter):
                 last_state = state
                 if kind == "marker":
+                    speech.turn()
                     flags = {"start_to_think": True} if value == "<think>" else {"end_to_think": True}
                     yield {"answer": "", "reference": {}, "audio_binary": None, "final": False, **flags}
                     continue
-                yield {"answer": value, "reference": {}, "audio_binary": tts(tts_mdl, value), "final": False}
+                yield {"answer": value, "reference": {}, "audio_binary": await read_aloud(tts_mdl, speech.due(value)), "final": False}
             full_answer = last_state.full_text if last_state else ""
             if full_answer:
                 final = await decorate_answer(_extract_visible_answer(thought + full_answer))
                 # Keep retrieval outside model reasoning and retain it in persisted history.
                 final["answer"] = retrieval_trace + final["answer"]
                 final["final"] = True
-                final["audio_binary"] = None
+                final["audio_binary"] = await read_aloud(tts_mdl, speech.rest())
                 yield final
         else:
             if llm_type == "chat":
@@ -1551,7 +1559,7 @@ async def async_chat(
             user_content = msg[-1].get("content", "[content not available]")
             logging.debug(f"User: {user_content}|Assistant: {answer}")
             res = await decorate_answer(answer)
-            res["audio_binary"] = tts(tts_mdl, answer)
+            res["audio_binary"] = await read_aloud(tts_mdl, answer)
             yield res
     finally:
         _end_chat_observation(langfuse_generation)
@@ -1988,28 +1996,6 @@ Please correct the error and write SQL again using the exact field names above, 
     }
     logging.debug(f"use_sql: Returning answer with {len(result['reference']['chunks'])} chunks from {len(doc_aggs)} documents")
     return result
-
-
-def clean_tts_text(text: str) -> str:
-    if not text:
-        return ""
-
-    text = text.encode("utf-8", "ignore").decode("utf-8", "ignore")
-
-    text = re.sub(r"[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]", "", text)
-
-    emoji_pattern = re.compile(
-        "[\U0001f600-\U0001f64f\U0001f300-\U0001f5ff\U0001f680-\U0001f6ff\U0001f1e0-\U0001f1ff\U00002700-\U000027bf\U0001f900-\U0001f9ff\U0001fa70-\U0001faff\U0001fad0-\U0001faff]+", flags=re.UNICODE
-    )
-    text = emoji_pattern.sub("", text)
-
-    text = re.sub(r"\s+", " ", text).strip()
-
-    MAX_LEN = 500
-    if len(text) > MAX_LEN:
-        text = text[:MAX_LEN]
-
-    return text
 
 
 def tts(tts_mdl: TTSModel | None, text: str) -> str | None:
