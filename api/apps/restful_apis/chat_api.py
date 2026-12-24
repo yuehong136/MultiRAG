@@ -44,7 +44,7 @@ from api.db.services.search_service import SearchService
 from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.user_service import TenantService, UserTenantService
 from api.identity.principal import Principal
-from api.utils.agent_streaming import sound_response
+from api.utils.agent_streaming import AgentStreamingResponse, sound_response
 from api.utils.api_utils import async_current_tenant_id, async_current_user, check_duplicate_ids, get_error_data_result, get_result
 from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
@@ -1535,7 +1535,7 @@ async def session_completion(
                             if text:
                                 answer_parts.append(text)
                             if legacy:
-                                if not text:
+                                if not text and not chunk.get("audio_binary"):
                                     continue
                                 chunk = {**chunk, "answer": "".join(answer_parts)}
                                 chunk.pop("start_to_think", None)
@@ -1571,7 +1571,7 @@ async def session_completion(
             yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
 
         if stream_mode:
-            resp = StreamingResponse(stream_response(), media_type="text/event-stream")
+            resp = AgentStreamingResponse(stream_response(), keep_alive_seconds=None, media_type="text/event-stream")
             resp.headers["Cache-control"] = "no-cache"
             resp.headers["Connection"] = "keep-alive"
             resp.headers["X-Accel-Buffering"] = "no"

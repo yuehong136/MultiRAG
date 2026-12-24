@@ -54,7 +54,7 @@ from common.misc_utils import get_uuid, hash_str2int
 from common.token_utils import AgentRunUsage, agent_run_usage
 from common.variable_utils import get_variable_param_value, normalize_variable_ref
 from core.prompts.generator import chunks_format
-from core.utils.answer_speech import SpeechText, read_aloud
+from core.utils.answer_speech import SpeechText, Voice
 from core.utils.redis_conn import REDIS_CONN
 
 if TYPE_CHECKING:
@@ -1028,58 +1028,54 @@ class Canvas(Graph):
                         speech = SpeechText(tts_mdl, over=16)
                         stream = cpn_obj.output("content")()
 
-                        async def _process_stream(m):
+                        def _process_stream(m: Any) -> Iterator[dict[str, Any]]:
                             nonlocal _m
                             if not m:
                                 return
                             if m in ("<think>", "</think>"):
                                 speech.take_in(m)
-                            if m == "<think>":
-                                return decorate("message", {"content": "", "start_to_think": True})
-
-                            elif m == "</think>":
-                                return decorate("message", {"content": "", "end_to_think": True})
+                                yield decorate("message", {"content": "", "start_to_think" if m == "<think>" else "end_to_think": True})
+                                return
 
                             _m += m
+                            yield decorate("message", {"content": m})
+                            voice.read(speech.due(m))
+                            for sound in voice.ready():
+                                yield decorate("message", {"content": "", "audio_binary": sound})
 
-                            if due := speech.due(m):
-                                return decorate("message", {"content": m, "audio_binary": await read_aloud(tts_mdl, due)})
+                        async with Voice(tts_mdl) as voice:
+                            if inspect.isasyncgen(stream):
 
-                            return decorate("message", {"content": m})
+                                async def _pump(pieces: AsyncIterator[Any] = stream) -> None:
+                                    # One task reads the whole answer, so what the model's stream opens it also closes there.
+                                    async with aclosing(pieces):
+                                        async for m in pieces:
+                                            run_events.put_nowait((answer_piece, m))
 
-                        if inspect.isasyncgen(stream):
-
-                            async def _pump(pieces: AsyncIterator[Any] = stream) -> None:
-                                # One task reads the whole answer, so what the model's stream opens it also closes there.
-                                async with aclosing(pieces):
-                                    async for m in pieces:
-                                        run_events.put_nowait((answer_piece, m))
-
-                            pump = asyncio.ensure_future(_pump())
-                            try:
-                                async with aclosing(_arrivals_while(pump)) as arrivals:
-                                    async for kind, payload in arrivals:
-                                        ev = await _process_stream(payload) if kind is answer_piece else decorate(kind, payload)
-                                        if ev:
-                                            yield ev
-                                pump.result()
-                            except (asyncio.CancelledError, GeneratorExit):
-                                cpn_obj.set_output("content", None)
-                                raise
-                            except Exception as error:
-                                cpn_obj.set_output("content", None)
-                                cpn_obj.set_output("_ERROR", str(error))
-                                for event in _finish_failed_batch(self.path[i:to]):
-                                    yield event
-                                raise
-                        else:
-                            for m in stream:
-                                ev = await _process_stream(m)
-                                if ev:
-                                    yield ev
-                        if rest := speech.rest():
-                            yield decorate("message", {"content": "", "audio_binary": await read_aloud(tts_mdl, rest)})
-                        cpn_obj.set_output("content", _m)
+                                pump = asyncio.ensure_future(_pump())
+                                try:
+                                    async with aclosing(_arrivals_while(pump)) as arrivals:
+                                        async for kind, payload in arrivals:
+                                            for ev in _process_stream(payload) if kind is answer_piece else [decorate(kind, payload)]:
+                                                yield ev
+                                    pump.result()
+                                except (asyncio.CancelledError, GeneratorExit):
+                                    cpn_obj.set_output("content", None)
+                                    raise
+                                except Exception as error:
+                                    cpn_obj.set_output("content", None)
+                                    cpn_obj.set_output("_ERROR", str(error))
+                                    for event in _finish_failed_batch(self.path[i:to]):
+                                        yield event
+                                    raise
+                            else:
+                                for m in stream:
+                                    for ev in _process_stream(m):
+                                        yield ev
+                            cpn_obj.set_output("content", _m)
+                            voice.read(speech.rest())
+                            async for sound in voice.rest():
+                                yield decorate("message", {"content": "", "audio_binary": sound})
                     else:
                         yield decorate("message", {"content": cpn_obj.output("content")})
 

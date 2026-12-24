@@ -289,6 +289,27 @@ def test_session_completion_stream_wire_mode_and_persisted_answer(
     assert saved[0]["reference"][-1] == chunks[-1]["reference"]
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_session_completion_passes_on_sound_that_comes_without_text(client: TestClient, monkeypatch: pytest.MonkeyPatch, chat_route_stubs: Any, legacy: bool) -> None:
+    chat_api = _route_module("api.apps.restful_apis.chat")
+    saved: list[dict[str, Any]] = []
+    monkeypatch.setattr(chat_api, "_owned_chat_exists", lambda *_args: True)
+    monkeypatch.setattr(ConversationService, "update_by_id", classmethod(lambda cls, db, cid, payload: saved.append(payload) or True))
+    events = [
+        {"answer": "an", "reference": {}, "audio_binary": None, "final": False},
+        {"answer": "swer", "reference": {}, "audio_binary": None, "final": False},
+        {"answer": "", "reference": {}, "audio_binary": "00ff", "final": False},
+        {"answer": "answer", "reference": {}, "audio_binary": None, "final": True},
+    ]
+    monkeypatch.setattr(chat_api, "async_chat", _fake_async_chat(events, []))
+    response = client.post("/api/v1/chat/completions", json={"chat_id": "dlg-1", "session_id": "conv-1", "question": "hi", "legacy": legacy})
+
+    chunks = [frame["data"] for frame in _sse_frames(response.text)[:-1]]
+    assert [chunk["audio_binary"] for chunk in chunks] == [None, None, "00ff", None]
+    assert [chunk["answer"] for chunk in chunks] == (["an", "answer", "answer", "answer"] if legacy else ["an", "swer", "", ""])
+    assert saved[0]["message"][-1]["content"] == "answer"
+
+
 def test_chat_completion_autocreates_session_when_missing(client, monkeypatch, chat_route_stubs):
     chat_api = _route_module("api.apps.restful_apis.chat")
     created = {}

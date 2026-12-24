@@ -40,7 +40,7 @@ from core.advanced_rag.knowlege_compile.mind_map_extractor import MindMapExtract
 from core.app.tag import label_question
 from core.nlp.search import index_name
 from core.prompts.generator import ASK_SUMMARY, PROMPT_JINJA_ENV, chunks_format, citation_prompt, cross_languages, full_question, kb_prompt, keyword_extraction, message_fit_in
-from core.utils.answer_speech import SpeechText, clean_tts_text, read_aloud
+from core.utils.answer_speech import SpeechText, Voice, clean_tts_text, read_aloud
 from core.utils.tavily_conn import Tavily
 from core.utils.tts_cache import TTSModel, synthesize_with_cache
 
@@ -511,15 +511,20 @@ async def async_chat_solo(
         else:
             stream_iter = chat_mdl.async_chat_streamly_delta(prompt_config.get("system", ""), msg, dialog.llm_setting, images=image_files)
         speech = SpeechText(tts_mdl)
-        async for kind, value, state in _stream_with_think_delta(stream_iter):
-            if kind == "marker":
-                speech.take_in(value)
-                flags = {"start_to_think": True} if value == "<think>" else {"end_to_think": True}
-                yield {"answer": "", "reference": {}, "audio_binary": None, "prompt": "", "created_at": time.time(), "final": False, **flags}
-                continue
-            yield {"answer": value, "reference": {}, "audio_binary": await read_aloud(tts_mdl, speech.due(value)), "prompt": "", "created_at": time.time(), "final": False}
-        if rest := speech.rest():
-            yield {"answer": "", "reference": {}, "audio_binary": await read_aloud(tts_mdl, rest), "prompt": "", "created_at": time.time(), "final": False}
+        async with Voice(tts_mdl) as voice:
+            async for kind, value, state in _stream_with_think_delta(stream_iter):
+                if kind == "marker":
+                    speech.take_in(value)
+                    flags = {"start_to_think": True} if value == "<think>" else {"end_to_think": True}
+                    yield {"answer": "", "reference": {}, "audio_binary": None, "prompt": "", "created_at": time.time(), "final": False, **flags}
+                    continue
+                yield {"answer": value, "reference": {}, "audio_binary": None, "prompt": "", "created_at": time.time(), "final": False}
+                voice.read(speech.due(value))
+                for sound in voice.ready():
+                    yield {"answer": "", "reference": {}, "audio_binary": sound, "prompt": "", "created_at": time.time(), "final": False}
+            voice.read(speech.rest())
+            async for sound in voice.rest():
+                yield {"answer": "", "reference": {}, "audio_binary": sound, "prompt": "", "created_at": time.time(), "final": False}
     else:
         if llm_type == "chat":
             answer = await chat_mdl.async_chat(prompt_config.get("system", ""), msg, dialog.llm_setting)
@@ -1535,22 +1540,29 @@ async def async_chat(
                 stream_iter = chat_mdl.async_chat_streamly_delta(prompt + prompt4citation, msg[1:], gen_conf, images=image_files)
             last_state = None
             speech = SpeechText(tts_mdl)
-            async for kind, value, state in _stream_with_think_delta(stream_iter):
-                last_state = state
-                if kind == "marker":
-                    speech.take_in(value)
-                    flags = {"start_to_think": True} if value == "<think>" else {"end_to_think": True}
-                    yield {"answer": "", "reference": {}, "audio_binary": None, "final": False, **flags}
-                    continue
-                yield {"answer": value, "reference": {}, "audio_binary": await read_aloud(tts_mdl, speech.due(value)), "final": False}
-            full_answer = last_state.full_text if last_state else ""
-            if full_answer:
-                final = await decorate_answer(_extract_visible_answer(thought + full_answer))
-                # Keep retrieval outside model reasoning and retain it in persisted history.
-                final["answer"] = retrieval_trace + final["answer"]
-                final["final"] = True
-                final["audio_binary"] = await read_aloud(tts_mdl, speech.rest())
-                yield final
+            async with Voice(tts_mdl) as voice:
+                async for kind, value, state in _stream_with_think_delta(stream_iter):
+                    last_state = state
+                    if kind == "marker":
+                        speech.take_in(value)
+                        flags = {"start_to_think": True} if value == "<think>" else {"end_to_think": True}
+                        yield {"answer": "", "reference": {}, "audio_binary": None, "final": False, **flags}
+                        continue
+                    yield {"answer": value, "reference": {}, "audio_binary": None, "final": False}
+                    voice.read(speech.due(value))
+                    for sound in voice.ready():
+                        yield {"answer": "", "reference": {}, "audio_binary": sound, "final": False}
+                voice.read(speech.rest())
+                full_answer = last_state.full_text if last_state else ""
+                if full_answer:
+                    final = await decorate_answer(_extract_visible_answer(thought + full_answer))
+                    # Keep retrieval outside model reasoning and retain it in persisted history.
+                    final["answer"] = retrieval_trace + final["answer"]
+                    final["final"] = True
+                    final["audio_binary"] = None
+                    async for sound in voice.rest():
+                        yield {"answer": "", "reference": {}, "audio_binary": sound, "final": False}
+                    yield final
         else:
             if llm_type == "chat":
                 answer = await chat_mdl.async_chat(prompt + prompt4citation, msg[1:], gen_conf)

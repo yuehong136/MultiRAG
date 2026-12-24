@@ -41,6 +41,14 @@ def test_full_answer_stream_transformer_rebuilds_legacy_sse_chunks() -> None:
     assert chunks[-1]["reference"] == {"chunks": [{"document_name": "doc"}]}
 
 
+def test_full_answer_stream_transformer_passes_on_sound_that_comes_without_text() -> None:
+    transformer = _load_transformer_class()()
+    transformer.transform({"answer": "foo", "reference": {}, "final": False})
+
+    assert transformer.transform({"answer": "", "reference": {}, "audio_binary": None, "final": False}) is None
+    assert transformer.transform({"answer": "", "reference": {}, "audio_binary": "00ff", "final": False}) == {"answer": "foo", "reference": {}, "audio_binary": "00ff"}
+
+
 def test_full_answer_stream_transformer_keeps_single_final_answer_reference() -> None:
     FullAnswerStreamTransformer = _load_transformer_class()
     transformer = FullAnswerStreamTransformer()

@@ -3,6 +3,7 @@ import logging
 import os
 import re
 from collections.abc import Generator
+from contextlib import aclosing
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -24,7 +25,7 @@ from api.db.services.file_service import RuntimeUploadCleanupError
 from api.db.services.llm_service import LLMBundle
 from api.db.services.search_service import SearchService
 from api.db.services.user_service import UserTenantService
-from api.utils.agent_streaming import sound_response
+from api.utils.agent_streaming import AgentStreamingResponse, sound_response
 from api.utils.api_utils import Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
 from common.constants import LLMType, RetCode, StatusEnum
@@ -68,7 +69,7 @@ class FullAnswerStreamTransformer:
             payload["answer"] = self.full_answer
             return payload
 
-        if not answer_text:
+        if not answer_text and not answer.get("audio_binary"):
             return None
 
         self.full_answer += answer_text
@@ -497,14 +498,15 @@ async def completion(request: CompletionRequest, db: AsyncSession = Depends(get_
             # consumers handle delta streaming natively.
             transformer = FullAnswerStreamTransformer() if stream_output == "full" else None
             try:
-                async for ans in async_chat(dia, msg, db, **req):
-                    ans = structure_answer(conv, ans, message_id, conv.id)
-                    if transformer is not None:
-                        # TODO: Transitional legacy SSE path.
-                        ans = transformer.transform(ans)
-                        if ans is None:
-                            continue
-                    yield "data:" + json.dumps({"retcode": 0, "retmsg": "", "data": ans}, ensure_ascii=False) + "\n\n"
+                async with aclosing(async_chat(dia, msg, db, **req)) as answers:
+                    async for ans in answers:
+                        ans = structure_answer(conv, ans, message_id, conv.id)
+                        if transformer is not None:
+                            # TODO: Transitional legacy SSE path.
+                            ans = transformer.transform(ans)
+                            if ans is None:
+                                continue
+                        yield "data:" + json.dumps({"retcode": 0, "retmsg": "", "data": ans}, ensure_ascii=False) + "\n\n"
                 await db.run_sync(lambda s: ConversationService.update_by_id(s, conv.id, conv.to_dict()))  # TODO(async-phase4)
             except Exception as e:
                 logging.exception(e)
@@ -512,11 +514,11 @@ async def completion(request: CompletionRequest, db: AsyncSession = Depends(get_
             yield "data:" + json.dumps({"retcode": 0, "retmsg": "", "data": True}, ensure_ascii=False) + "\n\n"
 
         if stream:
-            return StreamingResponse(stream_response(), media_type="text/event-stream")
+            return AgentStreamingResponse(stream_response(), keep_alive_seconds=None, media_type="text/event-stream")
         else:
             answer = None
             conv = deepcopy(conv)  # 深拷贝 conv，否则会导致后续更新数据时，无法更新引用
-            async for ans in async_chat(dia, msg, db, **req):
+            async for ans in async_chat(dia, msg, db, False, **req):
                 answer = structure_answer(conv, ans, message_id, conv.id)
                 if not is_embedded:
                     await db.run_sync(lambda s: ConversationService.update_by_id(s, conv.id, conv.to_dict()))  # TODO(async-phase4)

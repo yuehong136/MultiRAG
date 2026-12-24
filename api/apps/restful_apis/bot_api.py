@@ -257,7 +257,7 @@ async def chat_completion(chat_id: str, request: ChatCompletionRequest, db: Asyn
             req.pop("doc_ids", None)
 
     if req.get("stream", True):
-        resp = StreamingResponse(async_completion(db, tenant_id, chat_id, **req), media_type="text/event-stream")
+        resp = AgentStreamingResponse(async_completion(db, tenant_id, chat_id, **req), keep_alive_seconds=None, media_type="text/event-stream")
         resp.headers["Cache-control"] = "no-cache"
         resp.headers["Connection"] = "keep-alive"
         resp.headers["X-Accel-Buffering"] = "no"
@@ -585,7 +585,7 @@ async def chatbot_completions(
         req["quote"] = False
 
     if req.get("stream", True):
-        resp = StreamingResponse(async_iframe_completion(db, dialog_id, tenant_id=tenant_id, **req), media_type="text/event-stream")
+        resp = AgentStreamingResponse(async_iframe_completion(db, dialog_id, tenant_id=tenant_id, **req), keep_alive_seconds=None, media_type="text/event-stream")
         resp.headers["Cache-control"] = "no-cache"
         resp.headers["Connection"] = "keep-alive"
         resp.headers["X-Accel-Buffering"] = "no"

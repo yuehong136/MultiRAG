@@ -135,7 +135,8 @@ def rest_chat_contract(runtime_upload_api: dict[str, Any], monkeypatch: pytest.M
             state["calls"].append(deepcopy({"system": system, "history": history, "gen_conf": gen_conf}))
             if state["failure"]:
                 raise RuntimeError("Controlled chat failure")
-            yield state["answer"]
+            for piece in state.get("pieces") or [state["answer"]]:
+                yield piece
             yield 0
 
     monkeypatch.setitem(providers.ChatModel, factory, ControlledChat)

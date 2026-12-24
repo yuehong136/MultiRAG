@@ -814,7 +814,9 @@ data:{"code":0,"message":"","data":true}
 #### 回答的语音
 
 应用开了文字转语音（`prompt_config.tts`）时，响应的 `data.audio_binary` 带着 hex 编码的
-MP3 音频，每段都会合成并计费。不播放这些音频的客户端应传 `audio_output: "none"`：
+MP3 音频，每段都会合成并计费。流式响应的文字不等声音：声音按文字的顺序放在单独的帧里，
+这些帧的 `answer` 为空（`legacy` 模式下是当前的累积快照），`final: true` 的帧在最后一段声音之后。
+不播放这些音频的客户端应传 `audio_output: "none"`：
 本次请求只返回文字，不调用语音模型，也不修改应用配置，不影响引用和会话保存。
 `audio_output` 只接受 `"configured"` 和 `"none"`，省略时为 `"configured"`，按应用的设置合成。
 Web 总是传 `"none"`，需要朗读时在回答完成后调用 `/chat/audio/speech`。
@@ -1931,6 +1933,7 @@ OpenAI 消息适配使用同一个路径，显式传 `openai-compatible: true`�
 
 Message 组件开了自动播放（`auto_play`）时，流式的 `message` 事件用 `data.audio_binary`
 带回 hex 编码的 MP3 音频，每段都会合成并计费。只朗读开了自动播放的 Message。
+文字不等声音：声音按顺序放在 `content` 为空的 `message` 事件里，`message_end` 在最后一段声音之后。
 传 `audio_output: "none"` 则只返回文字，不调用语音模型；省略时为 `"configured"`，其他值被拒绝。
 这个 Message 的 `message_end` 带 `data.auto_play: true`，两种取值都有，供自己朗读的客户端判断。
 非流式响应、OpenAI 消息适配、Webhook 和 Channel 的结果放不下音频，因此从不合成。

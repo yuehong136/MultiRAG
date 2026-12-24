@@ -1,4 +1,4 @@
-"""An answer read aloud while it is written: off the event loop, by the sentence for a model that speaks in a session, and no longer than somebody listens."""
+"""An answer read aloud while it is written: beside its text, by the sentence for a model that speaks in a session, and no longer than somebody listens."""
 
 import asyncio
 import base64
@@ -15,7 +15,6 @@ import av
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
-from starlette.responses import StreamingResponse
 from websockets.asyncio.server import ServerConnection
 from websockets.exceptions import ConnectionClosed
 
@@ -24,8 +23,9 @@ from agent.canvas import Canvas
 from api.db.db_models import Dialog
 from api.db.services import dialog_service
 from api.db.services.llm_service import LLMBundle
+from api.utils.agent_streaming import AgentStreamingResponse
 from core.llm.tts import OpenAITTS
-from core.utils.answer_speech import SpeechText, clean_tts_text
+from core.utils.answer_speech import SpeechText, Voice, clean_tts_text
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.deferred_message import FIRST, Model, Probe, message_graph
 from tests.support.live_transcription import listening_in_a_thread
@@ -67,6 +67,22 @@ class _Clauses:
         assert self.loop is not None
         self.loop.call_soon_threadsafe(self.released.set)
         self.held_up += not self.released.wait(2)
+        yield text.encode()
+        yield 1
+
+
+class _Held:
+    """A model that makes no sound before it may."""
+
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+        self.may = threading.Event()
+
+    def tts(self, text: str) -> Iterator[bytes | int]:
+        self.texts.append(text)
+        if not self.may.wait(5):
+            # A text that waits for its sound would wait for each of them.
+            self.may.set()
         yield text.encode()
         yield 1
 
@@ -208,9 +224,58 @@ async def test_the_event_loop_goes_on_while_an_answer_is_read_aloud(answers: Ans
     assert len(driver.texts) > len(_SENTENCES) and driver.held_up == 0
     # The worker thread is not given the request's session.
     assert speaker.db is None
-    # A model on an endpoint is asked with each piece of the answer, and its sound comes with that piece. The thought is not read.
+    # A model on an endpoint is asked with each piece of the answer. The thought is not read.
     assert " ".join(driver.texts) == " ".join(_SPOKEN)
     assert [bytes.fromhex(event["audio_binary"]).decode() for event in events if event["audio_binary"]] == driver.texts
+
+
+async def test_the_text_does_not_wait_for_the_sound(answers: Answers) -> None:
+    driver = _Held()
+    events: list[dict[str, Any]] = []
+    async for event in answers(_bundle(driver)):
+        events.append(event)
+        if "".join(piece["answer"] for piece in events) == _THOUGHT + _ANSWER and not driver.may.is_set():
+            assert not any(piece["audio_binary"] for piece in events)
+            driver.may.set()
+
+    # The sounds follow in events of their own, in the order of the text, and nothing follows the final answer.
+    sounds = [event for event in events if event["audio_binary"]]
+    assert [bytes.fromhex(event["audio_binary"]).decode() for event in sounds] == driver.texts
+    assert " ".join(driver.texts) == " ".join(_SPOKEN)
+    assert not any(event["answer"] for event in sounds)
+    assert not any(event.get("final") for event in events[:-1])
+
+
+async def test_the_readings_are_made_one_after_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RAGFLOW_TTS_CACHE_TTL_SECONDS", "0")
+    made: list[str] = []
+    running = 0
+
+    class Driver:
+        def tts(self, text: str) -> Iterator[bytes | int]:
+            nonlocal running
+            running += 1
+            assert running == 1
+            try:
+                time.sleep(0.02 if text == "one" else 0)
+                if text == "two":
+                    raise RuntimeError("no voice")
+                made.append(text)
+                yield text.encode()
+                yield 1
+            finally:
+                running -= 1
+
+    async with Voice(_bundle(Driver())) as voice:
+        for text in ("one", "two", "", "three"):
+            voice.read(text)
+        assert list(voice.ready()) == []
+        # One that fails is left out, and does not hold up the next.
+        assert [bytes.fromhex(sound).decode() async for sound in voice.rest()] == made == ["one", "three"]
+
+    async with Voice(None) as silent:
+        silent.read("one")
+        assert [sound async for sound in silent.rest()] == []
 
 
 async def test_a_model_that_speaks_in_a_session_is_given_whole_sentences(answers: Answers) -> None:
@@ -228,24 +293,31 @@ async def test_a_model_that_speaks_in_a_session_is_given_whole_sentences(answers
     assert "".join(pieces) == _THOUGHT + _ANSWER and len(pieces) > len(_SENTENCES)
 
 
-async def test_a_listener_that_leaves_ends_the_session(answers: Answers) -> None:
+@pytest.mark.parametrize("stalled", [False, True], ids=["waiting-for-sound", "while-text-is-sent"])
+async def test_a_listener_that_leaves_ends_the_session(answers: Answers, stalled: bool) -> None:
     service = _EndlessService()
+    sent = ""
     with listening_in_a_thread(service) as root:
         driver = _Counted("upstream-key", "gpt-realtime-2.1-mini", root)
 
         async def frames() -> AsyncIterator[str]:
-            async for event in answers(_bundle(driver)):
-                yield json.dumps(event["answer"])
+            async with aclosing(answers(_bundle(driver))) as events:
+                async for event in events:
+                    yield json.dumps(event["answer"])
 
         async def receive() -> dict[str, Any]:
             await asyncio.to_thread(_wait_for, lambda: bool(service.texts))
             return {"type": "http.disconnect"}
 
         async def send(message: MutableMapping[str, Any]) -> None:
-            pass
+            nonlocal sent
+            sent += json.loads(message.get("body") or '""')
+            if stalled and sent == _THOUGHT + _ANSWER:
+                # The listener takes no more, so the stream is held up between two events.
+                await asyncio.Event().wait()
 
         async with asyncio.timeout(20):
-            await StreamingResponse(frames())({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send)
+            await AgentStreamingResponse(frames())({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send)
             # The synthesis is over with the request, and the service was hung up on.
             assert driver.running == 0
             await asyncio.to_thread(_wait_for, service.hung_up.is_set)
