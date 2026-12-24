@@ -6,12 +6,11 @@ import pytest
 
 from api.db.services import studio_evidence
 from api.media.studio_protocol import StudioError
-from tests.integration.test_studio_arc import sequence
-from tests.integration.test_studio_continuity import Reel
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.studio_bench import Reel, sequence
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]

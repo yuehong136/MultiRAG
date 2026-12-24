@@ -19,12 +19,12 @@ from api.db.services import layout_delivery, series_worker
 from api.db.services.artwork_store import Owner, now
 from api.db.services.file_service import FileService
 from api.media.layout_protocol import SIZES
-from tests.integration.test_image_artworks import VERSION, Studio, key
-from tests.integration.test_image_series_http import create_series, match
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.image_artworks import Studio, create_series, key, match
+from tests.unit.test_image_artwork_protocol import VERSION
 
 pytestmark = pytest.mark.integration
 

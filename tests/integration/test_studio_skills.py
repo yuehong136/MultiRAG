@@ -8,58 +8,18 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.db.db_models import StudioShoot, StudioSkill, TenantModel, TenantModelInstance, UserTenant
-from api.db.model_contract import MODEL_TYPE_BITS
 from api.db.services import studio_adapters, studio_planner
 from api.media.studio_recipe import BUILTINS
 from common.app_config import get_app_config
-from tests.integration.test_studio_shoots import Bench
 from tests.support.creative_studio import key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.studio_bench import LIB, Lab
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
-LIB = "/creative/skills"
-
-
-class Lab(Bench):
-    def __init__(self, env: Json, patch: pytest.MonkeyPatch) -> None:
-        super().__init__(env, patch)
-        flags = get_app_config().creative_studio
-        flags.enabled = frozenset([*flags.enabled, env["ids"]["normal"], env["ids"]["admin"], env["ids"]["invite"], env["ids"]["inactive"]])
-        flags.skills = flags.enabled
-        flags.production = flags.enabled
-        flags.collaboration = frozenset([env["ids"]["owner"]])
-        self.body: Json = {"package": {"schema_version": "cairvo-skill/1", "title": "小幅推进", "recipe": BUILTINS["push"].model_dump()}, "visibility": "private"}
-
-    def put(self, body: Json, prior: Json | None = None, *, request: str | None = None, actor: str = "owner", expected: int = 201) -> Json:
-        headers = {"Idempotency-Key": request or key()}
-        url = LIB
-        if prior:
-            url += f"/{prior['series_id']}/editions"
-            headers["If-Match"] = f'"{prior["id"]}"'
-        result = self.request("POST", url, expected, actor=actor, headers=headers, json=body).json()
-        return result.get("data", result)
-
-    def trial(self, source: str, expected: int = 201, value: str = "", **change: Any) -> Json:
-        body = {"revision_id": self.rev["id"], "target_id": self.clip, "start": 5, "end": 21, "frame": 8, "language": "zh", "skill": {"source": source, "value": value}, **change}
-        return self.request("POST", self.path + "/skill-quotes", expected, json=body, headers={**self.match, "Idempotency-Key": key()}).json().get("data", {})
-
-    def retire(self, edition: Json) -> Json:
-        return self.data("POST", LIB + "/" + edition["series_id"] + "/retire", 201, headers={"If-Match": f'"{edition["id"]}"', "Idempotency-Key": key()})
-
-    def chat(self) -> str:
-        mid = self.model()
-        with Session(self.env["engine"]) as db:
-            model = db.get(TenantModel, mid)
-            assert model
-            model.model_name = "gpt-5.4-mini"
-            model.model_type = MODEL_TYPE_BITS["chat"]
-            db.commit()
-        get_app_config().creative_studio.trial_models[mid] = frozenset(["ideas"])
-        return mid
 
 
 def test_skill_library_and_disclosure(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

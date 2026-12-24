@@ -4,7 +4,6 @@ import asyncio
 import base64
 import json
 import threading
-import time
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from typing import Any
@@ -18,90 +17,15 @@ from api.db.model_contract import MODEL_TYPE_BITS
 from api.db.services import studio_adapters, studio_mission_worker, studio_missions, studio_planner, studio_runner
 from api.media.studio_mission import Consent
 from api.media.studio_protocol import StudioError
-from common.app_config import get_app_config
-from tests.integration.test_studio_skills import Lab
 from tests.support.creative_studio import key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.studio_bench import Stage, consent
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
-
-
-def consent(offer: Json, **overrides: Any) -> Json:
-    return {
-        "proof": offer["proof"],
-        **{field: offer["budget"][field] for field in ("calls", "cny_micros", "usd_micros", "unpriced")},
-        "accept_metered": True,
-        "accept_unknown": True,
-        "acknowledge_previous": True,
-        **overrides,
-    }
-
-
-class Stage(Lab):
-    def __init__(self, env: Json, patch: pytest.MonkeyPatch) -> None:
-        super().__init__(env, patch)
-        self.flags = get_app_config().creative_studio
-        self.flags.director = self.flags.enabled
-        self.base = self.path + "/missions"
-        self.second = key()
-        self.hidden = key()
-        doc = self.rev["document"]
-        doc["shots"][0]["note"] = "private note"
-        doc["clips"].extend([{**doc["clips"][0], "id": self.second}, {**doc["clips"][0], "id": self.hidden, "locked": True}])
-        self.sync()
-        self.calls: list[Json] = []
-
-        async def simulate(_cfg: Json, content: Json, _rules: str, _schema: type[Any], name: str, _limit: int, *, stills: tuple[bytes, ...]) -> tuple[str, Json]:
-            assert name == "studio_treatment"
-            self.calls.append({"content": content, "stills": stills, "rules": _rules})
-            beats = [{"slot": c["slot"], "option": 1, "reason": "Open", "value": "", "strength": 94, "reverse": False, "mirror": False} for c in content["slots"] if c["editable"]]
-            raw = {"title": "Departure", "overview": "Slow down", "attention": ["Match shots"], "beats": beats}
-            return json.dumps(raw), {"tokens": 20, "input": 10, "output": 10}
-
-        patch.setattr(studio_planner, "structured", simulate)
-
-    def sync(self) -> None:
-        self.rev = self.save(self.path, self.rev, "two beats")
-        self.match = {"If-Match": '"' + self.rev["id"] + '"'}
-
-    def brief(self, model: str | None = None, **extras: Any) -> Json:
-        return {"scope": {"revision_id": self.rev["id"], "targets": [self.second, self.clip], "language": "zh", **extras}, "model_id": model, "goal": "private goal" if model else ""}
-
-    def send(self, suffix: str, payload: Json, expected: int = 200, request: str | None = None) -> Json:
-        response = self.request("POST", self.base + suffix, expected, headers={**self.match, "Idempotency-Key": request or key()}, json=payload).json()
-        return response.get("data", response)
-
-    def full(self, mid: str) -> Json:
-        return self.data("GET", self.base + "/" + mid)
-
-    def done(self, mid: str) -> Json:
-        for _ in range(220):
-            result = self.full(mid)["mission"]
-            if result["state"] not in ("queued", "running", "sending", "stopping", "pausing"):
-                return result
-            time.sleep(0.07)
-        pytest.fail("mission timeout")
-
-    def prepare(self, brief: Json) -> Json:
-        offer = self.send("/quote", brief)
-        return {"brief": brief, "expires": offer["expires"], "consent": consent(offer)}
-
-    def schedule(self, plan: Json, **edits: Json) -> tuple[str, Json, Json]:
-        path = "/" + plan["id"]
-        draft = {
-            "steps": [{**{field: beat[field] for field in ("target_id", "source", "value", "controls")}, **edits.get(beat["target_id"], {})} for beat in plan["proposal"]["beats"] if beat["source"]]
-        }
-        quote = self.send(path + "/preflight", draft, 201)
-        body = {"draft": draft, "shoots": [item["offer"]["id"] for item in quote["entries"]], "consent": consent(quote)}
-        return path + "/batches", body, quote
-
-    def propose(self, **opts: Any) -> Json:
-        mission = self.send("", self.prepare(self.brief(**opts)), 202)
-        return self.done(mission["id"])
 
 
 def test_owner_controlled_scope_and_explicit_approval(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

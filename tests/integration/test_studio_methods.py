@@ -11,28 +11,18 @@ from sqlalchemy.orm import Session
 from api.db.db_models import StudioMission, StudioShoot
 from api.db.services import studio_runner
 from common.app_config import get_app_config
-from tests.integration.test_skill_use import call, grant
-from tests.integration.test_studio_arc import sequence
-from tests.integration.test_studio_continuity import Reel
-from tests.integration.test_studio_missions import Stage, consent
 from tests.support.creative_studio import key
+from tests.support.skill_use import call
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.skills_http import image_http_api as image_http_api
 from tests.support.skills_http import image_http_database as image_http_database
 from tests.support.skills_http import image_resources as image_resources
 from tests.support.skills_http import install, skill_complete, skill_request
 from tests.support.skills_http import skill_http as skill_http
+from tests.support.studio_bench import Reel, Stage, choose, consent, sequence
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
-
-
-def choose(b: Stage, patch: pytest.MonkeyPatch) -> Json:
-    grant(b.env, patch)
-    row = b.put(b.body)
-    where = {"provider": "studio", "space_id": row["series_id"], "skill_id": row["id"]}
-    item = call(b.env, "/skill-use/preview", json={"host": "agent", "address": where})
-    return {"host": "agent", "uses": [{"pin": item["pin"], "implicit": False, "files": []}]}
 
 
 def test_agent_operation_auto_trials_and_reopens_in_studio(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

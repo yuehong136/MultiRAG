@@ -20,12 +20,12 @@ from api.db.services import edit_plans, edit_worker
 from api.db.services.artwork_store import Owner, now
 from common.app_config import get_app_config
 from core.llm.image_generation import GeneratedImage, ImageResult, InputImage, OpenAIImage
-from tests.integration import test_image_artworks as cases
-from tests.integration.test_image_artworks import BATCH, ROOT, Studio, key
+from tests.support import image_artworks as cases
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.image_artworks import BATCH, ROOT, Studio, key
 
 pytestmark = pytest.mark.integration
 

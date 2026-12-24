@@ -4,39 +4,15 @@ from typing import Any
 
 import pytest
 
-from tests.integration.test_studio_missions import Stage
 from tests.support.creative_studio import key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.studio_bench import Reel
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
-
-
-class Reel(Stage):
-    def __init__(self, env: Json, patch: pytest.MonkeyPatch) -> None:
-        super().__init__(env, patch)
-        self.flags.sequence = self.flags.enabled
-        self.role, self.old, self.new, self.third, self.fourth = (key() for _ in range(5))
-        # Release the last placement before inserting shots ahead of it, then protect it again in the new cut.
-        self.rev["document"]["clips"][-1]["locked"] = False
-        self.sync()
-        doc = self.rev["document"]
-        doc["clips"][-1]["locked"] = True
-        clips = doc["clips"]
-        scenes = [{"id": key(), "title": title, "note": "unpublished stage note"} for title in ("Quay", "Swell", "Return")]
-        doc["book"] = {
-            "episodes": [{"id": key(), "title": "Tide", "scenes": scenes}],
-            "roles": [{"id": self.role, "kind": "prop", "versions": [{"id": self.old, "name": "Ochre"}, {"id": self.new, "name": "Vermilion", "note": "custom sail"}]}],
-        }
-        clips[2:2] = [{**clips[0], "id": self.third}, {**clips[0], "id": self.fourth}]
-        for i, c in enumerate(clips[:4]):
-            pins = [] if i == 1 else [{"role_id": self.role, "version_id": self.new if i == 0 else self.old, "exception": "flashback" if i == 3 else ""}]
-            c["script"] = {"scene_id": scenes[min(i, 2)]["id"], "pins": pins}
-        self.sync()
-        self.map = self.path + "/continuity"
 
 
 def test_owner_map_and_explicit_repairs(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
