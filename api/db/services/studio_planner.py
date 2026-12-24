@@ -59,10 +59,14 @@ async def configure(db: AsyncSession, tenant: str, model_id: str) -> tuple[Json,
     name = config["llm_name"]
     if not supported(config["llm_factory"], name) or not config.get("api_key"):
         raise StudioError("model_unavailable", 404)
+    return config, await price_of(db, tenant, model_id, name)
+
+
+async def price_of(db: AsyncSession, tenant: str, model_id: str, name: str) -> ModelPrice | None:
+    """The owner's own price for one of OpenAI's models when there is one, else the listed price."""
     setting = await db.scalar(select(GatewayModelSetting).where(GatewayModelSetting.tenant_id == tenant, GatewayModelSetting.model_id == model_id))
     custom = custom_price(setting.input_cost_per_token, setting.output_cost_per_token, setting.cache_read_input_token_cost) if setting else None
-    price = await asyncio.to_thread(resolve_price, "OpenAI", name, custom)
-    return config, price
+    return await asyncio.to_thread(resolve_price, "OpenAI", name, custom)
 
 
 def registration(config: Json) -> str:
@@ -217,7 +221,7 @@ async def bill(model_id: str, meter: Json, price: ModelPrice | None) -> Json:
     if isinstance(total, int) and total > 0:
         await TenantLLMService.increase_usage_by_id_async(model_id, total)
         if price and price.images is None and meter.get("input") is not None and meter.get("output") is not None:
-            cost = price.cost(meter["input"], meter["output"], meter.get("cached"))
+            cost = price.cost(meter["input"], meter["output"], meter.get("cached"), output_audio_tokens=meter.get("audio"))
             if cost is not None:
                 receipt.update(cost_usd=float(cost), price_source=price.source)
     return receipt

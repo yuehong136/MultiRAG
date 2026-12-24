@@ -1,25 +1,28 @@
-"""HTTP reservations, isolated storage, leases and static context. Only provider transport is fake."""
+"""HTTP reservations, isolated storage, leases and static context. Only the providers are stand-ins."""
 
 import asyncio
 import json
 import threading
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
 from sqlalchemy.orm import Session
 
-from api.db.db_models import StudioSceneRun, TenantModel
-from api.db.services import studio_dailies, studio_planner, studio_scene_worker
-from api.media.studio_codec import ffmpeg
+from api.db.db_models import StudioSceneRun, TenantModel, TenantModelInstance
+from api.db.model_contract import MODEL_TYPE_BITS
+from api.db.provider_catalog import public_factories
+from api.db.services import studio_planner, studio_scene_worker
 from common.app_config import get_app_config
 from tests.support.creative_studio import Workbench, key, registered
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.live_transcription import listening_in_a_thread
+from tests.support.spoken import SECONDS_PER_CHARACTER, SpeechService
 from tests.support.studio_bench import picture
 
 pytestmark = pytest.mark.integration
@@ -27,22 +30,36 @@ Json = dict[str, Any]
 
 
 class Scenes:
-    def __init__(self, env: Json, patch: pytest.MonkeyPatch) -> None:
+    def __init__(self, env: Json, patch: pytest.MonkeyPatch, speech: str = "https://example.invalid/v1") -> None:
         self.s = s = Workbench(env, patch)
         self.pid = path = s.start()
         self.path = path + "/scene-runs"
         self.a, self.b, self.cue = key(), key(), key()
         self.model = registered(s, patch)
-        self.tts = key()
+        # A connection made from the catalogue today, and a model that was registered before its service gave it up.
+        (preset,) = [factory for factory in public_factories() if factory["name"] == "OpenAI"]
+        listed = [model["llm_name"] for model in preset["llm"] if model["mdl_type"] == "tts"]
+        voices, instance, retired = {key(): name for name in listed}, key(), key()
+        self.tts = next(iter(voices))
         with Session(env["engine"]) as db:
             first = db.get(TenantModel, self.model)
             assert first
-            db.add(TenantModel(id=self.tts, provider_id=first.provider_id, instance_id=first.instance_id, model_name="tts-1", model_type=32))
+            db.add(TenantModelInstance(id=instance, provider_id=first.provider_id, instance_name="voices", api_key="upstream-key", base_url=speech))
+            db.flush()
+            for mid, name in {**voices, retired: "tts-1"}.items():
+                db.add(TenantModel(id=mid, provider_id=first.provider_id, instance_id=instance, model_name=name, model_type=MODEL_TYPE_BITS["tts"]))
             db.commit()
         config = get_app_config().creative_studio
         s.request("GET", "/creative/scene-models", 403)
-        patch.setattr(get_app_config(), "creative_studio", config.model_copy(update={"production": config.enabled, "trial_models": {self.model: frozenset(["ideas"]), self.tts: frozenset(["voice"])}}))
-        assert {m["id"] for m in s.data("GET", "/creative/scene-models")["items"]} == {self.tts, self.model}
+        patch.setattr(
+            get_app_config(),
+            "creative_studio",
+            config.model_copy(update={"production": config.enabled, "trial_models": {self.model: frozenset(["ideas"]), **dict.fromkeys([*voices, retired], frozenset(["voice"]))}}),
+        )
+        offered = s.data("GET", "/creative/scene-models")["items"]
+        assert [m["name"] for m in offered if m["modes"] == ["voice"]] == listed == ["gpt-realtime-2.1-mini", "gpt-realtime-2.1"]
+        assert {m["id"] for m in offered} == {self.model, *voices}
+        self.retired = retired
         rev = s.data("GET", path)["revision"]
         doc = rev["document"]
         asset = s.data("POST", path + "/uploads", 201, files={"file": ("plane.png", picture("navy"))}, headers={"Idempotency-Key": key()})
@@ -73,13 +90,14 @@ class Scenes:
         if mode == "script":
             spec.update(model_id=self.model, fields=["dialogue"])
         if mode == "voice":
-            spec.update(model_id=self.tts, targets=[self.cue], voice="nova")
+            spec.update(model_id=self.tts, targets=[self.cue], voice="marin")
         self.headers["Idempotency-Key"] = key()
         quote = self.s.data("POST", self.path + "/quote", headers=self.headers, json=spec)
         assert quote["dispatches"] == 0 and "media_key" not in quote["steps"][0]
         assert quote["steps"][0]["scene_id"] == self.a
         if mode == "voice":
-            assert quote["steps"][0]["estimate_micros"] == 75
+            # 205 tokens of text in, 5 of text and 20 of sound out, at the prices listed for the model.
+            assert quote["steps"][0]["estimate_micros"] == 535
         return {"selection": spec, "count": count, "calls": 0 if mode == "preview" else count, "proof": quote["proof"]}
 
     def start(self, body: Json) -> Json:
@@ -147,36 +165,47 @@ def test_local_range_and_reuse(image_http_api: Json, monkeypatch: pytest.MonkeyP
     assert [u["cached"] for u in t.wait(second["id"], "complete")["steps"]] == [True, False]
 
 
-def test_one_line_audio_and_no_auto_adoption(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:
-    t = Scenes(image_http_api, monkeypatch)
-    spoken = []
+@pytest.fixture
+def speech() -> Iterator[tuple[SpeechService, str]]:
+    service = SpeechService()
+    with listening_in_a_thread(service) as root:
+        yield service, root
 
-    async def voice(route: studio_dailies.Route, voice: str, text: str, path: Path) -> None:
-        spoken.append((route.name, voice, text))
-        await asyncio.to_thread(ffmpeg, ["-f", "lavfi", "-i", "sine=frequency=320:sample_rate=48000", "-t", "0.8", "-f", "mp3", str(path)])
 
-    monkeypatch.setattr(studio_dailies, "speak", voice)
+def test_one_line_audio_and_no_auto_adoption(image_http_api: Json, monkeypatch: pytest.MonkeyPatch, speech: tuple[SpeechService, str]) -> None:
+    service, root = speech
+    t = Scenes(image_http_api, monkeypatch, root)
     body = t.plan("voice")
+    assert service.handshakes == []
     item = t.start(body)
     row = t.wait(item["id"], "complete")["steps"][0]
-    assert row["characters"] == 5 and spoken == [("tts-1", "nova", "Hello")]
+    assert row["characters"] == 5 and service.texts == ["Hello"]
+    assert service.handshakes[0].path == "/v1/realtime?model=gpt-realtime-2.1-mini" and service.session["audio"]["output"]["voice"] == "marin"
+    # What the service counted, in place of the estimate: 100 tokens of text in, 10 of text and 10 of sound out.
+    assert (row["tokens"], row["cost_usd"], row["price_source"]) == (120, 0.000284, "litellm")
     snapshot = t.s.data("GET", t.pid)
     assert snapshot["revision"] == t.rev
     audio = next(a for a in snapshot["assets"] if a["id"] == row["asset_id"])
     assert audio["kind"] == "audio" and audio["origin"]["source_id"] == t.cue
     assert audio["properties"]["waveform"] and "files" not in row and "audio" not in row
-    assert audio["properties"]["audio_samples"] > audio["properties"]["frames"] * 2000
-    assert t.start(body)["state"] == "complete" and len(spoken) == 1
+    assert audio["properties"]["audio_samples"] == pytest.approx(5 * SECONDS_PER_CHARACTER * 48000, abs=0.1 * 48000)
+    assert t.start(body)["state"] == "complete" and len(service.texts) == 1
 
-    def quote(voice: str = "nova") -> Json:
-        spec = {**body["selection"], "revision_id": t.rev["id"], "voice": voice}
-        result = t.s.data("POST", t.path + "/quote", headers={"Idempotency-Key": key(), "If-Match": '"' + t.rev["id"] + '"'}, json=spec)
+    def quote(voice: str = "marin", status: int = 200, model: str = t.tts) -> Json:
+        spec = {**body["selection"], "revision_id": t.rev["id"], "voice": voice, "model_id": model}
+        answer = t.s.request("POST", t.path + "/quote", status, headers={"Idempotency-Key": key(), "If-Match": '"' + t.rev["id"] + '"'}, json=spec)
+        if status != 200:
+            return {}
+        result = answer.json()["data"]
         assert result["dispatches"] == 0
         return dict(result["steps"][0])
 
     expected = {"asset_id": audio["id"], "version": t.rev["number"]}
     assert quote()["alternative"] == expected
     assert "alternative" not in quote("alloy")
+    # Neither a voice no session has nor a model without sessions can be asked for.
+    quote("nova", 422)
+    quote("alloy", 404, t.retired)
     t.rev["document"]["clips"][0]["script"]["lines"][0]["start"] = 1000
     t.rev = t.s.save(t.pid, t.rev)
     assert quote()["alternative"] == expected
@@ -186,7 +215,54 @@ def test_one_line_audio_and_no_auto_adoption(image_http_api: Json, monkeypatch: 
     t.rev["document"]["clips"][0]["script"]["lines"][0].update(speaker="", text="Changed")
     t.rev = t.s.save(t.pid, t.rev)
     assert "alternative" not in quote()
-    assert len(spoken) == 1
+    t.rev["document"]["clips"][0]["script"]["lines"][0]["text"] = "……"
+    t.rev = t.s.save(t.pid, t.rev)
+    quote(status=422)
+    assert len(service.texts) == 1
+
+
+def test_a_take_in_a_voice_that_is_gone_is_shown_and_adopted_but_not_continued(image_http_api: Json, monkeypatch: pytest.MonkeyPatch, speech: tuple[SpeechService, str]) -> None:
+    service, root = speech
+    t = Scenes(image_http_api, monkeypatch, root)
+    row = t.wait(t.start(t.plan("voice"))["id"], "complete")
+    take = row["steps"][0]["asset_id"]
+
+    def saved_before(state: str, step: str) -> None:
+        """The run as an earlier release left it."""
+        with Session(t.s.env["engine"]) as db:
+            run = db.get(StudioSceneRun, row["id"])
+            assert run
+            run.model_id, run.state = t.retired, state
+            run.scope = {**run.scope, "model": "tts-1", "selection": {**run.scope["selection"], "voice": "nova", "model_id": t.retired}}
+            run.receipt = {**run.receipt, "steps": [{**run.receipt["steps"][0], "state": step}]}
+            db.commit()
+
+    saved_before("complete", "ready")
+    shown = t.s.data("GET", t.url)
+    assert [(r["model"], r["selection"]["voice"], r["steps"][0]["asset_id"]) for r in shown["items"]] == [("tts-1", "nova", take)]
+    assert [a["id"] for a in shown["assets"]] == [take]
+    past = t.s.data("GET", t.path + "/history?mode=voice&branch_id=" + t.rev["branch_id"])["items"]
+    assert [(r["model"], r["voice"], r["ready"]) for r in past] == [("tts-1", "nova", 1)]
+
+    saved_before("paused", "pending")
+    paused = t.s.data("GET", t.url)["items"][0]
+    t.command(paused, status=409)
+    t.command(paused, "stop")
+    assert t.wait(row["id"], "stopped")
+
+    t.rev["document"]["clips"][0]["script"]["lines"][0]["voice"] = {"asset_id": take, "samples": 24000}
+    t.rev = t.s.save(t.pid, t.rev)
+    assert t.s.data("GET", t.pid)["revision"]["document"]["clips"][0]["script"]["lines"][0]["voice"]["asset_id"] == take
+    assert service.texts == ["Hello"]
+
+
+def test_a_reading_that_broke_off_keeps_its_cost_and_is_not_repeated(image_http_api: Json, monkeypatch: pytest.MonkeyPatch, speech: tuple[SpeechService, str]) -> None:
+    service, root = speech
+    service.on_ask = "fail"
+    t = Scenes(image_http_api, monkeypatch, root)
+    step = t.wait(t.start(t.plan("voice"))["id"], "partial")["steps"][0]
+    assert (step["state"], step["error"], step["tokens"]) == ("uncertain", "dispatch_unknown", 118)
+    assert step["cost_usd"] > 0 and "asset_id" not in step and len(service.texts) == 1
 
 
 def test_pause_during_provider_then_change_revision(image_http_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

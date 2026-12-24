@@ -15,7 +15,7 @@ from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view, etag_match, replay, required
 from api.media import studio_storage as storage
 from api.media.model_use import hold_registration
-from api.media.studio_batch import Authorize, Control, Mode, Selection, Start, tasks
+from api.media.studio_batch import Authorize, Control, Mode, Selection, Start, approved, tasks
 from api.media.studio_protocol import Cut, StudioError
 
 ACTIVE = ("queued", "running", "pausing", "stopping")
@@ -302,13 +302,13 @@ async def _reserve(db: AsyncSession, actor: Actor, row: StudioSceneRun, approval
     if first + approval.count > len(steps) or approval.proof != row.scope["proof"] or approval.calls != (approval.count if row.model_id else 0):
         raise StudioError("plan_changed", 409)
     if row.model_id:
-        spec = Selection.model_validate(row.scope["selection"])
-        approved = steps[first : first + approval.count]
+        spec = approved(row.scope["selection"])
+        batch = steps[first : first + approval.count]
         if row.epoch:
             previous = await _prior_unknown(db, actor, row.project_id, spec)
-            if any(s["target_id"] in previous and not s.get("previous_unknown") for s in approved):
+            if any(s["target_id"] in previous and not s.get("previous_unknown") for s in batch):
                 raise StudioError("plan_changed", 409)
-        if not approval.acknowledge_previous and any(s.get("previous_unknown") for s in approved):
+        if not approval.acknowledge_previous and any(s.get("previous_unknown") for s in batch):
             raise StudioError("dispatch_unknown", 409)
         route = await models.resolve(db, actor, spec)
         if not route or route.fingerprint != row.scope["registration"] or not await hold_registration(db, row.model_id):
