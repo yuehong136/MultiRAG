@@ -513,7 +513,7 @@ async def async_chat_solo(
         speech = SpeechText(tts_mdl)
         async for kind, value, state in _stream_with_think_delta(stream_iter):
             if kind == "marker":
-                speech.turn()
+                speech.take_in(value)
                 flags = {"start_to_think": True} if value == "<think>" else {"end_to_think": True}
                 yield {"answer": "", "reference": {}, "audio_binary": None, "prompt": "", "created_at": time.time(), "final": False, **flags}
                 continue
@@ -1538,7 +1538,7 @@ async def async_chat(
             async for kind, value, state in _stream_with_think_delta(stream_iter):
                 last_state = state
                 if kind == "marker":
-                    speech.turn()
+                    speech.take_in(value)
                     flags = {"start_to_think": True} if value == "<think>" else {"end_to_think": True}
                     yield {"answer": "", "reference": {}, "audio_binary": None, "final": False, **flags}
                     continue

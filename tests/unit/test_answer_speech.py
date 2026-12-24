@@ -25,7 +25,7 @@ from api.db.db_models import Dialog
 from api.db.services import dialog_service
 from api.db.services.llm_service import LLMBundle
 from core.llm.tts import OpenAITTS
-from core.utils.answer_speech import SpeechText
+from core.utils.answer_speech import SpeechText, clean_tts_text
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.deferred_message import FIRST, Model, Probe, message_graph
 from tests.support.live_transcription import listening_in_a_thread
@@ -37,6 +37,7 @@ _SENTENCES = [
     "Is there anything else that you would like to know about it",
 ]
 _ANSWER = "".join(_SENTENCES)
+_THOUGHT = "The user asks for the parcel, so the tracking page has to be looked at first. Then I answer."
 _SPOKEN = [sentence.strip() for sentence in _SENTENCES]
 _QUESTION = [{"role": "user", "content": "Where is my parcel?"}]
 
@@ -122,8 +123,13 @@ def _wait_for(there: Callable[[], bool]) -> None:
 
 
 def _words() -> list[str]:
-    first, *others = _ANSWER.split(" ")
-    return [first, *(f" {word}" for word in others)]
+    """A model's stream: what it thinks, and its answer."""
+
+    def split(text: str) -> list[str]:
+        first, *others = text.split(" ")
+        return [first, *(f" {word}" for word in others)]
+
+    return ["<think>", *split(_THOUGHT), "</think>", *split(_ANSWER)]
 
 
 @pytest.fixture(params=["solo", "chat", "canvas"])
@@ -202,7 +208,7 @@ async def test_the_event_loop_goes_on_while_an_answer_is_read_aloud(answers: Ans
     assert len(driver.texts) > len(_SENTENCES) and driver.held_up == 0
     # The worker thread is not given the request's session.
     assert speaker.db is None
-    # A model on an endpoint is asked as before: with each piece of the answer, and its sound comes with that piece.
+    # A model on an endpoint is asked with each piece of the answer, and its sound comes with that piece. The thought is not read.
     assert " ".join(driver.texts) == " ".join(_SPOKEN)
     assert [bytes.fromhex(event["audio_binary"]).decode() for event in events if event["audio_binary"]] == driver.texts
 
@@ -219,7 +225,7 @@ async def test_a_model_that_speaks_in_a_session_is_given_whole_sentences(answers
             assert sum(frame.samples for frame in opened.decode(audio=0)) / 24_000 == pytest.approx(SECONDS_PER_CHARACTER * len(sentence), abs=0.15)
     # The text is all there, and does not wait for the end of a sentence.
     pieces = [event["answer"] for event in events if not event.get("final")]
-    assert "".join(pieces) == _ANSWER and len(pieces) > len(_SENTENCES)
+    assert "".join(pieces) == _THOUGHT + _ANSWER and len(pieces) > len(_SENTENCES)
 
 
 async def test_a_listener_that_leaves_ends_the_session(answers: Answers) -> None:
@@ -276,9 +282,22 @@ def test_other_models_get_the_answer_as_it_comes() -> None:
     assert _read(pieces, whole=False, over=16) == ["You are welcome. And ", "thanks"]
 
 
-def test_a_thought_does_not_run_on_into_the_answer() -> None:
-    speech = SpeechText(_speaker(True))
-    assert speech.due("so the answer has to be Tuesday") == ""
-    speech.turn()
-    assert speech.due("It arrives on") == "so the answer has to be Tuesday\n"
-    assert speech.rest() == "It arrives on"
+@pytest.mark.parametrize("whole", [True, False])
+def test_what_is_said_around_a_thought_does_not_run_together(whole: bool) -> None:
+    pieces = ["Let me look", "<think>", "Which page was it?", "</think>", "It arrives on Tuesday"]
+    assert _read(pieces, whole=whole, over=100) == ["Let me look\nIt arrives on Tuesday"]
+
+
+@pytest.mark.parametrize(
+    ("text", "spoken"),
+    [
+        ("<think>Which day?</think>On Tuesday", "On Tuesday"),
+        ("Which day?</think>\n\nOn Tuesday", "On Tuesday"),
+        ("One <THINK>two?</THINK> three", "One three"),
+        ("<think>The model was cut off here", ""),
+        ("1 < 2 and <b>bold</b>", "1 < 2 and <b>bold</b>"),
+    ],
+)
+def test_a_whole_answer_is_read_without_the_thought(text: str, spoken: str) -> None:
+    assert clean_tts_text(text) == spoken
+    assert "".join(_read([text], whole=False)).split() == spoken.split()
