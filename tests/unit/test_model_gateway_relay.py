@@ -407,6 +407,33 @@ def test_slow_response_head_becomes_gateway_timeout():
     assert gateway.only_record().error_code == "upstream_timeout"
 
 
+@pytest.mark.parametrize(("pause", "status"), [(0.0, 200), (1.5, 504)])
+async def test_the_wait_for_an_answer_to_start_is_not_cut_short_by_the_limit_on_gaps_within_it(pause: float, status: int):
+    """Over a real socket: an answer that is not streamed starts only when the model is done, later than any gap may last."""
+
+    async def slow(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        await asyncio.sleep(1.0)
+        body = b'{"choices":[]}'
+        writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\n\r\n" % len(body))
+        with contextlib.suppress(ConnectionError):
+            await writer.drain()
+            await asyncio.sleep(pause)
+            writer.write(body)
+            await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(slow, "127.0.0.1", 0)
+    store = FakeStore()
+    target = dataclasses.replace(store.models["chat-default"].upstream, base_url=f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1")
+    store.models["chat-default"] = dataclasses.replace(store.models["chat-default"], upstream=target)
+    app = create_app(store=store, config=ModelGatewayConfig(**{**QUIET, "stream_idle_timeout_seconds": 0.4, "first_response_timeout_seconds": 10}))
+    async with server, app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as client:
+        response = await client.post(CHAT, headers=AUTH, json={"model": "chat-default", "messages": []})
+
+    assert response.status_code == status
+
+
 def test_stream_exceeding_the_total_time_ends_with_an_error_event():
     gateway = Gateway(lambda request: httpx.Response(200, headers=_SSE, stream=Chunks([_DELTA, _DELTA, _DELTA, _DONE], delay=0.1)), total_timeout_seconds=0.15)
 

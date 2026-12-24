@@ -1,6 +1,7 @@
 """A multipart form taken from a caller and sent on to the model's service.
 
-OpenAI's ``images/edits`` takes the images to work from as files of a
+OpenAI's ``images/edits`` takes the images to work from, and its
+``audio/transcriptions`` the recording to transcribe, as files of a
 ``multipart/form-data`` body. The gateway reads such a body with Starlette's
 parser, which keeps a file larger than a megabyte in a temporary file, and
 sends the same parts on: their names and order, the names and types of the
@@ -26,6 +27,9 @@ from api.model_gateway import errors
 
 MULTIPART = "multipart/form-data"
 _CHUNK_BYTES = 64 * 1024
+# The fields the gateway acts on. A part that names a file, even an empty name, is a file to Starlette and a plain
+# value to servers written with Go or aiohttp: under one of these names the two would read different requests.
+_READ_HERE = frozenset({"model", "n", "response_format", "stream", "user"})
 # How a name is written between the quotes of Content-Disposition, as browsers and httpx write it; OpenAI's SDK
 # sends with httpx. Starlette's parser gives back the name these escapes were made from, except the percent
 # escapes, which it leaves as they are.
@@ -93,6 +97,10 @@ class Form:
         """How many files came under these names."""
         return sum(1 for field, value in self.parts if field in names and isinstance(value, UploadFile))
 
+    def bytes_of(self, name: str) -> int:
+        """How large the files under this name are together."""
+        return sum(_size(value) for field, value in self.parts if field == name and isinstance(value, UploadFile))
+
     def encoded(self, replacing: Mapping[str, str]) -> tuple[str, int, AsyncIterator[bytes]]:
         """The form as a request body: its content type, its length, and its bytes, read from the files as they go out.
 
@@ -123,8 +131,11 @@ class Form:
                 await value.close()
 
 
-async def read_form(request: Request, limit: int) -> Form:
-    """Read a caller's multipart body; one over ``limit`` bytes is refused, by its declared length or as it is read."""
+async def read_form(request: Request, limit: int, *, field_limit: int = 1 << 20) -> Form:
+    """Read a caller's multipart body; one over ``limit`` bytes is refused, by its declared length or as it is read.
+
+    A part that is not a file is kept in memory and may be ``field_limit`` bytes long.
+    """
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != MULTIPART:
         raise errors.unsupported_media_type(MULTIPART)
     declared = request.headers.get("content-length", "")
@@ -141,8 +152,13 @@ async def read_form(request: Request, limit: int) -> Form:
 
     try:
         # The parser closes the files it opened when reading fails, whatever the failure.
-        form = await _Parser(request.headers, counted()).parse()
+        form = await _Parser(request.headers, counted(), max_part_size=field_limit).parse()
     except MultiPartException as error:
         raise errors.invalid_request(f"The request body is not a multipart form the gateway can read: {error.message}", code="invalid_multipart") from None
     # Starlette's types say a field is text; this parser's fields are ``Field``.
-    return Form(cast("tuple[tuple[str, Field | UploadFile], ...]", tuple(form.multi_items())))
+    parts = Form(cast("tuple[tuple[str, Field | UploadFile], ...]", tuple(form.multi_items())))
+    disguised = next((name for name, value in parts.parts if name in _READ_HERE and isinstance(value, UploadFile)), None)
+    if disguised is not None:
+        await parts.close()
+        raise errors.invalid_request(f"Send '{disguised}' as a plain form field, without a file name.", param=disguised, code="invalid_multipart")
+    return parts

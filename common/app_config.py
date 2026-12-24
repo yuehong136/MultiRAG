@@ -1045,6 +1045,9 @@ class ModelGatewayConfig(_Section):
     # 超过 1 MiB 的文件落临时文件而不留在内存里，所以另设上限。默认 128 MiB（new-api 的 MAX_REQUEST_BODY_MB 同值），
     # 高于 OpenAI 文档记载的单张 50 MB
     max_image_request_bytes: int = Field(default=128 * 1024 * 1024, gt=0)
+    # /v1/audio/transcriptions 的请求体上限（字节）；超过返回 413，不转发。录音同样按原始字节上传、落临时文件。
+    # OpenAI 自己只收 25 MB 以内的文件，自部署的模型服务通常更大，所以默认值与改图相同，由上游按自己的上限拒绝
+    max_audio_request_bytes: int = Field(default=128 * 1024 * 1024, gt=0)
     # 数据面进程同时保持的调用方连接数上限；超出的连接收到 503（gateway_overloaded）后被关闭。0 表示不限制。
     # Windows 例外：事件循环用 select()，一次最多 512 个套接字，超出进程会退出，所以 0 或更大的值都按 200 执行
     max_connections: int = Field(default=0, ge=0)
@@ -1053,7 +1056,7 @@ class ModelGatewayConfig(_Section):
     first_response_timeout_seconds: float = Field(default=600.0, gt=0)
     # 流式响应中两次数据之间的最长间隔
     stream_idle_timeout_seconds: float = Field(default=120.0, gt=0)
-    # 单次请求从派发到结束的总时长上限
+    # 单次请求从派发到结束的总时长上限；实时转写的一个会话也算一次请求，到点由网关结束（OpenAI 自己的上限是 60 分钟）
     total_timeout_seconds: float = Field(default=3600.0, gt=0)
     # 一个名字有多个部署时，一次请求在失败后最多再换几个部署重试（LiteLLM 的 num_retries）；0 表示不重试
     num_retries: int = Field(default=2, ge=0, le=10)

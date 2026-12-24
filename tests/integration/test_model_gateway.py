@@ -28,24 +28,28 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from api.db.db_models import GatewayDailyUsage, GatewayImportedCredential, GatewayKey, GatewayModelHealth, GatewayModelSetting, GatewayRequestLog, GatewaySetting
 from api.db.services import model_provider_service
 from api.db.services.model_deletion_policy import collect_blocking_model_references
 from api.model_gateway import pricing, web_search
+from api.model_gateway.app import create_app
 from api.model_gateway.health import HealthChecker, HealthResult
 from api.model_gateway.keys import hash_key
 from api.model_gateway.pricing import PriceTable, default_table
 from api.model_gateway.router import Router
 from api.model_gateway.store import RequestLogEntry, SqlGatewayStore
 from api.model_gateway.web_search import Hit, SearchSettings, SearchTool
-from common.app_config import get_app_config
+from common.app_config import ModelGatewayConfig, get_app_config
 from tests.support.database import _alembic_config
+from tests.support.live_transcription import PIECE, Service, listening_in_a_thread
 from tests.support.model_gateway import MANAGEMENT_PREFIX as _PREFIX
-from tests.support.model_gateway import anthropic_sdk, data_plane, instance_id, logs, management, register_model, sdk
+from tests.support.model_gateway import QUIET, anthropic_sdk, data_plane, instance_id, logs, management, register_model, sdk
 from tests.support.provider_instances import owned_engine as owned_engine
 from tests.support.provider_instances import tenant
 from tests.support.resource_journal import ResourceJournal
+from tests.support.served import served
 
 pytestmark = pytest.mark.integration
 
@@ -1035,7 +1039,7 @@ def test_a_vision_only_registration_is_served_as_a_chat_model(owned_engine: Engi
         db.add(tenant(owner))
         # Registered the way the vision drivers need it: no chat capability at all.
         vision_id = register_model(db, owner, "Xinference", "qwen-vl", "image2text", "http://vision.internal:9997", "x")
-        speech_id = register_model(db, owner, "Xinference", "whisper", "speech2text", "http://vision.internal:9997", "x")
+        voice_id = register_model(db, owner, "Xinference", "a-voice", "tts", "http://vision.internal:9997", "x")
         db.commit()
     upstream = _Upstream()
     picture = "data:image/png;base64,iVBORw0KGgo="
@@ -1045,7 +1049,7 @@ def test_a_vision_only_registration_is_served_as_a_chat_model(owned_engine: Engi
         models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
         vision = models[vision_id]
         assert (vision["model_types"], vision["servable_types"], vision["supports_vision"], vision["state"], vision["reason"]) == (["image2text"], ["chat"], True, "callable", None)
-        assert (models[speech_id]["servable_types"], models[speech_id]["supports_vision"], models[speech_id]["reason"]) == ([], False, "endpoint_not_supported")
+        assert (models[voice_id]["servable_types"], models[voice_id]["supports_vision"], models[voice_id]["reason"]) == ([], False, "endpoint_not_supported")
         key = admin.post(f"{_PREFIX}/keys", json={"name": "vision", "allow_all_models": True}).json()["data"]
 
     with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
@@ -1253,6 +1257,88 @@ def test_image_models_are_served_on_the_images_endpoint_logged_with_their_cost_a
         ("images.edits", False, 200, image_id, 350, 272, 622, "reported", edit_cost, edit_details),
         ("images.generations", False, 400, None, None, None, None, "unavailable", None, None),
     ]
+
+
+def test_speech_is_transcribed_from_recordings_and_live_and_logged_with_the_seconds_it_cost(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    service = Service(key="speech-secret")
+    recordings: list[httpx.Request] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        recordings.append(request)
+        return httpx.Response(200, json={"text": "Ship it on Tuesday.", "languages": [{"code": "en"}], "usage": {"type": "duration", "seconds": 8}})
+
+    with listening_in_a_thread(service) as root:
+        with Session(owned_engine) as db:
+            db.add(tenant(owner))
+            file_id = register_model(db, owner, "OpenAI", "gpt-transcribe", "speech2text", root, "speech-secret")
+            live_id = register_model(db, owner, "OpenAI", "gpt-live-transcribe", "speech2text", root, "speech-secret", instance_name="live")
+            db.commit()
+
+        with management(owned_engine, owner) as admin:
+            models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
+            assert (models[file_id]["servable_types"], models[file_id]["endpoints"], models[file_id]["state"]) == (["speech2text"], ["audio.transcriptions", "realtime"], "callable")
+            assert (models[live_id]["endpoints"], models[live_id]["state"]) == (["realtime"], "callable")
+            assert (models[file_id]["pricing"]["cost_per_second"], models[file_id]["pricing"]["input_cost_per_token"]) == (7.5e-05, None)
+            key = admin.post(f"{_PREFIX}/keys", json={"name": "speech", "allowed_model_ids": [file_id, live_id]}).json()["data"]["key"]
+
+        with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+            client = sdk(gateway, key)
+            assert {model.id: model.to_dict()["architecture"]["modality"] for model in client.models.list().data} == {
+                "gpt-transcribe": "audio->transcription",
+                "gpt-live-transcribe": "audio->transcription",
+            }
+
+            sound = b"RIFF" + bytes(range(256))
+            heard = client.audio.transcriptions.create(model="gpt-transcribe", file=("order.wav", sound, "audio/wav"))
+            assert (heard.text, heard.usage.seconds) == ("Ship it on Tuesday.", 8)
+            assert (str(recordings[0].url), recordings[0].headers["authorization"], sound in recordings[0].content) == (f"{root}/audio/transcriptions", "Bearer speech-secret", True)
+
+            # A model for live audio is not asked for a recording it would answer with 404.
+            with pytest.raises(openai.BadRequestError) as mismatch:
+                client.audio.transcriptions.create(model="gpt-live-transcribe", file=("order.wav", sound, "audio/wav"))
+            assert (mismatch.value.code, len(recordings)) == ("model_endpoint_mismatch", 1)
+
+        # A live session needs the server the data plane runs on: the in-process client cancels the call when it leaves.
+        settings = ModelGatewayConfig(**{"enabled": True, **QUIET, "http_port": 0})
+        store = SqlGatewayStore(async_sessionmaker(create_async_engine(owned_engine.url, poolclass=NullPool), expire_on_commit=False))
+        with served(create_app(store=store, config=settings), settings) as port:
+            with openai.OpenAI(api_key=key, base_url=f"http://127.0.0.1:{port}/v1").realtime.connect(extra_query={"intent": "transcription"}) as session:
+                session.session.update(session={"type": "transcription", "audio": {"input": {"transcription": {"model": "gpt-live-transcribe"}, "turn_detection": None}}})
+                for _ in range(3):
+                    session.input_audio_buffer.append(audio=PIECE)
+                session.input_audio_buffer.commit()
+                heard_live = next(event for event in session if event.type == "conversation.item.input_audio_transcription.completed")
+                assert heard_live.usage.seconds == 3
+        assert service.models == ["gpt-live-transcribe"]
+
+        async def health_round() -> list[HealthResult]:
+            engine = create_async_engine(owned_engine.url)
+            try:
+                store = SqlGatewayStore(async_sessionmaker(engine, expire_on_commit=False))
+                async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as probe_client:
+                    return await HealthChecker(probe_client, store, Router(), interval_seconds=300.0).run_once()
+            finally:
+                await engine.dispose()
+
+        assert {(result.model_id, result.status) for result in _run(health_round()) if result.tenant_id == owner} == {(file_id, "healthy"), (live_id, "healthy")}
+
+    per_second = {name: default_table().lookup("OpenAI", name).per_second for name in ("gpt-transcribe", "gpt-live-transcribe")}
+    file_cost, live_cost = 8 * per_second["gpt-transcribe"], 3 * per_second["gpt-live-transcribe"]
+    rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
+    assert [(row.endpoint, row.stream, row.status_code, row.upstream_model_id, row.total_tokens, row.usage_source, row.usage_details) for row in rows] == [
+        ("audio.transcriptions", False, 200, file_id, None, "reported", {"audio_seconds": 8, "audio_bytes": len(sound)}),
+        # What the request says of its recording is kept for a call that was refused as well.
+        ("audio.transcriptions", False, 400, None, None, "unavailable", {"audio_bytes": len(sound)}),
+        ("realtime", True, 200, live_id, None, "reported", {"audio_seconds": 3}),
+    ]
+    assert [rows[0].cost, rows[1].cost, rows[2].cost] == [pytest.approx(file_cost), None, pytest.approx(live_cost)]
+    with Session(owned_engine) as reader:
+        daily = {row.model_id: row for row in reader.scalars(sa.select(GatewayDailyUsage).where(GatewayDailyUsage.tenant_id == owner)) if row.model_id}
+    assert {model_id: (row.endpoint, row.spend, row.usage_unknown_requests) for model_id, row in daily.items()} == {
+        file_id: ("audio.transcriptions", pytest.approx(file_cost), 0),
+        live_id: ("realtime", pytest.approx(live_cost), 0),
+    }
 
 
 def test_a_volcengine_image_model_is_relayed_with_arks_own_fields_and_charged_by_the_image(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2119,6 +2205,8 @@ def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine
             "output_cost_per_token": 2e-06,
             "cache_read_input_token_cost": None,
             "input_cost_per_image_token": None,
+            "input_cost_per_audio_token": None,
+            "cost_per_second": None,
             "output_cost_per_image_token": None,
             "input_cost_per_image": None,
             "output_cost_per_image": None,

@@ -8,9 +8,12 @@ The one exception is the Responses API's response object, which is given the
 fields its specification requires where a service left them out (see
 ``open_responses``).
 
-An image edit is the one request that is not JSON: its images come as files
-of a multipart form, which is sent on part by part with the same single
-change, the model name (see ``multipart``).
+An image edit and a transcription are the requests that are not JSON: their
+images and their recording come as files of a multipart form, which is sent
+on part by part with the same single change, the model name (see
+``multipart``). A transcription asked for as plain text is the exception on
+its way back: OpenAI reports no usage with plain text, so the service is
+asked for JSON and the caller is given the text in it.
 
 A caller may also speak another protocol than the model's service: a Messages
 request for a service without the Messages API, or a Responses request for one
@@ -37,13 +40,15 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from fastapi import Request
+from fastapi import Request, WebSocket
 from fastapi.responses import Response, StreamingResponse
+from websockets.asyncio.client import ClientConnection
 
-from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, native_images, open_responses, rerank, responses_bridge, web_search
+from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, native_images, open_responses, realtime, rerank, responses_bridge, web_search
 from api.model_gateway.affinity import Affinity, conversation_key
 from api.model_gateway.anthropic import Translation
-from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, IMAGE_EDITS, IMAGE_GENERATION
+from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, IMAGE_EDITS, IMAGE_GENERATION, REALTIME, SPEECH_TO_TEXT, TRANSCRIPTIONS
+from api.model_gateway.directory import speech_endpoints
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.hosted_images import HostedImages, declares_images, image_model, requires_images
 from api.model_gateway.limits import IMAGE_USD, Limiter, QuotaSpent, QuotaUse, Subject, nano_usd
@@ -53,6 +58,7 @@ from api.model_gateway.responses_bridge import Bridge
 from api.model_gateway.router import STATUS_TIMEOUT, STATUS_UNREACHABLE, Router, is_retryable
 from api.model_gateway.store import Attempt, Caller, GatewayStore, RequestLogEntry, ResolvedModel
 from api.model_gateway.usage import (
+    AUDIO_BYTES,
     BY_GATEWAY,
     INPUT_IMAGES,
     UNAVAILABLE,
@@ -62,12 +68,14 @@ from api.model_gateway.usage import (
     ImageUsageTap,
     ResponsesUsageTap,
     SSEUsageTap,
+    TranscriptionUsageTap,
     Usage,
     anthropic_usage,
     anthropic_usage_from_payload,
     event_payload,
     image_usage_from_payload,
     responses_usage_from_payload,
+    transcription_usage_from_payload,
     usage_from_payload,
 )
 from common.app_config import ModelGatewayConfig
@@ -132,6 +140,8 @@ EDITS = "images.edits"
 # part of the image to change.
 _EDITED_IMAGES = ("image", "image[]")
 MASK = "mask"
+# How a transcription is asked for as plain text.
+_AS_TEXT = "text"
 
 
 def _sse_error(error: GatewayError, *, style: str = "") -> bytes:
@@ -355,6 +365,48 @@ def _image_count(value: Any, name: str) -> int:
     return value
 
 
+def _given(endpoint: str, form: Form) -> dict[str, Any]:
+    """What a request's files say of it that its answer does not: the images an edit was given, or the size of a recording."""
+    if endpoint == TRANSCRIPTIONS:
+        said: dict[str, Any] = {AUDIO_BYTES: form.bytes_of("file")}
+    else:
+        said = {INPUT_IMAGES: form.files(*_EDITED_IMAGES), MASK: form.files(MASK) > 0}
+    return {name: value for name, value in said.items() if value}
+
+
+def _for_recordings(deployments: list[ResolvedModel], model_name: str) -> list[ResolvedModel]:
+    """The deployments whose service takes a whole recording; some models take live audio only."""
+    kept = [item for item in deployments if TRANSCRIPTIONS in speech_endpoints(item.upstream.factory, item.upstream.model_name)]
+    if not kept:
+        message = f"The model '{model_name}' transcribes live audio only. Open a WebSocket to /v1/realtime?intent=transcription instead."
+        raise errors.invalid_request(message, param="model", code="model_endpoint_mismatch")
+    return kept
+
+
+def _for_live_audio(deployments: list[ResolvedModel], model_name: str) -> list[ResolvedModel]:
+    """The deployments whose service transcribes this model's audio as it is spoken."""
+    kept = [item for item in deployments if REALTIME in speech_endpoints(item.upstream.factory, item.upstream.model_name)]
+    if not kept:
+        message = f"The model '{model_name}' transcribes recordings only. Send the file to /v1/audio/transcriptions instead."
+        raise errors.invalid_request(message, param="session.audio.input.transcription.model", code="model_endpoint_mismatch")
+    return kept
+
+
+def _not_visited(headers: Mapping[str, str], deployments: list[ResolvedModel], model_name: str) -> list[ResolvedModel]:
+    """The deployments this call has not been through. It may already have left this gateway through some; entering one again would nest it without end."""
+    seen = loops.visited(headers)
+    kept = [item for item in deployments if loops.mark(item.model_id) not in seen] if seen is not None else []
+    if not kept:
+        raise errors.loop_detected(model_name)
+    return kept
+
+
+def _text_of(answer: Any) -> bytes | None:
+    """The transcript in a service's JSON answer as OpenAI sends it when asked for plain text, a line end after it."""
+    text = answer.get("text") if isinstance(answer, dict) else None
+    return f"{text}\n".encode("utf-8", "surrogatepass") if isinstance(text, str) else None
+
+
 def _requested_images(endpoint: str, payload: dict[str, Any], form: Form | None) -> int:
     """An upper bound charged once at admission, including on failures and disconnects."""
     if endpoint == RESPONSES:
@@ -500,7 +552,7 @@ class Relay:
 
         ``rename`` turns a client's own spelling of a model name, as its model list gave it, into the call name.
         ``compact`` marks the Responses API's request to shorten a conversation, ``POST /responses/compact``.
-        ``multipart`` marks a request whose body is a form with files, as an image edit's is.
+        ``multipart`` marks a request whose body is a form with files, as an image edit's and a transcription's is.
         """
         request_id = request_id_of(request)
         started_at, started = datetime.now(UTC), time.monotonic()
@@ -522,12 +574,15 @@ class Relay:
         form: Form | None = None
         try:
             if multipart:
-                form = await read_form(request, self._settings.max_image_request_bytes)
+                if endpoint == TRANSCRIPTIONS:
+                    # Samples of the speakers' voices come as fields, each a data URL of several seconds of audio.
+                    form = await read_form(request, self._settings.max_audio_request_bytes, field_limit=self._settings.max_request_bytes)
+                else:
+                    form = await read_form(request, self._settings.max_image_request_bytes)
                 # What the routing below reads of a request, said by the form's fields.
                 payload: dict[str, Any] = {"stream": (form.text("stream") or "").strip().lower() == "true"}
                 payload.update({name: said for name in ("model", "user") if (said := form.text(name)) is not None})
-                given = {INPUT_IMAGES: form.files(*_EDITED_IMAGES), MASK: form.files(MASK) > 0}
-                entry.given = {name: value for name, value in given.items() if value}
+                entry.given = _given(endpoint, form)
             else:
                 payload = await self._read_json(request)
             model_name = payload.get("model")
@@ -541,6 +596,8 @@ class Relay:
             end_user = payload.get("user")
             entry.end_user = end_user[:_MAX_END_USER_LENGTH] if isinstance(end_user, str) and end_user else None
             deployments = await self._store.resolve_deployments(caller, model_name, model_type)
+            if entry.endpoint == TRANSCRIPTIONS:
+                deployments = _for_recordings(deployments, model_name)
             if entry.endpoint == EDITS:
                 # The form goes to a service that has OpenAI's edits endpoint. Others take the images to work from
                 # in the generation request itself, in fields of their own, and nothing here turns a form into those.
@@ -572,12 +629,7 @@ class Relay:
                 deployments = [item for item in deployments if item.upstream.dialect != ANTHROPIC]
                 if not deployments:
                     raise errors.invalid_request(f"The model '{model_name}' speaks the Anthropic protocol. Call it on /v1/messages.", param="model", code="model_endpoint_mismatch")
-            seen = loops.visited(request.headers)
-            if seen:
-                # The call already left this gateway through these deployments; entering one again would nest it without end.
-                deployments = [item for item in deployments if loops.mark(item.model_id) not in seen]
-            if seen is None or not deployments:
-                raise errors.loop_detected(model_name)
+            deployments = _not_visited(request.headers, deployments, model_name)
             # A call refused before any deployment was tried is logged under the first one.
             entry.upstream_model_id = deployments[0].upstream.model_id
             entry.upstream_model_name = deployments[0].upstream.model_name[:_MAX_END_USER_LENGTH]
@@ -609,6 +661,141 @@ class Relay:
             if form is not None:
                 # A request body is sent whole before its answer is read, so nothing reads the files after this.
                 await form.close()
+
+    async def live(self, websocket: WebSocket) -> None:
+        """Relay one live transcription session (see ``realtime``). It is one call: admitted once, logged once, when it ends."""
+        request_id = uuid.uuid4().hex
+        started_at, started = datetime.now(UTC), time.monotonic()
+        caller_side = realtime.CallerSocket(websocket)
+        try:
+            await caller_side.accept({REQUEST_ID_HEADER: request_id})
+            caller = await self._store.authenticate(caller_side.credential)
+        except realtime.CallerGone:
+            return
+        except GatewayError as error:
+            # As on every endpoint, a call without a valid key leaves no request log.
+            await caller_side.refuse(error)
+            return
+        except Exception:
+            logger.exception("model gateway: could not check the key of live session %s", request_id)
+            await caller_side.refuse(errors.internal_error())
+            return
+        entry = RequestLogEntry(
+            id=request_id,
+            tenant_id=caller.tenant_id,
+            key_id=caller.key_id,
+            key_name=caller.key_name,
+            tags=caller.tags,
+            endpoint=REALTIME,
+            started_at=started_at,
+            client_ip=caller_side.address,
+            stream=True,
+        )
+        entry.client, entry.client_version, entry.session_id = clients.identify(caller_side.headers)
+        # What the log says when the session is cut off with this process.
+        entry.status_code, entry.error_type = CLIENT_CLOSED_STATUS, "client_closed"
+        try:
+            ending = await self._live(caller_side, caller, entry, started)
+            entry.status_code, entry.error_type, entry.error_code = 200, ending.error_type, ending.error_code
+        except realtime.CallerGone:
+            # The caller left before a service had taken the session.
+            pass
+        except GatewayError as error:
+            entry.status_code, entry.error_type, entry.error_code = error.status_code, error.error_type, error.code
+            await caller_side.refuse(error)
+        except Exception:
+            logger.exception("model gateway: unhandled error in live session %s", request_id)
+            failure = errors.internal_error()
+            entry.status_code, entry.error_type, entry.error_code = failure.status_code, failure.error_type, failure.code
+            await caller_side.refuse(failure)
+        finally:
+            # In a task of its own: a server that shuts down cancels this one.
+            self._spawn(self._finish(entry, started))
+
+    async def _live(self, caller_side: realtime.CallerSocket, caller: Caller, entry: RequestLogEntry, started: float) -> realtime.Ending:
+        """Find out which model the caller wants, open a session at a deployment of it, and relay until it ends."""
+        intent, addressed = caller_side.query.get("intent"), caller_side.query.get("model")
+        if intent != realtime.TRANSCRIPTION and (intent is not None or not addressed):
+            raise errors.invalid_request("This gateway serves transcription sessions only. Connect to /v1/realtime?intent=transcription.", param="intent", code="unsupported_session")
+        held: list[realtime.Event] = []
+        if addressed:
+            model_name = addressed
+        else:
+            await caller_side.send(realtime.greeting())
+            model_name, held = await realtime.naming(caller_side)
+        entry.model = model_name[:_MAX_NAME_LENGTH]
+        deployments = _for_live_audio(await self._store.resolve_deployments(caller, model_name, SPEECH_TO_TEXT), model_name)
+        deployments = _not_visited(caller_side.headers, deployments, model_name)
+        entry.upstream_model_id = deployments[0].upstream.model_id
+        entry.upstream_model_name = deployments[0].upstream.model_name[:_MAX_END_USER_LENGTH]
+        key_limit = await key_subject(self._store, caller, entry, {}, None)
+        if key_limit is not None:
+            await self._limiter.admit(entry.id, [key_limit])
+            self._admitted[entry.id] = [key_limit]
+        resolved, service, first = await self._while_listening(caller_side, held, self._open_live(caller_side, deployments, entry, started))
+        session = realtime.LiveSession(caller_side, service, model=model_name, upstream_name=resolved.upstream.model_name, patience=self._settings.stream_idle_timeout_seconds)
+        try:
+            if addressed:
+                await caller_side.send(first)
+            # Without a name in the address the caller was greeted already, and does not expect a second beginning.
+            return await session.run(held, started + self._settings.total_timeout_seconds)
+        finally:
+            entry.usage = session.ledger.account
+            await realtime.hang_up(service)
+
+    async def _while_listening(
+        self, caller_side: realtime.CallerSocket, held: list[realtime.Event], opens: Coroutine[Any, Any, tuple[ResolvedModel, ClientConnection, str]]
+    ) -> tuple[ResolvedModel, ClientConnection, str]:
+        """Open a session while listening to the caller: what it says is held for the service, and when it gives up the opening is dropped."""
+        opening = asyncio.create_task(opens)
+        listening = asyncio.create_task(realtime.listening(caller_side, held))
+        try:
+            await asyncio.wait({opening, listening}, return_when=asyncio.FIRST_COMPLETED)
+            if not opening.done():
+                gave_up = listening.exception()
+                if gave_up is not None:
+                    raise gave_up
+            return await opening
+        finally:
+            for task in (opening, listening):
+                task.cancel()
+            await asyncio.gather(opening, listening, return_exceptions=True)
+
+    async def _open_live(self, caller_side: realtime.CallerSocket, deployments: list[ResolvedModel], entry: RequestLogEntry, started: float) -> tuple[ResolvedModel, ClientConnection, str]:
+        """Try the deployments in the router's order until one opens a session; returns it with the connection and its first event."""
+        await self._mark_resting(deployments)
+        plan = self._router.plan(deployments)
+        deadline = started + self._settings.total_timeout_seconds
+        calls_left = 1 + self._settings.num_retries
+        refusal: GatewayError | None = None
+        for index, resolved in enumerate(plan):
+            attempt_started = time.monotonic()
+            subject, at_limit = await self._admit_deployment(entry, resolved, attempt_started)
+            if at_limit is not None:
+                refusal = at_limit
+                continue
+            calls_left -= 1
+            headers = {**resolved.upstream.credential_headers(), REQUEST_ID_HEADER: entry.id, loops.VISITED_HEADER: loops.visiting(caller_side.headers, resolved.model_id)}
+            try:
+                service, first = await realtime.open_session(
+                    resolved.upstream.realtime_url(), headers, connect_seconds=self._settings.connect_timeout_seconds, answer_seconds=self._settings.stream_idle_timeout_seconds
+                )
+            except realtime.ServiceRefused as refused:
+                status, failure = refused.status_code, refused.as_error()
+            except GatewayError as error:
+                status, failure = STATUS_TIMEOUT if error.code == "upstream_timeout" else STATUS_UNREACHABLE, error
+            else:
+                self._router.succeeded(resolved.model_id)
+                entry.attempts.append(_attempt(resolved, 200, None, attempt_started))
+                return resolved, service, first
+            await self._failed(resolved, status, len(plan))
+            entry.attempts.append(_attempt(resolved, failure.status_code, failure.code, attempt_started))
+            if not (calls_left > 0 and index < len(plan) - 1 and time.monotonic() < deadline and is_retryable(status)):
+                raise failure
+            refusal = failure
+            await self._release(entry.id, subject)
+        assert refusal is not None
+        raise refusal
 
     async def count_tokens(self, request: Request, *, rename: Callable[[str], str] | None = None) -> int:
         """Input tokens of a Messages request the caller could send. Counted locally and not logged."""
@@ -670,7 +857,8 @@ class Relay:
 
         deadline = started + self._settings.total_timeout_seconds
         images = HostedImages(image_model(payload), entry.attempts[-1].provider) if complete is not None else None
-        return await self._deliver(opened.response, asked_for_usage, entry, started, deadline, opened.translation, opened.dialect, complete, opened.head, opened.rest, images)
+        as_text = entry.endpoint == TRANSCRIPTIONS and form is not None and form.text("response_format") == _AS_TEXT
+        return await self._deliver(opened.response, asked_for_usage, entry, started, deadline, opened.translation, opened.dialect, complete, opened.head, opened.rest, images, as_text=as_text)
 
     async def _open(
         self,
@@ -700,9 +888,7 @@ class Relay:
         translation: Translation | None = None
         bridge: Bridge | None = None
         responses_api = entry.endpoint == RESPONSES and not compact
-        if self._cooldowns is not None and len(deployments) > 1:
-            for model_id in await self._cooldowns.resting([item.model_id for item in deployments]):
-                self._router.rest(model_id)
+        await self._mark_resting(deployments)
         # Only a name with a choice of deployments has a conversation to keep in one place.
         conversation = (
             conversation_key(tenant_id=entry.tenant_id, key_id=entry.key_id, model=entry.model or "", session_id=entry.session_id, payload=payload)
@@ -719,22 +905,10 @@ class Relay:
         refusal: GatewayError | None = None
         for index, resolved in enumerate(plan):
             attempt_started = time.monotonic()
-            entry.upstream_model_id = resolved.upstream.model_id
-            entry.upstream_model_name = resolved.upstream.model_name[:_MAX_END_USER_LENGTH]
-            entry.price = resolved.price
-            subject = model_subject(resolved)
-            if subject is not None:
-                try:
-                    await self._limiter.admit(entry.id, [subject])
-                except GatewayError as error:
-                    # A deployment at its own limit is passed over without an upstream call.
-                    entry.attempts.append(_attempt(resolved, error.status_code, error.code, attempt_started))
-                    refusal = error
-                    continue
-                admitted = self._admitted.setdefault(entry.id, [])
-                if subject not in admitted:
-                    # A request that calls its deployment more than once is settled against it once.
-                    admitted.append(subject)
+            subject, at_limit = await self._admit_deployment(entry, resolved, attempt_started)
+            if at_limit is not None:
+                refusal = at_limit
+                continue
             calls_left -= 1
             may_retry = calls_left > 0 and index < len(plan) - 1 and time.monotonic() < deadline
             if resolved.model_type == IMAGE_GENERATION and resolved.upstream.factory in NATIVE_IMAGES:
@@ -999,6 +1173,31 @@ class Relay:
         known.add(rewording)
         return True
 
+    async def _mark_resting(self, deployments: list[ResolvedModel]) -> None:
+        """Take over the cooldowns other processes gave these deployments."""
+        if self._cooldowns is not None and len(deployments) > 1:
+            for model_id in await self._cooldowns.resting([item.model_id for item in deployments]):
+                self._router.rest(model_id)
+
+    async def _admit_deployment(self, entry: RequestLogEntry, resolved: ResolvedModel, since: float) -> tuple[Subject | None, GatewayError | None]:
+        """Turn the request to a deployment: what its own limit holds a slot for, or the refusal of a deployment at its limit."""
+        entry.upstream_model_id = resolved.upstream.model_id
+        entry.upstream_model_name = resolved.upstream.model_name[:_MAX_END_USER_LENGTH]
+        entry.price = resolved.price
+        subject = model_subject(resolved)
+        if subject is not None:
+            try:
+                await self._limiter.admit(entry.id, [subject])
+            except GatewayError as error:
+                # A deployment at its own limit is passed over without an upstream call.
+                entry.attempts.append(_attempt(resolved, error.status_code, error.code, since))
+                return subject, error
+            admitted = self._admitted.setdefault(entry.id, [])
+            if subject not in admitted:
+                # A request that calls its deployment more than once is settled against it once.
+                admitted.append(subject)
+        return subject, None
+
     async def _failed(self, resolved: ResolvedModel, status_code: int, deployments: int) -> None:
         """Count a failed call and, when it rests the deployment, tell the other processes."""
         if self._router.failed(resolved.model_id, status_code, deployments=deployments) and self._cooldowns is not None:
@@ -1038,9 +1237,14 @@ class Relay:
                 raise errors.upstream_timeout()
             return await native_images.generate(self._client, upstream, entry, payload, form, timeout), True
         if form is not None:
+            replacing = {"model": upstream.model_name}
+            if entry.endpoint == TRANSCRIPTIONS and form.text("response_format") == _AS_TEXT:
+                # Plain text comes without usage; the text is taken out of the JSON answer (see ``_deliver``).
+                replacing["response_format"] = "json"
             # The length is known, so the body is not sent in chunks, which not every server takes.
-            content_type, length, parts = form.encoded({"model": upstream.model_name})
-            return await self._post(request, upstream.endpoint_url(IMAGE_EDITS), parts, {"content-type": content_type, "content-length": str(length)}, resolved, entry), True
+            content_type, length, parts = form.encoded(replacing)
+            url = upstream.endpoint_url(IMAGE_EDITS if entry.endpoint == EDITS else resolved.model_type)
+            return await self._post(request, url, parts, {"content-type": content_type, "content-length": str(length)}, resolved, entry), True
         body = dict(payload)
         body["model"] = upstream.model_name
         # What goes out is a Responses request only when it was not rebuilt.
@@ -1082,6 +1286,10 @@ class Relay:
         # Should this upstream be the gateway itself, the call is not routed to this deployment a second time.
         headers[loops.VISITED_HEADER] = loops.visiting(request.headers, resolved.model_id)
         upstream_request = self._client.build_request("POST", url, content=content, headers=headers)
+        # The client's read timeout is for the gaps within an answer. An answer that is not streamed starts when it is
+        # finished, so its first byte is given longer; the transport reads this value again for the body.
+        timeouts = upstream_request.extensions["timeout"]
+        gap, timeouts["read"] = timeouts["read"], self._settings.first_response_timeout_seconds
         try:
             async with asyncio.timeout(self._settings.first_response_timeout_seconds):
                 return await self._client.send(upstream_request, stream=True)
@@ -1089,6 +1297,8 @@ class Relay:
             raise errors.upstream_timeout() from None
         except httpx.HTTPError:
             raise errors.upstream_unreachable() from None
+        finally:
+            timeouts["read"] = gap
 
     async def _deliver(
         self,
@@ -1103,11 +1313,13 @@ class Relay:
         head: bytes = b"",
         rest: AsyncIterator[bytes] | None = None,
         hosted_images: HostedImages | None = None,
+        *,
+        as_text: bool = False,
     ) -> Response:
         """Hand the caller a deployment's answer.
 
         ``complete`` fills in a Responses API response object (see ``open_responses``); ``head`` and ``rest`` are a
-        stream that was read ahead.
+        stream that was read ahead. ``as_text`` gives the caller the transcript in a JSON answer as plain text.
         """
         content_type = response.headers.get("content-type", "application/json")
         # What the upstream speaks: a rebuilt request is answered by a chat completion, whatever the caller's endpoint.
@@ -1122,6 +1334,8 @@ class Relay:
                 if style == RESPONSES
                 else ImageUsageTap()
                 if images
+                else TranscriptionUsageTap()
+                if entry.endpoint == TRANSCRIPTIONS
                 else SSEUsageTap(hide_usage_only_chunk=not caller_asked_for_usage)
             )
             events = self._stream(response, tap, entry, started, deadline, style=style, head=head, following=rest)
@@ -1145,6 +1359,11 @@ class Relay:
             answer = json.loads(raw)
             if images:
                 entry.usage = image_usage_from_payload(answer)
+            elif entry.endpoint == TRANSCRIPTIONS:
+                entry.usage = transcription_usage_from_payload(answer)
+                transcript = _text_of(answer) if as_text else None
+                if transcript is not None:
+                    body, content_type = transcript, "text/plain; charset=utf-8"
             else:
                 entry.usage = anthropic_usage_from_payload(answer) if dialect == ANTHROPIC else responses_usage_from_payload(answer, hosted_images) if responses else usage_from_payload(answer)
             if complete is not None and isinstance(answer, dict) and answer.get("object", "response") == "response" and complete(answer):

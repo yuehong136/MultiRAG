@@ -49,7 +49,7 @@ async def _parts(content_type: str, body: bytes) -> list[Part]:
     async def sent() -> Any:
         yield body
 
-    form = await MultiPartParser(Headers({"content-type": content_type}), sent()).parse()
+    form = await MultiPartParser(Headers({"content-type": content_type}), sent(), max_part_size=1 << 30).parse()
     return [(name, value if isinstance(value, str) else (value.filename, value.content_type, value.file.read())) for name, value in form.multi_items()]
 
 

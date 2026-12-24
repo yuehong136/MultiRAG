@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import GatewayDailyUsage, GatewayKey, GatewayModelHealth, GatewayModelSetting, GatewayRequestLog, GatewaySetting
 from api.model_gateway import catalog, web_search
-from api.model_gateway.directory import CALLABLE, Directory, DirectoryModel, load_directory, supports_vision
+from api.model_gateway.directory import CALLABLE, Directory, DirectoryModel, load_directory, speech_endpoints, supports_vision
 from api.model_gateway.keys import issue_key, redact_key, reissue_key
 from api.model_gateway.limits import IMAGE_USD, QUOTA_WINDOWS, TOKENS, USD, Quota, QuotaUse, nano_usd
 from api.model_gateway.price_refresh import refresher_of
@@ -86,6 +86,8 @@ def _catalog_model_view(model: DirectoryModel, requests: dict[str, int], health:
                 if kind == catalog.IMAGE_GENERATION
                 else ("videos",)
                 if kind == catalog.VIDEO_GENERATION
+                else speech_endpoints(model.provider, model.model_name)
+                if kind == catalog.SPEECH_TO_TEXT
                 else ("embeddings" if kind == "embedding" else kind,)
             )
         ],
@@ -119,14 +121,15 @@ def _pricing_view(model: DirectoryModel) -> dict[str, Any]:
     """The price a call is charged at and the context limits LiteLLM lists for the model."""
     price = resolve_price(model.provider, model.model_name, model.custom_price)
     custom = model.custom_price.base if model.custom_price is not None else None
-    # A model priced by the image has no price per token to show.
+    # A model priced by the image or by the second of audio has no price per token to show.
     images = price.images if price is not None else None
+    by_tokens = price is not None and images is None and not price.timed
     return {
         "pricing": (
             {
                 "source": price.source,
-                "input_cost_per_token": _rate(price.base.input) if images is None else None,
-                "output_cost_per_token": _rate(price.base.output) if images is None else None,
+                "input_cost_per_token": _rate(price.base.input) if by_tokens else None,
+                "output_cost_per_token": _rate(price.base.output) if by_tokens else None,
                 "cache_read_input_token_cost": _rate(price.base.cache_read),
                 # What an image token is charged at where that differs from text, as an image model's output does;
                 # ``None`` charges it like any other token read or made.
@@ -136,6 +139,10 @@ def _pricing_view(model: DirectoryModel) -> dict[str, Any]:
                 # lowest and the highest of its steps, which go by the size of the image.
                 "input_cost_per_image": _rate(images.input) if images is not None else None,
                 "output_cost_per_image": [_rate(rate) for rate in images.span()] if images is not None else None,
+                # What a transcription is charged for the audio: by the second where its service counts time, and what an
+                # audio token costs where it counts tokens and prices them apart from text.
+                "cost_per_second": _rate(price.per_second),
+                "input_cost_per_audio_token": _rate(price.base.input_audio) if catalog.SPEECH_TO_TEXT in model.servable_types else None,
                 # Larger prompts are charged at other rates.
                 "tiered": bool(price.above or price.ranges),
             }
@@ -660,9 +667,11 @@ async def _latency(db: AsyncSession, in_window: Any, bucket: str) -> tuple[tuple
     Failed calls are left out: a refusal returns in milliseconds and would
     make a slow upstream look fast. The daily sums keep no percentiles, so
     every window reads the request logs, as far back as they are retained.
+    A live transcription is left out as well: it lasts as long as somebody
+    speaks, which says nothing about how fast its upstream is.
     """
     log = GatewayRequestLog
-    answered = and_(in_window, ~_failed())
+    answered = and_(in_window, ~_failed(), log.endpoint != catalog.REALTIME)
     p50 = func.percentile_cont(0.5).within_group(log.duration_ms)
     p95 = func.percentile_cont(0.95).within_group(log.duration_ms)
     first_token = func.percentile_cont(0.5).within_group(log.first_token_ms).filter(and_(log.stream.is_(True), log.first_token_ms.is_not(None)))

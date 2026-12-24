@@ -5,19 +5,20 @@ import json
 import re
 import socket
 import sys
-import threading
 import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 
 import pytest
-import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket
+from websockets.exceptions import InvalidMessage, InvalidStatus
+from websockets.sync.client import connect
 
 from api.model_gateway import overload, server
 from api.model_gateway.overload import Capacity, ConnectionGate, capacity, gated
 from common.app_config import ModelGatewayConfig
 from tests.support.event_loop import UVICORN_LOOP
+from tests.support.served import served
 
 # What the process needs besides the sockets the capacity counts: the listening socket, the loop's own wake-up
 # socket, database connections of calls that are being logged, and room for a mistake in this arithmetic.
@@ -191,10 +192,10 @@ def test_the_server_gets_the_gate_wherever_a_limit_applies():
     limited = server.server_options(ModelGatewayConfig(enabled=True, http_port=9391, max_connections=3))
     default = server.server_options(ModelGatewayConfig(enabled=True, http_port=9391))
 
-    assert (limited["port"], limited["loop"], limited["ws"]) == (9391, UVICORN_LOOP, "none")
-    assert issubclass(limited["http"], asyncio.Protocol)
+    assert (limited["port"], limited["loop"]) == (9391, UVICORN_LOOP)
+    assert issubclass(limited["http"], asyncio.Protocol) and issubclass(limited["ws"], asyncio.Protocol)
     # Without a configured limit only Windows has one; elsewhere uvicorn runs as it always did.
-    assert ("http" in default) == (sys.platform == "win32")
+    assert ("http" in default) == ("ws" in default) == (sys.platform == "win32")
     assert default["loop"] == UVICORN_LOOP
 
 
@@ -207,20 +208,14 @@ def _served(max_connections: int) -> Iterator[int]:
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    options = server.server_options(ModelGatewayConfig(enabled=True, http_port=0, max_connections=max_connections))
-    running = uvicorn.Server(uvicorn.Config(app, **{**options, "log_level": "warning"}))
-    thread = threading.Thread(target=running.run, name="gateway-under-test", daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 60
-    while not running.started:
-        if not thread.is_alive() or time.monotonic() > deadline:
-            raise RuntimeError("the server under test did not start")
-        time.sleep(0.05)
-    try:
-        yield running.servers[0].sockets[0].getsockname()[1]
-    finally:
-        running.should_exit = True
-        thread.join(30)
+    @app.websocket("/echo")
+    async def echo(websocket: WebSocket) -> None:
+        await websocket.accept()
+        while True:
+            await websocket.send_text(await websocket.receive_text())
+
+    with served(app, ModelGatewayConfig(enabled=True, http_port=0, max_connections=max_connections)) as port:
+        yield port
 
 
 def _get(connection: socket.socket) -> bytes:
@@ -265,3 +260,28 @@ def test_uvicorn_serves_callers_up_to_the_limit_and_refuses_the_next_one():
                 break
             time.sleep(0.05)
         assert answer.startswith(b"HTTP/1.1 200")
+
+
+def test_a_websocket_keeps_its_place_until_it_ends():
+    """The server changes a connection's protocol when it becomes a WebSocket; the gate must still hear of its end."""
+    with _served(1) as port:
+        for _ in range(3):
+            with connect(f"ws://127.0.0.1:{port}/echo", open_timeout=10) as live:
+                live.send("hello")
+                assert live.recv(timeout=10) == "hello"
+                # The only place is taken, by a connection that is no longer HTTP.
+                with closing(socket.create_connection(("127.0.0.1", port), timeout=10)) as other:
+                    other.sendall(b"GET /healthz HTTP/1.1\r\nhost: gateway\r\n\r\n")
+                    assert _until_closed(other).startswith(b"HTTP/1.1 503")
+                with pytest.raises((InvalidStatus, InvalidMessage)):
+                    connect(f"ws://127.0.0.1:{port}/echo", open_timeout=10)
+            deadline = time.monotonic() + 10
+            while True:
+                with closing(socket.create_connection(("127.0.0.1", port), timeout=10)) as again:
+                    again.sendall(b"GET /healthz HTTP/1.1\r\nhost: gateway\r\nconnection: close\r\n\r\n")
+                    answer = _until_closed(again)
+                if answer.startswith(b"HTTP/1.1 200") or time.monotonic() > deadline:
+                    break
+                time.sleep(0.05)
+            assert answer.startswith(b"HTTP/1.1 200")
+            time.sleep(0.1)

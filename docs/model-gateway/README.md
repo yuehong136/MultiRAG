@@ -1,7 +1,7 @@
 # MultiRAG 模型网关（Model Gateway）
 
-> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）、`/v1/rerank`、Anthropic 协议上游的原生透传、`/v1/responses`（原生透传，以及给没有这个接口的模型用的 chat completion 桥）已实现；P3 余项尚未实现**（见第 10 节）
-> 图片和视频接口核验于 2026-12-17，其他章节以各自核验记录为准。
+> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）、`/v1/rerank`、Anthropic 协议上游的原生透传、`/v1/responses`（原生透传，以及给没有这个接口的模型用的 chat completion 桥）、语音转写（`/v1/audio/transcriptions` 与 `/v1/realtime`）已实现；P3 余项尚未实现**（见第 10 节）
+> 图片和视频接口核验于 2026-12-17，语音转写核验于 2026-12-24，其他章节以各自核验记录为准。
 > 维护范围：把已登记的模型以标准模型接口对外提供、API Key、调用记录与用量、限额
 
 本目录是模型网关的权威文档入口。它不替代模型连接与目录的合同
@@ -23,7 +23,7 @@ uv run python -m api.model_gateway.server
 使用自定义配置文件时，主 API 和数据面进程均需启用 `model_gateway.enabled`。配置段是 `model_gateway`
 （`common/app_config.py` 的 `ModelGatewayConfig`）：监听地址默认 `127.0.0.1:9390`，
 `public_base_url` 是调用方使用的地址（显示在管理页面上，留空时由监听地址推导），
-另有请求体上限（`max_request_bytes`，默认 32 MiB，见第 4 节的视觉模型；改图表单另有 `max_image_request_bytes`，默认 128 MiB，见第 4 节的图像编辑）、四个超时、多部署的重试次数、冷却时间和会话粘性（`num_retries` 默认 2、`cooldown_time_seconds` 默认 5、`session_affinity_seconds` 默认 3600，见第 4 节）、
+另有请求体上限（`max_request_bytes`，默认 32 MiB，见第 4 节的视觉模型；改图表单另有 `max_image_request_bytes`，默认 128 MiB，见第 4 节的图像编辑；录音另有 `max_audio_request_bytes`，默认 128 MiB，见第 4 节的语音转写）、四个超时、多部署的重试次数、冷却时间和会话粘性（`num_retries` 默认 2、`cooldown_time_seconds` 默认 5、`session_affinity_seconds` 默认 3600，见第 4 节）、
 调用记录保留天数（`log_retention_days`，默认 0 即不清理，见第 6 节）
 和调用方连接数上限（`max_connections`，默认 0 即不限制，Windows 上总是不超过 200，见本节末）。
 `state_store` 决定限额计数和冷却状态放在 Redis（`redis`，默认）还是本进程（`memory`），见第 7 节；
@@ -67,6 +67,8 @@ uv run python -m api.model_gateway.server
   不受影响，进程不退出，日志每 10 秒最多记一行告警。Windows 上这个上限总是生效：0 或大于 200 的值都按 200 执行，
   上游连接池同时收紧到 216 个（空闲保留 16 个），Redis 连接池收紧到 16 个且用完时等待而不是新开，
   所有套接字加起来留在 512 以内。其他平台不设这一项时，行为与没有这个上限时完全相同。
+  实时转写的 WebSocket 会话在整个会话期间占一个名额，到上限后握手收到同样的 503。调用方断开后名额先不还，
+  等会话结清、连上游的套接字也关了才还：否则反复连接又马上断开的调用方会让上游套接字越积越多，在 Windows 上超过 512 就退出进程。
   两点要知道：空闲的保持连接也占名额（uvicorn 5 秒后关闭它）；拒绝在读取请求之前发出，正在上传大请求体的调用方
   可能看到连接被重置而不是 503，一次涌入的拒绝超过 512 个时多出的连接直接被断开。
 
@@ -124,7 +126,7 @@ uv run python -m api.model_gateway.server
 
 | 属性 | 含义 |
 |---|---|
-| `servable_types` | 网关可服务的能力包括 `chat`、`embedding`、`rerank`、`image_generation` 和 `video_generation`。`chat` 与 `image2text` 共用聊天端点。图片和视频使用各自的专用端点 |
+| `servable_types` | 网关可服务的能力包括 `chat`、`embedding`、`rerank`、`image_generation`、`video_generation` 和 `speech2text`。`chat` 与 `image2text` 共用聊天端点。图片、视频和语音转写使用各自的专用端点 |
 | `supports_vision` | 是否读图：登记能力里有 `image2text`，或登记为 `chat` 且 LiteLLM 价格表里这个模型的 `supports_vision` 为真（价格表把会改图的生图模型也标为读图，那说的是改图时读参考图，不是对话里读图，所以只登记为 `image_generation` 的模型不算）。只用于展示和 `/v1/models`，不参与授权和路由 |
 | `reason` | 当前不能服务的原因：`provider_not_supported`（厂商不在转发规则里）、`endpoint_not_supported`（没有可服务的能力）、`model_disabled`（模型、连接或厂商在模型管理里停用） |
 | `enabled` | 开放开关。没人设置过时取租户默认值（`enabled_by_default` 为真） |
@@ -297,6 +299,8 @@ python -m api.model_gateway.import_keys migration.json --apply
 | `GET`、`DELETE /v1/videos/{id}` | 查询任务或删除已结束任务的本地内容 |
 | `POST /v1/videos/{id}/cancel` | 请求取消，以厂商最终结果为准 |
 | `GET`、`HEAD /v1/videos/{id}/content` | 成功后读取 MP4，支持单段 `Range` |
+| `POST /v1/audio/transcriptions` | 录音转文字，`multipart/form-data`，含流式，见下面的语音转写 |
+| `WS /v1/realtime?intent=transcription` | 边说边转：OpenAI Realtime API 的转写会话，见下面的实时转写 |
 | `POST /v1/responses` | OpenAI 的 Responses API：上游有这个接口的模型原样透传，没有的转成 chat completion 再转回来，见下面的 Responses 和它后面的桥 |
 | `POST /v1/responses/compact` | Responses API 的压缩对话请求，透传给提供它的上游，见下面的 Responses |
 
@@ -669,6 +673,79 @@ OpenAI 和方舟使用下列透传规则。万相、Gemini 与 FLUX 走[原生�
   费用 0.033037 和 0.035135 美元，与价格表的算法一致。流式这次请求了 `partial_images: 1`，上游只发了 `image_edit.completed`，
   中间图事件只有单元测试覆盖。
 
+### 语音转写（`/v1/audio/transcriptions`）
+
+登记能力是 `speech2text`，对应 OpenAI SDK 的 `audio.transcriptions.create()`。OpenAI 目前推荐两个模型，用法不同
+（[语音转写指南](https://developers.openai.com/api/docs/guides/speech-to-text)，2026-12-24 核对）：
+
+| 模型 | 端点 | 价格 |
+|---|---|---|
+| `gpt-transcribe` | 录音；也可以在实时会话里按段转写 | 每分钟 0.0045 美元 |
+| `gpt-live-transcribe` | 只有实时会话，边说边出字 | 每分钟 0.017 美元 |
+
+`whisper-1`、`gpt-4o-transcribe` 一系和 `/v1/audio/translations` 由 OpenAI 定在 2027-02-26 停用，所以预置目录不再新增它们，
+网关也没有翻译端点。已经登记的 `whisper-1` 在停用前照常可用。
+
+- **只换模型名，其余原样重发**：与图像编辑是同一套表单代码，`prompt`、`keywords`、`languages`、`language`、`include[]`、
+  `chunking_strategy` 和以后新增的字段都不需要改网关。应答和流式事件逐字节返回，上游的 4xx 原样返回。
+- **一个模型能用哪个端点**看 LiteLLM 价格表的 `supported_endpoints`（`directory.py` 的 `speech_endpoints`），不写死模型名：
+  OpenAI 的 `/v1/models` 不说明这一点。价格表里没有的模型按「只收录音」处理。用错端点返回 400 `model_endpoint_mismatch`，
+  错误信息指向另一个端点。目录里的 `endpoints` 按同一规则给出 `audio.transcriptions`、`realtime` 或两者。
+- **收录范围**：在 `core/llm` 里有语音驱动、且驱动调的就是这个 OpenAI 端点的厂商：`OpenAI`、`ZHIPU-AI`、`StepFun`、`GiteeAI`、
+  `CometAPI`、`DeerAPI`、`FuturMix`、`Xinference`，契约测试逐个与驱动比对地址。`SILICONFLOW`、`VLLM`、`OpenAI-API-Compatible`、`LocalAI`
+  没有语音驱动（平台内的语音转文字和模型管理里的「验证」不支持它们），按它们自己的文档收录，地址用对话模型的根地址。
+  通义的语音识别走 DashScope 自己的协议，目录里显示 `endpoint_not_supported`（第 11 节）。
+- **`response_format=text`**：OpenAI 用纯文本应答时不带用量，这次调用就算不出费用。所以网关向上游要 JSON，把其中的 `text`
+  加一个换行以 `text/plain` 返回，与 OpenAI 的纯文本应答一致。`srt`、`vtt` 没有对应的 JSON 可取，原样透传，用量记为 `unavailable`，不估算；
+  `gpt-transcribe` 本来就不接受这两种格式。
+- **伪装成文件的字段**：`model`、`n`、`response_format`、`stream`、`user` 若带文件名（哪怕是空的）就返回 400 `invalid_multipart`，图像编辑也一样。
+  Starlette 把带空文件名的分片当文件，用 Go 或 aiohttp 写的服务把它当普通字段：两边会读出不同的模型名，绕过按模型的权限和计价。
+- **大小上限**：`max_audio_request_bytes`，默认 128 MiB，超过返回 413 `request_too_large`。OpenAI 自己的上限是 25 MB，由它拒绝；
+  留出余量是给自部署服务的。超过 1 MiB 的文件落临时文件，不留在内存里。没有文件名的分片单个不超过 `max_request_bytes`
+  （默认 32 MiB；说话人参考音频以 data URL 放在文本字段里）。
+- **用量**：上游报时长（`{"type": "duration", "seconds": 8}`）或报 token（`{"type": "tokens", …}`），照它报的记。时长记在
+  `usage_details.audio_seconds`，token 列留空，不把秒数折算成 token。没有 `usage` 但有 `duration` 的应答（`verbose_json`）取 `duration`。
+  `usage_details.audio_bytes` 是录音文件的大小，取自请求本身，失败的调用也记。
+- **流式**（表单字段 `stream` 是 `true`）：用量在 `transcript.text.done` 事件里。OpenAI 在流的末尾发 `data: [DONE]`，它的文档没写，实测有。
+- **健康检查**发一秒静音，见下面的「后台健康检查」。
+- **换部署重试、冷却和限额**与其他端点相同；按时长计费的调用没有 token，见第 7 节。
+
+### 实时转写（`/v1/realtime`）
+
+`GET /v1/realtime?intent=transcription` 升级为 WebSocket，是 OpenAI Realtime API 的转写会话：调用方边说边发
+`input_audio_buffer.append`，文字以 `conversation.item.input_audio_transcription.delta` 陆续返回。OpenAI SDK 的
+`realtime.connect(extra_query={"intent": "transcription"})` 改 `base_url` 即可用。实现在 `api/model_gateway/realtime.py`。
+
+- **事件原样转发**，唯一的改动是调用方 `session.update` 里的模型名换成上游模型名。网关读不懂的事件（不是 JSON 对象，或是二进制帧）当场以
+  `error` 事件回答，不转给上游：上游不能从里面读出网关没看到的模型名。
+- **模型名在会话里，不在地址里**：OpenAI 的转写会话由 `session.update` 的 `session.audio.input.transcription.model` 指定模型。
+  所以网关先自己发 `session.created`，留住调用方的事件，读到模型名才去连上游，并去掉上游重复的 `session.created`。
+  60 秒内没有说出模型名、或留住的事件超过 1 MiB，以 `missing_model` 结束。地址里带 `model=` 也可以（OpenAI 的 Node SDK 总是带），这时立刻连上游。
+- **一个会话一个模型**：中途换模型以 `error` 事件 `session_model_fixed` 拒绝，会话继续。权限、价格和限额是按第一个模型定的。
+- **凭据**：`Authorization` 头；浏览器不能给 WebSocket 加头，用 OpenAI 的写法，把 Key 放在子协议 `openai-insecure-api-key.<Key>` 里。
+  应答只选 `realtime` 这个子协议，不回送 Key。临时凭据（`client_secrets`）没有做。
+- **拒绝的形状**照 OpenAI：先一条 `error` 事件，再关闭连接。Key 不对用 3000，其余的请求问题用 4000，上游或网关的故障用 1011；
+  关闭原因是 `<type>.<code>`。
+- **用量**：OpenAI 在一段音频提交（`input_audio_buffer.commit`，或开着语音检测时由它判断）之后才报这一段的时长，而实时模型的文字在提交之前就发出来了。
+  调用方拿到文字、没有提交就离开时，网关替它提交一次，最多等 5 秒，让上游报出时长。
+  有一段始终没有报时长时（上游断线、这一段转写失败、5 秒内没答），已知的部分照样计费，`usage_source` 记为 `unavailable`，表示不完整。
+  已知缺口：调用方用 `input_audio_buffer.clear` 清掉的音频，上游不报用量，网关也就不知道。
+- **一个会话是一次调用**：开始时检查权限、限额和配额，占一个并发名额直到结束；结束时写一行调用记录，用量是各段之和。
+  `endpoint` 是 `realtime`，状态码 200；上游接下会话之前调用方就离开的记 499。`duration_ms` 是会话的时长，取决于人说了多久，所以概览的耗时分位不计入。
+  配额在会话中途用完不会切断会话，下一次才拒绝。
+- **时长**：`total_timeout_seconds` 也是一个会话的最长时间，到时网关先提交未提交的音频再以 `session_expired` 结束。OpenAI 自己的上限是 60 分钟。
+- **不等不动的一方**：上游或调用方超过 `stream_idle_timeout_seconds` 不收数据，会话就结束：上游不收记 `upstream_timeout`，调用方不收按离开处理。
+  关闭连接最多等 5 秒，之后直接切断。会话还在打开时调用方离开，网关立刻放弃打开，不等上游。
+- **选部署**：打开会话失败（连不上、凭据被拒、上游报错）时换下一个部署；会话打开之后不再换。
+- **只做转写会话**：语音对话（`intent` 不是 `transcription`）返回 `unsupported_session`；WebRTC 和 SIP 没有做。
+- 反向代理要放行 WebSocket 升级，并把读超时调到会话的长度以上。
+- **录音不要整段推进实时会话**：实测把 177 秒录音一次发给 `gpt-live-transcribe`，它只转写了前 34 秒，没有报错。平台内的语音转文字
+  （`core/llm/sequence2txt.py`）因此对只收实时音频的模型直接报错并提示换模型；模型管理里的「验证」改为打开一个会话、不发音频，不产生费用。
+
+真实上游（2026-12-24，默认地址，OpenAI Python SDK 经网关，`tests/manual/model_gateway_live.py` 的 `MODEL_GATEWAY_LIVE_SPEECH_MODEL` 和
+`MODEL_GATEWAY_LIVE_REALTIME_MODEL`）：7.08 秒的英文录音，`gpt-transcribe` 整段、流式、纯文本三次都返回全文，上游各报 8 秒，费用各 0.0006 美元；
+`gpt-live-transcribe` 按说话的速度发送，3.5 秒时出第一段字，全文正确，报 8 秒，费用 0.002267 美元。
+
 ### `/v1/messages`：Anthropic 协议入口
 
 `POST /v1/messages` 接受 Anthropic Messages 请求，由同一批对话模型应答，供只会说 Anthropic 协议的客户端
@@ -934,10 +1011,10 @@ Codex 的搜索是 Responses 协议里的托管工具，网关原样透传：上
 | 厂商 | 上游根地址 |
 |---|---|
 | `VLLM`、`OpenAI-API-Compatible`、`Xinference`、`LocalAI`、`LM-Studio` | 登记的地址经 `common/url_utils.py` 的 `ensure_api_version()` 补上版本段 |
-| `OpenAI` | 登记的地址原样使用；留空时为 `https://api.openai.com/v1` |
-| `Tongyi-Qianwen` | DashScope 的 OpenAI 兼容根地址，聊天和向量都走它：留空时为 `https://dashscope.aliyuncs.com/compatible-mode/v1`；阿里云主机（`*.aliyuncs.com`）上的原生地址（裸主机或 `/api/v1`）换成同一主机的 `/compatible-mode/v1`；其他地址原样使用；其他主机上的 `/api/v1` 只支持原生协议，网关不能服务 |
-| `DeepSeek`、`Moonshot`、`ZHIPU-AI`、`SILICONFLOW`、`StepFun`、`01.AI`、`BaiduYiyan`、`Tencent Hunyuan`、`PPIO`、`NovitaAI`、`GiteeAI`、`302.AI`、`Jiekou.AI`、`LongCat`、`n1n`、`Avian` | 只转发对话。登记的地址原样使用；留空时为该厂商的公开根地址，与 `core.llm.FACTORY_DEFAULT_BASE_URL` 和驱动构造函数的默认值逐个一致。这些厂商的向量驱动登记的是另一种地址形态，网关不转发其向量模型（`endpoint_not_supported`） |
-| `CometAPI`、`DeerAPI`、`PerfXCloud`、`Upstage`、`Astraflow`、`Astraflow-CN`、`FuturMix` | 对话和向量都转发：向量驱动是同一根地址上的 OpenAI 协议。地址规则同上一行 |
+| `OpenAI` | 登记的地址没有版本段时补上 `/v1`，与它的对话、视觉和向量驱动一致；只有图像模型原样使用登记的地址。留空时为 `https://api.openai.com/v1` |
+| `Tongyi-Qianwen` | DashScope 的 OpenAI 兼容根地址，聊天和向量都走它：留空时为 `https://dashscope.aliyuncs.com/compatible-mode/v1`；阿里云主机（`*.aliyuncs.com`）上的原生地址（裸主机或 `/api/v1`）换成同一主机的 `/compatible-mode/v1`；其他地址原样使用，纯视觉登记没有版本段时补上 `/v1`；其他主机上的 `/api/v1` 只支持原生协议，网关不能服务 |
+| `DeepSeek`、`Moonshot`、`ZHIPU-AI`、`SILICONFLOW`、`StepFun`、`01.AI`、`BaiduYiyan`、`Tencent Hunyuan`、`PPIO`、`NovitaAI`、`GiteeAI`、`302.AI`、`Jiekou.AI`、`LongCat`、`n1n`、`Avian` | 转发对话，有视觉驱动的也转发视觉登记。对话原样使用登记的地址（`n1n` 和 `Avian` 补上版本段），视觉登记补上版本段（`ZHIPU-AI` 不补）；留空时为该厂商的公开根地址，与 `core.llm.FACTORY_DEFAULT_BASE_URL` 和驱动构造函数的默认值逐个一致。这些厂商的向量驱动登记的是另一种地址形态，网关不转发其向量模型（`endpoint_not_supported`） |
+| `CometAPI`、`DeerAPI`、`PerfXCloud`、`Upstage`、`Astraflow`、`Astraflow-CN`、`FuturMix` | 对话和向量都转发：向量驱动是同一根地址上的 OpenAI 协议。向量和视觉补上版本段；对话在 `Astraflow`、`Astraflow-CN`、`FuturMix` 上补，其余原样使用。留空时的规则同上一行 |
 
 | `Anthropic` | Messages 协议，只在 `/v1/messages` 上原样透传，见上面的「Anthropic 协议的上游」。登记的地址去掉末尾的 `/v1`；留空时为 `https://api.anthropic.com` |
 
@@ -945,6 +1022,7 @@ Codex 的搜索是 Responses 协议里的托管工具，网关原样透传：上
 对话调用按凭据里的接入点寻址，需要先解析）、
 `xAI`、`Groq`、`TogetherAI`、`DeepInfra`、`NVIDIA`（驱动把地址交给 LiteLLM 内置表，本仓库没有可对照的默认值）。
 
+- 同一家厂商的各个驱动不一定都补版本段，所以规则按能力声明（`_AddressRule.verbatim` 列出原样使用地址的能力），不是一家一个开关。
 - 上游模型名去掉登记时追加的 `___` 后缀。
 - 这些规则与 `core/llm` 里对应驱动的现有行为一致，用契约测试钉住
   （`tests/unit/test_model_gateway_catalog.py`）：同一条模型配置，网关算出的地址和模型名必须与驱动一致。
@@ -1028,6 +1106,8 @@ Codex 的搜索是 Responses 协议里的托管工具，网关原样透传：上
 - 结果写入 `t_ai_gateway_model_health`，每个模型一行，每轮覆盖，不留历史；管理面的模型目录带出 `health`
   （状态、失败分类、来源、状态码、错误信息、耗时、检查时间）。检查关闭时，或结果比三轮更旧时，`health` 为空。
 - 探测是真实的、会计费的上游调用，但不写调用记录，不计入任何限额。每个数据面进程各跑各的检查。
+- **语音转写模型**：收录音的发一秒静音（LiteLLM 的健康检查同样是发一段短录音），按 `gpt-transcribe` 的价格每次 0.000075 美元；
+  只收实时音频的打开一个会话、报出模型名就关闭，不发音频，不产生费用。
 - **图片和视频模型跳过后台健康探测**。主动生成会消耗额度，健康检查不提交生成请求。
   需要验证真实图片调用时，按[厂商冒烟说明](../../tests/manual/README.md)逐家启用。
   这是和两家不一样的取舍。要改成真实探测，去掉 `store.py` 的 `health_targets()` 里的跳过，并给 `health.py` 的 `probe_body` 加上图像请求。
@@ -1184,7 +1264,11 @@ OpenAI 兼容端点继续接收目录中的调用名称。
   这些条目只在拉到的新价格表里（随依赖安装的 1.111.1 那份没有），访问不了外网的环境要把 `price_map_url` 指向内部镜像或本机文件，
   否则 Seedream 的调用可能缺少美元费用。[平台生图用量](../references/image-usage.md) 对部分缺价记录单列公开价估算，不回写费用或参与网关预算。
   管理者自定的价格仍是按 token 的，不能填每张价；给这类模型填了自定价格，它就改按 token 计。
-- 尚未做：音频、按次计费等其余非 token 价格；按服务层级（batch / flex）区分价格；按缓存时长（5 分钟 / 1 小时）区分写入价。
+- **语音转写**：按时长计价的模型用价格表的 `input_cost_per_second`（只读 `mode` 为 `audio_transcription` 的条目，别处同名字段是机器时间或视频秒数），
+  乘以上游报的秒数；按 token 计价的模型，音频 token 按 `input_cost_per_audio_token`、其余按文本价。两种价格都有时，上游报了 token 就按 token，
+  否则按秒，不相加，规则同 LiteLLM。目录的 `pricing` 用 `cost_per_second` 和 `input_cost_per_audio_token` 给出，按时长计价的模型不显示 token 价。
+  管理者自定的价格仍是按 token 的，给按时长计价的模型填了自定价格，它的调用就算不出费用。
+- 尚未做：按次计费等其余非 token 价格；按服务层级（batch / flex）区分价格；按缓存时长（5 分钟 / 1 小时）区分写入价。
 
 ## 7. 限额
 
@@ -1238,6 +1322,7 @@ Images 按整单费用统计，Responses 仅统计托管出图工具费用。总
   任何一项拒绝都不消耗其他项的额度。
 - **token 和花费事后结算**：用量在调用结束时才知道，花费由用量和价格算出，所以越线的那次调用会完成，下一次被拒绝。
   不做预留和对账。用量未知的调用不计入 token 速率和配额。
+  按时长计费的语音转写没有 token，不计入 TPM 和 token 配额；要限制它的用量，用花费预算、RPM 和并发上限。
 - **花费预算**按每次调用的已知美元费用计量。单位为 `usd` 时，先合并本次模型和托管工具费用，
   再按 `ROUND_HALF_UP` 四舍五入到整数纳美元（十亿分之一美元），最后累加。低于半纳美元的费用计为 0，未知费用不计入。
   Redis 和进程内计数器、调用日志及日汇总的 `budget_nano_usd` 使用同一规则。自然周期从日汇总累加，
@@ -1420,6 +1505,7 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 配额窗口与联网搜索（**已实现**） | 一把 Key 每个窗口一项 token 配额，含从第一次调用起算的 5 小时窗口；给 Codex 的用量响应头和 `usage_limit_reached`；Messages 请求里的 `web_search` 服务端工具由网关执行；搜索服务的设置与试搜 | 5 小时窗口的起点两个进程一致、重启后仍在；配额拒绝时 Codex 显示重置时刻、Claude Code 显示原话；真实 Claude Code 的 WebSearch 拿到网关给的链接；Anthropic 的 SDK 把网关拼出的消息当作 Anthropic 的来读 |
 | 图像生成（**已实现**） | 模型能力 `image_generation`；`/v1/images/generations` 透传，含流式；图像用量与图像 token 计价；生图模型不做后台探测；火山方舟的生图模型（凭据信封、按张用量与按张计价）；改图 `/v1/images/edits`（表单逐片原样重发，独立的大小上限，OpenAI） | 真实 OpenAI SDK 经网关取到 `gpt-image-2.6-sunburst` 的图，整段和流式的用量、张数和费用都记进调用记录；经网关对方舟 `doubao-seedream-5-5-261028` 生成、改图、拆图层，张数、尺寸和按张的费用都记进调用记录；经网关对 `gpt-image-2.6-sunburst` 改图（带蒙版、两张图流式），读入的图像 token、张数和费用都记进调用记录；对话模型不能在这个端点上调用，反之亦然 |
 | 原生图片适配与视频任务 | 万相、Gemini、FLUX；方舟及 Google Cloud 视频，逐 Key 隔离、独立结算、断点下载 | `test_model_gateway_native_images.py` 使用受控 HTTP 响应。`test_model_gateway_videos.py` 使用两个网关实例、隔离 PostgreSQL、MinIO 和受控厂商 |
+| 语音转写（**已实现**） | 模型能力 `speech2text`；`/v1/audio/transcriptions` 透传，含流式；`/v1/realtime` 的转写会话；按时长和按音频 token 计价；录音与实时两种健康探测 | 真实 OpenAI SDK 经网关对 `gpt-transcribe` 完成整段、流式和纯文本，对 `gpt-live-transcribe` 边发边收；文字正确，时长和费用都记进调用记录；`test_model_gateway_realtime.py` 用真实的 WebSocket 服务和 SDK 覆盖拒绝、换部署、中断、超时和未提交就离开 |
 | P3 按需 | 其余非 OpenAI 协议厂商；Messages 到 Responses 的转换；按花费的预算与告警；正文日志（手动开启）；管理审计；严格预算 | 每项单独立项和验收 |
 
 验证按 [AGENTS.md 的验证表](../../AGENTS.md#验证) 执行：
@@ -1497,6 +1583,14 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 - Claude Code 经网关接入时没有常驻的用量显示（第 7 节）；没有给它的状态栏脚本。
 - 自然周之外没有「从第一次调用起 7 天」的窗口；配额不按请求数计（按花费的已做，见第 7 节）。
 
+**语音转写还开着的（2026-12-24 记录）。** 已做的见第 4 节「语音转写」和「实时转写」。
+
+- 通义的语音识别（`qwen3-asr-flash` 等）走 DashScope 自己的协议，需要一个转换器，网关暂时不能服务它。
+- Realtime 的临时凭据（`/v1/realtime/client_secrets`）、WebRTC 和语音对话会话没有做；浏览器直连要把网关 Key 交给页面，只适合内部工具。
+- 自定价格仍只有按 token 的，不能给模型填每秒的价格。
+- 除 OpenAI 外的厂商只核对了地址，没有用真实的 Key 调用过。
+- 说话人区分：OpenAI 当前推荐的模型没有这个能力，`gpt-4o-transcribe-diarize` 随旧模型一起停用。
+
 **待做：Messages 到 Responses 的转换（2026-12-01 记录）。** `/v1/messages` 的请求现在一律转成 chat completion。OpenAI 的新模型把一部分能力只放在 Responses API 上（例如 `gpt-6.1-terra` 在 chat completions 上不允许函数工具与推理同时使用），目前的处理是带工具时关闭推理（第 4 节）。对提供 Responses 的上游，应当把 Messages 请求转成 Responses 请求，流式事件逐类对应；反方向的「Responses 到 chat completion」已经做了（第 4 节），事件的对应关系可以照它反过来写。
 
 **待做：预算告警（2026-11-25 记录，有需求时再做）。** 按花费（美元）的预算已经有了（2026-12-03，第 7 节），和 token 配额一样用完即拒绝；
@@ -1550,6 +1644,10 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 方舟的生图字段放在请求体顶层原样转发；按张计价、按像素分档、参考图另计 | [LiteLLM `cost/image/providers/volcengine`](https://github.com/BerriAI/litellm/tree/main/litellm/cost/image/providers) 与价格表的 `doubao-seedream-5-5-*` 条目、[new-api 的火山渠道](https://github.com/QuantumNous/new-api/tree/main/relay/channel/volcengine)、[火山方舟 SDK `images.py`](https://github.com/volcengine/volcengine-python-sdk/blob/master/volcenginesdkarkruntime/types/images/images.py)（2026-12-16 核对） |
 | 生图模型不做后台探测（与参考实现不同） | LiteLLM `litellm_core_utils/health_check_helpers.py`、[new-api `channel-test.go`](https://github.com/QuantumNous/new-api/blob/main/controller/channel-test.go)：两家的探测都是真实生成一张图，LiteLLM 的后台检查默认关（2026-12-14 核对） |
 | 支持参考图的模型在模型列表里是 `text+image->image` | [OpenRouter 模型列表](https://openrouter.ai/docs/api/api-reference/models/get-models.md) 的 `output_modalities`（2026-12-14 核对） |
+| 录音转写只换模型名；一个模型能用哪些端点看价格表的 `supported_endpoints`；价格按时长或按 token、不相加 | [OpenAI 语音转写指南](https://developers.openai.com/api/docs/guides/speech-to-text)、[OpenAI SDK 的 `transcription.py`](https://github.com/openai/openai-python/blob/main/src/openai/types/audio/transcription.py)；LiteLLM 价格表和 `cost_calculator`（随依赖安装的 1.111.1）。Bifrost 按 token 计价，时长计费的模型会记成 0；new-api 不读 `duration` 用量（2026-12-24 核对） |
+| `response_format=text` 时向上游要 JSON | OpenAI 的纯文本应答没有用量（2026-12-24 对真实接口实测） |
+| 实时转写是 WebSocket 转发，模型名取自 `session.update`，拒绝用 `error` 事件加 3000 / 4000 关闭 | [OpenAI 实时转写指南](https://developers.openai.com/api/docs/guides/realtime-transcription)、[OpenAI SDK 的 `realtime.py`](https://github.com/openai/openai-python/blob/main/src/openai/resources/realtime/realtime.py)；事件顺序、关闭码和未提交时没有用量由真实接口实测（2026-12-24） |
+| 语音模型在模型列表里是 `audio->transcription` | [OpenRouter 模型列表](https://openrouter.ai/docs/api/api-reference/models/get-models.md)（2026-12-24 核对） |
 | 请求体上限 32 MiB | [Anthropic API 错误说明](https://platform.claude.com/docs/en/api/errors)（标准端点 32 MB）、[OpenAI 图片与视觉指南](https://developers.openai.com/api/docs/guides/images-vision)（单次请求 512 MB）（2026-12-01 核对，经搜索结果摘要，未逐页打开） |
 | 重排序接受 Cohere / Jina 形状，不同协议的上游由网关转换 | [LiteLLM `/rerank`](https://docs.litellm.ai/docs/rerank)（凭已有了解，未重新核对）；[DashScope 文本排序 API](https://help.aliyun.com/zh/model-studio/text-rerank-api)（2026-12-01 经搜索结果摘要核对兼容接口只覆盖 `qwen3-rerank`，原生请求和响应形状由真实调用确认） |
 | 上游说 Anthropic 协议时原样透传，凭据放 `x-api-key`，版本缺省 `2023-06-01`，转发 `anthropic-beta` | new-api `relay/channel/claude/adaptor.go`、Bifrost `integrations/anthropic.go`、LiteLLM 主干 `messages/native/handler.py`（2026-11-26 记录时核对，2026-12-01 实现时未重新核对）；[Anthropic Messages 流式事件](https://platform.claude.com/docs/en/api/messages-streaming)（凭已有了解，由真实 SDK 的集成测试印证） |

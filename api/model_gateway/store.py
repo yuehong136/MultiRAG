@@ -138,7 +138,8 @@ class RequestLogEntry:
     client: str | None = None
     client_version: str | None = None
     session_id: str | None = None
-    # What the request itself says that the answer does not, kept with the usage details: the images an edit was given.
+    # What the request itself says that the answer does not, kept with the usage details: the images an edit was given,
+    # the size of a recording.
     given: dict[str, Any] | None = None
     # The price in force for this call; not stored, only the resulting cost is.
     price: ModelPrice | None = None
@@ -188,6 +189,8 @@ class RequestLogEntry:
             generated_images=usage.generated_images,
             image_pixels=usage.image_pixels,
             layer_decomposition=usage.layer_decomposition,
+            input_audio_tokens=usage.input_audio_tokens,
+            audio_seconds=usage.audio_seconds,
         )
 
 

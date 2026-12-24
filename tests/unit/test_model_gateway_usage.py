@@ -1,10 +1,25 @@
 """Usage extraction from upstream bodies and SSE streams."""
 
+import functools
 import json
+from decimal import Decimal
+from typing import Any
 
 import pytest
 
-from api.model_gateway.usage import GENERATED_IMAGES, IMAGE_SIZES, INPUT_IMAGES, UNAVAILABLE, ImageUsageTap, SSEUsageTap, image_usage_from_payload, usage_from_payload
+from api.model_gateway.usage import (
+    GENERATED_IMAGES,
+    IMAGE_SIZES,
+    INPUT_IMAGES,
+    UNAVAILABLE,
+    ImageUsageTap,
+    SSEUsageTap,
+    TranscriptionUsageTap,
+    image_usage_from_payload,
+    transcription_usage_from_payload,
+    transcriptions_together,
+    usage_from_payload,
+)
 
 _DELTA = b'data: {"id":"c1","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":null}\n\n'
 _USAGE_ONLY = b'data: {"id":"c1","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n'
@@ -285,3 +300,51 @@ def test_image_stream_without_a_finished_image_has_no_usage():
 
     assert _run(tap, [_PARTIAL_IMAGE, b'event: error\ndata: {"type":"error","error":{"code":"moderation_blocked"}}\n\n']).startswith(_PARTIAL_IMAGE)
     assert tap.usage is UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        # gpt-transcribe counts time, the models before it count tokens.
+        ({"text": "hi", "usage": {"type": "duration", "seconds": 8}}, (None, None, None, None, Decimal(8), {"audio_seconds": 8})),
+        (
+            {"text": "hi", "usage": {"type": "tokens", "input_tokens": 14, "input_token_details": {"text_tokens": 4, "audio_tokens": 10}, "output_tokens": 5, "total_tokens": 19}},
+            (14, 5, 19, 10, None, {"input_token_details": {"text_tokens": 4, "audio_tokens": 10}}),
+        ),
+        # A service without usage that says how long the recording was, as whisper's verbose answer does.
+        ({"text": "hi", "duration": 7.08, "segments": []}, (None, None, None, None, Decimal("7.08"), {"audio_seconds": 7.08})),
+        # vLLM.
+        ({"text": "hi", "usage": {"prompt_tokens": 30, "completion_tokens": 5, "total_tokens": 35}}, (30, 5, 35, None, None, None)),
+    ],
+)
+def test_the_usage_of_a_transcription_is_read_in_tokens_or_in_time(answer: dict[str, Any], expected: tuple[Any, ...]):
+    usage = transcription_usage_from_payload(answer)
+
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens, usage.input_audio_tokens, usage.audio_seconds, usage.details) == expected
+    assert usage.source == "reported"
+
+
+@pytest.mark.parametrize(
+    "answer", [None, "hi", {"text": "hi"}, {"usage": None}, {"usage": {"type": "duration", "seconds": True}}, {"usage": {"seconds": -1}}, {"duration": float("nan")}, {"duration": "7.08"}]
+)
+def test_a_transcription_that_reports_nothing_usable_has_no_usage(answer: Any):
+    assert transcription_usage_from_payload(answer) is UNAVAILABLE
+
+
+def test_the_turns_of_a_live_session_add_up_exactly():
+    turns = [transcription_usage_from_payload({"usage": {"type": "duration", "seconds": seconds}}) for seconds in (0.1, 0.2, 3)]
+    together = functools.reduce(transcriptions_together, turns, UNAVAILABLE)
+
+    assert (together.audio_seconds, together.details, together.source) == (Decimal("3.3"), {"audio_seconds": 3.3}, "reported")
+    assert transcriptions_together(UNAVAILABLE, UNAVAILABLE) is UNAVAILABLE
+
+
+@pytest.mark.parametrize("size", [1, 7, 4096])
+def test_the_usage_of_a_streamed_transcription_is_read_from_its_last_event(size: int):
+    stream = (
+        b'data: {"type":"transcript.text.delta","delta":"\\"usage\\": 1"}\r\n\r\ndata: {"type":"transcript.text.done","text":"hi","usage":{"type":"duration","seconds":8}}\r\n\r\ndata: [DONE]\r\n\r\n'
+    )
+    tap = TranscriptionUsageTap()
+
+    assert _run(tap, [stream[index : index + size] for index in range(0, len(stream), size)]) == stream
+    assert (tap.usage.audio_seconds, tap.finished) == (Decimal(8), True)

@@ -4,6 +4,7 @@ The gateway does not call ``core/llm``; it must nevertheless reach the same
 address with the same model name as the driver of the same provider would.
 """
 
+from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
@@ -21,6 +22,7 @@ from api.model_gateway.catalog import (
     upstream_from_config,
 )
 from common import image_providers
+from common.url_utils import ensure_api_version
 from common.video_protocol import VIDEO_MODELS
 
 _BASE_URLS = ["http://models.internal:8000", "http://models.internal:8000/", "http://models.internal:8000/v1", "http://models.internal:8000/serving/v1/", "http://models.internal:8000/proxy"]
@@ -28,7 +30,7 @@ _OPENAI_BASE_URLS = ["", "https://api.openai.com/v1", "https://api.openai.com/v1
 # OpenAI and Tongyi-Qianwen have their own rules and driver shapes, tested below; so has VolcEngine, whose image
 # models alone are relayed.
 _SELF_HOSTED = ["LM-Studio", "LocalAI", "OpenAI-API-Compatible", "VLLM", "Xinference"]
-# Hosted OpenAI-protocol providers: the driver uses the stored base URL verbatim.
+# Hosted OpenAI-protocol providers: some drivers use the stored base URL as it is, others add ``/v1`` to one without a version.
 _MEDIA_ONLY = {"BFL", "Gemini", "Google Cloud", "Kling", "VolcEngine"}
 _HOSTED = sorted(RELAY_FACTORIES - {"OpenAI", "Tongyi-Qianwen", *_MEDIA_ONLY, *_SELF_HOSTED})
 _HOSTED_WITH_EMBEDDING = sorted(factory for factory in _HOSTED if "embedding" in relay_types(factory))
@@ -297,9 +299,58 @@ def test_vision_address_matches_the_vision_driver(factory, api_base):
     assert target.endpoint_url("chat") == f"{target.base_url}/{'v1/messages' if factory == 'Anthropic' else 'chat/completions'}"
 
 
+# Speech drivers of relayed providers that do not post OpenAI's form: DashScope has a protocol of its own.
+_OTHER_SPEECH_PROTOCOLS = {"Tongyi-Qianwen"}
+# Servers whose documentation has OpenAI's endpoint on the root their chat models use, and for which there is no driver.
+_SPEECH_WITHOUT_DRIVER = {"VLLM", "OpenAI-API-Compatible", "LocalAI", "SILICONFLOW"}
+
+
+def _speech_address(driver: Any) -> str:
+    """Where a speech driver posts to: its OpenAI client's root, or the root it builds the URL from."""
+    return str(driver.client.base_url if hasattr(driver, "client") else driver.base_url).rstrip("/")
+
+
+@pytest.mark.parametrize("factory", sorted(RELAY_FACTORIES))
+def test_speech_registrations_are_relayed_where_a_speech_driver_posts_openais_form(factory):
+    from core.llm import Seq2txtModel
+
+    assert ("speech2text" in relay_types(factory)) == ((factory in Seq2txtModel and factory not in _OTHER_SPEECH_PROTOCOLS) or factory in _SPEECH_WITHOUT_DRIVER)
+
+
+@pytest.mark.parametrize("factory", sorted(factory for factory in RELAY_FACTORIES if "speech2text" in relay_types(factory)))
+@pytest.mark.parametrize("api_base", ["", "http://models.internal:8000", "http://models.internal:8000/v1/", "http://models.internal:8000/proxy"])
+def test_speech_address_matches_the_speech_driver(factory, api_base):
+    from core.llm import Seq2txtModel
+
+    if api_base == "" and factory in _SELF_HOSTED:
+        with pytest.raises(ModelUnavailable):
+            upstream_from_config(_config(factory, api_base), MODEL_ID, "speech2text")
+        return
+    target = upstream_from_config(_config(factory, api_base), MODEL_ID, "speech2text")
+    assert target.endpoint_url("speech2text") == f"{target.base_url}/audio/transcriptions"
+    if factory in _SPEECH_WITHOUT_DRIVER:
+        assert target.base_url == ensure_api_version(upstream_from_config(_config(factory, api_base), MODEL_ID).base_url)
+        return
+    driver = Seq2txtModel[factory](key="upstream-key", model_name="served-model", base_url=api_base)
+
+    assert (target.base_url, target.model_name) == (_speech_address(driver), driver.model_name)
+
+
+@pytest.mark.parametrize(
+    ("api_base", "expected"),
+    [
+        ("", "wss://api.openai.com/v1/realtime?intent=transcription"),
+        ("https://proxy.internal/openai", "wss://proxy.internal/openai/v1/realtime?intent=transcription"),
+        ("http://127.0.0.1:9000/v1/", "ws://127.0.0.1:9000/v1/realtime?intent=transcription"),
+    ],
+)
+def test_a_live_session_is_opened_under_the_same_root(api_base, expected):
+    assert upstream_from_config(_config("OpenAI", api_base, "gpt-live-transcribe"), MODEL_ID, "speech2text").realtime_url() == expected
+
+
 def test_vision_is_a_capability_of_the_chat_endpoint():
     assert endpoints_of(("image2text",)) == ("chat",)
-    assert endpoints_of(("image2text", "chat", "embedding", "rerank", "speech2text")) == ("chat", "embedding", "rerank")
+    assert endpoints_of(("image2text", "chat", "embedding", "rerank", "speech2text")) == ("chat", "embedding", "rerank", "speech2text")
     assert endpoints_of(("tts",)) == ()
     with pytest.raises(ModelUnavailable) as raised:
         upstream_from_config(_config("DeepSeek", ""), MODEL_ID, "image2text")

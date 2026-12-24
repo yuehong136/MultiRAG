@@ -135,6 +135,13 @@
                     "is_tools": false
                 },
                 {
+                    "llm_name": "gpt-live-transcribe",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
                     "llm_name": "whisper-1",
                     "tags": "SPEECH2TEXT",
                     "max_tokens": 0,
