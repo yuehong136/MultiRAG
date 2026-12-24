@@ -103,6 +103,30 @@ class Run(Base):
     cancel_reason: Mapped[str | None] = mapped_column(sa.String(32))
 
 
+class RunLease(Base):
+    """Who may execute a Run and until when. Every use holds the lock of its Run."""
+
+    __tablename__ = "t_ai_run_leases"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["tenant_id", "run_id"], ["usr_ai.t_ai_runs.tenant_id", "usr_ai.t_ai_runs.id"], name="fk_run_lease"),
+        sa.CheckConstraint("(owner IS NULL) = (until IS NULL) AND (until IS NULL OR engine IS NOT NULL) AND takeovers >= 0", name="ck_run_lease"),
+        _SCHEMA,
+    )
+
+    run_id: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(sa.String(32))
+    # The source and user behind the Run, never a credential. Erased with its history.
+    principal: Mapped[dict[str, Any] | None] = mapped_column(_JSON)
+    # Set by the first claim. Another engine may cut the same graph into other steps.
+    engine: Mapped[int | None] = mapped_column(sa.Integer)
+    # For diagnosis only. The fence of the Run is what a writer has to show.
+    owner: Mapped[str | None] = mapped_column(sa.String(64))
+    # Not indexed. Renewals must stay cheap, and ``ix_run_phase`` already finds running Runs.
+    until: Mapped[datetime | None] = mapped_column(_TIME)
+    # Takeovers in a row that did not save a new step.
+    takeovers: Mapped[int] = mapped_column(sa.Integer)
+
+
 class RunRequest(Base):
     """Immutable ticket identity. Only one of acceptance and unused closure can win."""
 

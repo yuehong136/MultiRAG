@@ -33,9 +33,15 @@ class Access:
 
     actor_ref: str
     authorize: Callable[[AsyncSession, Resource, Action, bool], Awaitable[bool]] = field(repr=False)
+    # What a background host needs to ask the same question again, never a credential.
+    principal: dict[str, str] | None = field(default=None, repr=False)
 
     async def require(self, db: AsyncSession, resource: Resource, action: Action, *, lock: bool) -> None:
         if not self.actor_ref or not await self.authorize(db, resource, action, lock):
             hidden()
         if action != "cancel" and self.actor_ref != resource.owner_ref:
             hidden()
+
+
+# A process without a caller rebuilds the access of the person who started a Run.
+Background = Callable[[dict[str, str]], Access]

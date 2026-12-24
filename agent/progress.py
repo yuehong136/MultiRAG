@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
@@ -21,14 +22,28 @@ if TYPE_CHECKING:
     from agent.canvas import Canvas
     from agent.component.base import ComponentBase
 
-_VERSION = 1
+# The meaning of a saved step. Raise it whenever batches, joins, loops or the
+# result of a resumable component change, because a step saved before that change
+# could then repeat or skip a node without any error. Saved samples of the
+# current engine in tests/fixtures/agent_progress prove that it still continues them.
+ENGINE = 2
 _MAX_TEXT = 4 * 1024 * 1024
 _STATE = ("globals", "history", "retrieval", "memory")
 _VALUES = {"inputs", "outputs", "debug_inputs"}
+# PostgreSQL cannot keep these in a JSONB event.
+_UNSTORABLE = re.compile("[\0\ud800-\udfff]")
 
 
 class ProgressError(RuntimeError):
     """The step is not committed. Only the last saved boundary may be continued."""
+
+
+class ProgressUnreadable(ProgressError):
+    """The saved step is missing, damaged or foreign. Trying again cannot help."""
+
+
+class ProgressUnsavable(ProgressError):
+    """This workflow holds a value that no process could restore. Trying again cannot help."""
 
 
 class Journal(Protocol):
@@ -62,14 +77,14 @@ class _Table:
     def index(self, value: Any) -> int:
         """Only for a container that is already part of the saved boundary."""
         if id(value) not in self._index:
-            raise ProgressError("A workflow value is not part of the saved progress")
+            raise ProgressUnsavable("A workflow value is not part of the saved progress")
         return self._index[id(value)]
 
     def cell(self, value: Any) -> Any:
         if value is None or type(value) in (str, bool, int) or (type(value) is float and math.isfinite(value)):
             return value
         if type(value) not in (list, dict):
-            raise ProgressError(f"A workflow value of type {type(value).__name__} cannot be saved")
+            raise ProgressUnsavable(f"A workflow value of type {type(value).__name__} cannot be saved")
         if id(value) in self.copies:
             return {"c": self.copies[id(value)]}
         index = self._index.setdefault(id(value), len(self.items))
@@ -84,7 +99,7 @@ class _Table:
         if isinstance(value, list):
             return [self.cell(item) for item in value]
         if any(type(key) is not str for key in value):
-            raise ProgressError("A workflow value with a non-text key cannot be saved")
+            raise ProgressUnsavable("A workflow value with a non-text key cannot be saved")
         return {key: self.cell(item) for key, item in value.items()}
 
     def drain(self) -> dict[int, list[Any] | dict[str, Any]]:
@@ -167,7 +182,7 @@ def _save_values(table: _Table, obj: ComponentBase) -> dict[str, Any]:
                 # A Message picked its template but reads the values only
                 # after every assignment of this batch has been published.
                 if value.func != getattr(obj, "_stream", None) or value.keywords or len(value.args) != 1 or type(value.args[0]) is not str:
-                    raise ProgressError("An unread stream cannot be saved")
+                    raise ProgressUnsavable("An unread stream cannot be saved")
                 cells[name] = {"t": value.args[0]}
             else:
                 cells[name] = table.cell(value)
@@ -217,8 +232,24 @@ def _load_writes(writes: _VariableWrites, saved: dict[str, Any], items: list[Any
         writes.replaced[key] = None
 
 
+def finished_answer(document: str | None) -> str:
+    """Everything the turn has said, once its last step is saved. Ready for an event."""
+    try:
+        content = json.loads(document or "")
+        if content["v"] == ENGINE and not content["pending"] and content["last"] is not None:
+            return _UNSTORABLE.sub("\ufffd", str(content["answer"]))
+    except (KeyError, TypeError, ValueError) as error:
+        raise ProgressUnreadable("The saved answer cannot be read") from error
+    raise ProgressUnreadable("The saved turn has not reached its end")
+
+
 class TurnProgress:
-    """One turn of one frozen graph. ``document`` is None before its first step."""
+    """One turn of one frozen graph. ``document`` is None before its first step.
+
+    ``stopped`` is asked wherever v1 would ask for a cancellation. ``leaving``
+    asks for the same at the next saved step, so that no work is lost. Neither
+    may block or become false again.
+    """
 
     def __init__(
         self,
@@ -229,9 +260,16 @@ class TurnProgress:
         document: str | None = None,
         results: Mapping[str, str] | None = None,
         answers: Mapping[str, dict[str, Any]] | None = None,
+        stopped: Callable[[], bool] = lambda: False,
+        leaving: Callable[[], bool] = lambda: False,
     ) -> None:
         self.step = step
         self.answers = answers
+        self._stopped = stopped
+        self._leaving = leaving
+        self._left = False
+        # The outputs keep only the last text of a Message. A loop can speak many times.
+        self._answer = ""
         self._journal = journal
         self._graph = graph
         self._document = document
@@ -240,15 +278,21 @@ class TurnProgress:
         self._items: list[Any] = []
         self._cells: list[Any] = []
 
+    def stopped(self) -> bool:
+        return self._left or self._stopped()
+
     def _dump(self, step: int, content: dict[str, Any]) -> str:
-        document = json.dumps({"v": _VERSION, "graph": self._graph, "step": step, **content}, separators=(",", ":"), allow_nan=False)
+        if self.stopped():
+            # A node may have ended early because of it. That is not a result.
+            raise ProgressError("The executor was stopped")
+        document = json.dumps({"v": ENGINE, "graph": self._graph, "step": step, **content}, separators=(",", ":"), allow_nan=False)
         if len(document) > _MAX_TEXT:
-            raise ProgressError("The workflow progress is too large")
+            raise ProgressUnsavable("The workflow progress is too large")
         return document
 
     def _open(self, document: str) -> dict[str, Any]:
         content = json.loads(document)
-        if type(content["v"]) is not int or (content["v"], content["graph"], content["step"]) != (_VERSION, self._graph, self.step):
+        if type(content["v"]) is not int or (content["v"], content["graph"], content["step"]) != (ENGINE, self._graph, self.step):
             raise ValueError("version")
         return content
 
@@ -257,7 +301,7 @@ class TurnProgress:
         self._fixed = _settings(canvas)
         if self._document is None:
             if self.step or self._results or self.answers:
-                raise ProgressError("The saved progress is missing")
+                raise ProgressUnreadable("The saved progress is missing")
             return None
         try:
             content = self._open(self._document)
@@ -277,9 +321,15 @@ class TurnProgress:
             for node, saved in content["nodes"].items():
                 _load_values(canvas.get_component_obj(node), saved, self._items)
             canvas.message_id = str(content["message_id"])
+            self._answer = str(content["answer"])
         except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
-            raise ProgressError("The saved progress cannot be read") from error
+            raise ProgressUnreadable("The saved progress cannot be read") from error
         return Place(pending, completed, last)
+
+    def say(self, data: dict[str, Any]) -> None:
+        """Collect one message event as v1 joins them. The next boundary saves it."""
+        marker = "<think>" if data.get("start_to_think") else "</think>" if data.get("end_to_think") else ""
+        self._answer += str(data.get("content") or "") + marker
 
     async def boundary(self, canvas: Canvas, pending: list[str], completed: set[str], last: str | None) -> None:
         await self._advance(canvas, pending, completed, last, None)
@@ -295,7 +345,7 @@ class TurnProgress:
         state = {name: table.cell(history if name == "history" else getattr(canvas, name)) for name in _STATE}
         nodes = {node: _save_values(table, component["obj"]) for node, component in canvas.components.items()}
         if not all(_same(table.shallow(item), saved) for item, saved in zip(fixed, cells, strict=True)):
-            raise ProgressError("A component changed the frozen configuration")
+            raise ProgressUnsavable("A component changed the frozen configuration")
         reached = table.drain()
         objects = [reached[index] for index in range(len(fixed), len(table.items))]
         step = self.step + 1
@@ -306,6 +356,7 @@ class TurnProgress:
                 "completed": sorted(completed),
                 "last": last,
                 "message_id": canvas.message_id,
+                "answer": self._answer,
                 "settings": len(fixed),
                 "objects": objects,
                 "state": state,
@@ -321,6 +372,7 @@ class TurnProgress:
             raise ProgressError("The workflow progress was not saved") from error
         self.step, self._items, self._cells = step, table.items, [*cells, *objects]
         self._results, self.answers = {}, None
+        self._left = self._leaving()
 
     async def keep(self, canvas: Canvas, node: str, writes: list[_VariableWrites]) -> None:
         """Save one finished node. An unhandled error or a cancellation is not a result."""
@@ -372,5 +424,5 @@ class TurnProgress:
                 _load_writes(staged, assigned, items, copies)
                 writes.append(staged)
         except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
-            raise ProgressError("The saved node result cannot be read") from error
+            raise ProgressUnreadable("The saved node result cannot be read") from error
         return True

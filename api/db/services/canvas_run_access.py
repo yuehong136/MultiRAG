@@ -27,11 +27,29 @@ def web_access(principal: Principal, marker: str | None, *, cancel_grant: Cancel
     cancel additionally needs a live, resource-specific decision from the host.
     Workload authentication belongs to its own audience-bound adapter.
     """
-    source = principal.authentication.source
-    user_id = principal.platform_user_id
-    if source != AuthenticationSource.WEB_SESSION or principal.tenant_id != user_id or not marker:
+    if principal.authentication.source != AuthenticationSource.WEB_SESSION or principal.tenant_id != principal.platform_user_id or not marker:
         hidden()
-    actor = hashlib.sha256(canonical([source, principal.tenant_id, user_id, "canvas-web"])).hexdigest()
+
+    async def grant(db: AsyncSession, resource: Resource, lock: bool) -> bool:
+        return cancel_grant is not None and await cancel_grant(db, principal, resource, lock)
+
+    return _access(principal.platform_user_id, marker, grant)
+
+
+def background_access(principal: dict[str, str]) -> Access:
+    """Ask again for the person who started a Run, without a session.
+
+    Signing out does not stop an accepted Run. A disabled account, a lost
+    membership or an unshared Canvas does. This never permits a cancellation.
+    """
+    if principal.keys() != {"source", "user_id"} or principal["source"] != AuthenticationSource.WEB_SESSION:
+        hidden()
+    return _access(principal["user_id"], None, None)
+
+
+def _access(user_id: str, marker: str | None, grant: Callable[[AsyncSession, Resource, bool], Awaitable[bool]] | None) -> Access:
+    source = AuthenticationSource.WEB_SESSION
+    actor = hashlib.sha256(canonical([source, user_id, user_id, "canvas-web"])).hexdigest()
 
     async def authorize(db: AsyncSession, resource: Resource, action: Action, lock: bool) -> bool:
         valid = StatusEnum.VALID.value
@@ -45,7 +63,7 @@ def web_access(principal: Principal, marker: str | None, *, cancel_grant: Cancel
             .join(Tenant, Tenant.id == UserTenant.tenant_id)
             .where(
                 User.id == user_id,
-                User.access_token == marker,
+                sa.true() if marker is None else User.access_token == marker,
                 User.status == valid,
                 User.is_active.is_(True),
                 User.is_authenticated.is_(True),
@@ -87,10 +105,10 @@ def web_access(principal: Principal, marker: str | None, *, cancel_grant: Cancel
             if role not in {UserTenantRole.ADMIN, UserTenantRole.NORMAL}:
                 return False
         if actor != resource.owner_ref:
-            return action == "cancel" and cancel_grant is not None and await cancel_grant(db, principal, resource, lock)
+            return action == "cancel" and grant is not None and await grant(db, resource, lock)
         return resource.origin_user is None or resource.origin_user == user_id
 
-    return Access(actor, authorize)
+    return Access(actor, authorize, {"source": source.value, "user_id": user_id})
 
 
 async def authenticate_web(request: Request, db: AsyncSession, *, cancel_grant: CancelGrant | None = None) -> Access:

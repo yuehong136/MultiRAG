@@ -1,8 +1,10 @@
 """Lifecycle transitions run under the caller's PostgreSQL transaction.
 
-Only the admission port can create a Run. No dispatcher or business-worker
-path exists here. Waiting is a trusted form checkpoint, never an HTTP verb.
-Version 1 is a host-selected form position. Version 2 names a saved step.
+Only the admission port can create a Run. Only the holder of its lease can
+move it through the graph and end it. Nothing here sends anything outside, so
+a cancellation may end a Run that is still executing. Waiting is a trusted
+form checkpoint, never an HTTP verb. Version 1 is a host-selected form
+position. Version 2 names a saved step.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from uuid import uuid4
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.run_models import Run, RunEvent, RunInteraction, RunIssuer, RunOutbox
+from api.db.run_models import Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunOutbox
 from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.access import Access
 from api.run_platform.canvas import Source, conflict, existing
@@ -25,6 +27,9 @@ from api.run_platform.preflight import GraphRefused, check_graph
 from api.run_platform.schemas import RunEventEnvelope
 
 MAX_WAIT = timedelta(days=1)
+# A process can stop in the middle of a transaction and keep its row locks. The
+# server then ends that transaction, so that a takeover or a cancellation can go on.
+_LIMITS = sa.text("SELECT set_config('lock_timeout', '5s', true), set_config('idle_in_transaction_session_timeout', '5s', true)")
 
 
 async def clock(db: AsyncSession) -> datetime:
@@ -34,7 +39,14 @@ async def clock(db: AsyncSession) -> datetime:
     return now.astimezone(UTC)
 
 
+async def bound_locks(db: AsyncSession) -> None:
+    """Every writing transaction starts here, through ``authority`` or an exclusive gate."""
+    await db.execute(_LIMITS)
+
+
 async def authority(db: AsyncSession, generation: str, *, lock: bool) -> RunIssuer:
+    if lock:
+        await bound_locks(db)
     gate = await db.get(RunIssuer, 1, populate_existing=True, with_for_update={"read": True} if lock else None)
     if gate is None or gate.generation != generation or gate.mode not in {"open", "drain"} or await db.scalar(sa.select(sa.func.pg_is_in_recovery())) or (await clock(db)).date() < gate.open_day:
         unavailable()
@@ -54,6 +66,16 @@ def event_envelope(run: Run, event: RunEvent) -> RunEventEnvelope:
     return RunEventEnvelope(v=2, event_id=event.id, run_id=run.id, thread_id=run.scope_id, turn_id=run.turn_id, seq=event.seq, type=event.kind, created_at=event.created_at, data=event.data)
 
 
+async def read_events(db: AsyncSession, access: Access, generation: str, run_id: str, *, after: int, limit: int = 200) -> list[RunEventEnvelope]:
+    """Committed events behind ``after`` without a gap. A notification only says that it is worth asking."""
+    if after < 0 or not 0 < limit <= 1000:
+        unavailable()
+    await authority(db, generation, lock=False)
+    run, _ = await existing(db, access, run_id, "read", lock=False)
+    query = sa.select(RunEvent).where(RunEvent.run_id == run.id, RunEvent.seq > after).order_by(RunEvent.seq).limit(limit)
+    return [event_envelope(run, event) for event in await db.scalars(query)]
+
+
 async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target: RunStatus | None = None, data: dict[str, Any] | None = None) -> None:
     if target is not None:
         step = lifecycle(run).transition(target, expected_version=run.version)
@@ -62,6 +84,9 @@ async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target
             run.terminal_at = now
         if target == RunStatus.RUNNING and run.started_at is None:
             run.started_at = now
+    elif kind == "message.snapshot":
+        if run.status != RunStatus.RUNNING:
+            unavailable()
     elif run.last_seq != 0 or kind != "run.accepted":
         unavailable()
     run.updated_at = now
@@ -88,6 +113,9 @@ async def create(db: AsyncSession, access: Access, source: Source, target: Canva
     scope = await source.bind_scope(db, access, history_revision)
     if await db.scalar(sa.select(Run.id).where(Run.tenant_id == scope.tenant_id, Run.scope_id == scope.id, Run.terminal_at.is_(None))) is not None:
         raise state_conflict()
+    if history_revision or source.spoken:
+        # A Run starts from the frozen graph alone and would silently forget them.
+        raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details={"reason": "history_not_supported"})
     now = await clock(db)
     run = Run(
         id=uuid4().hex,
@@ -110,7 +138,19 @@ async def create(db: AsyncSession, access: Access, source: Source, target: Canva
     db.add(run)
     await append(db, run, now, "run.accepted", data={"operation": "retry" if previous else "message", "target_type": target.type, "mode": target.mode})
     await append(db, run, now, "run.queued", target=RunStatus.QUEUED)
+    db.add(RunLease(run_id=run.id, tenant_id=run.tenant_id, principal=access.principal, takeovers=0))
     return run
+
+
+async def release(db: AsyncSession, run: Run) -> None:
+    """Nobody executes this Run any more. The caller holds its lock and moves the fence.
+
+    Call it before changing the Run. Its query flushes, and half a transition
+    violates a constraint.
+    """
+    lease = await db.get(RunLease, run.id, populate_existing=True)
+    if lease is not None:
+        lease.owner = lease.until = None
 
 
 async def last_wait(db: AsyncSession, run: Run, *, lock: bool) -> RunInteraction | None:
@@ -200,6 +240,7 @@ async def add_wait(db: AsyncSession, run: Run, now: datetime, check: dict[str, A
         created_at=now,
         expires_at=now + lifetime,
     )
+    await release(db, run)
     db.add(wait)
     run.fence += 1
     data = {"interaction_id": wait_id, "revision": 1, "expires_at": wait.expires_at.isoformat(), "forms": check["forms"]}
@@ -282,8 +323,8 @@ async def cancel(db: AsyncSession, run: Run, actor: str, reason: str, observed: 
         return (200 if step.terminal else 202), RunState(id=run.id, status=step.status, version=run.version)
     if observed is not None and observed != run.version:
         raise state_conflict()
-    if step.status not in {RunStatus.QUEUED, RunStatus.WAITING_INPUT} or run.cancel_at or run.fence % 2 or (run.payload or {}).get("protocol") != "forms-v1":
-        # This slice cannot prove that an active executor has stopped.
+    executing = step.status == RunStatus.RUNNING
+    if step.status not in {RunStatus.QUEUED, RunStatus.WAITING_INPUT, RunStatus.RUNNING} or run.cancel_at or run.fence % 2 != executing or (run.payload or {}).get("protocol") != "forms-v1":
         unavailable()
     wait = await last_wait(db, run, lock=True)
     if step.status == RunStatus.WAITING_INPUT:
@@ -293,11 +334,14 @@ async def cancel(db: AsyncSession, run: Run, actor: str, reason: str, observed: 
     elif wait and wait.state != "submitted":
         unavailable()
     now = await clock(db)
+    await release(db, run)
     run.cancel_at = now
     run.cancel_cutoff = now + timedelta(seconds=30)
     run.cancel_actor = actor
     run.cancel_reason = reason
-    run.fence += 2
+    # No component of this slice acts outside, so an executor that has not
+    # noticed yet can only lose its writes. An unsettled permit will forbid this.
+    run.fence += 1 if executing else 2
     await append(db, run, now, "run.cancel_requested", target=RunStatus.CANCEL_REQUESTED, data={"reason_code": reason})
     await append(db, run, now, "run.cancelled", target=RunStatus.CANCELLED, data={"stage": "no_dispatch"})
     return 200, RunState(id=run.id, status=RunStatus.CANCELLED, version=run.version)

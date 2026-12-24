@@ -23,12 +23,13 @@ from sqlalchemy.orm import Session
 from agent.component.base import ComponentBase
 from agent.component.variable_assigner import VariableAssigner
 from api.db.db_models import User
-from api.db.run_models import Run, RunEvent, RunInteraction, RunNodeResult, RunOutbox, RunProgress
+from api.db.run_models import Run, RunEvent, RunInteraction, RunLease, RunNodeResult, RunOutbox, RunProgress
 from api.db.services.canvas_run_access import web_access
 from api.identity.legacy_owner import principal_from_legacy_owner_context
 from api.identity.principal import AuthenticationSource
 from api.run_platform.access import Access
-from api.run_platform.progress import Held, Sessions, advance, begin
+from api.run_platform.lease import Held, begin, take_over
+from api.run_platform.progress import Sessions, advance
 from tests.support.canvas_path_reset import dag_dsl
 
 T = TypeVar("T")
@@ -89,6 +90,8 @@ class Job:
     version: int | None = None
     held: Held | None = None
     hang: str = ""
+    # Continue a Run that nobody executes, under the fence it has now.
+    behind: int | None = None
 
 
 @contextmanager
@@ -118,9 +121,20 @@ def recorded(job: Job) -> Iterator[None]:
 
 
 async def take(sessions: Sessions, job: Job) -> Held:
-    assert job.version is not None
     async with sessions() as db, db.begin():
-        return await begin(db, await owner_access(db, job.owner), GENERATION, job.run_id, expected_version=job.version)
+        access = await owner_access(db, job.owner)
+        if job.behind is not None:
+            held = await take_over(db, access, GENERATION, job.run_id, expected_fence=job.behind, owner="another-host")
+            assert held is not None
+            return held
+        assert job.version is not None
+        return await begin(db, access, GENERATION, job.run_id, expected_version=job.version, owner="progress-host")
+
+
+def expire(engine: sa.Engine, run_id: str) -> None:
+    """The holder did not renew. Only the stored deadline moves, never a clock."""
+    with engine.begin() as db:
+        db.execute(sa.update(RunLease).where(RunLease.run_id == run_id, RunLease.until.is_not(None)).values(until=sa.func.clock_timestamp()))
 
 
 async def execute(sessions: Sessions, job: Job, holding: Callable[[Held], None] = lambda held: None) -> tuple[str, list[tuple[int, dict[str, Any]]]]:
@@ -189,7 +203,7 @@ def calls(path: Path) -> Counter[str]:
     return Counter(path.read_text(encoding="utf-8").split()) if path.exists() else Counter()
 
 
-_TABLES = {Run: Run.id, RunEvent: RunEvent.run_id, RunInteraction: RunInteraction.run_id, RunProgress: RunProgress.run_id, RunNodeResult: RunNodeResult.run_id}
+_TABLES = {Run: Run.id, RunLease: RunLease.run_id, RunEvent: RunEvent.run_id, RunInteraction: RunInteraction.run_id, RunProgress: RunProgress.run_id, RunNodeResult: RunNodeResult.run_id}
 
 
 def rows(engine: sa.Engine, run_id: str) -> dict[str, list[Any]]:

@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import threading
 from datetime import timedelta
 from typing import Any
@@ -17,15 +16,15 @@ from api.db.services import studio_choreography, studio_jobs, studio_planner
 from api.db.services.artwork_store import digest
 from api.media.studio_protocol import StudioError
 from common.app_config import get_app_config
-from tests.integration.test_studio_production import ASSET, SECOND
-from tests.integration.test_studio_production import install as publish
-from tests.integration.test_studio_takes import CALM, RUSH, SKILL, Pair, until
 from tests.support.creative_studio import key, registered
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.skills_http import image_http_api as image_http_api
 from tests.support.skills_http import image_http_database as image_http_database
 from tests.support.skills_http import image_resources as image_resources
 from tests.support.skills_http import skill_http as skill_http
+from tests.support.studio_performance import ASSET, SECOND
+from tests.support.studio_performance import install as publish
+from tests.support.studio_takes import CALM, RUSH, SKILL, Pair, until
 from tests.support.studio_walk import said
 
 pytestmark = pytest.mark.integration
@@ -298,7 +297,7 @@ def test_one_answer_starts_two_local_samples(asked: Asked) -> None:
     assert s.paid.requests[0][1] == studio_choreography.PAIR + studio_choreography.GAIT
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Needs an installed private engine")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Needs an installed private engine")
 def test_the_question_is_built_from_the_tool_the_private_server_lists(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Asked(skill_http, monkeypatch, engine=True)
     publish(skill_http, s.space, SECOND, "1.1.0")
