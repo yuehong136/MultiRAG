@@ -2,11 +2,12 @@
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit",
+        "matcher": "Edit|Write",
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-sync python scripts/hooks/post_edit_ruff.py"
+            "command": "uv run --no-sync python scripts/hooks/post_edit_ruff.py",
+            "timeout": 150
           }
         ]
       }
