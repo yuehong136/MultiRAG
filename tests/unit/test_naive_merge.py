@@ -76,6 +76,15 @@ def test_oversized_section_is_split_at_sentence_boundaries() -> None:
     assert "".join(chunks).count("word") == 200
 
 
+def test_zero_budget_keeps_every_parser_block_whole() -> None:
+    # Layout parsers (MinerU, Docling, PaddleOCR...) set 0: one block, one chunk. A figure keeps its caption, footnote and description together.
+    figure = "Figure caption\nFigure footnote\nVisible revenue rises. It then falls!"
+    images = [object(), object()]
+    assert [chunk.strip() for chunk in _nonempty(naive_merge([figure, "Next paragraph."], chunk_token_num=0))] == [figure, "Next paragraph."]
+    chunks, kept = naive_merge_with_images([figure, "Next paragraph."], images, chunk_token_num=0)
+    assert [(chunk.strip(), image) for chunk, image in zip(chunks, kept, strict=True) if chunk.strip()] == [(figure, images[0]), ("Next paragraph.", images[1])]
+
+
 def test_small_sections_are_merged_not_oversplit() -> None:
     sentences = ["alpha beta gamma delta" for _ in range(8)]  # 4 tokens each
     chunks = _nonempty(naive_merge(sentences, chunk_token_num=50, delimiter=DEFAULT_DELIMITER))

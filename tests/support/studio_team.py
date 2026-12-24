@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from common.app_config import get_app_config
-from tests.support.creative_studio import Workbench, key
+from tests.support.creative_studio import Workbench, key, wait
 
 
 class Team(Workbench):
@@ -39,3 +39,20 @@ class Team(Workbench):
 
     def image(self) -> str:
         return str(self.data("POST", self.path + "/samples/windward", 201, json={"index": 0, "name": "Sail"}, headers=self.headers)["id"])
+
+
+def screen(s: Team, *, still: bool = False) -> str:
+    if still:
+        file = s.data("POST", s.path + "/boards", 201, headers=s.headers, json={"revision_id": s.rev["id"], "name": "Still"})
+    else:
+        item = s.data("POST", s.path + "/exports", 202, headers=s.headers, json={"revision_id": s.rev["id"], "kind": "review"})
+        file = wait(s, s.path + "/jobs/" + item["id"])
+        assert file["state"] == "complete"
+    r = s.data("POST", s.team + "/reviews", 201, headers=s.headers, json={"revision_id": s.rev["id"], "title": "Screening", "kind": "board" if still else "review", "media_id": file["id"]})
+    return s.team + "/reviews/" + r["id"]
+
+
+def add_cut(s: Team) -> None:
+    shot = key()
+    s.rev["document"].update(shots=[{"id": shot, "title": "A", "note": "private direction"}], clips=[{"id": key(), "shot_id": shot, "frames": 18}])
+    s.rev = s.save(s.path, s.rev)

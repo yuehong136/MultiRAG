@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Tenant
-from tests.integration.test_provider_instances import create
+from tests.support.provider_instances import create
 from tests.support.provider_instances import http as http
 from tests.support.provider_instances import owned_engine as owned_engine
 

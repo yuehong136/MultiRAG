@@ -23,8 +23,8 @@ from api.db.services import studio_render
 from api.media.studio_codec import ffmpeg
 from api.skills.render_client import Client
 from common.app_config import get_app_config
-from tests.integration.test_skill_imports import Studio, pinned
 from tests.support.creative_studio import Workbench, key
+from tests.support.skill_imports import Studio, pinned
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.skills_http import image_http_api as image_http_api
 from tests.support.skills_http import image_http_database as image_http_database

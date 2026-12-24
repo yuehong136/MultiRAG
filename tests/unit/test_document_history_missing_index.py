@@ -22,6 +22,7 @@ def _store(backend: str, exists: bool = False) -> tuple[Any, Mock, Mock]:
     native.has_collection.return_value = exists
     native.get_database.return_value.get_table.side_effect = None if exists else InfinityException(ErrorCode.TABLE_NOT_EXIST, "missing table")
     pool = Mock()
+    native.describe_collection.return_value = {"fields": [{"name": "doc_id"}, {"name": "kb_id"}, {"name": "compile_kwd"}]}
     pool.get_conn.return_value = native
     store = SimpleNamespace(
         db_type=lambda: backend,
@@ -77,7 +78,7 @@ def test_existing_index_uses_delete_even_when_legacy_probe_says_false(backend: s
     if backend in {"elasticsearch", "opensearch"}:
         native.delete_by_query.assert_called_once()
     elif backend == "milvus":
-        native.delete.assert_called_once()
+        native.delete.assert_called_once_with("index", filter='(doc_id == "doc" && kb_id == "kb") && compile_kwd is null')
     else:
         native.get_database.return_value.get_table.return_value.delete.assert_called_once()
     store.index_exist.assert_not_called()

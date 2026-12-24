@@ -71,7 +71,7 @@ class _PipelineProbe:
 def dialog_pipeline_stubs(monkeypatch: pytest.MonkeyPatch) -> _PipelineProbe:
     """Keep both chat pipelines offline while leaving their web gates observable."""
     bundle = _PipelineBundle()
-    kb = SimpleNamespace(id="kb-1", name="dataset", tenant_id="tenant-unit")
+    kb = SimpleNamespace(id="kb-1", name="dataset", tenant_id="tenant-unit", parser_config={})
     tavily_calls: list[tuple[str, str]] = []
 
     def fake_llm_type(_db: Session, _tenant_id: str, _llm_id: str) -> list[str]:
@@ -147,7 +147,7 @@ def dialog_pipeline_stubs(monkeypatch: pytest.MonkeyPatch) -> _PipelineProbe:
     monkeypatch.setattr(
         dialog_service.settings,
         "retriever",
-        SimpleNamespace(retrieval=fake_retrieval),
+        SimpleNamespace(retrieval=fake_retrieval, retrieval_by_children=lambda chunks, *_: chunks),
     )
     monkeypatch.setattr(dialog_service, "message_fit_in", fake_message_fit_in)
     monkeypatch.setattr(dialog_service, "kb_prompt", fake_kb_prompt)
@@ -1045,7 +1045,7 @@ def knowledge_answer_case(request: pytest.FixtureRequest, monkeypatch: pytest.Mo
     if case == "configured":
         dialog_pipeline_stubs.dialog.prompt_config["empty_response"] = "no evidence"
     bundle = _PipelineBundle()
-    kb = SimpleNamespace(id="kb-1", name="dataset", tenant_id="tenant-unit")
+    kb = SimpleNamespace(id="kb-1", name="dataset", tenant_id="tenant-unit", parser_config={})
     monkeypatch.setattr(dialog_service, "get_models", lambda *_: ([kb], bundle, None, bundle, None))
     monkeypatch.setattr(dialog_service, "label_question", lambda *_: {})
 

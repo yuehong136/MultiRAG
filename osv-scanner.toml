@@ -77,3 +77,12 @@ reason = "orjson.loads 按 64 位哈希缓存对象键、碰撞时不比较字�
 id = "GHSA-xx49-6mph-j9xm"
 reason = "orjson.loads 收到已释放的 memoryview 时读已释放内存（别名 PYSEC-2026-4405 / CVE-2026-111189），3.5.0–3.13.0 全部受影响，无修复版。触发前提是调用方传入 memoryview；pymilvus、mistralai、ranx 传入的都是 str/bytes，仓库代码不直接调用。复查：orjson 发布修复版时立即升级。"
 
+# 2026-12-24 分诊：同批的 docutils、pypdf 已升级到修复版，以下两条升不了。
+
+[[IgnoredVulns]]
+id = "GHSA-p9cj-vqc4-6qf6"
+reason = "transformers 修复线 5.25.0（别名 CVE-2026-145808），severity high。该版要求 huggingface-hub>=2.4.0，而 datasets 5.0.1 限制 hub <2.0，datasets>=5.1.0 又要求 pyarrow>=24.0.0，被 infinity-sdk==0.7.0 的 pyarrow <23 挡死（把 pin 改为 5.25.0 后 `uv lock` 直接报 unsatisfiable）。受影响面只有 `transformers serve` 命令的 /load_model 与 /v1/audio/transcriptions 未执行 force_model 限制；我方只经 BCEmbedding、FlagEmbedding 在进程内加载向量与重排模型，代码、镜像与启动脚本都不运行 transformers serve。复查：infinity-sdk 放开 pyarrow 上界时，与 pyarrow 那条一并升级。"
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+reason = "pillow 13.0.0 已是 PyPI 最新版，公告范围 <=13.0.0，无修复版（别名 CVE-2026-137940），severity medium。触发条件是 ImageMath 对 32 位整数图做整除或取模且除数为 -1。仓库代码不使用 ImageMath；依赖里只有 psd-tools 的 _remove_white_background 调用它，运算前已转成 float，且除数取 max(alpha, 1)，走不到整数除法。复查：pillow 发布修复版时立即升级。"

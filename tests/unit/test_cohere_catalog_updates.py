@@ -61,7 +61,7 @@ def test_python_active_catalog_lists_current_models_and_only_supported_capabilit
 def test_go_catalog_keeps_its_identity_and_available_asr_contract() -> None:
     native = json.loads((ROOT / "configs/models/cohere.json").read_text())
     models = {row["name"]: row for row in native["models"]}
-    assert native["name"] == "CoHere" and native["class"] == "cohere"
+    assert native["name"] == "Cohere" and native["class"] == "cohere"
     assert native["url_suffix"]["asr"] == "audio/transcriptions"
     assert len(models) == len(native["models"]) == 19
     for name, limit in NEW_CHAT.items():

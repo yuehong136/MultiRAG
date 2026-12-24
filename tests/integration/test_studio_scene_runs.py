@@ -15,12 +15,12 @@ from api.db.db_models import StudioSceneRun, TenantModel
 from api.db.services import studio_dailies, studio_planner, studio_scene_worker
 from api.media.studio_codec import ffmpeg
 from common.app_config import get_app_config
-from tests.integration.test_creative_assets import picture
 from tests.support.creative_studio import Workbench, key, registered
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.studio_bench import picture
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]

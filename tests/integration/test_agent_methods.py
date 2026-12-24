@@ -5,16 +5,15 @@ from typing import Any
 import pytest
 import requests
 
-from tests.integration.test_skill_use import call
-from tests.integration.test_studio_methods import choose
-from tests.integration.test_studio_missions import Stage
 from tests.runtime_attachment_support import capture_chat_model, sse_frames
+from tests.support.skill_use import call
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.skills_http import image_http_api as image_http_api
 from tests.support.skills_http import image_http_database as image_http_database
 from tests.support.skills_http import image_resources as image_resources
 from tests.support.skills_http import install, skill_complete, skill_request
 from tests.support.skills_http import skill_http as skill_http
+from tests.support.studio_bench import Stage, choose
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]

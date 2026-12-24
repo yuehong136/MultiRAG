@@ -115,8 +115,8 @@ async def test_retrieval_prunes_before_all_ranking_paths(monkeypatch: pytest.Mon
     monkeypatch.setattr(dealer, "_knn_scores", scores)
     monkeypatch.setattr(dealer, "rerank_by_model", model_rank)
     options = {"rerank_mdl": object() if external else None, "kb_ids": ["a", "b"], "rank_feature": {}, "highlight": True}
-    first = await dealer.retrieval("query", "permission predicate", None, ["tenant"], ["name-a", "name-b"], 1, 1, **options)
-    second = await dealer.retrieval("query", "permission predicate", None, ["tenant"], ["name-a", "name-b"], 2, 1, **options)
+    first = await dealer.retrieval("query", "permission predicate", object(), ["tenant"], ["name-a", "name-b"], 1, 1, **options)
+    second = await dealer.retrieval("query", "permission predicate", object(), ["tenant"], ["name-a", "name-b"], 2, 1, **options)
     assert first["total"] == second["total"] == 2
     assert [row["chunk_id"] for row in first["chunks"] + second["chunks"]] == ["one", "two"]
     assert {row["doc_id"] for row in first["doc_aggs"]} == {"live", "other"}
@@ -142,7 +142,7 @@ async def test_pruning_keeps_deep_page_window_and_candidate_count(monkeypatch: p
     monkeypatch.setattr(dealer, "search", fetch)
     monkeypatch.setattr(dealer, "_existing_doc_ids", AsyncMock(return_value={"live", "other"}))
     monkeypatch.setattr(settings, "DOC_ENGINE_INFINITY", False)
-    ranks = await dealer.retrieval("query", "", None, "tenant", ["name"], 8, 10, rank_feature={}, aggs=False)
+    ranks = await dealer.retrieval("query", "", object(), "tenant", ["name"], 8, 10, rank_feature={}, aggs=False)
     assert fetch.call_args.args[0]["page"] == 2
     assert fetch.call_args.args[0]["size"] == 70
     assert ranks["total"] == 2 and len(ranks["chunks"]) == 2

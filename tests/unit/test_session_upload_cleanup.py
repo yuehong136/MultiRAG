@@ -225,7 +225,10 @@ def test_endpoint_uses_authenticated_owner_and_reports_cleanup_failure(client: T
         return kwargs["session_id"] != "missing"
 
     monkeypatch.setattr(ConversationService, "delete_with_runtime_uploads", delete)
+    # A caller cannot name another owner: the request is refused before any session is touched.
     response = client.request("DELETE", "/api/v1/chats/chat/sessions", json={"ids": ["failed"], "created_by": "foreign"})
+    assert response.status_code == 422 and calls == []
+    response = client.request("DELETE", "/api/v1/chats/chat/sessions", json={"ids": ["failed"]})
     assert response.json()["code"] != 0 and "retry" in response.json()["message"] and "data" not in response.json()
     response = client.request("DELETE", "/api/v1/chats/chat/sessions", json={"ids": ["ok", "ok", "missing", "failed"]})
     assert response.json()["code"] == 0 and response.json()["data"]["success_count"] == 1

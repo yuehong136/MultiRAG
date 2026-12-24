@@ -12,9 +12,9 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import TenantModelInstance, TenantModelProvider
 from api.db.services import provider_balance
-from tests.integration.test_agent_db_probe_transition import bootstrapped_engine as bootstrapped_engine
-from tests.integration.test_provider_instances import registered_provider
 from tests.support.agent_update_release import release_api as release_api
+from tests.support.database import bootstrapped_engine as bootstrapped_engine
+from tests.support.provider_instances import registered_provider
 
 
 def test_balance_is_owned_read_only_and_never_follows_redirects(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

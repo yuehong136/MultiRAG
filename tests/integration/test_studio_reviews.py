@@ -9,33 +9,16 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import StudioReview, StudioReviewPass
 from api.db.services.artwork_store import now
-from tests.support.creative_studio import key, wait
+from tests.support.creative_studio import key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
-from tests.support.studio_team import Team
+from tests.support.studio_team import Team, add_cut, screen
 
 pytestmark = pytest.mark.integration
 
 Json = dict[str, Any]
-
-
-def screen(s: Team, *, still: bool = False) -> str:
-    if still:
-        file = s.data("POST", s.path + "/boards", 201, headers=s.headers, json={"revision_id": s.rev["id"], "name": "Still"})
-    else:
-        item = s.data("POST", s.path + "/exports", 202, headers=s.headers, json={"revision_id": s.rev["id"], "kind": "review"})
-        file = wait(s, s.path + "/jobs/" + item["id"])
-        assert file["state"] == "complete"
-    r = s.data("POST", s.team + "/reviews", 201, headers=s.headers, json={"revision_id": s.rev["id"], "title": "Screening", "kind": "board" if still else "review", "media_id": file["id"]})
-    return s.team + "/reviews/" + r["id"]
-
-
-def add_cut(s: Team) -> None:
-    shot = key()
-    s.rev["document"].update(shots=[{"id": shot, "title": "A", "note": "private direction"}], clips=[{"id": key(), "shot_id": shot, "frames": 18}])
-    s.rev = s.save(s.path, s.rev)
 
 
 def link(s: Team, review: str, feedback: bool = True) -> tuple[str, dict[str, str]]:

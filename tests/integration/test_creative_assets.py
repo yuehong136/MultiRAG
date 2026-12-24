@@ -9,21 +9,15 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import StudioAsset
 from api.media.studio_storage import bucket
-from tests.integration.test_image_artworks import BATCH, Studio
 from tests.support.creative_studio import ROOT, Workbench, key
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.image_artworks import BATCH, Studio
+from tests.support.studio_bench import picture
 
 pytestmark = pytest.mark.integration
-
-
-def picture(color: str) -> bytes:
-    blob = BytesIO()
-    with Image.new("RGB", (300, 300), color) as image:
-        image.save(blob, format="PNG")
-    return blob.getvalue()
 
 
 def test_media_is_private(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

@@ -258,7 +258,10 @@ test = []
 required-version = ">=0.13.10,<0.14"
 # Crawl4AI's fork installs the same litellm namespace as our direct dependency.
 # Keep one owner of those modules so install order cannot change the runtime.
-exclude-dependencies = ["unclecode-litellm"]
+# scholarly declares its documentation theme as a runtime requirement and never imports it.
+# The theme brings Sphinx, whose releases for Python 3.12 hold docutils below the fixed 0.23.1
+# (GHSA-c3cf-rq9c-2hg9, GHSA-v94f-35v7-v735).
+exclude-dependencies = ["unclecode-litellm", "sphinx-rtd-theme"]
 override-dependencies = [
     # Infinity SDK 0.7.0's wheel declares a historical setuptools<81 bound,
     # but none of its 24 Python source files uses setuptools/pkg_resources.

@@ -9,35 +9,14 @@ import pytest
 from PIL import Image
 
 from common.app_config import get_app_config
-from tests.integration.test_image_artworks import BATCH, ROOT, VERSION, Studio, key
-from tests.integration.test_image_layouts import draft, setup
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.image_artworks import BATCH, Studio, key, start_template
+from tests.unit.test_image_artwork_protocol import VERSION
 
 pytestmark = pytest.mark.integration
-
-
-def _start(env: dict[str, Any], patch: pytest.MonkeyPatch, *, flat: bool = False) -> tuple[Studio, str, str, dict[str, Any], dict[str, Any]]:
-    s, w, base, new = setup(env, patch, flat=flat)
-    assert not s.data("GET", ROOT + "/capabilities")["templates"]
-    s.request("GET", w + "/templates", 403)
-    access = get_app_config().image_artwork
-    patch.setattr(access, "templates", access.read)
-    caps = s.data("GET", ROOT + "/capabilities")
-    assert caps["templates"]
-    path, row, etag = draft(s, w, new)
-    caption = {"value": "07.21", "size_px": 44, "line_height_px": 66, "align": "center", "color": "#222222", "font_key": caps["fonts"][0]["key"]}
-    args = {
-        "draft_id": row["id"],
-        "revision": 1,
-        "request_id": key(),
-        "name": "Deck",
-        "protected_ids": [] if flat else [row["state"]["output"]["layers"][1]["layer_id"]],
-        "fields": [{"role": "headline", "caption": {**caption, "value": "Title"}}, {"role": "date", "caption": caption}],
-    }
-    return s, w, base, args, etag
 
 
 def _apply(s: Studio, w: str, base: str, template: str) -> tuple[str, dict[str, Any], dict[str, str]]:
@@ -52,7 +31,7 @@ def _apply(s: Studio, w: str, base: str, template: str) -> tuple[str, dict[str, 
 
 
 def test_freeze_scope_immutable_rules_and_independent_lifetimes(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    s, w, base, args, etag = _start(image_http_api, monkeypatch)
+    s, w, base, args, etag = start_template(image_http_api, monkeypatch)
     end = w + "/templates"
     s.request("GET", end, 403, "api")
     s.request("POST", end, 404, "other", json=args)
@@ -116,7 +95,7 @@ def test_freeze_scope_immutable_rules_and_independent_lifetimes(image_http_api: 
 
 @pytest.mark.parametrize("flat", [False, True])
 def test_derived_template_fields_remain_editable_no_generation(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, flat: bool) -> None:
-    s, w, base, args, _ = _start(image_http_api, monkeypatch, flat=flat)
+    s, w, base, args, _ = start_template(image_http_api, monkeypatch, flat=flat)
     template = s.data("POST", w + "/templates", 201, json=args)
     before = s.data("GET", w)
     path, row, match = _apply(s, w, base, template["id"])
@@ -158,7 +137,7 @@ def test_derived_template_fields_remain_editable_no_generation(image_http_api: d
 
 
 def test_collision_blocks_paid_ticket_and_direct_publish_but_leaves_other_sizes_usable(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    s, w, base, args, _ = _start(image_http_api, monkeypatch)
+    s, w, base, args, _ = start_template(image_http_api, monkeypatch)
     template = s.data("POST", w + "/templates", 201, json=args)
     path, row, match = _apply(s, w, base, template["id"])
     state = row["state"]
@@ -177,7 +156,7 @@ def test_collision_blocks_paid_ticket_and_direct_publish_but_leaves_other_sizes_
 
 
 def test_reviewed_background_is_retained_by_template_and_instance_without_rebilling(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    s, w, base, args, match = _start(image_http_api, monkeypatch)
+    s, w, base, args, match = start_template(image_http_api, monkeypatch)
     path = w + "/drafts/" + args["draft_id"]
     opts = {"revision": 1, "model_id": s.openai, "prompt": "test"}
     quote = s.data("POST", path + "/background-plans", json=opts)

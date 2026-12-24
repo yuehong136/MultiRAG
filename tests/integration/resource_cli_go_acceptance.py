@@ -17,10 +17,10 @@ from api.db.db_models import Dialog, Knowledgebase, Memory, Search, Task, Tenant
 from api.db.joint_services import memory_write_runtime
 from common import settings
 from core.utils.task_runtime import TASK_CANCEL_MARKER, runtime_redis
-from tests.integration.test_document_ingest import ingest_api as ingest_api
-from tests.integration.test_document_ingest import tasks
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.dataset_management_http import management_api as management_api
+from tests.support.document_ingest import ingest_api as ingest_api
+from tests.support.document_ingest import tasks
 from tests.support.document_parse_retirement import parse_api as parse_api
 from tests.support.registered_model import register_model
 from tests.support.resource_journal import ResourceJournal

@@ -10,13 +10,12 @@ from api.db.db_models import StudioJob
 from api.db.services import studio_planner
 from api.media.studio_protocol import StudioError
 from common.app_config import get_app_config
-from tests.integration.test_studio_reviews import add_cut, screen
 from tests.support.creative_studio import key, registered, wait
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_http import image_http_database as image_http_database
 from tests.support.document_image_read_service import image_resources as image_resources
-from tests.support.studio_team import Team
+from tests.support.studio_team import Team, add_cut, screen
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]

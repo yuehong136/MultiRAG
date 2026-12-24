@@ -167,10 +167,10 @@ async def test_run_raptor_for_kb_skips_docs_with_existing_chunks(monkeypatch: py
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             assert kwargs["tree_builder"] == "raptor" and kwargs["clustering_method"] == "gmm"
 
-        async def __call__(self, inputs: list[tuple[str, np.ndarray]], seed: int, callback: Any, task_id: str) -> tuple[list[tuple[str, np.ndarray]], list[tuple[int, int]]]:
+        async def __call__(self, inputs: list[tuple[str, np.ndarray, str]], seed: int, callback: Any, task_id: str) -> tuple[list[tuple[Any, ...]], list[tuple[int, int]]]:
             assert task_id == "task-1"
-            generated.append([content for content, _vector in inputs])
-            return [*inputs, ("new summary", np.array([0.5, 0.5]))], [(0, 2), (2, 3)]
+            generated.append([content for content, _vector, _source in inputs])
+            return [*inputs, ("new summary", np.array([0.5, 0.5]), [source for _content, _vector, source in inputs])], [(0, 2), (2, 3)]
 
     monkeypatch.setattr(raptor_module, "RecursiveAbstractiveProcessing4TreeOrganizedRetrieval", Raptor)
     monkeypatch.setattr(task_executor.rag_tokenizer, "tokenize", lambda text: text)
@@ -188,6 +188,7 @@ async def test_run_raptor_for_kb_skips_docs_with_existing_chunks(monkeypatch: py
     )
     assert generated == [["first source", "second source"]]
     assert len(chunks) == 1 and chunks[0]["doc_id"] == "doc-miss" and chunks[0]["content_with_weight"] == "new summary"
+    assert chunks[0]["extra"]["source_chunk_ids"] == ["first", "second"]
     assert tokens > 0 and previous == {"doc-miss": {}}
     assert len(messages) == 1 and "doc:doc-hit checkpoint" in messages[0]["msg"] and "prog" not in messages[0]
     assert [call["doc_id"] for call in store.calls] == ["doc-hit", "doc-miss", task_executor.GRAPH_RAPTOR_FAKE_DOC_ID]

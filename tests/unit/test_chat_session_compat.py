@@ -87,4 +87,4 @@ def test_session_payload_reads_both_message_shapes(wrapped: bool) -> None:
 
     messages = [{"role": "assistant", "content": "hello"}, {"role": "user", "content": "hi"}]
     payload = build_session_response({"id": "session", "dialog_id": "chat", "message": {"messages": messages} if wrapped else messages})
-    assert payload == {"id": "session", "chat_id": "chat", "messages": messages}
+    assert payload == {"id": "session", "chat_id": "chat", "messages": messages, "reference": []}

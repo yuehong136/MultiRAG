@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -89,6 +90,7 @@ def test_mutable_defaults_survive_actual_assigner_and_repeated_reset(monkeypatch
 @pytest.mark.parametrize("template_path", _LIST_VARIABLE_TEMPLATES, ids=lambda path: path.name)
 def test_real_templates_with_legacy_empty_variables_reset(monkeypatch: pytest.MonkeyPatch, db: Session, template_path: Path) -> None:
     from agent.component import llm
+    from core.flow.extractor.extractor import Extractor
 
     class ConfiguredModel:
         def bind_tools(self, session: Any, metadata: list[dict[str, Any]]) -> None:
@@ -108,6 +110,7 @@ def test_real_templates_with_legacy_empty_variables_reset(monkeypatch: pytest.Mo
     monkeypatch.setattr(llm, "db_connection", model_config_db)
     monkeypatch.setattr(llm, "resolve_model_type", model_types)
     monkeypatch.setattr(llm, "get_model_config_by_type_and_name", lambda *args: {})
+    monkeypatch.setattr(llm, "get_tenant_default_model_by_type", lambda session, tenant_id, model_type: {"id": "a" * 32} if (tenant_id, model_type) == ("template-unit", "chat") else {})
     monkeypatch.setattr(llm, "LLMBundle", lambda *args, **kwargs: ConfiguredModel())
     monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)
     source = json.loads(template_path.read_text(encoding="utf-8"))["dsl"]
@@ -120,6 +123,11 @@ def test_real_templates_with_legacy_empty_variables_reset(monkeypatch: pytest.Mo
     canvas = Canvas(json.dumps(normalized), tenant_id="template-unit")
     assert set(canvas.components) == set(normalized["components"])
     for component in canvas.components.values():
+        if isinstance(component["obj"], Extractor) and not component["obj"]._param.llm_id:
+            # It names no model, so it takes the tenant's default, and only once it runs.
+            assert component["obj"].chat_mdl is None
+            asyncio.run(component["obj"]._prepare_chat_model())
+            assert component["obj"]._model_selection[3]["config"] == {"id": "a" * 32}
         if hasattr(component["obj"], "chat_mdl"):
             assert isinstance(component["obj"].chat_mdl, ConfiguredModel)
     for _ in range(2):

@@ -18,10 +18,10 @@ from api.db.db_models import Document, Knowledgebase, Task, get_async_db
 from api.db.services.task_service import TaskService, has_canceled
 from common.constants import TaskStatus
 from core.utils.task_runtime import TASK_CANCEL_MARKER, checkpoint_key, runtime_redis
-from tests.integration.test_sandbox_provider_settings import sandbox_admin_runtime as sandbox_admin_runtime
 from tests.support.dataset_management_http import management_api as management_api
 from tests.support.dataset_management_http import request_api, sql_state
 from tests.support.resource_journal import ResourceJournal
+from tests.support.sandbox_admin import sandbox_admin_runtime as sandbox_admin_runtime
 
 
 def test_list_ingestion_tasks_scope(management_api: dict[str, Any]) -> None:

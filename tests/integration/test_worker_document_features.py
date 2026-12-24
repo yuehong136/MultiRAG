@@ -17,8 +17,8 @@ from api.db.db_models import Document, Knowledgebase, Task
 from common import settings
 from core.nlp import search
 from core.utils.redis_conn import REDIS_CONN
-from tests.integration.test_document_ingest import evidence, index_snapshot, post, source, tasks
-from tests.integration.test_document_ingest import ingest_api as ingest_api
+from tests.support.document_ingest import evidence, index_snapshot, post, source, tasks
+from tests.support.document_ingest import ingest_api as ingest_api
 from tests.support.document_parse_retirement import parse_api as parse_api
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 from tests.support.web_consumer import pinned_web_checkout, tsx_runner
