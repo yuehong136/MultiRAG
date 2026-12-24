@@ -1,7 +1,6 @@
 """Two takes of one shot stand on the same footsteps, under the same camera."""
 
 import json
-from copy import deepcopy
 from itertools import pairwise
 from typing import Any
 from uuid import uuid4
@@ -10,18 +9,18 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from agent.sandbox.production import broker, choreography, policy
+from agent.sandbox.production import broker, choreography, policy, retarget
 from agent.sandbox.production.edits import compose
 from agent.sandbox.production.engine.curves import evaluate
 from agent.sandbox.production.locomotion import direct
-from agent.sandbox.production.phrases import Phrase, Retime, Score, Shade, gesture, shade
+from agent.sandbox.production.phrases import ACCENTS, Phrase, Retime, Score, Shade, gesture, prop_cues, shade
 from api.db.services import studio_choreography
 from api.media.studio_blocking import CAMERA, CONTROLS, LIGHT, REST, Performance
 from api.media.studio_moves import Preview, preview
 from api.media.studio_script import StudioError
-from api.media.studio_takes import Ask, Move, Takes, act, divide, eligible, follow, rehearse, settle, steady
+from api.media.studio_takes import WAYS, Ask, Move, Takes, act, divide, eligible, follow, rehearse, settle, steady
 from mcp import Tool
-from tests.support.studio_walk import movement_schema, walk
+from tests.support.studio_walk import movement_schema, said, walk
 
 Json = dict[str, Any]
 SKILL = "grounded-acting"
@@ -323,7 +322,7 @@ def asked(source: Json, feet: str = "source", intent: str = "sequence", cue: Jso
 
 
 def answer(**changes: Any) -> Json:
-    return {"skill": SKILL, "move": {"action": "approach", "travel_cm": 72, "beat": 40, "lead": "R", "facing": 0}, "A": deepcopy(CALM), "B": deepcopy(RUSH), **changes}
+    return {"skill": SKILL, "move": {"action": "approach", "travel_cm": 72, "beat": 40, "lead": "R", "facing": 0}, "A": said(CALM), "B": said(RUSH), **changes}
 
 
 class Listed(broker.Session):
@@ -405,14 +404,16 @@ def test_only_actions_that_fit_the_kept_footsteps_are_offered() -> None:
         {"label": " "},
         {"note": "See https://example.com"},
         {"strength": 200},
-        {"accents": [{"control": "lens", "frame": 40, "by": 9}]},
-        {"accents": [{"control": "nod", "frame": 1, "by": 9}]},
+        {"accents": [{"way": "lens", "frame": 40, "degrees": 9}]},
+        {"accents": [{"way": "head_down", "frame": 1, "degrees": 9}]},
+        {"accents": [{"way": "head_down", "frame": 40, "degrees": -9}]},
+        {"accents": [{"control": "nod", "frame": 40, "by": 9}]},
         {"accents": None},
     ],
 )
 def test_a_fault_in_one_take_leaves_the_other(wrong: Json) -> None:
     motion = rehearse(asked(actor(), "new"))
-    _, floor, parts = divide(json.dumps(answer(A={**CALM, **wrong})), motion, "new", [SKILL])
+    _, floor, parts = divide(json.dumps(answer(A={**said(CALM), **wrong})), motion, "new", [SKILL])
     assert floor and parts[0] == "invalid_proposal" and parts[1][0].label == "急切"
 
 
@@ -423,14 +424,14 @@ def test_a_fault_in_one_take_leaves_the_other(wrong: Json) -> None:
         "{",
         "[" * 7000,
         "[]",
-        json.dumps({"skill": SKILL, "move": answer()["move"], "A": CALM}),
+        json.dumps({"skill": SKILL, "move": answer()["move"], "A": said(CALM)}),
         json.dumps(answer(skill="another")),
         json.dumps({k: v for k, v in answer().items() if k != "skill"}),
         json.dumps(answer(move={**answer()["move"], "action": "dance"})),
         json.dumps(answer(move={**answer()["move"], "beat": 10})),
         json.dumps(answer(move={**answer()["move"], "touch": 60})),
         json.dumps(answer(move=None)),
-        json.dumps(answer(C=CALM)),
+        json.dumps(answer(C=said(CALM))),
     ],
 )
 def test_a_fault_in_the_shared_movement_stops_both(raw: str) -> None:
@@ -453,13 +454,41 @@ def test_a_take_that_changes_nothing_is_named() -> None:
         settle(given)
 
 
+def test_every_named_direction_moves_the_body_that_way() -> None:
+    """Measured on joint positions and on the aim at the prop, both written without these names. Stage +X is the actor's left, +Z the front."""
+    assert sorted(WAYS.values()) == sorted((c, sign) for c in ACCENTS for sign in (1, -1))
+
+    def limbs(side: float) -> list[tuple[float, float, float]]:
+        return [(200 * side, 1100, 0), (200 * side, 850, 10), (100 * side, 900, 0), (100 * side, 480, 5), (100 * side, 80, 0), (100 * side, 20, 120)]
+
+    def torso(neck: tuple[float, float, float], left: tuple[float, float, float], right: tuple[float, float, float]) -> dict[str, float]:
+        return retarget.body([(0, 950, 0), neck, (neck[0], neck[1] + 200, neck[2]), left, *limbs(1), right, *limbs(-1)])
+
+    still = ((0, 1400, 0), (170, 1380, 0), (-170, 1380, 0))
+    for name, pose in {
+        "chest_forward": ((0, 1390, 120), *still[1:]),
+        "chest_back": ((0, 1390, -120), *still[1:]),
+        "chest_lean_left": ((90, 1390, 0), *still[1:]),
+        "chest_lean_right": ((-90, 1390, 0), *still[1:]),
+        # The chest faces left when the left shoulder is behind the right one.
+        "chest_turn_left": (still[0], (150, 1380, -80), (-150, 1380, 80)),
+        "chest_turn_right": (still[0], (150, 1380, 80), (-150, 1380, -80)),
+    }.items():
+        control, sign = WAYS[name]
+        assert (torso(*pose)[control] - torso(*still)[control]) * sign > 8, name
+    # The prop stands to the left and below the eyes, or to the right of an actor who holds it in the other hand.
+    assert prop_cues(actor(prop="left"))["look"] * WAYS["head_turn_left"][1] > 8
+    assert prop_cues(actor(prop="right"))["look"] * WAYS["head_turn_right"][1] > 8
+    assert prop_cues(actor())["nod"] * WAYS["head_down"][1] > 2
+
+
 def test_two_equal_answers_are_not_two_takes() -> None:
     motion = rehearse(asked(actor(), "new"))
     with pytest.raises(StudioError, match="takes_identical"):
-        divide(json.dumps(answer(B={**CALM, "label": "Again"})), motion, "new", [SKILL])
+        divide(json.dumps(answer(B={**said(CALM), "label": "Again"})), motion, "new", [SKILL])
     # Two samples of one walk still differ by their seeds.
     walking = rehearse(asked(actor(), "new", "locomotion"))
-    assert both(divide(json.dumps(answer(B={**CALM, "label": "Again"})), walking, "new", [SKILL])[2])
+    assert both(divide(json.dumps(answer(B={**said(CALM), "label": "Again"})), walking, "new", [SKILL])[2])
 
 
 @pytest.mark.parametrize(("source", "feet", "intent"), [(actor(), "new", "sequence"), (walked(), "source", "sequence"), (actor(), "new", "locomotion")])
@@ -470,14 +499,15 @@ def test_the_question_is_closed_and_every_valid_answer_can_be_staged(source: Jso
         assert item["additionalProperties"] is False and set(item["required"]) == set(item["properties"])
     assert "$ref" not in json.dumps(schema)
     lane = schema["properties"]["B"]["properties"]["accents"]["items"]["properties"]
-    assert not set(lane["control"]["enum"]) & (CAMERA | LIGHT | set(source["pins"]))
+    offered = {WAYS[way][0] for way in lane["way"]["enum"]}
+    assert offered and not offered & (CAMERA | LIGHT | set(source["pins"]))
     checker = Draft202012Validator(schema)
     motion = rehearse(body, body.cue)
     for frame in (lane["frame"]["minimum"], 60, lane["frame"]["maximum"]):
-        for by in (-45, 45):
-            for control in lane["control"]["enum"]:
+        for degrees in (1, 45):
+            for way in lane["way"]["enum"]:
                 move = {k: v for k, v in answer()["move"].items() if k in schema["properties"]["move"]["properties"]}
-                accent = [{"control": control, "frame": frame, "by": by}]
-                reply = answer(move=move, A={**CALM, "accents": accent}, B={**RUSH, "accents": accent})
+                accent = [{"way": way, "frame": frame, "degrees": degrees}]
+                reply = answer(move=move, A={**said(CALM), "accents": accent}, B={**said(RUSH), "accents": accent})
                 checker.validate(reply)
-                assert both(divide(json.dumps(reply), motion, feet, [SKILL])[2]), (control, frame, by)
+                assert both(divide(json.dumps(reply), motion, feet, [SKILL])[2]), (way, frame, degrees)

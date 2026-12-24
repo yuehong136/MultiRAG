@@ -26,6 +26,7 @@ from tests.support.skills_http import image_http_api as image_http_api
 from tests.support.skills_http import image_http_database as image_http_database
 from tests.support.skills_http import image_resources as image_resources
 from tests.support.skills_http import skill_http as skill_http
+from tests.support.studio_walk import said
 
 pytestmark = pytest.mark.integration
 Json = dict[str, Any]
@@ -39,7 +40,7 @@ class Paid:
 
     def __init__(self) -> None:
         self.requests: list[tuple[Json, str, list[Json]]] = []
-        self.reply: Json | str = {"move": MOVE, "A": CALM, "B": RUSH}
+        self.reply: Json | str = {"move": MOVE, "A": said(CALM), "B": said(RUSH)}
         self.problem: StudioError | None = None
         self.held = False
         self.release = threading.Event()
@@ -170,8 +171,8 @@ def test_until_the_answer_both_takes_are_one_piece_of_work(asked: Asked) -> None
         ("provider_rejected", None, "failed", "provider_rejected", None),
         ("dispatch_unknown", None, "interrupted", "dispatch_unknown", None),
         (None, "", "failed", "invalid_proposal", 60),
-        (None, {"move": {**MOVE, "action": "cross"}, "A": CALM, "B": RUSH}, "failed", "invalid_proposal", 60),
-        (None, {"move": MOVE, "A": CALM, "B": {**CALM, "label": "Again"}}, "failed", "takes_identical", 60),
+        (None, {"move": {**MOVE, "action": "cross"}, "A": said(CALM), "B": said(RUSH)}, "failed", "invalid_proposal", 60),
+        (None, {"move": MOVE, "A": said(CALM), "B": {**said(CALM), "label": "Again"}}, "failed", "takes_identical", 60),
     ],
 )
 def test_without_an_answer_neither_take_exists(asked: Asked, problem: str | None, reply: Any, state: str, code: str, tokens: int | None) -> None:
@@ -186,7 +187,7 @@ def test_without_an_answer_neither_take_exists(asked: Asked, problem: str | None
         assert s.data("POST", s.job + job["id"] + "/cancel")["state"] == state
     assert len(s.paid.requests) == 1 and not s.stage.calls
     # A new order is a new decision by the director, and a new call.
-    s.paid.problem, s.paid.reply = None, {"move": MOVE, "A": CALM, "B": RUSH}
+    s.paid.problem, s.paid.reply = None, {"move": MOVE, "A": said(CALM), "B": said(RUSH)}
     assert [j["state"] for j in s.pair()] == ["complete", "complete"]
     assert len(s.paid.requests) == 2
 
@@ -194,7 +195,7 @@ def test_without_an_answer_neither_take_exists(asked: Asked, problem: str | None
 @pytest.mark.parametrize("wrong", [0, 1])
 def test_a_fault_in_one_part_of_the_answer_leaves_the_other_take(asked: Asked, wrong: int) -> None:
     s = asked
-    s.paid.reply = {"move": MOVE, "A": CALM, "B": RUSH, "AB"[wrong]: {**CALM, "note": "See https://example.com"}}
+    s.paid.reply = {"move": MOVE, "A": said(CALM), "B": said(RUSH), "AB"[wrong]: {**said(CALM), "note": "See https://example.com"}}
     done = s.pair()
     bad, good = done[wrong], done[1 - wrong]
     assert (bad["state"], bad["error"]) == ("failed", "invalid_proposal") and bad["group"]["answered"] is False
@@ -282,7 +283,7 @@ def test_an_answer_that_comes_too_late_stages_nothing(asked: Asked, change: str)
 
 def test_one_answer_starts_two_local_samples(asked: Asked) -> None:
     s = asked
-    s.paid.reply = {"move": {**MOVE, "travel_cm": 81, "lead": "L"}, "A": CALM, "B": RUSH}
+    s.paid.reply = {"move": {**MOVE, "travel_cm": 81, "lead": "L"}, "A": said(CALM), "B": said(RUSH)}
     s.stage.held = "Press on"
     items = s.order(s.body(**WALK))
     calm = s.finish(items[0]["id"])
@@ -302,7 +303,7 @@ def test_the_question_is_built_from_the_tool_the_private_server_lists(skill_http
     publish(skill_http, s.space, SECOND, "1.1.0")
     camera = next(c["pin"] for c in s.data("GET", s.route)["choices"] if c["name"] == SECOND)
     # Two Skills are offered. The answer names the one that both takes follow.
-    s.paid.reply = {"skill": SKILL, "move": {**MOVE, "travel_cm": 72, "lead": "R"}, "A": CALM, "B": RUSH}
+    s.paid.reply = {"skill": SKILL, "move": {**MOVE, "travel_cm": 72, "lead": "R"}, "A": said(CALM), "B": said(RUSH)}
     calm, rush = s.pair(feet="new", pin=camera, alternatives=[s.pin])
     assert [j["state"] for j in (calm, rush)] == ["complete", "complete"], (calm["error"], rush["error"])
     assert calm["directive"]["calls"][-1] == rush["directive"]["calls"][-1] == "compose_movement"

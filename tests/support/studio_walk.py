@@ -6,8 +6,15 @@ from typing import Any
 
 from agent.sandbox.production.footsteps import beats
 from agent.sandbox.production.phrases import Score
+from api.media.studio_takes import WAYS
 
 THIGH, SHIN, SOLE = 426.0, 416.0, 60.0
+
+
+def said(take: dict[str, Any]) -> dict[str, Any]:
+    """A given take the way a model answers it, with a named direction in place of a sign."""
+    names = {pair: way for way, pair in WAYS.items()}
+    return {**take, "accents": [{"way": names[a["control"], 1 if a["by"] > 0 else -1], "frame": a["frame"], "degrees": abs(a["by"])} for a in take["accents"]]}
 
 
 def knee(hip: tuple[float, float], ankle: tuple[float, float]) -> tuple[float, float]:

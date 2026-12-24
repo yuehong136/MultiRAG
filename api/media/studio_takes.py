@@ -17,6 +17,39 @@ Json = dict[str, Any]
 KEYS = ("A", "B")
 NEUTRAL = 100
 PLAIN: Json = {"travel_cm": 40, "lead": "L"}
+# Directions by name, from the actor's own side. A real model that had to give the sign wrote "head down" and raised the head.
+WAYS = {
+    "head_down": ("nod", 1),
+    "head_up": ("nod", -1),
+    "head_turn_left": ("look", 1),
+    "head_turn_right": ("look", -1),
+    "head_tilt_left": ("tilt", -1),
+    "head_tilt_right": ("tilt", 1),
+    "chest_forward": ("bow", 1),
+    "chest_back": ("bow", -1),
+    "chest_turn_left": ("twist", 1),
+    "chest_turn_right": ("twist", -1),
+    "chest_lean_left": ("lean", 1),
+    "chest_lean_right": ("lean", -1),
+    "left_fingers_close": ("gripL", 1),
+    "left_fingers_open": ("gripL", -1),
+    "right_fingers_close": ("gripR", 1),
+    "right_fingers_open": ("gripR", -1),
+    "left_wrist_curl": ("wristL", 1),
+    "left_wrist_extend": ("wristL", -1),
+    "right_wrist_curl": ("wristR", 1),
+    "right_wrist_extend": ("wristR", -1),
+    "left_palm_up": ("rollL", 1),
+    "left_palm_down": ("rollL", -1),
+    "right_palm_up": ("rollR", 1),
+    "right_palm_down": ("rollR", -1),
+    "hair_swing": ("pony", 1),
+    "hair_swing_back": ("pony", -1),
+    "sash_swing": ("silk", 1),
+    "sash_swing_back": ("silk", -1),
+    "prop_spin": ("orb", 1),
+    "prop_spin_back": ("orb", -1),
+}
 Line = Annotated[str, Field(pattern=r"^[^\x00-\x1f\x7f<>]*$")]
 
 
@@ -42,6 +75,18 @@ class Acting(Strict):
         if any(not text.strip() or not text.isprintable() or "://" in text for text in (self.label, self.note)):
             raise ValueError("Invalid text")
         return self
+
+
+class Push(Strict):
+    """One accent as a model answers it."""
+
+    way: str
+    frame: int
+    degrees: int = Field(ge=1, le=45)
+
+    def shade(self) -> Shade:
+        control, sign = WAYS[self.way]
+        return Shade(control=control, frame=self.frame, by=sign * self.degrees)
 
 
 class Order(Strict):
@@ -249,7 +294,8 @@ def divide(raw: str, motion: Rehearsal, feet: str, skills: Collection[str]) -> t
     results = []
     for letter in KEYS:
         try:
-            acting = Acting.model_validate(reply[letter])
+            part = reply[letter]
+            acting = Acting.model_validate({**part, "accents": [Push.model_validate(a).shade().model_dump() for a in part["accents"]]})
             results.append(act(motion, move, floor, acting))
             parts.append((acting, scored(move, acting.strength)))
         except StudioError as err:
