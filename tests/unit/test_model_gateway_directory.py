@@ -6,7 +6,7 @@ import pytest
 
 from api.db.db_models import GatewayModelSetting
 from api.model_gateway.catalog import RegisteredModel, relay_types
-from api.model_gateway.directory import CALLABLE, CLOSED, UNAVAILABLE, NameSource, assign_names, build_directory, speech_endpoints, supports_vision
+from api.model_gateway.directory import CALLABLE, CLOSED, UNAVAILABLE, NameSource, assign_names, build_directory, supports_vision, transcription_endpoints
 from api.model_gateway.limits import Limits
 from api.model_gateway.pricing import PriceTable
 from api.model_gateway.store import Caller
@@ -111,7 +111,7 @@ def test_a_switched_model_keeps_its_own_state_and_limits():
     ("model", "reason"),
     [
         (_registered(1, relayable=False, available=False), "provider_not_supported"),
-        (_registered(1, types=("tts",), available=False), "endpoint_not_supported"),
+        (_registered(1, types=("ocr",), available=False), "endpoint_not_supported"),
         (_registered(1, available=False), "model_disabled"),
     ],
 )
@@ -122,24 +122,25 @@ def test_models_the_gateway_cannot_serve_say_why_whatever_their_switch(model, re
 
 
 def test_servable_types_are_the_endpoints_that_serve_the_registered_capabilities():
-    entry = build_directory([_registered(1, types=("image2text", "chat", "embedding", "rerank", "tts"))], {}, new_models_enabled=True).models[0]
+    entry = build_directory([_registered(1, types=("image2text", "chat", "embedding", "rerank", "ocr"))], {}, new_models_enabled=True).models[0]
 
     assert entry.servable_types == ("chat", "embedding", "rerank")
 
 
 def test_a_vision_only_registration_is_a_callable_chat_model():
-    vision, voice = build_directory([_registered(1, "qwen-vl", types=("image2text",)), _registered(2, "cosyvoice", types=("tts",))], {}, new_models_enabled=True).models
+    vision, other = build_directory([_registered(1, "qwen-vl", types=("image2text",)), _registered(2, "a-reader", types=("ocr",))], {}, new_models_enabled=True).models
 
     assert (vision.servable_types, vision.reason, vision.state) == (("chat",), None, CALLABLE)
-    assert (voice.servable_types, voice.reason) == ((), "endpoint_not_supported")
+    assert (other.servable_types, other.reason) == ((), "endpoint_not_supported")
 
 
-def test_a_speech_model_is_callable_where_the_gateway_relays_speech():
+@pytest.mark.parametrize("kind", ["speech2text", "tts"])
+def test_a_speech_model_is_callable_where_the_gateway_relays_speech(kind):
     # Tongyi-Qianwen's speech models speak a protocol of DashScope's own.
-    registered = [_registered(1, "gpt-transcribe", provider="OpenAI", types=("speech2text",)), _registered(2, "qwen3-asr-flash", types=("speech2text",))]
+    registered = [_registered(1, "heard", provider="OpenAI", types=(kind,)), _registered(2, "qwen3-flash", types=(kind,))]
     openai, dashscope = build_directory([replace(model, relay_types=relay_types(model.provider)) for model in registered], {}, new_models_enabled=True).models
 
-    assert (openai.servable_types, openai.state) == (("speech2text",), CALLABLE)
+    assert (openai.servable_types, openai.state) == ((kind,), CALLABLE)
     assert (dashscope.servable_types, dashscope.reason) == ((), "endpoint_not_supported")
 
 
@@ -151,11 +152,11 @@ def test_what_a_speech_model_is_called_with_is_read_from_litellms_list():
     }
     table = PriceTable({name: {"litellm_provider": "openai", "supported_endpoints": paths} for name, paths in listed.items()})
 
-    assert speech_endpoints("OpenAI", "file-only", table) == ("audio.transcriptions",)
-    assert speech_endpoints("OpenAI", "live-only", table) == ("realtime",)
-    assert speech_endpoints("OpenAI", "both", table) == ("audio.transcriptions", "realtime")
+    assert transcription_endpoints("OpenAI", "file-only", table) == ("audio.transcriptions",)
+    assert transcription_endpoints("OpenAI", "live-only", table) == ("realtime",)
+    assert transcription_endpoints("OpenAI", "both", table) == ("audio.transcriptions", "realtime")
     # Nothing is listed for a model of the owner's own, and no other service was found to have such sessions.
-    assert speech_endpoints("OpenAI", "a-model-of-next-year", table) == speech_endpoints("VLLM", "both", table) == ("audio.transcriptions",)
+    assert transcription_endpoints("OpenAI", "a-model-of-next-year", table) == transcription_endpoints("VLLM", "both", table) == ("audio.transcriptions",)
 
 
 def test_a_model_reads_images_when_registered_so_or_listed_so_by_litellm():

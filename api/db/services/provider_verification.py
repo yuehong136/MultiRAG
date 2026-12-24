@@ -35,6 +35,8 @@ def _failure_message(error: BaseException) -> str:
     import httpx
     import openai
 
+    from common.realtime_speech import SpeechRefused
+
     prefix = "Provider connection verification failed"
     if isinstance(error, (TimeoutError, httpx.TimeoutException, openai.APITimeoutError)):
         return "Provider connection verification timed out"
@@ -42,7 +44,7 @@ def _failure_message(error: BaseException) -> str:
         return f"{prefix}: could not connect to the provider"
     status: int | None = None
     code: Any = None
-    if isinstance(error, openai.APIStatusError):
+    if isinstance(error, (openai.APIStatusError, SpeechRefused)):
         status, code = error.status_code, error.code
     elif isinstance(error, httpx.HTTPStatusError):
         status = error.response.status_code

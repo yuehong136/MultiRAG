@@ -15,6 +15,11 @@ on part by part with the same single change, the model name (see
 its way back: OpenAI reports no usage with plain text, so the service is
 asked for JSON and the caller is given the text in it.
 
+Speech is the answer that is not text: a sound file, handed on as it is made.
+Its caller cannot be told of a failure in words, so the answer is broken off,
+which every HTTP client reports. A model that speaks only in a session of the
+Realtime API is read to there (see ``speech``).
+
 A caller may also speak another protocol than the model's service: a Messages
 request for a service without the Messages API, or a Responses request for one
 without the Responses API, goes out as a chat completion and its answer is
@@ -42,13 +47,14 @@ from typing import Any
 import httpx
 from fastapi import Request, WebSocket
 from fastapi.responses import Response, StreamingResponse
+from starlette.types import Send
 from websockets.asyncio.client import ClientConnection
 
-from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, native_images, open_responses, realtime, rerank, responses_bridge, web_search
+from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, native_images, open_responses, realtime, rerank, responses_bridge, speech, web_search
 from api.model_gateway.affinity import Affinity, conversation_key
 from api.model_gateway.anthropic import Translation
-from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, IMAGE_EDITS, IMAGE_GENERATION, REALTIME, SPEECH_TO_TEXT, TRANSCRIPTIONS
-from api.model_gateway.directory import speech_endpoints
+from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, IMAGE_EDITS, IMAGE_GENERATION, REALTIME, SPEECH, SPEECH_TO_TEXT, TRANSCRIPTIONS
+from api.model_gateway.directory import transcription_endpoints
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.hosted_images import HostedImages, declares_images, image_model, requires_images
 from api.model_gateway.limits import IMAGE_USD, Limiter, QuotaSpent, QuotaUse, Subject, nano_usd
@@ -60,6 +66,7 @@ from api.model_gateway.store import Attempt, Caller, GatewayStore, RequestLogEnt
 from api.model_gateway.usage import (
     AUDIO_BYTES,
     BY_GATEWAY,
+    INPUT_CHARACTERS,
     INPUT_IMAGES,
     UNAVAILABLE,
     WEB_SEARCHES,
@@ -67,6 +74,7 @@ from api.model_gateway.usage import (
     AnthropicUsageTap,
     ImageUsageTap,
     ResponsesUsageTap,
+    SpeechUsageTap,
     SSEUsageTap,
     TranscriptionUsageTap,
     Usage,
@@ -142,10 +150,47 @@ _EDITED_IMAGES = ("image", "image[]")
 MASK = "mask"
 # How a transcription is asked for as plain text.
 _AS_TEXT = "text"
+# An answer that is a sound file, among the styles a stream can be written in.
+SOUND = "sound"
+
+
+class _BrokenOff(Exception):
+    """A sound file cannot be finished, and there is no way to say so in it."""
+
+
+class _SoundResponse(StreamingResponse):
+    """A sound file sent as it is made. One that fails is left without its end, so that the caller's client reports a broken answer and not a short one."""
+
+    async def stream_response(self, send: Send) -> None:
+        with contextlib.suppress(_BrokenOff):
+            await super().stream_response(send)
+
+
+class _Spoken:
+    """Stands in for a usage tap where the gateway makes the answer itself: the answer knows its end and what it cost."""
+
+    def __init__(self, answer: speech.SpokenAnswer) -> None:
+        self._answer = answer
+
+    def feed(self, chunk: bytes) -> bytes:
+        return chunk
+
+    def flush(self) -> bytes:
+        return b""
+
+    @property
+    def finished(self) -> bool:
+        return self._answer.delivered
+
+    @property
+    def usage(self) -> Usage:
+        return self._answer.usage
 
 
 def _sse_error(error: GatewayError, *, style: str = "") -> bytes:
     """A failure after the status line went out, as the last event of the stream the caller is reading."""
+    if style == SOUND:
+        raise _BrokenOff
     if style == ANTHROPIC:
         return anthropic_stream.sse(anthropic.gateway_error_body(error))
     if style == RESPONSES:
@@ -365,6 +410,11 @@ def _image_count(value: Any, name: str) -> int:
     return value
 
 
+def _streamed(endpoint: str, payload: Mapping[str, Any]) -> bool:
+    """Whether the caller asked for events. Speech has a word of its own for it; some services take OpenAI's usual one there."""
+    return payload.get("stream") is True or (endpoint == SPEECH and payload.get("stream_format") == speech.EVENTS)
+
+
 def _given(endpoint: str, form: Form) -> dict[str, Any]:
     """What a request's files say of it that its answer does not: the images an edit was given, or the size of a recording."""
     if endpoint == TRANSCRIPTIONS:
@@ -376,7 +426,7 @@ def _given(endpoint: str, form: Form) -> dict[str, Any]:
 
 def _for_recordings(deployments: list[ResolvedModel], model_name: str) -> list[ResolvedModel]:
     """The deployments whose service takes a whole recording; some models take live audio only."""
-    kept = [item for item in deployments if TRANSCRIPTIONS in speech_endpoints(item.upstream.factory, item.upstream.model_name)]
+    kept = [item for item in deployments if TRANSCRIPTIONS in transcription_endpoints(item.upstream.factory, item.upstream.model_name)]
     if not kept:
         message = f"The model '{model_name}' transcribes live audio only. Open a WebSocket to /v1/realtime?intent=transcription instead."
         raise errors.invalid_request(message, param="model", code="model_endpoint_mismatch")
@@ -385,7 +435,7 @@ def _for_recordings(deployments: list[ResolvedModel], model_name: str) -> list[R
 
 def _for_live_audio(deployments: list[ResolvedModel], model_name: str) -> list[ResolvedModel]:
     """The deployments whose service transcribes this model's audio as it is spoken."""
-    kept = [item for item in deployments if REALTIME in speech_endpoints(item.upstream.factory, item.upstream.model_name)]
+    kept = [item for item in deployments if REALTIME in transcription_endpoints(item.upstream.factory, item.upstream.model_name)]
     if not kept:
         message = f"The model '{model_name}' transcribes recordings only. Send the file to /v1/audio/transcriptions instead."
         raise errors.invalid_request(message, param="session.audio.input.transcription.model", code="model_endpoint_mismatch")
@@ -585,6 +635,8 @@ class Relay:
                 entry.given = _given(endpoint, form)
             else:
                 payload = await self._read_json(request)
+                if endpoint == SPEECH and isinstance(payload.get("input"), str):
+                    entry.given = {INPUT_CHARACTERS: len(payload["input"])}
             model_name = payload.get("model")
             if not isinstance(model_name, str) or not model_name.strip():
                 raise errors.invalid_request("You must provide a model parameter.", param="model", code="missing_model")
@@ -592,7 +644,7 @@ class Relay:
                 model_name = rename(model_name)
                 payload["model"] = model_name
             entry.model = model_name[:_MAX_NAME_LENGTH]
-            entry.stream = payload.get("stream") is True and not compact
+            entry.stream = _streamed(endpoint, payload) and not compact
             end_user = payload.get("user")
             entry.end_user = end_user[:_MAX_END_USER_LENGTH] if isinstance(end_user, str) and end_user else None
             deployments = await self._store.resolve_deployments(caller, model_name, model_type)
@@ -1236,6 +1288,18 @@ class Relay:
             if timeout <= 0:
                 raise errors.upstream_timeout()
             return await native_images.generate(self._client, upstream, entry, payload, form, timeout), True
+        if upstream.speaks_in_session:
+            headers = {**upstream.credential_headers(), REQUEST_ID_HEADER: entry.id, loops.VISITED_HEADER: loops.visiting(request.headers, resolved.model_id)}
+            settings = self._settings
+            answer = await speech.read_aloud(
+                upstream,
+                payload,
+                headers,
+                connect_seconds=settings.connect_timeout_seconds,
+                silence_seconds=settings.stream_idle_timeout_seconds,
+                first_seconds=settings.first_response_timeout_seconds,
+            )
+            return answer, True
         if form is not None:
             replacing = {"model": upstream.model_name}
             if entry.endpoint == TRANSCRIPTIONS and form.text("response_format") == _AS_TEXT:
@@ -1325,6 +1389,8 @@ class Relay:
         # What the upstream speaks: a rebuilt request is answered by a chat completion, whatever the caller's endpoint.
         responses = entry.endpoint == RESPONSES and translation is None
         images = entry.endpoint in (IMAGES, EDITS)
+        if entry.endpoint == SPEECH:
+            return self._speech(response, content_type, entry, started, deadline)
         if "text/event-stream" in content_type:
             style = ANTHROPIC if dialect == ANTHROPIC else RESPONSES if responses else ""
             tap = (
@@ -1381,6 +1447,20 @@ class Relay:
         await self._finish(entry, started)
         return Response(content=body, status_code=response.status_code, media_type=content_type, headers={REQUEST_ID_HEADER: entry.id})
 
+    def _speech(self, response: httpx.Response, content_type: str, entry: RequestLogEntry, started: float, deadline: float) -> Response:
+        """Hand on speech as it is made: a sound file, or events with the sound in them."""
+        events = "text/event-stream" in content_type
+        spoken = response.stream if isinstance(response.stream, speech.SpokenAnswer) else None
+        tap = _Spoken(spoken) if spoken is not None else SpeechUsageTap((entry.given or {}).get(INPUT_CHARACTERS), events=events)
+        return (StreamingResponse if events else _SoundResponse)(
+            # ``httpx`` would close the session before it says that the body has ended, and the caller would wait for the farewell.
+            self._stream(response, tap, entry, started, deadline, style="" if events else SOUND, following=aiter(spoken) if spoken is not None else None),
+            status_code=response.status_code,
+            # As it came: Starlette adds a charset to text alone.
+            media_type=content_type,
+            headers={REQUEST_ID_HEADER: entry.id, "cache-control": "no-cache", "x-accel-buffering": "no"},
+        )
+
     async def _relay_failure(self, response: httpx.Response, content_type: str, entry: RequestLogEntry, started: float, translation: Translation | Bridge | None = None, dialect: str = "") -> Response:
         status = response.status_code
         try:
@@ -1423,7 +1503,7 @@ class Relay:
     async def _stream(
         self,
         response: httpx.Response,
-        tap: SSEUsageTap,
+        tap: SSEUsageTap | _Spoken,
         entry: RequestLogEntry,
         started: float,
         deadline: float,
@@ -1473,7 +1553,9 @@ class Relay:
             # cancelled with it, so cleanup and the log write run in their own task.
             self._spawn(self._close(response) if leg else self._finish_stream(response, tap, entry, started, outcome))
 
-    async def _finish_stream(self, response: httpx.Response, tap: SSEUsageTap, entry: RequestLogEntry, started: float, outcome: str) -> None:
+    async def _finish_stream(self, response: httpx.Response, tap: SSEUsageTap | _Spoken, entry: RequestLogEntry, started: float, outcome: str) -> None:
+        # The caller has its answer, or has left; a service may take seconds to say goodbye.
+        took = _elapsed_ms(started)
         try:
             await response.aclose()
         except httpx.HTTPError:
@@ -1484,10 +1566,10 @@ class Relay:
             entry.status_code, entry.error_type, entry.error_code = CLIENT_CLOSED_STATUS, "client_closed", None
         elif outcome != "completed":
             entry.error_type, entry.error_code = "upstream_error", outcome
-        await self._finish(entry, started)
+        await self._finish(entry, started, took)
 
-    async def _finish(self, entry: RequestLogEntry, started: float) -> None:
-        entry.duration_ms = _elapsed_ms(started)
+    async def _finish(self, entry: RequestLogEntry, started: float, took: int | None = None) -> None:
+        entry.duration_ms = _elapsed_ms(started) if took is None else took
         if entry.given:
             # Kept with the usage, where the log shows them; what the answer itself reports stands.
             entry.usage = dataclasses.replace(entry.usage, details={**entry.given, **(entry.usage.details or {})})

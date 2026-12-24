@@ -47,6 +47,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketExce
 from api.model_gateway import errors
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.usage import UNAVAILABLE, Usage, transcription_usage_from_payload, transcriptions_together
+from common.realtime_speech import status_of
 
 logger = logging.getLogger(__name__)
 
@@ -295,20 +296,6 @@ def _error_of(text: str | bytes) -> dict[str, Any] | None:
     return error if isinstance(error, dict) else None
 
 
-def _status_of(error: Mapping[str, Any]) -> int:
-    """The HTTP status OpenAI gives the same error on its other endpoints; an event carries none."""
-    said = {str(error.get("type")), str(error.get("code"))}
-    if said & {"invalid_api_key", "authentication_error"}:
-        return 401
-    if said & {"permission_error", "permission_denied"}:
-        return 403
-    if said & {"rate_limit_exceeded", "rate_limit_error", "insufficient_quota"}:
-        return 429
-    if said & {"model_not_found"}:
-        return 404
-    return 502 if said & {"server_error", "api_error", "internal_error"} else 400
-
-
 def kind_of(message: str | bytes) -> str | None:
     """The type of one of the service's events."""
     try:
@@ -321,7 +308,7 @@ def kind_of(message: str | bytes) -> str | None:
 def refusal_status(message: str | bytes) -> int | None:
     """The status an ``error`` event of the service amounts to; ``None`` for any other event."""
     error = _error_of(message) if kind_of(message) == "error" else None
-    return _status_of(error) if error is not None else None
+    return status_of(error) if error is not None else None
 
 
 async def open_session(url: str, headers: Mapping[str, str], *, connect_seconds: float, answer_seconds: float) -> tuple[ClientConnection, str]:

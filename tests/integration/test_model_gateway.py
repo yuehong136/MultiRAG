@@ -50,6 +50,7 @@ from tests.support.provider_instances import owned_engine as owned_engine
 from tests.support.provider_instances import tenant
 from tests.support.resource_journal import ResourceJournal
 from tests.support.served import served
+from tests.support.spoken import SpeechService
 
 pytestmark = pytest.mark.integration
 
@@ -1039,7 +1040,7 @@ def test_a_vision_only_registration_is_served_as_a_chat_model(owned_engine: Engi
         db.add(tenant(owner))
         # Registered the way the vision drivers need it: no chat capability at all.
         vision_id = register_model(db, owner, "Xinference", "qwen-vl", "image2text", "http://vision.internal:9997", "x")
-        voice_id = register_model(db, owner, "Xinference", "a-voice", "tts", "http://vision.internal:9997", "x")
+        reader_id = register_model(db, owner, "Xinference", "a-reader", "ocr", "http://vision.internal:9997", "x")
         db.commit()
     upstream = _Upstream()
     picture = "data:image/png;base64,iVBORw0KGgo="
@@ -1049,7 +1050,7 @@ def test_a_vision_only_registration_is_served_as_a_chat_model(owned_engine: Engi
         models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
         vision = models[vision_id]
         assert (vision["model_types"], vision["servable_types"], vision["supports_vision"], vision["state"], vision["reason"]) == (["image2text"], ["chat"], True, "callable", None)
-        assert (models[voice_id]["servable_types"], models[voice_id]["supports_vision"], models[voice_id]["reason"]) == ([], False, "endpoint_not_supported")
+        assert (models[reader_id]["servable_types"], models[reader_id]["supports_vision"], models[reader_id]["reason"]) == ([], False, "endpoint_not_supported")
         key = admin.post(f"{_PREFIX}/keys", json={"name": "vision", "allow_all_models": True}).json()["data"]
 
     with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
@@ -1339,6 +1340,59 @@ def test_speech_is_transcribed_from_recordings_and_live_and_logged_with_the_seco
         file_id: ("audio.transcriptions", pytest.approx(file_cost), 0),
         live_id: ("realtime", pytest.approx(live_cost), 0),
     }
+
+
+def test_a_text_is_read_aloud_by_a_model_in_a_session_and_by_one_on_the_endpoint(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    service = SpeechService(key="voice-secret")
+    asked: list[httpx.Request] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, headers={"content-type": "audio/mpeg"}, stream=_Chunks([b"\xff\xf3", b"sound"]))
+
+    text = "Ship it on Tuesday."
+    with listening_in_a_thread(service) as root:
+        with Session(owned_engine) as db:
+            db.add(tenant(owner))
+            mini_id = register_model(db, owner, "OpenAI", "gpt-realtime-2.1-mini", "tts", root, "voice-secret")
+            own_id = register_model(db, owner, "Xinference", "kokoro", "tts", "http://voices.internal:9997", "x")
+            db.commit()
+
+        with management(owned_engine, owner) as admin:
+            models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
+            for model_id in (mini_id, own_id):
+                assert (models[model_id]["servable_types"], models[model_id]["endpoints"], models[model_id]["state"]) == (["tts"], ["audio.speech"], "callable")
+            shown = models[mini_id]["pricing"]
+            assert (shown["input_cost_per_token"], shown["output_cost_per_token"], shown["output_cost_per_audio_token"], shown["input_cost_per_character"]) == (6e-07, 2.4e-06, 2e-05, None)
+            key = admin.post(f"{_PREFIX}/keys", json={"name": "voices", "allowed_model_ids": [mini_id, own_id]}).json()["data"]["key"]
+
+        with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+            client = sdk(gateway, key)
+            assert {model.id: model.to_dict()["architecture"]["modality"] for model in client.models.list().data} == {"gpt-realtime-2.1-mini": "text->speech", "kokoro": "text->speech"}
+            sound = client.audio.speech.create(model="gpt-realtime-2.1-mini", voice="marin", input=text, response_format="pcm").read()
+            assert len(sound) == 2 * 2400 * len(text) and service.texts == [text]
+            assert client.audio.speech.create(model="kokoro", voice="af_heart", input=text).read() == b"\xff\xf3sound"
+            assert (str(asked[0].url), json.loads(asked[0].content)) == ("http://voices.internal:9997/v1/audio/speech", {"model": "kokoro", "voice": "af_heart", "input": text})
+            # One is not asked on the other's endpoint, and a model that speaks does not chat.
+            with pytest.raises(openai.BadRequestError) as mismatch:
+                client.chat.completions.create(model="gpt-realtime-2.1-mini", messages=[{"role": "user", "content": "hi"}])
+            assert (mismatch.value.code, len(asked), len(service.handshakes)) == ("model_endpoint_mismatch", 1, 1)
+
+    price = default_table().lookup("OpenAI", "gpt-realtime-2.1-mini")
+    assert price is not None
+    spoken = 2 * len(text)
+    cost = price.cost(100, spoken + 10, output_audio_tokens=spoken)
+    rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
+    assert [(row.endpoint, row.stream, row.status_code, row.upstream_model_id, row.total_tokens, row.usage_source) for row in rows] == [
+        ("audio.speech", False, 200, mini_id, spoken + 110, "reported"),
+        ("audio.speech", False, 200, own_id, None, "unavailable"),
+        ("chat.completions", False, 400, None, None, "unavailable"),
+    ]
+    assert rows[0].cost == pytest.approx(cost) and rows[1].cost is None
+    assert (rows[0].usage_details["input_characters"], rows[0].usage_details["audio_seconds"]) == (len(text), pytest.approx(0.1 * len(text)))
+    assert rows[1].usage_details == {"input_characters": len(text)}
+    assert text not in repr([row.to_dict() for row in rows])
 
 
 def test_a_volcengine_image_model_is_relayed_with_arks_own_fields_and_charged_by_the_image(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2206,6 +2260,8 @@ def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine
             "cache_read_input_token_cost": None,
             "input_cost_per_image_token": None,
             "input_cost_per_audio_token": None,
+            "output_cost_per_audio_token": None,
+            "input_cost_per_character": None,
             "cost_per_second": None,
             "output_cost_per_image_token": None,
             "input_cost_per_image": None,

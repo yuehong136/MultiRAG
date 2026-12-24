@@ -525,6 +525,11 @@ class LLMBundle(LLM4Tenant):
             if self.langfuse:
                 generation.end()
 
+    def speech_parts(self, text: str) -> list[str]:
+        """What of a text to give ``tts`` in one call, in order: all of it where the model reads a whole text, else a clause at a time."""
+        parts = [text] if getattr(self.mdl, "reads_whole_text", False) else re.split(r"[，。/《》？；：！\n\r:;]+", text)
+        return [part for part in parts if part.strip()]
+
     def tts(self, text: str) -> Generator[bytes, None, None]:
         if self.langfuse:
             generation = self._start_langfuse_observation(as_type="generation", trace_context=self.trace_context, name="tts", input={"text": text})

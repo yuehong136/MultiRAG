@@ -58,6 +58,9 @@ def test_openai_catalog_lists_current_models_and_excludes_retired_or_incompatibl
     assert models["gpt-transcribe"].model_types == models["gpt-live-transcribe"].model_types == ["speech2text"]
     assert not models.keys() & {"gpt-realtime-whisper", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-transcribe-diarize"}
     assert models["gpt-transcribe"].max_tokens == models["whisper-1"].max_tokens == 0
+    # OpenAI's advice for speech; the models of its Speech API end on 2027-01-06.
+    assert models["gpt-realtime-2.1-mini"].model_types == models["gpt-realtime-2.1"].model_types == ["tts"]
+    assert not models.keys() & {"tts-1", "tts-1-hd", "gpt-4o-mini-tts", "gpt-realtime", "gpt-realtime-mini"}
     # The Go catalog follows upstream commit by commit and is not compared here.
     for name in ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"):
         assert models[name].max_tokens == 1050000
@@ -66,7 +69,7 @@ def test_openai_catalog_lists_current_models_and_excludes_retired_or_incompatibl
     images = [name for name, model in models.items() if model.model_types == ["image_generation"]]
     assert images == ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]
     assert all(models[name].max_tokens == 0 and not models[name].is_tools for name in images)
-    assert len(models) == 25
+    assert len(models) == 26
 
 
 @pytest.mark.parametrize(

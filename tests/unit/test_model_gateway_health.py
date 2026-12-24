@@ -1,6 +1,7 @@
 """Background health checks against a controlled upstream and an in-memory store."""
 
 import asyncio
+import dataclasses
 import io
 import json
 import wave
@@ -12,7 +13,7 @@ import pytest
 
 from api.model_gateway import loops
 from api.model_gateway.catalog import UpstreamTarget
-from api.model_gateway.health import HEALTHY, RATE_LIMITED, UNHEALTHY, HealthChecker, HealthResult, HealthTarget, classify, silence
+from api.model_gateway.health import HEALTHY, RATE_LIMITED, UNHEALTHY, HealthChecker, HealthResult, HealthTarget, classify, probe_body, silence
 from api.model_gateway.router import Router
 
 
@@ -70,6 +71,18 @@ async def test_a_chat_model_is_probed_with_one_token_and_an_embedding_model_with
     assert json.loads(by_path["/v1/embeddings"].content) == {"model": "b-upstream", "input": "test"}
     assert by_path["/v1/chat/completions"].headers["authorization"] == "Bearer upstream-key"
     assert [(result.model_id, result.status, result.status_code, result.error_message) for result in store.recorded] == [("a", HEALTHY, 200, None), ("b", HEALTHY, 200, None)]
+
+
+async def test_a_voice_is_probed_with_one_word_and_a_service_that_wants_another_voice_is_there():
+    store, seen = await _round(_by_host({"speech.test": 200, "own-voices.test": 400}), [_target("a", "speech.test", "tts"), _target("b", "own-voices.test", "tts")])
+
+    assert {request.url.path for request in seen} == {"/v1/audio/speech"}
+    # Not every service has a voice of that name, and one that has not may fail over it.
+    assert json.loads(seen[0].content) == {"model": "a-upstream", "input": "test"}
+    assert [(result.status, result.status_code) for result in store.recorded] == [(HEALTHY, 200), (HEALTHY, 400)]
+    openai = _target("c", "speech.test", "tts")
+    openai = dataclasses.replace(openai, upstream=dataclasses.replace(openai.upstream, factory="OpenAI"))
+    assert probe_body(openai) == {"model": "c-upstream", "input": "test", "voice": "alloy"}
 
 
 async def test_a_probe_names_the_model_it_probes_so_a_gateway_behind_that_address_does_not_route_it_back():

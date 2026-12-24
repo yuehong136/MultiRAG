@@ -150,7 +150,7 @@ def supports_vision(model: DirectoryModel, table: PriceTable | None = None) -> b
     return VISION in model.model_types or ("chat" in model.model_types and (table or default_table()).supports_vision(model.provider, model.model_name))
 
 
-def speech_endpoints(provider: str, model_name: str, table: PriceTable | None = None) -> tuple[str, ...]:
+def transcription_endpoints(provider: str, model_name: str, table: PriceTable | None = None) -> tuple[str, ...]:
     """The data plane endpoints a speech-to-text model can be called on: for recordings, for live audio, or both.
 
     OpenAI's current models differ in this (``gpt-live-transcribe`` takes live audio only) and its model list does not

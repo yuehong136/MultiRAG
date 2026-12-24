@@ -11,6 +11,9 @@ gateways rather than inventing rules:
   the value new-api's channel test uses for them. A speech-to-text model is
   sent a second of silence, as LiteLLM sends it a short recording; one that
   takes live audio only has a session opened under its name, without audio.
+  A speech model is given a word to say, in a voice OpenAI has. A service with
+  voices of its own refuses that one, which shows it is there as well. A model
+  that speaks in a session has one opened under its name and says nothing.
 - **Classification** (Bifrost's ``failureclass.go``): a failure is a rate
   limit, a rejected credential, an exhausted quota, a model the upstream does
   not have, a server error, a timeout, or an unreachable host. Quota wording
@@ -47,8 +50,8 @@ import httpx
 from websockets.exceptions import ConnectionClosed
 
 from api.model_gateway import loops, realtime, rerank
-from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, SPEECH_TO_TEXT, TRANSCRIPTIONS, UpstreamTarget
-from api.model_gateway.directory import speech_endpoints
+from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, SPEECH_TO_TEXT, TEXT_TO_SPEECH, TRANSCRIPTIONS, UpstreamTarget
+from api.model_gateway.directory import transcription_endpoints
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.router import Router
 
@@ -133,6 +136,11 @@ def probe_body(target: HealthTarget, *, reasoning: bool = False) -> dict[str, An
     if target.model_type == "rerank":
         # One short document against a short query, in the upstream's own request shape.
         return rerank.to_upstream(target.upstream.dialect, {"model": target.upstream.model_name, "query": HEALTH_CHECK_PROMPT, "documents": [HEALTH_CHECK_PROMPT], "top_n": 1})
+    if target.model_type == TEXT_TO_SPEECH:
+        # Voices are each service's own, and Xinference answers one it does not know with 500. Without any, a service
+        # takes its default or answers 400, which says that it is there. OpenAI is asked in full: its old models end.
+        voice = {"voice": "alloy"} if target.upstream.factory == "OpenAI" else {}
+        return {"model": target.upstream.model_name, "input": HEALTH_CHECK_PROMPT, **voice}
     body: dict[str, Any] = {"model": target.upstream.model_name, "messages": [{"role": "user", "content": HEALTH_CHECK_PROMPT}]}
     if reasoning:
         body["max_completion_tokens"] = REASONING_PROBE_TOKENS
@@ -267,7 +275,7 @@ class HealthChecker:
         failure: str | None = UNREACHABLE
         try:
             async with asyncio.timeout(self._timeout):
-                if target.model_type == SPEECH_TO_TEXT and TRANSCRIPTIONS not in speech_endpoints(upstream.factory, upstream.model_name):
+                if upstream.speaks_in_session or (target.model_type == SPEECH_TO_TEXT and TRANSCRIPTIONS not in transcription_endpoints(upstream.factory, upstream.model_name)):
                     status_code, said = await self._open_session(target, headers)
                 else:
                     url = upstream.endpoint_url(target.model_type)
@@ -305,7 +313,7 @@ class HealthChecker:
         return result, retry_after
 
     async def _open_session(self, target: HealthTarget, headers: dict[str, str]) -> tuple[int, str]:
-        """Name the model in a live session and send no audio, which costs nothing: the status the answer amounts to, and what it said."""
+        """Open a session under the model's name and leave it at that, which costs nothing: the status the answer amounts to, and what it said."""
         opening = {"type": "session.update", "session": {"type": "transcription", "audio": {"input": {"transcription": {"model": target.upstream.model_name}}}}}
         try:
             service, _ = await realtime.open_session(target.upstream.realtime_url(), headers, connect_seconds=self._timeout, answer_seconds=self._timeout)
@@ -314,6 +322,9 @@ class HealthChecker:
             opened = refused.status_code < 400 or refused.status_code in _REQUEST_REJECTED
             return 502 if opened else refused.status_code, refused.body or f"The model service answered the session with status {refused.status_code}."
         try:
+            if target.upstream.speaks_in_session:
+                # It was named in the address: that there is a session means the service has it.
+                return 200, ""
             await service.send(json.dumps(opening))
             async for message in service:
                 refusal = realtime.refusal_status(message)

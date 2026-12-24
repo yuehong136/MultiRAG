@@ -24,6 +24,7 @@ from api.db.services.file_service import RuntimeUploadCleanupError
 from api.db.services.llm_service import LLMBundle
 from api.db.services.search_service import SearchService
 from api.db.services.user_service import UserTenantService
+from api.utils.agent_streaming import sound_response
 from api.utils.api_utils import Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
 from common.constants import LLMType, RetCode, StatusEnum
@@ -568,15 +569,14 @@ def tts(request: TTSRequest, db: Session = Depends(get_db), user=Depends(manager
 
     def stream_audio() -> Generator[bytes, None, None]:
         try:
-            for txt in filter(None, re.split(r"[，。/《》？；：！\n\r:;]+", text)):
-                if txt.strip():
-                    yield from tts_mdl.tts(txt)
+            for txt in tts_mdl.speech_parts(text):
+                yield from tts_mdl.tts(txt)
         except Exception as e:
             error_message = json.dumps({"retcode": 500, "retmsg": str(e), "data": {"answer": "**ERROR**: " + str(e)}}, ensure_ascii=False).encode("utf-8")
             yield error_message
 
     headers = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no", "Content-Type": "audio/mpeg", "Content-Disposition": 'attachment; filename="tts_output.mp3"'}
-    return StreamingResponse(stream_audio(), media_type="audio/mpeg", headers=headers)
+    return sound_response(stream_audio(), headers=headers)
 
 
 @router.post("/sequence2txt", summary="[Deprecated] 语音转文字（流式）", response_description="成功识别语音", deprecated=True)
