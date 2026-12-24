@@ -34,6 +34,7 @@ from api.run_platform.admission import ROOT
 from api.run_platform.commands import Receipt, Rejection, Reservation, RunResult, Ticket
 from api.run_platform.domain import RunStatus
 from api.run_platform.ledger import open_wait
+from api.run_platform.tools import NO_TOOLS, Tools
 from api.utils.web_session import new_session_marker
 from tests.support.canvas_path_reset import dag_dsl
 from tests.support.database import scratch_database
@@ -198,8 +199,8 @@ class Replica:
 
 
 class Lab:
-    def __init__(self, engine: sa.Engine, evidence: Path) -> None:
-        self.engine, self.evidence = engine, evidence
+    def __init__(self, engine: sa.Engine, evidence: Path, tools: Tools, generation: str) -> None:
+        self.engine, self.evidence, self.generation = engine, evidence, generation
         self.mutex = threading.Lock()
         self.case = "setup"
         self.people = {role: (uuid4().hex, new_session_marker()) for role in ("owner", "admin", "foreign", "retiring", "successor")}
@@ -214,7 +215,8 @@ class Lab:
             "keys": {name: (Fernet.generate_key(), secrets.token_bytes(32)) for name in ("v1", "v2")},
             "service": secrets.token_urlsafe(32),
             "people": self.people,
-            "generation": GENER,
+            "generation": generation,
+            "tools": tools,
         }
         self.secret_values = {self.options["service"], self.options["jwt"], SECRET_TEXT, *(marker for _, marker in self.people.values())}
         self.seed()
@@ -235,7 +237,7 @@ class Lab:
     def seed(self) -> None:
         with Session(self.engine) as db, db.begin():
             now = db.execute(sa.select(sa.func.clock_timestamp(type_=sa.DateTime(timezone=True)))).scalar_one().astimezone(UTC)
-            db.add(RunIssuer(id=1, generation=GENER, mode="open", open_day=now.date(), retain_until=now))
+            db.add(RunIssuer(id=1, generation=self.generation, mode="open", open_day=now.date(), retain_until=now))
             for uid, marker in self.people.values():
                 db.add(User(id=uid, nickname="Same", email=uid + "@test.invalid", access_token=marker, is_authenticated=True, is_active=True, is_anonymous=False, status="1"))
                 db.add(Tenant(id=uid, name=uid, parser_ids="naive", llm_id="none", embd_id="none", asr_id="none", img2txt_id="none", status="1"))
@@ -293,7 +295,14 @@ class Lab:
             identity = await db.run_sync(lambda sync: principal_from_legacy_owner_context(sync, person, AuthenticationSource.WEB_SESSION))
             assert identity
             result = await open_wait(
-                db, web_access(identity, person.access_token), GENER, run["id"], expected_version=run["version"], previous_submission=prior, position=FORMS if prior else None, lifetime=lifetime
+                db,
+                web_access(identity, person.access_token),
+                self.generation,
+                run["id"],
+                expected_version=run["version"],
+                previous_submission=prior,
+                position=FORMS if prior else None,
+                lifetime=lifetime,
             )
             return result.model_dump(mode="json", exclude_none=True)
 
@@ -347,9 +356,9 @@ class Lab:
 
 
 @contextmanager
-def pair(evidence: Path) -> Iterator[Lab]:
+def pair(evidence: Path, tools: Tools = NO_TOOLS, generation: str = GENER) -> Iterator[Lab]:
     with scratch_database(evidence) as engine:
-        lab = Lab(engine, evidence)
+        lab = Lab(engine, evidence, tools, generation)
         with ThreadPoolExecutor(2) as pool:
             a = pool.submit(Replica, lab, "v1")
             b = pool.submit(Replica, lab, "v2")

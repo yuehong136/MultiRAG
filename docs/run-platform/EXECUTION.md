@@ -3,8 +3,8 @@
 2026-12-24 · [RUN-ADR-16](DECISIONS.md#run-adr-16--由-postgresql-租约决定谁能执行) 的合同。依据、实测和当时的验收标准见[方案](HARNESS-05.2-S3.md)，
 进度的存法见[进度合同](PROGRESS.md)。
 
-**默认关闭。** 主应用不注册入口，也不启动本页的进程，生产仍走 v1。**没有许可或发送**，见[命令合同](COMMANDS.md)。
-可执行的图只含[没有外部效果的组件](PROGRESS.md#受理前图预检)。
+**默认关闭。** 主应用不注册入口，也不启动本页的进程，生产仍走 v1。命令、许可、发送与审批见[命令合同](COMMANDS.md)。
+可执行的图见[受理前图预检](PROGRESS.md#受理前图预检)和[放行的 Agent](COMMANDS.md#放行的-agent)。
 
 ## 状态
 
@@ -26,8 +26,9 @@
 | 续租 | 本代次的租约仍有效，重新验权通过 | 不变 | 无 |
 | 让出 | 本代次的租约仍有效 | 不变，租约清空 | 无 |
 | 等待表单 | 同上，与进度同事务 | +1 | `interaction.required` |
+| 等待[审批](COMMANDS.md#审批) | 同上，步骤号不变 | +1 | `interaction.required` |
 | 结束 | 同上 | +1 | 见[结束](#结束) |
-| 取消运行中 | 本人取消，或治理原因 | +1 | `run.cancel_requested`、`run.cancelled` |
+| 取消运行中 | 本人取消，或治理原因 | +1 | `run.cancel_requested`、`run.cancelled`。有不明的许可时只有前一个 |
 
 - **每次写入都核对** `running`、`fence`、没有取消标记，并在拿到 Run 行锁之后读数据库时钟，确认还没到期。
   恰好到期算过期。过期的租约不会恢复，即使没人接管。
@@ -58,7 +59,7 @@ python -m api.run_platform worker --generation <世代> --slots 4
 | 原因 | 处理 |
 |---|---|
 | 租约丢失、已取消或已结束 | 停止，不再写任何内容 |
-| 撤权、停用或来源变化 | 停止，并把 Run 取消。默认时限下 15 秒内生效 |
+| 撤权、停用或来源变化 | 停止，并把 Run 取消，有不明的许可时停在 `cancel_requested`。默认时限下 15 秒内生效 |
 | 有序停机 | 让出，下一个 worker 不必等租约到期 |
 
 停止后被截断的节点输出不会存成结果。SIGTERM 和 Ctrl+C 触发有序停机。Windows 没有 SIGTERM，服务管理器只能强行结束，等同于崩溃。
@@ -80,6 +81,7 @@ python -m api.run_platform worker --generation <世代> --slots 4
 | 受理后宿主不再声明某个工具 | `run.failed`，`tool_not_declared` | 不变 |
 | 进度损坏、缺失或版本不认识 | `run.interrupted`，`progress_unreadable` | 不变 |
 | 反复接管没有进展 | `run.interrupted`，`no_progress` | 不变 |
+| 有许可的动作查不清结果，或回执互相矛盾 | `run.interrupted`，`outcome_unknown`。优先于其他任何结束原因 | 不变 |
 | 旧版本到期仍没走完 | 正在执行的 `run.interrupted`，其余取消。原因都是 `engine_retired` | 不变 |
 | 撤权、停用 | `run.cancelled`，`revoked` | 不变 |
 | 来源或历史变化 | `run.cancelled`，`source_changed` | 不变 |
@@ -88,7 +90,7 @@ python -m api.run_platform worker --generation <世代> --slots 4
   PostgreSQL 不能存的空字符和残缺的代理字符换成 U+FFFD。
 - 数据库、网络、内存等原因不说明图有问题，不写终态。Run 留在 `running`，等租约到期后接着跑。
 - 提交丢了回应时不猜测。终态已写入则旧代次的重试被拒绝，没写入则由下一个执行者重新结束。
-- 没有外部动作，所以取消运行中的 Run 可以立即完成。S4 有了许可后，存在未了结许可的 Run 不能走这条路。
+- 没有不明的许可时，取消运行中的 Run 立即完成。有的话停在 `cancel_requested`，终态由 S5 的收尾者写，见[取消](COMMANDS.md#取消)。
 
 ## 后台授权
 
@@ -148,7 +150,7 @@ python -m api.run_platform dispatcher --generation <世代>
 | [test_run_execution.py](../../tests/integration/test_run_execution.py) | 领取、续租、接管、取消与结束先后各 20 次。旧代次逐项被拒，等锁时到期，逐表拒绝结束，撤权与退出登录，版本与世代 |
 | [test_run_processes.py](../../tests/integration/test_run_processes.py) | 真实进程。六个位置强杀、冻结后恢复、阻塞的节点、反复崩溃的图、有序停机、Valkey 停机与不回应、流丢失、命令行 |
 | [test_run_delivery.py](../../tests/integration/test_run_delivery.py) | 回滚零消息、多个 dispatcher、发送后崩溃、逐次退避、慢读不漏 |
-| [test_run_together.py](../../tests/integration/test_run_together.py) | 各两个 API、worker 与 dispatcher，负载中随机强杀和冻结 |
+| [test_run_together.py](../../tests/integration/test_run_together.py) | 各两个 API、worker 与 dispatcher，负载中随机强杀和冻结。无外部动作和有外部动作各一轮 |
 | [test_run_lease_migration.py](../../tests/integration/test_run_lease_migration.py) | 与空库初始化结构一致，旧库先建新表再迁移，非空时拒绝降级 |
 | [test_run_progress.py](../../tests/unit/test_run_progress.py) | 答案与 v1 逐字相同，停止与让出，旧进度样本 |
 

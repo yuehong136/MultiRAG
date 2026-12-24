@@ -78,6 +78,8 @@ class Faults:
     stay: float = 3600
     # How long an unknown outcome is looked up, instead of the real limit.
     reconcile: float = 0
+    # How long an observer waits for the outcome of somebody else, instead of the real limit.
+    observe: float = 0
     # A node that is asked to stop does so. A deaf one never looks.
     deaf: bool = False
     # The whole process ends whenever this node starts.
@@ -93,7 +95,7 @@ def _install(folder: Path, name: str, faults: Faults) -> None:
     invoke, invoke_async = ComponentBase.invoke, ComponentBase.invoke_async
     boundary, advance, finish, execute = progress.PostgresJournal.boundary, worker.advance, worker.finish, worker.execute
     turn, perform, permit = turns.TurnJournal.turn, turns.TurnJournal.perform, sending.Sending._permit
-    sending.RECONCILE = faults.reconcile or sending.RECONCILE
+    sending.RECONCILE, turns.OBSERVE = faults.reconcile or sending.RECONCILE, faults.observe or turns.OBSERVE
 
     def note(file: str, run_id: str, what: str) -> None:
         with (folder / file).open("a", encoding="utf-8") as out:
