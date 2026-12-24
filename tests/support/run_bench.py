@@ -17,15 +17,32 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Tenant, User, UserCanvas, UserCanvasVersion, UserTenant
-from api.db.run_models import CanvasScope, Run, RunCommand, RunEvent, RunInteraction, RunIssuer, RunLease, RunNodeResult, RunOutbox, RunProgress, RunToolCall, RunTurn
+from api.db.run_models import (
+    CanvasScope,
+    Run,
+    RunCommand,
+    RunEvent,
+    RunInteraction,
+    RunIssuer,
+    RunLease,
+    RunNodeResult,
+    RunOutbox,
+    RunPermit,
+    RunProgress,
+    RunReceipt,
+    RunSend,
+    RunToolCall,
+    RunTurn,
+)
 from api.db.services.canvas_run_access import background_access
 from api.run_platform import apply_run_event, ledger
 from api.run_platform.access import Access
 from api.run_platform.canvas import existing, source_for
 from api.run_platform.commands import CanvasTarget, Refused, RunState, SubmitInteraction
+from api.run_platform.execution import Execution, Sessions
 from api.run_platform.lease import Candidate, Held, candidates, take
-from api.run_platform.progress import Sessions, advance
-from api.run_platform.tools import ToolPolicy, Tools
+from api.run_platform.progress import advance
+from api.run_platform.tools import Action, ToolPolicy, Tools
 from tests.support.agent_turns import AGENT, agent_params
 from tests.support.canvas_path_reset import dag_dsl
 from tests.support.database import scratch_database
@@ -47,7 +64,22 @@ _BY_RUN = {
     RunToolCall: RunToolCall.run_id,
     RunCommand: RunCommand.run_id,
 }
-READS = Tools(ToolPolicy(server, tool, "read", "reusable") for server in ("mcp-a", "mcp-b") for tool in ("look", "find"))
+_LOOKS = [ToolPolicy(server, tool, "read", "reusable") for server in ("mcp-a", "mcp-b") for tool in ("look", "find")]
+READS = Tools(_LOOKS)
+
+
+def _acts(tool: str, **action: Any) -> ToolPolicy:
+    promises = {"account": "bank-1", "refusals": frozenset({"limit_exceeded"})} | action
+    return ToolPolicy("bank", tool, "side_effect", "single_use", Action(operation=tool, lookup="status", reference="number", **promises))
+
+
+def banking(*, reads: bool = False, **changes: Any) -> Tools:
+    """What the bank of ``run_outside`` promises. ``changes`` belong to the declaration of ``pay``, which can also claim to read."""
+    pay = ToolPolicy("bank", "pay", "read", "reusable") if reads else _acts("pay", **{"key": ("order",)} | changes)
+    return Tools([*_LOOKS, pay, _acts("settle", key=("order",), idempotent=timedelta(hours=1)), _acts("note", key_argument="request")])
+
+
+BANK = {"bank": ("pay", "settle", "note"), "mcp-a": ("look",)}
 
 
 def small() -> dict[str, Any]:
@@ -167,6 +199,9 @@ class Bench:
         assert wait is not None
         await ledger.submit(db, run, source, SubmitInteraction(interaction_id=wait.id, revision=wait.revision, response=response))
 
+    def execution(self, sessions: Sessions, held: Held, tools: Tools | None = None) -> Execution:
+        return Execution(sessions, self.access, self.generation, held, self.tools if tools is None else tools)
+
     def execute(self, held: Held) -> str:
         return self.hosted(lambda sessions: advance(sessions, self.access, self.generation, held, tools=self.tools))
 
@@ -256,6 +291,11 @@ class Bench:
                 model.__tablename__: [tuple(row) for row in reader.execute(sa.select(model.__table__).where(column == run_id).order_by(*model.__table__.primary_key))]
                 for model, column in _BY_RUN.items()
             }
+            for model in (RunPermit, RunReceipt):
+                query = sa.select(model.__table__).join(RunCommand, RunCommand.id == model.command_id).where(RunCommand.run_id == run_id)
+                found[model.__tablename__] = [tuple(row) for row in reader.execute(query.order_by(*model.__table__.primary_key))]
+            sends = sa.select(RunSend.__table__).join(RunPermit, RunPermit.id == RunSend.permit_id).join(RunCommand, RunCommand.id == RunPermit.command_id).where(RunCommand.run_id == run_id)
+            found["sends"] = [tuple(row) for row in reader.execute(sends.order_by(*RunSend.__table__.primary_key))]
             outbox = sa.select(RunOutbox.__table__).join(RunEvent, RunEvent.id == RunOutbox.event_id).where(RunEvent.run_id == run_id).order_by(RunEvent.seq, RunOutbox.topic)
             scope = sa.select(CanvasScope.__table__).join(Run, Run.scope_id == CanvasScope.id).where(Run.id == run_id)
             return found | {"outbox": [tuple(row) for row in reader.execute(outbox)], "scope": [tuple(row) for row in reader.execute(scope)]}
@@ -286,6 +326,10 @@ def proof(engine: sa.Engine, run_id: str) -> dict[str, Any]:
         assert run.status == "running" or (lease.until is None and lease.owner is None), "A lease outlived its execution"
         answers = [event.data["parts"][0]["text"] for event in events if event.kind == "message.snapshot"]
         assert len(answers) == int(run.status == "completed") == scope.history_revision
+        states = set(reader.scalars(sa.select(RunCommand.state).where(RunCommand.run_id == run_id)))
+        assert run.terminal_at is None or "open" not in states
+        # An outcome that nobody knows is never hidden behind another end.
+        assert "unknown" not in states or (run.status, events[-1].data.get("code")) == ("interrupted", "outcome_unknown")
         if answers:
             assert events[-1].data == {"snapshot_seq": events[-2].seq} and kinds[-2:] == ["message.snapshot", "run.completed"]
         return {

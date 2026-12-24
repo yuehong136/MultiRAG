@@ -53,6 +53,16 @@ class ModelUnsupported(ProgressUnsavable):
     code = "model_not_supported"
 
 
+class ToolChanged(ProgressUnsavable):
+    """The host has changed what it says about a tool since the model asked for it."""
+
+    code = "tool_not_declared"
+
+
+class OutcomeUnknown(ProgressError):
+    """An action may have been carried out, and nobody can tell. The model must not go on as if it knew."""
+
+
 class Halted(BaseException):
     """Carries ``reason`` out of a node, past every ``except Exception`` between a tool and Canvas."""
 

@@ -14,13 +14,14 @@ from agent.progress import CallResult, ProgressError, ProgressUnreadable, ToolRe
 from api.db.run_models import RunCommand, RunIssuer, RunPermit, RunReceipt, RunSend, RunToolCall, RunTurn
 from api.run_platform import maintenance
 from api.run_platform.commands import Refused
+from api.run_platform.execution import Sessions
 from api.run_platform.lease import Held
-from api.run_platform.progress import PostgresJournal, Sessions
+from api.run_platform.progress import PostgresJournal
 from api.run_platform.tools import NO_TOOLS
 from api.run_platform.turns import TurnJournal
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.agent_turns import AGENT, Controlled, Message, controlled_agent, rounds, says, tool_calls
-from tests.support.run_bench import READS, Bench, bench, working
+from tests.support.run_bench import Bench, bench, working
 
 pytestmark = pytest.mark.integration
 
@@ -153,7 +154,7 @@ def test_an_old_host_saves_neither_turns_nor_results(shared: Bench, halfway: tup
 
     def attempt(owner: Held, step: int) -> None:
         async def both(sessions: Sessions) -> None:
-            journal = PostgresJournal(sessions, shared.access, shared.generation, owner, working(), READS)
+            journal = PostgresJournal(shared.execution(sessions, owner), working())
             ask = requests(step, {"n": 1})
             with pytest.raises(Refused, match="RUN_STATE_CONFLICT"):
                 await journal.turn(step, AGENT, 1, "{}", ask)
@@ -183,7 +184,7 @@ def test_a_result_that_comes_back_too_late_is_not_saved(shared: Bench, halfway: 
         return CallResult("text", "late")
 
     with pytest.raises(Refused, match="RUN_STATE_CONFLICT"):
-        shared.hosted(lambda sessions: PostgresJournal(sessions, shared.access, shared.generation, held, working(), READS).perform(first, read))
+        shared.hosted(lambda sessions: PostgresJournal(shared.execution(sessions, held), working()).perform(first, read))
     assert results(shared, held.run_id) == before and not any(before.values())
 
 
@@ -192,7 +193,7 @@ def test_an_undeclared_tool_holds_its_batch(shared: Bench, halfway: tuple[Held, 
     step = shared.proof(held.run_id)["step"]
 
     async def save(sessions: Sessions) -> Any:
-        journal = PostgresJournal(sessions, shared.access, shared.generation, held, working(), NO_TOOLS)
+        journal = PostgresJournal(shared.execution(sessions, held, NO_TOOLS), working())
         return await journal.turn(step, AGENT, 1, "{}", requests(step, {"n": 1}, {"n": 2}))
 
     saved = shared.hosted(save)

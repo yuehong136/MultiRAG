@@ -7,6 +7,11 @@ the question itself carries, so that no state has to be shared with a test::
 
 Every inner list is one reply with its tool calls. ``$ask`` becomes the number
 of the request, so a model that is asked again asks for something else.
+
+The bank writes down what it received and what it did. How it behaves is part of
+the document number: "refused-" is turned down, "mute-" gets no number back,
+"slow-" is carried out two seconds after its request, whoever still listens,
+"late-" is found by the third lookup and "hidden-" by none.
 """
 
 from __future__ import annotations
@@ -18,13 +23,14 @@ import socket
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SERVERS = ("mcp-a", "mcp-b")
+SERVERS = ("mcp-a", "mcp-b", "bank")
 
 
 def question(*plan: list[tuple[str, dict[str, Any]]], say: str = "done") -> str:
@@ -93,10 +99,68 @@ def _server(folder: Path, name: str) -> Any:
     return server
 
 
+def _bank(folder: Path) -> Any:
+    from mcp.server import MCPServer
+
+    server = MCPServer("bank", version="1")
+    done: dict[str, str] = {}
+    looked = Counter[str]()
+    effects = 0
+    running = set[asyncio.Task[Any]]()
+
+    def carry_out(tool: str, key: str, given: dict[str, Any]) -> dict[str, Any]:
+        nonlocal effects
+        effects += 1
+        done.setdefault(key, f"P-{effects}")
+        _note(folder, "effects", {"tool": tool, "key": key, "number": f"P-{effects}"} | given)
+        return {"state": "accepted"} if key.startswith("mute-") else {"number": f"P-{effects}"}
+
+    async def act(tool: str, key: str, given: dict[str, Any], *, once: bool = False) -> dict[str, Any]:
+        _note(folder, "received", {"server": "bank", "tool": tool, "key": key} | given)
+        if key.startswith("refused-"):
+            return {"code": "limit_exceeded"}
+        if once and key in done:
+            return {"number": done[key]}
+        if not key.startswith("slow-"):
+            return carry_out(tool, key, given)
+
+        async def later() -> dict[str, Any]:
+            await asyncio.sleep(2)
+            return carry_out(tool, key, given)
+
+        task = asyncio.create_task(later())
+        running.add(task)
+        task.add_done_callback(running.discard)
+        return await asyncio.shield(task)
+
+    @server.tool()
+    async def pay(order: str, amount: int = 0) -> dict[str, Any]:
+        return await act("pay", order, {"amount": amount})
+
+    @server.tool()
+    async def settle(order: str, amount: int = 0) -> dict[str, Any]:
+        """The same order is settled only once."""
+        return await act("settle", order, {"amount": amount}, once=True)
+
+    @server.tool()
+    async def note(text: str, request: str = "") -> dict[str, Any]:
+        return await act("note", request, {"text": text})
+
+    @server.tool()
+    async def status(order: str = "", request: str = "") -> dict[str, Any]:
+        key = order or request
+        _note(folder, "looked", {"key": key})
+        looked[key] += 1
+        found = key in done and not key.startswith("hidden-") and (not key.startswith("late-") or looked[key] >= 3)
+        return {"number": done[key]} if found else {"code": "unknown_order"}
+
+    return server
+
+
 async def _serve(folder: Path, ports: list[int]) -> None:
     import uvicorn
 
-    applications = [_application(folder), *(_server(folder, name).streamable_http_app() for name in SERVERS)]
+    applications = [_application(folder), *((_bank(folder) if name == "bank" else _server(folder, name)).streamable_http_app() for name in SERVERS)]
     servers = [uvicorn.Server(uvicorn.Config(application, host="127.0.0.1", port=port, log_level="warning")) for application, port in zip(applications, ports, strict=True)]
     for server in servers:
         # Only one of them could own the signals of this process.

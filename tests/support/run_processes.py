@@ -71,8 +71,13 @@ SAID = "synthetic-name: [1][2][3] 113"
 class Faults:
     # Report this point and stay there: "claimed", "node:<id>", "before:<step>",
     # "after:<step>", "ending", "ended", and around the writes of an Agent
-    # "asked:<turn>", "kept:<turn>", "called:<turn>.<slot>", "known:<turn>.<slot>".
+    # "asked:<turn>", "kept:<turn>", "called:<turn>.<slot>", "known:<turn>.<slot>". An action
+    # that has its permit and has not left yet is at "permitted:<turn>.<slot>".
     at: str = ""
+    # How long it stays there. A frozen process goes on after it has been thawed.
+    stay: float = 3600
+    # How long an unknown outcome is looked up, instead of the real limit.
+    reconcile: float = 0
     # A node that is asked to stop does so. A deaf one never looks.
     deaf: bool = False
     # The whole process ends whenever this node starts.
@@ -83,11 +88,12 @@ class Faults:
 
 def _install(folder: Path, name: str, faults: Faults) -> None:
     from agent.component.base import ComponentBase
-    from api.run_platform import progress, turns, worker
+    from api.run_platform import progress, sending, turns, worker
 
     invoke, invoke_async = ComponentBase.invoke, ComponentBase.invoke_async
     boundary, advance, finish, execute = progress.PostgresJournal.boundary, worker.advance, worker.finish, worker.execute
-    turn, perform = turns.TurnJournal.turn, turns.TurnJournal.perform
+    turn, perform, permit = turns.TurnJournal.turn, turns.TurnJournal.perform, sending.Sending._permit
+    sending.RECONCILE = faults.reconcile or sending.RECONCILE
 
     def note(file: str, run_id: str, what: str) -> None:
         with (folder / file).open("a", encoding="utf-8") as out:
@@ -96,7 +102,7 @@ def _install(folder: Path, name: str, faults: Faults) -> None:
     async def reach(point: str, run_id: str) -> None:
         if faults.at == point:
             note("reached", run_id, point)
-            await asyncio.sleep(3600)
+            await asyncio.sleep(faults.stay)
 
     def node(self: ComponentBase) -> float:
         run_id = self._canvas.task_id
@@ -118,14 +124,14 @@ def _install(folder: Path, name: str, faults: Faults) -> None:
         return await invoke_async(self, **kwargs)
 
     async def saving(self: Any, step: int, document: str) -> None:
-        await reach(f"before:{step}", self._held.run_id)
+        await reach(f"before:{step}", self._execution.held.run_id)
         await boundary(self, step, document)
-        await reach(f"after:{step}", self._held.run_id)
+        await reach(f"after:{step}", self._execution.held.run_id)
 
     async def keeping(self: Any, step: int, node: str, number: int, *args: Any) -> Any:
-        await reach(f"asked:{number}", self._held.run_id)
+        await reach(f"asked:{number}", self._execution.held.run_id)
         saved = await turn(self, step, node, number, *args)
-        await reach(f"kept:{number}", self._held.run_id)
+        await reach(f"kept:{number}", self._execution.held.run_id)
         return saved
 
     async def performing(self: Any, request: Any, call: Any) -> str:
@@ -133,12 +139,17 @@ def _install(folder: Path, name: str, faults: Faults) -> None:
 
         async def called() -> Any:
             result = await call()
-            await reach("called:" + place, self._held.run_id)
+            await reach("called:" + place, self._execution.held.run_id)
             return result
 
         saved = await perform(self, request, called)
-        await reach("known:" + place, self._held.run_id)
+        await reach("known:" + place, self._execution.held.run_id)
         return saved
+
+    async def permitting(self: Any, arguments: dict[str, Any]) -> Any:
+        allowed = await permit(self, arguments)
+        await reach(f"permitted:{self._request.turn}.{self._request.slot}", self._execution.held.run_id)
+        return allowed
 
     async def advancing(*args: Any, **kwargs: Any) -> Any:
         await reach("claimed", args[3].run_id)
@@ -157,7 +168,7 @@ def _install(folder: Path, name: str, faults: Faults) -> None:
     ComponentBase.invoke = hooked
     ComponentBase.invoke_async = hooked_async
     progress.PostgresJournal.boundary = saving
-    turns.TurnJournal.turn, turns.TurnJournal.perform = keeping, performing
+    turns.TurnJournal.turn, turns.TurnJournal.perform, sending.Sending._permit = keeping, performing, permitting  # type: ignore[method-assign]
     for attribute, value in {"advance": advancing, "finish": finishing, "execute": executing}.items():
         setattr(worker, attribute, value)
 

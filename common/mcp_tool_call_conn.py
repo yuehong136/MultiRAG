@@ -11,7 +11,7 @@ import ssl
 import threading
 import time
 import weakref
-from collections.abc import AsyncGenerator, Callable, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextlib import AsyncExitStack, contextmanager
@@ -87,6 +87,60 @@ def mcp_call_outcome(*, include_result: bool = False) -> Iterator[dict[str, Any]
 def _call_failed(error: str) -> None:
     if (outcome := _CALL_OUTCOME.get()) is not None:
         outcome.update(is_error=True, error=error)
+
+
+@dataclass(slots=True)
+class Departure:
+    """What this process saw of one ``tools/call``. Everything else about it is a guess."""
+
+    result: Any = None
+    # Of the answer to the call itself, never of a later request for the rest of a stream.
+    status: int | None = None
+    _unreachable: bool = False
+    _leaving: bool = False
+
+    @property
+    def never_left(self) -> bool:
+        """The connection failed, and not one byte of the call was written on any other."""
+        return self._unreachable and not self._leaving
+
+    async def trace(self, event: str, _: Mapping[str, Any]) -> None:
+        """Called by the HTTP library itself."""
+        if event.endswith("send_request_headers.started"):
+            self._leaving = True
+        elif event.endswith(("connect_tcp.failed", "start_tls.failed")):
+            self._unreachable = True
+
+
+class SendGate(Protocol):
+    """Decides about one tool call after the handshake, right before it leaves."""
+
+    async def open(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Return the arguments to send, or raise to keep the call here."""
+        ...
+
+    def closed(self, seen: Departure) -> None:
+        """An opened call has ended, whether it was answered or not."""
+        ...
+
+
+# Both belong to one call. Without a gate a session behaves as if there were none.
+_SEND_GATE: ContextVar[SendGate | None] = ContextVar("mcp_send_gate", default=None)
+_DEPARTURE: ContextVar[Departure | None] = ContextVar("mcp_departure", default=None)
+
+
+@contextmanager
+def send_gate(gate: SendGate) -> Iterator[None]:
+    """Every tool call made in this context has to pass the gate."""
+    token = _SEND_GATE.set(gate)
+    try:
+        yield
+    finally:
+        _SEND_GATE.reset(token)
+
+
+def _is_tool_call(request: httpx2.Request) -> bool:
+    return request.method == "POST" and b'"tools/call"' in request.content
 
 
 # MCP 日志级别 → Python logging 级别映射（Phase 4）
@@ -412,6 +466,8 @@ class _LegacyElicitationBridge:
 
 class MCPToolCallSession(ToolCallSession):
     _ALL_INSTANCES: weakref.WeakSet["MCPToolCallSession"] = weakref.WeakSet()
+    # A caller that must know what left asks for this first.
+    obeys_send_gate = True
 
     def __init__(
         self,
@@ -488,6 +544,19 @@ class MCPToolCallSession(ToolCallSession):
             self._initialized.set()
             self._client_closed.set()
 
+    def again(self) -> "MCPToolCallSession":
+        """Another session with the same server and the same rights. A network error ends a session for good."""
+        return self.__class__(
+            self._mcp_server,
+            self._server_variables,
+            self._custom_header,
+            call_context=self._call_context,
+            credential_provider=self._credential_provider,
+            interaction_handler=self._interaction_handler,
+            legacy_interaction_tools=self._legacy_interaction_tools,
+            tool_output_schemas=self._tool_output_schemas,
+        )
+
     def _build_headers(self) -> dict[str, str]:
         raw_headers: dict[str, str] = self._mcp_server.headers or {}
         custom_headers = self._custom_header or {}
@@ -507,8 +576,33 @@ class MCPToolCallSession(ToolCallSession):
                 headers[rendered_name] = rendered_value
         return headers
 
+    async def _on_http_request(self, request: httpx2.Request) -> None:
+        if (seen := _DEPARTURE.get()) is not None and _is_tool_call(request):
+            request.extensions = {**request.extensions, "trace": seen.trace}
+
+    def _watch(self, client: httpx2.AsyncClient) -> None:
+        client.event_hooks["request"].append(self._on_http_request)
+        client.event_hooks["response"].append(self._on_http_response)
+
+    async def _leave(self, name: str, arguments: Any, call: Callable[[Any], Awaitable[Any]]) -> Any:
+        """Send one tool call, if the gate of this context lets it out."""
+        gate = _SEND_GATE.get()
+        if gate is None:
+            return await call(arguments)
+        allowed = await gate.open(name, arguments)
+        seen = Departure()
+        token = _DEPARTURE.set(seen)
+        try:
+            seen.result = await call(allowed)
+            return seen.result
+        finally:
+            _DEPARTURE.reset(token)
+            gate.closed(seen)
+
     async def _on_http_response(self, response: httpx2.Response) -> None:
         """Capture actionable HTTP status before the SDK normalizes its error."""
+        if (seen := _DEPARTURE.get()) is not None and _is_tool_call(response.request):
+            seen.status = response.status_code
         if response.status_code in {401, 403, 410, 412}:
             status = self._http_auth_status.get()
             if status is not None:
@@ -531,7 +625,7 @@ class MCPToolCallSession(ToolCallSession):
                     from common.safe_mcp_http import create_public_mcp_http_client
 
                     owned_http_client = create_public_mcp_http_client(headers=headers)
-                    owned_http_client.event_hooks["response"].append(self._on_http_response)
+                    self._watch(owned_http_client)
                     http_client = await stack.enter_async_context(owned_http_client)
                     transport = cast(Transport, streamable_http_client(url, http_client=http_client))
                     mode = "auto"
@@ -640,14 +734,18 @@ class MCPToolCallSession(ToolCallSession):
                 if task_type == "list_tools":
                     return await client.list_tools(cache_mode="refresh")
                 if task_type == "tool_call":
-                    return await client.session.call_tool(
+                    return await self._leave(
                         kwargs["name"],
                         kwargs.get("arguments"),
-                        read_timeout_seconds=request_timeout,
-                        progress_callback=kwargs.get("progress_callback"),
-                        input_responses=kwargs.get("input_responses"),
-                        request_state=kwargs.get("request_state"),
-                        allow_input_required=True,
+                        lambda arguments: client.session.call_tool(
+                            kwargs["name"],
+                            arguments,
+                            read_timeout_seconds=request_timeout,
+                            progress_callback=kwargs.get("progress_callback"),
+                            input_responses=kwargs.get("input_responses"),
+                            request_state=kwargs.get("request_state"),
+                            allow_input_required=True,
+                        ),
                     )
                 raise ValueError(f"Unknown MCP task {task_type}")
         except TimeoutError:
@@ -709,7 +807,7 @@ class MCPToolCallSession(ToolCallSession):
                     auth=_BearerLeaseAuth(credential.bearer),
                     tls_ssl_context=credential_provider.tls_ssl_context,
                 )
-                owned_http_client.event_hooks["response"].append(self._on_http_response)
+                self._watch(owned_http_client)
                 http_client = await stack.enter_async_context(owned_http_client)
                 transport = cast(
                     Transport,
@@ -739,15 +837,19 @@ class MCPToolCallSession(ToolCallSession):
                             },
                         )
                     with _delegated_trace_context(name):
-                        result = await client.session.call_tool(
+                        result = await self._leave(
                             name,
                             arguments,
-                            input_responses=input_responses,
-                            request_state=request_state,
-                            read_timeout_seconds=request_timeout,
-                            progress_callback=progress_callback,
-                            meta=legacy_meta,
-                            allow_input_required=True,
+                            lambda allowed: client.session.call_tool(
+                                name,
+                                allowed,
+                                input_responses=input_responses,
+                                request_state=request_state,
+                                read_timeout_seconds=request_timeout,
+                                progress_callback=progress_callback,
+                                meta=legacy_meta,
+                                allow_input_required=True,
+                            ),
                         )
                     if legacy_bridge is not None:
                         legacy_bridge.raise_if_paused_or_incomplete()

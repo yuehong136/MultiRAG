@@ -22,12 +22,13 @@ from api.db.run_models import Run, RunInteraction, RunNodeResult, RunProgress
 from api.run_platform.access import Access
 from api.run_platform.canvas import existing
 from api.run_platform.commands import Refused, unavailable
+from api.run_platform.execution import Execution, Sessions, text_digest
 from api.run_platform.forms import validate_answer, validate_position
 from api.run_platform.lease import Held, held_run, same_source
 from api.run_platform.ledger import MAX_WAIT, add_wait, authority, checked_position, clock, last_wait, state_conflict
 from api.run_platform.preflight import executable_graph
 from api.run_platform.tools import NO_TOOLS, Tools
-from api.run_platform.turns import Sessions, TurnJournal, saved_turns, text_digest
+from api.run_platform.turns import TurnJournal, saved_turns
 from common.exceptions import TaskCanceledException
 
 # "failed" is an error that the graph does not handle. "stopped" decides nothing.
@@ -114,41 +115,37 @@ class PostgresJournal(TurnJournal):
 
     def __init__(
         self,
-        sessions: Sessions,
-        access: Access,
-        generation: str,
-        held: Held,
+        execution: Execution,
         snapshot: dict[str, Any],
-        tools: Tools = NO_TOOLS,
         *,
         lifetime: timedelta = timedelta(minutes=30),
         progressed: Callable[[], None] = lambda: None,
     ) -> None:
         if not timedelta() < lifetime <= MAX_WAIT:
             unavailable()
-        super().__init__(sessions, access, generation, held, tools, progressed=progressed)
+        super().__init__(execution, progressed=progressed)
         self._snapshot = snapshot
         self._lifetime = lifetime
 
     async def boundary(self, step: int, document: str) -> None:
-        async with self._sessions() as db, db.begin():
+        async with self._execution.sessions() as db, db.begin():
             await self._advance(db, step, document)
 
     async def pause(self, step: int, document: str, forms: tuple[str, ...]) -> None:
-        async with self._sessions() as db, db.begin():
+        async with self._execution.sessions() as db, db.begin():
             run, row, now, occurrence = await self._advance(db, step, document)
             check = {"v": 2, "forms": validate_position(self._snapshot, forms), "occurrence": occurrence + 1, "progress": step, "applied_submission": row.submission_id}
             await add_wait(db, run, now, check, self._lifetime)
             row.event_seq = run.last_seq
 
     async def result(self, step: int, node: str, document: str) -> None:
-        async with self._sessions() as db, db.begin():
+        async with self._execution.sessions() as db, db.begin():
             # Parallel nodes share this lock. A new step or fence waits for them.
-            run = await self._here(db, step, write=False)
+            run = await self._execution.here(db, step, write=False)
             db.add(RunNodeResult(run_id=run.id, step=step, node_id=node, document=document, digest=text_digest(document), saved_at=await clock(db)))
 
     async def _advance(self, db: AsyncSession, step: int, document: str) -> tuple[Run, RunProgress, datetime, int]:
-        run, lease = await held_run(db, self._generation, self._held, write=True)
+        run, lease = await held_run(db, self._execution.generation, self._execution.held, write=True)
         prior = await last_wait(db, run, lock=True)
         row = await db.get(RunProgress, run.id, with_for_update=True, populate_existing=True)
         if row is None or row.step != step - 1 or row.graph_digest != run.graph_digest:
@@ -193,7 +190,7 @@ async def advance(
     async with sessions() as db, db.begin():
         work = await load(db, access, generation, held)
     progress = TurnProgress(
-        PostgresJournal(sessions, access, generation, held, work.snapshot, tools, lifetime=lifetime, progressed=progressed),
+        PostgresJournal(Execution(sessions, access, generation, held, tools, stopped), work.snapshot, lifetime=lifetime, progressed=progressed),
         work.graph_digest,
         step=work.step,
         document=work.document,

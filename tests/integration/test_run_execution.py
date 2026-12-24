@@ -58,7 +58,7 @@ def writes(b: Bench, held: Held, step: int) -> dict[str, Callable[[Sessions], Aw
         return commit
 
     def journal(sessions: Sessions) -> PostgresJournal:
-        return PostgresJournal(sessions, b.access, b.generation, held, flow())
+        return PostgresJournal(b.execution(sessions, held), flow())
 
     async def read() -> CallResult:
         return CallResult("text", "late")
@@ -338,7 +338,7 @@ def test_takeovers_without_progress_end_the_run(shared: Bench, target: dict[str,
     first = shared.take(shared.start(target))
     shared.expire(first.run_id)
     first = shared.take(first.run_id)
-    shared.hosted(lambda sessions: PostgresJournal(sessions, shared.access, shared.generation, first, small()).boundary(1, "{}"))
+    shared.hosted(lambda sessions: PostgresJournal(shared.execution(sessions, first), small()).boundary(1, "{}"))
     assert shared.lease(first.run_id).takeovers == 0
     shared.expire(held.run_id)
     candidate = shared.candidate(held.run_id)

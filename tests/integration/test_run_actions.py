@@ -20,8 +20,9 @@ from api.db.run_models import RunCommand, RunPermit, RunReceipt, RunToolCall, Ru
 from api.run_platform import turns
 from api.run_platform.commands import Refused
 from api.run_platform.endings import finish
+from api.run_platform.execution import Sessions
 from api.run_platform.lease import Held, interrupt
-from api.run_platform.progress import PostgresJournal, Sessions
+from api.run_platform.progress import PostgresJournal
 from api.run_platform.tools import Action, ToolPolicy, Tools
 from tests.support.run_bench import Bench, bench, small
 
@@ -59,7 +60,7 @@ def working(b: Bench, target: dict[str, Any]) -> Held:
 
 
 def journal(b: Bench, sessions: Sessions, held: Held) -> PostgresJournal:
-    return PostgresJournal(sessions, b.access, b.generation, held, small(), TOOLS)
+    return PostgresJournal(b.execution(sessions, held, TOOLS), small())
 
 
 def requests(step: int, calls: Sequence[Call], *, turn: int = 0, invalid: int | None = None) -> tuple[ToolRequest, ...]:

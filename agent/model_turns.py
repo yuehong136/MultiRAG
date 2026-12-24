@@ -6,6 +6,7 @@ out. Nothing here knows about commands, permits or a database.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from functools import partial
@@ -41,6 +42,9 @@ class AgentTurns:
         self._saved = progress.turns.setdefault(node, {})
         self._opening: list[dict[str, Any]] | None = None
         self._requests: dict[tuple[int, int], ToolRequest] = {}
+        # The calls of the current batch that have not ended, and the sign that there are none.
+        self._running = 0
+        self._idle = asyncio.Event()
 
     def _read(self, document: str, turn: int, slot: int | None = None) -> dict[str, Any]:
         content = self._progress.open(document)
@@ -111,6 +115,8 @@ class AgentTurns:
         results = {slot: self._result(turn, slot) for slot in self._saved[turn].results}
         if any(result.kind == "refused" for result in results.values()):
             return [(call, name, args, None, ToolError(results[slot].text, code="batch_rejected")) for slot, (call, name, args, _, _) in enumerate(batch)]
+        self._running = len(batch)
+        self._idle.clear()
         return batch
 
     def _render(self, turn: int, slot: int, result: CallResult) -> str:
@@ -124,6 +130,20 @@ class AgentTurns:
             raise Halted(ProgressUnreadable("The saved tool result cannot be read")) from error
 
     async def call(self, turn: int, slot: int, invoke: Callable[[], Awaitable[Any]]) -> Any:
+        try:
+            return await self._call(turn, slot, invoke)
+        except Halted as error:
+            halted = error
+        finally:
+            self._running -= 1
+            if self._running <= 0:
+                self._idle.set()
+        # The loop cancels the other calls and Canvas closes their sessions. Let them
+        # end first, or an action that is on its way would lose its answer.
+        await self._idle.wait()
+        raise halted
+
+    async def _call(self, turn: int, slot: int, invoke: Callable[[], Awaitable[Any]]) -> Any:
         saved = self._saved[turn]
         if slot not in saved.results:
             request = self._requests[turn, slot]

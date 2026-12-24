@@ -1,10 +1,10 @@
 """Lifecycle transitions run under the caller's PostgreSQL transaction.
 
 Only the admission port can create a Run. Only the holder of its lease can
-move it through the graph and end it. Nothing here sends anything outside, so
-a cancellation may end a Run that is still executing. Waiting is a trusted
-form checkpoint, never an HTTP verb. Version 1 is a host-selected form
-position. Version 2 names a saved step.
+move it through the graph and end it. A cancellation may end a Run that is
+still executing, unless a permit to act outside has no outcome yet. Waiting is
+a trusted form checkpoint, never an HTTP verb. Version 1 is a host-selected
+form position. Version 2 names a saved step.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.db.run_models import Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunOutbox
 from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.access import Access
-from api.run_platform.actions import close_commands
+from api.run_platform.actions import close_commands, unsettled
 from api.run_platform.canvas import Source, conflict, existing
 from api.run_platform.commands import CanvasTarget, Refused, RunSnapshot, RunState, SubmitInteraction, Waiting, invalid, unavailable
 from api.run_platform.domain import DesiredRunState, RunLifecycle, RunStatus
@@ -338,13 +338,17 @@ async def cancel(db: AsyncSession, run: Run, actor: str, reason: str, observed: 
         unavailable()
     now = await clock(db)
     await release(db, run)
+    # A permit is committed under the lock of its Run. So this stays true until the fence moves.
+    acting = await unsettled(db, run.id)
     run.cancel_at = now
     run.cancel_cutoff = now + timedelta(seconds=30)
     run.cancel_actor = actor
     run.cancel_reason = reason
-    # No component of this slice acts outside, so an executor that has not
-    # noticed yet can only lose its writes. An unsettled permit will forbid this.
+    # An executor that has not noticed yet loses its writes, and may not send any more.
     run.fence += 1 if executing else 2
     await append(db, run, now, "run.cancel_requested", target=RunStatus.CANCEL_REQUESTED, data={"reason_code": reason})
+    if acting:
+        # Something may have happened outside. Only whoever finds out may end this Run.
+        return 202, RunState(id=run.id, status=RunStatus.CANCEL_REQUESTED, version=run.version)
     await append(db, run, now, "run.cancelled", target=RunStatus.CANCELLED, data={"stage": "no_dispatch"})
     return 200, RunState(id=run.id, status=RunStatus.CANCELLED, version=run.version)

@@ -138,13 +138,13 @@ async def retire(db: AsyncSession, generation: str, run_id: str, *, engine: int)
     await authority(db, generation, lock=True)
     run = await _locked(db, run_id)
     lease = await db.get(RunLease, run_id, populate_existing=True)
-    if engine == ENGINE or run is None or lease is None or lease.engine != engine or run.status in TERMINAL_RUN_STATUSES:
+    if engine == ENGINE or run is None or lease is None or lease.engine != engine or run.status in TERMINAL_RUN_STATUSES | {RunStatus.CANCEL_REQUESTED}:
         return False
     if run.status == RunStatus.RUNNING:
         await end_interrupted(db, run, "engine_retired")
     else:
         await cancel(db, run, "governance:engine_retired", "engine_retired", None)
-    return True
+    return run.status in TERMINAL_RUN_STATUSES
 
 
 async def erase_closed_scope(db: AsyncSession, generation: str, scope_id: str) -> None:

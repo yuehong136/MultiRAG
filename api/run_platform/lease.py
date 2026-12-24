@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent.progress import ENGINE
 from api.db.run_models import CanvasScope, Run, RunLease, RunProgress
 from api.run_platform.access import Access
+from api.run_platform.actions import unsettled
 from api.run_platform.canvas import Source, conflict, existing
 from api.run_platform.domain import RunStatus
 from api.run_platform.ledger import append, authority, claim, clock, release, state_conflict
@@ -156,7 +157,9 @@ async def interrupt(db: AsyncSession, generation: str, held: Held, code: str) ->
 
 
 async def end_interrupted(db: AsyncSession, run: Run, code: str) -> None:
-    """The caller holds the lock of a running Run."""
+    """The caller holds the lock of a running Run. An unknown outcome is worth more than any other reason."""
+    if await unsettled(db, run.id):
+        code = "outcome_unknown"
     await release(db, run)
     run.fence += 1
     await append(db, run, await clock(db), "run.interrupted", target=RunStatus.INTERRUPTED, data={"code": code})

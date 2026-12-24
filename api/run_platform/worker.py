@@ -27,16 +27,16 @@ from uuid import uuid4
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
-from agent.progress import ENGINE, ProgressError, ProgressUnreadable, ProgressUnsavable
+from agent.progress import ENGINE, OutcomeUnknown, ProgressError, ProgressUnreadable, ProgressUnsavable
 from api.run_platform.access import Access, Background
 from api.run_platform.commands import Refused
 from api.run_platform.endings import finish, withdraw, withdrawn
+from api.run_platform.execution import Sessions
 from api.run_platform.lease import LEASE, Candidate, Held, candidates, give_back, interrupt, renew, take
 from api.run_platform.maintenance import stranded
 from api.run_platform.preflight import GraphRefused
 from api.run_platform.progress import advance
 from api.run_platform.tools import NO_TOOLS, Tools
-from api.run_platform.turns import Sessions
 
 LOGGER = logging.getLogger(__name__)
 EXIT_STUCK = 3
@@ -154,6 +154,10 @@ async def _advance(host: Host, sessions: Sessions, job: Job, leaving: Callable[[
         async with sessions() as db, db.begin():
             await interrupt(db, host.generation, held, "progress_unreadable")
         return "interrupted"
+    except OutcomeUnknown:
+        async with sessions() as db, db.begin():
+            await interrupt(db, host.generation, held, "outcome_unknown")
+        return "outcome_unknown"
     except ProgressUnsavable as unsavable:
         outcome, error = "failed", unsavable.code
     except GraphRefused as refused:
