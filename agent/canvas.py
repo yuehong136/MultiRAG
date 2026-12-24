@@ -418,6 +418,11 @@ class Canvas(Graph):
         self._event_recorder = event_recorder
         self._progress = progress
 
+    def is_canceled(self) -> bool:
+        # With saved progress the host owns the lease and knows when to stop.
+        # A slow cache must not hold up the loop that has to notice it.
+        return self._progress.stopped() if self._progress is not None else super().is_canceled()
+
     @staticmethod
     def _content_readers(components: dict[str, Any]) -> dict[str, set[str]]:
         """Index possible readers outside execution edges without resolving their inputs."""
@@ -787,6 +792,8 @@ class Canvas(Graph):
 
         def decorate(event, dt):
             nonlocal created_at
+            if progress is not None and event == "message":
+                progress.say(dt)
             return {
                 "event": event,
                 # "conversation_id": "f3cc152b-24b0-4258-a1a1-7d5e9fc8a115",

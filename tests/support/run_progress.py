@@ -10,6 +10,7 @@ from typing import Any
 
 from agent.canvas import Canvas
 from agent.progress import ProgressError, TurnProgress
+from common.exceptions import TaskCanceledException
 
 GRAPH = "a" * 64
 Answers = dict[str, dict[str, Any]]
@@ -32,6 +33,8 @@ class Memory:
     applied: list[Answers] = field(default_factory=list)
     log: list[tuple[str, int, str]] = field(default_factory=list)
     writes: int = 0
+    stopped: Callable[[], bool] = lambda: False
+    leaving: Callable[[], bool] = lambda: False
 
     def _write(self, kind: str, step: int, node: str, commit: Callable[[], None]) -> None:
         self.writes += 1
@@ -61,7 +64,7 @@ class Memory:
         self._write("result", step, node, lambda: self.results.update({node: document}))
 
     def progress(self) -> TurnProgress:
-        return TurnProgress(self, GRAPH, step=self.step, document=self.document, results=dict(self.results), answers=self.answers)
+        return TurnProgress(self, GRAPH, step=self.step, document=self.document, results=dict(self.results), answers=self.answers, stopped=self.stopped, leaving=self.leaving)
 
 
 @dataclass
@@ -85,7 +88,7 @@ async def run(dsl: dict[str, Any], progress: TurnProgress | None = None, *, stop
             assert len(turn.events) < 512, "Execution did not stop"
             if len(turn.events) == stop_after:
                 break
-    except (ProgressError, ValueError, RuntimeError) as stopped:
+    except (ProgressError, TaskCanceledException, ValueError, RuntimeError) as stopped:
         turn.error = stopped
     finally:
         await stream.aclose()
@@ -105,7 +108,7 @@ async def drive(dsl: dict[str, Any], replies: Iterable[Answers] = (), *, memory:
         if memory.forms is not None:
             memory.answers, forms, memory.forms = next(waiting), set(memory.forms), None
             assert memory.answers.keys() == forms
-        elif stop_after is None and (turn.ended or not isinstance(turn.error, ProgressError)):
+        elif stop_after is None and (turn.ended or not isinstance(turn.error, (ProgressError, TaskCanceledException))):
             return turns, memory
         stop_after = None
 
@@ -143,11 +146,25 @@ def state(canvas: Canvas) -> str:
     return json.dumps([plain([canvas.globals, canvas.history, canvas.retrieval, canvas.memory, nodes]), canvas.path[-1:], shared], ensure_ascii=False)
 
 
+def said(events: Iterable[dict[str, Any]]) -> str:
+    """The answer as ``canvas_service`` of v1 joins it."""
+    text = ""
+    for event in events:
+        if event["event"] == "message":
+            data = event["data"]
+            text += (data["content"] or "") + ("<think>" if data.get("start_to_think") else "</think>" if data.get("end_to_think") else "")
+    return text
+
+
 def story(turns: list[Turn]) -> str:
     """What a reader keeps when the events of an uncommitted step are replaced as a group.
 
     The saved wait itself asks for the form, so ``user_inputs`` is not needed.
     """
+    return json.dumps(_kept(turns), ensure_ascii=False)
+
+
+def _kept(turns: list[Turn]) -> list[list[Any]]:
     steps: dict[int, list[Any]] = {}
     for turn in turns:
         groups: dict[int, list[Any]] = {}
@@ -155,4 +172,8 @@ def story(turns: list[Turn]) -> str:
             if event["event"] != "user_inputs":
                 groups.setdefault(step, []).append(plain(event))
         steps.update(groups)
-    return json.dumps([steps[key] for key in sorted(steps)], ensure_ascii=False)
+    return [steps[key] for key in sorted(steps)]
+
+
+def answer(turns: list[Turn]) -> str:
+    return said(event for step in _kept(turns) for event in step)
