@@ -13,6 +13,7 @@ Action = Literal["approach", "collect", "cross", "walk", "bow", "salute", "offer
 WALK = {"walk", "cross", "approach"}
 TABLE = {"approach", "collect", "cross"}
 ACCENTS = {"look", "nod", "tilt", "twist", "lean", "bow", "pony", "silk", "gripL", "gripR", "wristL", "wristR", "rollL", "rollR", "orb"}
+NEAR, SWING = 5, 14
 LOCATORS = {"x": 370, "y": 1230, "z": 408}
 
 
@@ -20,6 +21,14 @@ class Accent(Strict):
     control: str
     frame: int
     value: int
+
+
+class Shade(Strict):
+    """How far one take leans away from the movement both takes share."""
+
+    control: str
+    frame: int
+    by: int = Field(ge=-90, le=90)
 
 
 class Score(Strict):
@@ -110,8 +119,9 @@ def nearest(x: float) -> int:
     return floor(x + 0.5)
 
 
-def gesture(take: Json, score: Score, limits: dict[str, list[int]], cue: Cue | None = None) -> Json:
-    """Anchor an arrival at stage zero. Author a stepped root and an independent arm performance."""
+def gesture(take: Json, score: Score, limits: dict[str, list[int]], cue: Cue | None = None, floor: Json | None = None) -> Json:
+    """Anchor an arrival at stage zero. Author a stepped root and an independent arm performance.
+    Footsteps already agreed with the director replace the ones this score would take, clearance included."""
     frames = take["frames"]
     action = score.action
     if not 36 <= frames <= 144 or action not in adjustable(take, set(limits)):
@@ -164,6 +174,10 @@ def gesture(take: Json, score: Score, limits: dict[str, list[int]], cue: Cue | N
             for k, v in zip(("stride", "knee", "heel", "stance"), (0, 4, 0, 4), strict=True):
                 set_key(k + s, 0, v)
             arm(s, 0, -6, 10, 17)
+        if floor is not None:
+            if any(floor[s] != floor_row[s] for s in ("L", "R")):
+                raise ValueError("Different footsteps")
+            floor_row = floor
         anchors.update(version="contacts/1", floor=floor_row)
         pose(0, turn=0, shift=0, rise=-1, depth=-distance, bow=3, twist=0, lean=0, look=0, nod=6, tilt=0)
         for i, (a, b) in enumerate(zip(ends, ends[1:], strict=False)):
@@ -201,6 +215,8 @@ def gesture(take: Json, score: Score, limits: dict[str, list[int]], cue: Cue | N
             pose(home if walking else 0, look=gaze["look"], nod=gaze["nod"], kneeL=7, kneeR=7)
             if action == "approach":
                 anchors["grasp"] = {**pos, "start": frames, "touch": frames, "lift": frames, "end": frames}
+    elif floor is not None and anchors.get("floor") != floor:
+        raise ValueError("Different footsteps")
     if action in ("collect", "cross"):
         a = home if action == "cross" else 0
         span = n - a
@@ -243,6 +259,37 @@ def gesture(take: Json, score: Score, limits: dict[str, list[int]], cue: Cue | N
         set_key(item.control, item.frame, item.value)
     curves = {k: [{"frame": f, "value": v, "ease": "smooth"} for f, v in sorted(track.items())] for k, track in rows.items()}
     return {"tracks": curves, **({"contacts": anchors} if anchors else {})}
+
+
+def shade(take: Json, tracks: Json, shades: list[Shade], limits: dict[str, list[int]], rest: Json) -> Json:
+    """Act on top of a finished movement. The first and last pose belong to the cut.
+    A beat beside an existing key moves that key, so no joint has to jump between two neighbours."""
+    n = take["frames"] - 1
+    whole = {**take, "tracks": {**take["tracks"], **tracks}, "pickups": [{**p, "tracks": {k: v for k, v in p["tracks"].items() if k not in tracks}} for p in take.get("pickups", [])]}
+    rows: dict[str, dict[int, Json]] = {}
+
+    def key(name: str, frame: int, by: int = 0) -> Json:
+        low, high = limits[name]
+        return {"frame": frame, "value": max(low, min(high, nearest(evaluate(whole, frame, rest)[name] + by))), "ease": "smooth"}
+
+    for item in shades:
+        name = item.control
+        if name not in ACCENTS or name not in limits or not NEAR <= item.frame <= n - NEAR:
+            raise ValueError("Unauthorized accent")
+        if name not in rows:
+            local = [p for p in whole["pickups"] if name in p["tracks"]]
+            rows[name] = {k["frame"]: k for k in whole["tracks"].get(name, [])}
+            for f in sorted({f for p in local for f in (p["start"], p["end"] - 1, *(k["frame"] for k in p["tracks"][name]))}):
+                rows[name][f] = key(name, f)
+        keys = rows[name]
+        close = min((f for f in keys if 0 < f < n), key=lambda f: (abs(f - item.frame), f), default=item.frame)
+        at = close if abs(close - item.frame) < NEAR else item.frame
+        if not any(at - SWING <= f < at for f in keys):
+            keys[max(0, at - SWING)] = key(name, max(0, at - SWING))
+        if not any(at < f <= at + SWING for f in keys):
+            keys[min(n, at + SWING)] = key(name, min(n, at + SWING))
+        keys[at] = key(name, at, item.by)
+    return {**tracks, **{name: [keys[f] for f in sorted(keys)] for name, keys in rows.items()}}
 
 
 def retime(take: Json, delay: int, window: Json, limits: dict[str, list[int]], rest: Json) -> Json:
