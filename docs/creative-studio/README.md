@@ -26,6 +26,8 @@ P0 / P1 的项目、分支、预览与版本从[项目协议](../../api/media/st
 
 [P10A 动作、重定向与接触](P10A.md)说明部署本机步态模型、曲线迁移、足底与掌心约束及中断恢复。[《岚》验收记录](P10A-EVIDENCE.md)列出实际运行的版本、复验方法和限制。
 
+[P10B 同镜两版表演](P10B-PLAN.md)说明两版怎样共用机位和脚步、怎样只采纳选中的一版。第 1 片已实施，见[验收记录](P10B-EVIDENCE.md)。
+
 ## P2 镜头与图层试拍
 
 `studio-shoot/1` 把一次授权绑定到一个已保存版本的一处画面。试拍只产生项目素材、回执或文字建议。采用与保存沿用项目的预览和版本协议，执行器没有改动剪辑的权力。接口定义见 [creative_api.py](../../api/apps/restful_apis/creative_api.py)，参数见 [studio_direction.py](../../api/media/studio_direction.py)。
