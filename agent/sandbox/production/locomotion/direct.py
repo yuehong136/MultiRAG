@@ -4,7 +4,7 @@ from typing import Any
 
 from ..anchors import LEGS
 from ..engine.curves import sample
-from ..footsteps import stride
+from ..footsteps import follows, plan, stride
 from ..phrases import WALK, Cue, Phrase, Score, adjustable, gesture, nearest
 from ..policy import digest
 from ..retarget import Joints, compress, transfer
@@ -23,6 +23,24 @@ def allowed(take: Json, limits: set[str]) -> list[str]:
     return [k for k in adjustable(take, limits) if k in WALK]
 
 
+def request(run: str, frames: int, score: Score) -> dict[str, int]:
+    """The whole input of the sampler. The seed belongs to the job, so a continued job repeats its own sample."""
+    return {"samples": nearest(length(frames, score.action) * 30 / 24), "cm": score.travel_cm, "right": int(score.lead == "R"), "seed": int(run[:8], 16) & 0x7FFFFFFF}
+
+
+def path(take: Json, score: Score) -> tuple[str, int, int, int, int, int]:
+    total = take["frames"]
+    return score.lead, total, length(total, score.action), score.travel_cm, take["look"]["height"], score.facing if score.action == "walk" else 0
+
+
+def agree(take: Json, score: Score) -> Json:
+    return plan(*path(take, score))
+
+
+def keeps(take: Json, score: Score, floor: Json) -> bool:
+    return follows(floor, *path(take, score))
+
+
 def config(spec: Json, choice: Phrase) -> dict[str, int]:
     score = choice.score
     src = spec["source"]
@@ -36,10 +54,11 @@ def config(spec: Json, choice: Phrase) -> dict[str, int]:
         raise ValueError("Wrong generation scope")
     if spec.get("cue"):
         Cue.model_validate(spec["cue"]).check(src["frames"], [score.action])
-    return {"samples": nearest(length(src["frames"], score.action) * 30 / 24), "cm": score.travel_cm, "right": int(score.lead == "R"), "seed": int(spec["run"][:8], 16) & 0x7FFFFFFF}
+    return request(spec["run"], src["frames"], score)
 
 
-def adapt(take: Json, limits: dict[str, list[int]], score: Score, source: Joints, seed: int, cue: Cue | None = None) -> tuple[Json, Json]:
+def adapt(take: Json, limits: dict[str, list[int]], score: Score, source: Joints, seed: int, cue: Cue | None = None, feet: Json | None = None) -> tuple[Json, Json]:
+    """Footsteps agreed for two takes replace the measured ones. The sample must still be a grounded walk of its own."""
     total = take["frames"]
     height = take["look"]["height"]
     n = length(total, score.action)
@@ -49,6 +68,10 @@ def adapt(take: Json, limits: dict[str, list[int]], score: Score, source: Joints
     data, scale = transfer(poses, height)
     face = score.facing if score.action == "walk" else 0
     floor = stride(poses, scale, score.lead, total, score.travel_cm, height, face)
+    if feet is not None:
+        if not keeps(take, score, feet):
+            raise ValueError("Different footsteps")
+        floor = feet
     # Existing stage actions provide the pickup, final stance and explicit accent keys.
     # Kimodo owns the actual pelvis, torso, legs, shoulder and elbow motion during the walk.
     base = gesture(take, score, limits, cue)

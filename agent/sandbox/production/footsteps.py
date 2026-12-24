@@ -9,6 +9,7 @@ from .phrases import nearest
 from .retarget import Pose, sub
 
 Json = dict[str, Any]
+REACH = 26
 
 
 def phases(poses: list[Pose], scale: float) -> list[int] | None:
@@ -78,23 +79,72 @@ def detect(poses: list[Pose], scale: float) -> Json | None:
         return None
 
 
+def beats(n: int, cm: int) -> list[int]:
+    """Both feet are down at these frames. The generated body is constrained at the same moments."""
+    count = max(2, min(round((cm / 100) / 0.30) + 1, 5))
+    first = max(2, round(0.11 * n))
+    last = n - 1 - first
+    return [round(first + (last - first) * i / count) for i in range(count + 1)]
+
+
+def landings(cm: int, height: int, face: int, count: int) -> list[tuple[int, int]]:
+    far = nearest(cm * height / 100) * 10
+    return [(34 - nearest(far * max(0, count - 2 - j) / (count - 1)), face if j >= count - 2 else 0) for j in range(count)]
+
+
+def standing(total: int, cm: int, height: int) -> Json:
+    lateral = nearest(164 * height / 100)
+    return {s: [{"start": 0, "end": total, "x": lateral * d, "z": 34 - nearest(cm * height / 100) * 10, "yaw": 0}] for s, d in (("L", 1), ("R", -1))}
+
+
+def swinging(lead: str, j: int) -> str:
+    return lead if j % 2 == 0 else "R" if lead == "L" else "L"
+
+
+def plan(lead: str, total: int, n: int, cm: int, height: int, face: int) -> Json:
+    """Footsteps in the rhythm of the walking model, agreed before any body is generated."""
+    at = beats(n, cm)
+    floor = standing(total, cm, height)
+    for j, (a, b, (z, yaw)) in enumerate(zip(at, at[1:], landings(cm, height, face, len(at) - 1), strict=False)):
+        row = floor[swinging(lead, j)]
+        row[-1]["end"] = a + max(1, nearest((b - a) * 0.28))
+        row.append({"start": b - nearest((b - a) * 0.12), "end": total, "x": row[0]["x"], "z": z, "yaw": yaw})
+    floor["clearance"] = 80
+    return Floor.model_validate(floor).model_dump()
+
+
+def follows(floor: Json, lead: str, total: int, n: int, cm: int, height: int, face: int) -> bool:
+    """Would the walking model lift and land the same feet in the same beats? Otherwise the body leans over a lifted foot."""
+    at = beats(n, cm)
+    want = standing(total, cm, height)
+    if any({k: floor[s][0][k] for k in ("x", "z", "yaw")} != {k: want[s][0][k] for k in ("x", "z", "yaw")} or floor[s][-1]["end"] != total for s in "LR"):
+        return False
+    if len(floor["L"]) + len(floor["R"]) != len(at) + 1:
+        return False
+    used = {"L": 0, "R": 0}
+    for j, (a, b, (z, yaw)) in enumerate(zip(at, at[1:], landings(cm, height, face, len(at) - 1), strict=False)):
+        side = swinging(lead, j)
+        used[side] += 1
+        if used[side] >= len(floor[side]):
+            return False
+        off, on = floor[side][used[side] - 1 : used[side] + 1]
+        if not a < off["end"] < on["start"] <= b or (on["x"], on["yaw"]) != (want[side][0]["x"], yaw) or abs(on["z"] - z) > (REACH if j < len(at) - 3 else 0):
+            return False
+    return True
+
+
 def stride(poses: list[Pose], scale: float, lead: str, total: int, cm: int, height: int, face: int) -> Json:
     """Tighten double-support boundaries from the generated positions. Preserve prescribed landing marks."""
     if not phases(poses, scale):
         raise ValueError("Airborne walk")
-    n = len(poses)
-    count = max(2, min(round((cm / 100) / 0.30) + 1, 5))
-    first = max(2, round(0.11 * n))
-    last = n - 1 - first
-    at = [round(first + (last - first) * i / count) for i in range(count + 1)]
-    lateral = nearest(164 * height / 100)
-    start = 34 - nearest(cm * height / 100) * 10
-    floor: Json = {s: [{"start": 0, "end": total, "x": lateral * d, "z": start, "yaw": 0}] for s, d in (("L", 1), ("R", -1))}
+    at = beats(len(poses), cm)
+    count = len(at) - 1
+    floor = standing(total, cm, height)
     peaks = []
-    for j, (a, b) in enumerate(zip(at, at[1:], strict=False)):
+    for j, (a, b, (center, yaw)) in enumerate(zip(at, at[1:], landings(cm, height, face, count), strict=False)):
         if b - a < 3:
             raise ValueError("Too short for a gait cycle")
-        side = lead if j % 2 == 0 else "R" if lead == "L" else "L"
+        side = swinging(lead, j)
         i = 8 if side == "L" else 15
         feet = [p[i] for p in poses[a : b + 1]]
         peak = max(p[1] for p in feet) - min(feet[0][1], feet[-1][1])
@@ -106,9 +156,8 @@ def stride(poses: list[Pose], scale: float, lead: str, total: int, cm: int, heig
         u, v = (a + active[0], a + active[-1] + 1) if len(active) > 1 else (a + 1, b)
         floor[side][-1]["end"] = u
         fixed = floor[side][0]["x"]
-        center = 34 - nearest((34 - start) * max(0, count - 2 - j) / (count - 1))
         if j < count - 2:
-            center += max(-26, min(26, nearest((feet[-1][2] - poses[-1][0][2]) * scale + 50 - center)))
-        floor[side].append({"start": v, "end": total, "x": fixed, "z": center, "yaw": face if j >= count - 2 else 0})
+            center += max(-REACH, min(REACH, nearest((feet[-1][2] - poses[-1][0][2]) * scale + 50 - center)))
+        floor[side].append({"start": v, "end": total, "x": fixed, "z": center, "yaw": yaw})
     floor["clearance"] = min(116, max(32, nearest(median(peaks))))
     return Floor.model_validate(floor).model_dump()

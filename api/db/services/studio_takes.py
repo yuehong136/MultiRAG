@@ -1,7 +1,10 @@
 """A pair of takes is two ordinary plan receipts. Only the one the director chose can reach the cut."""
 
+import asyncio
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent.sandbox.production.locomotion import direct, install
 from api.db.db_models import StudioJob
 from api.db.services import studio_jobs as jobs
 from api.db.services import studio_performance as performance
@@ -32,6 +35,9 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Take
     if target.locked:
         raise StudioError("placement_locked", 409)
     motion, floor, scores = settle(body)
+    walking = body.intent == "locomotion"
+    if walking and not await asyncio.to_thread(install.runtime, performance.root()):
+        raise StudioError("locomotion_unavailable", 503)
     identity = await performance.approve(db, owner, pid, body.source, body.asset, [body.pin])
     source = body.source.model_dump()
     feet = {"origin": body.feet, "digest": digest(floor), "floor": floor}
@@ -39,12 +45,14 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Take
     for name, letter, acting, score in zip(names, KEYS, body.versions, scores, strict=True):
         fields = owner.fields(name, fp)
         lead = rows[0].id if rows else fields["id"]
+        # A sampled take repeats its own seed when it continues, whatever happened to the other one.
+        request = {"request": direct.request(fields["id"], body.source.frames, score)} if walking else {}
         payload = {
             "clip_id": body.clip_id,
             "motion": {**motion.model_dump(exclude={"source", "dolly"}), "base": digest(source)},
             "blender": identity,
             "pair": {"id": lead, "key": letter, "label": acting.label.strip(), "feet": feet, "acting": [a.model_dump() for a in acting.accents]},
-            "gait": {"score": score.model_dump(), "skill": identity["methods"][0]["name"], "note": acting.note.strip(), "source": source, "usage": {}},
+            "gait": {"score": score.model_dump(), "skill": identity["methods"][0]["name"], "note": acting.note.strip(), "source": source, "usage": {}, **request},
         }
         rows.append(StudioJob(**fields, project_id=pid, revision_id=revision.id, kind="plan", state="queued", due_at=now() + jobs.QUEUE_WINDOW, payload=payload, result={}))
     db.add_all(rows)
