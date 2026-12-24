@@ -23,7 +23,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing, asynccontextmanager, nullcontext
 from contextvars import copy_context
@@ -42,6 +42,7 @@ from agent.dsl_migration import normalize_chunker_dsl
 from agent.harness import CanvasRecorder
 from agent.multibranch import MultiBranch
 from agent.persondata_input import redact_persondata_inputs
+from agent.progress import ProgressError, TurnProgress
 from api.db.joint_services.tenant_model_service import build_default_bundle_async
 from api.db.services.file_service import FileService
 from api.db.services.task_service import has_canceled
@@ -394,6 +395,7 @@ class Canvas(Graph):
         run_context: RunContext | None = None,
         *,
         event_recorder: CanvasRecorder | None = None,
+        progress: TurnProgress | None = None,
     ) -> None:
         self.globals = {
             "sys.query": "",
@@ -414,6 +416,7 @@ class Canvas(Graph):
         )
         self._id = canvas_id
         self._event_recorder = event_recorder
+        self._progress = progress
 
     @staticmethod
     def _content_readers(components: dict[str, Any]) -> dict[str, set[str]]:
@@ -571,7 +574,7 @@ class Canvas(Graph):
                 with CancelScope(shield=True):
                     await finish_owned_work(asyncio.gather(*(close_session(session) for session in sessions)))
 
-    async def run(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+    async def run(self, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
         usage = AgentRunUsage(self._tenant_id, self.artifact_session_id or self._id or self.task_id, self.artifact_owner_id)
         recorder = self._event_recorder
         observation = recorder.turn(self._tenant_id, self.artifact_owner_id) if recorder is not None else nullcontext()
@@ -693,9 +696,8 @@ class Canvas(Graph):
             obj.set_output("_created_time", None)
         return True
 
-    async def _run_impl(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        self.error = ""
-        self.model_failure = None
+    async def _begin_turn(self, kwargs: dict[str, Any]) -> bool:
+        """Take this turn's input exactly once. True when it answers a paused v1 form."""
         chat_template_kwargs = kwargs.get("chat_template_kwargs")
         if chat_template_kwargs is not None and not isinstance(chat_template_kwargs, dict):
             raise ValueError("chat_template_kwargs must be a JSON object or null.")
@@ -705,17 +707,16 @@ class Canvas(Graph):
         # Raw IDs are a per-turn reference, never authority. File consumers
         # restore server descriptors in the authenticated artifact owner's scope.
         self.globals["sys.file_refs"] = [{"id": file["id"]} for file in kwargs.get("files") or []]
-        st = time.perf_counter()
-        self._loop = asyncio.get_running_loop()
         self.message_id = get_uuid()
-        created_at = int(time.time())
         # A pause stores only pending nodes, with all forms at the front.
         # A completed resume can have the same prefix but ends in an answer.
         # A bad pending path must not silently re-run completed, side-effecting nodes.
-        if self.path and self.history and self.history[-1][0] != "assistant" and any(not isinstance(node, str) or node not in self.components for node in self.path):
+        durable = self._progress is not None
+        if not durable and self.path and self.history and self.history[-1][0] != "assistant" and any(not isinstance(node, str) or node not in self.components for node in self.path):
             raise ValueError("Cannot resume workflow with a missing pending component")
         self.path = [node for node in self.path if isinstance(node, str) and self.components.get(node) is not None]
-        resuming = self._resuming_form()
+        # Saved progress continues without this method. Its first step is always a new turn.
+        resuming = not durable and self._resuming_form()
         if not resuming:
             # A fresh turn must not resend uploads from a restored snapshot.
             self.globals["sys.files"] = []
@@ -759,6 +760,29 @@ class Canvas(Graph):
         if not self.globals["sys.conversation_turns"]:
             self.globals["sys.conversation_turns"] = 0
         self.globals["sys.conversation_turns"] += 1
+        if not resuming:
+            self.path = ["begin"]
+            self.retrieval.append({"chunks": [], "doc_aggs": []})
+        return resuming
+
+    def _record_answer(self) -> None:
+        self.history.append(("assistant", self.get_component_obj(self.path[-1]).output()))
+        self.globals["sys.history"].append(f"{self.history[-1][0]}: {self.history[-1][1]}")
+
+    async def _run_impl(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        self.error = ""
+        self.model_failure = None
+        progress = self._progress
+        st = time.perf_counter()
+        created_at = int(time.time())
+        self._loop = asyncio.get_running_loop()
+        # Continuing never repeats the start of the turn.
+        place = progress.restore(self) if progress is not None else None
+        resuming = await self._begin_turn(kwargs) if place is None else False
+        idx = 0
+        if place is not None:
+            self.path = [node for node in (place.last,) if node is not None] + place.pending
+            idx = len(self.path) - len(place.pending)
 
         def decorate(event, dt):
             nonlocal created_at
@@ -771,18 +795,15 @@ class Canvas(Graph):
                 "data": dt,
             }
 
-        if not resuming:
-            self.path = ["begin"]
-            self.retrieval.append({"chunks": [], "doc_aggs": []})
-
         if self.is_canceled():
             msg = f"Task {self.task_id} has been canceled before starting."
             logging.info(msg)
             raise TaskCanceledException(msg)
 
         _logger.debug("Workflow started: nodes=%d resuming=%s attachments=%d", len(self.components), resuming, len(self.globals["sys.file_refs"]))
-        yield decorate("workflow_started", {"inputs": self.redact_sensitive_data(kwargs.get("inputs"))})
-        self.retrieval.append({"chunks": {}, "doc_aggs": {}})
+        if place is None:
+            yield decorate("workflow_started", {"inputs": self.redact_sensitive_data(kwargs.get("inputs"))})
+            self.retrieval.append({"chunks": {}, "doc_aggs": {}})
 
         # What the running nodes raise and the pieces of a streamed answer share one queue, so the stream keeps
         # the order in which they happened.
@@ -810,13 +831,13 @@ class Canvas(Graph):
                     with CancelScope(shield=True):
                         await asyncio.wait({task})
 
-        dag_batches = None if resuming else self._prepare_next_tasks_dag()
+        dag_batches = None if resuming or progress is not None else self._prepare_next_tasks_dag()
         if dag_batches is None:
             self._active_nodes = set(self.components)
         routes = MultiBranch(self) if dag_batches is None else None
-        completed = routes.completed_before_pause(self.path) if routes and resuming else set()
+        completed = place.completed if place is not None else routes.completed_before_pause(self.path) if routes and resuming else set()
         self._completed_in_route = completed if routes else None
-        open_loops: dict[str, None] = dict.fromkeys(routes.open_loops(self.path)) if routes and resuming else {}
+        open_loops: dict[str, None] = dict.fromkeys(routes.open_loops(self.path[idx:])) if routes and (resuming or place is not None) else {}
 
         def _check_batch_cancellation() -> None:
             if self.is_canceled():
@@ -833,34 +854,46 @@ class Canvas(Graph):
             max_concurrency = getattr(self._thread_pool, "_max_workers", 5)
             sem = asyncio.Semaphore(max_concurrency)
 
-            async def _invoke_one(cpn_obj, sync_fn, call_kwargs, use_async: bool):
+            async def _invoke_one(cpn_obj, sync_fn, call_kwargs, use_async: bool, writes: list[_VariableWrites]):
                 async with sem:
                     if use_async:
                         await cpn_obj.invoke_async(**(call_kwargs or {}))
-                        return
-                    await loop.run_in_executor(self._thread_pool, copy_context().run, partial(sync_fn, **(call_kwargs or {})))
+                    else:
+                        await loop.run_in_executor(self._thread_pool, copy_context().run, partial(sync_fn, **(call_kwargs or {})))
+                if progress is not None:
+                    await progress.keep(self, cpn_obj._id, writes)
 
             for i in range(f, t):
                 cpn = self.get_component_obj(self.path[i])
                 call_kwargs = prepared[cpn._id]
                 if cpn.component_name.lower() in ["begin", "userfillup"]:
-                    call_kwargs = {"inputs": kwargs.get("inputs", {})}
+                    inputs = kwargs.get("inputs", {})
+                    if progress is not None and progress.answers is not None:
+                        # Every form has its own answer, even with equal field names.
+                        inputs = progress.answers.get(cpn._id, {})
+                    call_kwargs = {"inputs": inputs}
 
+                pending: list[_VariableWrites] = []
                 if isinstance(cpn, VariableAssigner):
                     # Submit in path order even when the workers finish out of order.
-                    pending: list[_VariableWrites] = []
                     assignments.append((cpn, pending))
                     call_kwargs = {**(call_kwargs or {}), "_assignment_batch": pending}
+                if progress is not None and progress.reuse(self, cpn._id, pending):
+                    continue
                 fn_invoke_async = getattr(cpn, "_invoke_async", None)
                 use_async = (fn_invoke_async and asyncio.iscoroutinefunction(fn_invoke_async)) or asyncio.iscoroutinefunction(getattr(cpn, "_invoke", None))
                 _logger.debug("Invoking component: step=%d type=%s inputs=%d async=%s", i, cpn.component_name, len(call_kwargs or {}), use_async)
-                tasks.append(asyncio.create_task(_invoke_one(cpn, cpn.invoke, call_kwargs, use_async)))
+                tasks.append(asyncio.create_task(_invoke_one(cpn, cpn.invoke, call_kwargs, use_async, pending)))
 
             if tasks:
-                await asyncio.gather(*tasks)
-                if assignments:
-                    _check_batch_cancellation()
-                    publish_assignments(self, [writes for node, ready in assignments if not node.error() for writes in ready])
+                # A refused write must not leave a sibling still saving its own.
+                outcomes = await asyncio.gather(*tasks, return_exceptions=progress is not None)
+                for outcome in outcomes:
+                    if isinstance(outcome, BaseException):
+                        raise outcome
+            if assignments:
+                _check_batch_cancellation()
+                publish_assignments(self, [writes for node, ready in assignments if not node.error() for writes in ready])
 
         def _require_completed(owner: str) -> None:
             if owner not in completed:
@@ -961,7 +994,9 @@ class Canvas(Graph):
                     yield _node_finished(obj)
             yield from _fail_open_loops()
 
-        idx = 0
+        # A restored step is already saved. Only the first step can hold answered forms.
+        restored = place is not None
+        answered = resuming or (progress is not None and progress.answers is not None)
         partials = []
         tts_mdl = None
         while idx < len(self.path):
@@ -970,13 +1005,13 @@ class Canvas(Graph):
             try:
                 if routes:
                     ready, waiting = routes.prepare_next_tasks(self.path[idx:], completed)
-                    self._interruptible_route = routes.interruptible
+                    self._interruptible_route = routes.interruptible or progress is not None
                     forms = [node for node in ready if routes.kinds[node] == "userfillup"]
                     if forms:
                         other = [node for node in ready if node not in forms]
                         # Form submissions precede siblings that can refer to
                         # their answers. Never prompt for a blocked form.
-                        if resuming and idx == 0:
+                        if answered:
                             ready, waiting = forms, other + waiting
                         else:
                             _validate_references(forms)
@@ -989,7 +1024,10 @@ class Canvas(Graph):
                                 if obj.get_param("enable_tips"):
                                     tips = obj.output("tips")
                             if another_inputs:
+                                last = self.path[idx - 1] if idx else None
                                 self.path = forms + other + waiting
+                                if progress is not None:
+                                    await progress.pause(self, forms, completed, last)
                                 yield decorate("user_inputs", {"inputs": self.redact_sensitive_data(another_inputs), "tips": tips})
                                 return
                     self.path[idx:] = ready
@@ -1000,11 +1038,16 @@ class Canvas(Graph):
                             obj.set_output("_ERROR", None)
                 to = len(self.path)
                 starts, prepared = await _prepare_dag_inputs(self.path[idx:to])
+            except ProgressError:
+                raise
             except Exception:
                 del self.path[idx:]
                 for event in _finish_failed_batch([]):
                     yield event
                 raise
+            if progress is not None and not restored:
+                await progress.boundary(self, self.path[idx:to] + waiting, completed, self.path[idx - 1] if idx else None)
+            restored = answered = False
             for start in starts:
                 yield start
             batch = asyncio.ensure_future(_run_batch(idx, to, prepared))
@@ -1169,6 +1212,10 @@ class Canvas(Graph):
                 self.path.extend(next(dag_batches, []))
         self.path = self.path[:idx]
         if not self.error:
+            if progress is not None and not restored:
+                # Announce the end only when this process no longer matters.
+                self._record_answer()
+                await progress.boundary(self, [], completed, self.path[-1])
             yield decorate(
                 "workflow_finished",
                 {
@@ -1178,8 +1225,8 @@ class Canvas(Graph):
                     "created_at": st,
                 },
             )
-            self.history.append(("assistant", self.get_component_obj(self.path[-1]).output()))
-            self.globals["sys.history"].append(f"{self.history[-1][0]}: {self.history[-1][1]}")
+            if progress is None:
+                self._record_answer()
         elif "Task has been canceled" in self.public_error:
             yield decorate(
                 "workflow_finished",
