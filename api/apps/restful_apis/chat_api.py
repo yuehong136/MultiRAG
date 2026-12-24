@@ -13,7 +13,7 @@ import os
 import re
 import tempfile
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Generator
 from contextlib import aclosing
 from copy import deepcopy
 from types import SimpleNamespace
@@ -44,6 +44,7 @@ from api.db.services.search_service import SearchService
 from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.user_service import TenantService, UserTenantService
 from api.identity.principal import Principal
+from api.utils.agent_streaming import sound_response
 from api.utils.api_utils import async_current_tenant_id, async_current_user, check_duplicate_ids, get_error_data_result, get_result
 from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
@@ -890,11 +891,9 @@ async def tts(
     tts_mdl = await db.run_sync(lambda s: LLMBundle(s, tenant_id, tts_config))  # TODO(async-phase4)
     tts_mdl.db = None  # run_sync 的 facade 不得逸出 greenlet（AGENTS.md 规约）
 
-    def stream_audio():
+    def stream_audio() -> Generator[bytes, None, None]:
         try:
-            for txt in re.split(r"[，。/《》？；：！\n\r:;]+", request.text):
-                if not txt.strip():
-                    continue
+            for txt in tts_mdl.speech_parts(request.text):
                 yield from tts_mdl.tts(txt)
         except Exception as e:
             yield (
@@ -905,8 +904,8 @@ async def tts(
                 )
             ).encode("utf-8")
 
-    # TTS 同步流式产物逐项在线程池拉取，不阻塞事件循环（transcriptions 同款形态）
-    resp = StreamingResponse(iterate_in_threadpool(stream_audio()), media_type="audio/mpeg")
+    # TTS 同步流式产物逐项在线程池拉取，不阻塞事件循环；听者离开时立即关闭
+    resp = sound_response(stream_audio())
     resp.headers["Cache-Control"] = "no-cache"
     resp.headers["Connection"] = "keep-alive"
     resp.headers["X-Accel-Buffering"] = "no"

@@ -12,12 +12,13 @@ driver change that moves the address shows up there.
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.services import model_provider_service
 from common import image_providers
+from common.realtime_speech import speaks_in_session
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
 from common.video_protocol import VIDEO_MODELS
 from common.volc_auth import decode_volc_credentials
@@ -62,6 +63,9 @@ SPEECH_TO_TEXT = "speech2text"
 # What the two are called on the data plane, in the catalog and in the request logs.
 TRANSCRIPTIONS = "audio.transcriptions"
 REALTIME = "realtime"
+# The capability of a model that reads a text aloud, and what OpenAI's ``audio/speech`` is called.
+TEXT_TO_SPEECH = "tts"
+SPEECH = "audio.speech"
 _ANTHROPIC_ROOT = "https://api.anthropic.com"
 
 
@@ -188,6 +192,9 @@ class _AddressRule:
     # The service has OpenAI's realtime transcription sessions, at ``realtime`` under the same root. Set only for
     # providers checked against their live service: others use the path for protocols of their own.
     live_transcription: bool = False
+    # The service has models that speak in a session of OpenAI's Realtime API and not on ``audio/speech``. The gateway
+    # reads the text to them there (see ``speech``). Set only for providers checked against their live service.
+    live_speech: bool = False
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -198,18 +205,27 @@ class _AddressRule:
         return self.responses(model_name) if callable(self.responses) else self.responses
 
 
-def _hosted(default_base_url: str, *, embedding: bool = False, vision: bool = False, speech: bool = False, rerank: _RerankRule | None = None, verbatim: Iterable[str] = ("chat",)) -> _AddressRule:
+def _hosted(
+    default_base_url: str,
+    *,
+    embedding: bool = False,
+    vision: bool = False,
+    transcription: bool = False,
+    speech: bool = False,
+    rerank: _RerankRule | None = None,
+    verbatim: Iterable[str] = ("chat",),
+) -> _AddressRule:
     """A hosted OpenAI-protocol provider: its drivers fall back to the provider's public root.
 
     Most chat drivers hand the stored base URL to LiteLLM as it is; the other
     drivers, and the chat drivers built on OpenAI's own client, add ``/v1``.
     """
-    model_types = {"chat"} | ({"embedding"} if embedding else set()) | ({"image2text"} if vision else set()) | ({SPEECH_TO_TEXT} if speech else set())
-    return _AddressRule(default_base_url=default_base_url, model_types=frozenset(model_types), rerank=rerank, verbatim=frozenset(verbatim))
+    offered = {"chat": True, "embedding": embedding, "image2text": vision, SPEECH_TO_TEXT: transcription, TEXT_TO_SPEECH: speech}
+    return _AddressRule(default_base_url=default_base_url, model_types=frozenset(kind for kind, there in offered.items() if there), rerank=rerank, verbatim=frozenset(verbatim))
 
 
 # What a self-hosted server of the OpenAI protocol is relayed for. LM Studio serves no speech models.
-_SELF_HOSTED = frozenset({"chat", "image2text", "embedding", SPEECH_TO_TEXT})
+_SELF_HOSTED = frozenset({"chat", "image2text", "embedding", SPEECH_TO_TEXT, TEXT_TO_SPEECH})
 
 # Providers the gateway relays to: over the OpenAI ``/v1/...`` protocol unless
 # the rule names another dialect. Others are added one by one together with
@@ -226,9 +242,10 @@ _RELAY_RULES: dict[str, _AddressRule] = {
         default_base_url="https://api.openai.com/v1",
         verbatim=frozenset({IMAGE_GENERATION}),
         responses=True,
-        model_types=frozenset({"chat", "image2text", "embedding", IMAGE_GENERATION, SPEECH_TO_TEXT}),
+        model_types=frozenset({"chat", "image2text", "embedding", IMAGE_GENERATION, SPEECH_TO_TEXT, TEXT_TO_SPEECH}),
         reference_images=IMAGE_EDITS,
         live_transcription=True,
+        live_speech=True,
     ),
     "Gemini": _AddressRule(model_types=frozenset({IMAGE_GENERATION}), reference_images=IMAGE_EDITS),
     "Kling": _AddressRule(model_types=frozenset({IMAGE_GENERATION, VIDEO_GENERATION}), reference_images=IMAGE_EDITS),
@@ -266,33 +283,34 @@ _RELAY_RULES: dict[str, _AddressRule] = {
     # Embeddings are relayed where the embedding driver is ``OpenAIEmbed`` on
     # the same root, vision registrations where the vision driver calls chat
     # completions on it. Rerank is relayed where the rerank driver posts the
-    # Cohere/Jina request, to the URL that driver derives. Speech is relayed
-    # where the speech driver posts OpenAI's form; SiliconFlow, which has no
-    # speech driver, documents the endpoint on the root its chat models use.
+    # Cohere/Jina request, to the URL that driver derives. Transcription and
+    # speech are relayed where the driver calls OpenAI's endpoint for them.
+    # Without a driver, SiliconFlow's transcriptions and the speech of Zhipu
+    # and Gitee AI are documented on the root their chat models use.
     "DeepSeek": _hosted("https://api.deepseek.com/v1"),
     "Moonshot": _hosted("https://api.moonshot.cn/v1", vision=True),
     # The vision driver always calls the public root; a stored address is honoured here, as it is for chat.
-    "ZHIPU-AI": _hosted("https://open.bigmodel.cn/api/paas/v4", vision=True, speech=True, verbatim=("chat", "image2text", SPEECH_TO_TEXT)),
-    "SILICONFLOW": _hosted("https://api.siliconflow.cn/v1", vision=True, speech=True, rerank=_RerankRule(_rerank_appended, "https://api.siliconflow.cn/v1/rerank")),
-    "StepFun": _hosted("https://api.stepfun.com/v1", vision=True, speech=True),
+    "ZHIPU-AI": _hosted("https://open.bigmodel.cn/api/paas/v4", vision=True, transcription=True, speech=True, verbatim=("chat", "image2text", SPEECH_TO_TEXT, TEXT_TO_SPEECH)),
+    "SILICONFLOW": _hosted("https://api.siliconflow.cn/v1", vision=True, transcription=True, speech=True, rerank=_RerankRule(_rerank_appended, "https://api.siliconflow.cn/v1/rerank")),
+    "StepFun": _hosted("https://api.stepfun.com/v1", vision=True, transcription=True, speech=True),
     "01.AI": _hosted("https://api.lingyiwanwu.com/v1", vision=True),
     "BaiduYiyan": _hosted("https://qianfan.baidubce.com/v2", vision=True),
     "Tencent Hunyuan": _hosted("https://api.hunyuan.cloud.tencent.com/v1", vision=True),
     "PPIO": _hosted("https://api.ppinfra.com/v3/openai"),
     "NovitaAI": _hosted("https://api.novita.ai/v3/openai", rerank=_RerankRule(_rerank_as_stored, "https://api.novita.ai/v3/openai/rerank")),
-    "GiteeAI": _hosted("https://ai.gitee.com/v1", speech=True, rerank=_RerankRule(_rerank_as_stored, "https://ai.gitee.com/v1/rerank")),
+    "GiteeAI": _hosted("https://ai.gitee.com/v1", transcription=True, speech=True, rerank=_RerankRule(_rerank_as_stored, "https://ai.gitee.com/v1/rerank")),
     "302.AI": _hosted("https://api.302.ai/v1", rerank=_RerankRule(_rerank_as_stored, "https://api.302.ai/v1/rerank")),
     "Jiekou.AI": _hosted("https://api.jiekou.ai/openai", rerank=_RerankRule(_rerank_as_stored, "https://api.jiekou.ai/openai/v1/rerank")),
     "LongCat": _hosted("https://api.longcat.chat/openai"),
     "n1n": _hosted("https://api.n1n.ai/v1", verbatim=()),
     "Avian": _hosted("https://api.avian.io/v1", verbatim=()),
-    "CometAPI": _hosted("https://api.cometapi.com/v1", embedding=True, speech=True),
-    "DeerAPI": _hosted("https://api.deerapi.com/v1", embedding=True, speech=True),
+    "CometAPI": _hosted("https://api.cometapi.com/v1", embedding=True, transcription=True, speech=True),
+    "DeerAPI": _hosted("https://api.deerapi.com/v1", embedding=True, transcription=True, speech=True),
     "PerfXCloud": _hosted("https://cloud.perfxlab.cn/v1", embedding=True),
     "Upstage": _hosted("https://api.upstage.ai/v1/solar", embedding=True),
     "Astraflow": _hosted("https://api-us-ca.umodelverse.ai/v1", embedding=True, verbatim=()),
     "Astraflow-CN": _hosted("https://api.modelverse.cn/v1", embedding=True, verbatim=()),
-    "FuturMix": _hosted("https://futurmix.ai/v1", embedding=True, vision=True, speech=True, rerank=_RerankRule(_rerank_appended, "https://futurmix.ai/v1"), verbatim=()),
+    "FuturMix": _hosted("https://futurmix.ai/v1", embedding=True, vision=True, transcription=True, speech=True, rerank=_RerankRule(_rerank_appended, "https://futurmix.ai/v1"), verbatim=()),
 }
 RELAY_FACTORIES: frozenset[str] = frozenset(_RELAY_RULES)
 # Paths under the provider's root. Rerank has none: its rule yields the whole URL.
@@ -303,6 +321,7 @@ _ENDPOINT_PATHS: dict[str, str] = {
     IMAGE_GENERATION: "images/generations",
     IMAGE_EDITS: "images/edits",
     SPEECH_TO_TEXT: "audio/transcriptions",
+    TEXT_TO_SPEECH: "audio/speech",
 }
 # The endpoint each registered capability is called on. ``image2text`` is a
 # model that reads images: the vision drivers send it chat completions with
@@ -315,6 +334,7 @@ _ENDPOINT_OF: dict[str, str] = {
     IMAGE_GENERATION: IMAGE_GENERATION,
     VIDEO_GENERATION: VIDEO_GENERATION,
     SPEECH_TO_TEXT: SPEECH_TO_TEXT,
+    TEXT_TO_SPEECH: TEXT_TO_SPEECH,
 }
 SUPPORTED_MODEL_TYPES: frozenset[str] = frozenset(_ENDPOINT_OF)
 VISION = "image2text"
@@ -399,6 +419,8 @@ class UpstreamTarget:
     messages_root: str = ""
     # The service has OpenAI's ``images/edits`` for this image model, under the same root.
     image_edits: bool = False
+    # The model speaks in a session of the service's Realtime API, not on ``audio/speech``.
+    speaks_in_session: bool = False
 
     def messages_surface(self) -> "UpstreamTarget | None":
         """This model on its service's own Messages API, or ``None`` when the service has none.
@@ -420,9 +442,14 @@ class UpstreamTarget:
         return f"{self.base_url}/{_ENDPOINT_PATHS[model_type]}"
 
     def realtime_url(self) -> str:
-        """Where a transcription session is opened. The model is not named here: OpenAI refuses one in the address, and takes it from ``session.update``."""
+        """Where a session of this model is opened.
+
+        A model that speaks is named in the address. One that transcribes is not: OpenAI refuses it there, and takes it
+        from ``session.update``.
+        """
         root = urlsplit(self.base_url)
-        return urlunsplit(("ws" if root.scheme == "http" else "wss", root.netloc, f"{root.path}/realtime", "intent=transcription", ""))
+        query = f"model={quote(self.model_name, safe='')}" if self.speaks_in_session else "intent=transcription"
+        return urlunsplit(("ws" if root.scheme == "http" else "wss", root.netloc, f"{root.path}/realtime", query, ""))
 
     def authorization(self) -> str | None:
         return None if self.api_key in _NO_CREDENTIAL else f"Bearer {self.api_key}"
@@ -491,6 +518,7 @@ def upstream_from_config(config: Mapping[str, Any], model_id: str, model_type: s
         responses=rule.serves_responses(model_name),
         messages_root=messages_root,
         image_edits=rule.reference_images == IMAGE_EDITS and model_type in (None, IMAGE_GENERATION),
+        speaks_in_session=rule.live_speech and model_type == TEXT_TO_SPEECH and speaks_in_session(model_name),
     )
 
 

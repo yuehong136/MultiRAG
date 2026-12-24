@@ -305,6 +305,10 @@ _OTHER_SPEECH_PROTOCOLS = {"Tongyi-Qianwen"}
 _SPEECH_WITHOUT_DRIVER = {"VLLM", "OpenAI-API-Compatible", "LocalAI", "SILICONFLOW"}
 
 
+# The same for the speech of a model that reads aloud: DashScope's is not OpenAI's, and these five have no driver for it.
+_VOICES_WITHOUT_DRIVER = {"VLLM", "OpenAI-API-Compatible", "LocalAI", "ZHIPU-AI", "GiteeAI"}
+
+
 def _speech_address(driver: Any) -> str:
     """Where a speech driver posts to: its OpenAI client's root, or the root it builds the URL from."""
     return str(driver.client.base_url if hasattr(driver, "client") else driver.base_url).rstrip("/")
@@ -336,6 +340,51 @@ def test_speech_address_matches_the_speech_driver(factory, api_base):
     assert (target.base_url, target.model_name) == (_speech_address(driver), driver.model_name)
 
 
+@pytest.mark.parametrize("factory", sorted(RELAY_FACTORIES))
+def test_voices_are_relayed_where_a_driver_calls_openais_endpoint(factory):
+    from core.llm import TTSModel
+
+    assert ("tts" in relay_types(factory)) == ((factory in TTSModel and factory not in _OTHER_SPEECH_PROTOCOLS) or factory in _VOICES_WITHOUT_DRIVER)
+
+
+@pytest.mark.parametrize("factory", sorted(factory for factory in RELAY_FACTORIES if "tts" in relay_types(factory)))
+@pytest.mark.parametrize("api_base", ["", "http://models.internal:8000", "http://models.internal:8000/v1/", "http://models.internal:8000/proxy"])
+def test_the_address_of_a_voice_matches_the_driver(factory, api_base):
+    from core.llm import TTSModel
+
+    if api_base == "" and factory in _SELF_HOSTED:
+        with pytest.raises(ModelUnavailable):
+            upstream_from_config(_config(factory, api_base), MODEL_ID, "tts")
+        return
+    target = upstream_from_config(_config(factory, api_base), MODEL_ID, "tts")
+    assert target.endpoint_url("tts") == f"{target.base_url}/audio/speech" and not target.speaks_in_session
+    if factory in _VOICES_WITHOUT_DRIVER:
+        chat = upstream_from_config(_config(factory, api_base), MODEL_ID).base_url
+        assert target.base_url == (chat if factory == "ZHIPU-AI" else ensure_api_version(chat))
+        return
+    driver = TTSModel[factory]("upstream-key", "served-model", base_url=api_base)
+
+    assert (target.base_url, target.model_name) == (driver.base_url.rstrip("/"), driver.model_name)
+
+
+@pytest.mark.parametrize(
+    ("factory", "model_name", "speaks"),
+    [
+        ("OpenAI", "gpt-realtime-2.1-mini", True),
+        ("OpenAI", "gpt-realtime-2.1", True),
+        ("OpenAI", "gpt-4o-mini-tts", False),
+        # Its Realtime API is OpenAI's; what another service has under such a name is on its own ``audio/speech``.
+        ("OpenAI-API-Compatible", "gpt-realtime-2.1-mini", False),
+    ],
+)
+def test_only_openais_realtime_models_speak_in_a_session(factory, model_name, speaks):
+    target = upstream_from_config(_config(factory, "http://models.internal:8000", model_name), MODEL_ID, "tts")
+
+    assert target.speaks_in_session is speaks
+    if speaks:
+        assert target.realtime_url() == f"ws://models.internal:8000/v1/realtime?model={model_name}"
+
+
 @pytest.mark.parametrize(
     ("api_base", "expected"),
     [
@@ -351,7 +400,7 @@ def test_a_live_session_is_opened_under_the_same_root(api_base, expected):
 def test_vision_is_a_capability_of_the_chat_endpoint():
     assert endpoints_of(("image2text",)) == ("chat",)
     assert endpoints_of(("image2text", "chat", "embedding", "rerank", "speech2text")) == ("chat", "embedding", "rerank", "speech2text")
-    assert endpoints_of(("tts",)) == ()
+    assert endpoints_of(("tts",)) == ("tts",) and endpoints_of(("ocr",)) == ()
     with pytest.raises(ModelUnavailable) as raised:
         upstream_from_config(_config("DeepSeek", ""), MODEL_ID, "image2text")
     assert raised.value.reason == "endpoint_not_supported"

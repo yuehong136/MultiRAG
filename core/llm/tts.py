@@ -29,7 +29,7 @@ from collections.abc import Iterator
 from datetime import datetime
 from time import mktime
 from typing import Annotated, Any, Literal
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from wsgiref.handlers import format_date_time
 
 import httpx
@@ -37,8 +37,12 @@ import ormsgpack
 import requests
 import websocket
 from pydantic import BaseModel, conint
+from websockets.exceptions import InvalidStatus
+from websockets.sync.client import connect
 
 from common.http_client import sync_request
+from common.realtime_speech import BEST_VOICE, Reading, SpeechRefused, has_words, speaks_in_session
+from common.speech_audio import SoundEncoder
 from common.token_utils import num_tokens_from_string
 from common.url_utils import append_path_segment, ensure_api_version
 from core.llm.dashscope_transport import native_websocket_api_url
@@ -68,6 +72,9 @@ class ServeTTSRequest(BaseModel):
 
 
 class Base(ABC):
+    # Whether a call may be given a text of any length, and is better off with all of it. The others are asked clause by clause.
+    reads_whole_text = False
+
     def __init__(self, key, model_name, base_url, **kwargs):
         """
         Abstract base class constructor.
@@ -249,12 +256,52 @@ class QwenTTS(Base):
 
 
 class OpenAITTS(HTTPBasedTTS):
-    _FACTORY_NAME = "OpenAI"
+    """OpenAI's ``/audio/speech``, and for its current models, which are not on it, a session of its Realtime API."""
 
-    def __init__(self, key, model_name="tts-1", base_url="https://api.openai.com/v1"):
-        if not base_url:
-            base_url = "https://api.openai.com/v1"
-        super().__init__(key, model_name, base_url)
+    _FACTORY_NAME = "OpenAI"
+    # How long the service may be silent, and how long its farewell is waited for.
+    _SILENCE_SECONDS = 60.0
+    _CLOSE_SECONDS = 0.5
+
+    def __init__(self, key: str | None, model_name: str = "gpt-realtime-2.1-mini", base_url: str | None = "https://api.openai.com/v1") -> None:
+        super().__init__(key, model_name, base_url or "https://api.openai.com/v1")
+        # Services that resell OpenAI's models serve them on endpoints of their own.
+        self.reads_whole_text = self._FACTORY_NAME == "OpenAI" and speaks_in_session(model_name)
+
+    def tts(self, text: str, voice: str | None = None) -> Iterator[bytes | int]:
+        if self.reads_whole_text:
+            return self._read_in_session(self.normalize_text(text), voice or BEST_VOICE)
+        return super().tts(text, voice or "alloy")
+
+    def _read_in_session(self, text: str, voice: str) -> Iterator[bytes | int]:
+        """MP3 as it is spoken, then the tokens it took."""
+        if not has_words(text):
+            return
+        reading, encoder = Reading(text, model=self.model_name, voice=voice), SoundEncoder("mp3")
+        root = urlsplit(self.base_url)
+        url = urlunsplit(("ws" if root.scheme == "http" else "wss", root.netloc, f"{root.path}/realtime", f"model={quote(self.model_name, safe='')}", ""))
+        headers = {name: value for name, value in self.headers.items() if name == "Authorization"}
+        try:
+            session = connect(url, additional_headers=headers, open_timeout=self._SILENCE_SECONDS, close_timeout=self._CLOSE_SECONDS, compression=None, max_size=16 << 20)
+        except InvalidStatus as refused:
+            status = refused.response.status_code
+            raise SpeechRefused({"message": f"The speech service answered with status {status}."}, status) from None
+        try:
+            with session:
+                # The service accepts the connection before it looks at the key; its first event is its answer to that.
+                reading.hear(session.recv(self._SILENCE_SECONDS))
+                session.send(reading.opening())
+                while (ask := reading.ask()) is not None:
+                    session.send(ask)
+                    while reading.speaking:
+                        sound = encoder.feed(reading.hear(session.recv(self._SILENCE_SECONDS)))
+                        if sound:
+                            yield sound
+                if rest := encoder.finish():
+                    yield rest
+        finally:
+            encoder.close()
+        yield int((reading.usage or {}).get("total_tokens") or 0)
 
 
 class NewAPITTS(OpenAITTS):

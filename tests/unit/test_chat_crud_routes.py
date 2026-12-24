@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import get_db
 from api.db.services.dialog_service import DialogService
+from api.db.services.llm_service import LLMBundle
 from api.db.services.user_service import UserTenantService
 from api.utils.api_utils import current_tenant_id
 from common.constants import RetCode
@@ -125,6 +126,9 @@ def test_chat_tts_streams_off_loop_with_stripped_bundle(client, monkeypatch):
             self.db = s
             self.tenant_id = tenant_id
             self.config = config
+
+        def speech_parts(self, text):
+            return LLMBundle.speech_parts(SimpleNamespace(mdl=self), text)
 
         def tts(self, text):
             stream_calls.append({"text": text, "db": self.db, "off_loop": threading.current_thread() is not threading.main_thread()})

@@ -20,7 +20,11 @@ models: MODEL_GATEWAY_LIVE_SPEECH_MODEL transcribes a recording through
 MODEL_GATEWAY_LIVE_REALTIME_MODEL transcribes it live over ``/v1/realtime``,
 through the server the data plane runs on; the recording is sent at the speed it
 was spoken. MODEL_GATEWAY_LIVE_AUDIO names the recording, a 24 kHz mono 16-bit
-WAV file, and MODEL_GATEWAY_LIVE_AUDIO_SAYS a word that is spoken in it. With
+WAV file, and MODEL_GATEWAY_LIVE_AUDIO_SAYS a word that is spoken in it.
+MODEL_GATEWAY_LIVE_VOICE_MODEL has a text read aloud through ``/v1/audio/speech``,
+as a file and as events, in the voice MODEL_GATEWAY_LIVE_VOICE (default
+``marin``); with a model for recordings set as well, that one has to hear the
+same words in it. With
 MODEL_GATEWAY_LIVE_FACTORY=VolcEngine the model is a Seedream of Volcengine Ark,
 which has no stream: it is asked for one image, for an edit of an image given
 inline, and for the first image split into layers (up to three images). Its
@@ -316,9 +320,42 @@ async def _live(url: str, key: str, path: Path, says: str) -> list[str]:
     return [f"the live transcription does not contain {says!r}" for heard in (deltas, transcript) if says.lower() not in heard.lower()]
 
 
-def _speech(engine: Engine, key: str, recordings: bool, live: bool) -> list[str]:
+def _words(text: str) -> str:
+    return "".join(letter for letter in text.lower() if letter.isalnum())
+
+
+def _voice(client: openai.OpenAI, voice: str, heard_back: bool) -> list[str]:
+    """One text read aloud, asked for as a file and as events."""
+    failures: list[str] = []
+    text = "Your order has shipped. It will arrive on Tuesday afternoon."
+    started, first, sound = time.monotonic(), None, b""
+    with client.audio.speech.with_streaming_response.create(model="live-voice", voice=voice, input=text) as answer:
+        for piece in answer.iter_bytes():
+            first = first if first is not None else time.monotonic() - started
+            sound += piece
+    print(f"speech: type={answer.headers['content-type']!r} bytes={len(sound)} first sound after {first and round(first, 2)} s, complete after {time.monotonic() - started:.2f} s")
+    if not sound:
+        failures.append("the speech model made no sound")
+    kinds, last = [], None
+    with client.audio.speech.with_streaming_response.create(model="live-voice", voice=voice, input=text, stream_format="sse") as events:
+        for line in events.iter_lines():
+            if line.startswith("data: {"):
+                last = json.loads(line.removeprefix("data: "))
+                kinds.append(last["type"])
+    print(f"speech events: {len(kinds)} last={last if last and 'audio' not in last else kinds[-1:]}")
+    if not kinds or kinds[-1] != "speech.audio.done":
+        failures.append("the speech events did not end with their usage")
+    if heard_back:
+        heard = client.audio.transcriptions.create(model="live-speech", file=("speech.mp3", sound, "audio/mpeg")).text
+        print(f"heard back: {heard!r}")
+        if _words(heard) != _words(text):
+            failures.append("what was spoken is not the text")
+    return failures
+
+
+def _speech(engine: Engine, key: str, recordings: bool, live: bool, voice: bool) -> list[str]:
     """Speech through the server the data plane runs on: a live session needs a real socket."""
-    path, says = Path(os.environ["MODEL_GATEWAY_LIVE_AUDIO"]), os.environ.get("MODEL_GATEWAY_LIVE_AUDIO_SAYS", "")
+    path, says = Path(os.environ.get("MODEL_GATEWAY_LIVE_AUDIO", "")), os.environ.get("MODEL_GATEWAY_LIVE_AUDIO_SAYS", "")
     settings = ModelGatewayConfig(**{"enabled": True, **QUIET, "http_port": 0})
     store = SqlGatewayStore(async_sessionmaker(create_async_engine(engine.url, poolclass=NullPool), expire_on_commit=False))
     failures: list[str] = []
@@ -328,6 +365,8 @@ def _speech(engine: Engine, key: str, recordings: bool, live: bool) -> list[str]
             failures.extend(_recording(openai.OpenAI(api_key=key, base_url=url, max_retries=0), path, says))
         if live:
             failures.extend(asyncio.run(_live(url, key, path, says)))
+        if voice:
+            failures.extend(_voice(openai.OpenAI(api_key=key, base_url=url, max_retries=0), os.environ.get("MODEL_GATEWAY_LIVE_VOICE", "marin"), recordings))
     return failures
 
 
@@ -337,9 +376,10 @@ def main() -> int:
     image_model = os.environ.get("MODEL_GATEWAY_LIVE_IMAGE_MODEL", "")
     speech_model = os.environ.get("MODEL_GATEWAY_LIVE_SPEECH_MODEL", "")
     realtime_model = os.environ.get("MODEL_GATEWAY_LIVE_REALTIME_MODEL", "")
-    if not api_key or not (chat_model or image_model or speech_model or realtime_model):
+    voice_model = os.environ.get("MODEL_GATEWAY_LIVE_VOICE_MODEL", "")
+    if not api_key or not (chat_model or image_model or speech_model or realtime_model or voice_model):
         print(
-            "Set MODEL_GATEWAY_LIVE_API_KEY and MODEL_GATEWAY_LIVE_CHAT_MODEL (or MODEL_GATEWAY_LIVE_IMAGE_MODEL, MODEL_GATEWAY_LIVE_SPEECH_MODEL or MODEL_GATEWAY_LIVE_REALTIME_MODEL).",
+            "Set MODEL_GATEWAY_LIVE_API_KEY and MODEL_GATEWAY_LIVE_CHAT_MODEL (or MODEL_GATEWAY_LIVE_IMAGE_MODEL, MODEL_GATEWAY_LIVE_SPEECH_MODEL, MODEL_GATEWAY_LIVE_REALTIME_MODEL or MODEL_GATEWAY_LIVE_VOICE_MODEL).",
             file=sys.stderr,
         )
         return 2
@@ -370,6 +410,8 @@ def main() -> int:
                 registered["live-speech"] = (register_model(db, owner, factory, speech_model, "speech2text", base_url, api_key), "speech2text")
             if realtime_model:
                 registered["live-realtime"] = (register_model(db, owner, factory, realtime_model, "speech2text", base_url, api_key, instance_name="live"), "speech2text")
+            if voice_model:
+                registered["live-voice"] = (register_model(db, owner, factory, voice_model, "tts", base_url, api_key, instance_name="voice"), "tts")
             if embedding_model:
                 registered["live-embedding"] = (register_model(db, owner, factory, embedding_model, "embedding", base_url, api_key), "embedding")
             if vision_model:
@@ -451,9 +493,9 @@ def main() -> int:
             except openai.APIStatusError as error:
                 failures.append(f"gateway returned HTTP {error.status_code} code={error.code!r}: {error.message}")
 
-        if speech_model or realtime_model:
+        if speech_model or realtime_model or voice_model:
             try:
-                failures.extend(_speech(engine, gateway_key, bool(speech_model), bool(realtime_model)))
+                failures.extend(_speech(engine, gateway_key, bool(speech_model), bool(realtime_model), bool(voice_model)))
             except openai.APIStatusError as error:
                 failures.append(f"gateway returned HTTP {error.status_code} code={error.code!r}: {error.message}")
 
@@ -473,11 +515,12 @@ def main() -> int:
                     failures.append("an image edit was logged without the number of images it was given")
                 if price_map and row.cost is None:
                     failures.append("an image call was logged without a cost although the price map lists the model")
-            if row.endpoint in ("audio.transcriptions", "realtime"):
+            if row.endpoint in ("audio.transcriptions", "audio.speech", "realtime"):
                 print(f"    usage_details={row.usage_details}")
             if row.status_code != 200 or row.error_type is not None:
                 failures.append(f"{row.endpoint} was logged with status {row.status_code}")
-            elif row.usage_source != "reported":
+            elif row.usage_source != "reported" and not (row.endpoint == "audio.speech" and not row.stream):
+                # A service with the endpoint says nothing of its cost in the sound itself.
                 failures.append(f"{row.endpoint} has no reported usage")
         if any(api_key in str(row.to_dict()) for row in rows):
             failures.append("the upstream credential appeared in a request log")

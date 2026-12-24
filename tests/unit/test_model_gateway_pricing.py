@@ -199,6 +199,8 @@ def test_the_price_shown_for_a_model_names_what_its_image_tokens_cost(monkeypatc
         "output_cost_per_image": None,
         "cost_per_second": None,
         "input_cost_per_audio_token": None,
+        "input_cost_per_character": None,
+        "output_cost_per_audio_token": None,
         "tiered": False,
     }
     # Where a price has no image rates, they are absent, not zero: such tokens are charged like text.
@@ -348,6 +350,8 @@ def test_the_price_shown_for_a_model_priced_by_the_image_is_per_image(monkeypatc
         "output_cost_per_image": [0.018571429, 0.032857143],
         "cost_per_second": None,
         "input_cost_per_audio_token": None,
+        "input_cost_per_character": None,
+        "output_cost_per_audio_token": None,
         "tiered": False,
     }
     flat = _listed("dall-e-3")
@@ -391,6 +395,51 @@ def test_a_transcription_is_charged_by_the_seconds_or_the_tokens_its_service_rep
     assert counted.cost(None, None, audio_seconds=D("8")) is None
     assert both.cost(100, 0, input_audio_tokens=100, audio_seconds=D("8")) == 100 * D("0.000006")
     assert both.cost(None, None, audio_seconds=D("8")) == 8 * D("0.0001")
+
+
+# A voice as the map lists it: by the length of its text, by its tokens, and OpenAI's realtime models.
+_BY_THE_CHARACTER = {"litellm_provider": "openai", "mode": "audio_speech", "input_cost_per_character": 1.5e-05}
+_SPEAKS = {
+    "litellm_provider": "openai",
+    "mode": "realtime",
+    "input_cost_per_token": 6e-07,
+    "cache_read_input_token_cost": 6e-08,
+    "output_cost_per_token": 2.4e-06,
+    "input_cost_per_audio_token": 1e-05,
+    "output_cost_per_audio_token": 2e-05,
+}
+
+
+def test_a_voice_is_charged_by_the_length_of_the_text_or_by_its_tokens_with_sound_at_its_own_rate():
+    lettered, counted = _speech(_BY_THE_CHARACTER), _speech(_SPEAKS)
+
+    assert (lettered.by_tokens, counted.by_tokens) == (False, True)
+    # Whatever else its service reports, the text is what is charged.
+    assert lettered.cost(None, None, characters=53) == lettered.cost(17, 127, characters=53) == 53 * D("0.000015")
+    assert lettered.cost(17, 127) is None and lettered.cost(None, None, characters=0) == 0
+    # The text read, a part of it from the cache, the sound, and the words the model wrote down besides.
+    spent = counted.cost(119, 144, cache_read_tokens=64, output_audio_tokens=91, characters=53)
+    assert spent == 55 * D("0.0000006") + 64 * D("0.00000006") + 91 * D("0.00002") + 53 * D("0.0000024")
+    assert counted.cost(None, None, characters=53) is None
+    # Without a rate of its own sound costs what text does, and more sound than output does not make a call cheaper.
+    text_only = custom_price(D("0.000001"), D("0.000002"), None)
+    assert text_only is not None and text_only.cost(10, 100, output_audio_tokens=90) == text_only.cost(10, 100)
+    assert counted.cost(10, 100, output_audio_tokens=500) == counted.cost(10, 100, output_audio_tokens=100)
+
+
+def test_a_price_per_character_is_read_for_a_voice_only():
+    # Old chat models have a price under the same name, beside the one per token they are charged at.
+    assert PriceTable({"heard": {**_BY_THE_CHARACTER, "mode": "chat"}}).lookup("OpenAI", "heard") is None
+
+
+def test_the_price_shown_for_a_voice_is_per_character_or_names_the_tokens_of_its_sound(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pricing, "default_table", lambda: PriceTable({"lettered": _BY_THE_CHARACTER, "counted": _SPEAKS}))
+
+    lettered, counted = _listed("lettered", kind="tts"), _listed("counted", kind="tts")
+    assert (lettered["input_cost_per_character"], lettered["input_cost_per_token"], lettered["output_cost_per_token"], lettered["output_cost_per_audio_token"]) == (1.5e-05, None, None, None)
+    assert (counted["input_cost_per_character"], counted["input_cost_per_token"], counted["output_cost_per_token"], counted["output_cost_per_audio_token"]) == (None, 6e-07, 2.4e-06, 2e-05)
+    # What it could hear is no price of reading aloud, and a chat model's rate for sound is not shown as one.
+    assert counted["input_cost_per_audio_token"] is None and _listed("counted", kind="chat")["output_cost_per_audio_token"] is None
 
 
 def test_only_the_price_of_a_transcription_is_read_as_a_price_per_second_of_audio():

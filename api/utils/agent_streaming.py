@@ -2,11 +2,12 @@
 
 import asyncio
 import time
-from collections.abc import AsyncIterable, Awaitable, Callable
+from collections.abc import AsyncIterable, Awaitable, Callable, Generator
 from contextlib import suppress
 from typing import Any
 
 from anyio import CancelScope
+from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 from starlette.responses import StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
@@ -88,3 +89,16 @@ class AgentStreamingResponse(StreamingResponse):
                 finally:
                     if self.close_callback is not None:
                         await self.close_callback()
+
+
+def sound_response(sound: Generator[bytes, None, None], *, headers: dict[str, str] | None = None) -> AgentStreamingResponse:
+    """MP3 from a synchronous generator, taken on the threadpool.
+
+    The generator is closed there as soon as the listener leaves. Left to the garbage collector, the session a model
+    speaks in would stay open and paid for, and its closing would hold up whatever thread the collector runs on.
+    """
+
+    async def close() -> None:
+        await run_in_threadpool(sound.close)
+
+    return AgentStreamingResponse(iterate_in_threadpool(sound), close_callback=close, media_type="audio/mpeg", headers=headers)

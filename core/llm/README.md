@@ -65,8 +65,9 @@ Go 的 GPT-5 / GPT-6 请求同样省略采样参数，输出上限使用 `max_co
 图像生成列出 `gpt-image-2.6-sunburst` / `flare` 与 `gpt-image-2.5-sunburst` / `flare`，`max_tokens=0`；
 它们只是候选，新连接的默认探测模型仍是对话模型。`gpt-image-2` 于 2026-11-10 公告弃用（2027-02-10 停用，
 替代为 2.6 系列），2026-12-18 起不再列出。
-whisper-1（2027-02-26 停用）与 tts-1（2027-01-06 停用）暂保留现有接口兼容；
-Realtime 替代品不冒充 `/audio/speech` 模型。音频模型没有可核实的文本上下文时使用 `max_tokens=0`，
+whisper-1（2027-02-26 停用）暂保留现有接口兼容。tts-1 等三个旧的语音合成模型 2027-01-06 停用，新连接不再列出，已登记的在此之前照常可用；
+现在列出的是 `gpt-realtime-2.1-mini` 与 `gpt-realtime-2.1`，类型仍是 `tts`，在 Realtime 会话里朗读，不走 `/audio/speech`，
+见[网关说明的「语音合成」](../../docs/model-gateway/README.md)。音频模型没有可核实的文本上下文时使用 `max_tokens=0`，
 不把文件字节上限当成 token 数。
 
 仅输入凭据时，连接验证使用厂商的 `default_probe_model`，OpenAI 为 `gpt-6-luna`；

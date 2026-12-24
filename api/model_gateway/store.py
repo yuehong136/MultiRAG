@@ -191,6 +191,8 @@ class RequestLogEntry:
             layer_decomposition=usage.layer_decomposition,
             input_audio_tokens=usage.input_audio_tokens,
             audio_seconds=usage.audio_seconds,
+            output_audio_tokens=usage.output_audio_tokens,
+            characters=usage.characters,
         )
 
 

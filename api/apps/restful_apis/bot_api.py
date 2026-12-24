@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Generator
 from contextlib import aclosing
 from typing import Any
 
@@ -44,7 +44,7 @@ from api.db.services.search_service import SearchService
 from api.db.services.user_service import UserTenantService
 from api.identity.principal import AuthenticationSource, Principal
 from api.utils.agent_completion import BUILDER_ONLY_EVENTS, TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, parse_agent_completion_chunk, public_agent_event
-from api.utils.agent_streaming import AgentStreamingResponse
+from api.utils.agent_streaming import AgentStreamingResponse, sound_response
 from api.utils.api_utils import (
     SDKAuthError,
     async_beta_token_required,
@@ -1183,14 +1183,14 @@ def tts(
         return get_error_data_result(retmsg=str(e))
     tts_mdl = LLMBundle(db, tenant_id, default_tts_model_config)
 
-    def stream_audio():
+    def stream_audio() -> Generator[bytes, None, None]:
         try:
-            for txt in re.split(r"[，。/《》？；：！\n\r:;]+", text):
+            for txt in tts_mdl.speech_parts(text):
                 yield from tts_mdl.tts(txt)
         except Exception as e:
             yield ("data:" + json.dumps({"code": 500, "message": str(e), "data": {"answer": "**ERROR**: " + str(e)}}, ensure_ascii=False)).encode("utf-8")
 
-    resp = StreamingResponse(stream_audio(), media_type="audio/mpeg")
+    resp = sound_response(stream_audio())
     resp.headers["Cache-Control"] = "no-cache"
     resp.headers["Connection"] = "keep-alive"
     resp.headers["X-Accel-Buffering"] = "no"

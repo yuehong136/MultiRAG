@@ -149,7 +149,14 @@
                     "is_tools": false
                 },
                 {
-                    "llm_name": "tts-1",
+                    "llm_name": "gpt-realtime-2.1-mini",
+                    "tags": "TTS",
+                    "max_tokens": 0,
+                    "mdl_type": "tts",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "gpt-realtime-2.1",
                     "tags": "TTS",
                     "max_tokens": 0,
                     "mdl_type": "tts",

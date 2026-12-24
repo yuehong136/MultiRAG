@@ -10,7 +10,9 @@ or inside a ``tiered_pricing`` range is charged at that tier's rates. A model
 the map prices by the image and not by the token (Volcengine's Seedream) is
 charged per image, as ``litellm.cost.image.providers.volcengine`` charges it.
 A transcription is charged by the tokens or by the time its service reports,
-never both, as ``litellm`` charges it.
+never both, as ``litellm`` charges it. Speech is charged by the length of the
+text where the map prices it so, else by its tokens, those of its sound at
+their own rate.
 
 The file is read from disk; ``litellm`` itself is not imported, so the data
 plane does not pay its import time. Prices are USD per token. A model
@@ -84,6 +86,8 @@ class Rates:
     cache_read_image: Decimal | None = None
     # Audio tokens a transcription read (LiteLLM's ``input_cost_per_audio_token``); ``None`` charges them like text.
     input_audio: Decimal | None = None
+    # Audio tokens a speech model made (LiteLLM's ``output_cost_per_audio_token``); ``None`` charges them like text.
+    output_audio: Decimal | None = None
 
 
 # LiteLLM's price steps for a Volcengine image, by its pixels: with the 5% Ark allows on each side, up to 1536x1536
@@ -132,6 +136,8 @@ class ModelPrice:
     # USD per second of audio, for a transcription whose service reports time. A model that has only this price has a
     # ``base`` that charges nothing; one that has both is charged by whichever its answer reports.
     per_second: Decimal | None = None
+    # USD per character of the text, for a speech model the map prices so; its ``base`` charges nothing.
+    per_character: Decimal | None = None
     # ``(prompt tokens above, rates)``, ascending: LiteLLM's ``_above_<n>k_tokens`` keys.
     above: tuple[tuple[int, Rates], ...] = ()
     # ``(prompt tokens up to, rates)``, ascending: LiteLLM's ``tiered_pricing`` ranges.
@@ -143,6 +149,11 @@ class ModelPrice:
     def timed(self) -> bool:
         """Whether the model has a price for time alone, so that tokens it reports cost nothing by themselves."""
         return self.per_second is not None and not self.base.input and not self.base.output
+
+    @property
+    def by_tokens(self) -> bool:
+        """Whether tokens are what the model is charged by, and not its images, the time or the length of a text."""
+        return self.images is None and self.per_character is None and not self.timed
 
     def rates_for(self, prompt_tokens: int) -> Rates:
         if self.ranges:
@@ -169,6 +180,8 @@ class ModelPrice:
         layer_decomposition: bool = False,
         input_audio_tokens: int | None = None,
         audio_seconds: Decimal | None = None,
+        output_audio_tokens: int | None = None,
+        characters: int | None = None,
     ) -> Decimal | None:
         """The price of one call, or ``None`` when its usage is unknown.
 
@@ -181,6 +194,8 @@ class ModelPrice:
                 return None
             image_rates = self.images.layers if layer_decomposition and self.images.layers else self.images
             return image_rates.cost(input_images or 0, generated_images or 0, image_pixels)
+        if self.per_character is not None:
+            return characters * self.per_character if characters is not None else None
         counted = prompt_tokens is not None or completion_tokens is not None
         if self.per_second is not None and (self.timed or not counted):
             return audio_seconds * self.per_second if audio_seconds is not None else None
@@ -196,11 +211,13 @@ class ModelPrice:
         image_in = min(input_image_tokens or 0, prompt - cached - written)
         image_out = min(output_image_tokens or 0, completion)
         audio_in = min(input_audio_tokens or 0, prompt - cached - written - image_in)
+        audio_out = min(output_audio_tokens or 0, completion - image_out)
         audio_in_rate = rates.input_audio if rates.input_audio is not None else rates.input
+        audio_out_rate = rates.output_audio if rates.output_audio is not None else rates.output
         image_in_rate = rates.input_image if rates.input_image is not None else rates.input
         image_out_rate = rates.output_image if rates.output_image is not None else rates.output
-        text = (prompt - cached - written - image_in - audio_in) * rates.input + cached * cache_rate + written * write_rate + (completion - image_out) * rates.output
-        return text + image_in * image_in_rate + image_out * image_out_rate + audio_in * audio_in_rate
+        text = (prompt - cached - written - image_in - audio_in) * rates.input + cached * cache_rate + written * write_rate + (completion - image_out - audio_out) * rates.output
+        return text + image_in * image_in_rate + image_out * image_out_rate + audio_in * audio_in_rate + audio_out * audio_out_rate
 
 
 def custom_price(input_cost_per_token: Decimal | None, output_cost_per_token: Decimal | None, cache_read_input_token_cost: Decimal | None) -> ModelPrice | None:
@@ -221,6 +238,7 @@ def _rates(entry: Mapping[str, Any], suffix: str = "", fallback: Rates | None = 
     output_image = _decimal(entry.get(f"output_cost_per_image_token{suffix}"))
     cached_image = _decimal(entry.get(f"cache_read_input_image_token_cost{suffix}"))
     input_audio = _decimal(entry.get(f"input_cost_per_audio_token{suffix}"))
+    output_audio = _decimal(entry.get(f"output_cost_per_audio_token{suffix}"))
     return Rates(
         input=cost,
         output=output if output is not None else (fallback.output if fallback else Decimal(0)),
@@ -230,6 +248,7 @@ def _rates(entry: Mapping[str, Any], suffix: str = "", fallback: Rates | None = 
         output_image=output_image if output_image is not None else (fallback.output_image if fallback else None),
         cache_read_image=cached_image if cached_image is not None else (fallback.cache_read_image if fallback else None),
         input_audio=input_audio if input_audio is not None else (fallback.input_audio if fallback else None),
+        output_audio=output_audio if output_audio is not None else (fallback.output_audio if fallback else None),
     )
 
 
@@ -274,8 +293,13 @@ def _per_second(entry: Mapping[str, Any]) -> Decimal | None:
     return _decimal(entry.get("output_cost_per_second")) or _decimal(entry.get("input_cost_per_second"))
 
 
+def _per_character(entry: Mapping[str, Any]) -> Decimal | None:
+    """What a character of its text costs a speech model. Only entries of that kind are read: old chat models have the same name for another price."""
+    return _decimal(entry.get("input_cost_per_character")) if entry.get("mode") == "audio_speech" else None
+
+
 def price_from_entry(entry: Mapping[str, Any]) -> ModelPrice | None:
-    """One cost map entry as a price; ``None`` when it has no per-token input rate, no price per image and none per second of audio."""
+    """One cost map entry as a price; ``None`` when it has no per-token input rate and no price per image, per second of audio or per character."""
     ranges: list[tuple[float, Rates]] = []
     for tier in entry.get("tiered_pricing") or []:
         bounds = tier.get("range") if isinstance(tier, dict) else None
@@ -287,6 +311,9 @@ def price_from_entry(entry: Mapping[str, Any]) -> ModelPrice | None:
     if base is None:
         if per_second is not None:
             return ModelPrice(base=Rates(input=Decimal(0)), per_second=per_second)
+        per_character = _per_character(entry)
+        if per_character is not None:
+            return ModelPrice(base=Rates(input=Decimal(0)), per_character=per_character)
         images = _image_rates(entry)
         return ModelPrice(base=Rates(input=Decimal(0)), images=images) if images is not None else None
     above = []

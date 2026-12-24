@@ -20,7 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.model_gateway import anthropic, clients, codex, errors, installers, overload, responses_bridge, videos, web_search
 from api.model_gateway.affinity import Affinity
-from api.model_gateway.catalog import IMAGE_GENERATION, SPEECH_TO_TEXT, TRANSCRIPTIONS, VIDEO_GENERATION, takes_reference_images
+from api.model_gateway.catalog import IMAGE_GENERATION, SPEECH, SPEECH_TO_TEXT, TEXT_TO_SPEECH, TRANSCRIPTIONS, VIDEO_GENERATION, takes_reference_images
 from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.health import HealthChecker, HealthStore
@@ -52,7 +52,7 @@ def _architecture(model: PublicModel) -> dict[str, Any]:
     inputs = ["text", "image"] if reads or edits or VIDEO_GENERATION in model.endpoints else ["text"]
     if SPEECH_TO_TEXT in model.endpoints:
         inputs = ["audio"] if len(model.endpoints) == 1 else [*inputs, "audio"]
-    modalities = {"chat": "text", "embedding": "embeddings", IMAGE_GENERATION: "image", VIDEO_GENERATION: "video", "rerank": "scores", SPEECH_TO_TEXT: "transcription"}
+    modalities = {"chat": "text", "embedding": "embeddings", IMAGE_GENERATION: "image", VIDEO_GENERATION: "video", "rerank": "scores", SPEECH_TO_TEXT: "transcription", TEXT_TO_SPEECH: "speech"}
     outputs = [name for kind, name in modalities.items() if kind in model.endpoints] or ["scores"]
     return {"modality": f"{'+'.join(inputs)}->{'+'.join(outputs)}", "input_modalities": inputs, "output_modalities": outputs}
 
@@ -243,6 +243,12 @@ def create_app(
         """OpenAI's transcriptions: a multipart form with a recording, relayed part by part; the recording is not kept here."""
         relay: Relay = request.app.state.relay
         return await relay.handle(request, endpoint=TRANSCRIPTIONS, model_type=SPEECH_TO_TEXT, multipart=True)
+
+    @app.post("/v1/audio/speech")
+    async def audio_speech(request: Request) -> Response:
+        """OpenAI's speech: a text goes in and its sound comes back as it is made, whichever of its APIs the model speaks on; neither is kept here."""
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint=SPEECH, model_type=TEXT_TO_SPEECH)
 
     @app.websocket("/v1/realtime")
     async def live_transcription(websocket: WebSocket) -> None:

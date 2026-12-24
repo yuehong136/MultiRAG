@@ -16,6 +16,8 @@ dependencies = [
     # Discord voice support uses audioop, removed from the Python 3.13 stdlib.
     # Keep its explicit 3.13+ backfill; Python 3.12 retains the stdlib module.
     "audioop-lts>=0.2.1; python_version >= '3.13'",
+    # Speech of a model that answers in raw sound, as MP3, Opus, AAC or FLAC. The wheel brings FFmpeg along.
+    "av>=19.1.0",
     "azure-identity>=1.25.3",
     "azure-storage-blob==12.22.0",
     "azure-storage-file-datalake==12.16.0",

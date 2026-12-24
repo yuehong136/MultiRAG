@@ -45,6 +45,10 @@ class Usage:
     input_audio_tokens: int | None = None
     # The audio a transcription was charged for, when its service counts time and not tokens.
     audio_seconds: Decimal | None = None
+    # The audio tokens of a text read aloud, which are priced apart from text; part of ``completion_tokens``.
+    output_audio_tokens: int | None = None
+    # The length of the text a speech model was given, which is what most services charge for.
+    characters: int | None = None
     # A hosted tool's price is additional to the base model's price.
     hosted_image_cost: Decimal | None = None
     layer_decomposition: bool = False
@@ -529,6 +533,66 @@ def transcriptions_together(first: Usage, second: Usage) -> Usage:
         input_audio_tokens=_added(first.input_audio_tokens, second.input_audio_tokens),
         audio_seconds=_added(first.audio_seconds, second.audio_seconds),
     )
+
+
+# Under these names in a call's usage details: the length of the text that was to be read aloud, and that what was
+# spoken is not that text, which only a model that speaks in a session says (see ``speech``).
+INPUT_CHARACTERS = "input_characters"
+VERBATIM = "verbatim"
+
+
+def speech_usage(reported: Any, *, characters: int | None = None, facts: dict[str, Any] | None = None) -> Usage:
+    """The usage of a text read aloud, from the ``usage`` object of its service.
+
+    OpenAI counts tokens as ``input_tokens`` and ``output_tokens``: on ``speech.audio.done`` without saying what they
+    are, which is sound, and in a session split into text and audio. Sound that comes without events comes without
+    usage; what is known then is how much text there was. ``facts`` go into the details as they are.
+    """
+    usage: dict[str, Any] = reported if isinstance(reported, dict) else {}
+    details: dict[str, Any] = {name: value for name, value in usage.items() if name.endswith("_details") and isinstance(value, dict)}
+    details.update(facts or {})
+    prompt, completion, total = _count(usage.get("input_tokens")), _count(usage.get("output_tokens")), _count(usage.get("total_tokens"))
+    if prompt is None and completion is None:
+        prompt, completion = _count(usage.get("prompt_tokens")), _count(usage.get("completion_tokens"))
+    if prompt is None and completion is None and total is None:
+        return Usage(details=details or None, characters=characters)
+    spoken = _count(details.get("output_token_details", {}).get("audio_tokens"))
+    return Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=total,
+        details=details or None,
+        source="reported",
+        cache_read_tokens=_count(details.get("input_token_details", {}).get("cached_tokens")),
+        output_audio_tokens=spoken if spoken is not None else completion,
+        characters=characters,
+    )
+
+
+class SpeechUsageTap(SSEUsageTap):
+    """Pass speech through untouched while reading its usage, which only a stream of events carries.
+
+    The events are OpenAI's: ``speech.audio.delta`` with a piece of sound, ``speech.audio.done`` with the usage, and
+    ``[DONE]``. Without ``events`` the answer is the sound itself and every chunk goes on as it came.
+    """
+
+    def __init__(self, characters: int | None, *, events: bool) -> None:
+        super().__init__(hide_usage_only_chunk=False)
+        self._characters, self._events = characters, events
+        self.usage = Usage(characters=characters)
+
+    def feed(self, chunk: bytes) -> bytes:
+        return super().feed(chunk) if self._events else chunk
+
+    def _keep(self, event: bytes) -> bool:
+        if _DONE_EVENT.search(event):
+            self.finished = True
+        elif _USAGE_OBJECT.search(event):
+            payload = _event_payload(event)
+            usage = speech_usage(payload.get("usage") if isinstance(payload, dict) else None, characters=self._characters)
+            if usage.source == "reported":
+                self.usage = usage
+        return True
 
 
 class TranscriptionUsageTap(SSEUsageTap):

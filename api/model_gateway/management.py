@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import GatewayDailyUsage, GatewayKey, GatewayModelHealth, GatewayModelSetting, GatewayRequestLog, GatewaySetting
 from api.model_gateway import catalog, web_search
-from api.model_gateway.directory import CALLABLE, Directory, DirectoryModel, load_directory, speech_endpoints, supports_vision
+from api.model_gateway.directory import CALLABLE, Directory, DirectoryModel, load_directory, supports_vision, transcription_endpoints
 from api.model_gateway.keys import issue_key, redact_key, reissue_key
 from api.model_gateway.limits import IMAGE_USD, QUOTA_WINDOWS, TOKENS, USD, Quota, QuotaUse, nano_usd
 from api.model_gateway.price_refresh import refresher_of
@@ -86,8 +86,10 @@ def _catalog_model_view(model: DirectoryModel, requests: dict[str, int], health:
                 if kind == catalog.IMAGE_GENERATION
                 else ("videos",)
                 if kind == catalog.VIDEO_GENERATION
-                else speech_endpoints(model.provider, model.model_name)
+                else transcription_endpoints(model.provider, model.model_name)
                 if kind == catalog.SPEECH_TO_TEXT
+                else (catalog.SPEECH,)
+                if kind == catalog.TEXT_TO_SPEECH
                 else ("embeddings" if kind == "embedding" else kind,)
             )
         ],
@@ -121,9 +123,9 @@ def _pricing_view(model: DirectoryModel) -> dict[str, Any]:
     """The price a call is charged at and the context limits LiteLLM lists for the model."""
     price = resolve_price(model.provider, model.model_name, model.custom_price)
     custom = model.custom_price.base if model.custom_price is not None else None
-    # A model priced by the image or by the second of audio has no price per token to show.
+    # A model priced by the image, by the second of audio or by the length of its text has no price per token to show.
     images = price.images if price is not None else None
-    by_tokens = price is not None and images is None and not price.timed
+    by_tokens = price is not None and price.by_tokens
     return {
         "pricing": (
             {
@@ -143,6 +145,9 @@ def _pricing_view(model: DirectoryModel) -> dict[str, Any]:
                 # audio token costs where it counts tokens and prices them apart from text.
                 "cost_per_second": _rate(price.per_second),
                 "input_cost_per_audio_token": _rate(price.base.input_audio) if catalog.SPEECH_TO_TEXT in model.servable_types else None,
+                # What speech is charged for: a character of the text, or a token of the sound where that is priced apart.
+                "input_cost_per_character": _rate(price.per_character),
+                "output_cost_per_audio_token": _rate(price.base.output_audio) if catalog.TEXT_TO_SPEECH in model.servable_types else None,
                 # Larger prompts are charged at other rates.
                 "tiered": bool(price.above or price.ranges),
             }
