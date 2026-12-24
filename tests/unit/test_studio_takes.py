@@ -1,22 +1,26 @@
 """Two takes of one shot stand on the same footsteps, under the same camera."""
 
+import json
 from itertools import pairwise
 from typing import Any
 from uuid import uuid4
 
 import pytest
+from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from agent.sandbox.production import choreography, policy
+from agent.sandbox.production import broker, choreography, policy, retarget
 from agent.sandbox.production.edits import compose
 from agent.sandbox.production.engine.curves import evaluate
 from agent.sandbox.production.locomotion import direct
-from agent.sandbox.production.phrases import Phrase, Retime, Score, Shade, gesture, shade
+from agent.sandbox.production.phrases import ACCENTS, Phrase, Retime, Score, Shade, gesture, prop_cues, shade
+from api.db.services import studio_choreography
 from api.media.studio_blocking import CAMERA, CONTROLS, LIGHT, REST, Performance
 from api.media.studio_moves import Preview, preview
 from api.media.studio_script import StudioError
-from api.media.studio_takes import Move, Takes, follow, settle, steady
-from tests.support.studio_walk import walk
+from api.media.studio_takes import WAYS, Ask, Move, Takes, act, arrivals, divide, eligible, follow, rehearse, settle, steady
+from mcp import Tool
+from tests.support.studio_walk import movement_schema, said, walk
 
 Json = dict[str, Any]
 SKILL = "grounded-acting"
@@ -310,3 +314,214 @@ def test_a_moved_camera_or_foot_is_noticed() -> None:
     assert not steady(source, {**take, "pickups": [{"start": 0, "end": 9, "tracks": {"lens": [{"frame": 2, "value": 30, "ease": "smooth"}]}}]}, floor)
     assert not steady(source, {**take, "set": "eclipse"}, floor)
     assert not steady(source, take, {**floor, "clearance": floor["clearance"] + 1})
+
+
+def asked(source: Json, feet: str = "source", intent: str = "sequence", cue: Json | None = None) -> Ask:
+    order = request(source, feet, intent=intent).model_dump(exclude={"move", "versions"})
+    return Ask.model_validate({**order, "model_id": uuid4().hex, "goal": "One calm, one urgent", "language": "en", "confirm_one_call": True, **({"cue": cue} if cue else {})})
+
+
+def answer(**changes: Any) -> Json:
+    return {"skill": SKILL, "move": {"action": "approach", "travel_cm": 72, "beat": 40, "lead": "R", "facing": 0}, "A": said(CALM), "B": said(RUSH), **changes}
+
+
+class Listed(broker.Session):
+    """What the private server lists, without the server."""
+
+    def __init__(self) -> None:
+        self.instructions = {SKILL: "Act"}
+        self.tools = {name: Tool(name=name, description="Move", input_schema=movement_schema()) for name in ("compose_movement", "generate_locomotion")}
+
+
+def question(body: Ask) -> Json:
+    [tool] = studio_choreography.pair(Listed(), rehearse(body, body.cue), body.feet)
+    assert tool["name"] == studio_choreography.TWO
+    return tool["parameters"]
+
+
+def objects(schema: Any) -> list[Json]:
+    if isinstance(schema, list):
+        return [found for item in schema for found in objects(item)]
+    if not isinstance(schema, dict):
+        return []
+    return ([schema] if schema.get("type") == "object" else []) + [found for item in schema.values() for found in objects(item)]
+
+
+def both(parts: list[Any]) -> list[Any]:
+    """The two takes of an answer. A code in place of a take means that it was refused."""
+    assert len(parts) == 2 and not any(isinstance(part, str) for part in parts), parts
+    return parts
+
+
+def test_one_answer_becomes_two_takes_on_one_set_of_footsteps() -> None:
+    body = asked(actor(), "new")
+    motion = rehearse(body, body.cue)
+    _, floor, parts = divide(json.dumps(answer()), motion, "new", [SKILL])
+    assert floor and [part[0].label for part in both(parts)] == ["克制", "急切"]
+    # The same numbers given by hand make the same pair.
+    given = request(actor(), "new", **answer()["move"])
+    _, by_hand, scores = settle(given)
+    assert floor == by_hand and [part[1] for part in both(parts)] == scores
+
+
+def test_the_walk_of_the_shot_is_not_a_question() -> None:
+    source = walked()
+    body = asked(source)
+    motion = rehearse(body, body.cue)
+    assert not {"travel_cm", "lead"} & question(body)["properties"]["move"]["properties"].keys()
+    reply = answer(move={"action": "approach", "beat": 40, "facing": 0})
+    _, floor, parts = divide(json.dumps(reply), motion, "source", [SKILL])
+    assert floor == source["contacts"]["floor"] and both(parts)
+    # An answer that restates the walk anyway changes nothing.
+    assert divide(json.dumps(answer()), motion, "source", [SKILL])[1] == floor
+
+
+def test_only_actions_that_fit_the_kept_footsteps_are_offered() -> None:
+    def offered(source: Json, feet: str = "source", intent: str = "sequence", cue: Json | None = None) -> list[str]:
+        body = asked(source, feet, intent, cue)
+        return eligible(rehearse(body, body.cue), feet)
+
+    assert set(offered(actor(), "new")) == {"approach", "collect", "cross", "walk", "bow", "salute", "offer", "guard"}
+    assert offered(actor(), "new", "locomotion") == ["approach", "cross", "walk"]
+    assert offered(walked()) == ["approach"], "Neither a pickup on the way nor a standing action keeps this walk"
+    assert offered(walked(action="walk")) == ["approach", "walk"]
+    assert "collect" in offered(walked(action="collect")) and "approach" not in offered(walked(action="collect"))
+    assert offered(actor(), "new", cue={"action": "collect", "touch": 52}) == ["collect"]
+    for source, feet, intent, cue, code in (
+        (actor(), "source", "sequence", None, "feet_missing"),
+        (walked(), "source", "locomotion", None, "feet_mismatch"),
+        (walked(), "source", "sequence", {"action": "cross"}, "feet_mismatch"),
+        (actor(prop="free"), "new", "sequence", {"action": "collect"}, "invalid_plan"),
+    ):
+        with pytest.raises(StudioError) as failure:
+            offered(source, feet, intent, cue)
+        assert failure.value.code == code
+
+
+def test_the_model_learns_when_each_walk_stops() -> None:
+    def stops(source: Json, feet: str = "new", intent: str = "sequence") -> Json:
+        motion = rehearse(asked(source, feet, intent))
+        return arrivals(motion, feet, eligible(motion, feet))
+
+    # The preset fills the shot with steps. A sampled walk stands before the cut, and a pickup on the way needs time to reach.
+    assert stops(actor()) == {"approach": 119, "cross": 55, "walk": 119}
+    sampled = stops(actor(), intent="locomotion")
+    assert sampled.keys() == {"approach", "cross", "walk"} and 40 < sampled["cross"] < sampled["approach"] < 112
+    source = walked()
+    assert stops(source, "source") == {"approach": max(source["contacts"]["floor"][side][-1]["start"] for side in "LR") + 1}
+    assert stops(walked(action="collect"), "source") == {}
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"label": " "},
+        {"note": "See https://example.com"},
+        {"strength": 200},
+        {"accents": [{"way": "lens", "frame": 40, "degrees": 9}]},
+        {"accents": [{"way": "head_down", "frame": 1, "degrees": 9}]},
+        {"accents": [{"way": "head_down", "frame": 40, "degrees": -9}]},
+        {"accents": [{"control": "nod", "frame": 40, "by": 9}]},
+        {"accents": None},
+    ],
+)
+def test_a_fault_in_one_take_leaves_the_other(wrong: Json) -> None:
+    motion = rehearse(asked(actor(), "new"))
+    _, floor, parts = divide(json.dumps(answer(A={**said(CALM), **wrong})), motion, "new", [SKILL])
+    assert floor and parts[0] == "invalid_proposal" and parts[1][0].label == "急切"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "{",
+        "[" * 7000,
+        "[]",
+        json.dumps({"skill": SKILL, "move": answer()["move"], "A": said(CALM)}),
+        json.dumps(answer(skill="another")),
+        json.dumps({k: v for k, v in answer().items() if k != "skill"}),
+        json.dumps(answer(move={**answer()["move"], "action": "dance"})),
+        json.dumps(answer(move={**answer()["move"], "beat": 10})),
+        json.dumps(answer(move={**answer()["move"], "touch": 60})),
+        json.dumps(answer(move=None)),
+        json.dumps(answer(C=said(CALM))),
+    ],
+)
+def test_a_fault_in_the_shared_movement_stops_both(raw: str) -> None:
+    with pytest.raises(StudioError, match="invalid_proposal"):
+        divide(raw, rehearse(asked(actor(), "new")), "new", [SKILL])
+
+
+def test_a_take_that_changes_nothing_is_named() -> None:
+    """Asking again after a take was adopted may bring the same take back."""
+    first = rehearse(asked(actor(), "new"))
+    _, floor, parts = divide(json.dumps(answer()), first, "new", [SKILL])
+    acting, score = both(parts)[1]
+    move = Move.model_validate({**answer()["move"], "touch": None})
+    adopted = act(first, move, floor, acting)
+    again = rehearse(asked(adopted))
+    calm, rush = divide(json.dumps(answer()), again, "source", [SKILL])[2]
+    assert calm[0].label == "克制" and rush == "take_unchanged"
+    given = request(adopted, "source", **answer()["move"])
+    with pytest.raises(StudioError, match="take_unchanged"):
+        settle(given)
+
+
+def test_every_named_direction_moves_the_body_that_way() -> None:
+    """Measured on joint positions and on the aim at the prop, both written without these names. Stage +X is the actor's left, +Z the front."""
+    assert sorted(WAYS.values()) == sorted((c, sign) for c in ACCENTS for sign in (1, -1))
+
+    def limbs(side: float) -> list[tuple[float, float, float]]:
+        return [(200 * side, 1100, 0), (200 * side, 850, 10), (100 * side, 900, 0), (100 * side, 480, 5), (100 * side, 80, 0), (100 * side, 20, 120)]
+
+    def torso(neck: tuple[float, float, float], left: tuple[float, float, float], right: tuple[float, float, float]) -> dict[str, float]:
+        return retarget.body([(0, 950, 0), neck, (neck[0], neck[1] + 200, neck[2]), left, *limbs(1), right, *limbs(-1)])
+
+    still = ((0, 1400, 0), (170, 1380, 0), (-170, 1380, 0))
+    for name, pose in {
+        "chest_forward": ((0, 1390, 120), *still[1:]),
+        "chest_back": ((0, 1390, -120), *still[1:]),
+        "chest_lean_left": ((90, 1390, 0), *still[1:]),
+        "chest_lean_right": ((-90, 1390, 0), *still[1:]),
+        # The chest faces left when the left shoulder is behind the right one.
+        "chest_turn_left": (still[0], (150, 1380, -80), (-150, 1380, 80)),
+        "chest_turn_right": (still[0], (150, 1380, 80), (-150, 1380, -80)),
+    }.items():
+        control, sign = WAYS[name]
+        assert (torso(*pose)[control] - torso(*still)[control]) * sign > 8, name
+    # The prop stands to the left and below the eyes, or to the right of an actor who holds it in the other hand.
+    assert prop_cues(actor(prop="left"))["look"] * WAYS["head_turn_left"][1] > 8
+    assert prop_cues(actor(prop="right"))["look"] * WAYS["head_turn_right"][1] > 8
+    assert prop_cues(actor())["nod"] * WAYS["head_down"][1] > 2
+
+
+def test_two_equal_answers_are_not_two_takes() -> None:
+    motion = rehearse(asked(actor(), "new"))
+    with pytest.raises(StudioError, match="takes_identical"):
+        divide(json.dumps(answer(B={**said(CALM), "label": "Again"})), motion, "new", [SKILL])
+    # Two samples of one walk still differ by their seeds.
+    walking = rehearse(asked(actor(), "new", "locomotion"))
+    assert both(divide(json.dumps(answer(B={**said(CALM), "label": "Again"})), walking, "new", [SKILL])[2])
+
+
+@pytest.mark.parametrize(("source", "feet", "intent"), [(actor(), "new", "sequence"), (walked(), "source", "sequence"), (actor(), "new", "locomotion")])
+def test_the_question_is_closed_and_every_valid_answer_can_be_staged(source: Json, feet: str, intent: str) -> None:
+    body = asked(source, feet, intent)
+    schema = question(body)
+    for item in objects(schema):
+        assert item["additionalProperties"] is False and set(item["required"]) == set(item["properties"])
+    assert "$ref" not in json.dumps(schema)
+    lane = schema["properties"]["B"]["properties"]["accents"]["items"]["properties"]
+    offered = {WAYS[way][0] for way in lane["way"]["enum"]}
+    assert offered and not offered & (CAMERA | LIGHT | set(source["pins"]))
+    checker = Draft202012Validator(schema)
+    motion = rehearse(body, body.cue)
+    for frame in (lane["frame"]["minimum"], 60, lane["frame"]["maximum"]):
+        for degrees in (1, 45):
+            for way in lane["way"]["enum"]:
+                move = {k: v for k, v in answer()["move"].items() if k in schema["properties"]["move"]["properties"]}
+                accent = [{"way": way, "frame": frame, "degrees": degrees}]
+                reply = answer(move=move, A={**said(CALM), "accents": accent}, B={**said(RUSH), "accents": accent})
+                checker.validate(reply)
+                assert both(divide(json.dumps(reply), motion, feet, [SKILL])[2]), (way, frame, degrees)

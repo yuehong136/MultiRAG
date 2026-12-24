@@ -22,7 +22,7 @@ from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
 from api.media.studio_frame_layers import Language
 from api.media.studio_protocol import FPS, Bake, Commit, Create, Edit, Export, Fork, Format, Freeze, Id, ImportSource, Plan, SceneTitle, Windward
-from api.media.studio_takes import Choice, Takes
+from api.media.studio_takes import Ask, Choice, Takes
 from api.skills.usage import Hash, Pin
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
@@ -179,10 +179,12 @@ async def propose(project_id: Id, body: Plan, key: RequestKey, owner: Owner, db:
 
 
 @router.post("/projects/{project_id}/takes", status_code=202)
-async def two_takes(project_id: Id, body: Takes, key: RequestKey, owner: Owner, db: Database, tasks: BackgroundTasks) -> dict[str, Any]:
-    """Two takes of one shot on the same footsteps. No model is called."""
+async def two_takes(project_id: Id, body: Takes | Ask, key: RequestKey, owner: Owner, db: Database, tasks: BackgroundTasks) -> dict[str, Any]:
+    """Two takes of one shot on the same footsteps. Given in full they cost nothing. Asked for in one sentence they cost one call."""
     items, start = await pairs.reserve(db, owner, project_id, key, body)
     if start:
+        if isinstance(body, Ask):
+            tasks.add_task(jobs.run, owner, project_id, items[0]["id"], body)
         for item in items:
             tasks.add_task(jobs.run, owner, project_id, item["id"])
     return _ok({"items": items})
