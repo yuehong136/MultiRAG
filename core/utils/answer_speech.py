@@ -16,13 +16,16 @@ _SHORT_SENTENCE = 16
 _LONG_SENTENCE = 400
 # Not after a digit: the full stop in "2. Then" numbers a list.
 _SENTENCE_END = re.compile(r"""(?<![.!?…\d])[.!?…]++["'”’)\]]*+\s|[。！？]+["'”’」』）】]*|\n""")
+_THINK_MARKER = re.compile(r"(</?think>)", re.IGNORECASE)
 _CONTROL = re.compile(r"[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]")
 _EMOJI = re.compile("[\U0001f600-\U0001f64f\U0001f300-\U0001f5ff\U0001f680-\U0001f6ff\U0001f1e0-\U0001f1ff\U00002700-\U000027bf\U0001f900-\U0001f9ff\U0001fa70-\U0001faff\U0001fad0-\U0001faff]+")
 
 
 def clean_tts_text(text: str) -> str:
-    if not text:
-        return ""
+    """What is read aloud of a text: the answer without what the model thought, in one line, as far as one call goes."""
+    speech = SpeechText(None)
+    speech.take_in(text)
+    text = speech.rest()
     text = text.encode("utf-8", "ignore").decode("utf-8", "ignore")
     text = _EMOJI.sub("", _CONTROL.sub("", text))
     return re.sub(r"\s+", " ", text).strip()[:_CALL_CHARACTERS]
@@ -32,17 +35,35 @@ class SpeechText:
     """Which part of an answer is to be read aloud next, while the answer comes in.
 
     Most models are given the answer as it comes, as soon as more than ``over`` characters wait. A model that reads
-    whole texts opens a session for every call, and is given whole sentences.
+    whole texts opens a session for every call, and is given whole sentences. What the model thinks is not read.
     """
 
     def __init__(self, tts_mdl: TTSModel | None, *, over: int = 0) -> None:
         self._by_sentence = bool(getattr(getattr(tts_mdl, "mdl", None), "reads_whole_text", False))
         self._over = over
         self._waiting = ""
+        self._thinking = False
+
+    def take_in(self, text: str) -> None:
+        """The next piece of the answer, or a marker of where the model starts or stops thinking."""
+        for part in _THINK_MARKER.split(text):
+            marker = part.lower()
+            if marker == "<think>":
+                self._thinking = True
+                if self._waiting:
+                    # What was said before the thought does not run on into what is said after it.
+                    self._waiting += "\n"
+            elif marker == "</think>":
+                if not self._thinking:
+                    # Some models only mark the end: what came before was the thought.
+                    self._waiting = ""
+                self._thinking = False
+            elif not self._thinking:
+                self._waiting += part
 
     def due(self, text: str) -> str:
         """Take in the next piece of the answer; what is to be read now, which may be nothing."""
-        self._waiting += text
+        self.take_in(text)
         cut = len(self._waiting)
         if self._by_sentence:
             ends = [end.end() for end in _SENTENCE_END.finditer(self._waiting) if end.end() >= _SHORT_SENTENCE]
@@ -54,11 +75,6 @@ class SpeechText:
             return ""
         ready, self._waiting = self._waiting[:cut], self._waiting[cut:]
         return ready
-
-    def turn(self) -> None:
-        """The model goes from thinking to answering, or back: the sentence so far does not run on into what follows."""
-        if self._by_sentence and self._waiting:
-            self._waiting += "\n"
 
     def rest(self) -> str:
         """What is still to be read when the answer is complete."""

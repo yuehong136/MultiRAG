@@ -1032,7 +1032,7 @@ class Canvas(Graph):
                             if not m:
                                 return
                             if m in ("<think>", "</think>"):
-                                speech.turn()
+                                speech.take_in(m)
                             if m == "<think>":
                                 return decorate("message", {"content": "", "start_to_think": True})
 
