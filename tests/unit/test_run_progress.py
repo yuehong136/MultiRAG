@@ -293,12 +293,13 @@ async def test_random_assignments_survive_random_stops(block: int) -> None:
 
 
 async def _stopped() -> Memory:
-    """A saved boundary whose first batch has one finished node and one missing node."""
-    memory = Memory()
+    """A batch of two whose second node has finished and whose first one has not."""
     _, whole = await drive(_STRAIGHT["shared"])
-    memory.lose = next(index for index, entry in enumerate(whole.log, 1) if entry[2] in {B, X}), True
+    batch = max(index for index, entry in enumerate(whole.log, 1) if entry[2] in {B, X})
+    memory = Memory((batch + 1, False))
     turn = await run(_STRAIGHT["shared"], memory.progress(), query="run")
-    assert isinstance(turn.error, ProgressError) and len(memory.results) >= 1
+    assert isinstance(turn.error, ProgressError) and memory.results.keys() == {B, X}
+    memory.results.pop(B)
     memory.lose = None
     return memory
 
@@ -335,8 +336,7 @@ _RESULT: dict[str, Any] = {
 @pytest.mark.parametrize(("part", "damage"), [("document", name) for name in [*_DOCUMENT, "cut", "gone"]] + [("result", name) for name in [*_RESULT, "cut"]])
 async def test_damaged_progress_stops_before_any_node(calls: list[str], part: str, damage: str) -> None:
     memory = await _stopped()
-    key = next(iter(memory.results))
-    text = memory.document if part == "document" else memory.results[key]
+    text = memory.document if part == "document" else memory.results[X]
     assert text
     if damage == "cut":
         text = text[:-1]
@@ -347,14 +347,15 @@ async def test_damaged_progress_stops_before_any_node(calls: list[str], part: st
     if part == "document":
         memory.document = None if damage == "gone" else text
     else:
-        memory.results[key] = text
+        memory.results[X] = text
     calls.clear()
     writes = memory.writes
     turn = await run(_STRAIGHT["shared"], memory.progress(), query="run")
     assert isinstance(turn.error, ProgressError) and not turn.ended
-    assert key not in calls and memory.writes - writes == len(calls)
+    # Not even the sibling that comes first in the batch may start.
+    assert calls == [] and memory.writes == writes
     if part == "document":
-        assert calls == [] and turn.events == []
+        assert turn.events == []
 
 
 async def test_changed_graph_cannot_continue_saved_progress(calls: list[str]) -> None:

@@ -316,9 +316,7 @@ def test_unreadable_or_foreign_progress_stops_before_any_node(halfway: tuple[Sub
         with pytest.raises((Refused, ProgressError), match=message):
             subject.go(held)
     assert subject.rows == before
-    # A damaged result is only read in its batch, where its sibling may have started. It never runs again itself.
-    again = calls(subject.log) - count
-    assert again.keys() <= ({BAD} if damage is _node_content else set())
+    assert calls(subject.log) == count
 
 
 def test_access_withdrawn_after_sign_in_stops_the_next_load(halfway: tuple[Subject, Held]) -> None:

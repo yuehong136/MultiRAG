@@ -848,7 +848,7 @@ class Canvas(Graph):
         async def _run_batch(f: int, t: int, prepared: dict[str, dict[str, Any]]) -> None:
             _check_batch_cancellation()
             loop = asyncio.get_running_loop()
-            tasks = []
+            calls: list[Callable[[], Any]] = []
             assignments: list[tuple[VariableAssigner, list[_VariableWrites]]] = []
 
             max_concurrency = getattr(self._thread_pool, "_max_workers", 5)
@@ -883,8 +883,10 @@ class Canvas(Graph):
                 fn_invoke_async = getattr(cpn, "_invoke_async", None)
                 use_async = (fn_invoke_async and asyncio.iscoroutinefunction(fn_invoke_async)) or asyncio.iscoroutinefunction(getattr(cpn, "_invoke", None))
                 _logger.debug("Invoking component: step=%d type=%s inputs=%d async=%s", i, cpn.component_name, len(call_kwargs or {}), use_async)
-                tasks.append(asyncio.create_task(_invoke_one(cpn, cpn.invoke, call_kwargs, use_async, pending)))
+                calls.append(partial(_invoke_one, cpn, cpn.invoke, call_kwargs, use_async, pending))
 
+            # Start nothing before every saved result of this batch has been read.
+            tasks = [asyncio.create_task(call()) for call in calls]
             if tasks:
                 # A refused write must not leave a sibling still saving its own.
                 outcomes = await asyncio.gather(*tasks, return_exceptions=progress is not None)
