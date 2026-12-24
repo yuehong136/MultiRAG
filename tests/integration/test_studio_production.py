@@ -103,7 +103,7 @@ def test_performance_permission_and_fingerprint(skill_http: Json, monkeypatch: p
     assert not s.data("GET", s.job.rstrip("/"))["items"]
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires the opt-in local Blender process and pinned Scene.glb")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Requires the opt-in local Blender process and pinned Scene.glb")
 def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Scene(skill_http, monkeypatch)
     bake = s.mount()
@@ -216,7 +216,7 @@ def test_real_mcp_render_and_resume(skill_http: Json, monkeypatch: pytest.Monkey
     assert len(s.data("GET", s.path)["assets"]) == 1
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires isolated Blender and the weighted exercise asset")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Requires isolated Blender and the weighted exercise asset")
 def test_measured_sole_height_and_slide_without_a_prop(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     scene = Scene(skill_http, monkeypatch)
     body = scene.mount()
@@ -243,7 +243,7 @@ def test_measured_sole_height_and_slide_without_a_prop(skill_http: Json, monkeyp
         assert max(row["height_frame"], row["slide_frame"]) < 15
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires local Blender and the approved sample rig")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Requires local Blender and the approved sample rig")
 def test_alternate_skill_and_profile(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Scene(skill_http, monkeypatch)
     flags = get_app_config().creative_studio
@@ -275,7 +275,7 @@ def test_alternate_skill_and_profile(skill_http: Json, monkeypatch: pytest.Monke
     assert probes[0]["wrist"] == pytest.approx(probes[-1]["wrist"]) and abs(probes[0]["wrist"][1] - probes[1]["wrist"][1]) > 0.05
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Requires the private MCP subprocess")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Requires the private MCP subprocess")
 def test_dolly_approval_uses_verified_fitted_path(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     from agent.sandbox.production.engine.curves import sample as interpolate
 
@@ -332,7 +332,7 @@ def test_dolly_approval_uses_verified_fitted_path(skill_http: Json, monkeypatch:
     assert len(calls) == 1
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_TEST_INTERCHANGE"), reason="Requires installed Blender and USD environments")
+@pytest.mark.studio_engine("STUDIO_TEST_INTERCHANGE", reason="Requires installed Blender and USD environments")
 def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     import opentimelineio as otio
 
@@ -440,7 +440,7 @@ def test_adopted_scene_package(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     assert len(items) == 2 and all("scene_title" not in row and "scene_checks" not in row for row in items)
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_BLENDER_ROOT"), reason="Needs an isolated installed Studio engine")
+@pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Needs an isolated installed Studio engine")
 def test_scoped_grasp_mcp_plan(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     from agent.sandbox.production.anchors import ARM
     from agent.sandbox.production.edits import compose
@@ -497,7 +497,7 @@ def test_scoped_grasp_mcp_plan(skill_http: Json, monkeypatch: pytest.MonkeyPatch
     assert s.data("GET", s.path)["revision"]["document"]["clips"][0]["performance"] == origin
 
 
-@pytest.mark.skipif(not os.getenv("STUDIO_KIMODO_ROOT"), reason="Needs the local verified SOMA worker and Blender installation")
+@pytest.mark.studio_engine("STUDIO_KIMODO_ROOT", reason="Needs the local verified SOMA worker and Blender installation")
 def test_local_gait_resume_and_no_second_gpt_dispatch(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     from agent.sandbox.production import broker
     from agent.sandbox.production.edits import compose

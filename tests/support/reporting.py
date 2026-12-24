@@ -25,6 +25,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "external_consumer: requires an independently installed consumer checkout")
+    config.addinivalue_line("markers", "studio_engine(variable, reason): needs the local Studio engine that this environment variable points to; selected only when it is set")
     config.addinivalue_line("markers", "quality: independent versioned model quality evaluation")
     config.stash[_STATE] = {"started": time.monotonic(), "tests": {}, "collection": [], "excluded": [], "selected": [], "collection_seconds": None}
     directory = config.getoption("--test-report-dir")
@@ -67,7 +68,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(pytest.mark.integration)
         elif item.path.is_relative_to(EVALS):
             item.add_marker(pytest.mark.quality)
-        if item.get_closest_marker("external_consumer") and not config.getoption("--include-external-consumer"):
+        engine = item.get_closest_marker("studio_engine")
+        if (item.get_closest_marker("external_consumer") and not config.getoption("--include-external-consumer")) or (engine and not os.environ.get(engine.args[0])):
             items.remove(item)
             excluded.append(item)
     if excluded:
