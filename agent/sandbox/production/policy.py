@@ -57,7 +57,7 @@ def build() -> str:
         *sorted((HOME / "engine").glob("*.py")),
         *sorted(HOME.glob("*.py")),
         *sorted((HOME / "locomotion").glob("*.py")),
-        HOME / "locomotion/requirements.lock",
+        *sorted((HOME / "locomotion").glob("*.lock")),
     ]
     return digest({p.relative_to(HOME).as_posix(): file_digest(p) for p in files})
 

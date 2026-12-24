@@ -146,17 +146,18 @@ uv run --no-sync python -m tests.manual.studio_lab_probe "$ROOT"
 
 期望通过工具发现、56 骨检查、三帧渲染、损坏中帧后恢复和像素核对。旧归档原版可单独以 `--upstream` 对照。P9 当时的 SDK 2 适配版能运行，原样归档在工具发现前失败。升级时以最新上游重验，保留审批、隔离、范围和进度回执。参考 [Lab 验收](P9-EVIDENCE.md)。USD/OTIO 还要从实际工程独立重开，不能用文本输出替代。
 
-### C. Kimodo 的 Linux 依赖是待办
+### C. Kimodo 的 Linux x86-64 CPU 环境
 
-**先核实目标平台锁文件。** [推理输入](../../agent/sandbox/production/locomotion/requirements.in)明确以 macOS arm64 CPU 为验收目标。2026-12-23 对照 CPython 3.13、Linux x86-64 发行元数据，查到两条不同的 PyTorch 安装路径。
+**按平台使用各自的锁文件。** macOS arm64 用 [requirements.lock](../../agent/sandbox/production/locomotion/requirements.lock)，Linux x86-64 用 [linux-x86_64.lock](../../agent/sandbox/production/locomotion/linux-x86_64.lock)。[安装器](../../agent/sandbox/production/locomotion/install.py)按操作系统和架构选锁，其他平台直接拒绝。运行门禁和发行标记使用同一份锁，引擎摘要覆盖全部锁。
 
-- [PyPI torch 2.16.0 元数据](https://pypi.org/pypi/torch/2.16.0/json)的 Linux 轮子摘要在原锁中，但 Linux 条件依赖包括 CUDA、NVIDIA 库和 Triton，原锁缺少这些项。仅凭 wheel 摘要一致不能复用整份推理环境。
-- [官方 CPU 索引](https://download.pytorch.org/whl/cpu/torch/)可查到 `torch-2.16.0+cpu-cp313-cp313-manylinux_2_28_x86_64.whl`，该文件的摘要不在原锁。安装器还会检查实际版本字符串、锁文件摘要和发行标记。临时替换成 `+cpu` 不能通过这些保护。
+- 两份锁的版本一致，只有 Linux 的 torch 是[官方 CPU 索引](https://download.pytorch.org/whl/cpu/torch/)的 `2.16.0+cpu`。macOS 锁不能用于 Linux：PyPI 的 torch 会要求锁里没有的 CUDA、NVIDIA 和 Triton 包，`uv pip check` 会失败。不要跳过检查或手动补 GPU 包。
 - [ANTLR 4.9.3](https://pypi.org/project/antlr4-python3-runtime/4.9.3/#files)只有源码包。推理环境不能直接套用 P9 的全二进制安装策略。
+- 创建环境前先删除 uv 的解释器别名，否则环境看似就绪，进沙箱却无法启动。步骤见 [P10A](P10A.md#准备运行环境)。B 节的 `runtime`、`lab`、`exchange` 也适用。
+- Linux ARM64、macOS x86-64 和 GPU 没有锁，需要各自验收后再加。
 
-上述为**包元数据和代码核对**，未安装 Linux 推理环境。若合并后未修复，建议将 Linux CPU 适配作为独立工程任务，优先验证 [uv 与 PyTorch 的源选择](https://docs.astral.sh/uv/guides/integration/pytorch/)。按操作系统、架构、Python ABI 和加速方式选择受审计的版本与完整哈希锁。让安装器、运行门禁、引擎摘要和构建证据引用同一份锁，保留 Mac 回归。不要移除摘要校验、混装 GPU 包或把新锁伪装成旧构建。GPU 加速单独验收。
+2026-12-24 已在 WSL 2 的一次性目录完成安装、校验和真实采样，耗时与余量见 [P10A](P10A.md#准备运行环境)。换机器仍要重跑下面的检查，不能只看页面上的 `locomotion` 标志。GPU 加速单独验收。
 
-具备匹配的锁和运行门禁后，按 [P10A 安装说明](P10A.md#准备运行环境)取源、校验官方权重和统计量。使用 [Kimodo SOMA-RP v1.2](https://huggingface.co/nvidia/Kimodo-SOMA-RP-v1.2) 时复查许可。按当时的数值方案无需下载额外的受限文本编码器。用专用测试目录，确认 `runs` 存在。下面的 `TEST_ROOT` 必须指向该目录，不能与日常 API 共用。
+按 [P10A 安装说明](P10A.md#准备运行环境)取源、校验官方权重和统计量。使用 [Kimodo SOMA-RP v1.2](https://huggingface.co/nvidia/Kimodo-SOMA-RP-v1.2) 时复查许可。按当时的数值方案无需下载额外的受限文本编码器。用专用测试目录，确认 `runs` 存在。下面的 `TEST_ROOT` 必须指向该目录，不能与日常 API 共用。
 
 ```sh
 # MultiRAG 根目录，另开测试 shell

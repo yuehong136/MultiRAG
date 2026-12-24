@@ -4,8 +4,10 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,6 +19,8 @@ WEIGHTS = "fdcef624140a12c0a4840192ce0b75cafb4e73228a893da3864b4a990d3e919e"
 FILES = "453db2d7758780be175cf2d48f754d779458f609054e5535edec009527173180"
 PACKAGE = "03e074877a6f5c8ec0231de4edb15fb07281617b98d08d4281569bdfae0292e7"
 HOME = Path(__file__).resolve().parent
+# PyTorch publishes different CPU builds per platform, so each verified one has its own hashed resolution.
+LOCKS = {("darwin", "arm64"): "requirements.lock", ("linux", "x86_64"): "linux-x86_64.lock"}
 
 
 def checksum(path: Path) -> str:
@@ -34,8 +38,15 @@ def manifest(path: Path) -> str:
     return hashlib.sha256(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def lock() -> Path:
+    name = LOCKS.get((sys.platform, platform.machine()))
+    if not name:
+        raise ValueError("No verified motion runtime for this platform")
+    return HOME / name
+
+
 def marker() -> bytes:
-    return "\n".join((REV, SNAPSHOT, WEIGHTS, PACKAGE, FILES, checksum(HOME / "requirements.lock"))).encode()
+    return "\n".join((REV, SNAPSHOT, WEIGHTS, PACKAGE, FILES, checksum(lock()))).encode()
 
 
 def verified(path: Path) -> bool:
@@ -54,7 +65,7 @@ def runtime(root: Path, *, verify: bool = False) -> bool:
             (env / "bin/python").resolve(strict=True) == (root / "runtime/bin/python").resolve(strict=True)
             and (env / "pyvenv.cfg").is_file()
             and len(torch) == 1
-            and (f"torch=={torch[0].name[6:-10]}" in (HOME / "requirements.lock").read_text().split())
+            and (f"torch=={torch[0].name[6:-10]}" in lock().read_text().split())
             and not stamp.is_symlink()
             and stamp.stat().st_size < 1024
             and stamp.read_bytes() == marker()
@@ -66,6 +77,7 @@ def runtime(root: Path, *, verify: bool = False) -> bool:
 
 
 def install(root: Path, git: Path, weights: Path) -> None:
+    release = marker()
     destination = root / "locomotion"
     if destination.exists() or destination.is_symlink():
         if runtime(root, verify=True):
@@ -105,7 +117,7 @@ def install(root: Path, git: Path, weights: Path) -> None:
                 shutil.copyfile(weights / item, target)
         if not verified(folder):
             raise ValueError("Model or package digest mismatch")
-        (folder / "release").write_bytes(marker())
+        (folder / "release").write_bytes(release)
         folder.rename(destination)
 
 
