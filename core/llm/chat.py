@@ -227,11 +227,19 @@ def _move_litellm_provider_body_fields(provider: SupportedLiteLLMProvider | str 
 _INTERRUPTED_TOOL_FINISH = frozenset({"length", "content_filter"})
 
 
+def _unique_fields(fields: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(fields)
+    if len(result) != len(fields):
+        raise ValueError("Repeated field")
+    return result
+
+
 def _parse_tool_arguments(name: str, raw: str) -> dict[str, Any]:
     # A partially received argument is not permission to guess the rest and
-    # perform an external action. Fail the entire batch on malformed JSON.
+    # perform an external action. Neither is an object that gives two values
+    # for one field. Fail the entire batch on ambiguous or malformed JSON.
     try:
-        arguments = json.loads(raw)
+        arguments = json.loads(raw, object_pairs_hook=_unique_fields)
         json.dumps(arguments, allow_nan=False)
     except (TypeError, ValueError):
         raise ValueError("Incomplete or invalid tool arguments") from None
@@ -275,6 +283,45 @@ class _StreamUsage:
         return self.snapshot or ChatTokens(self.estimate)
 
 
+class _StreamedCalls:
+    """Join the fragments of each tool call. Later ones may omit its identity, never change it."""
+
+    def __init__(self) -> None:
+        self._slots: dict[int | None, Any] = {}
+        self._choice: int | None = None
+        self._conflict = False
+
+    def __bool__(self) -> bool:
+        return bool(self._slots)
+
+    def _settle(self, known: Any, value: Any) -> Any:
+        if known and value and known != value:
+            self._conflict = True
+        return known or value
+
+    def add(self, choice: int, fragment: Any) -> None:
+        if self._choice is None:
+            self._choice = choice
+        elif choice != self._choice:
+            self._conflict = True
+        if fragment.index not in self._slots:
+            # Keep the SDK's own object. History and callbacks read it.
+            fragment.function.arguments = fragment.function.arguments or ""
+            self._slots[fragment.index] = fragment
+            return
+        call = self._slots[fragment.index]
+        call.id = self._settle(call.id, fragment.id)
+        call.type = self._settle(getattr(call, "type", None), getattr(fragment, "type", None))
+        if fragment.function is not None:
+            call.function.name = self._settle(call.function.name, fragment.function.name)
+            call.function.arguments += fragment.function.arguments or ""
+
+    def batch(self) -> list[Any]:
+        if self._conflict:
+            raise ValueError("Conflicting tool call fragments")
+        return list(self._slots.values())
+
+
 class _ToolRun:
     """One generation owns its continuation, retry budget and dispatched calls."""
 
@@ -291,7 +338,7 @@ class _ToolRun:
         self.history.append({"role": "user", "content": f"Exceed max rounds: {max_rounds}"})
 
     def prepare(self, calls: list[Any], *, interrupted: bool) -> list[ToolResult]:
-        """Check the whole batch before starting any sibling."""
+        """Start every call of the batch or none of them."""
         if interrupted:
             raise ValueError("Tool request was cut short or filtered")
         batch: list[ToolResult] = []
@@ -308,6 +355,10 @@ class _ToolRun:
             if self.uncertain and (name, json.dumps(args, sort_keys=True)) in self.uncertain:
                 raise ValueError("Previous tool outcome is unknown")
             batch.append((call, name, args, None, None))
+        if any(error for *_, error in batch):
+            # The model may correct one call by changing its siblings as well.
+            held = ToolError("Not executed: another tool call in this batch was invalid. Correct it and send the whole batch again.", code="batch_rejected")
+            batch = [(call, name, args, None, error or held) for call, name, args, _, error in batch]
         return batch
 
     async def execute(self, session: Any, batch: list[ToolResult]) -> list[ToolResult]:
@@ -517,7 +568,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
             while True:
                 # Only the unfinished model response is discarded on retry.
                 # Never re-emit even a reasoning fragment already handed out.
-                calls: dict[int, Any] = {}
+                calls = _StreamedCalls()
                 reasoning = ""
                 interrupted = False
                 thinking = emitted = answered = False
@@ -536,11 +587,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                             thought = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None) or ""
                             tool_calls = None if summary else getattr(delta, "tool_calls", None)
                             for call in tool_calls or ():
-                                if call.index not in calls:
-                                    call.function.arguments = call.function.arguments or ""
-                                    calls[call.index] = call
-                                else:
-                                    calls[call.index].function.arguments += call.function.arguments or ""
+                                calls.add(getattr(choice, "index", 0), call)
                             if content or thought:
                                 usage.count_content(chunk, content, tool_round=True)
                             if thought and not summary:
@@ -581,7 +628,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 yield tokens
                 return
             try:
-                batch = run.prepare(list(calls.values()), interrupted=interrupted)
+                batch = run.prepare(calls.batch(), interrupted=interrupted)
                 for _, name, args, _, _ in batch:
                     yield self._verbose_tool_use(name, args, "Begin to call...")
                 results = await run.execute(self.toolcall_session, batch)
