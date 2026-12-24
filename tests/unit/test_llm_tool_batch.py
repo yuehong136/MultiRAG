@@ -7,8 +7,11 @@ from typing import Any
 import httpx
 import pytest
 
+from agent.model_turns import AgentTurns
+from agent.progress import ToolTarget
 from core.llm import chat
 from tests.support.openai_http import finish_test_logging, intercept_chat
+from tests.support.run_progress import Memory
 
 TOOLS = [{"type": "function", "function": {"name": name, "parameters": {"type": "object", "properties": {}}}} for name in ("send", "other")]
 GOOD = '{"to":"good"}'
@@ -25,11 +28,18 @@ class Session:
         return "applied"
 
 
+@pytest.fixture(params=[False, True], ids=["plain", "recorded"])
+def recorded(request: pytest.FixtureRequest) -> bool:
+    """Whether every turn is saved. The loop must not behave differently, and a refused batch must leave no record."""
+    return bool(request.param)
+
+
 @pytest.fixture(params=["base", "litellm", "litellm-deepseek"])
-async def model(request: pytest.FixtureRequest) -> AsyncIterator[Any]:
+async def model(request: pytest.FixtureRequest, recorded: bool) -> AsyncIterator[Any]:
     options = {"max_retries": 1, "max_rounds": 2, "retry_interval": 0}
     if request.param == "base":
-        client = chat.Base("controlled", "test-model", "https://controlled.invalid/v1", **options)
+        client: Any = chat.Base("controlled", "test-model", "https://controlled.invalid/v1", **options)
+        client.recorded = recorded
         try:
             yield client
         finally:
@@ -37,8 +47,10 @@ async def model(request: pytest.FixtureRequest) -> AsyncIterator[Any]:
             await client.async_client.close()
     else:
         provider, name = ("DeepSeek", "deepseek-chat") if request.param.endswith("deepseek") else ("OpenAI", "test-model")
+        client = chat.LiteLLMBase("controlled", name, "https://controlled.invalid/v1", provider=provider, **options)
+        client.recorded = recorded
         try:
-            yield chat.LiteLLMBase("controlled", name, "https://controlled.invalid/v1", provider=provider, **options)
+            yield client
         finally:
             await finish_test_logging()
 
@@ -84,6 +96,9 @@ class Exchange:
         self.session = Session()
         self.requests: list[list[dict[str, Any]]] = []
         self.turns = [first]
+        self.memory = Memory()
+        targets = {tool["function"]["name"]: ToolTarget("mcp-a", tool["function"]["name"], None) for tool in TOOLS}
+        self.options = {"turns": AgentTurns(self.memory.progress(), "node", targets)} if model.recorded else {}
         model.bind_tools(self.session, TOOLS)
 
         def respond(request: httpx.Request) -> httpx.Response:
@@ -96,14 +111,14 @@ class Exchange:
     async def run(self) -> str:
         history = [{"role": "user", "content": "question"}]
         if self.stream:
-            return "".join([item async for item in self.model.async_chat_streamly_with_tools("", history, {}) if isinstance(item, str)])
-        answer: str = (await self.model.async_chat_with_tools("", history, {}))[0]
+            return "".join([item async for item in self.model.async_chat_streamly_with_tools("", history, {}, **self.options) if isinstance(item, str)])
+        answer: str = (await self.model.async_chat_with_tools("", history, {}, **self.options))[0]
         return answer
 
     async def refused(self) -> None:
         answer = await self.run()
         assert "**ERROR**" in answer and "finished" not in answer
-        assert self.session.started == []
+        assert self.session.started == [] and self.memory.log == []
         # The refusal is final. The same generation is not requested again.
         assert len(self.requests) == 1
 

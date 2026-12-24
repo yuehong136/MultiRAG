@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Tenant, User, UserCanvas, UserCanvasVersion, UserTenant
-from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunNodeResult, RunOutbox, RunProgress
+from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunNodeResult, RunOutbox, RunProgress, RunToolCall, RunTurn
 from api.db.services.canvas_run_access import background_access
 from api.run_platform import apply_run_event, ledger
 from api.run_platform.access import Access
@@ -25,6 +25,8 @@ from api.run_platform.canvas import existing, source_for
 from api.run_platform.commands import CanvasTarget, Refused, RunState, SubmitInteraction
 from api.run_platform.lease import Candidate, Held, candidates, take
 from api.run_platform.progress import Sessions, advance
+from api.run_platform.tools import ToolPolicy, Tools
+from tests.support.agent_turns import AGENT, agent_params
 from tests.support.canvas_path_reset import dag_dsl
 from tests.support.database import scratch_database
 
@@ -41,7 +43,10 @@ _BY_RUN = {
     RunInteraction: RunInteraction.run_id,
     RunProgress: RunProgress.run_id,
     RunNodeResult: RunNodeResult.run_id,
+    RunTurn: RunTurn.run_id,
+    RunToolCall: RunToolCall.run_id,
 }
+READS = Tools(ToolPolicy(server, tool, "read", "reusable") for server in ("mcp-a", "mcp-b") for tool in ("look", "find"))
 
 
 def small() -> dict[str, Any]:
@@ -51,6 +56,16 @@ def small() -> dict[str, Any]:
     nodes[FORM]["obj"]["params"]["inputs"] = {"name": {"type": "line", "name": "Private field"}}
     nodes[SAY]["obj"]["params"]["content"] = ["hello {sys.query} "]
     nodes[END]["obj"]["params"]["content"] = [f"{{{FORM}@name}}{{env.count}}"]
+    return dsl
+
+
+def working(tools: dict[str, tuple[str, ...]] | None = None, /, **changes: Any) -> dict[str, Any]:
+    """A form, an Agent whose question is the whole input, and its answer."""
+    dsl = dag_dsl({"begin": [FORM], FORM: [AGENT], AGENT: [END], END: []})
+    nodes = dsl["components"]
+    nodes[FORM]["obj"]["params"]["inputs"] = {"name": {"type": "line", "name": "Private field"}}
+    nodes[AGENT]["obj"]["params"] = agent_params(tools, **changes)
+    nodes[END]["obj"]["params"]["content"] = [f"answer: {{{AGENT}@content}}"]
     return dsl
 
 
@@ -71,6 +86,7 @@ class Place:
 class Bench:
     def __init__(self, engine: sa.Engine, runner: asyncio.Runner) -> None:
         self.engine = engine
+        self.tools = READS
         self._runner = runner
         self.owner = uuid4().hex
         self.place = Place(engine.url.render_as_string(hide_password=False), "bench-" + uuid4().hex[:10])
@@ -125,7 +141,7 @@ class Bench:
             goal = CanvasTarget.model_validate(target)
             source = await source_for(db, self.access, goal, lock=True, new_history=uuid4().hex)
             payload = {"protocol": "forms-v1", "input": {"parts": [{"type": "text", "text": text}]}}
-            return (await ledger.create(db, self.access, source, goal, revision, payload)).id
+            return (await ledger.create(db, self.access, source, goal, revision, payload, self.tools)).id
 
         return self.host(create)
 
@@ -141,11 +157,11 @@ class Bench:
         await ledger.submit(db, run, source, SubmitInteraction(interaction_id=wait.id, revision=wait.revision, response=response))
 
     def execute(self, held: Held) -> str:
-        return self.hosted(lambda sessions: advance(sessions, self.access, self.generation, held))
+        return self.hosted(lambda sessions: advance(sessions, self.access, self.generation, held, tools=self.tools))
 
-    def ready(self, target: dict[str, Any]) -> str:
+    def ready(self, target: dict[str, Any], text: str = PRIVATE) -> str:
         """A small Run whose form has been answered."""
-        held = self.take(self.start(target))
+        held = self.take(self.start(target, text))
         assert self.execute(held) == "waiting_input"
         self.answer(held.run_id, FILLED)
         return held.run_id

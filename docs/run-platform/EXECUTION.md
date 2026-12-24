@@ -3,7 +3,7 @@
 2026-12-24 · [RUN-ADR-16](DECISIONS.md#run-adr-16--由-postgresql-租约决定谁能执行) 的合同。依据、实测和当时的验收标准见[方案](HARNESS-05.2-S3.md)，
 进度的存法见[进度合同](PROGRESS.md)。
 
-**默认关闭。** 主应用不注册入口，也不启动本页的进程，生产仍走 v1。**没有命令登记、许可或发送。**
+**默认关闭。** 主应用不注册入口，也不启动本页的进程，生产仍走 v1。**没有许可或发送**，见[命令合同](COMMANDS.md)。
 可执行的图只含[没有外部效果的组件](PROGRESS.md#受理前图预检)。
 
 ## 状态
@@ -76,6 +76,8 @@ python -m api.run_platform worker --generation <世代> --slots 4
 | 图走完 | `message.snapshot`、`run.completed` | +1 |
 | 节点出错且图没有处理 | `run.failed`，`workflow_failed` | 不变 |
 | 值无法保存 | `run.failed`，`value_not_supported` | 不变 |
+| 模型接口看不到原始的工具参数 | `run.failed`，`model_not_supported` | 不变 |
+| 受理后宿主不再声明某个工具 | `run.failed`，`tool_not_declared` | 不变 |
 | 进度损坏、缺失或版本不认识 | `run.interrupted`，`progress_unreadable` | 不变 |
 | 反复接管没有进展 | `run.interrupted`，`no_progress` | 不变 |
 | 旧版本到期仍没走完 | 正在执行的 `run.interrupted`，其余取消。原因都是 `engine_retired` | 不变 |
@@ -114,7 +116,7 @@ python -m api.run_platform dispatcher --generation <世代>
 
 ## 调度版本
 
-[`ENGINE`](../../agent/progress.py) 同时是进度载荷的版本。**批次划分、汇合、循环或可恢复组件的结果变了，就加 1。**
+[`ENGINE`](../../agent/progress.py) 同时是进度载荷的版本。**批次划分、汇合、循环、可恢复组件或工具循环重放的结果变了，就加 1。**
 跟进 RAGFlow 时尤其要查这一条，待跟进的 [`9f7bc613b`](https://github.com/infiniflow/ragflow/commit/9f7bc613b) 就会改变批次划分。
 
 - **不靠人记。** [样本](../../tests/fixtures/agent_progress/)是写到一半的真实进度，单测要求当前代码接着跑出同样的结果。

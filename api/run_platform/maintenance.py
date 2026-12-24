@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from agent.progress import ENGINE
-from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunNodeResult, RunProgress, RunRequest
+from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunNodeResult, RunProgress, RunRequest, RunToolCall, RunTurn
 from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.commands import unavailable
 from api.run_platform.domain import TERMINAL_RUN_STATUSES, RunStatus
@@ -189,7 +189,9 @@ async def erase_closed_scope(db: AsyncSession, generation: str, scope_id: str) -
         wait.response = None
         wait.checkpoint = {"redacted": True}
         wait.checkpoint_digest = snapshot_digest(wait.checkpoint)
-    for saved in (RunNodeResult, RunProgress):
+    # Which command a call belonged to stays as evidence. What was said goes.
+    await db.execute(sa.update(RunToolCall).where(RunToolCall.run_id.in_(run_ids)).values(document=None, digest=None))
+    for saved in (RunNodeResult, RunTurn, RunProgress):
         await db.execute(sa.delete(saved).where(saved.run_id.in_(run_ids)))
     await db.flush()
 

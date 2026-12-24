@@ -6,7 +6,6 @@ cancellation is refused inside its own transaction.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
@@ -15,10 +14,10 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 import sqlalchemy as sa
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.canvas import Canvas
-from agent.progress import ProgressError, ProgressUnreadable, TurnProgress
+from agent.progress import ProgressError, ProgressUnreadable, SavedTurn, TurnProgress
 from api.db.run_models import Run, RunInteraction, RunNodeResult, RunProgress
 from api.run_platform.access import Access
 from api.run_platform.canvas import existing
@@ -27,11 +26,12 @@ from api.run_platform.forms import validate_answer, validate_position
 from api.run_platform.lease import Held, held_run, same_source
 from api.run_platform.ledger import MAX_WAIT, add_wait, authority, checked_position, clock, last_wait, state_conflict
 from api.run_platform.preflight import executable_graph
+from api.run_platform.tools import NO_TOOLS, Tools
+from api.run_platform.turns import Sessions, TurnJournal, saved_turns, text_digest
 from common.exceptions import TaskCanceledException
 
 # "failed" is an error that the graph does not handle. "stopped" decides nothing.
 Outcome = Literal["waiting_input", "finished", "failed", "stopped"]
-Sessions = async_sessionmaker[AsyncSession]
 Emit = Callable[[int, dict[str, Any]], Awaitable[None]]
 
 
@@ -47,16 +47,13 @@ class Work:
     step: int
     document: str | None = field(repr=False)
     results: dict[str, str] = field(repr=False)
+    turns: dict[str, dict[int, SavedTurn]] = field(repr=False)
     answers: dict[str, dict[str, Any]] | None = field(repr=False)
-
-
-def _digest(document: str) -> str:
-    return hashlib.sha256(document.encode()).hexdigest()
 
 
 def checked_document(row: RunProgress | None) -> str | None:
     """The saved text exactly as it was written. None before the first step."""
-    if row is None or (row.document is not None and _digest(row.document) != row.digest):
+    if row is None or (row.document is not None and text_digest(row.document) != row.digest):
         raise ProgressUnreadable("The saved progress is missing or damaged")
     return row.document
 
@@ -77,7 +74,7 @@ async def load(db: AsyncSession, access: Access, generation: str, held: Held) ->
         raise ProgressUnreadable("The saved progress does not belong to this Run")
     results = {}
     for result in await db.scalars(sa.select(RunNodeResult).where(RunNodeResult.run_id == run.id)):
-        if result.step != row.step or _digest(result.document) != result.digest:
+        if result.step != row.step or text_digest(result.document) != result.digest:
             raise ProgressUnreadable("A saved node result is damaged")
         results[result.node_id] = result.document
     answers = None
@@ -95,6 +92,8 @@ async def load(db: AsyncSession, access: Access, generation: str, held: Held) ->
         step=row.step,
         document=document,
         results=results,
+        # The turns of a finished node have done their work.
+        turns={node: turns for node, turns in (await saved_turns(db, run, row.step)).items() if node not in results},
         answers=answers,
     )
 
@@ -110,15 +109,23 @@ def _submitted(wait: RunInteraction, run: Run, step: int) -> dict[str, dict[str,
     return wait.response
 
 
-class PostgresJournal:
+class PostgresJournal(TurnJournal):
     """One transaction per call. A refused or failed call leaves the previous step."""
 
-    def __init__(self, sessions: Sessions, generation: str, held: Held, snapshot: dict[str, Any], *, lifetime: timedelta = timedelta(minutes=30)) -> None:
+    def __init__(
+        self,
+        sessions: Sessions,
+        generation: str,
+        held: Held,
+        snapshot: dict[str, Any],
+        tools: Tools = NO_TOOLS,
+        *,
+        lifetime: timedelta = timedelta(minutes=30),
+        progressed: Callable[[], None] = lambda: None,
+    ) -> None:
         if not timedelta() < lifetime <= MAX_WAIT:
             unavailable()
-        self._sessions = sessions
-        self._generation = generation
-        self._held = held
+        super().__init__(sessions, generation, held, tools, progressed=progressed)
         self._snapshot = snapshot
         self._lifetime = lifetime
 
@@ -136,10 +143,8 @@ class PostgresJournal:
     async def result(self, step: int, node: str, document: str) -> None:
         async with self._sessions() as db, db.begin():
             # Parallel nodes share this lock. A new step or fence waits for them.
-            run, _ = await held_run(db, self._generation, self._held, write=False)
-            if await db.scalar(sa.select(RunProgress.step).where(RunProgress.run_id == run.id)) != step:
-                raise state_conflict()
-            db.add(RunNodeResult(run_id=run.id, step=step, node_id=node, document=document, digest=_digest(document), saved_at=await clock(db)))
+            run = await self._here(db, step, write=False)
+            db.add(RunNodeResult(run_id=run.id, step=step, node_id=node, document=document, digest=text_digest(document), saved_at=await clock(db)))
 
     async def _advance(self, db: AsyncSession, step: int, document: str) -> tuple[Run, RunProgress, datetime, int]:
         run, lease = await held_run(db, self._generation, self._held, write=True)
@@ -156,7 +161,7 @@ class PostgresJournal:
             row.submission_id = prior.submission_id
         await db.execute(sa.delete(RunNodeResult).where(RunNodeResult.run_id == run.id))
         lease.takeovers = 0
-        row.step, row.document, row.digest, row.event_seq, row.saved_at = step, document, _digest(document), run.last_seq, now
+        row.step, row.document, row.digest, row.event_seq, row.saved_at = step, document, text_digest(document), run.last_seq, now
         await db.flush()
         return run, row, now, prior.occurrence if prior else 0
 
@@ -172,28 +177,32 @@ async def advance(
     stopped: Callable[[], bool] = lambda: False,
     leaving: Callable[[], bool] = lambda: False,
     lifetime: timedelta = timedelta(minutes=30),
+    tools: Tools = NO_TOOLS,
+    progressed: Callable[[], None] = lambda: None,
 ) -> Outcome:
     """Execute until the next form, the end, an unhandled node error or a stop.
 
     ``emit`` receives the step of every event. The events of a step that was not
     committed are sent again as a group after a restart. Reaching the end only
-    saves it, and ``finish`` ends the Run. ``stopped`` gives up at once, and
-    ``leaving`` at the next saved step. Nodes run in threads that cannot be
-    ended, so this returns only when they have. Give each Run a loop of its own.
+    saves it, and ``finish`` ends the Run. ``progressed`` tells of a saved model
+    turn. ``stopped`` gives up at once, and ``leaving`` at the next saved step.
+    Nodes run in threads that cannot be ended, so this returns only when they
+    have. Give each Run a loop of its own.
     """
     async with sessions() as db, db.begin():
         work = await load(db, access, generation, held)
     progress = TurnProgress(
-        PostgresJournal(sessions, generation, held, work.snapshot, lifetime=lifetime),
+        PostgresJournal(sessions, generation, held, work.snapshot, tools, lifetime=lifetime, progressed=progressed),
         work.graph_digest,
         step=work.step,
         document=work.document,
         results=work.results,
+        turns=work.turns,
         answers=work.answers,
         stopped=stopped,
         leaving=leaving,
     )
-    canvas = Canvas(json.dumps(executable_graph(work.snapshot)), tenant_id=work.tenant_id, task_id=held.run_id, canvas_id=work.agent_id, progress=progress)
+    canvas = Canvas(json.dumps(executable_graph(work.snapshot, tools)), tenant_id=work.tenant_id, task_id=held.run_id, canvas_id=work.agent_id, progress=progress)
     outcome: Outcome = "failed"
     try:
         async with aclosing(canvas.run(query=work.query, user_id=user_id)) as events:

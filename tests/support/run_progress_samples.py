@@ -13,12 +13,17 @@ import hashlib
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from agent.component.base import ComponentBase
-from agent.progress import ENGINE, finished_answer
+from agent.progress import ENGINE, SavedTurn, finished_answer
+from tests.support.agent_turns import Controlled, agent_dsl, controlled_agent
+from tests.support.run_outside import planned, question
 from tests.support.run_progress import Answers, Memory, drive, run, state, story
 
 SAMPLES = Path(__file__).parents[1] / "fixtures" / "agent_progress" / f"engine-{ENGINE}.json"
@@ -45,19 +50,34 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+@contextmanager
+def _provider(query: str) -> Iterator[Controlled]:
+    """A model whose replies follow from the question. It asks for something else when it is asked again."""
+    control = Controlled(planned)
+    with pytest.MonkeyPatch.context() as patch:
+        if query != "run":
+            controlled_agent(patch, control)
+        yield control
+
+
 async def continued(sample: dict[str, Any]) -> dict[str, Any]:
-    """Which nodes still run, and what the rest of the turn leaves behind."""
-    memory = Memory(step=sample["step"], document=sample["document"], results=dict(sample["results"]), answers=sample["answers"])
-    with invoked() as calls:
-        turns, memory = await drive(sample["dsl"], sample["replies"], memory=memory)
-    return {"nodes": sorted(calls), "steps": memory.step, "answer": finished_answer(memory.document), "state": _digest(state(turns[-1].canvas)), "events": _digest(story(turns))}
+    """Which nodes still run, what they ask for, and what the rest of the turn leaves behind."""
+    saved = {
+        node: {int(number): SavedTurn(turn["document"], *({int(slot): text for slot, text in turn[part].items()} for part in ("tools", "results"))) for number, turn in turns.items()}
+        for node, turns in sample["turns"].items()
+    }
+    memory = Memory(step=sample["step"], document=sample["document"], results=dict(sample["results"]), turns=saved, answers=sample["answers"])
+    with invoked() as calls, _provider(sample["query"]) as control:
+        turns, memory = await drive(sample["dsl"], sample["replies"], memory=memory, query=sample["query"])
+    left = {"steps": memory.step, "answer": finished_answer(memory.document), "state": _digest(state(turns[-1].canvas)), "events": _digest(story(turns))}
+    return {"nodes": sorted(calls), "asked": len(control.asked), "called": sorted(json.dumps(call) for call in control.called)} | left
 
 
-async def _interrupted(dsl: dict[str, Any], replies: list[Answers], place: int) -> Memory:
+async def _interrupted(dsl: dict[str, Any], replies: list[Answers], place: int, query: str) -> Memory:
     """Lose the process right after this write has been committed."""
     memory, waiting = Memory((place, True)), iter(replies)
     while True:
-        await run(dsl, memory.progress(), query="run")
+        await run(dsl, memory.progress(), query=query)
         if memory.writes >= place:
             return memory
         memory.answers, memory.forms = next(waiting), None
@@ -67,19 +87,27 @@ async def _record() -> list[dict[str, Any]]:
     from tests.unit.test_run_progress import _PAUSED, _STRAIGHT
 
     samples = []
-    for name, (dsl, replies) in ({key: (dsl, []) for key, dsl in _STRAIGHT.items()} | {key: (dsl, replies) for key, (dsl, replies, _) in _PAUSED.items()}).items():
-        _, whole = await drive(dsl, replies)
+    plan = question([("look", {"n": "$ask"}), ("find", {"n": "$ask"})], [("look", {"n": "$ask"})])
+    graphs = {key: (dsl, []) for key, dsl in _STRAIGHT.items()} | {key: (dsl, replies) for key, (dsl, replies, _) in _PAUSED.items()} | {"agent": (agent_dsl(), [])}
+    for name, (dsl, replies) in graphs.items():
+        query = plan if name == "agent" else "run"
+        with _provider(query):
+            _, whole = await drive(dsl, replies, query=query)
         # Behind the last result of a batch that is not finished yet, where a changed batch hurts most.
         results = [index for index, entry in enumerate(whole.log, 1) if entry[0] == "result"]
         places = [index for index in results if index + 1 in results] or results
-        for place in sorted({places[len(places) // 2], places[-1]}):
-            memory = await _interrupted(dsl, replies, place)
+        chosen = {places[len(places) // 2], places[-1]} | {index for index, entry in enumerate(whole.log, 1) if entry[0] in {"turn", "call"}}
+        for place in sorted(chosen):
+            with _provider(query):
+                memory = await _interrupted(dsl, replies, place, query)
             sample = {
                 "name": f"{name}-{place}",
                 "dsl": dsl,
+                "query": query,
                 "step": memory.step,
                 "document": memory.document,
                 "results": memory.results,
+                "turns": {node: {number: asdict(turn) for number, turn in turns.items()} for node, turns in memory.turns.items()},
                 "answers": memory.answers,
                 "replies": replies[len(memory.applied) + (memory.answers is not None) :],
             }

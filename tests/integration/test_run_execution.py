@@ -13,7 +13,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.progress import ENGINE, ProgressUnreadable
+from agent.progress import ENGINE, CallResult, ProgressUnreadable, ToolRequest
 from api.db.db_models import User, UserCanvasVersion
 from api.db.run_models import CanvasScope, Run, RunIssuer, RunLease
 from api.db.services.canvas_run_access import background_access
@@ -60,10 +60,15 @@ def writes(b: Bench, held: Held, step: int) -> dict[str, Callable[[Sessions], Aw
     def journal(sessions: Sessions) -> PostgresJournal:
         return PostgresJournal(sessions, b.generation, held, flow())
 
+    async def read() -> CallResult:
+        return CallResult("text", "late")
+
     return {
         "boundary": lambda sessions: journal(sessions).boundary(step + 1, "{}"),
         "pause": lambda sessions: journal(sessions).pause(step + 1, "{}", (AGAIN,)),
         "result": lambda sessions: journal(sessions).result(step, SAY, "{}"),
+        "turn": lambda sessions: journal(sessions).turn(step, SAY, 0, "{}", ()),
+        "perform": lambda sessions: journal(sessions).perform(ToolRequest(step, SAY, 0, 0, None, {}, None, lambda result: "{}"), read),
         "load": alone(lambda db: load(db, b.access, b.generation, held)),
         "renew": alone(lambda db: renew(db, b.access, b.generation, held)),
         "finish": alone(lambda db: finish(db, b.access, b.generation, held)),
@@ -163,7 +168,7 @@ def test_an_old_executor_changes_nothing(shared: Bench, target: dict[str, Any]) 
     assert shared.proof(held.run_id)["answer"] == ANSWER
 
 
-@pytest.mark.parametrize("name", ["boundary", "result", "renew", "finish", "give_back"])
+@pytest.mark.parametrize("name", ["boundary", "result", "turn", "perform", "renew", "finish", "give_back"])
 def test_a_lease_that_ends_while_waiting_for_the_lock_is_refused(shared: Bench, target: dict[str, Any], name: str) -> None:
     held = shared.take(shared.start(target), lease=timedelta(seconds=1.5))
     until = shared.lease(held.run_id).until

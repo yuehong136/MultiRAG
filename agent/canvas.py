@@ -42,7 +42,7 @@ from agent.dsl_migration import normalize_chunker_dsl
 from agent.harness import CanvasRecorder
 from agent.multibranch import MultiBranch
 from agent.persondata_input import redact_persondata_inputs
-from agent.progress import ProgressError, TurnProgress
+from agent.progress import ProgressError, TurnProgress, raise_failure
 from api.db.joint_services.tenant_model_service import build_default_bundle_async
 from api.db.services.file_service import FileService
 from api.db.services.task_service import has_canceled
@@ -462,7 +462,8 @@ class Canvas(Graph):
     _interruptible_route = False
 
     def can_defer_to_reader(self, source: str, message: str) -> bool:
-        return not self._interruptible_route and not any(reader != message and reader in self._active_nodes for reader in self._readers.get(source, ()))
+        # A step can only be saved with every value read, so it never hands out a stream.
+        return self._progress is None and not self._interruptible_route and not any(reader != message and reader in self._active_nodes for reader in self._readers.get(source, ()))
 
     def load(self) -> None:
         self._readers = self._content_readers(self.dsl["components"])
@@ -559,6 +560,9 @@ class Canvas(Graph):
             for opener in self._mcp_openers:
                 opener(sessions)
             for session in sessions:
+                if self._progress is not None:
+                    # A replayed call cannot show its images again, so the model only reads that there was one.
+                    session.image_sink = None
                 if not session.wait_ready(timeout=20):
                     _logger.warning("MCP session failed to initialize")
 
@@ -898,9 +902,7 @@ class Canvas(Graph):
             if tasks:
                 # A refused write must not leave a sibling still saving its own.
                 outcomes = await asyncio.gather(*tasks, return_exceptions=progress is not None)
-                for outcome in outcomes:
-                    if isinstance(outcome, BaseException):
-                        raise outcome
+                raise_failure(outcomes)
             if assignments:
                 _check_batch_cancellation()
                 publish_assignments(self, [writes for node, ready in assignments if not node.error() for writes in ready])
@@ -1339,6 +1341,9 @@ class Canvas(Graph):
         return asyncio.run(self.get_files_async(files, layout_recognize))
 
     def tool_use_callback(self, agent_id: str, func_name: str, params: dict, result: Any, elapsed_time=None):
+        if self._progress is not None:
+            # The host keeps every call, and a slow cache must not hold up the executor.
+            return
         agent_ids = agent_id.split("-->")
         agent_name = self.get_component_name(agent_ids[0])
         path = agent_name if len(agent_ids) < 2 else agent_name + "-->" + "-->".join(agent_ids[1:])

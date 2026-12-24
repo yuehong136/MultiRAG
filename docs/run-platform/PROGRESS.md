@@ -1,7 +1,7 @@
 # H0-05.2 · 图预检、工具批次、进度与继续
 
 2026-12-24 · [RUN-ADR-15](DECISIONS.md#run-adr-15--保留-canvas按批次保存进度) 的合同。取舍依据见[评审](HARNESS-05.2-REVIEW.md)。
-本页是 S0 到 S2。领取、租约、接管、结束和投递见[执行合同](EXECUTION.md)。**没有命令登记、许可或发送。** 主应用不注册任何入口。
+本页是 S0 到 S2。领取、租约、接管、结束和投递见[执行合同](EXECUTION.md)。Agent 的每一轮见[命令合同](COMMANDS.md#逐轮保存)。**没有许可或发送。** 主应用不注册任何入口。
 
 | 片 | 内容 | 状态 |
 |---|---|---|
@@ -19,7 +19,8 @@
 
 | reason | 含义 | 附带 |
 |---|---|---|
-| `component_not_supported` | 从 Begin 可到达的节点不在当前可恢复清单内 | `component_id` |
+| `component_not_supported` | 从 Begin 可到达的节点不在当前可恢复清单内，或 Agent 用到[还不放行的功能](COMMANDS.md#放行的-agent) | `component_id` |
+| `tool_not_declared` | Agent 用到宿主没有声明的工具 | `component_id` |
 | `branch_dependency_not_selected` | 某个 Switch 选项一旦选中就必然失败，因为后续节点引用了没有完成的节点 | `switch_id`、`component_id`、`requires` |
 | `dependency_not_completed` | 不论怎么选，都会走到引用未完成节点的那一步 | `component_id`、`requires` |
 

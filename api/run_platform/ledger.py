@@ -25,6 +25,7 @@ from api.run_platform.domain import DesiredRunState, RunLifecycle, RunStatus
 from api.run_platform.forms import first_position, validate_answer, validate_position
 from api.run_platform.preflight import GraphRefused, check_graph
 from api.run_platform.schemas import RunEventEnvelope
+from api.run_platform.tools import Tools
 
 MAX_WAIT = timedelta(days=1)
 # A process can stop in the middle of a transaction and keep its row locks. The
@@ -102,10 +103,10 @@ async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target
         db.add(RunOutbox(event_id=event.id, topic="ready", next_at=now))
 
 
-async def create(db: AsyncSession, access: Access, source: Source, target: CanvasTarget, history_revision: int, payload: dict[str, Any], previous: Run | None = None) -> Run:
+async def create(db: AsyncSession, access: Access, source: Source, target: CanvasTarget, history_revision: int, payload: dict[str, Any], tools: Tools, previous: Run | None = None) -> Run:
     try:
         first_position(source.snapshot)
-        check_graph(source.snapshot)
+        check_graph(source.snapshot, tools)
     except GraphRefused as error:
         raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details=error.details) from None
     except ValueError:

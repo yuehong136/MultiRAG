@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import patch
 
@@ -26,9 +27,12 @@ import psutil
 import redis
 import sqlalchemy as sa
 
+from api.run_platform.tools import Tools
 from common.config_utils import CONFIGS
+from common.constants import MCPServerType
 from tests.support.canvas_path_reset import dag_dsl
-from tests.support.run_bench import FORM
+from tests.support.run_bench import FORM, READS
+from tests.support.run_outside import Outside
 
 GOOD, BAD, SAY, LOOP, STEP, COUNT, ROUND, END = (
     "VariableAssigner:good",
@@ -66,7 +70,8 @@ SAID = "synthetic-name: [1][2][3] 113"
 @dataclass(frozen=True)
 class Faults:
     # Report this point and stay there: "claimed", "node:<id>", "before:<step>",
-    # "after:<step>", "ending" or "ended".
+    # "after:<step>", "ending", "ended", and around the writes of an Agent
+    # "asked:<turn>", "kept:<turn>", "called:<turn>.<slot>", "known:<turn>.<slot>".
     at: str = ""
     # A node that is asked to stop does so. A deaf one never looks.
     deaf: bool = False
@@ -78,10 +83,11 @@ class Faults:
 
 def _install(folder: Path, name: str, faults: Faults) -> None:
     from agent.component.base import ComponentBase
-    from api.run_platform import progress, worker
+    from api.run_platform import progress, turns, worker
 
     invoke, invoke_async = ComponentBase.invoke, ComponentBase.invoke_async
     boundary, advance, finish, execute = progress.PostgresJournal.boundary, worker.advance, worker.finish, worker.execute
+    turn, perform = turns.TurnJournal.turn, turns.TurnJournal.perform
 
     def note(file: str, run_id: str, what: str) -> None:
         with (folder / file).open("a", encoding="utf-8") as out:
@@ -116,6 +122,24 @@ def _install(folder: Path, name: str, faults: Faults) -> None:
         await boundary(self, step, document)
         await reach(f"after:{step}", self._held.run_id)
 
+    async def keeping(self: Any, step: int, node: str, number: int, *args: Any) -> Any:
+        await reach(f"asked:{number}", self._held.run_id)
+        saved = await turn(self, step, node, number, *args)
+        await reach(f"kept:{number}", self._held.run_id)
+        return saved
+
+    async def performing(self: Any, request: Any, call: Any) -> str:
+        place = f"{request.turn}.{request.slot}"
+
+        async def called() -> Any:
+            result = await call()
+            await reach("called:" + place, self._held.run_id)
+            return result
+
+        saved = await perform(self, request, called)
+        await reach("known:" + place, self._held.run_id)
+        return saved
+
     async def advancing(*args: Any, **kwargs: Any) -> Any:
         await reach("claimed", args[3].run_id)
         return await advance(*args, **kwargs)
@@ -133,11 +157,27 @@ def _install(folder: Path, name: str, faults: Faults) -> None:
     ComponentBase.invoke = hooked
     ComponentBase.invoke_async = hooked_async
     progress.PostgresJournal.boundary = saving
+    turns.TurnJournal.turn, turns.TurnJournal.perform = keeping, performing
     for attribute, value in {"advance": advancing, "finish": finishing, "execute": executing}.items():
         setattr(worker, attribute, value)
 
 
-def _child(arguments: list[str], url: str, valkey: dict[str, Any], limits: dict[str, Any], faults: Faults, folder: Path, name: str) -> None:
+def _connect(outside: Outside) -> None:
+    """Agents of this process reach only that provider and those servers."""
+    from common import safe_mcp_http
+    from tests.compat.mcp.loopback_transport import fixture_destinations
+    from tests.support.agent_turns import configured_agent
+
+    def server(key: str) -> Any:
+        return SimpleNamespace(id=key, name=key, url=outside.servers[key], server_type=MCPServerType.STREAMABLE_HTTP, headers={}, variables={})
+
+    configured_agent(setattr, outside.model, server)
+    with fixture_destinations([*outside.servers.values()]):
+        admitted = safe_mcp_http.assert_url_is_safe
+    safe_mcp_http.assert_url_is_safe = admitted
+
+
+def _child(arguments: list[str], url: str, valkey: dict[str, Any], limits: dict[str, Any], faults: Faults, folder: Path, name: str, outside: Outside | None, tools: Tools) -> None:
     import pytest_socket
 
     pytest_socket.enable_socket()
@@ -152,7 +192,9 @@ def _child(arguments: list[str], url: str, valkey: dict[str, Any], limits: dict[
         settings = app_config.get_app_config().model_copy(update={"redis": app_config.RedisConfig(**valkey)})
         with patch.object(db_models, "DATABASE_URL", url), patch.object(app_config, "get_app_config", lambda: settings):
             _install(folder, name, faults)
-            with patch.object(worker, "Limits", partial(worker.Limits, **limits)):
+            if outside is not None:
+                _connect(outside)
+            with patch.object(worker, "Limits", partial(worker.Limits, **limits)), patch.object(worker, "Host", partial(worker.Host, tools=tools)):
                 code = main(arguments)
     raise SystemExit(code)
 
@@ -218,13 +260,15 @@ class Crew:
     def __init__(self, url: sa.URL, generation: str, folder: Path, valkey: dict[str, Any]) -> None:
         assert str(url.database).startswith("multirag_test_")
         self.url, self.generation, self.folder, self.valkey = url, generation, folder, valkey
+        self.outside: Outside | None = None
+        self.tools = READS
         self.members: list[Member] = []
         self._context = _context()
 
     def _start(self, arguments: list[str], limits: dict[str, Any], faults: Faults) -> Member:
         name = f"{arguments[0]}-{len(self.members)}"
         url = self.url.render_as_string(hide_password=False)
-        process = self._context.Process(target=_child, args=([*arguments, "--generation", self.generation], url, self.valkey, limits, faults, self.folder, name))
+        process = self._context.Process(target=_child, args=([*arguments, "--generation", self.generation], url, self.valkey, limits, faults, self.folder, name, self.outside, self.tools))
         process.start()
         member = Member(name, process, self.folder / f"{name}.log")
         self.members.append(member)

@@ -38,6 +38,7 @@ from api.run_platform.reservations import (
     writing_allowed,
 )
 from api.run_platform.tickets import Keyring
+from api.run_platform.tools import Tools
 
 ROOT = "/api/v2/runs"
 
@@ -95,7 +96,7 @@ async def _accept(
         unavailable()
 
 
-async def _retry(db: AsyncSession, access: Access, dest: Destination, previous: Run) -> Run:
+async def _retry(db: AsyncSession, access: Access, dest: Destination, previous: Run, tools: Tools) -> Run:
     wait = await ledger.last_wait(db, previous, lock=True)
     if (
         previous.status != RunStatus.CANCELLED
@@ -108,7 +109,7 @@ async def _retry(db: AsyncSession, access: Access, dest: Destination, previous: 
         raise ledger.state_conflict()
     if previous.graph_digest != dest.source.digest:
         raise conflict()
-    return await ledger.create(db, access, dest.source, CanvasTarget.model_validate(previous.target), previous.history_revision, previous.payload, previous)
+    return await ledger.create(db, access, dest.source, CanvasTarget.model_validate(previous.target), previous.history_revision, previous.payload, tools, previous)
 
 
 async def _credential(db: AsyncSession, ring: Keyring, access: Access, key: str, *, lock: bool) -> RunRequest:
@@ -135,6 +136,7 @@ async def consume(
     key: str,
     run_id: str | None,
     command: Command,
+    tools: Tools,
 ) -> Reply:
     """Lock issuer -> request -> canonical history -> source/grants -> Run -> wait."""
     gate = await ledger.authority(db, ring.generation, lock=True)
@@ -166,7 +168,7 @@ async def consume(
         raise conflict()
     wait: RunInteraction | None = None
     if isinstance(command, CreateRun):
-        run = await ledger.create(db, access, dest.source, command.target, command.history_revision, {"protocol": "forms-v1", "input": command.input.model_dump()})
+        run = await ledger.create(db, access, dest.source, command.target, command.history_revision, {"protocol": "forms-v1", "input": command.input.model_dump()}, tools)
     else:
         if not dest.run:
             unavailable()
@@ -178,7 +180,7 @@ async def consume(
         if isinstance(command, SubmitInteraction):
             wait = await ledger.submit(db, run, dest.source, command)
         else:
-            run = await _retry(db, access, dest, run)
+            run = await _retry(db, access, dest, run, tools)
     await _accept(db, row, run.id, digest, wait.expires_at if wait else None)
     return await _accepted_for_owner(db, access, run, ref)
 

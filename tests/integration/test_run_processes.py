@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from collections import Counter
@@ -14,13 +15,15 @@ import pytest
 import sqlalchemy as sa
 
 from api.db.db_models import User, UserCanvasVersion
-from api.db.run_models import RunEvent, RunLease, RunOutbox
+from api.db.run_models import RunEvent, RunLease, RunOutbox, RunTurn
 from api.run_platform.lease import MAX_TAKEOVERS
 from api.run_platform.stream import streams
 from common.config_utils import CONFIGS
 from tests.integration.conftest import _ensure_service
 from tests.support import services
-from tests.support.run_bench import ANSWER, FILLED, PRIVATE, Bench, bench, small
+from tests.support.agent_turns import Controlled, controlled_agent
+from tests.support.run_bench import ANSWER, FILLED, PRIVATE, Bench, bench, small, working
+from tests.support.run_outside import outside, planned, question
 from tests.support.run_processes import BAD, COUNT, FAST, GOOD, INVOKED, SAID, Crew, Faults, Member, Valkey, full
 from tests.support.run_progress_host import saved
 
@@ -100,6 +103,49 @@ def test_another_worker_continues_after_every_kill(lab: Bench, crew: Crew) -> No
         assert again == (Counter([BAD]) if name == "node" else Counter()), (name, again)
         assert not again.keys() & results
     assert lab.proof(place["ended"])["fence"] == 4
+
+
+def test_an_agent_keeps_its_turns_through_every_kill(lab: Bench, crew: Crew, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model would ask for something else each time. What it asked for once stays."""
+    points = ["asked:0", "kept:0", "called:0.0", "known:0.0", "asked:1", "kept:1", "called:1.0", "known:1.0", "asked:2", "kept:2"]
+    # The form step runs in this process, and building the graph already loads the Agent.
+    controlled_agent(monkeypatch, Controlled(planned))
+    plan = question([("look", {"n": "$ask"}), ("find", {"n": "$ask"})], [("look", {"n": "$ask"})])
+    with outside(tmp_path / "outside") as world:
+        crew.outside = world
+        target = lab.canvas(working())
+        runs = [lab.ready(target, plan) for _ in points]
+        victims = {point: crew.worker(Faults(point), slots=1) for point in points}
+        place = {point: crew.held(member) for point, member in victims.items()}
+        assert sorted(place.values()) == sorted(runs)
+        time.sleep(0.5)
+        before = {point: spoken(lab, run_id) for point, run_id in place.items()}
+        asked = len(world.records("asked"))
+        heir = crew.worker(slots=len(runs)).started()
+        for member in victims.values():
+            member.kill()
+        crew.until(ended(lab, runs), 60, "An Agent was not continued in time")
+        assert heir.process.is_alive()
+        reads = Counter((record["tool"], record["n"]) for record in world.records("received"))
+        repeated = 0
+        for point, run_id in place.items():
+            correct(lab, run_id, "answer: done")
+            after = spoken(lab, run_id)
+            assert before[point].items() <= after.items(), point
+            called = [(call["name"], json.loads(call["arguments"])["n"]) for text in after.values() for call in json.loads(text).get("calls", [])]
+            again = sum(reads[one] - 1 for one in called)
+            # Only the read whose result was lost with the process.
+            assert len(called) == 3 and again == point.startswith("called"), (point, again)
+            repeated += again
+        # Each kill in front of a commit costs one more question, and no other kill does.
+        assert repeated == 2 and len(world.records("asked")) == 3 * len(points) + 3 and asked < 3 * len(points)
+        # Whatever was read and thrown away belongs to no saved turn.
+        assert sum(reads.values()) == 3 * len(points) + 2
+
+
+def spoken(lab: Bench, run_id: str) -> dict[int, str]:
+    with lab.engine.connect() as reader:
+        return {row.turn: row.document for row in reader.execute(sa.select(RunTurn.turn, RunTurn.document).where(RunTurn.run_id == run_id))}
 
 
 def test_a_frozen_worker_is_replaced_and_changes_nothing(lab: Bench, crew: Crew) -> None:
