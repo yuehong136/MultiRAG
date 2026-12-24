@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.db.run_models import Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunOutbox
 from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.access import Access
+from api.run_platform.actions import close_commands
 from api.run_platform.canvas import Source, conflict, existing
 from api.run_platform.commands import CanvasTarget, Refused, RunSnapshot, RunState, SubmitInteraction, Waiting, invalid, unavailable
 from api.run_platform.domain import DesiredRunState, RunLifecycle, RunStatus
@@ -80,9 +81,10 @@ async def read_events(db: AsyncSession, access: Access, generation: str, run_id:
 async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target: RunStatus | None = None, data: dict[str, Any] | None = None) -> None:
     if target is not None:
         step = lifecycle(run).transition(target, expected_version=run.version)
-        run.version, run.status = step.version, step.status.value
         if step.terminal:
+            await close_commands(db, run, now, completed=target == RunStatus.COMPLETED)
             run.terminal_at = now
+        run.version, run.status = step.version, step.status.value
         if target == RunStatus.RUNNING and run.started_at is None:
             run.started_at = now
     elif kind == "message.snapshot":

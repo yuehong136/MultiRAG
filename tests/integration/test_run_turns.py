@@ -78,7 +78,7 @@ def losing(patch: pytest.MonkeyPatch, method: str, number: int, *, committed: bo
 
 
 @pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize(("method", "number"), [("turn", 1), ("perform", 1), ("perform", 2), ("turn", 2), ("perform", 4), ("turn", 3)])
+@pytest.mark.parametrize(("method", "number"), [("turn", 1), ("perform", 1), ("_save", 1), ("_save", 2), ("turn", 2), ("perform", 4), ("_save", 4), ("turn", 3)])
 def test_a_saved_turn_outlives_its_host(shared: Bench, monkeypatch: pytest.MonkeyPatch, method: str, number: int, committed: bool) -> None:
     control = Controlled(restless)
     controlled_agent(monkeypatch, control)
@@ -88,6 +88,8 @@ def test_a_saved_turn_outlives_its_host(shared: Bench, monkeypatch: pytest.Monke
         with pytest.raises(ProgressError):
             shared.execute(held)
     before, known, asked = turns(shared, held.run_id), results(shared, held.run_id), len(control.asked)
+    unsaved = len(control.called) - sum(text is not None for text in known.values())
+    assert unsaved >= (method == "_save" and not committed)
     shared.expire(held.run_id)
     heir = shared.take(held.run_id, owner="next")
     assert shared.proof(held.run_id)["takeovers"] == 1
@@ -98,7 +100,7 @@ def test_a_saved_turn_outlives_its_host(shared: Bench, monkeypatch: pytest.Monke
     # What the tools got is what the saved turns say, and only an unsaved result is read again.
     wanted = [json.loads(call["arguments"])["n"] for number in (0, 1) for call in json.loads(after[number])["calls"]]
     assert {args["n"] for _, _, args in control.called} == {*wanted}
-    assert len(control.called) == 4 + (method == "perform" and not committed)
+    assert len(control.called) == 4 + unsaved
     assert json.loads(after[2])["content"] == "done"
     nothing_was_sent(shared)
     # The graph has moved on, and the turns stay as evidence until the history is erased.
@@ -151,7 +153,7 @@ def test_an_old_host_saves_neither_turns_nor_results(shared: Bench, halfway: tup
 
     def attempt(owner: Held, step: int) -> None:
         async def both(sessions: Sessions) -> None:
-            journal = PostgresJournal(sessions, shared.generation, owner, working(), READS)
+            journal = PostgresJournal(sessions, shared.access, shared.generation, owner, working(), READS)
             ask = requests(step, {"n": 1})
             with pytest.raises(Refused, match="RUN_STATE_CONFLICT"):
                 await journal.turn(step, AGENT, 1, "{}", ask)
@@ -166,7 +168,23 @@ def test_an_old_host_saves_neither_turns_nor_results(shared: Bench, halfway: tup
         before = shared.rows(held.run_id)
         attempt(held, asked)
         assert shared.rows(held.run_id) == before
-    assert len(invoked) == 3
+    # Not even a read is started by somebody who may not save it.
+    assert invoked == []
+
+
+def test_a_result_that_comes_back_too_late_is_not_saved(shared: Bench, halfway: tuple[Held, Controlled]) -> None:
+    held, _ = halfway
+    ask = requests(shared.proof(held.run_id)["step"], {"n": 1})[0]
+    first = ToolRequest(ask.step, ask.node, 0, 0, ask.target, ask.arguments, None, ask.render)
+    before = results(shared, held.run_id)
+
+    async def read() -> CallResult:
+        shared.expire(held.run_id)
+        return CallResult("text", "late")
+
+    with pytest.raises(Refused, match="RUN_STATE_CONFLICT"):
+        shared.hosted(lambda sessions: PostgresJournal(sessions, shared.access, shared.generation, held, working(), READS).perform(first, read))
+    assert results(shared, held.run_id) == before and not any(before.values())
 
 
 def test_an_undeclared_tool_holds_its_batch(shared: Bench, halfway: tuple[Held, Controlled]) -> None:
@@ -174,7 +192,7 @@ def test_an_undeclared_tool_holds_its_batch(shared: Bench, halfway: tuple[Held, 
     step = shared.proof(held.run_id)["step"]
 
     async def save(sessions: Sessions) -> Any:
-        journal = PostgresJournal(sessions, shared.generation, held, working(), NO_TOOLS)
+        journal = PostgresJournal(sessions, shared.access, shared.generation, held, working(), NO_TOOLS)
         return await journal.turn(step, AGENT, 1, "{}", requests(step, {"n": 1}, {"n": 2}))
 
     saved = shared.hosted(save)

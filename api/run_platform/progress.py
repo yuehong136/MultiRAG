@@ -115,6 +115,7 @@ class PostgresJournal(TurnJournal):
     def __init__(
         self,
         sessions: Sessions,
+        access: Access,
         generation: str,
         held: Held,
         snapshot: dict[str, Any],
@@ -125,7 +126,7 @@ class PostgresJournal(TurnJournal):
     ) -> None:
         if not timedelta() < lifetime <= MAX_WAIT:
             unavailable()
-        super().__init__(sessions, generation, held, tools, progressed=progressed)
+        super().__init__(sessions, access, generation, held, tools, progressed=progressed)
         self._snapshot = snapshot
         self._lifetime = lifetime
 
@@ -192,7 +193,7 @@ async def advance(
     async with sessions() as db, db.begin():
         work = await load(db, access, generation, held)
     progress = TurnProgress(
-        PostgresJournal(sessions, generation, held, work.snapshot, tools, lifetime=lifetime, progressed=progressed),
+        PostgresJournal(sessions, access, generation, held, work.snapshot, tools, lifetime=lifetime, progressed=progressed),
         work.graph_digest,
         step=work.step,
         document=work.document,

@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Tenant, User, UserCanvas, UserCanvasVersion, UserTenant
-from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunNodeResult, RunOutbox, RunProgress, RunToolCall, RunTurn
+from api.db.run_models import CanvasScope, Run, RunCommand, RunEvent, RunInteraction, RunIssuer, RunLease, RunNodeResult, RunOutbox, RunProgress, RunToolCall, RunTurn
 from api.db.services.canvas_run_access import background_access
 from api.run_platform import apply_run_event, ledger
 from api.run_platform.access import Access
@@ -45,6 +45,7 @@ _BY_RUN = {
     RunNodeResult: RunNodeResult.run_id,
     RunTurn: RunTurn.run_id,
     RunToolCall: RunToolCall.run_id,
+    RunCommand: RunCommand.run_id,
 }
 READS = Tools(ToolPolicy(server, tool, "read", "reusable") for server in ("mcp-a", "mcp-b") for tool in ("look", "find"))
 
@@ -84,18 +85,19 @@ class Place:
 
 
 class Bench:
-    def __init__(self, engine: sa.Engine, runner: asyncio.Runner) -> None:
+    def __init__(self, engine: sa.Engine, runner: asyncio.Runner, generation: str | None = None) -> None:
         self.engine = engine
         self.tools = READS
         self._runner = runner
         self.owner = uuid4().hex
-        self.place = Place(engine.url.render_as_string(hide_password=False), "bench-" + uuid4().hex[:10])
+        self.place = Place(engine.url.render_as_string(hide_password=False), generation or "bench-" + uuid4().hex[:10])
         self.person = {"source": "web_session", "user_id": self.owner}
         self._pool = self.place.engine()
         self._sessions: Sessions = async_sessionmaker(self._pool, expire_on_commit=False, autoflush=False)
         with Session(engine) as db, db.begin():
             now = db.execute(sa.select(sa.func.clock_timestamp(type_=sa.DateTime(timezone=True)))).scalar_one()
-            db.add(RunIssuer(id=1, generation=self.generation, mode="open", open_day=(now - timedelta(days=1)).date(), retain_until=now))
+            if generation is None:
+                db.add(RunIssuer(id=1, generation=self.generation, mode="open", open_day=(now - timedelta(days=1)).date(), retain_until=now))
             db.add(User(id=self.owner, nickname="Same", email=self.owner + "@test.invalid", access_token=uuid4().hex, is_authenticated=True, is_active=True, is_anonymous=False, status="1"))
             db.add(Tenant(id=self.owner, name=self.owner, parser_ids="naive", llm_id="none", embd_id="none", asr_id="none", img2txt_id="none", status="1"))
             db.flush()
@@ -118,6 +120,15 @@ class Bench:
 
     def close(self) -> None:
         self._runner.run(self._pool.dispose())
+
+    @contextmanager
+    def neighbour(self) -> Iterator[Bench]:
+        """Another tenant in the same control plane."""
+        value = Bench(self.engine, self._runner, self.generation)
+        try:
+            yield value
+        finally:
+            value.close()
 
     @property
     def generation(self) -> str:
