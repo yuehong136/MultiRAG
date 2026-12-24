@@ -1,4 +1,4 @@
-"""Paid direction ends at the durable numeric score. A retry may only run the local model."""
+"""Paid direction ends at the durable numeric score. A retry may only run local work."""
 
 import asyncio
 import json
@@ -6,7 +6,7 @@ from contextlib import suppress
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.sandbox.production import broker, phrases
+from agent.sandbox.production import broker, choreography, phrases
 from agent.sandbox.production.locomotion import direct
 from api.db.db_models import StudioJob, async_db_connection
 from api.db.services.artwork_store import digest
@@ -19,7 +19,8 @@ _capacity = LoopLocalSemaphore(1)
 
 
 def numeric(job: StudioJob) -> bool:
-    return bool(job.kind == "plan" and job.payload.get("motion", {}).get("intent") == "locomotion" and job.payload.get("gait"))
+    """The score is settled. A walk stores it after the paid call, one of two takes before any work."""
+    return bool(job.kind == "plan" and job.payload.get("motion", {}).get("intent") in ("locomotion", "sequence") and job.payload.get("gait"))
 
 
 async def eligible(db: AsyncSession, actor: Actor, job: StudioJob) -> None:
@@ -107,9 +108,9 @@ async def resume(actor: Actor, job: StudioJob) -> Json:
             await db.commit()
         spec = stage.spec(job, motion.source, doc.format, "review", motion)
         async with broker.connect(home, spec, guides) as session:
-            raw = json.dumps({"score": saved["score"], "skill": saved["skill"], "note": "Kimodo · " + saved["score"]["action"]})
-            return {**saved["usage"], **await studio_choreography.propose(session, motion, "generate_locomotion", raw, job, saved["usage"])}
+            raw = json.dumps({"score": saved["score"], "skill": saved["skill"], "note": saved.get("note") or "Kimodo · " + saved["score"]["action"]})
+            return {**saved["usage"], **await studio_choreography.propose(session, motion, choreography.TOOLS[motion.intent or ""], raw, job, saved["usage"])}
     except broker.Unavailable:
-        raise StudioError("locomotion_interrupted", 409) from None
+        raise StudioError("locomotion_interrupted" if motion.intent == "locomotion" else "job_interrupted", 409) from None
     finally:
         await finish_owned_work(asyncio.to_thread(broker.discard, home, job.id))

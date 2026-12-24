@@ -45,6 +45,12 @@ def state(job: StudioJob) -> str:
     return "interrupted" if job.state in _ACTIVE and job.due_at and job.due_at <= now() else job.state
 
 
+def group_view(job: StudioJob) -> Json:
+    """The first take of a pair holds the choice. The footsteps themselves are in the editable patch. A brief already keeps a digest under `group`."""
+    group = job.payload["pair"]
+    return {**{k: group[k] for k in ("id", "key", "label")}, "feet": {k: group["feet"][k] for k in ("origin", "digest")}, **({"choice": job.payload["choice"]} if "choice" in job.payload else {})}
+
+
 def view(job: StudioJob, *, detail: bool = False) -> Json:
     meta = job.result.get("file", {})
     return {
@@ -52,7 +58,8 @@ def view(job: StudioJob, *, detail: bool = False) -> Json:
         **({"attempt": digest(["studio-attempt/1", job.request_id])} if "motion" in job.payload or "production" in job.payload or "scenes" in job.payload else {}),
         "revision_id": job.revision_id,
         "kind": job.kind,
-        **({"motion_phase": job.result.get("phase", "waiting")} if gait.numeric(job) and state(job) in (*_ACTIVE, "interrupted") else {}),
+        **({"motion_phase": job.result.get("phase", "waiting")} if gait.numeric(job) and job.payload["motion"]["intent"] == "locomotion" and state(job) in (*_ACTIVE, "interrupted") else {}),
+        **({"group": group_view(job)} if "pair" in job.payload else {}),
         "exchange": "exchange" in job.payload,
         "state": state(job),
         "created_at": job.created_at.astimezone(UTC),
@@ -89,8 +96,11 @@ async def find(db: AsyncSession, owner: Actor, pid: str, jid: str, *, lock: bool
     return await required(db, owner.rows(StudioJob).where(StudioJob.id == jid, StudioJob.project_id == pid), lock=lock)
 
 
-async def ensure_available(db: AsyncSession, owner: Actor, pid: str, kind: str) -> None:
+async def ensure_available(db: AsyncSession, owner: Actor, pid: str, kind: str, group: str | None = None) -> None:
     query = owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.state.in_(_ACTIVE), StudioJob.due_at > now())
+    if group:
+        # The other take of the same pair is expected company.
+        query = query.where(StudioJob.payload["pair"]["id"].as_string().is_distinct_from(group))
     if await db.scalar(query.where(StudioJob.kind == kind)):
         raise StudioError("job_busy", 409)
 
@@ -196,7 +206,7 @@ async def resume(db: AsyncSession, owner: Actor, pid: str, jid: str) -> tuple[Js
         await bakes.eligible(db, owner, job)
     if "scenes" in job.payload:
         await scenes.recheck(db, owner, job)
-    await ensure_available(db, owner, pid, job.kind)
+    await ensure_available(db, owner, pid, job.kind, job.payload.get("pair", {}).get("id"))
     job.state = "queued"
     job.lease = None
     job.due_at = now() + QUEUE_WINDOW

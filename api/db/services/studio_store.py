@@ -246,7 +246,15 @@ async def preview(db: AsyncSession, actor: Actor, pid: str, bid: str, match: str
         raise StudioError("production_disabled", 403)
     assets = await actor.assets(db, pid, docs.media())
     validate_sources(docs, sources(assets))
-    delta = impact(Cut.model_validate(old.document), docs)
+    before = Cut.model_validate(old.document)
+    delta = impact(before, docs)
+    known = {c.id: c.performance for c in before.clips}
+    acted = {c.id: c.performance.model_dump() for c in docs.clips if c.performance and c.performance != known.get(c.id)}
+    if acted:
+        from api.db.services.studio_takes import adopted
+
+        if takes := await adopted(db, actor, pid, old.id, acted):
+            delta["takes"] = takes
     proof = digest([actor.tenant_id, actor.owner_id, pid, bid, old.id, edit.label, docs.model_dump(), delta])
     return {"base": old.id, "proof": proof, "impact": delta, "dispatches": 0}
 

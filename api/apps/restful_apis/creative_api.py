@@ -14,6 +14,7 @@ from api.db.services import studio_performance as performance
 from api.db.services import studio_planner as planner
 from api.db.services import studio_scene_packages as scenes
 from api.db.services import studio_store as store
+from api.db.services import studio_takes as pairs
 from api.media import studio_board_files as board_files
 from api.media import studio_character as character
 from api.media import studio_moves as moves
@@ -21,6 +22,7 @@ from api.media.studio_batch import Control, Mode, Selection, Start
 from api.media.studio_direction import MAX_ALTERNATIVES, MAX_SECONDS, Approval, Direction
 from api.media.studio_frame_layers import Language
 from api.media.studio_protocol import FPS, Bake, Commit, Create, Edit, Export, Fork, Format, Freeze, Id, ImportSource, Plan, SceneTitle, Windward
+from api.media.studio_takes import Choice, Takes
 from api.skills.usage import Hash, Pin
 
 router = APIRouter(prefix="/creative", route_class=StudioRoute)
@@ -174,6 +176,21 @@ async def propose(project_id: Id, body: Plan, key: RequestKey, owner: Owner, db:
     if start:
         tasks.add_task(jobs.run, owner, project_id, item["id"], body)
     return _ok(item)
+
+
+@router.post("/projects/{project_id}/takes", status_code=202)
+async def two_takes(project_id: Id, body: Takes, key: RequestKey, owner: Owner, db: Database, tasks: BackgroundTasks) -> dict[str, Any]:
+    """Two takes of one shot on the same footsteps. No model is called."""
+    items, start = await pairs.reserve(db, owner, project_id, key, body)
+    if start:
+        for item in items:
+            tasks.add_task(jobs.run, owner, project_id, item["id"])
+    return _ok({"items": items})
+
+
+@router.post("/projects/{project_id}/takes/{group_id}/choice")
+async def choose_take(project_id: Id, group_id: Id, body: Choice, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok({"items": await pairs.choose(db, owner, project_id, group_id, body)})
 
 
 @router.get("/projects/{project_id}/performance")

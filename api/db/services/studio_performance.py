@@ -201,6 +201,7 @@ def spec(job: StudioJob, source: blocking.Performance, layout: str, quality: str
         "source": source.model_dump(),
         **({"intent": request.intent} if request and request.intent else {}),
         **({"cue": request.cue.model_dump()} if request and request.cue else {}),
+        **({"feet": pair["feet"]["floor"], "acting": pair["acting"]} if request and (pair := job.payload.get("pair")) else {}),
         "format": layout,
         "quality": quality,
         "rest": {k: v[2] for k, v in blocking.CONTROLS.items()},
@@ -316,6 +317,9 @@ async def verify_take(db: AsyncSession, actor: Actor, pid: str, body: Bake, doc:
         raise StudioError("invalid_plan")
     if target.locked:
         raise StudioError("placement_locked", 409)
+    from api.db.services.studio_takes import adopted
+
+    await adopted(db, actor, pid, body.revision_id, {body.clip_id: body.source.model_dump()})
     if body.plan_id:
         plan = await required(db, actor.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.id == body.plan_id, StudioJob.kind == "plan", StudioJob.state == "complete"))
         directive = plan.result.get("directive", {})
