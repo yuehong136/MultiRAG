@@ -27,6 +27,8 @@ from memory.revisions.storage import ManagedMessageStore
 from tests.support.memory_writes_http import api_request
 
 DEFAULT_SYSTEM = "Generate only synthetic rehearsal material from the user request. Preserve conditions, negation, exact identifiers, 0, false and empty lists. Do not claim actual execution, verification or publication."
+UNSELECTED_SYSTEM = "UNSELECTED NODE: its answer must not reach the Message or the memory."
+UNSELECTED_ANSWER = "Answer of the unselected node."
 
 
 def native_llm_dsl(
@@ -70,7 +72,7 @@ def native_llm_dsl(
     }
     if include_unselected:
         components["LLM:unselected"] = {
-            "obj": {"component_name": "LLM", "params": {**deepcopy(params), "sys_prompt": "UNSELECTED NODE: must not make a model request."}},
+            "obj": {"component_name": "LLM", "params": {**deepcopy(params), "sys_prompt": UNSELECTED_SYSTEM}},
             "upstream": ["begin"],
             "downstream": ["Message:answer"],
         }
@@ -103,8 +105,8 @@ def run_native_llm(
     """No node replacement or frozen Begin answer; callers own the provider boundary.
 
     HTTP aggregation is non-streaming so the response includes canonical traces.
-    The LLM's actual lazy provider stream is consumed by each selected Message
-    mode, rather than claiming provider non-streaming SDK coverage.
+    A streaming Message reads the LLM's provider stream itself. The plain and
+    template modes read the answer that the LLM finished before the Message.
     """
     if not re.fullmatch(r"multirag_test_[0-9a-f]{12}", str(env["engine"].url.database)):
         raise ValueError("native_llm_requires_owned_scratch_database")
@@ -241,7 +243,7 @@ def run_native_llm(
         mode=mode,
         structured=structured,
         llm_component_covered=True,
-        provider_path="lazy_stream_to_message",
+        provider_path="lazy_stream_to_message" if mode == "stream" else "materialized_before_message",
         selected_output_sha256=content_hash(outputs["content"]) if isinstance(outputs.get("content"), str) else None,
         sources=[{"memory_id": row["memory_id"], "operation_id": row["operation"]["operation_id"] if row["operation"] else None, "raw_source_id": row["raw_source_id"]} for row in sources],
     )

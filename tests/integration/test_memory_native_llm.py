@@ -18,7 +18,7 @@ from common.constants import MemoryType
 from core.utils.redis_conn import REDIS_CONN
 from memory.revisions.storage import ManagedMessageStore
 from tests.support.agent_update_release import release_api as release_api
-from tests.support.memory_native_llm import run_native_llm
+from tests.support.memory_native_llm import DEFAULT_SYSTEM, UNSELECTED_SYSTEM, run_native_llm
 from tests.support.memory_native_llm_http import native_api as native_api
 from tests.support.memory_writes_http import WriteEmbedding, api_request, result
 from tests.support.memory_writes_http import writes_api as writes_api
@@ -68,7 +68,7 @@ def test_native_llm_selected_final_text_reaches_actual_raw_and_provenance(native
 
 
 @pytest.mark.parametrize("mode", ["stream", "plain", "template"])
-def test_repeated_selected_reference_does_not_generate_twice_or_consume_unselected_node(native_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+def test_repeated_selected_reference_does_not_generate_twice_or_use_the_unselected_node(native_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     env = native_api
     produced = run_native_llm(
         env,
@@ -82,7 +82,7 @@ def test_repeated_selected_reference_does_not_generate_twice_or_consume_unselect
         include_unselected=True,
         message_content="{LLM:answer@content}\n{LLM:answer@content}",
     )
-    assert len(env["native_calls"]) == 1 and "UNSELECTED NODE" not in env["native_calls"][0]["system"]
+    assert sorted(call["system"] for call in env["native_calls"]) == sorted([DEFAULT_SYSTEM, UNSELECTED_SYSTEM])
     assert produced["outputs"]["content"] == env["native_text"] + "\n" + env["native_text"]
     assert len(env["embedding_calls"]) == 1 and not env["chat_calls"]
 

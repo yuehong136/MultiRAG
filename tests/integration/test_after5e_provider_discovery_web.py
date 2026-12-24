@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -199,11 +200,10 @@ def test_after5e_provider_discovery_web_sql(
     with _supplier_http(provider, names, state, calls, journal) as supplier:
         base_url = "https://openrouter.ai/api/v1" if provider == "OpenRouter" else "https://ark.cn-beijing.volces.com/api/v3" if provider == "VolcEngine" else supplier + "/v1"
         if provider in {"OpenRouter", "VolcEngine"}:
-            original_transport = httpx.AsyncHTTPTransport.handle_async_request
             destination = urlsplit(supplier)
             assert destination.hostname is not None and destination.port is not None
 
-            async def controlled_transport(transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+            def redirect(request: httpx.Request | httpx2.Request) -> None:
                 # All supplier HTTP remains real, but no public connection is made.
                 assert request.url.scheme == "https" and request.url.host == ("openrouter.ai" if provider == "OpenRouter" else "ark.cn-beijing.volces.com") and request.url.port in {None, 443}
                 assert request.url.path in ({"/api/v1/models", "/api/v1/chat/completions"} if provider == "OpenRouter" else {"/api/v3/models", "/api/v3/chat/completions"})
@@ -211,9 +211,20 @@ def test_after5e_provider_discovery_web_sql(
                 official_requests.append(identity)
                 journal.event("controlled-supplier-wire", **identity, destination=supplier)
                 request.url = request.url.copy_with(scheme="http", host=destination.hostname, port=destination.port)
-                return await original_transport(transport, request)
 
-            monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", controlled_transport)
+            # Discovery sends through httpx, the OpenAI SDK through httpx2.
+            discovery_transport, sdk_transport = httpx.AsyncHTTPTransport.handle_async_request, httpx2.AsyncHTTPTransport.handle_async_request
+
+            async def controlled_discovery(transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+                redirect(request)
+                return await discovery_transport(transport, request)
+
+            async def controlled_sdk(transport: httpx2.AsyncHTTPTransport, request: httpx2.Request) -> httpx2.Response:
+                redirect(request)
+                return await sdk_transport(transport, request)
+
+            monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", controlled_discovery)
+            monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", controlled_sdk)
 
         body = {"api_key": key, "base_url": base_url, "region": ""}
         from api.utils.api_utils import async_current_user
@@ -253,19 +264,24 @@ def test_after5e_provider_discovery_web_sql(
         state["bad_inventory"] = False
         state["bad_chat"] = True
         assert client.post(f"/api/v1/providers/{provider}/connection", json=candidate).status_code == 400
+        assert calls[-1]["path"].endswith("/chat/completions"), "The supplier's empty answer must be what fails the check"
         assert counts() == [0, 0, 0]
         state["bad_chat"] = False
         add_model = model_provider_service.add_model
+        added: list[str] = []
 
-        async def fail_second(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration) -> dict[str, Any]:
+        async def fail_second(
+            db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool = False
+        ) -> dict[str, Any]:
+            added.append(registration.model_name)
             if registration.model_name == names[1]:
                 raise ValueError("Controlled second model failure")
-            return await add_model(db, tenant_id, provider_name, instance_name, registration)
+            return await add_model(db, tenant_id, provider_name, instance_name, registration, extra=extra, verified=verified)
 
         with monkeypatch.context() as patch:
             patch.setattr(model_provider_service, "add_model", fail_second)
             assert client.post(f"/api/v1/providers/{provider}/instances", json={**candidate, "instance_name": "rolled-back"}).status_code == 400
-        assert counts() == [0, 0, 0]
+        assert added == list(names[:2]) and counts() == [0, 0, 0]
         run_web_discovery(
             client,
             owner,
