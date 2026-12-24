@@ -8,9 +8,11 @@ from pydantic import Field, ValidationError, model_validator
 from api.media.studio_protocol import Cut, Id, Strict, StudioError
 from api.media.studio_script import TICK, Book, Line
 from api.media.studio_sequence import Range, ranges, render_keys
+from common.realtime_speech import has_words, seconds_to_read
 
 Json = dict[str, Any]
-VoiceName = Literal["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
+# The voices of OpenAI's speaking sessions; it recommends the first two.
+VoiceName = Literal["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"]
 Mode = Literal["preview", "script", "voice"]
 Part = Literal["notes", "roles", "dialogue"]
 MAX_CALLS = 8
@@ -35,6 +37,14 @@ class Selection(Strict):
         if self.mode != "script" and self.fields:
             raise ValueError("unexpected context")
         return self
+
+
+def approved(selection: Json) -> Selection:
+    """The selection a run was approved with. One that names a voice no model has any more is history: it can be shown, not carried on."""
+    try:
+        return Selection.model_validate(selection)
+    except ValidationError:
+        raise StudioError("model_unavailable", 409) from None
 
 
 class Authorize(Strict):
@@ -161,7 +171,10 @@ def tasks(doc: Cut, selection: Selection) -> list[Json]:
                 if cue.id in requested:
                     if c.locked:
                         raise StudioError("placement_locked", 409)
-                    result.append({"scene_id": c.script.scene_id, "target_id": cue.id, "clip_id": c.id, "samples": cue.end - cue.start, "characters": len(cue.text)})
+                    if not has_words(cue.text):
+                        raise StudioError("cue_wordless")
+                    size = {"characters": len(cue.text), "speech_seconds": seconds_to_read(cue.text)}
+                    result.append({"scene_id": c.script.scene_id, "target_id": cue.id, "clip_id": c.id, "samples": cue.end - cue.start, **size})
     else:
         for sid, r in ranges(doc).items():
             if sid not in requested:

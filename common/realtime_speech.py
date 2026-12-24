@@ -33,6 +33,8 @@ _BYTES_PER_SECOND = 2 * SAMPLE_RATE
 BEST_VOICE = "marin"
 # How much of a text is read in one piece, in characters.
 PIECE_CHARACTERS = 1_000
+# How the service counts the sound it makes, a token for 50 ms: https://developers.openai.com/api/docs/guides/realtime-costs
+TOKENS_PER_SECOND = 20
 
 _INSTRUCTIONS = (
     "You are a text-to-speech engine, not an assistant. Read the text you are given aloud, word for word, from its first word to its last, in its own language. "
@@ -111,6 +113,12 @@ def _spoken(text: str) -> str:
 def has_words(text: str) -> bool:
     """Whether there is anything in a text to read aloud."""
     return bool(_spoken(text))
+
+
+def seconds_to_read(text: str) -> float:
+    """About how long a text plays, rather too long than too short: some eleven characters a second in English, four or five in Chinese."""
+    wide = sum(unicodedata.east_asian_width(character) in "WF" for character in text)
+    return round(0.5 + wide / 4 + (len(text) - wide) / 10, 2)
 
 
 def _added(first: Any, second: Any) -> Any:

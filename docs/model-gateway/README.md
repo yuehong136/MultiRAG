@@ -808,7 +808,8 @@ OpenAI 和方舟使用下列透传规则。万相、Gemini 与 FLUX 走[原生�
 - OpenAI 的使用政策要求告诉最终用户，他们听到的是 AI 生成的声音。
 
 平台自己的「朗读」（`core/llm/tts.py`）对这两个模型走同一套代码，音色用 `marin`。其他模型仍是按标点拆开逐句请求；这两个模型改为整段给它，
-语气才连贯，拆分由 `LLMBundle.speech_parts` 决定。
+语气才连贯，拆分由 `LLMBundle.speech_parts` 决定。创作台的逐句配音（`api/db/services/studio_dailies.py`）直接调用本节的 `read_aloud`，
+估价和音色见 [P3](../creative-studio/P3.md)。
 
 真实上游（2026-12-24，默认地址，OpenAI Python SDK 经网关）：两个模型和六种格式都能解码，长度正确，录音再用 `gpt-transcribe` 转写与原文一致；
 从发出请求到第一段声音约 2.8 秒，其中约 2 秒是从本机到 OpenAI 建立连接，同一时刻 `gpt-4o-mini-tts` 是 2.0 秒。53 个字符、约 5 秒的声音，
@@ -1672,8 +1673,6 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 - 通义、火山、MiniMax、ElevenLabs 等不是 OpenAI 形状的服务各需一个转换器。
 - OpenAI 以外的厂商只核对了地址，没有用真实的 Key 调用过。
 - `/v1/realtime` 仍只做转写会话，语音对话没有做。
-- 创作台的配音（`api/db/services/studio_dailies.py`）只认 `tts-1` 和 `tts-1-hd`，直接调 `/audio/speech`，2027-01-06 起没有可用的声音。
-  要改成经会话朗读，按字符估价，并换掉会话里没有的音色（`fable`、`nova`、`onyx`）。
 - 对话和 Agent 的「文字转语音」开关把回答切成十几个 token 的小段逐段合成，而且在事件循环上同步等待。这早已如此，
   用会话模型时每段要新开一次会话，等得更久；应当移到线程里，并攒成整句再读。
 

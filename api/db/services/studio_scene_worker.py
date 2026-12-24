@@ -19,7 +19,7 @@ from api.db.services import studio_runs as runs
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view
 from api.media import studio_storage as storage
-from api.media.studio_batch import Selection, find_cue
+from api.media.studio_batch import Selection, approved, find_cue
 from api.media.studio_codec import prepare
 from api.media.studio_handoff import Media, budget, deliver, selected
 from api.media.studio_protocol import Cut, StudioError
@@ -69,8 +69,8 @@ async def _claim(worker: Worker) -> Task | None:
         i = runs.pending(steps)
         if any(s["state"] == "active" for s in steps) or i >= receipt["until"]:
             return None
-        spec = Selection.model_validate(row.scope["selection"])
         try:
+            spec = approved(row.scope["selection"])
             doc = await runs.current(db, actor, worker.pid, row.revision_id)
             route = await models.resolve(db, actor, spec)
             if (route.fingerprint if route else None) != row.scope["registration"]:
@@ -144,7 +144,9 @@ async def _voice(worker: Worker, task: Task, route: models.Route, pending: list[
     cue = find_cue(task.doc, task.step["target_id"])
     with TemporaryDirectory(prefix="studio-voice-") as folder:
         path = Path(folder) / "voice"
-        await models.speak(route, voice, cue.text, path)
+        result = await models.speak(route, voice, cue.text, path)
+        if "error" in result:
+            return result
 
         def store() -> Json:
             media = prepare(path)
@@ -153,8 +155,12 @@ async def _voice(worker: Worker, task: Task, route: models.Route, pending: list[
             files = {k: storage.put(worker.space, p, mime, pending) for k, (p, mime) in media.files.items()}
             return {"files": files, "properties": media.properties}
 
-        data = await finish_owned_work(asyncio.to_thread(store))
-        return {"audio": data, "characters": len(cue.text)}
+        # What the reading cost stays on the receipt whether or not its sound can be kept.
+        try:
+            result["audio"] = await finish_owned_work(asyncio.to_thread(store))
+        except StudioError as exc:
+            result["error"] = exc.code
+        return result
 
 
 async def _attach(db: AsyncSession, worker: Worker, task: Task, result: Json) -> None:

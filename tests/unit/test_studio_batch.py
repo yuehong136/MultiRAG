@@ -5,7 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from api.media.studio_batch import Authorize, Control, Selection, advice, context, tasks
+from api.media.studio_batch import Authorize, Control, Selection, advice, approved, context, tasks
 from api.media.studio_protocol import StudioError
 from api.media.studio_sequence import ranges
 from tests.unit.test_studio_sequence import A, D, L, R, X, Y, Z, cut
@@ -37,7 +37,31 @@ def test_context_minimization_and_boundaries() -> None:
     with pytest.raises(StudioError, match="invalid_plan"):
         advice(json.dumps(data), doc, seq, spec)
     with pytest.raises(StudioError, match="placement_locked"):
-        tasks(doc, Selection(revision_id=R, targets=[L], mode="voice", model_id=A, voice="nova"))
+        tasks(doc, Selection(revision_id=R, targets=[L], mode="voice", model_id=A, voice="marin"))
+
+
+def test_a_line_to_be_voiced_has_words_and_a_length() -> None:
+    doc = cut()
+    spec = Selection(revision_id=R, targets=[L], mode="voice", model_id=A, voice="cedar")
+    (unit,) = tasks(doc, spec)
+    assert (unit["characters"], unit["speech_seconds"]) == (13, 1.8)
+    line = next(line for clip in doc.clips if clip.script for line in clip.script.lines if line.id == L)
+    line.text = "快到了，再等等。"
+    assert tasks(doc, spec)[0]["speech_seconds"] == 2.5
+    # Asked to read this, a model says words of its own.
+    line.text = "……"
+    with pytest.raises(StudioError, match="cue_wordless"):
+        tasks(doc, spec)
+
+
+@pytest.mark.parametrize("voice", ["nova", "onyx", "fable"])
+def test_a_voice_that_is_gone_is_not_asked_for_and_does_not_break_what_was_saved(voice: str) -> None:
+    saved = {"revision_id": R, "mode": "voice", "model_id": A, "targets": [L], "fields": [], "voice": voice, "language": "zh"}
+    with pytest.raises(ValidationError):
+        Selection.model_validate(saved)
+    with pytest.raises(StudioError, match="model_unavailable"):
+        approved(saved)
+    assert approved({**saved, "voice": "alloy"}).voice == "alloy"
 
 
 def test_approval_shapes() -> None:
@@ -45,7 +69,7 @@ def test_approval_shapes() -> None:
     with pytest.raises(ValidationError):
         Selection(revision_id=R, targets=[X, X], mode="preview")
     with pytest.raises(ValidationError):
-        Selection(revision_id=R, targets=[X], mode="voice", model_id=A, voice="nova", fields=["dialogue"])
+        Selection(revision_id=R, targets=[X], mode="voice", model_id=A, voice="marin", fields=["dialogue"])
     with pytest.raises(ValidationError):
         Selection(revision_id=R, targets=[X], mode="script")
     with pytest.raises(ValidationError):
