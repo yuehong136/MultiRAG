@@ -180,16 +180,17 @@ class Reply:
 
 
 class Refused(Exception):
-    """Public errors contain only allowlisted codes, never cause or input."""
+    """Public errors contain only allowlisted codes and component IDs, never cause or input."""
 
-    def __init__(self, status: int, code: str, *, pending: bool = False) -> None:
+    def __init__(self, status: int, code: str, *, pending: bool = False, details: dict[str, str] | None = None) -> None:
         super().__init__(code)
         self.status = status
         self.code = code
         self.pending = pending
+        self.details = details or {}
 
     def reply(self) -> Reply:
-        details = {"reason": "request_outcome_pending", "next_action": "retry_lookup"} if self.pending else {}
+        details = {"reason": "request_outcome_pending", "next_action": "retry_lookup"} if self.pending else self.details
         message = "Request outcome pending." if self.pending else "Run request could not be fulfilled."
         return Reply(self.status, Rejection(error=ErrorBody(code=self.code, message=message, trace_id=uuid4().hex, details=details)))
 

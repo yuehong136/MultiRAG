@@ -20,6 +20,7 @@ from api.run_platform.canvas import Source, conflict, existing
 from api.run_platform.commands import CanvasTarget, Refused, RunSnapshot, RunState, SubmitInteraction, Waiting, invalid, unavailable
 from api.run_platform.domain import DesiredRunState, RunLifecycle, RunStatus
 from api.run_platform.forms import first_position, validate_answer, validate_position
+from api.run_platform.preflight import GraphRefused, check_graph
 from api.run_platform.schemas import RunEventEnvelope
 
 
@@ -76,6 +77,9 @@ async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target
 async def create(db: AsyncSession, access: Access, source: Source, target: CanvasTarget, history_revision: int, payload: dict[str, Any], previous: Run | None = None) -> Run:
     try:
         first_position(source.snapshot)
+        check_graph(source.snapshot)
+    except GraphRefused as error:
+        raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details=error.details) from None
     except ValueError:
         raise Refused(422, "RUN_OPERATION_UNSUPPORTED") from None
     scope = await source.bind_scope(db, access, history_revision)
