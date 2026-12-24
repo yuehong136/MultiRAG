@@ -199,7 +199,7 @@ def test_nothing_is_repeated_after_a_promise_or_a_right_has_ended(shared: Lab, m
 
     monkeypatch.setattr(Sending, "_ask", asked)
     if end == "refusal":
-        # A second answer may not deny the first one, unless it was declared as a refusal.
+        # A second answer may not deny the first one.
         shared.wire.fail(order, "403")
     try:
         result = shared.execute(held)
@@ -253,6 +253,55 @@ def test_a_new_declaration_does_not_cover_an_old_command(shared: Lab, monkeypatc
         assert "declaration of this tool has changed" in shared.told(held.run_id)[0, 0].text
     else:
         assert result == ("GraphRefused" if change == "undeclared" else "ToolChanged")
+
+
+def test_a_refused_repeat_says_nothing_about_the_first_request(shared: Lab) -> None:
+    """The bank is still busy with the first one, and refuses the others because of it."""
+    order = number("busy")
+    shared.wire.fail(order, "dropped")
+    held = shared.start([pay(order, tool="settle")])
+    assert shared.execute(held) == "finished" and shared.counts(order) == (1, 3, 3, 1)
+    assert shared.commands(held.run_id)[0].state == "applied" and "carried out" in shared.told(held.run_id)[0, 0].text
+    assert [receipt[:2] for receipt in shared.receipts(held.run_id)] == [("lookup", "applied")]
+
+
+@pytest.mark.parametrize("repeats", ["lost", "applied"])
+def test_a_late_refusal_speaks_for_its_own_request(shared: Lab, repeats: str) -> None:
+    """The first executor hears a refusal when the next one has already sent the request again."""
+    order = number()
+    shared.wire.fail(order, "refusing", *(["lost", "lost"] if repeats == "lost" else []))
+    held = shared.start([pay(order, tool="settle")])
+
+    async def both(sessions: Sessions) -> str:
+        def executor(holder: Held) -> asyncio.Task[str]:
+            return asyncio.create_task(advance(sessions, shared.b.access, shared.b.generation, holder, tools=shared.b.tools))
+
+        old = executor(held)
+        await shared.wire.arrived(order)
+        shared.b.expire(held.run_id)
+        async with sessions() as db, db.begin():
+            candidate = next(one for one in await candidates(db, shared.b.generation, limit=1000) if one.run_id == held.run_id)
+            heir = await take(db, shared.b.access, shared.b.generation, candidate, owner="next", lease=timedelta(minutes=5))
+        assert heir is not None
+        new = executor(heir)
+        await shared.wire.arrived(order, 2)
+        if repeats == "applied":
+            await new
+        shared.wire.release()
+        with pytest.raises(ProgressError):
+            await old
+        try:
+            return await new
+        except OutcomeUnknown:
+            return "OutcomeUnknown"
+
+    assert shared.b.hosted(both) == ("finished" if repeats == "applied" else "OutcomeUnknown")
+    state, receipts = shared.commands(held.run_id)[0].state, sorted(receipt[:2] for receipt in shared.receipts(held.run_id))
+    if repeats == "applied":
+        # Both answers are true, each of its own request.
+        assert state == "applied" and receipts == [("response", "applied"), ("response", "not_applied")] and shared.counts(order) == (1, 2, 1, 1)
+    else:
+        assert state == "open" and receipts == [("response", "not_applied")] and shared.counts(order) == (1, 3, 0, 0) and shared.told(held.run_id) == {}
 
 
 class Deaf(AsyncSession):

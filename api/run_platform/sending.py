@@ -90,11 +90,17 @@ def _reference(action: Action, result: Any) -> str | None:
 
 
 def answered(action: Action, seen: Departure, *, first: bool) -> Finding | None:
-    """What the answer to the action itself proves. Only the first request can prove that nothing ever arrived."""
+    """What the answer to the action itself proves.
+
+    A refusal speaks for its own request. It proves that nothing happened only
+    if there was no other one, which may still be on its way.
+    """
     fields, reference = _fields(seen.result), _reference(action, seen.result)
     refused = isinstance(code := fields.get("code"), str) and code in action.refusals
     if refused != (reference is not None):
-        return Finding("not_applied" if refused else "applied", "response", _proof(fields), reference)
+        if reference is not None:
+            return Finding("applied", "response", _proof(fields), reference)
+        return Finding("not_applied", "response", _proof(fields)) if first else None
     if first and seen.result is None:
         if seen.never_left:
             return Finding("not_applied")
@@ -331,7 +337,10 @@ class Sending:
             permit = await db.scalar(sa.select(RunPermit).where(RunPermit.command_id == command.id))
             attempts = await db.scalar(sa.select(sa.func.count()).select_from(RunSend).where(RunSend.permit_id == permit.id)) if permit is not None else 0
             repeatable = permit is not None and (attempts or 0) < ATTEMPTS and self._promised(permit, await clock(db))
-            receipt = await db.scalar(sa.select(RunReceipt).where(RunReceipt.command_id == command.id).order_by(RunReceipt.observed_at).limit(1))
+            receipts = sa.select(RunReceipt).where(RunReceipt.command_id == command.id)
+            if (attempts or 0) > 1:
+                receipts = receipts.where(RunReceipt.verdict == "applied")
+            receipt = await db.scalar(receipts.order_by(RunReceipt.verdict != "applied", RunReceipt.observed_at).limit(1))
         finding = (
             None
             if receipt is None
@@ -379,13 +388,15 @@ class Sending:
 
     async def _add(self, db: AsyncSession, command: RunCommand, finding: Finding, attempt: int | None) -> bool:
         """Add what is known. True if it contradicts what was known before, which only a person can resolve."""
-        now = await clock(db)
+        now, permit = await clock(db), sa.select(RunPermit.id).where(RunPermit.command_id == command.id).scalar_subquery()
         if finding.source is not None:
             row = {"command_id": command.id, "source": finding.source, "proof_digest": finding.proof, "verdict": finding.verdict, "reference": finding.reference, "observed_at": now}
             await db.execute(insert(RunReceipt).values(**row).on_conflict_do_nothing())
         if attempt is not None:
-            permit = sa.select(RunPermit.id).where(RunPermit.command_id == command.id).scalar_subquery()
             await db.execute(sa.update(RunSend).where(RunSend.permit_id == permit, RunSend.attempt == attempt, RunSend.ended_at.is_(None)).values(ended_at=now, outcome=finding.outcome))
+        if (await db.scalar(sa.select(sa.func.count()).select_from(RunSend).where(RunSend.permit_id == permit)) or 0) > 1:
+            # One request can be refused and another one carried out.
+            return False
         known = {finding.verdict, *await db.scalars(sa.select(RunReceipt.verdict).where(RunReceipt.command_id == command.id))}
         return len(known | ({command.state} & {"applied", "not_applied"})) > 1
 

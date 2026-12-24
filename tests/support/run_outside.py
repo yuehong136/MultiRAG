@@ -109,6 +109,7 @@ def _bank(folder: Path) -> Any:
     looked = Counter[str]()
     effects = 0
     running = set[asyncio.Task[Any]]()
+    busy = set[str]()
 
     def carry_out(tool: str, key: str, given: dict[str, Any]) -> dict[str, Any]:
         nonlocal effects
@@ -119,15 +120,19 @@ def _bank(folder: Path) -> Any:
 
     async def act(tool: str, key: str, given: dict[str, Any], *, once: bool = False) -> dict[str, Any]:
         _note(folder, "received", {"server": "bank", "tool": tool, "key": key} | given)
-        if key.startswith("refused-"):
+        if key.startswith("refused-") or key in busy:
             return {"code": "limit_exceeded"}
         if once and key in done:
             return {"number": done[key]}
-        if not key.startswith("slow-"):
+        if not key.startswith(("slow-", "busy-")):
             return carry_out(tool, key, given)
+        if key.startswith("busy-"):
+            # The first request holds the limit, so another one is refused while it is carried out.
+            busy.add(key)
 
         async def later() -> dict[str, Any]:
             await asyncio.sleep(2)
+            busy.discard(key)
             return carry_out(tool, key, given)
 
         task = asyncio.create_task(later())

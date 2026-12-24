@@ -48,6 +48,9 @@ def test_only_a_declared_answer_proves_something(case: str) -> None:
     finding = answered(PAY, Departure(given), first=True)
     assert (finding.verdict, finding.reference, finding.source) == (verdict, reference, "response") if finding else verdict is None
     # An empty or refusing lookup never proves that nothing will happen.
+    # A repeated request can only tell that the action has been carried out.
+    again = answered(PAY, Departure(given), first=False)
+    assert again == (finding if verdict == "applied" else None)
     found = looked_up(PAY, Departure(given))
     assert (found is not None) == (reference is not None or case == "both") and (found is None or found.verdict == "applied")
 

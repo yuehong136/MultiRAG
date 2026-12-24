@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 
 # "lost" before the server sees the request, "dropped" before and "unanswered" after it
 # has answered, "held" until ``release``, and three digits instead of its answer.
-Fault = Literal["lost", "dropped", "unanswered", "held", "401", "403", "404", "503"]
+# "refusing" is held as well, and then answered with 403 in place of the server.
+Fault = Literal["lost", "dropped", "unanswered", "held", "refusing", "401", "403", "404", "503"]
 
 
 class Wire:
@@ -72,10 +73,10 @@ class Wire:
     def sent(self, key: str) -> int:
         return sum(record["key"] == key for record in self.left)
 
-    async def arrived(self, key: str) -> None:
+    async def arrived(self, key: str, times: int = 1) -> None:
         """Wait until an action with this key has left its worker."""
         for _ in range(1500):
-            if self.sent(key):
+            if self.sent(key) >= times:
                 return
             await asyncio.sleep(0.02)
         raise AssertionError("The action was not sent")
@@ -108,6 +109,9 @@ class Wire:
         fault = self._fault(body)
         if fault == "lost":
             return False
+        if fault == "refusing":
+            await self._released.wait()
+            fault = "403"
         if fault is not None and fault.isdigit():
             writer.write(f"HTTP/1.1 {fault} Controlled\r\ncontent-length: 0\r\n\r\n".encode())
             await writer.drain()
