@@ -149,6 +149,11 @@ jobs:
       # rag_tokenizer/synonym 运行时需要 NLTK 语料（与 download_deps.py 清单一致）
       - name: Provision NLTK corpora
         run: uv run --no-sync python -m nltk.downloader punkt punkt_tab wordnet
+      # 创作台的合成、取景与转码用例真实调用 ffmpeg/ffprobe；生产镜像同样自带（见 Dockerfile）
+      - name: Provision ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - run: uv run --no-sync pytest tests/unit -q --cov --cov-branch --cov-report=xml:coverage-unit.xml
       - name: Export the Python Channel schema for the Go DAO test
         if: matrix.python-version == '3.12'
