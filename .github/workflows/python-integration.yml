@@ -57,6 +57,12 @@ jobs:
           eval: ${{ inputs.lane == 'quality' }}
       - if: inputs.lane == 'core'
         uses: ./.github/actions/setup-go-native
+      # 创作台用例真实调用 ffmpeg/ffprobe，与 ci.yml 的 unit job 一致；只有 core 分片收集它们
+      - name: Provision ffmpeg
+        if: inputs.lane == 'core'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - uses: ./.github/actions/setup-integration
 
       - name: Read fixed Web dependency
