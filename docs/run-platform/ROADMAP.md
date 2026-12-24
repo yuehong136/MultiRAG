@@ -247,7 +247,7 @@ outbox backlog 和未知副作用演练通过；安全/隐私审查无 blocker�
 | E2E | refresh/reconnect、desktop restart、worker kill、rolling deploy、真实 target smoke |
 | operations | metrics/log redaction、backlog alert、reconciliation、rollback |
 
-代码改动仍须遵守根 [AGENTS.md](../../AGENTS.md) 的 `make verify`，DB/Valkey 路径加
+代码改动按根 [AGENTS.md](../../AGENTS.md) 选择检查，并跑 `make verify`，DB/Valkey 路径加
 `REQUIRE_SERVICES=1 make integration`；部署/真实 smoke 证据不能由单元测试替代。
 
 ## 6. 部署顺序与 v1/v2 灰度
