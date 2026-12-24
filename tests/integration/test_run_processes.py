@@ -1,0 +1,288 @@
+"""Kill, freeze and cut off real worker and dispatcher processes. Every Run still ends once and correctly."""
+
+from __future__ import annotations
+
+import sys
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+import sqlalchemy as sa
+
+from api.db.db_models import User, UserCanvasVersion
+from api.db.run_models import RunEvent, RunLease, RunOutbox
+from api.run_platform.lease import MAX_TAKEOVERS
+from api.run_platform.stream import streams
+from common.config_utils import CONFIGS
+from tests.integration.conftest import _ensure_service
+from tests.support import services
+from tests.support.run_bench import ANSWER, FILLED, PRIVATE, Bench, bench, small
+from tests.support.run_processes import BAD, COUNT, FAST, GOOD, INVOKED, SAID, Crew, Faults, Member, Valkey, full
+from tests.support.run_progress_host import saved
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def lab(tmp_path: Path, postgres_service: None) -> Iterator[Bench]:
+    with bench(tmp_path) as value:
+        yield value
+
+
+@pytest.fixture
+def valkey(lab: Bench, service_manager: services.ServiceManager) -> Iterator[Valkey]:
+    _ensure_service(service_manager, "redis")
+    value = Valkey(dict(CONFIGS["redis"]))
+    yield value
+    value.close()
+    with value.direct() as client:
+        client.delete(*streams(lab.generation).values())
+
+
+@pytest.fixture
+def crew(lab: Bench, valkey: Valkey, tmp_path: Path) -> Iterator[Crew]:
+    folder = tmp_path / "crew"
+    folder.mkdir()
+    value = Crew(lab.engine.url, lab.generation, folder, valkey.through)
+    yield value
+    value.close(PRIVATE, "synthetic-name", lab.owner, SAID)
+
+
+def answered(lab: Bench, target: dict[str, Any], count: int) -> list[str]:
+    """Runs that wait for nothing but a worker."""
+    runs = []
+    for _ in range(count):
+        held = lab.take(lab.start(target))
+        assert lab.execute(held) == "waiting_input"
+        lab.answer(held.run_id, FILLED)
+        runs.append(held.run_id)
+    return runs
+
+
+def ended(lab: Bench, runs: list[str]) -> Callable[[], bool]:
+    return lambda: all(lab.run(run_id).terminal_at is not None for run_id in runs)
+
+
+def correct(lab: Bench, run_id: str, answer: str = SAID) -> dict[str, Any]:
+    proof = lab.proof(run_id)
+    assert (proof["status"], proof["answer"]) == ("completed", answer), proof
+    # One start, and one more after the form. A takeover is not a new start.
+    assert proof["events"].count("run.started") == 2
+    return proof
+
+
+def test_another_worker_continues_after_every_kill(lab: Bench, crew: Crew) -> None:
+    """The real limits. One host dies at each place, and one other host inherits all Runs."""
+    points = {"claimed": Faults("claimed"), "node": Faults("node:" + BAD), "before": Faults("before:4"), "after": Faults("after:5"), "ending": Faults("ending"), "ended": Faults("ended")}
+    runs = answered(lab, lab.canvas(full()), len(points))
+    victims = {name: crew.worker(faults, slots=1) for name, faults in points.items()}
+    place = {name: crew.held(member) for name, member in victims.items()}
+    assert sorted(place.values()) == sorted(runs)
+    crew.until(lambda: GOOD in saved(lab.engine, place["node"])[1], 20, "The finished half of the batch was not saved")
+    time.sleep(0.5)
+    left = {name: (saved(lab.engine, run_id), crew.calls(run_id)) for name, run_id in place.items()}
+    heir = crew.worker(slots=len(runs))
+    heir.started()
+    for member in victims.values():
+        member.kill()
+    seconds = crew.until(ended(lab, runs), 40, "A Run was not continued in time")
+    print("continued after", round(seconds, 1))
+    for name, run_id in place.items():
+        proof = correct(lab, run_id)
+        assert proof["takeovers"] == 0 or name in {"claimed", "ending"}, proof
+        again = crew.calls(run_id) - INVOKED
+        (_, results), _ = left[name]
+        # Only what had begun without leaving a result ran again.
+        assert again == (Counter([BAD]) if name == "node" else Counter()), (name, again)
+        assert not again.keys() & results
+    assert lab.proof(place["ended"])["fence"] == 4
+
+
+def test_a_frozen_worker_is_replaced_and_changes_nothing(lab: Bench, crew: Crew) -> None:
+    first, second = answered(lab, lab.canvas(full()), 2)
+    frozen = crew.worker(Faults("node:" + COUNT), slots=1, **FAST)
+    run_id = crew.held(frozen)
+    other = second if run_id == first else first
+    frozen.freeze()
+    crew.worker(**FAST).started()
+    crew.until(ended(lab, [first, second]), 30, "The frozen worker blocks its Run")
+    before = lab.rows(run_id)
+    correct(lab, other)
+    assert correct(lab, run_id)["fence"] == 6
+    frozen.thaw()
+    crew.until(lambda: "reason=lost" in frozen.text and "result=stopped" in frozen.text, 20, "The old executor did not notice")
+    assert lab.rows(run_id) == before
+    # It is a healthy process, and works on.
+    assert frozen.process.is_alive()
+
+
+def test_a_slow_worker_keeps_its_run(lab: Bench, crew: Crew) -> None:
+    """Two hosts compete all the time while one graph takes several leases."""
+    runs = answered(lab, lab.canvas(full()), 3)
+    workers = [crew.worker(Faults(slow=2.5), **FAST) for _ in range(2)]
+    crew.until(ended(lab, runs), 100, "The slow Runs did not end")
+    for run_id in runs:
+        assert correct(lab, run_id)["fence"] == 4
+        assert crew.calls(run_id) == INVOKED
+    assert all("lost" not in member.text for member in workers)
+
+
+def test_a_graph_that_kills_its_host_ends_and_others_go_on(lab: Bench, crew: Crew) -> None:
+    poison, healthy = answered(lab, lab.canvas(full()), 1), answered(lab, lab.canvas(small()), 6)
+    crashes = 0
+    member = crew.worker(Faults(crash=BAD), **FAST)
+    deadline = time.monotonic() + 100
+    while not ended(lab, poison + healthy)():
+        assert time.monotonic() < deadline, "The poisonous Run never ends"
+        if not member.process.is_alive():
+            # What a service manager would do.
+            assert member.process.exitcode == 9, member.text[-2000:]
+            crashes += 1
+            member = crew.worker(Faults(crash=BAD), **FAST)
+        time.sleep(0.1)
+    proof = lab.proof(poison[0])
+    assert (proof["status"], proof["code"]) == ("interrupted", "no_progress")
+    assert crashes == 1 + MAX_TAKEOVERS == crew.calls(poison[0])[BAD]
+    for run_id in healthy:
+        correct(lab, run_id, ANSWER)
+
+
+def test_lost_permission_stops_a_running_node_and_signing_out_does_not(lab: Bench, crew: Crew) -> None:
+    """The real limits, because the time to stop is a promise."""
+    shared, private = lab.canvas(full()), lab.canvas(full())
+    (withdrawn,), (kept,) = answered(lab, shared, 1), answered(lab, private, 1)
+    for _ in range(2):
+        crew.worker(Faults("node:" + COUNT), slots=1)
+    crew.until(lambda: len(crew.reached()) == 2, 100, "The nodes did not start")
+    lab.update(User, User.id == lab.owner, access_token="INVALID_" + uuid4().hex)
+    lab.update(UserCanvasVersion, UserCanvasVersion.id == shared["revision"], release=False)
+    print("withdrawn after", round(crew.until(ended(lab, [withdrawn]), 15, "The withdrawn Run goes on"), 1))
+    assert lab.run(kept).status == "running" and lab.lease(kept).takeovers == 0
+    lab.update(User, User.id == lab.owner, is_active=False)
+    print("disabled after", round(crew.until(ended(lab, [kept]), 15, "The Run of a disabled person goes on"), 1))
+    for run_id in (withdrawn, kept):
+        proof = lab.proof(run_id)
+        assert (proof["status"], proof["reason"], proof["answer"]) == ("cancelled", "revoked", None)
+
+
+def test_a_cancelled_run_stops_its_executor(lab: Bench, crew: Crew) -> None:
+    (run_id,) = answered(lab, lab.canvas(full()), 1)
+    member = crew.worker(Faults("node:" + COUNT), **FAST)
+    assert crew.held(member) == run_id and lab.cancel(run_id) == "cancelled"
+    before = lab.rows(run_id)
+    crew.until(lambda: "result=stopped" in member.text, 10, "The executor did not notice")
+    assert lab.rows(run_id) == before and lab.proof(run_id)["events"][-2:] == ["run.cancel_requested", "run.cancelled"]
+    assert member.process.is_alive()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows can only kill a process")
+def test_an_orderly_stop_hands_over_at_once(lab: Bench, crew: Crew) -> None:
+    runs = answered(lab, lab.canvas(full()), 3)
+    heir = crew.spare(**FAST)
+    leaver = crew.worker(Faults(slow=1.5), lease=FAST["lease"] * 20)
+    crew.until(lambda: all(lab.run(run_id).status == "running" for run_id in runs), 100, "The worker took nothing")
+    heir.thaw()
+    assert leaver.leave() == 0
+    crew.until(ended(lab, runs), 20, "Nobody continued before the lease ended")
+    for run_id in runs:
+        assert correct(lab, run_id)["takeovers"] == 0
+        # Every step was finished before it was handed over.
+        assert crew.calls(run_id) == INVOKED
+
+
+def test_a_node_that_never_ends_costs_the_process_and_not_the_run(lab: Bench, crew: Crew) -> None:
+    (run_id,) = answered(lab, lab.canvas(full()), 1)
+    stuck = crew.worker(Faults("node:" + COUNT, deaf=True), **FAST, step=3.0, exit=2.0)
+    stuck.ending = True
+    assert crew.held(stuck) == run_id
+    stuck.process.join(30)
+    assert stuck.process.exitcode == 3 and "run_event=executor_stuck" in stuck.text
+    crew.worker(**FAST)
+    crew.until(ended(lab, [run_id]), 100, "The Run of the stuck process was lost")
+    assert correct(lab, run_id)["takeovers"] == 0
+    assert crew.calls(run_id) - INVOKED == Counter([COUNT])
+
+
+def test_an_older_worker_only_finishes_its_own_runs(lab: Bench, crew: Crew) -> None:
+    (mine,), fresh, foreign = answered(lab, lab.canvas(full()), 1), lab.start(lab.canvas(small())), answered(lab, lab.canvas(small()), 1)[0]
+    lab.update(RunLease, RunLease.run_id == foreign, engine=1)
+    crew.worker(drain=True, **FAST)
+    crew.until(ended(lab, [mine]), 100, "The draining worker did not finish")
+    correct(lab, mine)
+    time.sleep(3)
+    assert lab.run(fresh).status == "queued" and lab.run(foreign).status == "queued"
+    crew.worker(**FAST)
+    crew.until(lambda: lab.run(fresh).status == "waiting_input", 100, "The new worker did not start the new Run")
+    assert lab.run(foreign).status == "queued"
+    assert crew.retire(1) == 0
+    assert (lab.proof(foreign)["status"], lab.proof(foreign)["reason"]) == ("cancelled", "engine_retired")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows can only kill a process")
+def test_the_commands_of_an_operator_run_a_ledger(lab: Bench, crew: Crew) -> None:
+    (run_id,) = answered(lab, lab.canvas(full()), 1)
+    with crew.command("worker", "--slots", "2") as worker, crew.command("dispatcher") as sender:
+        crew.until(lambda: lab.run(run_id).terminal_at is not None and not unsent(lab), 100, "The commands did nothing")
+        for process in (worker, sender):
+            process.terminate()
+            assert process.wait(30) == 0
+    correct(lab, run_id)
+    logs = [path.read_text(encoding="utf-8") for path in crew.folder.glob("*-command.log")]
+    assert len(logs) == 2 and all("run_event=" in log and PRIVATE not in log and SAID not in log for log in logs)
+
+
+def unsent(lab: Bench) -> int:
+    with lab.engine.connect() as reader:
+        return int(reader.scalar(sa.select(sa.func.count()).select_from(RunOutbox).where(RunOutbox.published_at.is_(None))) or 0)
+
+
+def noticed(valkey: Valkey, lab: Bench) -> dict[str, list[tuple[str, int]]]:
+    with valkey.direct() as client:
+        return {topic: [(fields["run_id"], int(fields["seq"])) for _, fields in client.xrange(name)] for topic, name in streams(lab.generation).items()}
+
+
+@pytest.mark.parametrize("mode", ["refuse", "silent"])
+def test_runs_do_not_need_valkey(lab: Bench, crew: Crew, valkey: Valkey, mode: Any) -> None:
+    runs = answered(lab, lab.canvas(full()), 4)
+    workers: list[Member] = [crew.worker(Faults(slow=1.5), **FAST) for _ in range(2)]
+    sender = crew.dispatcher()
+    for member in (*workers, sender):
+        member.started()
+    # In the middle of the work, and for the rest of it.
+    valkey.switch(mode)
+    crew.until(ended(lab, runs), 60, "A Run needs Valkey")
+    for run_id in runs:
+        assert correct(lab, run_id)["takeovers"] == 0
+        assert crew.calls(run_id) == INVOKED
+    assert all(member.process.is_alive() for member in (*workers, sender)) and unsent(lab)
+    valkey.switch("forward")
+    crew.until(lambda: unsent(lab) == 0, 90, "Some notifications were never sent")
+    with lab.engine.connect() as reader:
+        everything = {tuple(row) for row in reader.execute(sa.select(RunEvent.run_id, RunEvent.seq))}
+    assert {*noticed(valkey, lab)["event"]} == everything
+
+
+def test_hints_start_work_at_once_and_survive_a_lost_stream(lab: Bench, crew: Crew, valkey: Valkey) -> None:
+    """The scan is so slow here that only a hint can be the reason."""
+    crew.worker(scan=600.0).started()
+    crew.dispatcher().started()
+    target = lab.canvas(small())
+    names = streams(lab.generation)
+
+    def quick() -> float:
+        run_id = lab.start(target)
+        return crew.until(lambda: lab.run(run_id).status == "waiting_input", 15, "The hint had no effect")
+
+    with valkey.direct() as client:
+        crew.until(lambda: client.exists(names["ready"]) and client.xinfo_groups(names["ready"]), 30, "The worker does not listen")
+        print("started after", [round(quick(), 2) for _ in range(3)])
+        for lose in (lambda: client.delete(*names.values()), lambda: client.xgroup_destroy(names["ready"], "workers"), lambda: client.xtrim(names["ready"], maxlen=0)):
+            lose()
+            crew.until(lambda: client.exists(names["ready"]) and client.xinfo_groups(names["ready"]), 15, "The group was not made again")
+            quick()
+        # Nothing waits for an acknowledgement that nobody would give.
+        assert client.xinfo_groups(names["ready"])[0]["pending"] == 0
