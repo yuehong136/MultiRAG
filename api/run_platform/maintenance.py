@@ -19,7 +19,7 @@ from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.commands import unavailable
 from api.run_platform.domain import TERMINAL_RUN_STATUSES, RunStatus
 from api.run_platform.lease import end_interrupted
-from api.run_platform.ledger import authority, bound_locks, cancel, clock, last_wait, state_conflict
+from api.run_platform.ledger import authority, bound_locks, cancel, clock, last_wait, locked_run, state_conflict
 from api.run_platform.reservations import RETAIN
 
 Guard = Callable[[AsyncSession, Run], Awaitable[bool]]
@@ -78,15 +78,6 @@ async def oldest_unsealed(db: AsyncSession, generation: str) -> timedelta:
     return max(timedelta(), (await clock(db)) - first) if first else timedelta()
 
 
-async def _locked(db: AsyncSession, run_id: str) -> Run | None:
-    """The history first, as every other decision about this Run does."""
-    scope_id = await db.scalar(sa.select(Run.scope_id).where(Run.id == run_id))
-    if not scope_id:
-        return None
-    await db.get(CanvasScope, scope_id, with_for_update={"key_share": True}, populate_existing=True)
-    return await db.get(Run, run_id, with_for_update=True, populate_existing=True)
-
-
 async def settle_ownerless(
     db: AsyncSession,
     generation: str,
@@ -102,7 +93,7 @@ async def settle_ownerless(
     created for the user. A failed authority lookup must raise, not revoke.
     """
     await authority(db, generation, lock=True)
-    run = await _locked(db, run_id)
+    run = await locked_run(db, run_id)
     if not run or run.version != expected_version or run.status not in {RunStatus.QUEUED, RunStatus.WAITING_INPUT}:
         return False
     wait = await last_wait(db, run, lock=True)
@@ -136,7 +127,7 @@ async def retire(db: AsyncSession, generation: str, run_id: str, *, engine: int)
     A process that still executes it loses its fence and can write nothing more.
     """
     await authority(db, generation, lock=True)
-    run = await _locked(db, run_id)
+    run = await locked_run(db, run_id)
     lease = await db.get(RunLease, run_id, populate_existing=True)
     if engine == ENGINE or run is None or lease is None or lease.engine != engine or run.status in TERMINAL_RUN_STATUSES | {RunStatus.CANCEL_REQUESTED}:
         return False

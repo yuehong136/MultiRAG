@@ -42,7 +42,7 @@ from api.run_platform.commands import CanvasTarget, Refused, RunState, SubmitInt
 from api.run_platform.execution import Execution, Sessions
 from api.run_platform.lease import Candidate, Held, candidates, take
 from api.run_platform.progress import advance
-from api.run_platform.tools import Action, ToolPolicy, Tools
+from api.run_platform.tools import Action, Approvals, ToolPolicy, Tools
 from tests.support.agent_turns import AGENT, agent_params
 from tests.support.canvas_path_reset import dag_dsl
 from tests.support.database import scratch_database
@@ -73,10 +73,10 @@ def _acts(tool: str, **action: Any) -> ToolPolicy:
     return ToolPolicy("bank", tool, "side_effect", "single_use", Action(operation=tool, lookup="status", reference="number", **promises))
 
 
-def banking(*, reads: bool = False, **changes: Any) -> Tools:
+def banking(*, reads: bool = False, approvals: Approvals | None = None, **changes: Any) -> Tools:
     """What the bank of ``run_outside`` promises. ``changes`` belong to the declaration of ``pay``, which can also claim to read."""
     pay = ToolPolicy("bank", "pay", "read", "reusable") if reads else _acts("pay", **{"key": ("order",)} | changes)
-    return Tools([*_LOOKS, pay, _acts("settle", key=("order",), idempotent=timedelta(hours=1)), _acts("note", key_argument="request")])
+    return Tools([*_LOOKS, pay, _acts("settle", key=("order",), idempotent=timedelta(hours=1)), _acts("note", key_argument="request")], approvals)
 
 
 BANK = {"bank": ("pay", "settle", "note"), "mcp-a": ("look",)}

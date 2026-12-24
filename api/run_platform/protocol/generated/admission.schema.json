@@ -772,6 +772,24 @@
     "Waiting": {
       "additionalProperties": false,
       "properties": {
+        "approvals": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 32,
+                "minLength": 1,
+                "pattern": "^[a-zA-Z0-9_-]+$",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approvals"
+        },
         "expires_at": {
           "format": "date-time",
           "title": "Expires At",

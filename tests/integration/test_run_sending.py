@@ -8,157 +8,44 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
-from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from agent.canvas import Graph
-from agent.progress import CallResult, OutcomeUnknown, ProgressError, ToolRequest, ToolTarget
+from agent.progress import CallResult, OutcomeUnknown, ProgressError
 from api.db.db_models import User, UserCanvasVersion
-from api.db.run_models import RunCommand, RunPermit, RunReceipt, RunSend, RunToolCall, RunTurn
+from api.db.run_models import RunPermit, RunReceipt
 from api.run_platform import sending
 from api.run_platform.commands import Refused
 from api.run_platform.endings import finish
 from api.run_platform.execution import Sessions
 from api.run_platform.lease import Held, candidates, interrupt, take
-from api.run_platform.preflight import GraphRefused
 from api.run_platform.progress import advance
 from api.run_platform.sending import Finding, Sending
 from api.run_platform.tools import Tools
 from api.run_platform.turns import TurnJournal
-from common.constants import MCPServerType
-from core.utils.redis_conn import REDIS_CONN
-from tests.compat.mcp.loopback_transport import fixture_destinations
-from tests.support.agent_turns import AGENT, configured_agent
-from tests.support.run_bench import BANK, Bench, banking, bench, working
-from tests.support.run_outside import Outside, outside, question
-from tests.support.run_wire import Fault, Wire, wire
+from tests.support.run_bench import banking
+from tests.support.run_lab import Lab, lab, losing, number, pay, paying, register
+from tests.support.run_wire import Fault
 
 pytestmark = pytest.mark.integration
 
 LAPS = 20
-Call = tuple[str, dict[str, Any]]
-
-
-@dataclass
-class Lab:
-    b: Bench
-    world: Outside
-    wire: Wire
-    target: dict[str, Any]
-
-    def ready(self, *plan: list[Call]) -> str:
-        return self.b.ready(self.target, question(*plan))
-
-    def take(self, run_id: str) -> Held:
-        return self.b.take(run_id, owner=uuid4().hex[:8])
-
-    def start(self, *plan: list[Call]) -> Held:
-        return self.take(self.ready(*plan))
-
-    def execute(self, held: Held) -> str:
-        """The result of one executor. Its own end is part of the test."""
-        try:
-            return self.b.execute(held)
-        except (ProgressError, Refused, GraphRefused) as error:
-            return type(error).__name__
-
-    def heir(self, run_id: str) -> Held:
-        self.b.expire(run_id)
-        return self.take(run_id)
-
-    def counts(self, key: str) -> tuple[int, int, int, int]:
-        """Permits, requests on the wire, requests at the bank, and effects."""
-        with self.b.engine.connect() as reader:
-            permits = reader.scalar(sa.select(sa.func.count()).select_from(RunPermit).where(RunPermit.command_id.in_(self.keys(key)))) or 0
-        received, effects = (sum(record.get("key") == key for record in self.world.records(file)) for file in ("received", "effects"))
-        return permits, self.wire.sent(key), received, effects
-
-    def keys(self, key: str) -> set[str]:
-        """The commands whose turn names this document."""
-        with self.b.engine.connect() as reader:
-            same = [getattr(RunTurn, name) == getattr(RunToolCall, name) for name in ("run_id", "step", "node_id", "turn")]
-            rows = reader.execute(sa.select(RunToolCall.command_id, RunToolCall.slot, RunTurn.document).join(RunTurn, sa.and_(*same)).where(RunToolCall.command_id.is_not(None)))
-            return {row.command_id for row in rows if key in (row.command_id, json.loads(json.loads(row.document)["calls"][row.slot]["arguments"]).get("order"))}
-
-    def commands(self, *run_ids: str) -> list[Any]:
-        query = sa.select(RunCommand.__table__).order_by(RunCommand.created_at)
-        with self.b.engine.connect() as reader:
-            return list(reader.execute(query.where(RunCommand.run_id.in_(run_ids)) if run_ids else query))
-
-    def told(self, run_id: str) -> dict[tuple[int, int], CallResult]:
-        """What the model reads after each call."""
-        with self.b.engine.connect() as reader:
-            rows = reader.execute(sa.select(RunToolCall.turn, RunToolCall.slot, RunToolCall.document).where(RunToolCall.run_id == run_id, RunToolCall.document.is_not(None)))
-            return {(row.turn, row.slot): CallResult.of(json.loads(row.document)) for row in rows}
-
-    def receipts(self, run_id: str) -> list[tuple[str, str, str | None]]:
-        with self.b.engine.connect() as reader:
-            rows = reader.execute(sa.select(RunReceipt.source, RunReceipt.verdict, RunReceipt.reference).join(RunCommand).where(RunCommand.run_id == run_id).order_by(RunReceipt.observed_at))
-            return [tuple(row) for row in rows]
-
-    def sends(self, run_id: str) -> list[tuple[int, str | None]]:
-        with self.b.engine.connect() as reader:
-            rows = reader.execute(sa.select(RunSend.attempt, RunSend.outcome).join(RunPermit).join(RunCommand).where(RunCommand.run_id == run_id).order_by(RunSend.attempt))
-            return [tuple(row) for row in rows]
-
-    def looked(self, key: str) -> int:
-        return sum(record["key"] == key for record in self.world.records("looked"))
-
-    def end(self, run_id: str) -> tuple[str, str | None]:
-        proof = self.b.proof(run_id)
-        return proof["status"], proof["code"]
 
 
 @pytest.fixture(scope="module")
 def shared(tmp_path_factory: pytest.TempPathFactory, postgres_service: None) -> Iterator[Lab]:
-    folder = tmp_path_factory.mktemp("sending")
-    with bench(folder) as b, outside(folder / "outside") as world, wire(world.servers["bank"]) as line:
-        b.tools = banking()
-        yield Lab(b, world, line, b.canvas(working(BANK)))
+    with lab(tmp_path_factory.mktemp("sending"), banking()) as value:
+        yield value
 
 
 @pytest.fixture(autouse=True)
 def connected(shared: Lab, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The model, the servers and the sessions are real. Only their addresses are given."""
-    monkeypatch.setattr(Graph, "is_canceled", lambda self: False)
-    monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)
-    monkeypatch.setattr(sending, "RECONCILE", 4.0)
-    urls = shared.world.servers | {"bank": shared.wire.url}
-    configured_agent(monkeypatch.setattr, shared.world.model, lambda key: SimpleNamespace(id=key, name=key, url=urls[key], server_type=MCPServerType.STREAMABLE_HTTP, headers={}, variables={}))
-    with fixture_destinations([*urls.values()]):
+    with shared.connected(monkeypatch):
         yield
-    shared.b.tools = banking()
-
-
-def number(kind: str = "A") -> str:
-    return f"{kind}-{uuid4().hex[:12]}"
-
-
-def pay(order: str, amount: int = 100, tool: str = "pay") -> Call:
-    return tool, {"order": order, "amount": amount}
-
-
-class Lost(Exception):
-    """The process ended here."""
-
-
-def losing(patch: pytest.MonkeyPatch, owner: type, method: str, *, done: bool, first: Callable[[], None] = lambda: None) -> None:
-    """End the process around this step. Everything behind it never happens."""
-    original = getattr(owner, method)
-
-    async def step(self: Any, *args: Any, **kwargs: Any) -> Any:
-        if done:
-            await original(self, *args, **kwargs)
-        first()
-        raise Lost
-
-    patch.setattr(owner, method, step)
 
 
 def test_every_action_is_carried_out_once_and_told_to_the_model(shared: Lab) -> None:
@@ -474,10 +361,6 @@ def test_a_cancelled_run_keeps_what_it_has_sent_and_starts_nothing_else(shared: 
     assert shared.counts(second) == (0, 0, 0, 0) and len(shared.commands(held.run_id)) == 1
 
 
-def request(step: int, order: str) -> ToolRequest:
-    return ToolRequest(step, AGENT, 0, 0, ToolTarget("bank", "pay", SimpleNamespace(obeys_send_gate=True)), {"order": order, "amount": 1}, None, lambda result: json.dumps(result.fields()))
-
-
 async def never() -> CallResult:
     raise AssertionError("Nothing may be sent here")
 
@@ -493,7 +376,7 @@ class Registered:
 
     def sending(self, sessions: Sessions) -> Sending:
         execution = self.lab.b.execution(sessions, self.held)
-        ask = request(self.lab.b.proof(self.held.run_id)["step"], self.order)
+        (ask,) = paying(self.lab.b.proof(self.held.run_id)["step"], self.order)
         policy = execution.policy(ask)
         assert policy is not None
         return Sending(execution, ask, policy, self.command, never)
@@ -507,8 +390,8 @@ class Registered:
 def registered(shared: Lab) -> Callable[[], Registered]:
     def one() -> Registered:
         order, held = number(), shared.start()
-        ask = request(shared.b.proof(held.run_id)["step"], order)
-        shared.b.hosted(lambda sessions: TurnJournal(shared.b.execution(sessions, held)).turn(ask.step, AGENT, 0, json.dumps({"calls": [{"arguments": json.dumps(ask.arguments)}]}), (ask,)))
+        step = shared.b.proof(held.run_id)["step"]
+        shared.b.hosted(lambda sessions: register(shared.b, sessions, held, step, order))
         return Registered(shared, order, held, shared.commands(held.run_id)[0].id)
 
     return one

@@ -14,8 +14,9 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.progress import CallResult, ProgressUnreadable, SavedTurn, ToolChanged, ToolRequest, refusals
-from api.db.run_models import Run, RunToolCall, RunTurn
+from api.db.run_models import Run, RunCommand, RunToolCall, RunTurn
 from api.run_platform.actions import RELEASED, Registered, Wanted, action_digest, conclusion, key_digest, register
+from api.run_platform.approvals import approved, propose
 from api.run_platform.execution import Execution, text_digest
 from api.run_platform.ledger import clock, state_conflict
 from api.run_platform.sending import LATE, Sending
@@ -43,6 +44,7 @@ async def saved_turns(db: AsyncSession, run: Run, step: int) -> dict[str, dict[i
         if text_digest(turn.document) != turn.digest:
             raise ProgressUnreadable("A saved model turn is damaged")
         found.setdefault(turn.node_id, {})[turn.turn] = SavedTurn(turn.document, {}, {})
+    asked = set(await db.scalars(sa.select(RunCommand.id).where(RunCommand.run_id == run.id, RunCommand.approval_ref.is_not(None), RunCommand.state == "open")))
     for call in await db.scalars(sa.select(RunToolCall).filter_by(**here)):
         turn_of = found.get(call.node_id, {}).get(call.turn)
         if turn_of is None or (call.document is not None and text_digest(call.document) != call.digest):
@@ -50,6 +52,7 @@ async def saved_turns(db: AsyncSession, run: Run, step: int) -> dict[str, dict[i
         turn_of.tools[call.slot] = call.tool or ""
         if call.document is not None:
             turn_of.results[call.slot] = call.document
+        turn_of.asks |= call.command_id in asked and call.role == "issuer" and call.document is None
     return found
 
 
@@ -88,15 +91,20 @@ class TurnJournal:
             refused = {slot: requests[slot].render(CallResult("refused", reason)) for slot, reason in refusals(requests, reasons | registered.reasons).items()}
             place = {"run_id": run.id, "step": step, "node_id": node, "turn": number, "tenant_id": run.tenant_id}
             db.add(RunTurn(**place, document=document, digest=text_digest(document), saved_at=now))
+            asks = False
             for request in requests:
                 call = RunToolCall(**place, slot=request.slot, tool=request.target.name if request.target else None, args_digest=_call_digest(request, self._execution.policy(request)))
                 if request.slot in registered.roles:
                     call.command_id, call.role = registered.roles[request.slot]
+                    asks = await propose(db, self._execution, run, request, call) or asks
                 if request.slot in refused:
                     call.document, call.digest, call.saved_at = refused[request.slot], text_digest(refused[request.slot]), now
                 db.add(call)
         self._progressed()
-        return SavedTurn(document, {request.slot: request.target.name if request.target else "" for request in requests}, refused)
+        return SavedTurn(document, {request.slot: request.target.name if request.target else "" for request in requests}, refused, asks)
+
+    async def approved(self, step: int, node: str, number: int, requests: tuple[ToolRequest, ...]) -> dict[int, str]:
+        return await approved(self._execution, step, node, number, requests)
 
     async def perform(self, request: ToolRequest, invoke: Callable[[], Awaitable[CallResult]]) -> str:
         """Read, act or only watch, as the saved turn has decided. A read whose result was not saved is made again."""

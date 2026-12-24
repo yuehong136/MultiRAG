@@ -63,6 +63,10 @@ class OutcomeUnknown(ProgressError):
     """An action may have been carried out, and nobody can tell. The model must not go on as if it knew."""
 
 
+class ApprovalRequired(ProgressError):
+    """A person has to confirm an action first. The other nodes of the batch still end and save their results."""
+
+
 class Halted(BaseException):
     """Carries ``reason`` out of a node, past every ``except Exception`` between a tool and Canvas."""
 
@@ -72,12 +76,18 @@ class Halted(BaseException):
 
 
 def raise_failure(outcomes: Iterable[Any]) -> None:
-    """Every node of the batch has ended and saved what it could. Report the first failure."""
+    """Every node of the batch has ended and saved what it could. Report the first failure, and a missing approval last."""
+    waiting: ApprovalRequired | None = None
     for outcome in outcomes:
         if isinstance(outcome, Halted):
+            if isinstance(outcome.reason, ApprovalRequired):
+                waiting = outcome.reason
+                continue
             raise outcome.reason
         if isinstance(outcome, BaseException):
             raise outcome
+    if waiting is not None:
+        raise waiting
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +150,8 @@ class SavedTurn:
     document: str = field(repr=False)
     tools: dict[int, str]
     results: dict[int, str] = field(repr=False)
+    # Whether some of its calls need a person's approval before any of them may start.
+    asks: bool = False
 
 
 _HELD = "Not executed: another tool call in this batch was refused, so nothing in it was started."
@@ -164,6 +176,10 @@ class Journal(Protocol):
 
     async def turn(self, step: int, node: str, number: int, document: str, requests: tuple[ToolRequest, ...]) -> SavedTurn:
         """Save a reply before any of its calls starts. A refused batch has a result for every call."""
+        ...
+
+    async def approved(self, step: int, node: str, number: int, requests: tuple[ToolRequest, ...]) -> dict[int, str]:
+        """Return if the batch may start, or raise ``ApprovalRequired``. A declined batch has a result for every call."""
         ...
 
     async def perform(self, request: ToolRequest, invoke: Callable[[], Awaitable[CallResult]]) -> str:

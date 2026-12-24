@@ -112,7 +112,11 @@ class AgentTurns:
             except (TypeError, ValueError) as error:
                 raise Halted(ProgressUnsavable("A model turn cannot be saved")) from error
             self._saved[turn] = await self._write(self._progress.journal.turn(self._progress.step, self._node, turn, document, requests))
-        results = {slot: self._result(turn, slot) for slot in self._saved[turn].results}
+        saved = self._saved[turn]
+        if saved.asks:
+            saved.results.update(await self._write(self._progress.journal.approved(self._progress.step, self._node, turn, requests)))
+            saved.asks = False
+        results = {slot: self._result(turn, slot) for slot in saved.results}
         if any(result.kind == "refused" for result in results.values()):
             return [(call, name, args, None, ToolError(results[slot].text, code="batch_rejected")) for slot, (call, name, args, _, _) in enumerate(batch)]
         self._running = len(batch)

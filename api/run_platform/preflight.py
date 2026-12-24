@@ -90,9 +90,7 @@ def _check_agent(key: str, params: dict[str, Any], tools: Tools) -> None:
         raise GraphRefused("component_not_supported", component_id=key)
     for server in servers:
         names = _mapping(_mapping(server).get("tools"))
-        policies = [tools.find(str(server.get("mcp_id")), name) for name in names]
-        # Nobody can approve an action yet.
-        if not policies or any(policy is None or (policy.action is not None and policy.action.approval) for policy in policies):
+        if not names or any(tools.find(str(server.get("mcp_id")), name) is None for name in names):
             raise GraphRefused("tool_not_declared", component_id=key)
 
 

@@ -134,14 +134,17 @@ async def unsettled(db: AsyncSession, run_id: str) -> bool:
     return await db.scalar(query.limit(1)) is not None
 
 
+async def lock_commands(db: AsyncSession, *where: sa.ColumnElement[bool]) -> list[RunCommand]:
+    """In the same order as in ``register``, whatever the collation of the database."""
+    order = [column.collate("C") for column in (RunCommand.account_ref, RunCommand.operation, RunCommand.business_key)]
+    return list(await db.scalars(sa.select(RunCommand).where(*where).order_by(*order).with_for_update().execution_options(populate_existing=True)))
+
+
 async def close_commands(db: AsyncSession, run: Run, now: datetime, *, completed: bool) -> None:
     """The Run ends in this transaction. Give up what it was never allowed to send."""
-    # The same order as in ``register``, whatever the collation of the database.
-    order = [column.collate("C") for column in (RunCommand.account_ref, RunCommand.operation, RunCommand.business_key)]
-    query = sa.select(RunCommand).where(RunCommand.run_id == run.id, RunCommand.state == "open").order_by(*order)
     # The caller may be halfway through a transition, which must not be flushed yet.
     with db.no_autoflush:
-        commands = list(await db.scalars(query.with_for_update().execution_options(populate_existing=True)))
+        commands = await lock_commands(db, RunCommand.run_id == run.id, RunCommand.state == "open")
         permitted = set(await db.scalars(sa.select(RunPermit.command_id).where(RunPermit.command_id.in_([command.id for command in commands])))) if commands else set()
         if completed and await unsettled(db, run.id):
             # The caller had to find out first. An answer must not hide this.

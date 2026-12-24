@@ -6,7 +6,8 @@ the question itself carries, so that no state has to be shared with a test::
     {"plan": [[["look", {"n": "$ask"}]]], "say": "done"}
 
 Every inner list is one reply with its tool calls. ``$ask`` becomes the number
-of the request, so a model that is asked again asks for something else.
+of the request, so a model that is asked again asks for something else. Text in
+place of the arguments is sent as it is, however broken.
 
 The bank writes down what it received and what it did. How it behaves is part of
 the document number: "refused-" is turned down, "mute-" gets no number back,
@@ -33,7 +34,7 @@ from typing import Any
 SERVERS = ("mcp-a", "mcp-b", "bank")
 
 
-def question(*plan: list[tuple[str, dict[str, Any]]], say: str = "done") -> str:
+def question(*plan: list[tuple[str, dict[str, Any] | str]], say: str = "done") -> str:
     return json.dumps({"plan": plan, "say": say})
 
 
@@ -44,7 +45,8 @@ def planned(number: int, messages: list[dict[str, Any]]) -> dict[str, Any]:
     if at >= len(script["plan"]):
         return {"role": "assistant", "content": script["say"]}
     calls = [
-        {"id": f"call-{at}-{number}-{slot}", "type": "function", "function": {"name": name, "arguments": json.dumps(_filled(args, number))}} for slot, (name, args) in enumerate(script["plan"][at])
+        {"id": f"call-{at}-{number}-{slot}", "type": "function", "function": {"name": name, "arguments": args if isinstance(args, str) else json.dumps(_filled(args, number))}}
+        for slot, (name, args) in enumerate(script["plan"][at])
     ]
     return {"role": "assistant", "content": None, "tool_calls": calls}
 

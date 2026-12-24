@@ -17,9 +17,10 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.canvas import Canvas
-from agent.progress import ProgressError, ProgressUnreadable, SavedTurn, TurnProgress
+from agent.progress import ApprovalRequired, ProgressError, ProgressUnreadable, SavedTurn, TurnProgress
 from api.db.run_models import Run, RunInteraction, RunNodeResult, RunProgress
 from api.run_platform.access import Access
+from api.run_platform.approvals import ask
 from api.run_platform.canvas import existing
 from api.run_platform.commands import Refused, unavailable
 from api.run_platform.execution import Execution, Sessions, text_digest
@@ -79,7 +80,7 @@ async def load(db: AsyncSession, access: Access, generation: str, held: Held) ->
             raise ProgressUnreadable("A saved node result is damaged")
         results[result.node_id] = result.document
     answers = None
-    prior = await last_wait(db, run, lock=False)
+    prior = await last_wait(db, run, lock=False, forms=True)
     if prior is not None and prior.applied_at is None:
         answers = _submitted(prior, run, row.step)
     elif row.submission_id != (prior.submission_id if prior else None):
@@ -146,7 +147,7 @@ class PostgresJournal(TurnJournal):
 
     async def _advance(self, db: AsyncSession, step: int, document: str) -> tuple[Run, RunProgress, datetime, int]:
         run, lease = await held_run(db, self._execution.generation, self._execution.held, write=True)
-        prior = await last_wait(db, run, lock=True)
+        latest, prior = await last_wait(db, run, lock=True), await last_wait(db, run, lock=True, forms=True)
         row = await db.get(RunProgress, run.id, with_for_update=True, populate_existing=True)
         if row is None or row.step != step - 1 or row.graph_digest != run.graph_digest:
             raise state_conflict()
@@ -157,11 +158,14 @@ class PostgresJournal(TurnJournal):
                 unavailable()
             prior.applied_at = now
             row.submission_id = prior.submission_id
+        if latest is not None and latest.applied_at is None:
+            # The last approval of the step that has just finished.
+            latest.applied_at = now
         await db.execute(sa.delete(RunNodeResult).where(RunNodeResult.run_id == run.id))
         lease.takeovers = 0
         row.step, row.document, row.digest, row.event_seq, row.saved_at = step, document, text_digest(document), run.last_seq, now
         await db.flush()
-        return run, row, now, prior.occurrence if prior else 0
+        return run, row, now, latest.occurrence if latest else 0
 
 
 async def advance(
@@ -178,7 +182,7 @@ async def advance(
     tools: Tools = NO_TOOLS,
     progressed: Callable[[], None] = lambda: None,
 ) -> Outcome:
-    """Execute until the next form, the end, an unhandled node error or a stop.
+    """Execute until the next form or approval, the end, an unhandled node error or a stop.
 
     ``emit`` receives the step of every event. The events of a step that was not
     committed are sent again as a group after a restart. Reaching the end only
@@ -189,8 +193,9 @@ async def advance(
     """
     async with sessions() as db, db.begin():
         work = await load(db, access, generation, held)
+    execution = Execution(sessions, access, generation, held, tools, stopped)
     progress = TurnProgress(
-        PostgresJournal(Execution(sessions, access, generation, held, tools, stopped), work.snapshot, lifetime=lifetime, progressed=progressed),
+        PostgresJournal(execution, work.snapshot, lifetime=lifetime, progressed=progressed),
         work.graph_digest,
         step=work.step,
         document=work.document,
@@ -202,6 +207,7 @@ async def advance(
     )
     canvas = Canvas(json.dumps(executable_graph(work.snapshot, tools)), tenant_id=work.tenant_id, task_id=held.run_id, canvas_id=work.agent_id, progress=progress)
     outcome: Outcome = "failed"
+    asking = False
     try:
         async with aclosing(canvas.run(query=work.query, user_id=user_id)) as events:
             async for event in events:
@@ -211,9 +217,13 @@ async def advance(
                     outcome = "waiting_input"
                 elif event["event"] == "workflow_finished" and not canvas.error:
                     outcome = "finished"
+    except ApprovalRequired:
+        asking = not progress.stopped()
     except (TaskCanceledException, ProgressError):
         if not progress.stopped():
             raise
     finally:
         canvas._thread_pool.shutdown(wait=True)
+    if asking:
+        return "waiting_input" if await ask(execution, progress.step) else "stopped"
     return "stopped" if outcome == "failed" and progress.stopped() else outcome

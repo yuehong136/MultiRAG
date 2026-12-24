@@ -1,13 +1,15 @@
-"""What a trusted host declares about each tool. Nothing a server says about itself counts."""
+"""What a trusted host declares about each tool, and whom it asks. Nothing a server says about itself counts."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import timedelta
-from typing import Any, Literal
+from datetime import datetime, timedelta
+from typing import Any, Literal, Protocol, runtime_checkable
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,10 +80,58 @@ class ToolPolicy:
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
+@dataclass(frozen=True, slots=True)
+class Proposal:
+    """One action that a person has to confirm. ``digest`` fixes its arguments, and their text is only there to be summarized."""
+
+    run_id: str
+    command_id: str
+    tenant_id: str
+    principal: Mapping[str, str] = field(repr=False)
+    server_id: str
+    tool: str
+    digest: str
+    arguments: Mapping[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class Confirmation:
+    state: Literal["pending", "confirmed", "cancelled", "expired", "consumed"]
+    expires_at: datetime
+
+    def verdict(self, now: datetime) -> Literal["pending", "confirmed", "declined"]:
+        """What it is worth to an action that has not been sent. A confirmation that came too late is worth nothing."""
+        if now >= self.expires_at or self.state not in ("pending", "confirmed"):
+            return "declined"
+        return "pending" if self.state == "pending" else "confirmed"
+
+
+@runtime_checkable
+class Approvals(Protocol):
+    """The service that keeps the confirmation records, and checks itself who confirms.
+
+    Every method takes part in the transaction of the caller, who holds the
+    lock of the Run. A person's decision has to go through ``approvals.decide``.
+    """
+
+    async def propose(self, db: AsyncSession, proposal: Proposal) -> str:
+        """Create a pending record, and return its ID."""
+        ...
+
+    async def read(self, db: AsyncSession, refs: Collection[str]) -> Mapping[str, Confirmation]:
+        """The records as they are now. An unknown one is left out."""
+        ...
+
+    async def consume(self, db: AsyncSession, ref: str, digest: str) -> bool:
+        """Use up a confirmed record that is still valid for exactly these arguments. It works once."""
+        ...
+
+
 class Tools:
     """The declared tools. An undeclared or unusable one is refused everywhere."""
 
-    def __init__(self, policies: Iterable[ToolPolicy] = ()) -> None:
+    def __init__(self, policies: Iterable[ToolPolicy] = (), approvals: Approvals | None = None) -> None:
+        self.approvals = approvals
         self._policies: dict[tuple[str, str], ToolPolicy] = {}
         for policy in policies:
             if (policy.server_id, policy.tool) in self._policies:
@@ -90,7 +140,9 @@ class Tools:
 
     def find(self, server_id: str, tool: str) -> ToolPolicy | None:
         policy = self._policies.get((server_id, tool))
-        return policy if policy is not None and policy.usable else None
+        if policy is None or not policy.usable or (policy.action is not None and policy.action.approval and self.approvals is None):
+            return None
+        return policy
 
 
 NO_TOOLS = Tools()

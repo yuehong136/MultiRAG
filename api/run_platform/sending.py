@@ -67,7 +67,7 @@ class Finding:
 
 
 class _Declined(Exception):
-    """This request may not leave, and that is no failure of the Run. Its declaration has changed, or a promise has ended."""
+    """This request may not leave, and that is no failure of the Run. The text says why, for the model."""
 
 
 def _proof(value: Any) -> str:
@@ -196,7 +196,7 @@ class Sending:
             return await self._settle()
         reason = "Its server could not be reached."
         if isinstance(gate.failure, _Declined):
-            reason = "The declaration of this tool has changed."
+            reason = str(gate.failure)
         elif (failure := gate.failure or trouble) is not None:
             raise failure
         elif self._execution.stopped():
@@ -263,7 +263,7 @@ class Sending:
         if (command.run_id, command.state, call.command_id, call.role, call.document) != (run.id, "open", command.id, "issuer", None):
             raise state_conflict()
         if self._policy.revision != command.policy_revision:
-            raise _Declined
+            raise _Declined("The declaration of this tool has changed.")
         if action_digest(self._action, arguments) != command.args_digest or call.args_digest != command.args_digest:
             raise ProgressUnreadable("The arguments of an action have changed")
         return run, command, await db.scalar(sa.select(RunPermit).where(RunPermit.command_id == command.id))
@@ -275,6 +275,10 @@ class Sending:
                 if permit.id != self._permit_id:
                     raise state_conflict()
                 return
+            if command.approval_ref is not None:
+                approvals = self._execution.tools.approvals
+                if approvals is None or not await approvals.consume(db, command.approval_ref, command.args_digest):
+                    raise _Declined("The approval of this action is no longer valid.")
             now, fence = await clock(db), self._execution.held.fence
             db.add(
                 RunPermit(
@@ -283,6 +287,7 @@ class Sending:
                     fence=fence,
                     args_digest=command.args_digest,
                     policy_revision=command.policy_revision,
+                    approval_ref=command.approval_ref,
                     issued_at=now,
                     send_before=now + SEND_WITHIN,
                 )
@@ -303,7 +308,7 @@ class Sending:
             _, _, permit = await self._allowed(db, arguments)
             now, fence = await clock(db), self._execution.held.fence
             if permit is None or not self._promised(permit, now):
-                raise _Declined
+                raise _Declined("The receiver no longer promises to apply this once.")
             prior = await db.get(RunSend, (permit.id, attempt), populate_existing=True)
             if prior is None:
                 db.add(RunSend(permit_id=permit.id, attempt=attempt, fence=fence, started_at=now))
