@@ -245,9 +245,9 @@ class Lab:
             db.add(UserTenant(id=uuid4().hex, user_id=self.people["admin"][0], tenant_id=self.owner, invited_by=self.owner, role="admin", status="1"))
             db.execute(sa.text("CREATE TABLE test_controls(role text,tenant_id text,agent text,active boolean NOT NULL,PRIMARY KEY(role,tenant_id,agent))"))
 
-    def canvas(self) -> None:
+    def canvas(self, dsl: dict[str, Any] | None = None) -> None:
         self.agent, self.version = uuid4().hex, uuid4().hex
-        dsl = graph()
+        dsl = dsl or graph()
         with Session(self.engine) as db, db.begin():
             db.add(UserCanvas(id=self.agent, user_id=self.owner, title="Pilot", permission="team", release=True, dsl=dsl))
             db.add(UserCanvasVersion(id=self.version, user_canvas_id=self.agent, dsl=dsl, release=True, title="Frozen"))

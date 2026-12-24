@@ -184,6 +184,46 @@ class RunInteraction(Base):
     applied_at: Mapped[datetime | None] = mapped_column(_TIME)
 
 
+class RunProgress(Base):
+    """The last committed step. Its text is private and never part of an event."""
+
+    __tablename__ = "t_ai_run_progress"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["tenant_id", "run_id"], ["usr_ai.t_ai_runs.tenant_id", "usr_ai.t_ai_runs.id"], name="fk_run_progress"),
+        sa.UniqueConstraint("run_id", "step", name="uq_run_progress_step"),
+        sa.CheckConstraint("step >= 0 AND event_seq >= 1 AND (step = 0) = (document IS NULL) AND (document IS NULL) = (digest IS NULL)", name="ck_run_progress_step"),
+        _SCHEMA,
+    )
+
+    run_id: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(sa.String(32))
+    step: Mapped[int] = mapped_column(sa.BigInteger)
+    graph_digest: Mapped[str] = mapped_column(sa.String(64))
+    # JSONB would reorder fields and turn 1e+22 into an integer.
+    document: Mapped[str | None] = mapped_column(sa.Text)
+    digest: Mapped[str | None] = mapped_column(sa.String(64))
+    submission_id: Mapped[str | None] = mapped_column(sa.String(32))
+    event_seq: Mapped[int] = mapped_column(sa.BigInteger)
+    saved_at: Mapped[datetime] = mapped_column(_TIME)
+
+
+class RunNodeResult(Base):
+    """A finished node of the current step only. The key to its step stops a late write."""
+
+    __tablename__ = "t_ai_run_node_results"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["run_id", "step"], ["usr_ai.t_ai_run_progress.run_id", "usr_ai.t_ai_run_progress.step"], name="fk_run_node_result"),
+        _SCHEMA,
+    )
+
+    run_id: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    step: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=False)
+    node_id: Mapped[str] = mapped_column(sa.String(128), primary_key=True)
+    document: Mapped[str] = mapped_column(sa.Text)
+    digest: Mapped[str] = mapped_column(sa.String(64))
+    saved_at: Mapped[datetime] = mapped_column(_TIME)
+
+
 class RunEvent(Base):
     __tablename__ = "t_ai_run_events"
     __table_args__ = (

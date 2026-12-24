@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from api.db.run_models import CanvasScope, Run, RunInteraction, RunIssuer, RunRequest
+from api.db.run_models import CanvasScope, Run, RunInteraction, RunIssuer, RunNodeResult, RunProgress, RunRequest
 from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.commands import unavailable
 from api.run_platform.domain import RunStatus
@@ -152,6 +152,8 @@ async def erase_closed_scope(db: AsyncSession, generation: str, scope_id: str) -
         wait.response = None
         wait.checkpoint = {"redacted": True}
         wait.checkpoint_digest = snapshot_digest(wait.checkpoint)
+    for saved in (RunNodeResult, RunProgress):
+        await db.execute(sa.delete(saved).where(saved.run_id.in_(run_ids)))
     await db.flush()
 
 
