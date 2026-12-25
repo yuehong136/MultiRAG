@@ -208,6 +208,8 @@ class _Stream(Response):
         try:
             await self._put(send, {"type": "http.response.start", "status": 200, "headers": self.raw_headers})
             try:
+                # Some proxies keep the headers back until there is a body.
+                await self._say(send, ": listening\n\n")
                 await self._follow(send)
             except (Refused, SQLAlchemyError, OSError) as error:
                 # A timeout is an OSError too. The reason stays here, because the next request gets the answer.

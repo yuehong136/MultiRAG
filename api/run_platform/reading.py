@@ -85,7 +85,8 @@ async def runs(db: AsyncSession, access: Access, generation: str, agent_id: str,
 
 
 def _entry(run: Run) -> RunEntry:
-    excerpt = " ".join(run.payload["input"]["parts"][0]["text"].split())[:_EXCERPT] if run.payload else None
+    text = " ".join(run.payload["input"]["parts"][0]["text"].split()) if run.payload else None
+    excerpt = text[: _EXCERPT - 1] + "…" if text and len(text) > _EXCERPT else text
     revision = CanvasTarget.model_validate(run.target).revision
     return RunEntry(id=run.id, status=RunStatus(run.status), revision=revision, excerpt=excerpt, created_at=run.created_at, updated_at=run.updated_at, terminal_at=run.terminal_at)
 

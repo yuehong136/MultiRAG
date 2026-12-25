@@ -173,7 +173,7 @@ def _bank(folder: Path) -> Any:
         key = order or request
         _note(folder, "looked", {"key": key})
         looked[key] += 1
-        found = key in done and not key.startswith("hidden-") and (not key.startswith("late-") or looked[key] >= 3)
+        found = key in done and "hidden-" not in key and (not key.startswith("late-") or looked[key] >= 3)
         return {"number": done[key]} if found else {"code": "unknown_order"}
 
     return server

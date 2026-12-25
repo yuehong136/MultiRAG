@@ -137,11 +137,27 @@ def test_an_agent_is_never_deleted_under_a_new_run(b: Bench, monkeypatch: pytest
         assert reader.scalar(orphans) == 0
 
 
-def test_the_question_uses_its_index(b: Bench) -> None:
-    target = b.canvas(small())
-    b.start(target)
-    query = sa.select(Run.id).where(Run.target["id"].astext == target["id"], Run.tenant_id == b.owner, Run.terminal_at.is_(None))
-    with b.engine.begin() as db:
-        db.exec_driver_sql("SET LOCAL enable_seqscan = off")
-        plan = "\n".join(row[0] for row in db.execute(sa.text("EXPLAIN " + str(query.compile(db, compile_kwargs={"literal_binds": True})))))
-    assert "ix_run_agent" in plan, plan
+MANY = sa.text("""
+    INSERT INTO usr_ai.t_ai_runs
+    SELECT (jsonb_populate_record(r, jsonb_build_object(
+        'id', md5('run' || n), 'created_at', r.created_at + n * interval '1 second', 'target', jsonb_set(r.target, '{id}', to_jsonb(md5('agent' || n % 200)))
+    ))).* FROM usr_ai.t_ai_runs r, generate_series(1, 4000) n WHERE r.id = :run
+""")
+
+
+def test_the_questions_about_an_agent_use_its_index(b: Bench) -> None:
+    """One person has thousands of Runs with two hundred Agents. In a small table every plan costs the same."""
+    run = b.start(b.canvas(small()))
+    assert b.cancel(run) == "cancelled"
+    with b.engine.connect() as db:
+        db.execute(MANY, {"run": run})
+        db.exec_driver_sql("ANALYZE usr_ai.t_ai_runs")
+        agent, actor = db.execute(sa.select(Run.target["id"].astext, Run.actor_ref).where(Run.id == sa.func.md5("run7"))).one()
+        everything = sa.select(Run.id).where(Run.target["id"].astext == agent, Run.tenant_id == b.owner)
+        history = everything.where(Run.actor_ref == actor).order_by(Run.created_at.desc(), Run.id.desc()).limit(21)
+        unfinished = everything.where(Run.terminal_at.is_(None))
+        plans = ["\n".join(db.scalars(sa.text("EXPLAIN " + str(query.compile(db, compile_kwargs={"literal_binds": True}))))) for query in (everything, history, unfinished)]
+        db.rollback()
+    assert "ix_run_agent" in plans[0] and "ix_run_agent" in plans[1], plans
+    # Unfinished Runs have an index of their own as well, and either will do.
+    assert "Seq Scan" not in plans[2], plans

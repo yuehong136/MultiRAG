@@ -34,8 +34,8 @@ POST /api/v1/internal/channel-bindings/{binding_id}/executions
 - `api/channels/runtime_client.py` 在同一连接内读取并校验 SSE；
 - Channel 的 `queued/running/final/error/cancelled` 主要是 worker 进程内回复状态；
 - CHN-U16 已覆盖可协作停机，但不承诺 `kill -9`、机器故障、跨实例接管或断线后事件重放；
-- 这条生产路径尚未接到隔离试点的 `Run`、`RunEvent` 和 `RunOutbox`。当前不提供远程 Run 查询或
-  以 PostgreSQL 为真相源的 `Last-Event-ID` 续传。
+- 这条生产路径尚未接到隔离试点的 `Run`、`RunEvent` 和 `RunOutbox`。远程 Run 查询和
+  以 PostgreSQL 为真相源的续传只在[试点](PILOT.md)里，默认关闭。
 
 这条 v1 路径继续是现状契约，不能把本目录的目标设计描述成已上线能力。
 

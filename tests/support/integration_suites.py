@@ -253,6 +253,7 @@ def suite_paths(suite: str) -> list[Path]:
                 "test_memory_compaction_consumption_web.py",
                 "test_memory_native_llm_web.py",
                 "test_shared_chunk_owner_contract.py",
+                "test_run_contract_web_consumer.py",
                 "test_sandbox_provider_settings.py",
             )
         ]
