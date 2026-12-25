@@ -24,6 +24,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 from importlib.util import find_spec
@@ -380,6 +381,15 @@ class PriceTable:
         entry = self._entry(provider, model_name)
         listed = entry.get("supported_endpoints") if entry is not None else None
         return tuple(path for path in listed if isinstance(path, str)) if isinstance(listed, list) else ()
+
+    def shutdown_date(self, provider: str, model_name: str) -> str | None:
+        """The day (``YYYY-MM-DD``) the provider stops serving the model, LiteLLM's ``deprecation_date``; ``None`` when it lists none."""
+        entry = self._entry(provider, model_name)
+        listed = entry.get("deprecation_date") if entry is not None else None
+        try:
+            return date.fromisoformat(listed).isoformat() if isinstance(listed, str) else None
+        except ValueError:
+            return None
 
 
 def cost_map_path() -> Path | None:

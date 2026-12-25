@@ -388,6 +388,11 @@ def endpoints_of(model_types: Iterable[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(_ENDPOINT_OF[kind] for kind in model_types if kind in _ENDPOINT_OF))
 
 
+def endpoint_path(name: str) -> str:
+    """Where a caller finds a data plane endpoint: ``chat.completions`` is ``/v1/chat/completions``."""
+    return f"/v1/{name.replace('.', '/')}"
+
+
 # Drivers treat these stored values as "no credential".
 _NO_CREDENTIAL = frozenset({"", "x"})
 

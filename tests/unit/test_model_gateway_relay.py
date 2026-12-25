@@ -53,6 +53,8 @@ class FakeStore:
         self.records: list[RequestLogEntry] = []
         # Names of the models that read images.
         self.vision: set[str] = set()
+        # What else the model list says of a model: its paths, the day it is shut down.
+        self.facts: dict[str, dict] = {}
         self.fail_record = False
         self.used_tokens = 0
         # What the key's calls cost so far, in billionths of a dollar.
@@ -69,7 +71,7 @@ class FakeStore:
 
     async def visible_models(self, caller: Caller) -> list[PublicModel]:
         return [
-            PublicModel(model.name, 1700000000, endpoints=(model.model_type,), vision=model.name in self.vision)
+            PublicModel(model.name, 1700000000, endpoints=(model.model_type,), vision=model.name in self.vision, **self.facts.get(model.name, {}))
             for model in self.models.values()
             if not isinstance(model, list) and caller.may_use(model.model_id, "instance-1")
         ]
@@ -184,6 +186,7 @@ def test_requests_without_a_valid_key_are_rejected_and_not_logged(headers):
 
 def test_models_endpoint_lists_only_models_the_key_may_use():
     gateway = Gateway(_completion)
+    gateway.store.facts = {"chat-default": {"paths": ("/v1/chat/completions", "/v1/responses"), "shutdown_date": "2027-02-26"}, "embed-default": {"paths": ("/v1/embeddings",)}}
 
     response = gateway.call("GET", "/v1/models", headers=AUTH)
 
@@ -191,13 +194,24 @@ def test_models_endpoint_lists_only_models_the_key_may_use():
     assert response.json() == {
         "object": "list",
         "data": [
-            {"id": "chat-default", "object": "model", "created": 1700000000, "owned_by": "multirag", "architecture": _TEXT},
+            {
+                "id": "chat-default",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "multirag",
+                "shutdown_date": "2027-02-26",
+                "architecture": _TEXT,
+                "endpoints": ["/v1/chat/completions", "/v1/responses"],
+            },
             {
                 "id": "embed-default",
                 "object": "model",
                 "created": 1700000000,
                 "owned_by": "multirag",
+                # No day is announced, or none is known.
+                "shutdown_date": None,
                 "architecture": {"modality": "text->embeddings", "input_modalities": ["text"], "output_modalities": ["embeddings"]},
+                "endpoints": ["/v1/embeddings"],
             },
         ],
     }
