@@ -1274,6 +1274,7 @@ def test_speech_is_transcribed_from_recordings_and_live_and_logged_with_the_seco
             db.add(tenant(owner))
             file_id = register_model(db, owner, "OpenAI", "gpt-transcribe", "speech2text", root, "speech-secret")
             live_id = register_model(db, owner, "OpenAI", "gpt-live-transcribe", "speech2text", root, "speech-secret", instance_name="live")
+            leaving_id = register_model(db, owner, "OpenAI", "whisper-1", "speech2text", root, "speech-secret", instance_name="old")
             db.commit()
 
         with management(owned_engine, owner) as admin:
@@ -1281,13 +1282,17 @@ def test_speech_is_transcribed_from_recordings_and_live_and_logged_with_the_seco
             assert (models[file_id]["servable_types"], models[file_id]["endpoints"], models[file_id]["state"]) == (["speech2text"], ["audio.transcriptions", "realtime"], "callable")
             assert (models[live_id]["endpoints"], models[live_id]["state"]) == (["realtime"], "callable")
             assert (models[file_id]["pricing"]["cost_per_second"], models[file_id]["pricing"]["input_cost_per_token"]) == (7.5e-05, None)
-            key = admin.post(f"{_PREFIX}/keys", json={"name": "speech", "allowed_model_ids": [file_id, live_id]}).json()["data"]["key"]
+            key = admin.post(f"{_PREFIX}/keys", json={"name": "speech", "allowed_model_ids": [file_id, live_id, leaving_id]}).json()["data"]["key"]
 
         with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
             client = sdk(gateway, key)
-            assert {model.id: model.to_dict()["architecture"]["modality"] for model in client.models.list().data} == {
-                "gpt-transcribe": "audio->transcription",
-                "gpt-live-transcribe": "audio->transcription",
+            # The three take audio alike; the list says where each is called, and until when.
+            leaves = default_table().shutdown_date("OpenAI", "whisper-1")
+            assert leaves is not None
+            assert {model.id: (model.to_dict()["architecture"]["modality"], model.to_dict()["endpoints"], model.shutdown_date) for model in client.models.list().data} == {
+                "gpt-transcribe": ("audio->transcription", ["/v1/audio/transcriptions", "/v1/realtime"], None),
+                "gpt-live-transcribe": ("audio->transcription", ["/v1/realtime"], None),
+                "whisper-1": ("audio->transcription", ["/v1/audio/transcriptions"], leaves),
             }
 
             sound = b"RIFF" + bytes(range(256))
@@ -1322,7 +1327,7 @@ def test_speech_is_transcribed_from_recordings_and_live_and_logged_with_the_seco
             finally:
                 await engine.dispose()
 
-        assert {(result.model_id, result.status) for result in _run(health_round()) if result.tenant_id == owner} == {(file_id, "healthy"), (live_id, "healthy")}
+        assert {(result.model_id, result.status) for result in _run(health_round()) if result.tenant_id == owner} == {(file_id, "healthy"), (live_id, "healthy"), (leaving_id, "healthy")}
 
     per_second = {name: default_table().lookup("OpenAI", name).per_second for name in ("gpt-transcribe", "gpt-live-transcribe")}
     file_cost, live_cost = 8 * per_second["gpt-transcribe"], 3 * per_second["gpt-live-transcribe"]

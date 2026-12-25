@@ -278,7 +278,7 @@ Most of the detailed guides are in Chinese.
 | --- | --- |
 | Tune retrieval and citations | [Knowledge base](./docs/knowledge-base-guide.md) · [Scores](./docs/references/http_api_reference.md#检索分数字段) · [Citation metadata](./docs/references/reference-metadata.md) |
 | Choose and manage models | [Adapters](./core/llm/README.md) · [Model lifecycle](./docs/model-provider-lifecycle.md) |
-| Integrate media APIs | [Images and video](./docs/model-gateway/media.md) · [Image usage](./docs/references/image-usage.md) |
+| Integrate media APIs | [Images and video](./docs/model-gateway/media.md) · [Speech to text](./docs/model-gateway/speech.md) · [Image usage](./docs/references/image-usage.md) |
 | Manage memory and reusable skills | [Verification](./docs/references/memory-verification.md) · [Startup context](./docs/references/memory-startup.md) · [Skill library](./docs/skills/README.md) |
 | Continue work on Cairvo Studio | [Creative workspace](./docs/creative-studio/README.md) · [Progress and roadmap](./docs/creative-studio/ROADMAP.md) · [Windows and Claude Code](./docs/creative-studio/WINDOWS-HANDOFF.md) |
 | Operate a deployment | [HTTPS and containers](./docker/README.md) · [Database migration](./docs/database-migration.md) · [Channel supervisor](./api/channels/README.md) |

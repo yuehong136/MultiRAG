@@ -164,6 +164,25 @@ def transcription_endpoints(provider: str, model_name: str, table: PriceTable | 
     return (TRANSCRIPTIONS, REALTIME) if "/v1/audio/transcriptions" in listed else (REALTIME,)
 
 
+def model_endpoints(model: DirectoryModel, table: PriceTable | None = None) -> tuple[str, ...]:
+    """The data plane endpoints the model can be called on, by the names the call log uses (``chat.completions``)."""
+    served: list[str] = []
+    for kind in model.servable_types:
+        if kind == "chat":
+            served += catalog.chat_endpoints(model.provider)
+        elif kind == catalog.IMAGE_GENERATION:
+            served += catalog.image_endpoints(model.provider)
+        elif kind == catalog.VIDEO_GENERATION:
+            served.append("videos")
+        elif kind == catalog.SPEECH_TO_TEXT:
+            served += transcription_endpoints(model.provider, model.model_name, table)
+        elif kind == catalog.TEXT_TO_SPEECH:
+            served.append(catalog.SPEECH)
+        else:
+            served.append("embeddings" if kind == "embedding" else kind)
+    return tuple(served)
+
+
 @dataclass(frozen=True, slots=True)
 class Directory:
     new_models_enabled: bool

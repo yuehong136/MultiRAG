@@ -28,7 +28,7 @@ from api.model_gateway.pricing import ModelPrice, Rates
 from api.model_gateway.router import Router
 from api.model_gateway.store import RequestLogEntry, ResolvedModel
 from common.app_config import ModelGatewayConfig
-from tests.support.live_transcription import PIECE, Service, listening
+from tests.support.live_transcription import PIECE, SOUND, Service, listening
 from tests.support.model_gateway import QUIET
 from tests.support.served import served
 from tests.unit.test_model_gateway_health import Store
@@ -122,6 +122,38 @@ async def test_openais_sdk_transcribes_live_audio_through_the_gateway():
     assert (record.endpoint, record.model, record.upstream_model_name, record.status_code, record.error_type, record.stream) == ("realtime", "live", "gpt-live-transcribe", 200, None, True)
     assert (record.usage.audio_seconds, record.usage.total_tokens, record.cost, record.first_token_ms) == (3, None, 3 * _PER_SECOND, None)
     assert [attempt.status_code for attempt in record.attempts] == [200] and record.client == "OpenAI SDK"
+
+
+async def test_voice_detection_and_the_times_it_reports_are_the_services_own():
+    detection = {"type": "server_vad", "prefix_padding_ms": 300, "silence_duration_ms": 200, "threshold": 0.4}
+    service = Service(known=("gpt-transcribe",))
+    async with listening(service) as root:
+        async with _gateway({"live": _model(root, upstream_name="gpt-transcribe")}) as (url, store):
+            client = openai.AsyncOpenAI(api_key="caller-key", base_url=url.replace("ws://", "http://").removesuffix("/realtime"), websocket_base_url=url.removesuffix("/realtime"))
+            async with client.realtime.connect(extra_query={"intent": "transcription"}) as connection:
+                session = _update()["session"]
+                session["audio"]["input"]["turn_detection"] = detection
+                await connection.session.update(session=session)
+                # Half a second of quiet, a second of speech, and again; the caller never commits.
+                for piece in [*[PIECE] * 5, *[SOUND] * 10, *[PIECE] * 5, *[SOUND] * 10, *[PIECE] * 2]:
+                    await connection.input_audio_buffer.append(audio=piece)
+                times: dict[str, list[int]] = {}
+                said: dict[str, str] = {}
+                async for event in connection:
+                    if event.type == "input_audio_buffer.speech_started":
+                        times[event.item_id] = [event.audio_start_ms]
+                    elif event.type == "input_audio_buffer.speech_stopped":
+                        times[event.item_id].append(event.audio_end_ms)
+                    elif event.type == "conversation.item.input_audio_transcription.completed":
+                        said[event.item_id] = event.transcript
+                        if len(said) == 2:
+                            break
+
+    # The times are passed on as the service gave them, padding and silence included.
+    assert (times, said) == ({"item_0": [200, 1700], "item_1": [1700, 3200]}, {"item_0": "sentence 0", "item_1": "sentence 1"})
+    assert service.events[0]["session"]["audio"]["input"]["turn_detection"] == detection
+    record = _only(store)
+    assert (record.status_code, record.usage.audio_seconds, record.usage.source, record.cost) == (200, 4, "reported", 4 * _PER_SECOND)
 
 
 async def test_a_model_named_in_the_address_opens_the_session_at_the_service_at_once():

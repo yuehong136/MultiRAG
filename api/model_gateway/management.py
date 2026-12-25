@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import GatewayDailyUsage, GatewayKey, GatewayModelHealth, GatewayModelSetting, GatewayRequestLog, GatewaySetting
 from api.model_gateway import catalog, web_search
-from api.model_gateway.directory import CALLABLE, Directory, DirectoryModel, load_directory, supports_vision, transcription_endpoints
+from api.model_gateway.directory import CALLABLE, Directory, DirectoryModel, load_directory, model_endpoints, supports_vision
 from api.model_gateway.keys import issue_key, redact_key, reissue_key
 from api.model_gateway.limits import IMAGE_USD, QUOTA_WINDOWS, TOKENS, USD, Quota, QuotaUse, nano_usd
 from api.model_gateway.price_refresh import refresher_of
@@ -76,23 +76,7 @@ def _catalog_model_view(model: DirectoryModel, requests: dict[str, int], health:
         # ``anthropic`` models are called on /v1/messages only; the rest speak the OpenAI protocol.
         "protocol": catalog.dialect_of(model.provider) or "openai",
         # The data plane endpoints the model can be called on.
-        "endpoints": [
-            name
-            for kind in model.servable_types
-            for name in (
-                catalog.chat_endpoints(model.provider)
-                if kind == "chat"
-                else catalog.image_endpoints(model.provider)
-                if kind == catalog.IMAGE_GENERATION
-                else ("videos",)
-                if kind == catalog.VIDEO_GENERATION
-                else transcription_endpoints(model.provider, model.model_name)
-                if kind == catalog.SPEECH_TO_TEXT
-                else (catalog.SPEECH,)
-                if kind == catalog.TEXT_TO_SPEECH
-                else ("embeddings" if kind == "embedding" else kind,)
-            )
-        ],
+        "endpoints": list(model_endpoints(model)),
         "state": model.state,
         "reason": model.reason,
         "enabled": model.enabled,

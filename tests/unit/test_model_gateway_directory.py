@@ -3,13 +3,27 @@
 from dataclasses import replace
 
 import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api.db.db_models import GatewayModelSetting
-from api.model_gateway.catalog import RegisteredModel, relay_types
-from api.model_gateway.directory import CALLABLE, CLOSED, UNAVAILABLE, NameSource, assign_names, build_directory, supports_vision, transcription_endpoints
+from api.model_gateway.app import create_app
+from api.model_gateway.catalog import RELAY_FACTORIES, RegisteredModel, endpoint_path, relay_types
+from api.model_gateway.directory import (
+    CALLABLE,
+    CLOSED,
+    UNAVAILABLE,
+    NameSource,
+    assign_names,
+    build_directory,
+    model_endpoints,
+    supports_vision,
+    transcription_endpoints,
+)
 from api.model_gateway.limits import Limits
 from api.model_gateway.pricing import PriceTable
-from api.model_gateway.store import Caller
+from api.model_gateway.store import Caller, SqlGatewayStore
+from common.app_config import ModelGatewayConfig
+from tests.support.model_gateway import QUIET
 
 
 def _id(order: int) -> str:
@@ -157,6 +171,43 @@ def test_what_a_speech_model_is_called_with_is_read_from_litellms_list():
     assert transcription_endpoints("OpenAI", "both", table) == ("audio.transcriptions", "realtime")
     # Nothing is listed for a model of the owner's own, and no other service was found to have such sessions.
     assert transcription_endpoints("OpenAI", "a-model-of-next-year", table) == transcription_endpoints("VLLM", "both", table) == ("audio.transcriptions",)
+
+
+def test_a_model_is_listed_with_every_endpoint_it_can_be_called_on():
+    registered = [
+        _registered(1, "gpt-next", provider="OpenAI", types=("chat", "image2text")),
+        _registered(2, "claude-next", provider="Anthropic"),
+        _registered(3, "gpt-image", provider="OpenAI", types=("image_generation",)),
+        _registered(4, "seedream", provider="VolcEngine", types=("image_generation",)),
+        _registered(5, "omni", provider="Xinference", types=("embedding", "rerank", "speech2text", "tts")),
+        _registered(6, "read-text", types=("ocr",)),
+    ]
+    directory = build_directory([replace(model, relay_types=relay_types(model.provider)) for model in registered], {}, new_models_enabled=True)
+
+    assert {model.model_name: model_endpoints(model) for model in directory.models} == {
+        "gpt-next": ("chat.completions", "messages", "responses"),
+        "claude-next": ("messages",),
+        "gpt-image": ("images.generations", "images.edits"),
+        "seedream": ("images.generations",),
+        "omni": ("embeddings", "rerank", "audio.transcriptions", "audio.speech"),
+        "read-text": (),
+    }
+
+
+def test_every_endpoint_a_model_can_be_listed_with_is_one_the_gateway_has():
+    registered = [
+        _registered(number, name, provider=provider, types=tuple(sorted(relay_types(provider))))
+        for number, (provider, name) in enumerate([*((provider, "a-model") for provider in sorted(RELAY_FACTORIES)), ("OpenAI", "gpt-live-transcribe")], start=1)
+    ]
+    directory = build_directory([replace(model, relay_types=relay_types(model.provider)) for model in registered], {}, new_models_enabled=True)
+
+    listed = {endpoint_path(name) for model in directory.models for name in model_endpoints(model)}
+
+    # Between them the providers use every kind of endpoint, the one for live audio included.
+    assert {"/v1/chat/completions", "/v1/messages", "/v1/embeddings", "/v1/rerank", "/v1/images/edits", "/v1/videos", "/v1/audio/speech", "/v1/realtime"} <= listed
+    # A store with no database behind it: the app is built, not started.
+    app = create_app(store=SqlGatewayStore(async_sessionmaker()), config=ModelGatewayConfig(**QUIET))
+    assert listed <= {getattr(route, "path", None) for route in app.routes}
 
 
 def test_a_model_reads_images_when_registered_so_or_listed_so_by_litellm():

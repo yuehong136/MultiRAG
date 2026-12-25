@@ -10,6 +10,7 @@
 第 10 节标为未实现的内容仍是提案，其余描述当前实现。
 
 [图片和视频 API 接入指南](media.md)列出可调用型号、请求示例、成本口径和异步任务的恢复方式。
+[语音转写接入指南](speech.md)列出各模型支持的格式、哪些能返回时间，以及实时会话的语音检测怎么用。
 
 ## 0. 启用与运行
 
@@ -289,7 +290,7 @@ python -m api.model_gateway.import_keys migration.json --apply
 
 | 端点 | 行为 |
 |---|---|
-| `GET /v1/models` | 返回当前 Key 可调用的开放模型的调用名，OpenAI 列表形状，每项另带 `architecture`（见下面的视觉模型） |
+| `GET /v1/models` | 返回当前 Key 可调用的开放模型的调用名，OpenAI 列表形状，每项另带 `architecture`、`endpoints` 和 `shutdown_date`，见下面的模型列表 |
 | `POST /v1/chat/completions` | 透传，含流式；带图片的请求也走这里 |
 | `POST /v1/embeddings` | 透传 |
 | `POST /v1/rerank` | Cohere / Jina 形状的重排序请求，见下面的重排序 |
@@ -306,6 +307,26 @@ python -m api.model_gateway.import_keys migration.json --apply
 | `POST /v1/responses/compact` | Responses API 的压缩对话请求，透传给提供它的上游，见下面的 Responses |
 
 其余端点按需求逐个加入：每加一个端点，是一条转发规则加一个用量解析器。
+
+### 模型列表（`/v1/models`）
+
+除 OpenAI 的 `id`、`object`、`created`、`owned_by`，每个模型还有三个字段：
+
+| 字段 | 含义 |
+|---|---|
+| `architecture` | 收什么、给什么，OpenRouter 的字段，见[视觉模型](#视觉模型image2text) |
+| `endpoints` | 在本网关上能调用它的路径，如 `["/v1/audio/transcriptions", "/v1/realtime"]`。字段名和形状照 OpenRouter 的模型列表 |
+| `shutdown_date` | 厂商停用它的日期（`YYYY-MM-DD`）或 `null`。这是 OpenAI 模型对象自己的字段，官方 SDK 直接读得到 |
+
+- **两处端点出自同一条规则**（`directory.py` 的 `model_endpoints`）：管理目录用调用记录里的名字（`audio.transcriptions`），模型列表用路径。
+  单测核对每个厂商可能列出的路径在数据面上都有路由。
+- **日期取自 LiteLLM 价格表的 `deprecation_date`**，与价格一起定时更新。2026-12-25 抽查 17 个 OpenAI 模型，与[停用列表](https://developers.openai.com/api/docs/deprecations)全部一致；
+  其他厂商只核对了 Anthropic 的一个。与价格一样按登记的厂商查，所以登记在 `OpenAI` 名下、地址却指向中转服务的模型，也显示 OpenAI 的日期。
+- **`null` 是没有查到日期**，不是不会停用。日期过后网关照常转发，由厂商拒绝。
+- **一个名字背后有多个部署时**，这几个字段说的是列出这个名字的那个模型。
+- 没有列出替代模型：价格表的 `successor_model` 与官方有出入（`whisper-1` 官方给了两个替代，表里只有一个）。
+  也没有列出支持的返回格式：价格表只标了 `gpt-transcribe` 一项，OpenRouter 和 Vercel 的转写模型同样不列，格式写在[语音转写接入指南](speech.md#选模型)里。
+- 带 `anthropic-version` 头的分页形状，以及 Claude Code 和 Codex 自己的列表，都不带这些字段。
 
 ### Responses（`/v1/responses`）
 
@@ -691,7 +712,7 @@ OpenAI 和方舟使用下列透传规则。万相、Gemini 与 FLUX 走[原生�
   `chunking_strategy` 和以后新增的字段都不需要改网关。应答和流式事件逐字节返回，上游的 4xx 原样返回。
 - **一个模型能用哪个端点**看 LiteLLM 价格表的 `supported_endpoints`（`directory.py` 的 `transcription_endpoints`），不写死模型名：
   OpenAI 的 `/v1/models` 不说明这一点。价格表里没有的模型按「只收录音」处理。用错端点返回 400 `model_endpoint_mismatch`，
-  错误信息指向另一个端点。目录里的 `endpoints` 按同一规则给出 `audio.transcriptions`、`realtime` 或两者。
+  错误信息指向另一个端点。目录和 `/v1/models` 的 `endpoints` 按同一规则给出录音、实时或两者。
 - **收录范围**：在 `core/llm` 里有语音驱动、且驱动调的就是这个 OpenAI 端点的厂商：`OpenAI`、`ZHIPU-AI`、`StepFun`、`GiteeAI`、
   `CometAPI`、`DeerAPI`、`FuturMix`、`Xinference`，契约测试逐个与驱动比对地址。`SILICONFLOW`、`VLLM`、`OpenAI-API-Compatible`、`LocalAI`
   没有语音驱动（平台内的语音转文字和模型管理里的「验证」不支持它们），按它们自己的文档收录，地址用对话模型的根地址。
@@ -722,6 +743,8 @@ OpenAI 和方舟使用下列透传规则。万相、Gemini 与 FLUX 走[原生�
 - **模型名在会话里，不在地址里**：OpenAI 的转写会话由 `session.update` 的 `session.audio.input.transcription.model` 指定模型。
   所以网关先自己发 `session.created`，留住调用方的事件，读到模型名才去连上游，并去掉上游重复的 `session.created`。
   60 秒内没有说出模型名、或留住的事件超过 1 MiB，以 `missing_model` 结束。地址里带 `model=` 也可以（OpenAI 的 Node SDK 总是带），这时立刻连上游。
+- **语音检测**（`turn_detection`）也原样转发，`speech_started`、`speech_stopped` 里的毫秒数是上游给的，网关不改也不修正。
+  怎么用、怎么换算成开口和说完的时间，见[语音转写接入指南](speech.md#语音检测)。
 - **一个会话一个模型**：中途换模型以 `error` 事件 `session_model_fixed` 拒绝，会话继续。权限、价格和限额是按第一个模型定的。
 - **凭据**：`Authorization` 头；浏览器不能给 WebSocket 加头，用 OpenAI 的写法，把 Key 放在子协议 `openai-insecure-api-key.<Key>` 里。
   应答只选 `realtime` 这个子协议，不回送 Key。临时凭据（`client_secrets`）没有做。

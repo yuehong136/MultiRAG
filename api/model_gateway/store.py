@@ -19,8 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import GatewayDailyUsage, GatewayImportedCredential, GatewayKey, GatewayModelHealth, GatewayRequestLog, GatewaySetting, Tenant, VideoJob
 from api.model_gateway import errors, web_search
-from api.model_gateway.catalog import IMAGE_GENERATION, VIDEO_GENERATION, ModelUnavailable, UpstreamTarget, endpoints_of, resolve_upstream
-from api.model_gateway.directory import CALLABLE, load_directory, supports_vision
+from api.model_gateway.catalog import IMAGE_GENERATION, VIDEO_GENERATION, ModelUnavailable, UpstreamTarget, endpoint_path, endpoints_of, resolve_upstream
+from api.model_gateway.directory import CALLABLE, load_directory, model_endpoints, supports_vision
 from api.model_gateway.health import HealthResult, HealthTarget
 from api.model_gateway.keys import import_lookup_digest, parse_key_id, verify_key
 from api.model_gateway.limits import IMAGE_USD, NANO_USD, NO_LIMITS, QUOTA_UNITS, QUOTA_WINDOWS, TOKENS, Limits, Quota, QuotaUse, nano_usd
@@ -56,7 +56,7 @@ class Caller:
 class PublicModel:
     name: str
     created: int
-    # The endpoints it is served on, and whether it reads images.
+    # What it can do here (``chat``, ``embedding``), and whether it reads images.
     endpoints: tuple[str, ...] = ("chat",)
     vision: bool = False
     # What a client's model picker shows and plans by; unknown stays empty rather than guessed.
@@ -67,6 +67,9 @@ class PublicModel:
     reasoning: bool = False
     # The name its service knows it by, for clients that carry facts about well-known models themselves.
     upstream_name: str = ""
+    # The paths it is called on, and the day its provider stops serving it; ``None`` when no day is known.
+    paths: tuple[str, ...] = ()
+    shutdown_date: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -438,6 +441,8 @@ class SqlGatewayStore:
                     max_output_tokens=max_output_tokens,
                     reasoning=table.supports_reasoning(model.provider, model.model_name),
                     upstream_name=model.model_name,
+                    paths=tuple(endpoint_path(name) for name in model_endpoints(model, table)),
+                    shutdown_date=table.shutdown_date(model.provider, model.model_name),
                 )
             )
         return listed
