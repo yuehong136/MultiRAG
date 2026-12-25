@@ -11,16 +11,18 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import async_sessionmaker
 from starlette.applications import Starlette
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from api.db import db_models
 from api.run_platform import assembly
 from api.run_platform.assembly import PilotMiddleware, create_pilot, declared_tools, generation_of
 from api.run_platform.preflight import GraphRefused, check_graph, mentioned_servers
-from common.app_config import AppConfigError, RunPlatformConfig
+from common.app_config import AppConfigError, RedisConfig, RunPlatformConfig
 from common.exceptions import ToolError
 from common.mcp_outbound import service_address
 from tests.support.agent_turns import agent_dsl
@@ -182,7 +184,8 @@ def test_a_graph_is_refused_once_its_server_has_moved() -> None:
 
 
 def _configured(monkeypatch: pytest.MonkeyPatch, value: RunPlatformConfig) -> None:
-    monkeypatch.setattr(assembly, "get_app_config", lambda: SimpleNamespace(run_platform=value))
+    monkeypatch.setattr(assembly, "get_app_config", lambda: SimpleNamespace(run_platform=value, redis=RedisConfig(host="127.0.0.1:9")))
+    monkeypatch.setattr(db_models, "async_session_factory", async_sessionmaker())
 
 
 def test_the_pilot_has_two_keys_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -191,6 +194,10 @@ def test_the_pilot_has_two_keys_of_its_own(monkeypatch: pytest.MonkeyPatch) -> N
     assert assembly._material(b"a" * 32).box.decrypt(first.box.encrypt(b"x")) == b"x"
     _configured(monkeypatch, config(enabled=False))
     assert create_pilot() is None
+    _configured(monkeypatch, config())
+    monkeypatch.setattr(db_models, "async_session_factory", None)
+    with pytest.raises(AppConfigError):
+        create_pilot()
 
 
 def test_the_pilot_answers_outside_the_general_cors(monkeypatch: pytest.MonkeyPatch) -> None:

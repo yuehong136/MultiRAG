@@ -21,8 +21,8 @@ from api.run_platform import lease, maintenance
 from api.run_platform.commands import Refused
 from api.run_platform.endings import finish, withdraw
 from api.run_platform.lease import MAX_TAKEOVERS, Held, candidates, give_back, interrupt, renew, take, take_over
-from api.run_platform.ledger import read_events
 from api.run_platform.progress import PostgresJournal, Sessions, load
+from api.run_platform.reading import events
 from tests.support.run_bench import ANSWER, END, PRIVATE, SAY, Bench, bench, small
 from tests.support.run_progress_host import AGAIN, LEFT, RIGHT, flow, refused
 
@@ -520,7 +520,7 @@ def test_events_are_read_in_order_from_any_place(shared: Bench, target: dict[str
     finished(shared, held)
 
     def read(after: int, limit: int) -> list[Any]:
-        return shared.host(lambda db: read_events(db, shared.access, shared.generation, held.run_id, after=after, limit=limit))
+        return shared.host(lambda db: events(db, shared.access, shared.generation, held.run_id, after=after, limit=limit)).events
 
     whole = read(0, 200)
     assert [event.seq for event in whole] == [*range(1, 9)] and whole[-2].data["parts"][0]["text"] == ANSWER
@@ -529,12 +529,12 @@ def test_events_are_read_in_order_from_any_place(shared: Bench, target: dict[str
         while page := read(pages[-1].seq if pages else 0, limit):
             pages += page
         assert pages == whole
-    for after, limit in ((-1, 10), (0, 0), (0, 1001)):
-        with pytest.raises(Refused, match="RUN_CONTROL_PLANE_UNAVAILABLE"):
-            read(after, limit)
+    assert read(8, 1) == []
+    with pytest.raises(Refused, match="CURSOR_CONFLICT"):
+        read(9, 1)
     stranger = background_access({"source": "web_session", "user_id": uuid4().hex})
     with pytest.raises(Refused, match="RUN_NOT_FOUND"):
-        shared.host(lambda db: read_events(db, stranger, shared.generation, held.run_id, after=0))
+        shared.host(lambda db: events(db, stranger, shared.generation, held.run_id, after=0, limit=1))
 
 
 def test_erasure_removes_the_answer_and_the_person(shared: Bench, target: dict[str, Any]) -> None:

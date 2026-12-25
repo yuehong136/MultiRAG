@@ -1,4 +1,4 @@
-"""Generate or verify the canonical RUN-F1a JSON Schemas."""
+"""Generate or verify the JSON Schemas of the Run Platform. The Web generates its types from ``client.schema.json``."""
 
 from __future__ import annotations
 
@@ -10,15 +10,17 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from api.run_platform.commands import Binding, Command, Receipt, Rejection, Reservation, RunResult, Ticket
+from api.run_platform.payloads import KnownEvent
 from api.run_platform.schemas import (
     MessageDeltaEvent,
     RunEventEnvelope,
 )
+from api.run_platform.views import ActionPage, EventPage, RunPage, TargetView
 
 SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parents[1] / "api" / "run_platform" / "protocol" / "generated"
 SCHEMA_TYPES: dict[str, Any] = {
-    "admission.schema.json": Binding | Command | Receipt | Reservation | Ticket | RunResult | Rejection,
+    "client.schema.json": Binding | Command | Receipt | Reservation | Ticket | RunResult | Rejection | TargetView | RunPage | EventPage | ActionPage | KnownEvent,
     "message-delta-event.schema.json": MessageDeltaEvent,
     "run-event-envelope.schema.json": RunEventEnvelope,
 }

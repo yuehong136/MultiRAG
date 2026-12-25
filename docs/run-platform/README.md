@@ -125,7 +125,7 @@ F0 已建立文档基线。RUN-F1a 的核心可以单独导入。
 - `api/run_platform/domain.py`：九状态、四终态和完整合法转换表；
 - `api/run_platform/schemas.py`：九字段 v2 envelope 与 `message.delta` data 的 strict schema；
 - `api/run_platform/events.py`：按 `seq` 的纯投影、identity 稳定、terminal 不可追加；
-- [生成目录](../../api/run_platform/protocol/generated/)保留两份 F1a Schema，另有 H0-05.1 的 `admission.schema.json`。
+- [生成目录](../../api/run_platform/protocol/generated/)保留两份 F1a Schema，另有给客户端生成类型的 `client.schema.json`。
 
 按 [ADR-14](DECISIONS.md#run-adr-14--无发送受理试点)，[显式宿主](../../api/run_platform/http.py)复用以上核心，
 持久化[七张表](../../api/db/run_models.py)，只在隔离环境用受控表单验证协议。

@@ -438,9 +438,9 @@ async def other_finish(db: AsyncSession, identifier: str, *, pending: bool = Fal
         run.cancel_cutoff = now + timedelta(seconds=30)
         run.cancel_actor = "earlier-governance"
         run.cancel_reason = "revoked"
-        await ledger.append(db, run, now, "run.cancel_requested", target=RunStatus.CANCEL_REQUESTED)
+        await ledger.append(db, run, now, "run.cancel_requested", target=RunStatus.CANCEL_REQUESTED, data={"reason_code": "revoked"})
     else:
-        await ledger.append(db, run, now, "run.started", target=RunStatus.RUNNING)
+        await ledger.append(db, run, now, "run.started", target=RunStatus.RUNNING, data={"stage": "graph"})
         # A real T8 will also need a committed answer. Use only a synthetic
         # authoritative terminal part in this no-worker competition fixture.
         run.last_seq += 1

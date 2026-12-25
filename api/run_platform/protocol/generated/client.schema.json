@@ -1,0 +1,2190 @@
+{
+  "$defs": {
+    "Accepted": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "draft",
+            "published",
+            "session"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "message",
+            "retry"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "target_type": {
+          "const": "multirag.canvas",
+          "title": "Target Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation",
+        "target_type",
+        "mode"
+      ],
+      "title": "Accepted",
+      "type": "object"
+    },
+    "ActionPage": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "title": "Actions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "actions"
+      ],
+      "title": "ActionPage",
+      "type": "object"
+    },
+    "ActionView": {
+      "additionalProperties": false,
+      "description": "One action of a Run as its owner may see it. ``sent`` says that it was allowed to leave.",
+      "properties": {
+        "id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "operation": {
+          "title": "Operation",
+          "type": "string"
+        },
+        "reference": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference"
+        },
+        "sent": {
+          "title": "Sent",
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "open",
+            "applied",
+            "not_applied",
+            "withdrawn",
+            "unknown",
+            "conflict"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "operation",
+        "state",
+        "sent"
+      ],
+      "title": "ActionView",
+      "type": "object"
+    },
+    "Answer": {
+      "additionalProperties": false,
+      "properties": {
+        "parts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/AnswerPart"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parts"
+        },
+        "redacted": {
+          "anyOf": [
+            {
+              "const": true,
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Redacted"
+        }
+      },
+      "title": "Answer",
+      "type": "object"
+    },
+    "AnswerPart": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "text",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "title": "AnswerPart",
+      "type": "object"
+    },
+    "CancelRequested": {
+      "additionalProperties": false,
+      "properties": {
+        "reason_code": {
+          "title": "Reason Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason_code"
+      ],
+      "title": "CancelRequested",
+      "type": "object"
+    },
+    "CancelRun": {
+      "additionalProperties": false,
+      "properties": {
+        "observed_run_version": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Run Version"
+        },
+        "reason_code": {
+          "enum": [
+            "user_requested",
+            "superseded"
+          ],
+          "title": "Reason Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason_code"
+      ],
+      "title": "CancelRun",
+      "type": "object"
+    },
+    "Cancelled": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Outcomes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "stage": {
+          "enum": [
+            "no_dispatch",
+            "settled"
+          ],
+          "title": "Stage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage"
+      ],
+      "title": "Cancelled",
+      "type": "object"
+    },
+    "CanvasTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "draft",
+            "published",
+            "session"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        },
+        "thread_id": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thread Id"
+        },
+        "type": {
+          "const": "multirag.canvas",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "mode"
+      ],
+      "title": "CanvasTarget",
+      "type": "object"
+    },
+    "Completed": {
+      "additionalProperties": false,
+      "properties": {
+        "snapshot_seq": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Snapshot Seq",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "snapshot_seq"
+      ],
+      "title": "Completed",
+      "type": "object"
+    },
+    "CreateRun": {
+      "additionalProperties": false,
+      "properties": {
+        "history_revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "History Revision",
+          "type": "integer"
+        },
+        "input": {
+          "$ref": "#/$defs/MessageInput"
+        },
+        "operation": {
+          "const": "message",
+          "title": "Operation",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/CanvasTarget"
+        }
+      },
+      "required": [
+        "operation",
+        "target",
+        "history_revision",
+        "input"
+      ],
+      "title": "CreateRun",
+      "type": "object"
+    },
+    "DesiredRunState": {
+      "enum": [
+        "running",
+        "cancelled"
+      ],
+      "title": "DesiredRunState",
+      "type": "string"
+    },
+    "ErrorBody": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Details",
+          "type": "object"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "trace_id": {
+          "title": "Trace Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "trace_id",
+        "details"
+      ],
+      "title": "ErrorBody",
+      "type": "object"
+    },
+    "EventPage": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "title": "Cursor",
+          "type": "integer"
+        },
+        "events": {
+          "items": {
+            "$ref": "#/$defs/RunEventEnvelope"
+          },
+          "title": "Events",
+          "type": "array"
+        },
+        "last_event_seq": {
+          "title": "Last Event Seq",
+          "type": "integer"
+        },
+        "terminal": {
+          "title": "Terminal",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "events",
+        "cursor",
+        "last_event_seq",
+        "terminal"
+      ],
+      "title": "EventPage",
+      "type": "object"
+    },
+    "Failed": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "Failed",
+      "type": "object"
+    },
+    "FormField": {
+      "additionalProperties": false,
+      "properties": {
+        "optional": {
+          "title": "Optional",
+          "type": "boolean"
+        },
+        "type": {
+          "enum": [
+            "line",
+            "paragraph",
+            "number",
+            "boolean"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "optional"
+      ],
+      "title": "FormField",
+      "type": "object"
+    },
+    "InteractionBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "interaction_id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Interaction Id",
+          "type": "string"
+        },
+        "operation": {
+          "const": "interaction",
+          "title": "Operation",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "run_id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation",
+        "run_id",
+        "interaction_id",
+        "revision"
+      ],
+      "title": "InteractionBinding",
+      "type": "object"
+    },
+    "InteractionRequired": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/Waiting"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "interaction.required",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "InteractionRequired",
+      "type": "object"
+    },
+    "InteractionSubmitted": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/Submitted"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "interaction.submitted",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "InteractionSubmitted",
+      "type": "object"
+    },
+    "Interrupted": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Outcomes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "code": {
+          "title": "Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "Interrupted",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "MessageBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "history_revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "History Revision",
+          "type": "integer"
+        },
+        "operation": {
+          "const": "message",
+          "title": "Operation",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/CanvasTarget"
+        }
+      },
+      "required": [
+        "operation",
+        "target",
+        "history_revision"
+      ],
+      "title": "MessageBinding",
+      "type": "object"
+    },
+    "MessageInput": {
+      "additionalProperties": false,
+      "properties": {
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/TextPart"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Parts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "parts"
+      ],
+      "title": "MessageInput",
+      "type": "object"
+    },
+    "MessageSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/Answer"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "message.snapshot",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "MessageSnapshot",
+      "type": "object"
+    },
+    "NoData": {
+      "additionalProperties": false,
+      "description": "The kind already says everything.",
+      "properties": {},
+      "title": "NoData",
+      "type": "object"
+    },
+    "Outcomes": {
+      "additionalProperties": false,
+      "description": "How many actions of a Run ended in each way. Contradictions count as unknown.",
+      "properties": {
+        "applied": {
+          "title": "Applied",
+          "type": "integer"
+        },
+        "not_applied": {
+          "title": "Not Applied",
+          "type": "integer"
+        },
+        "unknown": {
+          "title": "Unknown",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "applied",
+        "not_applied",
+        "unknown"
+      ],
+      "title": "Outcomes",
+      "type": "object"
+    },
+    "Receipt": {
+      "additionalProperties": false,
+      "properties": {
+        "first_use_until": {
+          "format": "date-time",
+          "title": "First Use Until",
+          "type": "string"
+        },
+        "next_action": {
+          "enum": [
+            "recover_original",
+            "observe",
+            "confirm_new_intent"
+          ],
+          "title": "Next Action",
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "message",
+            "interaction",
+            "cancel",
+            "retry"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "replay_until": {
+          "format": "date-time",
+          "title": "Replay Until",
+          "type": "string"
+        },
+        "request_ref": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Request Ref",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "server_time": {
+          "format": "date-time",
+          "title": "Server Time",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "reserved",
+            "accepted",
+            "closed_accepted",
+            "closed_unused"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_ref",
+        "operation",
+        "status",
+        "first_use_until",
+        "replay_until",
+        "server_time",
+        "next_action"
+      ],
+      "title": "Receipt",
+      "type": "object"
+    },
+    "Rejection": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorBody"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "title": "Rejection",
+      "type": "object"
+    },
+    "Reservation": {
+      "additionalProperties": false,
+      "properties": {
+        "first_use_until": {
+          "format": "date-time",
+          "title": "First Use Until",
+          "type": "string"
+        },
+        "next_action": {
+          "enum": [
+            "recover_original",
+            "observe",
+            "confirm_new_intent"
+          ],
+          "title": "Next Action",
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "message",
+            "interaction",
+            "cancel",
+            "retry"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "replay_until": {
+          "format": "date-time",
+          "title": "Replay Until",
+          "type": "string"
+        },
+        "request_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Key"
+        },
+        "request_ref": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Request Ref",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "server_time": {
+          "format": "date-time",
+          "title": "Server Time",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "reserved",
+            "accepted",
+            "closed_accepted",
+            "closed_unused"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_ref",
+        "operation",
+        "status",
+        "first_use_until",
+        "replay_until",
+        "server_time",
+        "next_action"
+      ],
+      "title": "Reservation",
+      "type": "object"
+    },
+    "RetryRun": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "const": "retry",
+          "title": "Operation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation"
+      ],
+      "title": "RetryRun",
+      "type": "object"
+    },
+    "RunAccepted": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/Accepted"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.accepted",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "RunAccepted",
+      "type": "object"
+    },
+    "RunBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "enum": [
+            "cancel",
+            "retry"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "run_id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation",
+        "run_id"
+      ],
+      "title": "RunBinding",
+      "type": "object"
+    },
+    "RunCancelRequested": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/CancelRequested"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.cancel_requested",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "RunCancelRequested",
+      "type": "object"
+    },
+    "RunCancelled": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/Cancelled"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.cancelled",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "RunCancelled",
+      "type": "object"
+    },
+    "RunCompleted": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/Completed"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.completed",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "RunCompleted",
+      "type": "object"
+    },
+    "RunEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "excerpt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Excerpt"
+        },
+        "id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "terminal_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Terminal At"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "RunEntry",
+      "type": "object"
+    },
+    "RunEventEnvelope": {
+      "additionalProperties": false,
+      "description": "The stable identity-free v2 envelope for additive event types.",
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Data",
+          "type": "object"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "RunEventEnvelope",
+      "type": "object"
+    },
+    "RunFailed": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/Failed"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.failed",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "RunFailed",
+      "type": "object"
+    },
+    "RunInterrupted": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/Interrupted"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.interrupted",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "RunInterrupted",
+      "type": "object"
+    },
+    "RunPage": {
+      "additionalProperties": false,
+      "description": "The latest first. The next page starts before the last one of these.",
+      "properties": {
+        "more": {
+          "title": "More",
+          "type": "boolean"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/RunEntry"
+          },
+          "title": "Runs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "runs",
+        "more"
+      ],
+      "title": "RunPage",
+      "type": "object"
+    },
+    "RunQueued": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/NoData"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.queued",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "RunQueued",
+      "type": "object"
+    },
+    "RunResult": {
+      "additionalProperties": false,
+      "properties": {
+        "request_ref": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Ref"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunSnapshot"
+            },
+            {
+              "$ref": "#/$defs/RunState"
+            }
+          ],
+          "title": "Run"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "title": "RunResult",
+      "type": "object"
+    },
+    "RunSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "desired_state": {
+          "$ref": "#/$defs/DesiredRunState"
+        },
+        "history_revision": {
+          "title": "History Revision",
+          "type": "integer"
+        },
+        "id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "interaction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Waiting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_event_seq": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Last Event Seq",
+          "type": "integer"
+        },
+        "previous_id": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Id"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "target": {
+          "$ref": "#/$defs/CanvasTarget"
+        },
+        "terminal_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Terminal At"
+        },
+        "thread_id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "version",
+        "desired_state",
+        "last_event_seq",
+        "thread_id",
+        "turn_id",
+        "history_revision",
+        "target",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "RunSnapshot",
+      "type": "object"
+    },
+    "RunStarted": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/Started"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.started",
+          "title": "Type",
+          "type": "string"
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "run_id",
+        "thread_id",
+        "turn_id",
+        "seq",
+        "type",
+        "created_at",
+        "data"
+      ],
+      "title": "RunStarted",
+      "type": "object"
+    },
+    "RunState": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "version"
+      ],
+      "title": "RunState",
+      "type": "object"
+    },
+    "RunStatus": {
+      "enum": [
+        "accepted",
+        "queued",
+        "running",
+        "waiting_input",
+        "cancel_requested",
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted"
+      ],
+      "title": "RunStatus",
+      "type": "string"
+    },
+    "Started": {
+      "additionalProperties": false,
+      "properties": {
+        "stage": {
+          "enum": [
+            "graph",
+            "form_checkpoint"
+          ],
+          "title": "Stage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage"
+      ],
+      "title": "Started",
+      "type": "object"
+    },
+    "SubmitInteraction": {
+      "additionalProperties": false,
+      "properties": {
+        "interaction_id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Interaction Id",
+          "type": "string"
+        },
+        "response": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "type": "object"
+          },
+          "title": "Response",
+          "type": "object"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "interaction_id",
+        "revision",
+        "response"
+      ],
+      "title": "SubmitInteraction",
+      "type": "object"
+    },
+    "Submitted": {
+      "additionalProperties": false,
+      "properties": {
+        "form_count": {
+          "title": "Form Count",
+          "type": "integer"
+        },
+        "interaction_id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Interaction Id",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "interaction_id",
+        "revision",
+        "form_count"
+      ],
+      "title": "Submitted",
+      "type": "object"
+    },
+    "TargetView": {
+      "additionalProperties": false,
+      "description": "Whether a person may start this Agent now, and if not, why.",
+      "properties": {
+        "agent_id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "available": {
+          "title": "Available",
+          "type": "boolean"
+        },
+        "component_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Component Id"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        }
+      },
+      "required": [
+        "agent_id",
+        "available"
+      ],
+      "title": "TargetView",
+      "type": "object"
+    },
+    "TextPart": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "maxLength": 16384,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "text",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "title": "TextPart",
+      "type": "object"
+    },
+    "Ticket": {
+      "additionalProperties": false,
+      "properties": {
+        "reservation": {
+          "title": "Reservation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reservation"
+      ],
+      "title": "Ticket",
+      "type": "object"
+    },
+    "Waiting": {
+      "additionalProperties": false,
+      "properties": {
+        "approvals": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 32,
+                "minLength": 1,
+                "pattern": "^[a-zA-Z0-9_-]+$",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approvals"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "forms": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/FormField"
+            },
+            "type": "object"
+          },
+          "title": "Forms",
+          "type": "object"
+        },
+        "interaction_id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "title": "Interaction Id",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "interaction_id",
+        "revision",
+        "expires_at",
+        "forms"
+      ],
+      "title": "Waiting",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "discriminator": {
+        "mapping": {
+          "cancel": "#/$defs/RunBinding",
+          "interaction": "#/$defs/InteractionBinding",
+          "message": "#/$defs/MessageBinding",
+          "retry": "#/$defs/RunBinding"
+        },
+        "propertyName": "operation"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/MessageBinding"
+        },
+        {
+          "$ref": "#/$defs/RunBinding"
+        },
+        {
+          "$ref": "#/$defs/InteractionBinding"
+        }
+      ]
+    },
+    {
+      "$ref": "#/$defs/CreateRun"
+    },
+    {
+      "$ref": "#/$defs/SubmitInteraction"
+    },
+    {
+      "$ref": "#/$defs/CancelRun"
+    },
+    {
+      "$ref": "#/$defs/RetryRun"
+    },
+    {
+      "$ref": "#/$defs/Receipt"
+    },
+    {
+      "$ref": "#/$defs/Reservation"
+    },
+    {
+      "$ref": "#/$defs/Ticket"
+    },
+    {
+      "$ref": "#/$defs/RunResult"
+    },
+    {
+      "$ref": "#/$defs/Rejection"
+    },
+    {
+      "$ref": "#/$defs/TargetView"
+    },
+    {
+      "$ref": "#/$defs/RunPage"
+    },
+    {
+      "$ref": "#/$defs/EventPage"
+    },
+    {
+      "$ref": "#/$defs/ActionPage"
+    },
+    {
+      "discriminator": {
+        "mapping": {
+          "interaction.required": "#/$defs/InteractionRequired",
+          "interaction.submitted": "#/$defs/InteractionSubmitted",
+          "message.snapshot": "#/$defs/MessageSnapshot",
+          "run.accepted": "#/$defs/RunAccepted",
+          "run.cancel_requested": "#/$defs/RunCancelRequested",
+          "run.cancelled": "#/$defs/RunCancelled",
+          "run.completed": "#/$defs/RunCompleted",
+          "run.failed": "#/$defs/RunFailed",
+          "run.interrupted": "#/$defs/RunInterrupted",
+          "run.queued": "#/$defs/RunQueued",
+          "run.started": "#/$defs/RunStarted"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RunAccepted"
+        },
+        {
+          "$ref": "#/$defs/RunQueued"
+        },
+        {
+          "$ref": "#/$defs/RunStarted"
+        },
+        {
+          "$ref": "#/$defs/InteractionRequired"
+        },
+        {
+          "$ref": "#/$defs/InteractionSubmitted"
+        },
+        {
+          "$ref": "#/$defs/MessageSnapshot"
+        },
+        {
+          "$ref": "#/$defs/RunCompleted"
+        },
+        {
+          "$ref": "#/$defs/RunFailed"
+        },
+        {
+          "$ref": "#/$defs/RunInterrupted"
+        },
+        {
+          "$ref": "#/$defs/RunCancelRequested"
+        },
+        {
+          "$ref": "#/$defs/RunCancelled"
+        }
+      ]
+    }
+  ]
+}

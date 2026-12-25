@@ -6,7 +6,7 @@
 | 子片 | 内容 | 状态 |
 |---|---|---|
 | 05.3a | [配置](#配置)、[工具锁](#工具锁)、[浏览器请求](#浏览器请求)、[删除 Agent](#删除-agent) | 已实现 |
-| 05.3b | 读接口与事件流 | 未开始 |
+| 05.3b | [读接口](#读接口)、[事件流](#事件流)、[机器契约](#机器契约) | 已实现 |
 | 05.3c | Web 可靠运行页 | 未开始 |
 | 05.3d | 两仓组合验收 | 未开始 |
 
@@ -68,6 +68,55 @@ python -m api.run_platform gate open
 - `Sec-Fetch-Site` 是 `same-origin` 就放行。没有这个头时，`Origin` 的主机和端口要与 `Host` 相同。其余一律 400，包括 `null`、同站不同源和重复的头。
   判断方法取自 Go 标准库的 [`CrossOriginProtection`](https://pkg.go.dev/net/http#CrossOriginProtection)，但读取请求也要过这一关。
 - 不接受 Cookie，登录只用 `Authorization`。v2 挂在通用跨域中间件之外，任何响应都没有跨域头。
+
+- 反向代理要把浏览器地址栏里的主机和端口原样传给 `Host`。[nginx 配置](../../docker/nginx/multirag.conf)为 `/api/v2/runs` 单独写了一段，
+  因为共用的 `proxy.conf` 用 `$host`，会丢掉端口。网站用纯 HTTP 加 IP 访问时，浏览器不发 `Sec-Fetch-Site`，就靠这一项判断。
+
+## 读接口
+
+都只有发起人本人能读，每次重新核权，看不到的一律 404。写接口见[受理协议](ADMISSION.md)。
+
+| 接口 | 返回 |
+|---|---|
+| `GET /api/v2/runs/targets/{agent_id}` | 能不能运行（`available`）、会用哪个已发布版本（`revision`）、不能时的 `reason` 和 `component_id` |
+| `GET /api/v2/runs?agent_id=&before=&limit=` | 我在这个 Agent 发起的运行，新的在前，默认 20 条，最多 100 条。`before` 填上一页最后一个运行的编号，`more` 表示还有 |
+| `GET /api/v2/runs/{id}/events?after=&limit=` | 序号大于 `after` 的事件，默认 100 条，最多 200 条，另有 `cursor`、`last_event_seq`、`terminal`（运行已结束） |
+| `GET /api/v2/runs/{id}/actions` | 动作的操作名、状态、是否已核发许可、接收方编号，不含参数 |
+| `GET /api/v2/runs/{id}/stream?after=` | [事件流](#事件流)，也接受 `Last-Event-ID` |
+
+- `reason` 依次检查：`not_enabled`（不在名单）、`not_published`、`not_accepting`（台账没有开放）、`form_required`，
+  以及[图预检](PROGRESS.md#受理前图预检)的各项。它只是提示，受理时会再查一遍。
+- 列表里的 `excerpt` 是输入的前 60 个字，只给本人辨认用。历史擦除后没有这一项。翻页期间新增的运行不会让后面的页漏掉或重复。
+- 查询参数只认表中列出的，多写、重复或带百分号编码都是 400。`after` 大于最新序号，或与 `Last-Event-ID` 不同，返回 400 `CURSOR_CONFLICT`。
+
+## 事件流
+
+实现在 [`live.py`](../../api/run_platform/live.py)。每个事件一段 `id`、`event`、`data`，`data` 是完整的事件。
+
+- **PostgreSQL 是唯一来源，Valkey 只负责叫醒。** 每个进程只有一个订阅，另外每 5 秒用一条查询检查所有在看的运行。
+  没有人在看时两者都停掉。通知全丢、Valkey 停机或不回应时，本机实测都在 7 秒内送达。
+- 空闲的流不占数据库连接。每个进程最多同时用 4 个连接读事件，另加 1 个扫描。
+- 先登记再读历史，所以两者之间提交的事件不会漏。
+- **断开不是取消。** 最后一个事件发完，服务端正常结束，不发 `[DONE]`。
+
+| 时限 | 值 | 到点后 |
+|---|---|---|
+| 保活注释 | 15 秒没有内容 | 发一行注释，不占序号 |
+| 重新核权 | 24 到 30 秒 | 登录失效、停用或失去权限就结束，客户端重连时得到 401 或 404 |
+| 一条流的寿命 | 8 到 10 分钟 | 正常结束，客户端带序号重连 |
+| 一次发送或一次读库 | 10 秒 | 结束这一条，不影响别人，也不在内存里攒 |
+| 同时打开 | 每人 4 条，每个进程 500 条 | 429 `RUN_CAPACITY_EXCEEDED` |
+
+- 进程收到停止信号后，1 秒内结束所有的流。uvicorn 会等未完成的响应，不主动结束就停不下来。
+- 只有单个运行的 SSE。[多运行的 WebSocket](CONTRACT.md#73-多-run-websocket-订阅) 和 `slow_consumer` 消息还没有实现，慢客户端直接断开。
+
+## 机器契约
+
+[`client.schema.json`](../../api/run_platform/protocol/generated/client.schema.json) 包含客户端用到的全部请求、响应和已知事件，由
+`uv run --no-sync python -m scripts.generate_run_platform_schema` 生成，[单测](../../tests/unit/test_run_platform_schema.py)检查漂移。Web 从它生成类型，不手写第二份。
+
+- 每种事件的 `data` 在写入时就按 [`payloads.py`](../../api/run_platform/payloads.py) 校验，新增种类或字段要先改那里。
+- 客户端遇到不认识的事件要跳过内容，但仍要推进序号。
 
 ## 删除 Agent
 

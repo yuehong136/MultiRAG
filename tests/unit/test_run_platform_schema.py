@@ -7,8 +7,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from api.run_platform.payloads import require_known
 from api.run_platform.schemas import (
     MessageDeltaEvent,
+    RunEventEnvelope,
     parse_event_envelope,
     parse_event_envelope_json,
     parse_message_delta,
@@ -100,9 +102,47 @@ def test_golden_fixtures_preserve_additive_consumer_compatibility() -> None:
             parse_event_envelope_json(invalid_number)
 
 
+def _written(kind: str, data: dict) -> RunEventEnvelope:
+    return RunEventEnvelope.model_validate(_base_event() | {"type": kind, "data": data})
+
+
+_WAIT = {"interaction_id": "wait", "revision": 1, "expires_at": "2026-12-25T00:00:00+00:00", "forms": {"form": {"name": {"type": "line", "optional": False}}}}
+
+
+@pytest.mark.parametrize(
+    ("kind", "data"),
+    [
+        ("run.accepted", {"operation": "message", "target_type": "multirag.canvas", "mode": "published"}),
+        ("run.queued", {}),
+        ("run.started", {"stage": "graph"}),
+        ("interaction.required", _WAIT),
+        ("interaction.required", _WAIT | {"forms": {}, "approvals": ["one"]}),
+        ("interaction.submitted", {"interaction_id": "wait", "revision": 1, "form_count": 1}),
+        ("message.snapshot", {"parts": [{"type": "text", "text": "x" * 40_000}]}),
+        ("message.snapshot", {"redacted": True}),
+        ("run.completed", {"snapshot_seq": 7}),
+        ("run.failed", {"code": "component_failed"}),
+        ("run.interrupted", {"code": "no_progress"}),
+        ("run.interrupted", {"code": "outcome_unknown", "actions": {"applied": 1, "not_applied": 0, "unknown": 1}}),
+        ("run.cancel_requested", {"reason_code": "user_requested"}),
+        ("run.cancelled", {"stage": "no_dispatch"}),
+    ],
+)
+def test_only_events_that_a_client_knows_are_written(kind: str, data: dict) -> None:
+    require_known(_written(kind, data))
+    # A new member needs a new schema first. Otherwise no client would ever show it.
+    with pytest.raises(ValidationError):
+        require_known(_written(kind, data | {"internal": "secret"}))
+    with pytest.raises(ValidationError):
+        require_known(_written(kind + ".later", data))
+
+
 def test_generated_json_schemas_have_no_drift() -> None:
     assert generate_schemas(DEFAULT_OUTPUT_DIR, check=True) == []
 
     envelope_schema = json.loads((DEFAULT_OUTPUT_DIR / "run-event-envelope.schema.json").read_text(encoding="utf-8"))
     assert set(envelope_schema["required"]) == set(_base_event())
     assert envelope_schema["title"] == "RunEventEnvelope"
+    client = json.loads((DEFAULT_OUTPUT_DIR / "client.schema.json").read_text(encoding="utf-8"))
+    # The names are what the types of the Web are called.
+    assert {"CreateRun", "Receipt", "RunSnapshot", "Rejection", "TargetView", "RunPage", "EventPage", "ActionPage", "MessageSnapshot", "RunCancelled"} <= client["$defs"].keys()

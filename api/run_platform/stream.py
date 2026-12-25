@@ -80,6 +80,33 @@ def hints(config: RedisConfig, generation: str) -> Callable[[Callable[[], None],
     return listen
 
 
+def notices(config: RedisConfig, generation: str) -> Callable[[Callable[[str, int], None]], Coroutine[Any, Any, None]]:
+    """Every reader sees every notice, unlike the hints for the workers."""
+    name = streams(generation)["event"]
+
+    async def listen(tell: Callable[[str, int], None]) -> None:
+        redis = client(config, timeout=2 * _BLOCK / 1000)
+        last = ""
+        try:
+            while True:
+                try:
+                    if not last:
+                        newest = await redis.xrevrange(name, count=1)
+                        last = str(newest[0][0]) if newest else "0-0"
+                    for _, entries in await redis.xread({name: last}, count=500, block=_BLOCK) or []:
+                        for last, fields in entries:
+                            tell(fields["run_id"], int(fields["seq"]))
+                except (RedisError, OSError, KeyError, ValueError) as error:
+                    LOGGER.warning("run_event=notices_unavailable error=%s", type(error).__name__)
+                    # Whatever is missed until then is found by a scan.
+                    last = ""
+                    await asyncio.sleep(5)
+        finally:
+            await redis.aclose()
+
+    return listen
+
+
 async def _create(redis: Redis, ready: str) -> None:
     try:
         await redis.xgroup_create(ready, _GROUP, id="$", mkstream=True)

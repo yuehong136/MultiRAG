@@ -56,14 +56,20 @@ def _material(secret: bytes) -> KeyMaterial:
 
 def create_pilot() -> ASGIApp | None:
     """The API of the pilot, or None while it is disabled."""
-    config = get_app_config().run_platform
+    settings = get_app_config()
+    config = settings.run_platform
     if not config.enabled:
         return None
+    from api.db.db_models import async_session_factory
     from api.db.services.canvas_run_access import authenticate_web
     from api.run_platform.http import create_admission_app
+    from api.run_platform.live import Live
 
+    if async_session_factory is None:
+        raise AppConfigError("run_platform needs the asynchronous PostgreSQL driver")
     ring = Keyring(generation_of(config), config.active_key_id, {name: _material(secret) for name, secret in config.secrets().items()}, canonical_version=2)
-    return create_admission_app(ring, authenticate_web, declared_tools(config), config.agents)
+    live = Live(async_session_factory, settings.redis, ring.generation)
+    return create_admission_app(ring, authenticate_web, declared_tools(config), config.agents, live)
 
 
 class PilotMiddleware:

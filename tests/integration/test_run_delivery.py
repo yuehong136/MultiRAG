@@ -22,8 +22,8 @@ from api.run_platform.commands import Refused
 from api.run_platform.dispatcher import backlog, claim, dispatch, settle
 from api.run_platform.endings import finish
 from api.run_platform.lease import candidates, give_back, take
-from api.run_platform.ledger import read_events
 from api.run_platform.progress import Sessions, advance
+from api.run_platform.reading import events
 from api.run_platform.stream import client, publish, streams
 from common.app_config import RedisConfig
 from common.config_utils import CONFIGS
@@ -192,7 +192,7 @@ def test_readers_miss_nothing_while_a_run_is_written(lab: Bench) -> None:
     async def follow(sessions: Sessions, seen: list[Any]) -> None:
         while not (done.is_set() and seen and seen[-1].type == "run.completed"):
             async with sessions() as db, db.begin():
-                seen += await read_events(db, lab.access, lab.generation, run_id, after=seen[-1].seq if seen else 0, limit=dice.choice([1, 2, 50]))
+                seen += (await events(db, lab.access, lab.generation, run_id, after=seen[-1].seq if seen else 0, limit=dice.choice([1, 2, 50]))).events
             await asyncio.sleep(dice.choice([0, 0.01, 0.2]))
 
     async def write(sessions: Sessions) -> None:
@@ -214,7 +214,7 @@ def test_readers_miss_nothing_while_a_run_is_written(lab: Bench) -> None:
 
     readers: list[list[Any]] = [[] for _ in range(4)]
     lab.hosted(together)
-    whole = lab.host(lambda db: read_events(db, lab.access, lab.generation, run_id, after=0))
+    whole = lab.host(lambda db: events(db, lab.access, lab.generation, run_id, after=0, limit=200)).events
     assert [event.seq for event in whole] == [*range(1, 9)] and whole[-2].data["parts"][0]["text"] == ANSWER
     projection = None
     for event in whole:

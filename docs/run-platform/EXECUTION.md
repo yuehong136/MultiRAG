@@ -117,7 +117,7 @@ python -m api.run_platform dispatcher
   世代退役后可以直接删除。
 - 消息只有事件编号、Run 编号和序号。至少一次，允许重复和乱序，不设死信。
 - `ready` 用消费组分散叫醒，不使用待确认列表。流或消费组丢失时重建，漏掉的由扫描补上。
-- **读事件只查 PostgreSQL**，用 [`read_events`](../../api/run_platform/ledger.py) 按序号分页，每次重新验权。还没有 HTTP 路由。
+- **读事件只查 PostgreSQL**，按序号分页。接口和事件流见[试点合同](PILOT.md#读接口)。
 
 ## 调度版本
 

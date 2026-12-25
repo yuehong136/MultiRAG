@@ -324,7 +324,7 @@ def test_in_progress_and_terminal_override_stale_and_future_observations(lab: La
     async def finish(db: AsyncSession) -> None:
         run = await db.get(Run, identifier, with_for_update=True)
         assert run
-        await ledger.append(db, run, await ledger.clock(db), "run.interrupted", target=RunStatus.INTERRUPTED)
+        await ledger.append(db, run, await ledger.clock(db), "run.interrupted", target=RunStatus.INTERRUPTED, data={"code": "engine_retired"})
 
     lab.host(finish)
     assert check(lab.a.send(key, run_id=identifier, body=body), 200)["run"]["status"] == "interrupted"
