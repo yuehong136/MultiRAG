@@ -87,7 +87,11 @@ class Wire:
         params = json.loads(body)["params"]
         given = params.get("arguments") or {}
         key = given.get("order") or given.get("request")
-        if key is None or params["name"] == "status":
+        if key is not None and params["name"] == "status":
+            # A lookup does not count as sent. "status:<key>" says what happens to it.
+            faults = self._faults["status:" + key]
+            return faults.pop(0) if faults else None
+        if key is None:
             return None
         self.left.append({"tool": params["name"], "key": key, "arguments": given})
         # A key that does not exist yet can only be known by its tool.

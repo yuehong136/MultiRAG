@@ -14,7 +14,7 @@
 |---|---|
 | `principal` | 发起人的来源和用户编号，供后台重新验权。不含凭证，擦除历史时清空 |
 | `engine` | 开始执行它的调度版本。空表示还没有开始 |
-| `owner`、`until` | 当前执行者的名字和到期时间，同时有值或同时为空。`owner` 只用于排查 |
+| `owner`、`until` | 当前执行者的名字和到期时间，同时有值或同时为空。`owner` 只用于排查。取消后是正在[提问](COMMANDS.md#查询)的收尾者 |
 | `takeovers` | 连续多少次接管后没有存下新步骤。开始执行、每存一步都归零 |
 
 `fence` 为奇数表示正在执行，偶数表示空闲。
@@ -28,7 +28,8 @@
 | 等待表单 | 同上，与进度同事务 | +1 | `interaction.required` |
 | 等待[审批](COMMANDS.md#审批) | 同上，步骤号不变 | +1 | `interaction.required` |
 | 结束 | 同上 | +1 | 见[结束](#结束) |
-| 取消运行中 | 本人取消，或治理原因 | +1 | `run.cancel_requested`、`run.cancelled`。有不明的许可时只有前一个 |
+| 取消运行中 | 本人取消，或治理原因 | +1 | `run.cancel_requested`、`run.cancelled`。有不明的许可时先只有前一个，见[收尾](COMMANDS.md#取消与收尾) |
+| 取得查询资格 | `cancel_requested`，没有人正在提问，截止未到 | +2 | 无 |
 
 - **每次写入都核对** `running`、`fence`、没有取消标记，并在拿到 Run 行锁之后读数据库时钟，确认还没到期。
   恰好到期算过期。过期的租约不会恢复，即使没人接管。
@@ -90,7 +91,7 @@ python -m api.run_platform worker --generation <世代> --slots 4
   PostgreSQL 不能存的空字符和残缺的代理字符换成 U+FFFD。
 - 数据库、网络、内存等原因不说明图有问题，不写终态。Run 留在 `running`，等租约到期后接着跑。
 - 提交丢了回应时不猜测。终态已写入则旧代次的重试被拒绝，没写入则由下一个执行者重新结束。
-- 没有不明的许可时，取消运行中的 Run 立即完成。有的话停在 `cancel_requested`，终态由 S5 的收尾者写，见[取消](COMMANDS.md#取消)。
+- 没有不明的许可时，取消运行中的 Run 立即完成。有的话停在 `cancel_requested`，终态由收尾者写，见[取消与收尾](COMMANDS.md#取消与收尾)。
 
 ## 后台授权
 
@@ -118,7 +119,7 @@ python -m api.run_platform dispatcher --generation <世代>
 
 ## 调度版本
 
-[`ENGINE`](../../agent/progress.py) 同时是进度载荷的版本。**批次划分、汇合、循环、可恢复组件或工具循环重放的结果变了，就加 1。**
+[`ENGINE`](../../agent/journal.py) 同时是进度载荷的版本。**批次划分、汇合、循环、可恢复组件或工具循环重放的结果变了，就加 1。**
 跟进 RAGFlow 时尤其要查这一条，待跟进的 [`9f7bc613b`](https://github.com/infiniflow/ragflow/commit/9f7bc613b) 就会改变批次划分。
 
 - **不靠人记。** [样本](../../tests/fixtures/agent_progress/)是写到一半的真实进度，单测要求当前代码接着跑出同样的结果。
@@ -139,7 +140,7 @@ python -m api.run_platform dispatcher --generation <世代>
 
 ## 日志与回退
 
-日志只有编号、原因和异常类型，不含正文。需要告警的事件：`executor_stuck`、`other_engine_left`、`outbox_backlog`、`engine_retired`。
+日志只有编号、原因和异常类型，不含正文。需要告警的事件：`executor_stuck`、`other_engine_left`、`outbox_backlog`、`engine_retired`、`receipt_conflict`。
 
 回退时先把闸门改为 `drain`，等执行中的 Run 结束，或用新版本的 `retire` 处理，再停进程。v1 不受影响。租约表有数据时迁移拒绝降级。
 

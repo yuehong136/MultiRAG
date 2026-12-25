@@ -1,7 +1,8 @@
 # H0-05.2 · 逐轮保存、命令、许可与发送
 
 2026-12-25 · [RUN-ADR-17](DECISIONS.md#run-adr-17--先存模型回复一条命令最多一个许可) 的合同。取舍依据和实测见 [S4 方案](HARNESS-05.2-S4.md)。
-只接隔离的接收器，默认关闭。**有不明许可的取消要等 S5 收尾，合入后仍不能开放。**
+只接隔离的接收器，默认关闭。**仍不能开放**，还差什么见 [S5 方案](HARNESS-05.2-S5.md#s5-之后还差什么)。
+取消的收尾依据 [RUN-ADR-18](DECISIONS.md#run-adr-18--独立的收尾者只凭证据结束取消)。
 
 | 子片 | 内容 | 状态 |
 |---|---|---|
@@ -10,6 +11,7 @@
 | S4c | [发送](#发送)：许可、回执与核对 | 已实现 |
 | S4d | [审批](#审批)：接口、等待与消费 | 已实现，只有测试用的隔离实现 |
 | S4e | [多进程组合验收](#组合验收) | 本机通过 |
+| S5a | [取消与收尾](#取消与收尾) | 已实现 |
 
 ## 存储
 
@@ -179,21 +181,71 @@ MCP 会话在 `tools/call` 离开前[问一次闸门](../../common/mcp_tool_call
 
 ### 迟到与矛盾
 
-- 失去执行权的进程只能追加回执和发送结论，不改命令、槽位和运行。
+- 失去执行权的进程只追加回执和发送结论，不改槽位和运行。命令还是 `open` 的，留给有权决定的一方。
+- 运行已经结束、命令是 `unknown` 的，按这份证据改成 `applied` 或 `not_applied`。前者继续占用单据号，后者释放。
+  **运行的终态和事件不改**，所以会看到运行是 `outcome_unknown`，而动作清单里写着已生效。
+- 执行者看到请求没有离开进程时，这个结论没有回执，只记在发送记录里。它同样算证据。
 - 只发过一次却收到互相矛盾的回执，命令变为 `conflict`，运行以 `outcome_unknown` 结束。运行已经结束的，终态不改。
 - 业务键已经被新命令占用时，旧命令不再改状态，只留下两条回执和一条错误日志。
 
-### 取消
+验证见[判定与闸门](../../tests/unit/test_run_sending.py)、[数据库与传输故障](../../tests/integration/test_run_sending.py)和[进程强杀与冻结](../../tests/integration/test_run_processes.py)。
+[银行](../../tests/support/run_outside.py)是独立进程，分别记录收到和生效；[线路](../../tests/support/run_wire.py)记录离开 worker 的请求，并在指定位置丢掉请求或回应。
+
+## 取消与收尾
 
 | 取消时 | 结果 |
 |---|---|
-| 没有许可，或所有许可都有结论 | 与以前相同，立即 `cancelled`，没有许可的命令撤回 |
-| 有许可还没有结论 | 返回 202，停在 `cancel_requested`，不再登记和发送。命令保持 `open`，由 S5 收尾 |
+| 没有许可，或每个许可都已有证据 | 立即 `cancelled`，返回 200 |
+| 有许可还没有证据 | 返回 202，停在 `cancel_requested`，由收尾者写终态 |
 
-撤权、停用和版本退役遇到不明许可时也停在 `cancel_requested`。
+两种情况都在同一事务撤回没有许可的命令，释放它们的单据号。从此不再登记、核发许可和重送。
+撤权、停用和版本退役取消一个等待中的运行时，规则相同。版本退役时**正在执行**的运行直接 `interrupted`。
 
-验证见[判定与闸门](../../tests/unit/test_run_sending.py)、[数据库与传输故障](../../tests/integration/test_run_sending.py)和[进程强杀与冻结](../../tests/integration/test_run_processes.py)。
-[银行](../../tests/support/run_outside.py)是独立进程，分别记录收到和生效；[线路](../../tests/support/run_wire.py)记录离开 worker 的请求，并在指定位置丢掉请求或回应。
+### 裁决
+
+[收尾者](../../api/run_platform/settling.py)在一个事务里加锁、重读证据和数据库时钟，然后决定。它不依赖内存里的计时，所以谁来做、重启几次都一样。
+
+| 条件 | 终态 |
+|---|---|
+| 每个许可都有结论 | 立即 `run.cancelled` |
+| 只剩互相矛盾的回执 | 立即 `run.interrupted`，`outcome_unknown`。等下去也不会变 |
+| 到了截止仍有不明 | `run.interrupted`，`outcome_unknown`。命令变为 `unknown`，单据号继续占用 |
+
+- **截止是首次取消后 30 秒，从不后移。** 重复取消、重启和接管都不改它。
+- 收尾者从不写 `completed` 或 `failed`，也不改进度、槽位和历史。
+- 终态事件带各结论的动作数 `data.actions`，包括 `applied`、`not_applied` 和 `unknown`。没有核发过许可的，`data.stage` 仍是 `no_dispatch`。
+- 历史范围或 Run 行正被别人锁着时跳过，下一轮再看，一个卡住的运行不会拖住其他运行。
+
+### 查询
+
+执行者已经不在、回执也没有时，收尾者可以按单据号[问接收方](../../api/run_platform/enquiry.py)。
+
+- 只有 `user_requested`、`superseded` 和 `expired` 才问。撤权、停用或来源变化后不问，每次提问之前都重新核对。
+- 问题来自存下的模型回复。摘要、参数、声明版本都对得上才问，对不上就不问，等截止。
+- 会话只能调用 `lookup`，参数只有业务键，调用其他工具会被闸门拦下。查到编号写一条回执，**查不到、超时和出错都不算结论**。
+- 一个运行同时只有一名收尾者有资格提问，资格最长 10 秒，不超过截止，也不能续。两轮之间隔 3 秒。
+- 每次最多等 5 秒。一名收尾者最多同时问 16 个运行，同一个服务最多 4 个，不回应的服务不会占满名额。裁决不等待查询。
+- 工具声明由可信宿主传入（`Clerk(tools=…)`），要与 worker 一致。**命令行启动的收尾者没有声明，只裁决，不提问。**
+- 需要委托凭据的 MCP 服务本期不支持，问不到结果，按不明处理。
+
+### 进程
+
+```powershell
+python -m api.run_platform settler --generation <世代>
+```
+
+它不加载 Canvas、组件和模型客户端，由 [import-linter](../../pyproject.toml) 和[单测](../../tests/unit/test_run_settler_is_light.py)固定。本机实测约 166 MiB，worker 约 1,061 MiB。
+可以同时起几个，也可以都停掉：停机期间运行停在 `cancel_requested`，恢复后接着收尾，已过截止的立即结束。
+
+有待收尾的运行时每 1 秒看一次，平时每 5 秒看一次，不需要 Valkey。
+
+### 动作清单
+
+[`read_actions`](../../api/run_platform/ledger.py) 按与 `read_events` 相同的权限，列出一个运行登记的动作：操作、状态、是否核发过许可、接收方编号。
+不含账户和参数。还没有 HTTP 路由。核发过许可的运行一律不能重试。
+
+验证见[数据库与真实 MCP 会话](../../tests/integration/test_run_settling.py)和[进程强杀与冻结](../../tests/integration/test_run_processes.py)。
+证据与截止、多名收尾者与重复取消各竞争 20 次。
 
 ## 组合验收
 

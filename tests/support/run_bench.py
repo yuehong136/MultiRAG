@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Tenant, User, UserCanvas, UserCanvasVersion, UserTenant
+from api.db.db_models import MCPServer, Tenant, User, UserCanvas, UserCanvasVersion, UserTenant
 from api.db.run_models import (
     CanvasScope,
     Run,
@@ -35,7 +35,7 @@ from api.db.run_models import (
     RunTurn,
 )
 from api.db.services.canvas_run_access import background_access
-from api.run_platform import apply_run_event, ledger
+from api.run_platform import admission, apply_run_event, ledger
 from api.run_platform.access import Access
 from api.run_platform.canvas import existing, source_for
 from api.run_platform.commands import CanvasTarget, Refused, RunState, SubmitInteraction
@@ -43,6 +43,7 @@ from api.run_platform.execution import Execution, Sessions
 from api.run_platform.lease import Candidate, Held, candidates, take
 from api.run_platform.progress import advance
 from api.run_platform.tools import Action, Approvals, ToolPolicy, Tools
+from common.constants import MCPServerType
 from tests.support.agent_turns import AGENT, agent_params
 from tests.support.canvas_path_reset import dag_dsl
 from tests.support.database import scratch_database
@@ -184,7 +185,7 @@ class Bench:
             goal = CanvasTarget.model_validate(target)
             source = await source_for(db, self.access, goal, lock=True, new_history=uuid4().hex)
             payload = {"protocol": "forms-v1", "input": {"parts": [{"type": "text", "text": text}]}}
-            return (await ledger.create(db, self.access, source, goal, revision, payload, self.tools)).id
+            return (await admission.create(db, self.access, source, goal, revision, payload, self.tools)).id
 
         return self.host(create)
 
@@ -223,6 +224,16 @@ class Bench:
         await ledger.authority(db, self.generation, lock=True)
         run, _ = await existing(db, self.access, run_id, "read", lock=True)
         return (await ledger.cancel(db, run, self.access.actor_ref, "user_requested", None))[1]
+
+    def serve(self, servers: dict[str, str]) -> None:
+        """Configure these MCP servers for whoever reads them from the database."""
+        with Session(self.engine) as db, db.begin():
+            for key, url in servers.items():
+                db.merge(MCPServer(id=key, name=key, tenant_id=self.owner, url=url, server_type=MCPServerType.STREAMABLE_HTTP.value, variables={}, headers={}))
+
+    def cut_off(self, run_id: str) -> None:
+        """The time to wait for evidence is over. Only the stored deadline moves, never a clock."""
+        self.update(Run, Run.id == run_id, Run.cancel_cutoff.is_not(None), cancel_at=Run.cancel_at - timedelta(seconds=30), cancel_cutoff=Run.cancel_cutoff - timedelta(seconds=30))
 
     def cancel(self, run_id: str) -> str:
         return str(self.host(lambda db: self.cancelling(db, run_id)).status)
@@ -323,7 +334,8 @@ def proof(engine: sa.Engine, run_id: str) -> dict[str, Any]:
         ends = [kind for kind in kinds if kind in {"run.completed", "run.failed", "run.interrupted", "run.cancelled"}]
         assert len(ends) == int(run.terminal_at is not None)
         assert (run.fence % 2 == 1) == (run.status == "running")
-        assert run.status == "running" or (lease.until is None and lease.owner is None), "A lease outlived its execution"
+        # Whoever asks a receiver about a cancelled Run has a turn as well.
+        assert run.status in ("running", "cancel_requested") or (lease.until is None and lease.owner is None), "A lease outlived its execution"
         answers = [event.data["parts"][0]["text"] for event in events if event.kind == "message.snapshot"]
         assert len(answers) == int(run.status == "completed") == scope.history_revision
         states = set(reader.scalars(sa.select(RunCommand.state).where(RunCommand.run_id == run_id)))

@@ -138,6 +138,11 @@ class Tools:
                 raise ValueError("A tool is declared twice")
             self._policies[policy.server_id, policy.tool] = policy
 
+    @property
+    def act(self) -> bool:
+        """Whether any of them can change something outside."""
+        return any(policy.effect == "side_effect" for policy in self._policies.values())
+
     def find(self, server_id: str, tool: str) -> ToolPolicy | None:
         policy = self._policies.get((server_id, tool))
         if policy is None or not policy.usable or (policy.action is not None and policy.action.approval and self.approvals is None):

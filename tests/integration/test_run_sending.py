@@ -15,16 +15,17 @@ import sqlalchemy as sa
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from agent.progress import CallResult, OutcomeUnknown, ProgressError
+from agent.journal import CallResult, OutcomeUnknown, ProgressError
 from api.db.db_models import User, UserCanvasVersion
 from api.db.run_models import RunPermit, RunReceipt
 from api.run_platform import sending
 from api.run_platform.commands import Refused
 from api.run_platform.endings import finish
+from api.run_platform.evidence import Finding
 from api.run_platform.execution import Sessions
 from api.run_platform.lease import Held, candidates, interrupt, take
 from api.run_platform.progress import advance
-from api.run_platform.sending import Finding, Sending
+from api.run_platform.sending import Sending
 from api.run_platform.tools import Tools
 from api.run_platform.turns import TurnJournal
 from tests.support.run_bench import banking
@@ -496,12 +497,13 @@ def test_no_end_hides_an_unknown_outcome(shared: Lab, registered: Callable[[], R
         shared.b.host(lambda db: finish(db, shared.b.access, shared.b.generation, one.held, error=error))
     assert shared.end(one.held.run_id) == ("interrupted", "outcome_unknown") and shared.commands(one.held.run_id)[0].state == "unknown"
     before = shared.b.rows(one.held.run_id)
-    # The answer arrives after all. It is kept, and neither the Run nor the command changes.
+    # The answer arrives after all. The command learns what happened, and the end of the Run stays as it is.
     finding = Finding("applied", "response", "p", "P-1")
     with pytest.raises(Refused, match="RUN_STATE_CONFLICT"):
         shared.b.hosted(lambda sessions: one.sending(sessions)._conclude(finding, attempt=1))
     after = shared.b.rows(one.held.run_id)
-    assert {name for name in after if after[name] != before[name]} == {"t_ai_run_receipts", "sends"} and shared.receipts(one.held.run_id) == [("response", "applied", "P-1")]
+    assert {name for name in after if after[name] != before[name]} == {"t_ai_run_receipts", "sends", "t_ai_run_commands"} and shared.receipts(one.held.run_id) == [("response", "applied", "P-1")]
+    assert shared.commands(one.held.run_id)[0].state == "applied" and shared.end(one.held.run_id) == ("interrupted", "outcome_unknown")
 
 
 @pytest.mark.parametrize("late", [False, True])

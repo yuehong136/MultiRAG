@@ -72,7 +72,9 @@ class Faults:
     # Report this point and stay there: "claimed", "node:<id>", "before:<step>",
     # "after:<step>", "ending", "ended", and around the writes of an Agent
     # "asked:<turn>", "kept:<turn>", "called:<turn>.<slot>", "known:<turn>.<slot>". An action
-    # that has its permit and has not left yet is at "permitted:<turn>.<slot>".
+    # that has its permit and has not left yet is at "permitted:<turn>.<slot>". A settler can
+    # be at "asking", "answered" before it writes that down, "told" behind that, and "deciding"
+    # with every lock of its decision in its hands.
     at: str = ""
     # How long it stays there. A frozen process goes on after it has been thawed.
     stay: float = 3600
@@ -175,6 +177,43 @@ def _install(folder: Path, name: str, faults: Faults) -> None:
         setattr(worker, attribute, value)
 
 
+def _install_settler(folder: Path, name: str, faults: Faults) -> None:
+    from api.run_platform import settler
+
+    ask, answer, settle = settler.ask, settler.Settler._answer, settler.settle
+
+    async def reach(point: str, run_id: str) -> None:
+        if faults.at == point:
+            with (folder / "reached").open("a", encoding="utf-8") as out:
+                out.write(f"{run_id} {point} {name}\n")
+            await asyncio.sleep(faults.stay)
+
+    async def asking(sessions: Any, generation: str, enquiry: Any, question: Any) -> Any:
+        await reach("asking", enquiry.run_id)
+        finding = await ask(sessions, generation, enquiry, question)
+        if finding is not None:
+            await reach("answered", enquiry.run_id)
+        return finding
+
+    async def answering(self: Any, enquiry: Any, question: Any) -> bool:
+        known = await answer(self, enquiry, question)
+        if known:
+            await reach("told", enquiry.run_id)
+        return known
+
+    async def settling(db: Any, generation: str, run_id: str) -> Any:
+        if faults.at == "told":
+            # Its other loop would decide before anyone could end the process.
+            await asyncio.sleep(faults.stay)
+        result = await settle(db, generation, run_id)
+        if result in ("cancelled", "interrupted"):
+            await db.flush()
+            await reach("deciding", run_id)
+        return result
+
+    settler.ask, settler.Settler._answer, settler.settle = asking, answering, settling  # type: ignore[method-assign]
+
+
 def _connect(outside: Outside) -> None:
     """Agents of this process reach only that provider and those servers."""
     from common import safe_mcp_http
@@ -197,18 +236,21 @@ def _child(arguments: list[str], url: str, valkey: dict[str, Any], limits: dict[
     pytest_socket.socket_allow_hosts(["127.0.0.1", "::1", "localhost"], allow_unix_socket=True)
     with (folder / f"{name}.log").open("w", encoding="utf-8", buffering=1) as log, redirect_stderr(log), redirect_stdout(log):
         from api.db import db_models
-        from api.run_platform import worker
+        from api.run_platform import enquiry, settler, worker
         from api.run_platform.__main__ import main
         from common import app_config
 
         # Only the addresses differ from what the command line would read.
         settings = app_config.get_app_config().model_copy(update={"redis": app_config.RedisConfig(**valkey)})
         with patch.object(db_models, "DATABASE_URL", url), patch.object(app_config, "get_app_config", lambda: settings):
-            _install(folder, name, faults)
+            (_install_settler if arguments[0] == "settler" else _install)(folder, name, faults)
             if outside is not None:
                 _connect(outside)
-            with patch.object(worker, "Limits", partial(worker.Limits, **limits)), patch.object(worker, "Host", partial(worker.Host, tools=tools)):
-                code = main(arguments)
+            enquiry.TURN = limits.pop("turn", enquiry.TURN)
+            parts = [(worker, "Limits", limits), (settler, "Pace", limits), (worker, "Host", {"tools": tools}), (settler, "Clerk", {"tools": tools})]
+            for owner, part, given in parts:
+                setattr(owner, part, partial(getattr(owner, part), **given))
+            code = main(arguments)
     raise SystemExit(code)
 
 
@@ -296,6 +338,9 @@ class Crew:
         member.freeze()
         return member
 
+    def settler(self, faults: Faults = Faults(), **pace: Any) -> Member:
+        return self._start(["settler"], pace, faults)
+
     def dispatcher(self) -> Member:
         return self._start(["dispatcher"], {}, Faults())
 
@@ -350,6 +395,10 @@ class Crew:
     def reached(self) -> dict[str, tuple[str, str]]:
         """Which Run is held at which point by which process."""
         return {name: (run_id, what) for run_id, what, name in self._lines("reached")}
+
+    def all_held(self, member: Member) -> set[str]:
+        """Every Run that this process holds at its point."""
+        return {run_id for run_id, _, name in self._lines("reached") if name == member.name}
 
     def held(self, member: Member, seconds: float = 100) -> str:
         """The Run that this process holds at its point."""

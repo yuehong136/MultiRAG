@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from api.db.db_models import AgentExecutionOrigin, API4Conversation, Base, Tenant, User, UserCanvas, UserCanvasVersion, UserTenant
-from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunOutbox, RunRequest
+from api.db.run_models import CanvasScope, Run, RunCommand, RunEvent, RunInteraction, RunIssuer, RunOutbox, RunPermit, RunRequest
 from api.run_platform import ledger, maintenance
 from api.run_platform.commands import Refused
 from api.run_platform.domain import RunStatus
@@ -130,6 +130,27 @@ def test_draft_scope_alias_and_explicit_safe_retry(lab: Lab) -> None:
     with Session(lab.engine) as reader:
         rows = list(reader.scalars(sa.select(CanvasScope).where(CanvasScope.agent_id == lab.agent)))
         assert len(rows) == 1 and rows[0].history_revision == 0
+
+
+def test_a_run_that_was_allowed_to_act_is_never_retried(lab: Lab) -> None:
+    """No graph of the pilot gets here. The permit alone decides, whatever else would allow it."""
+    create = lab.message()
+    run = check(lab.a.send(lab.a.reserve(create), body=lab.create_body(create)), 202)["run"]
+    check(lab.a.send(lab.a.reserve(_cancel(run["id"])), run_id=run["id"]), 200)
+    retry = lab.a.reserve({"operation": "retry", "run_id": run["id"]})
+    command = uuid4().hex
+    with Session(lab.engine) as db, db.begin():
+        now, row = db.scalars(sa.select(sa.func.clock_timestamp())).one(), db.get_one(Run, run["id"])
+        digests = {"args_digest": "0" * 64, "policy_revision": "0" * 64}
+        db.add(RunCommand(id=command, tenant_id=row.tenant_id, run_id=row.id, account_ref="bank-1", operation="pay", business_key=command, state="applied", created_at=now, settled_at=now, **digests))
+        db.flush()
+        db.add(RunPermit(id=uuid4().hex, command_id=command, fence=1, issued_at=now, send_before=now + timedelta(seconds=10), **digests))
+    check(lab.b.send(retry, body=FIXTURE["retry"], run_id=run["id"]), 409, "RUN_STATE_CONFLICT")
+    with Session(lab.engine) as db, db.begin():
+        db.execute(sa.delete(RunPermit).where(RunPermit.command_id == command))
+        db.execute(sa.delete(RunCommand).where(RunCommand.id == command))
+    # The refusal has not used up the key.
+    check(lab.b.send(retry, body=FIXTURE["retry"], run_id=run["id"]), 202)
 
 
 def test_admission_binds_source_digest_and_release(lab: Lab) -> None:

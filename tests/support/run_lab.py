@@ -15,7 +15,7 @@ import pytest
 import sqlalchemy as sa
 
 from agent.canvas import Graph
-from agent.progress import CallResult, ProgressError, SavedTurn, ToolRequest, ToolTarget
+from agent.journal import CallResult, ProgressError, SavedTurn, ToolRequest, ToolTarget
 from api.db.run_models import RunCommand, RunPermit, RunReceipt, RunSend, RunToolCall, RunTurn
 from api.run_platform import sending
 from api.run_platform.commands import Refused

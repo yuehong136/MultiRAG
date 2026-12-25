@@ -2,7 +2,8 @@
 
 Only the admission port can create a Run. Only the holder of its lease can
 move it through the graph and end it. A cancellation may end a Run that is
-still executing, unless a permit to act outside has no outcome yet. Waiting is
+still executing, but not before ``conclude`` knows what became of its actions,
+or its cutoff has passed. Waiting is
 a trusted form checkpoint, never an HTTP verb. Version 1 is a host-selected
 form position. Version 2 names a saved step. Version 3 names the approvals
 that calls of the current step still need, and no command can answer it.
@@ -10,6 +11,7 @@ that calls of the current step still need, and no command can answer it.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -17,17 +19,15 @@ from uuid import uuid4
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunOutbox
+from api.db.run_models import CanvasScope, Run, RunCommand, RunEvent, RunInteraction, RunIssuer, RunLease, RunOutbox, RunPermit, RunReceipt
 from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.access import Access
-from api.run_platform.actions import close_commands, unsettled
+from api.run_platform.actions import assess, close_commands, tally
 from api.run_platform.canvas import Source, conflict, existing
 from api.run_platform.commands import CanvasTarget, Refused, RunSnapshot, RunState, SubmitInteraction, Waiting, invalid, unavailable
 from api.run_platform.domain import DesiredRunState, RunLifecycle, RunStatus
 from api.run_platform.forms import first_position, validate_answer, validate_position
-from api.run_platform.preflight import GraphRefused, check_graph
 from api.run_platform.schemas import RunEventEnvelope
-from api.run_platform.tools import Tools
 
 MAX_WAIT = timedelta(days=1)
 # A process can stop in the middle of a transaction and keep its row locks. The
@@ -79,6 +79,34 @@ async def read_events(db: AsyncSession, access: Access, generation: str, run_id:
     return [event_envelope(run, event) for event in await db.scalars(query)]
 
 
+@dataclass(frozen=True, slots=True)
+class ActionView:
+    """One action of a Run as its owner may see it. ``sent`` says that it was allowed to leave."""
+
+    id: str
+    operation: str
+    state: str
+    sent: bool
+    reference: str | None
+
+
+async def read_actions(db: AsyncSession, access: Access, generation: str, run_id: str, *, limit: int = 200) -> list[ActionView]:
+    """What a Run has set in motion outside, also after it has ended. The number is the one that its receiver gave."""
+    if not 0 < limit <= 1000:
+        unavailable()
+    await authority(db, generation, lock=False)
+    run, _ = await existing(db, access, run_id, "read", lock=False)
+    number = sa.select(RunReceipt.reference).where(RunReceipt.command_id == RunCommand.id, RunReceipt.verdict == "applied").order_by(RunReceipt.observed_at).limit(1).scalar_subquery()
+    query = (
+        sa.select(RunCommand.id, RunCommand.operation, RunCommand.state, RunPermit.id.is_not(None), number)
+        .outerjoin(RunPermit, RunPermit.command_id == RunCommand.id)
+        .where(RunCommand.run_id == run.id)
+        .order_by(RunCommand.created_at, RunCommand.id)
+        .limit(limit)
+    )
+    return [ActionView(*row._tuple()) for row in await db.execute(query)]
+
+
 async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target: RunStatus | None = None, data: dict[str, Any] | None = None) -> None:
     if target is not None:
         step = lifecycle(run).transition(target, expected_version=run.version)
@@ -106,46 +134,6 @@ async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target
         db.add(RunOutbox(event_id=event.id, topic="ready", next_at=now))
 
 
-async def create(db: AsyncSession, access: Access, source: Source, target: CanvasTarget, history_revision: int, payload: dict[str, Any], tools: Tools, previous: Run | None = None) -> Run:
-    try:
-        first_position(source.snapshot)
-        check_graph(source.snapshot, tools)
-    except GraphRefused as error:
-        raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details=error.details) from None
-    except ValueError:
-        raise Refused(422, "RUN_OPERATION_UNSUPPORTED") from None
-    scope = await source.bind_scope(db, access, history_revision)
-    if await db.scalar(sa.select(Run.id).where(Run.tenant_id == scope.tenant_id, Run.scope_id == scope.id, Run.terminal_at.is_(None))) is not None:
-        raise state_conflict()
-    if history_revision or source.spoken:
-        # A Run starts from the frozen graph alone and would silently forget them.
-        raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details={"reason": "history_not_supported"})
-    now = await clock(db)
-    run = Run(
-        id=uuid4().hex,
-        tenant_id=scope.tenant_id,
-        scope_id=scope.id,
-        turn_id=uuid4().hex,
-        actor_ref=access.actor_ref,
-        history_revision=history_revision,
-        previous_id=previous.id if previous else None,
-        target=target.model_dump(exclude_none=True),
-        graph_digest=source.digest,
-        payload=payload,
-        status=RunStatus.ACCEPTED.value,
-        version=1,
-        last_seq=0,
-        fence=0,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(run)
-    await append(db, run, now, "run.accepted", data={"operation": "retry" if previous else "message", "target_type": target.type, "mode": target.mode})
-    await append(db, run, now, "run.queued", target=RunStatus.QUEUED)
-    db.add(RunLease(run_id=run.id, tenant_id=run.tenant_id, principal=access.principal, takeovers=0))
-    return run
-
-
 async def release(db: AsyncSession, run: Run) -> None:
     """Nobody executes this Run any more. The caller holds its lock and moves the fence.
 
@@ -155,6 +143,12 @@ async def release(db: AsyncSession, run: Run) -> None:
     lease = await db.get(RunLease, run.id, populate_existing=True)
     if lease is not None:
         lease.owner = lease.until = None
+
+
+async def free_history(db: AsyncSession, scope_id: str | None) -> bool:
+    """Lock the history, or return at once while anyone else is deciding about it."""
+    query = sa.select(CanvasScope.id).where(CanvasScope.id == scope_id).with_for_update(key_share=True, skip_locked=True)
+    return await db.scalar(query) is not None
 
 
 async def locked_run(db: AsyncSession, run_id: str) -> Run | None:
@@ -342,6 +336,29 @@ async def submit(db: AsyncSession, run: Run, source: Source, command: SubmitInte
     return wait
 
 
+async def may_have_sent(db: AsyncSession, run_id: str) -> bool:
+    return await db.scalar(sa.select(RunPermit.id).join(RunCommand, RunCommand.id == RunPermit.command_id).where(RunCommand.run_id == run_id).limit(1)) is not None
+
+
+async def conclude(db: AsyncSession, run: Run, now: datetime) -> bool:
+    """End a cancelled Run as soon as the evidence allows it, and at its cutoff in any case.
+
+    Only what is committed counts, never what a process remembers. The caller
+    holds the lock of the Run. Waiting cannot resolve a contradiction.
+    """
+    left = await assess(db, run.id, now)
+    await db.flush()
+    if left == "waiting" and run.cancel_cutoff is not None and now < run.cancel_cutoff:
+        return False
+    await release(db, run)
+    sent = await tally(db, run.id)
+    if left == "nothing":
+        await append(db, run, now, "run.cancelled", target=RunStatus.CANCELLED, data={"stage": "settled", "actions": sent} if sent else {"stage": "no_dispatch"})
+    else:
+        await append(db, run, now, "run.interrupted", target=RunStatus.INTERRUPTED, data={"code": "outcome_unknown", "actions": sent})
+    return True
+
+
 async def cancel(db: AsyncSession, run: Run, actor: str, reason: str, observed: int | None) -> tuple[int, RunState]:
     step = lifecycle(run)
     if step.terminal or step.status == RunStatus.CANCEL_REQUESTED:
@@ -360,8 +377,6 @@ async def cancel(db: AsyncSession, run: Run, actor: str, reason: str, observed: 
         unavailable()
     now = await clock(db)
     await release(db, run)
-    # A permit is committed under the lock of its Run. So this stays true until the fence moves.
-    acting = await unsettled(db, run.id)
     run.cancel_at = now
     run.cancel_cutoff = now + timedelta(seconds=30)
     run.cancel_actor = actor
@@ -369,8 +384,6 @@ async def cancel(db: AsyncSession, run: Run, actor: str, reason: str, observed: 
     # An executor that has not noticed yet loses its writes, and may not send any more.
     run.fence += 1 if executing else 2
     await append(db, run, now, "run.cancel_requested", target=RunStatus.CANCEL_REQUESTED, data={"reason_code": reason})
-    if acting:
-        # Something may have happened outside. Only whoever finds out may end this Run.
-        return 202, RunState(id=run.id, status=RunStatus.CANCEL_REQUESTED, version=run.version)
-    await append(db, run, now, "run.cancelled", target=RunStatus.CANCELLED, data={"stage": "no_dispatch"})
-    return 200, RunState(id=run.id, status=RunStatus.CANCELLED, version=run.version)
+    # A permit is committed under the lock of its Run, so no new one can appear behind this.
+    ended = await conclude(db, run, now)
+    return (200 if ended else 202), RunState(id=run.id, status=RunStatus(run.status), version=run.version)

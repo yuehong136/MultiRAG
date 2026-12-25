@@ -2,6 +2,7 @@
 
 python -m api.run_platform worker --generation <epoch>
 python -m api.run_platform dispatcher --generation <epoch>
+python -m api.run_platform settler --generation <epoch>
 python -m api.run_platform retire --generation <epoch> --engine <older engine>
 """
 
@@ -27,9 +28,10 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     worker.add_argument("--slots", type=int, default=4)
     worker.add_argument("--drain", action="store_true", help="only finish what this engine has begun")
     dispatcher = commands.add_parser("dispatcher", help="send committed notifications")
+    settler = commands.add_parser("settler", help="end cancelled Runs from the evidence about their actions")
     retire = commands.add_parser("retire", help="end the Runs of an engine whose last worker is gone")
     retire.add_argument("--engine", type=int, required=True)
-    for command in (worker, dispatcher, retire):
+    for command in (worker, dispatcher, settler, retire):
         command.add_argument("--generation", required=True, help="the issuer generation this host is trusted for")
     arguments = parser.parse_args(argv)
     if arguments.command == "worker" and arguments.slots < 1:
@@ -49,10 +51,7 @@ async def _serve(arguments: argparse.Namespace) -> int:
 
     from api.db.db_models import DATABASE_URL, engine_kwargs
     from api.db.services.canvas_run_access import background_access
-    from api.run_platform.dispatcher import serve
     from api.run_platform.maintenance import retire, stranded
-    from api.run_platform.stream import client, hints
-    from api.run_platform.worker import EXIT_STUCK, Host, Limits, Worker
     from common.app_config import get_app_config
 
     def engine() -> AsyncEngine:
@@ -62,15 +61,27 @@ async def _serve(arguments: argparse.Namespace) -> int:
     generation: str = arguments.generation
     redis = get_app_config().redis
     if arguments.command == "worker":
+        # Only this process loads the graph and the model clients.
+        from api.run_platform.stream import hints
+        from api.run_platform.worker import EXIT_STUCK, Host, Limits, Worker
+
         worker = Worker(Host(engine, generation, background_access, drain=arguments.drain), Limits(slots=arguments.slots), hints=hints(redis, generation))
         _on_signal(worker.leave)
         return 0 if await worker.run() else EXIT_STUCK
     pool = engine()
     sessions = async_sessionmaker(pool, expire_on_commit=False, autoflush=False)
     try:
-        if arguments.command == "dispatcher":
+        if arguments.command in ("dispatcher", "settler"):
             leaving = asyncio.Event()
             _on_signal(leaving.set)
+            if arguments.command == "settler":
+                from api.run_platform.settler import Clerk, Settler
+
+                await Settler(Clerk(sessions, generation, background_access)).run(leaving)
+                return 0
+            from api.run_platform.dispatcher import serve
+            from api.run_platform.stream import client
+
             async with client(redis) as connection:
                 await serve(sessions, connection, generation, leaving)
             return 0
@@ -95,7 +106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = _arguments(argv)
     # Replace what an import may have set up, or the default level hides every event below.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", force=True)
-    from api.run_platform.worker import loop_factory
+    from api.run_platform.execution import loop_factory
     from common.bootstrap import ensure_initialized
 
     # Configuration only. A Run of this pilot reads neither documents nor files.

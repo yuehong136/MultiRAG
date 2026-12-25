@@ -12,7 +12,8 @@ from dataclasses import replace
 from functools import partial
 from typing import Any
 
-from agent.progress import CallResult, Halted, ModelUnsupported, ProgressError, ProgressUnreadable, ProgressUnsavable, ToolRequest, ToolTarget, TurnProgress
+from agent.journal import CallResult, Halted, ModelUnsupported, ProgressError, ProgressUnreadable, ProgressUnsavable, ToolRequest, ToolTarget
+from agent.progress import TurnProgress
 from common.exceptions import TaskCanceledException, ToolError, UnknownToolOutcome
 from common.mcp_tool_call_conn import MCPToolBinding
 from core.llm.chat_model.tool_history import ToolResult

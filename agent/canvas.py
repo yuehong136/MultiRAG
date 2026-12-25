@@ -40,9 +40,10 @@ from agent.component.base import ComponentBase
 from agent.component.variable_assigner import VariableAssigner, check_assignment_conflicts
 from agent.dsl_migration import normalize_chunker_dsl
 from agent.harness import CanvasRecorder
+from agent.journal import ProgressError, raise_failure
 from agent.multibranch import MultiBranch
 from agent.persondata_input import redact_persondata_inputs
-from agent.progress import ProgressError, TurnProgress, raise_failure
+from agent.progress import TurnProgress
 from api.db.joint_services.tenant_model_service import build_default_bundle_async
 from api.db.services.file_service import FileService
 from api.db.services.task_service import has_canceled

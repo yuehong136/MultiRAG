@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from agent.progress import ENGINE
+from agent.journal import ENGINE
 from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunNodeResult, RunProgress, RunRequest, RunToolCall, RunTurn
 from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.commands import unavailable

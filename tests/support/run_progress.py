@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agent.canvas import Canvas
-from agent.progress import CallResult, ProgressError, SavedTurn, ToolRequest, TurnProgress, refusals
+from agent.journal import CallResult, ProgressError, SavedTurn, ToolRequest, refusals
+from agent.progress import TurnProgress
 from common.exceptions import TaskCanceledException
 
 GRAPH = "a" * 64

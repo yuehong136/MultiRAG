@@ -7,8 +7,8 @@ from typing import Any
 import httpx
 import pytest
 
+from agent.journal import ToolTarget
 from agent.model_turns import AgentTurns
-from agent.progress import ToolTarget
 from core.llm import chat
 from tests.support.openai_http import finish_test_logging, intercept_chat
 from tests.support.run_progress import Memory

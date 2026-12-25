@@ -21,7 +21,8 @@ from unittest.mock import patch
 import pytest
 
 from agent.component.base import ComponentBase
-from agent.progress import ENGINE, SavedTurn, finished_answer
+from agent.journal import ENGINE, SavedTurn
+from agent.progress import finished_answer
 from tests.support.agent_turns import Controlled, agent_dsl, controlled_agent
 from tests.support.run_outside import planned, question
 from tests.support.run_progress import Answers, Memory, drive, run, state, story

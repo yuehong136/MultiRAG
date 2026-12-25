@@ -14,7 +14,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.progress import CallResult, SavedTurn, ToolRequest, ToolTarget
+from agent.journal import CallResult, SavedTurn, ToolRequest, ToolTarget
 from api.db.db_models import User
 from api.db.run_models import RunCommand, RunPermit, RunReceipt, RunToolCall, RunTurn
 from api.run_platform import turns

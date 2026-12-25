@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from agent.progress import ENGINE, ProgressError, ProgressUnreadable
+from agent.journal import ENGINE, ProgressError, ProgressUnreadable
 from api.db.db_models import User, UserCanvasVersion
 from api.db.run_models import Run, RunInteraction, RunIssuer, RunNodeResult, RunProgress
 from api.db.services.canvas_run_access import background_access

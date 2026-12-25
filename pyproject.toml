@@ -422,6 +422,36 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
+# 收尾与投递进程只读证据，不执行图：加载组件或模型客户端会多占数百 MB，
+# 也会让它们有能力继续执行。间接导入由 tests/unit/test_run_settler_is_light.py
+# 的子进程用例守。
+name = "Run Platform 的收尾与投递不加载图、组件和模型"
+type = "forbidden"
+source_modules = [
+    "agent.journal",
+    "api.run_platform.actions",
+    "api.run_platform.dispatcher",
+    "api.run_platform.enquiry",
+    "api.run_platform.evidence",
+    "api.run_platform.execution",
+    "api.run_platform.gate",
+    "api.run_platform.lease",
+    "api.run_platform.ledger",
+    "api.run_platform.settler",
+    "api.run_platform.settling",
+]
+forbidden_modules = [
+    "agent.canvas",
+    "agent.component",
+    "agent.progress",
+    "agent.tools",
+    "core",
+    "api.run_platform.preflight",
+    "api.run_platform.worker",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
 # 模型网关对同协议上游走 HTTP 透传，不经过模型驱动；读取模型配置只走
 # api.model_gateway.catalog -> api.db.services.model_provider_service 一条边
 # （设计见 docs/model-gateway/README.md）。先约束直接导入，与上面几条一致。

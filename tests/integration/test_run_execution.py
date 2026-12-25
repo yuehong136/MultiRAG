@@ -13,7 +13,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.progress import ENGINE, CallResult, ProgressUnreadable, ToolRequest
+from agent.journal import ENGINE, CallResult, ProgressUnreadable, ToolRequest
 from api.db.db_models import User, UserCanvasVersion
 from api.db.run_models import CanvasScope, Run, RunIssuer, RunLease
 from api.db.services.canvas_run_access import background_access

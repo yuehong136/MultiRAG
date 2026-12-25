@@ -13,7 +13,8 @@ import pytest
 from agent.canvas import Canvas, Graph
 from agent.component.base import ComponentBase
 from agent.component.variable_assigner import VariableAssigner
-from agent.progress import ENGINE, ProgressError, ProgressUnreadable, ProgressUnsavable, TurnProgress, finished_answer
+from agent.journal import ENGINE, ProgressError, ProgressUnreadable, ProgressUnsavable
+from agent.progress import TurnProgress, finished_answer
 from common.exceptions import TaskCanceledException
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.canvas_path_reset import dag_dsl, nested_assignment_dsl, paused_loop_dsl

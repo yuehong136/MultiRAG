@@ -10,11 +10,12 @@ from typing import Any
 
 import pytest
 
+from agent.journal import CallResult, ProgressError, ProgressUnsavable, ToolRequest, ToolTarget
 from agent.model_turns import AgentTurns, Halted
-from agent.progress import CallResult, ProgressError, ProgressUnsavable, ToolRequest, ToolTarget
-from api.run_platform import sending
+from api.run_platform.evidence import Finding, answered, looked_up
 from api.run_platform.execution import Execution
-from api.run_platform.sending import Finding, Sending, _Gate, answered, looked_up
+from api.run_platform.gate import Gate
+from api.run_platform.sending import Sending
 from api.run_platform.tools import Action, ToolPolicy
 from common.exceptions import ToolError
 from common.mcp_tool_call_conn import Departure, MCPToolCallSession, send_gate
@@ -116,7 +117,7 @@ async def test_a_gate_opens_once_for_its_tool() -> None:
     async def allow(arguments: dict[str, Any]) -> dict[str, Any]:
         return arguments | {"request": "c-1"}
 
-    gate = _Gate("pay", allow)
+    gate = Gate("pay", allow)
     with send_gate(gate):
         with pytest.raises(ToolError):
             await call(session, "other", {})
@@ -136,12 +137,12 @@ async def test_a_call_that_may_not_leave_stays(monkeypatch: pytest.MonkeyPatch, 
         if why == "refused":
             raise ProgressError("no")
         if why == "late":
-            monkeypatch.setattr(sending, "SEND_WITHIN", timedelta(seconds=-1))
+            monkeypatch.setattr("api.run_platform.gate.SEND_WITHIN", timedelta(seconds=-1))
         if why == "left alone":
             gate.shut()
         return arguments
 
-    gate = _Gate("pay", allow)
+    gate = Gate("pay", allow)
     if why == "shut":
         gate.shut()
     with send_gate(gate), pytest.raises(ProgressError if why == "refused" else ToolError):
