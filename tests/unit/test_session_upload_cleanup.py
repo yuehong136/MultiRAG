@@ -153,12 +153,19 @@ def test_agent_session_endpoint_names_the_agents_owner_and_the_caller_and_report
 class _AgentRows(AsyncSession):
     """The Agent's row as its deletion reads and removes it, without a database."""
 
-    def __init__(self, owner_id: str | None) -> None:
+    def __init__(self, owner_id: str | None, unfinished: int = 0) -> None:
         super().__init__()
         self.owner_id = owner_id
+        self.unfinished = unfinished
         self.steps: list[str] = []
 
-    async def scalar(self, *_args: Any, **_kwargs: Any) -> str | None:
+    async def scalar(self, statement: Any, *_args: Any, **_kwargs: Any) -> str | int | None:
+        question = str(statement)
+        if "count(" in question:
+            self.steps.append("count actions" if "t_ai_run_commands" in question else "count runs")
+            return 0 if "t_ai_run_commands" in question else self.unfinished
+        if "FOR UPDATE" in question:
+            self.steps.append("lock")
         return self.owner_id
 
     async def execute(self, statement: Any, *_args: Any, **_kwargs: Any) -> None:
@@ -171,11 +178,12 @@ class _AgentRows(AsyncSession):
         pass
 
 
-@pytest.mark.parametrize("outcome", ["cleaned", "unconfirmed", "not the owner"])
+@pytest.mark.parametrize("outcome", ["cleaned", "unconfirmed", "not the owner", "still running"])
 def test_deleting_an_agent_removes_its_sessions_first_and_keeps_the_agent_until_they_are_gone(client: TestClient, monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
     from api.db.db_models import get_async_db
 
-    db = _AgentRows(None if outcome == "not the owner" else OWNER)
+    db = _AgentRows(None if outcome == "not the owner" else OWNER, unfinished=int(outcome == "still running"))
+    asked = ["count runs", "count actions"]
     client.app.dependency_overrides[get_async_db] = lambda: db
     calls: list[dict[str, str]] = []
 
@@ -192,12 +200,15 @@ def test_deleting_an_agent_removes_its_sessions_first_and_keeps_the_agent_until_
 
     if outcome == "cleaned":
         assert (body["retcode"], body["data"]) == (0, True)
-        assert db.steps == ["sessions", "delete t_ai_user_canvases", "commit"]
+        assert db.steps == [*asked, "sessions", "lock", *asked, "delete t_ai_user_canvases", "commit"]
         assert calls == [{"agent_id": "agent-1", "agent_owner_id": OWNER, "deleter_id": OWNER}]
     elif outcome == "unconfirmed":
         # Nothing can delete a session once its Agent is gone, so the Agent stays for the retry.
         assert body["retcode"] == RetCode.EXCEPTION_ERROR and "retry" in body["retmsg"] and body["data"] is False
-        assert db.steps == ["sessions"]
+        assert db.steps == [*asked, "sessions"]
+    elif outcome == "still running":
+        assert body["retcode"] == RetCode.OPERATING_ERROR and body["data"] == {"running": 1, "unsettled": 0}
+        assert db.steps == asked and calls == []
     else:
         assert body["retcode"] == RetCode.OPERATING_ERROR and body["data"] is False
         assert db.steps == [] and calls == []
