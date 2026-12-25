@@ -1,7 +1,7 @@
 # H0-05.2 · 图预检、工具批次、进度与继续
 
 2026-12-24 · [RUN-ADR-15](DECISIONS.md#run-adr-15--保留-canvas按批次保存进度) 的合同。取舍依据见[评审](HARNESS-05.2-REVIEW.md)。
-本页是 S0 到 S2。领取、租约、接管、结束和投递见[执行合同](EXECUTION.md)。**没有命令登记、许可或发送。** 主应用不注册任何入口。
+本页是 S0 到 S2。领取、租约、接管、结束和投递见[执行合同](EXECUTION.md)。Agent 的每一轮见[命令合同](COMMANDS.md#逐轮保存)。主应用不注册任何入口。
 
 | 片 | 内容 | 状态 |
 |---|---|---|
@@ -9,7 +9,8 @@
 | S1 | [受理前图预检](#受理前图预检)、[工具批次](#工具批次) | 已实现，本机验证通过 |
 | S2 | [进度与继续](#进度与继续) | 已实现，本机验证通过 |
 | S3 | [领取、租约、接管、结束与投递](EXECUTION.md) | 已实现，本机验证通过 |
-| S4、S5 | 命令与许可、取消收尾 | 未批准 |
+| S4 | [逐轮保存、命令、许可、发送与审批](COMMANDS.md) | 已实现，本机验证通过。取消收尾属于 S5，合入后仍不能开放 |
+| S5 | 取消收尾 | 未批准 |
 
 ## 受理前图预检
 
@@ -18,7 +19,8 @@
 
 | reason | 含义 | 附带 |
 |---|---|---|
-| `component_not_supported` | 从 Begin 可到达的节点不在当前可恢复清单内 | `component_id` |
+| `component_not_supported` | 从 Begin 可到达的节点不在当前可恢复清单内，或 Agent 用到[还不放行的功能](COMMANDS.md#放行的-agent) | `component_id` |
+| `tool_not_declared` | Agent 用到宿主没有声明的工具 | `component_id` |
 | `branch_dependency_not_selected` | 某个 Switch 选项一旦选中就必然失败，因为后续节点引用了没有完成的节点 | `switch_id`、`component_id`、`requires` |
 | `dependency_not_completed` | 不论怎么选，都会走到引用未完成节点的那一步 | `component_id`、`requires` |
 
@@ -121,16 +123,4 @@ S2 时是 `v = 1`，没有 `answer`，也没有启用过，所以不转换。
 
 ## 命令与许可
 
-只冻结字段和唯一键，S4 才实现。原业务域已有等价结构时直接复用，不另建表。
-
-| 记录 | 唯一键 | 必备字段 |
-|---|---|---|
-| 批次槽 | `run_id, step, node_id, turn, slot` | 工具名、参数摘要、命令引用。模型给的调用 ID 只作对照，不参与唯一性 |
-| 命令 | `account_ref, operation, business_key` | 责任 Run、参数摘要、资源范围、授权版本、审批引用、状态 |
-| 关联 | `command_id, run_id`，每条命令只有一个 `issuer` | 角色 `issuer` 或 `observer` |
-| 许可 | `permit_id`，每条命令最多一个未了结的许可 | 命令、Run、`fence`、参数摘要、审批版本、核发时间与截止 |
-| 发送尝试 | `permit_id, attempt` | 开始时间、目标键、传输结论 |
-| 回执 | `command_id, source, proof_digest` | 观察时间、结论、来源凭证。只追加 |
-
-许可只在确认本次提交成功后才能出站，从那一刻起按可能已发送处理。观察者不能核发许可。
-恢复时有未了结许可的命令只核对，不重发。
+字段、唯一键和规则已移到[命令合同](COMMANDS.md)，与原先冻结的差别见 [RUN-ADR-17](DECISIONS.md#run-adr-17--先存模型回复一条命令最多一个许可)。

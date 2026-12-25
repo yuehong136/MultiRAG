@@ -36,6 +36,7 @@ from api.run_platform.commands import (
     invalid,
 )
 from api.run_platform.tickets import Keyring
+from api.run_platform.tools import NO_TOOLS, Tools
 
 Authenticate = Callable[[Request, AsyncSession], Awaitable[Access]]
 Route = Literal["ticket", "reserve", "reservation", "receipt", "abandon", "read", "message", "interaction", "cancel", "retry"]
@@ -111,6 +112,7 @@ def _response(reply: Reply) -> JSONResponse:
 async def _dispatch(
     db: AsyncSession,
     keys: Keyring,
+    tools: Tools,
     access: Access,
     request: Request,
     route: Route,
@@ -134,7 +136,7 @@ async def _dispatch(
             if route == "cancel" and run_id:
                 await admission.require_cancel_access(db, keys, access, headers["idempotency-key"], run_id)
             invalid()
-        return await admission.consume(db, keys, access, headers["idempotency-key"], run_id, command)
+        return await admission.consume(db, keys, access, headers["idempotency-key"], run_id, command, tools)
     if route == "ticket":
         return await reservations.issue_ticket(db, keys, access)
     if route == "reserve":
@@ -148,8 +150,8 @@ async def _dispatch(
     invalid()
 
 
-def create_admission_app(keyring: Keyring, authenticate: Authenticate) -> FastAPI:
-    """Host supplies trust roots and authentication. No permissive defaults."""
+def create_admission_app(keyring: Keyring, authenticate: Authenticate, tools: Tools = NO_TOOLS) -> FastAPI:
+    """Host supplies trust roots, authentication and declared tools. No permissive defaults."""
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
 
     @app.exception_handler(HTTPException)
@@ -171,7 +173,7 @@ def create_admission_app(keyring: Keyring, authenticate: Authenticate) -> FastAP
                 if not access.actor_ref or len(access.actor_ref) > 64:
                     raise Refused(401, "AUTHENTICATION_REQUIRED")
                 pending = method == "POST" and route != "ticket"
-                reply = await _dispatch(db, keyring, access, request, route, headers, raw)
+                reply = await _dispatch(db, keyring, tools, access, request, route, headers, raw)
                 # Fail serialization before, and emit success only after, commit.
                 response = _response(reply)
                 await db.commit()

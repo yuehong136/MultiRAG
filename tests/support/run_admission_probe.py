@@ -84,7 +84,7 @@ def _serve(pipe: Connection, options: dict[str, Any], hold: Any, observed: Any) 
     ring = Keyring(
         options["generation"], options["current"], {name: KeyMaterial(Fernet(box), mac) for name, (box, mac) in options["keys"].items()}, canonical_version=1 if options["current"] == "v1" else 2
     )
-    app = create_admission_app(ring, authenticate)
+    app = create_admission_app(ring, authenticate, options["tools"])
     # Use the actual legacy endpoint only to produce a v1 frozen session for
     # import controls. These paths are not installed by create_admission_app.
     assert all(getattr(route, "path", "").startswith("/api/v2/runs") for route in app.routes)

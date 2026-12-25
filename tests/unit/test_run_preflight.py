@@ -14,7 +14,9 @@ from api.run_platform import preflight
 from api.run_platform.commands import Refused, Rejection
 from api.run_platform.forms import first_position
 from api.run_platform.preflight import GraphRefused, check_graph, executable_graph
+from api.run_platform.tools import NO_TOOLS, ToolPolicy, Tools
 from core.utils.redis_conn import REDIS_CONN
+from tests.support.agent_turns import AGENT, END, agent_dsl
 from tests.support.canvas_path_reset import dag_dsl, paused_loop_dsl
 from tests.support.canvas_routes import ANSWER, DRAFT, FORM, JOIN, SWITCH, A, B, parallel_loop_dsl, route_dsl
 
@@ -36,9 +38,9 @@ def choose(dsl: dict[str, Any], switch: str, *options: list[str]) -> None:
     dsl["components"][switch]["obj"]["params"].update(conditions=conditions, end_cpn_ids=options[-1])
 
 
-def refusal(dsl: dict[str, Any]) -> dict[str, str] | None:
+def refusal(dsl: dict[str, Any], tools: Tools = NO_TOOLS) -> dict[str, str] | None:
     try:
-        check_graph(dsl)
+        check_graph(dsl, tools)
     except GraphRefused as error:
         return error.details
     return None
@@ -69,6 +71,46 @@ async def trace(dsl: dict[str, Any], picks: dict[str, int]) -> tuple[bool, set[s
 
 async def runs(dsl: dict[str, Any], picks: dict[str, int]) -> bool:
     return (await trace(dsl, picks))[0]
+
+
+DECLARED = Tools([ToolPolicy("mcp-a", "look", "read", "reusable"), ToolPolicy("mcp-a", "pay", "side_effect", "single_use"), ToolPolicy("mcp-a", "draft", "prepare", "reusable")])
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({}, None),
+        ({"mcp": []}, "component_not_supported"),
+        ({"tools": [{"component_name": "Email", "params": {}}]}, "component_not_supported"),
+        ({"output_structure": {"type": "object"}}, "component_not_supported"),
+        ({"outputs": {"structured": {"type": "object"}}}, "component_not_supported"),
+        ({"visual_files_var": "sys.files"}, "component_not_supported"),
+        ({"mcp": [{"mcp_id": "mcp-a", "tools": {}}]}, "tool_not_declared"),
+        ({"mcp": [{"mcp_id": "mcp-b", "tools": {"look": {}}}]}, "tool_not_declared"),
+        ({"mcp": [{"mcp_id": "mcp-a", "tools": {"look": {}, "other": {}}}]}, "tool_not_declared"),
+        ({"mcp": [{"mcp_id": "mcp-a", "tools": {"draft": {}}}]}, "tool_not_declared"),
+    ],
+)
+def test_only_an_agent_whose_every_tool_is_declared(change: dict[str, Any], reason: str | None) -> None:
+    """Checking it reads no model and no server from the configuration tables."""
+    dsl = agent_dsl({"mcp-a": ("look",)}, **change)
+    assert refusal(dsl, DECLARED) == ({"reason": reason, "component_id": AGENT} if reason else None)
+    # Without a declaration from the host there are no Agents at all.
+    assert refusal(dsl) == {"reason": reason if reason == "component_not_supported" else "tool_not_declared", "component_id": AGENT}
+
+
+def test_an_agent_has_the_routes_of_any_component() -> None:
+    """The answer reads a node that only runs when the Agent fails, so only that route can finish."""
+    other = "Message:other"
+
+    def graph(**routes: Any) -> dict[str, Any]:
+        dsl = agent_dsl({"mcp-a": ("look",)}, **routes)
+        dsl["components"][END]["obj"]["params"]["content"] = [f"{{{other}@content}}"]
+        dsl["components"][other] = {"obj": {"component_name": "Message", "params": {"content": ["sorry"]}}, "upstream": [AGENT], "downstream": []}
+        return dsl
+
+    assert refusal(graph(), DECLARED) == {"reason": "dependency_not_completed", "component_id": END, "requires": other}
+    assert refusal(graph(exception_method="goto", exception_goto=[other]), DECLARED) is None
 
 
 def dependent(edge: bool = True, *, reads: bool = True) -> dict[str, Any]:

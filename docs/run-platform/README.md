@@ -1,7 +1,7 @@
 # MultiRAG Run Platform
 
-> **当前生产使用 v1。H0-05.1 已实现隔离的 HTTP 受理与 PostgreSQL 持久化，05.2 的 S3 已实现隔离的执行、接管与投递。**
-> 通用 F1、F2 仍在进行，主应用没有启用 v2。核验日期为 2026-12-24。
+> **当前生产使用 v1。H0-05.1 已实现隔离的 HTTP 受理与 PostgreSQL 持久化，05.2 的 S4 已实现隔离的执行、接管、投递和外部动作。**
+> 通用 F1、F2 仍在进行，主应用没有启用 v2。核验日期为 2026-12-25。
 > 维护范围：远程 Run API、持久化状态机、事件协议、事务 outbox、Valkey Streams 投递、取消授权与发布顺序
 
 本目录是 MultiRAG **远程 Run Platform** 的权威文档入口。它定义 Web、未来桌面客户端、Channel
@@ -12,7 +12,7 @@
 九笔专项改动已进入后端 main 和 Web master。H0-05.1 的[隔离协议与实现](ADMISSION.md)
 只处理无发送的受理与等待。v1 发出外部请求后崩溃仍有重复风险。
 [V4.3 R1 计划](HARNESS-PLAN.md)和[验收设计](HARNESS-ACCEPTANCE.md)记录 05.2 前的决策，
-[进度合同](PROGRESS.md)和[执行合同](EXECUTION.md)记录 05.2 已批准的 S0 到 S3，
+[进度合同](PROGRESS.md)、[执行合同](EXECUTION.md)和[命令合同](COMMANDS.md)记录 05.2 已批准的 S0 到 S4，
 [能力索引](HARNESS-COVERAGE.md)保留逐项来源。发布状态以[路线图](ROADMAP.md)为准。
 
 ## 1. 先区分当前 v1 与目标 v2
@@ -66,6 +66,7 @@ SSE 回放。慢消费者必须收到 `slow_consumer + cursor` 后主动重连�
 | [ADMISSION](ADMISSION.md) | 已实现的隔离试点能做什么、查回和取消怎样判定 |
 | [PROGRESS](PROGRESS.md) | 05.2 的图预检、工具批次、进度和命令字段 |
 | [EXECUTION](EXECUTION.md) | 05.2 的领取、租约、接管、结束、投递、调度版本和进程命令 |
+| [COMMANDS](COMMANDS.md) | 05.2 的逐轮保存、工具声明、命令、许可、发送、核对与审批 |
 | [ARCHITECTURE](ARCHITECTURE.md) | 当前 v1 与目标 v2 的组件、实体、状态机、事务和故障边界 |
 | [CONTRACT](CONTRACT.md) | v2 API、事件 envelope、游标/续传、幂等、取消授权和兼容规则 |
 | [ROADMAP](ROADMAP.md) | 阶段、依赖、工作量、验收、部署顺序和 v1/v2 灰度 |

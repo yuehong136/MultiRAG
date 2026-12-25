@@ -19,12 +19,15 @@ from agent.canvas import Canvas
 from agent.component.variable_assigner import VariableAssigner
 from agent.multibranch import MultiBranch
 from api.run_platform.forms import validate_position
+from api.run_platform.tools import NO_TOOLS, Tools
 from common.variable_utils import normalize_variable_ref
 
-# Components without an external effect, whose state is only inputs and outputs.
-_RESUMABLE = {"Begin", "UserFillUp", "Switch", "VariableAssigner", "Loop", "LoopItem", "ExitLoop", "Iteration", "IterationItem", "Message"}
+# Their state is only inputs and outputs. An Agent also saves its turns, and is checked further.
+_RESUMABLE = {"Begin", "UserFillUp", "Switch", "VariableAssigner", "Loop", "LoopItem", "ExitLoop", "Iteration", "IterationItem", "Message", "Agent"}
 _BODY = {"Loop": "LoopItem", "Iteration": "IterationItem"}
 _MESSAGE_EFFECTS = ("memory_ids", "auto_play", "output_format")
+# Parts of an Agent whose work is not saved turn by turn.
+_AGENT_EXTRAS = ("tools", "output_structure", "json_output", "visual_files_var")
 # Combinations of undecided routes to follow. A larger graph is left to the runtime checks.
 _MAX_STEPS = 5_000
 
@@ -80,7 +83,18 @@ def _successors(node: dict[str, Any], components: dict[str, Any]) -> list[str]:
     return targets
 
 
-def executable_graph(snapshot: dict[str, Any]) -> dict[str, Any]:
+def _check_agent(key: str, params: dict[str, Any], tools: Tools) -> None:
+    """Only an Agent whose every tool belongs to a declared MCP server."""
+    servers, outputs = params.get("mcp"), params.get("outputs")
+    if not isinstance(servers, list) or not servers or any(params.get(name) for name in _AGENT_EXTRAS) or (isinstance(outputs, dict) and outputs.get("structured")):
+        raise GraphRefused("component_not_supported", component_id=key)
+    for server in servers:
+        names = _mapping(_mapping(server).get("tools"))
+        if not names or any(tools.find(str(server.get("mcp_id")), name) is None for name in names):
+            raise GraphRefused("tool_not_declared", component_id=key)
+
+
+def executable_graph(snapshot: dict[str, Any], tools: Tools = NO_TOOLS) -> dict[str, Any]:
     """Keep only what Begin can reach. A disconnected draft is neither checked nor built."""
     components = _mapping(_mapping(snapshot).get("components"))
     starts = {(node.get("parent_id"), _obj(node)[0]): key for key, node in reversed(components.items()) if isinstance(node, dict) and node.get("parent_id")}
@@ -99,6 +113,8 @@ def executable_graph(snapshot: dict[str, Any]) -> dict[str, Any]:
         kind, params = _obj(node)
         if kind not in _RESUMABLE or (kind == "Begin") != (key == "begin") or (kind == "Message" and any(params.get(name) for name in _MESSAGE_EFFECTS)):
             raise GraphRefused("component_not_supported", component_id=key)
+        if kind == "Agent":
+            _check_agent(key, params, tools)
         if kind == "UserFillUp":
             try:
                 validate_position(snapshot, (key,))
@@ -163,9 +179,19 @@ def _references(obj: Any) -> Iterator[str]:
                 yield item["parameter"]
 
 
+def _shape(node: dict[str, Any]) -> dict[str, Any]:
+    """Building an Agent loads its model and its servers. Its routes are those of any component."""
+    kind, params = _obj(node)
+    if kind != "Agent":
+        return node
+    routes = {name: value for name, value in params.items() if name.startswith("exception_")}
+    return node | {"obj": {"component_name": "Message", "params": {"content": [""]} | routes}}
+
+
 class _Routes:
     def __init__(self, graph: dict[str, Any]) -> None:
-        canvas = Canvas(json.dumps({"components": graph["components"], "path": [], "history": [], "retrieval": [], "globals": {}, "variables": {}}))
+        components = {key: _shape(node) for key, node in graph["components"].items()}
+        canvas = Canvas(json.dumps({"components": components, "path": [], "history": [], "retrieval": [], "globals": {}, "variables": {}}))
         self.routes = MultiBranch(canvas)
         self.kinds = self.routes.kinds
         self.objects = {key: node["obj"] for key, node in canvas.components.items()}
@@ -263,9 +289,9 @@ def _first_failure(steps: dict[_State, list[_Step]], failures: dict[_State, _Fai
     return None
 
 
-def check_graph(snapshot: dict[str, Any]) -> None:
+def check_graph(snapshot: dict[str, Any], tools: Tools = NO_TOOLS) -> None:
     """Refuse a graph that must stop at an input nobody produced. Never add the missing step."""
-    routes = _Routes(executable_graph(snapshot))
+    routes = _Routes(executable_graph(snapshot, tools))
     start: _State = (("begin",), frozenset())
     steps: dict[_State, list[_Step]] = {}
     failures: dict[_State, _Failure] = {}

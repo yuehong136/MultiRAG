@@ -8,10 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent.progress import finished_answer
 from api.db.run_models import CanvasScope, Run, RunProgress
 from api.run_platform.access import Access
+from api.run_platform.actions import unsettled
 from api.run_platform.canvas import existing
 from api.run_platform.commands import Refused, hidden
 from api.run_platform.domain import RunStatus
-from api.run_platform.lease import Held, held_run, same_source
+from api.run_platform.lease import Held, end_interrupted, held_run, same_source
 from api.run_platform.ledger import append, authority, cancel, clock, release
 from api.run_platform.progress import checked_document
 
@@ -33,6 +34,10 @@ async def finish(db: AsyncSession, access: Access, generation: str, held: Held, 
     _, source = await existing(db, access, held.run_id, "interaction", lock=True)
     run, _ = await held_run(db, generation, held, write=True)
     same_source(run, source)
+    if await unsettled(db, run.id):
+        # Neither an answer nor another error may hide that something could have happened outside.
+        await end_interrupted(db, run, "outcome_unknown")
+        return
     now = await clock(db)
     if error is None:
         answer = finished_answer(checked_document(await db.get(RunProgress, run.id, populate_existing=True)))

@@ -329,7 +329,11 @@ class Agent(LLM, ToolBase):
         msg = fitted
         self._append_system_prompt(msg, schema_prompt)
         _logger.debug("Calling agent model: messages=%d schema=%s", len(msg), bool(schema_prompt))
-        ans = await self._generate_async(msg)
+        # It needs the assignments of this package, which is still being imported here.
+        from agent.model_turns import recorder_for
+
+        turns = recorder_for(self._canvas, self._id, self.tools, self.chat_mdl)
+        ans = await self._generate_async(msg, **({"turns": turns} if turns is not None else {}))
 
         if ans.find("**ERROR**") >= 0:
             _logger.error("Agent model returned an error")

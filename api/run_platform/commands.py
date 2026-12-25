@@ -133,6 +133,8 @@ class Waiting(RunContractModel):
     revision: Version
     expires_at: AwareDatetime
     forms: dict[str, dict[str, dict[str, str | bool]]]
+    # Confirmation records that a person has to decide about. The interaction command cannot answer them.
+    approvals: list[Identifier] | None = None
 
 
 class RunState(RunContractModel):

@@ -27,13 +27,16 @@ from uuid import uuid4
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
-from agent.progress import ENGINE, ProgressError, ProgressUnreadable, ProgressUnsavable
+from agent.progress import ENGINE, OutcomeUnknown, ProgressError, ProgressUnreadable, ProgressUnsavable
 from api.run_platform.access import Access, Background
 from api.run_platform.commands import Refused
 from api.run_platform.endings import finish, withdraw, withdrawn
+from api.run_platform.execution import Sessions
 from api.run_platform.lease import LEASE, Candidate, Held, candidates, give_back, interrupt, renew, take
 from api.run_platform.maintenance import stranded
-from api.run_platform.progress import Sessions, advance
+from api.run_platform.preflight import GraphRefused
+from api.run_platform.progress import advance
+from api.run_platform.tools import NO_TOOLS, Tools
 
 LOGGER = logging.getLogger(__name__)
 EXIT_STUCK = 3
@@ -70,6 +73,7 @@ class Host:
     background: Background = field(repr=False)
     # Only finish what this engine has begun, while a newer release takes new Runs.
     drain: bool = False
+    tools: Tools = field(default=NO_TOOLS, repr=False)
 
 
 def _sessions(engine: AsyncEngine) -> Sessions:
@@ -121,6 +125,10 @@ class Job:
                 self.suspect = False
             self._step, self._moved = step, time.monotonic()
 
+    def progressed(self) -> None:
+        """A saved model turn moves no step, but nobody has to repeat it."""
+        self.suspect, self._moved = False, time.monotonic()
+
     def stuck(self, now: float, limit: float) -> bool:
         return now - self._moved > limit
 
@@ -141,13 +149,20 @@ async def _advance(host: Host, sessions: Sessions, job: Job, leaving: Callable[[
     held, access = job.held, job.access
     error: str | None = None
     try:
-        outcome = await advance(sessions, access, host.generation, held, user_id=job.user_id, emit=job.moved, stopped=job.stopped, leaving=leaving)
+        outcome = await advance(sessions, access, host.generation, held, user_id=job.user_id, emit=job.moved, stopped=job.stopped, leaving=leaving, tools=host.tools, progressed=job.progressed)
     except ProgressUnreadable:
         async with sessions() as db, db.begin():
             await interrupt(db, host.generation, held, "progress_unreadable")
         return "interrupted"
-    except ProgressUnsavable:
-        outcome, error = "failed", "value_not_supported"
+    except OutcomeUnknown:
+        async with sessions() as db, db.begin():
+            await interrupt(db, host.generation, held, "outcome_unknown")
+        return "outcome_unknown"
+    except ProgressUnsavable as unsavable:
+        outcome, error = "failed", unsavable.code
+    except GraphRefused as refused:
+        # It was admitted, so what this host declares about its tools has changed since.
+        outcome, error = "failed", str(refused)
     except (ProgressError, Refused, SQLAlchemyError, OSError, MemoryError):
         # Nothing is known about the graph. The saved step stays as it is.
         raise

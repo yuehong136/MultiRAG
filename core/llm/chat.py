@@ -22,10 +22,11 @@ import random
 import re
 import time
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing, asynccontextmanager, closing
 from copy import deepcopy
 from enum import StrEnum
+from functools import partial
 from typing import Any
 
 import httpx2
@@ -47,6 +48,7 @@ from core.llm.model_policies import apply_claude_sampling_policy, uses_modern_op
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
 from core.llm.tool_decorator import resolve_tool_binding
+from core.llm.tool_turns import SavedChoice, TurnRecorder
 from core.llm.vertex_auth import vertex_credentials, vertex_request_error
 from core.nlp import is_chinese, is_english
 
@@ -361,18 +363,20 @@ class _ToolRun:
             batch = [(call, name, args, None, error or held) for call, name, args, _, error in batch]
         return batch
 
-    async def execute(self, session: Any, batch: list[ToolResult]) -> list[ToolResult]:
-        async def invoke(item: ToolResult) -> ToolResult:
+    async def execute(self, session: Any, batch: list[ToolResult], record: Callable[[int, Callable[[], Awaitable[Any]]], Awaitable[Any]] | None = None) -> list[ToolResult]:
+        async def start(name: str, args: dict[str, Any]) -> Any:
+            if hasattr(session, "tool_call_async"):
+                return await session.tool_call_async(name, args)
+            return await thread_pool_exec(session.tool_call, name, args)
+
+        async def invoke(slot: int, item: ToolResult) -> ToolResult:
             call, name, args, _, error = item
             if error is not None:
                 return item
             # Some tools mutate arguments. Remember the request as dispatched.
             signature = (name, json.dumps(args, sort_keys=True))
             try:
-                if hasattr(session, "tool_call_async"):
-                    result = await session.tool_call_async(name, args)
-                else:
-                    result = await thread_pool_exec(session.tool_call, name, args)
+                result = await (record(slot, partial(start, name, args)) if record else start(name, args))
                 if isinstance(result, UnknownToolOutcome):
                     self.uncertain.add(signature)
                 return call, name, args, result, None
@@ -387,7 +391,7 @@ class _ToolRun:
                 return call, name, {}, None, exc
 
         logging.info("[ToolLoop] executing %d tool(s)", len(batch))
-        tasks = [asyncio.create_task(invoke(item)) for item in batch]
+        tasks = [asyncio.create_task(invoke(slot, item)) for slot, item in enumerate(batch)]
         try:
             return list(await asyncio.gather(*tasks))
         except BaseException:
@@ -497,9 +501,13 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
         self.toolcall_session, self.tools = binding
         self.is_tools = bool(self.tools)
 
-    async def async_chat_with_tools(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, *, chat_template_kwargs: dict[str, Any] | None = None) -> tuple[str, int]:
+    async def async_chat_with_tools(
+        self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, *, chat_template_kwargs: dict[str, Any] | None = None, turns: TurnRecorder | None = None
+    ) -> tuple[str, int]:
         conf = self._clean_conf(deepcopy(gen_conf or {}))
         run = _ToolRun(system, history)
+        if turns is not None:
+            run.history = await turns.opening(run.history)
         ans = ""
         tokens = ChatTokens(0)
         for turn in range(self.max_rounds + 2):
@@ -510,9 +518,13 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 if chat_template_kwargs is not None:
                     chat_template_kwargs = without_tool_options(chat_template_kwargs)
             while True:
+                if turns is not None and (choice := await turns.saved(turn)) is not None:
+                    break
                 try:
                     if summary:
                         response, count = await self._async_chat(run.history, conf, chat_template_kwargs=chat_template_kwargs)
+                        if turns is not None:
+                            await turns.keep(turn, SavedChoice.of(response), [])
                         return ans + response, tokens.plus(count)
                     async with self._tool_response(run.history, conf, stream=False, allow_tools=True, chat_template_kwargs=chat_template_kwargs) as response:
                         tokens = tokens.plus(chat_tokens_from_response(response) or total_token_count_from_response(response) or 0)
@@ -531,6 +543,8 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
             calls = getattr(message, "tool_calls", None)
             if not calls:
                 content = message.content or ""
+                if turns is not None:
+                    await turns.keep(turn, SavedChoice.of(content, reasoning, finish_reason=choice.finish_reason), [])
                 if not content.strip():
                     if not ans.strip():
                         return f"{ERROR_PREFIX}: {LLMErrorCode.ERROR_MODEL} - Model returned an empty final answer without tool calls (finish_reason={choice.finish_reason}).", tokens
@@ -544,7 +558,9 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
             # external effects. Keep the entire batch outside model retry.
             try:
                 batch = run.prepare(calls, interrupted=getattr(choice, "finish_reason", None) in _INTERRUPTED_TOOL_FINISH)
-                results = await run.execute(self.toolcall_session, batch)
+                if turns is not None:
+                    batch = await turns.keep(turn, SavedChoice.of(message.content or "", reasoning, calls), batch)
+                results = await run.execute(self.toolcall_session, batch, partial(turns.call, turn) if turns is not None else None)
                 self._append_history_batch(run.history, results, reasoning_content=reasoning if self._need_reasoning_content_back() else None)
                 for _, name, args, result, err in results:
                     ans += self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
@@ -553,10 +569,12 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
         raise AssertionError("Unreachable after the last model request")
 
     async def async_chat_streamly_with_tools(
-        self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, *, chat_template_kwargs: dict[str, Any] | None = None
+        self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, *, chat_template_kwargs: dict[str, Any] | None = None, turns: TurnRecorder | None = None
     ) -> AsyncIterator[str | int]:
         conf = self._clean_conf(deepcopy(gen_conf or {}))
         run = _ToolRun(system, history)
+        if turns is not None:
+            run.history = await turns.opening(run.history)
         tokens = ChatTokens(0)
         for turn in range(self.max_rounds + 2):
             summary = turn > self.max_rounds
@@ -569,10 +587,19 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 # Only the unfinished model response is discarded on retry.
                 # Never re-emit even a reasoning fragment already handed out.
                 calls = _StreamedCalls()
-                reasoning = ""
+                reasoning = text = ""
                 interrupted = False
                 thinking = emitted = answered = False
                 usage = _StreamUsage()
+                if turns is not None and (saved := await turns.saved(turn)) is not None:
+                    text, reasoning = saved.message.content, saved.message.reasoning_content
+                    answered = bool(text.strip())
+                    if text:
+                        yield text
+                    for slot, call in enumerate(saved.message.tool_calls):
+                        call.index = slot if call.index is None else call.index
+                        calls.add(0, call)
+                    break
                 try:
                     async with self._tool_response(run.history, conf, stream=True, allow_tools=not summary, chat_template_kwargs=chat_template_kwargs) as response:
                         async for chunk in response:
@@ -600,6 +627,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                                 thinking = False
                                 emitted = True
                                 answered |= bool(content.strip())
+                                text += content
                                 yield content
                             if finish_reason == "length" and not calls:
                                 emitted = True
@@ -621,6 +649,8 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                     run.retries += 1
 
             if summary or not calls:
+                if turns is not None:
+                    await turns.keep(turn, SavedChoice.of(text, reasoning), [])
                 # A reasoning-only first turn may use the component's answer
                 # fallback. After a tool, that fallback would omit its result.
                 if turn and not answered:
@@ -629,9 +659,11 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 return
             try:
                 batch = run.prepare(calls.batch(), interrupted=interrupted)
+                if turns is not None:
+                    batch = await turns.keep(turn, SavedChoice.of(text, reasoning, calls.batch()), batch)
                 for _, name, args, _, _ in batch:
                     yield self._verbose_tool_use(name, args, "Begin to call...")
-                results = await run.execute(self.toolcall_session, batch)
+                results = await run.execute(self.toolcall_session, batch, partial(turns.call, turn) if turns is not None else None)
                 self._append_history_batch(run.history, results, reasoning_content=reasoning if self._need_reasoning_content_back() else None)
                 for _, name, args, result, err in results:
                     yield self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
@@ -658,6 +690,12 @@ class Base(_AsyncToolChat):
         self.is_tools = False
         self.tools = []
         self.toolcall_sessions = {}
+
+    @property
+    def keeps_tool_call_text(self) -> bool:
+        """Whether broken or repeated argument fields reach our own checks, and every turn can be recorded."""
+        kind = type(self)
+        return self._use_openai_clients and kind._tool_response is Base._tool_response and kind.async_chat_with_tools is _AsyncToolChat.async_chat_with_tools
 
     def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
         gen_conf, request_options = _apply_model_family_policies(

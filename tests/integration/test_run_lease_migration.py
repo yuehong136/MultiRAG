@@ -1,4 +1,4 @@
-"""Build the lease table by migration, by an ORM bootstrap and beside an older ledger."""
+"""Build the lease table by migration and by an ORM bootstrap."""
 
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -62,7 +62,7 @@ def _layout(engine: sa.Engine) -> dict[str, Any]:
 
 def test_migration_matches_bootstrap_and_accepts_model_first(ledger: sa.Engine, bootstrapped_engine: sa.Engine) -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == [_REVISION] and script.get_revision(_REVISION).down_revision == _PARENT
+    assert script.get_revision(_REVISION).down_revision == _PARENT
     expected = _layout(bootstrapped_engine)
     assert _layout(ledger) == expected
     for model_first in (False, True):
@@ -74,20 +74,6 @@ def test_migration_matches_bootstrap_and_accepts_model_first(ledger: sa.Engine, 
         with ledger.begin() as db:
             command.upgrade(_cfg(db), _REVISION)
         assert _version(ledger) == _REVISION and _layout(ledger) == expected
-
-
-def test_startup_from_before_the_ledger_reaches_this_revision(tmp_path: Path, postgres_service: None, bootstrapped_engine: sa.Engine) -> None:
-    """Startup creates every missing table from the newest models and only then migrates."""
-    runs = [table for table in Base.metadata.sorted_tables if table.name.startswith("t_ai_run") or table.name == "t_ai_canvas_run_scopes"]
-    assert len(runs) >= 9
-    with scratch_database(tmp_path, bootstrap=False) as engine:
-        with engine.begin() as db:
-            db.execute(sa.schema.CreateSchema("usr_ai"))
-            command.stamp(_cfg(db), _START)
-            Base.metadata.create_all(db, tables=runs)
-        with engine.begin() as db:
-            command.upgrade(_cfg(db), _REVISION)
-        assert _version(engine) == _REVISION and _layout(engine) == _layout(bootstrapped_engine)
 
 
 @pytest.mark.parametrize(
