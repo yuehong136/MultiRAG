@@ -1,9 +1,9 @@
 """A bounded score in body space, shared by library previews and the private MCP tool."""
 
 from math import atan2, degrees, floor, hypot
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .anchors import ARM, LEGS, PROP, Strict, reach
 from .engine.curves import evaluate, match_joins
@@ -14,7 +14,13 @@ WALK = {"walk", "cross", "approach"}
 TABLE = {"approach", "collect", "cross"}
 ACCENTS = {"look", "nod", "tilt", "twist", "lean", "bow", "pony", "silk", "gripL", "gripR", "wristL", "wristR", "rollL", "rollR", "orb"}
 NEAR, SWING = 5, 14
+# A step takes ten frames or more once the director says where the walk stops. A pickup after it needs nineteen.
+PACE, REACHING, BREATH = 10, 19, 40
 LOCATORS = {"x": 370, "y": 1230, "z": 408}
+
+
+class OffPace(ValueError):
+    """The walk cannot stop at that frame, or leaves no time to look afterwards."""
 
 
 class Accent(Strict):
@@ -39,6 +45,16 @@ class Score(Strict):
     lead: Literal["L", "R"]
     facing: int = Field(ge=-28, le=28)
     accents: list[Accent] = Field(max_length=10)
+    # The frame at which the walk stops. Without it the walk fills the shot, or its first half when a pickup follows.
+    arrive: int | None = Field(default=None, ge=0, le=143, exclude_if=lambda v: v is None)
+    # When the eyes find the prop: from the first step on, or only after the stop. Without it they arrive with the body.
+    gaze: Literal["early", "late"] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def walking(self) -> Self:
+        if (self.arrive is not None and self.action not in WALK) or (self.gaze and self.action != "approach"):
+            raise ValueError("Only a walk stops, and only an approach looks for the prop")
+        return self
 
 
 class Cue(Strict):
@@ -46,12 +62,13 @@ class Cue(Strict):
 
     action: Action
     touch: int | None = Field(default=None, ge=0, le=143, exclude_if=lambda v: v is None)
+    arrive: int | None = Field(default=None, ge=0, le=143, exclude_if=lambda v: v is None)
 
-    def check(self, frames: int, eligible: list[str]) -> None:
-        if self.action not in eligible:
+    def check(self, frames: int, eligible: list[str], score: Score | None = None) -> None:
+        if self.action not in eligible or (self.arrive is not None and (self.action not in WALK or (score and score.arrive != self.arrive))):
             raise ValueError("Unsupported action pin")
         if self.touch is not None:
-            start = nearest((frames - 1) * 0.46) if self.action == "cross" else 0
+            start = arrival(frames, self.action, score.arrive if score else self.arrive) if self.action == "cross" else 0
             if self.action not in ("cross", "collect") or not start + 2 <= self.touch <= frames - 9:
                 raise ValueError("Infeasible handoff time")
 
@@ -68,6 +85,30 @@ class Retime(Strict):
     delay: int = Field(ge=-24, le=24)
 
 
+def strides(distance: int) -> int:
+    return 2 if distance <= 44 else 3 if distance <= 83 else 4
+
+
+def arrival(frames: int, action: str, arrive: int | None = None) -> int:
+    """The frame at which the walk ends."""
+    if arrive is not None:
+        return arrive
+    return nearest((frames - 1) * 0.46) if action == "cross" else frames - 1
+
+
+def latest(frames: int, action: str) -> int:
+    """The last frame at which the walk may stop."""
+    return frames - 1 - (REACHING if action == "cross" else 0)
+
+
+def paced(frames: int, score: Score, soonest: int) -> None:
+    """Refuse a stop the feet cannot reach in time, or one that leaves nothing for what comes after it."""
+    if score.arrive is not None and not soonest <= score.arrive <= latest(frames, score.action):
+        raise OffPace("Unreachable stop")
+    if score.gaze == "late" and arrival(frames, score.action, score.arrive) + SWING >= frames:
+        raise OffPace("No time to look")
+
+
 def hand(take: Json) -> str:
     return "R" if take["prop"] == "right" else "L"
 
@@ -82,12 +123,17 @@ def prop_cues(take: Json) -> Json:
         point = {k: nearest(v * take["look"]["height"] / 100) for k, v in LOCATORS.items()}
         if side == "R":
             point["x"] *= -1
-    x, y, z = (point[k] for k in ("x", "y", "z"))
+    return {"target_mm": point, **aim(take, point)}
+
+
+def aim(take: Json, point: Json, away: float = 0) -> dict[str, int]:
+    """Turn the head to a point, still `away` mm short of the arrival."""
+    x, y, z = point["x"], point["y"], point["z"] + away
     eye = 16.3 * take["look"]["height"]
     # Leave the eyes and upper spine room to finish the turn.
     yaw = nearest(degrees(atan2(x, max(1, z))) * 0.76)
     down = nearest(degrees(atan2(eye - y, max(1, hypot(x, z)))) * 0.8) - 3
-    return {"target_mm": point, "look": max(-56, min(56, yaw)), "nod": max(-34, min(38, down))}
+    return {"look": max(-56, min(56, yaw)), "nod": max(-34, min(38, down))}
 
 
 def adjustable(take: Json, allowed: set[str]) -> list[str]:
@@ -127,7 +173,9 @@ def gesture(take: Json, score: Score, limits: dict[str, list[int]], cue: Cue | N
     if not 36 <= frames <= 144 or action not in adjustable(take, set(limits)):
         raise ValueError("Unsupported phrase")
     if cue:
-        cue.check(frames, [action])
+        cue.check(frames, [action], score)
+    distance = nearest(score.travel_cm * take["look"]["height"] / 100) if action in WALK else 0
+    paced(frames, score, strides(distance) * PACE)
     n = frames - 1
     side = hand(take)
     d = 1 if side == "L" else -1
@@ -149,12 +197,11 @@ def gesture(take: Json, score: Score, limits: dict[str, list[int]], cue: Cue | N
             set_key(k + s, frame, v)
 
     beat = nearest(n * score.beat / 100)
-    home = nearest(n * 0.46) if action == "cross" else n
+    home = arrival(frames, action, score.arrive)
     if action in WALK or action == "collect":
         walking = action in WALK
-        distance = nearest(score.travel_cm * take["look"]["height"] / 100) if walking else 0
         # Unit stride stays shorter than half a leg. A final catch-up closes the stance.
-        cycles = (2 if distance <= 44 else 3 if distance <= 83 else 4) if walking else 0
+        cycles = strides(distance) if walking else 0
         if cycles and home < cycles * 4 + 2:
             cycles = max(2, (home - 2) // 4)
             distance = min(distance, 40 * (cycles - 1))
@@ -210,11 +257,28 @@ def gesture(take: Json, score: Score, limits: dict[str, list[int]], cue: Cue | N
             pose(0, orbX=0, orbZ=0, float=0, orb=0)
             gaze = prop_cues(take)
             pos = {**gaze["target_mm"], "side": side}
-            if walking:
+            seen = {k: gaze[k] for k in ("look", "nod")}
+            if score.gaze == "early":
+                # From further away the prop stands straighter ahead and lower in the turn of the head.
+                for i, (a, b) in enumerate(zip(ends, ends[1:], strict=False)):
+                    pose((a + b) // 2, **aim(take, gaze["target_mm"], distance * 10 * (1 - (i + 0.5) / cycles)))
+                    pose(b, **aim(take, gaze["target_mm"], distance * 10 * (1 - (i + 1) / cycles)))
+            elif score.gaze == "late":
+                pose(home, look=0)
+                pose(home + SWING, **seen)
+            elif walking:
                 pose(nearest(home * 0.64), look=gaze["look"] * 0.32)
-            pose(home if walking else 0, look=gaze["look"], nod=gaze["nod"], kneeL=7, kneeR=7)
+            pose(home if walking else 0, **({} if score.gaze == "late" else seen), kneeL=7, kneeR=7)
             if action == "approach":
                 anchors["grasp"] = {**pos, "start": frames, "touch": frames, "lift": frames, "end": frames}
+        if score.arrive is not None and action != "cross" and n - home >= NEAR + SWING:
+            # A body that stops dead reads as a still picture. It sinks and breathes, and ends as it stood.
+            # The height never rests: acting may write over the bow, and cannot write the height.
+            pose(home + 5, bow=5, rise=-2)
+            pose(home + 16, bow=2, rise=-3)
+            for i, f in enumerate(range(home + 16 + BREATH, n - NEAR, BREATH)):
+                pose(f, bow=2 if i % 2 else 4, rise=-3 if i % 2 else -2)
+            pose(n, bow=3, rise=-1)
     elif floor is not None and anchors.get("floor") != floor:
         raise ValueError("Different footsteps")
     if action in ("collect", "cross"):

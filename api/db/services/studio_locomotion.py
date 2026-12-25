@@ -98,7 +98,8 @@ async def resume(actor: Actor, job: StudioJob) -> Json:
     params = job.payload["motion"]
     if digest(source) != params["base"]:
         raise StudioError("performance_changed", 409)
-    motion = Rehearsal.model_validate({**{k: v for k, v in params.items() if k != "base"}, "source": source})
+    pinned = {"cue": {**params["cue"], "arrive": saved["score"].get("arrive")}} if "cue" in params else {}
+    motion = Rehearsal.model_validate({**{k: v for k, v in params.items() if k != "base"}, **pinned, "source": source})
     home = stage.root()
     try:
         async with async_db_connection() as db:

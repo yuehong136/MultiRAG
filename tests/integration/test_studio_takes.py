@@ -14,8 +14,10 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from agent.sandbox.production import policy
+from agent.sandbox.production.engine.curves import evaluate
 from agent.sandbox.production.locomotion import install, worker
 from api.db.db_models import StudioJob
+from api.media.studio_blocking import REST
 from common.app_config import get_app_config
 from tests.support.creative_studio import key
 from tests.support.skills_http import bootstrapped_engine as bootstrapped_engine
@@ -89,6 +91,8 @@ def test_the_same_request_is_the_same_pair(pair: Pair) -> None:
     for fields, code, detail in (
         ({"feet": "new", "versions": [CALM, {**CALM, "label": "Again"}]}, 422, "takes_identical"),
         ({"move": {**s.body()["move"], "action": "cross"}}, 422, "feet_mismatch"),
+        ({"versions": [CALM, {**RUSH, "gaze": "late"}]}, 422, "stop_out_of_reach"),
+        ({"feet": "new", "move": {**s.body()["move"], "arrive": 12}}, 422, "stop_out_of_reach"),
         ({"versions": [CALM]}, 422, "invalid_studio_request"),
         ({"asset": "a" * 64}, 409, "performance_asset_changed"),
         ({"clip_id": key()}, 422, "invalid_plan"),
@@ -215,6 +219,49 @@ def test_lost_worker_and_revoked_grant(pair: Pair) -> None:
 
 
 WALK: Json = {"intent": "locomotion", "feet": "new", "move": {"action": "approach", "travel_cm": 81, "beat": 33, "lead": "L", "facing": 0}}
+# Both stop at two thirds of the shot. One looks at the prop only then, the other all the way.
+STOP: Json = {**WALK, "move": {**WALK["move"], "arrive": 78}, "versions": [{**CALM, "gaze": "late"}, {**RUSH, "gaze": "early"}]}
+
+
+def looks(take: Json) -> list[float]:
+    return [round(evaluate(take, f, REST)["look"]) for f in (0, 40, 78, 92, 119)]
+
+
+@pytest.mark.parametrize("intent", ["sequence", "locomotion"])
+def test_two_takes_stop_together_and_look_at_their_own_moment(pair: Pair, intent: str) -> None:
+    s = pair
+    calm, rush = s.pair(**{**STOP, "intent": intent})
+    assert [j["state"] for j in (calm, rush)] == ["complete", "complete"], (calm["error"], rush["error"])
+    first, second = s.draft(calm), s.draft(rush)
+    floor = first["contacts"]["floor"]
+    assert floor == second["contacts"]["floor"] and max(floor[side][-1]["start"] for side in "LR") <= 78
+    late, early = looks(first), looks(second)
+    assert late[2] == 0 and abs(late[3]) > 20 and abs(early[1]) > 9 and early[2] == early[4] == late[4]
+    s.choose(calm)
+    s.adopt(first)
+    # The next pair keeps these steps, and with them the stop.
+    s.source = first
+    again = s.pair(intent=intent, versions=[{**CALM, "gaze": "early"}, {**RUSH, "gaze": "late"}])
+    assert [j["state"] for j in again] == ["complete", "complete"], [j["error"] for j in again]
+    assert [s.draft(j)["contacts"]["floor"] for j in again] == [floor, floor]
+    assert [looks(s.draft(j))[2] == 0 for j in again] == [False, True]
+
+
+def test_a_pickup_after_an_early_stop_reads_like_any_other_receipt(pair: Pair) -> None:
+    s = pair
+    move = {"action": "cross", "travel_cm": 60, "beat": 40, "lead": "L", "facing": 0, "arrive": 44, "touch": 50}
+    s.stage.broken.add("Press on")
+    calm, rush = s.pair(feet="new", move=move)
+    assert (calm["state"], rush["state"]) == ("complete", "interrupted"), calm["error"]
+    # An older page refuses a receipt with a field it does not know, and with it the whole list.
+    assert calm["motion"]["cue"] == rush["motion"]["cue"] == {"action": "cross", "touch": 50}
+    s.stage.broken.clear()
+    s.data("POST", s.job + rush["id"] + "/resume", 202)
+    again = s.finish(rush["id"])
+    assert again["state"] == "complete", again["error"]
+    for job in (calm, again):
+        contacts = s.draft(job)["contacts"]
+        assert contacts["grasp"]["touch"] == 50 and max(contacts["floor"][side][-1]["start"] for side in "LR") == 43
 
 
 def test_two_samples_share_the_footsteps_agreed_with_the_order(pair: Pair) -> None:
@@ -287,6 +334,7 @@ def test_a_walk_is_refused_before_it_is_queued(pair: Pair, monkeypatch: pytest.M
         ({**WALK, "feet": "source"}, 422, "feet_mismatch"),
         ({**WALK, "move": {**WALK["move"], "action": "collect"}}, 422, "invalid_plan"),
         ({**WALK, "intent": "retime"}, 422, "invalid_studio_request"),
+        ({**WALK, "move": {**WALK["move"], "arrive": 40}}, 422, "stop_out_of_reach"),
     ):
         assert s.request("POST", s.url, code, json=s.body(**fields), headers=fresh).json()["detail"] == detail
     monkeypatch.setattr(install, "runtime", lambda _root: False)
@@ -343,7 +391,7 @@ def test_a_cancelled_sample_gives_the_machine_to_the_one_that_waits(skill_http: 
 @pytest.mark.studio_engine("STUDIO_KIMODO_ROOT", reason="Needs the local verified SOMA worker and Blender installation")
 def test_a_killed_sample_continues_as_if_it_had_never_stopped(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Pair(skill_http, monkeypatch, engine=True)
-    calm, rush = s.order(s.body(**WALK))
+    calm, rush = s.order(s.body(**STOP))
     calm = s.finish(calm["id"])
     assert calm["state"] == "complete", calm["error"]
     until(samplers, 60)

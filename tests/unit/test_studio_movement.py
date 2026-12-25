@@ -299,6 +299,21 @@ def test_gaze_uses_the_active_prop_anchor_and_preserves_the_cut_pose(side: str) 
     assert "pedestal_guide" not in Rehearsal(source=custom, scope="action").context("Wave", "en", 120)
 
 
+def test_a_preset_walk_stops_where_it_is_told() -> None:
+    source = Performance.model_validate(actor())
+
+    def take(**changes: Any) -> Json:
+        return preview(Preview(source=source, preset=Score.model_validate({**score("approach").model_dump(), **changes})))
+
+    done = take(arrive=77, gaze="late")
+    whole, plain = take(), take(arrive=119)
+    assert done["contacts"]["floor"]["L"][-1]["start"] in (76, 25) and evaluate(done, 119, REST) | {"heelL": 0} == evaluate(whole, 119, REST) | {"heelL": 0}
+    assert plain["contacts"] == whole["contacts"] and plain["tracks"] == whole["tracks"], "A stop at the cut is the walk that fills the shot"
+    for changes in ({"arrive": 12}, {"arrive": 119, "gaze": "late"}):
+        with pytest.raises(StudioError, match="stop_out_of_reach"):
+            take(**changes)
+
+
 def test_frame_pin_is_a_host_instruction_and_cannot_be_changed_by_the_generated_score() -> None:
     from agent.sandbox.production.phrases import Cue, gesture
     from api.media.studio_blocking import Rehearsal

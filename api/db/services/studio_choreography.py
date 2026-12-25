@@ -89,6 +89,9 @@ def functions(session: broker.Session, motion: Rehearsal) -> list[Json]:
     fields["note"].update(minLength=1, maxLength=140)
     if motion.intent in ("sequence", "locomotion"):
         score = fields["score"]["properties"]
+        # Decided by the director, never asked. Strict tool calls make every listed field an answer.
+        for decided in ("arrive", "gaze"):
+            del score[decided]
         choose = direct.allowed if motion.intent == "locomotion" else phrases.adjustable
         score["action"]["enum"] = [motion.cue.action] if motion.cue else choose(motion.source.model_dump(), motion.writable())
         accent = score["accents"]["items"]["properties"]

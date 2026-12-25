@@ -1,6 +1,6 @@
 """Two takes of one shot. They share the camera, the light and one set of footsteps, and differ only in the acting."""
 
-from collections.abc import Callable, Collection
+from collections.abc import Collection
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import Field, model_validator
@@ -8,7 +8,7 @@ from pydantic_core import from_json
 
 from agent.sandbox.production.edits import compose
 from agent.sandbox.production.locomotion import direct
-from agent.sandbox.production.phrases import WALK, Action, Cue, Score, Shade, adjustable, gesture, nearest, shade
+from agent.sandbox.production.phrases import WALK, Action, Cue, OffPace, Score, Shade, adjustable, arrival, gesture, nearest, shade
 from api.media.studio_blocking import CAMERA, CONTROLS, LIGHT, REST, Performance, Rehearsal
 from api.media.studio_script import Id, Strict, StudioError
 from api.skills.usage import Hash, Pin
@@ -62,6 +62,7 @@ class Move(Strict):
     lead: Literal["L", "R"]
     facing: int = Field(ge=-28, le=28)
     touch: int | None = Field(default=None, ge=0, le=143, exclude_if=lambda v: v is None)
+    arrive: int | None = Field(default=None, ge=0, le=143, exclude_if=lambda v: v is None)
 
 
 class Acting(Strict):
@@ -69,6 +70,8 @@ class Acting(Strict):
     note: Line = Field(min_length=1, max_length=140)
     strength: int = Field(ge=55, le=120)
     accents: list[Shade] = Field(max_length=10)
+    # The eyes may find the prop at another moment than in the other take, because they move no foot.
+    gaze: Literal["early", "late"] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def readable(self) -> Self:
@@ -137,6 +140,8 @@ class Ask(Order):
     def distinct(self) -> Self:
         if any(p.provider != "assets" for p in self.alternatives) or any(p in self.skills()[:i] for i, p in enumerate(self.skills())):
             raise ValueError("Invalid pin")
+        if self.cue and self.cue.arrive is not None:
+            raise ValueError("The model is not asked about the stop")
         return self
 
     def skills(self) -> list[Pin]:
@@ -149,12 +154,17 @@ class Choice(Strict):
     previous: Id | None
 
 
-def scored(move: Move, strength: int = NEUTRAL) -> Score:
-    return Score.model_validate({**move.model_dump(exclude={"touch"}), "strength": strength, "accents": []})
+def scored(move: Move, strength: int = NEUTRAL, gaze: str | None = None) -> Score:
+    return Score.model_validate({**move.model_dump(exclude={"touch"}), "strength": strength, "accents": [], "gaze": gaze})
 
 
-def follow(move: Move, floor: Json, height: int, fits: Callable[[Move], bool] = lambda _: True) -> Move:
-    """Read the walk back from the footsteps of the shot, so the acting cannot restate it."""
+def stopped(floor: Json) -> int:
+    """The frame at which the last foot is down."""
+    return max(int(floor[side][-1]["start"]) for side in "LR") + 1
+
+
+def follow(move: Move, floor: Json, take: Json, sampled: bool = False) -> Move:
+    """Read the walk back from the footsteps of the shot, its stop included, so the acting cannot restate it."""
     if move.action not in WALK:
         return move
     start = {floor[side][0]["z"] for side in "LR"}
@@ -164,10 +174,15 @@ def follow(move: Move, floor: Json, height: int, fits: Callable[[Move], bool] = 
     distance = (34 - start.pop()) / 10
     lead = "L" if floor["L"][0]["end"] < floor["R"][0]["end"] else "R"
     turn = {"facing": yaw.pop()} if move.action == "walk" else {}
+    home = stopped(floor)
     for cm in range(24, 119):
-        found = Move.model_validate({**move.model_dump(), "travel_cm": cm, "lead": lead, **turn}) if nearest(cm * height / 100) == distance else None
-        if found and fits(found):
+        if nearest(cm * take["look"]["height"] / 100) != distance:
+            continue
+        found = move.model_copy(update={"travel_cm": cm, "lead": lead, "arrive": None if home == arrival(take["frames"], move.action) else home, **turn})
+        if not sampled:
             return found
+        if score := direct.read(take, scored(found), floor):
+            return found.model_copy(update={"arrive": score.arrive})
     raise StudioError("feet_mismatch")
 
 
@@ -211,11 +226,16 @@ def agree(motion: Rehearsal, feet: str, move: Move) -> tuple[Move, Json | None]:
         floor = (source.get("contacts") or {}).get("floor")
         if floor is None:
             raise StudioError("feet_missing")
-        fits = (lambda m: direct.keeps(source, scored(m), floor)) if sampled else (lambda _: True)
-        move = follow(move, floor, source["look"]["height"], fits)
+        move = follow(move, floor, source, sampled)
     if sampled:
         return move, floor or direct.agree(source, scored(move))
-    steps = (gesture(source, scored(move), _limits(motion), motion.cue).get("contacts") or {}).get("floor")
+    try:
+        steps = (gesture(source, scored(move), _limits(motion), motion.cue).get("contacts") or {}).get("floor")
+    except OffPace:
+        if floor is None:
+            raise
+        # The shot stops where this action cannot, such as a pickup after a walk to the last frame.
+        raise StudioError("feet_mismatch") from None
     if floor is not None and (steps is None or any(steps[side] != floor[side] for side in "LR")):
         raise StudioError("feet_mismatch")
     return move, floor or steps
@@ -226,7 +246,7 @@ def act(motion: Rehearsal, move: Move, floor: Json | None, acting: Acting) -> Js
     source = motion.source.model_dump()
     limits = _limits(motion)
     sampled = motion.intent == "locomotion"
-    patch = gesture(source, scored(move, acting.strength), limits, motion.cue, None if sampled else floor)
+    patch = gesture(source, scored(move, acting.strength, acting.gaze), limits, motion.cue, None if sampled else floor)
     if sampled:
         patch["contacts"]["floor"] = floor
     tracks = shade(source, patch["tracks"], acting.accents, limits, REST)
@@ -240,17 +260,21 @@ def act(motion: Rehearsal, move: Move, floor: Json | None, acting: Acting) -> Js
 
 def settle(body: Takes) -> tuple[Rehearsal, Json | None, list[Score]]:
     """Check two given takes against the shot, before either is queued."""
-    motion = rehearse(body, Cue(action=body.move.action, touch=body.move.touch) if body.move.touch is not None else None)
+    motion = rehearse(body)
     try:
         move, floor = agree(motion, body.feet, body.move)
+        if move.touch is not None:
+            motion = rehearse(body, Cue(action=move.action, touch=move.touch, arrive=move.arrive))
         results = [act(motion, move, floor, v) for v in body.versions]
     except StudioError:
         raise
+    except OffPace:
+        raise StudioError("stop_out_of_reach") from None
     except (ValueError, TypeError, KeyError):
         raise StudioError("invalid_plan") from None
     if results[0] == results[1] and body.intent != "locomotion":
         raise StudioError("takes_identical")
-    return motion, floor, [scored(move, v.strength) for v in body.versions]
+    return motion, floor, [scored(move, v.strength, v.gaze) for v in body.versions]
 
 
 def eligible(motion: Rehearsal, feet: str) -> list[str]:
@@ -286,7 +310,7 @@ def arrivals(motion: Rehearsal, feet: str, actions: list[str]) -> dict[str, int]
         except (StudioError, ValueError):
             continue
         if floor:
-            found[action] = max(floor[side][-1]["start"] for side in "LR") + 1
+            found[action] = stopped(floor)
     return found
 
 
@@ -312,7 +336,7 @@ def divide(raw: str, motion: Rehearsal, feet: str, skills: Collection[str]) -> t
             part = reply[letter]
             acting = Acting.model_validate({**part, "accents": [Push.model_validate(a).shade().model_dump() for a in part["accents"]]})
             results.append(act(motion, move, floor, acting))
-            parts.append((acting, scored(move, acting.strength)))
+            parts.append((acting, scored(move, acting.strength, acting.gaze)))
         except StudioError as err:
             parts.append(err.code)
         except (ValueError, TypeError, KeyError):
