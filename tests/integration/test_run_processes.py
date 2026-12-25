@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -14,15 +16,18 @@ import pytest
 import sqlalchemy as sa
 
 from api.db.db_models import User, UserCanvasVersion
-from api.db.run_models import RunEvent, RunLease, RunOutbox
+from api.db.run_models import RunEvent, RunLease, RunOutbox, RunTurn
 from api.run_platform.lease import MAX_TAKEOVERS
 from api.run_platform.stream import streams
 from common.config_utils import CONFIGS
 from tests.integration.conftest import _ensure_service
 from tests.support import services
-from tests.support.run_bench import ANSWER, FILLED, PRIVATE, Bench, bench, small
+from tests.support.agent_turns import Controlled, controlled_agent
+from tests.support.run_bench import ANSWER, BANK, FILLED, PRIVATE, Bench, banking, bench, small, working
+from tests.support.run_outside import Outside, outside, planned, question
 from tests.support.run_processes import BAD, COUNT, FAST, GOOD, INVOKED, SAID, Crew, Faults, Member, Valkey, full
 from tests.support.run_progress_host import saved
+from tests.support.run_wire import Wire, wire
 
 pytestmark = pytest.mark.integration
 
@@ -100,6 +105,119 @@ def test_another_worker_continues_after_every_kill(lab: Bench, crew: Crew) -> No
         assert again == (Counter([BAD]) if name == "node" else Counter()), (name, again)
         assert not again.keys() & results
     assert lab.proof(place["ended"])["fence"] == 4
+
+
+def test_an_agent_keeps_its_turns_through_every_kill(lab: Bench, crew: Crew, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model would ask for something else each time. What it asked for once stays."""
+    points = ["asked:0", "kept:0", "called:0.0", "known:0.0", "asked:1", "kept:1", "called:1.0", "known:1.0", "asked:2", "kept:2"]
+    # The form step runs in this process, and building the graph already loads the Agent.
+    controlled_agent(monkeypatch, Controlled(planned))
+    plan = question([("look", {"n": "$ask"}), ("find", {"n": "$ask"})], [("look", {"n": "$ask"})])
+    with outside(tmp_path / "outside") as world:
+        crew.outside = world
+        target = lab.canvas(working())
+        runs = [lab.ready(target, plan) for _ in points]
+        victims = {point: crew.worker(Faults(point), slots=1) for point in points}
+        place = {point: crew.held(member) for point, member in victims.items()}
+        assert sorted(place.values()) == sorted(runs)
+        time.sleep(0.5)
+        before = {point: spoken(lab, run_id) for point, run_id in place.items()}
+        asked = len(world.records("asked"))
+        heir = crew.worker(slots=len(runs)).started()
+        for member in victims.values():
+            member.kill()
+        crew.until(ended(lab, runs), 60, "An Agent was not continued in time")
+        assert heir.process.is_alive()
+        reads = Counter((record["tool"], record["n"]) for record in world.records("received"))
+        repeated = 0
+        for point, run_id in place.items():
+            correct(lab, run_id, "answer: done")
+            after = spoken(lab, run_id)
+            assert before[point].items() <= after.items(), point
+            called = [(call["name"], json.loads(call["arguments"])["n"]) for text in after.values() for call in json.loads(text).get("calls", [])]
+            again = sum(reads[one] - 1 for one in called)
+            # Only the read whose result was lost with the process.
+            assert len(called) == 3 and again == point.startswith("called"), (point, again)
+            repeated += again
+        # Each kill in front of a commit costs one more question, and no other kill does.
+        assert repeated == 2 and len(world.records("asked")) == 3 * len(points) + 3 and asked < 3 * len(points)
+        # Whatever was read and thrown away belongs to no saved turn.
+        assert sum(reads.values()) == 3 * len(points) + 2
+
+
+@pytest.fixture
+def bank(lab: Bench, crew: Crew, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Outside, Wire, dict[str, Any]]]:
+    """A world whose bank every worker reaches through a wire of this process, and a graph that uses it."""
+    controlled_agent(monkeypatch, Controlled(planned))
+    with outside(tmp_path / "outside") as world, wire(world.servers["bank"]) as line:
+        crew.outside = replace(world, servers=world.servers | {"bank": line.url})
+        crew.tools = lab.tools = banking()
+        yield world, line, lab.canvas(working(BANK))
+
+
+def outcome(world: Outside, line: Wire, lab: Bench, run_id: str, order: str) -> tuple[Any, ...]:
+    """The end of the Run, its permits, and what was sent, received and done for this order."""
+    proof = lab.proof(run_id)
+    received, effects = (sum(record.get("key") == order for record in world.records(file)) for file in ("received", "effects"))
+    return proof["status"], proof["code"], len(lab.rows(run_id)["t_ai_run_permits"]), line.sent(order), received, effects
+
+
+UNKNOWN = ("interrupted", "outcome_unknown")
+DONE = ("completed", None)
+# Every process ends at once, and new ones start. What happened outside before is on the right.
+COLD: dict[str, tuple[Any, ...]] = {
+    "asked:0": (*DONE, 1, 1, 1, 1),
+    "kept:0": (*DONE, 1, 1, 1, 1),
+    "permitted:0.0": (*UNKNOWN, 1, 0, 0, 0),
+    "called:0.0": (*DONE, 1, 1, 1, 1),
+    "known:0.0": (*DONE, 1, 1, 1, 1),
+    "asked:1": (*DONE, 1, 1, 1, 1),
+    "kept:1": (*DONE, 1, 1, 1, 1),
+    "before:3": (*DONE, 1, 1, 1, 1),
+}
+
+
+def test_a_cold_start_never_repeats_an_action(lab: Bench, crew: Crew, bank: tuple[Outside, Wire, dict[str, Any]]) -> None:
+    world, line, target = bank
+    orders = {lab.ready(target, question([("pay", {"order": f"B-{at}", "amount": 1}), ("look", {"n": 1})])): f"B-{at}" for at in range(len(COLD))}
+    victims = {point: crew.worker(Faults(point), slots=1) for point in COLD}
+    place = {point: crew.held(member) for point, member in victims.items()}
+    assert sorted(place.values()) == sorted(orders)
+    for member in victims.values():
+        member.kill()
+    crew.worker(Faults(reconcile=5), slots=len(COLD), **FAST)
+    crew.until(ended(lab, list(orders)), 100, "A Run with an action was not continued")
+    found = {point: outcome(world, line, lab, run_id, orders[run_id]) for point, run_id in place.items()}
+    assert found == COLD
+
+
+@pytest.mark.parametrize(("point", "expected"), [("permitted:0.0", (*UNKNOWN, 1)), ("called:0.0", (*DONE, 1))])
+def test_a_frozen_worker_cannot_act_twice(lab: Bench, crew: Crew, bank: tuple[Outside, Wire, dict[str, Any]], point: str, expected: tuple[Any, ...]) -> None:
+    """It wakes up behind its permit or with an answer, and the Run has long been somebody else's."""
+    world, line, target = bank
+    order = "F-1"
+    run_id = lab.ready(target, question([("pay", {"order": order, "amount": 1})]))
+    heir = crew.spare(Faults(reconcile=2), slots=1, **FAST)
+    frozen = crew.worker(Faults(point, stay=1), slots=1, **FAST)
+    assert crew.held(frozen) == run_id
+    frozen.freeze()
+    heir.thaw()
+    crew.until(ended(lab, [run_id]), 60, "The frozen worker blocks its Run")
+    before = lab.rows(run_id)
+    assert outcome(world, line, lab, run_id, order)[:3] == expected
+    frozen.thaw()
+    crew.until(lambda: "result=stopped" in frozen.text, 40, "The old executor did not notice")
+    _, _, permits, sent, received, effects = outcome(world, line, lab, run_id, order)
+    # Behind its permit it may still send this one request, and never a second one.
+    assert permits == 1 and sent <= 1 and received == effects == sent
+    after = lab.rows(run_id)
+    assert {name for name in after if after[name] != before[name]} <= {"t_ai_run_receipts", "sends"}
+    print(point, "sent", sent, "receipts", len(after["t_ai_run_receipts"]))
+
+
+def spoken(lab: Bench, run_id: str) -> dict[int, str]:
+    with lab.engine.connect() as reader:
+        return {row.turn: row.document for row in reader.execute(sa.select(RunTurn.turn, RunTurn.document).where(RunTurn.run_id == run_id))}
 
 
 def test_a_frozen_worker_is_replaced_and_changes_nothing(lab: Bench, crew: Crew) -> None:

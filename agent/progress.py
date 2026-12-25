@@ -11,10 +11,10 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from functools import partial
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from agent.component.assignment_state import _VariableWrites, changed_slots
 
@@ -22,11 +22,12 @@ if TYPE_CHECKING:
     from agent.canvas import Canvas
     from agent.component.base import ComponentBase
 
-# The meaning of a saved step. Raise it whenever batches, joins, loops or the
-# result of a resumable component change, because a step saved before that change
-# could then repeat or skip a node without any error. Saved samples of the
-# current engine in tests/fixtures/agent_progress prove that it still continues them.
-ENGINE = 2
+# The meaning of a saved step. Raise it whenever batches, joins, loops, the tool
+# loop of a model or the result of a resumable component change, because a step
+# saved before that change could then repeat or skip work without any error. Saved
+# samples of the current engine in tests/fixtures/agent_progress prove that it
+# still continues them.
+ENGINE = 3
 _MAX_TEXT = 4 * 1024 * 1024
 _STATE = ("globals", "history", "retrieval", "memory")
 _VALUES = {"inputs", "outputs", "debug_inputs"}
@@ -45,6 +46,124 @@ class ProgressUnreadable(ProgressError):
 class ProgressUnsavable(ProgressError):
     """This workflow holds a value that no process could restore. Trying again cannot help."""
 
+    code = "value_not_supported"
+
+
+class ModelUnsupported(ProgressUnsavable):
+    code = "model_not_supported"
+
+
+class ToolChanged(ProgressUnsavable):
+    """The host has changed what it says about a tool since the model asked for it."""
+
+    code = "tool_not_declared"
+
+
+class OutcomeUnknown(ProgressError):
+    """An action may have been carried out, and nobody can tell. The model must not go on as if it knew."""
+
+
+class ApprovalRequired(ProgressError):
+    """A person has to confirm an action first. The other nodes of the batch still end and save their results."""
+
+
+class Halted(BaseException):
+    """Carries ``reason`` out of a node, past every ``except Exception`` between a tool and Canvas."""
+
+    def __init__(self, reason: ProgressError) -> None:
+        super().__init__(type(reason).__name__)
+        self.reason = reason
+
+
+def raise_failure(outcomes: Iterable[Any]) -> None:
+    """Every node of the batch has ended and saved what it could. Report the first failure, and a missing approval last."""
+    waiting: ApprovalRequired | None = None
+    for outcome in outcomes:
+        if isinstance(outcome, Halted):
+            if isinstance(outcome.reason, ApprovalRequired):
+                waiting = outcome.reason
+                continue
+            raise outcome.reason
+        if isinstance(outcome, BaseException):
+            raise outcome
+    if waiting is not None:
+        raise waiting
+
+
+@dataclass(frozen=True, slots=True)
+class ToolTarget:
+    """The tool behind the name that the model used."""
+
+    server: str
+    tool: str
+    session: Any = field(repr=False, compare=False)
+
+    @property
+    def name(self) -> str:
+        return f"{self.server}/{self.tool}"
+
+
+@dataclass(frozen=True, slots=True)
+class CallResult:
+    """How one tool call ended, as the loop reads it. ``refused`` never started."""
+
+    kind: Literal["text", "error", "failed", "refused"]
+    text: str = field(default="", repr=False)
+    code: str = ""
+    unknown: bool = False
+    # A stop came first, and it may have closed the session under this call.
+    cut: bool = False
+
+    def finished(self) -> CallResult:
+        if self.cut:
+            raise ProgressError("The executor was stopped")
+        return self
+
+    def fields(self) -> dict[str, Any]:
+        return {"kind": self.kind, "text": self.text, "code": self.code, "unknown": self.unknown}
+
+    @classmethod
+    def of(cls, content: Mapping[str, Any]) -> CallResult:
+        if content["kind"] not in {"text", "error", "failed", "refused"}:
+            raise ValueError("kind")
+        return cls(content["kind"], str(content["text"]), str(content["code"]), content["unknown"] is True)
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRequest:
+    """One call of a batch. ``refusal`` says why it can never start, and ``render`` gives the text to save."""
+
+    step: int
+    node: str
+    turn: int
+    slot: int
+    target: ToolTarget | None
+    arguments: dict[str, Any] = field(repr=False)
+    refusal: str | None = field(repr=False)
+    render: Callable[[CallResult], str] = field(repr=False, compare=False)
+
+
+@dataclass(slots=True)
+class SavedTurn:
+    """One reply of a model, the tool behind each of its calls, and the calls that have ended."""
+
+    document: str = field(repr=False)
+    tools: dict[int, str]
+    results: dict[int, str] = field(repr=False)
+    # Whether some of its calls need a person's approval before any of them may start.
+    asks: bool = False
+
+
+_HELD = "Not executed: another tool call in this batch was refused, so nothing in it was started."
+
+
+def refusals(requests: Iterable[ToolRequest], reasons: Mapping[int, str]) -> dict[int, str]:
+    """Start a whole batch or none of it. Empty if every call may start."""
+    known = {request.slot: request.refusal for request in requests} | dict(reasons)
+    if not any(known.values()):
+        return {}
+    return {slot: reason or _HELD for slot, reason in known.items()}
+
 
 class Journal(Protocol):
     """Each call is one transaction, and returns only after it is committed."""
@@ -54,6 +173,18 @@ class Journal(Protocol):
     async def result(self, step: int, node: str, document: str) -> None: ...
 
     async def pause(self, step: int, document: str, forms: tuple[str, ...]) -> None: ...
+
+    async def turn(self, step: int, node: str, number: int, document: str, requests: tuple[ToolRequest, ...]) -> SavedTurn:
+        """Save a reply before any of its calls starts. A refused batch has a result for every call."""
+        ...
+
+    async def approved(self, step: int, node: str, number: int, requests: tuple[ToolRequest, ...]) -> dict[int, str]:
+        """Return if the batch may start, or raise ``ApprovalRequired``. A declined batch has a result for every call."""
+        ...
+
+    async def perform(self, request: ToolRequest, invoke: Callable[[], Awaitable[CallResult]]) -> str:
+        """Carry out one call of a saved turn, and return its saved result."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,10 +302,10 @@ def _save_values(table: _Table, obj: ComponentBase) -> dict[str, Any]:
     saved: dict[str, Any] = {}
     for side in ("inputs", "outputs"):
         cells = saved[side] = {}
-        for name, field in obj.get_param(side).items():
-            if not isinstance(field, dict) or "value" not in field:
+        for name, slot in obj.get_param(side).items():
+            if not isinstance(slot, dict) or "value" not in slot:
                 continue
-            value = field["value"]
+            value = slot["value"]
             if side == "outputs" and name == "_created_time" and isinstance(value, float):
                 # The monotonic clock of this process means nothing to another.
                 value = time.perf_counter() - value
@@ -260,6 +391,7 @@ class TurnProgress:
         document: str | None = None,
         results: Mapping[str, str] | None = None,
         answers: Mapping[str, dict[str, Any]] | None = None,
+        turns: Mapping[str, dict[int, SavedTurn]] | None = None,
         stopped: Callable[[], bool] = lambda: False,
         leaving: Callable[[], bool] = lambda: False,
     ) -> None:
@@ -270,7 +402,8 @@ class TurnProgress:
         self._left = False
         # The outputs keep only the last text of a Message. A loop can speak many times.
         self._answer = ""
-        self._journal = journal
+        self.journal = journal
+        self.turns = dict(turns or {})
         self._graph = graph
         self._document = document
         self._results = dict(results or {})
@@ -281,16 +414,17 @@ class TurnProgress:
     def stopped(self) -> bool:
         return self._left or self._stopped()
 
-    def _dump(self, step: int, content: dict[str, Any]) -> str:
-        if self.stopped():
+    def dump(self, content: dict[str, Any], *, step: int | None = None, late: bool = False) -> str:
+        if not late and self.stopped():
             # A node may have ended early because of it. That is not a result.
             raise ProgressError("The executor was stopped")
-        document = json.dumps({"v": ENGINE, "graph": self._graph, "step": step, **content}, separators=(",", ":"), allow_nan=False)
+        head = {"v": ENGINE, "graph": self._graph, "step": self.step if step is None else step}
+        document = json.dumps(head | content, separators=(",", ":"), allow_nan=False)
         if len(document) > _MAX_TEXT:
             raise ProgressUnsavable("The workflow progress is too large")
         return document
 
-    def _open(self, document: str) -> dict[str, Any]:
+    def open(self, document: str) -> dict[str, Any]:
         content = json.loads(document)
         if type(content["v"]) is not int or (content["v"], content["graph"], content["step"]) != (ENGINE, self._graph, self.step):
             raise ValueError("version")
@@ -300,11 +434,11 @@ class TurnProgress:
         """Load the saved boundary into a newly built Canvas, or None for a new turn."""
         self._fixed = _settings(canvas)
         if self._document is None:
-            if self.step or self._results or self.answers:
+            if self.step or self._results or self.turns or self.answers:
                 raise ProgressUnreadable("The saved progress is missing")
             return None
         try:
-            content = self._open(self._document)
+            content = self.open(self._document)
             fixed, cells = self._fixed
             self._items = [*fixed, *([] if isinstance(saved, list) else {} for saved in content["objects"])]
             self._cells = [*cells, *content["objects"]]
@@ -314,7 +448,7 @@ class TurnProgress:
             nodes = canvas.components.keys()
             if len(fixed) != content["settings"] or nodes != content["nodes"].keys() or not nodes >= {*pending, *completed, *([] if last is None else [last])}:
                 raise ValueError("graph")
-            if not self._results.keys() <= set(pending) or (last is None and not pending):
+            if not self._results.keys() | self.turns.keys() <= set(pending) or (last is None and not pending):
                 raise ValueError("results")
             for name in _STATE:
                 setattr(canvas, name, _value(content["state"][name], self._items))
@@ -349,8 +483,7 @@ class TurnProgress:
         reached = table.drain()
         objects = [reached[index] for index in range(len(fixed), len(table.items))]
         step = self.step + 1
-        document = self._dump(
-            step,
+        document = self.dump(
             {
                 "pending": pending,
                 "completed": sorted(completed),
@@ -362,16 +495,17 @@ class TurnProgress:
                 "state": state,
                 "nodes": nodes,
             },
+            step=step,
         )
         try:
             if forms is None:
-                await self._journal.boundary(step, document)
+                await self.journal.boundary(step, document)
             else:
-                await self._journal.pause(step, document, forms)
+                await self.journal.pause(step, document, forms)
         except Exception as error:
             raise ProgressError("The workflow progress was not saved") from error
         self.step, self._items, self._cells = step, table.items, [*cells, *objects]
-        self._results, self.answers = {}, None
+        self._results, self.turns, self.answers = {}, {}, None
         self._left = self._leaving()
 
     async def keep(self, canvas: Canvas, node: str, writes: list[_VariableWrites]) -> None:
@@ -388,8 +522,7 @@ class TurnProgress:
         nodes = {key: _save_values(table, canvas.get_component_obj(key)) for key in _touched(canvas, node)}
         known = len(self._items)
         reached = table.drain()
-        document = self._dump(
-            self.step,
+        document = self.dump(
             {
                 "node": node,
                 "objects": [reached[index] for index in range(known, len(table.items))],
@@ -399,7 +532,7 @@ class TurnProgress:
             },
         )
         try:
-            await self._journal.result(self.step, node, document)
+            await self.journal.result(self.step, node, document)
         except Exception as error:
             raise ProgressError("The node result was not saved") from error
 
@@ -409,7 +542,7 @@ class TurnProgress:
         if document is None:
             return False
         try:
-            content = self._open(document)
+            content = self.open(document)
             if content["node"] != node or list(content["nodes"]) != _touched(canvas, node):
                 raise ValueError("node")
             items = [*self._items, *([] if isinstance(saved, list) else {} for saved in content["objects"])]

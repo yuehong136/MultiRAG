@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
 from agent.canvas import Canvas
-from agent.progress import ProgressError, TurnProgress
+from agent.progress import CallResult, ProgressError, SavedTurn, ToolRequest, TurnProgress, refusals
 from common.exceptions import TaskCanceledException
 
 GRAPH = "a" * 64
@@ -28,6 +29,7 @@ class Memory:
     step: int = 0
     document: str | None = None
     results: dict[str, str] = field(default_factory=dict)
+    turns: dict[str, dict[int, SavedTurn]] = field(default_factory=dict)
     forms: tuple[str, ...] | None = None
     answers: Answers | None = None
     applied: list[Answers] = field(default_factory=list)
@@ -51,7 +53,7 @@ class Memory:
         assert step == self.step + 1 and self.forms is None
         if self.answers is not None:
             self.applied.append(self.answers)
-        self.step, self.document, self.results, self.forms, self.answers = step, document, {}, forms, None
+        self.step, self.document, self.results, self.turns, self.forms, self.answers = step, document, {}, {}, forms, None
 
     async def boundary(self, step: int, document: str) -> None:
         self._write("boundary", step, "", lambda: self._next(step, document, None))
@@ -63,8 +65,23 @@ class Memory:
         assert step == self.step and node not in self.results
         self._write("result", step, node, lambda: self.results.update({node: document}))
 
+    async def turn(self, step: int, node: str, number: int, document: str, requests: tuple[ToolRequest, ...]) -> SavedTurn:
+        assert step == self.step and number not in self.turns.get(node, {})
+        refused = {slot: requests[slot].render(CallResult("refused", reason)) for slot, reason in refusals(requests, {}).items()}
+        saved = SavedTurn(document, {request.slot: request.target.name if request.target else "" for request in requests}, refused)
+        self._write("turn", step, node, lambda: self.turns.setdefault(node, {}).update({number: saved}))
+        return deepcopy(saved)
+
+    async def perform(self, request: ToolRequest, invoke: Callable[[], Awaitable[CallResult]]) -> str:
+        document = request.render((await invoke()).finished())
+        saved = self.turns[request.node][request.turn].results
+        assert request.step == self.step and request.slot not in saved
+        self._write("call", request.step, request.node, lambda: saved.update({request.slot: document}))
+        return document
+
     def progress(self) -> TurnProgress:
-        return TurnProgress(self, GRAPH, step=self.step, document=self.document, results=dict(self.results), answers=self.answers, stopped=self.stopped, leaving=self.leaving)
+        turns = {node: deepcopy(saved) for node, saved in self.turns.items() if node not in self.results}
+        return TurnProgress(self, GRAPH, step=self.step, document=self.document, results=dict(self.results), answers=self.answers, turns=turns, stopped=self.stopped, leaving=self.leaving)
 
 
 @dataclass
@@ -160,6 +177,7 @@ def story(turns: list[Turn]) -> str:
     """What a reader keeps when the events of an uncommitted step are replaced as a group.
 
     The saved wait itself asks for the form, so ``user_inputs`` is not needed.
+    A tool shows itself only while it runs, never when its result is replayed.
     """
     return json.dumps(_kept(turns), ensure_ascii=False)
 
@@ -169,7 +187,7 @@ def _kept(turns: list[Turn]) -> list[list[Any]]:
     for turn in turns:
         groups: dict[int, list[Any]] = {}
         for step, event in turn.events:
-            if event["event"] != "user_inputs":
+            if event["event"] not in {"user_inputs", "tool_call", "tool_result"}:
                 groups.setdefault(step, []).append(plain(event))
         steps.update(groups)
     return [steps[key] for key in sorted(steps)]

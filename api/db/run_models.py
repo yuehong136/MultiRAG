@@ -248,6 +248,141 @@ class RunNodeResult(Base):
     saved_at: Mapped[datetime] = mapped_column(_TIME)
 
 
+class RunTurn(Base):
+    """One reply of a model, word for word, saved before any of its calls started."""
+
+    __tablename__ = "t_ai_run_turns"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["tenant_id", "run_id"], ["usr_ai.t_ai_runs.tenant_id", "usr_ai.t_ai_runs.id"], name="fk_run_turn"),
+        sa.CheckConstraint("step >= 1 AND turn >= 0", name="ck_run_turn_position"),
+        _SCHEMA,
+    )
+
+    run_id: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    step: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=False)
+    node_id: Mapped[str] = mapped_column(sa.String(128), primary_key=True)
+    turn: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=False)
+    tenant_id: Mapped[str] = mapped_column(sa.String(32))
+    document: Mapped[str] = mapped_column(sa.Text)
+    digest: Mapped[str] = mapped_column(sa.String(64))
+    saved_at: Mapped[datetime] = mapped_column(_TIME)
+
+
+class RunCommand(Base):
+    """One external action. The issuer alone may ever send it. No arguments, only their digest."""
+
+    __tablename__ = "t_ai_run_commands"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["tenant_id", "run_id"], ["usr_ai.t_ai_runs.tenant_id", "usr_ai.t_ai_runs.id"], name="fk_run_command"),
+        sa.CheckConstraint("state IN ('open','applied','not_applied','withdrawn','unknown','conflict')", name="ck_run_command_state"),
+        sa.CheckConstraint("(state = 'open') = (settled_at IS NULL)", name="ck_run_command_settled"),
+        # Across tenants, because the account behind a tool does not know them.
+        sa.Index("uq_run_command_key", "account_ref", "operation", "business_key", unique=True, postgresql_where=sa.text("state NOT IN ('not_applied','withdrawn')")),
+        sa.Index("ix_run_command_run", "run_id"),
+        _SCHEMA,
+    )
+
+    id: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(sa.String(32))
+    run_id: Mapped[str] = mapped_column(sa.String(32))
+    account_ref: Mapped[str] = mapped_column(sa.String(128))
+    operation: Mapped[str] = mapped_column(sa.String(128))
+    business_key: Mapped[str] = mapped_column(sa.String(64))
+    args_digest: Mapped[str] = mapped_column(sa.String(64))
+    policy_revision: Mapped[str] = mapped_column(sa.String(64))
+    approval_ref: Mapped[str | None] = mapped_column(sa.String(64))
+    state: Mapped[str] = mapped_column(sa.String(16))
+    created_at: Mapped[datetime] = mapped_column(_TIME)
+    settled_at: Mapped[datetime | None] = mapped_column(_TIME)
+
+
+class RunToolCall(Base):
+    """One call of a saved turn. ``tool`` is empty when the model named one that does not exist."""
+
+    __tablename__ = "t_ai_run_tool_calls"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["tenant_id", "run_id"], ["usr_ai.t_ai_runs.tenant_id", "usr_ai.t_ai_runs.id"], name="fk_run_tool_call"),
+        sa.ForeignKeyConstraint(["command_id"], ["usr_ai.t_ai_run_commands.id"], name="fk_run_tool_call_command"),
+        sa.CheckConstraint("slot >= 0 AND (command_id IS NULL) = (role IS NULL) AND (role IS NULL OR role IN ('issuer','observer'))", name="ck_run_tool_call_role"),
+        sa.CheckConstraint("(document IS NULL) = (digest IS NULL) AND (document IS NULL OR saved_at IS NOT NULL)", name="ck_run_tool_call_result"),
+        sa.Index("ix_run_tool_call_command", "command_id", postgresql_where=sa.text("command_id IS NOT NULL")),
+        _SCHEMA,
+    )
+
+    run_id: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    step: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=False)
+    node_id: Mapped[str] = mapped_column(sa.String(128), primary_key=True)
+    turn: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=False)
+    slot: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=False)
+    tenant_id: Mapped[str] = mapped_column(sa.String(32))
+    tool: Mapped[str | None] = mapped_column(sa.Text)
+    args_digest: Mapped[str] = mapped_column(sa.String(64))
+    command_id: Mapped[str | None] = mapped_column(sa.String(32))
+    role: Mapped[str | None] = mapped_column(sa.String(16))
+    # The result as the model reads it. Erased with the history.
+    document: Mapped[str | None] = mapped_column(sa.Text)
+    digest: Mapped[str | None] = mapped_column(sa.String(64))
+    saved_at: Mapped[datetime | None] = mapped_column(_TIME)
+
+
+class RunPermit(Base):
+    """The only leave to send a command. There is never a second one, whatever became of the first."""
+
+    __tablename__ = "t_ai_run_permits"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["command_id"], ["usr_ai.t_ai_run_commands.id"], name="fk_run_permit_command"),
+        sa.UniqueConstraint("command_id", name="uq_run_permit_command"),
+        sa.CheckConstraint("fence > 0 AND send_before > issued_at", name="ck_run_permit"),
+        _SCHEMA,
+    )
+
+    id: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    command_id: Mapped[str] = mapped_column(sa.String(32))
+    fence: Mapped[int] = mapped_column(sa.BigInteger)
+    args_digest: Mapped[str] = mapped_column(sa.String(64))
+    policy_revision: Mapped[str] = mapped_column(sa.String(64))
+    approval_ref: Mapped[str | None] = mapped_column(sa.String(64))
+    issued_at: Mapped[datetime] = mapped_column(_TIME)
+    send_before: Mapped[datetime] = mapped_column(_TIME)
+
+
+class RunSend(Base):
+    """Written before each request leaves. More than one only where the receiver applies a key once."""
+
+    __tablename__ = "t_ai_run_sends"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["permit_id"], ["usr_ai.t_ai_run_permits.id"], name="fk_run_send_permit"),
+        sa.CheckConstraint("attempt BETWEEN 1 AND 3 AND fence > 0", name="ck_run_send_attempt"),
+        sa.CheckConstraint("(outcome IS NULL) = (ended_at IS NULL) AND (outcome IS NULL OR outcome IN ('applied','refused','not_sent','unknown'))", name="ck_run_send_outcome"),
+        _SCHEMA,
+    )
+
+    permit_id: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    attempt: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=False)
+    fence: Mapped[int] = mapped_column(sa.BigInteger)
+    started_at: Mapped[datetime] = mapped_column(_TIME)
+    ended_at: Mapped[datetime | None] = mapped_column(_TIME)
+    outcome: Mapped[str | None] = mapped_column(sa.String(16))
+
+
+class RunReceipt(Base):
+    """What the receiver said about a command. Only ever added, also after the Run has ended."""
+
+    __tablename__ = "t_ai_run_receipts"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["command_id"], ["usr_ai.t_ai_run_commands.id"], name="fk_run_receipt_command"),
+        sa.CheckConstraint("source IN ('response','lookup') AND verdict IN ('applied','not_applied')", name="ck_run_receipt_verdict"),
+        _SCHEMA,
+    )
+
+    command_id: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    source: Mapped[str] = mapped_column(sa.String(16), primary_key=True)
+    proof_digest: Mapped[str] = mapped_column(sa.String(64), primary_key=True)
+    verdict: Mapped[str] = mapped_column(sa.String(16))
+    reference: Mapped[str | None] = mapped_column(sa.String(256))
+    observed_at: Mapped[datetime] = mapped_column(_TIME)
+
+
 class RunEvent(Base):
     __tablename__ = "t_ai_run_events"
     __table_args__ = (

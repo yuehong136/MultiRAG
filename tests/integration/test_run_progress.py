@@ -17,10 +17,13 @@ from sqlalchemy.orm.attributes import flag_modified
 from agent.progress import ENGINE, ProgressError, ProgressUnreadable
 from api.db.db_models import User, UserCanvasVersion
 from api.db.run_models import Run, RunInteraction, RunIssuer, RunNodeResult, RunProgress
+from api.db.services.canvas_run_access import background_access
 from api.run_platform import maintenance
 from api.run_platform.commands import Refused
+from api.run_platform.execution import Execution
 from api.run_platform.lease import Held
 from api.run_platform.progress import PostgresJournal
+from api.run_platform.tools import NO_TOOLS
 from tests.support.run_admission import GENER, SECRET_TEXT, Lab, answer_binding, cancel_binding, check
 from tests.support.run_admission import lab as lab
 from tests.support.run_admission import pair_lab as pair_lab
@@ -64,7 +67,7 @@ class Subject:
         return dict(check(self.lab.b.send(key, body=body | {"response": response}, run_id=self.id), 202)["run"])
 
     def write(self, held: Held, call: Callable[[PostgresJournal], Any]) -> None:
-        hosted(self.job(held).url, lambda sessions: call(PostgresJournal(sessions, GENER, held, flow())))
+        hosted(self.job(held).url, lambda sessions: call(PostgresJournal(Execution(sessions, background_access({"source": "web_session", "user_id": self.lab.owner}), GENER, held, NO_TOOLS), flow())))
 
     @property
     def rows(self) -> dict[str, list[Any]]:

@@ -1,10 +1,11 @@
 """Lifecycle transitions run under the caller's PostgreSQL transaction.
 
 Only the admission port can create a Run. Only the holder of its lease can
-move it through the graph and end it. Nothing here sends anything outside, so
-a cancellation may end a Run that is still executing. Waiting is a trusted
-form checkpoint, never an HTTP verb. Version 1 is a host-selected form
-position. Version 2 names a saved step.
+move it through the graph and end it. A cancellation may end a Run that is
+still executing, unless a permit to act outside has no outcome yet. Waiting is
+a trusted form checkpoint, never an HTTP verb. Version 1 is a host-selected
+form position. Version 2 names a saved step. Version 3 names the approvals
+that calls of the current step still need, and no command can answer it.
 """
 
 from __future__ import annotations
@@ -16,15 +17,17 @@ from uuid import uuid4
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.run_models import Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunOutbox
+from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunOutbox
 from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.access import Access
+from api.run_platform.actions import close_commands, unsettled
 from api.run_platform.canvas import Source, conflict, existing
 from api.run_platform.commands import CanvasTarget, Refused, RunSnapshot, RunState, SubmitInteraction, Waiting, invalid, unavailable
 from api.run_platform.domain import DesiredRunState, RunLifecycle, RunStatus
 from api.run_platform.forms import first_position, validate_answer, validate_position
 from api.run_platform.preflight import GraphRefused, check_graph
 from api.run_platform.schemas import RunEventEnvelope
+from api.run_platform.tools import Tools
 
 MAX_WAIT = timedelta(days=1)
 # A process can stop in the middle of a transaction and keep its row locks. The
@@ -79,9 +82,10 @@ async def read_events(db: AsyncSession, access: Access, generation: str, run_id:
 async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target: RunStatus | None = None, data: dict[str, Any] | None = None) -> None:
     if target is not None:
         step = lifecycle(run).transition(target, expected_version=run.version)
-        run.version, run.status = step.version, step.status.value
         if step.terminal:
+            await close_commands(db, run, now, completed=target == RunStatus.COMPLETED)
             run.terminal_at = now
+        run.version, run.status = step.version, step.status.value
         if target == RunStatus.RUNNING and run.started_at is None:
             run.started_at = now
     elif kind == "message.snapshot":
@@ -102,10 +106,10 @@ async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target
         db.add(RunOutbox(event_id=event.id, topic="ready", next_at=now))
 
 
-async def create(db: AsyncSession, access: Access, source: Source, target: CanvasTarget, history_revision: int, payload: dict[str, Any], previous: Run | None = None) -> Run:
+async def create(db: AsyncSession, access: Access, source: Source, target: CanvasTarget, history_revision: int, payload: dict[str, Any], tools: Tools, previous: Run | None = None) -> Run:
     try:
         first_position(source.snapshot)
-        check_graph(source.snapshot)
+        check_graph(source.snapshot, tools)
     except GraphRefused as error:
         raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details=error.details) from None
     except ValueError:
@@ -153,7 +157,21 @@ async def release(db: AsyncSession, run: Run) -> None:
         lease.owner = lease.until = None
 
 
-async def last_wait(db: AsyncSession, run: Run, *, lock: bool) -> RunInteraction | None:
+async def locked_run(db: AsyncSession, run_id: str) -> Run | None:
+    """The history first, as every other decision about this Run does."""
+    scope_id = await db.scalar(sa.select(Run.scope_id).where(Run.id == run_id))
+    if not scope_id:
+        return None
+    await db.get(CanvasScope, scope_id, with_for_update={"key_share": True}, populate_existing=True)
+    return await db.get(Run, run_id, with_for_update=True, populate_existing=True)
+
+
+def asks_approval(wait: RunInteraction) -> bool:
+    return bool(wait.checkpoint.get("v") == 3)
+
+
+async def last_wait(db: AsyncSession, run: Run, *, lock: bool, forms: bool = False) -> RunInteraction | None:
+    """The latest wait. With ``forms`` the latest one that a form answers, because an approval can follow in the same step."""
     stmt = (
         sa.select(RunInteraction)
         .where(RunInteraction.run_id == run.id, RunInteraction.tenant_id == run.tenant_id)
@@ -161,13 +179,15 @@ async def last_wait(db: AsyncSession, run: Run, *, lock: bool) -> RunInteraction
         .limit(1)
         .execution_options(populate_existing=True)
     )
+    if forms:
+        stmt = stmt.where(RunInteraction.checkpoint["v"].as_integer() != 3)
     return await db.scalar(stmt.with_for_update() if lock else stmt)
 
 
 def checked_position(wait: RunInteraction, run: Run) -> dict[str, Any]:
     check = wait.checkpoint
     if (
-        check.get("v") not in (1, 2)
+        check.get("v") not in (1, 2, 3)
         or check.get("graph") != run.graph_digest
         or check.get("id") != wait.id
         or check.get("revision") != wait.revision
@@ -186,7 +206,8 @@ async def snapshot(db: AsyncSession, run: Run) -> RunSnapshot:
         wait = await last_wait(db, run, lock=False)
         if not wait or wait.state != "open":
             unavailable()
-        pending = Waiting(interaction_id=wait.id, revision=wait.revision, expires_at=wait.expires_at, forms=checked_position(wait, run)["forms"])
+        check = checked_position(wait, run)
+        pending = Waiting(interaction_id=wait.id, revision=wait.revision, expires_at=wait.expires_at, forms=check["forms"], approvals=check.get("approvals"))
     return RunSnapshot(
         id=run.id,
         status=step.status,
@@ -220,12 +241,14 @@ async def claim(db: AsyncSession, access: Access, generation: str, run_id: str, 
     if prior is not None:
         if prior.state != "submitted" or prior.applied_at or prior.response is None:
             raise state_conflict()
-        validate_answer(checked_position(prior, run)["forms"], prior.response)
+        check = checked_position(prior, run)
+        if not asks_approval(prior):
+            validate_answer(check["forms"], prior.response)
     return run, source, prior
 
 
 async def add_wait(db: AsyncSession, run: Run, now: datetime, check: dict[str, Any], lifetime: timedelta) -> None:
-    """Open one form group and give up execution. The caller holds the Run lock."""
+    """Open one form group or a set of approvals and give up execution. The caller holds the Run lock."""
     wait_id = uuid4().hex
     checkpoint = check | {"id": wait_id, "run_id": run.id, "graph": run.graph_digest, "revision": 1}
     wait = RunInteraction(
@@ -244,6 +267,8 @@ async def add_wait(db: AsyncSession, run: Run, now: datetime, check: dict[str, A
     db.add(wait)
     run.fence += 1
     data = {"interaction_id": wait_id, "revision": 1, "expires_at": wait.expires_at.isoformat(), "forms": check["forms"]}
+    if asks_approval(wait):
+        data["approvals"] = check["approvals"]
     await append(db, run, now, "interaction.required", target=RunStatus.WAITING_INPUT, data=data)
 
 
@@ -298,7 +323,7 @@ async def submit(db: AsyncSession, run: Run, source: Source, command: SubmitInte
     now = await clock(db)
     if wait.state == "expired" or (wait.state == "open" and now >= wait.expires_at):
         raise Refused(410, "INTERACTION_EXPIRED")
-    if run.status != RunStatus.WAITING_INPUT or wait.state != "open":
+    if run.status != RunStatus.WAITING_INPUT or wait.state != "open" or asks_approval(wait):
         raise Refused(409, "INTERACTION_STATE_CONFLICT")
     if not source.scope or source.scope.frozen or source.digest != run.graph_digest or source.scope.history_revision != run.history_revision:
         raise conflict()
@@ -335,13 +360,17 @@ async def cancel(db: AsyncSession, run: Run, actor: str, reason: str, observed: 
         unavailable()
     now = await clock(db)
     await release(db, run)
+    # A permit is committed under the lock of its Run. So this stays true until the fence moves.
+    acting = await unsettled(db, run.id)
     run.cancel_at = now
     run.cancel_cutoff = now + timedelta(seconds=30)
     run.cancel_actor = actor
     run.cancel_reason = reason
-    # No component of this slice acts outside, so an executor that has not
-    # noticed yet can only lose its writes. An unsettled permit will forbid this.
+    # An executor that has not noticed yet loses its writes, and may not send any more.
     run.fence += 1 if executing else 2
     await append(db, run, now, "run.cancel_requested", target=RunStatus.CANCEL_REQUESTED, data={"reason_code": reason})
+    if acting:
+        # Something may have happened outside. Only whoever finds out may end this Run.
+        return 202, RunState(id=run.id, status=RunStatus.CANCEL_REQUESTED, version=run.version)
     await append(db, run, now, "run.cancelled", target=RunStatus.CANCELLED, data={"stage": "no_dispatch"})
     return 200, RunState(id=run.id, status=RunStatus.CANCELLED, version=run.version)
