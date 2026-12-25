@@ -172,5 +172,8 @@ Web                  node scripts/browser/verify-reliable-runs.mjs stage.json <�
 | 上一版 Web 对这个后端，这个 Web 对关闭 v2 的后端 | 没有入口，v1 对话和表单照常 |
 | 回退：清空 `agents`、停 worker、关 `enabled`、再打开 | 入口随之消失，已受理的走完，重新打开后同一批运行还在，没有重跑 |
 
+consumer 套件里与 Agent、对话补全、会话和契约有关的 10 条也在 Linux 上通过，用的是本期的 Web 提交，
+不是 `.github/consumer-web.json` 现在固定的那个。
+
 **没有覆盖：** 经过真实 nginx 的断线（本机没有 nginx，配置只做过静态检查）、多台机器、数据库主从切换、真实模型和 MCP 服务、长期负载、远程 CI，
-以及 consumer 套件里除契约比较以外的用例（本机的 WSL 没有 Node）。
+以及 consumer 套件里的知识库、连接器和记忆用例（与本期改动无关，没有重跑）。
