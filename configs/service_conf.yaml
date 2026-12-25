@@ -22,6 +22,11 @@ mcp_outbound:
   proxy_targets: []
   allowed_addresses: []
 
+# 可靠运行试点（Run Platform v2），默认关闭。字段、密钥和启动顺序见 docs/run-platform/PILOT.md。
+# tools 里声明为动作的工具只能由可靠运行调用，enabled 为 false 时也一样。
+run_platform:
+  enabled: false
+
 model_gateway:
   # 启用主 API 的网关管理接口；独立网关使用 api.model_gateway.server 启动
   enabled: true

@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import Literal, get_args
+from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 from fastapi import Depends, FastAPI, Request
@@ -20,8 +21,10 @@ from starlette.exceptions import HTTPException
 from api.db.db_models import get_async_db
 from api.run_platform import admission, reservations
 from api.run_platform.access import Access
+from api.run_platform.admission import Offer
 from api.run_platform.commands import (
     MAX_REQUEST_BYTES,
+    ROOT,
     CancelRun,
     Command,
     CreateRun,
@@ -55,9 +58,22 @@ _REQUIRED: dict[Route, set[str]] = {
     "cancel": {"idempotency-key"},
     "retry": {"idempotency-key"},
 }
-_FORBIDDEN = {"origin", "cookie", "x-api-key", "api-key", "proxy-authorization", "x-access-token", "x-forwarded-authorization", "access-token", "run-request-key"}
+_FORBIDDEN = {"cookie", "x-api-key", "api-key", "proxy-authorization", "x-access-token", "x-forwarded-authorization", "access-token", "run-request-key"}
 _COMMANDS: dict[Route, type[Command]] = {"message": CreateRun, "interaction": SubmitInteraction, "cancel": CancelRun, "retry": RetryRun}
 _LOG = logging.getLogger(__name__)
+
+
+def _same_origin(seen: dict[str, str]) -> bool:
+    """A page of this very site, or a client that is no browser. The rule of ``http.CrossOriginProtection`` in Go."""
+    if (site := seen.get("sec-fetch-site")) is not None:
+        return site == "same-origin"
+    if "origin" not in seen:
+        return True
+    try:
+        place = urlsplit(seen["origin"]).netloc.lower()
+    except ValueError:
+        return False
+    return bool(place) and place == seen.get("host", "").lower()
 
 
 def _headers(request: Request, route: Route) -> dict[str, str]:
@@ -68,10 +84,12 @@ def _headers(request: Request, route: Route) -> dict[str, str]:
         name = raw.decode("latin-1").lower()
         if name in _FORBIDDEN or "_" in name or (name.startswith("run-") and name not in _HEADERS):
             invalid()
-        if name in _HEADERS or name in {"authorization", "content-type", "content-length", "transfer-encoding", "host"}:
+        if name in _HEADERS or name in {"authorization", "content-type", "content-length", "transfer-encoding", "host", "origin", "sec-fetch-site"}:
             if name in seen or b"," in value:
                 invalid()
             seen[name] = value.decode("latin-1")
+    if not _same_origin(seen):
+        invalid()
     if not re.fullmatch(r"(?i:Bearer) [a-zA-Z0-9._~+/-]{1,8192}={0,2}", seen.get("authorization", "")):
         raise Refused(401, "AUTHENTICATION_REQUIRED")
     if seen.keys() & _HEADERS != _REQUIRED[route] or any(len(seen[k]) > 2048 or not re.fullmatch(r"[-a-zA-Z0-9._]{1,2048}={0,2}", seen[k]) for k in _REQUIRED[route]):
@@ -112,7 +130,7 @@ def _response(reply: Reply) -> JSONResponse:
 async def _dispatch(
     db: AsyncSession,
     keys: Keyring,
-    tools: Tools,
+    offer: Offer,
     access: Access,
     request: Request,
     route: Route,
@@ -136,7 +154,7 @@ async def _dispatch(
             if route == "cancel" and run_id:
                 await admission.require_cancel_access(db, keys, access, headers["idempotency-key"], run_id)
             invalid()
-        return await admission.consume(db, keys, access, headers["idempotency-key"], run_id, command, tools)
+        return await admission.consume(db, keys, access, headers["idempotency-key"], run_id, command, offer)
     if route == "ticket":
         return await reservations.issue_ticket(db, keys, access)
     if route == "reserve":
@@ -150,8 +168,9 @@ async def _dispatch(
     invalid()
 
 
-def create_admission_app(keyring: Keyring, authenticate: Authenticate, tools: Tools = NO_TOOLS) -> FastAPI:
-    """Host supplies trust roots, authentication and declared tools. No permissive defaults."""
+def create_admission_app(keyring: Keyring, authenticate: Authenticate, tools: Tools = NO_TOOLS, agents: Collection[str] | None = None) -> FastAPI:
+    """Host supplies trust roots, authentication, declared tools and the Agents of its pilot."""
+    offer = Offer(tools, agents)
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
 
     @app.exception_handler(HTTPException)
@@ -173,7 +192,7 @@ def create_admission_app(keyring: Keyring, authenticate: Authenticate, tools: To
                 if not access.actor_ref or len(access.actor_ref) > 64:
                     raise Refused(401, "AUTHENTICATION_REQUIRED")
                 pending = method == "POST" and route != "ticket"
-                reply = await _dispatch(db, keyring, tools, access, request, route, headers, raw)
+                reply = await _dispatch(db, keyring, offer, access, request, route, headers, raw)
                 # Fail serialization before, and emit success only after, commit.
                 response = _response(reply)
                 await db.commit()
@@ -191,7 +210,7 @@ def create_admission_app(keyring: Keyring, authenticate: Authenticate, tools: To
                 _LOG.warning("Run admission transaction cleanup failed route=%s", route)
             return _response(reply)
 
-        app.add_api_route(admission.ROOT + path, handle, methods=[method], name="run_" + route)
+        app.add_api_route(ROOT + path, handle, methods=[method], name="run_" + route)
 
     register("POST", "/reservation-tickets", "ticket")
     register("POST", "/request-keys", "reserve")

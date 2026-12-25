@@ -19,6 +19,7 @@ Identifier = Annotated[str, Field(min_length=1, max_length=32, pattern=r"^[a-zA-
 Version = Annotated[int, Field(ge=1, le=2**53 - 1)]
 Operation = Literal["message", "interaction", "cancel", "retry"]
 MAX_REQUEST_BYTES = 65536
+ROOT = "/api/v2/runs"
 
 
 class CanvasTarget(RunContractModel):

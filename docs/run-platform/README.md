@@ -67,6 +67,7 @@ SSE 回放。慢消费者必须收到 `slow_consumer + cursor` 后主动重连�
 | [PROGRESS](PROGRESS.md) | 05.2 的图预检、工具批次、进度和命令字段 |
 | [EXECUTION](EXECUTION.md) | 05.2 的领取、租约、接管、结束、投递、调度版本和进程命令 |
 | [COMMANDS](COMMANDS.md) | 05.2 的逐轮保存、工具声明、命令、许可、发送、核对、审批、取消收尾与到期清理 |
+| [PILOT](PILOT.md) | 05.3 的配置、工具锁、浏览器请求、读接口、界面和回退 |
 | [ARCHITECTURE](ARCHITECTURE.md) | 当前 v1 与目标 v2 的组件、实体、状态机、事务和故障边界 |
 | [CONTRACT](CONTRACT.md) | v2 API、事件 envelope、游标/续传、幂等、取消授权和兼容规则 |
 | [ROADMAP](ROADMAP.md) | 阶段、依赖、工作量、验收、部署顺序和 v1/v2 灰度 |

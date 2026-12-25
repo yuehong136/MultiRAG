@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import User, UserCanvasVersion
-from api.db.run_models import RunCommand, RunEvent, RunLease, RunOutbox, RunTurn
+from api.db.run_models import RunCommand, RunEvent, RunIssuer, RunLease, RunOutbox, RunTurn
 from api.run_platform.execution import Sessions
 from api.run_platform.lease import MAX_TAKEOVERS, Held
 from api.run_platform.stream import streams
@@ -482,6 +482,13 @@ def test_an_older_worker_only_finishes_its_own_runs(lab: Bench, crew: Crew) -> N
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows can only kill a process")
 def test_the_commands_of_an_operator_run_a_ledger(lab: Bench, crew: Crew) -> None:
+    with lab.engine.begin() as db:
+        db.execute(sa.delete(RunIssuer))
+    for mode in ("drain", "open"):
+        with crew.command("gate", mode) as gate:
+            assert gate.wait(60) == 0
+        with lab.engine.connect() as reader:
+            assert reader.execute(sa.select(RunIssuer.generation, RunIssuer.mode)).one() == (lab.generation, mode)
     (run_id,) = answered(lab, lab.canvas(full()), 1)
     with crew.command("worker", "--slots", "2") as worker, crew.command("dispatcher") as sender, crew.command("settler") as settler:
         crew.until(lambda: lab.run(run_id).terminal_at is not None and not unsent(lab), 100, "The commands did nothing")
@@ -494,7 +501,7 @@ def test_the_commands_of_an_operator_run_a_ledger(lab: Bench, crew: Crew) -> Non
             assert process.wait(30) == 0
     correct(lab, run_id)
     logs = [path.read_text(encoding="utf-8") for path in crew.folder.glob("*-command.log")]
-    assert len(logs) == 3 and all("run_event=" in log and PRIVATE not in log and SAID not in log for log in logs)
+    assert len(logs) == 4 and all("run_event=" in log and PRIVATE not in log and SAID not in log for log in logs)
 
 
 def unsent(lab: Bench) -> int:

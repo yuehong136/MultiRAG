@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
+from typing import Literal
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +33,32 @@ async def _exclusive(db: AsyncSession, generation: str) -> RunIssuer:
     if not gate:
         unavailable()
     return await authority(db, generation, lock=False)
+
+
+async def set_gate(db: AsyncSession, generation: str, mode: Literal["open", "drain"], *, replace: str | None = None) -> None:
+    """Trust this ledger for a generation, or stop new work in it. An operator decides that, never a server.
+
+    Another generation is only replaced by its name, because its keys, its
+    processes and everything that is still open there end with it.
+    """
+    await bound_locks(db)
+    gate = await db.get(RunIssuer, 1, with_for_update=True, populate_existing=True)
+    now = await clock(db)
+    if gate is None:
+        db.add(RunIssuer(id=1, generation=generation, mode=mode, open_day=now.date(), retain_until=now))
+        await db.flush()
+        return
+    if gate.mode == "quarantine":
+        raise ValueError("This ledger was put aside after a recovery")
+    if gate.generation != generation:
+        if replace != gate.generation:
+            raise ValueError(f"This ledger belongs to generation {gate.generation}")
+        if await db.scalar(sa.select(Run.id).where(Run.terminal_at.is_(None)).limit(1)) is not None:
+            raise ValueError("The older generation still has unfinished runs")
+        gate.generation = generation
+    gate.mode = mode
+    if now.date() > gate.open_day:
+        gate.open_day = now.date()
 
 
 async def advance_day(db: AsyncSession, generation: str) -> date:

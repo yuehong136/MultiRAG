@@ -40,8 +40,10 @@
 ## worker
 
 ```powershell
-python -m api.run_platform worker --generation <世代> --slots 4
+python -m api.run_platform worker --slots 4
 ```
+
+世代、工具声明和连接都读[同一份配置](PILOT.md#配置)，下面几条命令也一样。
 
 一个控制循环负责领取、续租和看门狗，不执行图。每个 Run 用自己的线程、事件循环和数据库连接，节点阻塞不会耽误续租。
 
@@ -104,7 +106,7 @@ python -m api.run_platform worker --generation <世代> --slots 4
 ## 投递
 
 ```powershell
-python -m api.run_platform dispatcher --generation <世代>
+python -m api.run_platform dispatcher
 ```
 
 1. 用 `SKIP LOCKED` 取最多 100 条到期的 outbox，把下次时间推后 30 秒并提交。
@@ -134,7 +136,7 @@ python -m api.run_platform dispatcher --generation <世代>
 - 旧 worker 保留 1 天。到期后停掉，再结束剩下的 Run：
 
   ```powershell
-  python -m api.run_platform retire --generation <世代> --engine <旧版本>
+  python -m api.run_platform retire --engine <旧版本>
   ```
 
 - worker 每分钟检查一次，有其他版本没走完的 Run 就记 `other_engine_left`。

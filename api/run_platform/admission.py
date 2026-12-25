@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hmac
+from collections.abc import Collection
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -14,8 +16,9 @@ from agent.journal import ENGINE
 from api.db.run_models import Run, RunInteraction, RunLease, RunRequest
 from api.run_platform import ledger
 from api.run_platform.access import Access
-from api.run_platform.canvas import Source, conflict, existing
+from api.run_platform.canvas import Source, conflict, existing, server_urls
 from api.run_platform.commands import (
+    ROOT,
     CancelRun,
     CanvasTarget,
     Command,
@@ -32,7 +35,7 @@ from api.run_platform.commands import (
 from api.run_platform.domain import RunStatus
 from api.run_platform.forms import first_position
 from api.run_platform.ledger import append, clock, state_conflict
-from api.run_platform.preflight import GraphRefused, check_graph
+from api.run_platform.preflight import GraphRefused, check_graph, mentioned_servers
 from api.run_platform.reservations import (
     Destination,
     authorize_original,
@@ -44,9 +47,7 @@ from api.run_platform.reservations import (
     writing_allowed,
 )
 from api.run_platform.tickets import Keyring
-from api.run_platform.tools import Tools
-
-ROOT = "/api/v2/runs"
+from api.run_platform.tools import NO_TOOLS, Tools
 
 
 async def read(db: AsyncSession, ring: Keyring, access: Access, run_id: str) -> Reply:
@@ -102,14 +103,35 @@ async def _accept(
         unavailable()
 
 
-async def create(db: AsyncSession, access: Access, source: Source, target: CanvasTarget, history_revision: int, payload: dict[str, Any], tools: Tools, previous: Run | None = None) -> Run:
+@dataclass(frozen=True, slots=True)
+class Offer:
+    """What a host lets people start. Without ``agents`` every graph and every kind of target is allowed."""
+
+    tools: Tools = NO_TOOLS
+    agents: Collection[str] | None = None
+
+    def admits(self, target: CanvasTarget) -> bool:
+        return self.agents is None or (target.mode == "published" and target.id in self.agents)
+
+
+async def check_source(db: AsyncSession, snapshot: dict[str, Any], tools: Tools) -> None:
+    """Refuse a graph that this host cannot carry through, with the component that is to blame."""
     try:
-        first_position(source.snapshot)
-        check_graph(source.snapshot, tools)
+        first_position(snapshot)
+    except ValueError:
+        raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details={"reason": "form_required"}) from None
+    try:
+        check_graph(snapshot, tools, await server_urls(db, mentioned_servers(snapshot)))
     except GraphRefused as error:
         raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details=error.details) from None
     except ValueError:
         raise Refused(422, "RUN_OPERATION_UNSUPPORTED") from None
+
+
+async def create(db: AsyncSession, access: Access, source: Source, target: CanvasTarget, history_revision: int, payload: dict[str, Any], offer: Offer, previous: Run | None = None) -> Run:
+    if not offer.admits(target):
+        raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details={"reason": "not_enabled"})
+    await check_source(db, source.snapshot, offer.tools)
     scope = await source.bind_scope(db, access, history_revision)
     if await db.scalar(sa.select(Run.id).where(Run.tenant_id == scope.tenant_id, Run.scope_id == scope.id, Run.terminal_at.is_(None))) is not None:
         raise state_conflict()
@@ -144,7 +166,7 @@ async def create(db: AsyncSession, access: Access, source: Source, target: Canva
     return run
 
 
-async def _retry(db: AsyncSession, access: Access, dest: Destination, previous: Run, tools: Tools) -> Run:
+async def _retry(db: AsyncSession, access: Access, dest: Destination, previous: Run, offer: Offer) -> Run:
     wait = await ledger.last_wait(db, previous, lock=True)
     if (
         previous.status != RunStatus.CANCELLED
@@ -159,7 +181,7 @@ async def _retry(db: AsyncSession, access: Access, dest: Destination, previous: 
         raise ledger.state_conflict()
     if previous.graph_digest != dest.source.digest:
         raise conflict()
-    return await create(db, access, dest.source, CanvasTarget.model_validate(previous.target), previous.history_revision, previous.payload, tools, previous)
+    return await create(db, access, dest.source, CanvasTarget.model_validate(previous.target), previous.history_revision, previous.payload, offer, previous)
 
 
 async def _credential(db: AsyncSession, ring: Keyring, access: Access, key: str, *, lock: bool) -> RunRequest:
@@ -186,7 +208,7 @@ async def consume(
     key: str,
     run_id: str | None,
     command: Command,
-    tools: Tools,
+    offer: Offer,
 ) -> Reply:
     """Lock issuer -> request -> canonical history -> source/grants -> Run -> wait."""
     gate = await ledger.authority(db, ring.generation, lock=True)
@@ -218,7 +240,7 @@ async def consume(
         raise conflict()
     wait: RunInteraction | None = None
     if isinstance(command, CreateRun):
-        run = await create(db, access, dest.source, command.target, command.history_revision, {"protocol": "forms-v1", "input": command.input.model_dump()}, tools)
+        run = await create(db, access, dest.source, command.target, command.history_revision, {"protocol": "forms-v1", "input": command.input.model_dump()}, offer)
     else:
         if not dest.run:
             unavailable()
@@ -230,7 +252,7 @@ async def consume(
         if isinstance(command, SubmitInteraction):
             wait = await ledger.submit(db, run, dest.source, command)
         else:
-            run = await _retry(db, access, dest, run, tools)
+            run = await _retry(db, access, dest, run, offer)
     await _accept(db, row, run.id, digest, wait.expires_at if wait else None)
     return await _accepted_for_owner(db, access, run, ref)
 

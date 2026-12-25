@@ -22,13 +22,13 @@ from agent.progress import TurnProgress
 from api.db.run_models import Run, RunInteraction, RunNodeResult, RunProgress
 from api.run_platform.access import Access
 from api.run_platform.approvals import ask
-from api.run_platform.canvas import existing
+from api.run_platform.canvas import existing, server_urls
 from api.run_platform.commands import Refused, unavailable
 from api.run_platform.execution import Execution, Sessions, text_digest
 from api.run_platform.forms import validate_answer, validate_position
 from api.run_platform.lease import Held, held_run, same_source
 from api.run_platform.ledger import MAX_WAIT, add_wait, authority, checked_position, clock, last_wait, state_conflict
-from api.run_platform.preflight import executable_graph
+from api.run_platform.preflight import executable_graph, mentioned_servers
 from api.run_platform.tools import NO_TOOLS, Tools
 from api.run_platform.turns import TurnJournal, saved_turns
 from common.exceptions import TaskCanceledException
@@ -46,6 +46,7 @@ class Work:
     agent_id: str
     graph_digest: str
     snapshot: dict[str, Any] = field(repr=False)
+    urls: dict[str, str] = field(repr=False)
     query: str = field(repr=False)
     step: int
     document: str | None = field(repr=False)
@@ -91,6 +92,7 @@ async def load(db: AsyncSession, access: Access, generation: str, held: Held) ->
         agent_id=source.canvas.id,
         graph_digest=run.graph_digest,
         snapshot=source.snapshot,
+        urls=await server_urls(db, mentioned_servers(source.snapshot)),
         query=run.payload["input"]["parts"][0]["text"],
         step=row.step,
         document=document,
@@ -206,7 +208,7 @@ async def advance(
         stopped=stopped,
         leaving=leaving,
     )
-    canvas = Canvas(json.dumps(executable_graph(work.snapshot, tools)), tenant_id=work.tenant_id, task_id=held.run_id, canvas_id=work.agent_id, progress=progress)
+    canvas = Canvas(json.dumps(executable_graph(work.snapshot, tools, work.urls)), tenant_id=work.tenant_id, task_id=held.run_id, canvas_id=work.agent_id, progress=progress)
     outcome: Outcome = "failed"
     asking = False
     try:

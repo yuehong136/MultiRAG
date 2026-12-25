@@ -117,6 +117,38 @@ def test_issue_ticket_rejects_mixed_credentials_origins_and_unexpected_controls(
     ingress.check(ingress.client.post(_ROOT + "/reservation-tickets", headers=[_AUTH, (extra, value)]))
 
 
+_SAME = ("Sec-Fetch-Site", "same-origin")
+
+
+@pytest.mark.parametrize(
+    ("headers", "allowed"),
+    [
+        ([], True),
+        ([("Origin", "http://testserver")], True),
+        ([("Origin", "https://testserver")], True),
+        ([_SAME, ("Origin", "http://testserver")], True),
+        # A proxy that rewrites the host cannot make a browser's own judgement wrong.
+        ([_SAME, ("Origin", "https://public.invalid")], True),
+        ([("Sec-Fetch-Site", "cross-site"), ("Origin", "http://testserver")], False),
+        ([("Sec-Fetch-Site", "same-site")], False),
+        ([("Sec-Fetch-Site", "none")], False),
+        ([("Origin", "http://testserver:8080")], False),
+        ([("Origin", "http://testserver.evil.invalid")], False),
+        ([("Origin", "null")], False),
+        ([("Origin", "")], False),
+        ([("Origin", "http://[broken")], False),
+        ([("Origin", "http://testserver"), ("Origin", "http://testserver")], False),
+        ([_SAME, _SAME], False),
+        ([_SAME, ("Cookie", "session=admission-private")], False),
+    ],
+)
+def test_only_a_page_of_this_site_may_ask(ingress: _Ingress, headers: list[tuple[str, str]], allowed: bool) -> None:
+    ingress.db.scalar.side_effect = RuntimeError("reached the ledger")
+    response = ingress.client.post(_ROOT + "/reservation-tickets", headers=[_AUTH, *headers])
+    assert (response.status_code != 400) == allowed and ingress.authenticate.await_count == int(allowed)
+    assert not [name for name in response.headers if name.startswith("access-control-")]
+
+
 @pytest.mark.parametrize("combined", [False, True], ids=["second-field", "merged-value"])
 @pytest.mark.parametrize("header", ["Authorization", "Idempotency-Key", "Run-Request-Ref", "Run-Operation", "Run-Reservation", "Content-Type"])
 def test_duplicate_controls_even_identical_and_different_case(ingress: _Ingress, combined: bool, header: str) -> None:

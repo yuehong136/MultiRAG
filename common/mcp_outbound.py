@@ -1,10 +1,11 @@
 """Operator-owned network policy for user-configured MCP servers."""
 
 import ipaddress
+import posixpath
 import re
 from enum import Enum
 from typing import Literal, Self
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
@@ -34,6 +35,24 @@ def authority(host: str, port: int) -> str:
             raise ValueError("Invalid DNS hostname") from None
         return f"{host}:{port}"
     return f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
+
+
+def service_address(url: str) -> str:
+    """Where a request ends up, so that two spellings of one MCP server are equal.
+
+    The scheme, its default port, credentials, the query and the fragment do not
+    make it another server.
+    """
+    parts = urlsplit(url.strip())
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("Expected the http or https URL of an MCP server")
+    host = parts.hostname.rstrip(".")
+    try:
+        host = str(ipaddress.ip_address(host))
+    except ValueError:
+        host = host.encode("idna").decode("ascii").lower()
+    port = parts.port if parts.port not in (None, 80, 443) else ""
+    return f"{host}:{port}{posixpath.normpath('/' + unquote(parts.path).lstrip('/'))}"
 
 
 def _parse_target(value: str, *, proxy: bool) -> str:

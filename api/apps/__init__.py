@@ -269,6 +269,12 @@ from api.utils.password_recovery import RecoveryOriginMiddleware
 
 app.add_middleware(RecoveryOriginMiddleware)
 
+# Reliable runs bring their own origin rule, so they are answered outside the general CORS.
+from api.run_platform.assembly import PilotMiddleware, create_pilot
+
+if (pilot := create_pilot()) is not None:
+    app.add_middleware(PilotMiddleware, pilot=pilot)
+
 # request_id 中间件（add_middleware 后添加者在最外层）：置于最外层，
 # Session/CORS 及路由的日志全部携带 request_id；生成/透传 X-Request-ID
 # 并绑定日志上下文（common/log_ctx），响应头回写

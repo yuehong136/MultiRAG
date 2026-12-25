@@ -49,7 +49,7 @@
 | 模型走 OpenAI SDK 接口，能看到原始的工具参数 | 运行时 `run.failed`，`model_not_supported` |
 
 - 带进度的 Agent 自己跑完再交给 Message，不逐字输出。v1 的逐字输出不变。
-- 声明由可信宿主传入（`create_admission_app(tools=…)`、`Host(tools=…)`），两处必须一致。命令行启动的 worker 没有声明，因此不执行 Agent。
+- 声明由可信宿主传入（`create_admission_app(tools=…)`、`Host(tools=…)`），两处必须一致。命令行启动的进程都读[配置](PILOT.md#配置)。
 - 受理后宿主改了声明，已受理的运行以 `tool_not_declared` 失败，不会换一个工具继续。
 
 验证见[单测](../../tests/unit/test_run_turns.py)、[数据库](../../tests/integration/test_run_turns.py)和[进程强杀](../../tests/integration/test_run_processes.py)。模型和 MCP 服务是独立进程，自己记录收到了什么。
@@ -64,6 +64,7 @@
 
 | 字段 | 含义 |
 |---|---|
+| `address` | 服务的地址。与服务现在的地址不同，这条声明就不算数。隔离宿主可以不填 |
 | `effect`、`replay_mode` | 与 EIM 工具策略同义。只读要配 `reusable`，会改变外部的要配 `single_use` 并带 `Action`。`prepare` 一律拒绝 |
 | `account`、`operation` | 实际账户与操作。两个连接指向同一账户时必须写成同一个值 |
 | `key` 或 `key_argument` | 二选一。前者列出构成业务单据号的参数，后者是工具接收平台编号的参数名 |
@@ -228,13 +229,13 @@ MCP 会话在 `tools/call` 离开前[问一次闸门](../../common/mcp_tool_call
 - 一个运行同时只有一名收尾者有资格提问，资格最长 10 秒，不超过截止，也不能续。两轮之间隔 3 秒。
 - 还没问过的运行排在前面，所以一批永远查不到的不会占满名额。改回按取消时间排，200 个同时取消时，查得到的 40 个也会全部拖成不明。
 - 每次最多等 5 秒。一名收尾者最多同时问 16 个运行，同一个服务最多 4 个，不回应的服务不会占满名额。裁决不等待查询。
-- 工具声明由可信宿主传入（`Clerk(tools=…)`），要与 worker 一致。**命令行启动的收尾者没有声明，只裁决，不提问。**
+- 工具声明由可信宿主传入（`Clerk(tools=…)`），命令行启动时读[配置](PILOT.md#配置)，要与 worker 一致。没有审批服务时动作都不可用，收尾者只裁决，不提问。
 - 需要委托凭据的 MCP 服务本期不支持，问不到结果，按不明处理。
 
 ### 进程
 
 ```powershell
-python -m api.run_platform settler --generation <世代>
+python -m api.run_platform settler
 ```
 
 它不加载 Canvas、组件和模型客户端，由 [import-linter](../../pyproject.toml) 和[单测](../../tests/unit/test_run_settler_is_light.py)固定。本机实测约 166 MiB，worker 约 1,061 MiB。

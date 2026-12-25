@@ -25,6 +25,7 @@ import httpx2
 from opentelemetry import trace
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags, TraceState
 
+from common.app_config import get_app_config
 from common.mcp_interactions import (
     InteractionEffect,
     InteractionHandler,
@@ -220,6 +221,13 @@ def _extract_http_status(error: BaseException) -> int | None:
 
     match = re.search(r"(?:HTTP(?: status)?[ =:]*)\b(401|403)\b", str(error), flags=re.IGNORECASE)
     return int(match.group(1)) if match else None
+
+
+def _refusal(error: BaseException) -> ToolError | None:
+    """The text that was written for the model, out of the task groups of the SDK."""
+    if isinstance(error, BaseExceptionGroup):
+        return next((found for nested in error.exceptions if (found := _refusal(nested)) is not None), None)
+    return error if isinstance(error, ToolError) else None
 
 
 def mcp_failure(error: BaseException, status: int | None = None) -> MCPFailure:
@@ -557,6 +565,10 @@ class MCPToolCallSession(ToolCallSession):
             tool_output_schemas=self._tool_output_schemas,
         )
 
+    @property
+    def server_url(self) -> str:
+        return self._mcp_server.url
+
     def _build_headers(self) -> dict[str, str]:
         raw_headers: dict[str, str] = self._mcp_server.headers or {}
         custom_headers = self._custom_header or {}
@@ -585,9 +597,11 @@ class MCPToolCallSession(ToolCallSession):
         client.event_hooks["response"].append(self._on_http_response)
 
     async def _leave(self, name: str, arguments: Any, call: Callable[[Any], Awaitable[Any]]) -> Any:
-        """Send one tool call, if the gate of this context lets it out."""
+        """Send one tool call, if the gate of this context lets it out. Every call of the platform passes here."""
         gate = _SEND_GATE.get()
         if gate is None:
+            if get_app_config().run_platform.reserves(self._mcp_server.id, self._mcp_server.url, name):
+                raise ToolError("This action can only be carried out by a reliable run. Nothing was sent.", code="action_reserved")
             return await call(arguments)
         allowed = await gate.open(name, arguments)
         seen = Departure()
@@ -857,6 +871,8 @@ class MCPToolCallSession(ToolCallSession):
         except TimeoutError:
             raise MCPToolTimeoutError(f"MCP request 'tool_call' timed out after {request_timeout}s") from None
         except Exception as error:
+            if (refusal := _refusal(error)) is not None:
+                raise refusal from None
             status_code = _extract_http_status(error) or auth_status.status_code
             raise MCPConnectionError(
                 "delegated MCP operation failed",

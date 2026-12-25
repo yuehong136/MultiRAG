@@ -75,6 +75,8 @@ class Run(Base):
         ),
         sa.Index("uq_run_active_scope", "tenant_id", "scope_id", unique=True, postgresql_where=sa.text("terminal_at IS NULL")),
         sa.Index("ix_run_phase", "status", "updated_at", "id"),
+        # The Runs of one person with one Agent, the latest first. Its beginning also finds all Runs of an Agent.
+        sa.Index("ix_run_agent", sa.text("(target ->> 'id')"), "actor_ref", "created_at", "id"),
         _SCHEMA,
     )
 

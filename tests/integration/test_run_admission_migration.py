@@ -60,7 +60,8 @@ def _layout(db: sa.Connection) -> dict[str, Any]:
             "foreign_keys": {c["name"]: c for c in inspector.get_foreign_keys(name, schema="usr_ai")},
             "unique": {c["name"]: c for c in inspector.get_unique_constraints(name, schema="usr_ai")},
             "checks": {c["name"]: c for c in inspector.get_check_constraints(name, schema="usr_ai")},
-            "indexes": {c["name"]: c for c in inspector.get_indexes(name, schema="usr_ai")},
+            # A later revision adds this one. A bootstrap from the newest models already has it.
+            "indexes": {c["name"]: c for c in inspector.get_indexes(name, schema="usr_ai") if c["name"] != "ix_run_agent"},
         }
     return result
 

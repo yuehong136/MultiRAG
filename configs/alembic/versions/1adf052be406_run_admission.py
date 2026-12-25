@@ -148,7 +148,8 @@ _SHAPE = {
                pg_catalog.pg_get_expr(i.indpred, i.indrelid), pg_catalog.pg_get_expr(i.indexprs, i.indrelid),
                to_jsonb(i)->>'indnullsnotdistinct'
           FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON i.indexrelid = c.oid
-         WHERE i.indrelid = CAST(:table AS regclass) ORDER BY c.relname
+         -- Startup creates missing tables from the newest models first. This one belongs to 5e8b27c4d9a1.
+         WHERE i.indrelid = CAST(:table AS regclass) AND c.relname <> 'ix_run_agent' ORDER BY c.relname
     """),
 }
 

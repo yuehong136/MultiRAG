@@ -101,7 +101,8 @@ async def _question(db: AsyncSession, source: Source, tools: Tools, command: Run
     if call is None:
         return None
     server_id, _, tool = (call.tool or "").partition("/")
-    policy, server = tools.find(server_id, tool), await db.get(MCPServer, server_id)
+    server = await db.get(MCPServer, server_id)
+    policy = tools.find(server_id, tool, server.url) if server is not None else None
     turn = await db.get(RunTurn, (call.run_id, call.step, call.node_id, call.turn))
     if policy is None or policy.action is None or policy.revision != command.policy_revision or server is None or turn is None or text_digest(turn.document) != turn.digest:
         return None

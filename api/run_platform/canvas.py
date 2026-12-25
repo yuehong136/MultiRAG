@@ -11,7 +11,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import AgentExecutionOrigin, API4Conversation, Base, UserCanvas, UserCanvasVersion
+from api.db.db_models import AgentExecutionOrigin, API4Conversation, Base, MCPServer, UserCanvas, UserCanvasVersion
 from api.db.run_models import CanvasScope, Run
 from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.access import Access, Action, Resource
@@ -76,6 +76,13 @@ class Source:
         if row.frozen or row.actor_ref != access.actor_ref or row.agent_id != self.canvas.id or row.origin != self.origin or row.history_revision != revision:
             raise conflict()
         return row
+
+
+async def server_urls(db: AsyncSession, server_ids: set[str]) -> dict[str, str]:
+    """Where these MCP servers are now. A deleted one is left out."""
+    if not server_ids:
+        return {}
+    return {row.id: row.url for row in await db.execute(select(MCPServer.id, MCPServer.url).where(MCPServer.id.in_(server_ids)))}
 
 
 async def _legacy(
