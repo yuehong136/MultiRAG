@@ -57,6 +57,19 @@ def _architecture(model: PublicModel) -> dict[str, Any]:
     return {"modality": f"{'+'.join(inputs)}->{'+'.join(outputs)}", "input_modalities": inputs, "output_modalities": outputs}
 
 
+def _listed(model: PublicModel) -> dict[str, Any]:
+    """OpenAI's model object, ``shutdown_date`` included, with the two fields of OpenRouter's that say what it is for and where to call it."""
+    return {
+        "id": model.name,
+        "object": "model",
+        "created": model.created,
+        "owned_by": "multirag",
+        "shutdown_date": model.shutdown_date,
+        "architecture": _architecture(model),
+        "endpoints": list(model.paths),
+    }
+
+
 def _speaks_anthropic(request: Request) -> bool:
     """Whether the caller expects Anthropic's shapes: its paths, or the header every Anthropic SDK sends."""
     return request.url.path.startswith(("/v1/messages", "/claude-code/")) or "anthropic-version" in request.headers
@@ -213,8 +226,7 @@ def create_app(
         if _speaks_anthropic(request):
             # Claude Code and Anthropic's SDKs list models with their own page shape.
             return JSONResponse(content=anthropic.models_page([(model.name, model.created) for model in models]), headers=_request_headers(request))
-        data = [{"id": model.name, "object": "model", "created": model.created, "owned_by": "multirag", "architecture": _architecture(model)} for model in models]
-        return JSONResponse(content={"object": "list", "data": data}, headers={REQUEST_ID_HEADER: request_id_of(request)})
+        return JSONResponse(content={"object": "list", "data": [_listed(model) for model in models]}, headers={REQUEST_ID_HEADER: request_id_of(request)})
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:

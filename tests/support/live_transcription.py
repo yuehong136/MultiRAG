@@ -15,6 +15,8 @@ from websockets.asyncio.server import ServerConnection, serve
 
 # A tenth of a second of 24 kHz, 16-bit, mono sound.
 PIECE = base64.b64encode(bytes(4800)).decode()
+# The same length of something to hear, for sessions with voice detection.
+SOUND = base64.b64encode(b"\x10\x20" * 2400).decode()
 
 
 class Service:
@@ -26,6 +28,8 @@ class Service:
         self.events: list[dict[str, Any]] = []
         # What the service does when it is told to commit: "answer", "vanish", "expire", "forbid" or "fail".
         self.on_commit = "answer"
+        # Voice detection of the session, as it asked for it.
+        self.detection: dict[str, Any] | None = None
 
     async def __call__(self, connection: ServerConnection) -> None:
         assert connection.request is not None
@@ -36,6 +40,7 @@ class Service:
             return
         await self._say(connection, "session.created", session={"type": "transcription", "id": "sess_service", "audio": {"input": {"transcription": None}}})
         pieces, item = 0, 0
+        clock, began, quiet = 0, None, 0
         async for message in connection:
             event = json.loads(message)
             self.events.append(event)
@@ -44,7 +49,22 @@ class Service:
                 if model not in self.known:
                     await self._say(connection, "error", error={"type": "invalid_request_error", "code": "model_not_found", "message": f"The model `{model}` does not exist", "param": None})
                     continue
+                self.detection = event["session"]["audio"]["input"].get("turn_detection")
                 await self._say(connection, "session.updated", session=event["session"])
+            elif event["type"] == "input_audio_buffer.append" and self.detection is not None:
+                heard, name = any(base64.b64decode(event["audio"])), f"item_{item}"
+                clock += 100
+                if heard and began is None:
+                    # As OpenAI documents its times: the padding belongs to the start, the silence waited for to the end.
+                    began = max(clock - 100 - self.detection["prefix_padding_ms"], 0)
+                    await self._say(connection, "input_audio_buffer.speech_started", audio_start_ms=began, item_id=name)
+                quiet = 0 if heard else quiet + 100
+                if began is not None and quiet >= self.detection["silence_duration_ms"]:
+                    await self._say(connection, "input_audio_buffer.speech_stopped", audio_end_ms=clock, item_id=name)
+                    await self._say(connection, "input_audio_buffer.committed", item_id=name)
+                    usage = {"type": "duration", "seconds": (clock - began + 999) // 1000}
+                    await self._say(connection, "conversation.item.input_audio_transcription.completed", item_id=name, transcript=f"sentence {item}", usage=usage)
+                    began, item = None, item + 1
             elif event["type"] == "input_audio_buffer.append":
                 pieces += 1
                 await self._say(connection, "conversation.item.input_audio_transcription.delta", item_id=f"item_{item}", delta=f"word{pieces} ")

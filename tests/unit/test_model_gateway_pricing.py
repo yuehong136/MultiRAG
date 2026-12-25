@@ -1,5 +1,6 @@
 """Prices from LiteLLM's cost map and the arithmetic applied to a call's usage."""
 
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -79,6 +80,22 @@ def test_lookup_goes_by_provider_and_upstream_model_name():
     assert TABLE.lookup("OpenAI", "dall-e-3") == ModelPrice(base=Rates(input=D(0)), images=ImageRates(output=D("0.04")))
     # One that prices neither is no price.
     assert PriceTable({"sora": {"litellm_provider": "openai", "output_cost_per_second": 0.1}}).lookup("OpenAI", "sora") is None
+
+
+def test_the_day_a_model_is_shut_down_is_read_from_the_same_entry_as_its_price():
+    def dated(value: Any) -> dict[str, Any]:
+        return {"litellm_provider": "openai", "deprecation_date": value}
+
+    table = PriceTable({"leaving": dated("2027-02-26"), "staying": {"litellm_provider": "openai"}, "vague": dated("early 2027"), "odd": dated(20270226)})
+
+    assert table.shutdown_date("OpenAI", "leaving") == "2027-02-26"
+    # What is not a day is not passed on, and a name the provider does not own says nothing about its model.
+    assert [table.shutdown_date("OpenAI", name) for name in ("staying", "vague", "odd", "unlisted")] == [None] * 4
+    assert table.shutdown_date("OpenAI-API-Compatible", "leaving") is None
+    # LiteLLM's own list still keeps the day under this name.
+    entries = json.loads(pricing.cost_map_path().read_text(encoding="utf-8"))
+    known = [name for name, entry in entries.items() if isinstance(entry, dict) and entry.get("litellm_provider") == "openai"]
+    assert any(default_table().shutdown_date("OpenAI", name) for name in known)
 
 
 def test_cached_prompt_tokens_are_charged_at_the_cache_rate_and_taken_out_of_the_prompt():
