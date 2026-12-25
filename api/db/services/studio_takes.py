@@ -16,6 +16,7 @@ from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, replay
 from api.media.model_use import hold_registration
 from api.media.studio_protocol import Cut, StudioError
+from api.media.studio_stops import stops
 from api.media.studio_takes import KEYS, Acting, Ask, Choice, Order, Takes, arrivals, divide, eligible, rehearse, settle
 
 
@@ -98,8 +99,10 @@ async def ask(owner: Actor, job: StudioJob, body: Ask) -> Json:
         await db.commit()
     motion = rehearse(body, body.cue)
     actions = eligible(motion, body.feet)
-    content = {**motion.context(body.goal, body.language, body.source.frames), "available_actions": actions, "arrival_frames": arrivals(motion, body.feet, actions)}
-    rules = choreography.PAIR + (choreography.GAIT if body.intent == "locomotion" else "") + (choreography.KEPT if body.feet == "source" else "")
+    kept = body.feet == "source"
+    moments = {"arrival_frames": arrivals(motion, actions)} if kept else {"stop_frames": stops(motion, actions)}
+    content = {**motion.context(body.goal, body.language, body.source.frames), "available_actions": actions, **moments}
+    rules = choreography.PAIR + (choreography.KEPT if kept else choreography.STOP) + (choreography.GAIT if body.intent == "locomotion" else "")
     usage: Json = {}
     try:
         async with performance.consult(owner, job, motion, layout) as stage:

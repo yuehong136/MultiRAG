@@ -13,12 +13,13 @@ from agent.sandbox.production import broker, choreography, policy, retarget
 from agent.sandbox.production.edits import compose
 from agent.sandbox.production.engine.curves import evaluate
 from agent.sandbox.production.locomotion import direct
-from agent.sandbox.production.phrases import ACCENTS, Phrase, Retime, Score, Shade, gesture, prop_cues, shade
+from agent.sandbox.production.phrases import ACCENTS, NEAR, SWING, Phrase, Retime, Score, Shade, gesture, prop_cues, shade
 from api.db.services import studio_choreography
 from api.media.studio_blocking import CAMERA, CONTROLS, LIGHT, REST, Performance
 from api.media.studio_moves import Preview, preview
 from api.media.studio_protocol import Plan
 from api.media.studio_script import StudioError
+from api.media.studio_stops import stops
 from api.media.studio_takes import WAYS, Ask, Move, Takes, act, arrivals, divide, eligible, follow, rehearse, settle, steady
 from mcp import Tool
 from tests.support.studio_walk import movement_schema, said, walk
@@ -333,17 +334,14 @@ def test_a_shot_that_stops_early_still_offers_its_walk() -> None:
     source, _ = results(request(actor(), "new", arrive=70))
     motion = rehearse(asked(source))
     actions = eligible(motion, "source")
-    assert actions == ["approach", "cross"] and arrivals(motion, "source", actions) == {"approach": 70, "cross": 70}
+    assert actions == ["approach", "cross"] and arrivals(motion, actions) == {"approach": 70, "cross": 70}
 
 
-def test_a_model_is_not_asked_about_the_stop_yet() -> None:
-    [tool] = studio_choreography.functions(Listed(), rehearse(asked(actor(), "new")))
-    score = tool["parameters"]["properties"]["score"]
-    assert score["properties"].keys() == set(score["required"]) == {"action", "travel_cm", "beat", "strength", "lead", "facing", "accents"}
-    with pytest.raises(ValidationError, match="not asked"):
+def test_the_stop_is_answered_and_never_pinned() -> None:
+    with pytest.raises(ValidationError, match="belongs to the answer"):
         asked(actor(), "new", cue={"action": "approach", "arrive": 70})
     motion = {"scope": "action", "intent": "sequence", "source": actor(), "cue": {"action": "approach", "arrive": 70}}
-    with pytest.raises(ValidationError, match="not asked"):
+    with pytest.raises(ValidationError, match="belongs to the answer"):
         Plan.model_validate(
             {
                 "revision_id": uuid4().hex,
@@ -435,8 +433,11 @@ def asked(source: Json, feet: str = "source", intent: str = "sequence", cue: Jso
     return Ask.model_validate({**order, "model_id": uuid4().hex, "goal": "One calm, one urgent", "language": "en", "confirm_one_call": True, **({"cue": cue} if cue else {})})
 
 
+WALKING: Json = {"action": "approach", "travel_cm": 72, "beat": 40, "lead": "R", "facing": 0}
+
+
 def answer(**changes: Any) -> Json:
-    return {"skill": SKILL, "move": {"action": "approach", "travel_cm": 72, "beat": 40, "lead": "R", "facing": 0}, "A": said(CALM), "B": said(RUSH), **changes}
+    return {"skill": SKILL, "move": {**WALKING, "stop_frame": 119}, "A": said(CALM), "B": said(RUSH), **changes}
 
 
 class Listed(broker.Session):
@@ -473,7 +474,7 @@ def test_one_answer_becomes_two_takes_on_one_set_of_footsteps() -> None:
     _, floor, parts = divide(json.dumps(answer()), motion, "new", [SKILL])
     assert floor and [part[0].label for part in both(parts)] == ["克制", "急切"]
     # The same numbers given by hand make the same pair.
-    given = request(actor(), "new", **answer()["move"])
+    given = request(actor(), "new", **WALKING)
     _, by_hand, scores = settle(given)
     assert floor == by_hand and [part[1] for part in both(parts)] == scores
 
@@ -482,7 +483,7 @@ def test_the_walk_of_the_shot_is_not_a_question() -> None:
     source = walked()
     body = asked(source)
     motion = rehearse(body, body.cue)
-    assert not {"travel_cm", "lead"} & question(body)["properties"]["move"]["properties"].keys()
+    assert not {"travel_cm", "lead", "stop_frame"} & question(body)["properties"]["move"]["properties"].keys()
     reply = answer(move={"action": "approach", "beat": 40, "facing": 0})
     _, floor, parts = divide(json.dumps(reply), motion, "source", [SKILL])
     assert floor == source["contacts"]["floor"] and both(parts)
@@ -513,17 +514,119 @@ def test_only_actions_that_fit_the_kept_footsteps_are_offered() -> None:
 
 
 def test_the_model_learns_when_each_walk_stops() -> None:
-    def stops(source: Json, feet: str = "new", intent: str = "sequence") -> Json:
-        motion = rehearse(asked(source, feet, intent))
-        return arrivals(motion, feet, eligible(motion, feet))
+    def told(source: Json, cue: Json | None = None, intent: str = "sequence") -> Json:
+        body = asked(source, "new", intent, cue)
+        motion = rehearse(body, body.cue)
+        return stops(motion, eligible(motion, "new"))
 
-    # The preset fills the shot with steps. A sampled walk stands before the cut, and a pickup on the way needs time to reach.
-    assert stops(actor()) == {"approach": 119, "cross": 55, "walk": 119}
-    sampled = stops(actor(), intent="locomotion")
-    assert sampled.keys() == {"approach", "cross", "walk"} and 40 < sampled["cross"] < sampled["approach"] < 112
-    source = walked()
-    assert stops(source, "source") == {"approach": max(source["contacts"]["floor"][side][-1]["start"] for side in "LR") + 1}
-    assert stops(walked(action="collect"), "source") == {}
+    # New steps may end anywhere the walk can reach, and a pickup needs time after them.
+    by_hand = told(actor())
+    assert by_hand.keys() == {"approach", "cross", "walk"} and by_hand["approach"] == {"usual": 119, "earliest": [[44, 20], [83, 30], [118, 40]], "latest": 119}
+    assert (by_hand["cross"]["usual"], by_hand["cross"]["latest"]) == (55, 100)
+    assert told(actor(), {"action": "cross", "touch": 70})["cross"]["latest"] == 68
+    sampled = told(actor(), intent="locomotion")["approach"]["earliest"]
+    assert sampled[-1][0] == 118 and all(frame > first for (_, frame), (_, first) in zip(sampled[1:], sampled, strict=False)) and sampled[-1][1] > 40
+
+    def kept(source: Json) -> dict[str, int]:
+        motion = rehearse(asked(source))
+        return arrivals(motion, eligible(motion, "source"))
+
+    # Steps the shot already has bring their own stop.
+    assert kept(walked()) == {"approach": 119} and set(kept(walked(action="collect")).values()) == {0}
+
+
+@pytest.mark.parametrize("intent", ["sequence", "locomotion"])
+def test_every_stop_a_model_is_told_of_can_be_staged(intent: str) -> None:
+    motion = rehearse(asked(actor(), "new", intent))
+    for action, range_ in stops(motion, eligible(motion, "new")).items():
+        for cm, first in range_["earliest"]:
+            for stop in (first, range_["usual"], range_["latest"]):
+                move = {**WALKING, "action": action, "travel_cm": cm, "stop_frame": stop}
+                _, floor, parts = divide(json.dumps(answer(move=move)), motion, "new", [SKILL])
+                assert floor and [part[1].arrive for part in both(parts)] == [None if stop == range_["usual"] else stop] * 2
+            with pytest.raises(StudioError, match="invalid_proposal"):
+                divide(json.dumps(answer(move={**WALKING, "action": action, "travel_cm": cm, "stop_frame": first - 1})), motion, "new", [SKILL])
+
+
+@pytest.mark.parametrize("intent", ["sequence", "locomotion"])
+def test_nothing_meant_for_after_the_stop_shows_before_it(intent: str) -> None:
+    motion = rehearse(asked(actor(), "new", intent))
+    for stop in (66, 77, 90):
+        latest = 119 - NEAR - SWING - stop
+        for way in ("head_up", "head_down", "chest_forward", "chest_turn_left", "sash_swing"):
+            for begins in (0, 3, latest):
+                push = {"way": way, "after": "stop", "begins": begins, "degrees": 12}
+                reply = answer(move={**WALKING, "stop_frame": stop}, A={**said(CALM), "gaze": "after_stop", "accents": []}, B={**said(RUSH), "gaze": "after_stop", "strength": 70, "accents": [push]})
+                _, floor, parts = divide(json.dumps(reply), motion, "new", [SKILL])
+                (still, _), (moved, score) = both(parts)
+                assert score.arrive == stop and score.gaze == "late" and moved.accents[0].frame == stop + begins + SWING
+                if intent == "locomotion":
+                    continue
+                move = Move.model_validate({**WALKING, "arrive": stop})
+                calm, acted = (act(motion, move, floor, a) for a in (still, moved))
+                lane = WAYS[way][0]
+                gaps = [abs(evaluate(calm, f, REST)[lane] - evaluate(acted, f, REST)[lane]) for f in range(120)]
+                assert max(gaps[: stop + 1]) <= 1 and max(gaps[stop:]) >= 9, (stop, way, begins, [round(g, 1) for g in gaps[stop - 6 : stop + 3]])
+
+
+def test_a_moment_the_shot_has_no_time_for_costs_one_take_only() -> None:
+    motion = rehearse(asked(actor(), "new"))
+    late = {"way": "head_up", "after": "stop", "begins": 24, "degrees": 9}
+    for stop, wrong in ((77, {"accents": [late]}), (110, {"gaze": "after_stop"}), (119, {"accents": [{**late, "begins": 0}]})):
+        reply = answer(move={**WALKING, "stop_frame": stop}, A={**said(CALM), **wrong})
+        _, floor, parts = divide(json.dumps(reply), motion, "new", [SKILL])
+        assert floor and parts[0] == "invalid_proposal" and parts[1][0].label == "急切"
+    # Where nothing is left after kept footsteps, the question does not offer it.
+    for source, offered in ((walked(), False), (walked(arrive=70), True)):
+        take = question(asked(source))["properties"]["A"]["properties"]
+        assert ("after_stop" in take["gaze"]["enum"]) == ("stop" in take["accents"]["items"]["properties"]["after"]["enum"]) == offered
+    # Without a walk the actor stands from the first frame on.
+    reply = answer(move={**WALKING, "action": "bow", "stop_frame": 119}, A={**said(CALM), "accents": [{**late, "begins": 30}]})
+    acting, score = both(divide(json.dumps(reply), motion, "new", [SKILL])[2])[0]
+    assert acting.accents[0].frame == 30 + SWING and (score.arrive, score.gaze) == (None, None)
+
+
+def directed(**changes: Any) -> Json:
+    accents = [
+        {"control": "nod", "after": "start", "frame": 40, "value": 14},
+        {"control": "nod", "after": "stop", "frame": 0, "value": 14},
+        {"control": "nod", "after": "stop", "frame": 20, "value": -4},
+    ]
+    return {**WALKING, "strength": 80, "stop_frame": 77, "gaze": "after_stop", "accents": accents, **changes}
+
+
+def test_one_take_counts_from_the_stop_too() -> None:
+    motion = rehearse(asked(actor(), "new"))
+    [tool] = studio_choreography.functions(Listed(), motion)
+    schema = tool["parameters"]
+    for item in objects(schema["properties"]["score"]):
+        assert item["additionalProperties"] is False and set(item["required"]) == set(item["properties"])
+
+    def counted(raw: Any) -> Score:
+        text = raw if isinstance(raw, str) else json.dumps({"skill": SKILL, "note": "Look up once still", "score": raw})
+        return Phrase.model_validate_json(studio_choreography.counted(text, motion)).score
+
+    Draft202012Validator(schema["properties"]["score"]).validate(directed())
+    score = counted(directed())
+    assert (score.arrive, score.gaze) == (77, "late") and [a.frame for a in score.accents] == [40, 77, 97]
+    # The usual stop is not written down, so such a walk is the one it always was.
+    usual = counted(directed(stop_frame=119, gaze="on_arrival", accents=[]))
+    assert usual == Score.model_validate({**WALKING, "strength": 80, "accents": []}) and usual.model_dump().keys() == {*WALKING, "strength", "accents"}
+    # What a real model answered on 2026-12-25. It repeated the turn of the head, which then took four frames.
+    again = [{"control": "look", "after": "stop", "frame": 4, "value": 32}, {"control": "nod", "after": "stop", "frame": 6, "value": 26}, {"control": "bow", "after": "stop", "frame": 5, "value": 5}]
+    turned = counted(directed(stop_frame=84, accents=again))
+    assert [a.frame for a in turned.accents] == [98, 98, 89]
+    limits = {k: list(v[:2]) for k, v in CONTROLS.items() if k not in CAMERA | LIGHT}
+    patch = gesture(actor(), turned, limits)
+    looks = [evaluate(compose(actor(), patch["tracks"], None, patch["contacts"]), f, REST)["look"] for f in range(120)]
+    assert max(abs(v) for v in looks[:85]) == 0 and looks[98] == 32 and max(b - a for a, b in pairwise(looks)) <= 4
+    assert [a.frame for a in counted(directed(stop_frame=84, gaze="on_arrival", accents=again)).accents] == [88, 90, 89], "Only the turn after the stop is protected"
+    standing = counted(directed(action="collect", stop_frame=119))
+    assert (standing.arrive, standing.gaze) == (None, None) and [a.frame for a in standing.accents] == [40, 0, 20]
+    for wrong in (directed(gaze="late"), directed(stop_frame="77"), directed(accents=None), directed(accents=[{"control": "nod", "frame": 40, "value": 3}]), {}, "{", "[]", "[" * 9000):
+        with pytest.raises(StudioError, match="invalid_proposal"):
+            counted(wrong)
+    assert studio_choreography.counted("", motion) == ""
 
 
 @pytest.mark.parametrize(
@@ -532,11 +635,16 @@ def test_the_model_learns_when_each_walk_stops() -> None:
         {"label": " "},
         {"note": "See https://example.com"},
         {"strength": 200},
-        {"accents": [{"way": "lens", "frame": 40, "degrees": 9}]},
-        {"accents": [{"way": "head_down", "frame": 1, "degrees": 9}]},
-        {"accents": [{"way": "head_down", "frame": 40, "degrees": -9}]},
+        {"accents": [{"way": "lens", "after": "start", "begins": 40, "degrees": 9}]},
+        {"accents": [{"way": "head_down", "after": "start", "begins": -1, "degrees": 9}]},
+        {"accents": [{"way": "head_down", "after": "start", "begins": 101, "degrees": 9}]},
+        {"accents": [{"way": "head_down", "after": "start", "begins": 40, "degrees": -9}]},
+        {"accents": [{"way": "head_down", "after": "end", "begins": 40, "degrees": 9}]},
+        {"accents": [{"way": "head_down", "frame": 40, "degrees": 9}]},
         {"accents": [{"control": "nod", "frame": 40, "by": 9}]},
         {"accents": None},
+        {"gaze": "late"},
+        {"gaze": None},
     ],
 )
 def test_a_fault_in_one_take_leaves_the_other(wrong: Json) -> None:
@@ -559,6 +667,10 @@ def test_a_fault_in_one_take_leaves_the_other(wrong: Json) -> None:
         json.dumps(answer(move={**answer()["move"], "beat": 10})),
         json.dumps(answer(move={**answer()["move"], "touch": 60})),
         json.dumps(answer(move=None)),
+        json.dumps(answer(move=WALKING)),
+        json.dumps(answer(move={**answer()["move"], "stop_frame": "77"})),
+        json.dumps(answer(move={**answer()["move"], "stop_frame": None})),
+        json.dumps(answer(move={**answer()["move"], "arrive": 77})),
         json.dumps(answer(C=said(CALM))),
     ],
 )
@@ -572,12 +684,12 @@ def test_a_take_that_changes_nothing_is_named() -> None:
     first = rehearse(asked(actor(), "new"))
     _, floor, parts = divide(json.dumps(answer()), first, "new", [SKILL])
     acting, score = both(parts)[1]
-    move = Move.model_validate({**answer()["move"], "touch": None})
+    move = Move.model_validate(WALKING)
     adopted = act(first, move, floor, acting)
     again = rehearse(asked(adopted))
     calm, rush = divide(json.dumps(answer()), again, "source", [SKILL])[2]
     assert calm[0].label == "克制" and rush == "take_unchanged"
-    given = request(adopted, "source", **answer()["move"])
+    given = request(adopted, "source", **WALKING)
     with pytest.raises(StudioError, match="take_unchanged"):
         settle(given)
 
@@ -631,11 +743,11 @@ def test_the_question_is_closed_and_every_valid_answer_can_be_staged(source: Jso
     assert offered and not offered & (CAMERA | LIGHT | set(source["pins"]))
     checker = Draft202012Validator(schema)
     motion = rehearse(body, body.cue)
-    for frame in (lane["frame"]["minimum"], 60, lane["frame"]["maximum"]):
+    for begins in (lane["begins"]["minimum"], 46, lane["begins"]["maximum"]):
         for degrees in (1, 45):
             for way in lane["way"]["enum"]:
                 move = {k: v for k, v in answer()["move"].items() if k in schema["properties"]["move"]["properties"]}
-                accent = [{"way": way, "frame": frame, "degrees": degrees}]
+                accent = [{"way": way, "after": "start", "begins": begins, "degrees": degrees}]
                 reply = answer(move=move, A={**said(CALM), "accents": accent}, B={**said(RUSH), "accents": accent})
                 checker.validate(reply)
-                assert both(divide(json.dumps(reply), motion, feet, [SKILL])[2]), (way, frame, degrees)
+                assert both(divide(json.dumps(reply), motion, feet, [SKILL])[2]), (way, begins, degrees)

@@ -31,6 +31,7 @@ pytestmark = pytest.mark.integration
 Json = dict[str, Any]
 GOAL = "One holds back, one presses on"
 MOVE: Json = {"action": "approach", "beat": 33, "facing": 0}
+STEPS: Json = {**MOVE, "travel_cm": 72, "lead": "L", "stop_frame": 119}
 WALK: Json = {"feet": "new", "intent": "locomotion"}
 
 
@@ -66,9 +67,9 @@ class Asked(Pair):
         order = {k: v for k, v in given.items() if k not in ("move", "versions")}
         return {**order, "model_id": self.model, "goal": GOAL, "language": "en", "confirm_one_call": True, **changes}
 
-    def by_hand(self) -> list[Json]:
+    def by_hand(self, **changes: Any) -> list[Json]:
         """The same two takes, given in full."""
-        given = Pair.body(self, move={**MOVE, "travel_cm": 40, "lead": "R"})
+        given = Pair.body(self, **{"move": {**MOVE, "travel_cm": 40, "lead": "R"}, **changes})
         return [self.finish(item["id"]) for item in self.order(given)]
 
     def both(self, items: list[Json]) -> list[Json]:
@@ -115,6 +116,27 @@ def test_one_call_makes_two_ordinary_takes(asked: Asked) -> None:
     assert s.edit(s.draft(rush), 409)["detail"] == "take_not_chosen"
     s.choose(rush)
     assert s.edit(s.draft(rush))["data"]["impact"]["takes"][0]["label"] == "急切"
+    assert len(s.paid.requests) == 1
+
+
+def test_one_answer_lets_the_walk_stop_and_each_take_look_when_it_wants(asked: Asked) -> None:
+    s = asked
+    after = {"way": "head_up", "after": "stop", "begins": 6, "degrees": 9}
+    s.paid.reply = {"move": {**STEPS, "stop_frame": 77}, "A": {**said(CALM), "gaze": "after_stop", "accents": [after]}, "B": {**said(RUSH), "gaze": "all_the_way"}}
+    calm, rush = s.pair(feet="new")
+    assert [j["state"] for j in (calm, rush)] == ["complete", "complete"], (calm["error"], rush["error"])
+    context, rules, [function] = s.paid.requests[0]
+    assert "arrival_frames" not in context and rules == studio_choreography.PAIR + studio_choreography.STOP
+    assert context["stop_frames"]["approach"] == {"usual": 119, "earliest": [[44, 20], [83, 30], [118, 40]], "latest": 119}
+    assert function["parameters"]["properties"]["move"]["properties"]["stop_frame"] == {"type": "integer", "minimum": 20, "maximum": 119}
+    # Both stand on the same steps, which end where the answer said.
+    floors = [j["motion"]["patch"]["contacts"]["floor"] for j in (calm, rush)]
+    assert floors[0] == floors[1] and max(floors[0][side][-1]["start"] for side in "LR") == 76
+    # Nobody but the model named the stop, so nothing that a reader checks strictly carries it.
+    assert all("cue" not in j["motion"] or "arrive" not in j["motion"]["cue"] for j in (calm, rush))
+    move = {**{k: v for k, v in STEPS.items() if k != "stop_frame"}, "arrive": 77}
+    takes = [{**CALM, "gaze": "late", "accents": [{"control": "nod", "frame": 97, "by": -9}]}, {**RUSH, "gaze": "early"}]
+    assert [j["directive"]["approval"] for j in s.by_hand(feet="new", move=move, versions=takes)] == [j["directive"]["approval"] for j in (calm, rush)]
     assert len(s.paid.requests) == 1
 
 
@@ -283,7 +305,7 @@ def test_an_answer_that_comes_too_late_stages_nothing(asked: Asked, change: str)
 
 def test_one_answer_starts_two_local_samples(asked: Asked) -> None:
     s = asked
-    s.paid.reply = {"move": {**MOVE, "travel_cm": 81, "lead": "L"}, "A": said(CALM), "B": said(RUSH)}
+    s.paid.reply = {"move": {**STEPS, "travel_cm": 81, "stop_frame": 78}, "A": {**said(CALM), "gaze": "after_stop"}, "B": said(RUSH)}
     s.stage.held = "Press on"
     items = s.order(s.body(**WALK))
     calm = s.finish(items[0]["id"])
@@ -294,7 +316,8 @@ def test_one_answer_starts_two_local_samples(asked: Asked) -> None:
     s.stage.release.set()
     assert s.both(items)[0] == calm and len(s.stage.seeds) == 2 and s.stage.most == 1
     assert calm["group"]["feet"]["origin"] == "new" and calm["tokens"] == 60 and len(s.paid.requests) == 1
-    assert s.paid.requests[0][1] == studio_choreography.PAIR + studio_choreography.GAIT
+    assert s.paid.requests[0][1] == studio_choreography.PAIR + studio_choreography.STOP + studio_choreography.GAIT
+    assert max(calm["motion"]["patch"]["contacts"]["floor"][side][-1]["start"] for side in "LR") < 78
 
 
 @pytest.mark.studio_engine("STUDIO_BLENDER_ROOT", reason="Needs an installed private engine")
@@ -303,7 +326,7 @@ def test_the_question_is_built_from_the_tool_the_private_server_lists(skill_http
     publish(skill_http, s.space, SECOND, "1.1.0")
     camera = next(c["pin"] for c in s.data("GET", s.route)["choices"] if c["name"] == SECOND)
     # Two Skills are offered. The answer names the one that both takes follow.
-    s.paid.reply = {"skill": SKILL, "move": {**MOVE, "travel_cm": 72, "lead": "R"}, "A": said(CALM), "B": said(RUSH)}
+    s.paid.reply = {"skill": SKILL, "move": {**STEPS, "lead": "R", "stop_frame": 77}, "A": {**said(CALM), "gaze": "after_stop"}, "B": said(RUSH)}
     calm, rush = s.pair(feet="new", pin=camera, alternatives=[s.pin])
     assert [j["state"] for j in (calm, rush)] == ["complete", "complete"], (calm["error"], rush["error"])
     assert calm["directive"]["calls"][-1] == rush["directive"]["calls"][-1] == "compose_movement"

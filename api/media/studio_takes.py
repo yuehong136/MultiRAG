@@ -8,9 +8,10 @@ from pydantic_core import from_json
 
 from agent.sandbox.production.edits import compose
 from agent.sandbox.production.locomotion import direct
-from agent.sandbox.production.phrases import WALK, Action, Cue, OffPace, Score, Shade, adjustable, arrival, gesture, nearest, shade
+from agent.sandbox.production.phrases import SWING, WALK, Action, Cue, OffPace, Score, Shade, adjustable, arrival, gesture, nearest, shade
 from api.media.studio_blocking import CAMERA, CONTROLS, LIGHT, REST, Performance, Rehearsal
 from api.media.studio_script import Id, Strict, StudioError
+from api.media.studio_stops import After, Gaze, Stop, looking, standing
 from api.skills.usage import Hash, Pin
 
 Json = dict[str, Any]
@@ -81,15 +82,30 @@ class Acting(Strict):
 
 
 class Push(Strict):
-    """One accent as a model answers it."""
+    """One accent as a model answers it. It says when the body starts to move, so nothing meant for after the stop shows before it."""
 
     way: str
-    frame: int
+    after: After
+    begins: int = Field(ge=0, le=143)
     degrees: int = Field(ge=1, le=45)
 
-    def shade(self) -> Shade:
+    def shade(self, home: int) -> Shade:
         control, sign = WAYS[self.way]
-        return Shade(control=control, frame=self.frame, by=sign * self.degrees)
+        return Shade(control=control, frame=(home if self.after == "stop" else 0) + self.begins + SWING, by=sign * self.degrees)
+
+
+class Part(Strict):
+    """One take as a model answers it."""
+
+    label: str
+    note: str
+    strength: int
+    gaze: Gaze
+    accents: list[Push]
+
+    def acting(self, action: str, home: int) -> Acting:
+        accents = [a.shade(home).model_dump() for a in self.accents]
+        return Acting.model_validate({**self.model_dump(exclude={"accents"}), "accents": accents, "gaze": looking(action, self.gaze)})
 
 
 class Order(Strict):
@@ -141,7 +157,7 @@ class Ask(Order):
         if any(p.provider != "assets" for p in self.alternatives) or any(p in self.skills()[:i] for i, p in enumerate(self.skills())):
             raise ValueError("Invalid pin")
         if self.cue and self.cue.arrive is not None:
-            raise ValueError("The model is not asked about the stop")
+            raise ValueError("The stop belongs to the answer")
         return self
 
     def skills(self) -> list[Pin]:
@@ -299,18 +315,12 @@ def eligible(motion: Rehearsal, feet: str) -> list[str]:
     return fits
 
 
-def arrivals(motion: Rehearsal, feet: str, actions: list[str]) -> dict[str, int]:
-    """The frame at which each walk comes to rest, measured on its footsteps. The distance hardly moves it, so one stands for all."""
+def arrivals(motion: Rehearsal, actions: list[str]) -> dict[str, int]:
+    """The frame from which each action stands on the footsteps the shot keeps."""
     found = {}
     for action in actions:
-        if action not in WALK:
-            continue
-        try:
-            _, floor = agree(motion, feet, Move.model_validate({**PLAIN, "action": action, "beat": 50, "facing": 0}))
-        except (StudioError, ValueError):
-            continue
-        if floor:
-            found[action] = stopped(floor)
+        move, _ = agree(motion, "source", Move.model_validate({**PLAIN, "action": action, "beat": 50, "facing": 0}))
+        found[action] = standing(motion.source.frames, action, move.arrive)
     return found
 
 
@@ -323,18 +333,22 @@ def divide(raw: str, motion: Rehearsal, feet: str, skills: Collection[str]) -> t
         if reply.keys() != {"skill", "move", *KEYS} or reply["skill"] not in skills:
             raise ValueError("Not two takes")
         # The model is never asked for a walk the shot already has.
-        move = Move.model_validate({**reply["move"], **(PLAIN if feet == "source" else {})})
-        if move.touch is not None or move.action not in eligible(motion, feet):
+        walk = {k: v for k, v in reply["move"].items() if k != "stop_frame"}
+        move = Move.model_validate({**walk, **(PLAIN if feet == "source" else {})})
+        if move.touch is not None or move.arrive is not None or move.action not in eligible(motion, feet):
             raise ValueError("Unauthorized movement")
+        if feet == "new":
+            stop = Stop.model_validate({k: reply["move"][k] for k in ("action", "stop_frame")})
+            move = move.model_copy(update={"arrive": stop.arrive(motion.source.frames)})
         move, floor = agree(motion, feet, move)
+        home = standing(motion.source.frames, move.action, move.arrive)
     except (StudioError, ValueError, TypeError, KeyError, AttributeError):
         raise StudioError("invalid_proposal") from None
     parts: list[tuple[Acting, Score] | str] = []
     results = []
     for letter in KEYS:
         try:
-            part = reply[letter]
-            acting = Acting.model_validate({**part, "accents": [Push.model_validate(a).shade().model_dump() for a in part["accents"]]})
+            acting = Part.model_validate(reply[letter]).acting(move.action, home)
             results.append(act(motion, move, floor, acting))
             parts.append((acting, scored(move, acting.strength, acting.gaze)))
         except StudioError as err:

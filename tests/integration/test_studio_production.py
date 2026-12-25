@@ -464,7 +464,9 @@ def test_scoped_grasp_mcp_plan(skill_http: Json, monkeypatch: pytest.MonkeyPatch
         if name == "compose_movement":
             assert ["collect"] == schema["score"]["properties"]["action"]["enum"]
             assert context["pinned_action"] == {"action": "collect", "touch": 32}
-            args["score"] = {"action": "collect", "travel_cm": 70, "beat": 62, "strength": 100, "lead": "L", "facing": 5, "accents": [{"control": "nod", "frame": 82, "value": 1}]}
+            # An action without a walk stands from its first frame on.
+            accent = {"control": "nod", "after": "stop", "frame": 82, "value": 1}
+            args["score"] = {"action": "collect", "travel_cm": 70, "beat": 62, "strength": 100, "lead": "L", "facing": 5, "stop_frame": 119, "gaze": "on_arrival", "accents": [accent]}
         else:
             assert name == "retime_grasp" and 6 in schema["delay"]["enum"]
             assert context["grasp"]["touch"] == 32
@@ -501,6 +503,8 @@ def test_scoped_grasp_mcp_plan(skill_http: Json, monkeypatch: pytest.MonkeyPatch
 def test_local_gait_resume_and_no_second_gpt_dispatch(skill_http: Json, monkeypatch: pytest.MonkeyPatch) -> None:
     from agent.sandbox.production import broker
     from agent.sandbox.production.edits import compose
+    from agent.sandbox.production.engine.curves import evaluate
+    from api.media.studio_blocking import REST
 
     s = Scene(skill_http, monkeypatch)
     skill = "grounded-acting"
@@ -520,10 +524,12 @@ def test_local_gait_resume_and_no_second_gpt_dispatch(skill_http: Json, monkeypa
         assert set(context["available_actions"]) == {"walk", "approach", "cross"}
         assert len(functions) == 1 and functions[0]["name"] == "generate_locomotion"
         chosen.append(True)
+        assert context["stop_frames"]["approach"]["earliest"][0] == [44, 26]
+        accent = {"control": "nod", "after": "stop", "frame": 24, "value": 8}
         args = {
             "skill": skill,
-            "note": "Stop beside the plinth",
-            "score": {"action": "approach", "travel_cm": 81, "lead": "L", "strength": 96, "beat": 33, "facing": 4, "accents": [{"control": "nod", "frame": 83, "value": 8}]},
+            "note": "Stop beside the plinth, then look",
+            "score": {"action": "approach", "travel_cm": 81, "lead": "L", "strength": 96, "beat": 33, "facing": 4, "stop_frame": 78, "gaze": "after_stop", "accents": [accent]},
         }
         return "generate_locomotion", json.dumps(args), {"tokens": 60, "input": 41, "output": 19}
 
@@ -562,9 +568,12 @@ def test_local_gait_resume_and_no_second_gpt_dispatch(skill_http: Json, monkeypa
     assert len(chosen) == 1 and len(called) == 2 and done["tokens"] == 60
     assert "source_joints" not in str(done) and "motion_phase" not in done
     tool = done["directive"]
-    assert tool["calls"][-1] == "generate_locomotion" and tool["generator"]["samples"] == 150
+    assert tool["calls"][-1] == "generate_locomotion" and tool["generator"]["samples"] == 99
     p = done["motion"]["patch"]
     proposed = compose(origin, p["tracks"], None, p["contacts"])
     assert p["contacts"]["floor"] and p["contacts"]["grasp"]["lift"] == 120
+    # The stop the answer named holds after the sample was continued, and the head turns only from there.
+    assert max(p["contacts"]["floor"][side][-1]["start"] for side in "LR") < 78
+    assert abs(evaluate(proposed, 77, REST)["look"]) < 1 < 8 < abs(evaluate(proposed, 100, REST)["look"])
     assert policy.digest(proposed) == tool["approval"] and "wristR" not in p["tracks"]
     s.request("POST", endpoint, 409)
