@@ -19,6 +19,7 @@ from api.db.services.artwork_store import digest
 from api.db.services.studio_store import Actor, Json, required
 from api.media import studio_blocking as blocking
 from api.media.studio_protocol import Bake, Cut, Plan, StudioError
+from api.media.studio_stops import stops
 from api.model_gateway.pricing import ModelPrice
 from api.skills import resolve, usage
 from api.skills.schemas import SkillError
@@ -274,6 +275,8 @@ async def direct(actor: Actor, job: StudioJob, plan: Plan, doc: Cut, config: Jso
     try:
         async with consult(actor, job, motion, doc.format) as stage:
             context = {**content, **scenery(stage)}
+            if motion.intent in ("sequence", "locomotion"):
+                context["stop_frames"] = stops(motion, content["available_actions"])
             rules = (
                 blocking.INSTRUCTIONS
                 + """
@@ -293,7 +296,7 @@ The local host checks the proposed path per frame and may pull it back before pr
             tool, raw, meter = await studio_planner.choose(config, context, rules, functions(stage, motion))
             result = await studio_planner.bill(plan.model_id, meter, price)
             if motion.intent:
-                return {**result, **await studio_choreography.propose(stage, motion, tool, raw, job, result)}
+                return {**result, **await studio_choreography.propose(stage, motion, tool, studio_choreography.counted(raw, motion), job, result)}
             if tool not in broker.PROPOSALS:
                 raise StudioError("invalid_proposal_tool")
             try:

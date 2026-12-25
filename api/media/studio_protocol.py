@@ -274,7 +274,7 @@ class Plan(Strict):
         if not self.blender and (self.asset or self.alternatives or (self.motion and (self.motion.dolly or self.motion.intent))):
             raise ValueError("Unexpected performance asset")
         if self.motion and self.motion.cue and self.motion.cue.arrive is not None:
-            raise ValueError("The model is not asked about the stop")
+            raise ValueError("The stop belongs to the answer")
         return self
 
 
