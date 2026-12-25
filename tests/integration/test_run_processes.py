@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -16,16 +17,19 @@ from uuid import uuid4
 import psutil
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import User, UserCanvasVersion
 from api.db.run_models import RunCommand, RunEvent, RunLease, RunOutbox, RunTurn
-from api.run_platform.lease import MAX_TAKEOVERS
+from api.run_platform.execution import Sessions
+from api.run_platform.lease import MAX_TAKEOVERS, Held
 from api.run_platform.stream import streams
 from common.config_utils import CONFIGS
 from tests.integration.conftest import _ensure_service
 from tests.support import services
 from tests.support.agent_turns import Controlled, controlled_agent
 from tests.support.run_bench import ANSWER, BANK, FILLED, PRIVATE, Bench, banking, bench, small, working
+from tests.support.run_lab import pay_later
 from tests.support.run_outside import Outside, outside, planned, question
 from tests.support.run_processes import BAD, COUNT, FAST, GOOD, INVOKED, SAID, Crew, Faults, Member, Valkey, full
 from tests.support.run_progress_host import saved
@@ -259,6 +263,46 @@ def test_no_kill_of_a_settler_moves_the_cutoff(lab: Bench, crew: Crew, bank: tup
     proof = lab.proof(run_id)
     assert proof["status"] == "cancelled" and lab.run(run_id).cancel_cutoff == cutoff and proof["events"].count("run.cancel_requested") == 1
     assert quiet(world, line) == before and outcome(world, line, lab, run_id, "K-1")[2:] == (1, 1, 1, 1)
+
+
+def test_two_hundred_cancellations_at_once_end_in_time(lab: Bench, crew: Crew, bank: tuple[Outside, Wire, dict[str, Any]]) -> None:
+    """Nobody will ever know about most of them. The bank knows about the others, and they are cancelled last."""
+    world, line, target = bank
+    known = abandoned(lab, crew, bank, *(f"L-{number}" for number in range(40)))
+    lost = [lab.take(lab.ready(target, question())) for _ in range(160)]
+
+    async def together(sessions: Sessions, call: Callable[[AsyncSession, str], Awaitable[Any]], runs: list[str]) -> None:
+        async def one(run_id: str) -> None:
+            async with free, sessions() as db, db.begin():
+                await call(db, run_id)
+
+        free = asyncio.Semaphore(8)
+        await asyncio.gather(*(one(run_id) for run_id in runs))
+
+    async def allow(sessions: Sessions) -> None:
+        free = asyncio.Semaphore(8)
+
+        async def one(held: Held) -> None:
+            async with free:
+                await pay_later(lab, sessions, held, held.run_id)
+
+        await asyncio.gather(*(one(held) for held in lost))
+
+    lab.hosted(allow)
+    for _ in range(2):
+        crew.settler().started()
+    before, unknown = quiet(world, line), [held.run_id for held in lost]
+    lab.hosted(lambda sessions: together(sessions, lab.cancelling, [*unknown, *known]))
+    crew.until(ended(lab, [*unknown, *known]), 60, "Some cancellations did not end")
+    ends = {run_id: lab.run(run_id) for run_id in (*unknown, *known)}
+    took = {run_id: (run.terminal_at - run.cancel_at).total_seconds() for run_id, run in ends.items() if run.terminal_at and run.cancel_at}
+    late = sorted(took[run_id] - 30 for run_id in unknown)
+    found = sorted(took[run_id] for run_id in known)
+    print("unknown, after the cutoff:", round(late[80], 1), round(late[-1], 1), "found, after the request:", round(found[20], 1), round(found[-1], 1))
+    assert {ends[run_id].status for run_id in unknown} == {"interrupted"} and late[0] >= 0 and late[-1] < 10
+    # Those that will never be found do not use up the questions.
+    assert {ends[run_id].status for run_id in known} == {"cancelled"}
+    assert quiet(world, line) == before and all(outcome(world, line, lab, run_id, f"L-{number}")[2:] == (1, 1, 1, 1) for number, run_id in enumerate(known))
 
 
 @pytest.mark.parametrize("point", ["asking", "answered", "deciding"])

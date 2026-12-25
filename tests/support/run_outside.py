@@ -110,6 +110,7 @@ def _bank(folder: Path) -> Any:
     effects = 0
     running = set[asyncio.Task[Any]]()
     busy = set[str]()
+    underway: dict[str, asyncio.Task[Any]] = {}
 
     def carry_out(tool: str, key: str, given: dict[str, Any]) -> dict[str, Any]:
         nonlocal effects
@@ -124,6 +125,9 @@ def _bank(folder: Path) -> Any:
             return {"code": "limit_exceeded"}
         if once and key in done:
             return {"number": done[key]}
+        if once and key in underway:
+            # The promise also holds for a request that arrives before the first one is done.
+            return await asyncio.shield(underway[key])
         if not key.startswith(("slow-", "busy-")):
             return carry_out(tool, key, given)
         if key.startswith("busy-"):
@@ -133,11 +137,14 @@ def _bank(folder: Path) -> Any:
         async def later() -> dict[str, Any]:
             await asyncio.sleep(2)
             busy.discard(key)
+            underway.pop(key, None)
             return carry_out(tool, key, given)
 
         task = asyncio.create_task(later())
         running.add(task)
         task.add_done_callback(running.discard)
+        if once:
+            underway[key] = task
         return await asyncio.shield(task)
 
     @server.tool()

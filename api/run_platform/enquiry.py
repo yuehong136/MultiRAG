@@ -72,7 +72,7 @@ class Enquiry:
 
 
 async def leads(db: AsyncSession, generation: str, *, limit: int) -> list[Lead]:
-    """Whose turn it could be, the oldest cancellation first."""
+    """Whose turn it could be. Who has not been asked for comes first, or a few that nobody knows would hold up all others."""
     await authority(db, generation, lock=False)
     now = sa.func.clock_timestamp()
     query = (
@@ -88,8 +88,8 @@ async def leads(db: AsyncSession, generation: str, *, limit: int) -> list[Lead]:
             sa.or_(RunLease.until.is_(None), RunLease.until <= now),
             RunLease.principal.is_not(None),
         )
-        .group_by(Run.id, RunLease.principal)
-        .order_by(Run.cancel_at, Run.id)
+        .group_by(Run.id, RunLease.run_id)
+        .order_by(RunLease.until.asc().nulls_first(), Run.cancel_at, Run.id)
         .limit(limit)
     )
     return [Lead(row.id, row.scope_id, row.principal, frozenset(tool.partition("/")[0] for tool in row.tools)) for row in await db.execute(query)]

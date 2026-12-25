@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,11 +18,13 @@ import sqlalchemy as sa
 from agent.canvas import Graph
 from agent.journal import CallResult, ProgressError, SavedTurn, ToolRequest, ToolTarget
 from api.db.run_models import RunCommand, RunPermit, RunReceipt, RunSend, RunToolCall, RunTurn
+from api.db.services.canvas_run_access import background_access
 from api.run_platform import sending
 from api.run_platform.commands import Refused
 from api.run_platform.execution import Sessions
 from api.run_platform.lease import Held
 from api.run_platform.preflight import GraphRefused
+from api.run_platform.settler import Clerk, Pace, Settler
 from api.run_platform.tools import Tools
 from api.run_platform.turns import TurnJournal
 from common.constants import MCPServerType
@@ -33,6 +36,8 @@ from tests.support.run_outside import Outside, outside, question
 from tests.support.run_wire import Wire, wire
 
 Call = tuple[str, dict[str, Any] | str]
+# A settler that looks ten times a second.
+QUICK = Pace(busy=0.1, idle=0.1, avoid=0.5)
 
 
 @dataclass
@@ -143,6 +148,44 @@ async def register(b: Bench, sessions: Sessions, held: Held, step: int, *orders:
     requests = paying(step, *orders)
     document = json.dumps({"calls": [{"arguments": json.dumps(request.arguments)} for request in requests]})
     return await TurnJournal(b.execution(sessions, held)).turn(step, AGENT, 0, document, requests)
+
+
+async def never() -> CallResult:
+    raise AssertionError("Nothing may be sent here")
+
+
+async def pay_later(b: Bench, sessions: Sessions, held: Held, order: str, *, turn: int = 0, permit: bool = True) -> None:
+    """Register one payment, and let it leave. It never does, because there is no model and no connection."""
+    step = b.proof(held.run_id)["step"]
+    request = replace(paying(step, order)[0], turn=turn)
+    execution, document = b.execution(sessions, held), json.dumps({"calls": [{"arguments": json.dumps(request.arguments)}]})
+    await TurnJournal(execution).turn(step, AGENT, turn, document, (request,))
+    if permit:
+        policy = execution.policy(request)
+        assert policy is not None
+        with b.engine.connect() as reader:
+            command = reader.scalars(sa.select(RunToolCall.command_id).where(RunToolCall.run_id == held.run_id, RunToolCall.step == step, RunToolCall.turn == turn)).one()
+        assert await sending.Sending(execution, request, policy, str(command), never)._permit(request.arguments) == request.arguments
+
+
+@asynccontextmanager
+async def working_settler(shared: Lab, sessions: Sessions, tools: Tools | None = None, pace: Pace = QUICK) -> AsyncIterator[Settler]:
+    leaving = asyncio.Event()
+    value = Settler(Clerk(sessions, shared.b.generation, background_access, shared.b.tools if tools is None else tools), pace)
+    task = asyncio.create_task(value.run(leaving))
+    try:
+        yield value
+    finally:
+        leaving.set()
+        await asyncio.wait_for(task, 20)
+
+
+async def terminal(shared: Lab, *run_ids: str, seconds: float = 20) -> None:
+    for _ in range(int(seconds / 0.05)):
+        if all(shared.b.run(run_id).terminal_at for run_id in run_ids):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("A cancelled Run did not end")
 
 
 class Lost(Exception):

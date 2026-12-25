@@ -155,7 +155,9 @@ python -m api.run_platform dispatcher --generation <世代>
 | [test_run_execution.py](../../tests/integration/test_run_execution.py) | 领取、续租、接管、取消与结束先后各 20 次。旧代次逐项被拒，等锁时到期，逐表拒绝结束，撤权与退出登录，版本与世代 |
 | [test_run_processes.py](../../tests/integration/test_run_processes.py) | 真实进程。六个位置强杀、冻结后恢复、阻塞的节点、反复崩溃的图、有序停机、Valkey 停机与不回应、流丢失、命令行 |
 | [test_run_delivery.py](../../tests/integration/test_run_delivery.py) | 回滚零消息、多个 dispatcher、发送后崩溃、逐次退避、慢读不漏 |
-| [test_run_together.py](../../tests/integration/test_run_together.py) | 各两个 API、worker 与 dispatcher，负载中随机强杀和冻结。无外部动作和有外部动作各一轮 |
+| [test_run_together.py](../../tests/integration/test_run_together.py) | 各两个 API、worker、dispatcher 与收尾者，负载中随机强杀和冻结。无外部动作和有外部动作各一轮 |
+| [test_run_upkeep.py](../../tests/integration/test_run_upkeep.py) | 过期等待、换日、封存与回收，以及它们与回答、受理的竞争 |
+| [test_run_crossings.py](../../tests/integration/test_run_crossings.py) | 回复丢失与取消、换日、撤权、换会话交叉。两个运行争同一单据时各种离开方式 |
 | [test_run_lease_migration.py](../../tests/integration/test_run_lease_migration.py) | 与空库初始化结构一致，旧库先建新表再迁移，非空时拒绝降级 |
 | [test_run_progress.py](../../tests/unit/test_run_progress.py) | 答案与 v1 逐字相同，停止与让出，旧进度样本 |
 

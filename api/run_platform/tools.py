@@ -31,7 +31,8 @@ class Action:
     key_argument: str = ""
     # Values of the field "code" that prove that nothing was changed.
     refusals: frozenset[str] = frozenset()
-    # How long the receiver applies the same key only once. None if it does not promise that.
+    # How long the receiver applies the same key only once, also while the first request is
+    # still under way. None if it does not promise that.
     idempotent: timedelta | None = None
     approval: bool = False
 

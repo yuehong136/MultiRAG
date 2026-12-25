@@ -226,10 +226,7 @@ class Bench:
         return (await ledger.cancel(db, run, self.access.actor_ref, "user_requested", None))[1]
 
     def serve(self, servers: dict[str, str]) -> None:
-        """Configure these MCP servers for whoever reads them from the database."""
-        with Session(self.engine) as db, db.begin():
-            for key, url in servers.items():
-                db.merge(MCPServer(id=key, name=key, tenant_id=self.owner, url=url, server_type=MCPServerType.STREAMABLE_HTTP.value, variables={}, headers={}))
+        serve(self.engine, self.owner, servers)
 
     def cut_off(self, run_id: str) -> None:
         """The time to wait for evidence is over. Only the stored deadline moves, never a clock."""
@@ -313,6 +310,13 @@ class Bench:
 
     def proof(self, run_id: str) -> dict[str, Any]:
         return proof(self.engine, run_id)
+
+
+def serve(engine: sa.Engine, owner: str, servers: dict[str, str]) -> None:
+    """Configure these MCP servers for whoever reads them from the database."""
+    with Session(engine) as db, db.begin():
+        for key, url in servers.items():
+            db.merge(MCPServer(id=key, name=key, tenant_id=owner, url=url, server_type=MCPServerType.STREAMABLE_HTTP.value, variables={}, headers={}))
 
 
 def proof(engine: sa.Engine, run_id: str) -> dict[str, Any]:

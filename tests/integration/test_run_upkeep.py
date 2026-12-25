@@ -7,6 +7,7 @@ import random
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -19,12 +20,12 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
-from api.db.run_models import Run, RunCommand, RunIssuer, RunPermit, RunRequest
+from api.db.run_models import Run, RunCommand, RunInteraction, RunIssuer, RunPermit, RunRequest
 from api.db.services.canvas_run_access import background_access
 from api.run_platform import maintenance
 from api.run_platform import settler as settler_module
 from api.run_platform.settler import Clerk, Pace, Settler
-from tests.support.run_admission import GENER, Lab, cancel_binding, check
+from tests.support.run_admission import GENER, Lab, answer_binding, cancel_binding, check
 from tests.support.run_admission import lab as lab
 from tests.support.run_admission import pair_lab as pair_lab
 from tests.support.run_admission_faults import shorten, state
@@ -118,6 +119,39 @@ def test_an_unanswered_form_is_closed_without_an_operator(lab: Lab) -> None:
     assert lab.proof(kept["id"])["status"] == "waiting_input"
     # Its conversation is free, and the key that was refused before still works.
     check(lab.b.send(key, body=lab.create_body(again)), 202)
+
+
+def test_answers_and_upkeep_agree_on_every_form(lab: Lab) -> None:
+    """An answer arrives around the deadline while two settlers look for old waits all the time."""
+    dice, ends = random.Random(20261225), Counter[str]()
+    with settler(lab), settler(lab):
+        for _ in range(30):
+            lab.canvas()
+            run = lab.wait(lab.create(), lifetime=timedelta(seconds=0.8))
+            binding, answer = answer_binding(run)
+            key, moment = lab.a.reserve(binding), dice.uniform(-0.12, 0.12)
+            with lab.engine.connect() as reader:
+                reader.execute(
+                    sa.select(
+                        sa.func.pg_sleep(
+                            sa.func.greatest(
+                                0, sa.extract("epoch", sa.select(RunInteraction.expires_at).where(RunInteraction.run_id == run["id"]).scalar_subquery() - sa.func.clock_timestamp()) + moment
+                            )
+                        )
+                    )
+                )
+            reply = lab.b.send(key, body=answer, run_id=run["id"])
+            answered = reply.status_code == 202
+            if not answered:
+                check(reply, 410, "INTERACTION_EXPIRED")
+                until(lambda run_id=run["id"]: lab.proof(run_id)["terminal"])  # type: ignore[misc]
+            proof = lab.proof(run["id"])
+            ends[proof["waits"][0][1]] += 1
+            # Either the answer counts and the Run goes on, or it does not and the Run is over. The key follows.
+            assert (proof["status"], proof["reason"], proof["waits"][0][1]) == (("queued", None, "submitted") if answered else ("cancelled", "expired", "expired"))
+            assert bool(state(lab, key["request_ref"])["accepted_at"]) is answered
+    print("answered or expired", dict(ends))
+    assert ends["submitted"] >= 5 and ends["expired"] >= 5
 
 
 def test_a_wait_that_cannot_be_closed_holds_up_nothing(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:

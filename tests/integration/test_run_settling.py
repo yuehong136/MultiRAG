@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -18,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent.journal import ProgressError
 from api.db.db_models import User, UserCanvasVersion
 from api.db.run_models import Run, RunCommand, RunEvent, RunTurn
-from api.db.services.canvas_run_access import background_access
 from api.run_platform import enquiry, ledger, settler
 from api.run_platform.commands import Refused
 from api.run_platform.enquiry import Enquiry, Lead, ask, end_turn, leads, take_turn
@@ -26,18 +24,16 @@ from api.run_platform.evidence import Finding
 from api.run_platform.execution import Sessions
 from api.run_platform.progress import advance
 from api.run_platform.sending import Sending
-from api.run_platform.settler import Clerk, Pace, Settler
 from api.run_platform.settling import settle, testify, unfinished
 from api.run_platform.tools import NO_TOOLS, Tools
 from common.mcp_tool_call_conn import MCPToolCallSession
 from tests.support.run_bench import banking
-from tests.support.run_lab import Call, Lab, lab, losing, number, pay
+from tests.support.run_lab import QUICK, Call, Lab, lab, losing, number, pay, terminal, working_settler
 from tests.support.run_wire import Fault
 
 pytestmark = pytest.mark.integration
 
 LAPS = 20
-QUICK = Pace(busy=0.1, idle=0.1, avoid=0.5)
 
 
 @pytest.fixture(scope="module")
@@ -90,26 +86,6 @@ def last(shared: Lab, run_id: str) -> tuple[str, dict[str, Any]]:
 
 def counted(applied: int = 0, not_applied: int = 0, unknown: int = 0) -> dict[str, int]:
     return {"applied": applied, "not_applied": not_applied, "unknown": unknown}
-
-
-@asynccontextmanager
-async def working_settler(shared: Lab, sessions: Sessions, tools: Tools | None = None, pace: Pace = QUICK) -> AsyncIterator[Settler]:
-    leaving = asyncio.Event()
-    value = Settler(Clerk(sessions, shared.b.generation, background_access, shared.b.tools if tools is None else tools), pace)
-    task = asyncio.create_task(value.run(leaving))
-    try:
-        yield value
-    finally:
-        leaving.set()
-        await asyncio.wait_for(task, 20)
-
-
-async def terminal(shared: Lab, *run_ids: str, seconds: float = 20) -> None:
-    for _ in range(int(seconds / 0.05)):
-        if all(shared.b.run(run_id).terminal_at for run_id in run_ids):
-            return
-        await asyncio.sleep(0.05)
-    raise AssertionError("A cancelled Run did not end")
 
 
 # What the executor that is still alive brings back after the cancellation, and what that proves.

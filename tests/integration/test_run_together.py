@@ -1,4 +1,4 @@
-"""Two API servers, two workers and two dispatchers under load, while every kind of process fails."""
+"""Two API servers, two workers, two dispatchers and two settlers under load, while every kind of process fails."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
@@ -20,7 +21,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from api.db.run_models import RunCommand, RunLease, RunNodeResult, RunOutbox, RunPermit, RunSend, RunToolCall
+from api.db.run_models import Run, RunCommand, RunLease, RunNodeResult, RunOutbox, RunPermit, RunSend, RunToolCall
 from api.db.services.canvas_run_access import background_access
 from api.run_platform.commands import Refused
 from api.run_platform.ledger import read_events
@@ -30,7 +31,7 @@ from tests.integration.conftest import _ensure_service
 from tests.support import services
 from tests.support.run_admission import SECRET_TEXT, Lab, cancel_binding, pair
 from tests.support.run_approvals import RECORDS, Desk
-from tests.support.run_bench import BANK, FILLED, Place, banking, proof, working
+from tests.support.run_bench import BANK, FILLED, Place, banking, proof, serve, working
 from tests.support.run_outside import Outside, outside, question
 from tests.support.run_processes import FAST, SAID, Crew, Faults, Member, Valkey, full, until
 from tests.support.run_wire import Wire, wire
@@ -163,7 +164,9 @@ def storm(lab: Lab, crew: Crew, people: People, reader: Reader, valkey: Valkey, 
     dice = random.Random(20261224)
     workers: list[Member] = [crew.worker(faults, **FAST) for _ in range(2)]
     senders = [crew.dispatcher() for _ in range(2)]
-    for member in (*workers, *senders):
+    # At the pace of an operator, because the time that a cancellation takes is a promise.
+    settlers = [crew.settler() for _ in range(2)]
+    for member in (*workers, *senders, *settlers):
         member.started()
 
     def renew(members: list[Member], start: Callable[[], Member]) -> None:
@@ -192,6 +195,8 @@ def storm(lab: Lab, crew: Crew, people: People, reader: Reader, valkey: Valkey, 
         *[lambda: freeze(workers)] * 3,
         *[lambda: renew(senders, crew.dispatcher)] * 2,
         lambda: freeze(senders),
+        *[lambda: renew(settlers, crew.settler)] * 2,
+        *[lambda: freeze(settlers)] * 2,
         silence,
         restart,
     ]
@@ -238,7 +243,7 @@ class Order:
     key: str
     tool: str
     agreed: bool = True
-    cancelled: bool = False
+    cancelled: Literal["", "soon", "sent"] = ""
 
 
 class Buyers(People):
@@ -269,13 +274,31 @@ class Buyers(People):
                 (Order("", "note"), []),
                 (Order(f"never-{number}", "pay", agreed=False), []),
             ][number]
+        if lap == 1 and number < 5:
+            # The action has left when its Run is cancelled. The first three can still be found out in time.
+            return [
+                (Order("A-cut", "pay", cancelled="sent"), ["dropped"]),
+                (Order("slow-cut", "pay", cancelled="sent"), ["dropped"]),
+                (Order("late-cut", "settle", cancelled="sent"), ["unanswered"]),
+                (Order("hidden-cut", "settle", cancelled="sent"), ["dropped"]),
+                (Order("lost-cut", "pay", cancelled="sent"), ["lost"]),
+            ][number]
         tool = dice.choice(["pay", "pay", "settle", "note"])
         key = "" if tool == "note" else self._contested(tool) if dice.random() < 0.4 else fresh
         faults = [dice.choice(["lost", "dropped", "unanswered", "503"])] if key and dice.random() < 0.3 else []
-        return Order(key, tool, agreed=dice.random() < 0.85, cancelled=dice.random() < 0.2), faults
+        return Order(key, tool, agreed=dice.random() < 0.85, cancelled=dice.choice(["soon", "sent"]) if dice.random() < 0.2 else ""), faults
 
     def _decide(self, ref: str, state: Any) -> bool:
         return self.lab.host(lambda db: Desk().decide(db, self.lab.generation, ref, self.lab.owner, state))
+
+    def _cancel(self, run_id: str) -> None:
+        self.asked.add(run_id)
+        self.command(cancel_binding(run_id), {"reason_code": "user_requested"}, run_id)
+
+    def _cancel_once_sent(self, run_id: str) -> None:
+        permits = RunPermit.command_id.in_(sa.select(RunCommand.id).where(RunCommand.run_id == run_id))
+        until(lambda: _count(self.lab, RunPermit, permits) + _count(self.lab, Run, Run.id == run_id, Run.terminal_at.is_not(None)) > 0, 90, "Neither sent nor ended")
+        self._cancel(run_id)
 
     def work(self, number: int) -> None:
         dice, lap = random.Random(number), 0
@@ -291,15 +314,18 @@ class Buyers(People):
             wait = self.wait(run_id, {"waiting_input"})["interaction"]
             key = {"interaction_id": wait["interaction_id"], "revision": wait["revision"]}
             self.command({"operation": "interaction", "run_id": run_id, **key}, key | {"response": FILLED}, run_id)
-            if order.cancelled:
+            if order.cancelled == "soon":
                 time.sleep(dice.uniform(0, 4))
-                self.asked.add(run_id)
-                self.command(cancel_binding(run_id), {"reason_code": "user_requested"}, run_id)
-            while (run := self.wait(run_id, _ENDS | {"waiting_input", "cancel_requested"}))["status"] == "waiting_input":
-                for ref in run["interaction"]["approvals"]:
-                    # A person who clicks twice, or too late, changes nothing.
-                    self._decide(ref, "confirmed" if order.agreed else "cancelled")
-                    assert not self._decide(ref, "confirmed")
+                self._cancel(run_id)
+            with ThreadPoolExecutor(1) as aside:
+                cancelling = aside.submit(self._cancel_once_sent, run_id) if order.cancelled == "sent" else None
+                while (run := self.wait(run_id, _ENDS | {"waiting_input"}))["status"] == "waiting_input":
+                    for ref in run["interaction"]["approvals"]:
+                        # A person who clicks twice, or too late, changes nothing.
+                        self._decide(ref, "confirmed" if order.agreed else "cancelled")
+                        assert not self._decide(ref, "confirmed")
+                if cancelling is not None:
+                    cancelling.result()
 
 
 def test_actions_are_carried_out_at_most_once_under_the_same_failures(tmp_path: Path, valkey: Valkey, epoch: str, postgres_service: None) -> None:
@@ -310,6 +336,7 @@ def test_actions_are_carried_out_at_most_once_under_the_same_failures(tmp_path: 
         lab.canvas(working(BANK))
         crew = Crew(lab.engine.url, epoch, folder, valkey.through)
         crew.outside, crew.tools = replace(world, servers=world.servers | {"bank": line.url}), tools
+        serve(lab.engine, lab.owner, crew.outside.servers)
         people = Buyers(lab, line)
         reader = Reader(lab, people)
         try:
@@ -348,8 +375,14 @@ def check(lab: Lab, people: People, reader: Reader, valkey: Valkey) -> None:
 
 
 def told(lab: Lab, people: People, reader: Reader, valkey: Valkey) -> None:
-    """Both ways to follow a Run have reported every event, without a gap."""
+    """Both ways to follow a Run have reported every event, without a gap, and no cancellation took too long."""
     results = {run_id: proof(lab.engine, run_id) for run_id in people.runs}
+    with lab.engine.connect() as db:
+        ends = db.execute(sa.select(Run.terminal_at, Run.cancel_at, Run.cancel_cutoff).where(Run.cancel_at.is_not(None))).all()
+    assert all(run.terminal_at and run.cancel_cutoff - run.cancel_at == timedelta(seconds=30) for run in ends)
+    took = sorted((run.terminal_at - run.cancel_at).total_seconds() for run in ends)
+    print("cancelled", len(took), "longest", [round(seconds, 1) for seconds in took[-3:]])
+    assert took and took[-1] <= 40
     for run_id, result in results.items():
         seen = reader.seen[run_id]
         assert [event.seq for event in seen] == [*range(1, len(result["events"]) + 1)] and [event.type for event in seen] == result["events"]
@@ -366,6 +399,8 @@ def audit(lab: Lab, people: Buyers, world: Outside) -> None:
         permits = {row.command_id: row for row in db.execute(sa.select(RunPermit.__table__))}
         attempts = Counter(db.scalars(sa.select(RunPermit.command_id).join(RunSend, RunSend.permit_id == RunPermit.id)))
         records = {row.confirmation_id: row.state for row in db.execute(sa.select(RECORDS))}
+        # Whoever is not cancelled at once has to be settled.
+        settled = Counter(db.scalars(sa.select(Run.status).where(Run.terminal_at > Run.cancel_at)))
         calls = db.execute(sa.select(RunToolCall.run_id, RunToolCall.command_id, RunToolCall.role).where(RunToolCall.command_id.is_not(None))).all()
     effects, received = (Counter(record["key"] for record in world.records(file) if record.get("key")) for file in ("effects", "received"))
     # One document is carried out once, whoever asked for it and however often.
@@ -386,15 +421,19 @@ def audit(lab: Lab, people: Buyers, world: Outside) -> None:
     # A permit for a payment has used up one approval, and nothing else has.
     paid = [permit.approval_ref for command_id, permit in permits.items() if commands[command_id].operation == "pay"]
     assert None not in paid and len(set(paid)) == len(paid) and set(paid) == {ref for ref, state in records.items() if state == "consumed"}
+    acted = {command.run_id for command in commands.values() if command.id in permits}
     unsettled = {command.run_id for command in commands.values() if command.id in permits and command.state in ("open", "unknown", "conflict")}
     for run_id, result in results.items():
-        end = (result["status"], result["code"])
-        if run_id in unsettled:
-            assert end == ("interrupted", "outcome_unknown") or (result["status"] == "cancel_requested" and run_id in people.asked), result
-        elif result["status"] == "completed":
+        if (result["status"], result["code"]) == ("interrupted", "outcome_unknown"):
+            # What came to light afterwards has changed the action, and not this end.
+            assert run_id in acted, result
+            continue
+        assert run_id not in unsettled, result
+        if result["status"] == "completed":
             assert result["answer"] == "answer: done"
         else:
             assert result["status"] == "cancelled" and run_id in people.asked, result
+    assert settled["cancelled"] and settled["interrupted"], settled
     watched = sum(call.role == "observer" for call in calls)
     assert all(call.run_id == commands[call.command_id].run_id for call in calls if call.role == "issuer")
     takeovers = sum(result["fence"] > 6 for result in results.values())
@@ -402,6 +441,8 @@ def audit(lab: Lab, people: Buyers, world: Outside) -> None:
     print(
         "ends",
         dict(ends),
+        "settled",
+        dict(settled),
         "actions",
         dict(Counter(command.state for command in commands.values())),
         "watched",

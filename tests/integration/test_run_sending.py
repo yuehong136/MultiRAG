@@ -266,6 +266,15 @@ def test_a_refused_repeat_says_nothing_about_the_first_request(shared: Lab) -> N
     assert [receipt[:2] for receipt in shared.receipts(held.run_id)] == [("lookup", "applied")]
 
 
+def test_a_repeat_that_overtakes_the_first_request_has_no_effect_of_its_own(shared: Lab) -> None:
+    """The bank is still busy with the first one, and its promise covers that as well."""
+    order = number("slow")
+    shared.wire.fail(order, "dropped")
+    held = shared.start([pay(order, tool="settle")])
+    assert shared.execute(held) == "finished" and shared.counts(order) == (1, 2, 2, 1)
+    assert shared.sends(held.run_id) == [(1, "unknown"), (2, "applied")]
+
+
 @pytest.mark.parametrize("repeats", ["lost", "applied"])
 def test_a_late_refusal_speaks_for_its_own_request(shared: Lab, repeats: str) -> None:
     """The first executor hears a refusal when the next one has already sent the request again."""
