@@ -19,6 +19,9 @@ from typing import TYPE_CHECKING, Any
 from agent.component.assignment_state import _VariableWrites, changed_slots
 from agent.journal import ENGINE, Journal, ProgressError, ProgressUnreadable, ProgressUnsavable, SavedTurn
 
+# Canvas gets everything from here, so that its imports stay as they were.
+from agent.journal import raise_failure as raise_failure
+
 if TYPE_CHECKING:
     from agent.canvas import Canvas
     from agent.component.base import ComponentBase
