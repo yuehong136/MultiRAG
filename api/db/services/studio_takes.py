@@ -71,7 +71,8 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Take
         payload = {
             **shared,
             "clip_id": body.clip_id,
-            "motion": {**motion.model_dump(exclude={"source", "dolly"}), "base": digest(body.source.model_dump())},
+            # The stop stays with the score. Pages read this part, and an older one refuses a field it does not know.
+            "motion": {**motion.model_dump(exclude={"source": True, "dolly": True, "cue": {"arrive"}}), "base": digest(body.source.model_dump())},
             "blender": identity,
             # A pair that is never answered stays in the list, so its name and footsteps are always filled in for older readers.
             "pair": {"id": rows[0].id if rows else fields["id"], "key": letter, "label": letter, "feet": {"origin": body.feet, "digest": digest(None), "floor": None}},

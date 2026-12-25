@@ -79,9 +79,13 @@ def detect(poses: list[Pose], scale: float) -> Json | None:
         return None
 
 
+def paces(cm: int) -> int:
+    return max(2, min(round((cm / 100) / 0.30) + 1, 5))
+
+
 def beats(n: int, cm: int) -> list[int]:
     """Both feet are down at these frames. The generated body is constrained at the same moments."""
-    count = max(2, min(round((cm / 100) / 0.30) + 1, 5))
+    count = paces(cm)
     first = max(2, round(0.11 * n))
     last = n - 1 - first
     return [round(first + (last - first) * i / count) for i in range(count + 1)]

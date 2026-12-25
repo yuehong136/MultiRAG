@@ -8,7 +8,7 @@ from pydantic import Field, model_validator
 from agent.sandbox.production.anchors import LEGS, Contacts, reach
 from agent.sandbox.production.engine.curves import pose_at
 from agent.sandbox.production.footsteps import detect
-from agent.sandbox.production.phrases import Score, gesture, nearest
+from agent.sandbox.production.phrases import OffPace, Score, gesture, nearest
 from agent.sandbox.production.retarget import Joints, compress, transfer
 from api.media.studio_blocking import BODY, CONTROLS, REST, Keyframe, Performance, Pickup, validate_tracks
 from api.media.studio_script import Id, Name, Strict, StudioError
@@ -230,6 +230,8 @@ def preview(body: Preview) -> Json:
         else:
             raise ValueError("Missing input")
         return Performance.model_validate(result).model_dump()
+    except OffPace:
+        raise StudioError("stop_out_of_reach") from None
     except ValueError:
         raise StudioError("motion_infeasible") from None
 

@@ -4,8 +4,8 @@ from typing import Any
 
 from ..anchors import LEGS
 from ..engine.curves import sample
-from ..footsteps import follows, plan, stride
-from ..phrases import WALK, Cue, Phrase, Score, adjustable, gesture, nearest
+from ..footsteps import follows, paces, plan, stride
+from ..phrases import PACE, WALK, Cue, Phrase, Score, adjustable, arrival, gesture, latest, nearest, paced, strides
 from ..policy import digest
 from ..retarget import Joints, compress, transfer
 from .install import REV, SNAPSHOT, TAG, WEIGHTS
@@ -13,8 +13,13 @@ from .install import REV, SNAPSHOT, TAG, WEIGHTS
 Json = dict[str, Any]
 
 
-def length(frames: int, action: str) -> int:
-    return 1 + nearest((frames - 1) * 0.46) if action == "cross" else frames
+def length(frames: int, score: Score) -> int:
+    return 1 + arrival(frames, score.action, score.arrive)
+
+
+def soonest(take: Json, score: Score) -> int:
+    """The model stands for a ninth of its clip before the first step and again after the last."""
+    return max(paces(score.travel_cm) * 13, strides(nearest(score.travel_cm * take["look"]["height"] / 100)) * PACE)
 
 
 def allowed(take: Json, limits: set[str]) -> list[str]:
@@ -25,20 +30,34 @@ def allowed(take: Json, limits: set[str]) -> list[str]:
 
 def request(run: str, frames: int, score: Score) -> dict[str, int]:
     """The whole input of the sampler. The seed belongs to the job, so a continued job repeats its own sample."""
-    return {"samples": nearest(length(frames, score.action) * 30 / 24), "cm": score.travel_cm, "right": int(score.lead == "R"), "seed": int(run[:8], 16) & 0x7FFFFFFF}
+    return {"samples": nearest(length(frames, score) * 30 / 24), "cm": score.travel_cm, "right": int(score.lead == "R"), "seed": int(run[:8], 16) & 0x7FFFFFFF}
 
 
 def path(take: Json, score: Score) -> tuple[str, int, int, int, int, int]:
     total = take["frames"]
-    return score.lead, total, length(total, score.action), score.travel_cm, take["look"]["height"], score.facing if score.action == "walk" else 0
+    return score.lead, total, length(total, score), score.travel_cm, take["look"]["height"], score.facing if score.action == "walk" else 0
 
 
 def agree(take: Json, score: Score) -> Json:
+    paced(take["frames"], score, soonest(take, score))
     return plan(*path(take, score))
 
 
 def keeps(take: Json, score: Score, floor: Json) -> bool:
     return follows(floor, *path(take, score))
+
+
+def read(take: Json, score: Score, floor: Json) -> Score | None:
+    """The same walk with the stop that these footsteps imply. Several fit, because the feet land before the body is still."""
+    whole = score.model_copy(update={"arrive": None})
+    if keeps(take, whole, floor):
+        return whole
+
+    def landed(steps: Json) -> int:
+        return max(int(steps[side][-1]["start"]) for side in "LR")
+
+    found = [s for a in range(soonest(take, score), latest(take["frames"], score.action) + 1) if keeps(take, s := score.model_copy(update={"arrive": a}), floor)]
+    return min(found, key=lambda s: abs(landed(plan(*path(take, s))) - landed(floor)), default=None)
 
 
 def config(spec: Json, choice: Phrase) -> dict[str, int]:
@@ -53,7 +72,8 @@ def config(spec: Json, choice: Phrase) -> dict[str, int]:
     ):
         raise ValueError("Wrong generation scope")
     if spec.get("cue"):
-        Cue.model_validate(spec["cue"]).check(src["frames"], [score.action])
+        Cue.model_validate(spec["cue"]).check(src["frames"], [score.action], score)
+    paced(src["frames"], score, soonest(src, score))
     return request(spec["run"], src["frames"], score)
 
 
@@ -61,7 +81,7 @@ def adapt(take: Json, limits: dict[str, list[int]], score: Score, source: Joints
     """Footsteps agreed for two takes replace the measured ones. The sample must still be a grounded walk of its own."""
     total = take["frames"]
     height = take["look"]["height"]
-    n = length(total, score.action)
+    n = length(total, score)
     if len(source.samples) != nearest(n * 30 / 24):
         raise ValueError("Different clock")
     poses = source.fit(n)
@@ -89,8 +109,8 @@ def adapt(take: Json, limits: dict[str, list[int]], score: Score, source: Joints
         for side in ("L", "R"):
             p["open" + side] = max(9.0, p["open" + side])
             p["swivel" + side] = min(32.0, max(-32.0, p["swivel" + side]))
-        # Ease into the exact standing pose at the cut, preserving any following pickup.
-        w = max(0.0, 1 - (n - 1 - i) / max(5.0, 0.1 * n))
+        # Ease into the exact standing pose at the stop, preserving whatever follows it.
+        w = max(0.0, 1 - (n - 1 - i) / max(5.0 if score.arrive is None else 12.0, 0.1 * n))
         w = w * w * (3 - 2 * w)
         for k in p.keys() & keys.keys():
             p[k] += w * (sample(keys[k], n - 1) - p[k])

@@ -107,6 +107,9 @@ def test_motion_shelf_is_private_reversible_and_survives_reload(image_http_api: 
     s.request("POST", route, 404, actor="other", json=request)
     s.request("POST", route, 422, json={**request, "source": {**source, "pins": ["strideL"]}})
     take = s.data("POST", route, json=request)
+    early = s.data("POST", route, json={**request, "preset": {**request["preset"], "arrive": 60}})
+    assert max(early["contacts"]["floor"][side][-1]["start"] for side in "LR") == 59 and early["contacts"]["grasp"]["touch"] > 60
+    assert s.request("POST", route, 422, json={**request, "preset": {**request["preset"], "arrive": 9}}).json()["detail"] == "stop_out_of_reach"
     assert s.data("GET", path)["revision"] == rev
     item = {"id": key(), "name": "Cross", "height": 100, **{k: take[k] for k in ("rig", "frames", "tracks", "contacts")}}
     rev["document"]["motions"] = [item]
