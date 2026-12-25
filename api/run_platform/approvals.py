@@ -13,7 +13,7 @@ from uuid import uuid4
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.progress import ApprovalRequired, CallResult, ToolRequest
+from agent.journal import ApprovalRequired, CallResult, ToolRequest
 from api.db.run_models import Run, RunCommand, RunPermit, RunToolCall
 from api.run_platform.actions import lock_commands
 from api.run_platform.commands import unavailable

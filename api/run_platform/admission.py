@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import hmac
 from datetime import datetime
+from typing import Any
+from uuid import uuid4
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.run_models import Run, RunInteraction, RunRequest
+from agent.journal import ENGINE
+from api.db.run_models import Run, RunInteraction, RunLease, RunRequest
 from api.run_platform import ledger
 from api.run_platform.access import Access
-from api.run_platform.canvas import conflict, existing
+from api.run_platform.canvas import Source, conflict, existing
 from api.run_platform.commands import (
     CancelRun,
     CanvasTarget,
@@ -27,6 +30,9 @@ from api.run_platform.commands import (
     unavailable,
 )
 from api.run_platform.domain import RunStatus
+from api.run_platform.forms import first_position
+from api.run_platform.ledger import append, clock, state_conflict
+from api.run_platform.preflight import GraphRefused, check_graph
 from api.run_platform.reservations import (
     Destination,
     authorize_original,
@@ -96,6 +102,48 @@ async def _accept(
         unavailable()
 
 
+async def create(db: AsyncSession, access: Access, source: Source, target: CanvasTarget, history_revision: int, payload: dict[str, Any], tools: Tools, previous: Run | None = None) -> Run:
+    try:
+        first_position(source.snapshot)
+        check_graph(source.snapshot, tools)
+    except GraphRefused as error:
+        raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details=error.details) from None
+    except ValueError:
+        raise Refused(422, "RUN_OPERATION_UNSUPPORTED") from None
+    scope = await source.bind_scope(db, access, history_revision)
+    if await db.scalar(sa.select(Run.id).where(Run.tenant_id == scope.tenant_id, Run.scope_id == scope.id, Run.terminal_at.is_(None))) is not None:
+        raise state_conflict()
+    if history_revision or source.spoken:
+        # A Run starts from the frozen graph alone and would silently forget them.
+        raise Refused(422, "RUN_OPERATION_UNSUPPORTED", details={"reason": "history_not_supported"})
+    now = await clock(db)
+    run = Run(
+        id=uuid4().hex,
+        tenant_id=scope.tenant_id,
+        scope_id=scope.id,
+        turn_id=uuid4().hex,
+        actor_ref=access.actor_ref,
+        history_revision=history_revision,
+        previous_id=previous.id if previous else None,
+        target=target.model_dump(exclude_none=True),
+        graph_digest=source.digest,
+        payload=payload,
+        status=RunStatus.ACCEPTED.value,
+        version=1,
+        last_seq=0,
+        fence=0,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(run)
+    await append(db, run, now, "run.accepted", data={"operation": "retry" if previous else "message", "target_type": target.type, "mode": target.mode})
+    await append(db, run, now, "run.queued", target=RunStatus.QUEUED)
+    # From the beginning, because a worker of an older release would take a Run without an
+    # engine, and end it for a component that it does not know.
+    db.add(RunLease(run_id=run.id, tenant_id=run.tenant_id, principal=access.principal, engine=ENGINE, takeovers=0))
+    return run
+
+
 async def _retry(db: AsyncSession, access: Access, dest: Destination, previous: Run, tools: Tools) -> Run:
     wait = await ledger.last_wait(db, previous, lock=True)
     if (
@@ -105,11 +153,13 @@ async def _retry(db: AsyncSession, access: Access, dest: Destination, previous: 
         or previous.payload.get("protocol") != "forms-v1"
         or previous.fence % 2
         or (wait and (wait.occurrence != 1 or wait.submission_id is not None))
+        # Whatever a graph may look like one day, an action that may have left is never repeated by a click.
+        or await ledger.may_have_sent(db, previous.id)
     ):
         raise ledger.state_conflict()
     if previous.graph_digest != dest.source.digest:
         raise conflict()
-    return await ledger.create(db, access, dest.source, CanvasTarget.model_validate(previous.target), previous.history_revision, previous.payload, tools, previous)
+    return await create(db, access, dest.source, CanvasTarget.model_validate(previous.target), previous.history_revision, previous.payload, tools, previous)
 
 
 async def _credential(db: AsyncSession, ring: Keyring, access: Access, key: str, *, lock: bool) -> RunRequest:
@@ -168,7 +218,7 @@ async def consume(
         raise conflict()
     wait: RunInteraction | None = None
     if isinstance(command, CreateRun):
-        run = await ledger.create(db, access, dest.source, command.target, command.history_revision, {"protocol": "forms-v1", "input": command.input.model_dump()}, tools)
+        run = await create(db, access, dest.source, command.target, command.history_revision, {"protocol": "forms-v1", "input": command.input.model_dump()}, tools)
     else:
         if not dest.run:
             unavailable()

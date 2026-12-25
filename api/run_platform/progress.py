@@ -17,7 +17,8 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.canvas import Canvas
-from agent.progress import ApprovalRequired, ProgressError, ProgressUnreadable, SavedTurn, TurnProgress
+from agent.journal import ApprovalRequired, ProgressError, ProgressUnreadable, SavedTurn
+from agent.progress import TurnProgress
 from api.db.run_models import Run, RunInteraction, RunNodeResult, RunProgress
 from api.run_platform.access import Access
 from api.run_platform.approvals import ask

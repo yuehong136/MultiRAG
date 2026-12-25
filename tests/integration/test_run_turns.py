@@ -10,7 +10,7 @@ import pytest
 import sqlalchemy as sa
 
 from agent.canvas import Graph
-from agent.progress import CallResult, ProgressError, ProgressUnreadable, ToolRequest, ToolTarget
+from agent.journal import CallResult, ProgressError, ProgressUnreadable, ToolRequest, ToolTarget
 from api.db.run_models import RunCommand, RunIssuer, RunPermit, RunReceipt, RunSend, RunToolCall, RunTurn
 from api.run_platform import maintenance
 from api.run_platform.commands import Refused

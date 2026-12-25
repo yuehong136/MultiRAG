@@ -2,28 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import psutil
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import User, UserCanvasVersion
-from api.db.run_models import RunEvent, RunLease, RunOutbox, RunTurn
-from api.run_platform.lease import MAX_TAKEOVERS
+from api.db.run_models import RunCommand, RunEvent, RunLease, RunOutbox, RunTurn
+from api.run_platform.execution import Sessions
+from api.run_platform.lease import MAX_TAKEOVERS, Held
 from api.run_platform.stream import streams
 from common.config_utils import CONFIGS
 from tests.integration.conftest import _ensure_service
 from tests.support import services
 from tests.support.agent_turns import Controlled, controlled_agent
 from tests.support.run_bench import ANSWER, BANK, FILLED, PRIVATE, Bench, banking, bench, small, working
+from tests.support.run_lab import pay_later
 from tests.support.run_outside import Outside, outside, planned, question
 from tests.support.run_processes import BAD, COUNT, FAST, GOOD, INVOKED, SAID, Crew, Faults, Member, Valkey, full
 from tests.support.run_progress_host import saved
@@ -211,8 +217,142 @@ def test_a_frozen_worker_cannot_act_twice(lab: Bench, crew: Crew, bank: tuple[Ou
     # Behind its permit it may still send this one request, and never a second one.
     assert permits == 1 and sent <= 1 and received == effects == sent
     after = lab.rows(run_id)
-    assert {name for name in after if after[name] != before[name]} <= {"t_ai_run_receipts", "sends"}
-    print(point, "sent", sent, "receipts", len(after["t_ai_run_receipts"]))
+    # Its answer is evidence about the action. The Run, its events and its answer stay as they are.
+    assert {name for name in after if after[name] != before[name]} <= {"t_ai_run_receipts", "sends", "t_ai_run_commands"}
+    with lab.engine.connect() as reader:
+        state = reader.scalars(sa.select(RunCommand.state).where(RunCommand.run_id == run_id)).one()
+    assert state == "applied" if sent else state in ("unknown", "not_applied")
+    print(point, "sent", sent, "receipts", len(after["t_ai_run_receipts"]), "command", state)
+
+
+def abandoned(lab: Bench, crew: Crew, bank: tuple[Outside, Wire, dict[str, Any]], *orders: str) -> list[str]:
+    """One Run for each payment. The bank has carried it out, and the worker died with the answers in its hands."""
+    world, line, target = bank
+    lab.serve(world.servers | {"bank": line.url})
+    runs = [lab.ready(target, question([("pay", {"order": order, "amount": 1})])) for order in orders]
+    victim = crew.worker(Faults("called:0.0"), slots=len(runs))
+    crew.until(lambda: crew.all_held(victim) == set(runs), 100, "The worker did not pay")
+    victim.kill()
+    return runs
+
+
+def quiet(world: Outside, line: Wire) -> tuple[int, int]:
+    """What only an executor may cause: questions to the model, and actions on the wire."""
+    return len(world.records("asked")), len(line.left)
+
+
+def test_no_kill_of_a_settler_moves_the_cutoff(lab: Bench, crew: Crew, bank: tuple[Outside, Wire, dict[str, Any]]) -> None:
+    world, line, _ = bank
+    (run_id,) = abandoned(lab, crew, bank, "K-1")
+    pace = {"busy": 0.2, "idle": 0.2, "turn": timedelta(seconds=2)}
+    victims = [crew.settler(Faults(point), **pace).started() for point in ("asking", "answered", "told", "deciding")]
+    for victim in victims:
+        victim.freeze()
+    heir = crew.settler(**pace).started()
+    heir.freeze()
+    before = quiet(world, line)
+    assert lab.cancel(run_id) == "cancel_requested"
+    cutoff = lab.run(run_id).cancel_cutoff
+    for victim in victims:
+        victim.thaw()
+        assert crew.held(victim, 15) == run_id
+        victim.kill()
+        assert (lab.run(run_id).status, lab.run(run_id).cancel_cutoff) == ("cancel_requested", cutoff)
+    heir.thaw()
+    print("ended after", round(crew.until(ended(lab, [run_id]), 10, "Nobody took over"), 1))
+    proof = lab.proof(run_id)
+    assert proof["status"] == "cancelled" and lab.run(run_id).cancel_cutoff == cutoff and proof["events"].count("run.cancel_requested") == 1
+    assert quiet(world, line) == before and outcome(world, line, lab, run_id, "K-1")[2:] == (1, 1, 1, 1)
+
+
+def test_two_hundred_cancellations_at_once_end_in_time(lab: Bench, crew: Crew, bank: tuple[Outside, Wire, dict[str, Any]]) -> None:
+    """Nobody will ever know about most of them. The bank knows about the others, and they are cancelled last."""
+    world, line, target = bank
+    known = abandoned(lab, crew, bank, *(f"L-{number}" for number in range(40)))
+    lost = [lab.take(lab.ready(target, question())) for _ in range(160)]
+
+    async def together(sessions: Sessions, call: Callable[[AsyncSession, str], Awaitable[Any]], runs: list[str]) -> None:
+        async def one(run_id: str) -> None:
+            async with free, sessions() as db, db.begin():
+                await call(db, run_id)
+
+        free = asyncio.Semaphore(8)
+        await asyncio.gather(*(one(run_id) for run_id in runs))
+
+    async def allow(sessions: Sessions) -> None:
+        free = asyncio.Semaphore(8)
+
+        async def one(held: Held) -> None:
+            async with free:
+                await pay_later(lab, sessions, held, held.run_id)
+
+        await asyncio.gather(*(one(held) for held in lost))
+
+    lab.hosted(allow)
+    for _ in range(2):
+        crew.settler().started()
+    before, unknown = quiet(world, line), [held.run_id for held in lost]
+    lab.hosted(lambda sessions: together(sessions, lab.cancelling, [*unknown, *known]))
+    crew.until(ended(lab, [*unknown, *known]), 60, "Some cancellations did not end")
+    ends = {run_id: lab.run(run_id) for run_id in (*unknown, *known)}
+    took = {run_id: (run.terminal_at - run.cancel_at).total_seconds() for run_id, run in ends.items() if run.terminal_at and run.cancel_at}
+    late = sorted(took[run_id] - 30 for run_id in unknown)
+    found = sorted(took[run_id] for run_id in known)
+    print("unknown, after the cutoff:", round(late[80], 1), round(late[-1], 1), "found, after the request:", round(found[20], 1), round(found[-1], 1))
+    assert {ends[run_id].status for run_id in unknown} == {"interrupted"} and late[0] >= 0 and late[-1] < 10
+    # Those that will never be found do not use up the questions.
+    assert {ends[run_id].status for run_id in known} == {"cancelled"}
+    assert quiet(world, line) == before and all(outcome(world, line, lab, run_id, f"L-{number}")[2:] == (1, 1, 1, 1) for number, run_id in enumerate(known))
+
+
+@pytest.mark.parametrize("point", ["asking", "answered", "deciding"])
+def test_a_frozen_settler_changes_nothing_when_it_wakes_up(lab: Bench, crew: Crew, bank: tuple[Outside, Wire, dict[str, Any]], point: str) -> None:
+    world, line, _ = bank
+    (run_id,) = abandoned(lab, crew, bank, "W-1")
+    pace = {"busy": 0.2, "idle": 0.2, "turn": timedelta(seconds=2)}
+    frozen = crew.settler(Faults(point, stay=1), **pace).started()
+    heir = crew.settler(**pace).started()
+    heir.freeze()
+    before = quiet(world, line)
+    assert lab.cancel(run_id) == "cancel_requested" and crew.held(frozen, 15) == run_id
+    frozen.freeze()
+    heir.thaw()
+    # PostgreSQL ends a transaction whose client has fallen silent, and with it the locks.
+    print(point, "ended after", round(crew.until(ended(lab, [run_id]), 15, "The frozen settler blocks the Run"), 1))
+    end = lab.rows(run_id)
+    frozen.thaw()
+    time.sleep(3)
+    after = lab.rows(run_id)
+    # The same answer again is the same receipt.
+    assert after == end and lab.proof(run_id)["status"] == "cancelled" and frozen.process.is_alive()
+    assert quiet(world, line) == before and outcome(world, line, lab, run_id, "W-1")[2:] == (1, 1, 1, 1)
+
+
+def test_a_cancellation_ends_in_time_without_any_notification(lab: Bench, crew: Crew, bank: tuple[Outside, Wire, dict[str, Any]], valkey: Valkey) -> None:
+    """The real limits. One action is found, one never is, and for one Run every settler was away behind its cutoff."""
+    world, line, _ = bank
+    found, never, late = abandoned(lab, crew, bank, "T-1", "hidden-T-2", "hidden-T-3")
+    valkey.switch("refuse")
+    assert lab.cancel(late) == "cancel_requested"
+    lab.cut_off(late)
+    before = quiet(world, line)
+    started = time.monotonic()
+    first = crew.settler().started()
+    print("started after", round(time.monotonic() - started, 1))
+    print("made up for after", round(crew.until(ended(lab, [late]), 10, "Nobody ended the overdue Run"), 1))
+    crew.settler()
+    assert lab.cancel(found) == lab.cancel(never) == "cancel_requested"
+    print("found after", round(crew.until(ended(lab, [found]), 15, "The evidence was not found"), 1))
+    print("given up after", round(crew.until(ended(lab, [never]), 40, "The cutoff was missed"), 1))
+    assert {run_id: outcome(world, line, lab, run_id, order) for run_id, order in ((found, "T-1"), (never, "hidden-T-2"), (late, "hidden-T-3"))} == {
+        found: ("cancelled", None, 1, 1, 1, 1),
+        never: (*UNKNOWN, 1, 1, 1, 1),
+        late: (*UNKNOWN, 1, 1, 1, 1),
+    }
+    row = lab.run(never)
+    assert row.terminal_at is not None and row.cancel_cutoff is not None and row.cancel_at is not None
+    assert timedelta() <= row.terminal_at - row.cancel_cutoff < timedelta(seconds=10) and row.cancel_cutoff - row.cancel_at == timedelta(seconds=30)
+    assert quiet(world, line) == before and first.process.is_alive()
 
 
 def spoken(lab: Bench, run_id: str) -> dict[int, str]:
@@ -343,14 +483,18 @@ def test_an_older_worker_only_finishes_its_own_runs(lab: Bench, crew: Crew) -> N
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows can only kill a process")
 def test_the_commands_of_an_operator_run_a_ledger(lab: Bench, crew: Crew) -> None:
     (run_id,) = answered(lab, lab.canvas(full()), 1)
-    with crew.command("worker", "--slots", "2") as worker, crew.command("dispatcher") as sender:
+    with crew.command("worker", "--slots", "2") as worker, crew.command("dispatcher") as sender, crew.command("settler") as settler:
         crew.until(lambda: lab.run(run_id).terminal_at is not None and not unsent(lab), 100, "The commands did nothing")
-        for process in (worker, sender):
+        # The process that only closes Runs is a small one.
+        sizes = {name: psutil.Process(process.pid).memory_info().rss >> 20 for name, process in (("worker", worker), ("dispatcher", sender), ("settler", settler))}
+        print("MiB", sizes)
+        assert sizes["settler"] < 300 < sizes["worker"]
+        for process in (worker, sender, settler):
             process.terminate()
             assert process.wait(30) == 0
     correct(lab, run_id)
     logs = [path.read_text(encoding="utf-8") for path in crew.folder.glob("*-command.log")]
-    assert len(logs) == 2 and all("run_event=" in log and PRIVATE not in log and SAID not in log for log in logs)
+    assert len(logs) == 3 and all("run_event=" in log and PRIVATE not in log and SAID not in log for log in logs)
 
 
 def unsent(lab: Bench) -> int:

@@ -13,8 +13,8 @@
 | 字段 | 含义 |
 |---|---|
 | `principal` | 发起人的来源和用户编号，供后台重新验权。不含凭证，擦除历史时清空 |
-| `engine` | 开始执行它的调度版本。空表示还没有开始 |
-| `owner`、`until` | 当前执行者的名字和到期时间，同时有值或同时为空。`owner` 只用于排查 |
+| `engine` | 受理它的调度版本，开始执行时换成执行者的版本。空表示由不写版本的旧代码受理，还没有开始 |
+| `owner`、`until` | 当前执行者的名字和到期时间，同时有值或同时为空。`owner` 只用于排查。取消后是正在[提问](COMMANDS.md#查询)的收尾者 |
 | `takeovers` | 连续多少次接管后没有存下新步骤。开始执行、每存一步都归零 |
 
 `fence` 为奇数表示正在执行，偶数表示空闲。
@@ -28,7 +28,8 @@
 | 等待表单 | 同上，与进度同事务 | +1 | `interaction.required` |
 | 等待[审批](COMMANDS.md#审批) | 同上，步骤号不变 | +1 | `interaction.required` |
 | 结束 | 同上 | +1 | 见[结束](#结束) |
-| 取消运行中 | 本人取消，或治理原因 | +1 | `run.cancel_requested`、`run.cancelled`。有不明的许可时只有前一个 |
+| 取消运行中 | 本人取消，或治理原因 | +1 | `run.cancel_requested`、`run.cancelled`。有不明的许可时先只有前一个，见[收尾](COMMANDS.md#取消与收尾) |
+| 取得查询资格 | `cancel_requested`，没有人正在提问，截止未到 | +2 | 无 |
 
 - **每次写入都核对** `running`、`fence`、没有取消标记，并在拿到 Run 行锁之后读数据库时钟，确认还没到期。
   恰好到期算过期。过期的租约不会恢复，即使没人接管。
@@ -90,7 +91,7 @@ python -m api.run_platform worker --generation <世代> --slots 4
   PostgreSQL 不能存的空字符和残缺的代理字符换成 U+FFFD。
 - 数据库、网络、内存等原因不说明图有问题，不写终态。Run 留在 `running`，等租约到期后接着跑。
 - 提交丢了回应时不猜测。终态已写入则旧代次的重试被拒绝，没写入则由下一个执行者重新结束。
-- 没有不明的许可时，取消运行中的 Run 立即完成。有的话停在 `cancel_requested`，终态由 S5 的收尾者写，见[取消](COMMANDS.md#取消)。
+- 没有不明的许可时，取消运行中的 Run 立即完成。有的话停在 `cancel_requested`，终态由收尾者写，见[取消与收尾](COMMANDS.md#取消与收尾)。
 
 ## 后台授权
 
@@ -118,7 +119,7 @@ python -m api.run_platform dispatcher --generation <世代>
 
 ## 调度版本
 
-[`ENGINE`](../../agent/progress.py) 同时是进度载荷的版本。**批次划分、汇合、循环、可恢复组件或工具循环重放的结果变了，就加 1。**
+[`ENGINE`](../../agent/journal.py) 同时是进度载荷的版本。**批次划分、汇合、循环、可恢复组件或工具循环重放的结果变了，就加 1。**
 跟进 RAGFlow 时尤其要查这一条，待跟进的 [`9f7bc613b`](https://github.com/infiniflow/ragflow/commit/9f7bc613b) 就会改变批次划分。
 
 - **不靠人记。** [样本](../../tests/fixtures/agent_progress/)是写到一半的真实进度，单测要求当前代码接着跑出同样的结果。
@@ -128,7 +129,8 @@ python -m api.run_platform dispatcher --generation <世代>
   uv run --no-sync python -m tests.support.run_progress_samples
   ```
 
-- worker 只领取自己版本的 Run。升级时先用 `--drain` 重启旧 worker，再启动新 worker。旧的只收尾，新的接新运行。
+- **受理时就写下版本**，所以旧 worker 不会领走它不认识的新运行。worker 只领取自己版本的 Run，另加旧版本受理但还没有人开始的，因为它们没有存过进度。
+- 升级时先升级 worker，再升级 API。版本号变了才需要用 `--drain` 重启旧 worker，让它只收尾。版本号没变的新旧 worker 可以混跑。
 - 旧 worker 保留 1 天。到期后停掉，再结束剩下的 Run：
 
   ```powershell
@@ -137,9 +139,12 @@ python -m api.run_platform dispatcher --generation <世代>
 
 - worker 每分钟检查一次，有其他版本没走完的 Run 就记 `other_engine_left`。
 
+**首次开放必须换新的[世代](ADMISSION.md)。** S3 的 API 取消时不看许可，会把可能已经生效的动作写成 `cancelled`，新代码拦不住它。
+换世代后，旧代码的 API、worker 和投递进程一律被拒绝。S4 的进程规则相同，可以与现在的混跑，它自己不会收尾。
+
 ## 日志与回退
 
-日志只有编号、原因和异常类型，不含正文。需要告警的事件：`executor_stuck`、`other_engine_left`、`outbox_backlog`、`engine_retired`。
+日志只有编号、原因和异常类型，不含正文。需要告警的事件：`executor_stuck`、`other_engine_left`、`outbox_backlog`、`engine_retired`、`receipt_conflict`。
 
 回退时先把闸门改为 `drain`，等执行中的 Run 结束，或用新版本的 `retire` 处理，再停进程。v1 不受影响。租约表有数据时迁移拒绝降级。
 
@@ -150,7 +155,9 @@ python -m api.run_platform dispatcher --generation <世代>
 | [test_run_execution.py](../../tests/integration/test_run_execution.py) | 领取、续租、接管、取消与结束先后各 20 次。旧代次逐项被拒，等锁时到期，逐表拒绝结束，撤权与退出登录，版本与世代 |
 | [test_run_processes.py](../../tests/integration/test_run_processes.py) | 真实进程。六个位置强杀、冻结后恢复、阻塞的节点、反复崩溃的图、有序停机、Valkey 停机与不回应、流丢失、命令行 |
 | [test_run_delivery.py](../../tests/integration/test_run_delivery.py) | 回滚零消息、多个 dispatcher、发送后崩溃、逐次退避、慢读不漏 |
-| [test_run_together.py](../../tests/integration/test_run_together.py) | 各两个 API、worker 与 dispatcher，负载中随机强杀和冻结。无外部动作和有外部动作各一轮 |
+| [test_run_together.py](../../tests/integration/test_run_together.py) | 各两个 API、worker、dispatcher 与收尾者，负载中随机强杀和冻结。无外部动作和有外部动作各一轮 |
+| [test_run_upkeep.py](../../tests/integration/test_run_upkeep.py) | 过期等待、换日、封存与回收，以及它们与回答、受理的竞争 |
+| [test_run_crossings.py](../../tests/integration/test_run_crossings.py) | 回复丢失与取消、换日、撤权、换会话交叉。两个运行争同一单据时各种离开方式 |
 | [test_run_lease_migration.py](../../tests/integration/test_run_lease_migration.py) | 与空库初始化结构一致，旧库先建新表再迁移，非空时拒绝降级 |
 | [test_run_progress.py](../../tests/unit/test_run_progress.py) | 答案与 v1 逐字相同，停止与让出，旧进度样本 |
 

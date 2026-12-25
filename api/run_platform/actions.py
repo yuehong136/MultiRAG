@@ -22,10 +22,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.run_models import Run, RunCommand, RunPermit, RunReceipt, RunToolCall
 from api.run_platform.commands import unavailable
+from api.run_platform.evidence import weigh
 from api.run_platform.tools import Action
 from common.mcp_interactions import canonical_call_digest
 
 Role = Literal["issuer", "observer"]
+# What nobody knows for certain about the actions of a Run. Only "waiting" can still change by itself.
+Left = Literal["nothing", "waiting", "contradicted"]
 # In these states nothing has happened and nothing can happen any more.
 RELEASED = ("not_applied", "withdrawn")
 
@@ -140,14 +143,47 @@ async def lock_commands(db: AsyncSession, *where: sa.ColumnElement[bool]) -> lis
     return list(await db.scalars(sa.select(RunCommand).where(*where).order_by(*order).with_for_update().execution_options(populate_existing=True)))
 
 
+async def assess(db: AsyncSession, run_id: str, now: datetime, *, last: bool = False) -> Left:
+    """Apply the evidence to every open command of a Run that may send nothing more, and say what is left.
+
+    The caller holds the lock of the Run, and flushes before the commands are
+    read again. ``last`` gives up on what is still not known.
+    """
+    commands = await lock_commands(db, RunCommand.run_id == run_id, RunCommand.state.in_(("open", "conflict")))
+    for command in commands:
+        if command.state == "conflict":
+            continue
+        weighed = await weigh(db, command.id)
+        if not weighed.attempts:
+            command.state = "withdrawn"
+        elif weighed.contradictory:
+            command.state = "conflict"
+        elif weighed.finding is not None:
+            command.state = weighed.finding.verdict
+        elif last:
+            command.state = "unknown"
+        else:
+            continue
+        command.settled_at = now
+    states = {command.state for command in commands}
+    return "waiting" if "open" in states else "contradicted" if "conflict" in states else "nothing"
+
+
+async def tally(db: AsyncSession, run_id: str) -> dict[str, int]:
+    """What became of everything that was allowed to leave, for the public end of a Run. Empty if nothing was."""
+    query = sa.select(RunCommand.state, sa.func.count()).join(RunPermit, RunPermit.command_id == RunCommand.id).where(RunCommand.run_id == run_id).group_by(RunCommand.state)
+    found = {"applied": 0, "not_applied": 0, "unknown": 0}
+    rows = [(state, count) for state, count in await db.execute(query)]
+    for state, count in rows:
+        found[state if state in found else "unknown"] += count
+    return found if rows else {}
+
+
 async def close_commands(db: AsyncSession, run: Run, now: datetime, *, completed: bool) -> None:
     """The Run ends in this transaction. Give up what it was never allowed to send."""
     # The caller may be halfway through a transition, which must not be flushed yet.
     with db.no_autoflush:
-        commands = await lock_commands(db, RunCommand.run_id == run.id, RunCommand.state == "open")
-        permitted = set(await db.scalars(sa.select(RunPermit.command_id).where(RunPermit.command_id.in_([command.id for command in commands])))) if commands else set()
         if completed and await unsettled(db, run.id):
             # The caller had to find out first. An answer must not hide this.
             unavailable()
-    for command in commands:
-        command.state, command.settled_at = "unknown" if command.id in permitted else "withdrawn", now
+        await assess(db, run.id, now, last=True)

@@ -11,7 +11,7 @@ import pytest
 
 from agent.canvas import Graph
 from agent.component.agent_with_tools import Agent
-from agent.progress import CallResult, ModelUnsupported, ProgressUnreadable, ProgressUnsavable, ToolTarget
+from agent.journal import CallResult, ModelUnsupported, ProgressUnreadable, ProgressUnsavable, ToolTarget
 from common.exceptions import ToolError, UnknownToolOutcome
 from core.llm import chat
 from core.utils.redis_conn import REDIS_CONN

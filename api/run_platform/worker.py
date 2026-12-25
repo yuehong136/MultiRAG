@@ -15,7 +15,6 @@ import logging
 import os
 import random
 import socket
-import sys
 import threading
 import time
 from collections.abc import Callable, Coroutine
@@ -27,11 +26,11 @@ from uuid import uuid4
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
-from agent.progress import ENGINE, OutcomeUnknown, ProgressError, ProgressUnreadable, ProgressUnsavable
+from agent.journal import ENGINE, OutcomeUnknown, ProgressError, ProgressUnreadable, ProgressUnsavable
 from api.run_platform.access import Access, Background
 from api.run_platform.commands import Refused
 from api.run_platform.endings import finish, withdraw, withdrawn
-from api.run_platform.execution import Sessions
+from api.run_platform.execution import Sessions, loop_factory
 from api.run_platform.lease import LEASE, Candidate, Held, candidates, give_back, interrupt, renew, take
 from api.run_platform.maintenance import stranded
 from api.run_platform.preflight import GraphRefused
@@ -78,11 +77,6 @@ class Host:
 
 def _sessions(engine: AsyncEngine) -> Sessions:
     return async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
-
-
-def loop_factory() -> asyncio.AbstractEventLoop:
-    # Async psycopg cannot run on the Proactor loop.
-    return asyncio.SelectorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
 
 
 class Job:

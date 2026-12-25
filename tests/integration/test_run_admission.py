@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from api.db.db_models import AgentExecutionOrigin, API4Conversation, Base, Tenant, User, UserCanvas, UserCanvasVersion, UserTenant
-from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunOutbox, RunRequest
+from api.db.run_models import CanvasScope, Run, RunCommand, RunEvent, RunInteraction, RunIssuer, RunOutbox, RunPermit, RunRequest, RunSend
 from api.run_platform import ledger, maintenance
 from api.run_platform.commands import Refused
 from api.run_platform.domain import RunStatus
@@ -31,6 +31,7 @@ from tests.support.run_admission import FIXTURE, GENER, OBSERVED, Lab, Replica, 
 from tests.support.run_admission import answer_binding as _answer
 from tests.support.run_admission import cancel_binding as _cancel
 from tests.support.run_admission import lab as lab
+from tests.support.run_admission import lose as _lose
 from tests.support.run_admission import other_finish as _other_finish
 from tests.support.run_admission import pair_lab as pair_lab
 from tests.support.run_admission_faults import barrier, blocked, cross, shorten, state
@@ -130,6 +131,22 @@ def test_draft_scope_alias_and_explicit_safe_retry(lab: Lab) -> None:
     with Session(lab.engine) as reader:
         rows = list(reader.scalars(sa.select(CanvasScope).where(CanvasScope.agent_id == lab.agent)))
         assert len(rows) == 1 and rows[0].history_revision == 0
+
+
+def test_a_run_that_was_allowed_to_act_is_never_retried(lab: Lab) -> None:
+    """No graph of the pilot gets here. The permit alone decides, whatever else would allow it."""
+    create = lab.message()
+    run = check(lab.a.send(lab.a.reserve(create), body=lab.create_body(create)), 202)["run"]
+    check(lab.a.send(lab.a.reserve(_cancel(run["id"])), run_id=run["id"]), 200)
+    retry = lab.a.reserve({"operation": "retry", "run_id": run["id"]})
+    command = lab.permitted(run["id"], "applied")
+    check(lab.b.send(retry, body=FIXTURE["retry"], run_id=run["id"]), 409, "RUN_STATE_CONFLICT")
+    with Session(lab.engine) as db, db.begin():
+        db.execute(sa.delete(RunSend).where(RunSend.permit_id.in_(sa.select(RunPermit.id).where(RunPermit.command_id == command))))
+        db.execute(sa.delete(RunPermit).where(RunPermit.command_id == command))
+        db.execute(sa.delete(RunCommand).where(RunCommand.id == command))
+    # The refusal has not used up the key.
+    check(lab.b.send(retry, body=FIXTURE["retry"], run_id=run["id"]), 202)
 
 
 def test_admission_binds_source_digest_and_release(lab: Lab) -> None:
@@ -520,19 +537,6 @@ def _intent(lab: Lab, op: str) -> tuple[dict[str, Any], dict[str, Any]]:
     assert op == "retry"
     check(lab.a.send(lab.b.reserve(_cancel(run["id"])), run_id=run["id"]), 200)
     return {"operation": "retry", "run_id": run["id"]}, FIXTURE["retry"]
-
-
-def _lose(lab: Lab, phase: str, do: Callable[[], httpx.Response]) -> None:
-    # The actual HTTP client leaves without consuming even the status line.
-    lab.a.observed.clear()
-    lab.a.hold.clear()
-    try:
-        with pytest.raises(httpx.ReadTimeout):
-            do()
-        assert lab.a.observed.is_set()
-        lab.record("lost-response", phase=phase, server=lab.a.name)
-    finally:
-        lab.a.hold.set()
 
 
 @pytest.mark.parametrize("op", ["message", "interaction", "cancel", "retry"])

@@ -94,8 +94,8 @@ N/N-1 additive fixtures、默认关闭的 composition flag。上述证据齐全�
 验证建库、原票查回、等待消费、无主取消、封存与回收。入口仅在独立宿主显式挂载，主站未注册。
 它与 F1b、F2 共用成果，不能作为通用阶段全部完成的依据。九笔业务修复与 05.1 分开核验。
 
-**05.2 的图恢复分工已定**，见 [ADR-15](DECISIONS.md#run-adr-15--保留-canvas按批次保存进度)。已批准并实现 S0 到 S4，见[进度合同](PROGRESS.md)、[执行合同](EXECUTION.md)和[命令合同](COMMANDS.md)。
-S5、05.3 消费端、D12 试验、依赖变化及任何流量切换均须另批。
+**05.2 的图恢复分工已定**，见 [ADR-15](DECISIONS.md#run-adr-15--保留-canvas按批次保存进度)。已批准并实现 S0 到 S5，见[进度合同](PROGRESS.md)、[执行合同](EXECUTION.md)和[命令合同](COMMANDS.md)。
+05.2 默认关闭，[开放还差什么](HARNESS-05.2-S5.md#s5-之后还差什么)另有清单。05.3 消费端、D12 试验、依赖变化及任何流量切换均须另批。
 通用 Dialog、F3–F5 的完整验收不因这次 Canvas 试点免除。
 
 范围：

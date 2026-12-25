@@ -23,8 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.run_models import RunEvent, RunOutbox
 from api.run_platform.commands import Refused
+from api.run_platform.execution import Sessions
 from api.run_platform.ledger import authority, clock
-from api.run_platform.progress import Sessions
 from api.run_platform.stream import publish
 
 LOGGER = logging.getLogger(__name__)

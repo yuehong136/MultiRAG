@@ -16,13 +16,13 @@ from datetime import timedelta
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.progress import ENGINE
-from api.db.run_models import CanvasScope, Run, RunLease, RunProgress
+from agent.journal import ENGINE
+from api.db.run_models import Run, RunLease, RunProgress
 from api.run_platform.access import Access
-from api.run_platform.actions import unsettled
+from api.run_platform.actions import assess, tally
 from api.run_platform.canvas import Source, conflict, existing
 from api.run_platform.domain import RunStatus
-from api.run_platform.ledger import append, authority, claim, clock, release, state_conflict
+from api.run_platform.ledger import append, authority, claim, clock, free_history, release, state_conflict
 
 LEASE = timedelta(seconds=30)
 # The next takeover after this many without a new step ends the Run instead.
@@ -70,9 +70,14 @@ def same_source(run: Run, source: Source) -> None:
         raise conflict()
 
 
+def unbegun() -> sa.ColumnElement[bool]:
+    """Runs that an older release has admitted and nobody has started. No saved step binds them to an engine."""
+    return sa.and_(Run.started_at.is_(None), sa.or_(RunLease.engine.is_(None), RunLease.engine < ENGINE))
+
+
 async def _lease(db: AsyncSession, run: Run) -> RunLease:
     lease = await db.get(RunLease, run.id, populate_existing=True)
-    if lease is None or lease.engine not in {None, ENGINE}:
+    if lease is None or not (lease.engine == ENGINE or (run.started_at is None and (lease.engine is None or lease.engine < ENGINE))):
         raise state_conflict()
     return lease
 
@@ -124,7 +129,7 @@ async def take_over(db: AsyncSession, access: Access, generation: str, run_id: s
 async def take(db: AsyncSession, access: Access, generation: str, found: Candidate, *, owner: str, lease: timedelta = LEASE) -> Held | None:
     """Claim one candidate, or None at once while anyone else is deciding about it."""
     await authority(db, generation, lock=True)
-    if await db.scalar(sa.select(CanvasScope.id).where(CanvasScope.id == found.scope_id).with_for_update(key_share=True, skip_locked=True)) is None:
+    if not await free_history(db, found.scope_id):
         return None
     if found.status == RunStatus.QUEUED:
         return await begin(db, access, generation, found.run_id, expected_version=found.version, owner=owner, lease=lease)
@@ -158,17 +163,20 @@ async def interrupt(db: AsyncSession, generation: str, held: Held, code: str) ->
 
 async def end_interrupted(db: AsyncSession, run: Run, code: str) -> None:
     """The caller holds the lock of a running Run. An unknown outcome is worth more than any other reason."""
-    if await unsettled(db, run.id):
+    now = await clock(db)
+    if await assess(db, run.id, now) != "nothing":
         code = "outcome_unknown"
+    await db.flush()
     await release(db, run)
     run.fence += 1
-    await append(db, run, await clock(db), "run.interrupted", target=RunStatus.INTERRUPTED, data={"code": code})
+    sent = await tally(db, run.id)
+    await append(db, run, now, "run.interrupted", target=RunStatus.INTERRUPTED, data={"code": code} | ({"actions": sent} if sent else {}))
 
 
 async def candidates(db: AsyncSession, generation: str, *, limit: int, fresh: bool = True, suspects: bool = True, avoid: Collection[str] = ()) -> list[Candidate]:
     """Queued Runs and Runs without a valid lease, oldest first and without locks.
 
-    ``fresh`` admits Runs that no engine has started yet. A host that only
+    ``fresh`` admits Runs that nobody has started yet. A host that only
     finishes what an older release began leaves those to the new release. A
     host that already executes one suspect asks for no other ``suspects``.
     """
@@ -176,7 +184,7 @@ async def candidates(db: AsyncSession, generation: str, *, limit: int, fresh: bo
     engine = RunLease.engine == ENGINE
     queued = sa.and_(
         Run.status == RunStatus.QUEUED,
-        sa.or_(engine, RunLease.engine.is_(None)) if fresh else engine,
+        sa.or_(engine, unbegun()) if fresh else sa.and_(engine, Run.started_at.is_not(None)),
         # The form pilot of H0-05.1 starts Runs without saving a step.
         sa.or_(Run.started_at.is_(None), sa.exists().where(RunProgress.run_id == Run.id)),
     )

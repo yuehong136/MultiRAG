@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.progress import CallResult, ProgressUnreadable, SavedTurn, ToolChanged, ToolRequest, refusals
+from agent.journal import CallResult, ProgressUnreadable, SavedTurn, ToolChanged, ToolRequest, refusals
 from api.db.run_models import Run, RunCommand, RunToolCall, RunTurn
 from api.run_platform.actions import RELEASED, Registered, Wanted, action_digest, conclusion, key_digest, register
 from api.run_platform.approvals import approved, propose

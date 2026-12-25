@@ -10,149 +10,42 @@ same permit and after its own record.
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import hashlib
-import json
 import logging
-import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from functools import partial
-from typing import Any, Literal
+from typing import Any
 from uuid import uuid4
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.progress import CallResult, OutcomeUnknown, ProgressError, ProgressUnreadable, ProgressUnsavable, ToolRequest
-from api.db.run_models import Run, RunCommand, RunPermit, RunReceipt, RunSend
+from agent.journal import CallResult, OutcomeUnknown, ProgressError, ProgressUnreadable, ProgressUnsavable, ToolRequest
+from api.db.run_models import Run, RunCommand, RunPermit, RunSend
 from api.run_platform.actions import action_digest
 from api.run_platform.commands import Refused
+from api.run_platform.evidence import Finding, Outcome, answered, looked_up, record, weigh
 from api.run_platform.execution import Execution
+from api.run_platform.gate import SEND_WITHIN, Gate
 from api.run_platform.ledger import authority, clock, state_conflict
+from api.run_platform.settling import testify
 from api.run_platform.tools import Action, ToolPolicy
-from common.exceptions import ToolError
 from common.mcp_tool_call_conn import Departure, send_gate
 from common.misc_utils import thread_pool_exec
 
 LOGGER = logging.getLogger(__name__)
-# A process can be frozen right behind any check, so this only narrows the gap.
-SEND_WITHIN = timedelta(seconds=10)
 RECONCILE = 30.0
 ASK = 10.0
 ATTEMPTS = 3
 # How long a cancelled executor waits for an answer that is already on its way.
 LATE = 20.0
 
-Verdict = Literal["applied", "not_applied"]
-Outcome = Literal["applied", "refused", "not_sent", "unknown"]
-
-
-@dataclass(frozen=True, slots=True)
-class Finding:
-    """Something certain about a command. Without a ``source`` its receiver never heard of it."""
-
-    verdict: Verdict
-    source: Literal["response", "lookup"] | None = None
-    proof: str = ""
-    reference: str | None = None
-
-    @property
-    def outcome(self) -> Outcome:
-        return "applied" if self.verdict == "applied" else "refused" if self.source else "not_sent"
-
 
 class _Declined(Exception):
     """This request may not leave, and that is no failure of the Run. The text says why, for the model."""
-
-
-def _proof(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
-
-
-def _fields(result: Any) -> dict[str, Any]:
-    """The structured answer. Some servers wrap theirs in one field."""
-    content = getattr(result, "structured_content", None)
-    if isinstance(content, dict) and content.keys() == {"result"}:
-        content = content["result"]
-    return content if isinstance(content, dict) else {}
-
-
-def _reference(action: Action, result: Any) -> str | None:
-    value = _fields(result).get(action.reference)
-    if getattr(result, "is_error", True) or isinstance(value, bool) or not isinstance(value, (str, int)):
-        return None
-    return "".join(letter for letter in str(value) if letter.isprintable()).strip()[:256] or None
-
-
-def answered(action: Action, seen: Departure, *, first: bool) -> Finding | None:
-    """What the answer to the action itself proves.
-
-    A refusal speaks for its own request. It proves that nothing happened only
-    if there was no other one, which may still be on its way.
-    """
-    fields, reference = _fields(seen.result), _reference(action, seen.result)
-    refused = isinstance(code := fields.get("code"), str) and code in action.refusals
-    if refused != (reference is not None):
-        if reference is not None:
-            return Finding("applied", "response", _proof(fields), reference)
-        return Finding("not_applied", "response", _proof(fields)) if first else None
-    if first and seen.result is None:
-        if seen.never_left:
-            return Finding("not_applied")
-        if seen.status in (401, 403):
-            return Finding("not_applied", "response", _proof(seen.status))
-    return None
-
-
-def looked_up(action: Action, seen: Departure) -> Finding | None:
-    """An empty answer proves nothing, because the action may still be on its way."""
-    reference = _reference(action, seen.result)
-    return Finding("applied", "lookup", _proof(_fields(seen.result)), reference) if reference else None
-
-
-class _Gate:
-    """Lets one call leave, once ``allow`` has committed that it may. The call waits on the loop of its session."""
-
-    def __init__(self, tool: str, allow: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]) -> None:
-        self.seen: Departure | None = None
-        self.failure: Exception | None = None
-        self._tool = tool
-        self._allow = allow
-        self._loop = asyncio.get_running_loop()
-        self._lock = threading.Lock()
-        self._used = False
-        self._shut = False
-
-    def shut(self) -> None:
-        """Nobody waits for this call any more."""
-        with self._lock:
-            self._used = self._shut = True
-
-    async def _decide(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return await self._allow(arguments)
-        except Exception as error:
-            self.failure = error
-            raise
-
-    async def open(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            if self._used or name != self._tool:
-                raise ToolError("This call may not leave", code="not_sent")
-            self._used = True
-        started = time.monotonic()
-        allowed = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self._decide(arguments), self._loop))
-        if self._shut or time.monotonic() - started > SEND_WITHIN.total_seconds():
-            raise ToolError("This call may no longer leave", code="not_sent")
-        return allowed
-
-    def closed(self, seen: Departure) -> None:
-        self.seen = seen
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +80,7 @@ class Sending:
         if (await self._standing()).attempts:
             # Somebody was allowed to send it. Whether that happened, only the receiver knows.
             return await self._settle()
-        gate, result, trouble = _Gate(self._tool, self._permit), None, None
+        gate, result, trouble = Gate(self._tool, self._permit), None, None
         try:
             with send_gate(gate):
                 result = await self._invoke()
@@ -235,7 +128,7 @@ class Sending:
 
     async def _call(self, tool: str, allow: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]], limit: float) -> tuple[Departure | None, CallResult | None]:
         """One call in a session of its own, because the first one may have broken with its connection."""
-        gate, result = _Gate(tool, allow), None
+        gate, result = Gate(tool, allow), None
         session = await asyncio.to_thread(self._session.again)
         try:
             with send_gate(gate):
@@ -325,7 +218,6 @@ class Sending:
         return self._arguments(arguments)
 
     async def _standing(self) -> _Standing:
-        """Read receipts as well, because a replaced executor may have added one."""
         async with self._execution.sessions() as db, db.begin():
             # Whoever lost the right to use this graph does not ask its tools either.
             await self._execution.allowed(db, self._request.step, lock=False)
@@ -335,18 +227,11 @@ class Sending:
             if command.state != "open":
                 raise state_conflict()
             permit = await db.scalar(sa.select(RunPermit).where(RunPermit.command_id == command.id))
-            attempts = await db.scalar(sa.select(sa.func.count()).select_from(RunSend).where(RunSend.permit_id == permit.id)) if permit is not None else 0
-            repeatable = permit is not None and (attempts or 0) < ATTEMPTS and self._promised(permit, await clock(db))
-            receipts = sa.select(RunReceipt).where(RunReceipt.command_id == command.id)
-            if (attempts or 0) > 1:
-                receipts = receipts.where(RunReceipt.verdict == "applied")
-            receipt = await db.scalar(receipts.order_by(RunReceipt.verdict != "applied", RunReceipt.observed_at).limit(1))
-        finding = (
-            None
-            if receipt is None
-            else Finding("applied" if receipt.verdict == "applied" else "not_applied", "lookup" if receipt.source == "lookup" else "response", receipt.proof_digest, receipt.reference)
-        )
-        return _Standing(attempts or 0, repeatable, finding)
+            weighed = await weigh(db, command.id)
+            repeatable = permit is not None and weighed.attempts < ATTEMPTS and self._promised(permit, await clock(db))
+        if weighed.contradictory:
+            raise OutcomeUnknown("The receiver has contradicted itself")
+        return _Standing(weighed.attempts, repeatable, weighed.finding)
 
     def _document(self, finding: Finding, result: CallResult | None) -> str:
         """What the model reads. The receipt has to be kept, even if the answer itself cannot be."""
@@ -368,11 +253,12 @@ class Sending:
 
         async def write(db: AsyncSession) -> str:
             await self._execution.here(db, self._request.step, write=False)
-            command = await self._command(db)
-            if await self._add(db, command, finding, attempt):
-                command.state, command.settled_at = "conflict", command.settled_at or await clock(db)
+            command, now = await self._command(db), await clock(db)
+            weighed = await record(db, command, finding, now, attempt)
+            if weighed.contradictory or (weighed.finding or finding).verdict != finding.verdict:
+                command.state, command.settled_at = "conflict", command.settled_at or now
             elif command.state == "open":
-                command.state, command.settled_at = finding.verdict, await clock(db)
+                command.state, command.settled_at = finding.verdict, now
             if command.state == finding.verdict:
                 await self._execution.answer(db, self._request, document)
             return command.state
@@ -386,34 +272,11 @@ class Sending:
             raise OutcomeUnknown("The receiver has contradicted itself")
         return document
 
-    async def _add(self, db: AsyncSession, command: RunCommand, finding: Finding, attempt: int | None) -> bool:
-        """Add what is known. True if it contradicts what was known before, which only a person can resolve."""
-        now, permit = await clock(db), sa.select(RunPermit.id).where(RunPermit.command_id == command.id).scalar_subquery()
-        if finding.source is not None:
-            row = {"command_id": command.id, "source": finding.source, "proof_digest": finding.proof, "verdict": finding.verdict, "reference": finding.reference, "observed_at": now}
-            await db.execute(insert(RunReceipt).values(**row).on_conflict_do_nothing())
-        if attempt is not None:
-            await db.execute(sa.update(RunSend).where(RunSend.permit_id == permit, RunSend.attempt == attempt, RunSend.ended_at.is_(None)).values(ended_at=now, outcome=finding.outcome))
-        if (await db.scalar(sa.select(sa.func.count()).select_from(RunSend).where(RunSend.permit_id == permit)) or 0) > 1:
-            # One request can be refused and another one carried out.
-            return False
-        known = {finding.verdict, *await db.scalars(sa.select(RunReceipt.verdict).where(RunReceipt.command_id == command.id))}
-        return len(known | ({command.state} & {"applied", "not_applied"})) > 1
-
     async def _late(self, finding: Finding, attempt: int | None) -> None:
-        """The Run belongs to somebody else by now, or has ended. Keep the evidence and change nothing else."""
-        if finding.source is None:
-            return
+        """The Run belongs to somebody else by now, or has ended. Keep the evidence for whoever decides."""
 
         async def write(db: AsyncSession) -> None:
-            await authority(db, self._execution.generation, lock=True)
-            command = await self._command(db)
-            if await self._add(db, command, finding, attempt) and command.settled_at is not None:
-                LOGGER.error("run_event=receipt_conflict run_id=%s command_id=%s", self._execution.held.run_id, self._command_id)
-                # The key can belong to a new command by now. Then the receipts alone have to tell.
-                with contextlib.suppress(IntegrityError):
-                    async with db.begin_nested():
-                        command.state = "conflict"
+            await testify(db, self._execution.generation, self._command_id, finding, attempt)
 
         try:
             await self._execution.surely(write)

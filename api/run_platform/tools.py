@@ -31,7 +31,8 @@ class Action:
     key_argument: str = ""
     # Values of the field "code" that prove that nothing was changed.
     refusals: frozenset[str] = frozenset()
-    # How long the receiver applies the same key only once. None if it does not promise that.
+    # How long the receiver applies the same key only once, also while the first request is
+    # still under way. None if it does not promise that.
     idempotent: timedelta | None = None
     approval: bool = False
 
@@ -137,6 +138,11 @@ class Tools:
             if (policy.server_id, policy.tool) in self._policies:
                 raise ValueError("A tool is declared twice")
             self._policies[policy.server_id, policy.tool] = policy
+
+    @property
+    def act(self) -> bool:
+        """Whether any of them can change something outside."""
+        return any(policy.effect == "side_effect" for policy in self._policies.values())
 
     def find(self, server_id: str, tool: str) -> ToolPolicy | None:
         policy = self._policies.get((server_id, tool))

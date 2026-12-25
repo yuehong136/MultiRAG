@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -11,7 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from agent.progress import ToolRequest
+from agent.journal import ToolRequest
 from api.db.run_models import Run, RunProgress, RunToolCall
 from api.run_platform.access import Access
 from api.run_platform.canvas import existing
@@ -20,6 +21,11 @@ from api.run_platform.ledger import authority, clock, state_conflict
 from api.run_platform.tools import ToolPolicy, Tools
 
 Sessions = async_sessionmaker[AsyncSession]
+
+
+def loop_factory() -> asyncio.AbstractEventLoop:
+    # Async psycopg cannot run on the Proactor loop.
+    return asyncio.SelectorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
 
 
 def text_digest(document: str) -> str:

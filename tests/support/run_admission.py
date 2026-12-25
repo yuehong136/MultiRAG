@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Tenant, User, UserCanvas, UserCanvasVersion, UserTenant
-from api.db.run_models import Run, RunEvent, RunInteraction, RunIssuer, RunOutbox, RunRequest
+from api.db.run_models import Run, RunCommand, RunEvent, RunInteraction, RunIssuer, RunOutbox, RunPermit, RunRequest, RunSend
 from api.db.services.canvas_run_access import web_access
 from api.identity.legacy_owner import principal_from_legacy_owner_context
 from api.identity.principal import AuthenticationSource
@@ -308,6 +308,22 @@ class Lab:
 
         return self.host(checkpoint)
 
+    def permitted(self, identifier: str, state: str = "open") -> str:
+        """An action of this Run that was allowed to leave, and what is known about it. The graph of these tests has none."""
+        command, digests = uuid4().hex, {"args_digest": "0" * 64, "policy_revision": "0" * 64}
+        with Session(self.engine) as db, db.begin():
+            now, run = db.scalars(sa.select(sa.func.clock_timestamp())).one(), db.get_one(Run, identifier)
+            settled = None if state == "open" else now
+            db.add(
+                RunCommand(id=command, tenant_id=run.tenant_id, run_id=run.id, account_ref="bank-1", operation="pay", business_key=command, state=state, created_at=now, settled_at=settled, **digests)
+            )
+            db.flush()
+            permit = RunPermit(id=uuid4().hex, command_id=command, fence=1, issued_at=now, send_before=now + timedelta(seconds=10), **digests)
+            db.add(permit)
+            db.flush()
+            db.add(RunSend(permit_id=permit.id, attempt=1, fence=1, started_at=now))
+        return command
+
     def proof(self, identifier: str) -> dict[str, Any]:
         """Only committed state. Never serialize keys, answers or checkpoints."""
         with Session(self.engine) as reader:
@@ -385,6 +401,19 @@ def lab(pair_lab: Lab, request: pytest.FixtureRequest) -> Lab:
     pair_lab.case = request.node.name
     pair_lab.canvas()
     return pair_lab
+
+
+def lose(lab: Lab, phase: str, do: Callable[[], httpx.Response]) -> None:
+    """The actual HTTP client leaves without consuming even the status line."""
+    lab.a.observed.clear()
+    lab.a.hold.clear()
+    try:
+        with pytest.raises(httpx.ReadTimeout):
+            do()
+        assert lab.a.observed.is_set()
+        lab.record("lost-response", phase=phase, server=lab.a.name)
+    finally:
+        lab.a.hold.set()
 
 
 def answer_binding(wait: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
