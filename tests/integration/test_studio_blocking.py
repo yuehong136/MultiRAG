@@ -138,4 +138,13 @@ def test_motion_shelf_is_private_reversible_and_survives_reload(image_http_api: 
             assert partner["draft"]["tracks"]["depth"][0]["value"] == shot["tracks"]["depth"][0]["value"]
         assert partner["draft"]["contacts"]["grasp"] == shot["contacts"]["grasp"]
         assert partner["draft"]["prop"] == shot["prop"]
+    local = {**body, "source": take, "region": "arm_l", "window": {"start": 0, "end": 100}, "keep": [{"start": 10, "end": 20}]}
+    s.request("POST", route, 404, actor="other", json=local)
+    s.request("POST", route, 422, json={**local, "region": "lower"})
+    part = s.data("POST", route, json=local)
+    assert part["ground"] == "omitted" and {"asked", "grip"} <= {k["why"] for k in part["kept"]}
+    assert part["draft"]["tracks"] == take["tracks"] and part["draft"]["contacts"] == take["contacts"]
+    grip = take["contacts"]["grasp"]
+    empty = {**local, "window": {"start": grip["start"], "end": grip["end"]}, "keep": []}
+    assert s.request("POST", route, 422, json=empty).json()["detail"] == "takeover_empty"
     assert before == s.data("GET", path)["revision"]

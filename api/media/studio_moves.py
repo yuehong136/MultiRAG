@@ -6,15 +6,28 @@ from typing import Any, Literal, Self
 from pydantic import Field, model_validator
 
 from agent.sandbox.production.anchors import LEGS, Contacts, reach
-from agent.sandbox.production.engine.curves import pose_at
+from agent.sandbox.production.engine.curves import evaluate, pose_at
 from agent.sandbox.production.footsteps import detect
 from agent.sandbox.production.phrases import OffPace, Score, gesture, nearest
 from agent.sandbox.production.retarget import Joints, compress, transfer
-from api.media.studio_blocking import BODY, CONTROLS, REST, Keyframe, Performance, Pickup, validate_tracks
+from api.media.studio_blocking import BODY, CONTROLS, MAX_KEYS, REST, Keyframe, Performance, Pickup, Window, validate_tracks
 from api.media.studio_script import Id, Name, Strict, StudioError
 
 Json = dict[str, Any]
 type Alignment = Literal["source", "start", "end"]
+
+# Controls whose sign follows the side of the body.
+SIDED = frozenset({"turn", "shift", "lean", "twist", "look", "tilt", "pony", "silk", "orbX", "orb"})
+# What a take may write when it only takes over a part. The hand, its grip and the collarbone stay as directed.
+ARMS = {"arm_" + s.lower(): frozenset(k + s for k in ("lift", "open", "swivel", "bend")) for s in "LR"}
+PARTS = {**ARMS, "upper": frozenset({"bow", "lean", "twist"}).union(*ARMS.values())}
+# Frames to ease from the shot into the take, and the shortest run that leaves room to do it.
+EASE = 8
+SHORTEST = 12
+
+
+def _opposite(k: str) -> str:
+    return k[:-1] + ("R" if k[-1] == "L" else "L") if k.endswith(("L", "R")) else k
 
 
 class Movement(Strict):
@@ -109,9 +122,7 @@ def _fit(body: Preview, item: Movement) -> Json:
         return nearest(f * last / max(1, item.frames - 1))
 
     def name(k: str) -> str:
-        if not body.mirror or not k.endswith(("L", "R")):
-            return k
-        return k[:-1] + ("R" if k[-1] == "L" else "L")
+        return _opposite(k) if body.mirror else k
 
     def eligible(k: str) -> bool:
         return body.region == "body" or (k in LEGS) == (body.region == "lower")
@@ -125,7 +136,7 @@ def _fit(body: Preview, item: Movement) -> Json:
             if dest in src.pins:
                 continue
             coeff = scale if k in ("shift", "rise", "depth") else 1
-            if k in ("turn", "shift", "lean", "twist", "look", "tilt", "pony", "silk", "orbX", "orb"):
+            if k in SIDED:
                 coeff *= flip
             lo, hi = CONTROLS[dest][:2]
             samples = {}
@@ -239,20 +250,123 @@ def preview(body: Preview) -> Json:
 class Mapping(Strict):
     source: Performance
     joints: Joints
-    region: Literal["body", "upper", "lower"] = "body"
+    region: Literal["body", "upper", "lower", "arm_l", "arm_r"] = "body"
     mirror: bool = False
     alignment: Alignment = "source"
     plant: bool = True
+    window: Window | None = None
+    keep: list[Window] = Field(default_factory=list, max_length=8)
+
+    def local(self) -> bool:
+        return self.region.startswith("arm_") or self.window is not None or bool(self.keep)
+
+    def span(self) -> tuple[int, int]:
+        return (self.window.start, self.window.end) if self.window else (0, self.source.frames)
+
+    @model_validator(mode="after")
+    def bounds(self) -> Self:
+        if self.local():
+            start, end = self.span()
+            if self.region not in PARTS or self.alignment != "source":
+                raise ValueError("Feet and the root belong to the whole shot")
+            if end > self.source.frames or any(k.start < start or k.end > end for k in self.keep):
+                raise ValueError("Out of range")
+        return self
+
+
+def _runs(held: list[str], start: int, end: int, why: str = "") -> list[tuple[int, int]]:
+    edges = [f for f in range(start, end + 1) if (start <= f < end and held[f] == why) != (start < f and held[f - 1] == why)]
+    return list(zip(edges[::2], edges[1::2], strict=True))
+
+
+def _free(body: Mapping, take: Json, lanes: set[str]) -> tuple[list[tuple[int, int]], list[Json]]:
+    """The frames this take may write, and the ones it leaves alone with the reason why.
+
+    A run is written as its own pickup, so a frame outside every run keeps its curve instead of an approximation of it.
+    """
+    start, end = body.span()
+    held = [""] * take["frames"]
+
+    def hold(a: int, b: int, why: str) -> None:
+        for f in range(max(a, start), min(b, end)):
+            held[f] = held[f] or why
+
+    for k in body.keep:
+        hold(k.start, k.end, "asked")
+    contacts = take.get("contacts") or {}
+    grip = contacts.get("grasp")
+    # The solver owns the hand for the length of a handoff. A prop already carried simply follows the arm.
+    if grip and "bend" + grip["side"] in PARTS[body.region]:
+        ticks = contacts["clock"]["ticks"] if contacts.get("clock") else range(take["frames"])
+        for f, tick in enumerate(ticks):
+            if grip["start"] <= tick < grip["end"]:
+                hold(f, f + 1, "grip")
+    edits = [(p["start"], p["end"]) for p in take.get("pickups", []) if lanes & p["tracks"].keys()]
+    while True:
+        runs = _runs(held, start, end)
+        # Two local edits cannot share a lane, and a curve cannot be cut exactly between its keys.
+        stuck = [(a, b, "edit") for a, b in edits for x, y in runs if a < y and x < b and not (x <= a and b <= y)]
+        stuck = stuck or [(a, b, "short") for a, b in runs if b - a < SHORTEST]
+        if not stuck:
+            kept = sorted((a, b, why) for why in ("asked", "grip", "edit", "short") for a, b in _runs(held, start, end, why))
+            return runs, [{"start": a, "end": b, "why": why} for a, b, why in kept]
+        for a, b, why in stuck:
+            hold(a, b, why)
+
+
+def _take_over(body: Mapping) -> Json:
+    from agent.sandbox.production.edits import compose
+
+    take = body.source.model_dump()
+    lanes = set(PARTS[body.region].difference(body.source.pins))
+    if not lanes:
+        raise ValueError("Every lane is locked")
+    runs, kept = _free(body, take, lanes)
+    if not runs:
+        raise StudioError("takeover_empty")
+    first, last = body.span()
+    data, scale = transfer(body.joints.fit(last - first), body.source.look.height)
+    if body.mirror:
+        data = [{_opposite(k): -v if k in SIDED else v for k, v in row.items()} for row in data]
+    whole = runs == [(0, take["frames"])]
+    pickups = []
+    for p in take.pop("pickups", []):
+        # An earlier edit of the same lanes is replaced only where the new take covers all of it.
+        covered = any(a <= p["start"] and p["end"] <= b for a, b in runs)
+        if tracks := {k: v for k, v in p["tracks"].items() if not (covered and k in lanes)}:
+            pickups.append({**p, "tracks": tracks})
+    result = {**take, "pickups": pickups} if pickups else take
+    used = sum(len(v) for layer in [result, *pickups] for k, v in layer["tracks"].items() if not (whole and k in lanes))
+    room = min(342, MAX_KEYS - used)
+    before = body.source.model_dump()
+    limited: set[str] = set()
+    for a, b in runs:
+        ease = min(EASE, (b - a) // 3)
+        rows = []
+        for f in range(a, b):
+            gap = min(f - a if a else ease, b - 1 - f if b < take["frames"] else ease)
+            t = min(1.0, (gap + 1) / (ease + 1))
+            old = evaluate(before, f, REST)
+            rows.append({k: old[k] + (data[f - first][k] - old[k]) * t**2 * (3 - 2 * t) for k in lanes})
+        tracks, clipped = compress(rows, {k: list(CONTROLS[k][:2]) for k in lanes}, room * (b - a) // sum(y - x for x, y in runs))
+        limited.update(clipped)
+        changes = {k: [{**key, "frame": key["frame"] + a} for key in row] for k, row in tracks.items()}
+        result = compose(result, changes, None if whole else {"start": a, "end": b})
+    draft = Performance.model_validate(result).model_dump()
+    return {"draft": draft, "source_frames": len(body.joints.samples), "scale": round(scale, 5), "limited": sorted(limited), "ground": "omitted", "kept": kept}
 
 
 def retarget(body: Mapping) -> Json:
     """BVH and local inference use the same semantic frame convention and control decomposition."""
     try:
+        region = body.region
+        if body.local() or region == "arm_l" or region == "arm_r":
+            return _take_over(body)
         take = body.source
         poses = body.joints.fit(take.frames)
         data, scale = transfer(poses, take.look.height)
         tracks, limited = compress(data, {k: list(CONTROLS[k][:2]) for k in BODY}, 342)
-        use_floor = body.plant and body.region != "upper"
+        use_floor = body.plant and region != "upper"
         floor = detect(poses, scale) if use_floor else None
         item = Movement.model_validate(
             {
@@ -265,7 +379,9 @@ def retarget(body: Mapping) -> Json:
                 **({"contacts": {"version": "contacts/1", "floor": floor}} if floor else {}),
             }
         )
-        target = preview(Preview(source=take, movement=item, region=body.region, mirror=body.mirror, alignment=body.alignment))
+        target = preview(Preview(source=take, movement=item, region=region, mirror=body.mirror, alignment=body.alignment))
         return {"draft": target, "source_frames": len(body.joints.samples), "scale": round(scale, 5), "limited": limited, "ground": "detected" if floor else "unresolved" if use_floor else "omitted"}
-    except (ValueError, StudioError):
+    except StudioError as error:
+        raise StudioError("takeover_empty" if error.code == "takeover_empty" else "motion_infeasible") from None
+    except ValueError:
         raise StudioError("motion_infeasible") from None

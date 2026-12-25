@@ -243,6 +243,139 @@ def test_align_library_trajectory_preserves_range_and_refuses_pinned_or_out_of_b
         preview(Preview(source=Performance.model_validate(origin), movement=moving, alignment="end"))
 
 
+ARM = ("lift", "open", "swivel", "bend")
+
+
+def raised_arms() -> Json:
+    """Both hands come up in front of the chest, the left one higher."""
+    rest = sample_pose()
+    high = rest.copy()
+    high[12:18] = [239, 1280, 238, 239, 1510, 338]
+    high[33:39] = [-239, 1200, 190, -239, 1330, 340]
+    return {"version": "joints/1", "samples": [rest, high, high, rest]}
+
+
+def take_over(source: Json, **options: Any) -> Json:
+    from api.media.studio_moves import Mapping, retarget
+
+    return retarget(Mapping.model_validate({"source": source, "joints": raised_arms(), **options}))
+
+
+def changed(before: Json, after: Json) -> dict[int, set[str]]:
+    """Which controls moved in which frames, read back the way the renderer reads them."""
+    frames = range(before["frames"])
+    poses = ((f, evaluate(before, f, REST), evaluate(after, f, REST)) for f in frames)
+    return {f: moved for f, a, b in poses if (moved := {k for k in REST if a[k] != b[k]})}
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize(("region", "sides"), [("arm_l", "L"), ("arm_r", "R"), ("upper", "LR")])
+@pytest.mark.parametrize("window", [(0, 40), (50, 90), (96, 120)])
+def test_a_part_is_taken_over_only_inside_its_window(window: tuple[int, int], region: str, sides: str, mirror: bool) -> None:
+    source = perform("walk")
+    original = deepcopy(source)
+    start, end = window
+    result = take_over(source, region=region, window={"start": start, "end": end}, mirror=mirror)
+    draft = result["draft"]
+    assert source == original and result["kept"] == [] and result["ground"] == "omitted"
+    allowed = {k + s for k in ARM for s in sides} | ({"bow", "lean", "twist"} if region == "upper" else set())
+    moved = changed(source, draft)
+    assert moved and all(start <= f < end and keys <= allowed for f, keys in moved.items())
+    assert {k: draft[k] for k in draft if k != "pickups"} == source, "The curves, contacts, camera and prop of the shot are not rewritten"
+    # The take eases in from the pose of the shot, except at the cut itself.
+    for f in (start, end):
+        if 0 < f < 120:
+            step = {k: abs(evaluate(draft, f, REST)[k] - evaluate(draft, f - 1, REST)[k]) for k in allowed}
+            assert max(step.values()) < 8
+
+
+def test_the_mirrored_arm_plays_the_other_side_of_the_source() -> None:
+    whole = {"start": 0, "end": 120}
+    left = take_over(actor(), region="arm_l", window=whole)["draft"]
+    crossed = take_over(actor(), region="arm_r", window=whole, mirror=True)["draft"]
+    for f in (0, 40, 77, 119):
+        assert evaluate(left, f, REST)["liftL"] == evaluate(crossed, f, REST)["liftR"]
+    assert take_over(actor(), region="arm_l") == take_over(actor(), region="arm_l", window=whole)
+    assert "pickups" not in left and evaluate(left, 60, REST)["bendL"] > 80
+
+
+def test_frames_marked_to_keep_and_a_handoff_stay_exactly_as_directed() -> None:
+    source = perform("cross")
+    grip = source["contacts"]["grasp"]
+    assert grip["side"] == "L" and grip["start"] < grip["end"]
+    result = take_over(source, region="arm_l", keep=[{"start": 20, "end": 30}])
+    assert result["kept"] == [{"start": 20, "end": 30, "why": "asked"}, {"start": grip["start"], "end": grip["end"], "why": "grip"}]
+    moved = changed(source, result["draft"])
+    assert moved and not moved.keys() & {*range(20, 30), *range(grip["start"], grip["end"])}
+    assert result["draft"]["contacts"] == source["contacts"]
+    # The free hand is not part of the handoff.
+    assert take_over(source, region="arm_r")["kept"] == []
+    # A gap too short to ease into and out of is left alone and reported.
+    near = take_over(source, region="arm_r", keep=[{"start": 20, "end": 30}, {"start": 41, "end": 46}])
+    assert {"start": 30, "end": 41, "why": "short"} in near["kept"]
+    # Locking part of the arm does not give up the handoff.
+    source["pins"] = ["lens", "bendL"]
+    assert take_over(source, region="arm_l")["kept"] == [{"start": grip["start"], "end": grip["end"], "why": "grip"}]
+    for window in ({"start": grip["start"], "end": grip["end"]}, {"start": 0, "end": 1}):
+        with pytest.raises(StudioError, match="takeover_empty"):
+            take_over(source, region="arm_l", window=window)
+
+
+def test_a_cropped_handoff_is_held_on_its_own_clock() -> None:
+    source = perform("collect")
+    grip = source["contacts"]["grasp"]
+    source["frames"] = 80
+    source["contacts"]["clock"] = {"span": 120, "ticks": list(range(20, 100))}
+    for k, keys in source["tracks"].items():
+        source["tracks"][k] = [v for v in keys if v["frame"] < 80]
+    result = take_over(source, region="arm_l")
+    # Only four frames come before the hand sets off, so they are left alone as well.
+    assert result["kept"] == [{"start": 0, "end": grip["start"] - 20, "why": "short"}, {"start": grip["start"] - 20, "end": grip["end"] - 20, "why": "grip"}]
+    assert result["draft"]["contacts"] == source["contacts"]
+
+
+def test_an_earlier_local_edit_is_replaced_whole_or_left_whole() -> None:
+    first = take_over(perform("walk"), region="arm_l", window={"start": 40, "end": 70})["draft"]
+    over = take_over(first, region="arm_l", window={"start": 30, "end": 80}, mirror=True)
+    assert over["kept"] == [] and [(p["start"], p["end"]) for p in over["draft"]["pickups"]] == [(30, 80)]
+    beside = take_over(first, region="arm_l", window={"start": 60, "end": 100}, mirror=True)
+    assert beside["kept"] == [{"start": 60, "end": 70, "why": "edit"}]
+    assert not changed(first, beside["draft"]).keys() & set(range(70))
+    # Another lane can be edited over the same frames.
+    both = take_over(first, region="arm_r", window={"start": 60, "end": 100})
+    assert both["kept"] == [] and len(both["draft"]["pickups"]) == 2
+
+
+def test_a_part_respects_locks_and_refuses_what_belongs_to_the_whole_shot() -> None:
+    from api.media.studio_moves import Mapping
+
+    source = perform("walk")
+    source["pins"] = ["lens", "bendL"]
+    window = {"start": 40, "end": 80}
+    draft = take_over(source, region="arm_l", window=window)["draft"]
+    assert {k for keys in changed(source, draft).values() for k in keys} == {"liftL", "openL", "swivelL"}
+    source["pins"] = [k + "L" for k in ARM]
+    with pytest.raises(StudioError, match="motion_infeasible"):
+        take_over(source, region="arm_l", window=window)
+    spec = {"source": perform("walk"), "joints": raised_arms(), "region": "arm_l"}
+    refused: list[Json] = [
+        {"region": "lower", "window": window},
+        {"region": "body", "keep": [window]},
+        {"alignment": "start"},
+        {"window": {"start": 100, "end": 121}},
+        {"window": window, "keep": [{"start": 70, "end": 90}]},
+        {"keep": [{"start": 5, "end": 5}]},
+        {"keep": [{"start": 2 * i, "end": 2 * i + 1} for i in range(9)]},
+    ]
+    for change in refused:
+        with pytest.raises(ValidationError):
+            Mapping.model_validate({**spec, **change})
+
+
+def test_a_whole_import_answers_as_before() -> None:
+    assert take_over(perform("cross"), region="upper").keys() == {"draft", "source_frames", "scale", "limited", "ground"}
+
+
 def test_semantic_joint_mapping_grounding_and_arm_mirror() -> None:
     from api.media.studio_moves import Mapping, retarget
 
