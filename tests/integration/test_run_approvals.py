@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import User, UserCanvasVersion
 from api.db.run_models import Run, RunInteraction, RunPermit
+from api.db.services.canvas_run_access import background_access
 from api.run_platform import approvals, ledger, turns
 from api.run_platform.commands import Refused, RunSnapshot
 from api.run_platform.endings import finish
@@ -23,6 +24,7 @@ from api.run_platform.lease import Held
 from api.run_platform.maintenance import settle_ownerless
 from api.run_platform.progress import PostgresJournal, advance
 from api.run_platform.sending import Sending
+from api.run_platform.settler import Clerk, Pace, Settler
 from api.run_platform.tools import Tools
 from api.run_platform.turns import TurnJournal
 from tests.support.agent_turns import AGENT, agent_params
@@ -217,6 +219,52 @@ def test_an_approval_that_comes_after_the_end_changes_nothing(shared: Lab, end: 
     before = shared.b.rows(run_id)
     assert (shared.b.proof(run_id)["status"], states(shared, run_id)) == ("cancelled", ["withdrawn"])
     assert not decide(shared, order) and shared.b.rows(run_id) == before and shared.counts(order) == NOTHING
+
+
+def test_an_approval_that_nobody_gives_ends_the_run_without_an_operator(shared: Lab) -> None:
+    late, patient = number(), number()
+    run_id, other = waiting(shared, late), waiting(shared, patient)
+    shared.b.update(RunInteraction, RunInteraction.run_id == run_id, RunInteraction.state == "open", expires_at=sa.func.clock_timestamp())
+
+    async def upkeep(sessions: Sessions) -> None:
+        leaving = asyncio.Event()
+        task = asyncio.create_task(Settler(Clerk(sessions, shared.b.generation, background_access), Pace(busy=0.1, idle=0.1)).run(leaving))
+        for _ in range(100):
+            if shared.b.run(run_id).terminal_at:
+                break
+            await asyncio.sleep(0.05)
+        leaving.set()
+        await asyncio.wait_for(task, 10)
+
+    shared.b.hosted(upkeep)
+    proof = shared.b.proof(run_id)
+    assert (proof["status"], proof["reason"], states(shared, run_id)) == ("cancelled", "expired", ["withdrawn"]) and shared.b.run(other).status == "waiting_input"
+    # The number is free, and the late click finds nothing to approve.
+    assert not decide(shared, late) and shared.counts(late) == NOTHING and waiting(shared, late)
+
+
+@pytest.mark.parametrize("first", ["approval", "expiry"])
+def test_an_approval_and_the_end_of_its_wait_exclude_each_other(shared: Lab, first: str) -> None:
+    for _ in range(LAPS):
+        order = number()
+        run_id = waiting(shared, order)
+        # The wait is over, and the record itself is not.
+        shared.b.update(RunInteraction, RunInteraction.run_id == run_id, RunInteraction.state == "open", expires_at=sa.func.clock_timestamp())
+        run, wait = shared.b.run(run_id), snapshot(shared, run_id).interaction
+        assert wait is not None
+
+        async def approve(db: AsyncSession, order: str = order) -> bool:
+            return await deciding(shared, db, order)
+
+        async def close(db: AsyncSession, run: Run = run, wait: Any = wait) -> bool:
+            return await settle_ownerless(db, shared.b.generation, run.id, expected_version=run.version, waiting=(wait.interaction_id, wait.revision))
+
+        steps = (approve, close) if first == "approval" else (close, approve)
+        won, lost = shared.b.hosted(lambda sessions, steps=steps: shared.b.overlap(sessions, *steps))
+        proof = shared.b.proof(run_id)
+        # Whoever is late cannot approve, even if nobody has closed the wait yet.
+        assert (won, lost) == ((False, True) if first == "approval" else (True, False)) and (proof["status"], proof["reason"]) == ("cancelled", "expired")
+        assert states(shared, run_id) == ["withdrawn"] and shared.counts(order) == NOTHING
 
 
 def forget(shared: Lab, order: str) -> None:

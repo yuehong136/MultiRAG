@@ -239,12 +239,26 @@ python -m api.run_platform settler --generation <世代>
 
 有待收尾的运行时每 1 秒看一次，平时每 5 秒看一次，不需要 Valkey。
 
+### 到期清理
+
+收尾进程另有一个循环，兼做[受理协议](ADMISSION.md)里原来要人来调用的维护。
+
+| 事项 | 多久看一次 | 说明 |
+|---|---|---|
+| 关闭过期的表单和审批 | 5 秒，有过期的时 1 秒 | Run 以 `expired` 取消，撤回命令，释放对话和单据号。到期后才来的回答或批准一律无效，即使还没有人关闭 |
+| UTC 换日 | 同上 | 只在日期变了时才锁闸门，不影响平时的受理 |
+| 封存没用过的请求键，回收过了保留期的凭证 | 60 秒 | 每批 100 条，一次做到没有剩余 |
+
+- 有不明或矛盾动作的 Run，它的凭证不回收，直到动作有了结论。否则旧的请求键会失去记录。
+- 单个 Run 关闭失败只记 `expiry_failed`，不影响其他 Run，也不影响裁决和查询。
+- 收尾进程全部停掉时，跨过零点（北京时间 8 点）后不能签发新的请求键，已签发的不受影响。恢复后几秒内换日。
+
 ### 动作清单
 
 [`read_actions`](../../api/run_platform/ledger.py) 按与 `read_events` 相同的权限，列出一个运行登记的动作：操作、状态、是否核发过许可、接收方编号。
 不含账户和参数。还没有 HTTP 路由。核发过许可的运行一律不能重试。
 
-验证见[数据库与真实 MCP 会话](../../tests/integration/test_run_settling.py)和[进程强杀与冻结](../../tests/integration/test_run_processes.py)。
+验证见[数据库与真实 MCP 会话](../../tests/integration/test_run_settling.py)、[到期清理](../../tests/integration/test_run_upkeep.py)和[进程强杀与冻结](../../tests/integration/test_run_processes.py)。
 证据与截止、多名收尾者与重复取消各竞争 20 次。
 
 ## 组合验收

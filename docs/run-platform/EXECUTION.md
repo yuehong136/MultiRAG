@@ -13,7 +13,7 @@
 | 字段 | 含义 |
 |---|---|
 | `principal` | 发起人的来源和用户编号，供后台重新验权。不含凭证，擦除历史时清空 |
-| `engine` | 开始执行它的调度版本。空表示还没有开始 |
+| `engine` | 受理它的调度版本，开始执行时换成执行者的版本。空表示由不写版本的旧代码受理，还没有开始 |
 | `owner`、`until` | 当前执行者的名字和到期时间，同时有值或同时为空。`owner` 只用于排查。取消后是正在[提问](COMMANDS.md#查询)的收尾者 |
 | `takeovers` | 连续多少次接管后没有存下新步骤。开始执行、每存一步都归零 |
 
@@ -129,7 +129,8 @@ python -m api.run_platform dispatcher --generation <世代>
   uv run --no-sync python -m tests.support.run_progress_samples
   ```
 
-- worker 只领取自己版本的 Run。升级时先用 `--drain` 重启旧 worker，再启动新 worker。旧的只收尾，新的接新运行。
+- **受理时就写下版本**，所以旧 worker 不会领走它不认识的新运行。worker 只领取自己版本的 Run，另加旧版本受理但还没有人开始的，因为它们没有存过进度。
+- 升级时先升级 worker，再升级 API。版本号变了才需要用 `--drain` 重启旧 worker，让它只收尾。版本号没变的新旧 worker 可以混跑。
 - 旧 worker 保留 1 天。到期后停掉，再结束剩下的 Run：
 
   ```powershell
@@ -137,6 +138,9 @@ python -m api.run_platform dispatcher --generation <世代>
   ```
 
 - worker 每分钟检查一次，有其他版本没走完的 Run 就记 `other_engine_left`。
+
+**首次开放必须换新的[世代](ADMISSION.md)。** S3 的 API 取消时不看许可，会把可能已经生效的动作写成 `cancelled`，新代码拦不住它。
+换世代后，旧代码的 API、worker 和投递进程一律被拒绝。S4 的进程规则相同，可以与现在的混跑，它自己不会收尾。
 
 ## 日志与回退
 

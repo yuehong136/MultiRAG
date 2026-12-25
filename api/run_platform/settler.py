@@ -24,10 +24,12 @@ from api.run_platform.access import Background
 from api.run_platform.commands import Refused
 from api.run_platform.enquiry import Enquiry, Lead, Question, ask, end_turn, leads, take_turn
 from api.run_platform.execution import Sessions
+from api.run_platform.maintenance import advance_day, collect_receipts, day_is_over, overdue, seal_expired, settle_ownerless
 from api.run_platform.settling import settle, testify, unfinished
 from api.run_platform.tools import NO_TOOLS, Tools
 
 LOGGER = logging.getLogger(__name__)
+BATCH = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +44,8 @@ class Pace:
     # One receiver that does not answer must leave room for the others.
     per_server: int = 4
     avoid: float = 10.0
+    # Used-up keys and old receipts can wait longer than a person can.
+    sweep: float = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +67,7 @@ class Settler:
         self._servers: Counter[str] = Counter()
         self._avoid: dict[str, float] = {}
         self._deciding = asyncio.Semaphore(self._pace.decisions)
+        self._swept = -float("inf")
 
     async def run(self, leaving: asyncio.Event) -> None:
         """Work until ``leaving`` is set. A question on its way is worth a moment, a decision needs none."""
@@ -71,6 +76,7 @@ class Settler:
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._repeat(self._decide, leaving))
                 group.create_task(self._repeat(self._enquire, leaving))
+                group.create_task(self._repeat(self._tidy, leaving))
         finally:
             for task in list(self._asking.values()):
                 task.cancel()
@@ -105,6 +111,39 @@ class Settler:
                 return
         if result in ("cancelled", "interrupted"):
             LOGGER.info("run_event=settled run_id=%s result=%s", run_id, result)
+
+    async def _tidy(self) -> bool:
+        """Close what nobody has answered in time, begin the new UTC day, and forget what may be forgotten."""
+        sessions, generation = self._clerk.sessions, self._clerk.generation
+        async with sessions() as db, db.begin():
+            late, over = await overdue(db, generation, limit=500), await day_is_over(db, generation)
+        if over:
+            async with sessions() as db, db.begin():
+                LOGGER.info("run_event=day_began day=%s", await advance_day(db, generation))
+        for run_id, version, waiting in late:
+            await self._expire(run_id, version, waiting)
+        if time.monotonic() - self._swept >= self._pace.sweep:
+            for step in (seal_expired, collect_receipts):
+                await self._sweep(step)
+            self._swept = time.monotonic()
+        return bool(late)
+
+    async def _sweep(self, step: Callable[..., Awaitable[int]]) -> None:
+        total, count = 0, BATCH
+        while count == BATCH:
+            async with self._clerk.sessions() as db, db.begin():
+                count = await step(db, self._clerk.generation, limit=BATCH)
+            total += count
+        if total:
+            LOGGER.info("run_event=swept step=%s count=%d", step.__name__, total)
+
+    async def _expire(self, run_id: str, version: int, waiting: tuple[str, int]) -> None:
+        try:
+            async with self._clerk.sessions() as db, db.begin():
+                if await settle_ownerless(db, self._clerk.generation, run_id, expected_version=version, waiting=waiting):
+                    LOGGER.info("run_event=wait_expired run_id=%s", run_id)
+        except (Refused, SQLAlchemyError, OSError) as error:
+            LOGGER.warning("run_event=expiry_failed run_id=%s error=%s", run_id, type(error).__name__)
 
     async def _enquire(self) -> bool:
         if not self._clerk.tools.act:

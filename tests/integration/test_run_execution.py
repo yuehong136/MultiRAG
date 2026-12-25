@@ -17,7 +17,7 @@ from agent.journal import ENGINE, CallResult, ProgressUnreadable, ToolRequest
 from api.db.db_models import User, UserCanvasVersion
 from api.db.run_models import CanvasScope, Run, RunIssuer, RunLease
 from api.db.services.canvas_run_access import background_access
-from api.run_platform import maintenance
+from api.run_platform import lease, maintenance
 from api.run_platform.commands import Refused
 from api.run_platform.endings import finish, withdraw
 from api.run_platform.lease import MAX_TAKEOVERS, Held, candidates, give_back, interrupt, renew, take, take_over
@@ -435,6 +435,35 @@ def test_another_engine_is_neither_claimed_nor_continued(shared: Bench, target: 
     # Nobody can retire the engine that is running this.
     mine = shared.take(shared.start(target))
     assert not shared.host(lambda db: maintenance.retire(db, shared.generation, mine.run_id, engine=ENGINE))
+
+
+def test_a_new_run_waits_for_this_release_or_a_later_one(shared: Bench, target: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    fresh, begun = shared.start(target), shared.take(shared.start(target))
+    shared.expire(begun.run_id)
+    assert shared.lease(fresh).engine == ENGINE
+
+    def found(*, new: bool = True) -> set[str]:
+        return {fresh, begun.run_id} & {one.run_id for one in shared.host(lambda db: candidates(db, shared.generation, limit=1000, fresh=new))}
+
+    assert found() == {fresh, begun.run_id} and found(new=False) == {begun.run_id}
+
+    def become(engine: int) -> None:
+        for module in (lease, maintenance):
+            monkeypatch.setattr(module, "ENGINE", engine)
+
+    candidate = shared.candidate(fresh)
+    become(ENGINE - 1)
+    assert found() == set()
+    with pytest.raises(Refused, match="RUN_STATE_CONFLICT"):
+        shared.host(lambda db: take(db, shared.access, shared.generation, candidate, owner="older"))
+    # Nothing has been saved for a Run that nobody has started, so the next release can begin it.
+    become(ENGINE + 1)
+    assert found() == {fresh} and found(new=False) == set()
+    left = {run_id for run_id, _ in shared.host(lambda db: maintenance.stranded(db, shared.generation, engine=ENGINE, limit=512))}
+    assert begun.run_id in left and fresh not in left
+    assert not shared.host(lambda db: maintenance.retire(db, shared.generation, fresh, engine=ENGINE)) and shared.run(fresh).status == "queued"
+    held = shared.host(lambda db: take(db, shared.access, shared.generation, candidate, owner="later"))
+    assert held is not None and shared.lease(fresh).engine == ENGINE + 1
 
 
 def test_a_drained_gate_starts_nothing_and_lets_work_end(shared: Bench, target: dict[str, Any]) -> None:

@@ -1,7 +1,8 @@
-"""Bounded, host-only operations for Runs without outside effects.
+"""Bounded, host-only operations for Runs.
 
-Each call participates in one explicit transaction. No public cleanup routes,
-background tasks, broker or fallback writes during recovery quarantine.
+Each call participates in one explicit transaction. A settler calls some of
+them all the time. There are no public cleanup routes, and no fallback writes
+during recovery quarantine.
 """
 
 from __future__ import annotations
@@ -14,11 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from agent.journal import ENGINE
-from api.db.run_models import CanvasScope, Run, RunEvent, RunInteraction, RunIssuer, RunLease, RunNodeResult, RunProgress, RunRequest, RunToolCall, RunTurn
+from api.db.run_models import CanvasScope, Run, RunCommand, RunEvent, RunInteraction, RunIssuer, RunLease, RunNodeResult, RunProgress, RunRequest, RunToolCall, RunTurn
 from api.db.services.agent_execution_service import snapshot_digest
 from api.run_platform.commands import unavailable
 from api.run_platform.domain import TERMINAL_RUN_STATUSES, RunStatus
-from api.run_platform.lease import end_interrupted
+from api.run_platform.lease import end_interrupted, unbegun
 from api.run_platform.ledger import authority, bound_locks, cancel, clock, last_wait, locked_run, state_conflict
 from api.run_platform.reservations import RETAIN
 
@@ -41,6 +42,12 @@ async def advance_day(db: AsyncSession, generation: str) -> date:
         unavailable()
     gate.open_day = today
     return today
+
+
+async def day_is_over(db: AsyncSession, generation: str) -> bool:
+    """Whether new keys wait for ``advance_day``, which every other command would have to wait for."""
+    gate = await authority(db, generation, lock=False)
+    return gate.open_day < (await clock(db)).date()
 
 
 def _bound(limit: int) -> int:
@@ -76,6 +83,19 @@ async def oldest_unsealed(db: AsyncSession, generation: str) -> timedelta:
         sa.select(sa.func.min(RunRequest.first_until)).where(RunRequest.generation == generation, RunRequest.accepted_at.is_(None), RunRequest.closed_at.is_(None))
     )
     return max(timedelta(), (await clock(db)) - first) if first else timedelta()
+
+
+async def overdue(db: AsyncSession, generation: str, *, limit: int = 100) -> list[tuple[str, int, tuple[str, int]]]:
+    """Runs whose form or approval nobody has answered in time, for ``settle_ownerless``. Read without locks."""
+    await authority(db, generation, lock=False)
+    query = (
+        sa.select(Run.id, Run.version, RunInteraction.id, RunInteraction.revision)
+        .join(Run, Run.id == RunInteraction.run_id)
+        .where(Run.status == RunStatus.WAITING_INPUT, RunInteraction.state == "open", RunInteraction.expires_at <= sa.func.clock_timestamp())
+        .order_by(RunInteraction.expires_at, RunInteraction.id)
+        .limit(_bound(limit))
+    )
+    return [(run_id, version, (wait, revision)) for run_id, version, wait, revision in await db.execute(query)]
 
 
 async def settle_ownerless(
@@ -115,7 +135,7 @@ async def settle_ownerless(
 async def stranded(db: AsyncSession, generation: str, *, engine: int | None = None, limit: int = 100) -> list[tuple[str, int | None]]:
     """Unfinished Runs of another engine. This release neither continues nor ends them by itself."""
     await authority(db, generation, lock=False)
-    query = sa.select(Run.id, RunLease.engine).join(RunLease, RunLease.run_id == Run.id).where(Run.terminal_at.is_(None), RunLease.engine != ENGINE)
+    query = sa.select(Run.id, RunLease.engine).join(RunLease, RunLease.run_id == Run.id).where(Run.terminal_at.is_(None), RunLease.engine != ENGINE, ~unbegun())
     if engine is not None:
         query = query.where(RunLease.engine == engine)
     return [(run_id, found) for run_id, found in await db.execute(query.order_by(Run.updated_at, Run.id).limit(_bound(limit)))]
@@ -130,6 +150,9 @@ async def retire(db: AsyncSession, generation: str, run_id: str, *, engine: int)
     run = await locked_run(db, run_id)
     lease = await db.get(RunLease, run_id, populate_existing=True)
     if engine == ENGINE or run is None or lease is None or lease.engine != engine or run.status in TERMINAL_RUN_STATUSES | {RunStatus.CANCEL_REQUESTED}:
+        return False
+    if engine < ENGINE and run.started_at is None:
+        # This release starts it like any other.
         return False
     if run.status == RunStatus.RUNNING:
         await end_interrupted(db, run, "engine_retired")
@@ -191,7 +214,8 @@ async def collect_receipts(db: AsyncSession, generation: str, *, limit: int = 10
     """Delete only expired terminal or sealed proofs from a closed batch.
 
     No request can ever be created by a business POST. Registration cannot
-    re-open a closed batch even after the last receipt has been reclaimed.
+    re-open a closed batch even after the last receipt has been reclaimed. The
+    proof of a Run stays as long as nobody knows what became of its actions.
     """
     gate = await authority(db, generation, lock=True)
     now = await clock(db)
@@ -215,6 +239,7 @@ async def collect_receipts(db: AsyncSession, generation: str, *, limit: int = 10
             RunRequest.replay_until <= now,
             sa.or_(RunRequest.operation == "message", original.terminal_at <= terminal_before),
             sa.or_(RunRequest.closed_at <= now, sa.and_(RunRequest.accepted_at.is_not(None), Run.terminal_at <= terminal_before)),
+            ~sa.exists().where(RunCommand.run_id.in_((Run.id, original.id)), RunCommand.state.in_(("open", "unknown", "conflict"))),
         )
         .order_by(RunRequest.retain_until, RunRequest.id)
         .limit(_bound(limit))

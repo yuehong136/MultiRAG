@@ -10,6 +10,7 @@ from uuid import uuid4
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent.journal import ENGINE
 from api.db.run_models import Run, RunInteraction, RunLease, RunRequest
 from api.run_platform import ledger
 from api.run_platform.access import Access
@@ -137,7 +138,9 @@ async def create(db: AsyncSession, access: Access, source: Source, target: Canva
     db.add(run)
     await append(db, run, now, "run.accepted", data={"operation": "retry" if previous else "message", "target_type": target.type, "mode": target.mode})
     await append(db, run, now, "run.queued", target=RunStatus.QUEUED)
-    db.add(RunLease(run_id=run.id, tenant_id=run.tenant_id, principal=access.principal, takeovers=0))
+    # From the beginning, because a worker of an older release would take a Run without an
+    # engine, and end it for a component that it does not know.
+    db.add(RunLease(run_id=run.id, tenant_id=run.tenant_id, principal=access.principal, engine=ENGINE, takeovers=0))
     return run
 
 

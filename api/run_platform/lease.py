@@ -70,9 +70,14 @@ def same_source(run: Run, source: Source) -> None:
         raise conflict()
 
 
+def unbegun() -> sa.ColumnElement[bool]:
+    """Runs that an older release has admitted and nobody has started. No saved step binds them to an engine."""
+    return sa.and_(Run.started_at.is_(None), sa.or_(RunLease.engine.is_(None), RunLease.engine < ENGINE))
+
+
 async def _lease(db: AsyncSession, run: Run) -> RunLease:
     lease = await db.get(RunLease, run.id, populate_existing=True)
-    if lease is None or lease.engine not in {None, ENGINE}:
+    if lease is None or not (lease.engine == ENGINE or (run.started_at is None and (lease.engine is None or lease.engine < ENGINE))):
         raise state_conflict()
     return lease
 
@@ -171,7 +176,7 @@ async def end_interrupted(db: AsyncSession, run: Run, code: str) -> None:
 async def candidates(db: AsyncSession, generation: str, *, limit: int, fresh: bool = True, suspects: bool = True, avoid: Collection[str] = ()) -> list[Candidate]:
     """Queued Runs and Runs without a valid lease, oldest first and without locks.
 
-    ``fresh`` admits Runs that no engine has started yet. A host that only
+    ``fresh`` admits Runs that nobody has started yet. A host that only
     finishes what an older release began leaves those to the new release. A
     host that already executes one suspect asks for no other ``suspects``.
     """
@@ -179,7 +184,7 @@ async def candidates(db: AsyncSession, generation: str, *, limit: int, fresh: bo
     engine = RunLease.engine == ENGINE
     queued = sa.and_(
         Run.status == RunStatus.QUEUED,
-        sa.or_(engine, RunLease.engine.is_(None)) if fresh else engine,
+        sa.or_(engine, unbegun()) if fresh else sa.and_(engine, Run.started_at.is_not(None)),
         # The form pilot of H0-05.1 starts Runs without saving a step.
         sa.or_(Run.started_at.is_(None), sa.exists().where(RunProgress.run_id == Run.id)),
     )
