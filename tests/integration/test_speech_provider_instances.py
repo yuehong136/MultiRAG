@@ -114,3 +114,54 @@ def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...
         finally:
             adapter.client.close()
         assert len(calls) == len(identifiers) + 3 and all(ok for _, ok in calls)
+
+
+def test_gpustack_speech_roundtrip_uses_the_registered_endpoint(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    client, owner, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("owned-gpustack-probe"))
+    recordings: list[bytes] = []
+
+    class Supplier(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            assert self.path == "/gpu/v1/audio/transcriptions"
+            assert self.headers.get("Authorization") == "Bearer fixture"
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            assert b"whisper" in data and b"RIFF" in data
+            recordings.append(data)
+            reply = json.dumps({"text": "**ERROR**: rejected" if len(recordings) == 1 else "Accepted"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+    with registered_provider(Supplier, "gpustack-speech") as origin:
+        path = "/api/v1/providers/GPUStack/instances"
+        payload = {
+            "api_key": "fixture",
+            "base_url": origin + "/gpu/",
+            "model_ids": [],
+            "instance_name": "speech",
+            "custom_model": {"model_name": "whisper", "model_types": ["speech2text"], "max_tokens": 0},
+        }
+        assert client.post(path, json=payload).status_code == 400
+        with Session(engine) as reader:
+            assert reader.scalar(select(TenantModelInstance.id)) is None and reader.scalar(select(TenantModel.id)) is None
+        saved = client.post(path, json=payload)
+        assert saved.status_code == 200, saved.text
+        with Session(engine) as reader:
+            model_id = reader.scalars(select(TenantModel.id)).one()
+            config = get_model_config_by_id(reader, model_id, tenant_id=owner, model_type="speech2text")
+            adapter = TenantLLMService.model_instance(reader, owner, config)
+        try:
+            sample = tmp_path / "recording.wav"
+            ResourceJournal("owned-gpustack-probe").event("reserve-file", path=str(sample))
+            sample.write_bytes(b"RIFF-input")
+            assert adapter.transcription(str(sample))[0] == "Accepted"
+        finally:
+            adapter.client.close()
+        assert len(recordings) == 3 and b"RIFF-input" in recordings[-1]

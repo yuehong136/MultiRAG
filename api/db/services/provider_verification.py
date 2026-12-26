@@ -240,7 +240,9 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
             elif capability == "image2text":
                 from core.utils.base64_image import test_image
 
-                answer, _usage = await model.async_chat("", [{"role": "user", "content": "Describe this image briefly"}], {}, images=[test_image])
+                # Vision providers implement describe(), including adapters without
+                # an OpenAI-compatible asynchronous chat client.
+                answer, _usage = await _blocking(lambda: model.describe(test_image))
                 valid = _valid_text(answer)
             elif capability == "embedding":
                 vectors, _usage = await _blocking(lambda: model.encode(["Connection test"]))
@@ -266,13 +268,18 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
             elif capability == "speech2text":
                 from websockets.exceptions import InvalidHandshake
 
-                from core.llm.sequence2txt import RecordingsNotServed
+                from core.llm.sequence2txt import RecordingsNotServed, TencentCloudSeq2txt
 
                 def transcribe() -> bool:
                     data = io.BytesIO()
                     with wave.open(data, "wb") as audio:
                         audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
                         audio.writeframes(b"\0\0" * 16000)
+                    if isinstance(model, TencentCloudSeq2txt):
+                        # The native API accepts raw audio. Bound polling to the probe budget
+                        # so an unfinished task cannot hold the cancellation drain for minutes.
+                        answer, _usage = model.transcription(data.getvalue(), max_retries=max(1, int(seconds)), retry_interval=1.0)
+                        return isinstance(answer, str) and "**ERROR**" not in answer
                     path = os.path.join(tempfile.gettempdir(), f"multirag-provider-probe-{uuid4().hex}.wav")
                     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                     try:
