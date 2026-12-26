@@ -187,6 +187,18 @@ func ResolveDocumentParameters(dsl string, config map[string]any, modelID string
 				return DocumentParameters{}, fmt.Errorf("cannot override outputs of %q", id)
 			}
 			patch = common.DeepMergeMaps(nil, supplied)
+			if name == "Parser" {
+				if raw, ok := patch["setups"]; ok {
+					legacy, valid := raw.(map[string]any)
+					if !valid {
+						return DocumentParameters{}, fmt.Errorf("invalid parser setups for %q", id)
+					}
+					if _, found := legacy["outputs"]; found {
+						return DocumentParameters{}, fmt.Errorf("cannot override outputs of %q", id)
+					}
+					common.FlattenParserSetups(patch)
+				}
+			}
 		}
 		if params == nil {
 			params = make(map[string]any)
@@ -199,10 +211,12 @@ func ResolveDocumentParameters(dsl string, config map[string]any, modelID string
 				params["llm_id"] = modelID
 			}
 		case "Parser":
-			if sheet := documentSpreadsheet(params, config); sheet != nil {
+			direct, _ := params["spreadsheet"].(map[string]any)
+			wasStructured := direct["output_format"] == "json"
+			if sheet := documentSpreadsheet(params, config, tableChunkerOnly(node, components)); sheet != nil {
 				sheets++
 				selected.Spreadsheet = sheet
-				if _, direct := params["spreadsheet"]; !direct || hasTableSelection(config) {
+				if !wasStructured || hasTableSelection(config) {
 					params["spreadsheet"] = sheet
 					patch["spreadsheet"] = sheet
 				}
@@ -235,17 +249,44 @@ func hasTableSelection(config map[string]any) bool {
 	return false
 }
 
-func documentSpreadsheet(params, config map[string]any) map[string]any {
+func tableChunkerOnly(node, components map[string]any) bool {
+	downstream, _ := node["downstream"].([]any)
+	if len(downstream) != 1 {
+		return false
+	}
+	id, ok := downstream[0].(string)
+	if !ok {
+		return false
+	}
+	target, _ := components[id].(map[string]any)
+	obj, _ := target["obj"].(map[string]any)
+	return obj["component_name"] == "TableChunker"
+}
+
+func documentSpreadsheet(params, config map[string]any, tableOnly bool) map[string]any {
 	sheet, ok := params["spreadsheet"].(map[string]any)
 	if !ok {
 		setups, _ := params["setups"].(map[string]any)
 		sheet, _ = setups["spreadsheet"].(map[string]any)
 	}
 	method, _ := sheet["parse_method"].(string)
-	if sheet["output_format"] != "json" || (sheet["column_mode"] != "auto" && sheet["column_mode"] != "manual") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(method)), "tcadp") {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "tcadp", "tcadp_parser", "tcadp parser":
 		return nil
 	}
-	if hasTableSelection(config) {
+	if sheet == nil {
+		return nil
+	}
+	selected := hasTableSelection(config)
+	configured := sheet["column_mode"] == "auto" || sheet["column_mode"] == "manual"
+	// Older table graphs used HTML. Preserve the cells and their roles before
+	// HTML rendering, but never change the input type of a different consumer.
+	if tableOnly && (configured || selected) {
+		sheet["output_format"] = "json"
+	} else if sheet["output_format"] != "json" || !configured {
+		return nil
+	}
+	if selected {
 		// Flat document-level column choices replace the selection as a unit.
 		for _, key := range []string{"column_mode", "column_names", "column_roles"} {
 			delete(sheet, key)

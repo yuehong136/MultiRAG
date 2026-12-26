@@ -51,6 +51,8 @@ def pipeline_with_parameters(dsl: dict[str, Any], config: dict[str, Any] | None)
             continue
         obj = node["obj"]
         values = config[key]
+        if isinstance(values, dict):
+            values = pipeline_node_parameters(obj["component_name"], values)
         if obj["component_name"] == "File" or not isinstance(values, dict) or "outputs" in values:
             raise ValueError(f"Invalid dataset parameters for pipeline component {key}.")
         obj["params"].update(copy.deepcopy(values))

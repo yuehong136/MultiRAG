@@ -81,3 +81,41 @@ def test_external_spreadsheet_does_not_own_row_metadata(method: str) -> None:
     projected = document_pipeline_dsl(dsl, {"table_column_mode": "manual"}, None)
     assert projected == dsl
     assert pipeline_table_metadata(projected, "example.xlsx", [{"chunk_data": {"a": 1}}]) is None
+
+
+@pytest.mark.parametrize("consumer", ["TableChunker", "QAChunker", "TokenChunker"])
+def test_html_input_only_converts_for_table_rows(consumer: str) -> None:
+    sheet = {"parse_method": "DeepDOC", "output_format": "html"}
+    dsl = {
+        "components": {
+            "P": {"obj": {"component_name": "Parser", "params": {"setups": {"spreadsheet": sheet}}}, "downstream": ["sink"]},
+            "sink": {"obj": {"component_name": consumer, "params": {}}},
+        }
+    }
+    assert document_pipeline_dsl(dsl, None, None) == dsl
+    config = {"table_column_mode": "manual", "table_column_roles": {"name": "indexing", "id": "metadata"}}
+    effective = document_pipeline_dsl(dsl, config, None)
+    assert sheet == {"parse_method": "DeepDOC", "output_format": "html"}
+    if consumer != "TableChunker":
+        assert effective == dsl
+        return
+    saved = effective["components"]["P"]["obj"]["params"]["setups"]["spreadsheet"]
+    assert saved["output_format"] == "json" and saved["column_roles"] == config["table_column_roles"]
+    assert pipeline_table_metadata(effective, "rows.tsv", [{"chunk_data": {"name": "visible", "id": "private"}}]) == {"id": ["private"]}
+    assert document_pipeline_dsl(effective, None, None) == effective
+    sheet["column_mode"] = "auto"
+    assert pipeline_table_metadata(document_pipeline_dsl(dsl, None, None), "rows.tsv", []) == {}
+    dsl["components"]["P"]["downstream"].append("other")
+    assert document_pipeline_dsl(dsl, config, None) == dsl
+
+
+def test_legacy_document_setup_replaces_a_direct_canvas_family() -> None:
+    dsl = {"components": {"P": {"obj": {"component_name": "Parser", "params": {"pdf": {"parse_method": "deepdoc", "output_format": "json"}}}}}}
+    override = {"P": {"setups": {"pdf": {"output_format": "markdown"}}}}
+    effective = document_pipeline_dsl(dsl, override, None)
+    assert effective["components"]["P"]["obj"]["params"] == {"pdf": {"output_format": "markdown"}}
+    override["P"]["pdf"] = {"remove_toc": False}
+    assert document_pipeline_dsl(dsl, override, None)["components"]["P"]["obj"]["params"] == {"pdf": {"remove_toc": False}}
+    assert dsl["components"]["P"]["obj"]["params"]["pdf"]["parse_method"] == "deepdoc"
+    with pytest.raises(ValueError):
+        document_pipeline_dsl(dsl, {"P": {"setups": {"outputs": {}}}}, None)

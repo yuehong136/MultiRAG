@@ -47,3 +47,8 @@ def test_pdf_layout_does_not_inherit_a_conflicting_default_method(layout: str, e
 def test_invalid_parser_families_rejected(conf: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         ParserParam().update(conf).check()
+
+
+def test_spreadsheet_tsv_default_and_explicit_suffix() -> None:
+    assert "tsv" in ParserParam().setups["spreadsheet"]["suffix"]
+    assert ParserParam().update({"spreadsheet": {"suffix": ["xlsx"]}}).setups["spreadsheet"]["suffix"] == ["xlsx"]

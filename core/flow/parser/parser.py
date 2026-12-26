@@ -53,6 +53,7 @@ from core.flow.parser.schema import ParserFromUpstream
 from core.flow.parser.utils import (
     enhance_media_sections_with_vision,
     extract_word_outlines,
+    is_tcadp_method,
     remove_toc,
     remove_toc_pdf,
     remove_toc_word,
@@ -180,6 +181,7 @@ class ParserParam(ProcessParamBase):
                     "xls",
                     "xlsx",
                     "csv",
+                    "tsv",
                 ],
             },
             "doc": {
@@ -620,7 +622,7 @@ class Parser(ProcessBase):
                     box["positions"] = [[position[0] + 1, position[1], position[2], position[3], position[4]] for position in positions]
                 bboxes.append(box)
 
-        elif parse_method.lower() == "tcadp parser":
+        elif is_tcadp_method(parse_method):
             table_result_type = conf.get("table_result_type", "1")
             markdown_image_response_type = conf.get("markdown_image_response_type", "1")
             pdf_parser = TCADPParser(
@@ -938,7 +940,7 @@ class Parser(ProcessBase):
         parse_method = conf.get("parse_method", "deepdoc")
 
         # Handle TCADP parser
-        if parse_method.lower() == "tcadp parser":
+        if is_tcadp_method(parse_method):
             table_result_type = conf.get("table_result_type", "1")
             markdown_image_response_type = conf.get("markdown_image_response_type", "1")
             tcadp_parser = TCADPParser(table_result_type=table_result_type, markdown_image_response_type=markdown_image_response_type)
@@ -1149,7 +1151,7 @@ class Parser(ProcessBase):
         parse_method = conf.get("parse_method", "deepdoc")
 
         # Handle TCADP parser
-        if parse_method.lower() == "tcadp parser":
+        if is_tcadp_method(parse_method):
             table_result_type = conf.get("table_result_type", "1")
             markdown_image_response_type = conf.get("markdown_image_response_type", "1")
             tcadp_parser = TCADPParser(table_result_type=table_result_type, markdown_image_response_type=markdown_image_response_type)

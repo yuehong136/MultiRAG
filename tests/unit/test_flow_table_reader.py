@@ -98,7 +98,8 @@ async def test_html_and_ordinary_json_remain_distinct(monkeypatch: pytest.Monkey
     assert not html.get("json")
 
 
-async def test_tc_adp_and_legacy_xls_keep_their_readers(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("method", ["TCADP parser", " tcadp ", "TCADP_PARSER", " tcadp Parser "])
+async def test_tc_adp_and_legacy_xls_keep_their_readers(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
     class Remote:
         def __init__(self, **kwargs: Any) -> None:
             pass
@@ -111,7 +112,7 @@ async def test_tc_adp_and_legacy_xls_keep_their_readers(monkeypatch: pytest.Monk
             return [("remote", "")], []
 
     monkeypatch.setattr(flow, "TCADPParser", Remote)
-    external = await _read(monkeypatch, "remote.xlsx", b"remote", column_mode="manual", parse_method="TCADP parser")
+    external = await _read(monkeypatch, "remote.xlsx", b"remote", column_mode="manual", parse_method=method)
     assert external["json"] == [{"text": "remote", "doc_type_kwd": "text"}]
     monkeypatch.setattr(flow, "ExcelParser", lambda: lambda _blob: ["legacy"])
     legacy = await _read(monkeypatch, "older.xls", b"binary", column_mode="auto")

@@ -27,12 +27,13 @@ from api.db.services.document_service import DocumentService
 from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, TaskService, has_canceled
 from api.utils.document_pipeline_validation import pipeline_with_parameters
 from core.flow.checkpoint import FlowCheckpoint
+from core.flow.parser.utils import is_tcadp_method
 from core.utils.redis_conn import REDIS_CONN
 from core.utils.table_metadata import aggregate_table_doc_metadata
 from core.utils.task_runtime import require_runtime_finish
 
 
-def _structured_sheet(node: dict[str, Any]) -> dict[str, Any] | None:
+def _local_sheet(node: dict[str, Any]) -> dict[str, Any] | None:
     obj = node.get("obj", {})
     if obj.get("component_name") != "Parser":
         return None
@@ -40,11 +41,23 @@ def _structured_sheet(node: dict[str, Any]) -> dict[str, Any] | None:
     sheet = params.get("spreadsheet")
     if "spreadsheet" not in params and isinstance(params.get("setups"), dict):
         sheet = params["setups"].get("spreadsheet")
-    if not isinstance(sheet, dict) or sheet.get("output_format") != "json" or sheet.get("column_mode") not in ("auto", "manual"):
-        return None
-    if str(sheet.get("parse_method", "")).strip().casefold().startswith("tcadp"):
+    if not isinstance(sheet, dict) or is_tcadp_method(sheet.get("parse_method")):
         return None
     return sheet
+
+
+def _structured_sheet(node: dict[str, Any]) -> dict[str, Any] | None:
+    sheet = _local_sheet(node)
+    if sheet is not None and sheet.get("output_format") == "json" and sheet.get("column_mode") in ("auto", "manual"):
+        return sheet
+    return None
+
+
+def _table_chunker_only(node: dict[str, Any], components: dict[str, Any]) -> bool:
+    downstream = node.get("downstream")
+    if not isinstance(downstream, list) or len(downstream) != 1 or not isinstance(downstream[0], str):
+        return False
+    return components.get(downstream[0], {}).get("obj", {}).get("component_name") == "TableChunker"
 
 
 def document_pipeline_dsl(dsl: str | dict[str, Any], parser_config: dict[str, Any] | None, model_id: str | None) -> dict[str, Any]:
@@ -61,12 +74,19 @@ def document_pipeline_dsl(dsl: str | dict[str, Any], parser_config: dict[str, An
         params = obj["params"]
         if obj["component_name"] == "Extractor" and model_id and not params.get("llm_id"):
             params["llm_id"] = model_id
-        sheet = _structured_sheet(node)
+        sheet = _local_sheet(node)
         if sheet is None:
             continue
-        # The flat per-document selector takes precedence over the template as a unit.
         keys = ("column_mode", "column_names", "column_roles")
-        if any("table_" + key in config for key in keys):
+        explicit = any("table_" + key in config for key in keys)
+        # Older table templates requested HTML. Project before rendering so
+        # metadata-only cells cannot enter the text through that HTML.
+        if _table_chunker_only(node, definition["components"]) and (explicit or sheet.get("column_mode") in ("auto", "manual")):
+            sheet["output_format"] = "json"
+        elif _structured_sheet(node) is None:
+            continue
+        # The flat per-document selector takes precedence over the template as a unit.
+        if explicit:
             for key in keys:
                 sheet.pop(key, None)
                 if "table_" + key in config:

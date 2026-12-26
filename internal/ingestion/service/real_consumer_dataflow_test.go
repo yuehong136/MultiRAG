@@ -453,40 +453,62 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		t.Fatal("table parser missing")
 	}
 	sheet := map[string]any{"output_format": "json", "column_mode": "manual", "suffix": []any{"tsv"}, "column_roles": map[string]any{"title": "indexing", "title_3": "metadata", "title_2": "metadata"}}
-	tableFile, tableSource := tableName, tableLoc
-	if err := db.Create(&entity.Document{ID: tableID, KbID: kb, Name: &tableFile, Location: &tableSource, Type: "doc", ParserID: "naive", PipelineID: &tableFlow, Status: &active, ParserConfig: entity.JSONMap{parserKey: map[string]any{"spreadsheet": sheet}}}).Error; err != nil {
+	flat := entity.JSONMap{"table_column_mode": "manual", "table_column_roles": sheet["column_roles"]}
+	builtin := common.ExtractPipelineDefaults(tableDSL)[parserKey].(map[string]any)["spreadsheet"].(map[string]any)
+	builtin["column_mode"] = "manual"
+	builtin["column_roles"] = flat["table_column_roles"]
+	legacyFlow := utility.GenerateUUID()
+	legacy := common.DeepMergeMaps(nil, tableDSL)
+	legacySheet := legacy["components"].(map[string]any)[parserKey].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)["spreadsheet"].(map[string]any)
+	legacySheet["output_format"] = "html"
+	if err := db.Create(&entity.UserCanvas{ID: legacyFlow, UserID: owner, Permission: "me", CanvasCategory: "dataflow_canvas", DSL: legacy}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if code, err := docs.Ingest(t.Context(), owner, &app.IngestDocumentRequest{DocIDs: []string{tableID}, Run: "1"}); err != nil || code != 0 {
-		t.Fatal(code, err)
-	}
-	wait()
-	var tableDoc entity.Document
-	if err := db.Where("id=?", tableID).Take(&tableDoc).Error; err != nil || tableDoc.Run == nil || *tableDoc.Run != "3" || tableDoc.ChunkNum != 2 {
-		var tasks []entity.IngestionTask
-		db.Where("document_id=?", tableID).Find(&tasks)
-		t.Fatalf("table ingestion did not commit two rows: %v %d %+v", err, tableDoc.ChunkNum, tasks)
-	}
-	for _, key := range []string{"0:1", "0:2"} {
-		chunkID := taskpkg.ChunkID("\x00table:"+key+"\x00"+rowText, tableID)
-		raw, err := engine.Get().GetChunk(t.Context(), "multirag_"+owner, chunkID, []string{kb})
-		row, ok := raw.(map[string]any)
-		if err != nil || !ok || row["doc_id"] != tableID || row["content_with_weight"] != rowText || row["__table_row_key__"] != nil || row["q_2_vec"] == nil {
-			t.Fatal(key, err, row)
+	for _, tc := range []struct {
+		id, parser, flow string
+		config           entity.JSONMap
+		want             map[string]any
+	}{
+		{tableID, "naive", tableFlow, entity.JSONMap{parserKey: map[string]any{"spreadsheet": sheet}}, sheet},
+		{utility.GenerateUUID(), "naive", legacyFlow, flat, builtin},
+		{utility.GenerateUUID(), "table", "", flat, builtin},
+	} {
+		tableID := tc.id
+		tableFile, tableSource := tableName, tableLoc
+		if err := db.Create(&entity.Document{ID: tableID, KbID: kb, Name: &tableFile, Location: &tableSource, Type: "doc", ParserID: tc.parser, PipelineID: &tc.flow, Status: &active, ParserConfig: tc.config}).Error; err != nil {
+			t.Fatal(err)
 		}
+		if _, code, err := docs.ParseChunks(t.Context(), owner, kb, &app.ParseFileRequest{DocumentIDs: []string{tableID}}); err != nil || code != 0 {
+			t.Fatal(code, err)
+		}
+		wait()
+		var tableDoc entity.Document
+		if err := db.Where("id=?", tableID).Take(&tableDoc).Error; err != nil || tableDoc.Run == nil || *tableDoc.Run != "3" || tableDoc.ChunkNum != 2 {
+			var tasks []entity.IngestionTask
+			db.Where("document_id=?", tableID).Find(&tasks)
+			t.Fatalf("table ingestion did not commit two rows: %v %d %+v", err, tableDoc.ChunkNum, tasks)
+		}
+		for _, key := range []string{"0:1", "0:2"} {
+			chunkID := taskpkg.ChunkID("\x00table:"+key+"\x00"+rowText, tableID)
+			raw, err := engine.Get().GetChunk(t.Context(), "multirag_"+owner, chunkID, []string{kb})
+			row, ok := raw.(map[string]any)
+			if err != nil || !ok || row["doc_id"] != tableID || row["content_with_weight"] != rowText || row["__table_row_key__"] != nil || row["q_2_vec"] == nil {
+				t.Fatal(key, err, row)
+			}
+		}
+		columns, err := docs.GetDocumentMetadataByID(t.Context(), tableID, owner)
+		if err != nil || !reflect.DeepEqual(columns, map[string]any{"title_3": []any{"001", "002"}, "title_2": []any{"red", "blue"}}) {
+			t.Fatalf("table columns = %#v, error = %v", columns, err)
+		}
+		var snapshot entity.PipelineOperationLog
+		if err := db.Where("document_id=?", tableID).Take(&snapshot).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got := common.ExtractPipelineDefaults(snapshot.DSL)[parserKey].(map[string]any)["spreadsheet"]; !reflect.DeepEqual(got, tc.want) {
+			t.Fatal("wrong replay snapshot", got)
+		}
+		t.Logf("verified TSV rows, duplicate headers, vectors, metadata and replay parameters for %s, builtin=%v, flat=%v", tc.parser, tc.flow == "", tc.config["table_column_mode"] != nil)
 	}
-	columns, err := docs.GetDocumentMetadataByID(t.Context(), tableID, owner)
-	if err != nil || !reflect.DeepEqual(columns, map[string]any{"title_3": []any{"001", "002"}, "title_2": []any{"red", "blue"}}) {
-		t.Fatalf("table columns = %#v, error = %v", columns, err)
-	}
-	var snapshot entity.PipelineOperationLog
-	if err := db.Where("document_id=?", tableID).Take(&snapshot).Error; err != nil {
-		t.Fatal(err)
-	}
-	if got := common.ExtractPipelineDefaults(snapshot.DSL)[parserKey].(map[string]any)["spreadsheet"]; !reflect.DeepEqual(got, sheet) {
-		t.Fatal("wrong replay snapshot", got)
-	}
-	t.Log("two TSV rows, duplicate headers, indexed text, vectors, metadata and replay parameters verified")
 
 	if useResume {
 		// Select a built-in parser while a dataset canvas is configured. A

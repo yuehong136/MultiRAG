@@ -103,7 +103,7 @@ func ExtractPipelineDefaults(dsl map[string]any) map[string]any {
 		}
 		editable := deepCopyMap(params)
 		if name == "Parser" {
-			flattenParserSetups(editable)
+			FlattenParserSetups(editable)
 		}
 		delete(editable, "outputs")
 		if defaults == nil {
@@ -114,8 +114,9 @@ func ExtractPipelineDefaults(dsl map[string]any) map[string]any {
 	return defaults
 }
 
+// FlattenParserSetups expands legacy families on an isolated parameter map.
 // Direct families replace their whole legacy counterpart, including {}.
-func flattenParserSetups(params map[string]any) {
+func FlattenParserSetups(params map[string]any) {
 	families, ok := params["setups"].(map[string]any)
 	if !ok {
 		return
@@ -148,8 +149,8 @@ func MergePipelineParameters(saved, patch, defaults map[string]any, parserIDs ma
 			base[id] = current
 		}
 		if parserIDs[id] {
-			flattenParserSetups(current)
-			flattenParserSetups(edit)
+			FlattenParserSetups(current)
+			FlattenParserSetups(edit)
 		}
 		for key := range edit {
 			if _, exists := current[key]; !exists {

@@ -1963,7 +1963,8 @@ def test_pdf_provider_windows_index_once_with_original_page_positions(ingest_api
     evidence(env, "pdf-page-windows", {"ranges": submitted, "page_numbers": [row["page_num_int"] for row in indexed], "images": [row["img_id"] for row in indexed]})
 
 
-def test_pipeline_table_columns_reach_index_and_owned_document_metadata(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("upload", [False, True], ids=["direct", "upload-legacy-html"])
+def test_pipeline_table_columns_reach_index_and_owned_document_metadata(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, upload: bool) -> None:
     """Exercise a real File → Parser → TableChunker → Tokenizer run, controlling only embedding."""
     from api.db.db_models import DocumentMetadata, PipelineOperationLog
     from api.db.services.doc_metadata_service import DocMetadataService
@@ -1976,12 +1977,38 @@ def test_pipeline_table_columns_reach_index_and_owned_document_metadata(ingest_a
     sheet = dsl["components"][parser]["obj"]["params"]["spreadsheet"]
     assert sheet["column_mode"] == "auto" and "tsv" in sheet["suffix"]
     effective = {**sheet, "column_mode": "manual", "column_roles": {"title": "indexing", "title_3": "metadata", "title_2": "metadata"}}
-    document_id = env["a"]
-    env["storage_adapter"].put(env["kb"], "a.txt", b"title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n")
+    source = b"title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n"
+    documents_url = env["base"] + f"/api/v1/datasets/{env['kb']}/documents"
+    headers = {"Authorization": "Bearer " + env["jwt"]}
+    config: dict[str, Any]
+    if upload:
+        sheet["output_format"] = "html"
+        choices = {"table_column_mode": "manual", "table_column_roles": effective["column_roles"]}
+        config = {**choices, "table_column_overrides": choices}
+        env["ingest_manifest"]["objects"].append(f"{env['kb']}/table.tsv")
+        evidence(env, "manifest", env["ingest_manifest"])
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["kb"]).values(pipeline_id=env["canvas"], parser_config={}))
+            db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
+            db.commit()
+        response = requests.post(documents_url, headers=headers, params={"type": "local"}, files={"file": ("table.tsv", source)}, data={"parser_config": json.dumps(choices)}, timeout=30)
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        [uploaded] = response.json()["data"]
+        document_id = uploaded["id"]
+        env["ingest_manifest"]["document_ids"].append(document_id)
+        env["ingest_manifest"]["redis_keys"].append(recovery_key(document_id))
+        evidence(env, "manifest", env["ingest_manifest"])
+        assert uploaded["pipeline_id"] == env["canvas"] and uploaded["parser_config"] == config
+    else:
+        config = {parser: {"spreadsheet": effective}}
+        document_id = env["a"]
+        env["storage_adapter"].put(env["kb"], "a.txt", source)
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
+            db.execute(sa.update(Document).where(Document.id == document_id).values(name="table.tsv", pipeline_id=env["canvas"], parser_config=config))
+            db.commit()
     with Session(env["engine"]) as db:
-        db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
-        db.execute(sa.update(Document).where(Document.id == document_id).values(name="table.tsv", pipeline_id=env["canvas"], parser_config={parser: {"spreadsheet": effective}}))
-        db.commit()
+        assert db.get(Document, document_id).parser_config == config
         assert DocMetadataService.update_document_metadata(db, document_id, {"owner": "user"})
 
     seen: list[dict[str, Any]] = []
@@ -1995,13 +2022,17 @@ def test_pipeline_table_columns_reach_index_and_owned_document_metadata(ingest_a
 
     monkeypatch.setattr(Tokenizer, "_embedding", embedding)
     settings.docStoreConn.create_idx(env["collection"], env["kb"], 768)
-    assert post(env, [document_id])["code"] == 0
+    if upload:
+        response = requests.post(documents_url + "/parse", headers=headers, json={"document_ids": [document_id]}, timeout=30)
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+    else:
+        assert post(env, [document_id])["code"] == 0
     task_id = tasks(env, document_id)[0]["id"]
     env["ingest_manifest"]["redis_keys"].extend([f"{env['canvas']}-{task_id}-logs", f"dataflow:{task_id}:checkpoint"])
     evidence(env, "manifest", env["ingest_manifest"])
     with Session(env["engine"]) as db:
         task = TaskService.get_task(db, task_id)
-        assert task is not None and task["parser_config"][parser]["spreadsheet"] == effective
+        assert task is not None and task["parser_config"] == config
         task.update(task_type="dataflow", dataflow_id=env["canvas"], file=None)
         asyncio.run(worker.run_dataflow(db, task))
     assert [row["text"] for row in seen] == ["- title: shared"] * 2

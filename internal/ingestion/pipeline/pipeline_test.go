@@ -778,3 +778,51 @@ func TestDocumentParametersBindChatAndReplaceColumnRoles(t *testing.T) {
 		t.Fatal(replay, err)
 	}
 }
+
+func TestDocumentParametersPromoteOnlyTableInputs(t *testing.T) {
+	const source = `{"components":{
+ "P":{"downstream":["sink"],"obj":{"component_name":"Parser","params":{"pdf":{"parse_method":"deepdoc","output_format":"json"},"spreadsheet":{"output_format":"html"}}}},
+ "sink":{"obj":{"component_name":"TableChunker","params":{}}}
+ }}`
+	config := map[string]any{"P": map[string]any{"setups": map[string]any{"pdf": map[string]any{"output_format": "markdown"}}}, "table_column_mode": "manual", "table_column_roles": map[string]any{"id": "metadata"}}
+	for _, kind := range []string{"QAChunker", "TableChunker", "TokenChunker"} {
+		dsl := strings.Replace(source, "TableChunker", kind, 1)
+		baseline, err := ResolveDocumentParameters(dsl, nil, "")
+		if err != nil || baseline.Spreadsheet != nil || baseline.Snapshot != dsl {
+			t.Fatal("unconfigured HTML changed", kind, err)
+		}
+		actual, err := ResolveDocumentParameters(dsl, config, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		patch := actual.Overrides["P"].(map[string]any)
+		if !reflect.DeepEqual(patch["pdf"], map[string]any{"output_format": "markdown"}) || patch["setups"] != nil {
+			t.Fatal("legacy document settings lost", patch)
+		}
+		if kind != "TableChunker" {
+			if actual.Spreadsheet != nil || patch["spreadsheet"] != nil {
+				t.Fatal("changed non-table input", kind)
+			}
+			continue
+		}
+		if actual.Spreadsheet["output_format"] != "json" || !reflect.DeepEqual(actual.Spreadsheet["column_roles"], config["table_column_roles"]) {
+			t.Fatal("missing column projection", actual)
+		}
+		replay, err := ResolveDocumentParameters(actual.Snapshot, nil, "")
+		if err != nil || len(replay.Overrides) != 0 || !reflect.DeepEqual(replay.Spreadsheet, actual.Spreadsheet) {
+			t.Fatal("cannot replay projected sheet", replay, err)
+		}
+	}
+	for _, method := range []string{"TCADP", " tcadp parser ", "TCADP_PARSER"} {
+		dsl := strings.Replace(source, `"html"`, `"html","parse_method":"`+method+`"`, 1)
+		actual, err := ResolveDocumentParameters(dsl, config, "")
+		if err != nil || actual.Spreadsheet != nil {
+			t.Fatal("changed external reader", method, err)
+		}
+	}
+	for _, bad := range []any{[]any{}, map[string]any{"outputs": map[string]any{}}} {
+		if _, err := ResolveDocumentParameters(source, map[string]any{"P": map[string]any{"setups": bad}}, ""); err == nil {
+			t.Fatal("accepted invalid parser setup")
+		}
+	}
+}

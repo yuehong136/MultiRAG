@@ -190,7 +190,7 @@ func defaultSetups() map[string]schema.ParserSetup {
 			"parse_method":          "deepdoc",
 			"flatten_media_to_text": false,
 			"output_format":         "html",
-			"suffix":                []string{"xls", "xlsx", "csv"},
+			"suffix":                []string{"xls", "xlsx", "csv", "tsv"},
 		},
 		"doc": {
 			"remove_toc":           false,

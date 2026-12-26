@@ -777,15 +777,11 @@ type datasetPipeline struct {
 // Lock the owned canvas through the write. A foreign or non-dataflow ID must
 // never expose even the default parameters of its components.
 func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]any) (*datasetPipeline, error) {
-	var row entity.UserCanvas
-	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "dsl").Where("id=? AND user_id=? AND canvas_category=?", id, tenantID, "dataflow_canvas").Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, errPipelineUnavailable
-	}
+	raw, err := ownedPipelineDSL(tx, tenantID, id)
 	if err != nil {
 		return nil, err
 	}
-	dsl := map[string]any(row.DSL)
+	dsl := map[string]any(raw)
 	if inner, ok := dsl["dsl"].(map[string]any); ok {
 		dsl = inner
 	}
