@@ -145,7 +145,7 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 			t.Fatal("seed link")
 		}
 	}
-	cursor := "cursor-42"
+	cursor := time.Date(2026, 11, 10, 15, 0, 1, 123456000, time.FixedZone("UTC+8", 8*60*60))
 	if err := db.Create(&entity.SyncLogs{ID: "done", ConnectorID: "owned", KbID: kbID, TaskType: "sync", Status: "3", PollRangeEnd: &cursor, TotalDocsIndexed: 42, ErrorMsg: ""}).Error; err != nil {
 		t.Fatal("seed cursor")
 	}
@@ -459,10 +459,18 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 		if reader.QueryRow("SELECT count(*) FROM t_ai_sync_logs WHERE connector_id='owned' AND status='5'").Scan(&count) != nil || count != 2 {
 			t.Fatal("concurrent schedule duplicated")
 		}
-		var cursor string
+		var checkpoint time.Time
 		var total int
-		if reader.QueryRow("SELECT poll_range_start,total_docs_indexed FROM t_ai_sync_logs WHERE connector_id='owned' AND task_type='sync' AND status='5'").Scan(&cursor, &total) != nil || cursor != "cursor-42" || total != 42 {
+		if reader.QueryRow("SELECT poll_range_start,total_docs_indexed FROM t_ai_sync_logs WHERE connector_id='owned' AND task_type='sync' AND status='5'").Scan(&checkpoint, &total) != nil || !checkpoint.Equal(cursor.UTC()) || total != 42 {
 			t.Fatal("resume cursor lost")
+		}
+		if err := reader.QueryRow("SELECT count(*) FROM t_ai_sync_logs WHERE connector_id='owned' AND status='5' AND poll_range_end IS NULL AND (task_type='sync' OR poll_range_start IS NULL)").Scan(&count); err != nil || count != 2 {
+			t.Fatal("unexpected checkpoint for new task")
+		}
+		reply, raw := request("GET", path+"/logs", "owner", "")
+		assertCode(reply, true)
+		if want := cursor.UTC().Format(time.RFC3339Nano); !strings.Contains(raw, `"poll_range_start":"`+want+`"`) || !strings.Contains(raw, `"poll_range_end":"`+want+`"`) {
+			t.Fatal("connector logs did not return UTC checkpoints")
 		}
 		before = snapshot()
 		p, _ = request("PATCH", "/api/v1/connectors/broken", "owner", `{"refresh_freq":17,"reschedule":true}`)

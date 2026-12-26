@@ -88,13 +88,13 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	t.Chdir(projectRoot)
 	env.Journal.Event("reserve-shared-schema", map[string]any{"database": env.Database, "schema": "usr_ai", "tables": []string{
 		"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_tenant_llms", "tenant_model_provider", "tenant_model_instance", "tenant_model",
-		"t_ai_files", "t_ai_file2documents", "t_ai_file_commits", "t_ai_file_commit_items",
+		"t_ai_files", "t_ai_file2documents", "t_ai_file_commits", "t_ai_file_commit_items", "t_ai_knowledgebases", "t_ai_compilation_versions",
 		"t_ai_user_canvases", "t_ai_user_canvas_version",
 	}})
 	if err := env.DB.AutoMigrate(
 		&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.TenantLLM{},
 		&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{},
-		&entity.File{}, &entity.File2Document{}, &entity.FileCommit{}, &entity.FileCommitItem{},
+		&entity.File{}, &entity.File2Document{}, &entity.FileCommit{}, &entity.FileCommitItem{}, &entity.Knowledgebase{}, &entity.CompilationVersion{},
 		&entity.UserCanvas{}, &entity.UserCanvasVersion{},
 	); err != nil {
 		t.Fatal("initialize owned shared-contract tables")
@@ -395,6 +395,77 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 		env.Journal.Event("shared-router-readback", map[string]any{"JWT": "actual middleware", "first_commit": first.ID, "second_commit": second.ID, "history_content_preserved": true, "foreign_SQL_unchanged": true, "foreign_objects_unchanged": true})
 	})
 
+	t.Run("compilation_history_retains_snapshots_and_scope", func(t *testing.T) {
+		kb, page, first, second := after22SharedID(), after22SharedID(), after22SharedID(), after22SharedID()
+		create(&entity.Knowledgebase{ID: kb, Name: "Wiki without folder", TenantID: owner, CreatedBy: owner, Permission: "me", Status: &active})
+		slug := "concept/mars & earth"
+		create(&entity.CompilationVersion{ID: first, TenantID: owner, KbID: kb, FileID: page, Message: "Initial", CreateTime: 1001, Snapshot: entity.JSONMap{"slug": slug, "page_type_kwd": "concept", "comments": "", "diff": nil, "content_after": "Mars"}})
+		create(&entity.CompilationVersion{ID: second, TenantID: owner, KbID: kb, FileID: page, AuthorID: owner, Message: "Update", CreateTime: 1002, Snapshot: entity.JSONMap{"slug": slug, "page_type_kwd": "concept", "comments": "Link Earth", "diff": "-Mars", "content_after": "New [[concept/earth]]"}})
+		// A stale record carrying the other tenant's ID must not win even
+		// though both the file and dataset IDs are identical.
+		create(&entity.CompilationVersion{ID: after22SharedID(), TenantID: foreign, KbID: kb, FileID: page, Message: "foreign", CreateTime: 1003, Snapshot: entity.JSONMap{"slug": slug, "content_after": "not visible"}})
+		var saved string
+		if err := env.Read.QueryRow("SELECT snapshot->>'content_after' FROM t_ai_compilation_versions WHERE id=$1 AND tenant_id=$2", second, owner).Scan(&saved); err != nil || saved != "New [[concept/earth]]" {
+			t.Fatal(saved, err)
+		}
+		path := "/api/v1/datasets/" + kb + "/commits"
+		get := func(path string, dest any) {
+			t.Helper()
+			status, raw := call(t, owner, http.MethodGet, path, nil)
+			success(t, status, raw, dest)
+		}
+		type receipt struct {
+			Total   int              `json:"total"`
+			Commits []map[string]any `json:"commits"`
+		}
+		var history receipt
+		get(path+"?page_size=1&slug="+url.QueryEscape(slug), &history)
+		if history.Total != 2 || len(history.Commits) != 1 {
+			t.Fatal(history)
+		}
+		summary := history.Commits[0]
+		if summary["id"] != second || summary["title"] != "Update" || summary["comments"] != "Link Earth" || summary["slug"] != slug || summary["page_type_kwd"] != "concept" {
+			t.Fatal(summary)
+		}
+		for _, field := range []string{"diff", "content_after", "tenant_id"} {
+			if _, ok := summary[field]; ok {
+				t.Fatal("history exposed", field)
+			}
+		}
+		var detail map[string]any
+		get(path+"/"+second, &detail)
+		if detail["diff"] != "-Mars" || detail["content_after"] != saved || detail["user_id"] != owner {
+			t.Fatal(detail)
+		}
+		var prior map[string]any
+		get(path+"/"+first, &prior)
+		if prior["user_id"] != nil || prior["content_after"] != "Mars" || prior["diff"] != nil {
+			t.Fatal(prior)
+		}
+		var absent receipt
+		get(path+"?slug=missing", &absent)
+		if absent.Total != 0 || absent.Commits == nil || len(absent.Commits) != 0 {
+			t.Fatal(absent)
+		}
+		var versions []map[string]any
+		versionsPath := "/api/v1/files/" + page + "/versions"
+		get(versionsPath, &versions)
+		digest := sha256.Sum256([]byte(saved))
+		if len(versions) != 2 || versions[0]["commit_id"] != second || versions[0]["hash"] != hex.EncodeToString(digest[:]) || versions[1]["commit_id"] != first {
+			t.Fatal(versions)
+		}
+		for _, target := range []string{path + "?slug=missing", path + "/" + second, versionsPath} {
+			status, raw := call(t, foreign, http.MethodGet, target, nil)
+			if status != http.StatusNotFound || bytes.Contains(raw, []byte("Mars")) {
+				t.Fatal("foreign wiki access", status)
+			}
+		}
+		status, _ := call(t, owner, http.MethodGet, path+"?page=bad&desc=false", nil)
+		if status != http.StatusUnprocessableEntity {
+			t.Fatal("invalid page was ignored")
+		}
+	})
+
 	t.Run("agent_helpers_jwt_echo_sql_and_redis", func(t *testing.T) {
 		// The production constructor reads this engine's published client. Do not
 		// replace or close another test's live client; preceding owners must Close.
@@ -639,7 +710,7 @@ func after22SharedID() string { return strings.ReplaceAll(uuid.NewString(), "-",
 func after22SharedSQLFingerprint(t testing.TB, reader *sql.DB) [32]byte {
 	t.Helper()
 	var state strings.Builder
-	for _, table := range []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_tenant_llms", "tenant_model_provider", "tenant_model_instance", "tenant_model", "t_ai_files", "t_ai_file_commits", "t_ai_file_commit_items", "t_ai_user_canvases", "t_ai_user_canvas_version"} {
+	for _, table := range []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_tenant_llms", "tenant_model_provider", "tenant_model_instance", "tenant_model", "t_ai_files", "t_ai_file_commits", "t_ai_file_commit_items", "t_ai_knowledgebases", "t_ai_compilation_versions", "t_ai_user_canvases", "t_ai_user_canvas_version"} {
 		var rows string
 		query := "SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text)::text,'[]') FROM " + table + " r"
 		if err := reader.QueryRowContext(t.Context(), query).Scan(&rows); err != nil {

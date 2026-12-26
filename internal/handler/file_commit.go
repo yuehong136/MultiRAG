@@ -89,6 +89,35 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 		if db == nil {
 			db = dao.DB
 		}
+		page, size, desc := 1, 15, true
+		if action == "history" {
+			if raw, ok := c.GetQuery("page"); ok {
+				page, err = strconv.Atoi(raw)
+			}
+			if err == nil {
+				if raw, ok := c.GetQuery("page_size"); ok {
+					size, err = strconv.Atoi(raw)
+				}
+			}
+			if raw, ok := c.GetQuery("desc"); err == nil && ok {
+				desc, err = strconv.ParseBool(raw)
+			}
+			if err != nil || page < 1 || page > 10000000 || size < 1 || size > 100 {
+				common.ResponseWithHttpCodeData(c, 422, 422, nil, "Invalid pagination")
+				return
+			}
+		}
+		if prefix == "datasets" && (action == "history" || action == "detail") {
+			revision, lookupErr := svc.CompilationCommit(ctx, user.ID, id, c.Param("commit_id"), c.Query("slug"), page, size, desc)
+			if lookupErr != nil {
+				commitHTTPError(c, lookupErr)
+				return
+			}
+			if revision != nil {
+				common.SuccessWithData(c, revision, "success")
+				return
+			}
+		}
 		var folder *entity.File
 		folder, err = svc.Resolve(ctx, db, prefix, id, user.ID, false, false)
 		if err != nil {
@@ -98,23 +127,6 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 		d := dao.FileCommitDAO{DB: db, TenantID: folder.TenantID, FolderID: folder.ID}
 		switch action {
 		case "history":
-			page, size := 1, 15
-			if raw, ok := c.GetQuery("page"); ok {
-				page, err = strconv.Atoi(raw)
-			}
-			if err == nil {
-				if raw, ok := c.GetQuery("page_size"); ok {
-					size, err = strconv.Atoi(raw)
-				}
-			}
-			desc := true
-			if raw, ok := c.GetQuery("desc"); ok {
-				desc, err = strconv.ParseBool(raw)
-			}
-			if err != nil || page < 1 || page > 10000000 || size < 1 || size > 100 {
-				common.ResponseWithHttpCodeData(c, 422, 422, nil, "Invalid pagination")
-				return
-			}
 			var commits []entity.FileCommit
 			var total int64
 			commits, total, err = d.List(ctx, page, size, desc)

@@ -764,8 +764,100 @@ func (s *FileCommitService) Changes(ctx context.Context, folder *entity.File) ([
 	return result, nil
 }
 
+func publicCompilationVersion(v entity.CompilationVersion, detail bool) map[string]any {
+	var author any
+	if v.AuthorID != "" {
+		author = v.AuthorID
+	}
+	out := map[string]any{"id": v.ID, "kb_id": v.KbID, "file_id": v.FileID, "user_id": author, "title": v.Message, "create_time": v.CreateTime}
+	for _, key := range []string{"slug", "page_type_kwd", "comments", "content_after", "diff"} {
+		if !detail && (key == "content_after" || key == "diff") {
+			continue
+		}
+		if value, ok := v.Snapshot[key]; ok {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// CompilationCommit checks wiki history before resolving the optional dataset
+// folder. A nil result asks the caller to use regular folder commits.
+func (s *FileCommitService) CompilationCommit(ctx context.Context, user, kbID, commitID, slug string, page, size int, desc bool) (map[string]any, error) {
+	db := s.database().WithContext(ctx)
+	var kb entity.Knowledgebase
+	err := dao.CompilationDatasets(db, user).Select("id", "tenant_id").Where("id=?", kbID).Take(&kb).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, snapshotError(404, "Dataset not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	query := dao.VisibleCompilationVersions(db, user).Where("kb_id=? AND tenant_id=?", kb.ID, kb.TenantID)
+	if commitID != "" {
+		var version entity.CompilationVersion
+		err := query.Where("id=?", commitID).Take(&version).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return publicCompilationVersion(version, true), nil
+	}
+	if slug != "" {
+		if db.Dialector.Name() == "mysql" {
+			query = query.Where("JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.slug')) = ?", slug)
+		} else {
+			query = query.Where("snapshot->>'slug' = ?", slug)
+		}
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, err
+	}
+	if total == 0 && slug == "" {
+		return nil, nil
+	}
+	order := "create_time ASC, id ASC"
+	if desc {
+		order = "create_time DESC, id ASC"
+	}
+	var versions []entity.CompilationVersion
+	if total > 0 {
+		// Avoid materializing every page body on the summary route.
+		fields := "id, kb_id, file_id, author_id, message, create_time, snapshot - 'content_after' - 'diff' AS snapshot"
+		if db.Dialector.Name() == "mysql" {
+			fields = "id, kb_id, file_id, author_id, message, create_time, JSON_REMOVE(snapshot,'$.content_after','$.diff') AS snapshot"
+		}
+		if err := query.Select(fields).Order(order).Offset((page - 1) * size).Limit(size).Find(&versions).Error; err != nil {
+			return nil, err
+		}
+	}
+	commits := make([]map[string]any, 0, len(versions))
+	for _, v := range versions {
+		commits = append(commits, publicCompilationVersion(v, false))
+	}
+	return map[string]any{"commits": commits, "page": page, "page_size": size, "total": total}, nil
+}
+
 func (s *FileCommitService) Versions(ctx context.Context, user, id string) ([]map[string]any, error) {
 	db := s.database().WithContext(ctx)
+	var versions []entity.CompilationVersion
+	if err := dao.VisibleCompilationVersions(db, user).Where("file_id=?", id).Order("create_time DESC, id DESC").Find(&versions).Error; err != nil {
+		return nil, err
+	}
+	if len(versions) > 0 {
+		result := make([]map[string]any, 0, len(versions))
+		for _, v := range versions {
+			after, ok := v.Snapshot["content_after"].(string)
+			if !ok {
+				return nil, errors.New("missing compilation version content")
+			}
+			result = append(result, map[string]any{"commit_id": v.ID, "folder_id": v.KbID, "operation": "modify", "hash": snapshotHash([]byte(after)), "message": v.Message, "create_time": v.CreateTime})
+		}
+		return result, nil
+	}
 	type record struct {
 		entity.FileCommitItem
 		FolderID, TenantID, Message string
