@@ -3451,9 +3451,9 @@ class TenantLangfuse(BaseModel):
     __table_args__ = {"schema": "usr_ai"}
 
     tenant_id: Mapped[str] = mapped_column(String(32), primary_key=True, index=True, nullable=False)
-    secret_key: Mapped[str] = mapped_column(String(2048), index=True, nullable=False, doc="SECRET KEY")
-    public_key: Mapped[str] = mapped_column(String(2048), index=True, nullable=False, doc="PUBLIC KEY")
-    host: Mapped[str] = mapped_column(String(128), index=True, nullable=False, doc="HOST")
+    secret_key: Mapped[str] = mapped_column(String(2048), index=False, nullable=False, doc="SECRET KEY")
+    public_key: Mapped[str] = mapped_column(String(2048), index=False, nullable=False, doc="PUBLIC KEY")
+    host: Mapped[str] = mapped_column(String(128), index=False, nullable=False, doc="HOST")
 
     def __str__(self):
         # Mimicking the original __str__ method, but f-string is more Pythonic

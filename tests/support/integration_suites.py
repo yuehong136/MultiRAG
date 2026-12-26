@@ -31,6 +31,8 @@ DATABASE_TESTS = frozenset(
         "test_channel_interaction_repository.py",
         "test_common_service_crud.py",
         "test_db_bootstrap.py",
+        "test_langfuse_indexes.py",
+        "test_run_agent_index_migration.py",
         "test_database_process_recovery.py",
         "test_dialog_sql_scope.py",
         "test_dataset_access_permissions.py",
