@@ -20,8 +20,10 @@ import (
 	"errors"
 	"multirag/internal/common"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -1545,4 +1547,98 @@ func (h *Handler) DeleteWhiteList(c *gin.Context) {
 
 func (h *Handler) BatchDeleteWhiteList(c *gin.Context) {
 	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "batch delete white list is not supported")
+}
+
+// tokenStatsQuery rejects malformed or repeated arguments before dispatch.
+// A supplied blank never broadens a query to the default reporting window.
+func tokenStatsQuery(c *gin.Context, extra ...string) (url.Values, bool) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	allowed := map[string]bool{"from": true, "to": true}
+	for _, key := range extra {
+		allowed[key] = true
+	}
+	for key, values := range query {
+		if !allowed[key] || len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+			err = errors.New("invalid statistics query")
+			break
+		}
+	}
+	if err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid statistics query")
+		return nil, false
+	}
+	now := time.Now().UTC()
+	from, to := query.Get("from"), query.Get("to")
+	if from == "" {
+		from = now.AddDate(0, 0, -7).Format(time.DateOnly)
+	}
+	if to == "" {
+		to = now.Format(time.DateTime)
+	}
+	from, to, err = common.TokenStatsRange(from, to)
+	if err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
+		return nil, false
+	}
+	query.Set("from", from)
+	query.Set("to", to)
+	return query, true
+}
+
+func (h *Handler) GetTokenStats(c *gin.Context) {
+	query, ok := tokenStatsQuery(c, "user_name", "granularity")
+	if !ok {
+		return
+	}
+	name := query.Get("user_name")
+	if name == "" {
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "User name is required")
+		return
+	}
+	granularity := strings.ToLower(query.Get("granularity"))
+	switch granularity {
+	case "":
+		granularity = "hour"
+	case "hour", "day", "month":
+	default:
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid granularity")
+		return
+	}
+	result, err := h.service.GetTokenStats(name, query.Get("from"), query.Get("to"), granularity)
+	if err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, err.Error())
+		return
+	}
+	common.SuccessWithData(c, result, "success")
+}
+
+func (h *Handler) GetTokenUsersStats(c *gin.Context) {
+	query, ok := tokenStatsQuery(c, "top")
+	if !ok {
+		return
+	}
+	top, err := strconv.Atoi(query.Get("top"))
+	if err != nil || top <= 0 || strings.HasPrefix(query.Get("top"), "+") {
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid top")
+		return
+	}
+	result, err := h.service.GetTokenUsersStats(query.Get("from"), query.Get("to"), top)
+	if err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, err.Error())
+		return
+	}
+	common.SuccessWithData(c, result, "success")
+}
+
+func (h *Handler) GetTokenStatsSummary(c *gin.Context) {
+	query, ok := tokenStatsQuery(c)
+	if !ok {
+		return
+	}
+	result, err := h.service.GetTokenStatsSummary(query.Get("from"), query.Get("to"))
+	if err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, err.Error())
+		return
+	}
+	common.SuccessWithData(c, result, "success")
 }

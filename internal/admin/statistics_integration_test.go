@@ -376,3 +376,36 @@ func TestAdminPasswordResetAccountKinds(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminTokenStatsIntegration(t *testing.T) {
+	f := newAdminFixture(t)
+	admin := f.client.AdminServerClient.LoginToken
+	snapshot := func() string {
+		var value string
+		if err := f.reader.QueryRow("SELECT json_agg(u ORDER BY id)::text FROM t_ai_users u").Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := snapshot()
+	for _, suffix := range []string{"?user_name=private%2Bname%40example.invalid", "?user_name=private&granularity=MoNtH&from=2024-02-29&to=2024-02-29", "/users?top=10", "/summary", "/summary?from=2024-02-29+01%3A02%3A03&to=2024-02-29"} {
+		path := "/stats/token" + suffix
+		f.request(t, "GET", path, "", "", 401)
+		f.request(t, "GET", path, "", f.userToken, 403)
+		result := f.request(t, "GET", path, "", admin, 501)
+		if result["code"] != float64(common.CodeNotImplemented) || result["data"] != nil || strings.Contains(fmt.Sprint(result), "private") || !strings.Contains(fmt.Sprint(result), "not supported") {
+			t.Fatal("unexpected placeholder", result)
+		}
+	}
+	for _, suffix := range []string{"", "?user_name=+", "?user_name=a&user_name=b", "?user_name=a&granularity=minute", "?user_name=a&granularity=day&granularity=hour", "/users", "/users?top=-1", "/users?top=0", "/users?top=1.5", "/users?top=2&top=3", "/users?top=99999999999999999999", "/summary?user_name=x", "/summary?to=", "/summary?from=2025-02-29", "/summary?from=2024-03-01&to=2024-02-01", "/summary?from=2024-01-01&from=2024-01-01"} {
+		f.request(t, "GET", "/stats/token"+suffix, "", admin, 400)
+	}
+	for _, input := range []string{"STATS USER 'private+user@example.invalid' DAY;", "STATS USERS TOP 7;", "STATS SUMMARY;"} {
+		if _, err := f.command(t, input); err == nil || !strings.Contains(err.Error(), "not supported") || strings.Contains(err.Error(), "private") {
+			t.Fatalf("unexpected CLI result: %v", err)
+		}
+	}
+	if snapshot() != before {
+		t.Fatal("statistics changed administrator data")
+	}
+}
