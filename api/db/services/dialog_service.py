@@ -1095,8 +1095,11 @@ def chat(
     retrieval_ts = timer()
     if has_retrieval_source and _empty_response_applies(knowledges, attachments_, image_attachments, image_files) and prompt_config.get("empty_response"):
         empty_res = prompt_config["empty_response"]
-        yield {"answer": retrieval_trace + empty_res, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": tts(tts_mdl, empty_res)}
-        return {"answer": prompt_config["empty_response"], "reference": kbinfos}
+        snapshot = retrieval_trace + empty_res
+        if stream:
+            yield {"answer": snapshot, "reference": {}, "final": False}
+        yield {"answer": snapshot, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": tts(tts_mdl, empty_res), "final": True}
+        return {"answer": empty_res, "reference": kbinfos}
 
     knowledge_text = "\n\n------\n\n".join(knowledges)
     if knowledge_text:
@@ -1519,7 +1522,10 @@ async def async_chat(
     retrieval_ts = timer()
     if has_retrieval_source and _empty_response_applies(knowledges, attachments_, image_attachments, image_files) and prompt_config.get("empty_response"):
         empty_res = prompt_config["empty_response"]
-        yield {"answer": retrieval_trace + empty_res, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": await read_aloud(tts_mdl, empty_res), "final": True}
+        snapshot = retrieval_trace + empty_res
+        if stream:
+            yield {"answer": empty_res, "reference": {}, "final": False}
+        yield {"answer": snapshot, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": await read_aloud(tts_mdl, empty_res), "final": True}
         return
 
     knowledge_text = "\n\n------\n\n".join(knowledges)
