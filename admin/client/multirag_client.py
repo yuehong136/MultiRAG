@@ -64,6 +64,9 @@ STARTUP SERVICE <service>
 SHUTDOWN SERVICE <service>
 RESTART SERVICE <service>
 LIST USERS
+STATS USER 'name' [FROM 'date'] [TO 'date'] [HOUR|DAY|MONTH] (enterprise)
+STATS USERS [TOP n] [FROM 'date'] [TO 'date'] (enterprise)
+STATS SUMMARY [FROM 'date'] [TO 'date'] (enterprise)
 SHOW USERS PLAN SUMMARY (enterprise)
 SHOW USERS PLAN QUOTA <0-100> (enterprise)
 SHOW USER <user>
@@ -1144,6 +1147,30 @@ class MultiRAGClient:
             raise RuntimeError("Invalid health check response")
         return None
 
+    def token_stats(self, command: dict[str, Any]) -> None:
+        if self.server_type != "admin" or not self.http_client.login_token:
+            raise RuntimeError("This command requires an admin login")
+        suffix = {"stats_user": "", "stats_users": "/users", "stats_summary": "/summary"}[command["type"]]
+        params = {key: value for key, value in command.items() if key != "type"}
+        response = self.http_client.request("GET", "admin/stats/token" + suffix, auth_kind="admin", params=params)
+        if response.status_code == 501:
+            raise RuntimeError("API token statistics are not supported")
+        if response.status_code != 200:
+            raise RuntimeError(f"Token statistics request failed (HTTP {response.status_code})")
+        payload = response.json()
+        if not isinstance(payload, dict) or type(payload.get("code")) is not int or payload["code"] != 0 or "retcode" in payload:
+            raise RuntimeError("Token statistics request failed")
+        data = payload.get("data")
+        rows = [data] if command["type"] == "stats_summary" else data
+        if not isinstance(rows, list) or any(not isinstance(row, dict) or not row for row in rows):
+            raise RuntimeError("Invalid token statistics response")
+        for row in rows:
+            if "error" in row:
+                if "not supported" in str(row["error"]):
+                    raise RuntimeError("API token statistics are not supported")
+                raise RuntimeError("Token statistics request failed")
+        print(json.dumps(data, ensure_ascii=False))
+
     def show_users_plan(self, command: dict[str, Any]) -> None:
         if self.server_type != "admin" or not self.http_client.login_token:
             raise RuntimeError("This command requires an admin login")
@@ -2184,6 +2211,8 @@ def run_command(client: MultiRAGClient, command_dict: dict[str, Any]) -> dict[st
             return client.storage_command(command_dict)
         case "live_server" | "health_server":
             return client.server_probe(command_dict)
+        case "stats_user" | "stats_users" | "stats_summary":
+            client.token_stats(command_dict)
         case "show_users_plan_summary" | "show_users_plan_quota":
             client.show_users_plan(command_dict)
         case "ping_server":
