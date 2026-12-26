@@ -1,0 +1,118 @@
+"""A claim can consult the same tools through native function calls or JSON actions."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from copy import copy
+from typing import Any
+
+from ..agentic_rag import RAGTools
+from .planner import short_text
+from .prompts.research_agent_prompt import RESEARCH_AGENT, TEXT_ACTION
+from .route import _extract_json
+from .tools.gating import get_gated_tools
+from .tools.registry import INSPECT, SEARCH, get_function_schemas
+from .types import ClaimTarget, Row
+
+
+class ResearchToolSession:
+    """Dispatch only this claim's advertised tools. Database scope is fixed upstream."""
+
+    def __init__(self, tools: RAGTools) -> None:
+        self.tools = tools
+        self.names = get_gated_tools(tools, bool(tools.kbinfos["chunks"]))
+        self.schemas = get_function_schemas(self.names)
+        self.result: Row = {"total": 0, "chunks": [], "doc_aggs": []}
+        self._seen: set[str] = set()
+        self._lock = asyncio.Lock()
+        self.failure: Exception | None = None
+        self.searched: set[str] = set()
+
+    def _validate(self, name: str, arguments: Row) -> bool:
+        if name not in self.names:
+            return False
+        keys = ("query",) if name in SEARCH else INSPECT[name][2]
+        if set(keys) != set(arguments):
+            return False
+        for key, value in arguments.items():
+            if key == "chunk_ids":
+                if not isinstance(value, list) or not 1 <= len(value) <= 8 or not all(short_text(x) for x in value):
+                    return False
+            elif not short_text(value) or (key == "direction" and value not in ("previous", "next")):
+                return False
+        return True
+
+    async def tool_call_async(self, name: str, arguments: Row) -> str:
+        if not self._validate(name, arguments):
+            return "Invalid research action. Use only listed tools and arguments."
+        # Providers can request a batch of concurrent calls. Charge the
+        # request before awaiting I/O and keep each claim on its own budget.
+        async with self._lock:
+            key = name + json.dumps(arguments, sort_keys=True)
+            if self.failure or key in self._seen or len(self._seen) >= self.tools.mode.max_agent_cycles:
+                return "Stop searching and report the available evidence."
+            self._seen.add(key)
+            try:
+                if name in INSPECT:
+                    chunks = INSPECT[name][0]([*self.tools.kbinfos["chunks"], *self.result["chunks"]], **arguments)
+                else:
+                    if name == "hybrid_search":
+                        self.searched.add(arguments["query"].casefold())
+                    found = await SEARCH[name][0](self.tools, **arguments)
+                    self.tools.merge(self.result, found)
+                    chunks = found["chunks"]
+                return json.dumps(self.tools.excerpts(chunks)[:5], ensure_ascii=False)
+            except Exception as error:
+                # Some native tool drivers turn errors into model-readable
+                # strings. Keep the original failure at the owning boundary.
+                self.failure = error
+                raise
+
+
+async def _research_native(tools: RAGTools, session: ResearchToolSession, data: Row) -> None:
+    # The transport stays owned by the request's LLMBundle. Binding on that
+    # shared object would leak claim-specific tools into concurrent calls and
+    # the final answer, overwriting application tool sessions.
+    local = copy(tools.chat_mdl)
+    local.mdl = copy(tools.chat_mdl.mdl)
+    local.mdl.max_rounds = tools.mode.max_agent_cycles - 1
+    local.bind_tools(session, session.schemas)
+    await tools.ask(RESEARCH_AGENT, data, native=local)
+    if session.failure is not None:
+        raise session.failure
+
+
+async def _research_text(tools: RAGTools, session: ResearchToolSession, data: Row) -> None:
+    actions: list[Row] = []
+    for _ in range(tools.mode.max_agent_cycles):
+        reply = await tools.ask(f"{RESEARCH_AGENT}\n{TEXT_ACTION}", {**data, "tools": session.schemas, "actions": actions})
+        action = _extract_json(reply)
+        name = action.get("tool")
+        args = action.get("arguments", action.get("args"))
+        if name == "generate_report" or not isinstance(name, str) or not isinstance(args, dict):
+            break
+        response = await session.tool_call_async(name, args)
+        actions.append({"tool": name, "result": response})
+
+
+async def research_agent_loop(tools: RAGTools, claim: ClaimTarget, hint: str) -> Row:
+    session = ResearchToolSession(tools)
+    data: dict[str, Any] = {"claim": claim.question, "query": claim.query, "navigation_hint": hint, "evidence": tools.excerpts()[:5]}
+    provider = getattr(tools.chat_mdl, "mdl", None)
+    if session.names:
+        # A vision wrapper owns a nested tool model. A shallow copy cannot
+        # provide a private binding for that model, so use JSON actions there.
+        if (
+            not hasattr(provider, "_tool_chat_model")
+            and getattr(tools.chat_mdl, "is_tools", False)
+            and callable(getattr(provider, "async_chat_with_tools", None))
+            and callable(getattr(provider, "bind_tools", None))
+        ):
+            await _research_native(tools, session, data)
+        else:
+            await _research_text(tools, session, data)
+    if not session.result["chunks"] and claim.query.casefold() not in session.searched:
+        # Non-tool models may answer in prose. Such answers are not evidence.
+        return await tools.lookup(claim.query)
+    return session.result

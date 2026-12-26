@@ -1,3 +1,3 @@
-from .tree_structured_query_decomposition_retrieval import TreeStructuredQueryDecompositionRetrieval as DeepResearcher
+from .agentic_rag import RAGTools
 
-__all__ = ["DeepResearcher"]
+__all__ = ["RAGTools"]
