@@ -160,7 +160,7 @@ func TestBatchGoAPI(t *testing.T) {
 	cs := service.NewConnectorService()
 	readEngine := &batchGReadEngine{}
 	chunkService := chunkservice.NewChunkService(readEngine)
-	routes := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(us), handler.NewTenantHandler(ts, us), nil, handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), handler.NewChunkStoreHandler(service.NewChunkStoreService()), handler.NewChunkHandler(chunkService, us), handler.NewChatHandler(service.NewChatService(), us), nil, nil, nil, handler.NewConnectorHandler(cs, us), handler.NewSearchHandler(service.NewSearchService(), us), nil, nil, nil, nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(us), handler.NewTenantHandler(ts, us), nil, handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), handler.NewStatsHandler(service.NewStatsService()), handler.NewChunkStoreHandler(service.NewChunkStoreService()), handler.NewChunkHandler(chunkService, us), handler.NewChatHandler(service.NewChatService(), us), nil, nil, nil, handler.NewConnectorHandler(cs, us), handler.NewSearchHandler(service.NewSearchService(), us), nil, nil, nil, nil, nil, nil, nil)
 	routes.SetMCPHandler(handler.NewMCPHandler(service.NewMCPServiceWithDiscovery(func(ctx context.Context, opts utility.FetchOptions) ([]utility.Tool, error) {
 		if opts.URL != "https://example.invalid/mcp" || opts.Headers["Authorization"] != "secret-header" || opts.ServerType != "sse" {
 			return nil, fmt.Errorf("unexpected MCP discovery request")
@@ -588,10 +588,26 @@ func TestBatchGoAPI(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		for id, permission := range map[string]string{"g-stats-shared": "team", "g-stats-private": "me"} {
+			if err := dao.DB.Create(&entity.UserCanvas{ID: id, UserID: "g-owner", Permission: permission, CanvasCategory: "agent_canvas", DSL: entity.JSONMap{}}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
 		day := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 		agent := "agent"
-		for _, row := range []entity.API4Conversation{{ID: "g-stat-1", DialogID: "g-owner", UserID: "u1", Tokens: 1000, Duration: 0, BaseModel: entity.BaseModel{CreateDate: &day}}, {ID: "g-stat-2", DialogID: "g-other", UserID: "u2", Tokens: 9000, BaseModel: entity.BaseModel{CreateDate: &day}}, {ID: "g-stat-a", DialogID: "g-a", UserID: "u1", Source: &agent, Tokens: 2000, Duration: 2, BaseModel: entity.BaseModel{CreateDate: &day}}} {
+		for _, row := range []entity.API4Conversation{{ID: "g-stat-1", DialogID: "g-owner", UserID: "u1", Tokens: 1000, Duration: 0, BaseModel: entity.BaseModel{CreateDate: &day}}, {ID: "g-stat-2", DialogID: "g-other", UserID: "u2", Tokens: 9000, BaseModel: entity.BaseModel{CreateDate: &day}}, {ID: "g-stat-a", DialogID: "g-stats-shared", UserID: "u1", Source: &agent, Tokens: 2000, Duration: 2, BaseModel: entity.BaseModel{CreateDate: &day}}} {
 			if err := dao.DB.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Chatbot sessions are written with source=dialog. Older writers used
+		// NULL, the empty string or none. An unrelated source must not leak in.
+		nextDay := day.AddDate(0, 0, 1)
+		for i, source := range []string{"dialog", "", "none", "agent"} {
+			if err := dao.DB.Create(&entity.API4Conversation{
+				ID: fmt.Sprintf("g-stat-source-%d", i), DialogID: "g-owner", UserID: "u1",
+				Source: &source, Tokens: 1000, Duration: 2, BaseModel: entity.BaseModel{CreateDate: &nextDay},
+			}).Error; err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -600,13 +616,23 @@ func TestBatchGoAPI(t *testing.T) {
 		if data["pv"].([]any)[0].([]any)[1] != float64(1) || data["tokens"].([]any)[0].([]any)[1] != float64(1) || data["speed"].([]any)[0].([]any)[1] != float64(0) {
 			t.Fatal("tenant or zero stats", data)
 		}
-		value = check("GET", "/api/v1/system/stats?from_date=2026-10-20&to_date=2026-10-20&canvas_id=g-a", "g-member", "", 0)
+		value = check("GET", "/api/v1/system/stats?from_date=2026-10-20&to_date=2026-10-21", "g-owner", "", 0)
+		data = value["data"].(map[string]any)
+		if len(data["pv"].([]any)) != 2 || data["pv"].([]any)[1].([]any)[1] != float64(3) || data["uv"].([]any)[1].([]any)[1] != float64(1) || data["speed"].([]any)[1].([]any)[1] != float64(500) {
+			t.Fatal("unexpected chatbot daily counts", data)
+		}
+		for _, caller := range []string{"g-invite", "g-inactive"} {
+			check("GET", "/api/v1/system/stats?canvas_id=g-stats-shared", caller, "", common.CodeAuthenticationError)
+		}
+		check("GET", "/api/v1/system/stats?canvas_id=g-stats-private", "g-member", "", common.CodeAuthenticationError)
+		check("GET", "/api/v1/system/stats?from_date=2026-10-22&to_date=2026-10-20", "g-owner", "", common.CodeArgumentError)
+		value = check("GET", "/api/v1/system/stats?from_date=2026-10-20&to_date=2026-10-20&canvas_id=g-stats-shared", "g-member", "", 0)
 		if value["data"].(map[string]any)["tokens"].([]any)[0].([]any)[1] != float64(2) {
 			t.Fatal("agent stats missing")
 		}
-		check("GET", "/api/v1/system/stats?canvas_id=g-a", "g-other", "", common.CodeAuthenticationError)
+		check("GET", "/api/v1/system/stats?canvas_id=g-stats-shared", "g-other", "", common.CodeAuthenticationError)
 		check("GET", "/api/v1/system/stats?from_date=bad", "g-owner", "", common.CodeArgumentError)
-		check("GET", "/api/v1/system/stats?canvas_id=&canvas_id=g-a", "g-owner", "", common.CodeArgumentError)
+		check("GET", "/api/v1/system/stats?canvas_id=&canvas_id=g-stats-shared", "g-owner", "", common.CodeArgumentError)
 	})
 	t.Run("RegistrationAtomicDefaults", func(t *testing.T) {
 		keyData, err := os.ReadFile("configs/private.pem")

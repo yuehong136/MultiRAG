@@ -182,7 +182,7 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 	routes := gin.New()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(routes)
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(routes)
 	j.Event("reserve-listener-before-listen", map[string]any{"address": cfg.Listen, "network": "tcp4", "pid": os.Getpid()})
 	listener, err := net.Listen("tcp4", cfg.Listen)
 	if err != nil {

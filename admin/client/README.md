@@ -81,6 +81,12 @@ Commands are case-insensitive and must be terminated with a semicolon (`;`).
     -   Shows detailed status information for the service identified by `<id>`.
 
 
+### Token Statistics
+
+Use `STATS USER 'member@example.invalid' DAY;`, `STATS USERS TOP 5;`, or
+`STATS SUMMARY;` after an admin login. The community server reports HTTP 501.
+See [Admin token statistics](COMMAND.md#admin-token-statistics) for time ranges and defaults.
+
 ### User Management Commands
 
 -   `LIST USERS;`

@@ -452,7 +452,7 @@ func testMCPAuthenticatedCatalog(t *testing.T, db *gorm.DB, journal *testsupport
 	ds := datasetsvc.NewDatasetService()
 	ds.Retrieval = service.NewChunkService()
 	app := gin.New()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	routes.SetMCPServerHandler(handler.NewMCPServerHandler(ds.ListMCPDatasets, service.NewChatService().ListMCPChats, ds.MCPRetrieval))
 	routes.Setup(app)
 	call := func(auth, body string, want int) string {

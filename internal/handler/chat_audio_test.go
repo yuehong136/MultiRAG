@@ -266,7 +266,7 @@ func TestChatAudioLiveHTTPAndSQL(t *testing.T) {
 	}
 	m.SetAudioModels(modelsService)
 	app := gin.New()
-	r := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, m, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	r := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, m, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r.Setup(app)
 	api := newOwnedOptInHTTPServer(t, "chat-audio-api", app)
 	path := api.URL + "/api/v1/chat/audio/"

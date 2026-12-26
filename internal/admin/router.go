@@ -94,71 +94,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.PUT("/users/:username/admin", r.handler.GrantAdmin)
 			protected.DELETE("/users/:username/admin", r.handler.RevokeAdmin)
 
-			protected.GET("/users/:username/datasets", r.handler.ListUserDatasets)
-			protected.GET("/users/:username/agents", r.handler.ListUserAgents)
-			protected.GET("/users/:username/chats", r.handler.ListUserChats)
-			protected.GET("/users/:username/searches", r.handler.ListUserSearches)
-			protected.GET("/users/:username/models", r.handler.ListUserModels)
-			protected.GET("/users/:username/files", r.handler.ListUserFiles)
-			protected.GET("/users/:username/providers", r.handler.ListUserProviders)
-			protected.GET("/users/:username/providers/:provider_name/instances", r.handler.ListUserProviderInstances)
-			protected.GET("/users/:username/providers/:provider_name/instances/:instance_name/models", r.handler.ListUserProviderInstanceModels)
-			protected.GET("/users/:username/default-models", r.handler.ListUserDefaultModels)
-			// Unsupported operations
-			protected.GET("/users/:username/activity", r.handler.ShowUserActivity)
-			protected.GET("/users/:username/dataset", r.handler.ShowUserDatasetSummary)
-			protected.GET("/users/:username/summary", r.handler.ShowUserSummary)
-			protected.GET("/users/:username/storage", r.handler.ShowUserStorage)
-			protected.GET("/users/:username/quota", r.handler.ShowUserQuota)
-			protected.GET("/users/:username/index", r.handler.ShowUserIndex)
-			protected.PUT("/users/:username/role", r.handler.UpdateUserRole)
-			protected.GET("/users/:username/permission", r.handler.ShowUserPermission)
-			protected.GET("/users/summary", r.handler.ShowUsersSummary)
-			protected.GET("/users/plan", r.handler.ShowUsersPlan)
-			protected.GET("/users/plan/summary", r.handler.ShowUsersPlanSummary)
-			protected.GET("/users/activity", r.handler.ShowUsersActivity)
-			protected.GET("/users/reports", r.handler.ListUsersReports)
-			protected.GET("/users/storage", r.handler.ListUsersStorage)
-			protected.GET("/users/documents", r.handler.ListUsersDocuments)
-			protected.GET("/users/index", r.handler.ListUsersIndex)
-			protected.GET("/users/quota", r.handler.ListUsersQuota)
-			protected.GET("/users/quota/summary", r.handler.ShowUsersQuotaSummary)
 			protected.GET("/ingestion/tasks", r.handler.ListIngestionTasks)
 			protected.PUT("/ingestion/tasks", r.handler.StopIngestionTasks)
 			protected.DELETE("/ingestion/tasks", r.handler.RemoveIngestionTasks)
-			protected.GET("/ingestion/tasks/summary", r.handler.ShowIngestionTasksSummary)
-			protected.GET("/data/summary", r.handler.ShowDataSummary)
-			protected.GET("/data/orphan", r.handler.ShowDataOrphan)
-			protected.GET("/data/storage", r.handler.ShowDataStorage)
-			protected.GET("/data/index", r.handler.ShowDataIndex)
-			protected.DELETE("/data/orphan", r.handler.PurgeOrphanData)
-			protected.DELETE("/users/:username/data", r.handler.PurgeUserData)
-			protected.DELETE("/users/data", r.handler.PurgeUsersData)
-
-			// Enterprise keys and open-source tenant tokens have separate routes.
-			r.registerEnterpriseKeyRoutes(protected)
-			protected.GET("/users/:username/tokens", r.handler.ListUserAPITokens)
-			protected.POST("/users/:username/tokens", r.handler.GenerateUserAPIToken)
-			protected.DELETE("/users/:username/tokens/:token", r.handler.DeleteUserAPIToken)
-
-			// Role management
-			protected.GET("/roles", r.handler.ListRoles)
-			protected.POST("/roles", r.handler.CreateRole)
-			protected.GET("/roles/:role_name", r.handler.ShowRole)
-			protected.PUT("/roles/:role_name", r.handler.UpdateRole)
-			protected.DELETE("/roles/:role_name", r.handler.DropRole)
-			protected.GET("/roles/:role_name/permission", r.handler.ShowRolePermission)
-			protected.POST("/roles/:role_name/permission", r.handler.GrantRolePermission)
-			protected.DELETE("/roles/:role_name/permission", r.handler.RevokeRolePermission)
-
-			protected.GET("/roles/resource", r.handler.ListResources)
-			protected.GET("/roles/:role_name/default-models", r.handler.ShowRoleDefaultModels)
-			protected.PATCH("/roles/:role_name/default-models", r.handler.SetRoleDefaultModel)
-			protected.DELETE("/roles/:role_name/default-models", r.handler.ResetRoleDefaultModel)
-			protected.GET("/system/fingerprint", r.handler.GetSystemFingerprint)
-			protected.POST("/system/license", r.handler.SetSystemLicense)
-			protected.GET("/system/license", r.handler.ShowSystemLicense)
-			protected.PUT("/system/license/config", r.handler.UpdateSystemLicenseConfig)
 			protected.GET("/store", r.handler.PingStore)
 			protected.GET("/cache", r.handler.PingCache)
 			protected.GET("/engine", r.handler.PingEngine)
@@ -171,20 +109,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			queue.POST("/messages", r.handler.PublishMessageToQueue)
 			protected.GET("/ingestors", r.handler.ListIngestors)
 			protected.DELETE("/ingestors", r.handler.ShutdownIngestor)
-			// Enterprise-only endpoints authenticate normally. Do not accept
-			// credentials, uploads or mutate user state on unsupported operations.
-			protected.GET("/roles/permission", r.handler.ListRolesWithPermission)
-			protected.GET("/sensitive-words", r.handler.DownloadSensitiveWords)
-			protected.POST("/sensitive-words", r.handler.UploadSensitiveWords)
-			protected.POST("/email/verification", r.handler.BindVerificationEmail)
-			protected.GET("/email/verification", r.handler.ShowVerificationEmail)
-			protected.GET("/white-list", r.handler.ShowWhiteList)
-			protected.POST("/white-list", r.handler.AddWhiteList)
-			protected.POST("/white-list/batch", r.handler.BatchAddWhiteList)
-			protected.PUT("/white-list/:id", r.handler.UpdateWhiteList)
-			protected.DELETE("/white-list/:id", r.handler.DeleteWhiteList)
-			protected.DELETE("/white-list/batch", r.handler.BatchDeleteWhiteList)
-
 			// Service management
 			protected.GET("/services", r.handler.GetServices)
 			protected.GET("/service_types/:service_type", r.handler.GetServicesByType)
@@ -214,49 +138,16 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.POST("/sandbox/config", r.handler.SetSandboxConfig)
 			protected.POST("/sandbox/test", r.handler.TestSandboxConnection)
 
-			// Fingerprint
-			protected.GET("/fingerprint", r.handler.GetFingerprint)
-			// License
-			protected.POST("/license", r.handler.SetLicense)
-			protected.POST("/license/config", r.handler.UpdateLicenseConfig)
-			protected.GET("/license", r.handler.ShowLicense)
 			// Log level
 			protected.GET("/config/log", r.handler.GetLogLevel)
 			protected.PUT("/config/log", r.handler.SetLogLevel)
 			protected.GET("/all-models", r.handler.ListAllModels)
 			protected.GET("/all-models/*model_name", r.handler.ShowModel)
 
-			// provider pool route group
-			provider := protected.Group("/providers")
-			{
-				provider.GET("", r.handler.ListModelProviders)
-				provider.GET("/:provider_name/instances", r.handler.ListModelInstances)
-				provider.GET("/:provider_name/instances/:instance_name", r.handler.ShowProviderInstance)
-				provider.GET("/:provider_name/instances/:instance_name/balance", r.handler.ShowProviderInstanceBalance)
-				provider.GET("/:provider_name/instances/:instance_name/connection", r.handler.CheckInstanceConnection)
-				provider.POST("/:provider_name/connection", r.handler.CheckProviderConnection)
-				provider.PUT("/:provider_name/instances/:instance_name", r.handler.AlterProviderInstance)
-				provider.GET("/:provider_name/instances/:instance_name/models", r.handler.ListInstanceModels)
-				provider.PATCH("/:provider_name/instances/:instance_name/models/*model_name", r.handler.EnableOrDisableModel)
-				provider.POST("", r.handler.AddModelProvider)
-				provider.DELETE("", r.handler.DeleteModelProvider)
-				provider.POST("/:provider_name/instances", r.handler.AddModelInstance)
-				provider.DELETE("/:provider_name/instances", r.handler.DeleteModelInstance)
-				provider.POST("/:provider_name/instances/:instance_name/models", r.handler.AddModels)
-				provider.DELETE("/:provider_name/instances/:instance_name/models", r.handler.DeleteModels)
-				provider.GET("/:provider_name", r.handler.ShowProvider)
-				provider.GET("/:provider_name/models", r.handler.ListModels)
-				provider.GET("/:provider_name/models/:model_name", r.handler.ShowProviderModel)
-			}
+			RegisterEERouter(protected, r)
 		}
 	}
 
 	// Handle undefined routes
 	engine.NoRoute(r.handler.HandleNoRoute)
-}
-
-func (r *Router) registerEnterpriseKeyRoutes(protected *gin.RouterGroup) {
-	protected.GET("/users/:username/keys", r.handler.ListUserAPIKeys)
-	protected.POST("/users/:username/keys", r.handler.GenerateUserAPIKey)
-	protected.DELETE("/users/:username/keys/:key", r.handler.DeleteUserAPIKey)
 }

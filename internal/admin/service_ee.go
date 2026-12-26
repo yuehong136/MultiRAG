@@ -951,3 +951,17 @@ func (s *Service) ShowUsersPlanQuota(quota int) (map[string]any, error) {
 // CheckLicense preserves the community heartbeat response. It does not
 // grant access to enterprise features or verify an enterprise license.
 func CheckLicense() (common.ErrorCode, string) { return common.CodeLicenseValid, "" }
+
+// The community server does not persist enterprise token reports. Returning
+// an empty successful report would misrepresent unavailable data as zero use.
+func (s *Service) GetTokenStats(userName, fromDate, toDate, granularity string) ([]map[string]any, error) {
+	return nil, errors.New("API token stats are not supported")
+}
+
+func (s *Service) GetTokenUsersStats(fromDate, toDate string, top int) ([]map[string]any, error) {
+	return nil, errors.New("API token users stats are not supported")
+}
+
+func (s *Service) GetTokenStatsSummary(fromDate, toDate string) (map[string]any, error) {
+	return nil, errors.New("API token stats summary is not supported")
+}
