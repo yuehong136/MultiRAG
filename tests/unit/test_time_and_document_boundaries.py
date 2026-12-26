@@ -37,3 +37,25 @@ def test_csv_line_numbers(monkeypatch: pytest.MonkeyPatch, data: bytes, rows: li
     assert [chunk["top_int"][0] for chunk in chunks] == rows
     if b"continued" in data:
         assert "a\nb\ncontinued" in chunks[0]["content_with_weight"]
+
+
+@pytest.mark.parametrize(
+    ("data", "content", "lines"),
+    [
+        (
+            b'first,one\r\n"second,\r\nquestion","two\t""words""\r\ncontinued"\r\nthird,three\r\n',
+            ["Question: first\tAnswer: one", 'Question: second,\nquestion\tAnswer: two\t"words"\ncontinued', "Question: third\tAnswer: three"],
+            [1, 4, 5],
+        ),
+        (
+            b'first,one\n"second\nquestion",two\ntwo continued\nthird,three',
+            ["Question: first\tAnswer: one", "Question: second\nquestion\tAnswer: two\ntwo continued", "Question: third\tAnswer: three"],
+            [1, 4, 5],
+        ),
+        (b'"quoted, field"\t"line 1\n\nline 3"', ["Question: quoted, field\tAnswer: line 1\n\nline 3"], [3]),
+    ],
+)
+def test_csv_quoted_record_spans(data: bytes, content: list[str], lines: list[int]) -> None:
+    chunks = qa.chunk("questions.csv", binary=data, lang="English", callback=lambda *_: None)
+    assert [chunk["content_with_weight"] for chunk in chunks] == content
+    assert [chunk["top_int"][0] for chunk in chunks] == lines

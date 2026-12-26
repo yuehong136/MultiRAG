@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"multirag/internal/agent/runtime"
+	"multirag/internal/parser/parser"
 )
 
 func TestQAChunker_Registered(t *testing.T) {
@@ -283,5 +284,40 @@ func TestQAChunker_MarkdownRendersHTML(t *testing.T) {
 	if !strings.Contains(cww, "<strong>bold</strong>") &&
 		!strings.Contains(cww, "<b>bold</b>") {
 		t.Fatalf("markdown not rendered to HTML: %q", cww)
+	}
+}
+
+func TestQAChunkerQuotedRecords(t *testing.T) {
+	const source = "first,one\n\"second,\nquestion\",\"two\t\"\"words\"\"\ncontinued\"\nthird,three"
+	parsed := parser.NewCSVParser().ParseWithResult("questions.csv", []byte(source))
+	if parsed.Err != nil {
+		t.Fatal(parsed.Err)
+	}
+	for _, sample := range []struct {
+		format, content, answer string
+	}{
+		{parsed.OutputFormat, parsed.HTML, "two\t\"words\"\ncontinued"},
+		{"text", source, "two\t\"words\"\ncontinued"},
+		{"text", "first,one\n\"second,\nquestion\",two\ncontinuation\nthird,three", "two\ncontinuation"},
+		{"text", "first\tone\n\"second,\nquestion\"\t\"two,\ncontinued\"\nthird\tthree", "two,\ncontinued"},
+	} {
+		node, err := NewQAChunker(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := node.Invoke(t.Context(), map[string]any{"name": "questions.csv", "output_format": sample.format, sample.format: sample.content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks, _ := result["chunks"].([]map[string]any)
+		want := []string{"Question: first\tAnswer: one", "Question: second,\nquestion\tAnswer: " + sample.answer, "Question: third\tAnswer: three"}
+		if len(chunks) != len(want) {
+			t.Fatalf("%s: unexpected rows %v", sample.format, chunks)
+		}
+		for i, row := range chunks {
+			if row["content_with_weight"] != want[i] {
+				t.Errorf("%s row %d: got %q want %q", sample.format, i, row["content_with_weight"], want[i])
+			}
+		}
 	}
 }
