@@ -229,7 +229,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if definition.MaxTokens != 0 {
 				t.Fatal("catalog zero mutated")
 			}
-			if code, err := resolver.AlterModel("Groq", "default-asr", name, user.ID, "", map[string]any{"status": "inactive"}); err != nil || code != 0 {
+			if _, code, err := resolver.AlterModel("Groq", "default-asr", name, user.ID, "", map[string]any{"status": "inactive"}); err != nil || code != 0 {
 				t.Fatal(err)
 			}
 			beforeCalls := calls.Load()
@@ -239,7 +239,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if calls.Load() != beforeCalls {
 				t.Fatal("disabled model contacted provider")
 			}
-			if code, err := resolver.AlterModel("Groq", "default-asr", name, user.ID, "", map[string]any{"status": "active"}); err != nil || code != 0 {
+			if _, code, err := resolver.AlterModel("Groq", "default-asr", name, user.ID, "", map[string]any{"status": "active"}); err != nil || code != 0 {
 				t.Fatal(err)
 			}
 			if _, _, _, err := resolver.getModelConfig(user.ID, "", entity.ModelTypeSpeech2Text); err != nil {

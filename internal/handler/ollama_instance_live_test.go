@@ -42,6 +42,9 @@ func TestOllamaInstanceLiveHTTPAndSQL(t *testing.T) {
 	}
 	defer pool.Close()
 	active := "1"
+	if err := dao.DB.Create(&entity.Tenant{ID: "ollama-tenant", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := dao.DB.Create(&entity.UserTenant{ID: "ollama-owner", UserID: "ollama-owner", TenantID: "ollama-tenant", Role: "owner", InvitedBy: "ollama-owner", Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}

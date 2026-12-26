@@ -42,6 +42,9 @@ func TestXAIInstanceLiveHTTPAndSQL(t *testing.T) {
 	}
 	defer pool.Close()
 	active := "1"
+	if err := dao.DB.Create(&entity.Tenant{ID: "xai-tenant", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := dao.DB.Create(&entity.UserTenant{ID: "xai-owner", UserID: "xai-owner", TenantID: "xai-tenant", Role: "owner", InvitedBy: "xai-owner", Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}

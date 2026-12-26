@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 
 	"gorm.io/gorm"
@@ -56,15 +57,6 @@ func (change *InstanceChange) validate(create bool) error {
 	return nil
 }
 
-func instanceLookup(tx *gorm.DB, providerID, selector string, row *entity.TenantModelInstance) error {
-	// An exact ID wins over an ambiguous display name, within this provider only.
-	err := tx.Session(&gorm.Session{}).Where("provider_id = ? AND id = ?", providerID, selector).Take(row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return tx.Where("provider_id = ? AND instance_name = ?", providerID, selector).Take(row).Error
-	}
-	return err
-}
-
 func (change InstanceChange) apply(row *entity.TenantModelInstance, provider string, create bool) error {
 	if change.Name != nil {
 		row.InstanceName = *change.Name
@@ -104,10 +96,47 @@ func (change InstanceChange) apply(row *entity.TenantModelInstance, provider str
 	return nil
 }
 
-func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, providerName, selector string, change InstanceChange) (common.ErrorCode, error) {
+// catalogInventory applies only to a new active connection with no explicit
+// model_info. Empty inventories and name-only drafts intentionally stay empty.
+// A catalog declaration is not proof of a successful network verification.
+func (m *ModelProviderService) catalogInventory(providerName, region string) ([]InstanceModelInfo, error) {
+	if m.providerManager == nil {
+		return nil, errInvalidModelChange
+	}
+	provider := m.providerManager.FindProvider(providerName)
+	if region == "intl" && strings.EqualFold(providerName, "SiliconFlow") {
+		if regional := m.providerManager.FindProvider("siliconflow_intl"); regional != nil {
+			provider = regional
+		}
+	}
+	if provider == nil {
+		return nil, errInvalidModelChange
+	}
+	var entries []InstanceModelInfo
+	for _, preset := range provider.Models {
+		if preset == nil || preset.Name == "" || preset.MaxTokens < 0 || len(preset.ModelTypes) == 0 {
+			return nil, errInvalidModelChange
+		}
+		types, err := normalizeCustomModelTypes("", preset.ModelTypes)
+		if err != nil {
+			return nil, err
+		}
+		entry := InstanceModelInfo{Name: preset.Name, Types: types, MaxTokens: &preset.MaxTokens}
+		if preset.Tools != nil {
+			entry.Extra.Tools = &preset.Tools.Support
+		}
+		if preset.Thinking != nil {
+			entry.Extra.Thinking = &preset.Thinking.DefaultValue
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, providerName, selector string, change InstanceChange) (map[string]any, common.ErrorCode, error) {
 	create := selector == ""
 	if err := change.validate(create); err != nil {
-		return common.CodeBadRequest, err
+		return nil, common.CodeBadRequest, err
 	}
 	var snapshot *entity.TenantModelInstance
 	verified := "unknown"
@@ -116,41 +145,41 @@ func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, provide
 	if len(change.Models) > 0 && (change.Verify == nil || *change.Verify) {
 		owners, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
 		if err != nil || len(owners) != 1 {
-			return common.CodeForbidden, errInvalidModelChange
+			return nil, common.CodeForbidden, errInvalidModelChange
 		}
-		provider, err := m.modelProviderDAO.GetByTenantIDAndProviderName(owners[0].TenantID, providerName)
+		provider, err := m.modelProviderDAO.GetByTenantSelector(owners[0].TenantID, providerName)
 		if err != nil {
-			return common.CodeNotFound, err
+			return nil, common.CodeNotFound, err
 		}
 		var row entity.TenantModelInstance
 		row.ProviderID = provider.ID
 		if !create {
-			if err := instanceLookup(dao.DB.WithContext(ctx), provider.ID, selector, &row); err != nil {
-				return common.CodeNotFound, err
+			if err := dao.LookupModelInstance(dao.DB.WithContext(ctx), provider.ID, selector, &row); err != nil {
+				return nil, common.CodeNotFound, err
 			}
 		}
 		old := row
 		snapshot = &old
-		if err := change.apply(&row, providerName, create); err != nil {
-			return common.CodeBadRequest, err
+		if err := change.apply(&row, provider.ProviderName, create); err != nil {
+			return nil, common.CodeBadRequest, err
 		}
 		if !create && row.Extra != old.Extra && old.APIKey != "" && (change.Key == nil || *change.Key == "") {
-			return common.CodeBadRequest, errInvalidModelChange
+			return nil, common.CodeBadRequest, errInvalidModelChange
 		}
 		endpoint, err := decodeProviderInstanceExtra(row.Extra)
 		if err != nil {
-			return common.CodeBadRequest, err
+			return nil, common.CodeBadRequest, err
 		}
 		if code, err := m.CheckConnection(ctx, provider.ProviderName, userID, CheckConnectionRequest{APIKey: &row.APIKey, Region: endpoint.Region, BaseURL: endpoint.BaseURL}); err != nil {
-			return code, err
+			return nil, code, err
 		}
 		verified = "success"
 	}
-	code, err := m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
-		tx = tx.WithContext(ctx)
+	var result map[string]any
+	code, err := m.mutateOwnedModelResourcesWithContext(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		row := entity.TenantModelInstance{ProviderID: provider.ID}
 		if !create {
-			if err := instanceLookup(tx.Clauses(clause.Locking{Strength: "UPDATE"}), provider.ID, selector, &row); err != nil {
+			if err := dao.LookupModelInstance(tx.Clauses(clause.Locking{Strength: "UPDATE"}), provider.ID, selector, &row); err != nil {
 				return err
 			}
 		}
@@ -185,16 +214,91 @@ func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, provide
 				return err
 			}
 		}
-		changed := !create && (row.APIKey != before.APIKey || row.Extra != before.Extra)
-		if change.Models == nil && !changed {
-			return nil
+		if create && row.Status == "active" && change.Models == nil {
+			region := ""
+			if change.Region != nil {
+				region = strings.TrimSpace(*change.Region)
+			}
+			defaults, err := m.catalogInventory(provider.ProviderName, region)
+			if err != nil {
+				return err
+			}
+			change.Models = defaults
 		}
-		return replaceInstanceModels(tx, provider, &row, change.Models, verified, changed)
+		changed := !create && (row.APIKey != before.APIKey || row.Extra != before.Extra)
+		if change.Models != nil || changed {
+			if err := replaceInstanceModels(tx, provider, &row, change.Models, verified, changed); err != nil {
+				return err
+			}
+		}
+		var err error
+		result, err = instanceProjection(provider, &row)
+		return err
 	})
 	if errors.Is(err, errProviderInstanceExists) {
-		return common.CodeConflict, err
+		return nil, common.CodeConflict, err
 	}
-	return code, err
+	if err != nil {
+		return nil, code, err
+	}
+	return result, code, nil
+}
+
+// registeredModelProjection contains only public registration metadata. In
+// particular, do not return arbitrary instance or model extra fields.
+func (m *ModelProviderService) registeredModelProjection(provider *entity.TenantModelProvider, instance *entity.TenantModelInstance, model *entity.TenantModel) (map[string]any, error) {
+	if instance.ProviderID != provider.ID || model.ProviderID != provider.ID || model.InstanceID != instance.ID {
+		return nil, errModelSelectorMismatch
+	}
+	types, err := storedModelTypes(model)
+	if err != nil {
+		return nil, err
+	}
+	maxTokens, tools, rank := 0, false, 500
+	if m.providerManager != nil {
+		definition := m.providerManager.FindModel(m.providerManager.FindProvider(provider.ProviderName), model.ModelName)
+		if definition != nil {
+			maxTokens, tools, rank = definition.MaxTokens, definition.Tools != nil && definition.Tools.Support, definition.CatalogRank()
+		}
+	}
+	properties := map[string]any{}
+	verify := "unknown"
+	if model.Extra != "" && model.Extra != "{}" {
+		extra, err := decodeCustomModelExtra(model.Extra)
+		if err != nil {
+			return nil, err
+		}
+		maxTokens = extra.MaxTokens
+		if extra.Tools != nil {
+			tools = *extra.Tools
+		}
+		properties["max_dimension"], properties["dimensions"] = extra.MaxDimension, extra.Dimensions
+		if extra.Thinking != nil {
+			properties["thinking"] = *extra.Thinking
+		}
+		if extra.Verify == "success" || extra.Verify == "fail" {
+			verify = extra.Verify
+		}
+	}
+	features := []string{}
+	if tools {
+		features = append(features, "is_tools")
+	}
+	if properties["thinking"] == true {
+		features = append(features, "thinking")
+	}
+	effective := "inactive"
+	if instance.Status == "active" && model.Status == "active" {
+		effective = "active"
+	}
+	maps.Copy(properties, map[string]any{
+		"id": model.ID, "model_id": model.ID, "name": model.ModelName, "reference": model.ID,
+		"tenant_id": provider.TenantID, "provider_name": provider.ProviderName, "provider_id": provider.ID,
+		"instance_name": instance.InstanceName, "instance_id": instance.ID,
+		"status": model.Status, "effective_status": effective, "model_types": types, "verify": verify, "features": features,
+		"max_tokens": maxTokens, "is_tools": tools, "rank": rank, "extra": map[string]string{"verify": verify},
+	})
+	return properties, nil
 }
 
 func protectDefaultModels(tx *gorm.DB, tenantID string, models []entity.TenantModel) error {

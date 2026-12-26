@@ -167,7 +167,7 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					byName, err := instanceDAO.GetByProviderIDAndInstanceName(id, id)
+					byName, err := instanceDAO.GetByProviderSelector(id, id)
 					if err != nil || byName.Extra != want {
 						t.Fatalf("instance name lookup: instance=%+v, error=%v", byName, err)
 					}

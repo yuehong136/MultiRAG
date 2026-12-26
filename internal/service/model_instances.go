@@ -128,7 +128,8 @@ func (m *ModelProviderService) AddCustomModel(request *ModelRequest, userID stri
 	if request == nil {
 		return common.CodeBadRequest, fmt.Errorf("request is required")
 	}
-	return m.AddModel(context.Background(), &AddModelRequest{ProviderName: request.ProviderName, InstanceName: request.InstanceName, Models: []ModelRequest{*request}}, userID)
+	_, code, err := m.AddModel(context.Background(), &AddModelRequest{ProviderName: request.ProviderName, InstanceName: request.InstanceName, Models: []ModelRequest{*request}}, userID)
+	return code, err
 }
 
 func (m *ModelProviderService) instanceModelDefinition(provider *models.Provider, providerID, instanceID, name string) (*models.Model, error) {

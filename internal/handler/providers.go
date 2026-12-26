@@ -214,12 +214,12 @@ func (h *ProviderHandler) saveInstance(c *gin.Context, selector string) {
 		invalid()
 		return
 	}
-	code, err = h.modelProviderService.SaveInstance(c.Request.Context(), user.ID, c.Param("provider_name"), selector, req)
+	instance, code, err := h.modelProviderService.SaveInstance(c.Request.Context(), user.ID, c.Param("provider_name"), selector, req)
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, "Unable to save provider instance")
 		return
 	}
-	common.SuccessWithMessage(c, "success")
+	common.SuccessWithData(c, instance, "success")
 }
 
 func (h *ProviderHandler) ListProviderInstances(c *gin.Context) {
@@ -445,7 +445,11 @@ func (h *ProviderHandler) AlterModel(c *gin.Context) {
 	if req.Extra != nil {
 		changes["extra"] = req.Extra
 	}
-	code, err = h.modelProviderService.AlterModel(c.Param("provider_name"), c.Param("instance_name"), name, user.ID, id, changes)
+	if len(changes) == 0 {
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "At least one model update is required")
+		return
+	}
+	model, code, err := h.modelProviderService.AlterModel(c.Param("provider_name"), c.Param("instance_name"), name, user.ID, id, changes)
 	if err != nil {
 		message = err.Error()
 		if code == common.CodeServerError {
@@ -454,10 +458,11 @@ func (h *ProviderHandler) AlterModel(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	common.SuccessNoData(c, "success")
+	common.SuccessWithData(c, model, "success")
 }
 
 type DropInstanceModelRequest struct {
+	Names    []string `json:"model_name"`
 	ModelIDs []string `json:"model_ids"`
 	Models   []string `json:"models"`
 }
@@ -472,6 +477,13 @@ func (h *ProviderHandler) DropInstanceModels(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid model deletion request")
 		return
+	}
+	if req.Names != nil {
+		if req.ModelIDs != nil || req.Models != nil {
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Conflicting model selectors")
+			return
+		}
+		req.Models = req.Names
 	}
 	if len(req.ModelIDs) == 0 && len(req.Models) == 0 {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "model_ids or models is required")

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"multirag/internal/entity"
 	modelsPackage "multirag/internal/entity/models"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -126,56 +126,60 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user, model
 		if definition == nil {
 			continue
 		}
-		models := map[string][]string{}
-		registeredIDs := map[string]string{}
-		for _, catalog := range definition.Models {
-			models[catalog.Name] = slices.Clone(catalog.ModelTypes)
-		}
 		for _, stored := range byInstance[instance.ID] {
 			if stored.ProviderID != instance.ProviderID {
 				return nil, fmt.Errorf("model binding provider mismatch")
 			}
 			if stored.Status != "active" {
-				delete(models, stored.ModelName)
 				continue
 			}
-			model, err := m.registeredModelDefinition(definition, stored)
+			if shared && !modelsPackage.IsRegisteredModelID(stored.ID) {
+				continue
+			}
+			item, err := m.registeredModelProjection(provider, instance, stored)
 			if err != nil {
 				return nil, err
 			}
-			models[stored.ModelName] = model.ModelTypes
-			registeredIDs[stored.ModelName] = stored.ID
-		}
-		names := make([]string, 0, len(models))
-		for name := range models {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			types := models[name]
+			if !modelsPackage.IsRegisteredModelID(stored.ID) {
+				delete(item, "model_id")
+				delete(item, "id")
+				delete(item, "reference")
+			}
+			name := stored.ModelName
+			types := item["model_types"].([]string)
 			if filter != "" && !slices.Contains(types, filter) {
 				continue
 			}
-			item := map[string]any{"provider_name": provider.ProviderName, "llm_factory": provider.ProviderName, "instance_name": instance.InstanceName, "model_name": name, "llm_name": name, "model_type": modelTypesForAPI(types), "model_types": types}
-			if id := registeredIDs[name]; modelsPackage.IsRegisteredModelID(id) {
-				item["id"], item["model_id"] = id, id
-			} else if shared {
-				continue
-			}
+			item["llm_factory"], item["model_name"], item["llm_name"] = provider.ProviderName, name, name
+			item["model_type"] = modelTypesForAPI(types)
 			rows = append(rows, item)
 		}
 	}
-	for _, row := range rows {
-		row["tenant_id"], row["tenant_name"] = info.ID, info.Name
-	}
-	sort.SliceStable(rows, func(i, j int) bool {
-		key := func(row map[string]any) string {
-			return strings.ToLower(fmt.Sprint(row["provider_name"])) + "/" + fmt.Sprint(row["instance_name"]) + "/" + fmt.Sprint(row["model_name"])
+	ranks := map[string]int{}
+	if m.providerManager != nil {
+		for _, provider := range m.providerManager.Providers {
+			ranks[strings.ToLower(provider.Name)] = provider.Rank
 		}
-		return key(rows[i]) < key(rows[j])
+	}
+	for _, row := range rows {
+		row["tenant_id"], row["tenant_name"], row["name"] = info.ID, info.Name, row["model_name"]
+		if row["rank"] == nil {
+			row["rank"] = 500
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b map[string]any) int {
+		left, right := strings.ToLower(a["provider_name"].(string)), strings.ToLower(b["provider_name"].(string))
+		first, _ := a["instance_name"].(string)
+		second, _ := b["instance_name"].(string)
+		return cmp.Or(cmp.Compare(ranks[right], ranks[left]), cmp.Compare(left, right), cmp.Compare(first, second), compareModelInventory(a, b))
 	})
 	return rows, nil
 }
+
+func compareModelInventory(a, b map[string]any) int {
+	return cmp.Or(cmp.Compare(b["rank"].(int), a["rank"].(int)), cmp.Compare(a["name"].(string), b["name"].(string)))
+}
+
 func (s *TenantService) SetTenantDefaultModelByID(ctx context.Context, user, kind string, id int64) error {
 	columns := map[string]string{"chat": "tenant_llm_id", "embedding": "tenant_embd_id", "rerank": "tenant_rerank_id", "asr": "tenant_asr_id", "image2text": "tenant_img2txt_id", "tts": "tenant_tts_id", "ocr": "tenant_ocr_id"}
 	column, ok := columns[kind]

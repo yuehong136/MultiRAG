@@ -375,7 +375,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := tenantSvc.GetDefaultModelName("owner-tenant", entity.ModelTypeChat)
-	if err != nil || saved != "Qwen/custom@local-1@vllm" {
+	if err != nil || saved != "Qwen/custom@local-1@VLLM" {
 		t.Fatalf("saved default %q %v", saved, err)
 	}
 	if _, _, _, enabled, err := tenantSvc.GetModelInfo("owner-tenant", saved, "chat"); err != nil || !enabled {
@@ -411,8 +411,16 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if _, err := svc.GetChatModel("owner-tenant", "default-model@default@vllm"); err != nil {
 		t.Fatal(err)
 	}
-	if err := dao.DB.Model(&entity.Tenant{}).Where("id = ?", "owner-tenant").Update("llm_id", "").Error; err != nil {
+	var bound string
+	if err := readback.QueryRow("SELECT tenant_llm_id FROM t_ai_tenants WHERE id='owner-tenant'").Scan(&bound); err != nil || !models.IsRegisteredModelID(bound) {
+		t.Fatal("case-insensitive provider selection lost the registered ID", err)
+	}
+	if err := tenantSvc.SetTenantDefaultModels("owner", "", "", "", "chat", ""); err != nil {
 		t.Fatal(err)
+	}
+	var cleared bool
+	if err := readback.QueryRow("SELECT tenant_llm_id IS NULL AND llm_id='' FROM t_ai_tenants WHERE id='owner-tenant'").Scan(&cleared); err != nil || !cleared {
+		t.Fatal("default not cleared atomically", err)
 	}
 	if _, err := svc.GetChatModel("owner-tenant", ""); err == nil || !strings.Contains(err.Error(), "no default") {
 		t.Fatal("empty default not explicit", err)

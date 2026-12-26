@@ -18,6 +18,8 @@ package dao
 
 import (
 	"context"
+	"errors"
+	"gorm.io/gorm"
 	"multirag/internal/entity"
 )
 
@@ -35,17 +37,26 @@ func (dao *TenantModelInstanceDAO) Create(instance *entity.TenantModelInstance) 
 
 func (dao *TenantModelInstanceDAO) GetAllInstancesByProviderID(providerID string) ([]*entity.TenantModelInstance, error) {
 	var instances []*entity.TenantModelInstance
-	err := DB.Where("provider_id = ?", providerID).Find(&instances).Error
+	err := DB.Where("provider_id = ?", providerID).Order("instance_name, id").Find(&instances).Error
 	if err != nil {
 		return nil, err
 	}
 	return instances, nil
 }
 
-func (dao *TenantModelInstanceDAO) GetByProviderIDAndInstanceName(providerID, instanceName string) (*entity.TenantModelInstance, error) {
+// LookupModelInstance applies the same ID-first rule to reads and locked
+// mutations, never selecting an instance outside the resolved provider.
+func LookupModelInstance(tx *gorm.DB, providerID, selector string, row *entity.TenantModelInstance) error {
+	err := tx.Session(&gorm.Session{}).Where("provider_id = ? AND id = ?", providerID, selector).Take(row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return tx.Where("provider_id = ? AND instance_name = ?", providerID, selector).Take(row).Error
+	}
+	return err
+}
+
+func (dao *TenantModelInstanceDAO) GetByProviderSelector(providerID, selector string) (*entity.TenantModelInstance, error) {
 	var instance entity.TenantModelInstance
-	err := DB.Where("provider_id = ? AND instance_name = ?", providerID, instanceName).First(&instance).Error
-	if err != nil {
+	if err := LookupModelInstance(DB, providerID, selector, &instance); err != nil {
 		return nil, err
 	}
 	return &instance, nil
@@ -59,11 +70,6 @@ func (dao *TenantModelInstanceDAO) GetByID(id string) (*entity.TenantModelInstan
 		return nil, err
 	}
 	return &instance, nil
-}
-
-func (dao *TenantModelInstanceDAO) DeleteByProviderIDAndInstanceName(providerID, instanceName string) (int64, error) {
-	result := DB.Unscoped().Where("provider_id = ? and instance_name = ?", providerID, instanceName).Delete(&entity.TenantModelInstance{})
-	return result.RowsAffected, result.Error
 }
 
 func (d *TenantModelInstanceDAO) GetByProviderIDsWithContext(ctx context.Context, ids []string) ([]*entity.TenantModelInstance, error) {

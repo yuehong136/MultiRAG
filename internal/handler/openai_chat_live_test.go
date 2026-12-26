@@ -205,7 +205,7 @@ func TestOpenAIChatRealRoute(t *testing.T) {
 	r := send(t.Context(), token, "model", "q", true)
 	raw, err = io.ReadAll(r.Body)
 	r.Body.Close()
-	if err != nil || !strings.Contains(string(raw), `"content":"first"`) || !strings.Contains(string(raw), `"content":" second"`) || !strings.HasSuffix(string(raw), "data: [DONE]\n\n") {
+	if err != nil || !strings.Contains(string(raw), `"content":"first"`) || !strings.Contains(string(raw), `"content":" second"`) || !strings.Contains(string(raw), "\"reference\":[]") || !strings.HasSuffix(string(raw), "data: [DONE]\n\n") {
 		t.Fatalf("stream response: %s", raw)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

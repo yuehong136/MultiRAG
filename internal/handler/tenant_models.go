@@ -20,7 +20,16 @@ func (h *ProviderHandler) ListTenantModels(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid owner tenant")
 		return
 	}
-	rows, err := h.modelProviderService.ListTenantModels(c.Request.Context(), user.ID, c.Query("type"), c.Query("owner_tenant_id"))
+	filters := append(c.QueryArray("model_type"), c.QueryArray("type")...)
+	if len(filters) > 1 {
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "ambiguous model type")
+		return
+	}
+	var modelType string
+	if len(filters) == 1 {
+		modelType = filters[0]
+	}
+	rows, err := h.modelProviderService.ListTenantModels(c.Request.Context(), user.ID, modelType, c.Query("owner_tenant_id"))
 	if errors.Is(err, service.ErrModelInventoryDenied) {
 		common.ResponseWithCodeData(c, common.CodePermissionError, nil, "model inventory unavailable")
 		return

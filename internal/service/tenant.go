@@ -455,8 +455,16 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 			if err != nil {
 				return err
 			}
-			if modelProvider != "" && modelProvider != provider.ProviderName ||
-				modelInstance != "" && modelInstance != instance.InstanceName ||
+			if modelProvider != "" {
+				var selected entity.TenantModelProvider
+				if err := dao.LookupTenantProvider(tx, tenant.ID, modelProvider, &selected); err != nil {
+					return err
+				}
+				if selected.ID != provider.ID {
+					return fmt.Errorf("model selection conflicts with model_id")
+				}
+			}
+			if modelInstance != "" && modelInstance != instance.InstanceName ||
 				modelName != "" && modelName != stored.ModelName {
 				return fmt.Errorf("model selection conflicts with model_id")
 			}

@@ -3,12 +3,12 @@ package service
 import "testing"
 
 func TestEncodeModelInstanceExtraDefaultsRegion(t *testing.T) {
-	extra, err := encodeModelInstanceExtra("  ")
+	extra, err := encodeProviderInstanceExtra("  ", "")
 	if err != nil {
-		t.Fatalf("encodeModelInstanceExtra() error = %v", err)
+		t.Fatalf("encodeProviderInstanceExtra() error = %v", err)
 	}
 	if extra != `{"region":"default"}` {
-		t.Fatalf("encodeModelInstanceExtra() = %q", extra)
+		t.Fatalf("encodeProviderInstanceExtra() = %q", extra)
 	}
 }
 
@@ -25,19 +25,19 @@ func TestDecodeModelInstanceRegion(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := decodeModelInstanceRegion(test.extra)
+			got, err := decodeProviderInstanceExtra(test.extra)
 			if err != nil {
-				t.Fatalf("decodeModelInstanceRegion() error = %v", err)
+				t.Fatalf("decodeProviderInstanceExtra() error = %v", err)
 			}
-			if got != test.want {
-				t.Fatalf("decodeModelInstanceRegion() = %q, want %q", got, test.want)
+			if got.Region != test.want {
+				t.Fatalf("decodeProviderInstanceExtra() = %q, want %q", got.Region, test.want)
 			}
 		})
 	}
 }
 
 func TestDecodeModelInstanceRegionRejectsInvalidJSON(t *testing.T) {
-	if _, err := decodeModelInstanceRegion("not-json"); err == nil {
-		t.Fatal("decodeModelInstanceRegion() error = nil")
+	if _, err := decodeProviderInstanceExtra("not-json"); err == nil {
+		t.Fatal("decodeProviderInstanceExtra() error = nil")
 	}
 }
