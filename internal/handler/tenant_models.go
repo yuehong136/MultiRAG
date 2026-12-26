@@ -29,7 +29,21 @@ func (h *ProviderHandler) ListTenantModels(c *gin.Context) {
 	if len(filters) == 1 {
 		modelType = filters[0]
 	}
-	rows, err := h.modelProviderService.ListTenantModels(c.Request.Context(), user.ID, modelType, c.Query("owner_tenant_id"))
+	page, ok := inventoryPageFromRequest(c)
+	if !ok {
+		return
+	}
+	active, ok := inventoryFlag(c, "active")
+	if !ok {
+		return
+	}
+	var rows []map[string]any
+	var err error
+	if page.size > 0 {
+		rows, err = h.modelProviderService.ListRegisteredModels(c.Request.Context(), user.ID, modelType, c.Query("owner_tenant_id"), active)
+	} else {
+		rows, err = h.modelProviderService.ListTenantModels(c.Request.Context(), user.ID, modelType, c.Query("owner_tenant_id"))
+	}
 	if errors.Is(err, service.ErrModelInventoryDenied) {
 		common.ResponseWithCodeData(c, common.CodePermissionError, nil, "model inventory unavailable")
 		return
@@ -38,5 +52,5 @@ func (h *ProviderHandler) ListTenantModels(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeNotFound, nil, "model inventory unavailable")
 		return
 	}
-	common.SuccessWithData(c, rows, "success")
+	page.respond(c, rows)
 }

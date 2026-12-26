@@ -51,6 +51,8 @@ func TestProviderSelectorLifecycle(t *testing.T) {
 		c.Next()
 	})
 	const base = "/providers/:provider_name/instances"
+	app.GET("/providers", h.ListProviders)
+	app.GET("/models/default", NewTenantHandler(service.NewTenantService(), nil).GetModels)
 	app.POST(base, h.CreateProviderInstance)
 	app.GET(base, h.ListProviderInstances)
 	app.DELETE(base, h.DropProviderInstance)
@@ -150,6 +152,66 @@ func TestProviderSelectorLifecycle(t *testing.T) {
 	}
 	if err := db.Model(&entity.Tenant{}).Where("id=?", "owner").Update("tenant_llm_id", mid).Error; err != nil {
 		t.Fatal(err)
+	}
+	// The settings page needs all owned registrations, including disabled
+	// ones. The team picker must not be able to use an inactive model.
+	page := func(actor, url string, total, size, n int) []any {
+		t.Helper()
+		body := request(actor, "GET", url, "", true).(map[string]any)
+		items, ok := body["items"].([]any)
+		expected := min(size, max(0, total-(n-1)*size))
+		if !ok || len(items) != expected || body["total"] != float64(total) || body["page"] != float64(n) || body["page_size"] != float64(size) {
+			t.Fatalf("inventory %s: %#v", url, body)
+		}
+		return items
+	}
+	for _, bad := range []string{"page=0", "page=1&page=2", "page=01", "page_size=-1", "page_size=101", "page=2147483648", "page=1&active=no"} {
+		request("owner", "GET", "/models?"+bad, "", false)
+	}
+	for _, path := range []string{"/providers?available=true&page=1&page_size=100", "/providers?available=false&page=1&page_size=100"} {
+		for _, raw := range page("owner", path, 2, 100, 1) {
+			row := raw.(map[string]any)
+			if _, ok := row["model_types"].([]any); !ok || row["status"] != "active" || row["has_instance"] != true {
+				t.Fatal(row)
+			}
+		}
+	}
+	page("owner", path+"?page=1&page_size=100", 2, 100, 1)
+	page("owner", "/models?page=1&page_size=100", 4, 100, 1)
+	page("owner", "/models?page=2&page_size=3", 4, 3, 2)
+	page("owner", "/models?page=2147483647&page_size=100", 4, 100, 2147483647)
+	request("other", "GET", "/models?owner_tenant_id=owner&page=1", "", false)
+	if err := db.Create(&entity.UserTenant{ID: "reader", TenantID: "owner", UserID: "reader", Role: "normal", InvitedBy: "owner", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&entity.TenantModel{}).Where("model_name=? AND instance_id=?", "A", id).Update("status", "inactive").Error; err != nil {
+		t.Fatal(err)
+	}
+	page("owner", "/models?page=1&active=false", 4, 100, 1)
+	page("owner", "/models?page=1&active=true", 3, 100, 1)
+	page("reader", "/models?page=1&active=false&owner_tenant_id=owner", 3, 100, 1)
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id=?", id).Update("status", "inactive").Error; err != nil {
+		t.Fatal(err)
+	}
+	page("owner", "/models?page=1&active=false", 4, 100, 1)
+	page("reader", "/models?page=1&owner_tenant_id=owner", 1, 100, 1)
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id=?", id).Update("status", "active").Error; err != nil {
+		t.Fatal(err)
+	}
+	request("owner", "PATCH", modelsPath+"/A", `{"status":"active"}`, true)
+	choices := request("owner", "GET", "/models/default", "", true).(map[string]any)["models"].([]any)
+	found := false
+	for _, raw := range choices {
+		item := raw.(map[string]any)
+		if _, ok := item["model_id"].(string); !ok {
+			t.Fatal(item)
+		}
+		if item["model_type"] == "chat" && item["model_id"] == mid && item["enable"] == true {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing registered default: %#v", choices)
 	}
 	request("owner", "PATCH", encoded, patch, false)
 	request("owner", "DELETE", modelsPath, `{"model_name":["web/model"]}`, false)

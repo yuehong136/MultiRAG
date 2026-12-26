@@ -47,42 +47,21 @@ func NewProviderHandler(userService *service.UserService, modelProviderService *
 }
 
 func (h *ProviderHandler) ListProviders(c *gin.Context) {
-
-	keywords := ""
-	if queryKeywords := c.Query("available"); queryKeywords != "" {
-		keywords = queryKeywords
-	}
-
-	// convert keywords to small case
-	keywords = strings.ToLower(keywords)
-	if keywords == "true" {
-		// list pool providers
-		providers, err := dao.GetModelProviderManager().ListProviders()
-		if err != nil {
-			common.ErrorWithCode(c, common.CodeNotFound, err.Error())
-			return
-		}
-
-		for _, provider := range providers {
-			delete(provider, "url_suffix")
-			delete(provider, "tags")
-		}
-
-		common.SuccessWithData(c, providers, "success")
+	page, ok := inventoryPageFromRequest(c)
+	if !ok {
 		return
 	}
-
+	available, ok := inventoryFlag(c, "available")
+	if !ok {
+		return
+	}
 	userID := c.GetString("user_id")
-
-	// list tenant providers
-	providers, errorCode, err := h.modelProviderService.ListProvidersOfTenant(userID)
-	if err != nil || errorCode != common.CodeSuccess {
-		common.ResponseWithCodeData(c, errorCode, nil, err.Error())
+	rows, code, err := h.modelProviderService.ProviderInventory(c.Request.Context(), userID, available, page.size != 0)
+	if err != nil {
+		common.ResponseWithCodeData(c, code, nil, "provider inventory unavailable")
 		return
 	}
-
-	common.SuccessWithData(c, providers, "success")
-	return
+	page.respond(c, rows)
 }
 
 type AddProviderRequest struct {
@@ -223,6 +202,10 @@ func (h *ProviderHandler) saveInstance(c *gin.Context, selector string) {
 }
 
 func (h *ProviderHandler) ListProviderInstances(c *gin.Context) {
+	page, ok := inventoryPageFromRequest(c)
+	if !ok {
+		return
+	}
 	providerName := c.Param("provider_name")
 	if providerName == "" {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
@@ -237,7 +220,7 @@ func (h *ProviderHandler) ListProviderInstances(c *gin.Context) {
 		return
 	}
 
-	common.SuccessWithData(c, instances, "success")
+	page.respond(c, instances)
 }
 
 func (h *ProviderHandler) ShowProviderInstance(c *gin.Context) {
@@ -368,6 +351,10 @@ func (h *ProviderHandler) DropProviderInstance(c *gin.Context) {
 }
 
 func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
+	page, ok := inventoryPageFromRequest(c)
+	if !ok {
+		return
+	}
 	providerName := c.Param("provider_name")
 	if providerName == "" {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
@@ -384,7 +371,7 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 			common.ErrorWithCode(c, common.CodeServerError, "Provider model listing failed")
 			return
 		}
-		common.SuccessWithData(c, models, "success")
+		page.respond(c, models)
 		return
 	}
 	models, err := h.modelProviderService.ListInstanceModels(providerName, instanceName, c.GetString("user_id"))
@@ -392,7 +379,7 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 		common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 		return
 	}
-	common.SuccessWithData(c, models, "success")
+	page.respond(c, models)
 }
 
 type AlterModelRequest struct {

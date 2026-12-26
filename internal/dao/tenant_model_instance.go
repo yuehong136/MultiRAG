@@ -72,11 +72,15 @@ func (dao *TenantModelInstanceDAO) GetByID(id string) (*entity.TenantModelInstan
 	return &instance, nil
 }
 
-func (d *TenantModelInstanceDAO) GetByProviderIDsWithContext(ctx context.Context, ids []string) ([]*entity.TenantModelInstance, error) {
+func (d *TenantModelInstanceDAO) GetByProviderIDsWithContext(ctx context.Context, ids []string, activeOnly bool) ([]*entity.TenantModelInstance, error) {
 	rows := []*entity.TenantModelInstance{}
 	if len(ids) == 0 {
 		return rows, nil
 	}
-	err := DB.WithContext(ctx).Where("provider_id IN ? AND status = ?", ids, "active").Order("instance_name, id").Find(&rows).Error
+	query := DB.WithContext(ctx).Where("provider_id IN ?", ids)
+	if activeOnly {
+		query = query.Where("status = ?", "active")
+	}
+	err := query.Order("instance_name, id").Find(&rows).Error
 	return rows, err
 }

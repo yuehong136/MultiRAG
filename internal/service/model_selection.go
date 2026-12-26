@@ -61,6 +61,16 @@ func modelTypesForAPI(types []string) []string {
 }
 
 func (m *ModelProviderService) ListTenantModels(ctx context.Context, user, modelType, owner string) ([]map[string]any, error) {
+	return m.listModelInventory(ctx, user, modelType, owner, false, true)
+}
+
+// ListRegisteredModels lists editable registrations, including disabled rows for
+// their owner. Shared readers can only select fully active registrations.
+func (m *ModelProviderService) ListRegisteredModels(ctx context.Context, user, modelType, owner string, activeOnly bool) ([]map[string]any, error) {
+	return m.listModelInventory(ctx, user, modelType, owner, true, activeOnly)
+}
+
+func (m *ModelProviderService) listModelInventory(ctx context.Context, user, modelType, owner string, registeredOnly, activeOnly bool) ([]map[string]any, error) {
 	info, shared, err := resolveModelListTenant(ctx, user, owner)
 	if err != nil {
 		return nil, err
@@ -75,7 +85,7 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user, model
 		filter = typ.String()
 	}
 	bindings := []TenantModelItem{}
-	if !shared {
+	if !shared && !registeredOnly {
 		err = dao.DB.WithContext(ctx).Model(&entity.TenantLLM{}).Select("id, llm_factory AS provider, llm_name AS name, mdl_type AS type").Where("tenant_id = ? AND status = ? AND mdl_type IS NOT NULL AND llm_name IS NOT NULL", tenant, "1").Order("id").Scan(&bindings).Error
 		if err != nil {
 			return nil, err
@@ -98,7 +108,8 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user, model
 		ids = append(ids, p.ID)
 		byProvider[p.ID] = p
 	}
-	instances, err := m.modelInstanceDAO.GetByProviderIDsWithContext(ctx, ids)
+	activeOnly = activeOnly || shared
+	instances, err := m.modelInstanceDAO.GetByProviderIDsWithContext(ctx, ids, activeOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -123,17 +134,17 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user, model
 			return nil, fmt.Errorf("provider catalog unavailable")
 		}
 		definition := m.providerManager.FindProvider(provider.ProviderName)
-		if definition == nil {
+		if definition == nil && !registeredOnly {
 			continue
 		}
 		for _, stored := range byInstance[instance.ID] {
 			if stored.ProviderID != instance.ProviderID {
 				return nil, fmt.Errorf("model binding provider mismatch")
 			}
-			if stored.Status != "active" {
+			if activeOnly && stored.Status != "active" {
 				continue
 			}
-			if shared && !modelsPackage.IsRegisteredModelID(stored.ID) {
+			if (shared || registeredOnly) && !modelsPackage.IsRegisteredModelID(stored.ID) {
 				continue
 			}
 			item, err := m.registeredModelProjection(provider, instance, stored)
@@ -147,6 +158,13 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user, model
 			}
 			name := stored.ModelName
 			types := item["model_types"].([]string)
+			if registeredOnly {
+				types = slices.DeleteFunc(types, func(s string) bool { return s == "doc_parse" })
+				if len(types) == 0 {
+					continue
+				}
+				item["model_types"] = types
+			}
 			if filter != "" && !slices.Contains(types, filter) {
 				continue
 			}

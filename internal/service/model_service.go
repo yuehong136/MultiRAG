@@ -142,57 +142,115 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 	return common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[string]interface{}, common.ErrorCode, error) {
+func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[string]any, common.ErrorCode, error) {
+	return m.ProviderInventory(context.Background(), userID, false, false)
+}
 
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
-	if err != nil {
-		return nil, common.CodeServerError, err
+// ProviderInventory joins catalog capabilities with the selected tenant's
+// registrations. URL and capability fields never come from instance secrets.
+func (m *ModelProviderService) ProviderInventory(ctx context.Context, userID string, available, paged bool) ([]map[string]any, common.ErrorCode, error) {
+	if m.providerManager == nil {
+		return nil, common.CodeServerError, errors.New("provider catalog unavailable")
 	}
-
-	if len(tenants) == 0 {
-		return nil, common.CodeNotFound, errors.New("user has no tenants")
-	}
-
-	tenantID := tenants[0].TenantID
-
-	providerNames, err := m.modelProviderDAO.ListByID(tenantID)
-	if err != nil {
-		return nil, common.CodeServerError, err
-	}
-
-	var names []string
-	if err := dao.DB.Model(&entity.TenantModelProvider{}).Joins("JOIN tenant_model_instance i ON i.provider_id = tenant_model_provider.id").Where("tenant_id = ?", tenantID).Distinct("provider_name").Pluck("provider_name", &names).Error; err != nil {
-		return nil, common.CodeServerError, err
-	}
-	configured := map[string]bool{}
-	for _, name := range names {
-		configured[name] = true
-	}
-	variants := make(map[string]int, len(providerNames))
-	for _, name := range providerNames {
-		variants[strings.ToLower(name)]++
-	}
-	result := []map[string]interface{}{}
-	for _, providerName := range providerNames {
-		if m.providerManager == nil {
-			return nil, common.CodeServerError, errors.New("provider catalog unavailable")
-		}
-		if isExcludedTenantProvider(providerName) || m.providerManager.FindProvider(providerName) == nil {
-			continue
-		}
-		provider, err := m.providerManager.GetProviderByName(providerName)
+	if available && !paged {
+		providers, err := m.providerManager.ListProviders()
 		if err != nil {
+			return nil, common.CodeNotFound, err
+		}
+		for _, provider := range providers {
+			delete(provider, "url_suffix")
+			delete(provider, "tags")
+		}
+		return providers, common.CodeSuccess, nil
+	}
+	tenantID, err := activeOwnedModelTenant(ctx, userID)
+	if err != nil {
+		return nil, common.CodeNotFound, err
+	}
+	providers, err := m.modelProviderDAO.GetByTenantIDWithContext(ctx, tenantID)
+	if err != nil {
+		return nil, common.CodeServerError, err
+	}
+	var configuredIDs []string
+	if err := dao.DB.WithContext(ctx).Model(&entity.TenantModelProvider{}).Joins("JOIN tenant_model_instance i ON i.provider_id = tenant_model_provider.id").Where("tenant_id = ?", tenantID).Distinct("i.provider_id").Pluck("i.provider_id", &configuredIDs).Error; err != nil {
+		return nil, common.CodeServerError, err
+	}
+	registered := map[string]entity.ModelType{}
+	if paged && !available && len(configuredIDs) > 0 {
+		var existing []entity.TenantModel
+		if err := dao.DB.WithContext(ctx).Select("provider_id", "model_type").Distinct("provider_id", "model_type").Where("provider_id IN ?", configuredIDs).Find(&existing).Error; err != nil {
 			return nil, common.CodeServerError, err
 		}
-		// A unique registration uses the catalog spelling. Keep exact names
-		// when historical variants coexist so each still selects its own row.
-		if variants[strings.ToLower(providerName)] > 1 {
-			provider["name"] = providerName
+		for _, model := range existing {
+			registered[model.ProviderID] |= entity.ModelType(model.ModelType)
 		}
-		provider["has_instance"] = configured[providerName]
-		result = append(result, provider)
 	}
-
+	variants := map[string]int{}
+	for _, p := range providers {
+		variants[strings.ToLower(p.ProviderName)]++
+	}
+	configured := map[string]bool{}
+	result := make([]map[string]any, 0, len(providers))
+	for _, p := range providers {
+		row, err := m.providerManager.GetProviderByName(p.ProviderName)
+		if err != nil {
+			if !paged {
+				continue
+			}
+			row = map[string]any{"name": p.ProviderName}
+		}
+		if !paged && isExcludedTenantProvider(p.ProviderName) {
+			continue
+		}
+		// Keep historical spelling when variants coexist and an exact name
+		// is necessary to select the correct registration.
+		if variants[strings.ToLower(p.ProviderName)] > 1 {
+			row["name"] = p.ProviderName
+		}
+		name := row["name"].(string)
+		configured[name] = slices.Contains(configuredIDs, p.ID)
+		row["id"] = p.ID
+		result = append(result, row)
+	}
+	if available {
+		result, err = m.providerManager.ListProviders()
+		if err != nil {
+			return nil, common.CodeNotFound, err
+		}
+	}
+	for _, row := range result {
+		name := row["name"].(string)
+		row["has_instance"] = configured[name]
+		if !paged {
+			continue
+		}
+		id, _ := row["id"].(string)
+		mask := registered[id]
+		if catalog := m.providerManager.FindProvider(name); catalog != nil {
+			if len(catalog.URL) > 0 {
+				row["url"] = catalog.URL
+			} else {
+				delete(row, "url")
+			}
+			for _, model := range catalog.Models {
+				if model != nil {
+					mask |= entity.ModelTypeFromStrings(model.ModelTypes)
+				}
+			}
+		}
+		switch strings.ToLower(name) {
+		case "mineru", "paddleocr", "opendataloader", "somark":
+			mask |= entity.ModelTypeOCR
+		}
+		capabilities := (mask &^ entity.ModelTypeDocumentParse).HumanReadable()
+		if capabilities == nil {
+			capabilities = []string{}
+		}
+		slices.Sort(capabilities)
+		row["status"], row["model_types"] = "active", capabilities
+		delete(row, "url_suffix")
+		delete(row, "tags")
+	}
 	return result, common.CodeSuccess, nil
 }
 

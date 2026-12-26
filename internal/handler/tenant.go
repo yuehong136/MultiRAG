@@ -22,6 +22,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"multirag/internal/common"
+	"multirag/internal/entity/models"
 	"multirag/internal/service"
 )
 
@@ -52,11 +53,24 @@ func (h *TenantHandler) GetModels(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeExceptionError, false, err.Error())
 		return
 	}
-	if defaultModels == nil {
-		defaultModels = []service.ModelItem{}
+	rows := make([]gin.H, 0, len(defaultModels))
+	for _, item := range defaultModels {
+		// A numeric binding is an explicit CLI choice. Never synthesize a
+		// registration ID for it or coerce it to a JSON string.
+		var id any = ""
+		if item.ModelID != nil {
+			id = item.ModelID
+		}
+		kind := item.ModelType
+		if kind == "llm" && (item.ModelID == nil || models.IsRegisteredModelID(string(*item.ModelID))) {
+			kind = "chat"
+		}
+		rows = append(rows, gin.H{
+			"model_id": id, "model_type": kind, "model_provider": item.ModelProvider,
+			"model_instance": item.ModelInstance, "model_name": item.ModelName, "enable": item.Enable,
+		})
 	}
-
-	common.SuccessWithData(c, gin.H{"models": defaultModels}, "success")
+	common.SuccessWithData(c, gin.H{"models": rows}, "success")
 }
 
 // SetModelRequest is the payload used to select a tenant default model.
