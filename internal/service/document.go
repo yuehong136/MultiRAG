@@ -1055,13 +1055,12 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 			code = validationCode
 			return err
 		}
-		if present["pipeline_id"] && req.PipelineID != nil && strings.TrimSpace(*req.PipelineID) != "" {
-			if err := requireOwnedPipeline(tx, kb.TenantID, strings.TrimSpace(*req.PipelineID)); err != nil {
-				if errors.Is(err, errPipelineUnavailable) {
-					code = common.CodeDataError
-				}
-				return err
+		switchedConfig, err := documentPipelineSwitch(tx, &kb, doc, req, present)
+		if err != nil {
+			if errors.Is(err, errPipelineUnavailable) || errors.Is(err, errDocumentPipelineConfig) {
+				code = common.CodeDataError
 			}
+			return err
 		}
 		if s.docEngine == nil {
 			return errors.New("Document index unavailable.")
@@ -1108,7 +1107,9 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 			reset = before != ResolveIngestionPipelineID(&selected, &kb)
 			updates["pipeline_id"] = next
 		}
-		if len(config) > 0 {
+		if switchedConfig != nil {
+			updates["parser_config"] = switchedConfig
+		} else if len(config) > 0 {
 			updates["parser_config"] = s.updateDocumentParserConfig(doc, config)
 		}
 		statusChanged := present["enabled"] && req.Enabled != nil && (doc.Status == nil || *doc.Status != strconv.Itoa(*req.Enabled))
@@ -1243,6 +1244,87 @@ func (s *DocumentService) updateDocumentNameOnly(tx *gorm.DB, doc *entity.Docume
 		}
 	}
 	return nil
+}
+
+var errDocumentPipelineConfig = errors.New("Invalid document pipeline parameters.")
+
+// A component may have an arbitrary ID. Never erase document-wide settings
+// when a canvas reuses one of the keys from DocumentParserConfigPatch.
+func isDocumentParserSetting(key string) bool {
+	switch key {
+	case "auto_keywords", "auto_questions", "chunk_token_num", "delimiter", "graphrag",
+		"html4excel", "layout_recognize", "parent_child", "enable_children", "children_delimiter",
+		"raptor", "compilation_template_group_id", "tag_kb_ids", "topn_tags", "filename_embd_weight",
+		"task_page_size", "pages", "image_context_size", "table_context_size", "toc_extraction",
+		"overlapped_percent", "mineru_parse_method", "mineru_formula_enable", "mineru_table_enable",
+		"mineru_lang", "enable_metadata", "metadata", "built_in_metadata", "llm_id", "analyze_hyperlink",
+		"hyperlink_urls", "video_prompt", "table_column_overrides", "table_column_mode", "table_column_roles",
+		"ext", "field_map", "table_column_names":
+		return true
+	}
+	return false
+}
+
+// Only a different, nonempty canvas can inherit stale per-node overrides.
+// The old canvas might have been deleted. Inspect only the authorized target.
+func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool) (entity.JSONMap, error) {
+	if !present["pipeline_id"] || present["chunk_method"] || present["parser_id"] {
+		return nil, nil
+	}
+	selected := *doc
+	selected.PipelineID = req.PipelineID
+	target := ResolveIngestionPipelineID(&selected, kb)
+	if target == "" {
+		return nil, nil
+	}
+	if target == ResolveIngestionPipelineID(doc, kb) {
+		if req.PipelineID != nil {
+			return nil, requireOwnedPipeline(tx, kb.TenantID, target)
+		}
+		return nil, nil
+	}
+	var row entity.UserCanvas
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("dsl").Where("id=? AND user_id=?", target, kb.TenantID).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errPipelineUnavailable
+	}
+	if err != nil {
+		return nil, err
+	}
+	dsl := map[string]any(row.DSL)
+	if inner, ok := dsl["dsl"].(map[string]any); ok {
+		dsl = inner
+	}
+	components, _ := dsl["components"].(map[string]any)
+	base := common.DeepMergeMaps(doc.ParserConfig, nil)
+	inherit := target == ResolveIngestionPipelineID(nil, kb)
+	for id, raw := range components {
+		_, stored := base[id]
+		saved, hasSaved := kb.ParserConfig[id]
+		incoming, explicit := req.ParserConfig[id]
+		if isDocumentParserSetting(id) && (stored || explicit || inherit && hasSaved) {
+			return nil, errDocumentPipelineConfig
+		}
+		delete(base, id)
+		node, _ := raw.(map[string]any)
+		obj, _ := node["obj"].(map[string]any)
+		if inherit && hasSaved {
+			if !validDocumentNodeParams(obj, saved) {
+				return nil, errDocumentPipelineConfig
+			}
+			base[id] = saved
+		}
+		if explicit && !validDocumentNodeParams(obj, incoming) {
+			return nil, errDocumentPipelineConfig
+		}
+	}
+	return common.DeepMergeMaps(base, req.ParserConfig), nil
+}
+
+func validDocumentNodeParams(obj map[string]any, value any) bool {
+	params, ok := value.(map[string]any)
+	_, outputs := params["outputs"]
+	return ok && params != nil && !outputs && obj["component_name"] != "File"
 }
 
 func (s *DocumentService) updateDocumentParserConfig(doc *entity.Document, config map[string]any) entity.JSONMap {

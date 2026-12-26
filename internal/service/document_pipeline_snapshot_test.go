@@ -2,19 +2,25 @@ package service_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"multirag/internal/common"
 	"multirag/internal/dao"
+	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/router"
+	"multirag/internal/server"
 	"multirag/internal/server/local"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
@@ -22,51 +28,83 @@ import (
 	"multirag/internal/utility"
 )
 
-func TestCreateDocumentPipelineSnapshotHTTP(t *testing.T) {
+// Registration starts with no indexed rows. Exercise the real reset and
+// authorization path with an empty chunk and metadata store.
+type emptySnapshotIndex struct{ engine.DocEngine }
+
+func (emptySnapshotIndex) MetadataStoreExists(ctx context.Context, _ string) (bool, error) {
+	return false, ctx.Err()
+}
+func (emptySnapshotIndex) ChunkStoreExists(ctx context.Context, _, _ string) (bool, error) {
+	return false, ctx.Err()
+}
+
+type documentSnapshotAPI struct {
+	*scratch.Services
+	api      *httptest.Server
+	outsider string
+	keys     map[string]string
+}
+
+func (f *documentSnapshotAPI) add(t *testing.T, row any) {
+	t.Helper()
+	if err := f.DB.Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newDocumentSnapshotAPI(t *testing.T) *documentSnapshotAPI {
+	t.Helper()
 	f := scratch.New(t)
 	oldDB, admin := dao.DB, local.GetAdminStatus()
 	dao.DB = f.DB
 	local.SetAdminStatus(0, "isolated document registration")
 	t.Cleanup(func() { dao.DB = oldDB; local.SetAdminStatus(admin.Status, admin.Reason) })
-	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File{}, &entity.File2Document{}); err != nil {
+	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.UserCanvas{}, &entity.File{}, &entity.File2Document{}); err != nil {
 		t.Fatal(err)
 	}
 	owner, outsider, active := f.Prefix, utility.GenerateUUID(), "1"
-	add := func(row any) {
-		t.Helper()
-		if err := f.DB.Create(row).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
 	keys := map[string]string{owner: utility.GenerateUUID(), outsider: utility.GenerateUUID()}
+	fixture := &documentSnapshotAPI{Services: f, outsider: outsider, keys: keys}
 	for id, key := range keys {
-		add(&entity.User{ID: id, Nickname: id, Email: id + "@test.invalid", AccessToken: &key, Status: &active, IsActive: true, IsAuthenticated: true})
-		add(&entity.Tenant{ID: id, Status: &active})
-		add(&entity.UserTenant{ID: utility.GenerateUUID(), UserID: id, TenantID: id, Role: "owner", Status: &active})
-		add(&entity.APIToken{TenantID: id, Token: key})
+		fixture.add(t, &entity.User{ID: id, Nickname: id, Email: id + "@test.invalid", AccessToken: &key, Status: &active, IsActive: true, IsAuthenticated: true})
+		fixture.add(t, &entity.Tenant{ID: id, Status: &active})
+		fixture.add(t, &entity.UserTenant{ID: utility.GenerateUUID(), UserID: id, TenantID: id, Role: "owner", Status: &active})
+		fixture.add(t, &entity.APIToken{TenantID: id, Token: key})
 	}
+
+	index := emptySnapshotIndex{}
+	svc := service.NewDocumentService(index)
+	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, server.EngineElasticsearch))
+	app := gin.New()
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(svc), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
+	fixture.api = testsupport.NewHTTP(t, app)
+
+	return fixture
+}
+
+func TestCreateDocumentPipelineSnapshotHTTP(t *testing.T) {
+	f := newDocumentSnapshotAPI(t)
+	owner, outsider, active := f.Prefix, f.outsider, "1"
 	id, first, second := utility.GenerateUUID(), "first-canvas", "second-canvas"
 	initial := entity.JSONMap{"Parser:initial": map[string]any{"pdf": map[string]any{"layout_recognize": "Plain Text"}}}
 	changed := entity.JSONMap{"Extractor:next": map[string]any{"llm_id": "org/model @revision", "enabled": false}, "Parser:next": map[string]any{"pdf": map[string]any{"pages": []any{float64(1), float64(4)}}}}
-	add(&entity.Knowledgebase{ID: id, TenantID: owner, CreatedBy: owner, Name: "documents", Status: &active, Permission: "me", ParserID: "naive", PipelineID: &first, ParserConfig: initial})
-	app := gin.New()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(service.NewDocumentService()), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
-	api := testsupport.NewHTTP(t, app)
+	f.add(t, &entity.Knowledgebase{ID: id, TenantID: owner, CreatedBy: owner, Name: "documents", Status: &active, Permission: "me", ParserID: "naive", PipelineID: &first, ParserConfig: initial})
 	post := func(actor, name string, want int) entity.Document {
 		t.Helper()
 		raw, err := json.Marshal(map[string]any{"name": name, "kb_id": id, "type": "virtual", "parser_id": "manual", "created_by": outsider, "pipeline_id": "forged", "parser_config": map[string]any{"Parser:forged": true}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, api.URL+"/api/v1/documents", bytes.NewReader(raw))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.api.URL+"/api/v1/documents", bytes.NewReader(raw))
 		if err != nil {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if actor != "" {
-			req.Header.Set("Authorization", "Bearer "+keys[actor])
+			req.Header.Set("Authorization", "Bearer "+f.keys[actor])
 		}
-		resp, err := api.Client().Do(req)
+		resp, err := f.api.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,4 +165,96 @@ func TestCreateDocumentPipelineSnapshotHTTP(t *testing.T) {
 	if err := f.Read.QueryRow("SELECT pipeline_id=$1 AND parser_config ? 'Parser:initial' FROM t_ai_documents WHERE id=$2", first, saved.ID).Scan(&unchanged); err != nil || !unchanged {
 		t.Error("previous document snapshot changed", err)
 	}
+}
+
+func TestSwitchDocumentPipelineSnapshotHTTP(t *testing.T) {
+	f := newDocumentSnapshotAPI(t)
+	owner, active, kb, doc := f.Prefix, "1", utility.GenerateUUID(), utility.GenerateUUID()
+	old, selected, other, name := "deleted-canvas", "dataset-canvas", "other-canvas", "fixture.txt"
+	node := func(component string) any {
+		return map[string]any{"obj": map[string]any{"component_name": component, "params": map[string]any{"mode": "canvas"}}}
+	}
+	graph := map[string]any{"components": map[string]any{"File": node("File"), "Parser:initial": node("Parser"), "prep": node("Extractor"), "chunker": node("TokenChunker")}}
+	f.add(t, &entity.UserCanvas{ID: selected, UserID: owner, CanvasCategory: "dataflow_canvas", DSL: entity.JSONMap{"dsl": graph}})
+	f.add(t, &entity.UserCanvas{ID: other, UserID: owner, CanvasCategory: "dataflow_canvas", DSL: graph})
+	f.add(t, &entity.UserCanvas{ID: "foreign", UserID: f.outsider, CanvasCategory: "dataflow_canvas", DSL: graph})
+	f.add(t, &entity.UserCanvas{ID: "colliding", UserID: owner, CanvasCategory: "dataflow_canvas", DSL: entity.JSONMap{"components": map[string]any{"metadata": node("Parser")}}})
+	kbConfig := entity.JSONMap{
+		"Parser:initial": map[string]any{"pdf": map[string]any{"layout": "dataset", "keep": true}},
+		"prep":           map[string]any{"llm_id": "tenant @revision"}, "llm_id": "dataset-model",
+	}
+	f.add(t, &entity.Knowledgebase{ID: kb, TenantID: owner, CreatedBy: owner, Name: "documents", Status: &active, Permission: "me", ParserID: "naive", PipelineID: &selected, ParserConfig: kbConfig})
+	global := entity.JSONMap{"llm_id": "document-model", "metadata": map[string]any{"label": "keep"}, "raptor": map[string]any{"use_raptor": false}, "Parser:unused": map[string]any{"hidden": true}, "ext": map[string]any{"one": "kept"}}
+	initial := common.DeepMergeMaps(global, map[string]any{"Parser:initial": map[string]any{"pdf": map[string]any{"layout": "stale", "old": true}}, "prep": map[string]any{"llm_id": "stale"}, "chunker": map[string]any{"mode": "stale"}})
+	f.add(t, &entity.Document{ID: doc, KbID: kb, CreatedBy: owner, Status: &active, Name: &name, ParserID: "manual", PipelineID: &old, ParserConfig: initial})
+	endpoint := f.api.URL + "/api/v1/datasets/" + kb + "/documents/" + doc
+	check := func(body string, wantCode common.ErrorCode, pipeline *string, config entity.JSONMap) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, endpoint, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+f.keys[owner])
+		resp, err := f.api.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var result struct {
+			Code common.ErrorCode `json:"code"`
+			Data struct {
+				PipelineID   *string        `json:"pipeline_id"`
+				ParserConfig entity.JSONMap `json:"parser_config"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil || resp.StatusCode != http.StatusOK || result.Code != wantCode {
+			t.Fatalf("PATCH %s got HTTP %d code %d want %d: %v", body, resp.StatusCode, result.Code, wantCode, err)
+		}
+		if wantCode == common.CodeSuccess && (!reflect.DeepEqual(result.Data.PipelineID, pipeline) || !reflect.DeepEqual(result.Data.ParserConfig, config)) {
+			t.Errorf("PATCH %s returned stale or incomplete parameters: %v", body, result.Data.ParserConfig)
+		}
+		expected, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original, err := json.Marshal(kbConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ok bool
+		err = f.Read.QueryRowContext(t.Context(), `SELECT (d.pipeline_id IS NOT DISTINCT FROM $2::varchar) AND d.parser_config=$3::jsonb
+  AND k.pipeline_id=$4 AND k.parser_config=$5::jsonb
+  FROM t_ai_documents d JOIN t_ai_knowledgebases k ON k.id=d.kb_id WHERE d.id=$1`, doc, pipeline, string(expected), selected, string(original)).Scan(&ok)
+		if err != nil || !ok {
+			t.Errorf("PATCH %s independent SQL mismatch: %v", body, err)
+		}
+	}
+	check(`{"pipeline_id":"foreign"}`, common.CodeDataError, &old, initial)
+	check(`{"pipeline_id":"missing"}`, common.CodeDataError, &old, initial)
+	plain := common.DeepMergeMaps(global, map[string]any{"prep": map[string]any{"enabled": true}})
+	check(`{"pipeline_id":"other-canvas","parser_config":{"prep":{"enabled":true}}}`, 0, &other, plain)
+	check(`{"pipeline_id":"other-canvas"}`, 0, &other, plain)
+	inherited := common.DeepMergeMaps(global, map[string]any{"Parser:initial": kbConfig["Parser:initial"], "prep": kbConfig["prep"]})
+	check(`{"pipeline_id":null}`, 0, nil, inherited)
+	check(`{"pipeline_id":"other-canvas"}`, 0, &other, global)
+	edited := common.DeepMergeMaps(inherited, map[string]any{"Parser:initial": map[string]any{"pdf": map[string]any{"layout": "document"}}})
+	check(`{"pipeline_id":"dataset-canvas","parser_config":{"Parser:initial":{"pdf":{"layout":"document"}}}}`, 0, &selected, edited)
+	check(`{"pipeline_id":"colliding"}`, common.CodeDataError, &selected, edited)
+	check(`{"pipeline_id":"other-canvas","parser_config":{"File":{"location":"forged"}}}`, common.CodeDataError, &selected, edited)
+	check(`{"pipeline_id":"other-canvas","parser_config":{"prep":{"outputs":{}}}}`, common.CodeDataError, &selected, edited)
+	check(`{"pipeline_id":"other-canvas","parser_config":{"prep":false}}`, common.CodeDataError, &selected, edited)
+	check(`{"pipeline_id":"other-canvas"}`, 0, &other, global)
+	for _, invalid := range []entity.JSONMap{
+		{"File": map[string]any{"location": "forged"}},
+		{"prep": map[string]any{"outputs": map[string]any{}}},
+		{"prep": false},
+	} {
+		kbConfig = invalid
+		if err := f.DB.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("parser_config", invalid).Error; err != nil {
+			t.Fatal(err)
+		}
+		check(`{"pipeline_id":"dataset-canvas"}`, common.CodeDataError, &other, global)
+	}
+
 }
