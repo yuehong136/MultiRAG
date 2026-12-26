@@ -45,6 +45,8 @@ type datasetChunkEngine struct {
 	fail   atomic.Bool
 }
 
+func (e *datasetChunkEngine) Type() string { return string(engine.Type(e.DocEngine)) }
+
 func (e *datasetChunkEngine) GetChunk(ctx context.Context, base, chunk string, datasets []string) (any, error) {
 	e.reads.Add(1)
 	if e.fail.Load() {
@@ -296,7 +298,8 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		return result
 	}
 	a := cfg.DatasetIDs["a"]
-	chunkPath := "/api/v1/datasets/" + a + "/documents/doc-a/chunks/chunk-a"
+	listPath := "/api/v1/datasets/" + a + "/documents/doc-a/chunks"
+	chunkPath := listPath + "/chunk-a"
 	metadataPath := "/api/v1/datasets/metadata/flattened?dataset_ids=" + a + "," + cfg.DatasetIDs["b"]
 	tagPath := "/api/v1/datasets/" + a + "/tags"
 	if kind == "elasticsearch" {
@@ -376,6 +379,7 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 			}
 			reads, writes := counter.reads.Load(), counter.writes.Load()
 			request(t, "GET", chunkPath, user, "", want)
+			request(t, "GET", listPath+"?id=chunk-a", user, "", want)
 			request(t, "GET", metadataPath, user, "", want)
 			request(t, "DELETE", tagPath, user, `{"tags":["remove"]}`, want)
 			if reads != counter.reads.Load() || writes != counter.writes.Load() {
@@ -387,6 +391,9 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		request(t, "GET", "/api/v1/datasets/"+cfg.DatasetIDs["private"]+"/documents/doc-private/chunks/chunk-private", "member", "", 403)
 		request(t, "GET", "/api/v1/datasets/"+cfg.DatasetIDs["disabled"]+"/documents/doc-disabled/chunks/chunk-disabled", "owner", "", 403)
 		request(t, "GET", "/api/v1/datasets/"+a+"/documents/doc-b/chunks/chunk-a", "owner", "", 404)
+		request(t, "GET", "/api/v1/datasets/"+a+"/documents/doc-b/chunks?id=chunk-a", "owner", "", 404)
+		request(t, "GET", "/api/v1/datasets/"+cfg.DatasetIDs["disabled"]+"/documents/doc-disabled/chunks?id=chunk-disabled", "owner", "", 403)
+		request(t, "GET", "/api/v1/datasets/"+cfg.DatasetIDs["foreign"]+"/documents/doc-foreign/chunks?id=chunk-foreign", "owner", "", 403)
 		if before != counter.reads.Load() {
 			t.Fatal("invalid binding reached storage")
 		}
@@ -405,11 +412,75 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		}
 		counter.fail.Store(true)
 		request(t, "GET", chunkPath, "owner", "", 500)
+		request(t, "GET", listPath+"?id=chunk-a", "owner", "", 500)
 		request(t, "GET", metadataPath, "owner", "", 500)
 		request(t, "DELETE", tagPath, "owner", `{"tags":["remove"]}`, 500)
 		counter.fail.Store(false)
 	})
 	t.Run("fixed_web_consumer", func(t *testing.T) {
+		// The requested disabled row sorts after four siblings, including another
+		// disabled row. Neither first-page slicing nor an availability filter can
+		// stand in for matching the requested ID.
+		base := "multirag_" + cfg.Tenant
+		ids := []string{"batch-one", "batch-two", "batch-three", "batch-four"}
+		rows := make([]map[string]any, 0, len(ids))
+		for i, id := range ids {
+			content := "fixture " + strings.TrimPrefix(id, "batch-")
+			rows = append(rows, map[string]any{
+				"id": id, "doc_id": "doc-a", "kb_id": a, "content_with_weight": content,
+				"content_ltks": content, "q_2_vec": []float64{0, 1}, "available_int": i % 2,
+			})
+		}
+		if kind == "elasticsearch" {
+			ids = append(ids, "a-compiled")
+			rows = append(rows, map[string]any{
+				"id": "a-compiled", "doc_id": "doc-a", "kb_id": a, "compile_kwd": "wiki",
+				"content_with_weight": "hidden", "q_2_vec": []float64{0, 1}, "available_int": 1,
+			})
+		}
+		defer func() {
+			count, err := store.DeleteChunks(ctx, map[string]any{"id": ids, "doc_id": "doc-a"}, base, a)
+			if err != nil || count != int64(len(ids)) {
+				t.Errorf("remove list fixtures: count=%d err=%v", count, err)
+			}
+		}()
+		if failed, err := store.InsertChunks(ctx, rows, base, a); err != nil || len(failed) != 0 {
+			t.Fatal(failed, err)
+		}
+		t.Run("list_by_id_and_scope", func(t *testing.T) {
+			for _, query := range []string{"", "?id=", "?ignored=1"} {
+				data := request(t, "GET", listPath+query, "owner", "", 0)["data"].(map[string]any)
+				if data["total"] != float64(5) || len(data["chunks"].([]any)) != 5 {
+					t.Fatalf("default list %q: %v", query, data)
+				}
+			}
+			data := request(t, "GET", listPath+"?id=chunk-a", "owner", "", 0)["data"].(map[string]any)
+			chunks := data["chunks"].([]any)
+			if data["total"] != float64(1) || len(chunks) != 1 || chunks[0].(map[string]any)["id"] != "chunk-a" {
+				t.Fatalf("id filter did not select chunk-a: %v", data)
+			}
+			missingIDs := []string{"unknown", "chunk-b"}
+			if kind == "elasticsearch" {
+				missingIDs = append(missingIDs, "a-compiled")
+				request(t, "GET", listPath+"/a-compiled", "owner", "", 404)
+			}
+			for _, id := range missingIDs {
+				missing := request(t, "GET", listPath+"?id="+id, "owner", "", 102)
+				if missing["message"] != "Chunk not found: "+a+"/"+id {
+					t.Fatal("wrong missing chunk response", missing)
+				}
+			}
+		})
+		if kind == "elasticsearch" {
+			t.Run("list_keywords", func(t *testing.T) {
+				for term, want := range map[string]int{"": 5, "fixture": 4, "three": 1, "unmatched": 0} {
+					data := request(t, "GET", listPath+"?keywords="+term, "owner", "", 0)["data"].(map[string]any)
+					if data["total"] != float64(want) || len(data["chunks"].([]any)) != want {
+						t.Fatalf("keywords %q: %v", term, data)
+					}
+				}
+			})
+		}
 		web := os.Getenv("WEB_DATASET_CHECKOUT")
 		if web == "" {
 			t.Fatal("fixed Web consumer checkout required")
@@ -418,10 +489,10 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids, _ := json.Marshal(cfg.DatasetIDs)
+		datasetIDs, _ := json.Marshal(cfg.DatasetIDs)
 		command := exec.CommandContext(ctx, filepath.Join(web, "node_modules/.bin/tsx"), "--tsconfig", filepath.Join(web, "tsconfig.app.json"), script)
 		command.Dir = web
-		command.Env = append(os.Environ(), "DATASET_CHUNK_WEB_BASE="+httpServer.URL, "DATASET_CHUNK_WEB_TOKEN="+tokens["owner"], "DATASET_CHUNK_WEB_IDS="+string(ids))
+		command.Env = append(os.Environ(), "DATASET_CHUNK_WEB_BASE="+httpServer.URL, "DATASET_CHUNK_WEB_TOKEN="+tokens["owner"], "DATASET_CHUNK_WEB_IDS="+string(datasetIDs))
 		output, err := command.CombinedOutput()
 		if err != nil {
 			t.Fatalf("fixed Web consumer failed: %v %s", err, output)
@@ -433,7 +504,18 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		if binary == "" {
 			t.Fatal("freshly linked CLI binary required")
 		}
-		for _, input := range []string{"GET CHUNK 'chunk-a' OF DOCUMENT 'doc-a' IN DATASET '" + a + "';", "LIST METADATA OF DATASET '" + a + "' '" + cfg.DatasetIDs["b"] + "';", "REMOVE TAGS 'remove', 'remove2' FROM DATASET '" + a + "';"} {
+		retired := "LIST METADATA OF DATASET '" + a + "' '" + cfg.DatasetIDs["b"] + "';"
+		reads, writes := counter.reads.Load(), counter.writes.Load()
+		retiredOutput, retiredErr := exec.CommandContext(ctx, binary, "--host", strings.TrimPrefix(httpServer.URL, "http://"), "--token", tokens["owner"], "-o", "json", retired).CombinedOutput()
+		if retiredErr == nil || !strings.Contains(string(retiredOutput), "unknown LIST target: METADATA") || counter.reads.Load() != reads || counter.writes.Load() != writes {
+			t.Fatalf("retired LIST METADATA result %v %s", retiredErr, retiredOutput)
+		}
+		t.Log("retired LIST METADATA rejected before store")
+		for _, input := range []string{
+			"GET CHUNK 'chunk-a' OF DOCUMENT 'doc-a' IN DATASET '" + a + "';",
+			"GET METADATA OF DATASET 'dataset a' 'dataset b';",
+			"REMOVE TAGS 'remove', 'remove2' FROM DATASET '" + a + "';",
+		} {
 			command := exec.CommandContext(ctx, binary, "--host", strings.TrimPrefix(httpServer.URL, "http://"), "--token", tokens["owner"], "-o", "json", input)
 			output, err := command.CombinedOutput()
 			if err != nil {
@@ -441,6 +523,14 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 			}
 			if strings.Contains(string(output), "ERROR") {
 				t.Fatal("CLI hid a business failure", string(output))
+			}
+			if strings.HasPrefix(input, "GET METADATA") {
+				var metadata map[string]map[string][]string
+				want := []string{"doc-a", "doc-b"}
+				if err := json.Unmarshal(output, &metadata); err != nil || !reflect.DeepEqual(metadata["rank"]["0"], want) || !reflect.DeepEqual(metadata["enabled"]["false"], want) {
+					t.Fatalf("metadata response by dataset names: %v %s", err, output)
+				}
+				t.Log("native CLI GET METADATA by both dataset names verified")
 			}
 			t.Logf("native CLI %s output=%s", strings.Fields(input)[0], output)
 		}
@@ -483,6 +573,8 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 			t.Fatal(failed, err)
 		}
 		before := counter.writes.Load()
+		request(t, "GET", listPath+"/chunk-other", "owner", "", 404)
+		request(t, "GET", listPath+"?id=chunk-other", "owner", "", 102)
 		request(t, "PATCH", "/api/v1/datasets/"+a+"/documents/doc-a/chunks/chunk-other", "owner", `{"content":"forbidden"}`, 404)
 		request(t, "DELETE", "/api/v1/datasets/"+cfg.DatasetIDs["private"]+"/documents/doc-private/chunks", "member", `{"delete_all":true}`, 403)
 		if before != counter.writes.Load() {
@@ -616,8 +708,9 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		counter.fail.Store(true)
 		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"rank\"]"}`, 500)
 		counter.fail.Store(false)
-		if fields, err := serviceMetadataFields(readMeta(cfg.Tenant, a, "doc-a")[0]["meta_fields"]); err != nil || fields["rank"] != float64(0) {
-			t.Fatal("failure changed metadata", fields, err)
+		afterFailure, err := serviceMetadataFields(readMeta(cfg.Tenant, a, "doc-a")[0]["meta_fields"])
+		if err != nil || afterFailure["rank"] != json.Number("0") {
+			t.Fatalf("failure changed metadata %v rank type=%T err=%v", afterFailure, afterFailure["rank"], err)
 		}
 		binary := os.Getenv("MULTIRAG_GO_DATASET_CHUNK_CLI")
 		run := func(input string) {
