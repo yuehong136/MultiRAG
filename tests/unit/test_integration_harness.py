@@ -321,6 +321,18 @@ def test_runner_reports_unselected_backends_and_restores_environment(tmp_path: P
     assert os.environ.get("MULTIRAG_CONFIG_OVERLAY_FILE") == overlay
 
 
+def test_runner_hands_address_overrides_to_tests_only_through_the_overlay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Otherwise a child given a scratch database would still open the one named in the shell."""
+    monkeypatch.setenv("MULTIRAG_POSTGRESQL__DBNAME", "configured")
+    monkeypatch.setenv("MULTIRAG_MULTIRAG__HTTP_PORT", "9000")
+    monkeypatch.setattr(services, "probe", lambda name, configs: None)
+    seen: list[dict[str, str]] = []
+    monkeypatch.setattr(pytest, "main", lambda args: seen.append(dict(os.environ)) or 0)
+    assert main(["--suite", "db", "--report-dir", str(tmp_path), "--", "-q"]) == 0
+    assert "MULTIRAG_POSTGRESQL__DBNAME" not in seen[0] and seen[0]["MULTIRAG_MULTIRAG__HTTP_PORT"] == "9000"
+    assert os.environ["MULTIRAG_POSTGRESQL__DBNAME"] == "configured"
+
+
 def test_overlay_is_registered_before_creation_and_private_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     original_mkdir = Path.mkdir
     observed: list[Path] = []

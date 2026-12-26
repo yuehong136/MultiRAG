@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from api.db.services.mcp_server_service import MCPServerService
 from api.db.services.user_service import TenantService
 from api.utils import api_utils
-from common import app_config, safe_mcp_http, ssrf_guard
+from common import app_config, config_utils, safe_mcp_http, ssrf_guard
 from common.constants import RetCode
 from common.mcp_outbound import MCPDestinationError, MCPFailure, McpOutboundConfig
 
@@ -37,7 +37,7 @@ def _dns(monkeypatch: pytest.MonkeyPatch, *ips: str) -> None:
 
 
 def test_env_config_is_explicit_and_malformed_proxy_does_not_leak(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(app_config, "read_config", lambda *_: {})
+    monkeypatch.setattr(config_utils, "load_yaml_conf", lambda _path: {})
     monkeypatch.setenv("HTTPS_PROXY", "http://ambient:3128")
     assert app_config.load_app_config().mcp_outbound == McpOutboundConfig()
     monkeypatch.setenv("MULTIRAG_MCP_OUTBOUND__MODE", "trusted_proxy")

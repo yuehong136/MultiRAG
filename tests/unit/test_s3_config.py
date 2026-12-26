@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
-from common import app_config, settings
+from common import app_config, config_utils, settings
 from common.app_config import AppConfigError, load_app_config
 from core.utils import s3_conn
 
@@ -28,7 +28,7 @@ def test_s3_loaded_config_reaches_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
             "future_field": {"enabled": True},
         }
     }
-    monkeypatch.setattr(app_config, "read_config", lambda _name: raw)
+    monkeypatch.setattr(config_utils, "load_yaml_conf", lambda _path: raw)
     monkeypatch.setenv("MULTIRAG_S3__REGION_NAME", "auto")
     monkeypatch.setenv("STORAGE_IMPL", "AWS_S3")
     config = load_app_config()

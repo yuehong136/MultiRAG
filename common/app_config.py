@@ -5,6 +5,7 @@
   > ``MULTIRAG_CONFIG_OVERLAY_FILE`` 指向的外部文件
   > configs/local.service_conf.yaml（两种文件覆盖都按顶层 section **整体替换**）
   > configs/service_conf.yaml > 模型默认值；
+  前四层由 common/config_utils.read_config 合并，get_base_config 等旧读法用的是同一份结果；
 - section 与字段名和 service_conf.yaml（即 ragflow 上游）1:1 镜像——上游新增配置项时
   只需在对应模型加同名字段，移植映射见 internal/ragflow_settings_porting_map.md；
 - 已建模字段类型错误 → 加载即抛 AppConfigError（fail-fast，错误信息含字段路径）；
@@ -29,7 +30,6 @@ from functools import lru_cache
 from typing import Any, Literal, Self
 from urllib.parse import urlsplit
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, PrivateAttr, SecretStr, ValidationError, field_validator, model_validator
 
 from common.channel_secret_crypto import ChannelSecretCipherError, decode_channel_secret_key
@@ -38,8 +38,6 @@ from common.constants import SERVICE_CONF
 from common.file_utils import get_project_base_directory
 from common.mcp_interactions import decode_interaction_payload_key
 from common.mcp_outbound import McpOutboundConfig, service_address
-
-ENV_PREFIX = "MULTIRAG_"
 
 
 class AppConfigError(RuntimeError):
@@ -1340,88 +1338,20 @@ class AppConfig(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _coerce_env_value(value: str) -> Any:
-    """env 值按 YAML 标量解析（'8123'→int、'true'→bool、'{a: 1}'→dict），失败保留原串。"""
-    try:
-        return yaml.safe_load(value)
-    except yaml.YAMLError:
-        return value
-
-
-def _minio_endpoint(address: str, configured: str) -> str:
-    if any(char.isspace() or char in "/?#@" for char in address) or (address.endswith(":") and address.count(":") == 1):
-        raise ValueError("Invalid MINIO_HOST")
-    if address.count(":") > 1 and not address.startswith("["):
-        address = f"[{ipaddress.IPv6Address(address)}]"
-    endpoint = urlsplit("//" + address)
-    if not endpoint.hostname or endpoint.port == 0:
-        raise ValueError("Invalid MINIO_HOST")
-    if endpoint.port is not None:
-        return address
-    port = urlsplit("//" + configured).port or 9000
-    return f"{address}:{port}"
-
-
-def _apply_env_overlay(merged: dict[str, Any]) -> None:
-    """把 MULTIRAG_<SECTION>__<FIELD>[__<SUBFIELD>...] 环境变量写入合并配置。
-
-    - >=32 字符的 ``MULTIRAG_SECRET_KEY`` 映射到 ``multirag.secret_key``；
-      标准双下划线变量优先，短历史占位别名不覆盖有效 YAML 密钥；
-    - ``INFINITY_POOL_MAX_SIZE`` 作为上游兼容别名，映射到
-      ``infinity.pool_max_size``；标准 MULTIRAG 变量优先级更高；
-    - 至少要有一层 '__'（裸 MULTIRAG_X 不视为配置覆盖，避免误伤无关变量）；
-    - 中间路径不存在时自动建 dict；中间路径撞上非 dict 值则覆盖为 dict。
-    """
-    legacy_secret_key = os.environ.get("MULTIRAG_SECRET_KEY")
-    if legacy_secret_key is not None and len(legacy_secret_key) >= 32:
-        multirag_config = merged.get("multirag")
-        if not isinstance(multirag_config, dict):
-            multirag_config = {}
-            merged["multirag"] = multirag_config
-        multirag_config["secret_key"] = legacy_secret_key
-
-    address = os.environ.get("MINIO_HOST", "").strip()
-    if address and "MULTIRAG_MINIO__HOST" not in os.environ:
-        storage = merged.setdefault("minio", {})
-        storage["host"] = _minio_endpoint(address, storage.get("host") or "")
-
-    legacy_pool_max_size = os.environ.get("INFINITY_POOL_MAX_SIZE")
-    if legacy_pool_max_size is not None:
-        infinity_config = merged.get("infinity")
-        if not isinstance(infinity_config, dict):
-            infinity_config = {}
-            merged["infinity"] = infinity_config
-        infinity_config["pool_max_size"] = _coerce_env_value(legacy_pool_max_size)
-
-    for env_key, env_value in os.environ.items():
-        if not env_key.startswith(ENV_PREFIX):
-            continue
-        path = env_key[len(ENV_PREFIX) :].lower().split("__")
-        if len(path) < 2 or not all(path):
-            continue
-        node = merged
-        for part in path[:-1]:
-            child = node.get(part)
-            if not isinstance(child, dict):
-                child = {}
-                node[part] = child
-            node = child
-        # Signing keys are opaque strings, even when they look like YAML numbers.
-        node[path[-1]] = (env_value or None) if path == ["multirag", "secret_key"] else _coerce_env_value(env_value)
-
-
 def _apply_decryption(merged: dict[str, Any]) -> None:
-    """与现状一致：仅 minio.password 走 decrypt_database_password
-    （未启用 encrypt_password 时为恒等变换）。"""
-    minio_conf = merged.get("minio")
-    if isinstance(minio_conf, dict) and "password" in minio_conf:
-        minio_conf["password"] = decrypt_database_password(minio_conf["password"])
+    """解密连接密码，让读取方直接可用（未启用 encrypt_password 时为恒等变换）。
+
+    merged 是独立副本：旧路径的 decrypt_database_config 解密的是 CONFIGS，两边各解一次。
+    """
+    for name in ("minio", "postgresql", "redis"):
+        section = merged.get(name)
+        if isinstance(section, dict) and "password" in section:
+            section["password"] = decrypt_database_password(section["password"])
 
 
 def load_app_config(conf_name: str = SERVICE_CONF) -> AppConfig:
     """完整加载一次配置（不走缓存；常规入口用 get_app_config）。"""
     merged: dict[str, Any] = copy.deepcopy(read_config(conf_name))
-    _apply_env_overlay(merged)
     _apply_decryption(merged)
     try:
         config = AppConfig.model_validate(merged)

@@ -5,6 +5,8 @@
 1. configs/local.service_conf.yaml 按**顶层 section 整体替换** base 配置
    （dict.update 语义，非字段级深合并）——CI 与本地覆盖文件依赖此语义；
 2. get_base_config 仅在 key 完全不存在于 CONFIGS 时才回退到同名大写环境变量。
+
+MULTIRAG_<SECTION>__<FIELD> 环境变量由 read_config 合并，各读取方一致，见 test_connection_overrides.py。
 """
 
 import textwrap

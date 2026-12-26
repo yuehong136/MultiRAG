@@ -39,6 +39,7 @@ from api.db.db_models import UserCanvas
 from api.db.run_models import Run
 from api.run_platform.stream import streams
 from common.config_utils import CONFIGS
+from tests.support.overlay_environment import without_overrides
 from tests.support.run_bench import BANK, Bench, banking, bench, serve, working
 from tests.support.run_outside import Outside, outside
 from tests.support.run_pilot import signed_in
@@ -85,7 +86,9 @@ class Stage:
         assert self.api is None
         command = [sys.executable, "-m", "uvicorn", "api.apps:app", "--host", "127.0.0.1", "--port", str(self.port), "--lifespan", "off"]
         with (self.folder / "api.log").open("ab") as log:
-            self.api = subprocess.Popen(command, env={**os.environ, OVERLAY: str(self._overlay(enabled, list(agents)))}, stdout=log, stderr=subprocess.STDOUT)
+            self.api = subprocess.Popen(
+                command, env={**without_overrides(["postgresql", "redis", "run_platform"]), OVERLAY: str(self._overlay(enabled, list(agents)))}, stdout=log, stderr=subprocess.STDOUT
+            )
 
         def answers() -> bool:
             assert self.api is not None and self.api.poll() is None, (self.folder / "api.log").read_text(encoding="utf-8")[-3000:]

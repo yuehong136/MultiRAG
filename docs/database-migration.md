@@ -82,8 +82,8 @@ uv run --no-sync alembic history
 - 应用引擎由 `api/db/db_models.py` 经 `DB_TYPE`（默认 `postgresql`）和
   `common/config_utils.py:decrypt_database_config()` 读取对应 section；文件覆盖来自
   `service_conf.yaml`、`local.service_conf.yaml` 和 `MULTIRAG_CONFIG_OVERLAY_FILE`，按顶层
-  section 整体替换。该遗留连接路径不能仅凭类型化配置的
-  `MULTIRAG_<SECTION>__<FIELD>` 环境覆盖就认定数据库目标已变更。
+  section 整体替换。进程启动前设好的 `MULTIRAG_<SECTION>__<FIELD>` 环境变量优先于文件，
+  核对目标时要连同 shell 和容器环境里的 `MULTIRAG_POSTGRESQL__*` 一起看。
 - Alembic CLI 的 [env.py](../configs/alembic/env.py) 优先使用
   `ALEMBIC_DATABASE_URL`；未设置时，当前 ini 的占位 URL 会使 CLI 回用应用引擎。
   调用方传入 SQLAlchemy connection 时以该 connection 为准。**启动引导使用应用引擎，

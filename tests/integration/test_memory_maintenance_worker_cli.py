@@ -16,6 +16,7 @@ from api.db.memory_execution_models import MemoryMaintenanceExecution
 from common.app_config import get_app_config
 from common.config_utils import CONFIGS
 from tests.support.database import scratch_database
+from tests.support.overlay_environment import without_overrides
 from tests.support.resource_journal import ResourceJournal
 
 
@@ -52,7 +53,7 @@ async def test_real_worker_cli_initializes_and_closes_an_empty_owned_queue(tmp_p
                 os.fsync(output.fileno())
             assert stat.S_IMODE(configuration.stat().st_mode) == 0o600
             journal.event("private-config-created", path=str(configuration), sha256=hashlib.sha256(body).hexdigest(), database=engine.url.database)
-            child_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("MULTIRAG_POSTGRESQL__")}
+            child_env = without_overrides(["postgresql"])
             child_env.update(MULTIRAG_CONFIG_OVERLAY_FILE=str(configuration), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_DATASETS_OFFLINE="1", MODELSCOPE_OFFLINE="1")
             child_env.setdefault("MULTIRAG_RUN_ID", journal.run_id)
             gate_journal = os.environ.get("MULTIRAG_RUN_JOURNAL", str(journal.path))

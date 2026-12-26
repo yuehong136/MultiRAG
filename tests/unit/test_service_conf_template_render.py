@@ -96,7 +96,7 @@ def test_minio_endpoint_render(tmp_path: Path, address: str, expected: str) -> N
 
 
 def test_minio_override_inherits_port_and_honors_section_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    from common.app_config import _apply_env_overlay
+    from common.config_utils import _apply_env_overlay
 
     config = {"minio": {"host": "storage:1234"}}
     monkeypatch.delenv("MULTIRAG_MINIO__HOST", raising=False)

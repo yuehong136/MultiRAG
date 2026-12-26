@@ -22,7 +22,9 @@
 
 - 新代码通过 `get_app_config()` 读类型化配置，路由通过 `api/apps/deps.py` 注入资源；资源生命周期由 `common/resources.py` 管理。需要应用资源的新入口先调用 `common.bootstrap.ensure_initialized()`。
 - `common/settings.py` 是兼容 facade。紧跟 RAGFlow 的文件可以保留 `settings.X`，避免无关重构增加上游合并成本；对应关系见 [RAGFLOW_PORTING_MAP](enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)。
-- 配置优先级：`MULTIRAG_<SECTION>__<FIELD>` 环境变量 > `MULTIRAG_CONFIG_OVERLAY_FILE` 外部文件 > `configs/local.service_conf.yaml` > `configs/service_conf.yaml`。文件覆盖按顶层 section **整体替换**，覆盖时必须写全该 section 所需字段；具体语义见 `common/config_utils.py` 与 `common/app_config.py`。
+- 配置优先级：`MULTIRAG_<SECTION>__<FIELD>` 环境变量 > `MULTIRAG_CONFIG_OVERLAY_FILE` 外部文件 > `configs/local.service_conf.yaml` > `configs/service_conf.yaml`。文件覆盖按顶层 section **整体替换**，覆盖时必须写全该 section 所需字段。合并只在 `common/config_utils.py` 的 `read_config` 里做一次，类型化配置、`settings.X` 和 `get_base_config` 都用这份结果，数据库引擎与 Redis 也一样。
+- 环境变量要在进程启动前设好。`api/db/db_models.py` 和 `core/utils/redis_conn.py` 在导入时就建引擎和客户端，进程内再改 `os.environ` 只会影响之后才读取的配置。值按 YAML 标量解析，纯数字的密码要带引号，如 `'"123456"'`；启用 `encrypt_password` 时，密码变量和文件里一样填密文。
+- 起隔离实例时，先用应用自己的引擎执行 `select current_database()`，确认不是正式库再写数据。`MULTIRAG_POSTGRESQL__DBNAME` 留空会直接报错，不会退回默认库。测试给子进程单独的 overlay 时，用 `tests/support/overlay_environment.py` 去掉继承来的同名变量，否则它们会盖过 overlay。
 - 遵守 `pyproject.toml` 的 import-linter 依赖契约。共享逻辑下沉或通过接口注入，避免底层反向依赖路由和业务层；运行代码不依赖已停用的 `server/`。
 
 ## 异步 SQLAlchemy 编码规范
