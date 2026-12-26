@@ -111,7 +111,7 @@ type CreateDatasetRequest struct {
 }
 
 // ListDatasets lists datasets with pagination and filtering.
-func (s *DatasetService) ListDatasets(id, name string, page, pageSize int, orderby string, desc bool, keywords string, ownerIDs []string, parserID, userID string) ([]map[string]interface{}, int64, common.ErrorCode, error) {
+func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page, pageSize int, orderby string, desc bool, keywords string, ownerIDs []string, parserID, userID string, includeParsingStatus bool) ([]map[string]interface{}, int64, common.ErrorCode, error) {
 	id = strings.TrimSpace(id)
 	if id != "" {
 		normalizedID, err := normalizeDatasetID(id)
@@ -176,17 +176,34 @@ func (s *DatasetService) ListDatasets(id, name string, page, pageSize int, order
 		}
 	}
 
-	kbs, total, err := s.kbDAO.GetByTenantIDs(tenantIDs, userID, page, pageSize, orderby, desc, keywords, parserID)
+	kbs, total, err := s.kbDAO.GetByTenantIDs(ctx, tenantIDs, userID, page, pageSize, orderby, desc, id, name, keywords, parserID)
 	if err != nil {
 		return nil, 0, common.CodeServerError, errors.New("Database operation failed")
 	}
 
+	var statusByKB map[string]map[string]int64
+	if includeParsingStatus && len(kbs) > 0 {
+		ids := make([]string, 0, len(kbs))
+		for _, kb := range kbs {
+			if kb != nil {
+				ids = append(ids, kb.ID)
+			}
+		}
+		statusByKB, err = s.documentDAO.GetParsingStatusByKBIDs(ctx, ids)
+		if err != nil {
+			return nil, 0, common.CodeServerError, errors.New("Database operation failed")
+		}
+	}
 	data := make([]map[string]interface{}, 0, len(kbs))
 	for _, kb := range kbs {
 		if kb == nil {
 			continue
 		}
-		data = append(data, datasetListItemToMap(kb))
+		item := datasetListItemToMap(kb)
+		for key, count := range statusByKB[kb.ID] {
+			item[key] = count
+		}
+		data = append(data, item)
 	}
 
 	return data, total, common.CodeSuccess, nil

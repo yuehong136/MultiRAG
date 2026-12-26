@@ -113,7 +113,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 	parserID := ""
 	var ownerIDs []string
 
-	// ext keeps the same compatibility payload as the Python REST API.
+	// Direct query fields take precedence over the same filter in ext.
 	if extStr := c.Query("ext"); extStr != "" {
 		var ext listDatasetsExt
 		if err := json.Unmarshal([]byte(extStr), &ext); err != nil {
@@ -125,7 +125,27 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		ownerIDs = ext.OwnerIDs
 	}
 
+	if value, ok := c.GetQuery("keywords"); ok {
+		keywords = value
+	}
+	if value, ok := c.GetQuery("parser_id"); ok {
+		parserID = value
+	}
+	if values, ok := c.GetQueryArray("owner_ids"); ok {
+		ownerIDs = values
+	}
+	var includeParsingStatus bool
+	switch strings.ToLower(c.Query("include_parsing_status")) {
+	case "1", "true", "t", "yes", "y", "on":
+		includeParsingStatus = true
+	case "", "0", "false", "f", "no", "n", "off":
+	default:
+		common.ErrorWithCode(c, common.CodeDataError, "Invalid include_parsing_status")
+		return
+	}
+
 	data, total, code, err := h.datasetsService.ListDatasets(
+		c.Request.Context(),
 		c.Query("id"),
 		c.Query("name"),
 		page,
@@ -136,6 +156,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		ownerIDs,
 		parserID,
 		user.ID,
+		includeParsingStatus,
 	)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
