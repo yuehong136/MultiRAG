@@ -48,12 +48,17 @@ func (h *TenantHandler) GetModels(c *gin.Context) {
 		return
 	}
 
+	include := c.QueryArray("include_builtin")
+	if len(include) > 1 || len(include) == 1 && include[0] != "true" && include[0] != "false" {
+		common.ResponseWithHttpCodeData(c, http.StatusUnprocessableEntity, common.CodeBadRequest, nil, "Invalid boolean query parameter")
+		return
+	}
 	defaultModels, err := h.tenantService.ListTenantDefaultModelsWithContext(c.Request.Context(), user.ID)
 	if modelRepairFailed(c, err) {
 		return
 	}
 	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeExceptionError, false, err.Error())
+		common.ResponseWithCodeData(c, common.CodeExceptionError, false, "default models unavailable")
 		return
 	}
 	rows := make([]gin.H, 0, len(defaultModels))
@@ -76,7 +81,23 @@ func (h *TenantHandler) GetModels(c *gin.Context) {
 			"model_instance": item.ModelInstance, "model_name": item.ModelName, "enable": item.Enable,
 		})
 	}
-	common.SuccessWithData(c, gin.H{"models": rows}, "success")
+	result := gin.H{"models": rows}
+	if len(include) == 1 && include[0] == "true" {
+		builtin, err := h.tenantService.AvailableBuiltinEmbedding(c.Request.Context(), user.ID)
+		if err != nil {
+			common.ResponseWithCodeData(c, common.CodeExceptionError, nil, "default models unavailable")
+			return
+		}
+		choices := []gin.H{}
+		if builtin != nil {
+			choices = append(choices, gin.H{
+				"model_id": "", "model_type": builtin.ModelType, "model_provider": builtin.ModelProvider,
+				"model_instance": builtin.ModelInstance, "model_name": builtin.ModelName, "enable": builtin.Enable,
+			})
+		}
+		result["builtin_models"] = choices
+	}
+	common.SuccessWithData(c, result, "success")
 }
 
 // SetModelRequest is the payload used to select a tenant default model.
