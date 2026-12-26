@@ -721,6 +721,8 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
         if binary is None:
             raise FileNotFoundError("Source file not found: storage returned no content.")
         logging.info("From minio({}) {}/{}".format(timer() - st, task["location"], task["name"]))
+    except TaskCanceledException:
+        raise
     except FileNotFoundError:
         progress_callback(-1, "Source file not found: storage returned no content. Please upload the file again.")
         logging.warning("Source file missing for document %s", task["doc_id"])
@@ -2855,6 +2857,8 @@ async def run_analyze_v2_task(
 
                 logging.info(f"Extracted {field_name}: {metadata[field_name]}")
 
+            except TaskCanceledException:
+                raise
             except Exception as e:
                 logging.exception(f"Failed to extract {field_name}: {e}")
                 metadata[field_name] = None
@@ -2894,6 +2898,8 @@ async def run_analyze_v2_task(
 
         return result
 
+    except TaskCanceledException:
+        raise
     except Exception as e:
         logging.exception(f"analyze_v2 task {task_id} failed: {e}")
         if callback:
@@ -2980,6 +2986,8 @@ async def insert_chunks(
         converted_batch = [convert_data_types(m, schema) for m in mother_batch]
         try:
             await finish_status_write(asyncio.create_task(asyncio.to_thread(insert_source_chunks, db.get_bind(), converted_batch, collection_name, task_dataset_id, task_id)))
+        except TaskCanceledException:
+            raise
         except Exception:
             logging.exception("Insert mother chunks failed")
             progress_callback(-1, msg="Source chunk insertion failed.")
@@ -3012,6 +3020,8 @@ async def insert_chunks(
             await finish_status_write(asyncio.create_task(asyncio.to_thread(insert_source_chunks, db.get_bind(), converted_batch, collection_name, task_dataset_id, task_id)))
             successful_inserts.append({"insert_count": len(converted_batch)})
 
+        except TaskCanceledException:
+            raise
         except Exception:
             # 如果出现异常，记录失败并进行删除回滚
             failed_inserts.extend(chunk_batch)
@@ -3217,6 +3227,8 @@ async def do_handle_task(db: Session, task: Any) -> None:
 
             # 执行分析任务
             await run_analyze_v2_task(task, chat_model, embedding_model, vector_size, db, callback=progress_callback_sse)
+        except TaskCanceledException:
+            raise
         except Exception as e:
             logging.exception(f"analyze_v2 task {task_id} failed: {e}")
             progress_callback_sse(prog=-1, msg=f"任务失败: {e!s}")
@@ -3280,6 +3292,8 @@ async def do_handle_task(db: Session, task: Any) -> None:
         embedding_model = LLMBundle(db, task_tenant_id, embd_model_config, lang=task_language)
         vts, _ = embedding_model.encode(["ok"])
         vector_size = len(vts[0])
+    except TaskCanceledException:
+        raise
     except Exception as e:
         error_message = f"Fail to bind embedding model: {e!s}"
         progress_callback(-1, msg=error_message)
