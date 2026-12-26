@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-26 · 51fa7629 后二十项本地集成
+
+从 `33e224cc4fa2bfb54cb583be0cc385000b0ef99c` 至 `eeb59ec4f2ac342c50c3652e8a5f0d4f63a284c4` 完成 20 项本地开发，覆盖 186 条路径变动和 39 个子项。后端组合 `70488bfdc03f70cfadda1db12de814c4cf4412c5`，Web `347838680a24f069489efcef9c57b329cbb42662`。当前固定版本可核验 15 项。第 1、7、10、12、16 项待 Web 发布并更新固定版本。连续验收仍在 `d279aee1ff661bda35d87caf0a6e0ac06810aee6`。详见[批次账本](batch-after-51fa7629.md)。下一项按派发顺序为 `e961ef04bf55ffc505548d9fe9248701913bfc05`。
+
 ## 2026-12-26 · 26161ce8 后二十项本地集成
 
 从 `760203be42610cb7a042ce1ff925122697fd8b0f` 至 `51fa76295ff1a4f10b5c377017e567ff72207aff` 完成 20 项本地开发，覆盖 153 条路径变动和 40 个子项。后端组合 `309ad726f7ea1acfcae04baa2639c87783e58592`，Web `cf1aea286c90af5ede7a79d148cc523fc3b133de`。当前固定版本可验收 14 项。第 1、2、3、16、18、19 项需发布 Web 并更新固定版本后再核验。连续验收仍在前批第 3 项 `d279aee1ff661bda35d87caf0a6e0ac06810aee6`。详见[批次账本](batch-after-26161ce8.md)。下一项按派发顺序为 `33e224cc4fa2bfb54cb583be0cc385000b0ef99c`。

@@ -145,6 +145,9 @@
 | 画布引用与模板 | `internal/agent/runtime/template.go`、`agent/component/base.py`、`agent/component/message.py`、`agent/component/string_transform.py` | 组件 ID 可含下划线，按首个 @ 区分输出。保留 Jinja 命名变量，图变量值只展开一次。 |
 | 逐轮检索深度 | `api/apps/restful_apis/chat_api.py`、`api/db/services/dialog_service.py`、`internal/handler/chat_session.go`、`internal/service/deep_researcher.go` 和独立 Web 知识应用聊天 | reasoning 省略时取应用配置，0 关闭，1 至 4 限制当轮深度。保留布尔输入，重试沿用本次选择，模型推理参数独立处理。 |
 | 搜索思维导图 | `internal/handler/mindmap.go`、`internal/service/searchbot.go`、`api/db/services/dialog_service.py`、`core/advanced_rag/knowlege_compile/mind_map_extractor.py` | 按授权解析模型，仅本租户登记确已消失才回退。保留流式正文中的标题列表，过滤思考和围栏行。 |
+| 推理模式检索与证据 | `api/db/services/dialog_service.py`、`core/advanced_rag/agentic_rag.py`、`core/advanced_rag/harness/`、Web `src/components/chat/message-parts.tsx` | 通过同一租户范围检索，按深度选择规划和复核。中间过程可取消，只有最终结果进入历史。 |
+| 编译实体合并与发布 | `core/advanced_rag/knowlege_compile/structure.py`、`core/utils/compilation_index.py`、`core/svr/knowledge_compilation.py` | 整代发布。未完成的批次和查询私有行不能覆盖既有发布。 |
+| 自建语音和 RAGcon | `internal/entity/models/`、`core/llm/sequence2txt.py`、`api/db/services/tenant_llm_service.py`、Web `src/pages/settings/model-providers/` | 发现、验证与保存后调用保持实例地址，按实际能力分派。 |
 | 模型供应商展示与登记 | `internal/service/{model_service,model_selection,instance_inventory}.go`、`internal/handler/model_inventory.go`、`api/apps/restful_apis/provider_api.py`、`api/db/services/model_provider_service.py`、独立 Web `src/api/llm-providers.ts` | 租户及父实例限定后，优先 ID，再精确名称，再唯一大小写匹配。分页清单让本人管理停用记录，其他成员仅能读取有效登记。Go CLI 未分页请求保留已有数字绑定。 |
 | 生成文件和分享日志 | `api/apps/services/agent_file_auth.py`、`api/db/services/canvas_service.py`、`internal/service/agent_download.go`、独立 Web `src/api/agent-attachment.ts` | 下载校验会话内已提交的生成物。分享凭据限定到对应画布和所有者，日志与文件各自校验。 |
 | 画布调试与嵌套工具 | `internal/agent/component/{input_form,agent_child}.go`、`agent/component/{base,llm}.py`、`api/db/joint_services/tenant_model_service.py` | 调试入参不写回模板。子 Agent 按本身的已登记模型运行，重新校验归属与能力。温度开关启用时保留零。 |
