@@ -9,9 +9,10 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from api.constants import DATASET_NAME_LIMIT
 from api.db import TenantPermission, UserTenantRole
-from api.db.db_models import Document, DocumentMetadata, Knowledgebase, TenantModel, TenantModelInstance, TenantModelProvider, User, UserCanvas, UserTenant
+from api.db.db_models import Document, DocumentMetadata, Knowledgebase, Task, TenantModel, TenantModelInstance, TenantModelProvider, User, UserCanvas, UserTenant
 from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
 from api.db.services.common_service import CommonService
+from api.db.services.table_discovery import TableColumns, active_ranges, task_owners
 from api.db.services.user_service import TenantService
 from api.utils.api_utils import get_data_error_result
 from common.constants import StatusEnum, TaskStatus
@@ -395,46 +396,61 @@ class KnowledgebaseService(CommonService):
         return dict(query._mapping)  # todo 用dict(query._mapping)替换原先手动访问所有字段方案，目前只在此处做了
 
     @staticmethod
-    def _table_schemas(db: Session, configs: dict[str, dict[str, Any]], change: tuple[str, dict[str, dict[str, Any]]] | None = None) -> dict[str, dict[str, Any]]:
-        """Project the current row ranges in one query, without reading cell values."""
-        fields: dict[str, dict[str, str]] = {kb_id: {} for kb_id in configs}
-        columns: dict[str, dict[str, None]] = {kb_id: {} for kb_id in configs}
-        unowned_fields = {kb_id: dict(config.get("field_map") or {}) for kb_id, config in configs.items()}
-        unowned_names = {kb_id: dict.fromkeys(config.get("table_column_names") or ()) for kb_id, config in configs.items()}
+    def _table_schemas(db: Session, configs: dict[str, dict[str, Any]], change: tuple[str, dict[str, dict[str, Any]]] | None = None) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+        """Return current schemas and any historical columns shadowed by this write."""
+        current = {kb_id: TableColumns() for kb_id in configs}
+        historical = {kb_id: TableColumns() for kb_id in configs}
+        shadowed = {kb_id: TableColumns() for kb_id in configs}
         legacy = set()
+        for kb_id, config in configs.items():
+            historical[kb_id].add(config)
+        state = DocumentMetadata.table_metadata_state
+        owners = select(task_owners()).where(Task.doc_id == Document.id).correlate(Document).scalar_subquery()
         query = (
-            select(Document.kb_id, Document.id, Document.status, Document.run, DocumentMetadata.table_metadata_state["discovery"])
+            select(Document.kb_id, Document.id, Document.status, Document.run, state["discovery"].label("discovery"), state["legacy_columns"].label("legacy_columns"), owners.label("task_ranges"))
             .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
             .outerjoin(DocumentMetadata, and_(DocumentMetadata.id == Document.id, DocumentMetadata.kb_id == Document.kb_id, DocumentMetadata.tenant_id == Knowledgebase.tenant_id))
             .where(Document.kb_id.in_(configs), Document.parser_id == "table")
             .order_by(Document.create_time, Document.id)
         )
-        for kb_id, doc_id, status, run, discovery in db.execute(query):
-            # Strip known contributions before overlaying a reparse or deletion.
-            # Otherwise a sibling with no historical manifest would keep stale fields.
+        for row in db.execute(query):
+            kb_id = row.kb_id
+            discovery = row.discovery
+            # Remove all previous contributions before restoring overlaps. Two
+            # tracked files may independently hide the same pre-migration label.
             for snapshot in (discovery or {}).values():
-                for field in snapshot.get("field_map", {}):
-                    unowned_fields[kb_id].pop(field, None)
-                for name in snapshot.get("table_column_names", ()):
-                    unowned_names[kb_id].pop(name, None)
-            if status != StatusEnum.VALID.value:
-                continue
-            if change is not None and doc_id == change[0]:
+                historical[kb_id].remove(snapshot)
+            if row.legacy_columns:
+                shadowed[kb_id].add(row.legacy_columns)
+            if change is not None and row.id == change[0]:
                 discovery = change[1]
             if discovery is None:
-                if run == TaskStatus.DONE.value:
+                # Persist disabled historical sources for re-enabling, but keep
+                # them out of the live SQL prompt.
+                if row.run == TaskStatus.DONE.value and (change is not None or row.status == StatusEnum.VALID.value):
                     legacy.add(kb_id)
                 continue
-            for snapshot in discovery.values():
-                fields[kb_id].update(snapshot.get("field_map", {}))
-                columns[kb_id].update(dict.fromkeys(snapshot.get("table_column_names", ())))
+            if row.status != StatusEnum.VALID.value:
+                continue
+            _, retained = active_ranges(row.task_ranges, discovery)
+            for key, snapshot in discovery.items():
+                if key in retained:
+                    current[kb_id].add(snapshot)
+        overlap = {}
         for kb_id in legacy:
-            fields[kb_id].update(unowned_fields[kb_id])
-            columns[kb_id].update(unowned_names[kb_id])
-        return {kb_id: {"field_map": fields[kb_id], "table_column_names": list(columns[kb_id])} for kb_id in configs}
+            previous = historical[kb_id]
+            previous.add(shadowed[kb_id].schema())
+            if change is not None:
+                incoming = TableColumns()
+                for snapshot in change[1].values():
+                    incoming.add(snapshot)
+                overlap = previous.overlap(incoming)
+            previous.add(current[kb_id].schema())
+            current[kb_id] = previous
+        return {kb_id: columns.schema() for kb_id, columns in current.items()}, overlap
 
     @classmethod
-    def refresh_table_parser_fields(cls, db: Session, kb_id: str, doc_id: str, discovery: dict[str, dict[str, Any]]) -> None:
+    def refresh_table_parser_fields(cls, db: Session, kb_id: str, doc_id: str, discovery: dict[str, dict[str, Any]]) -> dict[str, Any]:
         """Publish inside the caller's transaction, before replacing or deleting the old snapshot."""
         kb = db.scalar(select(cls.model).where(cls.model.id == kb_id).with_for_update().execution_options(populate_existing=True))
         if kb is None:
@@ -442,8 +458,9 @@ class KnowledgebaseService(CommonService):
         config = kb.parser_config or {}
         # Publishers lock the dataset last. An ordinary read now sees prior commits
         # without taking any sibling document lock in reverse order.
-        schema = cls._table_schemas(db, {kb_id: config}, (doc_id, discovery))[kb_id]
-        kb.parser_config = {**config, **schema}
+        schemas, overlap = cls._table_schemas(db, {kb_id: config}, (doc_id, discovery))
+        kb.parser_config = {**config, **schemas[kb_id]}
+        return overlap
 
     @classmethod
     def update_table_parser_fields(cls, db: Session, kb_id: str, field_map: dict[str, str], column_names: list[str]) -> None:
@@ -519,7 +536,7 @@ class KnowledgebaseService(CommonService):
         tables = {kb.id: kb.parser_config for kb in kbs if kb.parser_config and ("table_column_names" in kb.parser_config or (kb.parser_id == "table" and "field_map" in kb.parser_config))}
         # A deleted or disabled document must disappear from the SQL prompt
         # immediately, even if no later upload refreshes the dataset cache.
-        live = cls._table_schemas(db, tables) if tables else {}
+        live = cls._table_schemas(db, tables)[0] if tables else {}
         fields: dict[str, str] = {}
         for kb in kbs:
             fields.update(live.get(kb.id, kb.parser_config or {}).get("field_map") or {})
