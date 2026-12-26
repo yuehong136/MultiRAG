@@ -274,7 +274,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 	cfg.Tools = nil
 	cfg.ToolChoice = nil
 	cfg.ToolCallsResult = nil
-	cfg.UsageResult = nil
+	cfg.UsageResult = new(ChatUsage)
 	var fallback strings.Builder
 	err := cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, func(delta, reason *string) error {
 		if reason != nil {

@@ -282,6 +282,8 @@ func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string
 			err = guardedSender(&done, nil)
 		}
 	} else {
+		// Opt into usage collection on this request's copy, never on ModelConfig.
+		config.UsageResult = new(ChatUsage)
 		err = m.ModelDriver.ChatStreamlyWithSender(*m.ModelName, messages, m.APIConfig, config, guardedSender)
 	}
 	if err != nil {

@@ -2,8 +2,12 @@ package models
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"sync"
 	"testing"
+
+	"multirag/internal/tokenizer"
 )
 
 func newDeepSeekForTest(baseURL string) *DeepSeekModel {
@@ -154,5 +158,36 @@ func TestDeepSeekChatWithMessagesForwardsToolHistory(t *testing.T) {
 	toolMsg, _ := messages[1].(map[string]interface{})
 	if toolMsg["tool_call_id"] != "call-1" {
 		t.Fatalf("tool_call_id=%#v, want call-1", toolMsg["tool_call_id"])
+	}
+}
+
+func TestDeepSeekStreamSeparatesSharedOptionsAndRequestUsage(t *testing.T) {
+	srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`+"\n\ndata: "+`{"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`+"\n\ndata: [DONE]\n\n")
+	}))
+	driver := newDeepSeekForTest(srv.URL)
+	options := &ChatConfig{Thinking: boolPtr(false)}
+	api := &APIConfig{APIKey: stringPtr("test"), Context: tokenizer.WithRunUsage(t.Context())}
+	messages := []Message{{Role: "user", Content: "test"}}
+	send := func(*string, *string) error { return nil }
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if err := driver.ChatStreamlyWithSender("model", messages, api, options, send); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if options.UsageResult != nil || options.ToolCallsResult != nil || options.Effort != nil {
+		t.Fatal("shared input was mutated")
+	}
+	name := "model"
+	model := NewChatModel(driver, &name, api)
+	if err := model.ChatStreamlyWithSender(messages, nil, send); err != nil {
+		t.Fatal(err)
+	}
+	if p, c, n, calls := tokenizer.GetRunUsage(api.Context).Snapshot(); p != 2 || c != 3 || n != 5 || calls != 1 {
+		t.Fatalf("usage = %d %d %d in %d calls", p, c, n, calls)
 	}
 }

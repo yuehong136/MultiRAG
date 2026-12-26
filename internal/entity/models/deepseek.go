@@ -160,8 +160,11 @@ func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, a
 }
 
 func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, sender func(*string, *string) error) error {
-	results := chatModelConfig
-	if results != nil {
+	// Plain sampling options can be shared across requests. A tool binding
+	// or an explicit usage receiver opts into per-request result collection.
+	var results *ChatConfig
+	if chatModelConfig != nil && (chatModelConfig.Tools != nil || chatModelConfig.ToolCallsResult != nil || chatModelConfig.UsageResult != nil) {
+		results = chatModelConfig
 		results.UsageResult = nil
 		if results.ToolCallsResult != nil {
 			*results.ToolCallsResult = nil
