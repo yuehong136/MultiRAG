@@ -8,6 +8,7 @@ from copy import copy
 from typing import Any
 
 from ..agentic_rag import RAGTools
+from ..think_log import TOOL_STAGES, Stage
 from .planner import short_text
 from .prompts.research_agent_prompt import RESEARCH_AGENT, TEXT_ACTION
 from .route import _extract_json
@@ -54,6 +55,8 @@ class ResearchToolSession:
             if self.failure or key in self._seen or len(self._seen) >= self.tools.mode.max_agent_cycles:
                 return "Stop searching and report the available evidence."
             self._seen.add(key)
+            if name != "web_search":  # The shared web lookup reports only an actual request.
+                await self.tools.progress(TOOL_STAGES[name])
             try:
                 if name in INSPECT:
                     chunks = INSPECT[name][0]([*self.tools.kbinfos["chunks"], *self.result["chunks"]], **arguments)
@@ -115,5 +118,6 @@ async def research_agent_loop(tools: RAGTools, claim: ClaimTarget, hint: str) ->
             await _research_text(tools, session, data)
     if not session.result["chunks"] and claim.query.casefold() not in session.searched:
         # Non-tool models may answer in prose. Such answers are not evidence.
+        await tools.progress(Stage.SEARCH)
         return await tools.lookup(claim.query)
     return session.result

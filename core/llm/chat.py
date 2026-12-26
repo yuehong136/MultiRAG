@@ -387,10 +387,13 @@ class _ToolRun:
                 # failures may occur after the operation actually took effect.
                 if not isinstance(exc, ToolError):
                     self.uncertain.add(signature)
-                logging.error("[ToolLoop] tool invocation failed")
+                logging.error("[Tool loop] Tool invocation failed.")
                 return call, name, {}, None, exc
 
-        logging.info("[ToolLoop] executing %d tool(s)", len(batch))
+        if any(error for *_, error in batch):
+            logging.info("[Tool loop] Rejected the batch before execution.")
+        else:
+            logging.info("[Tool loop] Processing %d tool call%s.", len(batch), "" if len(batch) == 1 else "s")
         tasks = [asyncio.create_task(invoke(slot, item)) for slot, item in enumerate(batch)]
         try:
             return list(await asyncio.gather(*tasks))
@@ -492,7 +495,10 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
         return self._terminal_error(e, error_code)
 
     def _verbose_tool_use(self, name: str, args: dict[str, Any], res: Any) -> str:
-        return "<tool_call>" + json.dumps({"name": name, "args": args, "result": str(res) if isinstance(res, Exception) else res}, ensure_ascii=False, indent=2) + "</tool_call>"
+        # LLMBundle removes this envelope for non-verbose consumers. JSON
+        # values must never be able to end the envelope or open a thought.
+        payload = json.dumps({"name": name, "args": args, "result": str(res) if isinstance(res, Exception) else res}, ensure_ascii=False, indent=2)
+        return "<tool_call>" + payload.replace("<", r"\u003c") + "</tool_call>"
 
     def bind_tools(self, toolcall_session: Any = None, tools: list[Any] | None = None) -> None:
         binding = resolve_tool_binding(toolcall_session, tools)
@@ -526,6 +532,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                         if turns is not None:
                             await turns.keep(turn, SavedChoice.of(response), [])
                         return ans + response, tokens.plus(count)
+                    logging.info("[Tool loop] Checking whether step %d needs tools.", turn + 1)
                     async with self._tool_response(run.history, conf, stream=False, allow_tools=True, chat_template_kwargs=chat_template_kwargs) as response:
                         tokens = tokens.plus(chat_tokens_from_response(response) or total_token_count_from_response(response) or 0)
                         if not getattr(response, "choices", None) or not response.choices[0].message:
@@ -542,6 +549,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
             reasoning = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None) or ""
             calls = getattr(message, "tool_calls", None)
             if not calls:
+                logging.info("[Tool loop] No tools requested at step %d.", turn + 1)
                 content = message.content or ""
                 if turns is not None:
                     await turns.keep(turn, SavedChoice.of(content, reasoning, finish_reason=choice.finish_reason), [])
@@ -601,6 +609,8 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                         calls.add(0, call)
                     break
                 try:
+                    if not summary:
+                        logging.info("[Tool loop] Checking whether step %d needs tools.", turn + 1)
                     async with self._tool_response(run.history, conf, stream=True, allow_tools=not summary, chat_template_kwargs=chat_template_kwargs) as response:
                         async for chunk in response:
                             usage.observe(chunk)
@@ -649,6 +659,8 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                     run.retries += 1
 
             if summary or not calls:
+                if not summary:
+                    logging.info("[Tool loop] No tools requested at step %d.", turn + 1)
                 if turns is not None:
                     await turns.keep(turn, SavedChoice.of(text, reasoning), [])
                 # A reasoning-only first turn may use the component's answer
@@ -661,8 +673,9 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 batch = run.prepare(calls.batch(), interrupted=interrupted)
                 if turns is not None:
                     batch = await turns.keep(turn, SavedChoice.of(text, reasoning, calls.batch()), batch)
-                for _, name, args, _, _ in batch:
-                    yield self._verbose_tool_use(name, args, "Begin to call...")
+                for _, name, _, _, error in batch:
+                    if error is None:
+                        yield self._verbose_tool_use(name, {}, "Running tool...")
                 results = await run.execute(self.toolcall_session, batch, partial(turns.call, turn) if turns is not None else None)
                 self._append_history_batch(run.history, results, reasoning_content=reasoning if self._need_reasoning_content_back() else None)
                 for _, name, args, result, err in results:

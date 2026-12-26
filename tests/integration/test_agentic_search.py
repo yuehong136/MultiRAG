@@ -118,7 +118,21 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
         assert all(event["code"] == 0 for event in frames), frames[-1]
         assert frames[-1]["data"] is True and frames[-2]["data"]["final"]
         assert frames[0]["data"]["answer"] == "<retrieving>" and any(event["data"].get("answer") == "</retrieving>" for event in frames[:-1])
-        assert any(event["data"].get("answer") == "Checking 1 search target (round 1).<br/>" for event in frames[:-1])
+        progress = [event["data"]["answer"] for event in frames[:-1]]
+        progress = progress[: progress.index("</retrieving>") + 1]
+        assert progress == [
+            "<retrieving>",
+            "[Agentic RAG] Searching sources.<br/>",
+            "[Formalizing the question] Choosing a search strategy.<br/>",
+            "[Preliminary search] Looking for initial evidence.<br/>",
+            "[Planner] Planning follow-up searches.<br/>",
+            "[Orchestrator] Checking 1 search target (round 1).<br/>",
+            "[Wiki lookup] Checking the compiled wiki.<br/>",
+            "[Agentic research] Checking sources and coverage.<br/>",
+            "[Composing the answer] Preparing an answer from the sources.<br/>",
+            "</retrieving>",
+        ]
+        assert all(word not in "".join(progress) for word in (dataset, doc, source, "channel", "Finished source check", "wiki_query", "<think>"))
         assert [req["doc_ids"] for req in requests_seen] == [None, [doc]]
         assert any(any(m["role"] == "tool" and source in str(m["content"]) for m in body["messages"]) for body in calls)
         assert sum(bool(body.get("stream")) for body in calls) == 1
@@ -131,6 +145,7 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
         failed = stream(third, 1)
         assert failed[-1]["code"] != 0 and all(frame["data"] is not True for frame in failed)
         assert failed[-1]["message"] == "Research request failed." and "Controlled retrieval unavailable" not in str(failed)
+        assert "[Direct search]" in str(failed) and "[Composing the answer]" not in str(failed)
         attempted = len(requests_seen), len(calls)
         with Session(engine) as reader:
             for key in (first, second):
@@ -143,7 +158,11 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
             assert reader.get(Dialog, chat).prompt_config["reasoning"] == 3
             assert reader.get(TenantModel, model_id).used_tokens > 0
         history = requests.get(f"{env['base']}/api/v1/chats/{chat}/sessions/{first}", headers=headers, timeout=10).json()["data"]
-        assert history["messages"][-1]["content"].endswith(answer) and history["reference"][-1]["chunks"][0]["document_id"] == doc
+        assert history["messages"][-1]["content"] == "".join(progress) + answer
+        assert history["reference"][-1]["chunks"][0]["document_id"] == doc
+        # Exercise the same public progress contract in consumer replays without
+        # storing request headers, model prompts or tool arguments.
+        env["journal"].event("research-public-trace", progress=progress, answer=answer, history=history["messages"][-1]["content"])
         with Session(engine) as writer:
             writer.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(tenant_id=foreign, created_by=foreign))
             writer.commit()

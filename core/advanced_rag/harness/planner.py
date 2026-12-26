@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..agentic_rag import RAGTools
+from ..think_log import Stage
 from .prompts.decompose_prompts import DECOMPOSE
 from .route import _extract_json
 from .types import ClaimTarget, RouteDecision, WorkflowPlan
@@ -16,6 +17,7 @@ async def planner_node(question: str, route: RouteDecision, tools: RAGTools, mis
     direct = WorkflowPlan((ClaimTarget(question, question),))
     if not route.requires_decomposition and not missing:
         return direct
+    await tools.progress(Stage.PLAN)
     payload = {
         "question": question,
         "question_type": route.question_type,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
@@ -17,7 +18,9 @@ from core.utils.tavily_conn import Tavily
 from .harness.config import get_mode
 from .harness.prompts.report_prompt import EMPTY, PARTIAL, REPORT
 from .harness.types import Row
-from .think_log import END, START, Progress, emit
+from .think_log import END, START, Progress, Stage, emit
+
+_LOG = logging.getLogger(__name__)
 
 
 def _recent_history(messages: list[Row]) -> list[Row]:
@@ -103,8 +106,8 @@ class RAGTools:
             {"id": index, "chunk_id": row.get("chunk_id"), "doc_id": row.get("doc_id"), "text": (row.get("content_with_weight") or row.get("text") or "")[:700]} for index, row in enumerate(rows[:16])
         ]
 
-    async def progress(self, message: str) -> None:
-        await emit(self.callback, message)
+    async def progress(self, stage: Stage, *, count: int = 0, round_number: int = 0) -> None:
+        await emit(self.callback, stage, count=count, round_number=round_number)
 
     async def lookup(self, query: str, *, kb: str | None = None, docs: list[str] | None = None, mode: str | None = None) -> Row:
         if self._kb_retrieve is None or self.doc_ids == [] or self.doc_ids == ["-999"]:
@@ -133,6 +136,8 @@ class RAGTools:
             if key not in self._search_cache:
                 result = await self._kb_retrieve(question=query, **options)
                 self._search_cache[key] = self._checked_result(result, datasets, selected)
+            else:
+                await self.progress(Stage.REUSE)
             return deepcopy(self._search_cache[key])
 
     @staticmethod
@@ -151,6 +156,7 @@ class RAGTools:
             return _empty()
         async with self._web_lock:
             if self._web_result is None:
+                await self.progress(Stage.WEB)
                 found: Row = await finish_owned_work(asyncio.to_thread(Tavily(self.web_key).retrieve_chunks, self.user_question))
                 self._web_result = found
             return self._web_result
@@ -188,22 +194,32 @@ class RAGTools:
     async def research(self, chunk_info: Row, question: str, query: str, depth: int = 3, callback: Progress | None = None) -> None:
         self._search_cache.clear()
         self._search_locks.clear()
-        self.callback = callback
         self.mode = get_mode(depth)
         self.kbinfos = chunk_info
         self.user_question = self.user_question or question
-        await self.progress(START)
+        if callback is not None:
+            await callback(START)
+        self.callback = callback
         deadline = asyncio.timeout(self.mode.timeout_seconds)
         try:
             async with deadline:
                 await self._research(question, query)
         except TimeoutError:
             if not deadline.expired() or not self.kbinfos["chunks"]:
+                _LOG.warning("[Agentic RAG] Research timed out without a usable result.")
                 raise
             self.outcome = "partial"
-            await self.progress("Research time limit reached. Using available sources.")
+            await self.progress(Stage.LIMIT)
+        except asyncio.CancelledError:
+            _LOG.info("[Agentic RAG] Research cancelled.")
+            raise
+        except Exception:
+            _LOG.warning("[Agentic RAG] Research failed.")
+            raise
         finally:
-            await self.progress(END)
+            self.callback = None
+            if callback is not None:
+                await callback(END)
 
     def report_prompt(self) -> str:
         if not self.kbinfos["chunks"]:
