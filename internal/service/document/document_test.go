@@ -597,29 +597,17 @@ func makeTestFileHeader(t *testing.T, field, filename string, content []byte) *m
 	return fhs[0]
 }
 
-func TestSelectUploadParser_MirrorsPython(t *testing.T) {
-	tests := []struct {
-		name         string
-		docType      utility.FileType
-		filename     string
-		defaultValue string
-		want         string
-	}{
-		{name: "visual before extension", docType: utility.FileTypeVISUAL, filename: "mail.msg", defaultValue: "qa", want: "picture"},
-		{name: "pages", docType: utility.FileTypeDOC, filename: "deck.PAGES ", defaultValue: "manual", want: "presentation"},
-		{name: "outlook", docType: utility.FileTypeDOC, filename: "mail.MSG", defaultValue: "naive", want: "email"},
-		{name: "visual", docType: utility.FileTypeVISUAL, filename: "img.png", defaultValue: "naive", want: "picture"},
-		{name: "aural", docType: utility.FileTypeAURAL, filename: "audio.mp3", defaultValue: "naive", want: "audio"},
-		{name: "presentation by ext", docType: utility.FileTypeDOC, filename: "deck.pptx", defaultValue: "naive", want: "presentation"},
-		{name: "email by ext", docType: utility.FileTypeDOC, filename: "mail.eml", defaultValue: "naive", want: "email"},
-		{name: "fallback default", docType: utility.FileTypeDOC, filename: "notes.txt", defaultValue: "manual", want: "manual"},
+func TestDatasetParserSnapshotIsIndependent(t *testing.T) {
+	kb := &entity.Knowledgebase{ParserID: "manual", ParserConfig: entity.JSONMap{"Parser:one": map[string]any{"lang": "Chinese"}}}
+	id, config := datasetParserSnapshot(kb)
+	config["Parser:one"].(map[string]any)["lang"] = "English"
+	if id != "manual" || kb.ParserConfig["Parser:one"].(map[string]any)["lang"] != "Chinese" {
+		t.Fatalf("snapshot affected the dataset: %q %#v", id, kb.ParserConfig)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := selectUploadParser(tt.docType, tt.filename, tt.defaultValue); got != tt.want {
-				t.Fatalf("selectUploadParser(%q)=%q, want %q", tt.filename, got, tt.want)
-			}
-		})
+	flow := "private"
+	kb.PipelineID = &flow
+	if id, cfg := datasetParserSnapshot(kb); id != "" || !reflect.DeepEqual(cfg, kb.ParserConfig) {
+		t.Fatalf("active canvas lost its settings: %q %#v", id, cfg)
 	}
 }
 
@@ -749,6 +737,24 @@ func TestUploadDocumentsScratch(t *testing.T) {
 		t.Fatal(registered, code, err)
 	}
 	checkEnabled(registered["id"].(string))
+
+	// Keep the stale request pointer. The locked dataset now uses a builtin.
+	if err := f.DB.Model(&entity.Knowledgebase{}).Where("id=?", kb.ID).Updates(map[string]any{"pipeline_id": nil, "parser_id": "book"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	media := []string{"photo.png", "audio.mp3", "slides.PPTX", "mail.EML"}
+	for _, name := range media {
+		rows, failures := upload(name)
+		if len(failures) != 0 || len(rows) != 1 || rows[0]["parser_id"] != "book" {
+			t.Fatal(name, rows, failures)
+		}
+		var matches bool
+		if err := f.Read.QueryRow("SELECT parser_id='book' AND pipeline_id IS NULL AND parser_config->>'extra'='keep' AND parser_config->>'table_column_mode'='manual' FROM t_ai_documents WHERE id=$1", rows[0]["id"]).Scan(&matches); err != nil || !matches {
+			t.Fatal(name, matches, err)
+		}
+		checkEnabled(rows[0]["id"].(string))
+		f.ReadObject(t, kb.ID, "nested/path/"+name, []byte("abc"))
+	}
 	before := f.ObjectKeys(t)
 	f.Store.PutFailure = true
 	if rows, fail := upload("failed.txt"); len(rows) != 0 || len(fail) != 1 {
@@ -761,11 +767,11 @@ func TestUploadDocumentsScratch(t *testing.T) {
 	if rows, fail := upload("failed.txt"); len(rows) != 0 || len(fail) != 1 {
 		t.Fatal("link failure hidden")
 	}
-	if after := f.ObjectKeys(t); !reflect.DeepEqual(before, after) || len(after) != 3 {
+	if after := f.ObjectKeys(t); !reflect.DeepEqual(before, after) || len(after) != 3+len(media) {
 		t.Fatal(before, after)
 	}
 	var count, docs, linked, files int
-	if err := f.Read.QueryRow(`SELECT doc_num,(SELECT count(*) FROM t_ai_documents),(SELECT count(*) FROM t_ai_documents d JOIN t_ai_file2documents l ON l.document_id=d.id JOIN t_ai_files f ON f.id=l.file_id WHERE d.status='1' AND f.tenant_id=$2 AND f.name=d.name),(SELECT count(*) FROM t_ai_files WHERE type<>'folder') FROM t_ai_knowledgebases WHERE id=$1`, kb.ID, owner).Scan(&count, &docs, &linked, &files); err != nil || count != 5 || docs != count || linked != count || files != count {
+	if err := f.Read.QueryRow(`SELECT doc_num,(SELECT count(*) FROM t_ai_documents),(SELECT count(*) FROM t_ai_documents d JOIN t_ai_file2documents l ON l.document_id=d.id JOIN t_ai_files f ON f.id=l.file_id WHERE d.status='1' AND f.tenant_id=$2 AND f.name=d.name),(SELECT count(*) FROM t_ai_files WHERE type<>'folder') FROM t_ai_knowledgebases WHERE id=$1`, kb.ID, owner).Scan(&count, &docs, &linked, &files); err != nil || count != 5+len(media) || docs != count || linked != count || files != count {
 		t.Fatal(err, count, docs, linked, files)
 	}
 	f.Journal.Event("dataset-upload-readback", map[string]any{"documents": docs, "links": linked, "objects": before, "put_and_link_failures_compensated": true})

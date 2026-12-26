@@ -30,7 +30,12 @@ class ParserModePlan:
     reset_needed: bool
 
 
-def _required_parser(file_type: str, filename: str) -> str | None:
+def media_parser(file_type: str, filename: str) -> str | None:
+    """Select a format reader for builtin execution or an explicit parser edit.
+
+    Uploads and linked documents always store the dataset selection, even
+    when this Python worker needs a dedicated reader for the source bytes.
+    """
     suffix = PurePath(filename.lower()).suffix
     if file_type == "visual" or suffix in {
         ".jpg",
@@ -114,7 +119,7 @@ def resolve_parser_mode(
     elif chunk_method is not UNSET:
         pipeline = ""
     if not pipeline and (chunk_method is not UNSET or pipeline_id is not UNSET):
-        required = _required_parser(file_type, filename)
+        required = media_parser(file_type, filename)
         if required is not None and parser != required:
             raise ValueError(f"this document requires the {required} builtin parser")
     return ParserModePlan(

@@ -64,7 +64,7 @@ dependencies = [
     "html-text==0.6.2",
     "httpx[socks]>=0.28.1,<0.29.0",
     "huggingface-hub>=0.25.0",
-    "infinity-sdk==0.7.0",
+    "infinity-sdk==0.7.2",
     "infinity-emb>=0.0.66,<0.0.67",
     "itsdangerous==2.1.2",
     "jieba>=0.42.1",
@@ -265,7 +265,7 @@ required-version = ">=0.13.10,<0.14"
 # (GHSA-c3cf-rq9c-2hg9, GHSA-v94f-35v7-v735).
 exclude-dependencies = ["unclecode-litellm", "sphinx-rtd-theme"]
 override-dependencies = [
-    # Infinity SDK 0.7.0's wheel declares a historical setuptools<81 bound,
+    # Infinity SDK 0.7.2's wheel declares a historical setuptools<81 bound,
     # but none of its 24 Python source files uses setuptools/pkg_resources.
     # Keep the SDK/protocol pinned; bound the build-tool security replacement
     # for GHSA-xmj3-9gf7-h52w and verify it with the Infinity compatibility gate.

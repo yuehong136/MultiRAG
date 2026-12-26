@@ -1,6 +1,5 @@
 import os
 import pathlib
-import re
 import warnings
 from io import BytesIO
 from typing import Any
@@ -352,6 +351,7 @@ async def upload_documents(
                 "id": get_uuid(),
                 "kb_id": dataset.id,
                 "parser_id": dataset.parser_id,
+                "pipeline_id": dataset.pipeline_id,
                 "parser_config": dataset.parser_config,
                 "created_by": user.id,
                 "type": filetype,
@@ -360,13 +360,6 @@ async def upload_documents(
                 "size": len(blob),
                 "thumbnail": thumbnail(filename, blob),
             }
-            # 根据文件类型调整解析器ID
-            if doc["type"] == FileType.VISUAL:
-                doc["parser_id"] = ParserType.PICTURE.value
-            if re.search(r"\.(ppt|pptx|pages)$", filename):
-                doc["parser_id"] = ParserType.PRESENTATION.value
-            if re.search(r"\.(eml)$", filename):
-                doc["parser_id"] = ParserType.EMAIL.value
             # 插入文档记录到数据库
             DocumentService.insert(db, doc)
 

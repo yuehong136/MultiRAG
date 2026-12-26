@@ -25,7 +25,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentService
 from api.db.services.document_task_service import accounted_tokens, base_task_digest, token_digest
 from api.utils.db_utils import bulk_insert_into_db
-from api.utils.document_parser_mode import resolve_pipeline_id
+from api.utils.document_parser_mode import media_parser, resolve_pipeline_id
 from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER, MAXIMUM_TASK_PAGE_NUMBER, StatusEnum, TaskStatus
 from common.misc_utils import get_uuid
@@ -496,11 +496,11 @@ def prepare_parse_tasks(db: Session, doc: dict[str, Any], bucket: str, name: str
     if not chunking_config:
         raise ValueError("Document chunking configuration unavailable.")
     is_mineru = False
+    parser_id = media_parser(doc["type"] or "", doc.get("name") or "") or doc["parser_id"]
 
     if doc["type"] == FileType.PDF.value:
         file_bin = settings.STORAGE_IMPL.get(bucket, name)
         parser_config = doc["parser_config"]
-        parser_id = doc["parser_id"]
         pages = PdfParser.total_page_number(doc["name"], file_bin)
         # A failed count must still reach the parser, which can either
         # recover the file or report a real parsing error to the user.
@@ -539,7 +539,7 @@ def prepare_parse_tasks(db: Session, doc: dict[str, Any], bucket: str, name: str
                 task["to_page"] = min(p + page_size, e)
                 parse_task_array.append(task)
 
-    elif doc["parser_id"] == "table":
+    elif parser_id == "table":
         file_bin = settings.STORAGE_IMPL.get(bucket, name)
         rn = RAGFlowExcelParser.row_number(doc["name"], file_bin)
         if rn:
@@ -554,7 +554,7 @@ def prepare_parse_tasks(db: Session, doc: dict[str, Any], bucket: str, name: str
     else:
         parse_task_array.append(new_task())
 
-    if doc["parser_id"] == "table":
+    if parser_id == "table":
         from core.utils.table_metadata import merge_table_parser_config_from_kb
 
         chunking_config["parser_config"] = merge_table_parser_config_from_kb(chunking_config)

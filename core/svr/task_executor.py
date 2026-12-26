@@ -3291,6 +3291,12 @@ async def do_handle_task(db: Session, task: Any) -> None:
         return
 
     if task_type not in {"raptor", "graphrag", "mindmap"} and not task_type.startswith("dataflow"):
+        from api.utils.document_parser_mode import media_parser
+
+        # Keep the saved builtin and its settings intact. The Python worker
+        # dispatches media to a dedicated reader only for this execution.
+        if reader := media_parser(task.get("type") or "", task.get("name") or ""):
+            task["parser_id"] = reader
         task["llm_id"] = doc_task_llm_id
         start_ts = timer()
         chunks = await build_chunks(task, progress_callback, db)
