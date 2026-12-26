@@ -1197,7 +1197,7 @@ func (s *FileService) GetFileContents(ctx context.Context, actor string, files [
 					images = append(images, "data:"+descriptor.MIMEType+";base64,"+base64.StdEncoding.EncodeToString(blob))
 				}
 			} else {
-				content, err := parseAgentUploadContent(descriptor.Name, blob)
+				content, err := parseAgentUploadContent(ctx, descriptor.Name, blob, "")
 				if err != nil {
 					return nil, nil, err
 				}
@@ -1283,7 +1283,7 @@ func parsedFileContent(result parser.ParseResult) (string, error) {
 
 // ParseAgentUploads resolves chat attachment references into sys.files in wire order.
 // The server-written descriptor controls the object identity, parser and image MIME type.
-func (s *FileService) ParseAgentUploads(ctx context.Context, userID string, uploads []map[string]any) ([]any, error) {
+func (s *FileService) ParseAgentUploads(ctx context.Context, userID string, uploads []map[string]any, layoutRecognize string) ([]any, error) {
 	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
 	contents := make([]any, 0, len(uploads))
 	for _, upload := range uploads {
@@ -1309,7 +1309,7 @@ func (s *FileService) ParseAgentUploads(ctx context.Context, userID string, uplo
 			contents = append(contents, "data:"+media+";base64,"+base64.StdEncoding.EncodeToString(data))
 			continue
 		}
-		content, err := parseAgentUploadContent(name, data)
+		content, err := parseAgentUploadContent(ctx, name, data, layoutRecognize)
 		if err != nil {
 			return nil, err
 		}
@@ -1318,7 +1318,10 @@ func (s *FileService) ParseAgentUploads(ctx context.Context, userID string, uplo
 	return contents, nil
 }
 
-func parseAgentUploadContent(name string, data []byte) (string, error) {
+func parseAgentUploadContent(ctx context.Context, name string, data []byte, layoutRecognize string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	kind := utility.GetFileType(name)
 	switch kind {
 	case utility.FileTypeOTHER, utility.FileTypeMarkdown, utility.FileTypeHTML:
@@ -1327,7 +1330,31 @@ func parseAgentUploadContent(name string, data []byte) (string, error) {
 		}
 		return string(data), nil
 	case utility.FileTypePDF:
-		return "", parser.ErrUnsupported
+		// Only local parsers are available to an editable canvas. A provider
+		// name must not trigger a remote upload without tenant authorization.
+		pdf := parser.NewPDFParser()
+		switch strings.ToLower(strings.TrimSpace(layoutRecognize)) {
+		case "", "plain text", "plain_text", "plaintext":
+			pdf.ParseMethod = "plain_text"
+		case "deepdoc":
+			pdf.ParseMethod = "deepdoc"
+		default:
+			return "", parser.ErrUnsupported
+		}
+		text, err := parsedFileContent(pdf.ParseWithResultContext(ctx, name, data))
+		if errors.Is(err, parser.ErrPDFEngineUnavailable) {
+			return "", parser.ErrUnsupported
+		}
+		if err != nil {
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(text) == "" {
+			return "", errors.New("agent PDF contains no readable text")
+		}
+		return text, nil
 	}
 	fp, err := parser.GetParser(kind)
 	if err != nil {

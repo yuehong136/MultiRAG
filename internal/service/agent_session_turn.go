@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"multirag/internal/agent/canvas"
 	"multirag/internal/agent/component"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -57,11 +59,14 @@ func workflowOutputs(content string, downloads []map[string]any) any {
 }
 
 func appendAgentTurn(session *entity.API4Conversation, question, messageID string, messages []map[string]any, reference map[string]any, generated func(string) bool) error {
-	var history []json.RawMessage
+	history := []json.RawMessage{}
 	if len(session.Message) > 0 {
 		if err := json.Unmarshal(session.Message, &history); err != nil {
 			return err
 		}
+	}
+	if history == nil {
+		history = []json.RawMessage{}
 	}
 	content, downloads := agentTurnContent(messages)
 	now := time.Now().Unix()
@@ -88,8 +93,10 @@ func appendAgentTurn(session *entity.API4Conversation, question, messageID strin
 			return err
 		}
 	}
-	if err := appendMessage("assistant", messageID, content); err != nil {
-		return err
+	if len(messages) > 0 {
+		if err := appendMessage("assistant", messageID, content); err != nil {
+			return err
+		}
 	}
 	previous, err := decodeAgentSessionJSON(session.Reference)
 	if err != nil {
@@ -107,7 +114,13 @@ func appendAgentTurn(session *entity.API4Conversation, question, messageID strin
 	if reference == nil {
 		reference = map[string]any{"chunks": []any{}}
 	}
-	encoded, err := json.Marshal(append(refs, reference))
+	if len(messages) > 0 {
+		refs = append(refs, reference)
+	}
+	if refs == nil {
+		refs = []any{}
+	}
+	encoded, err := json.Marshal(refs)
 	if err != nil {
 		return err
 	}
@@ -122,35 +135,39 @@ func appendAgentTurn(session *entity.API4Conversation, question, messageID strin
 // cancellation won. A failed or cancelled run must leave no assistant turn.
 func finalizeAgentTurn(ctx context.Context, client *redis.Client, runID, token string, record *agentExecutionRecord, req *AgentRunRequest, messageID string, messages []map[string]any, ref map[string]any) (string, error) {
 	finalize := func() (string, error) { return finalizeAgentExecution(ctx, client, runID, token, record) }
-	if record.SessionID == "" || (len(messages) == 0 && !req.newSharedSession) || (record.Status != "succeeded" && record.Status != "waiting") {
+	if record.SessionID == "" || (record.Status != "succeeded" && record.Status != "waiting") {
 		return finalize()
 	}
 	var status string
 	cancelled := errors.New("agent turn cancelled")
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		scoped := func() *gorm.DB { return ownedAgentSession(tx, record.ActorID, record.CanvasID, record.SessionID) }
+		snapshot, decodeErr := decodeAgentDSL(record.nextDSL)
+		if decodeErr != nil {
+			return decodeErr
+		}
 		var session entity.API4Conversation
 		err := scoped().Select("message", "reference").Clauses(clause.Locking{Strength: "UPDATE"}).Take(&session).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) && req.newSharedSession {
-			// Only a server-issued first session may be created. It commits
-			// together with the answer, or rolls back on cancellation.
+		if req.createSession {
+			// Only an ID issued by this request may create a row. A collision
+			// must never append to an unrelated or already existing session.
+			if err == nil {
+				return errors.New("agent session already exists")
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
 			source := "agent"
-			session = entity.API4Conversation{ID: record.SessionID, DialogID: record.CanvasID, UserID: record.ActorID, Source: &source}
-			parsed, decodeErr := decodeAgentSessionJSON(record.DSL)
-			if decodeErr != nil {
-				return decodeErr
+			session = entity.API4Conversation{
+				ID: record.SessionID, DialogID: record.CanvasID, UserID: record.ActorID, Source: &source,
+				VersionTitle: req.versionTitle, DSL: snapshot, Message: json.RawMessage("[]"), Reference: json.RawMessage("[]"),
 			}
-			dsl, ok := parsed.(map[string]any)
-			if !ok {
-				return errors.New("invalid agent session DSL")
-			}
-			session.DSL = dsl
 			err = tx.Create(&session).Error
 		}
-		if err != nil && (!errors.Is(err, gorm.ErrRecordNotFound) || req.shared) {
+		if err != nil && (!errors.Is(err, gorm.ErrRecordNotFound) || req.shared || req.persistedSession || req.createSession) {
 			return err
 		}
-		if err == nil && len(messages) != 0 {
+		if err == nil {
 			question, err := agentTurnQuestion(req)
 			if err != nil {
 				return err
@@ -158,7 +175,7 @@ func finalizeAgentTurn(ctx context.Context, client *redis.Client, runID, token s
 			if err = appendAgentTurn(&session, question, messageID, messages, ref, req.generated); err != nil {
 				return err
 			}
-			result := scoped().Updates(map[string]any{"message": session.Message, "reference": session.Reference})
+			result := scoped().Updates(map[string]any{"message": session.Message, "reference": session.Reference, "dsl": snapshot})
 			if result.Error != nil {
 				return result.Error
 			}
@@ -185,4 +202,239 @@ func finalizeAgentTurn(ctx context.Context, client *redis.Client, runID, token s
 		return status, errors.Join(err, finalErr)
 	}
 	return status, err
+}
+
+// loadAgentSessionDSL distinguishes an unused, client-provided ephemeral key
+// from an existing session outside this actor's scope. Never read a foreign DSL.
+func loadAgentSessionDSL(ctx context.Context, actorID, canvasID, sessionID string) (json.RawMessage, bool, error) {
+	db := dao.DB.WithContext(ctx)
+	var row struct{ DSL json.RawMessage }
+	err := ownedAgentSession(db, actorID, canvasID, sessionID).Select("dsl").Clauses(clause.Locking{Strength: "SHARE"}).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		var count int64
+		if err := db.Model(&entity.API4Conversation{}).Where("id = ?", sessionID).Count(&count).Error; err != nil {
+			return nil, false, err
+		}
+		if count > 0 {
+			return nil, false, gorm.ErrRecordNotFound
+		}
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if len(row.DSL) == 0 || string(row.DSL) == "null" {
+		return nil, true, nil
+	}
+	// Python sessions may encode the object as a JSON string.
+	if row.DSL[0] == '"' {
+		var text string
+		if err := json.Unmarshal(row.DSL, &text); err != nil {
+			return nil, false, err
+		}
+		row.DSL = json.RawMessage(text)
+	}
+	dsl, err := decodeAgentDSL(row.DSL)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(dsl) == 0 {
+		return nil, true, nil
+	}
+	return row.DSL, true, nil
+}
+
+// Only an authenticated session may carry history across turns. The editor
+// can save a graph after a trial run, including its private inputs and files.
+func freshAgentSessionDSL(raw json.RawMessage) (json.RawMessage, error) {
+	dsl, err := decodeAgentDSL(raw)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range []string{"history", "memory", "path"} {
+		dsl[key] = []any{}
+	}
+	delete(dsl, "retrieval")
+	globals, _ := dsl["globals"].(map[string]any)
+	for key := range globals {
+		if strings.HasPrefix(key, "sys.") {
+			delete(globals, key)
+		}
+	}
+	return json.Marshal(dsl)
+}
+
+func prepareAgentTurn(state *canvas.CanvasState, graph *canvas.Canvas, record *agentExecutionRecord, req *AgentRunRequest) {
+	state.SetSys("query", record.Input["query"])
+	state.Path = graph.Path
+	state.SetHistory(graph.History)
+	state.SetMemory(graph.Memory)
+	state.Retrieval = graph.Retrieval
+	for key, value := range graph.Globals {
+		switch {
+		case strings.HasPrefix(key, "env."):
+			state.SetEnv(strings.TrimPrefix(key, "env."), value)
+		case key == "sys.history" || key == "sys.conversation_turns":
+			state.SetSys(strings.TrimPrefix(key, "sys."), value)
+		case !strings.HasPrefix(key, "sys."):
+			state.SetGlobal(key, value)
+		}
+	}
+	// Ownership, files and query are request-scoped. Never accept these
+	// values from an editable or previously saved graph.
+	state.SetSys("files", []any{})
+	state.SetSys("file_refs", []any{})
+	if record.SessionID == "" && req.Resume != nil {
+		// The explicit Run API resumes the original checkpoint, without
+		// starting another conversation turn.
+		return
+	}
+	var input any = req.Query
+	if req.Resume != nil {
+		input = req.Resume
+		if text, ok := input.(string); ok && text != "" {
+			state.SetSys("query", text)
+		}
+	} else if req.Query == "" && len(req.Inputs) > 0 {
+		input = req.Inputs
+	}
+	state.AppendCurrentUser(input)
+	state.AppendSysHistory("user: " + renderUserHistoryValue(input))
+	state.IncrementConversationTurns()
+}
+
+// persistedAgentDSL snapshots only conversation data. Never put uploaded file
+// bodies, temporary audio, model diagnostics or credentials in session history.
+func persistedAgentDSL(raw json.RawMessage, state *canvas.CanvasState, messages []map[string]any) (json.RawMessage, error) {
+	dsl, err := decodeAgentDSL(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(messages) > 0 {
+		content, downloads := agentTurnContent(messages)
+		items := make([]any, len(downloads))
+		for i, item := range downloads {
+			items[i] = item
+		}
+		payload := map[string]any{"content": content, "downloads": items}
+		state.AppendHistory("assistant", payload)
+		state.AppendSysHistory("assistant: " + pythonHistoryRepr(payload))
+	}
+	globals, _ := dsl["globals"].(map[string]any)
+	if globals == nil {
+		globals = make(map[string]any)
+	}
+	sys, env, values := state.SnapshotNamespaces()
+	for key := range globals {
+		if name, ok := strings.CutPrefix(key, "env."); ok {
+			if value, ok := env[name]; ok {
+				globals[key] = value
+			}
+		} else if !strings.HasPrefix(key, "sys.") {
+			if value, ok := values[key]; ok {
+				globals[key] = value
+			}
+		}
+	}
+	for _, key := range []string{"user_id", "query", "date", "history", "conversation_turns"} {
+		if value, ok := sys[key]; ok {
+			globals["sys."+key] = value
+		}
+	}
+	globals["sys.files"] = []any{}
+	globals["sys.file_refs"] = []any{}
+	dsl["globals"] = globals
+	dsl["history"] = canvas.EncodeHistory(state.HistorySnapshot())
+	dsl["memory"] = canvas.EncodeMemory(state.MemorySnapshot())
+	return json.Marshal(dsl)
+}
+
+func renderUserHistoryValue(value any) string {
+	switch value := value.(type) {
+	case string:
+		return value
+	case map[string]any:
+		var buf strings.Builder
+		encoder := json.NewEncoder(&buf)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(value); err != nil {
+			return fmt.Sprint(value)
+		}
+		return strings.TrimSuffix(buf.String(), "\n")
+	default:
+		return pythonHistoryRepr(value)
+	}
+}
+
+func pythonHistoryRepr(value any) string {
+	switch item := value.(type) {
+	case nil:
+		return "None"
+	case string:
+		replacer := strings.NewReplacer(
+			"\\", "\\\\",
+			"'", "\\'",
+			"\n", "\\n",
+			"\r", "\\r",
+			"\t", "\\t",
+		)
+		return "'" + replacer.Replace(item) + "'"
+	case bool:
+		if item {
+			return "True"
+		}
+		return "False"
+	case map[string]any:
+		keys := make([]string, 0, len(item))
+		for key := range item {
+			keys = append(keys, key)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			leftPriority := pythonOutputKeyPriority(keys[i])
+			rightPriority := pythonOutputKeyPriority(keys[j])
+			if leftPriority != rightPriority {
+				return leftPriority < rightPriority
+			}
+			return keys[i] < keys[j]
+		})
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			parts = append(parts, pythonHistoryRepr(key)+": "+pythonHistoryRepr(item[key]))
+		}
+		return "{" + strings.Join(parts, ", ") + "}"
+	case []any:
+		parts := make([]string, 0, len(item))
+		for _, child := range item {
+			parts = append(parts, pythonHistoryRepr(child))
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case []string:
+		parts := make([]string, 0, len(item))
+		for _, child := range item {
+			parts = append(parts, pythonHistoryRepr(child))
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	default:
+		return fmt.Sprint(item)
+	}
+}
+
+// pythonOutputKeyPriority reconstructs the order produced by Python's
+// ComponentParamBase output dictionaries: declared business outputs first,
+// followed by the timing fields added by ComponentBase.invoke(). Message
+// declares content then downloads, which is the terminal payload most often
+// persisted in conversation history.
+func pythonOutputKeyPriority(key string) int {
+	switch key {
+	case "content":
+		return 0
+	case "downloads":
+		return 1
+	case "_created_time":
+		return 3
+	case "_elapsed_time":
+		return 4
+	default:
+		return 2
+	}
 }

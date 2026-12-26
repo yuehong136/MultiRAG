@@ -1076,7 +1076,7 @@ func TestAgentExecutionIntegrationSearchToDocument(t *testing.T) {
 		t.Fatal("session key must be absent before test")
 	}
 	f.keys = append(f.keys, key)
-	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,update_time bigint,update_date timestamptz)`)
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,update_time bigint,update_date timestamptz)`)
 	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.owner)
 	runID := f.reserveRun(t, svc)
 	events := f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "find report", sessionID: sessionID})
@@ -1213,7 +1213,7 @@ func TestAgentExecutionIntegrationRetrievalMessage(t *testing.T) {
 	f.keys = append(f.keys, key)
 	f.exec(t, `CREATE TABLE usr_ai.t_ai_knowledgebases(id varchar(32) PRIMARY KEY, tenant_id varchar(32), created_by varchar(32), status varchar(1), permission text, name text);
  CREATE TABLE usr_ai.t_ai_documents(id varchar(32) PRIMARY KEY,kb_id varchar(32));
- CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,update_time bigint,update_date timestamptz)`)
+ CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,update_time bigint,update_date timestamptz)`)
 	f.exec(t, `INSERT INTO t_ai_knowledgebases(id, tenant_id, created_by, status, permission, name) VALUES ('kb-1', ?, ?, '1','team','shared')`, f.owner, f.owner)
 	f.exec(t, `INSERT INTO t_ai_documents(id, kb_id) VALUES ('doc-1','kb-1')`)
 	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.team)
@@ -1460,7 +1460,7 @@ func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
 		t.Fatal("session key exists")
 	}
 	f.keys = append(f.keys, key)
-	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,update_time bigint,update_date timestamptz, reject_updates boolean NOT NULL, CHECK (NOT reject_updates OR message='[]'::jsonb))`)
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,update_time bigint,update_date timestamptz, reject_updates boolean NOT NULL, CHECK (NOT reject_updates OR message='[]'::jsonb))`)
 	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference,reject_updates) VALUES (?,?,?,'agent','[]','[]',?)`, session, row.ID, f.owner, action == "persist-error")
 	checkHistory := func(committed bool, replyID string) {
 		t.Helper()
@@ -1548,4 +1548,168 @@ func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
 		t.Fatal("unsafe emitted error")
 	}
 	return seen
+}
+
+func TestAgentExecutionIntegrationSessionHistory(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	ctx := t.Context()
+	template, err := decodeAgentDSL(agentMessageDSL("{{sys.history}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	template["history"] = []any{[]any{"user", "private question"}}
+	template["path"] = []any{"message"}
+	globals := template["globals"].(map[string]any)
+	globals["sys.history"] = []any{"user: private question"}
+	globals["sys.user_id"] = "private actor"
+	globals["sys.conversation_turns"] = 7
+	raw, err := json.Marshal(template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := f.create(t, s, f.owner, raw, "team")
+	published, code, err := s.PublishAgent(ctx, f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	reserve := func(chat AgentChatRunRequest) AgentChatRunRequest {
+		t.Helper()
+		chat.EnsureSessionID()
+		key := agentSessionKey(f.owner, row.ID, chat.SessionID)
+		f.journal.Event("reserve-chat-history", map[string]any{"table": "usr_ai.t_ai_api4conversations", "session": chat.SessionID, "key": key})
+		if n, err := f.redisRead.Exists(ctx, key).Result(); err != nil || n != 0 {
+			t.Fatal("occupied chat key")
+		}
+		f.keys = append(f.keys, key)
+		return chat
+	}
+	first := reserve(AgentChatRunRequest{Query: "hi", Buffered: true})
+	if err := f.db.AutoMigrate(&entity.API4Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	run := func(chat AgentChatRunRequest, status string) []AgentRunEvent {
+		t.Helper()
+		runID := f.reserveRun(t, s)
+		stream, code, err := s.RunAgentChat(ctx, f.owner, row.ID, chat)
+		assertAgentSuccess(t, code, err)
+		events := collectAgentIntegrationEvents(t, ctx, stream)
+		r := f.record(t, runID)
+		if r.Status != status || r.SessionID != chat.SessionID {
+			t.Fatalf("status=%s events=%+v", r.Status, events)
+		}
+		return events
+	}
+	check := func(turns int) {
+		t.Helper()
+		var ok bool
+		err := f.read.QueryRowContext(ctx, `SELECT jsonb_array_length(message)=2*$1 AND jsonb_array_length(reference)=$1
+ AND jsonb_array_length(dsl->'history')=2*$1 AND jsonb_array_length(dsl#>'{globals,sys.history}')=2*$1
+ AND dsl#>>'{globals,exact_id}'='9007199254740993' AND dsl#>>'{globals,sys.user_id}'=$2
+ AND dsl#>>'{globals,sys.files}'='[]' AND (dsl#>>'{globals,sys.conversation_turns}')::int=$1
+ AND dsl#>>'{history,0,1}'='hi' AND dsl#>>'{history,1,1,content}'=message->1->>'content'
+ AND version_title=$3 AND ($1=1 OR message->2->>'content'='again')
+ FROM t_ai_api4conversations WHERE id=$4 AND user_id=$2 AND dialog_id=$5 AND source='agent'`,
+			turns, f.owner, published.Title, first.SessionID, row.ID).Scan(&ok)
+		if err != nil || !ok {
+			t.Fatalf("invalid session after %d turns: %v", turns, err)
+		}
+	}
+	events := run(first, "succeeded")
+	if out := agentEvent(t, events, "workflow_finished").Data["outputs"]; out != `["user: hi"]` {
+		t.Fatal(out)
+	}
+	check(1)
+	key := agentSessionKey(f.owner, row.ID, first.SessionID)
+	f.journal.Event("expire-owned-chat-pointer", map[string]any{"key": key})
+	if n, err := f.redisRead.Del(ctx, key).Result(); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	f.exec(t, `UPDATE t_ai_api4conversations SET dsl=to_jsonb(dsl::text) WHERE id=?`, first.SessionID)
+	code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replaced")})
+	assertAgentSuccess(t, code, err)
+	_, code, err = s.PublishAgent(ctx, f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	next := AgentChatRunRequest{SessionID: first.SessionID, Query: "again", RequireExistingSession: true}
+	events = run(next, "succeeded")
+	var history []string
+	out := agentEvent(t, events, "workflow_finished").Data["outputs"].(string)
+	if json.Unmarshal([]byte(out), &history) != nil || len(history) != 3 || history[0] != "user: hi" || !strings.Contains(history[1], "assistant: {'content':") || history[2] != "user: again" {
+		t.Fatal(out)
+	}
+	check(2)
+	other := f.create(t, s, f.owner, agentMessageDSL("other"), "team")
+	for _, scope := range [][2]string{{f.team, row.ID}, {f.owner, other.ID}} {
+		stream, code, err := s.RunAgentChat(ctx, scope[0], scope[1], AgentChatRunRequest{SessionID: first.SessionID, Query: "blocked"})
+		if stream != nil || code != common.CodeNotFound || err == nil {
+			t.Fatalf("foreign scope: %v %v", code, err)
+		}
+	}
+	ephemeral := reserve(AgentChatRunRequest{SessionID: agentTestID(), Query: "no new row"})
+	run(ephemeral, "succeeded")
+	failed := reserve(AgentChatRunRequest{Query: "rollback"})
+	f.exec(t, `ALTER TABLE t_ai_api4conversations ADD CONSTRAINT reject_turn CHECK(message='[]'::jsonb) NOT VALID`)
+	agentEvent(t, run(failed, "failed"), "error")
+	agentEvent(t, run(next, "failed"), "error")
+	check(2)
+	var count int
+	if err := f.read.QueryRowContext(ctx, `SELECT count(*) FROM t_ai_api4conversations`).Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	f.journal.Event("session-history-readback", map[string]any{"turns": 2, "messages": 4, "redis_expired": true, "rollback": true})
+}
+
+func TestAgentExecutionIntegrationBeginAttachments(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	factory := storage.GetStorageFactory()
+	old := factory.GetStorage()
+	factory.SetStorage(newMemoryAgentUploadStore())
+	t.Cleanup(func() { factory.SetStorage(old) })
+	f.journal.Event("reserve-begin-attachment-session", map[string]any{"table": "usr_ai.t_ai_api4conversations"})
+	if err := f.db.AutoMigrate(&entity.API4Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	dsl := func(layout string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"version":1,"components":{"begin":{"obj":{"component_name":"Begin","params":{"layout_recognize":%q}},"upstream":[],"downstream":["message"]},"message":{"obj":{"component_name":"Message","params":{"text":"{{sys.files}}"}},"upstream":["begin"],"downstream":[]}},"globals":{"sys.files":["stale"]}}`, layout))
+	}
+	row := f.create(t, s, f.owner, dsl("Plain Text"), "team")
+	files := agentUploadFileHeaders(t, string(agentAttachmentPDF("Attachment")))
+	files[0].Filename = "report.pdf"
+	files[0].Header.Set("Content-Type", "application/pdf")
+	t.Setenv("MAX_FILE_NUM_PER_USER", "")
+	raw, code, err := s.UploadFiles(t.Context(), f.team, row.ID, files)
+	assertAgentSuccess(t, code, err)
+	d := raw.(AgentUploadDescriptor)
+	refs := []map[string]any{{"id": d.ID, "name": d.Name, "created_by": d.CreatedBy, "mime_type": d.MIMEType, "created_at": d.CreatedAt}}
+	for _, tc := range []struct {
+		actor, agent string
+		code         common.ErrorCode
+	}{{f.owner, row.ID, common.CodeNotFound}, {f.team, f.create(t, s, f.owner, dsl("restricted-provider"), "team").ID, common.CodeNotImplemented}} {
+		f.reserveRun(t, s)
+		stream, code, err := s.RunAgent(t.Context(), tc.actor, tc.agent, &AgentRunRequest{Query: "invalid", uploads: refs})
+		if stream != nil || code != tc.code || err == nil {
+			t.Fatal("invalid attachment", code, err)
+		}
+	}
+	chat := AgentChatRunRequest{Files: refs, Query: "PDF"}
+	chat.EnsureSessionID()
+	key := agentSessionKey(f.team, row.ID, chat.SessionID)
+	f.journal.Event("reserve-begin-attachment-key", map[string]any{"key": key, "id": chat.SessionID})
+	if n, err := f.redisRead.Exists(t.Context(), key).Result(); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	f.keys = append(f.keys, key)
+	for i, req := range []AgentChatRunRequest{chat, {SessionID: chat.SessionID, Query: "next"}} {
+		f.reserveRun(t, s)
+		stream, code, err := s.RunAgentChat(t.Context(), f.team, row.ID, req)
+		assertAgentSuccess(t, code, err)
+		events := collectAgentIntegrationEvents(t, t.Context(), stream)
+		out := agentEvent(t, events, "workflow_finished").Data["outputs"].(string)
+		if i == 0 && (!strings.Contains(out, "Attachment") || strings.Contains(out, "stale")) || i == 1 && out != "[]" {
+			t.Fatal(i, out)
+		}
+		var clear bool
+		if err := f.read.QueryRowContext(t.Context(), `SELECT dsl#>'{globals,sys.files}'='[]'::jsonb FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2`, chat.SessionID, f.team).Scan(&clear); err != nil || !clear {
+			t.Fatal(i, err)
+		}
+	}
 }

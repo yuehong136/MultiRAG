@@ -37,7 +37,7 @@ func TestAgentExecutionIntegrationSharedDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	runID := f.reserveRun(t, svc)
-	events := f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "shared document", sessionID: sessionID, shared: true, newSharedSession: true})
+	events := f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "shared document", sessionID: sessionID, shared: true, createSession: true})
 	if f.record(t, runID).Status != "succeeded" {
 		t.Fatalf("shared workflow failed: %+v", events)
 	}

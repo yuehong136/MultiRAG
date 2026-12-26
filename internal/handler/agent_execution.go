@@ -15,7 +15,6 @@ import (
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/service"
-	"multirag/internal/utility"
 )
 
 // Agent execution uses a strict body so unsupported Python session options
@@ -367,9 +366,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	run := service.AgentChatRunRequest{Buffered: !req.Stream, AudioOutput: req.AudioOutput, SessionID: req.SessionID, Query: question, Files: req.Files, Release: req.Release}
 	if req.OpenAICompat {
 		run.RequireExistingSession = req.SessionID != ""
-		if run.SessionID == "" {
-			run.SessionID = utility.GenerateToken()
-		}
+		run.EnsureSessionID()
 		h.handleOpenAICompat(c, ctx, user.ID, req.AgentID, run, req.Stream)
 		return
 	}
@@ -383,9 +380,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		}
 	}
 	run.Inputs = req.Inputs
-	if run.SessionID == "" {
-		run.SessionID = utility.GenerateToken()
-	}
+	run.EnsureSessionID()
 	events, code, err := h.agentService.RunAgentChat(ctx, user.ID, req.AgentID, run)
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, err.Error())

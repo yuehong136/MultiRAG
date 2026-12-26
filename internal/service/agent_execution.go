@@ -30,6 +30,7 @@ import (
 	"multirag/internal/utility"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 const agentExecutionTTL = 24 * time.Hour
@@ -124,7 +125,9 @@ type AgentRunRequest struct {
 	buffered         bool
 	textOnly         bool
 	shared           bool
-	newSharedSession bool
+	createSession    bool
+	persistedSession bool
+	versionTitle     *string
 	generated        func(string) bool
 	webhookPayload   map[string]any
 	chatSnapshot     json.RawMessage
@@ -151,16 +154,18 @@ type AgentRunEvent struct {
 }
 
 type agentExecutionRecord struct {
-	PinnedChat   bool            `json:"pinned_chat,omitempty"`
-	ActorID      string          `json:"actor_id"`
-	SessionID    string          `json:"session_id,omitempty"`
-	CanvasID     string          `json:"canvas_id"`
-	TenantID     string          `json:"tenant_id"`
-	DSL          json.RawMessage `json:"dsl"`
-	Input        map[string]any  `json:"input"`
-	Files        []any           `json:"files,omitempty"`
-	Status       string          `json:"status"`
-	InterruptIDs []string        `json:"interrupt_ids,omitempty"`
+	PersistedSession bool `json:"persisted_session,omitempty"`
+	nextDSL          json.RawMessage
+	PinnedChat       bool            `json:"pinned_chat,omitempty"`
+	ActorID          string          `json:"actor_id"`
+	SessionID        string          `json:"session_id,omitempty"`
+	CanvasID         string          `json:"canvas_id"`
+	TenantID         string          `json:"tenant_id"`
+	DSL              json.RawMessage `json:"dsl"`
+	Input            map[string]any  `json:"input"`
+	Files            []any           `json:"files,omitempty"`
+	Status           string          `json:"status"`
+	InterruptIDs     []string        `json:"interrupt_ids,omitempty"`
 }
 
 var agentRunIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -197,10 +202,15 @@ func agentExecutionKeys(runID string) []string {
 }
 
 func finalizeAgentExecution(ctx context.Context, client *redis.Client, runID, token string, record *agentExecutionRecord) (string, error) {
-	raw, err := json.Marshal(record)
+	final := *record
+	if (record.Status == "waiting" || record.Status == "succeeded") && len(record.nextDSL) > 0 {
+		final.DSL = record.nextDSL
+	}
+	raw, err := json.Marshal(final)
 	if err != nil {
 		return "", err
 	}
+	// A cancelled attempt must not publish a tentative turn in Redis.
 	cancelled := *record
 	cancelled.Status = "cancelled"
 	cancelled.InterruptIDs = nil
@@ -290,11 +300,21 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 			rawDSL = req.chatSnapshot
 		}
 		if req.VersionID != "" {
-			var version struct{ DSL json.RawMessage }
-			if err := dao.DB.WithContext(ctx).Model(&entity.UserCanvasVersion{}).Select("dsl").Where("id = ? AND user_canvas_id = ?", req.VersionID, canvasID).First(&version).Error; err != nil {
+			var version struct {
+				DSL   json.RawMessage
+				Title *string
+			}
+			if err := dao.DB.WithContext(ctx).Model(&entity.UserCanvasVersion{}).Select("dsl", "title").Where("id = ? AND user_canvas_id = ?", req.VersionID, canvasID).First(&version).Error; err != nil {
 				return nil, common.CodeNotFound, fmt.Errorf("Agent version not found.")
 			}
 			rawDSL = version.DSL
+			req.versionTitle = version.Title
+		}
+		if req.sessionID != "" && len(req.chatSnapshot) == 0 {
+			rawDSL, err = freshAgentSessionDSL(rawDSL)
+			if err != nil {
+				return nil, common.CodeDataError, errors.New("Invalid agent session template.")
+			}
 		}
 		input := map[string]any{}
 		for k, v := range req.Inputs {
@@ -308,7 +328,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		}
 		input["query"] = req.Query
 		input["user_id"] = actorID
-		record = &agentExecutionRecord{PinnedChat: req.pinSnapshot, SessionID: req.sessionID, ActorID: actorID, CanvasID: canvasID, TenantID: row.UserID, DSL: rawDSL, Input: input, Status: "running"}
+		record = &agentExecutionRecord{PersistedSession: req.persistedSession || req.createSession, PinnedChat: req.pinSnapshot, SessionID: req.sessionID, ActorID: actorID, CanvasID: canvasID, TenantID: row.UserID, DSL: rawDSL, Input: input, Status: "running"}
 	} else {
 		if req.InterruptID == "" || req.Resume == nil || req.VersionID != "" || req.Query != "" || len(req.Inputs) > 0 {
 			return nil, common.CodeArgumentError, fmt.Errorf("Resume accepts run_id, interrupt_id and resume data only.")
@@ -320,7 +340,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		if err != nil {
 			return nil, common.CodeConnectionError, fmt.Errorf("Unable to read agent run.")
 		}
-		if record.TenantID != row.UserID {
+		if record.TenantID != row.UserID || record.SessionID != req.sessionID {
 			return nil, common.CodeNotFound, fmt.Errorf("Agent run not found.")
 		}
 	}
@@ -349,17 +369,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	state := canvas.NewCanvasState(runID, canvasID)
 	state.SetSys("tenant_id", tenantID)
 	state.SetSys("user_id", actorID)
-	state.SetSys("query", record.Input["query"])
-	state.Path = graph.Path
-	state.History = graph.History
-	state.Retrieval = graph.Retrieval
-	for key, value := range graph.Globals {
-		if name, ok := strings.CutPrefix(key, "env."); ok {
-			state.SetEnv(name, value)
-		} else if !strings.HasPrefix(key, "sys.") {
-			state.SetGlobal(key, value)
-		}
-	}
+	prepareAgentTurn(state, graph, record, req)
 	runCtx = canvas.WithState(runCtx, state)
 	store := canvas.NewRedisCheckPointStoreWithClient(client, agentExecutionTTL)
 	common.Debug("RunAgent root", zap.String("canvas", canvasID), zap.String("run", runID), zap.Int("input_keys", len(record.Input)))
@@ -372,7 +382,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	// File references belong to the authenticated uploader, even on a team canvas.
 	// Save the resolved values once so a paused run resumes its original input.
 	if len(req.uploads) > 0 {
-		files, err := NewFileService().ParseAgentUploads(runCtx, actorID, req.uploads)
+		files, err := NewFileService().ParseAgentUploads(runCtx, actorID, req.uploads, beginLayoutRecognize(graph))
 		if err != nil {
 			cancel()
 			switch {
@@ -402,7 +412,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	}
 	if req.RunID != "" {
 		record, err = readAgentExecution(ctx, client, runID, actorID, canvasID)
-		if err != nil || record.TenantID != row.UserID || record.Status != "waiting" || !slices.Contains(record.InterruptIDs, req.InterruptID) {
+		if err != nil || record.TenantID != row.UserID || record.SessionID != req.sessionID || record.Status != "waiting" || !slices.Contains(record.InterruptIDs, req.InterruptID) {
 			return fail(common.CodeConflict, "Agent run is not waiting for this interrupt.")
 		}
 		runCtx = compose.ResumeWithData(runCtx, req.InterruptID, req.Resume)
@@ -499,8 +509,16 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		if err := delivery.complete(&result, state); err != nil {
 			result = canvas.RunResult{Status: "failed", Event: "error", Data: map[string]any{"message": "Unable to finalize the Agent answer."}}
 		}
-		if runCtx.Err() != nil && result.Status == "succeeded" {
+		if runCtx.Err() != nil && (result.Status == "succeeded" || result.Status == "waiting") {
 			result = canvas.RunResult{Status: "cancelled", Event: "cancelled"}
+		}
+		if record.SessionID != "" && (result.Status == "succeeded" || result.Status == "waiting") {
+			next, err := persistedAgentDSL(record.DSL, state, result.Messages)
+			if err != nil {
+				result = canvas.RunResult{Status: "failed", Event: "error", Data: map[string]any{"message": "Unable to save the Agent session."}}
+			} else {
+				record.nextDSL = next
+			}
 		}
 		record.Status = result.Status
 		record.InterruptIDs = result.InterruptIDs
@@ -587,8 +605,31 @@ func (mode *AgentAudioOutput) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+func beginLayoutRecognize(graph *canvas.Canvas) string {
+	if graph == nil {
+		return ""
+	}
+	// A malformed canvas with multiple Begin nodes should never select a
+	// parser at random. Prefer the canonical root, then the first by ID.
+	var id, layout string
+	for key, node := range graph.Components {
+		if !strings.EqualFold(node.Obj.ComponentName, "Begin") {
+			continue
+		}
+		if id == "" || key < id || key == "begin" {
+			id = key
+			layout, _ = node.Obj.Params["layout_recognize"].(string)
+			if key == "begin" {
+				break
+			}
+		}
+	}
+	return layout
+}
+
 // AgentChatRunRequest carries the authenticated chat endpoint's run options.
 type AgentChatRunRequest struct {
+	issuedSessionID        string
 	AudioOutput            AgentAudioOutput
 	Buffered               bool
 	shared                 bool
@@ -600,6 +641,15 @@ type AgentChatRunRequest struct {
 	Release                *bool
 }
 
+// EnsureSessionID records which keys the service itself issued. A caller's
+// arbitrary key may identify an ephemeral run but cannot create a SQL row.
+func (r *AgentChatRunRequest) EnsureSessionID() {
+	if r.SessionID == "" {
+		r.SessionID = utility.GenerateToken()
+		r.issuedSessionID = r.SessionID
+	}
+}
+
 // RunAgentChat resolves the session to an immutable active run. A completed
 // turn gets a fresh run ID. A waiting turn resumes the displayed input.
 func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID string, chat AgentChatRunRequest) (<-chan AgentRunEvent, common.ErrorCode, error) {
@@ -607,10 +657,8 @@ func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID strin
 	if err != nil {
 		return nil, code, err
 	}
+	chat.EnsureSessionID()
 	sessionID := chat.SessionID
-	if sessionID == "" {
-		sessionID = utility.GenerateToken()
-	}
 	if len(sessionID) > 256 {
 		return nil, common.CodeArgumentError, errors.New("Invalid agent session.")
 	}
@@ -625,16 +673,23 @@ func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID strin
 	if err != nil && !errors.Is(err, redis.Nil) {
 		return nil, common.CodeConnectionError, errors.New("Unable to read agent session.")
 	}
-	if previous == "" && chat.RequireExistingSession {
-		var count int64
-		if err := ownedAgentSession(dao.DB.WithContext(ctx), actorID, canvasID, sessionID).Count(&count).Error; err != nil {
-			return nil, common.CodeServerError, errors.New("Unable to read agent session.")
-		}
-		if count == 0 {
+	req := &AgentRunRequest{
+		buffered: chat.Buffered, textOnly: chat.Buffered || chat.AudioOutput == "none",
+		shared: chat.shared, createSession: chat.issuedSessionID == sessionID,
+		pinSnapshot: chat.Release != nil || chat.RequireExistingSession, sessionID: sessionID,
+		previousRun: previous, Query: chat.Query, Inputs: chat.Inputs, uploads: chat.Files,
+	}
+	if !req.createSession {
+		dsl, found, err := loadAgentSessionDSL(ctx, actorID, canvasID, sessionID)
+		if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && !found && (chat.RequireExistingSession || chat.shared) {
 			return nil, common.CodeNotFound, errors.New("Agent session not found.")
 		}
+		if err != nil {
+			return nil, common.CodeServerError, errors.New("Unable to read agent session.")
+		}
+		req.persistedSession = found
+		req.chatSnapshot = dsl
 	}
-	req := &AgentRunRequest{buffered: chat.Buffered, textOnly: chat.Buffered || chat.AudioOutput == "none", shared: chat.shared, newSharedSession: chat.shared && chat.SessionID == "", pinSnapshot: chat.Release != nil || chat.RequireExistingSession, sessionID: sessionID, previousRun: previous, Query: chat.Query, Inputs: chat.Inputs, uploads: chat.Files}
 	if previous != "" {
 		record, err := readAgentExecution(ctx, client, previous, actorID, canvasID)
 		if err != nil && !errors.Is(err, redis.Nil) {
@@ -644,9 +699,14 @@ func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID strin
 			if record.SessionID != sessionID {
 				return nil, common.CodeConflict, errors.New("Agent session binding changed.")
 			}
+			if record.PersistedSession && !req.persistedSession {
+				return nil, common.CodeNotFound, errors.New("Agent session not found.")
+			}
 			if record.PinnedChat {
-				req.chatSnapshot = record.DSL
 				req.pinSnapshot = true
+			}
+			if !req.persistedSession && (record.Status == "succeeded" || record.PinnedChat) {
+				req.chatSnapshot = record.DSL
 			}
 			switch record.Status {
 			case "running":

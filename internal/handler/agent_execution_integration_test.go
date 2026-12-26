@@ -521,10 +521,29 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		if json.Unmarshal(waitBody, &native) != nil || native.Code != 0 || native.Data.Event != "user_inputs" || native.Data.Data["tips"] != "Approve native" || native.Data.Data["inputs"] == nil || native.Data.SessionID == "" {
 			t.Fatalf("agent JSON form %s", waitBody)
 		}
+		assertSession := func(sid string, turns, messages, refs int) {
+			t.Helper()
+			var ok bool
+			err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message)=$4 AND jsonb_array_length(reference)=$5
+ AND jsonb_array_length(dsl->'history')=$4 AND jsonb_array_length(dsl#>'{globals,sys.history}')=$4
+ AND dsl#>>'{history,0,0}'='user' AND dsl#>>'{history,0,1}'='native'
+ AND (dsl#>>'{globals,sys.conversation_turns}')::int=$6 AND dsl#>>'{globals,sys.user_id}'=$3
+ AND ($5=0 OR dsl#>>'{history,2,1,content}'='Accepted approved')
+ FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND source='agent'`, sid, id, owner, messages, refs, turns).Scan(&ok)
+			if err != nil || !ok {
+				t.Fatalf("session readback after %d turns: %v", turns, err)
+			}
+		}
+		sid := native.Data.SessionID
+		assertSession(sid, 1, 1, 0)
 		_, answerBody := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"session_id":%q,"inputs":{"approval":{"type":"object","value":"\"approved\""}}}`, id, native.Data.SessionID))
 		if json.Unmarshal(answerBody, &native) != nil || native.Code != 0 || native.Data.Event != "message_end" || native.Data.Data["content"] != "Accepted approved" {
 			t.Fatalf("agent JSON answer %s", answerBody)
 		}
+		if native.Data.SessionID != sid {
+			t.Fatal("session changed on resume")
+		}
+		assertSession(sid, 2, 3, 1)
 		status, raw = body(map[string]any{"stream": true, "question": "initial"})
 		var session string
 		for _, line := range strings.Split(string(raw), "\n") {
@@ -768,8 +787,8 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			}
 		}
 		var messages, refs int
-		var userText, storedAnswer, messageID string
-		if err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message),jsonb_array_length(reference),message->1->>'content',message->2->>'content',message->2->>'id' FROM t_ai_api4conversations WHERE id=$1`, sessionID).Scan(&messages, &refs, &userText, &storedAnswer, &messageID); err != nil || messages != 3 || refs != 1 || userText != queryFor(secondChat) || storedAnswer != "form0 and form1" || messageID != result[0].MessageID {
+		var initialText, firstText, userText, storedAnswer, messageID string
+		if err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message),jsonb_array_length(reference),message->1->>'content',message->2->>'content',message->3->>'content',message->4->>'content',message->4->>'id' FROM t_ai_api4conversations WHERE id=$1 AND message->0->>'content'='hello'`, sessionID).Scan(&messages, &refs, &initialText, &firstText, &userText, &storedAnswer, &messageID); err != nil || messages != 5 || refs != 1 || initialText != "start" || firstText != queryFor(firstChat) || userText != queryFor(secondChat) || storedAnswer != "form0 and form1" || messageID != result[0].MessageID {
 			t.Fatalf("committed turn mismatch %d %d %q %q %q %v", messages, refs, userText, storedAnswer, messageID, err)
 		}
 		j.Event("agent-session-readback", map[string]any{"messages": messages, "references": refs, "session_id": sessionID})
