@@ -118,6 +118,7 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
         assert all(event["code"] == 0 for event in frames), frames[-1]
         assert frames[-1]["data"] is True and frames[-2]["data"]["final"]
         assert frames[0]["data"]["answer"] == "<retrieving>" and any(event["data"].get("answer") == "</retrieving>" for event in frames[:-1])
+        assert any(event["data"].get("answer") == "Checking 1 search target (round 1).<br/>" for event in frames[:-1])
         assert [req["doc_ids"] for req in requests_seen] == [None, [doc]]
         assert any(any(m["role"] == "tool" and source in str(m["content"]) for m in body["messages"]) for body in calls)
         assert sum(bool(body.get("stream")) for body in calls) == 1
@@ -129,6 +130,7 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
         broken = True
         failed = stream(third, 1)
         assert failed[-1]["code"] != 0 and all(frame["data"] is not True for frame in failed)
+        assert failed[-1]["message"] == "Research request failed." and "Controlled retrieval unavailable" not in str(failed)
         attempted = len(requests_seen), len(calls)
         with Session(engine) as reader:
             for key in (first, second):

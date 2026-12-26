@@ -35,7 +35,7 @@ from api.db.joint_services.tenant_model_service import get_model_config_by_type_
 from api.db.model_contract import parse_model_id
 from api.db.services.chunk_feedback_service import ChunkFeedbackService
 from api.db.services.conversation_service import ConversationService, structure_answer
-from api.db.services.dialog_service import DialogService, async_chat, gen_mindmap, valid_chat_top_k
+from api.db.services.dialog_service import DialogService, _research_depth, async_chat, gen_mindmap, valid_chat_top_k
 from api.db.services.file_service import FileService, RuntimeAttachmentError, RuntimeUploadCleanupError
 from api.db.services.knowledgebase_service import EmbeddingModelMismatchError, KnowledgebaseService
 from api.db.services.llm_service import LLMBundle
@@ -1557,14 +1557,21 @@ async def session_completion(
                 raise
             except Exception as e:
                 await db.rollback()
-                logger.exception(e)
+                # A search tool may report the provider URL, query or private
+                # excerpts in its exception. Keep these out of logs and SSE.
+                if _research_depth((dialog.prompt_config or {}).get("reasoning"), req.get("reasoning")):
+                    logger.error("Research request failed (%s)", type(e).__name__)
+                    detail = "Research request failed."
+                else:
+                    logger.exception(e)
+                    detail = str(e)
                 yield (
                     "data:"
                     + json.dumps(
                         {
                             "code": 500,
-                            "message": str(e),
-                            "data": {"answer": "**ERROR**: " + str(e), "reference": []},
+                            "message": detail,
+                            "data": {"answer": "**ERROR**: " + detail, "reference": []},
                         },
                         ensure_ascii=False,
                     )

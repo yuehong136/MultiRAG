@@ -27,7 +27,8 @@ async def orchestrator_loop(tools: RAGTools, query: str, route: RouteDecision, p
         before = len(tools.kbinfos["chunks"])
         if claims:
             seen.update(c.query.casefold() for c in claims)
-            await tools.progress(f"Checking {len(claims)} search targets (round {cycle + 1}).")
+            noun = "target" if len(claims) == 1 else "targets"
+            await tools.progress(f"Checking {len(claims)} search {noun} (round {cycle + 1}).")
             for result in await pipeline.run(claims, run):
                 tools.merge(tools.kbinfos, result)
         if not cycle and not route.requires_decomposition and tools.has_web:
