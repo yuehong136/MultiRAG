@@ -228,6 +228,22 @@ def test_query_context_storage_schema_failure_returns_500_without_writes(memory_
     assert snapshot(env) == before
 
 
+def test_memory_list_orders_creation_before_pagination(memory_api: dict[str, Any]) -> None:
+    env, mids = memory_api, memory_api["memories"]
+    first, second = sorted((mids["team"], mids["personal"]))
+    stamp = 1_700_000_000_000
+    for second_created, expected in [(stamp - 1, [first, second]), (stamp, [second, first]), (None, [first, second])]:
+        with env["engine"].begin() as writer:
+            writer.execute(sa.update(Memory).where(Memory.id == first).values(create_time=stamp, update_time=stamp))
+            writer.execute(sa.update(Memory).where(Memory.id == second).values(create_time=second_created, update_time=stamp + 1))
+        pages = [request(env, "GET", f"/memories?page_size=1&page={page}")["data"] for page in (1, 2, 3)]
+        assert [page["total_count"] for page in pages] == [2, 2, 2]
+        assert [row["id"] for page in pages for row in page["memory_list"]] == expected
+        assert pages[2]["memory_list"] == []
+        with Session(env["engine"]) as reader:
+            assert reader.scalar(sa.select(Memory.create_time).where(Memory.id == second)) == second_created
+
+
 def test_visible_count_filters_and_pages(memory_api: dict[str, Any]) -> None:
     env, mids = memory_api, memory_api["memories"]
     for filters in ["", f"&tenant_id={env['owners'][0]},{env['owners'][1]},{env['owners'][2]}", f"&owner_ids={','.join(env['owners'])}"]:

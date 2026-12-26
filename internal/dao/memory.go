@@ -287,6 +287,6 @@ func (dao *MemoryDAO) GetByFilter(scope *gorm.DB, tenantIDs []string, memoryType
 	}
 	var records []*entity.MemoryListItem
 	err := scope.Select("m.*, owner.nickname as owner_name").Joins("LEFT JOIN t_ai_users owner ON m.tenant_id=owner.id").
-		Order("m.update_time DESC, m.id").Limit(pageSize).Offset((page - 1) * pageSize).Scan(&records).Error
+		Order("m.create_time IS NULL, m.create_time DESC, m.id DESC").Limit(pageSize).Offset((page - 1) * pageSize).Scan(&records).Error
 	return records, total, err
 }
