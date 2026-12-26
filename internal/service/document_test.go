@@ -269,7 +269,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 		}
 	})
 	redisengine.Get().GetClient().AddHook(documentQueuePrefix(f.Prefix))
-	if err := f.DB.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}, &entity.UserTenant{}, &entity.Task{}, &entity.File2Document{}, &entity.UserCanvas{}); err != nil {
+	if err := f.DB.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}, &entity.UserTenant{}, &entity.Task{}, &entity.File2Document{}, &entity.UserCanvas{}, &entity.IngestionTask{}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
@@ -383,12 +383,50 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 		}
 		read(pdf, done, 1, 1, 7)
 	}
+	// A live native job must also fence reset and classic chunk requests.
+	// Canceling or clearing earlier documents would corrupt the whole batch.
+	if err := f.DB.Create(&entity.IngestionTask{ID: "old-native", UserID: actor, DocumentID: pdf, DatasetID: kb, Status: common.IngestionTaskCompleted}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DB.Create(&entity.IngestionTask{ID: "active-native", UserID: actor, DocumentID: csv, DatasetID: kb, Status: common.IngestionTaskRunning}).Error; err != nil {
+		t.Fatal(err)
+	}
+	nativeCount := func(want int) {
+		t.Helper()
+		var count int
+		if err := f.Read.QueryRow("select count(*) from ingestion_task where dataset_id=$1", kb).Scan(&count); err != nil || count != want {
+			t.Fatal(count, err)
+		}
+	}
+	for _, state := range []string{common.IngestionTaskRunning, common.IngestionTaskStopping} {
+		if err := f.DB.Model(&entity.IngestionTask{}).Where("id=?", "active-native").Update("status", state).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range []string{"0", "1"} {
+			if code, err := svc.Ingest(ctx, actor, &IngestDocumentRequest{DocIDs: []string{pdf, csv}, Run: run, Delete: true}); !errors.Is(err, errDocumentAlreadyRunning) || code != common.CodeDataError {
+				t.Fatal(state, run, code, err)
+			}
+		}
+		if _, _, err := svc.ParseChunks(ctx, actor, kb, &ParseFileRequest{DocumentIDs: []string{pdf, csv}}); !errors.Is(err, errDocumentAlreadyRunning) {
+			t.Fatal(err)
+		}
+		nativeCount(2)
+		read(pdf, done, 1, 1, 7)
+		assertRerun(0, 23)
+		if size, err := f.Redis.XLen(ctx, queue).Result(); err != nil || size != 0 {
+			t.Fatal(size, err)
+		}
+	}
+	if err := f.DB.Model(&entity.IngestionTask{}).Where("id=?", "active-native").Update("status", common.IngestionTaskStopped).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := f.Redis.Set(ctx, queue, "block", 0).Err(); err != nil {
 		t.Fatal(err)
 	}
 	if code, err := svc.Ingest(ctx, actor, request); err == nil || code != common.CodeServerError {
 		t.Fatal(code, err)
 	}
+	nativeCount(2)
 	read(pdf, done, 1, 1, 7)
 	assertRerun(0, 23)
 	if err := f.Redis.Del(ctx, queue).Err(); err != nil {
@@ -436,6 +474,10 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	}
 	insert(pdf, "partial")
 	insert(csv, "keep")
+	nativeCount(0)
+	if err := f.DB.Create(&entity.IngestionTask{ID: "live-native", UserID: actor, DocumentID: pdf, DatasetID: kb, Status: common.IngestionTaskRunning}).Error; err != nil {
+		t.Fatal(err)
+	}
 	stop := StopParsingRequest{DocumentIDs: []string{pdf, pdf}}
 	if _, code, err := chunks.StopParsing(ctx, "unauthorized", kb, stop); err == nil || code == 0 {
 		t.Fatal(code, err)
@@ -443,21 +485,18 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	if _, code, err := chunks.StopParsing(ctx, actor, kb, StopParsingRequest{DocumentIDs: []string{pdf, other}}); err == nil || code == 0 {
 		t.Fatal(code, err)
 	}
+	// A stop is not a reset. No chunk deletion should run, even when
+	// the deletion path itself would lose the storage acknowledgement.
 	store.fail = true
-	if _, code, err := chunks.StopParsing(ctx, actor, kb, stop); err == nil || code != common.CodeServerError {
-		t.Fatal(code, err)
-	}
-	read(pdf, active, 2, 1, 0)
-	for _, id := range pdfTasks {
-		if n, err := f.Redis.Exists(ctx, f.Prefix+id+"-cancel").Result(); err != nil || n != 0 {
-			t.Fatal("cancellation leaked", err)
-		}
-	}
-	store.fail = false
 	if result, code, err := chunks.StopParsing(ctx, actor, kb, stop); err != nil || code != 0 || result.Data["success_count"] != 1 || len(result.Data["errors"].([]string)) != 1 {
 		t.Fatal(result, code, err)
 	}
-	read(pdf, "2", 2, 0, 0)
+	read(pdf, "2", 2, 1, 0)
+	var nativeStatus string
+	if err := f.Read.QueryRow("select status from ingestion_task where id='live-native'").Scan(&nativeStatus); err != nil || nativeStatus != common.IngestionTaskStopping {
+		t.Fatal(nativeStatus, err)
+	}
+	nativeCount(1)
 	read(csv, active, 2, 1, 0)
 	for _, id := range pdfTasks {
 		if n, err := f.Redis.Exists(ctx, f.Prefix+id+"-cancel").Result(); err != nil || n != 1 {
@@ -468,9 +507,37 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 			t.Fatal(progress, err)
 		}
 	}
+	reset := &IngestDocumentRequest{DocIDs: []string{pdf}, Run: "0", Delete: true}
+	if code, err := svc.Ingest(ctx, actor, reset); !errors.Is(err, errDocumentAlreadyRunning) || code != common.CodeDataError {
+		t.Fatal(code, err)
+	}
+	read(pdf, "2", 2, 1, 0)
+	nativeCount(1)
+	// A worker, not a second cancellation request, settles STOPPING.
+	if _, code, err := chunks.StopParsing(ctx, actor, kb, stop); err != nil || code != 0 {
+		t.Fatal(code, err)
+	}
+	var settling entity.IngestionTask
+	if err := f.DB.Take(&settling, "id=?", "live-native").Error; err != nil || settling.Status != common.IngestionTaskStopping {
+		t.Fatal(settling.Status, err)
+	}
+	if err := NewIngestionTaskService().MarkStopped(f.DB, &settling); err != nil {
+		t.Fatal(err)
+	}
 	if result, code, err := chunks.StopParsing(ctx, actor, kb, stop); err == nil || code != common.CodeDataError || result.Data["error_code"] != "DOC_STOP_PARSING_INVALID_STATE" {
 		t.Fatal(result, code, err)
 	}
+	if code, err := svc.Ingest(ctx, actor, reset); err == nil || code != common.CodeServerError {
+		t.Fatal(code, err)
+	}
+	read(pdf, "2", 2, 1, 0)
+	nativeCount(1)
+	store.fail = false
+	if code, err := svc.Ingest(ctx, actor, reset); err != nil || code != 0 {
+		t.Fatal(code, err)
+	}
+	read(pdf, "0", 0, 0, 0)
+	nativeCount(0)
 	if code, err := svc.Ingest(ctx, actor, &IngestDocumentRequest{DocIDs: []string{csv}, Run: "2"}); err != nil || code != 0 {
 		t.Fatal(code, err)
 	}

@@ -72,7 +72,7 @@ func (s *DocumentStopService) StopParseDocuments(ctx context.Context, datasetID,
 		if err != nil {
 			return err
 		}
-		if err := s.cancelLocked(ctx, tx, kb, documents, tasks, &receipts); err != nil {
+		if err := s.cancelLocked(ctx, tx, kb, documents, tasks, false, &receipts); err != nil {
 			return err
 		}
 		commitAttempted = true
@@ -95,14 +95,19 @@ func (s *DocumentStopService) StopParseDocuments(ctx context.Context, datasetID,
 
 // cancelLocked validates all runtime bindings before writing worker fences.
 // The caller owns the SQL transaction and compensates the receipts on rollback.
-func (s *DocumentStopService) cancelLocked(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, documents []entity.Document, tasks []entity.Task, receipts *[]documentCancelReceipt) error {
+func (s *DocumentStopService) cancelLocked(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, documents []entity.Document, tasks []entity.Task, strict bool, receipts *[]documentCancelReceipt) error {
 	byID := make(map[string]entity.Document, len(documents))
+	ids := make([]string, 0, len(documents))
 	for _, doc := range documents {
 		byID[doc.ID] = doc
+		ids = append(ids, doc.ID)
 	}
 	active := []entity.Task{}
 	bindings := map[string]string{}
 	activeDocuments := map[string]bool{}
+	if err := NewIngestionTaskService().StopForDocuments(tx, kb.ID, ids, activeDocuments); err != nil {
+		return err
+	}
 	for _, task := range tasks {
 		if task.Progress < 0 || task.Progress >= 1 {
 			continue
@@ -140,7 +145,7 @@ func (s *DocumentStopService) cancelLocked(ctx context.Context, tx *gorm.DB, kb 
 		activeDocuments[task.DocID] = true
 	}
 	for _, doc := range documents {
-		if (doc.Run == nil || (*doc.Run != "1" && *doc.Run != "2")) && !activeDocuments[doc.ID] {
+		if !activeDocuments[doc.ID] && (strict || doc.Run == nil || (*doc.Run != "1" && *doc.Run != "2")) {
 			return ErrDocumentStopInactive
 		}
 	}

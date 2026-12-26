@@ -713,8 +713,8 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 	batches := make([]*documentRunBatch, 0, len(datasets))
 	var receipts []documentCancelReceipt
 	publication := parsePublication{actor: userID}
-	if !op.parseChunks && engine.GetMessageQueueEngine() != nil {
-		if s.engineType == server.EngineMilvus {
+	if engine.GetMessageQueueEngine() != nil {
+		if op.run == "1" && s.engineType == server.EngineMilvus {
 			return common.CodeServerError, fmt.Errorf("Go ingestion requires a writable document engine")
 		}
 		publication.queue = engine.GetMessageQueueEngine()
@@ -745,9 +745,6 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 					return ErrDocumentDeleteForbidden
 				}
 				running := doc.Run != nil && *doc.Run == "1"
-				if op.strictStop && !running {
-					return ErrDocumentStopInactive
-				}
 				if op.run != "2" && running {
 					return errDocumentAlreadyRunning
 				}
@@ -755,6 +752,16 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 			for _, task := range tasks {
 				if op.run != "2" && (task.TaskType == "dataflow" || task.TaskType == "dataflow_rerun") && task.Progress >= 0 && task.Progress < 1 {
 					return errDocumentAlreadyRunning
+				}
+			}
+			// Lock native jobs even when this server uses the classic queue.
+			// A shared document may still have a live worker from another node.
+			if op.run != "2" || op.clear {
+				if err := dao.LockDocumentIngestions(tx, datasetID, ids, op.clear && op.run != "2"); err != nil {
+					if errors.Is(err, dao.ErrDocumentIngestionActive) {
+						return errDocumentAlreadyRunning
+					}
+					return err
 				}
 			}
 			batches = append(batches, &documentRunBatch{kb: kb, documents: docs, previous: tasks, ids: ids})
@@ -773,19 +780,8 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 				}
 			}
 			if op.run == "2" {
-				if err := stopper.cancelLocked(ctx, tx, batch.kb, batch.documents, batch.previous, &receipts); err != nil {
+				if err := stopper.cancelLocked(ctx, tx, batch.kb, batch.documents, batch.previous, op.strictStop, &receipts); err != nil {
 					return err
-				}
-			}
-			if publication.queue != nil {
-				if op.run == "2" {
-					if err := NewIngestionTaskService().StopForDocuments(tx, batch.kb.ID, batch.ids); err != nil {
-						return err
-					}
-				} else if op.clear && op.run != "1" {
-					if _, err := dao.NewTaskDAO().DeleteIngestionTasksByDocIDs(tx, batch.ids); err != nil {
-						return err
-					}
 				}
 			}
 			if err := op.updateDocuments(ctx, tx, batch, &publication); err != nil {
@@ -793,19 +789,22 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 			}
 		}
 		if len(publication.ingestion) > 0 {
-			// Only an explicit fresh parse may replace a completed task. A retry of
-			// a failed/stopped task must retain its ID for progress and ownership.
-			for _, task := range publication.ingestion {
-				var previous entity.IngestionTask
-				err := tx.Where("document_id=? AND dataset_id=? AND status=?", task.DocumentID, task.DatasetID, common.IngestionTaskCompleted).Take(&previous).Error
-				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-					return err
-				}
-				oldPipeline, _ := previous.Schema["pipeline_id"].(string)
-				newPipeline, _ := task.Schema["pipeline_id"].(string)
-				if err == nil && (op.clear || oldPipeline != newPipeline) {
-					if err := tx.Where("id=? AND status=?", previous.ID, common.IngestionTaskCompleted).Delete(&previous).Error; err != nil {
+			// An explicit reset retired the previous job under lock. Without
+			// a reset, retain the ID for a failed/stopped retry and only
+			// replace a completed job when its pipeline has changed.
+			if !op.clear {
+				for _, task := range publication.ingestion {
+					var previous entity.IngestionTask
+					err := tx.Where("document_id=? AND dataset_id=? AND status=?", task.DocumentID, task.DatasetID, common.IngestionTaskCompleted).Take(&previous).Error
+					if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 						return err
+					}
+					oldPipeline, _ := previous.Schema["pipeline_id"].(string)
+					newPipeline, _ := task.Schema["pipeline_id"].(string)
+					if err == nil && oldPipeline != newPipeline {
+						if err := tx.Where("id=? AND status=?", previous.ID, common.IngestionTaskCompleted).Delete(&previous).Error; err != nil {
+							return err
+						}
 					}
 				}
 			}

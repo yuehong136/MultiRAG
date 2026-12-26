@@ -199,10 +199,10 @@ def allowed_retrieval(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Si
     monkeypatch.setattr(module, "label_question", lambda *_: {})
     monkeypatch.setattr(module.DocMetadataService, "get_flatted_meta_by_kbs", lambda *_: {})
     metadata = Mock(return_value={"doc": {"author": "alice"}})
-    documents = Mock(return_value=[SimpleNamespace(id="doc")])
+    documents = Mock(return_value=[SimpleNamespace(id="doc", kb_id="kb", status="1")])
     monkeypatch.setattr(module.DocMetadataService, "get_metadata_for_documents", metadata)
     monkeypatch.setattr(module.DocumentService, "get_by_ids", documents)
-    chunks = [{"doc_id": "doc", "content_with_weight": "text", "similarity": 0.8, "docnm_kwd": "Title", "vector": [0.1]}]
+    chunks = [{"kb_id": "kb", "doc_id": "doc", "content_with_weight": "text", "similarity": 0.8, "docnm_kwd": "Title", "vector": [0.1]}]
     retriever = SimpleNamespace(retrieval=AsyncMock(return_value={"chunks": chunks}), retrieval_by_children=Mock(side_effect=lambda rows, _: rows))
     kg = SimpleNamespace(retrieval=AsyncMock(return_value={"doc_id": "", "content_with_weight": "Graph aggregate", "similarity": 1.0, "docnm_kwd": "Related content in Knowledge Graph"}))
     monkeypatch.setattr(module.settings, "retriever", retriever)
@@ -234,8 +234,8 @@ def test_missing_sql_documents_are_filtered_without_losing_kg(client: TestClient
     ctx = allowed_retrieval
     ctx.chunks.extend(
         [
-            {"doc_id": "gone", "content_with_weight": "stale"},
-            {"doc_id": "doc", "content_with_weight": "second"},
+            {"kb_id": "kb", "doc_id": "gone", "content_with_weight": "stale"},
+            {"kb_id": "kb", "doc_id": "doc", "content_with_weight": "second"},
             {"doc_id": "", "content_with_weight": "unbound ordinary chunk"},
         ]
     )
@@ -243,6 +243,28 @@ def test_missing_sql_documents_are_filtered_without_losing_kg(client: TestClient
     assert response.status_code == 200, response.text
     assert [row["content"] for row in response.json()["records"]] == ["Graph aggregate", "text", "second"]
     assert ctx.documents.call_count == 1 and ctx.documents.call_args.args[1] == ["doc", "gone"]
+    assert ctx.metadata.call_args.args[1:] == (["doc"], "kb")
+
+
+def test_document_scope_checked_after_parent_lookup(client: TestClient, allowed_retrieval: SimpleNamespace) -> None:
+    ctx = allowed_retrieval
+    ctx.chunks.extend(
+        [
+            {"kb_id": "kb", "doc_id": "moved"},
+            {"kb_id": ["kb"], "doc_id": ["removed"]},
+            {"kb_id": ["kb", "other"], "doc_id": "ambiguous"},
+            {"kb_id": "other", "doc_id": "doc"},
+            {"kb_id": "kb", "doc_id": ["doc", "moved"]},
+        ]
+    )
+    ctx.documents.return_value.extend([SimpleNamespace(id="moved", kb_id="other", status="1"), SimpleNamespace(id="removed", kb_id="kb", status="0")])
+    ctx.kg.retrieval.return_value["kb_id"] = "other"
+    response = client.post("/api/v1/dify/retrieval", json={"knowledge_id": "kb", "query": "text", "use_kg": True})
+    assert response.status_code == 200, response.text
+    assert [row["content"] for row in response.json()["records"]] == ["text"]
+    assert ctx.documents.call_args.args[1] == ["doc", "moved", "removed"]
+    assert ctx.metadata.call_args.args[1:] == (["doc"], "kb")
+    assert ctx.chunks[0]["vector"] == [0.1]
 
 
 @pytest.mark.parametrize("use_kg", [False, True])

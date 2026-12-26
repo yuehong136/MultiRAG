@@ -747,7 +747,7 @@ func (s *ChunkService) StopParsing(ctx context.Context, userID, datasetID string
 		}
 		return nil, common.CodeServerError, errors.New("Document authorization unavailable")
 	}
-	code, err := docs.applyDocumentRun(ctx, userID, map[string][]string{datasetID: selected}, documentRun{run: string(entity.TaskStatusCancel), clear: true, strictStop: true})
+	code, err := docs.applyDocumentRun(ctx, userID, map[string][]string{datasetID: selected}, documentRun{run: string(entity.TaskStatusCancel), strictStop: true})
 	switch {
 	case errors.Is(err, ErrDocumentStopInactive):
 		return &StopParsingResponse{Data: map[string]any{"error_code": "DOC_STOP_PARSING_INVALID_STATE"}}, common.CodeDataError, errors.New("Can't stop parsing document that has not started or already completed")
