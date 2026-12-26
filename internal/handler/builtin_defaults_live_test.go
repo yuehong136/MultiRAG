@@ -157,6 +157,15 @@ func TestBuiltinDefaultHTTPAndSQL(t *testing.T) {
 		request(owner, "", cloned, common.CodeDataError)
 		assertStored(name + "@Builtin")
 	}
+	for _, invalid := range []string{strings.Repeat("x", 121), "unsafe\nmodel"} {
+		t.Setenv("TEI_MODEL", invalid)
+		if result := request(owner, "?include_builtin=true", nil, common.CodeSuccess); !reflect.DeepEqual(result["builtin_models"], []any{}) {
+			t.Fatal("unwritable default offered", result)
+		}
+		request(owner, "", map[string]any{"model_type": "embedding", "model_provider": "Builtin", "model_instance": "default", "model_name": invalid}, common.CodeDataError)
+		assertStored(name + "@Builtin")
+	}
+	t.Setenv("TEI_MODEL", name)
 	t.Setenv("COMPOSE_PROFILES", "not-tei-cpu")
 	request(owner, "", selection, common.CodeDataError)
 	assertStored(name + "@Builtin")
