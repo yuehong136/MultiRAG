@@ -273,11 +273,17 @@ def test_metadata_zero_matches_stays_restricted(client: TestClient, monkeypatch:
 
 
 @pytest.mark.parametrize("message,status", [("chunk_not_found_error", 404), ("controlled retrieval failure", 500)])
-def test_retrieval_failure_uses_error_envelope(client: TestClient, allowed_retrieval: SimpleNamespace, message: str, status: int) -> None:
+def test_retrieval_failure_uses_error_envelope(client: TestClient, allowed_retrieval: SimpleNamespace, message: str, status: int, caplog: pytest.LogCaptureFixture) -> None:
     allowed_retrieval.retriever.retrieval.side_effect = RuntimeError(message)
     response = client.post("/api/v1/dify/retrieval", json={"knowledge_id": "kb", "query": "text"})
     assert response.status_code == status, response.text
     assert response.json()["error_code"] == status and "records" not in response.json()
+    errors = [record for record in caplog.records if record.name == "api.apps.restful_apis.dify_retrieval" and record.levelno == logging.ERROR]
+    if status == 500:
+        assert len(errors) == 1 and errors[0].getMessage() == "Dify retrieval failed"
+        assert errors[0].exc_info and errors[0].exc_info[1] is allowed_retrieval.retriever.retrieval.side_effect
+    else:
+        assert not errors
     allowed_retrieval.documents.assert_not_called()
 
 

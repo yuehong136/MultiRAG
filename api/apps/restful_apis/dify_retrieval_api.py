@@ -28,6 +28,8 @@ from common.constants import LLMType, RetCode
 from common.metadata_utils import convert_conditions, meta_filter
 from core.app.tag import label_question
 
+logger = logging.getLogger(__name__)
+
 
 class DifyRetrievalRoute(APIRoute):
     """Keep Dify's error envelope for validation and identity failures."""
@@ -269,7 +271,7 @@ async def _run_retrieval(
             )
 
         if not KnowledgebaseService.accessible(db, kb_id, tenant_id):
-            logging.warning("Dify retrieval access denied: tenant_id=%s knowledge_id=%s", tenant_id, kb_id)
+            logger.warning("Dify retrieval access denied: tenant_id=%s knowledge_id=%s", tenant_id, kb_id)
             return JSONResponse(status_code=403, content={"error_code": int(RetCode.AUTHENTICATION_ERROR), "error_msg": "No authorization for this knowledge base."})
 
         metas = DocMetadataService.get_flatted_meta_by_kbs(db, [kb_id])
@@ -360,7 +362,7 @@ async def _run_retrieval(
                 error_msg="未找到文档块，请检查文档块状态",
                 retcode=RetCode.NOT_FOUND,
             )
-        logging.exception("检索过程中发生错误: %s", e)
+        logger.exception("Dify retrieval failed")
         return build_error_result(
             error_msg=error_msg,
             retcode=RetCode.SERVER_ERROR,
