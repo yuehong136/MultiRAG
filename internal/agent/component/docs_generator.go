@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"multirag/internal/agent/runtime"
@@ -339,6 +340,9 @@ func (d *DocsGenerator) Invoke(ctx context.Context, inputs map[string]any) (map[
 	output["stored"] = stored
 	output["include_download_info_in_content"] = param.IncludeDownloadInfoInContent
 	if stored {
+		if generated, _ := ctx.Value(generatedAttachmentsKey{}).(*sync.Map); generated != nil {
+			generated.Store(docID, true)
+		}
 		extension := strings.TrimPrefix(ext, ".")
 		preview := utility.AgentAttachmentPreviewPath(docID, extension, mime)
 		download := utility.AgentAttachmentDownloadPath(docID, extension, mime, safeName)
@@ -387,6 +391,18 @@ func resolveDocsGeneratorContent(ctx context.Context, configured string, inputs 
 		return "", fmt.Errorf("resolve content template: %w", err)
 	}
 	return stripDocumentThinking(resolved), nil
+}
+
+type generatedAttachmentsKey struct{}
+
+// TrackGeneratedAttachments gives one run a private record of the objects it
+// wrote. Message content and caller-controlled descriptors are never evidence.
+func TrackGeneratedAttachments(ctx context.Context) (context.Context, func(string) bool) {
+	generated := new(sync.Map)
+	return context.WithValue(ctx, generatedAttachmentsKey{}, generated), func(id string) bool {
+		_, stored := generated.Load(id)
+		return stored
+	}
 }
 
 type attachmentOwnerKey struct{}

@@ -62,7 +62,7 @@ func workflowOutputs(content string, downloads []map[string]any) any {
 	return map[string]any{"content": content, "downloads": downloads}
 }
 
-func appendAgentTurn(session *entity.API4Conversation, question, messageID string, messages []map[string]any, reference map[string]any) error {
+func appendAgentTurn(session *entity.API4Conversation, question, messageID string, messages []map[string]any, reference map[string]any, generated func(string) bool) error {
 	var history []json.RawMessage
 	if len(session.Message) > 0 {
 		if err := json.Unmarshal(session.Message, &history); err != nil {
@@ -74,6 +74,13 @@ func appendAgentTurn(session *entity.API4Conversation, question, messageID strin
 	appendMessage := func(role, id, text string) error {
 		message := map[string]any{"role": role, "id": id, "content": text, "created_at": now}
 		if role == "assistant" && len(downloads) != 0 {
+			if generated != nil {
+				for _, item := range downloads {
+					if id, ok := item["doc_id"].(string); ok && generated(id) {
+						item["shared"] = true
+					}
+				}
+			}
 			message["downloads"] = downloads
 		}
 		value, err := json.Marshal(message)
@@ -121,7 +128,7 @@ func appendAgentTurn(session *entity.API4Conversation, question, messageID strin
 // cancellation won. A failed or cancelled run must leave no assistant turn.
 func finalizeAgentTurn(ctx context.Context, client *redis.Client, runID, token string, record *agentExecutionRecord, req *AgentRunRequest, messageID string, messages []map[string]any, ref map[string]any) (string, error) {
 	finalize := func() (string, error) { return finalizeAgentExecution(ctx, client, runID, token, record) }
-	if record.SessionID == "" || len(messages) == 0 || (record.Status != "succeeded" && record.Status != "waiting") {
+	if record.SessionID == "" || (len(messages) == 0 && !req.newSharedSession) || (record.Status != "succeeded" && record.Status != "waiting") {
 		return finalize()
 	}
 	var status string
@@ -130,15 +137,31 @@ func finalizeAgentTurn(ctx context.Context, client *redis.Client, runID, token s
 		scoped := func() *gorm.DB { return ownedAgentSession(tx, record.ActorID, record.CanvasID, record.SessionID) }
 		var session entity.API4Conversation
 		err := scoped().Select("message", "reference").Clauses(clause.Locking{Strength: "UPDATE"}).Take(&session).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, gorm.ErrRecordNotFound) && req.newSharedSession {
+			// Only a server-issued first session may be created. It commits
+			// together with the answer, or rolls back on cancellation.
+			source := "agent"
+			session = entity.API4Conversation{ID: record.SessionID, DialogID: record.CanvasID, UserID: record.ActorID, Source: &source}
+			parsed, decodeErr := decodeAgentSessionJSON(record.DSL)
+			if decodeErr != nil {
+				return decodeErr
+			}
+			dsl, ok := parsed.(map[string]any)
+			if !ok {
+				return errors.New("invalid agent session DSL")
+			}
+			session.DSL = dsl
+			err = tx.Create(&session).Error
+		}
+		if err != nil && (!errors.Is(err, gorm.ErrRecordNotFound) || req.shared) {
 			return err
 		}
-		if err == nil {
+		if err == nil && len(messages) != 0 {
 			question, err := agentTurnQuestion(req)
 			if err != nil {
 				return err
 			}
-			if err = appendAgentTurn(&session, question, messageID, messages, ref); err != nil {
+			if err = appendAgentTurn(&session, question, messageID, messages, ref, req.generated); err != nil {
 				return err
 			}
 			result := scoped().Updates(map[string]any{"message": session.Message, "reference": session.Reference})

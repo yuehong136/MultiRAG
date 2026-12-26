@@ -121,18 +121,21 @@ func browserModelFromBinding(tenantID string, bound *models.ChatModel) (componen
 // AgentRunRequest is the explicit Go execution API, independent of Python sessions.
 // Resume uses the immutable stored DSL and accepts exactly one interrupt target.
 type AgentRunRequest struct {
-	webhookPayload map[string]any
-	chatSnapshot   json.RawMessage
-	pinSnapshot    bool
-	uploads        []map[string]any
-	sessionID      string
-	previousRun    string
-	Query          string         `json:"query,omitempty"`
-	Inputs         map[string]any `json:"inputs,omitempty"`
-	VersionID      string         `json:"version_id,omitempty"`
-	RunID          string         `json:"run_id,omitempty"`
-	InterruptID    string         `json:"interrupt_id,omitempty"`
-	Resume         any            `json:"resume,omitempty"`
+	shared           bool
+	newSharedSession bool
+	generated        func(string) bool
+	webhookPayload   map[string]any
+	chatSnapshot     json.RawMessage
+	pinSnapshot      bool
+	uploads          []map[string]any
+	sessionID        string
+	previousRun      string
+	Query            string         `json:"query,omitempty"`
+	Inputs           map[string]any `json:"inputs,omitempty"`
+	VersionID        string         `json:"version_id,omitempty"`
+	RunID            string         `json:"run_id,omitempty"`
+	InterruptID      string         `json:"interrupt_id,omitempty"`
+	Resume           any            `json:"resume,omitempty"`
 }
 
 type AgentRunEvent struct {
@@ -326,6 +329,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	runCtx, cancel := context.WithTimeout(ctx, agentExecutionTimeout)
 	runCtx = tokenizer.WithRunUsage(runCtx)
 	runCtx = component.WithAttachmentOwner(runCtx, actorID)
+	if req.shared {
+		runCtx, req.generated = component.TrackGeneratedAttachments(runCtx)
+	}
 	runCtx = tokenizer.WithRunAttrs(runCtx, &tokenizer.RunAttrs{SessionID: record.SessionID, UserID: actorID})
 	// Runs are tracked against the resource owner. An interactive team run
 	// uses the caller's model credentials. A pinned session retains its
@@ -571,6 +577,7 @@ func agentSessionKey(actorID, canvasID, sessionID string) string {
 
 // AgentChatRunRequest carries the authenticated chat endpoint's run options.
 type AgentChatRunRequest struct {
+	shared                 bool
 	SessionID              string
 	Query                  string
 	Inputs                 map[string]any
@@ -613,7 +620,7 @@ func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID strin
 			return nil, common.CodeNotFound, errors.New("Agent session not found.")
 		}
 	}
-	req := &AgentRunRequest{pinSnapshot: chat.Release != nil || chat.RequireExistingSession, sessionID: sessionID, previousRun: previous, Query: chat.Query, Inputs: chat.Inputs, uploads: chat.Files}
+	req := &AgentRunRequest{shared: chat.shared, newSharedSession: chat.shared && chat.SessionID == "", pinSnapshot: chat.Release != nil || chat.RequireExistingSession, sessionID: sessionID, previousRun: previous, Query: chat.Query, Inputs: chat.Inputs, uploads: chat.Files}
 	if previous != "" {
 		record, err := readAgentExecution(ctx, client, previous, actorID, canvasID)
 		if err != nil && !errors.Is(err, redis.Nil) {

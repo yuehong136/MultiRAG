@@ -152,10 +152,10 @@ func TestAgentSessionAppendPreservesHistoryAndReferences(t *testing.T) {
 		t.Fatal(question, err)
 	}
 	messages := []map[string]any{{"start_to_think": true}, {"content": "plan", "end_to_think": true}, {"content": "answer"}}
-	if err = appendAgentTurn(&session, question, "mid", messages, map[string]any{"chunks": []any{map[string]any{"id": "chunk"}}}); err != nil {
+	if err = appendAgentTurn(&session, question, "mid", messages, map[string]any{"chunks": []any{map[string]any{"id": "chunk"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err = appendAgentTurn(&session, "next", "m2", []map[string]any{{"content": "ok"}}, nil); err != nil {
+	if err = appendAgentTurn(&session, "next", "m2", []map[string]any{{"content": "ok"}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	result, err := normalizeAgentSession(&dao.AgentSession{API4Conversation: session}, false)
@@ -171,7 +171,7 @@ func TestAgentSessionAppendPreservesHistoryAndReferences(t *testing.T) {
 		t.Fatal(refs, err)
 	}
 	session.Reference = json.RawMessage(`"malformed"`)
-	if err = appendAgentTurn(&session, "next", "m3", messages, nil); err == nil {
+	if err = appendAgentTurn(&session, "next", "m3", messages, nil, nil); err == nil {
 		t.Fatal("overwrote malformed session")
 	}
 }
@@ -191,7 +191,7 @@ func TestAgentWorkflowOutputsAndSessionDownloads(t *testing.T) {
 		t.Fatal("plain workflow output changed")
 	}
 	var session entity.API4Conversation
-	if err := appendAgentTurn(&session, "question", "answer", messages, nil); err != nil {
+	if err := appendAgentTurn(&session, "question", "answer", messages, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	result, err := normalizeAgentSession(&dao.AgentSession{API4Conversation: session}, false)
