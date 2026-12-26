@@ -76,14 +76,8 @@ type CompileOptions struct {
 	// graph does not pause on completion and force an extra, needless
 	// ResumeWithData round.
 	InterruptAfterNonTerminal bool
-	// OverrideParams is a run-level override map keyed by cpnID. Each
-	// component's `params["setups"]` is merged only with its own entry
-	// (an arbitrary string-keyed map); the override wins on top-level key
-	// collision (see node_body.go mergeSetups). Components absent from the
-	// map are left untouched. Used by the ingestion pipeline so a single
-	// Pipeline.Run can override the DSL-baked component setups without
-	// mutating the shared *Canvas (see node_body.go applyOverrideParams /
-	// mergeSetups).
+	// OverrideParams replaces named top-level parameters for each component ID
+	// for this compile only. Unspecified components and parameters are preserved.
 	OverrideParams map[string]any
 }
 
@@ -131,10 +125,8 @@ func WithInterruptAfterNonTerminalCpn() CompileOption {
 	return func(o *CompileOptions) { o.InterruptAfterNonTerminal = true }
 }
 
-// WithOverrideParams attaches a run-level setups override map (keyed by
-// cpnID) to the compile. Each component's `params["setups"]` is merged with
-// its own entry at compile time (run-level wins on key collision, see
-// node_body.go mergeSetups). Passing nil is a no-op.
+// WithOverrideParams applies per-component parameter overrides at compile time.
+// A matching key replaces the whole value, including objects. Nil is a no-op.
 func WithOverrideParams(m map[string]any) CompileOption {
 	return func(o *CompileOptions) { o.OverrideParams = m }
 }
@@ -206,10 +198,7 @@ func Compile(ctx context.Context, c *Canvas, opts ...CompileOption) (*CompiledCa
 		}
 	}
 
-	// Thread the run-level setups override (if any) into ctx so each
-	// component's `params["setups"]` is merged with its own entry inside
-	// buildNodeBody. The override is keyed by cpnID; the canvas package
-	// never imports ingestion.
+	// Validate all overrides before any component factory can run.
 	if cfg.OverrideParams != nil && c != nil {
 		for id, override := range cfg.OverrideParams {
 			if _, ok := c.Components[id]; !ok {
