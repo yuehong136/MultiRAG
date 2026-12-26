@@ -132,6 +132,13 @@ func realComponentBody(cpnID, componentClass string, comp runtime.Component) nod
 			if invokeErr != nil {
 				return invokeErr
 			}
+			// ExeSQL exposes tool errors as node outputs for single-step inspection.
+			// A workflow must still fail before any downstream work runs.
+			if componentClass == "ExeSQL" {
+				if msg, _ := out["_ERROR"].(string); msg != "" {
+					return fmt.Errorf("ExeSQL: %s", msg)
+				}
+			}
 			return callCtx.Err()
 		})
 		if err != nil {
