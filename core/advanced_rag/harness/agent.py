@@ -20,9 +20,9 @@ from .types import ClaimTarget, Row
 class ResearchToolSession:
     """Dispatch only this claim's advertised tools. Database scope is fixed upstream."""
 
-    def __init__(self, tools: RAGTools) -> None:
+    def __init__(self, tools: RAGTools, claim: ClaimTarget | None = None) -> None:
         self.tools = tools
-        self.names = get_gated_tools(tools, bool(tools.kbinfos["chunks"]))
+        self.names = get_gated_tools(tools, bool(tools.kbinfos["chunks"]), has_claim=bool(claim and (claim.question.strip() or claim.query.strip())))
         self.schemas = get_function_schemas(self.names)
         self._parameters = {item["function"]["name"]: item["function"]["parameters"] for item in self.schemas}
         self.result: Row = {"total": 0, "chunks": [], "doc_aggs": []}
@@ -107,7 +107,7 @@ async def _research_text(tools: RAGTools, session: ResearchToolSession, data: Ro
 
 
 async def research_agent_loop(tools: RAGTools, claim: ClaimTarget, hint: str) -> Row:
-    session = ResearchToolSession(tools)
+    session = ResearchToolSession(tools, claim)
     data: dict[str, Any] = {"claim": claim.question, "query": claim.query, "navigation_hint": hint, "evidence": tools.excerpts()[:5]}
     provider = getattr(tools.chat_mdl, "mdl", None)
     if session.names:

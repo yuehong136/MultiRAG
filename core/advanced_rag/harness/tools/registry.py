@@ -5,7 +5,7 @@ from collections.abc import Callable
 from ..types import Row
 from . import exploration, inspector, navigation, search
 
-TOPIC_TOOLS = frozenset({"catalog_navigate", "mindmap_navigate"})
+TOPIC_TOOLS = frozenset({"dataset_navigate", "catalog_navigate", "mindmap_navigate"})
 
 SEARCH = {
     "hybrid_search": (search.hybrid_search, "Search authorized documents using the assistant's configured search mode."),
@@ -13,6 +13,7 @@ SEARCH = {
     "vector_search": (search.vector_search, "Find semantically related passages."),
     "web_search": (search.web_search, "Read public search results for the original user question."),
     "structured_query": (search.structured_query, "Locate sources in a configured table using a natural language question."),
+    "dataset_navigate": (navigation.dataset_navigate, "Find relevant documents using the dataset map and search within them."),
     "catalog_navigate": (navigation.catalog_navigate, "Locate original sources using a compiled table of contents, page index or summary."),
     "mindmap_navigate": (navigation.mindmap_navigate, "Locate source material for a concept in a compiled mind map."),
     "graph_explore": (exploration.graph_explore, "Find entities or relationships in published knowledge graphs."),

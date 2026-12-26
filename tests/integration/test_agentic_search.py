@@ -8,6 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
+import numpy as np
 import pytest
 import requests
 import sqlalchemy as sa
@@ -22,7 +23,8 @@ from api.db.services.dialog_service import _research_sources
 from api.db.services.raptor_graph_service import build_raptor_graph
 from common import settings
 from core.advanced_rag import RAGTools
-from core.advanced_rag.harness.tools.navigation import catalog_navigate
+from core.advanced_rag.harness.tools.navigation import catalog_navigate, dataset_navigate
+from core.advanced_rag.knowlege_compile.dataset_nav import _make_nav_cluster_row, _make_nav_doc_row, search_dataset_nav
 from core.nlp.search import Dealer
 from core.utils.compilation_index import CompilationIndex
 from tests.support.dataset_search_http import search_api as search_api
@@ -249,6 +251,50 @@ def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(sear
             return {c["chunk_id"] for c in result["chunks"]}
 
         own, shared = (env["rows"][key][1]["id"] for key in keys)
+        with Session(env["engine"]) as db:
+            for index, key in zip(indices, keys, strict=True):
+                source = env["rows"][key][0]["doc_id"]
+                vector = [0.2] * 768
+                records = [
+                    _make_nav_doc_row(env[key], source, "Availability for this dataset", "cluster", 1, vector),
+                    _make_nav_cluster_row(env[key], "cluster", "Availability of documents", "root", 0, [source], vector),
+                    _make_nav_cluster_row(env[key], "invalid", "Availability of foreign documents", "root", 0, [source, env["doc"] if key == "foreign" else env["foreign_doc"]], vector),
+                ]
+                manifests = index.write(records)
+                publications.append((index, manifests))
+                for manifest in manifests:
+                    db.add(CompilationRow(tenant_id=index.tenant_id, kb_id=index.kb_id, doc_id=manifest["doc_id"], id=manifest["id"], kind="dataset_nav", domain="structure", payload=manifest))
+            db.commit()
+            nav_snapshot = _research_sources(db, dialog, 3)
+            assert all(not rows for _, rows in _research_sources(db, dialog, 2).values())
+
+        class Embedding:
+            def encode_queries(self, text: str) -> tuple[np.ndarray, int]:
+                return np.array([0.2] * 768), 1
+
+        for index in indices:
+            published = [row for row in nav_snapshot[index.kb_id][1] if row["compile_kwd"] == "dataset_nav"]
+            assert len(published) == 2
+            assert {row["type_kwd"] for row in published} == {"nav_doc", "nav_cluster"}
+            # There is no lexical overlap with the query. Both native KNN
+            # hits must resolve to a published leaf and its in-scope cluster.
+            hits = search_dataset_nav(index, published, "unrelated", Embedding())
+            assert len(hits) == 2 and all(hit["score"] > 0.99 for hit in hits)
+            assert hits[0]["doc_ids"] == hits[1]["doc_ids"]
+
+        def route(docs: list[str] | None = None, expression: str = "") -> set[str]:
+            lookup = partial(
+                dealer.retrieval, tenant_id=owners, kb_ids=datasets, kb_names=names, doc_ids=docs, filter_exp=expression, embd_mdl=Embedding(), page=1, page_size=8, similarity_threshold=0.0
+            )
+            tools = RAGTools(None, {}, lookup, reader_id=reader, compilation={kb: rows for kb, (_, rows) in nav_snapshot.items()})
+            result = asyncio.run(dataset_navigate(tools, "availability dataset regression"))
+            assert all(c["content_with_weight"] == "availability dataset regression" for c in result["chunks"])
+            return {c["chunk_id"] for c in result["chunks"]}
+
+        assert route() == {own, shared}
+        assert route([env["foreign_doc"]]) == {shared}
+        assert route([]) == set()
+        assert route(expression="content_with_weight LIKE '%no_match%'") == set()
         assert recall() == {own, shared}
         assert recall([env["foreign_doc"]]) == {shared}
         assert recall([]) == set()
@@ -258,10 +304,12 @@ def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(sear
             db.execute(sa.update(UserTenant).where(UserTenant.id == membership).values(status="0"))
             db.commit()
         assert recall() == {own}
+        assert route() == {own}
         with Session(env["engine"]) as db:
             db.execute(sa.update(Document).where(Document.id == env["doc"]).values(status="0"))
             db.commit()
         assert recall() == set()
+        assert route() == set()
         assert all(
             {
                 r["available_int"]
@@ -278,7 +326,9 @@ def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(sear
             db.commit()
         for index, manifests in publications:
             index.remove(manifests)
-            assert not env["reader"].query(index.collection, filter="pk in " + json.dumps(manifests[0]["parts"]), output_fields=["pk"], consistency_level="Strong")
+            assert not env["reader"].query(
+                index.collection, filter="pk in " + json.dumps([part for manifest in manifests for part in manifest["parts"]]), output_fields=["pk"], consistency_level="Strong"
+            )
         with Session(env["engine"]) as db:
             assert not db.scalar(sa.select(CompilationRow.id).where(CompilationRow.kb_id.in_(datasets)))
             assert db.get(UserTenant, membership) is None

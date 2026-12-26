@@ -7,6 +7,7 @@ from contextlib import aclosing, suppress
 from copy import deepcopy
 from datetime import datetime
 from functools import partial
+from itertools import batched
 from timeit import default_timer as timer
 from typing import Any, Literal, overload
 from uuid import UUID
@@ -37,6 +38,7 @@ from common.time_utils import current_timestamp, datetime_format
 from common.token_utils import num_tokens_from_string, truncate
 from core.advanced_rag import RAGTools
 from core.advanced_rag.knowlege_compile.mind_map_extractor import MindMapExtractor
+from core.advanced_rag.knowlege_compile.wiki import WIKI_PAGE_COMPILE_KWD
 from core.app.tag import label_question
 from core.nlp.search import index_name
 from core.prompts.generator import ASK_SUMMARY, PROMPT_JINJA_ENV, chunks_format, citation_prompt, cross_languages, full_question, kb_prompt, keyword_extraction, message_fit_in
@@ -163,19 +165,42 @@ def _research_sources(db: Session, dialog: Any, depth: int) -> dict[str, tuple[s
     # staging index is never a source. Raw rows do not enter an LLM prompt.
     live = select(Document.id).where(Document.kb_id == CompilationRow.kb_id, Document.status == "1")
     rows = db.execute(
-        select(CompilationRow.kb_id, CompilationRow.doc_id, CompilationRow.kind, CompilationRow.payload)
+        select(CompilationRow.kb_id, CompilationRow.doc_id, CompilationRow.kind, CompilationRow.payload, CompilationRow.id)
         .where(
             tuple_(CompilationRow.kb_id, CompilationRow.tenant_id).in_([(key, value[0]) for key, value in bindings.items()]),
-            ((CompilationRow.domain == "artifact") & (CompilationRow.kind == "artifact_page"))
+            ((CompilationRow.domain == "artifact") & (CompilationRow.kind == WIKI_PAGE_COMPILE_KWD))
+            | ((CompilationRow.domain == "structure") & (CompilationRow.kind == "dataset_nav") & (CompilationRow.doc_id == CompilationRow.kb_id))
             | (((CompilationRow.domain == "structure") | ((CompilationRow.domain == "raptor") & (CompilationRow.kind == "raptor_graph"))) & CompilationRow.doc_id.in_(live)),
         )
         .order_by(CompilationRow.kb_id, CompilationRow.kind, CompilationRow.id)
         .limit(2048)
     )
-    for kb, doc, kind, payload in rows.tuples():
-        if payload.get("kb_id", kb) != kb or payload.get("compile_kwd") != kind or (kind != "artifact_page" and payload.get("doc_id") != doc):
+    # Cluster manifests are keyed by dataset rather than by a document.
+    # Require all their members to be live in that same dataset. The source
+    # retrieval checks document status and membership again after routing.
+    clusters: list[tuple[str, list[str], dict[str, Any]]] = []
+    for kb, doc, kind, payload, row_id in rows.tuples():
+        if payload.get("kb_id", kb) != kb or payload.get("compile_kwd") != kind or (kind != WIKI_PAGE_COMPILE_KWD and payload.get("doc_id") != doc):
             raise PermissionError("Invalid compiled document scope")
+        if kind == "dataset_nav":
+            if payload.get("id") != row_id or payload.get("tenant_id", bindings[kb][0]) != bindings[kb][0]:
+                raise PermissionError("Invalid dataset navigation scope")
+            if doc == kb:
+                members = payload.get("doc_ids_kwd")
+                if isinstance(members, str):
+                    members = [members]
+                if isinstance(members, list) and members and all(isinstance(value, str) and value for value in members):
+                    clusters.append((kb, members, payload))
+                continue
         bindings[kb][1].append(payload)
+    required = {(kb, doc) for kb, members, _ in clusters for doc in members}
+    live_docs: set[tuple[str, str]] = set()
+    for batch in batched(required, 1024):
+        stmt = select(Document.kb_id, Document.id).where(tuple_(Document.kb_id, Document.id).in_(batch), Document.status == "1")
+        live_docs.update((kb, doc) for kb, doc in db.execute(stmt))
+    for kb, members, payload in clusters:
+        if all((kb, doc) in live_docs for doc in members):
+            bindings[kb][1].append(payload)
     return bindings
 
 

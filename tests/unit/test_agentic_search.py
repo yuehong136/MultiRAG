@@ -17,7 +17,7 @@ from core.advanced_rag.harness.agent import ResearchToolSession
 from core.advanced_rag.harness.config import THINKING_MODES, get_mode
 from core.advanced_rag.harness.route import _extract_json
 from core.advanced_rag.harness.tools.gating import get_gated_tools
-from core.advanced_rag.harness.types import Row
+from core.advanced_rag.harness.types import ClaimTarget, Row
 
 
 def empty() -> Row:
@@ -278,7 +278,7 @@ async def test_deadline_preserves_seed_but_never_masks_provider_timeout(monkeypa
 @pytest.mark.parametrize(
     "kind,name,level",
     [
-        ("dataset_nav", "catalog_navigate", 3),
+        ("dataset_nav", "dataset_navigate", 3),
         ("tree", "catalog_navigate", 3),
         ("raptor", "catalog_navigate", 3),
         ("page_index", "catalog_navigate", 3),
@@ -299,10 +299,10 @@ async def test_navigation_resolves_only_selected_original_sources(monkeypatch: p
     tools = RAGTools(Model(), {}, partial(retrieve, tenant_id=["owner"], kb_ids=["dataset"], kb_names=["library"], doc_ids=["doc"]), compilation={"dataset": rows})
     tools.mode = get_mode(level)
     assert [r["doc_id"] for r in tools.compilation["dataset"]] == ["doc"]
-    session = ResearchToolSession(tools)
+    session = ResearchToolSession(tools, ClaimTarget("Where?", "entries"))
     assert name in session.names
     assert "toc_navigate" not in session.names and "page_index_navigate" not in session.names
-    field = "topic" if name in {"catalog_navigate", "mindmap_navigate"} else "query"
+    field = "topic" if name in {"catalog_navigate", "mindmap_navigate", "dataset_navigate"} else "query"
     assert "original" in await session.tool_call_async(name, {field: "entries"})
     assert seen[0]["doc_ids"] == ["doc"] and seen[0]["tenant_id"] == ["owner"]
     assert session.result["chunks"][0]["chunk_id"] == "original"
