@@ -732,7 +732,7 @@ def flatten_parent_child_config(parser_config: dict[str, Any]) -> dict[str, Any]
 
 
 def get_parser_config(chunk_method: str, parser_config: dict[str, Any] | None) -> dict[str, Any]:
-    if not chunk_method:
+    if not chunk_method or chunk_method == "general":
         chunk_method = "naive"
 
     # Define default configurations for each chunking method
@@ -784,6 +784,7 @@ def get_parser_config(chunk_method: str, parser_config: dict[str, Any] | None) -
         "laws": {"raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}},
         "presentation": {"raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}},
         "one": None,
+        # Stored documents still use these settings when previewing their source.
         "knowledge_graph": {
             "chunk_token_num": 8192,
             "delimiter": r"\n",

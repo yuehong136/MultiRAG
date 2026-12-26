@@ -1,0 +1,68 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from api.apps.restful_apis.dataset_api import CreateDatasetRequest, UpdateDatasetRequest
+from api.utils import builtin_pipelines
+from api.utils.api_utils import get_parser_config
+from api.utils.validation_utils import UpdateDocumentReq
+
+
+def test_public_pipeline_catalog_and_parser_contract(client: Any) -> None:
+    response = client.get("/api/v1/pipelines?type=builtin")
+    assert response.status_code == 200 and response.json()["code"] == 0
+    catalog = response.json()["data"]
+    assert catalog == client.get("/api/v1/pipelines").json()["data"]
+    expected = sorted("general qa resume manual table paper book laws presentation picture one audio email tag".split())
+    assert [entry["parser_id"] for entry in catalog] == expected
+    for entry in catalog:
+        parser_id = entry["parser_id"]
+        assert entry["filename"] == f"ingestion_pipeline_{parser_id}.json"
+        template = json.loads((Path(__file__).parents[2] / "agent" / "templates" / entry["filename"]).read_text())
+        assert entry["title"] == template["title"]["en"]
+        assert entry["dsl"] == template["dsl"]
+        assert set(entry) <= {"title", "filename", "description", "parser_id", "dsl", "enabled"}
+    assert client.get("/api/v1/pipelines?type=user").status_code == 400
+    for parser_id in [*expected, "naive"]:
+        assert CreateDatasetRequest(name="test", chunk_method=parser_id).chunk_method == parser_id
+        assert UpdateDatasetRequest(chunk_method=parser_id).chunk_method == parser_id
+        assert UpdateDocumentReq(chunk_method=parser_id).chunk_method == parser_id
+        assert get_parser_config(parser_id, None)["table_context_size"] == 0
+    assert get_parser_config("general", None) == get_parser_config("naive", None)
+    for parser_id in ["", "invalid", "NAIVE", "knowledge_graph", "../manual"]:
+        for request in [CreateDatasetRequest, UpdateDatasetRequest, UpdateDocumentReq]:
+            with pytest.raises(ValidationError):
+                request(name="test", chunk_method=parser_id)
+    first = builtin_pipelines.list_builtin_pipelines()
+    first[0]["dsl"]["components"].clear()
+    assert builtin_pipelines.list_builtin_pipelines() == catalog
+
+
+@pytest.mark.parametrize("content", [None, "{", "{}", '{"dsl": {}}', '{"dsl": {"components": {"File": {}}}}'])
+def test_missing_or_malformed_pipeline_fails_closed(client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str | None) -> None:
+    monkeypatch.setattr(builtin_pipelines, "_TEMPLATES", tmp_path)
+    if content is not None:
+        (tmp_path / "ingestion_pipeline_general.json").write_text(content)
+    builtin_pipelines._registry.cache_clear()
+    try:
+        response = client.get("/api/v1/pipelines")
+        assert response.status_code == 500 and response.json()["code"] == 500
+        assert "data" not in response.json() and str(tmp_path) not in response.text
+    finally:
+        builtin_pipelines._registry.cache_clear()
+
+
+@pytest.mark.parametrize(("engine", "enabled"), [("milvus", False), ("infinity", False), ("elasticsearch", True)])
+def test_enabled_reflects_engine_without_mutating_catalog(client: Any, monkeypatch: pytest.MonkeyPatch, engine: str, enabled: bool) -> None:
+    monkeypatch.setenv("DOC_ENGINE", engine)
+    rows = client.get("/api/v1/pipelines").json()["data"]
+    assert {item["parser_id"]: item["enabled"] for item in rows} == {item["parser_id"]: enabled if item["parser_id"] == "tag" else True for item in rows}
+
+
+@pytest.mark.parametrize("request_type", [CreateDatasetRequest, UpdateDatasetRequest])
+def test_ambiguous_extension_cannot_override_parser(request_type: type[CreateDatasetRequest] | type[UpdateDatasetRequest]) -> None:
+    with pytest.raises(ValidationError, match="only one parser"):
+        request_type(name="test", ext={"parser_id": "general", "chunk_method": "manual"})

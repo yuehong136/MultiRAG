@@ -185,12 +185,35 @@ def test_create_avatar_defaults_and_duplicate_http_sql(contracts: dict[str, Any]
         assert sql_state(env) == before
 
 
+def test_public_builtin_catalog_legacy_reads_and_scope(contracts: dict[str, Any]) -> None:
+    env = contracts
+    data = create(env)
+    path = "/datasets/" + data["id"]
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == data["id"]).values(parser_id="knowledge_graph"))
+    before = sql_state(env)
+    response = request_api(env, "GET", "/pipelines", params={"type": "builtin"})
+    assert response.status_code == 200
+    catalog = response.json()["data"]
+    assert len(catalog) == 14
+    assert any(item["parser_id"] == "general" and item["enabled"] is True for item in catalog)
+    assert all(item["parser_id"] not in {"naive", "knowledge_graph"} and item["dsl"]["components"]["File"] for item in catalog)
+    assert request_api(env, "GET", "/pipelines", params={"type": "user"}).status_code == 400
+    denied = request_api(env, "PUT", path, payload={"chunk_method": "general"})
+    assert denied.status_code == 401
+    assert sql_state(env) == before
+    assert api(env, "PUT", path, {"description": "retained"})["data"]["chunk_method"] == "knowledge_graph"
+    assert stored(env, data["id"])["parser_id"] == "knowledge_graph"
+    assert api(env, "PUT", path, {"chunk_method": "general"})["data"]["chunk_method"] == "general"
+    assert stored(env, data["id"])["parser_config"]["chunk_token_num"] == 512
+
+
 def test_create_parser_methods_and_valid_matrices_http_sql(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = contracts
     monkeypatch.setenv("DOC_ENGINE", "elasticsearch")  # No store I/O in creation; enables the tag parser contract.
     monkeypatch.setattr(settings, "DOC_ENGINE_INFINITY", False)
     update_target = create(env)
-    for method in ["naive", "book", "email", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "table", "tag", "resume"]:
+    for method in ["naive", "general", "audio", "book", "email", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "table", "tag", "resume"]:
         data = create(env, chunk_method=method)
         assert stored(env, data["id"])["parser_id"] == data["chunk_method"] == method
         updated = api(env, "PUT", "/datasets/" + update_target["id"], {"chunk_method": method})["data"]
@@ -233,6 +256,9 @@ def test_invalid_create_and_update_have_zero_sql_effect(contracts: dict[str, Any
         {"permission": "ME"},
         {"permission": None},
         {"chunk_method": "unknown"},
+        {"chunk_method": "knowledge_graph"},
+        {"ext": {"parser_id": "knowledge_graph"}},
+        {"ext": {"chunk_method": "unknown"}},
         {"pagerank": -1},
         {"pagerank": None},
         {"pagerank": True},

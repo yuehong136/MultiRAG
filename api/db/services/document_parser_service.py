@@ -16,6 +16,7 @@ from api.db.services.compilation_template_group_service import GROUP_FIELD, comp
 from api.db.services.document_ingest_service import DocumentMutationPlan, Selection, _operate, writable_kb
 from api.db.services.document_status_service import finish_status_write
 from api.db.services.document_update_effects import prepare_update_effects
+from api.utils.builtin_pipelines import parser_unavailable_reason
 from api.utils.document_parser_config import merge_document_parser_config
 from api.utils.document_parser_mode import UNSET, resolve_parser_mode, resolve_pipeline_id
 from api.utils.document_pipeline_validation import validate_document_pipeline
@@ -91,6 +92,8 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
         plan = resolve_parser_mode(
             doc.parser_id, current_flow, chunk_method=provided.get("chunk_method", UNSET), pipeline_id=provided.get("pipeline_id", UNSET), file_type=file_type, filename=filename
         )
+        if "chunk_method" in provided and (reason := parser_unavailable_reason(plan.parser_id)):
+            raise ValueError(reason)
         if "parser_config" in provided:
             if not isinstance(doc.parser_config, dict):
                 raise ValueError("Stored document parser configuration requires repair.")

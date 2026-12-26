@@ -605,11 +605,22 @@ def test_real_http_authorization_and_no_effects(parser_api: dict[str, Any], role
     assert snapshot(parser_api) == before
 
 
+def test_general_alias_does_not_reset_existing_naive_generation(parser_api: dict[str, Any]) -> None:
+    before = snapshot(parser_api)
+    result = patch(parser_api, {"chunk_method": "general"})["data"]
+    assert result["chunk_method"] == "naive" and result["state"] == "DONE" and result["chunk_count"] == 2
+    after = snapshot(parser_api)
+    for key in ("index", "objects", "queue"):
+        assert after[key] == before[key]
+    for model in (Knowledgebase, Task):
+        assert after["sql"][model.__tablename__] == before["sql"][model.__tablename__]
+
+
 @pytest.mark.parametrize(
     "payload,status",
     [
         ({"pipeline_id": None}, 422),
-        ({"chunk_method": "general"}, 400),
+        ({"chunk_method": "knowledge_graph"}, 400),
         ({"pipeline_id": "INVALID"}, 400),
         ({"pipeline_id": "a" * 32, "chunk_method": "paper"}, 400),
         ({"parser_config": {"ext": {}}}, 422),
