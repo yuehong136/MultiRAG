@@ -236,10 +236,11 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	if resolved != "" {
 		rendered = renderMessage(RenderRequest{Format: format, Text: resolved})
 	}
-	out := map[string]any{"content": rendered}
-	if metadata := DownloadMetadata(downloads); len(metadata) > 0 {
-		out["downloads"] = metadata
+	metadata := DownloadMetadata(downloads)
+	if metadata == nil {
+		metadata = []map[string]any{}
 	}
+	out := map[string]any{"content": rendered, "downloads": metadata}
 	request := extractAudioConfig(inputs, m.audioConfig)
 	if request.Engine != audio.EngineEmpty && ctx.Value(skipMessageAudioKey{}) != true && strings.TrimSpace(resolved) != "" {
 		request.Text = resolved
@@ -272,6 +273,15 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 					out["memory_error"] = ErrMemoryServiceMissing.Error()
 				}
 			}
+		}
+	}
+	if emit := runtime.CanvasMessageEmitterFromContext(ctx); emit != nil {
+		if err := emit(maps.Clone(out)); err != nil {
+			return nil, err
+		}
+	} else if emit := runtime.MessageEmitterFromContext(ctx); emit != nil && rendered != "" {
+		if err := emit(rendered, ""); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil

@@ -160,3 +160,53 @@ func TestBegin_EmptyWebhookPayload(t *testing.T) {
 		t.Errorf("state.Sys[webhook_payload] should not be set for empty payload; got %v", state.Sys["webhook_payload"])
 	}
 }
+
+func TestBeginInitialQueryOnlySuppliesDeclaredFields(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fields   []string
+		inputs   map[string]any
+		expected map[string]any
+	}{
+		{"single", []string{"question"}, map[string]any{"query": "hello"}, map[string]any{"question": "hello"}},
+		{"nothing", []string{"question"}, map[string]any{"query": ""}, nil},
+		{"ambiguous", []string{"first", "second"}, map[string]any{"query": "wrong"}, nil},
+		{"explicit", []string{"question"}, map[string]any{"query": "wrong", "question": false}, map[string]any{"question": false}},
+		{"nested", []string{"question"}, map[string]any{"query": "wrong", "inputs": map[string]any{"question": map[string]any{"value": 0}}}, map[string]any{"question": 0}},
+		{"explicit sibling", []string{"question"}, map[string]any{"query": "wrong", "other": 1}, nil},
+		{"unrelated explicit", []string{"question"}, map[string]any{"query": "wrong", "inputs": map[string]any{"other": 1}}, nil},
+		{"structured", []string{"question", "details"}, map[string]any{"query": map[string]any{"question": map[string]any{"value": false}, "details": map[string]any{"key": "hello"}, "ignored": "no"}}, map[string]any{"question": false, "details": map[string]any{"key": "hello"}}},
+		{"object", []string{"details"}, map[string]any{"query": map[string]any{"details": map[string]any{"type": "object", "value": `{"ok":false}`}}}, map[string]any{"details": map[string]any{"ok": false}}},
+		{"reserved", []string{"user_id", "state", "__cpn_id__"}, map[string]any{"query": map[string]any{"user_id": "wrong", "state": "bad", "__cpn_id__": "other"}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			declared := map[string]any{}
+			for _, field := range tc.fields {
+				declared[field] = map[string]any{"type": "line"}
+			}
+			node, err := NewBeginComponent(map[string]any{"inputs": declared})
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := canvas.NewCanvasState("run", "task")
+			state.SetSys("user_id", "owner")
+			out, err := node.Invoke(withStateForTest(t.Context(), state), tc.inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(state.GetSys("query"), tc.inputs["query"]) || state.GetSys("user_id") != "owner" {
+				t.Fatal("original request context was changed")
+			}
+			for _, name := range append(tc.fields, "ignored") {
+				got, present := out[name]
+				want, expect := tc.expected[name]
+				if present != expect || !reflect.DeepEqual(got, want) {
+					t.Errorf("%s=%#v (present %v), want %#v (present %v)", name, got, present, want, expect)
+				}
+			}
+			if _, err := canvas.UserFillUpNodeBody("next", map[string]any{"inputs": declared})(withStateForTest(t.Context(), state), out); !canvas.IsInterruptError(err) {
+				t.Fatalf("next form consumed Begin values: %v", err)
+			}
+		})
+	}
+}

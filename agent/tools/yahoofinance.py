@@ -13,7 +13,6 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import logging
 import os
 import time
 from abc import ABC
@@ -24,40 +23,38 @@ import yfinance as yf
 
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
 from common.connection_utils import timeout
+from common.exceptions import TaskCanceledException
+
+_SECTIONS = {
+    "info": ("Fetch stock information.", True),
+    "history": ("Fetch historical market data.", False),
+    "count": ("Fetch share count data.", False),
+    "financials": ("Fetch financial calendar data.", False),
+    "income_stmt": ("Fetch income statement data.", False),
+    "balance_sheet": ("Fetch balance sheet data.", False),
+    "cash_flow_statement": ("Fetch cash flow statement data.", False),
+    "news": ("Fetch related financial news.", True),
+}
 
 
 class YahooFinanceParam(ToolParamBase):
-    """
-    Define the YahooFinance component parameters.
-    """
-
-    def __init__(self):
+    def __init__(self) -> None:
         self.meta: ToolMeta = {
             "name": "yahoo_finance",
-            "description": "The Yahoo Finance is a service that provides access to real-time and historical stock market data. It enables users to fetch various types of stock information, such as price quotes, historical prices, company profiles, and financial news. The API offers structured data, allowing developers to integrate market data into their applications and analysis tools.",
+            "displayName": "Yahoo Finance",
+            "description": "Get stock information, historical market data, company financial statements and news from Yahoo Finance.",
+            "displayDescription": "Stock information, financial statements and news.",
             "parameters": {"stock_code": {"type": "string", "description": "The stock code or company name.", "default": "{sys.query}", "required": True}},
         }
+        for name, (description, default) in _SECTIONS.items():
+            self.meta["parameters"][name] = {"type": "boolean", "description": description, "default": default, "required": False}
         super().__init__()
-        self.info = True
-        self.history = False
-        self.count = False
-        self.financials = False
-        self.income_stmt = False
-        self.balance_sheet = False
-        self.cash_flow_statement = False
-        self.news = True
 
-    def check(self):
-        self.check_boolean(self.info, "get all stock info")
-        self.check_boolean(self.history, "get historical market data")
-        self.check_boolean(self.count, "show share count")
-        self.check_boolean(self.financials, "show financials")
-        self.check_boolean(self.income_stmt, "income statement")
-        self.check_boolean(self.balance_sheet, "balance sheet")
-        self.check_boolean(self.cash_flow_statement, "cash flow statement")
-        self.check_boolean(self.news, "show news")
+    def check(self) -> None:
+        for name in _SECTIONS:
+            self.check_boolean(getattr(self, name), name)
 
-    def get_input_form(self) -> dict[str, dict]:
+    def get_input_form(self) -> dict[str, dict[str, str]]:
         return {"stock_code": {"name": "Stock code/Company name", "type": "line"}}
 
 
@@ -71,49 +68,81 @@ class YahooFinance(ToolBase, ABC):
 
         self.set_output("report", "")
         stock_code = kwargs.get("stock_code")
+        if stock_code is None or (isinstance(stock_code, str) and not stock_code.strip()):
+            stock_code = kwargs.get("query")
         if not isinstance(stock_code, str) or not stock_code.strip():
             raise ValueError("stock_code is required")
 
-        last_e: Exception | None = None
-        for _ in range(self._param.max_retries + 1):
+        sections = set()
+        for name in _SECTIONS:
+            value = kwargs.get(name)
+            if value is None:
+                value = getattr(self._param, name)
+            if not isinstance(value, bool):
+                raise ValueError(f"{name} must be a boolean")
+            if value:
+                sections.add(name)
+        if not sections:
+            return ""
+
+        for attempt in range(self._param.max_retries + 1):
             if self.check_if_canceled("YahooFinance processing"):
                 return None
-
-            yahoo_res = []
             try:
-                msft = yf.Ticker(stock_code.strip())
+                report = self._fetch_report(stock_code.strip(), sections)
+            except TaskCanceledException:
+                raise
+            except Exception:
                 if self.check_if_canceled("YahooFinance processing"):
                     return None
-
-                if self._param.info:
-                    yahoo_res.append("# Information:\n" + pd.Series(msft.info).to_markdown() + "\n")
-                if self._param.history:
-                    yahoo_res.append("# History:\n" + msft.history().to_markdown() + "\n")
-                if self._param.financials:
-                    yahoo_res.append("# Calendar:\n" + pd.DataFrame(msft.calendar).to_markdown() + "\n")
-                if self._param.balance_sheet:
-                    yahoo_res.append("# Balance sheet:\n" + msft.balance_sheet.to_markdown() + "\n")
-                    yahoo_res.append("# Quarterly balance sheet:\n" + msft.quarterly_balance_sheet.to_markdown() + "\n")
-                if self._param.cash_flow_statement:
-                    yahoo_res.append("# Cash flow statement:\n" + msft.cashflow.to_markdown() + "\n")
-                    yahoo_res.append("# Quarterly cash flow statement:\n" + msft.quarterly_cashflow.to_markdown() + "\n")
-                if self._param.news:
-                    yahoo_res.append("# News:\n" + pd.DataFrame(msft.news).to_markdown() + "\n")
-                self.set_output("report", "\n\n".join(yahoo_res))
-                return self.output("report")
-            except Exception as e:
-                if self.check_if_canceled("YahooFinance processing"):
-                    return None
-
-                last_e = e
-                logging.exception(f"YahooFinance error: {e}")
+                # Provider exceptions may contain URL parameters and credentials.
+                if attempt >= self._param.max_retries:
+                    raise RuntimeError("Yahoo Finance request failed") from None
                 time.sleep(self._param.delay_after_error)
+                continue
+            if report is None or self.check_if_canceled("YahooFinance processing"):
+                return None
+            self.set_output("report", report)
+            return report
+        raise ValueError("max_retries must be non-negative")
 
-        if last_e:
-            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
-            raise last_e
+    def _fetch_report(self, query: str, sections: set[str]) -> str | None:
+        search = yf.Search(query, max_results=1, news_count=10, lists_count=0)
+        if self.check_if_canceled("YahooFinance search"):
+            return None
+        quotes = search.quotes
+        symbol = quotes[0].get("symbol") if quotes else None
+        ticker = yf.Ticker(symbol.strip() if isinstance(symbol, str) and symbol.strip() else query)
+        report: list[str] = []
+        if "info" in sections or "count" in sections:
+            info = ticker.info
+            if "info" in sections:
+                report.append("# Information:\n" + pd.Series(info).to_markdown())
+        if "history" in sections:
+            report.append("# History:\n" + ticker.history(period="1mo", interval="1d").to_markdown())
+        if "news" in sections:
+            report.append("# News:\n" + pd.DataFrame(search.news).to_markdown())
+        if self.check_if_canceled("YahooFinance summary"):
+            return None
+        if "count" in sections:
+            share_fields = ("sharesOutstanding", "floatShares", "impliedSharesOutstanding", "sharesShort")
+            shares = {field: info[field] for field in share_fields if field in info}
+            report.append("# Count:\n" + pd.Series(shares).to_markdown())
+        if "financials" in sections:
+            report.append("# Calendar:\n" + pd.Series(ticker.calendar).to_markdown())
 
-        raise AssertionError(self.output())
+        for section, label, attribute in (
+            ("income_stmt", "Income statement", "income_stmt"),
+            ("balance_sheet", "Balance sheet", "balance_sheet"),
+            ("cash_flow_statement", "Cash flow statement", "cashflow"),
+        ):
+            if section not in sections:
+                continue
+            if self.check_if_canceled("YahooFinance statements"):
+                return None
+            report.append(f"# {label}:\n" + getattr(ticker, attribute).to_markdown())
+            report.append(f"# Quarterly {label.lower()}:\n" + getattr(ticker, f"quarterly_{attribute}").to_markdown())
+        return "\n\n".join(report)
 
     def thoughts(self) -> str:
         return "Pulling live financial data for `{}`.".format(self.get_input().get("stock_code", "-_-!"))

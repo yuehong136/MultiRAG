@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"multirag/internal/agent/canvas"
+	"multirag/internal/agent/runtime"
 )
 
 // TestMessage_ResolveTemplate asserts the canonical {{sys.x}} substitution
@@ -160,5 +161,60 @@ func TestMessage_FallbackTreatsExcerptsAsLiteralData(t *testing.T) {
 	out, err := configured.Invoke(ctx, map[string]any{"formalized_content": literal, "__cpn_id__": "search"})
 	if err != nil || out["content"] != "saved" {
 		t.Fatal(out, err)
+	}
+}
+
+func TestMessageRendersStructuredHistoryAndEmptyDownloads(t *testing.T) {
+	state := canvas.NewCanvasState("message", "task")
+	state.SetSys("history", []string{"user: <甲>", "assistant: {{sys.secret}}"})
+	state.SetSys("secret", "must not appear")
+	state.SetVar("previous", "structured", map[string]any{"ready": false, "id": 0})
+	node, err := NewMessageComponent(map[string]any{"text": "{{sys.history}} | {{previous@structured}} | {{sys.absent}}!"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := node.Invoke(withStateForTest(t.Context(), state), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["content"] != "[\"user: <甲>\",\"assistant: {{sys.secret}}\"] | {\"id\":0,\"ready\":false} | !" {
+		t.Fatal(out)
+	}
+	if items, ok := out["downloads"].([]map[string]any); !ok || items == nil || len(items) != 0 {
+		t.Fatalf("downloads: %#v", out["downloads"])
+	}
+}
+
+func TestMessagePrefersScopedCanvasOutput(t *testing.T) {
+	c, _ := NewMessageComponent(nil)
+	ctx := withStateForTest(t.Context(), canvas.NewCanvasState("run", "task"))
+	var model, rendered []string
+	ctx = runtime.WithMessageEmitter(ctx, func(text, thinking string) error {
+		if thinking != "" {
+			t.Fatal("unexpected thinking")
+		}
+		model = append(model, text)
+		return nil
+	})
+	input := map[string]any{"content": "tick"}
+	if _, err := c.Invoke(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	scoped := runtime.WithCanvasMessageEmitter(ctx, func(message map[string]any) error {
+		rendered = append(rendered, message["content"].(string))
+		delete(message, "content")
+		return nil
+	})
+	for range 3 {
+		out, err := c.Invoke(scoped, input)
+		if err != nil || out["content"] != "tick" {
+			t.Fatal(out, err)
+		}
+	}
+	if len(rendered) != 3 || len(model) != 1 || model[0] != "tick" {
+		t.Fatal(rendered, model)
+	}
+	if _, err := c.Invoke(runtime.WithCanvasMessageEmitter(ctx, func(map[string]any) error { return context.Canceled }), input); err != context.Canceled {
+		t.Fatal(err)
 	}
 }
