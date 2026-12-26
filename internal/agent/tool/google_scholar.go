@@ -18,16 +18,20 @@ package tool
 
 import (
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/url"
-	"strconv"
-	"strings"
-
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	"golang.org/x/net/html"
+	"math/big"
+	"multirag/internal/tokenizer"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
 const googleScholarToolName = "google_scholar"
@@ -410,4 +414,127 @@ func googleScholarErrJSON(err error) string {
 
 func (g *GoogleScholarTool) InputForm() map[string]any {
 	return map[string]any{"query": map[string]any{"name": "Query", "type": "line"}}
+}
+
+var googleScholarNewlinePattern = regexp.MustCompile(`\n+`)
+
+var googleScholarDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;base64,[ 0-9A-Za-z/_=+\-]+\)`)
+
+const googleScholarPromptMaxTokens = 200000
+
+func (g *GoogleScholarTool) ComponentSpec() ComponentSpec {
+	return ComponentSpec{
+		Inputs: map[string]string{
+			"query":     "Search query.",
+			"top_n":     "Maximum number of results.",
+			"sort_by":   "Sort order: relevance or date.",
+			"year_low":  "Earliest publication year to include.",
+			"year_high": "Latest publication year to include.",
+			"patents":   "Whether to include patents.",
+		},
+		Outputs: map[string]string{
+			"formalized_content": "Rendered Google Scholar references for downstream prompts.",
+			"json":               "Google Scholar result list.",
+		},
+		InputForm: map[string]any{
+			"query": map[string]any{"name": "Query", "type": "line"},
+		},
+	}
+}
+
+func (g *GoogleScholarTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
+	return buildGoogleScholarReferences(envelope)
+}
+
+func (g *GoogleScholarTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
+	results := envelopeSlice(envelope, "results")
+	chunks, _ := buildGoogleScholarReferences(envelope)
+	return map[string]any{
+		"formalized_content": renderGoogleScholarReferences(chunks, googleScholarPromptMaxTokens),
+		"json":               results,
+	}
+}
+
+func buildGoogleScholarReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
+	results := envelopeSlice(envelope, "results")
+	chunks := make([]map[string]any, 0, len(results))
+	docAggs := make([]map[string]any, 0, len(results))
+	for _, result := range results {
+		paper, ok := result.(map[string]any)
+		if !ok {
+			continue
+		}
+		content := strings.Join([]string{
+			"Authors: " + googleScholarText(paper["authors"]),
+			"Year: " + googleScholarText(paper["year"]),
+			"Snippet: " + googleScholarText(paper["snippet"]),
+		}, "\n")
+		content = googleScholarDataImagePattern.ReplaceAllString(content, "")
+		content = truncateGoogleScholarRunes(content, 10000)
+		if content == "" {
+			continue
+		}
+		documentID := strconv.FormatInt(googleScholarHashInt(content, 100000000), 10)
+		displayID := strconv.FormatInt(googleScholarHashInt(documentID, 500), 10)
+		title := googleScholarText(paper["title"])
+		resultURL := googleScholarText(paper["link"])
+		chunks = append(chunks, map[string]any{
+			"id":            displayID,
+			"chunk_id":      documentID,
+			"content":       content,
+			"doc_id":        documentID,
+			"document_id":   documentID,
+			"docnm_kwd":     title,
+			"document_name": title,
+			"similarity":    1,
+			"score":         1,
+			"url":           resultURL,
+		})
+		docAggs = append(docAggs, map[string]any{"doc_name": title, "doc_id": documentID, "count": 1, "url": resultURL})
+	}
+	return chunks, docAggs
+}
+
+func renderGoogleScholarReferences(chunks []map[string]any, maxTokens int) string {
+	usedTokens := 0
+	blocks := make([]string, 0, len(chunks))
+	for _, chunk := range chunks {
+		content := googleScholarText(chunk["content"])
+		block := strings.Join([]string{
+			"\nID: " + googleScholarText(chunk["id"]),
+			"├── Title: " + googleScholarNewlinePattern.ReplaceAllString(googleScholarText(chunk["document_name"]), " "),
+			"├── URL: " + googleScholarNewlinePattern.ReplaceAllString(googleScholarText(chunk["url"]), " "),
+			"└── Content:\n" + content,
+		}, "\n")
+		blockTokens := tokenizer.NumTokensFromString(block)
+		if maxTokens > 0 && float64(usedTokens+blockTokens) > float64(maxTokens)*0.97 {
+			break
+		}
+		usedTokens += blockTokens
+		blocks = append(blocks, block)
+	}
+	return strings.Join(blocks, "\n")
+}
+
+func googleScholarText(value any) string {
+	if value == nil {
+		return ""
+	}
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return fmt.Sprint(value)
+}
+
+func googleScholarHashInt(value string, modulus int64) int64 {
+	digest := sha1.Sum([]byte(value))
+	number := new(big.Int).SetBytes(digest[:])
+	return new(big.Int).Mod(number, big.NewInt(modulus)).Int64()
+}
+
+func truncateGoogleScholarRunes(value string, limit int) string {
+	if utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	return string([]rune(value)[:limit])
 }

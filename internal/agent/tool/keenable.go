@@ -17,17 +17,19 @@
 package tool
 
 import (
-	"multirag/internal/common"
-
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	neturl "net/url"
-	"strings"
-
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+	"math/big"
+	"multirag/internal/common"
+	"net/http"
+	neturl "net/url"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
 const keenableToolName = "keenable"
@@ -88,8 +90,9 @@ type keenableEnvelope struct {
 // endpoint (with X-API-Key) when an API key is provided. The upstream
 // `results` array is returned as JSON.
 type KeenableTool struct {
-	helper *HTTPHelper
-	apiKey string
+	defaults keenableParams
+	helper   *HTTPHelper
+	apiKey   string
 
 	// envBaseURL resolves the Keenable API base URL from the
 	// KEENABLE_API_URL env var (HTTPS enforced). Exposed as a
@@ -213,19 +216,6 @@ func (k *KeenableTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	}, nil
 }
 
-func (k *KeenableTool) GetInputForm() map[string]any {
-	return map[string]any{
-		"query": map[string]any{
-			"name": "Query",
-			"type": "line",
-		},
-		"site": map[string]any{
-			"name": "Site",
-			"type": "line",
-		},
-	}
-}
-
 // InvokableRun performs the Keenable search.
 func (k *KeenableTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.Option) (string, error) {
 	var p keenableParams
@@ -238,6 +228,15 @@ func (k *KeenableTool) InvokableRun(ctx context.Context, argsJSON string, _ ...t
 			fmt.Errorf("keenable: query is required")
 	}
 
+	if k.defaults.Mode != "" {
+		p.Mode = k.defaults.Mode
+	}
+	if k.defaults.TopN > 0 {
+		p.TopN = k.defaults.TopN
+	}
+	if strings.TrimSpace(p.Site) == "" {
+		p.Site = k.defaults.Site
+	}
 	mode := strings.TrimSpace(p.Mode)
 	if mode == "" {
 		mode = "pro"
@@ -330,4 +329,116 @@ func keenableJSON(env keenableEnvelope) string {
 // keenableErrJSON wraps an error in the standard envelope.
 func keenableErrJSON(err error) string {
 	return keenableJSON(keenableEnvelope{Error: err.Error()})
+}
+
+func (k *KeenableTool) ComponentSpec() ComponentSpec {
+	return ComponentSpec{
+		Inputs: map[string]string{
+			"query": "The search keywords to execute with Keenable.",
+			"site":  "Optional single-domain filter.",
+		},
+		Outputs: map[string]string{
+			"formalized_content": "Rendered search results for downstream LLM prompts.",
+			"json":               "Raw Keenable result list.",
+		},
+		InputForm: map[string]any{
+			"query": map[string]any{
+				"name": "Query",
+				"type": "line",
+			},
+			"site": map[string]any{
+				"name": "Site",
+				"type": "line",
+			},
+		},
+	}
+}
+
+func (k *KeenableTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
+	return buildKeenableReferences(envelope)
+}
+
+func (k *KeenableTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
+	results := envelopeSlice(envelope, "results")
+	chunks, _ := buildKeenableReferences(envelope)
+	return map[string]any{
+		"formalized_content": renderKeenableReferences(chunks),
+		"json":               results,
+	}
+}
+
+func buildKeenableReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
+	results := envelopeSlice(envelope, "results")
+	chunks := make([]map[string]any, 0, len(results))
+	docAggs := make([]map[string]any, 0, len(results))
+	for _, item := range results {
+		result, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		content, _ := result["snippet"].(string)
+		if strings.TrimSpace(content) == "" {
+			content, _ = result["description"].(string)
+		}
+		content = truncateKeenableRunes(strings.Join(strings.Fields(content), " "), 10000)
+		if content == "" {
+			continue
+		}
+		documentID := strconv.FormatInt(keenableHashInt(content, 100000000), 10)
+		title := keenableValueString(result["title"])
+		resultURL := keenableValueString(result["url"])
+		displayID := strconv.FormatInt(keenableHashInt(documentID, 500), 10)
+		chunks = append(chunks, map[string]any{
+			"id":            displayID,
+			"chunk_id":      documentID,
+			"content":       content,
+			"doc_id":        documentID,
+			"document_id":   documentID,
+			"docnm_kwd":     title,
+			"document_name": title,
+			"similarity":    1,
+			"score":         1,
+			"url":           resultURL,
+		})
+		docAggs = append(docAggs, map[string]any{
+			"doc_name": title,
+			"doc_id":   documentID,
+			"count":    1,
+			"url":      resultURL,
+		})
+	}
+	return chunks, docAggs
+}
+
+func renderKeenableReferences(chunks []map[string]any) string {
+	blocks := make([]string, 0, len(chunks))
+	for _, chunk := range chunks {
+		blocks = append(blocks, strings.Join([]string{
+			"\nID: " + keenableValueString(chunk["id"]),
+			"├── Title: " + keenableValueString(chunk["docnm_kwd"]),
+			"├── URL: " + keenableValueString(chunk["url"]),
+			"└── Content:\n" + keenableValueString(chunk["content"]),
+		}, "\n"))
+	}
+	return strings.Join(blocks, "\n")
+}
+
+func keenableValueString(value any) string {
+	if value == nil {
+		return "None"
+	}
+	return strings.TrimSpace(fmt.Sprint(value))
+}
+
+func keenableHashInt(value string, modulus int64) int64 {
+	sum := sha1.Sum([]byte(value))
+	number := new(big.Int).SetBytes(sum[:])
+	return new(big.Int).Mod(number, big.NewInt(modulus)).Int64()
+}
+
+func truncateKeenableRunes(value string, limit int) string {
+	if utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	return string([]rune(value)[:limit])
 }

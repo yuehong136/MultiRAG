@@ -77,7 +77,7 @@ func TestDuckDuckGo_InvokeAdaptsCanvasInputsAndOutputs(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeDuckDuckGoInvoker{}
-	c := newDuckDuckGoComponentWithInvoker(fake)
+	c := fixtureToolComponent("DuckDuckGo", fake, nil)
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"query":   "  privacy search  ",
@@ -117,7 +117,7 @@ func TestDuckDuckGo_InvokeAdaptsCanvasInputsAndOutputs(t *testing.T) {
 func TestDuckDuckGo_InvokeEmptyQueryReturnsEmptyPayload(t *testing.T) {
 	t.Parallel()
 
-	c := newDuckDuckGoComponentWithInvoker(&fakeDuckDuckGoInvoker{})
+	c := fixtureToolComponent("DuckDuckGo", &fakeDuckDuckGoInvoker{}, nil)
 	out, err := c.Invoke(context.Background(), map[string]any{"query": "   "})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)

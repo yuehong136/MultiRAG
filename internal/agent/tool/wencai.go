@@ -20,10 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
-
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+	"strings"
 )
 
 const (
@@ -157,4 +156,26 @@ func NewWencaiNodeTool(params map[string]any) (*WencaiTool, error) {
 		defaults.QueryType = queryType
 	}
 	return newWencaiTool(defaults), nil
+}
+
+func (w *WencaiTool) ComponentSpec() ComponentSpec {
+	return ComponentSpec{
+		Inputs: map[string]string{
+			"query": "The question/conditions to select stocks.",
+		},
+		Outputs: map[string]string{
+			"report": "WenCai query report.",
+		},
+		InputForm: map[string]any{
+			"query": map[string]any{
+				"name": "Query",
+				"type": "line",
+			},
+		},
+	}
+}
+
+func (w *WencaiTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
+	report, _ := envelope["report"].(string)
+	return map[string]any{"report": report}
 }

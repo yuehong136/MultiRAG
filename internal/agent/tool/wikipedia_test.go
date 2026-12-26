@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/cloudwego/eino/components/tool"
+	"multirag/internal/tokenizer"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -219,5 +220,55 @@ func TestWikipediaPubMedRejectProviderErrors(t *testing.T) {
 		if err == nil || !strings.Contains(result, "_ERROR") || strings.Contains(result, "private query") {
 			t.Fatalf("%s: unsafe response: %s (%v)", name, result, err)
 		}
+	}
+}
+
+func TestWikipedia_ComponentReferencesAndOutputs(t *testing.T) {
+	t.Parallel()
+
+	wikipedia := NewWikipediaTool()
+	spec := wikipedia.ComponentSpec()
+	if query, ok := spec.InputForm["query"].(map[string]any); !ok || query["name"] != "Query" || query["type"] != "line" {
+		t.Fatalf("query input form = %#v", spec.InputForm["query"])
+	}
+	envelope := map[string]any{"results": []any{map[string]any{
+		"title":   "RAG",
+		"url":     "https://en.wikipedia.org/wiki/RAG",
+		"content": "RAG is an acronym.",
+	}}}
+	chunks, docAggs := wikipedia.BuildReferences(context.Background(), envelope)
+	if len(chunks) != 1 || len(docAggs) != 1 || chunks[0]["document_name"] != "RAG" || chunks[0]["similarity"] != 1 {
+		t.Fatalf("references = %#v / %#v", chunks, docAggs)
+	}
+	outputs := wikipedia.BuildComponentOutputs(envelope)
+	if results, ok := outputs["json"].([]any); !ok || len(results) != 1 {
+		t.Fatalf("json output = %#v", outputs["json"])
+	}
+	if !strings.Contains(outputs["formalized_content"].(string), "RAG is an acronym.") {
+		t.Fatalf("formalized_content = %q", outputs["formalized_content"])
+	}
+	if _, exists := envelope["chunks"]; exists {
+		t.Fatalf("output conversion mutated envelope: %#v", envelope)
+	}
+}
+
+func TestRenderWikipediaReferencesStopsBeforeOverBudgetBlock(t *testing.T) {
+	t.Parallel()
+
+	chunks := []map[string]any{
+		{"id": "1", "document_name": "First", "url": "https://first.example", "content": "first reference content"},
+		{"id": "2", "document_name": "Second", "url": "https://second.example", "content": "second reference content"},
+	}
+	firstBlock := renderWikipediaReferences(chunks[:1], 0)
+	firstTokens := tokenizer.NumTokensFromString(firstBlock)
+	maxTokens := (firstTokens*100 + 96) / 97
+	if got := renderWikipediaReferences(chunks, maxTokens); got != firstBlock {
+		t.Fatalf("rendered = %q, want only first block %q", got, firstBlock)
+	}
+	if got := renderWikipediaReferences(chunks, 1); got != "" {
+		t.Fatalf("over-budget first block was appended: %q", got)
+	}
+	if got := renderWikipediaReferences(chunks, 0); !strings.Contains(got, "Title: First") || !strings.Contains(got, "Title: Second") {
+		t.Fatalf("unlimited rendering dropped blocks: %q", got)
 	}
 }
