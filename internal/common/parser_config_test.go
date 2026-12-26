@@ -1,0 +1,66 @@
+package common
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestExtractPipelineDefaults(t *testing.T) {
+	node := func(name string, params any) any {
+		return map[string]any{"obj": map[string]any{"component_name": name, "params": params}}
+	}
+	family := map[string]any{"output_format": "chunks", "separators": []any{",", ";"}, "remove_toc": true}
+	graph := map[string]any{"components": map[string]any{
+		"File":        node("File", map[string]any{"path": "not a default"}),
+		"Parser:1":    node("Parser", map[string]any{"pdf": family, "outputs": map[string]any{"content": 1}}),
+		"Extractor:1": node("Extractor", map[string]any{"llm_id": "template"}),
+		"EXTRACTOR_2": node("Extractor", map[string]any{}),
+		"bad":         node("Other", "not an object"), "untyped": nil,
+	}}
+	for _, dsl := range []map[string]any{graph, {"dsl": graph}} {
+		defaults := ExtractPipelineDefaults(dsl)
+		if len(defaults) != 3 || defaults["File"] != nil || defaults["Parser:1"].(map[string]any)["outputs"] != nil {
+			t.Fatal(defaults)
+		}
+		patch := map[string]any{"Parser:1": map[string]any{"pdf": map[string]any{"remove_toc": false}}, "unrelated": map[string]any{"n": 0}}
+		cfg := DeepMergeMaps(defaults, patch)
+		if !InjectExtractorLLMID(cfg, "tenant") || cfg["Extractor:1"].(map[string]any)["llm_id"] != "tenant" || cfg["EXTRACTOR_2"].(map[string]any)["llm_id"] != "tenant" || len(cfg["unrelated"].(map[string]any)) != 1 {
+			t.Fatal(cfg)
+		}
+		pdf := cfg["Parser:1"].(map[string]any)["pdf"].(map[string]any)
+		if pdf["remove_toc"] != false || pdf["output_format"] != "chunks" {
+			t.Fatal(pdf)
+		}
+		pdf["separators"].([]any)[0] = "!"
+		cfg["unrelated"].(map[string]any)["n"] = 12
+		if !reflect.DeepEqual(ExtractPipelineDefaults(graph), defaults) || family["separators"].([]any)[0] != "," || patch["unrelated"].(map[string]any)["n"] != 0 {
+			t.Fatal("aliasing", defaults, graph, patch)
+		}
+	}
+	if ExtractPipelineDefaults(nil) != nil || ExtractPipelineDefaults(map[string]any{"components": map[string]any{"File": node("File", map[string]any{})}}) != nil || InjectExtractorLLMID(nil, "missing") || InjectExtractorLLMID(ExtractPipelineDefaults(graph), "") {
+		t.Fatal("unexpected defaults")
+	}
+}
+
+func TestDatasetGraphSettingsAreOptIn(t *testing.T) {
+	for _, method := range []string{"naive", "general", "qa", "manual", "book", "paper", "laws", "presentation"} {
+		defaults := GetParserConfig(method, nil)
+		if defaults["raptor"] != nil || defaults["graphrag"] != nil || defaults["table_context_size"] != 0 {
+			t.Fatal(method, defaults)
+		}
+		override := map[string]any{"raptor": map[string]any{"use_raptor": true}, "chunk_token_num": 81}
+		cfg := GetParserConfig(method, override)
+		if !reflect.DeepEqual(cfg["raptor"], override["raptor"]) || cfg["chunk_token_num"] != 81 {
+			t.Fatal(method, cfg)
+		}
+	}
+}
+
+func TestExtractPipelineDefaultsLegacyFamilies(t *testing.T) {
+	params := map[string]any{"setups": map[string]any{"pdf": map[string]any{"old": 1}, "doc": map[string]any{"delimiters": []any{"a", "b"}}}, "pdf": map[string]any{"new": true}}
+	dsl := map[string]any{"components": map[string]any{"Parser:1": map[string]any{"obj": map[string]any{"component_name": "Parser", "params": params}}}}
+	cfg := ExtractPipelineDefaults(dsl)["Parser:1"].(map[string]any)
+	if cfg["setups"] != nil || cfg["doc"] == nil || !reflect.DeepEqual(cfg["pdf"], params["pdf"]) || params["setups"] == nil {
+		t.Fatal(cfg, params)
+	}
+}

@@ -5,14 +5,55 @@ import re
 from typing import Any
 
 
+def pipeline_definition(dsl: Any) -> dict[str, Any]:
+    """Accept a stored canvas or an imported template wrapping the canvas."""
+    if isinstance(dsl, dict) and "dsl" in dsl:
+        dsl = dsl["dsl"]
+    if not isinstance(dsl, dict) or not isinstance(dsl.get("components"), dict) or not dsl["components"]:
+        raise ValueError("Invalid document pipeline definition.")
+    return dsl
+
+
+def pipeline_defaults(dsl: dict[str, Any]) -> dict[str, Any]:
+    """Project editable parameters of a validated canvas into a new dataset."""
+    defaults: dict[str, Any] = {}
+    for key, node in pipeline_definition(dsl)["components"].items():
+        obj = node["obj"]
+        if obj["component_name"] == "File":
+            continue
+        params = copy.deepcopy(obj["params"])
+        params.pop("outputs", None)
+        if obj["component_name"] == "Parser" and "setups" in params:
+            params = {**params.pop("setups"), **params}
+        defaults[key] = params
+    return defaults
+
+
+def pipeline_with_parameters(dsl: dict[str, Any], config: dict[str, Any] | None) -> dict[str, Any]:
+    """Overlay the document snapshot before constructing any components.
+
+    Runtime replaces each provided top-level key as a unit, including a
+    parser's entire file family. Saving a partial dataset patch is different:
+    it retains the other settings in that family.
+    """
+    definition = copy.deepcopy(pipeline_definition(dsl))
+    for key, node in definition["components"].items():
+        if not config or key not in config:
+            continue
+        obj = node["obj"]
+        values = config[key]
+        if obj["component_name"] == "File" or not isinstance(values, dict) or "outputs" in values:
+            raise ValueError(f"Invalid dataset parameters for pipeline component {key}.")
+        obj["params"].update(copy.deepcopy(values))
+    return definition
+
+
 def validate_document_pipeline(dsl: Any) -> None:
     from agent.component import component_class
     from agent.component.base import ComponentBase
     from agent.dsl_migration import normalize_chunker_dsl
 
-    if not isinstance(dsl, dict) or not isinstance(dsl.get("components"), dict) or not dsl["components"]:
-        raise ValueError("Invalid document pipeline definition.")
-    definition = normalize_chunker_dsl(copy.deepcopy(dsl))
+    definition = normalize_chunker_dsl(copy.deepcopy(pipeline_definition(dsl)))
     components = definition["components"]
     root = components.get("File")
     if not isinstance(root, dict) or not isinstance(root.get("obj"), dict) or root["obj"].get("component_name") != "File":

@@ -32,7 +32,9 @@ def test_backoff_numbers_are_finite(field: str, value: Any) -> None:
 
 def test_api_defaults_and_zero_budgets_roundtrip() -> None:
     defaults = GraphRAGExecutionConfig().model_dump()
-    api = get_parser_config("naive", None)["graphrag"]
+    stored = get_parser_config("naive", None)
+    assert "graphrag" not in stored
+    api = GraphragConfig.model_validate(stored.get("graphrag", {})).model_dump()
     assert all(api[key] == value for key, value in defaults.items())
     explicit = dict.fromkeys(
         ["merge_timeout_seconds", "resolution_timeout_seconds", "community_timeout_seconds", "lock_acquire_timeout_seconds", "retry_backoff_seconds", "retry_backoff_max_seconds"], 0

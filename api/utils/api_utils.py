@@ -26,7 +26,6 @@ from common import settings
 from common.connection_utils import timeout
 from common.constants import RetCode, StatusEnum
 from common.exceptions import ModelException
-from common.graphrag_config import GraphRAGExecutionConfig
 from common.mcp_outbound import MCPFailure
 from common.mcp_tool_call_conn import MCPToolCallSession, close_multiple_mcp_toolcall_sessions, mcp_failure
 from common.misc_utils import thread_pool_exec
@@ -749,40 +748,20 @@ def get_parser_config(chunk_method: str, parser_config: dict[str, Any] | None) -
             "auto_questions": 0,
             "html4excel": False,
             "topn_tags": 3,
-            "raptor": {
-                "use_raptor": True,
-                "prompt": "Please summarize the following paragraphs. Be careful with the numbers, do not make things up. Paragraphs as following:\n      {cluster_content}\nThe above is the content you need to summarize.",
-                "max_token": 256,
-                "threshold": 0.1,
-                "max_cluster": 64,
-                "random_seed": 0,
-            },
-            "graphrag": {
-                **GraphRAGExecutionConfig().model_dump(),
-                "use_graphrag": False,
-                "entity_types": [
-                    "organization",
-                    "person",
-                    "geo",
-                    "event",
-                    "category",
-                ],
-                "method": "light",
-            },
             "parent_child": {
                 "use_parent_child": False,
                 "children_delimiter": "\n",
             },
         },
-        "qa": {"raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}},
+        "qa": None,
         "tag": None,
         "resume": None,
-        "manual": {"raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}},
+        "manual": None,
         "table": None,
-        "paper": {"raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}},
-        "book": {"raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}},
-        "laws": {"raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}},
-        "presentation": {"raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}},
+        "paper": None,
+        "book": None,
+        "laws": None,
+        "presentation": None,
         "one": None,
         # Stored documents still use these settings when previewing their source.
         "knowledge_graph": {
@@ -809,7 +788,6 @@ def get_parser_config(chunk_method: str, parser_config: dict[str, Any] | None) -
     if default_config is None:
         return flatten_parent_child_config(deep_merge(base_defaults, parser_config))
 
-    # Ensure raptor and graph_rag fields have default values if not provided
     merged_config = deep_merge(base_defaults, default_config)
     merged_config = deep_merge(merged_config, parser_config)
 

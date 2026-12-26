@@ -1,8 +1,12 @@
 package service
 
 import (
+	"encoding/json"
+	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -118,5 +122,122 @@ func TestDatasetCompilationTimesAndDocumentDefaults(t *testing.T) {
 	detail, err := (&dao.KnowledgebaseDAO{}).GetDetail(tagKB)
 	if err != nil || detail.ArtifactTaskID == nil || *detail.ArtifactTaskID != artifact || detail.SkillTaskID == nil || *detail.SkillTaskID != skill || detail.ArtifactTaskFinishAt == nil || detail.SkillTaskFinishAt != nil {
 		t.Fatal("joined task projection", err)
+	}
+}
+
+func TestDatasetPipelineConfigLifecycle(t *testing.T) {
+	f := datasetScratch(t)
+	if err := f.DB.AutoMigrate(&entity.UserCanvas{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DB.Model(&entity.Tenant{}).Where("id=?", "owner").Update("llm_id", "owner-default").Error; err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Repeat("3", 32), strings.Repeat("4", 32), strings.Repeat("5", 32), strings.Repeat("6", 32)}
+	node := func(name string, p map[string]any, next ...string) any {
+		return map[string]any{"obj": map[string]any{"component_name": name, "params": p}, "downstream": next}
+	}
+	for i, id := range ids {
+		graph := map[string]any{"components": map[string]any{
+			"File":        node("File", map[string]any{"secret": "never copy"}, "Parser:1"),
+			"Parser:1":    node("Parser", map[string]any{"pdf": map[string]any{"output_format": "html", "remove_toc": true}, "outputs": map[string]any{}, "version": i}, "Extractor:1"),
+			"Extractor:1": node("Extractor", map[string]any{"llm_id": "template"}),
+		}}
+		c := entity.UserCanvas{ID: id, UserID: "owner", CanvasCategory: "dataflow_canvas", DSL: graph}
+		switch i {
+		case 1:
+			c.DSL = entity.JSONMap{"dsl": graph}
+		case 2:
+			c.UserID = "foreign"
+		case 3:
+			c.CanvasCategory = "agent_canvas"
+		case 4:
+			c.DSL = entity.JSONMap{}
+		case 5:
+			c.DSL = entity.JSONMap{"components": map[string]any{"File": node("File", map[string]any{}, "Parser:1"), "Parser:1": node("Parser", map[string]any{"x": strings.Repeat("z", 65536)})}}
+		}
+		if err := f.DB.Create(&c).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewDatasetService()
+	mode := 2
+	create := func(id string) (map[string]any, common.ErrorCode, error) {
+		return s.CreateDataset(&CreateDatasetRequest{Name: "kb-" + id, ParseType: &mode, PipelineID: &id, ParserConfig: map[string]any{
+			"Parser:1":    map[string]any{"pdf": map[string]any{"remove_toc": false}},
+			"Extractor:1": map[string]any{"llm_id": "other-user"}, "extra": true,
+		}}, "owner")
+	}
+	obj, code, err := create(ids[0])
+	if err != nil || code != 0 {
+		t.Fatal(code, err)
+	}
+	kb := obj["id"].(string)
+	read := func() map[string]any {
+		t.Helper()
+		var raw []byte
+		if err := f.Read.QueryRow("SELECT parser_config FROM t_ai_knowledgebases WHERE id=$1", kb).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	cfg := read()
+	pdf := cfg["Parser:1"].(map[string]any)["pdf"].(map[string]any)
+	if cfg["Extractor:1"].(map[string]any)["llm_id"] != "owner-default" || cfg["Parser:1"].(map[string]any)["outputs"] != nil || cfg["File"] != nil || cfg["chunk_token_num"] != nil || pdf["remove_toc"] != false || pdf["output_format"] != "html" {
+		t.Fatal(cfg)
+	}
+	update := func(req UpdateDatasetRequest, ok bool) {
+		t.Helper()
+		_, code, err := s.UpdateDataset(t.Context(), kb, "owner", req, nil)
+		if ok && (code != 0 || err != nil) || !ok && (code != common.CodeDataError || err == nil) {
+			t.Fatal(code, err)
+		}
+	}
+	update(UpdateDatasetRequest{ParserConfig: map[string]any{"Parser:1": map[string]any{"pdf": map[string]any{"output_format": "chunks"}}}}, true)
+	update(UpdateDatasetRequest{PipelineID: &ids[0]}, true)
+	cfg = read()
+	pdf = cfg["Parser:1"].(map[string]any)["pdf"].(map[string]any)
+	if pdf["remove_toc"] != false || pdf["output_format"] != "chunks" || cfg["extra"] != true {
+		t.Fatal(cfg)
+	}
+	for _, bad := range ids[2:] {
+		if _, code, err := create(bad); code != common.CodeDataError || err == nil {
+			t.Fatal(bad, code, err)
+		}
+		update(UpdateDatasetRequest{PipelineID: &bad}, false)
+		var count int
+		if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_knowledgebases WHERE name=$1 OR (id=$2 AND pipeline_id<>$3)", "kb-"+bad, kb, ids[0]).Scan(&count); err != nil || count != 0 || !reflect.DeepEqual(read(), cfg) {
+			t.Fatal(count, err)
+		}
+	}
+	for _, patch := range []map[string]any{
+		{"Parser:1": false},
+		{"File": map[string]any{"url": "other"}},
+		{"Parser:other": map[string]any{}},
+		{"Parser:1": map[string]any{"outputs": nil}},
+	} {
+		update(UpdateDatasetRequest{ParserConfig: patch}, false)
+		if !reflect.DeepEqual(read(), cfg) {
+			t.Fatal("protected parameter write persisted", patch)
+		}
+	}
+	update(UpdateDatasetRequest{ParserConfig: map[string]any{"too_long": strings.Repeat("x", 65480)}}, false)
+	if !reflect.DeepEqual(read(), cfg) {
+		t.Fatal("oversize write persisted")
+	}
+	update(UpdateDatasetRequest{ParserConfig: map[string]any{"raptor": map[string]any{"scope": "dataset"}}}, true)
+	update(UpdateDatasetRequest{PipelineID: &ids[1], ParserConfig: map[string]any{"threshold": 0}}, true)
+	cfg = read()
+	if cfg["extra"] != nil || cfg["threshold"] != float64(0) || cfg["Parser:1"].(map[string]any)["version"] != float64(1) || cfg["Extractor:1"].(map[string]any)["llm_id"] != "owner-default" {
+		t.Fatal(cfg)
+	}
+	empty := ""
+	update(UpdateDatasetRequest{PipelineID: &empty}, true)
+	if cfg := read(); cfg["raptor"].(map[string]any)["scope"] != "dataset" || cfg["Parser:1"] != nil || cfg["chunk_token_num"] != float64(512) || cfg["Extractor:1"] != nil {
+		t.Fatal(cfg)
 	}
 }
