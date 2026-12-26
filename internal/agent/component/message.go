@@ -160,30 +160,37 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 			text = override
 		}
 	}
-	// Resolve download references separately so descriptor maps and bytes
-	// never become the visible message text.
 	var downloads []DownloadInfo
-	text = runtime.VarRefPattern.ReplaceAllStringFunc(text, func(match string) string {
-		ref := runtime.VarRefPattern.FindStringSubmatch(match)[1]
-		if !strings.HasSuffix(ref, "@download") && !strings.HasSuffix(ref, "@download_info") {
-			return match
-		}
-		value, _ := state.GetVar(ref)
-		items := ExtractDownloads(value)
-		if len(items) == 0 {
-			return match
-		}
-		downloads = append(downloads, items...)
-		return ""
-	})
 	var resolved string
-	if runtime.ContainsJinjaSyntax(text) {
-		resolved, err = runtime.ResolveTemplateJinja(text, state)
-		if err != nil {
-			return nil, fmt.Errorf("Message: template resolve: %w", err)
-		}
+	if text == "" {
+		// A retrieved excerpt is data, not a second template. In particular,
+		// do not resolve braces or file references embedded in source text.
+		resolved = fallbackMessageText(inputs)
 	} else {
-		resolved = runtime.ResolveTemplateForDisplay(text, state)
+		// Resolve download references separately so descriptor maps and bytes
+		// never become the visible message text.
+		text = runtime.VarRefPattern.ReplaceAllStringFunc(text, func(match string) string {
+			ref := runtime.VarRefPattern.FindStringSubmatch(match)[1]
+			if !strings.HasSuffix(ref, "@download") && !strings.HasSuffix(ref, "@download_info") {
+				return match
+			}
+			value, _ := state.GetVar(ref)
+			items := ExtractDownloads(value)
+			if len(items) == 0 {
+				return match
+			}
+			downloads = append(downloads, items...)
+			return ""
+		})
+		if runtime.ContainsJinjaSyntax(text) {
+			resolved, err = runtime.ResolveTemplateJinja(text, state)
+			if err != nil {
+				return nil, fmt.Errorf("Message: template resolve: %w", err)
+			}
+		} else {
+			resolved = runtime.ResolveTemplateForDisplay(text, state)
+		}
+
 	}
 
 	format := m.outputFormat(inputs)
@@ -344,4 +351,46 @@ func mapCopy(src map[string]any) map[string]any {
 
 func init() {
 	Register(componentNameMessage, NewMessageComponent)
+}
+
+func fallbackMessageText(inputs map[string]any) string {
+	if inputs == nil {
+		return ""
+	}
+	if text, _ := inputs["formalized_content"].(string); strings.TrimSpace(text) != "" {
+		return text
+	}
+
+	var only string
+	count := 0
+	for key, value := range inputs {
+		if isMessageInfraInput(key) {
+			continue
+		}
+		text, ok := value.(string)
+		if !ok || strings.TrimSpace(text) == "" {
+			continue
+		}
+		only = text
+		count++
+		if count > 1 {
+			return ""
+		}
+	}
+	if count == 1 {
+		return only
+	}
+	return ""
+}
+func isMessageInfraInput(key string) bool {
+	if strings.HasPrefix(key, "_") || strings.HasPrefix(key, "sys.") {
+		return true
+	}
+	switch key {
+	case "state", "memory_ids", "memory_error", "downloads", "api_key", "password", "token", "user_id", "tenant_id",
+		"output_format", "voice", "lang", "auto_play", "memory_save", "stream":
+		return true
+	default:
+		return false
+	}
 }

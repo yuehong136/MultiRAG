@@ -40,7 +40,7 @@ type retrievalParams struct {
 	TopN                     int
 	TopK                     int
 	SimilarityThreshold      float64
-	KeywordsSimilarityWeight float64
+	KeywordsSimilarityWeight *float64
 	RerankID                 string
 	EmptyResponse            string
 }
@@ -57,14 +57,18 @@ func parseRetrievalParams(params map[string]any) retrievalParams {
 	if params == nil {
 		return out
 	}
-	if v, ok := params["kb_ids"].([]any); ok {
+	ids := params["dataset_ids"]
+	if ids == nil {
+		ids = params["kb_ids"]
+	}
+	if v, ok := ids.([]any); ok {
 		for _, x := range v {
 			if s, ok := x.(string); ok {
 				out.KbIDs = append(out.KbIDs, s)
 			}
 		}
 	}
-	if v, ok := params["kb_ids"].([]string); ok {
+	if v, ok := ids.([]string); ok {
 		out.KbIDs = append(out.KbIDs, v...)
 	}
 	if v, ok := params["top_n"]; ok {
@@ -77,7 +81,8 @@ func parseRetrievalParams(params map[string]any) retrievalParams {
 		out.SimilarityThreshold = toFloatParam(v)
 	}
 	if v, ok := params["keywords_similarity_weight"]; ok {
-		out.KeywordsSimilarityWeight = toFloatParam(v)
+		weight := toFloatParam(v)
+		out.KeywordsSimilarityWeight = &weight
 	}
 	if v, ok := params["rerank_id"].(string); ok {
 		out.RerankID = v
@@ -116,6 +121,8 @@ func (c *retrievalComponent) Inputs() map[string]string {
 		"use_kg":      "GraphRAG toggle (returns ErrKGRetrievalServiceMissing until a kg adapter is registered).",
 	}
 }
+
+func (c *retrievalComponent) GetInputForm() map[string]any { return c.inner.InputForm() }
 
 func (c *retrievalComponent) Outputs() map[string]string {
 	return map[string]string{
@@ -170,6 +177,10 @@ func (c *retrievalComponent) applyDefaults(inputs map[string]any) map[string]any
 	for k, v := range inputs {
 		out[k] = v
 	}
+	if _, forwarded := inputs["__cpn_id__"]; forwarded && len(c.params.KbIDs) > 0 {
+		delete(out, "kb_ids")
+		delete(out, "dataset_ids")
+	}
 	if _, ok := out["kb_ids"]; !ok && len(c.params.KbIDs) > 0 {
 		ids := make([]any, len(c.params.KbIDs))
 		for i, s := range c.params.KbIDs {
@@ -186,8 +197,8 @@ func (c *retrievalComponent) applyDefaults(inputs map[string]any) map[string]any
 	if _, ok := out["similarity_threshold"]; !ok && c.params.SimilarityThreshold > 0 {
 		out["similarity_threshold"] = c.params.SimilarityThreshold
 	}
-	if _, ok := out["keywords_similarity_weight"]; !ok && c.params.KeywordsSimilarityWeight > 0 {
-		out["keywords_similarity_weight"] = c.params.KeywordsSimilarityWeight
+	if _, ok := out["keywords_similarity_weight"]; !ok && c.params.KeywordsSimilarityWeight != nil {
+		out["keywords_similarity_weight"] = *c.params.KeywordsSimilarityWeight
 	}
 	if _, ok := out["rerank_id"]; !ok && c.params.RerankID != "" {
 		out["rerank_id"] = c.params.RerankID

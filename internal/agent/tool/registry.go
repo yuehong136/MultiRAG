@@ -59,9 +59,9 @@ var registry = map[string]Factory{
 	"keenable":              buildKeenableTool,
 	"pubmed":                buildPubMedTool,
 	"qweather":              noConfig("qweather", func() einotool.BaseTool { return NewQWeatherTool() }),
-	"retrieval":             noConfig("retrieval", func() einotool.BaseTool { return NewRetrievalTool() }),
-	"search_my_dataset":     noConfig("search_my_dataset", func() einotool.BaseTool { return NewRetrievalTool() }),
-	"search_my_dateset":     noConfig("search_my_dateset", func() einotool.BaseTool { return NewRetrievalTool() }),
+	"retrieval":             buildRetrievalTool,
+	"search_my_dataset":     buildRetrievalTool,
+	"search_my_dateset":     buildRetrievalTool,
 	"searxng":               buildSearXNGTool,
 	"tavily":                buildTavilyTool,
 	"tavily_extract":        buildTavilyExtractTool,
@@ -668,4 +668,91 @@ func buildEmailTool(params map[string]any) (einotool.BaseTool, error) {
 		username = from
 	}
 	return &EmailTool{sender: &EmailRequest{SMTPHost: host, SMTPPort: port, Username: username, Password: password, FromAddr: from, SenderName: sender}}, nil
+}
+
+func buildRetrievalTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := retrievalArgs{}
+	for key := range params {
+		switch key {
+		case "dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold",
+			"keywords_similarity_weight", "use_kg", "rerank_id", "empty_response",
+			"toc_enhance", "meta_data_filter", "retrieval_from", "memory_ids",
+			"kb_vars", "cross_languages", "function_name", "description", "meta",
+			"inputs", "outputs", "query", "user_id":
+		default:
+			return nil, fmt.Errorf("agent tool: retrieval tool does not accept node-level param %s", key)
+		}
+	}
+
+	if ids, ok, err := stringSliceParam(params, "dataset_ids"); err != nil {
+		return nil, fmt.Errorf("agent tool: retrieval config: %w", err)
+	} else if ok {
+		defaults.DatasetIDs = ids
+	}
+	if ids, ok, err := stringSliceParam(params, "kb_ids"); err != nil {
+		return nil, fmt.Errorf("agent tool: retrieval config: %w", err)
+	} else if ok {
+		defaults.KBIDs = ids
+		if len(defaults.DatasetIDs) == 0 {
+			defaults.DatasetIDs = ids
+		}
+	}
+
+	for key, target := range map[string]*int{"top_n": &defaults.TopN, "top_k": &defaults.TopK} {
+		if _, present := params[key]; !present {
+			continue
+		}
+		value, ok := intParam(params, key)
+		if !ok || value <= 0 || key == "top_n" && value > 100 {
+			return nil, fmt.Errorf("retrieval: invalid %s", key)
+		}
+		*target = value
+	}
+	if _, present := params["use_kg"]; present {
+		flag, ok := boolParam(params, "use_kg")
+		if !ok {
+			return nil, fmt.Errorf("retrieval: use_kg must be boolean")
+		}
+		defaults.UseKG = flag
+	}
+	for _, key := range []string{"similarity_threshold", "keywords_similarity_weight"} {
+		if _, present := params[key]; !present {
+			continue
+		}
+		value, ok := numberFromMap(params, key)
+		if !ok || math.IsNaN(value) || value < 0 || value > 1 {
+			return nil, fmt.Errorf("retrieval: %s must be in [0,1]", key)
+		}
+		if key == "similarity_threshold" {
+			defaults.SimilarityThreshold = value
+		} else {
+			defaults.KeywordsSimilarityWeight = &value
+		}
+	}
+	return NewRetrievalToolWithDefaults(defaults), nil
+}
+
+func stringSliceParam(params map[string]any, key string) ([]string, bool, error) {
+	v, ok := params[key]
+	if !ok {
+		return nil, false, nil
+	}
+	switch x := v.(type) {
+	case []string:
+		return append([]string(nil), x...), true, nil
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			s, ok := item.(string)
+			if !ok {
+				return nil, true, fmt.Errorf("%s must be a string list", key)
+			}
+			if strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out, true, nil
+	default:
+		return nil, true, fmt.Errorf("%s must be a string list", key)
+	}
 }
