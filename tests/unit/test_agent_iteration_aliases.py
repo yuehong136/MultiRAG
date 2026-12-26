@@ -144,9 +144,17 @@ def test_string_transform_merge_isolated_and_split_preserves_empty_input() -> No
 
 
 @pytest.mark.parametrize("component", ["message", "transform"])
-@pytest.mark.parametrize("template", ["Literal item, index and result: {item}|{index}|{result}", "Literal item, index and result: {{ item }}|{{ index }}|{{ result }}"])
-def test_alias_substitution_preserves_literal_alias_words(monkeypatch: pytest.MonkeyPatch, component: str, template: str) -> None:
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("Literal item, index and result: {item}|{index}|{result}", "Literal item, index and result: value|0|value"),
+        ("Literal item, index and result: {{ item }}|{{ index }}|{{ result }}", "Literal item, index and result: value|0|value"),
+        ("{% if sys_query %}{{ sys.query }}|{env.answer}|{{ env_answer | upper }}{% endif %}", "env_answer / {env.answer}|done|DONE"),
+    ],
+)
+def test_template_references_preserve_jinja_and_literal_values(monkeypatch: pytest.MonkeyPatch, component: str, template: str, expected: str) -> None:
     canvas = _canvas(["value"], template, stream=False)
+    canvas.globals.update({"sys.query": "env_answer / {env.answer}", "env.answer": "done"})
     canvas.get_component_obj("IterationItem:outer")._invoke()
     try:
         if component == "message":
@@ -162,6 +170,6 @@ def test_alias_substitution_preserves_literal_alias_words(monkeypatch: pytest.Mo
             canvas.components[node._id] = {"obj": node, "parent_id": "Iteration:outer"}
             node._merge()
             actual = node.output("result")
-        assert actual == "Literal item, index and result: value|0|value"
+        assert actual == expected
     finally:
         canvas._thread_pool.shutdown(wait=True)

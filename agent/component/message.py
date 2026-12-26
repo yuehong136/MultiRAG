@@ -174,7 +174,8 @@ class Message(ComponentBase):
         kwargs: dict[str, Any] | None = None,
         delimiter: str | None = None,
         downloads: list[dict[str, Any]] | None = None,
-    ) -> tuple[str, dict[str, str | list | Any]]:
+    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        """Return the template, literal replacements and Jinja expression context."""
         kwargs = dict(kwargs) if kwargs is not None else {}
         references = self.get_input_elements_from_text(script)
         for k, v in references.items():
@@ -203,15 +204,16 @@ class Message(ComponentBase):
         tokens = {name: f"__ref_{get_uuid()}__" for name in references}
         script = self.string_format(script, tokens)
         bindings = {}
+        context = {}
         for name, value in kwargs.items():
+            key = re.sub("[@:.]", "_", name)
+            context[key] = value
             if name in tokens:
                 bindings[tokens[name]] = value
             else:
-                # Preserve runtime arguments and named variables in Jinja blocks.
-                key = re.sub("[@:.]", "_", name)
                 script = script.replace("{" + name + "}", key)
                 bindings[key] = value
-        return script, bindings
+        return script, bindings, context
 
     async def _consume_async_gen(self, agen):
         """Helper to consume an async generator and return the accumulated string."""
@@ -332,10 +334,10 @@ class Message(ComponentBase):
             return
 
         downloads: list[dict[str, Any]] = []
-        rand_cnt, kwargs = self.get_kwargs(rand_cnt, kwargs, downloads=downloads)
+        rand_cnt, bindings, context = self.get_kwargs(rand_cnt, kwargs, downloads=downloads)
         template = _jinja2_sandbox.from_string(rand_cnt)
         try:
-            content = template.render(kwargs)
+            content = template.render(context)
         except Exception as e:
             logging.warning("Jinja2 template rendering failed kind=%s", type(e).__name__)
             content = rand_cnt
@@ -343,7 +345,7 @@ class Message(ComponentBase):
         if self.check_if_canceled("Message processing"):
             return
 
-        content = self._apply_kwargs(content, kwargs)
+        content = self._apply_kwargs(content, bindings)
 
         self.set_output("downloads", downloads)
         self.set_output("content", content)

@@ -88,16 +88,16 @@ class StringTransform(Message, ABC):
             return
 
         script = self._param.script
-        script, kwargs = self.get_kwargs(script, kwargs, self._param.delimiters[0])
+        script, bindings, context = self.get_kwargs(script, kwargs, self._param.delimiters[0])
 
         if self._is_jinjia2(script):
             template = _jinja2_sandbox.from_string(script)
             try:
-                script = template.render(kwargs)
+                script = template.render(context)
             except Exception:
                 pass
 
-        for k, v in kwargs.items():
+        for k, v in bindings.items():
             script = script.replace(k, self._stringify_message_value(v, fallback_to_str=True))
 
         self.set_output("result", script)
