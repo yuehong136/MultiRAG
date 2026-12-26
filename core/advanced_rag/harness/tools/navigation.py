@@ -8,20 +8,23 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from common.asyncio_utils import finish_owned_work
+from core.advanced_rag.knowlege_compile.dataset_nav import search_dataset_nav
 from core.advanced_rag.knowlege_compile.structure import _struct_graph_entity, _struct_graph_relation
+from core.advanced_rag.knowlege_compile.wiki import WIKI_PAGE_COMPILE_KWD
 from core.utils.compilation_index import CompilationIndex
 
 from ...agentic_rag import RAGTools
 from ..planner import short_text
 from ..route import _extract_json
 from ..types import Row
-from .search import _narrow_result
+from .search import _narrow_result, hybrid_search
 
 NAVIGATION_KINDS = {
-    "catalog_navigate": ("dataset_nav", "tree", "toc", "raptor", "raptor_graph", "page_index", "pageindex", "timeline"),
+    "dataset_navigate": ("dataset_nav", "tree"),
+    "catalog_navigate": ("tree", "toc", "raptor", "raptor_graph", "page_index", "pageindex", "timeline"),
     "mindmap_navigate": ("mind_map", "mindmap"),
     "graph_explore": ("knowledge_graph", "hypergraph", "set", "list", "session_graph", "timeline"),
-    "wiki_query": ("artifact_page",),
+    "wiki_query": (WIKI_PAGE_COMPILE_KWD,),
 }
 
 _OUTLINE = (
@@ -190,7 +193,7 @@ def _source_documents(tools: RAGTools, name: str, query: str) -> list[_Sources]:
                 continue
             dense = row["id"] in ranked
             kind = row["compile_kwd"]
-            if kind != "dataset_nav" and (kind == "raptor_graph" or row.get("knowledge_graph_kwd") in ("entity", "relation", "graph")):
+            if kind == "raptor_graph" or row.get("knowledge_graph_kwd") in ("entity", "relation", "graph"):
                 if docs != [row.get("doc_id")]:
                     raise PermissionError("Invalid outline document")
                 outlines[_scope(row)].add(row, terms, dense)
@@ -216,7 +219,53 @@ def _source_documents(tools: RAGTools, name: str, query: str) -> list[_Sources]:
     return sources
 
 
+def _route_dataset_docs(tools: RAGTools, topic: str) -> dict[str, list[str]]:
+    scores: dict[tuple[str, str], float] = {}
+    for kb, (tenant, name) in tools.bindings.items():
+        rows = [row for row in tools.compilation.get(kb, ()) if row.get("compile_kwd") == "dataset_nav"]
+        if not rows:
+            continue
+        for hit in search_dataset_nav(CompilationIndex(tenant, kb, name), rows, topic, tools.embed_mdl):
+            for doc in hit["doc_ids"]:
+                scores[kb, doc] = max(scores.get((kb, doc), 0.0), hit["score"])
+    routed: dict[str, list[str]] = {}
+    for kb, doc in sorted(scores, key=lambda key: -scores[key])[:8]:
+        routed.setdefault(kb, []).append(doc)
+    return routed
+
+
+async def dataset_navigate(tools: RAGTools, topic: str, keywords: str = "", doc_scope: list[str] | None = None) -> Row:
+    """Use a published dataset map only for routing. Evidence always comes from the source reader."""
+    scoped = doc_scope if doc_scope is not None else tools.doc_ids
+    if scoped is not None:
+        routed = dict.fromkeys(tools.bindings, scoped)
+    else:
+        routed = await finish_owned_work(asyncio.to_thread(_route_dataset_docs, tools, topic))
+        if not routed:
+            return await hybrid_search(tools, topic, keywords)
+
+    query = f"{topic} {keywords}".strip()
+    result: Row = {"chunks": [], "doc_aggs": [], "total": 0}
+    for kb, docs in routed.items():
+        found = _narrow_result(await tools.lookup(query, kb=kb, docs=docs), keywords)
+        tools.merge(result, found)
+    if scoped is None and tools.chat_mdl is not None:
+        # Generate an optional hint only from reader-visible passages. Neither
+        # cluster names nor their summaries are safe claim evidence.
+        sources: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for chunk in result["chunks"]:
+            sources[str(chunk.get("kb_id")), chunk["doc_id"]].append(chunk["chunk_id"])
+        if len(sources) > 1:
+            outline = _Outline(entities=[{"name": f"e{i}", "aliases": [], "names": set(), "source_chunk_ids": ids} for i, ids in enumerate(sources.values())])
+            refined = await outline.refine(tools, query, dict(result))
+            if refined.get("answer"):
+                result["answer"] = refined["answer"]
+    return result
+
+
 async def navigate(tools: RAGTools, name: str, query: str, keywords: str = "") -> Row:
+    if name == "dataset_navigate":
+        return await dataset_navigate(tools, query, keywords)
     if name not in NAVIGATION_KINDS:
         raise ValueError("Unknown navigation tool")
     effective_query = f"{query} {keywords}".strip()

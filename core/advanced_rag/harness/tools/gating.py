@@ -5,7 +5,7 @@ from .navigation import NAVIGATION_KINDS
 from .registry import INSPECT
 
 
-def get_gated_tools(tools: RAGTools, has_evidence: bool) -> tuple[str, ...]:
+def get_gated_tools(tools: RAGTools, has_evidence: bool, *, has_claim: bool = False) -> tuple[str, ...]:
     kinds = {row["compile_kwd"] for rows in tools.compilation.values() for row in rows}
 
     def available(name: str) -> bool:
@@ -13,6 +13,8 @@ def get_gated_tools(tools: RAGTools, has_evidence: bool) -> tuple[str, ...]:
             return tools.has_web
         if name in INSPECT:
             return has_evidence
+        if name == "dataset_navigate" and not has_claim:
+            return False
         if name in NAVIGATION_KINDS:
             return not kinds.isdisjoint(NAVIGATION_KINDS[name])
         if name == "structured_query":

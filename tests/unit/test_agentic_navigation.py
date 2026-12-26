@@ -12,8 +12,9 @@ from core.advanced_rag import RAGTools
 from core.advanced_rag.harness.agent import ResearchToolSession, research_agent_loop
 from core.advanced_rag.harness.config import get_mode
 from core.advanced_rag.harness.tools.exploration import wiki_query
-from core.advanced_rag.harness.tools.navigation import catalog_navigate
+from core.advanced_rag.harness.tools.navigation import catalog_navigate, dataset_navigate
 from core.advanced_rag.harness.types import ClaimTarget, Row
+from core.advanced_rag.knowlege_compile.dataset_nav import search_dataset_nav
 from core.utils.compilation_index import CompilationIndex
 
 
@@ -185,3 +186,122 @@ async def test_dense_document_summary_does_not_hide_an_unembedded_raptor_outline
     turn = Turn([summary, graph], embedding=SimpleNamespace(encode_queries=lambda _: ([1.0, 0.0], 0)))
     assert (await catalog_navigate(turn.tools, "这条河流的名字是什么？"))["chunks"][0]["chunk_id"] == "origin"
     assert len(turn.calls) == 1 and turn.calls[0]["chunk_ids"] == ["origin"]
+
+
+def nav_leaf(doc: str, description: str = "River", **extra: Any) -> Row:
+    return published("leaf-" + doc, "dataset_nav", doc_id=doc, type_kwd="nav_doc", name=doc, content_with_weight=json.dumps({"description": description}), **extra)
+
+
+def test_map_rank_is_bounded_and_uses_only_current_publication(monkeypatch: pytest.MonkeyPatch) -> None:
+    index = CompilationIndex("owner", "kb", "library")
+    rows = [nav_leaf(str(i), "River" if i % 2 else "River bridge") for i in range(14)]
+    hits = search_dataset_nav(index, rows, "River bridge")
+    assert len(hits) == 8 and [hit["doc_id"] for hit in hits] == ["0", "2", "4", "6", "8", "10", "12", "1"]
+    assert hits[-1]["score"] == 0.5
+    assert not search_dataset_nav(index, rows, "missing")
+    assert not search_dataset_nav(index, rows, " ")
+    assert not search_dataset_nav(index, rows, "River", top_k=0)
+    for wrong in ({"kb_id": "foreign"}, {"tenant_id": "foreign"}, {"compile_kwd": "tree"}):
+        with pytest.raises(PermissionError):
+            search_dataset_nav(index, [{**rows[0], **wrong}], "River")
+
+    def changed(batch: list[Row]) -> list[Row]:
+        return [{**r, "doc_id": "other"} for r in batch]
+
+    monkeypatch.setattr(index, "read", changed)
+    with pytest.raises(PermissionError):
+        search_dataset_nav(index, rows, "River")
+
+
+def test_map_vector_and_text_fallback_do_not_mask_denied_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    index = CompilationIndex("owner", "kb", "library")
+    rows = [nav_leaf("a", "River", q_2_vec=[-1.0, 0.0]), nav_leaf("b", "Port", q_2_vec=[1.0, 0.0])]
+    embed = SimpleNamespace(encode_queries=lambda _: ([1.0, 0.0], 1))
+    hits = search_dataset_nav(index, rows, "River", embed)
+    assert [hit["doc_id"] for hit in hits] == ["b"]
+
+    def broken(*args: Any) -> None:
+        raise RuntimeError("unavailable")
+
+    def denied(*args: Any) -> None:
+        raise PermissionError("denied")
+
+    assert search_dataset_nav(index, rows, "River", SimpleNamespace(encode_queries=broken))[0]["doc_ids"] == ["a"]
+    monkeypatch.setattr(index, "rank", broken)
+    assert search_dataset_nav(index, rows, "River", embed)[0]["doc_ids"] == ["a"]
+    monkeypatch.setattr(index, "rank", denied)
+    with pytest.raises(PermissionError):
+        search_dataset_nav(index, rows, "River", embed)
+
+
+@pytest.mark.parametrize(("kind", "dataset", "catalog"), [("dataset_nav", True, False), ("tree", True, True), ("toc", False, True), ("artifact_page", False, False), ("", False, False)])
+def test_claim_tools_require_a_published_map_and_eligible_mode(kind: str, dataset: bool, catalog: bool) -> None:
+    turn = Turn([published("id", kind)] if kind else [])
+    for depth in (2, 3, 4):
+        turn.tools.mode = get_mode(depth)
+        assert "dataset_navigate" not in ResearchToolSession(turn.tools).names
+        assert "dataset_navigate" not in ResearchToolSession(turn.tools, ClaimTarget("", " ")).names
+        session = ResearchToolSession(turn.tools, ClaimTarget("Where", "River"))
+        assert ("dataset_navigate" in session.names) == (depth >= 3 and dataset)
+        assert ("catalog_navigate" in session.names) == (depth >= 3 and catalog)
+        if depth >= 3 and dataset and catalog:
+            assert session.names.index("dataset_navigate") < session.names.index("catalog_navigate")
+
+
+async def test_map_narrows_then_reads_visible_evidence_and_never_emits_cluster_text() -> None:
+    cluster = published(
+        "group", "dataset_nav", doc_id="kb", type_kwd="nav_cluster", doc_ids_kwd=["book", "book", "port"], name="PRIVATE NAME", content_with_weight='{"description":"River PRIVATE CONTENT"}'
+    )
+    turn = Turn([cluster, nav_leaf("book"), nav_leaf("elsewhere", "other")])
+    calls: list[Row] = []
+    logs: list[str] = []
+
+    async def record(event: str) -> None:
+        logs.append(event)
+
+    async def retrieve(**options: Any) -> Row:
+        calls.append(options)
+        chunks = [{"kb_id": "kb", "doc_id": doc, "chunk_id": "c" + doc, "content_with_weight": "Visible evidence for " + doc} for doc in options["doc_ids"]]
+        return {"chunks": chunks, "doc_aggs": [{"doc_id": c["doc_id"]} for c in chunks], "total": len(chunks)}
+
+    tools = RAGTools(turn, {}, partial(retrieve, kb_ids=["kb"], kb_names=["library"], tenant_id=["owner"], filter_exp="allowed"), reader_id="member", compilation=turn.tools.compilation)
+    tools.callback = record
+    claim = ClaimTarget("Which?", "River")
+    session = ResearchToolSession(tools, claim)
+    assert "Invalid" in await session.tool_call_async("dataset_navigate", {"topic": "River", "doc_scope": ["elsewhere"]})
+    assert "Invalid" in await session.tool_call_async("dataset_navigate", {"topic": " "})
+    assert not calls
+    turn.answers = [
+        {"tool": "dataset_navigate", "arguments": {"topic": "River", "keywords": "Visible"}},
+        {"is_sufficient": True, "answer": "hint only", "relevant_entities": ["e0"]},
+        {"tool": "generate_report"},
+    ]
+    result = await research_agent_loop(tools, claim, "")
+    assert len(calls) == 1 and calls[0]["doc_ids"] == ["book", "port"]
+    assert calls[0]["source_reader_id"] == "member" and calls[0]["filter_exp"] == "allowed" and calls[0]["question"] == "River Visible"
+    assert logs == ["[Dataset navigation] Locating relevant documents."]
+    assert "PRIVATE" not in json.dumps(turn.prompts)
+    assert "hint only" in json.dumps(turn.prompts[-1]) and "hint only" not in json.dumps(result)
+    assert [c["chunk_id"] for c in result["chunks"]] == ["cbook", "cport"]
+    assert result["total"] == 2
+
+
+async def test_map_route_does_not_retry_empty_scoped_reads_or_override_explicit_documents() -> None:
+    calls: list[Row] = []
+
+    async def retrieve(**options: Any) -> Row:
+        calls.append(options)
+        return {"chunks": [], "doc_aggs": [], "total": 0}
+
+    docs = [str(i) for i in range(11)]
+    cluster = published("group", "dataset_nav", doc_id="kb", type_kwd="nav_cluster", doc_ids_kwd=docs, content_with_weight='{"description":"River"}')
+    tools = RAGTools(None, {}, partial(retrieve, kb_ids=["kb"], kb_names=["library"], tenant_id=["owner"]), reader_id="member", compilation={"kb": [cluster, nav_leaf("10", "River bridge")]})
+    assert not (await dataset_navigate(tools, "River bridge"))["chunks"]
+    assert len(calls) == 1 and calls[0]["doc_ids"] == ["10", *docs[:7]]
+    assert not (await dataset_navigate(tools, "River", doc_scope=[]))["chunks"] and len(calls) == 1
+    await dataset_navigate(tools, "River", doc_scope=["9"])
+    assert calls[-1]["doc_ids"] == ["9"]
+    await dataset_navigate(tools, "unmatched")
+    assert "doc_ids" not in calls[-1]
+    await dataset_navigate(Turn([], docs=[]).tools, "River")
+    assert len(calls) == 3

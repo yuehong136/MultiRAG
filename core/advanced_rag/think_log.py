@@ -29,6 +29,7 @@ class Stage(Enum):
     VECTOR = "[Vector search] Searching by meaning."
     TABLE = "[Structured search] Checking table data."
     WEB = "[Web search] Searching the web."
+    DATASET = "[Dataset navigation] Locating relevant documents."
     CATALOG = "[Catalog navigation] Reading the document outline."
     MINDMAP = "[Mindmap navigation] Following the mind map."
     GRAPH = "[Graph exploration] Following knowledge graph links."
@@ -48,6 +49,7 @@ TOOL_STAGES = {
     "vector_search": Stage.VECTOR,
     "structured_query": Stage.TABLE,
     "web_search": Stage.WEB,
+    "dataset_navigate": Stage.DATASET,
     "catalog_navigate": Stage.CATALOG,
     "mindmap_navigate": Stage.MINDMAP,
     "graph_explore": Stage.GRAPH,

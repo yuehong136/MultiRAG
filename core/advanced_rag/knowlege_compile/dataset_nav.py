@@ -19,7 +19,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
+import re
 from typing import Any
 
 import xxhash
@@ -27,6 +29,7 @@ import xxhash
 from common.doc_store.doc_store_base import MatchDenseExpr, OrderByExpr
 from common.misc_utils import thread_pool_exec
 from core.advanced_rag.knowlege_compile._common import encode, tokenize_for_search
+from core.utils.compilation_index import CompilationIndex
 from core.utils.compilation_store import current_store, similarity
 
 Row = dict[str, Any]
@@ -130,6 +133,61 @@ def _make_nav_cluster_row(kb_id: str, name: str, description: str, parent_kwd: s
 
 def _description(row: Row) -> str:
     return json.loads(row["content_with_weight"])["description"]
+
+
+def search_dataset_nav(index: CompilationIndex, manifests: list[Row], query: str, embd_mdl: Any = None, top_k: int = 8) -> list[Row]:
+    """Rank the active publication, never the worker's private staging tree."""
+    if not manifests or top_k < 1 or not query.strip():
+        return []
+    for row in manifests:
+        if row.get("compile_kwd") != _COMPILE_KWD or row.get("kb_id") != index.kb_id or row.get("tenant_id", index.tenant_id) != index.tenant_id:
+            raise PermissionError("Invalid dataset navigation scope")
+
+    ranked: list[Row] = []
+    if embd_mdl is not None:
+        try:
+            encoded, _ = embd_mdl.encode_queries(query)
+            ranked = index.rank(manifests, [float(value) for value in encoded], top_k)
+        except PermissionError:
+            raise
+        except Exception:
+            logging.warning("Dataset navigation vector search unavailable. Using published text.")
+
+    terms = set(re.findall(r"\w+", query.casefold()))
+    sample = ranked or manifests[: max(top_k * 20, 100)]
+    hits: list[Row] = []
+    for manifest, row in zip(sample, index.read(sample), strict=True):
+        if row.get("tenant_id", index.tenant_id) != index.tenant_id or any(row.get(key) != manifest.get(key) for key in ("kb_id", "id", "compile_kwd", "type_kwd", "doc_id", "doc_ids_kwd")):
+            raise PermissionError("Invalid dataset navigation binding")
+        try:
+            payload = json.loads(row.get("content_with_weight") or "{}")
+        except (ValueError, TypeError, RecursionError):
+            payload = {}
+        description = str(payload.get("description") or "") if isinstance(payload, dict) else ""
+        name = str(row.get("name") or "")
+        if ranked:
+            score = float(manifest["_score"])
+        else:
+            text = f"{name} {description}".casefold()
+            score = sum(term in text for term in terms) / max(len(terms), 1)
+        if score <= 0 or not math.isfinite(score):
+            continue
+        kind = row.get("type_kwd") or ("nav_cluster" if row.get("doc_ids_kwd") else "nav_doc")
+        doc_id = row.get("doc_id")
+        if kind == "nav_cluster" and doc_id == index.kb_id:
+            refs = row.get("doc_ids_kwd")
+            if isinstance(refs, str):
+                refs = [refs]
+            if not isinstance(refs, list) or not refs or not all(isinstance(ref, str) and ref.strip() for ref in refs):
+                continue
+            docs = list(dict.fromkeys(refs))
+            doc_id = None
+        elif kind == "nav_doc" and isinstance(doc_id, str) and doc_id and doc_id != index.kb_id:
+            docs = [doc_id]
+        else:
+            continue
+        hits.append({"type": kind, "doc_id": doc_id, "doc_ids": docs, "name": name, "description": description, "doc_count": len(docs), "score": score})
+    return sorted(hits, key=lambda hit: -hit["score"])[:top_k]
 
 
 async def _find_best_cluster(tenant_id: str, kb_id: str, doc_embedding: list[float], vec_dim: int) -> tuple[str | None, str | None, float]:
