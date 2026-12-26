@@ -148,6 +148,44 @@ def test_admin_cannot_toggle_own_activation(sandbox_admin_runtime: tuple[Any, di
         assert reader.get(User, "owned-sandbox-user").is_active is False
 
 
+def test_admin_password_reset_respects_account_kind(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine]) -> None:
+    from api.db import UserAccountKind
+    from api.db.db_models import User
+    from api.db.services.user_service import UserService
+
+    http, headers, sessions, _ = sandbox_admin_runtime
+    with sessions() as writer:
+        for kind in UserAccountKind:
+            writer.add(User(id=kind.value, email=f"{kind.value}@example.invalid", nickname=kind.value, account_kind=kind.value, password=None, access_token="unchanged", status="1"))
+        writer.commit()
+
+    def stored(kind: str) -> tuple[str | None, str | None, str]:
+        with sessions() as reader:
+            row = reader.get(User, kind)
+            return row.password, row.access_token, row.account_kind
+
+    for kind in ("local", "hybrid", "external"):
+        path = f"/api/v1/admin/users/{kind}@example.invalid/password"
+        payload = {"new_password": uuid4().hex}
+        original = stored(kind)
+        for denied in ({}, headers["user"]):
+            assert http.put(path, headers=denied, json=payload).status_code in (401, 403)
+        assert stored(kind) == original
+        response = http.put(path, headers=headers["admin"], json=payload)
+        assert payload["new_password"] not in response.text
+        if kind == "external":
+            assert response.json()["code"] == 409
+            assert stored(kind) == original
+            continue
+        assert response.json()["code"] == 0
+        saved = stored(kind)
+        assert UserService.verify_password(payload["new_password"], saved[0])
+        assert saved[1] is not None and saved[1].startswith("INVALID_") and saved[2] == kind
+        repeat = http.put(path, headers=headers["admin"], json=payload)
+        assert repeat.json()["code"] == 0 and "Same password" in repeat.json()["message"]
+        assert stored(kind) == saved
+
+
 def test_admin_enterprise_routes_require_admin_without_echoing_input(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine]) -> None:
     http, headers, _, _ = sandbox_admin_runtime
     for method, target in (

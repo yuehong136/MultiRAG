@@ -363,6 +363,10 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 	}
 
 	if err := h.service.ChangePassword(username, req.NewPassword); err != nil {
+		if errors.Is(err, errExternalPasswordReset) {
+			common.ResponseWithHttpCodeData(c, http.StatusConflict, common.CodeConflict, nil, err.Error())
+			return
+		}
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}

@@ -15,7 +15,7 @@ from api.db.services.api_service import APITokenService
 from api.db.services.canvas_service import UserCanvasService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.system_settings_service import SystemSettingsService
-from api.db.services.user_service import TenantService, UserListFilter, UserTenantService
+from api.db.services.user_service import ExternalPasswordResetError, TenantService, UserListFilter, UserTenantService
 from api.utils import health_utils
 from api.web_login.feishu_settings import SETTING_PREFIX as FEISHU_SETTING_PREFIX
 from common.constants import ActiveEnum
@@ -146,8 +146,10 @@ class UserMgr:
         if UserService.verify_password(new_password, usr.password):
             return "Same password, no need to update!"
 
-        # update password (传入原始密码，update_user_password 内部会自动哈希)
-        UserService.update_user_password(db, usr.id, new_password)
+        try:
+            UserService.update_user_password(db, usr.id, new_password)
+        except ExternalPasswordResetError as exc:
+            raise AdminException(str(exc), 409) from exc
         return "Password updated successfully!"
 
     @staticmethod

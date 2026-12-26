@@ -50,9 +50,10 @@ import (
 
 // Service errors
 var (
-	ErrInvalidToken = errors.New("invalid token")
-	ErrNotAdmin     = errors.New("user is not admin")
-	ErrUserInactive = errors.New("user is inactive")
+	ErrInvalidToken          = errors.New("invalid token")
+	ErrNotAdmin              = errors.New("user is not admin")
+	ErrUserInactive          = errors.New("user is inactive")
+	errExternalPasswordReset = errors.New("external-only users cannot reset a local password")
 )
 
 // Service admin service layer
@@ -717,6 +718,9 @@ func (s *Service) ChangePassword(username, newPassword string) error {
 	}
 
 	user := userList[0]
+	if user.AccountKind == "external" {
+		return errExternalPasswordReset
+	}
 
 	decryptedPassword, err := common.DecryptPassword(newPassword)
 	if err != nil {
@@ -732,7 +736,7 @@ func (s *Service) ChangePassword(username, newPassword string) error {
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	result := dao.DB.Model(&entity.User{}).Where("id = ?", user.ID).Updates(map[string]any{"password": hashedPassword, "access_token": "INVALID_" + utility.GenerateToken()})
+	result := dao.DB.Model(&entity.User{}).Where("id = ? AND account_kind <> ?", user.ID, "external").Updates(map[string]any{"password": hashedPassword, "access_token": "INVALID_" + utility.GenerateToken()})
 	if result.Error != nil || result.RowsAffected != 1 {
 		return fmt.Errorf("unable to update password")
 	}

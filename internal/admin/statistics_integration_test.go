@@ -327,3 +327,52 @@ func TestAdminUsersAndVersion(t *testing.T) {
 		t.Fatal(resp, err)
 	}
 }
+
+func TestAdminPasswordResetAccountKinds(t *testing.T) {
+	t.Chdir("../..")
+	f := newAdminFixture(t)
+	token := f.client.AdminServerClient.LoginToken
+	body := fmt.Sprintf(`{"new_password":%q}`, encryptedRegistrationPassword(t))
+	type saved struct {
+		password sql.NullString
+		marker   sql.NullString
+		kind     string
+	}
+	read := func(id string) saved {
+		t.Helper()
+		var row saved
+		if err := f.reader.QueryRow("SELECT password, access_token, account_kind FROM t_ai_users WHERE id=$1", id).Scan(&row.password, &row.marker, &row.kind); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	for _, kind := range []string{"local", "hybrid", "external"} {
+		user := entity.User{ID: kind, Email: kind + "@example.invalid", Nickname: kind, AccountKind: kind}
+		if err := f.db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+		path := "/users/" + url.PathEscape(common.EncodeToBase64(user.Email)) + "/password"
+		before := read(kind)
+		f.request(t, "PUT", path, body, "", 401)
+		f.request(t, "PUT", path, body, f.userToken, 403)
+		if before != read(kind) {
+			t.Fatal("denied reset changed account")
+		}
+		if kind == "external" {
+			f.request(t, "PUT", path, body, token, 409)
+			if before != read(kind) {
+				t.Fatal("external account was modified")
+			}
+			continue
+		}
+		f.request(t, "PUT", path, body, token, 200)
+		after := read(kind)
+		if !common.VerifyPassword("owned-password!", after.password.String) || !strings.HasPrefix(after.marker.String, "INVALID_") || after.kind != kind {
+			t.Fatalf("incorrect reset for %s", kind)
+		}
+		f.request(t, "PUT", path, body, token, 200)
+		if read(kind) != after {
+			t.Fatal("same password must be a no-op")
+		}
+	}
+}
