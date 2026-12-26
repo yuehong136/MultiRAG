@@ -170,6 +170,7 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
     chunks = [ctx.add(f"contract marker{i}") for i in range(5)]
     ctx.wait_for_count(5)
     ids = {row["id"] for row in chunks}
+    assert all(row["dataset_id"] == ctx.env["dataset"] and row["document_id"] == ctx.env["doc"] for row in chunks)
     paged = [ctx.request("GET", params={"page": page, "page_size": 2}).json()["data"] for page in (1, 2, 3, 4)]
     assert all(page["total"] == 5 for page in paged), paged
     assert [len(page["chunks"]) for page in paged] == [2, 2, 1, 0]
@@ -177,6 +178,7 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
     # A source reference addresses one exact chunk, even if it is not on
     # the first page or would have been excluded from a normal search.
     selected = paged[1]["chunks"][0]
+    assert selected["dataset_id"] == ctx.env["dataset"] and selected["document_id"] == ctx.env["doc"]
     before = ctx.snapshot()
     for query in ({}, {"id": ""}):
         result = ctx.request("GET", params=query).json()["data"]

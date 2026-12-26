@@ -44,6 +44,7 @@ router = APIRouter()
 class Chunk(BaseModel):
     id: str = ""
     content: str = ""
+    dataset_id: str = ""
     document_id: str = ""
     docnm_kwd: str = ""
     important_keywords: list[str] = Field(default_factory=list)
@@ -141,6 +142,11 @@ def _strip_chunk_runtime_fields(chunk: dict[str, Any]) -> dict[str, Any]:
 
 def _chunk_payload(chunk_id: str, chunk: dict[str, Any]) -> dict[str, Any]:
     available = chunk.get("available_int")
+    # Some index adapters return the one dataset in a list. Scope checks
+    # reject other datasets before this row reaches the response.
+    dataset = chunk.get("kb_id", chunk.get("dataset_id"))
+    if isinstance(dataset, list) and len(dataset) == 1:
+        dataset = dataset[0]
     payload = {
         "id": chunk_id,
         "content": chunk.get("content_with_weight", ""),
@@ -148,7 +154,7 @@ def _chunk_payload(chunk_id: str, chunk: dict[str, Any]) -> dict[str, Any]:
         "docnm_kwd": chunk.get("docnm_kwd", ""),
         "important_keywords": chunk.get("important_kwd", []),
         "questions": chunk.get("question_kwd", []),
-        "dataset_id": chunk.get("kb_id", chunk.get("dataset_id")),
+        "dataset_id": dataset,
         "image_id": chunk.get("img_id", ""),
         "available": True if available is None else bool(int(available)),
         "positions": chunk.get("position_int", []),

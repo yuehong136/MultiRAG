@@ -172,6 +172,8 @@ def test_actual_web_create_serializer_and_transport(creation_api: dict[str, Any]
     receipt = json.loads(completed.stdout.splitlines()[-1])
     assert receipt["passed"] is True
     after = _snapshot(env)
+    indexed = {row["content_with_weight"]: row["pk"] for row in after["index"]["kb"]["rows"]}
+    assert indexed == {"actual-web-image": receipt["imageId"], "actual-web-text": receipt["textId"]}
     assert len(after["index"]["kb"]["rows"]) == 2
     assert {row["content_with_weight"] for row in after["index"]["kb"]["rows"]} == {"actual-web-image", "actual-web-text"}
     with Session(env["engine"]) as db:
