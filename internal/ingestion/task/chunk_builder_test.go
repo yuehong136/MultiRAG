@@ -409,24 +409,19 @@ func TestUploadChunkImages_PutError(t *testing.T) {
 	}
 }
 
-func TestChunkID_NotPanic(t *testing.T) {
-	// Edge cases: empty content
-	_ = ChunkID("", testDocID)
-	_ = ChunkID("content", "")
-	_ = ChunkID("", "")
-	// All should not panic
-}
-
-func TestChunkID_PreservesLeadingZero(t *testing.T) {
-	content := ""
-	docID := "doc-1"
-	got := ChunkID(content, docID)
-	want := "037fe13bd80c56aa"
-	if got != want {
-		t.Fatalf("ChunkID(%q, %q) = %q, want %q", content, docID, got, want)
-	}
-	if len(got) != 16 {
-		t.Fatalf("ChunkID length = %d, want 16", len(got))
+func TestPrepareDocsChunkIDs(t *testing.T) {
+	// Python hashes the UTF-8 bytes of the text followed by the document ID.
+	for _, tc := range []struct{ doc, text, want string }{
+		{"doc-1", "", "037fe13bd80c56aa"},
+		{"", "content", "6c5b191a31c5a9fc"},
+		{"", "", "ef46db3751d8e999"},
+		{"doc-1", "content", "24f90e6f0122fda0"},
+		{"文档-甲", "内容🙂", "467b33e841016e43"},
+	} {
+		chunks := PrepareDocs([]map[string]any{{"text": tc.text}}, tc.doc, testKBID, testDocName, 0)
+		if len(chunks) != 1 || chunks[0].ID != tc.want {
+			t.Errorf("PrepareDocs(%q, %q) = %v, want ID %s", tc.doc, tc.text, chunks, tc.want)
+		}
 	}
 }
 

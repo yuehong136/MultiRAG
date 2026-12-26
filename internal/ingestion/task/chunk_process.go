@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"multirag/internal/common"
 	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
@@ -113,7 +114,7 @@ func ProcessChunksForPipeline(
 		ck["create_timestamp_flt"] = timestamp
 
 		if _, exists := ck["id"]; !exists {
-			ck["id"] = ChunkID(text, docID)
+			ck["id"] = common.ChunkID(docID, text)
 		}
 
 		cleanupConsumedChunkFields(ck)

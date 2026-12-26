@@ -94,18 +94,11 @@ func PrepareDocs(sections []map[string]any, docID, kbID, docName string, pageran
 		}
 
 		// Generate deterministic chunk ID: xxhash64(content_with_weight + doc_id) → hex
-		c.ID = ChunkID(text, docID)
+		c.ID = common.ChunkID(docID, text)
 		chunks = append(chunks, c)
 	}
 
 	return chunks
-}
-
-// ChunkID generates a deterministic chunk identifier matching Python's:
-//
-//	xxhash.xxh64((content_with_weight + str(doc_id)).encode("utf-8", "surrogatepass")).hexdigest()
-func ChunkID(contentWithWeight, docID string) string {
-	return common.ChunkID(docID, contentWithWeight)
 }
 
 // String returns a human-readable summary of the chunk for logging.

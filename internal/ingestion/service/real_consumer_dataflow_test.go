@@ -24,7 +24,6 @@ import (
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
-	taskpkg "multirag/internal/ingestion/task"
 	"multirag/internal/parser/testpdf"
 	"multirag/internal/server"
 	app "multirag/internal/service"
@@ -278,7 +277,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if err != nil || metadata["file_name"] != name || metadata["update_time"] == nil {
 		t.Fatal(metadata, err)
 	}
-	rawChunk, err := engine.Get().GetChunk(t.Context(), "multirag_"+owner, taskpkg.ChunkID(text, id), []string{kb})
+	rawChunk, err := engine.Get().GetChunk(t.Context(), "multirag_"+owner, common.ChunkID(id, text), []string{kb})
 	chunk, ok := rawChunk.(map[string]any)
 	if err != nil || !ok || chunk["doc_id"] != id || chunk["content_with_weight"] != text || chunk["q_2_vec"] == nil {
 		t.Fatalf("chunk=%v err=%v", rawChunk, err)
@@ -311,7 +310,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	}
 	wait()
 	tokens += int64(tokenizer.NumTokensFromString(name))
-	rawChunk, err = engine.Get().GetChunk(t.Context(), "multirag_"+owner, taskpkg.ChunkID(text, id), []string{kb})
+	rawChunk, err = engine.Get().GetChunk(t.Context(), "multirag_"+owner, common.ChunkID(id, text), []string{kb})
 	chunk, ok = rawChunk.(map[string]any)
 	if err != nil || !ok {
 		t.Fatal("read tokenizer output", err)
@@ -396,7 +395,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if err := db.Where("id=?", kb).Take(&dataset).Error; err != nil || dataset.ChunkNum != 2 || dataset.TokenNum != tokens+retried.TokenNum {
 		t.Fatal("dataset counts on retry", err)
 	}
-	rawChunk, err = engine.Get().GetChunk(t.Context(), "multirag_"+owner, taskpkg.ChunkID(text, plain), []string{kb})
+	rawChunk, err = engine.Get().GetChunk(t.Context(), "multirag_"+owner, common.ChunkID(plain, text), []string{kb})
 	chunk, ok = rawChunk.(map[string]any)
 	if err != nil || !ok || chunk["doc_id"] != plain || chunk["content_with_weight"] != text || chunk["q_2_vec"] == nil {
 		t.Fatalf("template chunk=%v err=%v", rawChunk, err)
@@ -491,7 +490,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 			t.Fatalf("table ingestion did not commit two rows: %v %d %+v", err, tableDoc.ChunkNum, tasks)
 		}
 		for _, key := range []string{"0:1", "0:2"} {
-			chunkID := taskpkg.ChunkID("\x00table:"+key+"\x00"+rowText, tableID)
+			chunkID := common.ChunkID(tableID, "\x00table:"+key+"\x00"+rowText)
 			raw, err := engine.Get().GetChunk(t.Context(), "multirag_"+owner, chunkID, []string{kb})
 			row, ok := raw.(map[string]any)
 			if err != nil || !ok || row["doc_id"] != tableID || row["content_with_weight"] != rowText || row["__table_row_key__"] != nil || row["q_2_vec"] == nil {
