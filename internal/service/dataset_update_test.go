@@ -241,3 +241,76 @@ func TestDatasetPipelineConfigLifecycle(t *testing.T) {
 		t.Fatal(cfg)
 	}
 }
+
+func TestDatasetPipelineSparseUpdates(t *testing.T) {
+	f := datasetScratch(t)
+	if err := f.DB.AutoMigrate(&entity.UserCanvas{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("e", 32)
+	var graph entity.JSONMap
+	if err := json.Unmarshal([]byte(`{"dsl":{"components":{
+		"File":{"obj":{"component_name":"File","params":{}},"downstream":["read"]},
+		"read":{"obj":{"component_name":"Parser","params":{"setups":{"pdf":{"parse_method":"plain_text","output_format":"markdown","remove_toc":false},"doc":{"output_format":"json"}},"outputs":{}}},"upstream":["File"]}
+	}}}`), &graph); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DB.Create(&entity.UserCanvas{ID: id, UserID: "owner", CanvasCategory: "dataflow_canvas", DSL: graph}).Error; err != nil {
+		t.Fatal(err)
+	}
+	seed := func(old string) {
+		t.Helper()
+		if _, err := f.Read.ExecContext(t.Context(), "UPDATE t_ai_knowledgebases SET pipeline_id=$1,parser_config=$2::jsonb WHERE id=$3", id, old, tagKB); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		var same bool
+		if err := f.Read.QueryRowContext(t.Context(), "SELECT pipeline_id=$1 AND parser_config=$2::jsonb FROM t_ai_knowledgebases WHERE id=$3", id, want, tagKB).Scan(&same); err != nil || !same {
+			t.Fatalf("unexpected stored configuration, want %s: %v", want, err)
+		}
+	}
+	service := NewDatasetService()
+	ctx := t.Context()
+	save := func(patch map[string]any) error {
+		_, _, err := service.UpdateDataset(ctx, tagKB, "owner", UpdateDatasetRequest{ParserConfig: map[string]any{"read": patch}}, nil)
+		return err
+	}
+	edit := map[string]any{"pdf": map[string]any{"remove_toc": true}}
+	for _, tc := range []struct{ old, want string }{
+		{`{}`, `{"read":{"pdf":{"parse_method":"plain_text","output_format":"markdown","remove_toc":true}}}`},
+		{`{"llm_id":"keep","read":{"doc":{"output_format":"markdown"}}}`, `{"llm_id":"keep","read":{"doc":{"output_format":"markdown"},"pdf":{"parse_method":"plain_text","output_format":"markdown","remove_toc":true}}}`},
+		{`{"read":{"pdf":{"output_format":"json"}}}`, `{"read":{"pdf":{"output_format":"json","remove_toc":true}}}`},
+		{`{"read":{"setups":{"pdf":{"output_format":"json"}}}}`, `{"read":{"pdf":{"output_format":"json","remove_toc":true}}}`},
+	} {
+		seed(tc.old)
+		if err := save(edit); err != nil {
+			t.Fatal(err)
+		}
+		check(tc.want)
+	}
+	seed(`{"read":{"pdf":{}}}`)
+	for _, invalid := range []any{false, nil, map[string]any{"outputs": map[string]any{}}} {
+		_, code, err := service.UpdateDataset(ctx, tagKB, "owner", UpdateDatasetRequest{ParserConfig: map[string]any{"read": map[string]any{"setups": invalid}}}, nil)
+		if err == nil || code != common.CodeDataError {
+			t.Fatal("invalid parser settings accepted", code, err)
+		}
+		check(`{"read":{"pdf":{}}}`)
+	}
+	// Both requests edit the initially missing family. Whichever obtains the
+	// row lock second must retain the field saved by its predecessor.
+	seed(`{}`)
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	for _, patch := range []map[string]any{edit, {"setups": map[string]any{"pdf": map[string]any{"output_format": "json"}}}} {
+		go func() { <-start; done <- save(patch) }()
+	}
+	close(start)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	check(`{"read":{"pdf":{"parse_method":"plain_text","output_format":"json","remove_toc":true}}}`)
+}

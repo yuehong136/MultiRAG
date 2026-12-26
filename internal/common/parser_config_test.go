@@ -64,3 +64,48 @@ func TestExtractPipelineDefaultsLegacyFamilies(t *testing.T) {
 		t.Fatal(cfg, params)
 	}
 }
+
+func TestMergePipelineParameters(t *testing.T) {
+	node := func(pdf any) map[string]any { return map[string]any{"pdf": pdf} }
+	setups := func(pdf any) map[string]any { return map[string]any{"setups": node(pdf)} }
+	pdf := map[string]any{"parse_method": "plain_text", "output_format": "text", "remove_toc": false}
+	defaults := map[string]any{
+		"parse": map[string]any{"pdf": pdf, "doc": map[string]any{"other": true}},
+		"other": node(pdf),
+	}
+	parsers := map[string]bool{"parse": true}
+	change := map[string]any{"remove_toc": true}
+	full := node(map[string]any{"parse_method": "plain_text", "output_format": "text", "remove_toc": true})
+	partial := map[string]any{"output_format": "json"}
+	merged := node(map[string]any{"output_format": "json", "remove_toc": true})
+	for _, tc := range []struct {
+		name              string
+		saved, edit, want map[string]any
+	}{
+		{"missing", nil, node(change), full},
+		{"partial", node(partial), node(change), merged},
+		{"empty", node(map[string]any{}), node(change), node(change)},
+		{"false", node(false), node(change), node(change)},
+		{"old families", setups(partial), node(change), merged},
+		{"incoming families", node(partial), setups(change), merged},
+		{"direct saved wins", DeepMergeMaps(setups(pdf), node(partial)), node(change), merged},
+		{"direct patch wins", nil, DeepMergeMaps(setups(partial), node(change)), full},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saved := map[string]any{"other": setups(partial)}
+			if tc.saved != nil {
+				saved["parse"] = tc.saved
+			}
+			patch := map[string]any{"parse": tc.edit}
+			before := deepCopyMap(map[string]any{"saved": saved, "patch": patch, "defaults": defaults})
+			got := MergePipelineParameters(saved, patch, defaults, parsers)
+			if !reflect.DeepEqual(got, map[string]any{"other": setups(partial), "parse": tc.want}) {
+				t.Fatalf("merged = %#v, want parse %#v", got, tc.want)
+			}
+			got["parse"].(map[string]any)["pdf"].(map[string]any)["changed"] = true
+			if !reflect.DeepEqual(before, map[string]any{"saved": saved, "patch": patch, "defaults": defaults}) {
+				t.Fatal("mutated saved settings, request or shared defaults")
+			}
+		})
+	}
+}
