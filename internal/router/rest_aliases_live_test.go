@@ -26,7 +26,10 @@ func TestRESTAliasesRequireAuthentication(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	(&Router{authHandler: handler.NewAuthHandler()}).Setup(app)
-	for _, entry := range [][2]string{{"GET", "/api/v1/users/me/admin"}, {"GET", "/api/v1/users/me/meta"}, {"GET", "/api/v1/settings/enable-admin"}, {"GET", "/api/v1/users/me/models"}, {"PATCH", "/api/v1/users/me/models"}, {"GET", "/api/v1/tenant/list"}, {"GET", "/api/v1/files/id/parent"}, {"GET", "/api/v1/connectors/"}} {
+	for _, entry := range [][2]string{{"GET", "/api/v1/users/me/admin"}, {"GET", "/api/v1/users/me/meta"}, {"GET", "/api/v1/settings/enable-admin"}, {"GET", "/api/v1/users/me/models"}, {"PATCH", "/api/v1/users/me/models"}, {"GET", "/api/v1/tenant/list"}, {"GET", "/api/v1/files/id/parent"}, {"GET", "/api/v1/connectors"},
+		{"POST", "/api/v1/connectors"}, {"GET", "/api/v1/providers"}, {"PUT", "/api/v1/providers"},
+		{"GET", "/api/v1/models"}, {"PATCH", "/api/v1/models/default"},
+	} {
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, httptest.NewRequest(entry[0], entry[1], strings.NewReader(`{}`)))
 		if w.Code != http.StatusUnauthorized {
@@ -70,7 +73,7 @@ func TestRESTAliasesHTTPAndSQL(t *testing.T) {
 	previousAdmin := local.GetAdminStatus()
 	local.SetAdminStatus(0, "owned alias test")
 	t.Cleanup(func() { local.SetAdminStatus(previousAdmin.Status, previousAdmin.Reason) })
-	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Connector{}, &entity.File{}, &entity.File2Document{}, &entity.Document{}); err != nil {
+	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.TenantLLM{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Connector{}, &entity.File{}, &entity.File2Document{}, &entity.Document{}); err != nil {
 		t.Fatal(err)
 	}
 	active, access := "1", "owned-access-session"
@@ -88,6 +91,11 @@ func TestRESTAliasesHTTPAndSQL(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+	// PATCH /users/me/models resolves an active model owned by the caller.
+	model, kind := "after", "chat"
+	if err := db.Create(&entity.TenantLLM{ID: 421, TenantID: "alias-owner", LLMFactory: "OpenAI", LLMName: &model, ModelType: &kind, Status: active}).Error; err != nil {
+		t.Fatal(err)
 	}
 	users := service.NewUserService()
 	app := gin.New()
@@ -116,7 +124,7 @@ func TestRESTAliasesHTTPAndSQL(t *testing.T) {
 		return raw
 	}
 	before := snapshot()
-	for _, path := range []string{"/api/v1/users/me/models", "/api/v1/tenant/list", "/api/v1/connectors/", "/api/v1/files/alias-owner-child/parent", "/api/v1/files/alias-owner-child/parent?file_id=alias-owner-child", "/v1/file/parent_folder?file_id=alias-owner-child"} {
+	for _, path := range []string{"/api/v1/users/me/models", "/api/v1/tenant/list", "/api/v1/connectors", "/api/v1/files/alias-owner-child/parent", "/api/v1/files/alias-owner-child/parent?file_id=alias-owner-child", "/v1/file/parent_folder?file_id=alias-owner-child"} {
 		status, out := request("GET", path, "", "alias-owner")
 		if status != 200 || out["code"] != float64(0) {
 			t.Fatalf("%s: %d %v", path, status, out)
@@ -134,6 +142,7 @@ func TestRESTAliasesHTTPAndSQL(t *testing.T) {
 		{"GET", "/api/v1/files/alias-owner-child/parent?file_id=alias-foreign-child", "", "alias-owner"},
 		{"PATCH", "/api/v1/users/me/models", `{"tenant_id":"alias-foreign","llm_id":"forbidden"}`, "alias-owner"},
 		{"PATCH", "/api/v1/users/me/models", `{"tenant_id":"alias-owner","llm_id":"forbidden"}`, ""},
+		{"PATCH", "/api/v1/users/me/models", `{"llm_id":"after"}`, "alias-foreign"},
 	} {
 		_, out := request(tc.method, tc.path, tc.body, tc.actor)
 		if out["code"] == float64(0) {
@@ -147,8 +156,8 @@ func TestRESTAliasesHTTPAndSQL(t *testing.T) {
 	if out["code"] != float64(0) {
 		t.Fatal(out)
 	}
-	var llm string
-	if err := readback.QueryRow(`SELECT llm_id FROM t_ai_tenants WHERE id='alias-owner'`).Scan(&llm); err != nil || llm != "after" {
+	var llm, binding string
+	if err := readback.QueryRow(`SELECT llm_id, tenant_llm_id FROM t_ai_tenants WHERE id='alias-owner'`).Scan(&llm, &binding); err != nil || llm != "after" || binding != "421" {
 		t.Fatal("missing committed model update", err)
 	}
 	if err := readback.QueryRow(`SELECT llm_id FROM t_ai_tenants WHERE id='alias-foreign'`).Scan(&llm); err != nil || llm != "before" {

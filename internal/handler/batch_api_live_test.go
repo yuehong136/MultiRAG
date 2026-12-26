@@ -289,7 +289,7 @@ func TestBatchGoAPI(t *testing.T) {
 		execSQL("ALTER TABLE t_ai_knowledgebases DROP CONSTRAINT g_reject_metadata")
 	})
 	t.Run("ConnectorsExistingContract", func(t *testing.T) {
-		value := check("POST", "/api/v1/connectors/", "g-owner", `{"name":"owned connector","source":"rest_api","config":{"credentials":{"key":"source-secret"}},"refresh_freq":0,"prune_freq":0}`, 0)
+		value := check("POST", "/api/v1/connectors", "g-owner", `{"name":"owned connector","source":"rest_api","config":{"credentials":{"key":"source-secret"}},"refresh_freq":0,"prune_freq":0}`, 0)
 		id := value["data"].(map[string]any)["id"].(string)
 		_, _, raw := request("GET", "/api/v1/connectors/"+id, "g-member", "")
 		if strings.Contains(raw, "source-secret") || strings.Contains(raw, "credentials") {

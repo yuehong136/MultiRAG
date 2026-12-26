@@ -113,9 +113,6 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 
 	tenantID := tenants[0].TenantID
 
-	if providerName == "SiliconFlow" {
-		providerName = "SILICONFLOW"
-	}
 	providerID := utility.GenerateToken()
 
 	tenantModelProvider := &entity.TenantModelProvider{
@@ -182,6 +179,10 @@ func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[strin
 	for _, name := range names {
 		configured[name] = true
 	}
+	variants := make(map[string]int, len(providerNames))
+	for _, name := range providerNames {
+		variants[strings.ToLower(name)]++
+	}
 	result := []map[string]interface{}{}
 	for _, providerName := range providerNames {
 		if m.providerManager == nil {
@@ -194,7 +195,11 @@ func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[strin
 		if err != nil {
 			return nil, common.CodeServerError, err
 		}
-		provider["name"] = providerName
+		// A unique registration uses the catalog spelling. Keep exact names
+		// when historical variants coexist so each still selects its own row.
+		if variants[strings.ToLower(providerName)] > 1 {
+			provider["name"] = providerName
+		}
 		provider["has_instance"] = configured[providerName]
 		result = append(result, provider)
 	}

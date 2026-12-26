@@ -15,7 +15,7 @@ func TestRegisteredProviderAliases(t *testing.T) {
 	if err := f.DB.Model(&entity.UserTenant{}).Where("id = ?", "owner").Update("role", "owner").Error; err != nil {
 		t.Fatal(err)
 	}
-	catalog := &models.ProviderManager{Providers: []models.Provider{{Name: "SiliconFlow"}}}
+	catalog := &models.ProviderManager{Providers: []models.Provider{{Name: "SILICONFLOW"}}}
 	svc := NewModelProviderServiceWithCatalog(catalog, nil)
 	if code, err := svc.AddModelProvider(" sIlIcOnFlOw ", "owner"); err != nil {
 		t.Fatal(code, err)
@@ -42,8 +42,21 @@ func TestRegisteredProviderAliases(t *testing.T) {
 			t.Fatal("unowned provider")
 		}
 	}
-	if err := f.DB.Model(&entity.TenantModelProvider{}).Where("tenant_id = ?", "owner").Update("provider_name", "SiliconFlow").Error; err != nil {
-		t.Fatal(err)
+	for _, historic := range []string{"siliconflow", "SiliconFlow"} {
+		if err := f.DB.Model(&entity.TenantModelProvider{}).Where("tenant_id = ?", "owner").Update("provider_name", historic).Error; err != nil {
+			t.Fatal(err)
+		}
+		rows, _, err := svc.ListProvidersOfTenant("owner")
+		if err != nil || len(rows) != 1 || rows[0]["name"] != name || rows[0]["has_instance"] != true {
+			t.Fatal("catalog label or instance state lost", rows, err)
+		}
+		if code, err := svc.AddModelProvider(name, "owner"); code != common.CodeSuccess || err != nil {
+			t.Fatal(code, err)
+		}
+		var stored string
+		if err := f.Read.QueryRow("SELECT provider_name FROM tenant_model_provider WHERE tenant_id='owner'").Scan(&stored); err != nil || stored != historic {
+			t.Fatal("registration mutated a historical row", stored, err)
+		}
 	}
 	if rows, _, err := svc.ListProviderInstances(name, "owner"); err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)
@@ -53,6 +66,17 @@ func TestRegisteredProviderAliases(t *testing.T) {
 	}
 	if err := f.DB.Create(&entity.TenantModelProvider{ID: "separate", ProviderName: name, TenantID: "owner"}).Error; err != nil {
 		t.Fatal(err)
+	}
+	rows, _, err := svc.ListProvidersOfTenant("owner")
+	if err != nil || len(rows) != 2 {
+		t.Fatal("lost separate registrations", rows, err)
+	}
+	flags := map[any]any{}
+	for _, row := range rows {
+		flags[row["name"]] = row["has_instance"]
+	}
+	if flags["SiliconFlow"] != true || flags[name] != false {
+		t.Fatal("ambiguous providers must retain their own state", flags)
 	}
 	if code, err := svc.AddModelProvider("SiliconFlow", "owner"); code != common.CodeConflict || err == nil {
 		t.Fatal("ambiguous registration accepted", code, err)
