@@ -536,7 +536,7 @@ func renameInstanceDefaults(tx *gorm.DB, provider *entity.TenantModelProvider, o
 		return err
 	}
 	changes := map[string]any{}
-	for column, selector := range map[string]string{"llm_id": tenant.LLMID, "embd_id": tenant.EmbdID, "asr_id": tenant.ASRID, "img2txt_id": tenant.Img2TxtID, "tts_id": tenant.TTSID, "rerank_id": tenant.RerankID, "ocr_id": tenant.OCRID} {
+	for column, selector := range map[string]string{"llm_id": tenant.LLMID, "embd_id": tenant.EmbdID, "asr_id": tenant.ASRID, "img2txt_id": tenant.Img2TxtID, "tts_id": optionalModelSelector(tenant.TTSID), "rerank_id": tenant.RerankID, "ocr_id": optionalModelSelector(tenant.OCRID)} {
 		model, instance, name, err := splitModelInstance(selector)
 		if err == nil && instance == oldName && name == provider.ProviderName {
 			changes[column] = model + "@" + newName + "@" + name
@@ -733,7 +733,7 @@ func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, us
 		allModels = append(allModels, item)
 		seen[stored.ModelName] = true
 	}
-	for _, selector := range []string{tenant.LLMID, tenant.EmbdID, tenant.ASRID, tenant.Img2TxtID, tenant.RerankID, tenant.TTSID, tenant.OCRID} {
+	for _, selector := range []string{tenant.LLMID, tenant.EmbdID, tenant.ASRID, tenant.Img2TxtID, tenant.RerankID, optionalModelSelector(tenant.TTSID), optionalModelSelector(tenant.OCRID)} {
 		name, configuredInstance, factory, err := splitModelInstance(selector)
 		if err != nil || configuredInstance != instance.InstanceName || factory != provider.ProviderName || seen[name] || m.providerManager == nil {
 			continue

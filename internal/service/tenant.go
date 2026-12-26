@@ -328,6 +328,13 @@ func (s *TenantService) GetDefaultModelName(tenantID string, modelType entity.Mo
 	}
 	return tenantDefaultModelName(tenant, modelType)
 }
+func optionalModelSelector(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
 func tenantDefaultModelName(tenant *entity.Tenant, modelType entity.ModelType) (string, error) {
 	switch modelType {
 	case entity.ModelTypeChat:
@@ -341,9 +348,9 @@ func tenantDefaultModelName(tenant *entity.Tenant, modelType entity.ModelType) (
 	case entity.ModelTypeImage2Text:
 		return tenant.Img2TxtID, nil
 	case entity.ModelTypeOCR:
-		return tenant.OCRID, nil
+		return optionalModelSelector(tenant.OCRID), nil
 	case entity.ModelTypeTTS:
-		return tenant.TTSID, nil
+		return optionalModelSelector(tenant.TTSID), nil
 	default:
 		return "", fmt.Errorf("unsupported default model type: %s", modelType)
 	}
@@ -382,6 +389,9 @@ func (s *TenantService) ListTenantDefaultModels(userID string) ([]ModelItem, err
 	ownedTenant := tenantInfos[0]
 	var result []ModelItem
 	appendModel := func(defaultModel, lookupType, responseType string) {
+		if defaultModel == "" {
+			return
+		}
 		provider, instance, name, enabled, modelErr := s.GetModelInfo(ownedTenant.TenantID, defaultModel, lookupType)
 		if modelErr == nil {
 			result = append(result, ModelItem{
@@ -399,13 +409,8 @@ func (s *TenantService) ListTenantDefaultModels(userID string) ([]ModelItem, err
 	appendModel(ownedTenant.RerankID, "rerank", "rerank")
 	appendModel(ownedTenant.ASRID, "asr", "asr")
 	appendModel(ownedTenant.Img2TxtID, "image2text", "image2text")
-	if ownedTenant.TTSID != nil {
-		appendModel(*ownedTenant.TTSID, "tts", "tts")
-	}
-
-	if ownedTenant.OCRID != nil {
-		appendModel(*ownedTenant.OCRID, "ocr", "ocr")
-	}
+	appendModel(optionalModelSelector(ownedTenant.TTSID), "tts", "tts")
+	appendModel(optionalModelSelector(ownedTenant.OCRID), "ocr", "ocr")
 	return result, nil
 }
 
@@ -494,6 +499,9 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 			defaultModel = fmt.Sprintf("%s@%s@%s", modelName, modelInstance, modelProvider)
 		}
 		updates := map[string]interface{}{column: defaultModel}
+		if defaultModel == "" && (typ == entity.ModelTypeTTS || typ == entity.ModelTypeOCR) {
+			updates[column] = nil
+		}
 		updates["tenant_"+column] = nil
 		if modelID != "" {
 			updates["tenant_"+column] = modelID
