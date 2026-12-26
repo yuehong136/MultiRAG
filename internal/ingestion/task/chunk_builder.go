@@ -17,9 +17,7 @@
 package task
 
 import (
-	"encoding/base64"
 	"fmt"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -109,56 +107,4 @@ func (c *Chunk) String() string {
 	}
 	return fmt.Sprintf("Chunk{id=%s doc=%s page=%v top=%v text=%q}",
 		c.ID, c.DocID, c.PageNumInt, c.TopInt, preview)
-}
-
-// UploadChunkImages uploads base64-encoded images from sections to storage
-// and sets each chunk's ImgID to the resulting storage reference.
-//
-// Matches Python ChunkService._prepare_docs_and_upload() image upload logic:
-//   - If section has "img_id" pre-set → use it directly (skip upload)
-//   - If section has "image" (base64) → decode → upload via putFn → set ImgID
-//   - Otherwise → ImgID stays empty
-//
-// putFn is typically storage.Put(bucket, fnm, data) where bucket=kbID, fnm=chunkID.
-// sections and chunks must correspond 1:1 by index.
-func UploadChunkImages(sections []map[string]any, chunks []Chunk, kbID string, putFn func(bucket, fnm string, binary []byte) error) error {
-	if len(sections) != len(chunks) {
-		return fmt.Errorf("chunk image count mismatch")
-	}
-	for i := range chunks {
-		sec := sections[i]
-
-		// Already has img_id from parser — use as-is
-		if imgID, ok := sec["img_id"].(string); ok && imgID != "" {
-			chunks[i].ImgID = imgID
-			continue
-		}
-
-		// No image data — skip
-		imgRaw, ok := sec["image"].(string)
-		if !ok || imgRaw == "" {
-			continue
-		}
-
-		imgBytes, err := decodeChunkImagePayload(imgRaw)
-		if err != nil {
-			return fmt.Errorf("decode image for chunk %s: %w", chunks[i].ID, err)
-		}
-
-		// Upload to storage (bucket=kbID, fnm=chunkID)
-		if err := putFn(kbID, chunks[i].ID, imgBytes); err != nil {
-			return fmt.Errorf("upload image for chunk %s: %w", chunks[i].ID, err)
-		}
-
-		// Set ImgID to storage reference (matching Python f"{bucket}-{objname}")
-		chunks[i].ImgID = fmt.Sprintf("%s-%s", kbID, chunks[i].ID)
-	}
-	return nil
-}
-
-func decodeChunkImagePayload(raw string) ([]byte, error) {
-	if idx := strings.Index(raw, ","); strings.HasPrefix(raw, "data:image/") && idx >= 0 {
-		raw = raw[idx+1:]
-	}
-	return base64.StdEncoding.DecodeString(raw)
 }
