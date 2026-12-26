@@ -50,22 +50,11 @@ type openAIChatDriver struct {
 var openAIChatTransport = newOpenAIChatTransport()
 
 func newOpenAIChatTransport() http.RoundTripper {
-	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
-	var transport *http.Transport
-	if ok && defaultTransport != nil {
-		transport = defaultTransport.Clone()
-	} else if !ok && http.DefaultTransport != nil {
-		// Preserve caller routing, tracing and policy wrappers that cannot
-		// be cloned as standard connection pools.
+	if _, ok := http.DefaultTransport.(*http.Transport); !ok && http.DefaultTransport != nil {
+		// Keep caller wrappers for routing, tracing and policy.
 		return http.DefaultTransport
-	} else {
-		transport = &http.Transport{Proxy: http.ProxyFromEnvironment}
 	}
-	transport.MaxIdleConns = 100
-	transport.MaxIdleConnsPerHost = 10
-	transport.IdleConnTimeout = 90 * time.Second
-	transport.ResponseHeaderTimeout = 60 * time.Second
-	return transport
+	return providerHTTPTransport()
 }
 
 func newOpenAIChatDriver(baseURL map[string]string, suffix URLSuffix, provider string, buildBody func(string, []Message, *ChatConfig, bool) (map[string]interface{}, error)) *openAIChatDriver {

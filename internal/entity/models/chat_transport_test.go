@@ -81,7 +81,7 @@ func TestLongCatConstructorCustomDefaultTransport(t *testing.T) {
 		}
 		// Replacing the global default after startup must not reinterpret existing pools.
 		fallback := providerHTTPTransport()
-		if fallback.DialContext == nil || fallback.TLSHandshakeTimeout != 10*time.Second || fallback.ResponseHeaderTimeout != 60*time.Second || fallback.MaxIdleConnsPerHost != 10 {
+		if fallback.DialContext == nil || fallback.TLSHandshakeTimeout != 30*time.Second || fallback.ResponseHeaderTimeout != 60*time.Second || fallback.MaxIdleConnsPerHost != 10 {
 			t.Fatal("custom-default fallback lost deadlines")
 		}
 		fallback.CloseIdleConnections()
@@ -130,5 +130,20 @@ func TestLongCatCustomTransportRequestsAndIsolation(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatal("custom transport bypassed", calls)
+	}
+}
+
+func TestModelTransportsAllowSlowHandshakeAndPreserveOverrides(t *testing.T) {
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	for _, tc := range []struct{ initial, want time.Duration }{{0, 30}, {10, 30}, {7, 7}, {45, 45}} {
+		standard := &http.Transport{TLSHandshakeTimeout: tc.initial * time.Second}
+		http.DefaultTransport = standard
+		for _, pool := range []*http.Transport{providerHTTPTransport(), newOpenAIChatTransport().(*http.Transport)} {
+			pool.CloseIdleConnections()
+			if pool.TLSHandshakeTimeout != tc.want*time.Second || standard.TLSHandshakeTimeout != tc.initial*time.Second || pool.ResponseHeaderTimeout != time.Minute {
+				t.Fatal("wrong model transport timeout", tc, pool.TLSHandshakeTimeout)
+			}
+		}
 	}
 }
