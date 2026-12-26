@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -78,9 +79,13 @@ func (s *IngestionTaskService) CreateForDocuments(tx *gorm.DB, tasks []*entity.I
 }
 
 // StopForDocuments runs in the document cancellation transaction. Its caller
-// has locked and cancelled the documents, so no separate worker confirmation
-// is required to prevent a late ingestion commit.
-func (s *IngestionTaskService) StopForDocuments(tx *gorm.DB, datasetID string, ids []string) error {
+// has locked all selected documents. SQL rollback restores the task states
+// if the subsequent document or Redis cancellation fails.
+func (s *IngestionTaskService) StopForDocuments(tx *gorm.DB, datasetID string, ids []string, activeDocuments map[string]bool) error {
+	present, err := dao.IngestionTablePresent(tx)
+	if err != nil || !present {
+		return err
+	}
 	var tasks []entity.IngestionTask
 	active := []string{common.IngestionTaskCreated, common.IngestionTaskRunning, common.IngestionTaskStopping}
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND document_id IN ? AND status IN ?", datasetID, ids, active).Order("id").Find(&tasks).Error; err != nil {
@@ -91,11 +96,9 @@ func (s *IngestionTaskService) StopForDocuments(tx *gorm.DB, datasetID string, i
 		if err := s.RequestStop(tx, task); err != nil {
 			return err
 		}
-		if task.Status == common.IngestionTaskStopping {
-			if err := s.MarkStopped(tx, task); err != nil {
-				return err
-			}
-		}
+		// Only the worker can confirm that a running attempt has drained.
+		// An unclaimed CREATED task has no worker and can stop immediately.
+		activeDocuments[task.DocumentID] = true
 	}
 	return nil
 }
@@ -234,6 +237,7 @@ func (s *IngestionTaskService) ListAllForAdmin() ([]map[string]interface{}, erro
 // delivery. Old messages from a rolled-back batch or a prior retry are stale.
 func (s *IngestionTaskService) StartRunning(ctx context.Context, message common.TaskMessage) (*entity.IngestionTask, error) {
 	var task *entity.IngestionTask
+	claimed := false
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if message.DatasetCommitID != "" {
 			var kb entity.Knowledgebase
@@ -254,6 +258,7 @@ func (s *IngestionTaskService) StartRunning(ctx context.Context, message common.
 		}
 		switch task.Status {
 		case common.IngestionTaskCreated:
+			claimed = true
 			return s.transition(tx, task, common.IngestionTaskRunning)
 		case common.IngestionTaskStopping:
 			return s.transition(tx, task, common.IngestionTaskStopped)
@@ -263,6 +268,18 @@ func (s *IngestionTaskService) StartRunning(ctx context.Context, message common.
 			return fmt.Errorf("task %s has unsupported status %s", task.ID, task.Status)
 		}
 	})
+	if err == nil && claimed && len(task.Schema) > 0 {
+		// Never acquire the document lock while holding the task lock.
+		// Match only this live attempt and never reset retained history.
+		db := dao.DB.WithContext(ctx)
+		active := db.Model(&entity.IngestionTask{}).Select("dataset_id").Where("id=? AND document_id=? AND attempt_id=? AND status=?", task.ID, task.DocumentID, task.AttemptID, common.IngestionTaskRunning)
+		result := db.Model(&entity.Document{}).Where("id=? AND kb_id=? AND status=? AND kb_id IN (?)", task.DocumentID, task.DatasetID, "1", active).
+			Where("(run IS NULL OR run IN ? OR (run=? AND progress=0 AND progress_msg=?))", []string{string(entity.TaskStatusUnstart), string(entity.TaskStatusSchedule)}, entity.TaskStatusRunning, "Task is queued...").
+			Updates(map[string]any{"run": entity.TaskStatusRunning, "progress": 0, "progress_msg": "", "process_begin_at": time.Now()})
+		if result.Error != nil {
+			common.Warn(fmt.Sprintf("Mark ingestion document running for task %s: %v", task.ID, result.Error))
+		}
+	}
 	return task, err
 }
 

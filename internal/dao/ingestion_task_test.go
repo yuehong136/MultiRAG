@@ -165,3 +165,40 @@ func TestMigrateIngestionDocumentUniqueness(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIngestionTaskDAORetirementIsScopedAndAtomic(t *testing.T) {
+	db := setupTaskTestDB(t)
+	raw, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { raw.Close() })
+	ids := []string{common.IngestionTaskCreated, common.IngestionTaskStopped, common.IngestionTaskFailed, common.IngestionTaskCompleted}
+	for _, id := range append(append([]string{}, ids...), common.IngestionTaskRunning, common.IngestionTaskStopping, "unknown") {
+		if err := db.Create(&entity.IngestionTask{ID: id, UserID: "u", DocumentID: id, DatasetID: "kb", Status: id}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want int64) {
+		t.Helper()
+		var n int64
+		if err := db.Model(&entity.IngestionTask{}).Count(&n).Error; err != nil || n != want {
+			t.Fatal(n, err)
+		}
+	}
+	for _, other := range []string{common.IngestionTaskRunning, common.IngestionTaskStopping, "unknown"} {
+		err := db.Transaction(func(tx *gorm.DB) error { return LockDocumentIngestions(tx, "kb", append(ids, other), true) })
+		if !errors.Is(err, ErrDocumentIngestionActive) {
+			t.Fatal(other, err)
+		}
+		check(7)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error { return LockDocumentIngestions(tx, "foreign", ids, true) }); err != nil {
+		t.Fatal(err)
+	}
+	check(7)
+	if err := db.Transaction(func(tx *gorm.DB) error { return LockDocumentIngestions(tx, "kb", ids, true) }); err != nil {
+		t.Fatal(err)
+	}
+	check(3)
+}

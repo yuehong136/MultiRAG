@@ -728,3 +728,55 @@ func TestIngestionTaskServiceTerminalWritesAreIdempotent(t *testing.T) {
 		}
 	}
 }
+
+func TestIngestionTaskServiceFirstClaimPreservesHistoryAndTerminalDocuments(t *testing.T) {
+	db := setupIngestionServiceDB(t)
+	if err := db.AutoMigrate(&entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewIngestionTaskService()
+	for _, run := range []string{"0", "1", "2", "3", "4", "5"} {
+		docID := "doc-" + run
+		active, queued := "1", "Task is queued..."
+		doc := entity.Document{ID: docID, KbID: "kb-1", Status: &active, Run: &run, ProgressMsg: &queued, Type: "txt", CreatedBy: "user-1", ParserID: "naive", ParserConfig: entity.JSONMap{}, TokenNum: 8, ChunkNum: 2}
+		if err := db.Create(&doc).Error; err != nil {
+			t.Fatal(err)
+		}
+		task := entity.IngestionTask{ID: "task-" + run, DocumentID: docID, DatasetID: "kb-1", UserID: "user-1", Status: common.IngestionTaskCreated, AttemptID: "attempt", Schema: entity.JSONMap{"pipeline_id": "flow"}}
+		if err := db.Create(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+		msg := common.TaskMessage{TaskID: task.ID, AttemptID: task.AttemptID, DatasetCommitID: task.DatasetID}
+		claim, err := svc.StartRunning(t.Context(), msg)
+		if err != nil || claim.Status != common.IngestionTaskRunning {
+			t.Fatal(run, claim, err)
+		}
+		var actual entity.Document
+		if err := db.Take(&actual, "id=?", docID).Error; err != nil {
+			t.Fatal(err)
+		}
+		expected := run
+		if run == "0" || run == "1" || run == "5" {
+			expected = "1"
+		}
+		if actual.Run == nil || *actual.Run != expected || (actual.ProcessBeginAt != nil) != (expected == "1") || actual.TokenNum != 8 || actual.ChunkNum != 2 {
+			t.Fatalf("claim %s: %+v", run, actual)
+		}
+		if err := db.Model(&actual).Updates(map[string]any{"progress": 0.45, "progress_msg": "in flight"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.StartRunning(t.Context(), msg); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Take(&actual, "id=?", docID).Error; err != nil || actual.Progress != 0.45 || *actual.ProgressMsg != "in flight" {
+			t.Fatal(actual, err)
+		}
+		if err := svc.MarkCompleted(db, claim); err != nil {
+			t.Fatal(err)
+		}
+		terminal, err := svc.StartRunning(t.Context(), msg)
+		if err != nil || terminal.Status != common.IngestionTaskCompleted {
+			t.Fatal(terminal, err)
+		}
+	}
+}
