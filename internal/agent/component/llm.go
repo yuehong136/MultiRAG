@@ -184,7 +184,24 @@ func resolveChatModel(ctx context.Context, modelID string) (model.ToolCallingCha
 	if !ok || resolve == nil {
 		return nil, fmt.Errorf("authorized model resolver: %w", ErrNotImplemented)
 	}
-	return resolve(ctx, modelID)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return nil, &ParamError{Field: "model_id", Reason: "required"}
+	}
+	resolved, err := resolve(ctx, modelID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if resolved == nil {
+		return nil, fmt.Errorf("authorized model resolver returned no chat model")
+	}
+	return resolved, nil
 }
 
 type einoChatInvoker struct{}
