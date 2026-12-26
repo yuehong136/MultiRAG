@@ -1,7 +1,6 @@
 import json
 import logging
 import pathlib
-import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -40,7 +39,7 @@ from api.utils.document_upload import UploadDocumentsManifest, UploadManifestVal
 from api.utils.file_utils import filename_type, thumbnail
 from api.utils.web_utils import html2pdf, is_valid_url
 from common import settings
-from common.constants import VALID_TASK_STATUS, ParserType, RetCode
+from common.constants import VALID_TASK_STATUS, RetCode
 from common.metadata_utils import convert_conditions, meta_filter, turn2jsonschema
 from common.misc_utils import get_uuid, thread_pool_exec
 from core.nlp import rag_tokenizer, search
@@ -723,12 +722,6 @@ def web_crawl(request_body: WebCrawlRequest, db: Session = Depends(get_db), user
             "thumbnail": thumbnail(filename, blob),
             "suffix": Path(filename).suffix.lstrip("."),
         }
-        if doc["type"] == FileType.VISUAL:
-            doc["parser_id"] = ParserType.PICTURE.value
-        if re.search(r"\.(ppt|pptx|pages)$", filename):
-            doc["parser_id"] = ParserType.PRESENTATION.value
-        if re.search(r"\.(eml)$", filename):
-            doc["parser_id"] = ParserType.EMAIL.value
         DocumentService.insert(db, doc)
         FileService.add_file_from_kb(db, doc, kb_folder["id"], kb.tenant_id, actor_id=user.id)
     except Exception as e:

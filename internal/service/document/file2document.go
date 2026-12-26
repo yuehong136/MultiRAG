@@ -435,10 +435,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 				reserved[kbID][name] = true
 				_, ext := uploadNameParts(name)
 				suffix := strings.TrimPrefix(ext, ".")
-				parserID, parserConfig, err := uploadParserConfig(&kb, utility.FileType(file.Type), name, kb.ParserConfig)
-				if err != nil {
-					return err
-				}
+				parserID, parserConfig := datasetParserSnapshot(&kb)
 				status, run := "1", "0"
 				doc := entity.Document{ID: docID, KbID: kbID, ParserID: parserID, ParserConfig: parserConfig, PipelineID: kb.PipelineID, CreatedBy: actor, Type: file.Type, Name: &name, Suffix: suffix, Location: &location, Size: file.Size, Status: &status, Run: &run, SourceType: "local"}
 				if err = tx.Create(&doc).Error; err != nil {

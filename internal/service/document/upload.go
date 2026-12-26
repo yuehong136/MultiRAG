@@ -74,23 +74,18 @@ func normalizeWebDocumentName(name, contentType string, blob []byte) string {
 	}
 }
 
-// newDatasetDocument builds a Document row for an upload, deriving parser_id,
-// suffix and content hash. blob may be nil for the empty/virtual document.
-// uploadParserConfig applies the same selection to linked files and uploads.
-// A media-specific parser must never inherit another template's node IDs.
-func uploadParserConfig(kb *entity.Knowledgebase, kind utility.FileType, filename string, config entity.JSONMap) (string, entity.JSONMap, error) {
+// datasetParserSnapshot copies the selection under the dataset lock. File
+// formats are handled by the selected pipeline, not by changing its identity.
+func datasetParserSnapshot(kb *entity.Knowledgebase) (string, entity.JSONMap) {
+	id := kb.ParserID
 	if ResolveIngestionPipelineID(nil, kb) != "" {
-		return "", common.DeepMergeMaps(nil, config), nil
+		id = ""
 	}
-	id := selectUploadParser(kind, filename, kb.ParserID)
-	if id == kb.ParserID {
-		return id, common.DeepMergeMaps(nil, config), nil
-	}
-	settings := coresvc.DatasetSettings(config)
-	cfg, err := coresvc.BuiltinParserConfig(id, settings, nil)
-	return id, cfg, err
+	return id, common.DeepMergeMaps(nil, kb.ParserConfig)
 }
 
+// newDatasetDocument builds a Document row for an upload, deriving its
+// suffix and content hash. blob may be nil for the empty/virtual document.
 func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID, filename, location, filetype string, parserConfig entity.JSONMap, src string, size int64, blob []byte) *entity.Document {
 	docID := utility.GenerateUUID()
 	zero, enabled := "0", "1"
@@ -328,13 +323,7 @@ func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowled
 		// Snapshot the ID and configuration under the same dataset lock.
 		// Only the per-upload spreadsheet options may override that snapshot.
 		doc.PipelineID = current.PipelineID
-		parserID, parserConfig, err := uploadParserConfig(&current, utility.FileType(doc.Type), name, current.ParserConfig)
-		if err != nil {
-			return err
-		}
-		if parserConfig == nil {
-			parserConfig = entity.JSONMap{}
-		}
+		parserID, parserConfig := datasetParserSnapshot(&current)
 		for _, key := range []string{"table_column_mode", "table_column_roles"} {
 			if value, ok := doc.ParserConfig[key]; ok && doc.Type != "virtual" {
 				parserConfig[key] = value

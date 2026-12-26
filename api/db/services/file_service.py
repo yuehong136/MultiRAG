@@ -26,6 +26,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentDeletePrecondition, DocumentService
 from api.db.services.file2document_service import File2DocumentService
 from api.skills.file_guard import SKILL_SOURCES, file_folder_lock, ordinary_folders
+from api.utils.document_parser_mode import media_parser
 from api.utils.file_utils import filename_type, read_potential_broken_pdf, sanitize_path, thumbnail_img
 from api.utils.validation_utils import validate_upload_parser_config
 from common import settings
@@ -495,7 +496,7 @@ class FileService(CommonService):
                 doc = {
                     "id": file_id,
                     "kb_id": kb.id,
-                    "parser_id": cls.get_parser(filetype, filename, parser_id),
+                    "parser_id": parser_id,
                     "pipeline_id": pipeline_id,
                     "parser_config": deepcopy(parser_config),
                     "created_by": user_id,
@@ -589,20 +590,8 @@ class FileService(CommonService):
         file_type = filename_type(filename)
         if img_base64 and file_type == FileType.VISUAL.value:
             return GptV4.image2base64(blob)
-        cks = FACTORY.get(FileService.get_parser(file_type, filename, ""), naive).chunk(filename, blob, **kwargs)
+        cks = FACTORY.get(media_parser(file_type, filename) or "", naive).chunk(filename, blob, **kwargs)
         return f"\n -----------------\nFile: {filename}\nContent as following: \n" + "\n".join([ck["content_with_weight"] for ck in cks])
-
-    @staticmethod
-    def get_parser(doc_type: str, filename: str, default: str) -> str:
-        if doc_type == FileType.VISUAL:
-            return ParserType.PICTURE.value
-        if doc_type == FileType.AURAL:
-            return ParserType.AUDIO.value
-        if re.search(r"\.(ppt|pptx|pages)$", filename, re.IGNORECASE):
-            return ParserType.PRESENTATION.value
-        if re.search(r"\.(msg|eml)$", filename, re.IGNORECASE):
-            return ParserType.EMAIL.value
-        return default
 
     @staticmethod
     def get_blob(user_id, location):

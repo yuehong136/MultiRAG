@@ -618,6 +618,24 @@ def test_pipeline_tsv_upload_keeps_roles_and_source_bytes(rest_documents: dict[s
     assert state["objects"][f"{dataset}/{stored['location']}"] == source
 
 
+def test_media_upload_inherits_dataset_selection_without_replacing_its_settings(rest_documents: dict[str, Any]) -> None:
+    from api.db.db_models import Knowledgebase
+
+    env = rest_documents
+    dataset = env["datasets"][0]
+    settings_snapshot = {"chunk_token_num": 384, "delimiter": "!"}
+    with env["engine"].begin() as writer:
+        writer.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(pipeline_id=None, parser_id="book", parser_config=settings_snapshot))
+    names = ["photo.png", "audio.mp3", "slides.PPTX", "mail.eml"]
+    rows = upload(env, names)
+    assert sorted(row["name"] for row in rows) == sorted(names)
+    persisted = documents(env)
+    for item in rows:
+        doc = persisted[item["id"]]
+        assert (doc["kb_id"], doc["parser_id"], doc["pipeline_id"], doc["parser_config"]) == (dataset, "book", None, settings_snapshot)
+        assert item["chunk_method"] == "book" and item["parser_config"] == settings_snapshot
+
+
 def test_upload_keeps_one_parser_snapshot_across_dataset_pipeline_switch(rest_documents: dict[str, Any]) -> None:
     import json
     from uuid import uuid4

@@ -44,7 +44,17 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
     monkeypatch.setattr(file_convert_service, "db_connection", scratch_connection)
     with Session(env["engine"]) as db:
         for identifier, tenant in ((dataset, owner), (additional_dataset, owner), (foreign_dataset, other)):
-            db.add(Knowledgebase(id=identifier, tenant_id=tenant, created_by=tenant, name=identifier, embd_id="unused"))
+            db.add(
+                Knowledgebase(
+                    id=identifier,
+                    tenant_id=tenant,
+                    created_by=tenant,
+                    name=identifier,
+                    embd_id="unused",
+                    parser_id="book" if identifier == dataset else "manual",
+                    parser_config={"chunk_token_num": 256 if identifier == dataset else 384},
+                )
+            )
         for identifier, parent, tenant, kind in ((root, "", owner, "folder"), (leaf, root, owner, "doc"), (denied_folder, "", other, "folder"), (foreign_leaf, root, other, "doc")):
             db.add(File(id=identifier, parent_id=parent, tenant_id=tenant, created_by=tenant, name=original if identifier == leaf else identifier + ".txt", type=kind, location=identifier))
         db.commit()
@@ -135,7 +145,10 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
         assert len(docs) == len(mappings) == 5
         assert sorted(doc["name"] for doc in docs if doc["kb_id"] == dataset) == ["report.v2(1).pptx", "report.v2(2).pptx", original]
         assert sorted(doc["name"] for doc in docs if doc["kb_id"] == additional_dataset) == ["report.v2(1).pptx", original]
-        assert all(doc["parser_id"] == "presentation" and doc["suffix"] == "pptx" for doc in docs)
+        for doc in docs:
+            expected = ("book", 256) if doc["kb_id"] == dataset else ("manual", 384)
+            assert (doc["parser_id"], doc["parser_config"]["chunk_token_num"]) == expected
+            assert doc["suffix"] == "pptx"
         with Session(env["engine"]) as db:
             sources = db.scalars(sa.select(File).where(File.id.in_([leaf, *copies]))).all()
             assert len(sources) == 3 and all(source.name == original and source.location == source.id for source in sources)

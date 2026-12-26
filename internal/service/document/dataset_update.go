@@ -131,10 +131,23 @@ func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity
 		if kind != utility.FileTypeVISUAL && kind != utility.FileTypeAURAL {
 			kind = utility.GetFileType(filename)
 		}
-		if kind == utility.FileTypeVIDEO {
-			kind = utility.FileTypeVISUAL
+		// Enforce format constraints only when a caller explicitly switches
+		// parsers. Inheriting a dataset selection must leave it intact.
+		var required string
+		switch kind {
+		case utility.FileTypeVISUAL, utility.FileTypeVIDEO:
+			required = "picture"
+		case utility.FileTypeAURAL:
+			required = "audio"
+		default:
+			switch strings.ToLower(filepath.Ext(strings.TrimSpace(filename))) {
+			case ".ppt", ".pptx", ".pages":
+				required = "presentation"
+			case ".msg", ".eml":
+				required = "email"
+			}
 		}
-		if required := selectUploadParser(kind, filename, ""); required != "" && id != required {
+		if required != "" && id != required {
 			return common.CodeDataError, fmt.Errorf("This document requires the %s builtin parser", required)
 		}
 	}
@@ -375,7 +388,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 			}
 			if ResolveIngestionPipelineID(&selected, &kb) == "" {
 				if selected.ParserID == "" {
-					selected.ParserID = selectUploadParser(utility.FileType(doc.Type), docName(doc), kb.ParserID)
+					selected.ParserID = kb.ParserID
 					if selected.ParserID == "" {
 						selected.ParserID = "naive"
 					}
