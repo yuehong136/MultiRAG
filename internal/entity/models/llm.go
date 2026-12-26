@@ -53,7 +53,7 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 			return nil, fmt.Errorf("%w: missing or conflicting tool binding", ErrUnsupportedCapability)
 		}
 		switch m.inner.ModelDriver.(type) {
-		case *DeepSeekModel, *OpenAIModel, *MoonshotModel, *BaiduModel, *MinimaxModel:
+		case *DeepSeekModel, *OpenAIModel, *MoonshotModel, *BaiduModel, *MinimaxModel, *XiaomiModel:
 		default:
 			return nil, fmt.Errorf("%w: tool calling", ErrUnsupportedCapability)
 		}

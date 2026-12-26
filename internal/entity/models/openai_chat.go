@@ -202,6 +202,9 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if d.provider == "xiaomi" && body["tools"] != nil {
+		return decodeBoundToolResponse(resp.Body, local)
+	}
 	var result struct {
 		Usage   json.RawMessage `json:"usage"`
 		Choices []struct {
@@ -337,6 +340,9 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 	defer resp.Body.Close()
 	if active != nil {
 		resp.Body = &activeModelStream{ReadCloser: resp.Body, active: active}
+	}
+	if d.provider == "xiaomi" && body["tools"] != nil {
+		return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, config)
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)

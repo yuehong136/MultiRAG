@@ -176,13 +176,13 @@ func TestEinoAdapterHTTPReaderCloseCancelsRequest(t *testing.T) {
 }
 
 func TestEinoDeepSeekBoundToolsAndHistory(t *testing.T) {
-	checkBoundToolsAndHistory(t, func(url string) ModelDriver { return newDeepSeekForTest(url) })
+	checkBoundToolsAndHistory(t, "deepseek-chat", nil, func(url string) ModelDriver { return newDeepSeekForTest(url) })
 }
 
 func TestEinoProviderBoundToolsAndHistory(t *testing.T) {
 	for _, provider := range []string{"moonshot", "minimax", "baidu"} {
 		t.Run(provider, func(t *testing.T) {
-			checkBoundToolsAndHistory(t, func(url string) ModelDriver {
+			checkBoundToolsAndHistory(t, "deepseek-chat", nil, func(url string) ModelDriver {
 				bases := map[string]string{"default": url}
 				suffix := URLSuffix{Chat: "chat/completions"}
 				switch provider {
@@ -198,7 +198,7 @@ func TestEinoProviderBoundToolsAndHistory(t *testing.T) {
 	}
 }
 
-func checkBoundToolsAndHistory(t *testing.T, driver func(string) ModelDriver) {
+func checkBoundToolsAndHistory(t *testing.T, name string, infoModel *Model, driver func(string) ModelDriver) {
 	t.Helper()
 	var requests atomic.Int32
 	srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,6 +206,9 @@ func checkBoundToolsAndHistory(t *testing.T, driver func(string) ModelDriver) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 			return
+		}
+		if body["model"] != name {
+			t.Errorf("model=%v, want %s", body["model"], name)
 		}
 		if requests.Add(1) == 3 {
 			if body["tools"] != nil || body["tool_choice"] != nil {
@@ -242,8 +245,8 @@ func checkBoundToolsAndHistory(t *testing.T, driver func(string) ModelDriver) {
 		}
 		io.WriteString(w, `{"choices":[{"finish_reason":"tool_calls","message":{"reasoning_content":"\nthinking","content":null,"tool_calls":[{"type":"function","id":"first","function":{"name":"search_my_dataset","arguments":"{\"query\":\"a\"}"}}]}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`)
 	}))
-	key, name := "test", "deepseek-chat"
-	cm := NewChatModel(driver(srv.URL), &name, &APIConfig{APIKey: &key})
+	key := "test"
+	cm := NewChatModel(driver(srv.URL), &name, &APIConfig{APIKey: &key, ModelInfo: infoModel})
 	base := NewEinoChatModel(cm, nil)
 	info := &schema.ToolInfo{Name: "search_my_dataset", Desc: "Search.", ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{"query": {Type: schema.String, Required: true}})}
 	bound, err := base.WithTools([]*schema.ToolInfo{info})

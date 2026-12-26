@@ -345,3 +345,51 @@ func TestXiaomiRejectsRedirectAndUnsupportedCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func TestXiaomiBoundToolsAndHistory(t *testing.T) {
+	catalog, err := NewProviderManager("../../../configs/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"mimo-v2.5", "mimo-v2.5-pro"} {
+		t.Run(name, func(t *testing.T) {
+			info, err := catalog.GetModelByName("Xiaomi", name)
+			if err != nil || info.Tools == nil || !info.Tools.Support {
+				t.Fatal("missing tool declaration", err)
+			}
+			checkBoundToolsAndHistory(t, name, info, func(url string) ModelDriver {
+				driver, err := NewModelFactory().CreateModelDriver("Xiaomi", map[string]string{"default": url}, URLSuffix{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return driver
+			})
+		})
+	}
+}
+
+func TestXiaomiExplicitToolChoiceAndRejectedReplies(t *testing.T) {
+	key, choice := "test", "required"
+	api := &APIConfig{APIKey: &key}
+	messages := []Message{{Role: "user", Content: "question"}}
+	config := &ChatConfig{Tools: []any{map[string]any{"type": "function", "function": map[string]any{"name": "query"}}}, ToolChoice: &choice}
+	model := xiaomiFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body["tool_choice"] != "required" || body["tools"] == nil || body["temperature"] != nil {
+			t.Error("missing tool parameters or unintended sampling default")
+		}
+		if body["stream"] == true {
+			io.WriteString(w, "data: "+`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"cut","function":{"name":"query","arguments":"{}"}}]},"finish_reason":"length"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		io.WriteString(w, `{"choices":[{"message":{"tool_calls":[{"id":"first","function":{"name":"query","arguments":"{"}}]},"finish_reason":"tool_calls"}]}`)
+	})
+	if reply, err := model.ChatWithMessages("mimo-v2.5", messages, api, config); err == nil || reply != nil {
+		t.Fatal("invalid JSON arguments were accepted")
+	}
+	old := []map[string]any{{"id": "stale"}}
+	config.ToolCallsResult = &old
+	if err := model.ChatStreamlyWithSender("mimo-v2.5", messages, api, config, func(*string, *string) error { t.Fatal("truncated response delivered"); return nil }); err == nil || len(old) != 0 {
+		t.Fatal("truncated response accepted or previous tool calls remained")
+	}
+}
