@@ -27,12 +27,14 @@ from api.db.model_contract import (
     InstanceModelTypesInput,
     InstancePatch,
     ModelID,
+    ModelImportInput,
     ModelInput,
     ModelPatch,
     ModelRegistration,
     ProviderInput,
 )
 from api.db.provider_catalog import model_ranks, provider_order, provider_urls, public_factories, regional_provider
+from api.db.services import instance_model_catalog
 from api.db.services import model_provider_service as service
 from api.db.services.image_capabilities import image_capabilities
 from api.db.services.provider_model_resolution import model_records
@@ -41,6 +43,7 @@ from api.utils.api_utils import Principal, async_current_user
 from common.asyncio_utils import finish_owned_work
 from common.constants import canonical_model_type
 from core.llm import ImageGenerationModel
+from core.llm.model_meta import DiscoveryError
 
 
 class ModelRoute(APIRoute):
@@ -61,7 +64,7 @@ class ModelRoute(APIRoute):
                     response = JSONResponse(status_code=error.status_code, content=error.detail)
                 else:
                     raise
-            if request.url.path.endswith(("/models/discovery", "/connection", "/tasks")):
+            if request.url.path.endswith(("/models/discovery", "/connection", "/tasks", "/model-catalog", "/model-imports")):
                 response.headers["Cache-Control"] = "no-store"
             return response
 
@@ -129,6 +132,9 @@ async def write(db: AsyncSession, operation: Callable[[], Awaitable[Any]]) -> di
         data = await operation()
         await db.commit()
         return result(data)
+    except DiscoveryError:
+        await db.rollback()
+        raise failure(502, "Remote model discovery failed") from None
     except service.ModelConflict as error:
         await db.rollback()
         if error.references:
@@ -244,8 +250,6 @@ async def instances(provider_name: str, request: Request, db: AsyncSession = Dep
 async def discover_models(
     provider_name: str, body: DiscoveryInput, request: Request, response: Response, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
 ) -> dict[str, Any]:
-    from core.llm.model_meta import DiscoveryError
-
     response.headers["Cache-Control"] = "no-store"
     # Validate pagination before any remote call. Credentials belong only in the body.
     if set(request.query_params) - {"page", "page_size"}:
@@ -328,6 +332,36 @@ async def patch_instance(provider_name: str, instance_name: str, body: InstanceP
 @router.delete("/providers/{provider_name}/instances")
 async def delete_instances(provider_name: str, body: DropInstancesInput, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     return await write(db, lambda: service.delete_instances(db, user.id, provider_name, body.instances))
+
+
+@router.get("/providers/{provider_name}/instances/{instance_id}/model-catalog")
+@router.post("/providers/{provider_name}/instances/{instance_id}/model-catalog")
+async def instance_catalog(
+    provider_name: str, instance_id: ModelID, request: Request, body: ModelInput | None = None, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
+) -> dict[str, Any]:
+    """GET checks presets only. POST explicitly includes discovery with saved credentials."""
+    if request.query_params:
+        raise failure(422, "Unexpected catalog parameter")
+    try:
+        catalog, _, _ = await instance_model_catalog.read_catalog(db, user.id, provider_name, instance_id, remote=request.method == "POST")
+        return result(catalog.public())
+    except service.ModelConflict as error:
+        raise failure(409, str(error)) from None
+    except LookupError:
+        raise failure(404, "Catalog or connection not found") from None
+    except DiscoveryError:
+        raise failure(502, "Remote model discovery failed") from None
+    except ValueError:
+        raise failure(400, "Invalid or unavailable model catalog") from None
+
+
+@router.post("/providers/{provider_name}/instances/{instance_id}/model-imports")
+async def import_instance_models(
+    provider_name: str, instance_id: ModelID, body: ModelImportInput, request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
+) -> dict[str, Any]:
+    if request.query_params:
+        raise failure(422, "Unexpected import parameter")
+    return await write(db, lambda: instance_model_catalog.import_models(db, user.id, provider_name, instance_id, body))
 
 
 @router.get("/providers/{provider_name}/instances/{instance_name}/models")

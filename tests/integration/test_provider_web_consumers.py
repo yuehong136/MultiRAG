@@ -117,6 +117,16 @@ def provider_probe_http() -> Iterator[tuple[list[str], list[dict[str, str]]]]:
         def log_message(self, format: str, *args: Any) -> None:
             return
 
+        def do_GET(self) -> None:
+            assert self.path == "/first/v1/models" and self.headers.get("Authorization") == "Bearer controlled-provider-one"
+            calls.append({"path": self.path, "model": "inventory"})
+            body = json.dumps({"data": [{"id": "controlled/embedding", "context_length": 4567}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self) -> None:
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             model = payload["model"]
@@ -220,10 +230,11 @@ def test_actual_web_provider_instances_and_foreign_denials(
         _private_file(files[2], json.dumps(keys), journal, owned_files)
         _private_file(descriptor_path, json.dumps(descriptor), journal, owned_files)
         result = _consumer(checkout, descriptor_path, "owner", evidence, journal)
-        assert len(provider_probe_http[1]) == 5
-        assert sum(call["path"] == "/first/v1/chat/completions" for call in provider_probe_http[1]) == 3
-        assert {call["path"] for call in provider_probe_http[1]} == {"/first/v1/chat/completions", "/second/v1/chat/completions"}
-        assert {call["model"] for call in provider_probe_http[1]} == {descriptor["modelName"]}
+        probes = [call for call in provider_probe_http[1] if call["path"] != "/first/v1/models"]
+        assert len(probes) == 5 and len(provider_probe_http[1]) == 8
+        assert sum(call["path"] == "/first/v1/chat/completions" for call in probes) == 3
+        assert {call["path"] for call in probes} == {"/first/v1/chat/completions", "/second/v1/chat/completions"}
+        assert {call["model"] for call in probes} == {descriptor["modelName"]}
         journal.event("actual-web-create-provider-probes", calls=provider_probe_http[1], verify_and_create_each_revalidated=True)
         _private_file(files[3], json.dumps(result), journal, owned_files)
         identifier = result["modelIds"]["surviving"]
@@ -236,6 +247,9 @@ def test_actual_web_provider_instances_and_foreign_denials(
             assert instance.instance_name == descriptor["instanceNames"][0]
             assert instance.api_key == keys[0] and instance.base_url == "https://w-edited.invalid" and instance.region == ""
             assert instance.status == "active"
+            synced = db.get(TenantModel, result["syncedModelId"])
+            assert synced is not None and synced.instance_id == instance.id and synced.model_name == "controlled/embedding"
+            assert synced.model_types == ["embedding"] and synced.max_tokens == 4567
             model = db.get(TenantModel, identifier)
             assert model is not None and model.provider_id == provider.id
             assert model.max_tokens == 0 and model.status == "active"

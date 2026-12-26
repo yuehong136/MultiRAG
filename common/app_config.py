@@ -1375,17 +1375,26 @@ def get_app_config() -> AppConfig:
 
 
 @lru_cache(maxsize=1)
+def _factory_catalog(path: str, revision: tuple[int, int, int]) -> list[dict[str, Any]]:
+    # Do not cache a partial write or a failed read. A later request can recover.
+    with open(path, encoding="utf-8") as source:
+        rows = json.load(source)["factory_llm_infos"]
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in rows):
+        raise ValueError("Invalid model catalog")
+    return rows
+
+
 def get_factory_llm_infos() -> list[dict[str, Any]]:
-    """configs/llm_factories.json 的 factory_llm_infos 列表（读取失败时为空列表，
-    与旧 init_settings 的 try/except 语义一致）。"""
+    """Cache the current file revision in each process, including after atomic replacement."""
+    path = os.path.join(get_project_base_directory(), "configs", "llm_factories.json")
     try:
-        with open(os.path.join(get_project_base_directory(), "configs", "llm_factories.json")) as f:
-            return json.load(f)["factory_llm_infos"]
-    except Exception:
+        stat = os.stat(path)
+        return _factory_catalog(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    except (OSError, ValueError, KeyError, TypeError):
         return []
 
 
 def reset_app_config() -> None:
     """清空配置缓存（仅测试/热重载场景使用）。"""
     get_app_config.cache_clear()
-    get_factory_llm_infos.cache_clear()
+    _factory_catalog.cache_clear()
