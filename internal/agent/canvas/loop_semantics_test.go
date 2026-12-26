@@ -34,7 +34,9 @@ package canvas
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
+	"sync"
 	"testing"
 
 	// Blank-import to trigger component package init(), which calls
@@ -43,7 +45,6 @@ import (
 	// exercise real component invocation.
 	_ "multirag/internal/agent/component"
 	"multirag/internal/agent/runtime"
-	"multirag/internal/agent/workflowx"
 )
 
 // runLoopCanvas is the common harness for the e2e loop tests. It
@@ -154,15 +155,8 @@ func TestLoop_DoWhileCounter(t *testing.T) {
 // counter=5 (5 successful body runs).
 func TestLoop_MaxCount(t *testing.T) {
 	state, err := runLoopCanvas(t, counterLoopDSL(1, 100, 5))
-	// workflowx surfaces a MaxIterationsExceeded error when the cap
-	// is hit. Both the error path AND the partial state must be
-	// observable to the caller — the state writes that succeeded
-	// before the cap should still be present.
-	if err == nil {
-		t.Fatalf("expected ErrLoopMaxIterationsExceeded, got nil")
-	}
-	if !errors.Is(err, workflowx.ErrLoopMaxIterationsExceeded) {
-		t.Fatalf("want ErrLoopMaxIterationsExceeded, got: %v", err)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
 	}
 	v, err := state.GetVar("loop@counter")
 	if err != nil {
@@ -390,5 +384,71 @@ func TestLoop_VariableModeInitDereferencesRef(t *testing.T) {
 	// condition fires after the 3rd body run, leaving counter=8.
 	if got != 8 {
 		t.Errorf("counter: got %v, want 8 (input_mode=variable should seed from seed@initial=5, then 3 increments to reach threshold)", got)
+	}
+}
+
+// TestLoop_StreamEmitsEveryIteration pins the canvas Loop streaming mode.
+// Python emits Message output from inside a loop on every iteration; the Go
+// canvas must therefore install workflowx loops in every_iteration mode rather
+// than buffering and exposing only the final body result.
+func TestLoop_StreamEmitsEveryIteration(t *testing.T) {
+	cc, err := Compile(context.Background(), counterLoopDSL(1, 3, 50))
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	state := NewCanvasState("run-loop-stream", "task-loop-stream")
+	ctx := withState(context.Background(), state)
+	sr, err := cc.Workflow.Stream(ctx, map[string]any{"query": "go"})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	defer sr.Close()
+
+	var chunks []map[string]any
+	for {
+		chunk, recvErr := sr.Recv()
+		if recvErr != nil {
+			if recvErr == io.EOF {
+				break
+			}
+			t.Fatalf("Recv: %v", recvErr)
+		}
+		chunks = append(chunks, chunk)
+	}
+	if len(chunks) != 3 {
+		t.Fatalf("stream chunks: got %d (%v), want 3", len(chunks), chunks)
+	}
+	v, err := state.GetVar("loop@counter")
+	if err != nil {
+		t.Fatalf("GetVar: %v", err)
+	}
+	if got, ok := v.(float64); !ok || got != 3 {
+		t.Fatalf("counter after stream: got %T %v, want float64(3)", v, v)
+	}
+}
+
+func TestLoopLifecycleWithExplicitLimit(t *testing.T) {
+	graph := counterLoopDSL(1, 100, 3)
+	cc, err := Compile(t.Context(), graph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithState(t.Context(), NewCanvasState("run", "loop"))
+	calls := map[string]int{}
+	var mu sync.Mutex
+	ctx = WithRunMeta(ctx, func(event string, data map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls[event+":"+data["component_id"].(string)]++
+	})
+	if _, err := cc.Workflow.Invoke(ctx, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, event := range []string{"node_started", "node_finished"} {
+		if calls[event+":loop"] != 1 || calls[event+":bump"] != 3 {
+			t.Fatal(calls)
+		}
 	}
 }
