@@ -27,7 +27,7 @@ import (
 
 func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	f := newAdminFixture(t)
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	path := os.Getenv("MULTIRAG_GO_ADMIN_NATS_CONFIG")

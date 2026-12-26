@@ -35,7 +35,7 @@ func migrationTestDB(t *testing.T) *gorm.DB {
 	if cfg.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database, "multirag_batch_g_") {
 		t.Fatal("unowned database")
 	}
-	if err := common.Init("warn", common.FileOutput{}); err != nil {
+	if err := common.Init("warn", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 

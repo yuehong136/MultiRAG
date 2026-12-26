@@ -90,7 +90,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	}
 	j := testsupport.NewCase(t)
 	ctx := context.Background()
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(os.Getenv("TMPDIR"), "after53-g.yaml")
@@ -589,7 +589,7 @@ func TestIngestionLogProjectionHTTPAndSQL(t *testing.T) {
 	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.PipelineOperationLog{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(os.Getenv("TMPDIR"), schema+".yaml")

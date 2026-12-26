@@ -90,7 +90,7 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 		}
 	})
 	t.Chdir(filepath.Join("..", ".."))
-	if err = common.Init("error", common.FileOutput{}); err != nil {
+	if err = common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	kind := server.EngineType(os.Getenv("MULTIRAG_ENGINE_LIVE_KIND"))

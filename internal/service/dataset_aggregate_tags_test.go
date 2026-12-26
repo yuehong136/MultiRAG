@@ -32,7 +32,7 @@ func datasetScratch(t *testing.T) *scratch.Services {
 	old := dao.DB
 	dao.DB = f.DB
 	t.Cleanup(func() { dao.DB = old })
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.DB.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}); err != nil {

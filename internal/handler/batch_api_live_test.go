@@ -70,7 +70,7 @@ func TestBatchGoAPI(t *testing.T) {
 		root = "."
 	}
 	t.Chdir(root)
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {

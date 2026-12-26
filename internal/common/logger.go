@@ -131,13 +131,8 @@ func newLogger(output zapcore.WriteSyncer, level zap.AtomicLevel) *zap.Logger {
 	return zap.New(zapcore.NewCore(serviceEncoder{zapcore.NewConsoleEncoder(encoder)}, output, level), zap.AddCallerSkip(1))
 }
 
-// Init always writes to stdout. A bad level or file leaves the old logger live.
-func Init(level string, file FileOutput) error {
-	return InitService(level, file, "")
-}
-
-// InitService labels console and file records with the process identity.
-func InitService(level string, file FileOutput, service string) error {
+// Init labels the process on stdout and rotated files. Invalid settings leave the old logger live.
+func Init(level string, file FileOutput, service string) error {
 	if strings.ContainsAny(service, "\r\n\t") {
 		return errors.New("invalid log service name")
 	}

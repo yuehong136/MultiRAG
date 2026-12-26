@@ -14,12 +14,12 @@ func TestLogConfigAndSafePrint(t *testing.T) {
 	level := common.GetLevel()
 	t.Cleanup(func() {
 		globalConfig, globalViper, zapLogger = previous, v, logger
-		if err := common.Init(level, common.FileOutput{}); err != nil {
+		if err := common.Init(level, common.FileOutput{}, ""); err != nil {
 			t.Fatal(err)
 		}
 	})
 	SetLogger(common.Logger)
-	if err := common.Init("info", common.FileOutput{Path: "config.log"}); err != nil {
+	if err := common.Init("info", common.FileOutput{Path: "config.log"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
