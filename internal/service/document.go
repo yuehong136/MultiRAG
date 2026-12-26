@@ -136,9 +136,9 @@ func (s *DocumentService) CreateDocument(ctx context.Context, req *CreateDocumen
 	if err != nil {
 		return nil, err
 	}
-	doc := s.newDatasetDocument(kb, req.CreatedBy, req.Name, "", req.Type, entity.JSONMap{}, req.Source, 0, nil)
+	doc := s.newDatasetDocument(kb, req.CreatedBy, req.Name, "", req.Type, nil, req.Source, 0, nil)
 	doc.ParserID = req.ParserID
-	if err := s.insertDocument(ctx, kb, doc, nil, false); err != nil {
+	if err := s.insertDocument(ctx, kb, doc, nil, true); err != nil {
 		return nil, err
 	}
 	return doc, nil
@@ -2342,10 +2342,10 @@ var errDuplicateDocumentName = errors.New("Duplicated document name in the same 
 // counter, document, folders, file and mapping together. Verify each object
 // write and compensate even when a failed Put has persisted its bytes.
 func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowledgebase, doc *entity.Document, blob []byte) error {
-	return s.insertDocument(ctx, kb, doc, blob, doc.Type != "virtual")
+	return s.insertDocument(ctx, kb, doc, blob, false)
 }
 
-func (s *DocumentService) insertDocument(ctx context.Context, kb *entity.Knowledgebase, doc *entity.Document, blob []byte, upload bool) error {
+func (s *DocumentService) insertDocument(ctx context.Context, kb *entity.Knowledgebase, doc *entity.Document, blob []byte, registration bool) error {
 	store := storage.GetStorageFactory().GetStorage()
 	var created []linkObject
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -2378,10 +2378,16 @@ func (s *DocumentService) insertDocument(ctx context.Context, kb *entity.Knowled
 			return errors.New("invalid document name")
 		}
 		doc.Name = &name
+		if registration {
+			// The dataset may have switched canvases since the visibility check.
+			// Snapshot the ID and its node parameters under the same write lock.
+			doc.PipelineID = current.PipelineID
+			doc.ParserConfig = current.ParserConfig
+		}
 		if doc.ParserConfig == nil {
 			doc.ParserConfig = entity.JSONMap{}
 		}
-		if upload {
+		if !registration && doc.Type != "virtual" {
 			key := name
 			if *doc.Location != "" {
 				key = *doc.Location + "/" + key
