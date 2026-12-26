@@ -21,7 +21,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
+	"strings"
 	"time"
 
 	"multirag/internal/agent/canvas"
@@ -148,6 +150,116 @@ func NewPipelineFromDSL(dsl []byte, taskID string, opts ...PipelineOption) (*Pip
 	return p, nil
 }
 
+// DocumentParameters carries a single execution's overrides and the effective
+// definition for its operation log. Compile receives the original canvas.
+type DocumentParameters struct {
+	Overrides   map[string]any
+	Snapshot    string
+	Spreadsheet map[string]any
+}
+
+// ResolveDocumentParameters selects component IDs from a mixed document
+// configuration. Global dataset options must never reach the component factory.
+func ResolveDocumentParameters(dsl string, config map[string]any, modelID string) (DocumentParameters, error) {
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(dsl), &raw); err != nil {
+		return DocumentParameters{}, fmt.Errorf("decode document pipeline: %w", err)
+	}
+	graph, err := unwrapCanvasDSL(raw)
+	if err != nil {
+		return DocumentParameters{}, err
+	}
+	components, _ := graph["components"].(map[string]any)
+	selected := DocumentParameters{Snapshot: dsl, Overrides: make(map[string]any)}
+	sheets := 0
+	for id, item := range components {
+		node, _ := item.(map[string]any)
+		obj, _ := node["obj"].(map[string]any)
+		params, _ := obj["params"].(map[string]any)
+		name, _ := obj["component_name"].(string)
+		patch := make(map[string]any)
+		if value, present := config[id]; present {
+			supplied, ok := value.(map[string]any)
+			if !ok || supplied == nil || name == "File" || name == "Begin" {
+				return DocumentParameters{}, fmt.Errorf("invalid document parameters for %q", id)
+			}
+			if _, found := supplied["outputs"]; found {
+				return DocumentParameters{}, fmt.Errorf("cannot override outputs of %q", id)
+			}
+			patch = common.DeepMergeMaps(nil, supplied)
+		}
+		if params == nil {
+			params = make(map[string]any)
+		}
+		maps.Copy(params, patch)
+		switch name {
+		case "Extractor":
+			if saved, _ := params["llm_id"].(string); saved == "" && modelID != "" {
+				patch["llm_id"] = modelID
+				params["llm_id"] = modelID
+			}
+		case "Parser":
+			if sheet := documentSpreadsheet(params, config); sheet != nil {
+				sheets++
+				selected.Spreadsheet = sheet
+				if _, direct := params["spreadsheet"]; !direct || hasTableSelection(config) {
+					params["spreadsheet"] = sheet
+					patch["spreadsheet"] = sheet
+				}
+			}
+		}
+		if len(patch) != 0 {
+			selected.Overrides[id] = patch
+			obj["params"] = params
+		}
+	}
+	if sheets != 1 {
+		selected.Spreadsheet = nil
+	}
+	if len(selected.Overrides) > 0 {
+		encoded, err := json.Marshal(raw)
+		if err != nil {
+			return DocumentParameters{}, fmt.Errorf("encode document pipeline: %w", err)
+		}
+		selected.Snapshot = string(encoded)
+	}
+	return selected, nil
+}
+
+func hasTableSelection(config map[string]any) bool {
+	for _, key := range []string{"table_column_mode", "table_column_names", "table_column_roles"} {
+		if _, ok := config[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func documentSpreadsheet(params, config map[string]any) map[string]any {
+	sheet, ok := params["spreadsheet"].(map[string]any)
+	if !ok {
+		setups, _ := params["setups"].(map[string]any)
+		sheet, _ = setups["spreadsheet"].(map[string]any)
+	}
+	method, _ := sheet["parse_method"].(string)
+	if sheet["output_format"] != "json" || (sheet["column_mode"] != "auto" && sheet["column_mode"] != "manual") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(method)), "tcadp") {
+		return nil
+	}
+	if hasTableSelection(config) {
+		// Flat document-level column choices replace the selection as a unit.
+		for _, key := range []string{"column_mode", "column_names", "column_roles"} {
+			delete(sheet, key)
+			if value, present := config["table_"+key]; present {
+				sheet[key] = value
+			}
+		}
+		if _, set := sheet["column_mode"]; !set {
+			sheet["column_mode"] = "auto"
+		}
+	}
+	return sheet
+}
+
 // WithComponentFactory installs an instance-scoped factory override for this
 // pipeline. It is used during canvas compilation so one pipeline run can
 // construct task-specific component instances without mutating the process-wide
@@ -203,7 +315,7 @@ func cloneMapOrEmpty(m map[string]any) map[string]any {
 var defaultCheckpointTTL = 24 * time.Hour
 
 // Run executes the ingestion graph, resuming an existing checkpoint if present.
-// overrideParams is keyed by component ID and replaces individual setup keys for this run.
+// overrideParams replaces top-level parameters by component ID for this run.
 func (p *Pipeline) Run(ctx context.Context, inputs, overrideParams map[string]any) (map[string]any, error) {
 	if p == nil {
 		return nil, fmt.Errorf("pipeline: Run on nil pipeline")

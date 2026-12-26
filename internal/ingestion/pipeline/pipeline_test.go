@@ -18,8 +18,10 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -662,7 +664,7 @@ func TestPipelineRunOverrideParamsIsolation(t *testing.T) {
 	pipe, err := NewPipelineFromDSL([]byte(`{
         "components":{
             "begin":{"obj":{"component_name":"Begin","params":{}},"downstream":["stage"]},
-            "stage":{"obj":{"component_name":"Tokenizer","params":{"setups":{"embedding_model":"saved","nested":[{"value":"saved"}]}}},"upstream":["begin"]}
+            "stage":{"obj":{"component_name":"Tokenizer","params":{"embedding_model":"saved","nested":[{"value":"saved"}]}},"upstream":["begin"]}
         },
         "path":["begin","stage"],"graph":{"nodes":[]}
     }`), "task-override")
@@ -673,9 +675,8 @@ func TestPipelineRunOverrideParamsIsolation(t *testing.T) {
 		if name == "Begin" {
 			return &mockCanvasStage{}, nil
 		}
-		setup := params["setups"].(map[string]any)
-		choice := setup["embedding_model"].(string)
-		nested := setup["nested"].([]any)[0].(map[string]any)
+		choice := params["embedding_model"].(string)
+		nested := params["nested"].([]any)[0].(map[string]any)
 		marker := choice + ":" + nested["value"].(string)
 		nested["value"] = "changed"
 		if choice == "fail" {
@@ -704,5 +705,76 @@ func TestPipelineRunOverrideParamsIsolation(t *testing.T) {
 		if got := out["stage"].(map[string]any)["marker"]; got != tt.want {
 			t.Fatalf("marker = %v, want %v", got, tt.want)
 		}
+	}
+}
+
+func TestDocumentParametersReplaceTopLevelOnly(t *testing.T) {
+	const original = `{"dsl":{"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{}},"downstream":["parser_0"]},
+ "parser_0":{"obj":{"component_name":"Parser","params":{"pdf":{"parse_method":"naive","output_format":"one"},"doc":{"output_format":"one"}}},"upstream":["begin"],"downstream":["sink"]},
+ "sink":{"obj":{"component_name":"Tokenizer","params":{"other":[2,3]}},"upstream":["parser_0"]}
+ },"path":[],"graph":{"nodes":[]}}}`
+	pdf := map[string]any{"output_format": "two"}
+	patch := map[string]any{"parser_0": map[string]any{"pdf": pdf, "docx": map[string]any{"output_format": "one"}}, "metadata": false, "llm_id": "unused", "other-node": 123}
+	resolved, err := ResolveDocumentParameters(original, patch, "")
+	if err != nil || len(resolved.Overrides) != 1 {
+		t.Fatal(resolved, err)
+	}
+	var stored map[string]any
+	if err = json.Unmarshal([]byte(resolved.Snapshot), &stored); err != nil {
+		t.Fatal(err)
+	}
+	components := stored["dsl"].(map[string]any)["components"].(map[string]any)
+	want := map[string]any{"pdf": pdf, "doc": map[string]any{"output_format": "one"}, "docx": map[string]any{"output_format": "one"}}
+	if got := components["parser_0"].(map[string]any)["obj"].(map[string]any)["params"]; !reflect.DeepEqual(got, want) {
+		t.Fatal(got)
+	}
+	pipe, err := NewPipelineFromDSL([]byte(original), "doc-override")
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	pipe.WithComponentFactory(func(name string, params map[string]any) (runtime.Component, error) {
+		if name == "Parser" {
+			called = true
+			if !reflect.DeepEqual(params, want) {
+				t.Fatalf("factory parameters=%#v", params)
+			}
+			params["pdf"].(map[string]any)["output_format"] = "changed"
+		}
+		return &mockCanvasStage{output: map[string]any{"x": true}}, nil
+	})
+	if _, err = pipe.Run(t.Context(), map[string]any{"name": "example"}, resolved.Overrides); err != nil || !called {
+		t.Fatal("component override", called, err)
+	}
+	if pdf["output_format"] != "two" || pipe.canvas.Components["parser_0"].Obj.Params["pdf"].(map[string]any)["output_format"] != "one" {
+		t.Fatal("mutated source")
+	}
+	for _, invalid := range []map[string]any{{"begin": map[string]any{}}, {"sink": false}, {"parser_0": map[string]any{"outputs": map[string]any{}}}} {
+		if _, err := ResolveDocumentParameters(original, invalid, ""); err == nil {
+			t.Fatal("accepted", invalid)
+		}
+	}
+}
+
+func TestDocumentParametersBindChatAndReplaceColumnRoles(t *testing.T) {
+	const source = `{"components":{
+ "P":{"obj":{"component_name":"Parser","params":{"spreadsheet":{"output_format":"json","column_mode":"manual","column_names":["old"],"column_roles":{"old":"indexing"}}}}},
+ "E":{"obj":{"component_name":"Extractor","params":{"auto_questions":2,"llm_id":""}}},
+ "named":{"obj":{"component_name":"Extractor","params":{"llm_id":"selected"}}}
+ }}`
+	value, err := ResolveDocumentParameters(source, map[string]any{"table_column_mode": "auto", "table_column_roles": map[string]any{"city": "metadata"}}, "tenant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value.Spreadsheet["column_mode"] != "auto" || value.Spreadsheet["column_names"] != nil || !reflect.DeepEqual(value.Spreadsheet["column_roles"], map[string]any{"city": "metadata"}) {
+		t.Fatal(value.Spreadsheet)
+	}
+	if value.Overrides["E"].(map[string]any)["llm_id"] != "tenant" || value.Overrides["named"] != nil {
+		t.Fatal(value.Overrides)
+	}
+	replay, err := ResolveDocumentParameters(value.Snapshot, nil, "")
+	if err != nil || len(replay.Overrides) != 0 || replay.Snapshot != value.Snapshot || !reflect.DeepEqual(replay.Spreadsheet, value.Spreadsheet) {
+		t.Fatal(replay, err)
 	}
 }

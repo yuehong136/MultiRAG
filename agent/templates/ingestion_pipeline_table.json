@@ -50,8 +50,9 @@
                             }
                         },
                         "spreadsheet": {
+                            "column_mode": "auto",
                             "flatten_media_to_text": false,
-                            "output_format": "html",
+                            "output_format": "json",
                             "parse_method": "DeepDOC",
                             "preprocess": [
                                 "main_content"
@@ -59,7 +60,8 @@
                             "suffix": [
                                 "xls",
                                 "xlsx",
-                                "csv"
+                                "csv",
+                                "tsv"
                             ],
                             "vlm": {}
                         },
@@ -202,8 +204,9 @@
                             "setups": [
                                 {
                                     "fileFormat": "spreadsheet",
+                                    "column_mode": "auto",
                                     "flatten_media_to_text": false,
-                                    "output_format": "html",
+                                    "output_format": "json",
                                     "parse_method": "DeepDOC",
                                     "preprocess": [
                                         "main_content"

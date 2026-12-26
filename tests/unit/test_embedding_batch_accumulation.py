@@ -161,7 +161,7 @@ async def test_dataflow_batches_reach_index_in_order_with_token_total(monkeypatc
     encoder = Encoder(dtype)
     monkeypatch.setattr(task_executor.settings, "EMBEDDING_BATCH_SIZE", 2)
     monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", canvas_category="dataflow_canvas", dsl={}))
-    binding = SimpleNamespace(pipeline_id="flow", default_flow="", digest="")
+    binding = SimpleNamespace(pipeline_id="flow", default_flow="", digest="", parser_config={})
     monkeypatch.setattr(db, "execute", Mock(return_value=Mock(one_or_none=lambda: binding)))
     monkeypatch.setattr(Pipeline, "__init__", lambda *a, **k: None)
     monkeypatch.setattr(Pipeline, "__str__", lambda *a: "pipeline")
@@ -200,7 +200,7 @@ async def test_invalid_text_or_conflicting_vectors_stop_before_index(monkeypatch
 
     chunks = [{"text": "valid", "q_2_vec": [0.0, 1.0]}, {"text": "invalid", field: vector}]
     monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", canvas_category="dataflow_canvas", dsl={}))
-    binding = SimpleNamespace(pipeline_id="flow", default_flow="", digest="")
+    binding = SimpleNamespace(pipeline_id="flow", default_flow="", digest="", parser_config={})
     monkeypatch.setattr(db, "execute", Mock(return_value=Mock(one_or_none=lambda: binding)))
     monkeypatch.setattr(Pipeline, "__init__", lambda *a, **k: None)
     monkeypatch.setattr(Pipeline, "__str__", lambda *a: "pipeline")

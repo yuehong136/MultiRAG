@@ -1362,7 +1362,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
     from api.db.services.canvas_service import UserCanvasService
     from api.db.services.document_task_service import base_task_digest
     from api.utils.document_parser_mode import document_pipeline_digest, resolve_pipeline_id
-    from core.flow.pipeline import Pipeline
+    from core.flow.pipeline import Pipeline, document_pipeline_dsl, pipeline_table_metadata
     from core.flow.tokenizer.tokenizer import Tokenizer, finalize_index_terms
 
     task_start_ts = timer()
@@ -1391,6 +1391,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
                 raise LookupError("Document pipeline binding changed.")
             if binding.digest and base_task_digest(binding.digest) != document_pipeline_digest(dataflow_id, dsl, binding.parser_config, binding.name):
                 raise LookupError("Document pipeline definition changed.")
+            dsl = document_pipeline_dsl(dsl, binding.parser_config, task.get("tenant_llm_id") or task.get("llm_id"))
     else:
         pipeline_log = PipelineOperationLogService.get_by_id(db, dataflow_id)
         if not pipeline_log or (pipeline_log.tenant_id, pipeline_log.kb_id, pipeline_log.document_id) != (task["tenant_id"], task_dataset_id, doc_id):
@@ -1422,6 +1423,8 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
         # must not be promoted to success by a final progress update.
         empty_result = payload == [] if selected in ("chunks", "json") else bool(selected) and payload == ""
         if empty_result:
+            if pipeline_table_metadata(definition, task.get("name") or "", []) is not None:
+                await finish_status_write(asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, doc_id, task_dataset_id, {}))
             await _compile_document(db, task)
             set_progress(db, task_id, prog=1, msg="Dataflow finished with zero chunks.")
         else:
@@ -1505,6 +1508,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
         await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
         return
 
+    table_metadata = pipeline_table_metadata(definition, task["name"], chunks)
     path = getattr(pipeline, "path", [])
     tokenizer_ran = bool(path) and isinstance(pipeline.get_component_obj(path[-1]), Tokenizer)
     metadata = {}
@@ -1514,7 +1518,12 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
         ck["docnm_kwd"] = task["name"]
         ck["create_time"] = str(datetime.now()).replace("T", " ")[:19]
         ck["create_timestamp_flt"] = datetime.now().timestamp()
-        if not ck.get("id"):
+        row_key = ck.pop(TABLE_ROW_KEY, None)
+        if table_metadata is not None and row_key is not None:
+            # Equal text can carry different metadata or occur on two sheets.
+            identity = f"\x00table:{row_key}\x00{ck['text']}{doc_id}"
+            ck["id"] = xxhash.xxh64(identity.encode("utf-8")).hexdigest()
+        elif not ck.get("id"):
             ck["id"] = xxhash.xxh64((ck["text"] + str(ck["doc_id"])).encode("utf-8")).hexdigest()
         finalize_index_terms(ck, tokenizer_ran=tokenizer_ran, language=task.get("language"))
         if "metadata" in ck:
@@ -1547,6 +1556,10 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
     if not e:
         await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
         return
+
+    if table_metadata is not None:
+        contribution = {key: values for key, values in table_metadata.items() if key not in metadata and key not in built_in}
+        await finish_status_write(asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, doc_id, task_dataset_id, contribution))
 
     time_cost = timer() - start_ts
     task_time_cost = timer() - task_start_ts
