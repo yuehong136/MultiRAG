@@ -127,6 +127,12 @@
 | `jaeger` | jaeger | 可选 OTLP 收集器及查询界面 |
 | `channel` | multirag-channel-supervisor | 外部消息渠道（飞书等）的 supervisor，见下方专节 |
 
+Infinity 使用 `linux/amd64` 镜像，主机或其模拟器需要支持 x86-64-v3。
+已在 ARM64 Mac 上通过 OrbStack 的 amd64 模拟运行。原版 `v0.7.2-arm64` 镜像
+提供 glibc 2.35，程序需要 2.38，无法直接启动。SDK、服务镜像和
+`infinity_conf.toml` 需要使用相同的版本。已有数据应先用独立备份验证升级和恢复，
+本次仅验证新实例。参见 [Infinity 兼容范围](../docs/references/infinity-stable.md)。
+
 已有 Milvus 数据卷在启动新镜像前，先按 [Milvus 升级与恢复](../docs/references/milvus-upgrade.md)
 完成停写边界、独立备份与恢复演练。3.0.6 使用非 root 用户，`milvus-volume-init` 按官方配置
 准备专属数据卷后才启动服务；升级后的卷不能靠换回旧镜像恢复。

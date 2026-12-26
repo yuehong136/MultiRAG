@@ -1,8 +1,22 @@
-# Infinity 0.7.0 与当前兼容范围
+# Infinity 0.7.2 与当前兼容范围
 
-当前 `pyproject.toml` / `uv.lock` 的 Python SDK 和 Compose 可选 `infinity` profile
-都固定正式 `0.7.0`；镜像为 `infiniflow/infinity:v0.7.0`。本仓没有 Helm 入口。
-这次对齐上游 `9d94527b1d98f18b8c09a32e24f0721c9a2cc5b1`，保留现有存储接口、
+Python SDK、锁文件、服务配置和 CI 使用 0.7.2。Compose 默认拉取
+`infiniflow/infinity:v0.7.2-x64-v3`，指定 `linux/amd64`。SDK 仍以客户端版本
+36 连接 Thrift，保留表与索引命名、元数据 JSON 和[竞争重试](infinity-metadata-retries.md)。
+
+2026-12-27 在 ARM64 Mac 的 OrbStack 上模拟 amd64，使用独立新实例和私有端口。
+服务端报告 `v0.7.2-0-de2298b`。Python 3.12.8 通过 238 项相关单测和 50 项
+Infinity 集成测试，覆盖全文、向量、LIKE、并发、元数据筛选、写入和删除。
+Go Infinity 包通过 35 项顶层测试，包含实际记忆消息和标签改名。
+另建 SDK 连接读回，确认只剩空的 `default_db`。未验证已有卷迁移、原生 x86
+主机或本版本在 Python 3.13 的运行结果。
+
+原版 `v0.7.2-arm64` 镜像的程序需要 glibc 2.38，镜像内 Ubuntu 22.04
+只提供 2.35，实测在监听端口前退出。缺少 x86-64-v3 支持的机器不能沿用本次运行结果。
+
+## 历史验收 · 0.7.0
+
+当时 Python SDK 与 Compose 使用 `0.7.0`。该版本对齐上游 `9d94527b1d98f18b8c09a32e24f0721c9a2cc5b1`，保留现有存储接口、
 表和索引命名、元数据 JSON、严格失败语义及[有限竞争重试](infinity-metadata-retries.md)。
 [dev7](infinity-dev7.md) 和 [dev6](infinity-dev6.md) 页面只保存各自历史验收。
 

@@ -404,7 +404,7 @@ jobs:
           private = Path(os.environ['RUNNER_TEMP'])
           identity = os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
           images = {'ci-go-afterdcf-es': 'elasticsearch:8.11.3',
-                    'ci-go-afterdcf-infinity': 'infiniflow/infinity:v0.7.0'}
+                    'ci-go-afterdcf-infinity': 'infiniflow/infinity:v0.7.2-x64-v3'}
           files = [private / 'go-afterdcf.json', private / 'go-afterdcf-infinity.json',
                    private / 'go-afterdcf-infinity.toml']
           journal = Journal(root / 'afterdcf-services.jsonl', create=True)
