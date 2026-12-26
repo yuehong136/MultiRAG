@@ -403,8 +403,8 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 		Question:               modifiedQuestion,
 		KbIDs:                  kbIDs,
 		DocIDs:                 docIDs,
-		Page:                   getPageNum(req.Page, 1),
-		PageSize:               getPageSize(req.Size, 30),
+		Page:                   common.CoalesceInt(req.Page, 1),
+		PageSize:               common.CoalesceInt(req.Size, 30),
 		Top:                    req.TopK,
 		SimilarityThreshold:    req.SimilarityThreshold,
 		VectorSimilarityWeight: req.VectorSimilarityWeight,
@@ -517,20 +517,6 @@ func ptrString[T any](p *T) string {
 		return "<nil>"
 	}
 	return fmt.Sprintf("%v", *p)
-}
-
-func getPageNum(page *int, defaultVal int) int {
-	if page != nil && *page > 0 {
-		return *page
-	}
-	return defaultVal
-}
-
-func getPageSize(size *int, defaultVal int) int {
-	if size != nil && *size > 0 {
-		return *size
-	}
-	return defaultVal
 }
 
 // buildRetrievalTestResults preserves the local retrieval response mapper for callers that

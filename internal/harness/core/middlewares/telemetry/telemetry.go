@@ -11,9 +11,8 @@
 //
 //	mw := telemetrymw.New(telemetrymw.WithTracing(false))
 //
-// The middleware uses RAGFlow's global TracerProvider (configured in
-// internal/observability/otel). Tracing is only active when the provider
-// has been initialized with an OTLP collector endpoint.
+// The middleware uses the global OpenTelemetry tracer provider. Without
+// a configured provider, tracing has no side effects.
 package telemetry
 
 import (
@@ -49,10 +48,6 @@ const tracerName = "multirag/internal/harness/core/middlewares/telemetry"
 
 // Middleware is a ReAct middleware that instruments agent execution with
 // OpenTelemetry tracing spans. It wraps model calls and tool invocations.
-//
-// NOTE: Metrics are not yet supported — RAGFlow currently only configures
-// a TracerProvider (see internal/observability/otel). Once a MeterProvider
-// is added, metrics recording can be restored here.
 //
 // TODO: Make this generic (Middleware[M]) to support AgenticMessage alongside
 // *schema.Message. Currently hardcoded to *schema.Message, unlike other

@@ -98,13 +98,12 @@ HTTP 工具与 Invoke/Browser 使用有界响应、超时、公共地址校验�
 禁止代理与重定向。SQL 工具使用只读事务，保留字面量并拒绝非查询语句。
 工具凭据没有自动从 tenant secret store 注入；不能将部署环境的共享密钥当作 tenant 凭据。
 
-OTel provider/handler 是可显式配置的库，默认不导出，不修改全局 provider；
-尚未建立真实 collector 和生产 tracing 验收。接线和验证需要单独的明确配置。
+Harness 的 `telemetry` 中间件使用进程的全局 OpenTelemetry tracer provider。未配置 provider 时不会导出 span。
 
 ## 验证入口
 
 按 [开发细则](../../docs/development.md#go-并行实现的本地验证) 使用已登记的运行器。
-核心定向包为 `./internal/agent/...`、`./internal/observability/otel`，公共链验证覆盖
+核心定向包为 `./internal/agent/...`、`./internal/harness/core/middlewares/telemetry`，公共链验证覆盖
 `./internal/service`、`./internal/handler`、`./internal/router`。
 SQL/Redis 专项使用全新的 scratch 数据库与随机独占 key，检查独立读回、事务失败和清理。
 本机 race、受控 HTTP 和存储合同通过不替代远程 `ci-required`、真实供应商或生产验收。
