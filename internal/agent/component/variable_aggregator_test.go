@@ -212,3 +212,30 @@ func TestVariableAggregator_Registered(t *testing.T) {
 		t.Errorf("Name()=%q, want VariableAggregator", c.Name())
 	}
 }
+
+func TestVariableAggregatorDebugForm(t *testing.T) {
+	c, err := NewVariableAggregatorComponent(map[string]any{"groups": []any{map[string]any{"group_name": "result", "variables": []any{"env.saved", map[string]any{"value": "sys.query"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := c.(*VariableAggregatorComponent).GetInputForm()["variables"].(map[string]any)
+	if form["name"] != "Variables" || form["type"] != "line" {
+		t.Fatal(form)
+	}
+	state := canvas.NewCanvasState("run", "task")
+	state.Env["saved"] = "saved"
+	ctx := canvas.WithState(t.Context(), state)
+	for _, raw := range []any{"[false,0,{\"nested\":true}]", map[string]any{"sys.query": map[string]any{"nested": true}}} {
+		out, err := c.Invoke(ctx, map[string]any{"variables": raw})
+		if err != nil || out["result"].(map[string]any)["nested"] != true {
+			t.Fatalf("output %v: %v", out, err)
+		}
+	}
+	if _, err := c.Invoke(ctx, map[string]any{"variables": "false"}); err == nil {
+		t.Fatal("scalar accepted")
+	}
+	out, err := c.Invoke(ctx, nil)
+	if err != nil || out["result"] != "saved" {
+		t.Fatalf("saved variables changed: %v %v", out, err)
+	}
+}

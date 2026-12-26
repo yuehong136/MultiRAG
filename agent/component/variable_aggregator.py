@@ -13,6 +13,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+import json
 import os
 from typing import Any
 
@@ -46,7 +47,7 @@ class VariableAggregatorParam(ComponentParamBase):
         return {
             "variables": {
                 "name": "Variables",
-                "type": "list",
+                "type": "line",
             }
         }
 
@@ -56,18 +57,37 @@ class VariableAggregator(ComponentBase):
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 3)))
     def _invoke(self, **kwargs: Any) -> None:
-        # Group mode: for each group, pick the first available variable
-        for group in self._param.groups:
-            gname = group.get("group_name")
-
-            # record candidate selectors within this group
-            self.set_input_value(f"{gname}.variables", list(group.get("variables", [])))
-            if gname in self._param.outputs:
-                self.set_output(gname, None)
-            for selector in group.get("variables", []):
-                if not self._canvas.variable_available(selector["value"]):
-                    continue
-                val = self._canvas.get_variable_value(selector["value"])
+        groups = self._param.groups
+        self._param.outputs.pop("_ERROR", None)
+        for group in groups:
+            if group["group_name"] in self._param.outputs:
+                self.set_output(group["group_name"], None)
+        values = None
+        if "variables" in kwargs:
+            raw = kwargs["variables"]
+            supplied = json.loads(raw) if isinstance(raw, str) else raw
+            if isinstance(supplied, list):
+                if len(groups) != 1:
+                    raise ValueError("Use a reference map for multiple groups")
+                for item in supplied:
+                    if item:
+                        self.set_output(groups[0]["group_name"], item)
+                        break
+                return
+            if not isinstance(supplied, dict):
+                raise ValueError("Expected an array or a reference map")
+            values = supplied
+        for group in groups:
+            gname = group["group_name"]
+            self.set_input_value(f"{gname}.variables", list(group["variables"]))
+            for selector in group["variables"]:
+                ref = selector if isinstance(selector, str) else selector["value"]
+                if values is not None:
+                    val = values.get(ref)
+                else:
+                    if not self._canvas.variable_available(ref):
+                        continue
+                    val = self._canvas.get_variable_value(ref)
                 if val:
                     self.set_output(gname, val)
                     break
