@@ -32,6 +32,7 @@ func TestBuiltinRegistry(t *testing.T) {
 		if err := json.Unmarshal(raw, &original); err != nil || entry.ParserID != expected[i] || entry.Title != original.Title["en"] || !bytes.Equal(entry.DSL, original.DSL) {
 			t.Fatalf("invalid catalog item %s: %v", entry.ParserID, err)
 		}
+		assertPipelineFamilies(t, entry)
 		entry.DSL[0] = 0
 		if !json.Valid(r.List()[i].DSL) {
 			t.Fatal("caller mutated registry")
@@ -65,5 +66,49 @@ func TestBuiltinRegistryRejectsMissingOrBrokenDSL(t *testing.T) {
 		if _, err := newRegistry(files); err == nil {
 			t.Errorf("accepted %s", fixture)
 		}
+	}
+}
+
+func assertPipelineFamilies(t *testing.T, entry BuiltinPipeline) {
+	t.Helper()
+	var dsl struct {
+		Components map[string]struct {
+			Obj struct {
+				Name   string `json:"component_name"`
+				Params map[string]any
+			}
+			Upstream, Downstream []string
+		}
+	}
+	if err := json.Unmarshal(entry.DSL, &dsl); err != nil {
+		t.Fatal(err)
+	}
+	const auto = "Extractor:AutoExtractDefault"
+	n, exists := dsl.Components[auto]
+	want := !slices.Contains([]string{"qa", "resume", "table", "tag"}, entry.ParserID)
+	if exists != want {
+		t.Fatalf("unexpected automatic extractor in %s: %t", entry.ParserID, exists)
+	}
+	if exists {
+		p := n.Obj.Params
+		if n.Obj.Name != "Extractor" || p["auto_questions"] != float64(0) || p["auto_keywords"] != float64(0) || p["field_name"] != "" || p["llm_id"] != "" {
+			t.Fatalf("extractor enabled in %s: %v", entry.ParserID, p)
+		}
+		if len(n.Upstream) != 1 || len(n.Downstream) != 1 || !slices.Equal(dsl.Components[n.Upstream[0]].Downstream, []string{auto}) || !slices.Equal(dsl.Components[n.Downstream[0]].Upstream, []string{auto}) || dsl.Components[n.Downstream[0]].Obj.Name != "Tokenizer" {
+			t.Fatalf("invalid wiring in %s", entry.ParserID)
+		}
+	}
+	foundParser := false
+	for _, node := range dsl.Components {
+		if node.Obj.Name != "Parser" {
+			continue
+		}
+		foundParser = true
+		if _, ok := node.Obj.Params["setups"]; ok || len(node.Obj.Params) < 2 {
+			t.Fatalf("missing parser families in %s", entry.ParserID)
+		}
+	}
+	if !foundParser {
+		t.Fatalf("no parser in %s", entry.ParserID)
 	}
 }

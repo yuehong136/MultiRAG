@@ -175,3 +175,38 @@ def test_qa_markdown_respects_fences_and_heading_depth() -> None:
     assert rmPrefix("Assistant\tResponse") == "Response"
     text = "#One\n```\n#Not a heading\n```\n#######Not a heading\n##Two\nnext"
     assert list(_markdown_pairs(text)) == [("One", text.split("\n", 1)[1].split("\n##Two")[0]), ("One\nTwo", "next")]
+
+
+def test_pipeline_templates_keep_editor_and_executable_edges_in_sync() -> None:
+    templates = Path(__file__).parents[2] / "agent/templates"
+    files = sorted(templates.glob("ingestion_pipeline_*.json"))
+    assert len(files) == 14
+    files.extend(templates / f"{key}.json" for key in ("advanced_ingestion_pipeline", "chunk_summary", "title_chunker"))
+    auto = "Extractor:AutoExtractDefault"
+    seen_ids = set()
+    for path in files:
+        raw = json.loads(path.read_text())
+        assert raw["id"] not in seen_ids
+        seen_ids.add(raw["id"])
+        graph = raw["dsl"]["graph"]
+        nodes = raw["dsl"]["components"]
+        assert {n["id"] for n in graph["nodes"]} == set(nodes)
+        assert {(e["source"], e["target"]) for e in graph["edges"]} == {(key, target) for key, node in nodes.items() for target in node["downstream"]}
+        parser = next(n["obj"]["params"] for n in nodes.values() if n["obj"]["component_name"] == "Parser")
+        assert "setups" not in parser and set(parser) - {"outputs"}
+        if path.stem.startswith("ingestion_pipeline_"):
+            name = path.stem.removeprefix("ingestion_pipeline_")
+            assert (auto in nodes) == (name not in {"qa", "tag", "resume", "table"})
+        if auto in nodes:
+            params = nodes[auto]["obj"]["params"]
+            assert params["field_name"] == params["llm_id"] == ""
+            assert params["auto_keywords"] == params["auto_questions"] == 0
+            (before,) = nodes[auto]["upstream"]
+            (after,) = nodes[auto]["downstream"]
+            assert nodes[before]["downstream"] == [auto] and nodes[after]["upstream"] == [auto]
+            assert nodes[after]["obj"]["component_name"] == "Tokenizer"
+        if path.stem == "ingestion_pipeline_resume":
+            params = nodes["Extractor:ThreeDrinksAct"]["obj"]["params"]
+            assert params["field_name"] and params["auto_keywords"] == params["auto_questions"] == 0
+        runtime = Pipeline(raw["dsl"], tenant_id="owner")
+        assert set(runtime.components) == set(nodes)
