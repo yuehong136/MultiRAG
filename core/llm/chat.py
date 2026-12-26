@@ -263,6 +263,11 @@ def _chat_template_request_options(options: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _response_tokens(response: Any) -> int:
+    snapshot = chat_tokens_from_response(response)
+    return snapshot if snapshot.calls else total_token_count_from_response(response) or 0
+
+
 class _StreamUsage:
     """Providers may send cumulative usage repeatedly, or only on the last chunk."""
 
@@ -271,10 +276,12 @@ class _StreamUsage:
         self.estimate = 0
 
     def observe(self, chunk: Any) -> None:
-        self.snapshot = chat_tokens_from_response(chunk) or self.snapshot
+        snapshot = chat_tokens_from_response(chunk)
+        if snapshot.calls:
+            self.snapshot = snapshot
 
     def count_content(self, chunk: Any, content: str, *, tool_round: bool = False) -> None:
-        if not self.snapshot:
+        if not self.snapshot.calls:
             count = total_token_count_from_response(chunk)
             if tool_round and count:
                 self.estimate = count
@@ -282,7 +289,7 @@ class _StreamUsage:
                 self.estimate += count or num_tokens_from_string(content)
 
     def total(self) -> ChatTokens:
-        return self.snapshot or ChatTokens(self.estimate)
+        return self.snapshot if self.snapshot.calls else ChatTokens(self.estimate)
 
 
 class _StreamedCalls:
@@ -534,7 +541,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                         return ans + response, tokens.plus(count)
                     logging.info("[Tool loop] Checking whether step %d needs tools.", turn + 1)
                     async with self._tool_response(run.history, conf, stream=False, allow_tools=True, chat_template_kwargs=chat_template_kwargs) as response:
-                        tokens = tokens.plus(chat_tokens_from_response(response) or total_token_count_from_response(response) or 0)
+                        tokens = tokens.plus(_response_tokens(response))
                         if not getattr(response, "choices", None) or not response.choices[0].message:
                             raise ValueError("500 response structure error.")
                         choice = response.choices[0]
@@ -850,7 +857,7 @@ class Base(_AsyncToolChat):
         request_options = _chat_template_request_options({**gen_conf, **kwargs})
         response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, **request_options)
 
-        tokens = chat_tokens_from_response(response) or total_token_count_from_response(response) or 0
+        tokens = _response_tokens(response)
         if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
             return "", tokens
         ans = response.choices[0].message.content.strip()
@@ -1779,7 +1786,7 @@ class LiteLLMBase(_AsyncToolChat):
 
         completion_args = self._construct_completion_args(history=history, stream=False, tools=False, **{**gen_conf, **kwargs})
         async with self._completion(completion_args) as response:
-            tokens = chat_tokens_from_response(response) or total_token_count_from_response(response) or 0
+            tokens = _response_tokens(response)
             if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
                 return "", tokens
             ans = response.choices[0].message.content.strip()

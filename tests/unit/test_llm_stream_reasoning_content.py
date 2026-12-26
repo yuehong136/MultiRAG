@@ -107,3 +107,29 @@ async def test_empty_choices_do_not_drop_later_mixed_chunk(monkeypatch: pytest.M
     monkeypatch.setattr(chat.litellm, "acompletion", AsyncMock(side_effect=lambda **kwargs: chunks()))
     monkeypatch.setattr(chat, "total_token_count_from_response", lambda _: 7)
     assert [part async for part in _stream(_model(), tools)] == ["<think>reason</think>", "answer", 7]
+
+
+@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize("usage", [{"total_tokens": 0}, {"input_tokens": 0, "output_tokens": "0"}, {"totalTokens": 0}])
+async def test_explicit_zero_usage_overrides_estimate_and_previous_snapshot(monkeypatch: pytest.MonkeyPatch, tools: bool, usage: dict[str, int | str]) -> None:
+    from common.token_utils import ChatTokens
+
+    async def chunks() -> AsyncIterator[SimpleNamespace]:
+        yield _chunk("", "answer", "stop")
+        yield SimpleNamespace(choices=[], usage={"total_tokens": 9})
+        yield SimpleNamespace(choices=[], usage=usage)
+        yield SimpleNamespace(choices=[], usage=None)
+
+    monkeypatch.setattr(chat.litellm, "acompletion", AsyncMock(side_effect=lambda **kwargs: chunks()))
+    monkeypatch.setattr(chat, "num_tokens_from_string", lambda _: 7)
+    answer, tokens = [part async for part in _stream(_model(), tools)]
+    assert answer == "answer"
+    assert isinstance(tokens, ChatTokens) and tokens == 0 and tokens.calls == 1
+
+
+@pytest.mark.parametrize("usage", [None, {}, {"total_tokens": None}, {"prompt_tokens": "invalid"}, {"completion_tokens": -1}])
+def test_missing_usage_is_not_a_zero_snapshot(usage: object) -> None:
+    from common.token_utils import chat_tokens_from_response
+
+    tokens = chat_tokens_from_response({"usage": usage})
+    assert tokens == 0 and tokens.calls == 0
