@@ -1094,7 +1094,11 @@ docker exec tei-gpu nvidia-smi
 首次构建或更新依赖时需要执行完整流程。
 
 主镜像使用 `Dockerfile.dockerignore` 收敛构建上下文；日志、运行数据、测试结果和
-本地编译产物不会传入构建器，`.git`、`bin`、`mirror` 仍是所需输入。
+本地编译产物不会传入构建器。`bin`、`mirror` 仍是所需输入。
+构建脚本从当前检出读取版本号。手动构建时，普通检出可用只读挂载的 `.git` 生成版本号。
+在 linked worktree 中运行下方主镜像命令时，加上
+`--build-arg MULTIRAG_VERSION="$(git describe --tags --match='v*' --first-parent --always)"`。
+生产镜像从构建阶段复制 `/multirag/VERSION`，不包含 Git 仓库。
 Redis 在独立阶段编译，Python 扩展的编译器和头文件只安装在 builder 阶段。
 运行阶段保留对应共享库、Redis 程序，以及 worker 启动使用的 pkg-config/jemalloc。
 `scripts/build_docker_image.sh` 在完整镜像构建后检查这些运行依赖和编译器隔离。

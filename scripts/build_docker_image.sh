@@ -55,8 +55,10 @@ docker build \
   ragflow_deps
 
 echo "[3/4] Building ${MULTIRAG_IMAGE}"
+version_info="$(git describe --tags --match='v*' --first-parent --always)"
 docker build \
   --platform "${DOCKER_PLATFORM}" \
+  --build-arg MULTIRAG_VERSION="${version_info}" \
   --build-arg NEED_MIRROR="${NEED_MIRROR}" \
   --build-arg MULTIRAG_DEPS_IMAGE="${MULTIRAG_DEPS_IMAGE}" \
   --build-arg REDIS_BUILD_JOBS="${REDIS_BUILD_JOBS}" \
@@ -68,6 +70,8 @@ echo "[4/4] Verifying uv and the external-model contract"
 docker run --rm --entrypoint uv "${MULTIRAG_IMAGE}" --version
 docker run --rm --entrypoint bash "${MULTIRAG_IMAGE}" -c '
   set -eu
+  test "$(cat /multirag/VERSION)" = "$1"
+  test ! -e /multirag/.git
   "$STAGEHAND_CHROME_PATH" --version
   chromedriver --version
   test -x /root/.cache/stagehand/lib/go_*/stagehand-server-v3-linux-*
@@ -85,7 +89,7 @@ docker run --rm --entrypoint bash "${MULTIRAG_IMAGE}" -c '
   test ! -e /multirag/huggingface.co
   test ! -e /multirag/models
   test ! -e /multirag/runtime_models
-'
+' -- "$version_info"
 
 image_size="$(docker image inspect "${MULTIRAG_IMAGE}" --format '{{.Size}}')"
 echo "Built ${MULTIRAG_IMAGE} (${image_size} bytes); runtime models are external."
