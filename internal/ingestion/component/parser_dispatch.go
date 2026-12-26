@@ -61,6 +61,22 @@ type parserSetupConfigurer interface {
 	ConfigureFromSetup(setup map[string]any)
 }
 
+// A spreadsheet hint cannot distinguish CSV/TSV from an OOXML workbook.
+// Resolve it before setup validation so task-scoped restrictions still apply.
+func resolveParserFileType(inputs map[string]any, filename string, setups map[string]schema.ParserSetup) utility.FileType {
+	if parser.StructuredTable(setups["spreadsheet"]) {
+		switch utility.GetFileExtension(filename) {
+		case "csv", "tsv":
+			return utility.FileTypeCSV
+		case "xlsx":
+			return utility.FileTypeXLSX
+		case "xls":
+			return utility.FileTypeXLS
+		}
+	}
+	return fileTypeFromInputs(inputs)
+}
+
 func resolveParserFamily(fileType utility.FileType) string {
 	if family := pythonFamilyName(string(fileType)); family != "" {
 		return family
