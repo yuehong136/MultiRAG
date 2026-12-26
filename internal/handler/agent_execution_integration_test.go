@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"multirag/internal/agent/audio"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	redisengine "multirag/internal/engine/redis"
@@ -41,6 +43,13 @@ import (
 	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
+
+type agentAudioProbe struct{ calls atomic.Int32 }
+
+func (a *agentAudioProbe) Synthesize(_ context.Context, _ audio.SynthesizeRequest) (*audio.SynthesizeResponse, error) {
+	a.calls.Add(1)
+	return &audio.SynthesizeResponse{Audio: []byte("sample"), MediaType: "audio/mpeg"}, nil
+}
 
 // The hook reserves every exact key before the actual public service writes it.
 // It never deletes shared Redis keys and does not replace business commands.
@@ -295,6 +304,9 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		t.Fatal("metadata update changed the stored workflow", err)
 	}
 	_, raw = request("POST", "/agents/"+id+"/run?user_input=wire", "")
+	if !bytes.HasSuffix(raw, []byte("data:[DONE]\n\n")) || bytes.Count(raw, []byte("[DONE]")) != 1 {
+		t.Fatalf("invalid run terminator: %s", raw)
+	}
 	var runID string
 	messages, finished := 0, false
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -381,6 +393,54 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			}
 			if status != 200 || json.Unmarshal(raw, &reply) != nil || reply.Code != 0 || reply.Data.Event != "message_end" || reply.Data.Data["content"] != "Echo fresh" || reply.Data.Data["usage"] == nil || reply.Data.MessageID == "" || reply.Data.SessionID == "" || reply.Data.TaskID == "" || reply.Data.CreatedAt == 0 {
 				t.Fatalf("agent JSON completion %d %s", status, raw)
+			}
+		}
+	})
+	t.Run("audio output policy for the workbench", func(t *testing.T) {
+		probe := &agentAudioProbe{}
+		previous := audio.GetSynthesizer()
+		audio.SetSynthesizer(probe)
+		t.Cleanup(func() { audio.SetSynthesizer(previous) })
+		j.Event("reserve-audio-canvas-in-owned-table", map[string]any{"database": name, "table": "t_ai_user_canvases", "owner_id": owner})
+		audioDSL := strings.Replace(dsl, `"text":"Echo`, `"auto_play":true,"text":"Echo`, 1)
+		_, raw := request("POST", "/agents", `{"title":"audio","dsl":`+audioDSL+`}`)
+		var canvas struct {
+			Code common.ErrorCode
+			Data struct{ ID string }
+		}
+		if json.Unmarshal(raw, &canvas) != nil || canvas.Code != common.CodeSuccess || canvas.Data.ID == "" {
+			t.Fatalf("audio canvas: %s", raw)
+		}
+		post := func(fields string) []byte {
+			t.Helper()
+			_, reply := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"check","files":[],"inputs":{},"release":false,%s}`, canvas.Data.ID, fields))
+			return reply
+		}
+		for _, bad := range []string{`null`, `""`, `"unknown"`, `false`, `42`, `{}`} {
+			raw := post(`"stream":true,"audio_output":` + bad)
+			var reply struct{ Code common.ErrorCode }
+			if json.Unmarshal(raw, &reply) != nil || reply.Code != common.CodeArgumentError || probe.calls.Load() != 0 {
+				t.Fatalf("invalid mode %s: %s", bad, raw)
+			}
+		}
+		for _, test := range []struct {
+			fields    string
+			wantAudio bool
+		}{
+			{`"stream":true`, true},
+			{`"stream":true,"audio_output":"none"`, false},
+			{`"stream":true,"audio_output":"configured"`, true},
+			{`"stream":false,"audio_output":"configured"`, false},
+		} {
+			before := probe.calls.Load()
+			raw := post(test.fields)
+			added := probe.calls.Load() - before
+			expected := int32(0)
+			if test.wantAudio {
+				expected = 1
+			}
+			if added != expected || bytes.Contains(raw, []byte("audio/mpeg")) != test.wantAudio || !bytes.Contains(raw, []byte("Echo check")) {
+				t.Fatalf("request %s calls=%d response=%s", test.fields, added, raw)
 			}
 		}
 	})
@@ -663,7 +723,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			t.Helper()
 			data, _ := json.Marshal(map[string]any{"agent_id": id, "session_id": sessionID, "stream": true, "messages": []map[string]string{{"role": "user", "content": text}}})
 			_, frames := request("POST", "/agents/chat/completions", string(data))
-			if !strings.HasSuffix(string(frames), "data: [DONE]\n\n") {
+			if !strings.HasSuffix(string(frames), "data:[DONE]\n\n") || bytes.Count(frames, []byte("[DONE]")) != 1 {
 				t.Fatalf("chat did not close SSE: %s", frames)
 			}
 			var events []service.AgentRunEvent

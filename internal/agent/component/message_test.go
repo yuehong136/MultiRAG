@@ -50,7 +50,7 @@ func TestMessage_ResolveTemplate(t *testing.T) {
 }
 
 // TestMessage_Stream confirms the Stream() contract: the returned channel
-// receives the resolved content and a completion frame, then closes.
+// receives the resolved content once and closes without a workflow marker.
 func TestMessage_Stream(t *testing.T) {
 	c, _ := NewMessageComponent(nil)
 	state := canvas.NewCanvasState("run-2", "task-2")
@@ -68,17 +68,14 @@ func TestMessage_Stream(t *testing.T) {
 	if !ok {
 		t.Fatal("expected at least one chunk on the channel, got none (channel closed early)")
 	}
-	if done := <-ch; done["done"] != true {
-		t.Fatalf("completion frame = %v", done)
-	}
 	if _, open := <-ch; open {
 		t.Error("Stream channel should close after completion")
 	}
 	if got, _ := ev["content"].(string); got != "hi alice" {
 		t.Errorf("chunk[content]: got %q, want %q", got, "hi alice")
 	}
-	if n, _ := ev["streamed_chunks"].(int); n != 1 {
-		t.Errorf("chunk[streamed_chunks]: got %v, want 1", ev["streamed_chunks"])
+	if _, present := ev["streamed_chunks"]; present || ev["done"] != nil || ev["thinking"] != "" {
+		t.Fatalf("unexpected message frame: %v", ev)
 	}
 }
 

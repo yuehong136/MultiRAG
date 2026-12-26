@@ -33,9 +33,11 @@ func TestMessage_PersistenceAudioAndSafeDownloads(t *testing.T) {
 		saved = append(saved, req)
 		return nil
 	}))
+	calls := 0
 	prev := audio.GetSynthesizer()
 	t.Cleanup(func() { audio.SetSynthesizer(prev) })
 	audio.SetSynthesizer(messageSynthesizer(func(_ context.Context, req audio.SynthesizeRequest) (*audio.SynthesizeResponse, error) {
+		calls++
 		if req.Text != "<heading>" || req.Engine != audio.EngineGTTS {
 			t.Fatalf("synthesis request=%+v", req)
 		}
@@ -64,13 +66,17 @@ func TestMessage_PersistenceAudioAndSafeDownloads(t *testing.T) {
 	if len(meta) != 1 || meta[0]["doc_id"] != "doc" || meta[0]["content"] != nil || audioOut["media_type"] != "audio/mpeg" || string(audioOut["data_b64"].([]byte)) != "sample" {
 		t.Fatalf("outputs=%v", out)
 	}
+	silent, err := node.Invoke(WithoutMessageAudio(ctx), map[string]any{"output_format": "plain", "auto_play": true})
+	if err != nil || silent["content"] != "<heading>" || silent["audio"] != nil || silent["audio_error"] != nil || calls != 1 || len(saved) != 2 {
+		t.Fatalf("text-only output=%v calls=%d saves=%d err=%v", silent, calls, len(saved), err)
+	}
 	out, err = node.Invoke(ctx, map[string]any{"output_format": "plain", "memory_save": false})
-	if err != nil || out["content"] != "<heading>" || len(saved) != 1 {
+	if err != nil || out["content"] != "<heading>" || out["audio"] == nil || calls != 2 || len(saved) != 2 {
 		t.Fatalf("override output=%v err=%v", out, err)
 	}
 }
 
-func TestMessage_StreamReassemblesTextAndCompletes(t *testing.T) {
+func TestMessage_StreamDoesNotSimulatePartialSentences(t *testing.T) {
 	node, err := New("Message", map[string]any{"text": "First. Second?  Third!", "stream": true})
 	if err != nil {
 		t.Fatal(err)
@@ -80,20 +86,21 @@ func TestMessage_StreamReassemblesTextAndCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var chunks []string
-	var done bool
-	for frame := range frames {
-		if frame["done"] == true {
-			done = true
-			continue
-		}
-		if done || frame["error"] != nil {
-			t.Fatalf("unexpected frame=%v", frame)
-		}
-		chunks = append(chunks, frame["content"].(string))
+	frame, ok := <-frames
+	if !ok || frame["content"] != "First. Second?  Third!" || frame["done"] != nil || frame["error"] != nil {
+		t.Fatalf("expected one unmodified message, got %v", frame)
 	}
-	if !done || !reflect.DeepEqual(chunks, []string{"First. ", "Second?  ", "Third!"}) {
-		t.Fatalf("chunks=%q done=%v", chunks, done)
+	if more, ok := <-frames; ok {
+		t.Fatalf("unexpected extra frame: %v", more)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	stopped, err := node.Stream(cancelled, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if more, ok := <-stopped; ok {
+		t.Fatalf("frame after cancellation: %v", more)
 	}
 }
 

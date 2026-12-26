@@ -139,17 +139,23 @@ func WriteDoneFrame(w http.ResponseWriter) error {
 // WriteChatbotRunEvent emits a typed canvas event. Shared bots must project
 // public fields before calling this writer, since workflow data is private.
 func WriteChatbotRunEvent(w http.ResponseWriter, ev AgentRunEvent) error {
-	switch ev.Event {
-	case "done":
-		if _, err := w.Write([]byte("data: [DONE]\n\n")); err != nil {
+	if ev.Event == "done" {
+		if _, err := w.Write([]byte("data:[DONE]\n\n")); err != nil {
 			return err
 		}
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
 		return nil
-	case "error", "cancelled":
-		return writeSSEJSON(w, map[string]any{"code": 500, "message": "an internal error occurred", "data": false})
+	}
+	if ev.Event == "error" || ev.Event == "cancelled" {
+		message := "an internal error occurred"
+		if ev.Event == "cancelled" {
+			message = "Task has been canceled"
+		}
+		// Both chat surfaces recognize cancellation from the public error envelope.
+		// Never expose the provider error or the private workflow data.
+		return writeSSEJSON(w, map[string]any{"event": "error", "session_id": ev.SessionID, "code": 500, "message": message, "data": false})
 	}
 	if ev.Data == nil {
 		ev.Data = map[string]any{}

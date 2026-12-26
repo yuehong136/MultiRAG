@@ -12,6 +12,7 @@ import (
 	"github.com/cloudwego/eino/compose"
 
 	"go.uber.org/zap"
+	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 )
 
@@ -33,6 +34,19 @@ type RunResult struct {
 	Data         map[string]any
 	InterruptIDs []string
 	Messages     []map[string]any
+}
+
+// TerminalMessageIDs returns the public output order used by both the live
+// stream and the committed conversation. Nested messages stay in their scope.
+func (c *Canvas) TerminalMessageIDs() []string {
+	terminals := []string{}
+	for id, node := range c.Components {
+		if c.NodeParents[id] == "" && len(node.Downstream) == 0 && strings.EqualFold(node.Obj.ComponentName, "Message") {
+			terminals = append(terminals, id)
+		}
+	}
+	sort.Strings(terminals)
+	return terminals
 }
 
 // Run invokes the compiled workflow with its persisted checkpoint key.
@@ -89,14 +103,7 @@ func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *Ca
 		}
 	default:
 		result.Status = "succeeded"
-		terminals := []string{}
-		for id, node := range graph.Components {
-			if graph.NodeParents[id] == "" && len(node.Downstream) == 0 && strings.EqualFold(node.Obj.ComponentName, "Message") {
-				terminals = append(terminals, id)
-			}
-		}
-		sort.Strings(terminals)
-		for _, id := range terminals {
+		for _, id := range graph.TerminalMessageIDs() {
 			if value, err := state.GetVar(id + "@content"); err == nil {
 				if content, ok := value.(string); ok {
 					message := map[string]any{"content": content, "component_id": id}
@@ -115,6 +122,13 @@ func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *Ca
 }
 
 type runMetaKey struct{}
+type messageEmittersKey struct{}
+
+// WithMessageEmitters scopes each live answer to its producer. In particular,
+// parallel branches must not share a last-writer-wins emission flag.
+func WithMessageEmitters(ctx context.Context, emitters map[string]runtime.MessageEmitter) context.Context {
+	return context.WithValue(ctx, messageEmittersKey{}, emitters)
+}
 
 // WithRunMeta installs the request's event sink for nodes at every nesting level.
 func WithRunMeta(ctx context.Context, emit func(string, map[string]any)) context.Context {
@@ -147,6 +161,10 @@ func nodeInputs(input map[string]any) map[string]any {
 
 func withNodeEvents(id, name string, body nodeBodyFn) nodeBodyFn {
 	return func(ctx context.Context, input map[string]any) (map[string]any, error) {
+		emitters, _ := ctx.Value(messageEmittersKey{}).(map[string]runtime.MessageEmitter)
+		if sink := emitters[id]; sink != nil {
+			ctx = runtime.WithMessageEmitter(ctx, sink)
+		}
 		emit, _ := ctx.Value(runMetaKey{}).(func(string, map[string]any))
 		if emit == nil {
 			return body(ctx, input)

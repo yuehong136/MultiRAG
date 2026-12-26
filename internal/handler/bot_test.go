@@ -794,7 +794,7 @@ func parseBotSSEFrames(t *testing.T, body []byte) []string {
 		if line == "" {
 			continue
 		}
-		if line == "data: [DONE]" {
+		if line == "data: [DONE]" || line == "data:[DONE]" {
 			frames = append(frames, "[DONE]")
 			continue
 		}
@@ -867,4 +867,58 @@ func TestAgentbotCompletionInterruptedAndWaiting(t *testing.T) {
 
 func (s *stubBotService) GetAgentbotLogs(context.Context, string, string, string) (any, common.ErrorCode, error) {
 	return nil, common.CodeDataError, errors.New("unexpected tool log request")
+}
+
+func TestAgentbotCompletionReasoningBoundaries(t *testing.T) {
+	stub := &stubBotService{agentbotCompleteFn: func(_ context.Context, _, _ string, _ service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error) {
+		ch := make(chan service.AgentRunEvent, 5)
+		for _, data := range []map[string]any{{"start_to_think": true, "private": "secret"}, {"content": "plan"}, {"end_to_think": true}, {"content": "answer", "tool_call": "secret"}} {
+			ch <- service.AgentRunEvent{Event: "message", Data: data}
+		}
+		ch <- service.AgentRunEvent{Event: "workflow_finished"}
+		close(ch)
+		return ch, common.CodeSuccess, nil
+	}}
+	engine := botTestEngine(stub)
+	const url = "/api/v1/agentbots/a1/completions"
+	wire := doJSON(engine, http.MethodPost, url, `{"question":"hello","stream":true}`).Body.String()
+	if strings.Contains(wire, "secret") || strings.Count(wire, "start_to_think") != 1 || strings.Count(wire, "end_to_think") != 1 || !strings.HasSuffix(wire, "data:[DONE]\n\n") {
+		t.Fatal(wire)
+	}
+	raw := doJSON(engine, http.MethodPost, url, `{"question":"hello","stream":false}`).Body.Bytes()
+	var result struct{ Data struct{ Answer string } }
+	if json.Unmarshal(raw, &result) != nil || result.Data.Answer != "<think>plan</think>answer" {
+		t.Fatal(string(raw))
+	}
+}
+
+func TestAgentbotCompletionAudioAndCancellation(t *testing.T) {
+	var modes []service.AgentAudioOutput
+	stub := &stubBotService{agentbotCompleteFn: func(_ context.Context, _, _ string, req service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error) {
+		modes = append(modes, req.AudioOutput)
+		ch := make(chan service.AgentRunEvent, 1)
+		ch <- service.AgentRunEvent{Event: "cancelled", SessionID: "s1", Data: map[string]any{"message": "private"}}
+		close(ch)
+		return ch, common.CodeSuccess, nil
+	}}
+	engine := botTestEngine(stub)
+	post := func(fields string) string {
+		return doJSON(engine, http.MethodPost, "/api/v1/agentbots/a1/completions", `{"query":"check","files":[],"inputs":{},"release":false,"stream":true`+fields+`}`).Body.String()
+	}
+	for _, bad := range []string{`null`, `""`, `"unknown"`, `false`, `42`, `{}`} {
+		raw := post(`,"audio_output":` + bad)
+		var reply struct{ Code common.ErrorCode }
+		if json.Unmarshal([]byte(raw), &reply) != nil || reply.Code != common.CodeArgumentError || len(modes) > 0 {
+			t.Fatal(bad, raw)
+		}
+	}
+	for i, test := range []struct {
+		fields string
+		want   service.AgentAudioOutput
+	}{{"", ""}, {`,"audio_output":"none"`, "none"}, {`,"audio_output":"configured"`, "configured"}} {
+		raw := post(test.fields)
+		if len(modes) != i+1 || modes[i] != test.want || strings.Contains(raw, "private") || strings.Contains(raw, "[DONE]") || !strings.Contains(raw, `"event":"error"`) || !strings.Contains(raw, `"session_id":"s1"`) || !strings.Contains(raw, `"message":"Task has been canceled"`) {
+			t.Fatal(modes, raw)
+		}
+	}
 }

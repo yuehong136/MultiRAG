@@ -39,6 +39,10 @@ func TestAgentAnswerAggregation(t *testing.T) {
 	if code != 0 || answer["event"] != "message_end" || data["content"] != "hellohello" || len(data["reference"].(map[string]any)) != 2 || data["usage"].(map[string]any)["calls"] != float64(1) || data["structured"].(map[string]any)["llm"].(map[string]any)["category"] != "yes" {
 		t.Fatal(answer)
 	}
+	code, marked := respond(service.AgentRunEvent{Event: "message", Data: map[string]any{"start_to_think": true}}, message, service.AgentRunEvent{Event: "message", Data: map[string]any{"end_to_think": true}}, message, end, workflow)
+	if code != 0 || marked["data"].(map[string]any)["content"] != "<think>hello</think>hello" {
+		t.Fatal(code, marked)
+	}
 	if code, data := respond(workflow); code != 0 || len(data) != 1 || data["session_id"] != "sid" {
 		t.Fatal(data)
 	}

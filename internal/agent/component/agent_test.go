@@ -617,3 +617,94 @@ func TestAgentObjectConfigIsolatesChildAndForwardedInputs(t *testing.T) {
 		t.Fatal("missing tool form", info.Name)
 	}
 }
+
+type liveAgentModel struct {
+	fakeToolCallingChatModel
+	stream func(context.Context, []*schema.Message, []model.Option) (*schema.StreamReader[*schema.Message], error)
+}
+
+func (m *liveAgentModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	m.tools = tools
+	return m, nil
+}
+
+func (m *liveAgentModel) Stream(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	return m.stream(ctx, input, opts)
+}
+
+func TestAgent_LiveReActPreservesDeltasAndPrivateChild(t *testing.T) {
+	parent := &liveAgentModel{}
+	child := &liveAgentModel{stream: func(context.Context, []*schema.Message, []model.Option) (*schema.StreamReader[*schema.Message], error) {
+		return nil, errors.New("a subagent must not emit to its supervisor's public stream")
+	}}
+	rounds := 0
+	parent.stream = func(_ context.Context, input []*schema.Message, opts []model.Option) (*schema.StreamReader[*schema.Message], error) {
+		rounds++
+		if len(parent.tools) != 1 || len(opts) == 0 {
+			return nil, fmt.Errorf("missing bound tool or thinking option")
+		}
+		if rounds%2 == 1 {
+			return schema.StreamReaderFromArray([]*schema.Message{
+				{Role: schema.Assistant, ReasoningContent: "plan"},
+				{Content: "prefix", ToolCalls: []schema.ToolCall{{ID: "task", Type: "function", Function: schema.FunctionCall{Name: parent.tools[0].Name, Arguments: `{"user_prompt":"inspect","reasoning":"delegate","context":"internal"}`}}}},
+			}), nil
+		}
+		tool := input[len(input)-1]
+		if tool.Role != schema.Tool || tool.ToolCallID != "task" || !strings.Contains(tool.Content, "ok") {
+			return nil, fmt.Errorf("missing child tool response: %v", tool)
+		}
+		return schema.StreamReaderFromArray([]*schema.Message{
+			{Role: schema.Assistant, Content: "a", ReasoningContent: "review"},
+			{Content: "a"},
+		}), nil
+	}
+	ctx := WithAgentChatResolver(t.Context(), func(_ context.Context, id string) (model.ToolCallingChatModel, error) {
+		switch id {
+		case "parent":
+			return parent, nil
+		case "child":
+			return child, nil
+		default:
+			return nil, errors.New("unexpected model")
+		}
+	})
+	agent := NewAgentComponent(AgentParam{ModelID: "parent", UserPrompt: "question", Thinking: "enabled", MaxRounds: 8,
+		children: []*childAgent{{name: "helper", description: "delegate task", node: NewAgentComponent(AgentParam{ModelID: "child"})}},
+	})
+	for i := 0; i < 2; i++ {
+		var got []string
+		output, err := agent.Invoke(runtime.WithMessageEmitter(ctx, func(text, thought string) error { got = append(got, text+"|"+thought); return nil }), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(got, ",") != "|plan,prefix|,a|review,a|" || output["content"] != "prefixaa" || output["thinking"] != "planreview" {
+			t.Fatal(got, output)
+		}
+	}
+	if rounds != 4 {
+		t.Fatalf("called model %d times", rounds)
+	}
+}
+
+func TestAgent_MessageStreamSkipsUnreferencedOutputs(t *testing.T) {
+	for _, tc := range []struct {
+		text   string
+		format string
+		prefix string
+		live   bool
+	}{
+		{"", "", "", true},
+		{"A[{{ Agent:1@content }}]/{Agent:1@content}", "markdown", "A[", true},
+		{"{Agent:1@content}", "html", "", false},
+		{"{{ Agent:1@content | upper }}", "", "", false},
+		{"{other@content}", "", "", false},
+		{"{Agent:1@content} / {other@content}", "", "", false},
+		{"literal", "", "", false},
+		{"{Agent:1@thinking}", "", "", false},
+	} {
+		prefix, live := MessageStreamPrefix(map[string]any{"content": []any{tc.text}, "output_format": tc.format}, "Agent:1")
+		if live != tc.live || prefix != tc.prefix {
+			t.Errorf("%+v -> %q, %v", tc, prefix, live)
+		}
+	}
+}

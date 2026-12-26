@@ -178,7 +178,7 @@ func (h *AgentHandler) streamOpenAICompat(
 
 		content := ""
 		if ev.Event == "message" {
-			content, _ = ev.Data["content"].(string)
+			content = service.AgentMessageText(ev.Data)
 		}
 		reference := ev.Data["reference"]
 		completionTokens += tokenizer.NumTokensFromString(content)
@@ -239,9 +239,7 @@ func collectOpenAICompatCompletion(
 
 		data := ev.Data
 		if ev.Event == "message" {
-			if value, ok := data["content"].(string); ok {
-				content += value
-			}
+			content += service.AgentMessageText(data)
 		}
 		if value := data["reference"]; value != nil {
 			reference = value

@@ -18,7 +18,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"multirag/internal/agent/runtime"
 )
 
 // stubInvoker is a programmable ChatInvoker used by these tests.
@@ -208,5 +210,52 @@ func TestLLM_ThinkingFieldRoundTrip(t *testing.T) {
 	}
 	if got := mergeLLMParam(LLMParam{Thinking: "enabled"}, map[string]any{"thinking": "default"}); got.Thinking != "" {
 		t.Fatalf("inherited mode not cleared: %q", got.Thinking)
+	}
+}
+
+func TestLLM_LiveRetryBeforeFirstDeltaOnly(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		failure := errors.New("controlled stream failure")
+		calls := 0
+		scripted := &liveAgentModel{stream: func(_ context.Context, _ []*schema.Message, _ []model.Option) (*schema.StreamReader[*schema.Message], error) {
+			calls++
+			if early && calls == 1 {
+				return nil, failure
+			}
+			reader, writer := schema.Pipe[*schema.Message](3)
+			writer.Send(&schema.Message{Role: schema.Assistant, ReasoningContent: "plan", Content: "one"}, nil)
+			if early {
+				writer.Send(&schema.Message{Content: "one"}, nil)
+			} else {
+				writer.Send(nil, failure)
+			}
+			writer.Close()
+			return reader, nil
+		}}
+		ctx := WithModelResolver(t.Context(), func(context.Context, string) (model.ToolCallingChatModel, error) { return scripted, nil })
+		ctx = WithChatInvoker(ctx, newRetryInvoker(&einoChatInvoker{}, 2, 0))
+		var got []string
+		ctx = runtime.WithMessageEmitter(ctx, func(text, reasoning string) error { got = append(got, text+"/"+reasoning); return nil })
+		answer, err := NewLLMComponent(LLMParam{ModelID: "mock", UserPrompt: "hello"}).Invoke(ctx, nil)
+		if early {
+			if err != nil || calls != 2 || !slices.Equal(got, []string{"one/plan", "one/"}) || answer["content"] != "oneone" || answer["thinking"] != "plan" {
+				t.Fatal(got, err, calls, answer)
+			}
+		} else if !errors.Is(err, failure) || calls != 1 || !slices.Equal(got, []string{"one/plan"}) || answer != nil {
+			t.Fatal(got, err, calls, answer)
+		}
+	}
+}
+
+func TestLLM_LiveReaderRejectsInvalidRolesAndStopsOnConsumerError(t *testing.T) {
+	for _, role := range []schema.RoleType{schema.Tool, schema.Assistant} {
+		m := &liveAgentModel{stream: func(context.Context, []*schema.Message, []model.Option) (*schema.StreamReader[*schema.Message], error) {
+			return schema.StreamReaderFromArray([]*schema.Message{{Role: role, Content: "first"}, {Content: "next"}}), nil
+		}}
+		seen := 0
+		out, err := streamModelAnswer(t.Context(), m, nil, func(string, string) error { seen++; return context.Canceled })
+		if out != nil || err == nil || role == schema.Tool && seen != 0 || role == schema.Assistant && (seen != 1 || !errors.Is(err, context.Canceled)) {
+			t.Fatal(out, err, seen)
+		}
 	}
 }

@@ -77,6 +77,7 @@ type AgentMetaParam struct {
 //	"tool_calls"  []map[string]any  (one entry per tool call observed)
 //	"artifacts"   []map[string]any  (collected from tool responses)
 type AgentOutput struct {
+	Thinking  string
 	Content   string
 	ToolCalls []map[string]any
 	Artifacts []map[string]any
@@ -86,6 +87,26 @@ type AgentOutput struct {
 // delegates to eino's flow/agent/react. Tests replace it with a function
 // that returns canned *schema.Message values.
 var agentRunner = runEinoReActAgent
+
+// A ReAct turn needs the complete assistant message to decide on tool
+// dispatch. Stream the underlying provider once, then give ReAct its normal
+// result. This keeps the existing tool future and artifact collector intact.
+type streamingAgentModel struct {
+	model.ToolCallingChatModel
+	emit runtime.MessageEmitter
+}
+
+func (m *streamingAgentModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	bound, err := m.ToolCallingChatModel.WithTools(tools)
+	if err != nil {
+		return nil, err
+	}
+	return &streamingAgentModel{ToolCallingChatModel: bound, emit: m.emit}, nil
+}
+
+func (m *streamingAgentModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+	return streamModelAnswer(ctx, m.ToolCallingChatModel, input, m.emit, opts...)
+}
 
 // runEinoReActAgent creates an eino react agent and runs it against the
 // model built from p.
@@ -99,6 +120,15 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []ma
 		return nil, nil, fmt.Errorf("build model: %w", err)
 	}
 
+	var assistantContent, assistantReasoning strings.Builder
+	emit := runtime.MessageEmitterFromContext(ctx)
+	if emit != nil {
+		chatModel = &streamingAgentModel{ToolCallingChatModel: chatModel, emit: func(content, reasoning string) error {
+			assistantContent.WriteString(content)
+			assistantReasoning.WriteString(reasoning)
+			return emit(content, reasoning)
+		}}
+	}
 	agent, err := react.NewAgent(ctx, &react.AgentConfig{
 		ToolCallingModel: chatModel,
 		ToolsConfig: compose.ToolsNodeConfig{
@@ -138,6 +168,12 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []ma
 	artifacts, err := collectArtifacts(future.GetMessages())
 	if err != nil {
 		return nil, nil, fmt.Errorf("collect tool artifacts: %w", err)
+	}
+	// Keep assistant preambles from tool rounds in the same order as their
+	// live deltas. Tool replies remain private to ReAct and the artifact parser.
+	if emit != nil && msg != nil {
+		msg.Content = assistantContent.String()
+		msg.ReasoningContent = assistantReasoning.String()
 	}
 	return msg, artifacts, nil
 }
@@ -293,6 +329,11 @@ func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, orde
 		}
 	}
 	p.UserPrompt = appendUploadText(p.UserPrompt, attachmentText)
+	// Child tool output belongs to its supervisor. A citation rewrite must
+	// finish before any ungrounded text can reach the user.
+	if order != "" || p.Cite {
+		ctx = runtime.WithMessageEmitter(ctx, nil)
+	}
 	msg, artifacts, err := agentRunner(ctx, p)
 	if err != nil {
 		return nil, fmt.Errorf("component: Agent.Invoke: %w", err)
@@ -310,6 +351,7 @@ func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, orde
 	}
 	out := map[string]any{
 		"content":    msg.Content,
+		"thinking":   msg.ReasoningContent,
 		"tool_calls": calls,
 		"artifacts":  artifacts,
 	}
@@ -439,6 +481,7 @@ func (c *AgentComponent) Inputs() map[string]string {
 func (c *AgentComponent) Outputs() map[string]string {
 	return map[string]string{
 		"content":          "Final assistant content (after the ReAct loop terminates)",
+		"thinking":         "Reasoning returned separately by the assistant.",
 		"tool_calls":       "One entry per tool call observed during the run",
 		"artifacts":        "Reserved output for tool artifacts.",
 		"grounding_status": "Citation grounding result, when enabled.",

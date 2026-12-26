@@ -28,20 +28,35 @@ func TestAgentStreamSessionAndCallbacks(t *testing.T) {
 		writeAgentEventStream(c, events, session)
 		return w.Body.String()
 	}
-	if raw := render("session", false); !strings.Contains(raw, `"session_id":"session"`) || strings.Count(raw, "[DONE]") != 1 || !strings.HasSuffix(raw, "\n\ndata: [DONE]\n\n") {
+	if raw := render("session", false); !strings.Contains(raw, `"session_id":"session"`) || strings.Count(raw, "[DONE]") != 1 || !strings.HasSuffix(raw, "\n\ndata:[DONE]\n\n") {
 		t.Fatal(raw)
 	}
 	if raw := render("session", true); raw != "" {
 		t.Fatal(raw)
 	}
-	if raw := render("", false); raw != "" {
+	if raw := render("", false); raw != "data:[DONE]\n\n" {
 		t.Fatal(raw)
 	}
-	if frame := render("", false, service.AgentRunEvent{Event: "workflow_finished"}); !strings.HasSuffix(frame, "\n\n") || strings.Contains(frame, "[DONE]") {
+	if frame := render("", false, service.AgentRunEvent{Event: "workflow_finished"}); !strings.HasSuffix(frame, "\n\ndata:[DONE]\n\n") || strings.Count(frame, "[DONE]") != 1 {
 		t.Fatal(frame)
 	}
+	for _, surface := range []string{"", "session"} {
+		for _, terminal := range []string{"error", "cancelled"} {
+			raw := render(surface, false, service.AgentRunEvent{Event: "message", Data: map[string]any{"content": "partial"}}, service.AgentRunEvent{Event: terminal}, service.AgentRunEvent{Event: "done"})
+			if surface != "" && (!strings.Contains(raw, `"event":"error"`) || strings.Contains(raw, `"message":"Task has been canceled"`) != (terminal == "cancelled")) {
+				t.Fatalf("wrong completion error: %s", raw)
+			}
+			if strings.Contains(raw, "[DONE]") || !strings.Contains(raw, "partial") {
+				t.Fatal(raw)
+			}
+		}
+		done := render(surface, false, service.AgentRunEvent{Event: "done"}, service.AgentRunEvent{Event: "done"})
+		if done != "data:[DONE]\n\n" {
+			t.Fatalf("wrong terminal for %s: %q", surface, done)
+		}
+	}
 	raw := render("session", false, service.AgentRunEvent{SessionID: "session", Event: "waiting_for_user", Data: map[string]any{"fn": func() {}, "question": "q"}})
-	if strings.Count(raw, "session_id") != 1 || !strings.Contains(raw, `"fn":null`) || !strings.Contains(raw, `"question":"q"`) || strings.Count(raw, "[DONE]") != 1 || !strings.HasSuffix(raw, "\n\ndata: [DONE]\n\n") {
+	if strings.Count(raw, "session_id") != 1 || !strings.Contains(raw, `"fn":null`) || !strings.Contains(raw, `"question":"q"`) || strings.Count(raw, "[DONE]") != 1 || !strings.HasSuffix(raw, "\n\ndata:[DONE]\n\n") {
 		t.Fatal(raw)
 	}
 

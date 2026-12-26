@@ -112,6 +112,9 @@ type ChatInvoker interface {
 // dispatch a chat call. Driver / APIKey / ModelName are kept here so the
 // invoker can wire the right provider without the component caring.
 type ChatInvokeRequest struct {
+	// Set only for direct, untransformed terminal answers. Auxiliary model
+	// calls (summaries, grounding, structured retries) never inherit this.
+	emit             runtime.MessageEmitter
 	Thinking         string
 	Driver           string
 	ModelName        string
@@ -235,7 +238,12 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*C
 	if req.MaxTokens != nil {
 		options = append(options, model.WithMaxTokens(*req.MaxTokens))
 	}
-	out, err := chatModel.Generate(ctx, toEinoMessages(req.Messages), options...)
+	var out *schema.Message
+	if req.emit != nil {
+		out, err = streamModelAnswer(ctx, chatModel, toEinoMessages(req.Messages), req.emit, options...)
+	} else {
+		out, err = chatModel.Generate(ctx, toEinoMessages(req.Messages), options...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +255,52 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*C
 		resp.Tokens = out.ResponseMeta.Usage.TotalTokens
 	}
 	return resp, nil
+}
+
+// streamModelAnswer drains the existing Eino reader exactly once. The same
+// chunks feed the live consumer and the completed component value, including
+// structured tool calls and token metadata. Closing also cancels the driver.
+func streamModelAnswer(ctx context.Context, chat model.ToolCallingChatModel, input []*schema.Message, emit runtime.MessageEmitter, opts ...model.Option) (*schema.Message, error) {
+	reader, err := chat.Stream(ctx, input, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if reader == nil {
+		return nil, fmt.Errorf("model returned no stream")
+	}
+	defer reader.Close()
+	var chunks []*schema.Message
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		msg, err := reader.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if msg == nil {
+			continue
+		}
+		if msg.Role != "" && msg.Role != schema.Assistant {
+			return nil, fmt.Errorf("unexpected model stream role")
+		}
+		if msg.Content != "" || msg.ReasoningContent != "" {
+			if err := emit(msg.Content, msg.ReasoningContent); err != nil {
+				return nil, err
+			}
+		}
+		chunks = append(chunks, msg)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(chunks) == 0 {
+		return nil, fmt.Errorf("model returned no response")
+	}
+	return schema.ConcatMessages(chunks)
 }
 
 // fitLLMMessages runs after prompt expansion, history, files and retry text
@@ -410,6 +464,9 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 		ModelName: p.ModelID, Messages: msgs, Thinking: p.Thinking,
 		Temperature: p.Temperature, TopP: p.TopP, MaxTokens: p.MaxTokens,
 		PresencePenalty: p.PresencePenalty, FrequencyPenalty: p.FrequencyPenalty,
+	}
+	if !p.JSONOutput && p.OutputStructure == nil {
+		request.emit = runtime.MessageEmitterFromContext(ctx)
 	}
 	resp, err := inv.Invoke(ctx, request)
 	if err != nil {

@@ -3,6 +3,7 @@ package component
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -66,7 +67,7 @@ func TestExeSQL_V1DSLExactNumbersReachToolDecoder(t *testing.T) {
 	}
 	for _, key := range []string{"port", "top_n"} {
 		for _, value := range []any{float64(3.5), json.Number("2.5")} {
-			patched := mapCopy(params)
+			patched := maps.Clone(params)
 			patched[key] = value
 			if _, err := New("ExeSQL", patched); err == nil {
 				t.Fatalf("fractional %s accepted", key)

@@ -44,13 +44,7 @@ func agentTurnContent(messages []map[string]any) (string, []map[string]any) {
 	var downloads []component.DownloadInfo
 	for _, m := range messages {
 		downloads = append(downloads, component.ExtractDownloads(m["downloads"])...)
-		text, _ := m["content"].(string)
-		content.WriteString(text)
-		if m["start_to_think"] == true {
-			content.WriteString("<think>")
-		} else if m["end_to_think"] == true {
-			content.WriteString("</think>")
-		}
+		content.WriteString(AgentMessageText(m))
 	}
 	return content.String(), component.DownloadMetadata(downloads)
 }
