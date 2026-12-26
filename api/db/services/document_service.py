@@ -2402,7 +2402,7 @@ class DocumentService(CommonService):
         return query.all()
 
     @classmethod
-    def get_unfinished_docs(cls, db: Session):
+    def get_unfinished_docs(cls, db: Session) -> list[dict[str, Any]]:
         # Subquery: doc_ids with unfinished tasks
         unfinished_task_query = select(Task.doc_id).where(Task.progress >= 0, Task.progress < 1).scalar_subquery()
 
@@ -2415,6 +2415,9 @@ class DocumentService(CommonService):
             or_(cls.model.run.is_(None), cls.model.run != TaskStatus.CANCEL.value),
             or_(
                 and_(cls.model.progress < 1, cls.model.progress > 0),
+                # Canonical ingestion starts at zero. A short task can finish
+                # before the first poll and disappear from unfinished_task_query.
+                and_(cls.model.run == TaskStatus.RUNNING.value, cls.model.progress == 0, select(Task.id).where(Task.doc_id == cls.model.id).exists()),
                 cls.model.id.in_(unfinished_task_query),  # including unfinished tasks like GraphRAG, RAPTOR and Mindmap
                 and_(cls.model.progress == -1, cls.model.run == TaskStatus.FAIL.value, cls.model.id.in_(docs_with_non_failed_tasks)),  # re-sync failed docs with recoverable tasks
             ),
