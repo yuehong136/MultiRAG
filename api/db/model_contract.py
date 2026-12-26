@@ -60,6 +60,19 @@ class DiscoveredModel(ModelRegistration):
     source: Literal["static", "remote"]
 
 
+class ModelImportInput(ModelInput):
+    version: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    remote: StrictBool
+    model_names: list[Annotated[StrictStr, Field(min_length=1, max_length=128)]] = Field(min_length=1, max_length=2000)
+
+    @field_validator("model_names")
+    @classmethod
+    def distinct_names(cls, names: list[str]) -> list[str]:
+        if len(names) != len(set(names)):
+            raise ValueError("Duplicate model selection")
+        return names
+
+
 class ConnectionCandidate(ModelInput):
     api_key: StrictStr = Field(default="", repr=False, description="May be omitted for VLLM only.")
     base_url: StrictStr = Field(default="", max_length=2048)

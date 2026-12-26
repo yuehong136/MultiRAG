@@ -48,11 +48,19 @@ class ModelConflict(ValueError):
         self.references = references
 
 
-def catalog_entries(provider_name: str, region: str = "") -> list[tuple[ModelRegistration, dict[str, Any]]]:
+def _catalog_factory(provider_name: str, region: str) -> dict[str, Any]:
     target = regional_provider(provider_name, region)
-    factory = next((item for item in settings.FACTORY_LLM_INFOS if item["name"] == target), None)
+    factory: dict[str, Any] | None = next((item for item in settings.FACTORY_LLM_INFOS if item["name"] == target), None)
     if factory is None:
         raise LookupError("Provider not found")
+    return factory
+
+
+def catalog_entries(provider_name: str, region: str = "") -> list[tuple[ModelRegistration, dict[str, Any]]]:
+    return _catalog_entries(_catalog_factory(provider_name, region))
+
+
+def _catalog_entries(factory: dict[str, Any]) -> list[tuple[ModelRegistration, dict[str, Any]]]:
     result = []
     for item in factory.get("llm", []):
         raw_types = item.get("mdl_type", item.get("model_type"))
@@ -98,14 +106,15 @@ def supported_capabilities(provider_name: str) -> set[str]:
     return capabilities
 
 
-async def discover_models(provider_name: str, request: DiscoveryInput) -> list[DiscoveredModel]:
-    """Discover declarations only; no SQL, registration, inference or credential cache."""
+def static_discoveries(provider_name: str, region: str) -> dict[str, DiscoveredModel]:
+    return _static_discoveries(provider_name, _catalog_factory(provider_name, region))
+
+
+def _static_discoveries(provider_name: str, factory: dict[str, Any]) -> dict[str, DiscoveredModel]:
     if provider_name not in {item["name"] for item in public_factories()}:
         raise LookupError("Provider not found")
-    target = regional_provider(provider_name, request.region)
-    factory = next(item for item in settings.FACTORY_LLM_INFOS if item["name"] == target)
     merged: dict[str, DiscoveredModel] = {}
-    for declaration, raw in catalog_entries(provider_name, request.region):
+    for declaration, raw in _catalog_entries(factory):
         features = raw.get("features")
         if features is None:
             features = (["is_tools"] if declaration.is_tools else []) + (["thinking"] if raw.get("thinking") is True else [])
@@ -124,6 +133,13 @@ async def discover_models(provider_name: str, request: DiscoveryInput) -> list[D
     if provider_name == "MinerU" and not merged:
         # MinerU's active adapter uses /file_parse, not an OpenAI model inventory.
         merged["MinerU"] = DiscoveredModel(model_name="MinerU", model_types=["ocr"], max_tokens=0, features=[], display_name="MinerU", source="static")
+    return merged
+
+
+async def discover_models(provider_name: str, request: DiscoveryInput, *, preserve_presets: bool = False) -> list[DiscoveredModel]:
+    """Discover declarations only; no SQL, registration, inference or credential cache."""
+    factory = _catalog_factory(provider_name, request.region)
+    merged = _static_discoveries(provider_name, factory)
     from core.llm import ModelMeta
 
     adapter = ModelMeta.get(provider_name)
@@ -140,7 +156,11 @@ async def discover_models(provider_name: str, request: DiscoveryInput) -> list[D
                 display_name=metadata.display_name or metadata.name,
                 source="remote",
             )
-            # Current remote capabilities replace stale static declarations as one unit.
+            # A saved connection can expose only IDs with inferred types and default
+            # limits. Preserve curated registrations on a match. The original
+            # new-connection discovery contract still prefers the live declaration.
+            if preserve_presets and item.model_name in merged:
+                continue
             merged[item.model_name] = item
     return sorted(merged.values(), key=lambda item: item.model_name)
 
@@ -280,7 +300,14 @@ async def add_model(
     validate_video_model(provider.provider_name, registration.model_name, registration.model_types)
     if await db.scalar(select(TenantModel.id).where(TenantModel.instance_id == instance.id, TenantModel.model_name == registration.model_name)):
         raise ModelConflict("Model already exists")
-    model = TenantModel(
+    model = registered_model(provider, instance, registration, extra=extra, verified=verified)
+    db.add(model)
+    await db.flush()
+    return model_projection(model, instance, provider)
+
+
+def registered_model(provider: TenantModelProvider, instance: TenantModelInstance, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool = False) -> TenantModel:
+    return TenantModel(
         provider_id=provider.id,
         instance_id=instance.id,
         model_name=registration.model_name,
@@ -288,9 +315,6 @@ async def add_model(
         status="active",
         extra={**(extra or {}), **({"verify": "success"} if verified else {}), "max_tokens": registration.max_tokens, "is_tools": registration.is_tools},
     )
-    db.add(model)
-    await db.flush()
-    return model_projection(model, instance, provider)
 
 
 async def update_instance_models(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, request: InstanceModelTypesInput) -> None:

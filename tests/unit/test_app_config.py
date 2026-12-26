@@ -805,3 +805,22 @@ class TestSingleton:
 
 class ServerDefaults:
     HTTP_PORT = app_config.ServerConfig().http_port
+
+
+def test_model_catalog_tracks_atomic_replacement_without_process_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_config, "get_project_base_directory", lambda: str(tmp_path))
+    folder = tmp_path / "configs"
+    folder.mkdir()
+    path = folder / "llm_factories.json"
+    path.write_text('{"factory_llm_infos":[{"name":"one"}]}', encoding="utf-8")
+    first = app_config.get_factory_llm_infos()
+    assert first == [{"name": "one"}]
+    assert app_config.get_factory_llm_infos() is first
+    replacement = folder / "next.json"
+    replacement.write_text('{"factory_llm_infos":[{"name":"two"}]}', encoding="utf-8")
+    replacement.replace(path)
+    assert app_config.get_factory_llm_infos() == [{"name": "two"}]
+    path.write_text("{", encoding="utf-8")
+    assert app_config.get_factory_llm_infos() == []
+    path.write_text('{"factory_llm_infos":[{"name":"recovered"}]}', encoding="utf-8")
+    assert app_config.get_factory_llm_infos() == [{"name": "recovered"}]
