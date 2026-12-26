@@ -192,7 +192,7 @@ func TestSwitchDocumentPipelineSnapshotHTTP(t *testing.T) {
 	owner, active, kb, doc := f.Prefix, "1", utility.GenerateUUID(), utility.GenerateUUID()
 	old, selected, other, name := "deleted-canvas", "dataset-canvas", "other-canvas", "fixture.txt"
 	node := func(component string) any {
-		return map[string]any{"obj": map[string]any{"component_name": component, "params": map[string]any{"mode": "canvas"}}}
+		return map[string]any{"obj": map[string]any{"component_name": component, "params": map[string]any{"mode": "canvas", "enabled": false, "pdf": map[string]any{}, "llm_id": ""}}}
 	}
 	graph := map[string]any{"components": map[string]any{"File": node("File"), "Parser:initial": node("Parser"), "prep": node("Extractor"), "chunker": node("TokenChunker")}}
 	f.add(t, &entity.UserCanvas{ID: selected, UserID: owner, CanvasCategory: "dataflow_canvas", DSL: entity.JSONMap{"dsl": graph}})
@@ -257,6 +257,9 @@ func TestSwitchDocumentPipelineSnapshotHTTP(t *testing.T) {
 	plain := common.DeepMergeMaps(global, map[string]any{"prep": map[string]any{"enabled": true}})
 	check(`{"pipeline_id":"other-canvas","parser_config":{"prep":{"enabled":true}}}`, 0, &other, plain)
 	check(`{"pipeline_id":"other-canvas"}`, 0, &other, plain)
+	check(`{"parser_config":{"prep":{"outputs":{}}}}`, common.CodeDataError, &other, plain)
+	check(`{"parser_config":{"prep":{"enabled":true,"wire":"bad"},"Parser:unknown":{"x":true}}}`, 0, &other, plain)
+	check(`{"pipeline_id":"other-canvas","parser_config":{"File":{"location":"bad"}}}`, common.CodeDataError, &other, plain)
 	inherited := common.DeepMergeMaps(global, map[string]any{"Parser:initial": kbConfig["Parser:initial"], "prep": kbConfig["prep"]})
 	check(`{"pipeline_id":null}`, 0, nil, inherited)
 	check(`{"pipeline_id":"other-canvas"}`, 0, &other, global)

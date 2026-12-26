@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -136,6 +137,29 @@ func (r *Registry) Refs() []string { return slices.Clone(r.refs) }
 func (r *Registry) IsValid(id string) bool {
 	_, ok := r.templates[common.CanonicalParserID(id)]
 	return ok
+}
+
+// DefaultParserID uses media type before file extension. An installation
+// without the specialized template keeps the selected dataset parser.
+func (r *Registry) DefaultParserID(fileType, filename, fallback string) string {
+	var id string
+	switch strings.ToLower(fileType) {
+	case "visual":
+		id = "picture"
+	case "aural":
+		id = "audio"
+	default:
+		switch strings.ToLower(filepath.Ext(strings.TrimSpace(filename))) {
+		case ".ppt", ".pptx", ".pages":
+			id = "presentation"
+		case ".msg", ".eml":
+			id = "email"
+		}
+	}
+	if id != "" && r.IsValid(id) {
+		return id
+	}
+	return fallback
 }
 
 func LoadBuiltinDSL(id string) (map[string]any, error) {

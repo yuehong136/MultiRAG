@@ -170,6 +170,19 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 	})
 }
 
+// Fail explicitly instead of applying a default when an old client attempts
+// to select a parser through the retired field.
+func bindDatasetWrite(c *gin.Context, req any) error {
+	var keys map[string]json.RawMessage
+	if err := c.ShouldBindBodyWithJSON(&keys); err != nil {
+		return err
+	}
+	if _, retired := keys["chunk_method"]; retired {
+		return fmt.Errorf("Use parser_id for builtin parsers")
+	}
+	return c.ShouldBindBodyWithJSON(req)
+}
+
 // CreateDataset handles POST /api/v1/datasets.
 func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
@@ -179,7 +192,7 @@ func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 	}
 
 	var req service.CreateDatasetRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindDatasetWrite(c, &req); err != nil {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
@@ -520,7 +533,7 @@ func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {
 	}
 
 	var req service.UpdateDatasetRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindDatasetWrite(c, &req); err != nil {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}

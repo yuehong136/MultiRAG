@@ -99,12 +99,15 @@ func TestChunkListExactIDAndPagination(t *testing.T) {
 		}
 		for field, want := range map[string]any{
 			"id": "doc", "dataset_id": listDatasetID, "kb_id": listDatasetID,
-			"chunk_method": "manual", "parser_id": "manual",
+			"parser_id":   "manual",
 			"token_count": int64(123), "token_num": int64(123), "chunk_count": int64(5), "chunk_num": int64(5),
 		} {
 			if got.Doc[field] != want {
 				t.Fatalf("doc.%s=%v want %v", field, got.Doc[field], want)
 			}
+		}
+		if _, retired := got.Doc["chunk_method"]; retired {
+			t.Fatal("legacy parser key on chunk list")
 		}
 		row := got.Chunks[0]
 		for field, want := range map[string]any{

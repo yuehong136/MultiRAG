@@ -649,31 +649,25 @@ func BuiltinDocumentDSL(doc *entity.Document) (map[string]any, error) {
 	if !ok {
 		return nil, errors.New("invalid ingestion template components")
 	}
+	overrides := filterPipelineParams(common.ExtractPipelineDefaults(dsl), doc.ParserConfig)
 	for id, n := range nodes {
 		node, _ := n.(map[string]any)
 		obj, _ := node["obj"].(map[string]any)
-		if id == "Extractor:AutoExtractDefault" && obj["component_name"] == "Extractor" {
-			params, ok := obj["params"].(map[string]any)
-			if !ok {
-				return nil, errors.New("invalid extractor parameters")
-			}
-			for _, key := range []string{"auto_keywords", "auto_questions"} {
-				if value, ok := doc.ParserConfig[key]; ok {
-					params[key] = value
-				}
-			}
+		params, _ := obj["params"].(map[string]any)
+		if params == nil {
 			continue
 		}
-		if obj["component_name"] != "TokenChunker" {
-			continue
+		if patch, ok := overrides[id].(map[string]any); ok {
+			// Extractors always resolve the model of the current tenant.
+			if obj["component_name"] == "Extractor" {
+				delete(patch, "llm_id")
+			}
+			params = common.DeepMergeMaps(params, patch)
+			obj["params"] = params
 		}
-		params, ok := obj["params"].(map[string]any)
-		if !ok {
-			return nil, errors.New("invalid chunker parameters")
-		}
-		for key, target := range map[string]string{"chunk_token_num": "chunk_token_size", "overlapped_percent": "overlapped_percent", "table_context_size": "table_context_size", "image_context_size": "image_context_size"} {
-			if value, ok := doc.ParserConfig[key]; ok {
-				params[target] = value
+		for key, target := range builtinParserKeys(id, obj["component_name"]) {
+			if v, ok := doc.ParserConfig[key]; ok {
+				params[target] = v
 			}
 		}
 	}

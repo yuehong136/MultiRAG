@@ -102,7 +102,7 @@ type CreateDatasetRequest struct {
 	Description        *string                `json:"description,omitempty"`
 	EmbeddingModel     *string                `json:"embedding_model,omitempty"`
 	Permission         *string                `json:"permission,omitempty"`
-	ChunkMethod        *string                `json:"chunk_method,omitempty"`
+	ParserID           *string                `json:"parser_id,omitempty"`
 	ParseType          *int                   `json:"parse_type,omitempty"`
 	PipelineID         *string                `json:"pipeline_id,omitempty"`
 	ParserConfig       map[string]interface{} `json:"parser_config,omitempty"`
@@ -232,7 +232,7 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 	permission := "me"
 	embeddingModel := ""
 	parserConfig := req.ParserConfig
-	pipelineID := req.PipelineID
+	requestedParser, requestedPipeline := req.ParserID, req.PipelineID
 	description := req.Description
 	avatar := req.Avatar
 	var language *string
@@ -254,23 +254,6 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 			return nil, common.CodeDataError, errors.New("Input should be 'me' or 'team'")
 		}
 	}
-	if req.ChunkMethod != nil {
-		parserID = strings.TrimSpace(*req.ChunkMethod)
-		if err := validateParserID(parserID); err != nil {
-			return nil, common.CodeDataError, err
-		}
-		pipelineID = nil
-	}
-	if req.ParseType != nil && (*req.ParseType < 0 || *req.ParseType > 64) {
-		return nil, common.CodeDataError, fmt.Errorf("Input should be between 0 and 64")
-	}
-	if req.PipelineID != nil {
-		normalizedPipelineID, err := normalizeDatasetPipelineID(*req.PipelineID)
-		if err != nil {
-			return nil, common.CodeDataError, err
-		}
-		pipelineID = normalizedPipelineID
-	}
 	if req.EmbeddingModel != nil {
 		embeddingModel = strings.TrimSpace(*req.EmbeddingModel)
 		if err := validateDatasetEmbeddingModel(embeddingModel); err != nil {
@@ -282,7 +265,7 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 	}
 
 	// ext mirrors the Python REST implementation and overrides known top-level fields.
-	if err := validateParserExtension(req.Ext); err != nil {
+	if err := validateParserExtension(req.Ext, req.ParseType); err != nil {
 		return nil, common.CodeDataError, err
 	}
 	for key, value := range req.Ext {
@@ -348,29 +331,16 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 				return nil, common.CodeDataError, err
 			}
 			embeddingModel = embeddingModelValue
-		case "chunk_method", "parser_id":
-			parserIDValue, ok := value.(string)
+		case "parser_id", "pipeline_id":
+			id, ok := value.(string)
 			if !ok {
-				return nil, common.CodeDataError, validateParserID("")
+				return nil, common.CodeDataError, fmt.Errorf("%s must be a string", key)
 			}
-			parserIDValue = strings.TrimSpace(parserIDValue)
-			if err := validateParserID(parserIDValue); err != nil {
-				return nil, common.CodeDataError, err
+			if key == "parser_id" {
+				requestedParser = &id
+			} else {
+				requestedPipeline = &id
 			}
-			parserID = parserIDValue
-			if _, explicit := req.Ext["pipeline_id"]; !explicit {
-				pipelineID = nil
-			}
-		case "pipeline_id":
-			pipelineIDValue, ok := value.(string)
-			if !ok {
-				return nil, common.CodeDataError, errors.New("pipeline_id must be 32 hex characters")
-			}
-			normalizedPipelineID, err := normalizeDatasetPipelineID(pipelineIDValue)
-			if err != nil {
-				return nil, common.CodeDataError, err
-			}
-			pipelineID = normalizedPipelineID
 		case "parser_config":
 			parserConfigValue, ok := value.(map[string]interface{})
 			if !ok {
@@ -383,20 +353,24 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 		}
 	}
 
-	// parser_id wins when it is present; otherwise parse_type and pipeline_id must arrive together.
-	if parserID == "" {
-		if req.ParseType == nil && pipelineID == nil {
-			parserID = "naive"
-		} else if req.ParseType == nil || pipelineID == nil {
-			missingFields := make([]string, 0, 2)
-			if req.ParseType == nil {
-				missingFields = append(missingFields, "parse_type")
-			}
-			if pipelineID == nil {
-				missingFields = append(missingFields, "pipeline_id")
-			}
-			return nil, common.CodeDataError, fmt.Errorf("parser_id omitted -> required fields missing: %s", strings.Join(missingFields, ", "))
+	requestedParser, requestedPipeline, err = selectDatasetParser(req.ParseType, requestedParser, requestedPipeline)
+	if err != nil {
+		return nil, common.CodeDataError, err
+	}
+	var pipelineID *string
+	if requestedPipeline != nil {
+		pipelineID, err = normalizeDatasetPipelineID(*requestedPipeline)
+		if err != nil {
+			return nil, common.CodeDataError, err
 		}
+	}
+	if requestedParser != nil {
+		parserID = strings.TrimSpace(*requestedParser)
+		if err := validateParserID(parserID); err != nil {
+			return nil, common.CodeDataError, err
+		}
+	} else {
+		parserID = "naive"
 	}
 
 	if req.AutoMetadataConfig != nil {
@@ -404,14 +378,14 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 	}
 
 	if pipelineID == nil {
-		parserConfig = common.GetParserConfig(parserID, parserConfig)
+		parserConfig, err = BuiltinParserConfig(parserID, nil, parserConfig)
+		if err != nil {
+			return nil, common.CodeDataError, err
+		}
 		parserConfig["llm_id"] = datasetChatModel(tenant)
 		if err := validateDatasetParserConfigSize(parserConfig); err != nil {
 			return nil, common.CodeDataError, err
 		}
-	} else if parserID == "" {
-		// Retain a usable builtin when the dataset later leaves the pipeline.
-		parserID = "naive"
 	}
 
 	embdID := tenant.EmbdID
@@ -689,15 +663,16 @@ func ParserEnabled(id string) bool {
 	return id != "tag" || cfg == nil || (cfg.DocEngine.Type != server.EngineMilvus && cfg.DocEngine.Type != server.EngineInfinity)
 }
 
-func validateParserExtension(ext map[string]any) error {
-	_, parser := ext["parser_id"]
-	_, chunk := ext["chunk_method"]
-	if parser && chunk {
-		return errors.New("Supply only one parser field in ext")
+func validateParserExtension(ext map[string]any, mode *int) error {
+	if _, retired := ext["chunk_method"]; retired {
+		return errors.New("Use parser_id for builtin parsers")
 	}
-	for _, key := range []string{"parser_id", "chunk_method"} {
-		if value, ok := ext[key]; ok {
-			id, _ := value.(string)
+	if v, present := ext["parser_id"]; present {
+		id, ok := v.(string)
+		if !ok {
+			return errors.New("parser_id must be a string")
+		}
+		if mode == nil || *mode != 2 {
 			return validateParserID(strings.TrimSpace(id))
 		}
 	}
@@ -850,6 +825,9 @@ func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]
 // A save merges nested defaults. A later run replaces only the supplied
 // top-level parameter keys of each component.
 func (p datasetPipeline) parserConfig(base, patch map[string]any, seedModel string) (entity.JSONMap, error) {
+	if p.params != nil {
+		patch = filterPipelineParams(p.params, patch)
+	}
 	cfg := common.MergePipelineParameters(base, patch, p.params, p.parsers)
 	common.InjectExtractorLLMID(cfg, seedModel)
 	if err := validateDatasetParserConfigSize(cfg); err != nil {
@@ -907,7 +885,7 @@ func datasetListItemToMap(kb *entity.KnowledgebaseListItem) map[string]interface
 		"document_count":  kb.DocNum,
 		"token_num":       kb.TokenNum,
 		"chunk_count":     kb.ChunkNum,
-		"chunk_method":    kb.ParserID,
+		"parser_id":       kb.ParserID,
 		"embedding_model": kb.EmbdID,
 		"nickname":        kb.Nickname,
 	}
@@ -944,7 +922,7 @@ func datasetToMap(kb *entity.Knowledgebase) map[string]interface{} {
 		"chunk_count":              kb.ChunkNum,
 		"similarity_threshold":     kb.SimilarityThreshold,
 		"vector_similarity_weight": kb.VectorSimilarityWeight,
-		"chunk_method":             kb.ParserID,
+		"parser_id":                kb.ParserID,
 		"parser_config":            kb.ParserConfig,
 		"pagerank":                 kb.Pagerank,
 		"create_time":              kb.CreateTime,
@@ -1023,7 +1001,7 @@ type UpdateDatasetRequest struct {
 	EmbeddingModel         *string                    `json:"embedding_model,omitempty"`
 	Permission             *string                    `json:"permission,omitempty"`
 	ParserID               *string                    `json:"parser_id,omitempty"`
-	ChunkMethod            *string                    `json:"chunk_method,omitempty"`
+	ParseType              *int                       `json:"parse_type,omitempty"`
 	Pagerank               *int64                     `json:"pagerank,omitempty"`
 	ParserConfig           map[string]interface{}     `json:"parser_config,omitempty"`
 	PipelineID             *string                    `json:"pipeline_id,omitempty"`
@@ -1039,22 +1017,10 @@ func datasetConnectorsOrEmpty(connectors []*dao.ConnectorDatasetListItem) []*dao
 }
 
 func datasetUpdateParserID(req UpdateDatasetRequest) (string, bool, error) {
-	if req.ParserID != nil && req.ChunkMethod != nil {
-		return "", true, errors.New("Supply only one parser field")
-	}
-	parserID := ""
-	provided := false
-	if req.ParserID != nil {
-		parserID = strings.TrimSpace(*req.ParserID)
-		provided = true
-	}
-	if req.ChunkMethod != nil {
-		parserID = strings.TrimSpace(*req.ChunkMethod)
-		provided = true
-	}
-	if !provided {
+	if req.ParserID == nil {
 		return "", false, nil
 	}
+	parserID := strings.TrimSpace(*req.ParserID)
 	if err := validateParserID(parserID); err != nil {
 		return "", true, err
 	}
@@ -1139,7 +1105,7 @@ func normalizeDatasetUpdateExt(req UpdateDatasetRequest) (UpdateDatasetRequest, 
 	if len(req.Ext) == 0 {
 		return req, nil
 	}
-	if err := validateParserExtension(req.Ext); err != nil {
+	if err := validateParserExtension(req.Ext, req.ParseType); err != nil {
 		return req, err
 	}
 	fields := map[string]any{}
@@ -1151,8 +1117,8 @@ func normalizeDatasetUpdateExt(req UpdateDatasetRequest) (UpdateDatasetRequest, 
 			if req.EmbdID == nil && req.EmbeddingModel == nil {
 				fields[key] = v
 			}
-		case "parser_id", "chunk_method":
-			if req.ParserID == nil && req.ChunkMethod == nil {
+		case "parser_id":
+			if req.ParserID == nil {
 				fields[key] = v
 			}
 		case "connectors", "auto_metadata_config", "ext", "parse_type":
@@ -1180,6 +1146,9 @@ func normalizeDatasetUpdateExt(req UpdateDatasetRequest) (UpdateDatasetRequest, 
 
 func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID string, req UpdateDatasetRequest, store engine.DocEngine) (map[string]any, common.ErrorCode, error) {
 	req, err := normalizeDatasetUpdateExt(req)
+	if err == nil {
+		req.ParserID, req.PipelineID, err = selectDatasetParser(req.ParseType, req.ParserID, req.PipelineID)
+	}
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
@@ -1367,6 +1336,9 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req UpdateData
 			return nil, err
 		}
 		updates["pipeline_id"] = pipeline
+		if pipeline == nil && !provided && kb.ParserID == "" {
+			updates["parser_id"] = "naive"
+		}
 	} else if provided && kb.PipelineID != nil {
 		updates["pipeline_id"] = (*string)(nil)
 	}
@@ -1467,13 +1439,17 @@ func updateDatasetParser(tx *gorm.DB, tenant *entity.Tenant, kb *entity.Knowledg
 		return nil
 	}
 	base := map[string]any(kb.ParserConfig)
-	if current != "" {
-		base = common.GetParserConfig(parser, datasetSettings(kb.ParserConfig))
-	} else if switched {
-		base = common.GetParserConfig(parser, nil)
+	if switched {
+		base = datasetSettings(kb.ParserConfig)
+	}
+	if parser == "" {
+		parser = "naive"
 	}
 	patch := normalizeDatasetUpdateParserConfig(req.ParserConfig)
-	cfg := common.DeepMergeMaps(base, patch)
+	cfg, err := BuiltinParserConfig(parser, base, patch)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errDatasetParserConfig, err)
+	}
 	if children, ok := cfg["enable_children"].(bool); ok && !children && patch["parent_child"] != nil {
 		cfg["parent_child"] = map[string]any{}
 	}

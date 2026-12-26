@@ -14,7 +14,7 @@ func TestBuiltinParserContract(t *testing.T) {
 		if err := validateParserID(id); err != nil {
 			t.Errorf("reject %s: %v", id, err)
 		}
-		if got, ok, err := datasetUpdateParserID(UpdateDatasetRequest{ChunkMethod: &id}); err != nil || !ok || got != id {
+		if got, ok, err := datasetUpdateParserID(UpdateDatasetRequest{ParserID: &id}); err != nil || !ok || got != id {
 			t.Errorf("dataset parser %s: %v", got, err)
 		}
 	}
@@ -23,7 +23,7 @@ func TestBuiltinParserContract(t *testing.T) {
 			t.Errorf("parser %s: %v", id, err)
 		}
 		for _, key := range []string{"chunk_method", "parser_id"} {
-			_, err := (&DocumentService{}).validateDatasetDocumentUpdate(nil, &entity.Document{}, &UpdateDatasetDocumentRequest{ChunkMethod: &id, ParserID: &id}, map[string]bool{key: true})
+			_, err := (&DocumentService{}).validateDatasetDocumentUpdate(nil, &entity.Document{}, &UpdateDatasetDocumentRequest{ParserID: &id}, map[string]bool{key: true})
 			if err == nil {
 				t.Errorf("accepted %s %s", key, id)
 			}
@@ -32,11 +32,8 @@ func TestBuiltinParserContract(t *testing.T) {
 	if !reflect.DeepEqual(common.GetParserConfig("naive", nil), common.GetParserConfig("general", nil)) || common.GetParserConfig("general", nil)["chunk_token_num"] != 512 {
 		t.Fatal("default parser config mismatch")
 	}
-	general := "general"
-	updates := map[string]any{}
-	reset, config := (&DocumentService{}).updateChunkMethod(&entity.Document{ParserID: "naive"}, &UpdateDatasetDocumentRequest{ChunkMethod: &general}, map[string]bool{"chunk_method": true}, updates)
-	if reset || config != nil || len(updates) != 0 {
-		t.Fatal("alias reset an indexed generation")
+	if common.CanonicalParserID("general") != common.CanonicalParserID("naive") {
+		t.Fatal("alias must address the same parser")
 	}
 }
 
@@ -72,24 +69,24 @@ func TestBuiltinDocumentDSLDoesNotLeakOverrides(t *testing.T) {
 func TestBuiltinParserContractRejectsConflictsAndHonorsMedia(t *testing.T) {
 	basic, other, flow := "naive", "book", "flow"
 	for _, ext := range []map[string]any{{"chunk_method": basic, "parser_id": other}, {"parser_id": "unknown"}, {"chunk_method": nil}} {
-		if _, err := normalizeDatasetUpdateExt(UpdateDatasetRequest{ChunkMethod: &basic, Ext: ext}); err == nil {
+		if _, err := normalizeDatasetUpdateExt(UpdateDatasetRequest{ParserID: &basic, Ext: ext}); err == nil {
 			t.Fatalf("accepted %v", ext)
 		}
 	}
-	if _, _, err := datasetUpdateParserID(UpdateDatasetRequest{ParserID: &basic, ChunkMethod: &other}); err == nil {
+	if _, _, err := selectDatasetParser(nil, &basic, &flow); err == nil {
 		t.Fatal("ambiguous parser selection")
 	}
 	service := &DocumentService{}
 	for _, fields := range []map[string]bool{{"chunk_method": true, "parser_id": true}, {"pipeline_id": true, "chunk_method": true}} {
-		if _, err := service.validateDatasetDocumentUpdate(nil, &entity.Document{}, &UpdateDatasetDocumentRequest{ParserID: &basic, ChunkMethod: &other, PipelineID: &flow}, fields); err == nil {
+		if _, err := service.validateDatasetDocumentUpdate(nil, &entity.Document{}, &UpdateDatasetDocumentRequest{ParserID: &basic, PipelineID: &flow}, fields); err == nil {
 			t.Fatal("ambiguous document parser")
 		}
 	}
 	for file, id := range map[string]string{"talk.MP3": "audio", "slides.PPTX": "presentation", "image.png": "picture", "video.mp4": "picture", "msg.eml": "email"} {
 		for _, key := range []string{"chunk_method", "parser_id"} {
 			for _, candidate := range []string{id, basic} {
-				_, err := service.validateDatasetDocumentUpdate(nil, &entity.Document{Name: &file}, &UpdateDatasetDocumentRequest{ParserID: &candidate, ChunkMethod: &candidate}, map[string]bool{key: true})
-				if (err == nil) != (candidate == id) {
+				_, err := service.validateDatasetDocumentUpdate(nil, &entity.Document{Name: &file}, &UpdateDatasetDocumentRequest{ParserID: &candidate}, map[string]bool{key: true})
+				if (err == nil) != (key == "parser_id" && candidate == id) {
 					t.Fatalf("%s %s %s: %v", file, key, candidate, err)
 				}
 			}

@@ -761,7 +761,6 @@ func isTimeString(s string) bool {
 
 type UpdateDatasetDocumentRequest struct {
 	Name         *string        `json:"name"`
-	ChunkMethod  *string        `json:"chunk_method"`
 	ParserID     *string        `json:"parser_id"`
 	ChunkCount   *int64         `json:"chunk_count"`
 	TokenCount   *int64         `json:"token_count"`
@@ -777,7 +776,7 @@ type UpdateDatasetDocumentResponse struct {
 	ID              string                 `json:"id"`
 	Thumbnail       *string                `json:"thumbnail,omitempty"`
 	DatasetID       string                 `json:"dataset_id"`
-	ChunkMethod     string                 `json:"chunk_method"`
+	ParserID        string                 `json:"parser_id"`
 	PipelineID      *string                `json:"pipeline_id"`
 	ParserConfig    map[string]interface{} `json:"parser_config"`
 	SourceType      string                 `json:"source_type"`
@@ -803,6 +802,10 @@ type UpdateDatasetDocumentResponse struct {
 	UpdateDate      *time.Time             `json:"update_date,omitempty"`
 }
 
+func selectsCanvas(req *UpdateDatasetDocumentRequest) bool {
+	return req.PipelineID != nil && strings.TrimSpace(*req.PipelineID) != ""
+}
+
 func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool) (common.ErrorCode, error) {
 	if req == nil {
 		return common.CodeDataError, errors.New("Invalid request payload")
@@ -825,17 +828,11 @@ func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity
 		}
 	}
 
-	if present["chunk_method"] && present["parser_id"] {
-		return common.CodeDataError, errors.New("Supply only one parser field")
+	if present["chunk_method"] {
+		return common.CodeDataError, errors.New("Use parser_id for builtin parsers")
 	}
-	if present["chunk_method"] || present["parser_id"] {
-		if present["pipeline_id"] && req.PipelineID != nil && strings.TrimSpace(*req.PipelineID) != "" {
-			return common.CodeDataError, errors.New("Nonempty pipeline_id conflicts with a builtin parser")
-		}
+	if present["parser_id"] && !selectsCanvas(req) {
 		value := req.ParserID
-		if present["chunk_method"] {
-			value = req.ChunkMethod
-		}
 		if value == nil {
 			return common.CodeDataError, errors.New("A builtin parser is required")
 		}
@@ -965,7 +962,7 @@ func (s *DocumentService) toUpdateDatasetDocumentResponse(doc *entity.Document, 
 		ID:              doc.ID,
 		Thumbnail:       doc.Thumbnail,
 		DatasetID:       doc.KbID,
-		ChunkMethod:     doc.ParserID,
+		ParserID:        doc.ParserID,
 		PipelineID:      doc.PipelineID,
 		ParserConfig:    map[string]interface{}(doc.ParserConfig),
 		SourceType:      doc.SourceType,
@@ -1053,21 +1050,18 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		config := req.ParserConfig
 		reset := false
 		switch {
-		case present["pipeline_id"] && req.PipelineID != nil && strings.TrimSpace(*req.PipelineID) != "":
+		case present["pipeline_id"] && selectsCanvas(req):
 			updates["pipeline_id"] = strings.TrimSpace(*req.PipelineID)
+			updates["parser_id"] = ""
 			reset = ResolveIngestionPipelineID(doc, &kb) != strings.TrimSpace(*req.PipelineID)
 		case present["parser_id"] && req.ParserID != nil && strings.TrimSpace(*req.ParserID) != "":
 			parserID := strings.TrimSpace(*req.ParserID)
 			changed := common.CanonicalParserID(parserID) != common.CanonicalParserID(doc.ParserID)
-			if changed {
+			if changed || ResolveIngestionPipelineID(doc, &kb) != "" {
 				updates["parser_id"] = parserID
 			}
 			updates["pipeline_id"] = ""
 			reset = changed || ResolveIngestionPipelineID(doc, &kb) != ""
-		case present["chunk_method"] && req.ChunkMethod != nil:
-			reset, config = s.updateChunkMethod(doc, req, present, updates)
-			reset = reset || ResolveIngestionPipelineID(doc, &kb) != ""
-			updates["pipeline_id"] = ""
 		case present["pipeline_id"]:
 			var next *string
 			if req.PipelineID != nil {
@@ -1078,12 +1072,45 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 			selected := *doc
 			selected.PipelineID = next
 			reset = before != ResolveIngestionPipelineID(&selected, &kb)
+			if ResolveIngestionPipelineID(&selected, &kb) != "" {
+				updates["parser_id"] = ""
+			}
 			updates["pipeline_id"] = next
 		}
 		if switchedConfig != nil {
 			updates["parser_config"] = switchedConfig
-		} else if len(config) > 0 {
-			updates["parser_config"] = s.updateDocumentParserConfig(doc, config)
+		} else if reset || len(config) > 0 {
+			selected := *doc
+			if id, ok := updates["parser_id"].(string); ok {
+				selected.ParserID = id
+			}
+			switch v := updates["pipeline_id"].(type) {
+			case string:
+				selected.PipelineID = &v
+			case *string:
+				selected.PipelineID = v
+			}
+			if ResolveIngestionPipelineID(&selected, &kb) == "" {
+				if selected.ParserID == "" {
+					selected.ParserID = selectUploadParser(utility.FileType(doc.Type), docName(doc), kb.ParserID)
+					if selected.ParserID == "" {
+						selected.ParserID = "naive"
+					}
+					updates["parser_id"] = selected.ParserID
+				}
+				base := map[string]any(doc.ParserConfig)
+				if reset {
+					base = datasetSettings(base)
+				}
+				cfg, err := BuiltinParserConfig(selected.ParserID, base, config)
+				if err != nil {
+					code = common.CodeDataError
+					return errDocumentPipelineConfig
+				}
+				updates["parser_config"] = cfg
+			} else {
+				updates["parser_config"] = s.updateDocumentParserConfig(doc, config)
+			}
 		}
 		statusChanged := present["enabled"] && req.Enabled != nil && (doc.Status == nil || *doc.Status != strconv.Itoa(*req.Enabled))
 		if statusChanged {
@@ -1221,37 +1248,35 @@ func (s *DocumentService) updateDocumentNameOnly(tx *gorm.DB, doc *entity.Docume
 
 var errDocumentPipelineConfig = errors.New("Invalid document pipeline parameters.")
 
-// A component may have an arbitrary ID. Never erase document-wide settings
-// when a canvas reuses one of the keys from DocumentParserConfigPatch.
-func isDocumentParserSetting(key string) bool {
-	switch key {
-	case "auto_keywords", "auto_questions", "chunk_token_num", "delimiter", "graphrag",
-		"html4excel", "layout_recognize", "parent_child", "enable_children", "children_delimiter",
-		"raptor", "compilation_template_group_id", "tag_kb_ids", "topn_tags", "filename_embd_weight",
-		"task_page_size", "pages", "image_context_size", "table_context_size", "toc_extraction",
-		"overlapped_percent", "mineru_parse_method", "mineru_formula_enable", "mineru_table_enable",
-		"mineru_lang", "enable_metadata", "metadata", "built_in_metadata", "llm_id", "analyze_hyperlink",
-		"hyperlink_urls", "video_prompt", "table_column_overrides", "table_column_mode", "table_column_roles",
-		"ext", "field_map", "table_column_names":
-		return true
-	}
-	return false
-}
-
 // Only a different, nonempty canvas can inherit stale per-node overrides.
 // The old canvas might have been deleted. Inspect only the authorized target.
 func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool) (entity.JSONMap, error) {
-	if !present["pipeline_id"] || present["chunk_method"] || present["parser_id"] {
+	if present["parser_id"] && !selectsCanvas(req) {
 		return nil, nil
 	}
 	selected := *doc
-	selected.PipelineID = req.PipelineID
+	if present["pipeline_id"] {
+		selected.PipelineID = req.PipelineID
+	}
 	target := ResolveIngestionPipelineID(&selected, kb)
 	if target == "" {
 		return nil, nil
 	}
-	if target == ResolveIngestionPipelineID(doc, kb) {
-		return nil, requireOwnedPipeline(tx, kb.TenantID, target)
+	same := target == ResolveIngestionPipelineID(doc, kb)
+	if same {
+		componentEdit := false
+		for key := range req.ParserConfig {
+			if !common.IsDocumentParserSetting(key) {
+				componentEdit = true
+				break
+			}
+		}
+		if !componentEdit {
+			if present["pipeline_id"] {
+				return nil, requireOwnedPipeline(tx, kb.TenantID, target)
+			}
+			return nil, nil
+		}
 	}
 	raw, err := ownedPipelineDSL(tx, kb.TenantID, target)
 	if err != nil {
@@ -1268,13 +1293,15 @@ func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.D
 		_, stored := base[id]
 		saved, hasSaved := kb.ParserConfig[id]
 		incoming, explicit := req.ParserConfig[id]
-		if isDocumentParserSetting(id) && (stored || explicit || inherit && hasSaved) {
+		if common.IsDocumentParserSetting(id) && (stored || explicit || inherit && hasSaved) {
 			return nil, errDocumentPipelineConfig
 		}
-		delete(base, id)
+		if !same {
+			delete(base, id)
+		}
 		node, _ := raw.(map[string]any)
 		obj, _ := node["obj"].(map[string]any)
-		if inherit && hasSaved {
+		if !same && inherit && hasSaved {
 			if !validDocumentNodeParams(obj, saved) {
 				return nil, errDocumentPipelineConfig
 			}
@@ -1284,7 +1311,10 @@ func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.D
 			return nil, errDocumentPipelineConfig
 		}
 	}
-	return common.DeepMergeMaps(base, req.ParserConfig), nil
+	// Preserve the sparse snapshot on an edit. Only declared component
+	// parameters may enter it, even when the client omits pipeline_id.
+	params := filterPipelineParams(common.ExtractPipelineDefaults(dsl), req.ParserConfig)
+	return common.DeepMergeMaps(base, params), nil
 }
 
 func validDocumentNodeParams(obj map[string]any, value any) bool {
@@ -1299,18 +1329,6 @@ func (s *DocumentService) updateDocumentParserConfig(doc *entity.Document, confi
 		delete(merged, "raptor")
 	}
 	return merged
-}
-
-func (s *DocumentService) updateChunkMethod(doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool, updates map[string]any) (bool, map[string]any) {
-	method := strings.TrimSpace(*req.ChunkMethod)
-	changed := common.CanonicalParserID(doc.ParserID) != common.CanonicalParserID(method)
-	if changed {
-		updates["parser_id"] = method
-	}
-	if changed && !present["parser_config"] {
-		return true, common.GetParserConfig(method, nil)
-	}
-	return changed, req.ParserConfig
 }
 
 func (s *DocumentService) decrementDocumentAndKBCountersForReparse(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, updates map[string]any) error {
@@ -2189,6 +2207,21 @@ func normalizeWebDocumentName(name, contentType string, blob []byte) string {
 
 // newDatasetDocument builds a Document row for an upload, deriving parser_id,
 // suffix and content hash. blob may be nil for the empty/virtual document.
+// uploadParserConfig applies the same selection to linked files and uploads.
+// A media-specific parser must never inherit another template's node IDs.
+func uploadParserConfig(kb *entity.Knowledgebase, kind utility.FileType, filename string, config entity.JSONMap) (string, entity.JSONMap, error) {
+	if ResolveIngestionPipelineID(nil, kb) != "" {
+		return "", common.DeepMergeMaps(nil, config), nil
+	}
+	id := selectUploadParser(kind, filename, kb.ParserID)
+	if id == kb.ParserID {
+		return id, common.DeepMergeMaps(nil, config), nil
+	}
+	settings := datasetSettings(config)
+	cfg, err := BuiltinParserConfig(id, settings, nil)
+	return id, cfg, err
+}
+
 func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID, filename, location, filetype string, parserConfig entity.JSONMap, src string, size int64, blob []byte) *entity.Document {
 	docID := utility.GenerateUUID()
 	zero, enabled := "0", "1"
@@ -2200,7 +2233,7 @@ func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID,
 	doc := &entity.Document{
 		ID:           docID,
 		KbID:         kb.ID,
-		ParserID:     selectUploadParser(utility.FileType(filetype), filename, kb.ParserID),
+		ParserID:     kb.ParserID,
 		PipelineID:   kb.PipelineID,
 		ParserConfig: parserConfig,
 		CreatedBy:    tenantID,
@@ -2221,7 +2254,7 @@ func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID,
 }
 
 // docToRawMap serialises a freshly created Document into the raw key shape the
-// handler remaps (chunk_num→chunk_count, kb_id→dataset_id, parser_id→chunk_method).
+// handler remaps (chunk_num→chunk_count, kb_id→dataset_id).
 func docToRawMap(doc *entity.Document) map[string]interface{} {
 	m := map[string]interface{}{
 		"id":            doc.ID,
@@ -2333,9 +2366,6 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 			continue
 		}
 		merged := entity.JSONMap{}
-		for k, v := range kb.ParserConfig {
-			merged[k] = v
-		}
 		for k, v := range parserConfigOverride {
 			if k == "table_column_mode" || k == "table_column_roles" {
 				merged[k] = v
@@ -2352,7 +2382,7 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 }
 
 func (s *DocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Knowledgebase, userID, name string) (map[string]interface{}, common.ErrorCode, error) {
-	doc := s.newDatasetDocument(kb, userID, name, "", "virtual", kb.ParserConfig, "local", 0, nil)
+	doc := s.newDatasetDocument(kb, userID, name, "", "virtual", nil, "local", 0, nil)
 	if err := s.InsertDocument(ctx, kb, doc, nil); err != nil {
 		if errors.Is(err, errDuplicateDocumentName) {
 			return nil, common.CodeDataError, err
@@ -2377,7 +2407,7 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 	if typ == string(utility.FileTypeOTHER) {
 		return nil, common.CodeDataError, errors.New("This type of file has not been supported yet!")
 	}
-	doc := s.newDatasetDocument(kb, userID, filename, "", typ, kb.ParserConfig, "web", int64(len(blob)), blob)
+	doc := s.newDatasetDocument(kb, userID, filename, "", typ, nil, "web", int64(len(blob)), blob)
 	if err := s.InsertDocument(ctx, kb, doc, blob); err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -2422,18 +2452,22 @@ func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowled
 			return errors.New("invalid document name")
 		}
 		doc.Name = &name
-		if doc.Type == "virtual" {
-			// The dataset may have switched canvases since the visibility check.
-			// Snapshot the ID and its node parameters under the same write lock.
-			doc.PipelineID = current.PipelineID
-			doc.ParserConfig = current.ParserConfig
+		// Snapshot the ID and configuration under the same dataset lock.
+		// Only the per-upload spreadsheet options may override that snapshot.
+		doc.PipelineID = current.PipelineID
+		parserID, parserConfig, err := uploadParserConfig(&current, utility.FileType(doc.Type), name, current.ParserConfig)
+		if err != nil {
+			return err
 		}
-		if doc.PipelineID != nil && strings.TrimSpace(*doc.PipelineID) != "" {
-			doc.ParserID = ""
+		if parserConfig == nil {
+			parserConfig = entity.JSONMap{}
 		}
-		if doc.ParserConfig == nil {
-			doc.ParserConfig = entity.JSONMap{}
+		for _, key := range []string{"table_column_mode", "table_column_roles"} {
+			if value, ok := doc.ParserConfig[key]; ok && doc.Type != "virtual" {
+				parserConfig[key] = value
+			}
 		}
+		doc.ParserID, doc.ParserConfig = parserID, parserConfig
 		if doc.Type != "virtual" {
 			key := name
 			if *doc.Location != "" {

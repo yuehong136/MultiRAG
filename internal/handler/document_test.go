@@ -261,7 +261,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`,
-		`{"pipeline_id":"pipeline-one","parser_id":"paper"}`,
+		`{"pipeline_id":"pipeline-foreign","parser_id":"paper"}`,
 		`{"parser_id":"qa","chunk_method":"book"}`,
 		`{"pipeline_id":"pipeline-foreign"}`,
 		`{"pipeline_id":"missing"}`,
@@ -378,13 +378,13 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	svc = service.NewDocumentService(index)
 	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
 	f.serve(t, svc)
-	reply = patch(`{"pipeline_id":"pipeline-one"}`, 0)["data"].(map[string]any)
-	if reply["pipeline_id"] != "pipeline-one" {
+	reply = patch(`{"pipeline_id":"pipeline-one","parser_id":"paper"}`, 0)["data"].(map[string]any)
+	if reply["pipeline_id"] != "pipeline-one" || reply["parser_id"] != "" || reply["chunk_method"] != nil {
 		t.Fatal("custom pipeline missing from document PATCH response")
 	}
 	var method, pipeline, state string
 	var tokens, count, kbTokens, kbCount int
-	if err := f.read.QueryRow("SELECT d.parser_id,d.pipeline_id,d.run,d.token_num,d.chunk_num,k.token_num,k.chunk_num FROM t_ai_documents d JOIN t_ai_knowledgebases k ON d.kb_id=k.id WHERE d.id=$1", doc).Scan(&method, &pipeline, &state, &tokens, &count, &kbTokens, &kbCount); err != nil || method != "naive" || pipeline != "pipeline-one" || state != "0" || tokens != 0 || count != 0 || kbTokens != 10 || kbCount != 6 {
+	if err := f.read.QueryRow("SELECT d.parser_id,d.pipeline_id,d.run,d.token_num,d.chunk_num,k.token_num,k.chunk_num FROM t_ai_documents d JOIN t_ai_knowledgebases k ON d.kb_id=k.id WHERE d.id=$1", doc).Scan(&method, &pipeline, &state, &tokens, &count, &kbTokens, &kbCount); err != nil || method != "" || pipeline != "pipeline-one" || state != "0" || tokens != 0 || count != 0 || kbTokens != 10 || kbCount != 6 {
 		t.Fatal("reparse SQL counter/pipeline readback failed", err)
 	}
 	if len(chunks(doc)) != 0 || len(chunks(sibling)) != 1 || objects.ObjExist(kb, "page-image") || objects.ObjExist(kb, "chunk-two") || !objects.ObjExist(kb, name) {
@@ -400,20 +400,20 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		t.Fatal("metadata update lost the selected pipeline")
 	}
 	f.journal.Event("document-parser-preserved", map[string]any{"pipeline_id": pipeline, "metadata_only": true})
-	const chooseBuiltin = `{"chunk_method":"qa"}`
+	const chooseBuiltin = `{"parser_id":"qa"}`
 	builtin := patch(chooseBuiltin, 0)
 	f.journal.Event("document-parser-choice", map[string]any{"selection": "builtin", "request": chooseBuiltin, "response": builtin})
 	reply = builtin["data"].(map[string]any)
-	if reply["chunk_method"] != "qa" || reply["pipeline_id"] != "" {
+	if reply["parser_id"] != "qa" || reply["pipeline_id"] != "" {
 		t.Fatal("builtin selection did not override the custom pipeline")
 	}
 	reply = patch(`{"parser_id":"book"}`, 0)["data"].(map[string]any)
-	if reply["chunk_method"] != "book" || reply["pipeline_id"] != "" {
+	if reply["parser_id"] != "book" || reply["pipeline_id"] != "" {
 		t.Fatal("parser_id selection did not preserve the builtin override")
 	}
-	reply = patch(`{"chunk_method":"manual"}`, 0)["data"].(map[string]any)
-	if reply["chunk_method"] != "manual" || len(reply["parser_config"].(map[string]any)) == 0 {
-		t.Fatal("chunk method defaults lost")
+	reply = patch(`{"parser_id":"manual"}`, 0)["data"].(map[string]any)
+	if reply["parser_id"] != "manual" || len(reply["parser_config"].(map[string]any)) == 0 {
+		t.Fatal("builtin parser defaults lost")
 	}
 	if err := f.read.QueryRow("SELECT token_num,chunk_num FROM t_ai_knowledgebases WHERE id=$1", kb).Scan(&kbTokens, &kbCount); err != nil || kbTokens != 10 || kbCount != 6 {
 		t.Fatal("retry double-subtracted counters")

@@ -118,7 +118,7 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 	// Existing collision in a, same-batch collision in b, independent names.
 	for _, kb := range []string{a, b} {
 		var matched int
-		if err := f.Read.QueryRow("SELECT count(DISTINCT name) FROM t_ai_documents WHERE kb_id=$1 AND name IN ('report.v2(1).pptx', 'report.v2(2).pptx') AND suffix='pptx' AND parser_id='presentation' AND location=$2", kb, location).Scan(&matched); err != nil || matched != 2 {
+		if err := f.Read.QueryRow("SELECT count(DISTINCT name) FROM t_ai_documents WHERE kb_id=$1 AND name IN ('report.v2(1).pptx', 'report.v2(2).pptx') AND suffix='pptx' AND parser_id='presentation' AND parser_config ? 'Tokenizer:TallTreesDance' AND NOT parser_config ? 'TokenChunker:SixApplesFall' AND location=$2", kb, location).Scan(&matched); err != nil || matched != 2 {
 			t.Fatal(kb, matched, err)
 		}
 	}

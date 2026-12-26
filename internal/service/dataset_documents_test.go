@@ -41,7 +41,8 @@ func TestDatasetDocumentsMetadataSourceAndScope(t *testing.T) {
 		t.Fatal("configured missing engine silently used SQL")
 	}
 	fixture := &datasetMetadataFixture{result: &types.SearchResult{Chunks: []map[string]any{{"id": "one", "kb_id": "kb", "meta_fields": map[string]any{"source": "configured-engine"}}, {"id": "two", "kb_id": "kb", "meta_fields": map[string]any{}}}}}
-	svc := &DocumentService{docEngine: fixture, engineType: server.EngineInfinity}
+	svc := NewDocumentService(fixture)
+	svc.engineType = server.EngineInfinity
 	result, err := svc.datasetDocumentMetadata(t.Context(), kb, documents)
 	if err != nil || result["one"]["source"] != "configured-engine" || fixture.calls != 1 {
 		t.Fatal(result, err, fixture.calls)

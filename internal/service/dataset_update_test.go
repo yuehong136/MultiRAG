@@ -199,6 +199,10 @@ func TestDatasetPipelineConfigLifecycle(t *testing.T) {
 	}
 	update(UpdateDatasetRequest{ParserConfig: map[string]any{"Parser:1": map[string]any{"pdf": map[string]any{"output_format": "chunks"}}}}, true)
 	update(UpdateDatasetRequest{PipelineID: &ids[0]}, true)
+	update(UpdateDatasetRequest{ParserConfig: map[string]any{"Parser:1": map[string]any{"no_such_param": true}}}, true)
+	if read()["Parser:1"].(map[string]any)["no_such_param"] != nil {
+		t.Fatal("stored unknown canvas parameter")
+	}
 	cfg = read()
 	pdf = cfg["Parser:1"].(map[string]any)["pdf"].(map[string]any)
 	if pdf["remove_toc"] != false || pdf["output_format"] != "chunks" || cfg["extra"] != true {
@@ -239,6 +243,38 @@ func TestDatasetPipelineConfigLifecycle(t *testing.T) {
 	update(UpdateDatasetRequest{PipelineID: &empty}, true)
 	if cfg := read(); cfg["raptor"].(map[string]any)["scope"] != "dataset" || cfg["Parser:1"] != nil || cfg["chunk_token_num"] != float64(512) || cfg["Extractor:1"] != nil {
 		t.Fatal(cfg)
+	}
+	builtin, canvas, book, bad := 1, 2, "book", "unknown"
+	update(UpdateDatasetRequest{ParserID: &book, PipelineID: &ids[0]}, false)
+	update(UpdateDatasetRequest{ParseType: &canvas, ParserID: &bad, PipelineID: &ids[0]}, true)
+	update(UpdateDatasetRequest{ParseType: &builtin, ParserID: &book, PipelineID: &bad}, true)
+	var valid bool
+	if err := f.Read.QueryRow("SELECT parser_id='book' AND pipeline_id IS NULL AND parser_config ? 'TitleChunker:GrumpyGarlicsBake' AND NOT parser_config ? 'Parser:1' FROM t_ai_knowledgebases WHERE id=$1", kb).Scan(&valid); err != nil || !valid {
+		t.Fatal("switch did not persist builtin defaults", err)
+	}
+	for _, tc := range []struct {
+		name             string
+		mode             *int
+		parser, pipeline string
+		valid            bool
+	}{
+		{"ambiguous", nil, book, ids[0], false},
+		{"builtin", &builtin, book, bad, true},
+		{"canvas", &canvas, bad, ids[0], true},
+	} {
+		got, code, err := s.CreateDataset(&CreateDatasetRequest{Name: tc.name, ParseType: tc.mode, ParserID: &tc.parser, PipelineID: &tc.pipeline}, "owner")
+		if (err == nil) != tc.valid || (code == 0) != tc.valid {
+			t.Fatalf("%s: %d %v", tc.name, code, err)
+		}
+		if !tc.valid {
+			continue
+		}
+		if _, retired := got["chunk_method"]; retired {
+			t.Fatal("retired chunk_method leaked")
+		}
+		if *tc.mode == 1 && (got["parser_id"] != book || got["pipeline_id"] != nil) || *tc.mode == 2 && got["pipeline_id"] != ids[0] {
+			t.Fatal("wrong selection", tc.name)
+		}
 	}
 }
 

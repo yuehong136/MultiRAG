@@ -69,12 +69,27 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 	previousDB := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = previousDB })
-	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.Tenant{}, &entity.User{}, &entity.UserTenant{}, &entity.Connector{}, &entity.Connector2Kb{}); err != nil {
+	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.Tenant{}, &entity.User{}, &entity.UserTenant{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.TenantLLM{}, &entity.TenantModel{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := strings.ReplaceAll(uuid.NewString(), "-", "")
 	active := "1"
-	if err := db.Create(&entity.Tenant{ID: owner, EmbdID: "test@Builtin", Status: &active}).Error; err != nil {
+	// Creation validates the tenant default against the model catalog. The
+	// timestamp lifecycle never makes an external model request.
+	const selector = "text-embedding-3-small@scratch@OpenAI"
+	if err := db.Create(&entity.TenantModelProvider{ID: owner, TenantID: owner, ProviderName: "OpenAI"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.TenantModelInstance{ID: owner, ProviderID: owner, InstanceName: "scratch", APIKey: "unused", Status: "active"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Tenant{ID: owner, EmbdID: selector, Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.User{ID: owner, Email: owner + "@test.invalid", Status: &active, IsActive: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.UserTenant{ID: owner, UserID: owner, TenantID: owner, Role: "owner", Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
 	historical := make(map[string]string)
@@ -190,6 +205,9 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		t.Fatal(created)
 	}
 	data := created["data"].(map[string]any)
+	if data["embedding_model"] != selector || data["parser_id"] != "naive" {
+		t.Fatal("dataset defaults missing", data)
+	}
 	kbID := data["id"].(string)
 	type storedTime struct {
 		createTime, updateTime, documents, chunks, tokens int64
@@ -225,7 +243,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		}
 		return time.Now().Truncate(time.Second)
 	}
-	updateBody := map[string]any{"name": "renamed", "chunk_method": "naive"}
+	updateBody := map[string]any{"name": "renamed", "parser_id": "naive"}
 	beforeUpdate := resetUpdate()
 	updated := call("PUT", "/api/v1/datasets/"+kbID, "owner", updateBody)
 	if updated["code"] != float64(common.CodeSuccess) {

@@ -178,9 +178,7 @@ func ResolveDocumentParameters(dsl string, config map[string]any, modelID string
 		if _, present := components[id]; present {
 			continue
 		}
-		switch id {
-		case "llm_id", "graphrag", "raptor", "metadata", "built_in_metadata", "enable_metadata",
-			"compilation_template_group_id", "ext", "table_column_mode", "table_column_roles", "table_column_names":
+		if common.IsDocumentParserSetting(id) {
 			continue
 		}
 		unknown++

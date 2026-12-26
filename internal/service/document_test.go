@@ -597,6 +597,9 @@ func TestSelectUploadParser_MirrorsPython(t *testing.T) {
 		defaultValue string
 		want         string
 	}{
+		{name: "visual before extension", docType: utility.FileTypeVISUAL, filename: "mail.msg", defaultValue: "qa", want: "picture"},
+		{name: "pages", docType: utility.FileTypeDOC, filename: "deck.PAGES ", defaultValue: "manual", want: "presentation"},
+		{name: "outlook", docType: utility.FileTypeDOC, filename: "mail.MSG", defaultValue: "naive", want: "email"},
 		{name: "visual", docType: utility.FileTypeVISUAL, filename: "img.png", defaultValue: "naive", want: "picture"},
 		{name: "aural", docType: utility.FileTypeAURAL, filename: "audio.mp3", defaultValue: "naive", want: "audio"},
 		{name: "presentation by ext", docType: utility.FileTypeDOC, filename: "deck.pptx", defaultValue: "naive", want: "presentation"},
