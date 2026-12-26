@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +20,7 @@ type chunkRecorder struct {
 	addChunkFn func(*service.AddChunkRequest, string) (*service.AddChunkResponse, error)
 	chunkService
 	list      *service.ListChunksRequest
+	listErr   error
 	flags     []int
 	update    *service.UpdateChunkRequest
 	updateErr error
@@ -29,6 +31,9 @@ func (r *chunkRecorder) List(_ context.Context, req *service.ListChunksRequest, 
 		return nil, service.ErrDatasetAccessDenied
 	}
 	r.list = req
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
 	return &service.ListChunksResponse{}, nil
 }
 func (r *chunkRecorder) SwitchChunks(_ context.Context, actor, kb, doc string, flag int, ids []string) error {
@@ -61,6 +66,60 @@ func TestChunkHandlerUpdateChunkValidationError(t *testing.T) {
 	}
 	if w.Code != http.StatusBadRequest || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Code != common.CodeArgumentError || result.Message != "invalid tag_feas" {
 		t.Fatalf("status %d, body %s", w.Code, w.Body)
+	}
+}
+
+func TestChunkListIDHTTP(t *testing.T) {
+	store := &chunkRecorder{}
+	app := gin.New()
+	app.Use(func(c *gin.Context) {
+		if c.GetHeader("X-Actor") != "" {
+			c.Set("user", &entity.User{ID: "actor"})
+		}
+	})
+	app.GET("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", NewChunkHandler(store, nil).ListChunks)
+	for _, tc := range []struct {
+		name, query, id string
+		err             error
+		code            common.ErrorCode
+		message         string
+	}{
+		{"default", "", "", nil, 0, "success"},
+		{"empty", "?id=&a=b", "", nil, 0, "success"},
+		{"exact", "?id=last%2Bchunk&page=2&page_size=1&keywords=hidden&available=true", "last+chunk", nil, 0, "success"},
+		{"missing", "?id=unknown", "unknown", service.ErrListedChunkNotFound, 102, "Chunk not found: kb/unknown"},
+		{"wrong dataset", "?id=unknown", "unknown", service.ErrDatasetAccessDenied, 403, "Dataset unavailable"},
+		{"wrong document", "?id=unknown", "unknown", service.ErrChunkNotFound, 404, "Chunk or document unavailable"},
+		{"storage failure", "?id=unknown", "unknown", errors.New("private backend detail"), common.CodeServerError, "Chunk operation failed"},
+		{"unauthenticated", "?id=hidden", "", nil, common.CodeUnauthorized, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store.list, store.listErr = nil, tc.err
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/datasets/kb/documents/doc/chunks"+tc.query, nil)
+			if tc.code != common.CodeUnauthorized {
+				req.Header.Set("X-Actor", "actor")
+			}
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, req)
+			var body struct {
+				Code    common.ErrorCode
+				Message string
+				Data    any
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Code != tc.code || w.Code != http.StatusOK || (tc.message != "" && body.Message != tc.message) {
+				t.Fatalf("status=%d response=%s", w.Code, w.Body)
+			}
+			if body.Code != 0 && body.Data != nil {
+				t.Fatalf("returned data on failure: %s", w.Body)
+			}
+			if tc.code == common.CodeUnauthorized {
+				if store.list != nil {
+					t.Fatal("unauthorized request reached service")
+				}
+			} else if store.list == nil || store.list.ChunkID != tc.id || store.list.DatasetID != "kb" || store.list.DocID != "doc" {
+				t.Fatalf("unexpected list request: %#v", store.list)
+			}
+		})
 	}
 }
 
