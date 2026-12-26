@@ -123,13 +123,13 @@ def test_an_unanswered_form_is_closed_without_an_operator(lab: Lab) -> None:
 
 def test_answers_and_upkeep_agree_on_every_form(lab: Lab) -> None:
     """An answer arrives around the deadline while two settlers look for old waits all the time."""
-    dice, ends = random.Random(20261225), Counter[str]()
+    dice, ends, aim = random.Random(20261225), Counter[str](), 0.0
     with settler(lab), settler(lab):
         for _ in range(30):
             lab.canvas()
             run = lab.wait(lab.create(), lifetime=timedelta(seconds=0.8))
             binding, answer = answer_binding(run)
-            key, moment = lab.a.reserve(binding), dice.uniform(-0.12, 0.12)
+            key, moment = lab.a.reserve(binding), aim + dice.uniform(-0.06, 0.06)
             with lab.engine.connect() as reader:
                 reader.execute(
                     sa.select(
@@ -147,10 +147,12 @@ def test_answers_and_upkeep_agree_on_every_form(lab: Lab) -> None:
                 until(lambda run_id=run["id"]: lab.proof(run_id)["terminal"])  # type: ignore[misc]
             proof = lab.proof(run["id"])
             ends[proof["waits"][0][1]] += 1
+            # A slow machine needs longer to deliver an answer, so follow the edge instead of guessing where it is.
+            aim += 0.04 if answered else -0.04
             # Either the answer counts and the Run goes on, or it does not and the Run is over. The key follows.
             assert (proof["status"], proof["reason"], proof["waits"][0][1]) == (("queued", None, "submitted") if answered else ("cancelled", "expired", "expired"))
             assert bool(state(lab, key["request_ref"])["accepted_at"]) is answered
-    print("answered or expired", dict(ends))
+    print("answered or expired", dict(ends), "edge", round(aim, 2))
     assert ends["submitted"] >= 5 and ends["expired"] >= 5
 
 

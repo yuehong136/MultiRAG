@@ -46,7 +46,7 @@ from api.run_platform.tools import Action, Approvals, ToolPolicy, Tools
 from common.constants import MCPServerType
 from tests.support.agent_turns import AGENT, agent_params
 from tests.support.canvas_path_reset import dag_dsl
-from tests.support.database import scratch_database
+from tests.support.database import light_process, scratch_database
 
 T = TypeVar("T")
 Step = Callable[[AsyncSession], Awaitable[Any]]
@@ -364,7 +364,7 @@ def proof(engine: sa.Engine, run_id: str) -> dict[str, Any]:
 @contextmanager
 def bench(evidence: Path) -> Iterator[Bench]:
     # Async psycopg cannot run on the Proactor loop.
-    with scratch_database(evidence) as engine, asyncio.Runner(loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None) as runner:
+    with light_process(), scratch_database(evidence) as engine, asyncio.Runner(loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None) as runner:
         value = Bench(engine, runner)
         try:
             yield value
