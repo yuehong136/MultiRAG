@@ -94,7 +94,7 @@ func (z *ZhipuAIModel) ChatWithMessages(modelName string, messages []Message, ap
 		reason := strings.TrimPrefix(*message.ReasoningContent, "\n")
 		message.ReasoningContent = &reason
 	}
-	if err := result.validateUsage(); err != nil {
+	if err := normalizeReplyUsage(result.Usage); err != nil {
 		return nil, fmt.Errorf("zhipu-ai: %w", err)
 	}
 	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: result.Usage}, nil
@@ -146,6 +146,9 @@ func (z *ZhipuAIModel) historyRequest(apiConfig *APIConfig, body map[string]inte
 }
 
 func (z *ZhipuAIModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
+	if config != nil {
+		config.UsageResult = nil
+	}
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
@@ -162,7 +165,17 @@ func (z *ZhipuAIModel) ChatStreamlyWithSender(name string, messages []Message, a
 	defer resp.Body.Close()
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var usage *ChatUsage
 	receivedAnswer := false
+	complete := func() error {
+		if err := requestContext(apiConfig).Err(); err != nil {
+			return err
+		}
+		if !receivedAnswer {
+			return fmt.Errorf("zhipu-ai: no text answer")
+		}
+		return finishUsageStream(config, usage, sender)
+	}
 	for {
 		data, ok, err := nextOpenAIStreamData(scanner, true)
 		if err != nil {
@@ -172,13 +185,7 @@ func (z *ZhipuAIModel) ChatStreamlyWithSender(name string, messages []Message, a
 			break
 		}
 		if data == "[DONE]" {
-			if err := requestContext(apiConfig).Err(); err != nil {
-				return err
-			}
-			if !receivedAnswer {
-				return fmt.Errorf("zhipu-ai: no text answer")
-			}
-			return sender(&data, nil)
+			return complete()
 		}
 		var event struct {
 			Choices []struct {
@@ -188,6 +195,7 @@ func (z *ZhipuAIModel) ChatStreamlyWithSender(name string, messages []Message, a
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
+			Usage *ChatUsage      `json:"usage"`
 			Error json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
@@ -195,6 +203,12 @@ func (z *ZhipuAIModel) ChatStreamlyWithSender(name string, messages []Message, a
 		}
 		if len(event.Error) != 0 && string(event.Error) != "null" {
 			return fmt.Errorf("zhipu-ai: stream error")
+		}
+		if event.Usage != nil {
+			if err := normalizeReplyUsage(event.Usage); err != nil {
+				return fmt.Errorf("zhipu-ai: %w", err)
+			}
+			usage = event.Usage
 		}
 		if len(event.Choices) == 0 {
 			continue
@@ -212,13 +226,8 @@ func (z *ZhipuAIModel) ChatStreamlyWithSender(name string, messages []Message, a
 			}
 		}
 		if reason := event.Choices[0].FinishReason; reason != nil && *reason != "" {
-			if !receivedAnswer {
-				return fmt.Errorf("zhipu-ai: no text answer")
-			}
-			done := "[DONE]"
-			return sender(&done, nil)
+			return complete()
 		}
-
 	}
 	if err := scanner.Err(); err != nil {
 		return err

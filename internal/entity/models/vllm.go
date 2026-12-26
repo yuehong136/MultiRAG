@@ -104,7 +104,7 @@ func (v *VLLMModel) chat(name string, messages []Message, apiConfig *APIConfig, 
 		return nil, fmt.Errorf("vllm: no text answer")
 	}
 	message := result.Choices[0].Message
-	if err := result.validateUsage(); err != nil {
+	if err := normalizeReplyUsage(result.Usage); err != nil {
 		return nil, fmt.Errorf("vllm: %w", err)
 	}
 	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: result.Usage}, nil
@@ -114,6 +114,9 @@ func (v *VLLMModel) ChatWithMessages(name string, messages []Message, apiConfig 
 }
 
 func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
+	if config != nil {
+		config.UsageResult = nil
+	}
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
@@ -130,6 +133,7 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 	defer resp.Body.Close()
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var usage *ChatUsage
 	receivedAnswer := false
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -147,7 +151,7 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 			if !receivedAnswer {
 				return fmt.Errorf("vllm: stream returned no text answer")
 			}
-			return sender(&data, nil)
+			return finishUsageStream(config, usage, sender)
 		}
 		var event struct {
 			Choices []struct {
@@ -156,6 +160,7 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 					Reasoning *string `json:"reasoning_content"`
 				} `json:"delta"`
 			} `json:"choices"`
+			Usage *ChatUsage      `json:"usage"`
 			Error json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
@@ -163,6 +168,12 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 		}
 		if len(event.Error) != 0 && string(event.Error) != "null" {
 			return fmt.Errorf("vllm: provider stream error")
+		}
+		if event.Usage != nil {
+			if err := normalizeReplyUsage(event.Usage); err != nil {
+				return fmt.Errorf("vllm: %w", err)
+			}
+			usage = event.Usage
 		}
 		if len(event.Choices) == 0 {
 			continue

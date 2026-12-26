@@ -150,14 +150,27 @@ type chatReplyWithUsage struct {
 	Usage *ChatUsage `json:"usage"`
 }
 
-func (r *chatReplyWithUsage) validateUsage() error {
-	if usage := r.Usage; usage != nil {
+func normalizeReplyUsage(usage *ChatUsage) error {
+	if usage != nil {
 		if usage.TotalTokens == 0 {
 			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 		}
 		if usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.TotalTokens < 0 {
 			return fmt.Errorf("invalid token usage")
 		}
+	}
+	return nil
+}
+
+// Streaming counts are cumulative. Publish only the final snapshot after a
+// complete response, so failed or interrupted streams cannot leak stale usage.
+func finishUsageStream(config *ChatConfig, usage *ChatUsage, sender func(*string, *string) error) error {
+	done := "[DONE]"
+	if err := sender(&done, nil); err != nil {
+		return err
+	}
+	if config != nil {
+		config.UsageResult = usage
 	}
 	return nil
 }

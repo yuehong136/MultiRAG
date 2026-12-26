@@ -1,10 +1,15 @@
 package models
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"testing"
+
+	"github.com/cloudwego/eino/schema"
+	"multirag/internal/tokenizer"
 )
 
 func TestZhipuUsageAndThinkingAreRequestScoped(t *testing.T) {
@@ -47,6 +52,84 @@ func TestZhipuUsageAndThinkingAreRequestScoped(t *testing.T) {
 			}
 			if tc.thinking && (reply.ReasoningContent == nil || *reply.ReasoningContent != "reason") || !tc.thinking && reply.ReasoningContent != nil {
 				t.Fatal("unexpected reasoning")
+			}
+		})
+	}
+}
+
+func TestZhipuAndVLLMStreamUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra     string
+		want            *ChatUsage
+		fail, interrupt bool
+	}{
+		{"absent", "", nil, false, false},
+		{"explicit zero", `,"usage":{"total_tokens":0}`, &ChatUsage{}, false, false},
+		{"sum counts", `,"usage":{"prompt_tokens":7,"completion_tokens":3}`, &ChatUsage{PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10}, false, false},
+		{"negative", `,"usage":{"prompt_tokens":-1}`, nil, true, false},
+		{"invalid", `,"usage":{"total_tokens":"bad"}`, nil, true, false},
+		{"interrupted", `,"usage":{"total_tokens":4}`, nil, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]%s}\n\ndata: [DONE]\n\n", tc.extra)
+			}))
+			defer server.Close()
+			endpoint := map[string]string{"default": server.URL}
+			suffix := URLSuffix{Chat: "chat/completions"}
+			for _, driver := range []ModelDriver{NewZhipuAIModel(endpoint, suffix), NewVLLMModel(endpoint, suffix)} {
+				config := &ChatConfig{UsageResult: &ChatUsage{TotalTokens: 99}}
+				var result []string
+				err := driver.ChatStreamlyWithSender("chat-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{APIKey: stringPtr("fixture")}, config, func(content, reasoning *string) error {
+					if content == nil || reasoning != nil {
+						return fmt.Errorf("unexpected delta")
+					}
+					result = append(result, *content)
+					if tc.interrupt && *content == "[DONE]" {
+						return io.ErrClosedPipe
+					}
+					return nil
+				})
+				if (err != nil) != tc.fail || tc.interrupt && !errors.Is(err, io.ErrClosedPipe) || !reflect.DeepEqual(config.UsageResult, tc.want) || !tc.fail && !reflect.DeepEqual(result, []string{"answer", "[DONE]"}) {
+					t.Errorf("%s: output=%v usage=%+v err=%v", driver.Name(), result, config.UsageResult, err)
+				}
+			}
+		})
+	}
+}
+
+func TestEinoAdapterCountsStreamUsageOnce(t *testing.T) {
+	server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"text with [DONE] inside"}}],"usage":{"prompt_tokens":7,"completion_tokens":1,"total_tokens":8}}
+
+data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}
+
+data: [DONE]
+
+`)
+	}))
+	defer server.Close()
+	endpoint := map[string]string{"default": server.URL}
+	suffix := URLSuffix{Chat: "chat/completions"}
+	for _, driver := range []ModelDriver{NewZhipuAIModel(endpoint, suffix), NewVLLMModel(endpoint, suffix)} {
+		t.Run(driver.Name(), func(t *testing.T) {
+			ctx := tokenizer.WithRunUsage(t.Context())
+			adapter := NewEinoChatModel(NewChatModel(driver, stringPtr("chat-test"), &APIConfig{APIKey: stringPtr("fixture")}), nil)
+			reader, err := adapter.Stream(ctx, []*schema.Message{{Role: schema.User, Content: "hello"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			if msg, err := reader.Recv(); err != nil || msg == nil || msg.Content != "text with [DONE] inside" {
+				t.Fatalf("first delta: %+v err=%v", msg, err)
+			}
+			if msg, err := reader.Recv(); !errors.Is(err, io.EOF) {
+				t.Fatalf("extra delta: %+v err=%v", msg, err)
+			}
+			if p, c, n, calls := tokenizer.GetRunUsage(ctx).Snapshot(); p != 7 || c != 3 || n != 10 || calls != 1 {
+				t.Fatalf("usage = %d+%d=%d across %d calls", p, c, n, calls)
 			}
 		})
 	}
