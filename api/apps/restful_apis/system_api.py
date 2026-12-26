@@ -81,10 +81,10 @@ async def version() -> Response:
 
 @router.get("/system/status", summary="获取系统状态", response_description="成功获取系统状态")
 async def status(
+    user: Principal = Depends(async_current_user),
     db: AsyncSession = Depends(get_async_db),
     doc_store: Any = Depends(get_doc_store),
     storage: Any = Depends(get_storage),
-    user: Principal = Depends(async_current_user),
 ) -> dict[str, Any]:
     res: dict[str, Any] = {}
 

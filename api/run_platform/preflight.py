@@ -127,6 +127,10 @@ def executable_graph(snapshot: dict[str, Any], tools: Tools = NO_TOOLS, urls: Ma
         kind, params = _obj(node)
         if kind not in _RESUMABLE or (kind == "Begin") != (key == "begin") or (kind == "Message" and any(params.get(name) for name in _MESSAGE_EFFECTS)):
             raise GraphRefused("component_not_supported", component_id=key)
+        if kind == "Message":
+            # The interactive canvas can infer a reply from the previous node.
+            # A resumable run needs an explicit template for dependency analysis.
+            _require(bool(params.get("content")))
         if kind == "Agent":
             _check_agent(key, params, tools, urls)
         if kind == "UserFillUp":

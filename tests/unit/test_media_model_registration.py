@@ -91,9 +91,13 @@ def test_mixed_or_misdirected_model_rejected_before_a_probe_of_the_first_selecti
 
 def test_active_video_models_are_listed_without_exposing_secrets(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
     rows = [_record(index, provider, name) for index, (provider, name) in enumerate(_VIDEOS, start=1)]
+    repair = AsyncMock(return_value=False)
+    monkeypatch.setattr(service, "repair_missing_model_types", repair)
     monkeypatch.setattr(service, "models_for_owner", AsyncMock(return_value=rows))
     monkeypatch.setattr(service, "inventory_owner_name", AsyncMock(return_value="fixture"))
     result = client.get("/api/v1/models", params={"model_type": "video_generation"})
+    repair.assert_awaited_once()
+    assert repair.await_args.args[1] == "user-unit" and repair.await_args.kwargs == {"instance_id": None}
     assert result.status_code == 200
     items = result.json()["data"]["items"]
     assert [(item["provider_name"], item["name"]) for item in items] == _VIDEOS

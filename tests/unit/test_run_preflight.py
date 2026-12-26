@@ -267,6 +267,7 @@ def test_reason_reaches_the_client_without_configuration_text() -> None:
         lambda nodes: nodes[ANSWER].update(obj={"component_name": "Loop", "params": {}}),
         lambda nodes: nodes[ANSWER].update(obj={"component_name": "Switch", "params": {"conditions": [{"to": None}], "end_cpn_ids": []}}),
         lambda nodes: nodes[ANSWER].update(obj={"component_name": "Message", "params": {"content": []}}),
+        lambda nodes: nodes[ANSWER].update(obj={"component_name": "Message", "params": {}}),
     ],
 )
 def test_malformed_graph_is_a_plain_refusal(change: Any) -> None:

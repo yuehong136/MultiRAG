@@ -320,10 +320,14 @@ def test_a_listed_image_generation_model_says_which_parameters_its_driver_takes(
         row(7, "doubao-seedream-5-0-flash-260915", "image_generation", "VolcEngine"),
         row(8, "ep-alias", "image_generation", "VolcEngine"),
     ]
+    repair = AsyncMock(return_value=False)
+    monkeypatch.setattr(model_provider_service, "repair_missing_model_types", repair)
     monkeypatch.setattr(model_provider_service, "models_for_owner", AsyncMock(return_value=rows))
     monkeypatch.setattr(model_provider_service, "inventory_owner_name", AsyncMock(return_value="fixture"))
 
     response = client.get("/api/v1/models")
+    repair.assert_awaited_once()
+    assert repair.await_args.args[1] == "user-unit" and repair.await_args.kwargs == {"instance_id": None}
 
     assert response.status_code == 200, response.text
     items = {item["name"]: item for item in response.json()["data"]["items"]}
