@@ -20,3 +20,19 @@ type ModelUsage struct {
 	OutputTokens   int       `json:"output_tokens"`
 	TotalTokens    int       `json:"total_tokens"`
 }
+
+// Finish records only a fixed error category. Provider errors may contain
+// credentials or prompt fragments and must stay out of usage snapshots.
+func (u *ModelUsage) Finish(err error) {
+	if u == nil {
+		return
+	}
+	if !u.StartAt.IsZero() {
+		u.ResponseTimeMS = time.Since(u.StartAt).Milliseconds()
+	}
+	if err != nil {
+		u.ErrorMessage = "model request failed"
+		u.Reported = false
+		u.InputTokens, u.OutputTokens, u.TotalTokens = 0, 0, 0
+	}
+}

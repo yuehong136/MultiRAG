@@ -47,7 +47,8 @@ func (m *SiliconFlowModel) Name() string {
 	return "SILICONFLOW"
 }
 
-func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	apiConfig, cancelCall := modelCallConfig(apiConfig)
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
@@ -224,7 +225,7 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []M
 		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
 
-	return readLegacyChatStream(resp.Body, apiConfig, false, sender)
+	return readLegacyChatStream(resp.Body, apiConfig, false, chatModelConfig, modelUsage, sender)
 }
 
 // Embed returns indexed embeddings for a list of texts

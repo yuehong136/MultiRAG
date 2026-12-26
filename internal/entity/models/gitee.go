@@ -48,7 +48,8 @@ func (m *GiteeModel) Name() string {
 	return "GiteeAI"
 }
 
-func (m *GiteeModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (m *GiteeModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	apiConfig, cancelCall := modelCallConfig(apiConfig)
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
@@ -260,7 +261,7 @@ func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message
 		}
 		return nil
 	}
-	return readLegacyChatStream(resp.Body, apiConfig, false, func(content, reasoning *string) error {
+	return readLegacyChatStream(resp.Body, apiConfig, false, chatModelConfig, modelUsage, func(content, reasoning *string) error {
 		if reasoning != nil {
 			if err := emit("", *reasoning); err != nil {
 				return err

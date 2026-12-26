@@ -299,7 +299,7 @@ func TestDeepSeekRejectsIncompleteCalls(t *testing.T) {
 		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"cut","function":{"name":"query","arguments":"{}"}}]},"finish_reason":"length"}]}`,
 	} {
 		cfg := &ChatConfig{Tools: []map[string]any{{"type": "function"}}}
-		err := readLegacyChatWithTools(strings.NewReader("data: "+body+"\n\ndata: [DONE]\n\n"), &APIConfig{}, false, func(*string, *string) error { t.Fatal("invalid result emitted"); return nil }, cfg)
+		err := readLegacyChatWithTools(strings.NewReader("data: "+body+"\n\ndata: [DONE]\n\n"), &APIConfig{}, false, func(*string, *string) error { t.Fatal("invalid result emitted"); return nil }, cfg, nil)
 		if err == nil || cfg.ToolCallsResult != nil {
 			t.Fatal("invalid call accepted")
 		}
@@ -324,7 +324,7 @@ func TestProviderToolDefaultsAndErrors(t *testing.T) {
 	if _, err := decodeBoundToolResponse(strings.NewReader(invalid), &APIConfig{}); err == nil {
 		t.Fatal("provider error accepted")
 	}
-	if err := readLegacyChatWithTools(strings.NewReader("data: "+invalid+"\n\ndata: [DONE]\n\n"), &APIConfig{}, true, func(*string, *string) error { return nil }, cfg); err == nil {
+	if err := readLegacyChatWithTools(strings.NewReader("data: "+invalid+"\n\ndata: [DONE]\n\n"), &APIConfig{}, true, func(*string, *string) error { return nil }, cfg, nil); err == nil {
 		t.Fatal("provider stream error accepted")
 	}
 }

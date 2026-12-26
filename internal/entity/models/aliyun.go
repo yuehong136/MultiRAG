@@ -173,7 +173,8 @@ func (m *AliyunModel) chat(modelName string, messages []Message, apiConfig *APIC
 }
 
 // ChatWithMessages sends role-tagged messages through the same chat endpoint.
-func (m *AliyunModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (m *AliyunModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, chatConfig)
 }
 
@@ -195,7 +196,7 @@ func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Messag
 		return err
 	}
 	defer resp.Body.Close()
-	return readLegacyChatStream(resp.Body, apiConfig, true, sender)
+	return readLegacyChatStream(resp.Body, apiConfig, true, chatConfig, modelUsage, sender)
 }
 
 func (m *AliyunModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
