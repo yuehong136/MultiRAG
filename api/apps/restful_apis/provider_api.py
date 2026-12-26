@@ -40,6 +40,7 @@ from api.db.services import instance_model_catalog
 from api.db.services import model_provider_service as service
 from api.db.services.image_capabilities import image_capabilities
 from api.db.services.provider_model_resolution import model_records
+from api.db.services.provider_verification import ModelVerificationFailed
 from api.model_catalog import all_models_router, show_provider_model
 from api.utils.api_utils import Principal, async_current_user
 from common.asyncio_utils import finish_owned_work
@@ -84,6 +85,10 @@ def result(data: Any = None) -> dict[str, Any]:
 
 def failure(status: int, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": status, "message": message})
+
+
+def probe_failure(error: ModelVerificationFailed) -> HTTPException:
+    return HTTPException(status_code=400, detail={"code": 400, "message": str(error), "data": {"results": error.results}})
 
 
 def page(items: list[Any], request: Request) -> dict[str, Any]:
@@ -162,6 +167,9 @@ async def write(db: AsyncSession, operation: Callable[[], Awaitable[Any]]) -> di
     except LookupError:
         await db.rollback()
         raise failure(404, "Requested model resource not found") from None
+    except ModelVerificationFailed as error:
+        await db.rollback()
+        raise probe_failure(error) from None
     except ValueError as error:
         await db.rollback()
         raise failure(400, str(error)) from None
@@ -296,6 +304,8 @@ async def discover_models(
 async def connection(provider_name: str, body: ConnectionCandidate, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     try:
         return result(await service.verify_candidate(db, user.id, provider_name, body))
+    except ModelVerificationFailed as error:
+        raise probe_failure(error) from None
     except LookupError:
         raise failure(404, "Requested model resource not found") from None
     except ValueError as error:
