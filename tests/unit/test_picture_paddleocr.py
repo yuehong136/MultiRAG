@@ -4,7 +4,7 @@ from contextlib import nullcontext
 from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image
@@ -92,3 +92,24 @@ def test_sync_ocr_failure_does_not_persist_negative_task_progress(image_worker: 
     local.assert_called_once()
     assert all(not call.args or call.args[0] >= 0 for call in callback.call_args_list)
     assert "private endpoint detail" not in str(callback.call_args_list)
+
+
+@pytest.mark.parametrize("answer", ["A bird lands.\nA wave recedes.", "  "])
+def test_video_response_is_indexed_once_or_rejected(image_worker: tuple[Any, bytes, Mock, Mock], monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    picture, _, local, callback = image_worker
+    chat = AsyncMock(return_value=answer)
+    monkeypatch.setattr(picture, "get_tenant_default_model_by_type", Mock(return_value={}))
+    monkeypatch.setattr(picture, "LLMBundle", Mock(return_value=SimpleNamespace(async_chat=chat)))
+    tokenize = Mock(wraps=picture.tokenize)
+    monkeypatch.setattr(picture, "tokenize", tokenize)
+    chunks = picture.chunk("clip.MP4", b"sample", "owner", "English", callback=callback, parser_config={"video_prompt": "Describe."})
+    chat.assert_awaited_once_with(system="", history=[], gen_conf={}, video_bytes=b"sample", filename="clip.MP4", video_prompt="Describe.")
+    local.assert_not_called()
+    if answer.strip():
+        assert [(row["doc_type_kwd"], row["content_with_weight"]) for row in chunks] == [("video", answer)]
+        tokenize.assert_called_once()
+        assert tokenize.call_args.args[1] == answer
+    else:
+        assert not chunks
+        tokenize.assert_not_called()
+        callback.assert_called_once_with(prog=-1, msg="Video description is empty.")
