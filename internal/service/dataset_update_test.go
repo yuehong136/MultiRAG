@@ -4,6 +4,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"testing"
+	"time"
 )
 
 func TestDatasetUpdateExtensionPrecedence(t *testing.T) {
@@ -71,4 +72,51 @@ func TestDatasetServiceGetDatasetReturnsEmptyConnectorList(t *testing.T) {
 	update(1, &[]DatasetConnectorRequest{{ID: "source", AutoParse: "0"}})
 	update(1, nil)
 	update(0, &[]DatasetConnectorRequest{})
+}
+
+func TestDatasetCompilationTimesAndDocumentDefaults(t *testing.T) {
+	f := datasetScratch(t)
+	models := []any{&entity.Knowledgebase{}, &entity.Document{}, &entity.UserCanvas{}, &entity.Connector{}, &entity.Connector2Kb{}}
+	if err := f.DB.AutoMigrate(models...); err != nil {
+		t.Fatal(err)
+	}
+	artifact, skill := "artifact-1", "skill-1"
+	finished := time.Date(2026, 4, 30, 23, 59, 59, 123456000, time.UTC)
+	if err := f.DB.Model(&entity.Knowledgebase{}).Where("id=?", tagKB).Updates(map[string]any{
+		"artifact_task_id": artifact, "artifact_task_finish_at": finished, "skill_task_id": skill, "skill_task_finish_at": nil,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"prior", "idle"} {
+		if err := f.DB.Create(&entity.Document{ID: id, KbID: tagKB, ParserID: "naive", CreatedBy: "owner", ParserConfig: entity.JSONMap{}}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.DB.Model(&entity.Document{}).Where("id='prior'").Updates(map[string]any{"content_hash": "prior-hash", "run": "3", "status": "0"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DB.AutoMigrate(&entity.Document{}, &entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string][3]string{"prior": {"prior-hash", "3", "0"}, "idle": {"", "0", "1"}} {
+		var got [3]string
+		if err := f.Read.QueryRow("SELECT content_hash,run,status FROM t_ai_documents WHERE id=$1", id).Scan(&got[0], &got[1], &got[2]); err != nil || got != want {
+			t.Fatal(id, got, err)
+		}
+	}
+	var completion string
+	if err := f.Read.QueryRow("SELECT artifact_task_finish_at::text FROM t_ai_knowledgebases WHERE id=$1", tagKB).Scan(&completion); err != nil || completion != "2026-04-30 23:59:59.123456" {
+		t.Fatal("compilation wall time changed", completion, err)
+	}
+	row, code, err := NewDatasetService().GetDataset(t.Context(), tagUUID, "owner")
+	if err != nil || code != 0 || row["language"] != "English" || row["artifact_task_id"] != artifact || row["skill_task_id"] != skill || row["artifact_task_finish_at"] != "2026-04-30 23:59:59" {
+		t.Fatal(code, err, row)
+	}
+	if _, ok := row["skill_task_finish_at"]; ok {
+		t.Fatal("pending skill has a completion time")
+	}
+	detail, err := (&dao.KnowledgebaseDAO{}).GetDetail(tagKB)
+	if err != nil || detail.ArtifactTaskID == nil || *detail.ArtifactTaskID != artifact || detail.SkillTaskID == nil || *detail.SkillTaskID != skill || detail.ArtifactTaskFinishAt == nil || detail.SkillTaskFinishAt != nil {
+		t.Fatal("joined task projection", err)
+	}
 }

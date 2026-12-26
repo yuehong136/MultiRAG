@@ -50,7 +50,7 @@ func scheduleConnectorTask(tx *gorm.DB, connectorID, kbID, taskType string) erro
 	if count > 0 {
 		return nil
 	}
-	var start *string
+	var start *time.Time
 	var total int64
 	if taskType == connectorTaskTypeSync {
 		var last entity.SyncLogs
@@ -59,7 +59,10 @@ func scheduleConnectorTask(tx *gorm.DB, connectorID, kbID, taskType string) erro
 			return err
 		}
 		if err == nil {
-			start = last.PollRangeEnd
+			if last.PollRangeEnd != nil {
+				cursor := last.PollRangeEnd.UTC()
+				start = &cursor
+			}
 			total = last.TotalDocsIndexed
 		}
 	}

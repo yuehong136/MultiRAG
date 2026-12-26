@@ -156,37 +156,9 @@ func (s *UserService) Register(req *RegisterRequest) (*entity.User, common.Error
 
 	tenantName := req.Nickname + "'s Kingdom"
 
-	llmID := cfg.UserDefaultLLM.DefaultModels.ChatModel.Name
-	if llmID == "" {
-		llmID = ""
-	}
-	embdID := cfg.UserDefaultLLM.DefaultModels.EmbeddingModel.Name
-	if embdID == "" {
-		embdID = ""
-	}
-	asrID := cfg.UserDefaultLLM.DefaultModels.ASRModel.Name
-	if asrID == "" {
-		asrID = ""
-	}
-	img2txtID := cfg.UserDefaultLLM.DefaultModels.Image2TextModel.Name
-	if img2txtID == "" {
-		img2txtID = ""
-	}
-	rerankID := cfg.UserDefaultLLM.DefaultModels.RerankModel.Name
-	if rerankID == "" {
-		rerankID = ""
-	}
-
 	tenant := &entity.Tenant{
 		ID:        userID,
 		Name:      &tenantName,
-		LLMID:     llmID,
-		EmbdID:    embdID,
-		ASRID:     asrID,
-		Img2TxtID: img2txtID,
-		RerankID:  rerankID,
-		TTSID:     cfg.UserDefaultLLM.DefaultModels.TTSModel.Name,
-		OCRID:     cfg.UserDefaultLLM.DefaultModels.OCRModel.Name,
 		ParserIDs: "naive:General,qa:Q&A,resume:Resume,manual:Manual,table:Table,paper:Research Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email,tag:Tag",
 		Status:    &status,
 	}

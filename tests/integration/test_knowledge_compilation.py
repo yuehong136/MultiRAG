@@ -145,6 +145,9 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 assert "content_with_weight" not in prior and "q_2_vec" not in prior
                 assert [r["pk"] for r in stored()] == prior["parts"]
                 assert db.scalar(select(CompilationVersion.snapshot))["content_after"] == "Mars"
+                published = db.get(Knowledgebase, dataset)
+                assert published.artifact_task_id == task["id"] and published.artifact_task_finish_at is not None
+                assert published.skill_task_id is None and published.skill_task_finish_at is None
                 # An aborted commit must discard staged keys without touching the visible version.
                 with monkeypatch.context() as fail:
                     fail.setattr(db, "commit", Mock(side_effect=RuntimeError("commit failed")))
@@ -163,12 +166,17 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             assert filtered["total"] == 1 and filtered["items"][0]["topic"] == "Solar System"
             for params in ({"topic": "Solar"}, {"topic": "Solar System", "page_type": "entity"}):
                 assert (await client.get(base + "/artifacts", params=params)).json()["data"] == {"total": 0, "items": []}
-            body = {"content_md": "New [[concept/earth]]", "title": "Update"}
+            body = {"content_md": "New [[concept/earth]]", "title": "Update", "comments": "Link Earth"}
             for _ in range(2):
                 response = (await client.put(url, json=body)).json()["data"]
                 assert response["outlinks"] == ["concept/earth"] and response["topic"] == "Solar System"
             revisions = (await client.get(base + "/commits", params={"slug": "concept/mars"})).json()["data"]
             assert revisions["total"] == 2
+            summary = revisions["commits"][0]
+            assert summary["title"] == body["title"] and summary["comments"] == body["comments"]
+            assert summary["slug"] == "concept/mars" and summary["page_type_kwd"] == "concept"
+            assert "diff" not in summary and "content_after" not in summary
+            assert (await client.get(base + "/commits", params={"slug": "concept/absent"})).json()["data"]["total"] == 0
             latest = (await client.get(base + "/commits/" + revisions["commits"][0]["id"])).json()["data"]
             assert "-Mars" in latest["diff"] and latest["content_after"] == response["content_md_rendered"]
             assert len((await client.get(f"/api/v1/files/{page}/versions")).json()["data"]) == 2

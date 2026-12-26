@@ -56,10 +56,22 @@ func (dao *TenantLLMDAO) GetByTenantAndModelName(tenantID, providerName string, 
 	return &tenantLLM, nil
 }
 
+// Existing numeric bindings predate the canonical ASR and vision labels.
+func storedCapabilityNames(modelType entity.ModelType) []string {
+	switch modelType {
+	case entity.ModelTypeSpeech2Text:
+		return []string{"asr", "speech2text"}
+	case entity.ModelTypeImage2Text:
+		return []string{"vision", "image2text"}
+	default:
+		return []string{modelType.String()}
+	}
+}
+
 // GetByTenantNameAndType get tenant LLM by tenant ID, model name, and model type
 func (dao *TenantLLMDAO) GetByTenantNameAndType(tenantID, modelName string, modelType entity.ModelType) (*entity.TenantLLM, error) {
 	var tenantLLM entity.TenantLLM
-	err := DB.Where("tenant_id = ? AND llm_name = ? AND mdl_type = ?", tenantID, modelName, modelType.String()).First(&tenantLLM).Error
+	err := DB.Where("tenant_id = ? AND llm_name = ? AND mdl_type IN ?", tenantID, modelName, storedCapabilityNames(modelType)).First(&tenantLLM).Error
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +81,7 @@ func (dao *TenantLLMDAO) GetByTenantNameAndType(tenantID, modelName string, mode
 // GetByTenantAndType get tenant LLM by tenant ID and model type
 func (dao *TenantLLMDAO) GetByTenantAndType(tenantID string, modelType entity.ModelType) (*entity.TenantLLM, error) {
 	var tenantLLM entity.TenantLLM
-	err := DB.Where("tenant_id = ? AND mdl_type = ?", tenantID, modelType.String()).First(&tenantLLM).Error
+	err := DB.Where("tenant_id = ? AND mdl_type IN ?", tenantID, storedCapabilityNames(modelType)).First(&tenantLLM).Error
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +138,7 @@ func LookupTenantLLMByFactory(tenantLLMDao *TenantLLMDAO, tenantID, factory, nam
 // GetByTenantAndFactory get tenant LLM by tenant ID, model type and factory
 func (dao *TenantLLMDAO) GetByTenantAndFactory(tenantID string, modelType entity.ModelType, factory string) (*entity.TenantLLM, error) {
 	var tenantLLM entity.TenantLLM
-	err := DB.Where("tenant_id = ? AND mdl_type = ? AND llm_factory = ?", tenantID, modelType.String(), factory).First(&tenantLLM).Error
+	err := DB.Where("tenant_id = ? AND mdl_type IN ? AND llm_factory = ?", tenantID, storedCapabilityNames(modelType), factory).First(&tenantLLM).Error
 	if err != nil {
 		return nil, err
 	}

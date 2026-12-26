@@ -227,3 +227,31 @@ func TestModelInfoWithTenantExtraCopiesMetadata(t *testing.T) {
 		t.Fatalf("catalog metadata changed: %#v", base)
 	}
 }
+
+func TestCatalogRepairRequiresUniqueRegionalDeclaration(t *testing.T) {
+	manager := &models.ProviderManager{Providers: []models.Provider{
+		{Name: "SiliconFlow", Models: []*models.Model{
+			{Name: "default", ModelTypes: []string{"speech2text"}},
+			{Name: "duplicate", ModelTypes: []string{"vision"}},
+			{Name: "duplicate", ModelTypes: []string{"chat"}},
+			{Name: "partial", ModelTypes: []string{"unknown", "asr"}},
+		}},
+		{Name: "siliconflow_intl", Models: []*models.Model{{Name: "default", ModelTypes: []string{"chat", "vision"}}}},
+	}}
+	svc := NewModelProviderServiceWithCatalog(manager, nil)
+	for _, row := range []struct {
+		model, extra string
+		want         entity.ModelType
+	}{
+		{"default", "{}", 4}, {"default", `{"region":"intl"}`, 9}, {"partial", "{}", 0},
+		{"duplicate", "{}", 0}, {"other", "{}", 0}, {"default", "malformed", 0}, {"default", `{"region":"bad"}`, 0},
+	} {
+		if got := svc.catalogRepairMask("SiliconFlow", row.model, row.extra); got != row.want {
+			t.Fatal(row.model, got)
+		}
+	}
+	manager.Providers = append(manager.Providers, manager.Providers[0])
+	if got := svc.catalogRepairMask("SiliconFlow", "default", "{}"); got != 0 {
+		t.Fatal("ambiguous provider", got)
+	}
+}

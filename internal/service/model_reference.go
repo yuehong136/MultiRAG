@@ -63,7 +63,7 @@ func (ref ModelReference) MarshalJSON() ([]byte, error) {
 }
 
 func storedModelTypes(stored *entity.TenantModel) ([]string, error) {
-	types := entity.ModelType(stored.ModelType).HumanReadable()
+	types := entity.ModelType(stored.ModelType).StoredNames()
 	if len(types) == 0 || int(entity.ModelTypeFromStrings(types)) != stored.ModelType {
 		return nil, fmt.Errorf("invalid stored model type")
 	}

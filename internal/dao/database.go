@@ -169,6 +169,7 @@ func migrateDatabase() error {
 		&entity.APIToken{},
 		&entity.API4Conversation{},
 		&entity.Knowledgebase{},
+		&entity.CompilationVersion{},
 		&entity.Document{},
 		&entity.UserCanvas{},
 		&entity.CanvasTemplate{},
@@ -294,6 +295,34 @@ func autoMigrateSafely(db *gorm.DB, model any) error {
 		if err := migrateTenantLLMPrimaryKey(db); err != nil {
 			return err
 		}
+	}
+	if _, ok := model.(*entity.SyncLogs); ok && db.Dialector.Name() == "postgres" && db.Migrator().HasTable(model) {
+		// Pre-timestamp Go databases used varchar cursors. Convert both in
+		// one transaction: invalid checkpoints must abort, never restart a
+		// sync from the beginning. Legacy values without an offset were UTC.
+		return db.Transaction(func(tx *gorm.DB) error {
+			cols, err := tx.Migrator().ColumnTypes(model)
+			if err != nil {
+				return err
+			}
+			for _, col := range cols {
+				name := col.Name()
+				if name != "poll_range_start" && name != "poll_range_end" {
+					continue
+				}
+				switch col.DatabaseTypeName() {
+				case "varchar", "text", "timestamp":
+					if err := tx.Exec("SET LOCAL TIME ZONE 'UTC'").Error; err != nil {
+						return err
+					}
+					sql := fmt.Sprintf("ALTER TABLE t_ai_sync_logs ALTER COLUMN %s TYPE timestamptz USING NULLIF(btrim(%s::text), '')::timestamptz", name, name)
+					if err := tx.Exec(sql).Error; err != nil {
+						return fmt.Errorf("convert %s: %w", name, err)
+					}
+				}
+			}
+			return tx.AutoMigrate(model)
+		})
 	}
 	if _, ok := model.(*entity.TenantModel); ok {
 		if err := migrateModelCapabilities(db); err != nil {

@@ -53,8 +53,11 @@ func resolveModelListTenant(ctx context.Context, user, owner string) (entity.Ten
 func modelTypesForAPI(types []string) []string {
 	result := slices.Clone(types)
 	for i, typ := range result {
-		if typ == "image2text" {
+		switch typ {
+		case "image2text":
 			result[i] = "vision"
+		case "speech2text":
+			result[i] = "asr"
 		}
 	}
 	return result
@@ -76,16 +79,19 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 		return nil, err
 	}
 	tenant := info.ID
-	filter := ""
+	var filter entity.ModelType
 	if modelType != "" {
 		typ, err := normalizeCustomModelType(modelType)
 		if err != nil {
 			return nil, err
 		}
-		filter = typ.String()
+		filter = typ
 	}
 	if !shared {
 		if err := registerEnvironmentParsers(ctx, user, tenant); err != nil {
+			return nil, err
+		}
+		if err := m.repairMissingModelTypes(dao.DB.WithContext(ctx), tenant, "", ""); err != nil {
 			return nil, err
 		}
 	}
@@ -98,7 +104,7 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 	}
 	rows := []map[string]any{}
 	for _, b := range bindings {
-		if filter != "" && !modelTypeMatches(b.Type, entity.ModelTypeFromString(filter)) {
+		if filter != 0 && !modelTypeMatches(b.Type, filter) {
 			continue
 		}
 		rows = append(rows, map[string]any{"id": b.ID, "model_id": b.ID, "provider_name": b.Provider, "llm_factory": b.Provider, "model_name": b.Name, "llm_name": b.Name, "model_type": modelTypesForAPI([]string{b.Type}), "model_types": []string{b.Type}})
@@ -146,7 +152,7 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 			if stored.ProviderID != instance.ProviderID {
 				return nil, fmt.Errorf("model binding provider mismatch")
 			}
-			if activeOnly && stored.Status != "active" {
+			if stored.ModelType == 0 || activeOnly && stored.Status != "active" {
 				continue
 			}
 			if (shared || registeredOnly) && !modelsPackage.IsRegisteredModelID(stored.ID) {
@@ -168,9 +174,9 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 				if len(types) == 0 {
 					continue
 				}
-				item["model_types"] = types
+				item["model_types"] = modelTypesForAPI(types)
 			}
-			if filter != "" && !slices.Contains(types, filter) {
+			if filter != 0 && !entity.ModelTypeFromStrings(types).Has(filter) {
 				continue
 			}
 			item["llm_factory"], item["model_name"], item["llm_name"] = provider.ProviderName, name, name
@@ -204,8 +210,11 @@ func compareModelInventory(a, b map[string]any) int {
 }
 
 func (s *TenantService) SetTenantDefaultModelByID(ctx context.Context, user, kind string, id int64) error {
-	columns := map[string]string{"chat": "tenant_llm_id", "embedding": "tenant_embd_id", "rerank": "tenant_rerank_id", "asr": "tenant_asr_id", "image2text": "tenant_img2txt_id", "tts": "tenant_tts_id", "ocr": "tenant_ocr_id"}
-	column, ok := columns[kind]
+	columns := map[entity.ModelType]string{
+		entity.ModelTypeChat: "tenant_llm_id", entity.ModelTypeEmbedding: "tenant_embd_id", entity.ModelTypeRerank: "tenant_rerank_id",
+		entity.ModelTypeSpeech2Text: "tenant_asr_id", entity.ModelTypeImage2Text: "tenant_img2txt_id", entity.ModelTypeTTS: "tenant_tts_id", entity.ModelTypeOCR: "tenant_ocr_id",
+	}
+	column, ok := columns[entity.ModelTypeFromString(kind)]
 	if !ok || id <= 0 {
 		return fmt.Errorf("positive binding ID and supported model_type required")
 	}
@@ -239,6 +248,9 @@ func (s *TenantService) ListTenantDefaultModelsWithContext(ctx context.Context, 
 	if err := dao.DB.WithContext(ctx).Where("id = ?", tenantID).First(&tenant).Error; err != nil {
 		return nil, err
 	}
+	if err := s.tenantModels().repairMissingModelTypes(dao.DB.WithContext(ctx), tenantID, "", ""); err != nil {
+		return nil, err
+	}
 	legacy, err := s.ListTenantDefaultModels(user)
 	if err != nil {
 		return nil, err
@@ -250,7 +262,7 @@ func (s *TenantService) ListTenantDefaultModelsWithContext(ctx context.Context, 
 		if kind == "chat" {
 			responseKind = "llm"
 		}
-		if id == nil {
+		if id == nil || *id == "" {
 			for _, item := range legacy {
 				if item.ModelType == responseKind {
 					result = append(result, item)
@@ -307,4 +319,104 @@ func isExcludedTenantProvider(name string) bool {
 		return true
 	}
 	return false
+}
+
+// ErrModelInventoryRepair separates a failed migration from an unknown model.
+// Never return the underlying SQL text, which may identify a private instance.
+var ErrModelInventoryRepair = errors.New("model inventory repair failed")
+
+// repairMissingModelTypes repairs only the authorized owner's matching
+// registrations. Numeric tenant_llm bindings are a separate inventory. A
+// shared reader, an unknown catalog entry or a partial declaration cannot
+// change a persisted model type.
+func (m *ModelProviderService) repairMissingModelTypes(db *gorm.DB, tenantID, instanceID, modelID string) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
+		query := tx.Table("tenant_model AS m").
+			Select("m.id,m.model_name,m.provider_id,m.instance_id,p.provider_name,i.extra").
+			Joins("JOIN tenant_model_instance i ON i.id=m.instance_id AND i.provider_id=m.provider_id").
+			Joins("JOIN tenant_model_provider p ON p.id=m.provider_id").
+			Where("p.tenant_id = ? AND m.model_type = 0", tenantID).
+			Where("NOT EXISTS (SELECT 1 FROM tenant_model other WHERE other.instance_id=m.instance_id AND other.model_name=m.model_name AND other.id<>m.id)")
+		if instanceID != "" {
+			query = query.Where("m.instance_id = ?", instanceID)
+		}
+		if modelID != "" {
+			query = query.Where("m.id = ?", modelID)
+		}
+		var candidates []struct{ ID, ModelName, InstanceID, ProviderID, ProviderName, Extra string }
+		if err := query.Order("m.provider_id,m.instance_id,m.id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&candidates).Error; err != nil {
+			return err
+		}
+		for _, row := range candidates {
+			mask := m.catalogRepairMask(row.ProviderName, row.ModelName, row.Extra)
+			if mask == 0 {
+				continue
+			}
+			if err := tx.Model(&entity.TenantModel{}).
+				Where("id = ? AND provider_id = ? AND instance_id = ? AND model_name = ? AND model_type = 0", row.ID, row.ProviderID, row.InstanceID, row.ModelName).
+				UpdateColumn("model_type", int(mask)).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return ErrModelInventoryRepair
+	}
+	return nil
+}
+
+func (m *ModelProviderService) catalogRepairMask(providerName, modelName, raw string) entity.ModelType {
+	if m.providerManager == nil || modelName == "" || providerName == "" {
+		return 0
+	}
+	extra, err := decodeProviderInstanceExtra(raw)
+	if err != nil {
+		return 0
+	}
+	if strings.EqualFold(providerName, "SiliconFlow") || strings.EqualFold(providerName, "Tongyi-Qianwen") {
+		switch extra.Region {
+		case "default", "cn":
+		case "intl":
+			if strings.EqualFold(providerName, "SiliconFlow") {
+				providerName = "siliconflow_intl"
+			}
+		default:
+			return 0
+		}
+	}
+	var match *modelsPackage.Provider
+	for i := range m.providerManager.Providers {
+		provider := &m.providerManager.Providers[i]
+		if strings.EqualFold(provider.Name, providerName) {
+			if match != nil {
+				return 0
+			}
+			match = provider
+		}
+	}
+	if match == nil {
+		return 0
+	}
+	var declaration *modelsPackage.Model
+	for _, item := range match.Models {
+		if item != nil && strings.EqualFold(item.Name, modelName) {
+			if declaration != nil || item.Name != modelName {
+				return 0
+			}
+			declaration = item
+		}
+	}
+	if declaration == nil || declaration.MaxTokens < 0 {
+		return 0
+	}
+	var mask entity.ModelType
+	for _, name := range declaration.ModelTypes {
+		bit := entity.ModelTypeFromString(name)
+		if bit == 0 {
+			return 0
+		}
+		mask |= bit
+	}
+	return mask
 }

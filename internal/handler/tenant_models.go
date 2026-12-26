@@ -2,12 +2,21 @@ package handler
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
 	"multirag/internal/service"
 )
+
+func modelRepairFailed(c *gin.Context, err error) bool {
+	if !errors.Is(err, service.ErrModelInventoryRepair) {
+		return false
+	}
+	common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Model inventory operation failed")
+	return true
+}
 
 func (h *ProviderHandler) ListTenantModels(c *gin.Context) {
 	user, code, message := GetUser(c)
@@ -43,6 +52,9 @@ func (h *ProviderHandler) ListTenantModels(c *gin.Context) {
 		rows, err = h.modelProviderService.ListRegisteredModels(c.Request.Context(), user.ID, modelType, c.Query("owner_tenant_id"), active)
 	} else {
 		rows, err = h.modelProviderService.ListTenantModels(c.Request.Context(), user.ID, modelType, c.Query("owner_tenant_id"))
+	}
+	if modelRepairFailed(c, err) {
+		return
 	}
 	if errors.Is(err, service.ErrModelInventoryDenied) {
 		common.ResponseWithCodeData(c, common.CodePermissionError, nil, "model inventory unavailable")

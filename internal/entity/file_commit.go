@@ -93,3 +93,20 @@ type FileCommitDiff struct {
 	OldName     *string `json:"old_name"`
 	NewName     *string `json:"new_name"`
 }
+
+// CompilationVersion is the immutable wiki commit stored by the production
+// compiler. The snapshot contains the page metadata, unified diff and full
+// post-edit text, even after the current page or its backing index changes.
+type CompilationVersion struct {
+	Dataset    *Knowledgebase `gorm:"foreignKey:KbID;references:ID;constraint:OnDelete:CASCADE" json:"-"`
+	ID         string         `gorm:"column:id;primaryKey;size:32"`
+	TenantID   string         `gorm:"column:tenant_id;size:32;not null;index:ix_compilation_version_file,priority:1"`
+	KbID       string         `gorm:"column:kb_id;size:32;not null;index:ix_compilation_version_file,priority:2"`
+	FileID     string         `gorm:"column:file_id;size:128;not null;index:ix_compilation_version_file,priority:3"`
+	AuthorID   string         `gorm:"column:author_id;size:32;not null"`
+	Message    string         `gorm:"column:message;size:512;not null"`
+	CreateTime int64          `gorm:"column:create_time;autoCreateTime:milli;not null;index:ix_compilation_version_file,priority:4"`
+	Snapshot   JSONMap        `gorm:"column:snapshot;type:jsonb;not null"`
+}
+
+func (CompilationVersion) TableName() string { return "t_ai_compilation_versions" }

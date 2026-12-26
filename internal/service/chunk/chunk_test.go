@@ -214,6 +214,10 @@ func TestAddChunkScratch(t *testing.T) {
 			verifyStats := func() {
 				t.Helper()
 				var d, k, dt, kt int
+				var run, hash string
+				if err := f.Read.QueryRow("SELECT run,content_hash FROM t_ai_documents WHERE id=$1", doc).Scan(&run, &hash); err != nil || run != "0" || hash != "" {
+					t.Fatal("manual chunk changed document defaults", run, hash, err)
+				}
 				if err := f.Read.QueryRow("SELECT d.chunk_num,k.chunk_num,d.token_num,k.token_num FROM t_ai_documents d JOIN t_ai_knowledgebases k ON k.id=d.kb_id WHERE d.id=$1", doc).Scan(&d, &k, &dt, &kt); err != nil || d != 1 || d != k || dt != wantTokens || dt != kt {
 					t.Fatal("drift", d, k, dt, kt, err)
 				}

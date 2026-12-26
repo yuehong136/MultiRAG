@@ -2694,3 +2694,148 @@ def test_ocr_catalog_selection_saves_only_selected_models(http: tuple[Any, ...],
             assert db.get_one(TenantModel, models[0]["id"]).model_name == name
             assert db.get_one(TenantModelInstance, saved.json()["data"]["id"]).base_url == payload["base_url"]
             assert db.get_one(Tenant, owner).tenant_ocr_id is None
+
+
+def test_inventory_repairs_only_unambiguous_owned_zero_masks(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.db_models import UserTenant
+
+    client, owner, engine, _module = http
+    foreign = uuid4().hex
+    declarations = [
+        {"llm_name": "transcriber", "mdl_type": "asr"},
+        {"llm_name": "multimodal", "mdl_type": ["chat", "vision"]},
+        {"llm_name": "voice", "mdl_type": "tts"},
+        {"llm_name": "explicit", "mdl_type": "asr"},
+        {"llm_name": "incomplete", "mdl_type": ["tts", "unknown"]},
+        {"llm_name": "ambiguous", "mdl_type": "chat"},
+        {"llm_name": "ambiguous", "mdl_type": "vision"},
+    ]
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": declarations}])
+    with Session(engine) as db:
+        db.add(tenant(foreign))
+        ids = {
+            name: register_model(db, tenant_id=owner, model_name=name, provider_name="OpenAI", model_types=(), used_tokens=27).id
+            for name in ("transcriber", "multimodal", "voice", "ambiguous", "incomplete", "unknown")
+        }
+        explicit = register_model(db, tenant_id=owner, model_name="explicit", provider_name="OpenAI", model_types=("embedding",)).id
+        unlisted = register_model(db, tenant_id=owner, model_name="transcriber", provider_name="Other", model_types=()).id
+        other = register_model(db, tenant_id=foreign, model_name="transcriber", provider_name="OpenAI", model_types=()).id
+        db.commit()
+
+    def masks() -> dict[str, int]:
+        with Session(engine) as reader:
+            return dict(reader.execute(select(TenantModel.id, TenantModel.model_type)).all())
+
+    initial = masks()
+    inventory = "/api/v1/models"
+    defaults = inventory + "/default"
+    assert client.get(inventory, params={"owner_tenant_id": foreign}).status_code == 403
+    with Session(engine) as db, db.begin():
+        db.add(UserTenant(id=uuid4().hex, tenant_id=foreign, user_id=owner, role="normal", invited_by=foreign))
+    assert client.get(inventory, params={"owner_tenant_id": foreign}).json()["data"]["items"] == []
+    assert client.get(inventory, params={"page": "invalid"}).status_code == 422
+    assert client.patch(defaults, json={"model_id": ids["voice"], "model_type": "asr"}).status_code == 400
+    assert masks() == initial
+    # A direct selection also repairs its own row, with no OCR prerequisite.
+    assert client.patch(defaults, json={"model_id": ids["voice"], "model_type": "tts"}).status_code == 200
+    assert masks() == {**initial, ids["voice"]: 32}
+    for capability, name in [("asr", "transcriber"), ("speech2text", "transcriber"), ("vision", "multimodal"), ("image2text", "multimodal"), ("tts", "voice")]:
+        rows = client.get(inventory, params={"active": "true", "model_type": capability}).json()["data"]
+        assert rows["total"] == 1 and rows["items"][0]["id"] == ids[name]
+        assert client.patch(defaults, json={"model_id": ids[name], "model_type": capability}).status_code == 200
+    expected = {**initial, ids["voice"]: 32, ids["transcriber"]: 4, ids["multimodal"]: 9}
+    assert masks() == expected and expected[explicit] == 2 and expected[unlisted] == expected[other] == 0
+    assert [row["id"] for row in client.get(inventory, params={"model_type": "chat"}).json()["data"]["items"]] == [ids["multimodal"]]
+    saved = {row["model_type"]: row for row in client.get(defaults).json()["data"]["models"]}
+    assert set(saved) == {"tts", "speech2text", "image2text"} and all(row["enable"] for row in saved.values())
+    with Session(engine) as reader:
+        selected = reader.get(Tenant, owner)
+        assert selected.tenant_tts_id == selected.tts_id == ids["voice"]
+        assert selected.tenant_asr_id == selected.asr_id == ids["transcriber"]
+        assert selected.tenant_img2txt_id == selected.img2txt_id == ids["multimodal"]
+        assert reader.get(TenantModel, ids["transcriber"]).used_tokens == 27
+        for capability in saved:
+            assert get_tenant_default_model_by_type(reader, owner, capability)["id"] == saved[capability]["model_id"]
+    assert client.patch(defaults, json={"model_type": "tts"}).status_code == 200
+    assert {row["model_type"] for row in client.get(defaults).json()["data"]["models"]} == {"speech2text", "image2text"}
+    assert masks() == expected
+    # A user can explicitly configure a previously unknown model. The next
+    # inventory read must preserve that edit and the registration metadata.
+    changed = client.patch(
+        "/api/v1/providers/OpenAI/instances/fixture/models/unknown",
+        json={"model_id": ids["unknown"], "model_type": ["asr"], "extra": {"is_tools": False}, "max_tokens": 0},
+    )
+    assert changed.status_code == 200 and changed.json()["data"]["model_types"] == ["speech2text"]
+    assert client.get(inventory, params={"model_type": "asr"}).json()["data"]["total"] == 2
+    with Session(engine) as reader:
+        updated = reader.get_one(TenantModel, ids["unknown"])
+        assert updated.model_type == 4 and updated.used_tokens == 27
+        assert updated.extra == {"verify": "unknown", "is_tools": False, "max_tokens": 0}
+
+
+def test_inventory_repair_rollback_and_instance_scope(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _module = http
+    with Session(engine) as db:
+        ids = [register_model(db, tenant_id=owner, model_name="catalog-chat", provider_name="OpenAI", instance_name=name, model_types=()).id for name in ("first", "second")]
+        db.execute(text("ALTER TABLE usr_ai.t_ai_tenant_models ADD CONSTRAINT reject_repair CHECK (model_type = 0) NOT VALID"))
+        db.commit()
+    inventory = "/api/v1/providers/OpenAI/instances/first/models"
+    result = client.get(inventory)
+    assert result.status_code == 500 and "reject_repair" not in result.text
+    with Session(engine) as reader:
+        assert all(reader.get(TenantModel, identifier).model_type == 0 for identifier in ids)
+        reader.execute(text("ALTER TABLE usr_ai.t_ai_tenant_models DROP CONSTRAINT reject_repair"))
+        reader.commit()
+    (item,) = client.get(inventory).json()["data"]["items"]
+    assert item["id"] == ids[0] and item["model_types"] == ["chat", "image2text"]
+    with Session(engine) as reader:
+        assert [reader.get(TenantModel, identifier).model_type for identifier in ids] == [9, 0]
+
+
+def test_inventory_repair_rechecks_after_concurrent_explicit_edit(http: tuple[Any, ...]) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic, sleep
+
+    client, owner, engine, _module = http
+    with Session(engine) as db, db.begin():
+        identifier = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="catalog-chat", model_types=()).id
+    # Hold the explicit writer's row lock until PostgreSQL reports the reader
+    # waiting on it. Its catalog value (9) must not overwrite the new mask (2).
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as writer:
+        writer.execute(update(TenantModel).where(TenantModel.id == identifier).values(model_type=2))
+        request = pool.submit(client.get, "/api/v1/models")
+        deadline = monotonic() + 10
+        while not writer.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))")):
+            assert not request.done() and monotonic() < deadline
+            writer.execute(text("SELECT pg_stat_clear_snapshot()"))
+            sleep(0.02)
+        writer.commit()
+        (item,) = request.result(timeout=10).json()["data"]["items"]
+        assert item["id"] == identifier and item["model_types"] == ["embedding"]
+    with Session(engine) as reader:
+        assert reader.get(TenantModel, identifier).model_type == 2
+
+
+def test_inventory_repair_distinguishes_provider_spelling_region_and_ambiguity(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _module = http
+    monkeypatch.setattr(
+        settings,
+        "FACTORY_LLM_INFOS",
+        [
+            {"name": "SILICONFLOW", "llm": [{"llm_name": "shared", "mdl_type": "asr"}]},
+            {"name": "siliconflow_intl", "llm": [{"llm_name": "shared", "mdl_type": ["chat", "vision"]}]},
+            {"name": "Other", "llm": [{"llm_name": "shared", "mdl_type": "tts"}]},
+            {"name": "OTHER", "llm": [{"llm_name": "shared", "mdl_type": "chat"}]},
+        ],
+    )
+    with Session(engine) as db, db.begin():
+        ids = []
+        for provider, region in [("siliconflow", "default"), ("siliconflow", "intl"), ("siliconflow", "invalid"), ("Other", "default")]:
+            row = register_model(db, tenant_id=owner, provider_name=provider, model_name="shared", instance_name=region, model_types=())
+            db.execute(update(TenantModelInstance).where(TenantModelInstance.id == row.instance_id).values(region=region))
+            ids.append(row.id)
+    items = client.get("/api/v1/models").json()["data"]["items"]
+    assert {item["id"] for item in items} == set(ids[:2])
+    with Session(engine) as reader:
+        assert [reader.get(TenantModel, identifier).model_type for identifier in ids] == [4, 9, 0, 0]
+        assert {row.provider_name for row in reader.scalars(select(TenantModelProvider))} == {"siliconflow", "Other"}

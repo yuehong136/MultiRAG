@@ -23,6 +23,11 @@ import (
 )
 
 func TestModelTypeCapabilityMatrix(t *testing.T) {
+	for _, names := range [][]string{{"asr", "vision"}, {"speech2text", "image2text"}, {"speech2text", "asr", "vision"}} {
+		if mask := entity.ModelTypeFromStrings(names); mask != 12 || mask.String() != "speech2text,image2text" || strings.Join(mask.HumanReadable(), ",") != "asr,vision" {
+			t.Fatal(names, "unexpected capability mask", int(mask), mask.String())
+		}
+	}
 	for _, raw := range []string{"chat", "vision", "image2text", "embedding", "rerank", "tts", "asr", "speech2text", "ocr", "", "invalid"} {
 		for _, typ := range []entity.ModelType{entity.ModelTypeChat, entity.ModelTypeImage2Text, entity.ModelTypeEmbedding, entity.ModelTypeRerank, entity.ModelTypeTTS, entity.ModelTypeSpeech2Text, entity.ModelTypeOCR} {
 			normalized := raw
