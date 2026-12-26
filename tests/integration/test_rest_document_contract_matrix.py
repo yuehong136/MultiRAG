@@ -312,6 +312,54 @@ def test_metadata_batch_selection_filter_update_delete_and_readback(rest_documen
     env["journal"].event("assertions", metadata_batch_real_sql=True, explicit_empty_never_broadened=True, no_forbidden_side_effects=True)
 
 
+def test_metadata_delete_last_field_preserves_private_table_state_until_document_removal(rest_documents: dict[str, Any]) -> None:
+    from api.db.db_models import DocumentMetadata
+    from common.constants import ParserType
+
+    env = rest_documents
+    dataset, other_dataset = env["datasets"]
+    path = f"/datasets/{dataset}/documents"
+    table_id, plain_id = (doc["id"] for doc in upload(env, ["table.csv", "plain.txt"]))
+    private = {"parser_only": {"ranges": [0, 7], "active": False}}
+    fields = {"author": "alice"}
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Document).where(Document.id == table_id).values(parser_id=ParserType.TABLE.value))
+        for identifier, state in [(table_id, private), (plain_id, {})]:
+            db.execute(sa.insert(DocumentMetadata).values(id=identifier, kb_id=dataset, tenant_id=env["owners"][0], meta_fields=fields, table_metadata_state=state))
+
+    def rows() -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
+        with env["engine"].connect() as db:
+            query = sa.select(DocumentMetadata.id, DocumentMetadata.meta_fields, DocumentMetadata.table_metadata_state)
+            return {row.id: (row.meta_fields, row.table_metadata_state) for row in db.execute(query)}
+
+    endpoint = f"{path}/metadatas"
+    payload = {"selector": {"document_ids": [table_id, plain_id]}, "deletes": [{"key": "author"}]}
+    before = {table_id: (fields, private), plain_id: (fields, {})}
+    assert rows() == before
+    for target in [endpoint, f"/datasets/{other_dataset}/documents/metadatas"]:
+        denied = call(env, "PATCH", target, credential=env["keys"][1], json=payload)
+        assert denied.status_code == 200 and denied.json()["code"] == 102
+        assert rows() == before
+    empty = call(env, "PATCH", endpoint, json={**payload, "selector": {"document_ids": []}})
+    assert empty.status_code == 200 and empty.json() == {"code": 0, "data": {"updated": 0, "matched_docs": 0}}
+    assert rows() == before
+
+    cleared = call(env, "PATCH", endpoint, json=payload)
+    assert cleared.status_code == 200 and cleared.json() == {"code": 0, "data": {"updated": 2, "matched_docs": 2}}
+    assert rows() == {table_id: ({}, private)}
+    listed = call(env, "GET", path, params={"return_empty_metadata": True})
+    assert listed.status_code == 200 and listed.json()["code"] == 0
+    assert {doc["id"]: doc["meta_fields"] for doc in listed.json()["data"]["docs"]} == {table_id: {}, plain_id: {}}
+    assert "table_metadata_state" not in listed.text and "parser_only" not in listed.text
+    summary = call(env, "GET", f"/datasets/{dataset}/metadata/summary")
+    assert summary.status_code == 200 and summary.json() == {"code": 0, "data": {"summary": {}}}
+
+    removed = call(env, "DELETE", path, json={"ids": [table_id]})
+    assert removed.status_code == 200 and removed.json() == {"code": 0, "data": {"deleted": 1}}
+    assert set(documents(env)) == {plain_id} and rows() == {}
+    env["journal"].event("assertions", private_state_preserved=True, empty_plain_row_removed=True, private_state_hidden=True, document_removal_cleared_state=True)
+
+
 def test_bulk_upload_and_delete_over_one_hundred_documents(rest_documents: dict[str, Any]) -> None:
     env = rest_documents
     docs = upload(env, [f"bulk_{index}.txt" for index in range(120)], timeout=120)
