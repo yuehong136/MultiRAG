@@ -148,6 +148,8 @@
 | 推理模式检索与证据 | `api/db/services/dialog_service.py`、`core/advanced_rag/agentic_rag.py`、`core/advanced_rag/harness/`、Web `src/components/chat/message-parts.tsx` | 通过同一租户范围检索，按深度选择规划和复核。中间过程可取消，只有最终结果进入历史。 |
 | 编译实体合并与发布 | `core/advanced_rag/knowlege_compile/structure.py`、`core/utils/compilation_index.py`、`core/svr/knowledge_compilation.py` | 整代发布。未完成的批次和查询私有行不能覆盖既有发布。 |
 | 自建语音和 RAGcon | `internal/entity/models/`、`core/llm/sequence2txt.py`、`api/db/services/tenant_llm_service.py`、Web `src/pages/settings/model-providers/` | 发现、验证与保存后调用保持实例地址，按实际能力分派。 |
+| 解析运行语言与模板 | `api/apps/restful_apis/system_api.py`、`internal/handler/system.go`、Web `src/hooks/use-builtin-parsers.ts` | 公开接口提供运行语言。实际可选模板随租户加载，探测失败保留 Python 行为。 |
+| 模型连接和重排 | `api/db/services/provider_verification.py`、`core/llm/sequence2txt.py`、`core/llm/rerank.py`、Web `src/pages/settings/model-providers/` | 原生能力按声明验证，保留注册端点。Bedrock 重排由 Python 实现。 |
 | 模型供应商展示与登记 | `internal/service/{model_service,model_selection,instance_inventory}.go`、`internal/handler/model_inventory.go`、`api/apps/restful_apis/provider_api.py`、`api/db/services/model_provider_service.py`、独立 Web `src/api/llm-providers.ts` | 租户及父实例限定后，优先 ID，再精确名称，再唯一大小写匹配。分页清单让本人管理停用记录，其他成员仅能读取有效登记。Go CLI 未分页请求保留已有数字绑定。 |
 | 生成文件和分享日志 | `api/apps/services/agent_file_auth.py`、`api/db/services/canvas_service.py`、`internal/service/agent_download.go`、独立 Web `src/api/agent-attachment.ts` | 下载校验会话内已提交的生成物。分享凭据限定到对应画布和所有者，日志与文件各自校验。 |
 | 画布调试与嵌套工具 | `internal/agent/component/{input_form,agent_child}.go`、`agent/component/{base,llm}.py`、`api/db/joint_services/tenant_model_service.py` | 调试入参不写回模板。子 Agent 按本身的已登记模型运行，重新校验归属与能力。温度开关启用时保留零。 |
