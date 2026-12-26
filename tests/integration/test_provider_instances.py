@@ -2759,6 +2759,18 @@ def test_inventory_repairs_only_unambiguous_owned_zero_masks(http: tuple[Any, ..
     assert client.patch(defaults, json={"model_type": "tts"}).status_code == 200
     assert {row["model_type"] for row in client.get(defaults).json()["data"]["models"]} == {"speech2text", "image2text"}
     assert masks() == expected
+    # A user can explicitly configure a previously unknown model. The next
+    # inventory read must preserve that edit and the registration metadata.
+    changed = client.patch(
+        "/api/v1/providers/OpenAI/instances/fixture/models/unknown",
+        json={"model_id": ids["unknown"], "model_type": ["asr"], "extra": {"is_tools": False}, "max_tokens": 0},
+    )
+    assert changed.status_code == 200 and changed.json()["data"]["model_types"] == ["speech2text"]
+    assert client.get(inventory, params={"model_type": "asr"}).json()["data"]["total"] == 2
+    with Session(engine) as reader:
+        updated = reader.get_one(TenantModel, ids["unknown"])
+        assert updated.model_type == 4 and updated.used_tokens == 27
+        assert updated.extra == {"verify": "unknown", "is_tools": False, "max_tokens": 0}
 
 
 def test_inventory_repair_rollback_and_instance_scope(http: tuple[Any, ...]) -> None:
@@ -2802,3 +2814,28 @@ def test_inventory_repair_rechecks_after_concurrent_explicit_edit(http: tuple[An
         assert item["id"] == identifier and item["model_types"] == ["embedding"]
     with Session(engine) as reader:
         assert reader.get(TenantModel, identifier).model_type == 2
+
+
+def test_inventory_repair_distinguishes_provider_spelling_region_and_ambiguity(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _module = http
+    monkeypatch.setattr(
+        settings,
+        "FACTORY_LLM_INFOS",
+        [
+            {"name": "SILICONFLOW", "llm": [{"llm_name": "shared", "mdl_type": "asr"}]},
+            {"name": "siliconflow_intl", "llm": [{"llm_name": "shared", "mdl_type": ["chat", "vision"]}]},
+            {"name": "Other", "llm": [{"llm_name": "shared", "mdl_type": "tts"}]},
+            {"name": "OTHER", "llm": [{"llm_name": "shared", "mdl_type": "chat"}]},
+        ],
+    )
+    with Session(engine) as db, db.begin():
+        ids = []
+        for provider, region in [("siliconflow", "default"), ("siliconflow", "intl"), ("siliconflow", "invalid"), ("Other", "default")]:
+            row = register_model(db, tenant_id=owner, provider_name=provider, model_name="shared", instance_name=region, model_types=())
+            db.execute(update(TenantModelInstance).where(TenantModelInstance.id == row.instance_id).values(region=region))
+            ids.append(row.id)
+    items = client.get("/api/v1/models").json()["data"]["items"]
+    assert {item["id"] for item in items} == set(ids[:2])
+    with Session(engine) as reader:
+        assert [reader.get(TenantModel, identifier).model_type for identifier in ids] == [4, 9, 0, 0]
+        assert {row.provider_name for row in reader.scalars(select(TenantModelProvider))} == {"siliconflow", "Other"}

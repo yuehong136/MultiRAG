@@ -810,6 +810,30 @@ async def inventory_owner_name(db: AsyncSession, user_id: str, owner_id: str) ->
     return owner[0] or ""
 
 
+def _catalog_mask(provider: str, region: str, name: str) -> int:
+    # Match the historical provider spelling without guessing between two
+    # factories or between models whose identifiers differ only by case.
+    labels = [item["name"] for item in public_factories() if item["name"].casefold() == provider.strip().casefold()]
+    if len(labels) != 1:
+        return 0
+    try:
+        label = regional_provider(labels[0], region)
+    except ValueError:
+        return 0
+    factories = [item for item in settings.FACTORY_LLM_INFOS if item["name"] == label]
+    if len(factories) != 1:
+        return 0
+    entries = [item for item in factories[0].get("llm", []) if item["llm_name"].casefold() == name.casefold()]
+    if len(entries) != 1 or entries[0]["llm_name"] != name:
+        return 0
+    try:
+        registration, _ = _catalog_entries({"llm": entries})[0]
+    except ValueError:
+        # A partial or invalid declaration is not a safe migration.
+        return 0
+    return sum(MODEL_TYPE_BITS[kind] for kind in registration.model_types)
+
+
 async def repair_missing_model_types(db: AsyncSession, tenant_id: str, *, instance_id: str | None = None, model_id: str | None = None) -> bool:
     """Repair historical zero masks using only the owning instance's local catalog."""
     query = (
@@ -827,28 +851,14 @@ async def repair_missing_model_types(db: AsyncSession, tenant_id: str, *, instan
     # Row locks recheck the zero predicate after concurrent explicit edits.
     # Do not guess by model name alone or import a different region's mask.
     repaired = False
-    catalog_masks: dict[tuple[str, str], int] = {}
+    catalog_masks: dict[tuple[str, str, str], int] = {}
     for model, provider, region in await db.execute(query):
-        try:
-            label = regional_provider(provider, region)
-        except ValueError:
-            continue
-        key = (label, model.model_name)
+        key = (provider, region, model.model_name)
         if key not in catalog_masks:
-            factories = [item for item in settings.FACTORY_LLM_INFOS if item["name"] == label]
-            if len(factories) != 1:
-                continue
-            entries = [item for item in factories[0].get("llm", []) if item["llm_name"] == model.model_name]
-            if len(entries) != 1:
-                continue
-            try:
-                registration, _ = _catalog_entries({"llm": entries})[0]
-            except ValueError:
-                # A partial or invalid declaration is not a safe migration.
-                continue
-            catalog_masks[key] = sum(MODEL_TYPE_BITS[kind] for kind in registration.model_types)
-        model.model_type = catalog_masks[key]
-        repaired = True
+            catalog_masks[key] = _catalog_mask(*key)
+        if catalog_masks[key]:
+            model.model_type = catalog_masks[key]
+            repaired = True
     if repaired:
         await db.flush()
     return repaired

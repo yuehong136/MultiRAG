@@ -24,7 +24,7 @@ def _lookup_factory_llm_info(provider_name: str, pure_model_name: str, extra_fie
 ModelRecord = tuple[TenantModel, TenantModelInstance, TenantModelProvider]
 
 
-def model_records() -> Select[ModelRecord]:
+def model_records() -> Select[TenantModel, TenantModelInstance, TenantModelProvider]:
     return (
         select(TenantModel, TenantModelInstance, TenantModelProvider)
         .join(TenantModelInstance, and_(TenantModel.instance_id == TenantModelInstance.id, TenantModel.provider_id == TenantModelInstance.provider_id))

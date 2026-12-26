@@ -447,7 +447,12 @@ async def patch_model(
                 model.model_type = mask
                 model.extra = {**model.extra, "verify": "unknown"}
         if body.max_tokens is not None or body.extra:
-            model.extra = {**model.extra, **(body.extra or {}), **({"max_tokens": body.max_tokens} if body.max_tokens is not None else {})}
+            metadata = dict(model.extra)
+            if body.extra:
+                metadata.update(body.extra.items())
+            if body.max_tokens is not None:
+                metadata["max_tokens"] = body.max_tokens
+            model.extra = metadata
         await db.flush()
         return listed_model(service.model_projection(*row), user.id, owner.name or "", model_ranks())
 
