@@ -2910,3 +2910,37 @@ def test_inventory_repair_distinguishes_provider_spelling_region_and_ambiguity(h
     with Session(engine) as reader:
         assert [reader.get(TenantModel, identifier).model_type for identifier in ids] == [4, 9, 0, 0]
         assert {row.provider_name for row in reader.scalars(select(TenantModelProvider))} == {"siliconflow", "Other"}
+
+
+def test_builtin_dataset_creation_preserves_the_selected_embedding(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.apps.restful_apis import dataset_api
+    from api.db.db_models import Knowledgebase
+    from api.utils.api_utils import async_current_tenant_id
+
+    client, owner, engine, _ = http
+    client.app.include_router(dataset_api.router, prefix="/api/v1")
+    client.app.dependency_overrides[async_current_tenant_id] = lambda: owner
+    name = "org/embed @revision"
+    monkeypatch.setenv("COMPOSE_PROFILES", "postgres,tei-cpu")
+    monkeypatch.setenv("TEI_MODEL", name)
+    monkeypatch.setattr(settings, "EMBEDDING_CFG", {"api_key": "", "base_url": "http://tei.invalid"})
+    choice = {"model_type": "embedding", "model_provider": "Builtin", "model_instance": "default", "model_name": name}
+    assert client.patch("/api/v1/models/default", json=choice).status_code == 200
+    with Session(engine) as db:
+        registered = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="registered", model_types=("embedding",)).id
+        db.commit()
+    dataset_path = "/api/v1/datasets"
+    for label, model in (("builtin", name + "@Builtin"), ("registered", registered)):
+        response = client.post(dataset_path, json={"name": label, "embedding_model": model, "chunk_method": "naive"})
+        assert response.status_code == 200 and response.json()["code"] == 0
+        with Session(engine) as reader:
+            stored = reader.scalars(select(Knowledgebase).where(Knowledgebase.tenant_id == owner, Knowledgebase.name == label)).one()
+            assert stored.embd_id == model
+            assert stored.tenant_embd_id == (registered if label == "registered" else None)
+    with monkeypatch.context() as patch:
+        patch.setenv("COMPOSE_PROFILES", "not-tei-cpu")
+        assert client.post(dataset_path, json={"name": "inactive", "embedding_model": name + "@Builtin"}).status_code == 422
+    assert client.post(dataset_path, json={"name": "arbitrary", "embedding_model": "other@Builtin"}).status_code == 422
+    assert client.post(dataset_path, json={"name": "unregistered", "embedding_model": uuid4().hex}).json()["code"] != 0
+    with Session(engine) as reader:
+        assert set(reader.scalars(select(Knowledgebase.name).where(Knowledgebase.tenant_id == owner))) == {"registered", "builtin"}
