@@ -615,3 +615,53 @@ def test_weighted_reference_survives_committed_session_and_reopen(rest_chat_cont
     assert chunk["content"] == "weighted text" and chunk["positions"] == [[0, 2]]
     assert chunk["similarity"] is None and chunk["vector_similarity"] is None and chunk["term_similarity"] == 0.25
     assert np.isnan(source["similarity"]) and np.isinf(source["vector_similarity"])
+
+
+@pytest.mark.parametrize(("stream", "legacy"), [(True, True), (True, False), (False, False)])
+def test_final_completion_replaces_partial_citations_and_commits_decorated_answer(rest_chat_contract: RestChatContract, monkeypatch: pytest.MonkeyPatch, stream: bool, legacy: bool) -> None:
+    import sys
+
+    ctx = rest_chat_contract
+    chat = ctx.create_chat(credential="jwt", prompt_config={"system": "Internal instructions", "parameters": []})
+    final = {
+        "answer": "Marigold ##0$$",
+        "reference": {
+            "chunks": [{"chunk_id": "source", "content_with_weight": "Marigold is a model.", "doc_id": "doc", "docnm_kwd": "paper.pdf"}],
+            "doc_aggs": [{"doc_id": "doc", "doc_name": "paper.pdf", "count": 1}],
+            "total": 1,
+        },
+        "prompt": "\n\n### Query:\nDescribe Marigold",
+        "audio_binary": "6162",
+        "created_at": 1781234567.0,
+        "final": True,
+    }
+
+    async def controlled_chat(*args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        if stream:
+            yield {"answer": "Marigold", "reference": {"chunks": [], "doc_aggs": []}, "final": False}
+        yield final
+
+    monkeypatch.setattr(sys.modules["api.apps.restful_apis.chat"], "async_chat", controlled_chat)
+    response = ctx.request("POST", "/chat/completions", credential="jwt", json={"chat_id": chat["id"], "question": "Describe Marigold", "stream": stream, "legacy": legacy})
+    assert response.status_code == 200
+    if stream:
+        frames = sse_frames(response)
+        assert len(frames) == 3 and frames[-1]["data"] is True
+        assert frames[0]["data"]["answer"] == "Marigold" and not frames[0]["data"]["reference"]["chunks"]
+        result = frames[-2]
+    else:
+        result = response.json()
+    assert isinstance(result, dict) and result["code"] == 0
+    data = result["data"]
+    assert all(data[key] == final[key] for key in ("answer", "final", "prompt", "audio_binary", "created_at"))
+    assert data["chat_id"] == chat["id"] and data["id"] and data["session_id"]
+    reference = data["reference"]
+    assert reference["chunks"][0]["content"] == "Marigold is a model."
+    assert reference["doc_aggs"] == final["reference"]["doc_aggs"] and reference["total"] == 1
+    saved = ctx.read_session(data["session_id"])
+    assert saved and saved["reference"][-1] == reference
+    assert saved["message"][-1]["content"] == final["answer"] and saved["message"][-1]["id"] == data["id"]
+    assert "prompt" not in saved["message"][-1] and "audio_binary" not in saved["message"][-1]
+    reopened = ctx.request("GET", f"/chats/{chat['id']}/sessions/{data['session_id']}", credential="jwt").json()
+    assert reopened["code"] == 0 and reopened["data"]["reference"][-1] == saved["reference"][-1]
+    assert reopened["data"]["messages"][-1]["content"] == final["answer"]

@@ -14,7 +14,6 @@
 #  limitations under the License.
 #
 import json
-import re
 from collections.abc import Iterator
 from functools import partial
 from typing import Any
@@ -79,28 +78,25 @@ class UserFillUp(ComponentBase):
         self._render_tips()
 
     def _render_tips(self) -> None:
-        if self._param.enable_tips:
-            content = self._param.tips
-            for k, v in self.get_input_elements_from_text(self._param.tips).items():
-                v = v["value"]
-                ans = ""
-                if isinstance(v, partial):
-                    for t in v():
-                        ans += t
-                elif isinstance(v, list):
-                    ans = ",".join([str(vv) for vv in v])
-                elif not isinstance(v, str):
-                    try:
-                        ans = json.dumps(v, ensure_ascii=False)
-                    except Exception:
-                        pass
-                else:
-                    ans = v
-                if not ans:
-                    ans = ""
-                content = re.sub(r"\{%s\}" % k, ans, content)
-
-            self.set_output("tips", content)
+        if not self._param.enable_tips:
+            self.set_output("tips", "")
+            return
+        # Substitute only the saved template. A previous answer is literal
+        # display text and may contain backslashes or more variable names.
+        values: dict[str, str] = {}
+        for key, field in self.get_input_elements_from_text(self._param.tips).items():
+            value = field["value"]
+            if isinstance(value, partial):
+                values[key] = "".join(value())
+            elif isinstance(value, list):
+                values[key] = ",".join(str(item) for item in value)
+            elif value is None:
+                values[key] = ""
+            elif isinstance(value, str):
+                values[key] = value
+            else:
+                values[key] = json.dumps(value, ensure_ascii=False)
+        self.set_output("tips", self.string_format(self._param.tips, values))
 
     def _invoke(self, **kwargs: Any) -> None:
         if self.check_if_canceled("UserFillUp processing"):

@@ -708,3 +708,41 @@ func TestAgent_MessageStreamSkipsUnreferencedOutputs(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentExplicitlyEmptyUserPromptUsesCurrentFormAnswer(t *testing.T) {
+	var prompts []AgentParam
+	withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
+		prompts = append(prompts, p)
+		return schema.AssistantMessage("ok", nil), nil
+	})
+	for _, raw := range []any{"", []any{map[string]any{"role": "user", "content": "   "}}, []map[string]any{{"role": "user", "content": ""}}} {
+		c, err := New("Agent", map[string]any{"model_id": "stub", "sys_prompt": "User answer: {UserFillUp:age@years}", "prompts": raw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := runtime.NewCanvasState("run", "task")
+		state.SetSys("query", "1")
+		ctx := runtime.WithState(t.Context(), state)
+		for _, answer := range []string{"21", "22 {sys.query}"} {
+			state.SetVar("UserFillUp:age", "years", answer)
+			for _, order := range []string{"", "one-off", ""} {
+				var args map[string]any
+				if order != "" {
+					args = map[string]any{"user_prompt": order}
+				}
+				if _, err := c.Invoke(ctx, args); err != nil {
+					t.Fatal(err)
+				}
+				got := prompts[len(prompts)-1]
+				want := "User answer: " + answer
+				user := want
+				if order != "" {
+					user = order
+				}
+				if got.SystemPrompt != want || got.UserPrompt != user {
+					t.Fatalf("system=%q user=%q, want %q, %q", got.SystemPrompt, got.UserPrompt, want, user)
+				}
+			}
+		}
+	}
+}

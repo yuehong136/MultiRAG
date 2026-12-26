@@ -38,6 +38,16 @@ def test_literal_scope_and_boolean_numeric_membership_are_distinct() -> None:
             build_infinity_filter([], "and", [value])
 
 
+def test_different_paths_in_or_never_drop_rows_missing_the_other_path() -> None:
+    first = {"key": "choice", "op": "not in", "value": ["a"]}
+    second = {"key": "flag", "op": "in", "value": ["yes"]}
+    for filters in ([first, second], [second, first]):
+        assert build_infinity_filter(filters, "or", ["kb", "other", "kb"]) == "kb_id IN ('kb', 'other')"
+    assert "$.choice" in build_infinity_filter([first, second], "and", ["kb"])
+    assert "$.flag" in build_infinity_filter([first, second], "and", ["kb"])
+    assert "$.choice" in build_infinity_filter([first, {**first, "value": ["b"]}], "or", ["kb"])
+
+
 def test_nonliteral_key_cannot_narrow_an_or_or_inject_sql() -> None:
     filters = [{"key": "normal", "op": "in", "value": [0]}, {"key": "x') OR 1=1 --", "op": "in", "value": [1]}]
     assert build_infinity_filter(filters, "or", ["kb"]) == "kb_id IN ('kb')"

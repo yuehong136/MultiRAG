@@ -83,7 +83,7 @@ func BuildInputSpec(params map[string]any) map[string]any {
 		}
 	}
 	spec["kind"] = "user_fill_up" // tag so cancel-vs-wait can be distinguished in Driver
-	return spec
+	return runtime.CloneComponentParams(spec)
 }
 
 func buildUserFillUpInterruptInfo(ctx context.Context, params map[string]any) map[string]any {
