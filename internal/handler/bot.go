@@ -152,6 +152,7 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 			return
 		}
 	}
+	body.UserInput = agentFormInputs(body.UserInput)
 	body.Shared = c.GetBool("bot_beta")
 	events, ec, err := h.botService.AgentbotCompletion(
 		c.Request.Context(), user.ID, agentID, body)

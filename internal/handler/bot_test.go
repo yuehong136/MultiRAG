@@ -960,3 +960,31 @@ func TestAgentbotEarlyAnswerAndPause(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentbotCompletionFormInputs(t *testing.T) {
+	var captured service.AgentbotCompletionRequest
+	stub := &stubBotService{agentbotCompleteFn: func(ctx context.Context, tenantID, agentID string, req service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error) {
+		captured = req
+		ch := make(chan service.AgentRunEvent, 1)
+		ch <- service.AgentRunEvent{Event: "workflow_finished", SessionID: req.SessionID}
+		close(ch)
+		return ch, common.CodeSuccess, nil
+	}}
+	router := botTestEngine(stub)
+	for _, sid := range []string{"", "continued"} {
+		payload := `{"query":"","inputs":{"approval":{"type":"text","order":0,"value":"approved"},"flag":{"type":"bool","value":false},"none":{"type":"text"},"raw":"yes","nested":{"type":"object","value":"{\"value\":9007199254740993}"},"partial":{"type":"object","value":"{"},"legacy":{"free":1}},"session_id":"` + sid + `","stream":false}`
+		response := doJSON(router, http.MethodPost, "/api/v1/agentbots/a1/completions", payload)
+		if response.Code != http.StatusOK || captured.SessionID != sid || captured.Question != "" || captured.Query != "" {
+			t.Fatalf("request: %s", response.Body.String())
+		}
+		fields := captured.UserInput
+		if len(fields) != 7 || fields["approval"] != "approved" || fields["flag"] != false || fields["none"] != nil || fields["partial"] != "{" || fields["raw"] != "yes" {
+			t.Fatalf("form fields: %#v", fields)
+		}
+		nested, _ := fields["nested"].(map[string]any)
+		legacy, _ := fields["legacy"].(map[string]any)
+		if nested["value"] != json.Number("9007199254740993") || legacy["free"] == nil {
+			t.Fatalf("object changed: %#v", fields)
+		}
+	}
+}

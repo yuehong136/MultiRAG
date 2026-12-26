@@ -341,6 +341,22 @@ func (f *agentFiles) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Both chat surfaces accept Web form descriptors. Unwrap only the
+// outer field before either a Begin or an interrupted UserFillUp consumes it.
+func agentFormInputs(inputs map[string]any) map[string]any {
+	values := maps.Clone(inputs)
+	for name, field := range inputs {
+		if desc, ok := field.(map[string]any); ok {
+			if _, exists := desc["value"]; exists {
+				values[name] = runtime.FormValue(desc)
+			} else if _, typed := desc["type"]; typed {
+				values[name] = nil
+			}
+		}
+	}
+	return values
+}
+
 func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
@@ -370,16 +386,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		h.handleOpenAICompat(c, ctx, user.ID, req.AgentID, run, req.Stream)
 		return
 	}
-	for name, field := range req.Inputs {
-		if desc, ok := field.(map[string]any); ok {
-			if _, exists := desc["value"]; exists {
-				req.Inputs[name] = runtime.FormValue(desc)
-			} else if _, typed := desc["type"]; typed {
-				req.Inputs[name] = nil
-			}
-		}
-	}
-	run.Inputs = req.Inputs
+	run.Inputs = agentFormInputs(req.Inputs)
 	run.EnsureSessionID()
 	events, code, err := h.agentService.RunAgentChat(ctx, user.ID, req.AgentID, run)
 	if err != nil {

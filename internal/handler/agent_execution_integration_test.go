@@ -686,9 +686,9 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		if !bytes.Contains(raw, []byte(`"code":0`)) {
 			t.Fatal("draft update failed")
 		}
-		// Use the same draft through the public bot handler with the fixture actor.
-		botPath := "/agentbots/" + id + "/completions?release=false"
-		status, pause := request("POST", botPath, `{"query":"check","stream":true}`)
+		// The shared and authoring forms send an empty query with structured inputs.
+		botPath := "/agentbots/" + id + "/completions"
+		status, pause := request("POST", botPath, `{"stream":true,"audio_output":"none","query":"check","session_id":null,"files":[],"inputs":{},"release":false}`)
 		if status != 200 || !bytes.Contains(pause, []byte(`"event":"user_inputs"`)) || !bytes.Contains(pause, []byte(`"event":"message_end"`)) || !bytes.Contains(pause, []byte("Before input")) || bytes.Contains(pause, []byte(`"input_spec"`)) {
 			t.Fatalf("bot pause: %s", pause)
 		}
@@ -697,15 +697,22 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(first, "data: ")), &bot); err != nil || bot.SessionID == "" {
 			t.Fatal("invalid bot response", err)
 		}
-		_, continued := request("POST", botPath, fmt.Sprintf(`{"session_id":%q,"query":"approved","stream":true}`, bot.SessionID))
+		_, continued := request("POST", botPath, fmt.Sprintf(`{"stream":true,"audio_output":"none","query":"","session_id":%q,"files":[],"inputs":{"approval":{"type":"text","value":"approved","order":0}}}`, bot.SessionID))
 		if !bytes.Contains(continued, []byte("Accepted approved")) || bytes.Contains(continued, []byte("Before input")) {
 			t.Fatalf("bot resume: %s", continued)
 		}
 		j.Event("go-bot-early-wire", map[string]any{"turn": 1, "frames": string(pause)})
 		j.Event("go-bot-early-wire", map[string]any{"turn": 2, "frames": string(continued)})
-		var firstSession = bot.SessionID
+		var sqlOK bool
+		if err := read.QueryRowContext(t.Context(), `SELECT round=2 AND jsonb_array_length(message)=4
+ AND message#>>'{1,runtime_pause,tips}'='Enter reply' AND message#>>'{3,content}'='Accepted approved'
+ AND message#>'{3,runtime_pause}' IS NULL
+ FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND source='agent'`, bot.SessionID, id, owner).Scan(&sqlOK); err != nil || !sqlOK {
+			t.Fatal("agentbot round or session", err)
+		}
+		firstSession := bot.SessionID
 		for _, stream := range []bool{false, true} {
-			_, wait := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"check","release":false,"stream":%t}`, id, stream))
+			_, wait := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"stream":%t,"audio_output":"none","query":"check","session_id":null,"files":[],"inputs":{},"release":false}`, id, stream))
 			var sid string
 			if stream {
 				decode := func(raw []byte) []service.AgentRunEvent {
@@ -734,7 +741,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 					t.Fatalf("partial stream: %s", wait)
 				}
 				j.Event("go-early-answer-wire", map[string]any{"turn": 1, "frames": string(wait)})
-				_, reply := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"session_id":%q,"query":"approved","release":false,"stream":true}`, id, sid))
+				_, reply := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"stream":true,"audio_output":"none","query":"","session_id":%q,"files":[],"inputs":{"approval":{"type":"text","value":"approved","order":0}}}`, id, sid))
 				events = decode(reply)
 				if events[len(events)-1].Event != "workflow_finished" || bytes.Contains(reply, []byte("Before input")) || bytes.Count(reply, []byte(`"event":"message"`)) != 1 || !bytes.Contains(reply, []byte("Accepted approved")) {
 					t.Fatalf("replayed answer: %s", reply)
@@ -762,7 +769,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message)=4 AND message#>>'{1,content}'='Before input'
   AND message#>>'{1,runtime_pause,tips}'='Enter reply' AND message#>>'{1,runtime_pause,answer_completed}'='true'
   AND message#>>'{1,runtime_pause,inputs,approval,type}'='text' AND message#>>'{3,content}'='Accepted approved'
-  AND message#>'{3,runtime_pause}' IS NULL AND dsl#>>'{globals,sys.conversation_turns}'='2'
+  AND message#>'{3,runtime_pause}' IS NULL AND dsl#>>'{globals,sys.conversation_turns}'='2' AND round=2
   FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND source='agent'`, sid, id, owner).Scan(&ok)
 			if err != nil || !ok {
 				t.Fatal("incomplete session", stream, err)
