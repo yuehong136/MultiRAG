@@ -87,6 +87,7 @@ class AgentParam(LLMParam, ToolParamBase):
         messages = [{"role": "user", "content": self.prompts}] if isinstance(self.prompts, str) else self.prompts or []
         system = [self.sys_prompt] if self.sys_prompt else []
         prompts = []
+        empty_user_prompt = False
         for item in messages:
             if not isinstance(item, dict) or not isinstance(item.get("content"), str):
                 raise ValueError("Invalid Agent prompt")
@@ -94,9 +95,17 @@ class AgentParam(LLMParam, ToolParamBase):
                 system.append(item["content"])
             elif item.get("role") != "user" or _has_order(item["content"]):
                 prompts.append(item)
+            elif not item["content"].strip():
+                empty_user_prompt = True
         if not prompts or prompts[-1].get("role") != "user":
             order = getattr(self, "user_prompt", "")
-            prompts.append({"role": "user", "content": order if _has_order(order) else "{sys.query}"})
+            # A deliberately blank user prompt after a form means the system
+            # text already contains this turn's answer. Missing prompts and
+            # the schema hint keep their ordinary query fallback.
+            fallback = "\n".join(system) if empty_user_prompt else ""
+            if not fallback.strip():
+                fallback = order if _has_order(order) else "{sys.query}"
+            prompts.append({"role": "user", "content": fallback})
         self.prompts = prompts
         self.sys_prompt = "\n".join(system)
         super().check()
