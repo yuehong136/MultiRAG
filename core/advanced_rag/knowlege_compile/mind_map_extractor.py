@@ -15,10 +15,10 @@
 #
 
 import asyncio
-import collections
 import logging
 import re
 from collections.abc import Mapping
+from contextlib import aclosing, nullcontext
 from dataclasses import dataclass
 from functools import reduce
 from typing import Any
@@ -30,6 +30,21 @@ from core.graphrag.general.extractor import Extractor
 from core.graphrag.general.mind_map_prompt import MIND_MAP_EXTRACTION_PROMPT
 from core.graphrag.llm_protocol import GraphRAGCompletionLLM
 from core.graphrag.utils import ErrorHandlerFn, chat_limiter, perform_variable_replacements
+from core.prompts.generator import message_fit_in
+
+
+def _visible_markdown(raw: str) -> str:
+    # Split after collecting the stream, so a tag may span several deltas.
+    visible: list[str] = []
+    depth = 0
+    for part in re.split(r"(</?think>)", raw, flags=re.IGNORECASE):
+        if part.lower() == "<think>":
+            depth += 1
+        elif part.lower() == "</think>":
+            depth = max(0, depth - 1)
+        elif not depth:
+            visible.append(part)
+    return "\n".join(line for line in "".join(visible).splitlines() if not line.lstrip().startswith("```")).strip()
 
 
 @dataclass
@@ -58,21 +73,27 @@ class MindMapExtractor(Extractor):
         self._mind_map_prompt = prompt or MIND_MAP_EXTRACTION_PROMPT
         self._on_error = on_error or (lambda _e, _s, _d: None)
 
-    def _key(self, k):
+    def _key(self, k: str) -> str:
         return re.sub(r"\*+", "", k)
 
     def _be_children(
         self,
-        obj: Mapping[str, Any] | list[str] | str,
+        obj: Mapping[str, Any] | list[Any] | str,
         keyset: set[str],
     ) -> list[dict[str, Any]]:
         if isinstance(obj, str):
             obj = [obj]
+        arr: list[dict[str, Any]] = []
         if isinstance(obj, list):
-            keyset.update(obj)
-            obj = [re.sub(r"\*+", "", i) for i in obj]
-            return [{"id": i, "children": []} for i in obj if i]
-        arr = []
+            for item in obj:
+                if isinstance(item, list):
+                    # markdown_to_json emits child lists after the parent label.
+                    target = arr[-1]["children"] if arr else arr
+                    target.extend(self._be_children(item, keyset))
+                elif isinstance(item, str) and (label := self._key(item)):
+                    keyset.add(label)
+                    arr.append({"id": label, "children": []})
+            return arr
         for k, v in obj.items():
             k = self._key(k)
             if k and k not in keyset:
@@ -93,18 +114,19 @@ class MindMapExtractor(Extractor):
         for i in range(len(sections)):
             section_cnt = num_tokens_from_string(sections[i])
             if cnt + section_cnt >= token_count and texts:
-                tasks.append(asyncio.create_task(self._process_document("".join(texts), prompt_variables, res)))
+                tasks.append(asyncio.create_task(self._process_document("\n".join(texts), prompt_variables, res)))
                 texts = []
                 cnt = 0
 
             texts.append(sections[i])
             cnt += section_cnt
         if texts:
-            tasks.append(asyncio.create_task(self._process_document("".join(texts), prompt_variables, res)))
+            tasks.append(asyncio.create_task(self._process_document("\n".join(texts), prompt_variables, res)))
         try:
-            await asyncio.gather(*tasks, return_exceptions=False)
-        except Exception as e:
-            logging.error(f"Error processing document: {e}")
+            async with asyncio.timeout(10 * 60):
+                await asyncio.gather(*tasks)
+        except (Exception, asyncio.CancelledError) as error:
+            logging.debug("Mind map generation stopped (%s)", type(error).__name__)
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -113,9 +135,8 @@ class MindMapExtractor(Extractor):
             return MindMapResult(output={"id": "root", "children": []})
         merge_json = reduce(self._merge, res)
         if len(merge_json) > 1:
-            keys = [re.sub(r"\*+", "", k) for k, v in merge_json.items() if isinstance(v, dict)]
-            keyset = {i for i in keys if i}
-            merge_json = {"id": "root", "children": [{"id": self._key(k), "children": self._be_children(v, keyset)} for k, v in merge_json.items() if isinstance(v, dict) and self._key(k)]}
+            keyset = {self._key(k) for k in merge_json}
+            merge_json = {"id": "root", "children": [{"id": self._key(k), "children": self._be_children(v, keyset)} for k, v in merge_json.items() if self._key(k)]}
         else:
             k = self._key(next(iter(merge_json.keys())))
             merge_json = {"id": k, "children": self._be_children(next(iter(merge_json.items()))[1], {k})}
@@ -136,49 +157,39 @@ class MindMapExtractor(Extractor):
 
         return d2
 
-    def _list_to_kv(self, data: dict[str, Any]) -> dict[str, Any]:
-        for key, value in data.items():
-            if isinstance(value, dict):
-                self._list_to_kv(value)
-            elif isinstance(value, list):
-                new_value = {}
-                has_nested_list = False
-                for i in range(len(value)):
-                    if isinstance(value[i], list) and i > 0:
-                        has_nested_list = True
-                        new_value[value[i - 1]] = value[i][0]
-                data[key] = new_value if has_nested_list else value
-            else:
-                continue
-        return data
-
     def _todict(self, layer: Mapping[str, Any] | list[Any] | str) -> dict[str, Any] | list[Any] | str:
-        if isinstance(layer, collections.OrderedDict):
-            layer = dict(layer)
-
         if isinstance(layer, Mapping):
-            to_ret = {key: self._todict(value) for key, value in layer.items()}
-            return self._list_to_kv(to_ret)
-
+            return {key: self._todict(value) for key, value in layer.items()}
         if isinstance(layer, list):
-            return [self._todict(value) if isinstance(value, (collections.OrderedDict, Mapping, list)) else value for value in layer]
-
+            return [self._todict(value) for value in layer]
         return layer
 
     async def _process_document(
         self,
         text: str,
         prompt_variables: dict[str, str],
-        out_res: list[dict[str, Any] | list[Any] | str],
+        out_res: list[dict[str, Any]],
     ) -> None:
         variables = {
             **prompt_variables,
             self._input_text_key: text,
         }
         text = perform_variable_replacements(self._mind_map_prompt, variables=variables)
+        history = [{"role": "user", "content": "Output:"}]
+        stream_chat = getattr(self._llm, "async_chat_streamly_delta", None)
         async with chat_limiter:
-            response = await self._async_chat(text, [{"role": "user", "content": "Output:"}], {})
-        response = re.sub(r"```[^\n]*", "", response)
-        logging.debug(response)
-        logging.debug(self._todict(markdown_to_json.dictify(response)))
-        out_res.append(self._todict(markdown_to_json.dictify(response)))
+            if callable(stream_chat):
+                _, fitted = message_fit_in([{"role": "system", "content": text}], int(self._llm.max_length * 0.92))
+                stream = stream_chat(fitted[0]["content"], history, {})
+                async with aclosing(stream) if hasattr(stream, "aclose") else nullcontext():
+                    response = "".join([delta async for delta in stream])
+            else:
+                # GraphRAGCompletionLLM also permits completion-only callers.
+                response = await self._async_chat(text, history, {})
+        if "**ERROR**" in response:
+            raise RuntimeError("Mind map generation failed")
+        visible = _visible_markdown(response)
+        if visible:
+            tree = self._todict(markdown_to_json.dictify(visible))
+            if isinstance(tree, dict) and tree:
+                out_res.append(tree)

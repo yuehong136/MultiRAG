@@ -2530,6 +2530,16 @@ async def gen_mindmap(db: AsyncSession, question: str, kb_ids: list[str], tenant
 
     embd_mdl = await db.run_sync(lambda s: _dataset_embedding(s, kbs, detached=True))  # TODO(async-phase4)
     chat_id = search_config.get("chat_id", "")
+    if chat_id != "":
+        from api.db.db_models import TenantModel
+        from api.db.model_contract import parse_model_id
+
+        if parse_model_id(chat_id) is None:
+            raise ValueError("Invalid search model reference.")
+        # Only a deleted registration may select the owner's default. A
+        # tenant-scoped lookup can also miss foreign or inactive bindings.
+        if await db.scalar(select(TenantModel.id).where(TenantModel.id == chat_id)) is None:
+            chat_id = ""
     if chat_id:
         chat_model_config = await db.run_sync(lambda s: get_model_config_by_type_and_name(s, tenant_id, LLMType.CHAT.value, chat_id))  # TODO(async-phase4)
     else:
