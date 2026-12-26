@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -693,7 +694,16 @@ func runIngestor(cfg *server.Config, name string, migrateDB bool) (err error) {
 		return errors.Join(err, queue.Close(), db.Close())
 	}
 	defer engine.Close()
-	ingestor := ingestion.NewIngestor(name, 2)
+	// Configured Redis enables per-attempt checkpoints for the NATS worker.
+	// Absent Redis configuration still permits a checkpoint-free deployment.
+	if cfg.Redis.Host != "" {
+		if err := redisengine.Init(&cfg.Redis); err != nil {
+			return errors.Join(fmt.Errorf("initialize ingestion checkpoints: %w", err), queue.Close(), db.Close())
+		}
+		defer func() { err = errors.Join(err, redisengine.Close()) }()
+	}
+	// Respect the Go runtime's CPU quota, including container limits.
+	ingestor := ingestion.NewIngestor(name, runtime.GOMAXPROCS(0))
 
 	reporter := startHeartbeat(common.ServerTypeWorker, name)
 	if reporter != nil {

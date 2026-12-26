@@ -30,6 +30,7 @@ import (
 	"multirag/internal/common"
 	redis2 "multirag/internal/engine/redis"
 	"multirag/internal/ingestion/component/globals"
+	"multirag/internal/utility"
 
 	"github.com/cloudwego/eino/compose"
 )
@@ -337,17 +338,19 @@ func (p *Pipeline) runPlain(runCtx context.Context, current map[string]any, comp
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.Canceled) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			if tracker != nil {
-				_ = tracker.MarkCancelled(runCtx, p.runID())
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), 5*time.Second)
+				defer cancel()
+				utility.BestEffort("record pipeline cancellation", func() error { return tracker.MarkCancelled(cleanupCtx, p.runID()) })
 			}
 			return current, fmt.Errorf("pipeline: run cancelled: %w", runCtx.Err())
 		}
 		if tracker != nil {
-			_ = tracker.MarkFailed(runCtx, p.runID(), "pipeline failed")
+			utility.BestEffort("record pipeline failure", func() error { return tracker.MarkFailed(runCtx, p.runID(), "pipeline failed") })
 		}
 		return current, fmt.Errorf("pipeline: run canvas workflow: %w", err)
 	}
 	if tracker != nil {
-		_ = tracker.MarkSucceeded(runCtx, p.runID())
+		utility.BestEffort("record pipeline success", func() error { return tracker.MarkSucceeded(runCtx, p.runID()) })
 	}
 	return finalizeResult(current, out, runState), nil
 }
@@ -361,16 +364,15 @@ func (p *Pipeline) runResumable(ctx context.Context, runCtx context.Context, cur
 	const maxResumeRounds = 1000
 	for round := 0; round < maxResumeRounds; round++ {
 		// TOP: recover the pending interrupt (crash recovery or in-process).
-		resumeID := ""
-		if tracker != nil {
+		// A failed tracker write must not replace a newer local interrupt
+		// with an earlier persisted one. Read Redis only on crash recovery.
+		resumeID := localInterruptID
+		if resumeID == "" && tracker != nil {
 			if id, ok, err := tracker.GetInterruptID(ctx, cpID); err != nil && ctx.Err() == nil {
 				return current, fmt.Errorf("read interrupt: %w", err)
 			} else if ok && id != "" {
 				resumeID = id
 			}
-		}
-		if resumeID == "" {
-			resumeID = localInterruptID
 		}
 		invokeCtx := runCtx
 		if resumeID != "" {
@@ -382,7 +384,7 @@ func (p *Pipeline) runResumable(ctx context.Context, runCtx context.Context, cur
 		if invokeErr == nil {
 			p.cleanupCheckpoint(ctx, store, tracker, cpID)
 			if tracker != nil {
-				_ = tracker.MarkSucceeded(ctx, cpID)
+				utility.BestEffort("record resumed pipeline success", func() error { return tracker.MarkSucceeded(ctx, cpID) })
 			}
 			return finalizeResult(current, out, runState), nil
 		}
@@ -393,14 +395,14 @@ func (p *Pipeline) runResumable(ctx context.Context, runCtx context.Context, cur
 			defer cancel()
 			p.cleanupCheckpoint(cleanupCtx, store, tracker, cpID)
 			if tracker != nil {
-				_ = tracker.MarkCancelled(cleanupCtx, cpID)
+				utility.BestEffort("record resumed pipeline cancellation", func() error { return tracker.MarkCancelled(cleanupCtx, cpID) })
 			}
 			return current, fmt.Errorf("pipeline: run cancelled: %w", ctx.Err())
 		}
 
 		if !canvas.IsInterruptError(invokeErr) {
 			if tracker != nil {
-				_ = tracker.MarkFailed(ctx, cpID, "pipeline failed")
+				utility.BestEffort("record resumed pipeline failure", func() error { return tracker.MarkFailed(ctx, cpID, "pipeline failed") })
 			}
 			return current, fmt.Errorf("pipeline: run canvas workflow: %w", invokeErr)
 		}
@@ -431,7 +433,7 @@ func (p *Pipeline) cleanupCheckpoint(ctx context.Context, store canvas.CheckPoin
 		}
 	}
 	if tracker != nil {
-		_ = tracker.ClearInterruptID(ctx, cpID)
+		utility.BestEffort("clear pipeline interrupt", func() error { return tracker.ClearInterruptID(ctx, cpID) })
 	}
 }
 
