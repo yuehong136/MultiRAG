@@ -148,6 +148,19 @@ redis:
   password: '${REDIS_PASSWORD:-}'
   host: '${REDIS_HOST:-redis}:6379'
 
+# Optional Go extension settings for the jaeger profile (OTLP/HTTP).
+otel:
+  host: '${OTEL_HOST:-jaeger}'
+  port: ${OTEL_PORT:-4318}
+  secure: false
+  sample_ratio: 1.0
+  stdout: false
+
+# The Python worker exports over gRPC only when explicitly enabled.
+observability:
+  enabled: ${OBSERVABILITY_ENABLED:-false}
+  otlp_endpoint: '${OBSERVABILITY_OTLP_ENDPOINT:-http://jaeger:4317}'
+
 file_syncer:
   max_concurrent_syncs: 4
   sync_interval: 3

@@ -136,11 +136,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.DELETE("/users/data", r.handler.PurgeUsersData)
 
 			// Enterprise keys and open-source tenant tokens have separate routes.
-			protected.GET("/users/:username/keys", r.handler.ListUserAPIKeys)
+			r.registerEnterpriseKeyRoutes(protected)
 			protected.GET("/users/:username/tokens", r.handler.ListUserAPITokens)
-			protected.POST("/users/:username/keys", r.handler.GenerateUserAPIKey)
 			protected.POST("/users/:username/tokens", r.handler.GenerateUserAPIToken)
-			protected.DELETE("/users/:username/keys/:key", r.handler.DeleteUserAPIKey)
 			protected.DELETE("/users/:username/tokens/:token", r.handler.DeleteUserAPIToken)
 
 			// Role management
@@ -255,4 +253,10 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 	// Handle undefined routes
 	engine.NoRoute(r.handler.HandleNoRoute)
+}
+
+func (r *Router) registerEnterpriseKeyRoutes(protected *gin.RouterGroup) {
+	protected.GET("/users/:username/keys", r.handler.ListUserAPIKeys)
+	protected.POST("/users/:username/keys", r.handler.GenerateUserAPIKey)
+	protected.DELETE("/users/:username/keys/:key", r.handler.DeleteUserAPIKey)
 }

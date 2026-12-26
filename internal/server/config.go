@@ -18,6 +18,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/mail"
 	"net/url"
@@ -45,6 +46,7 @@ type AuthenticationConfig struct {
 
 // Config application configuration
 type Config struct {
+	OTel             OTelConfig             `mapstructure:"otel"`
 	SMTP             common.SMTPConfig      `mapstructure:"smtp"`
 	Authentication   AuthenticationConfig   `mapstructure:"authentication"`
 	Server           ServerConfig           `mapstructure:"server"`
@@ -62,6 +64,16 @@ type Config struct {
 	UserDefaultLLM   UserDefaultLLMConfig   `mapstructure:"user_default_llm"`
 	DefaultSuperUser DefaultSuperUser       `mapstructure:"default_super_user"`
 	Language         string                 `mapstructure:"language"`
+}
+
+// OTelConfig holds optional OTLP/HTTP extension settings. Loading these
+// settings does not install a tracer or change Python's observability switch.
+type OTelConfig struct {
+	Host        string  `mapstructure:"host"`
+	Port        int     `mapstructure:"port"`
+	SampleRatio float64 `mapstructure:"sample_ratio"`
+	Secure      bool    `mapstructure:"secure"`
+	Stdout      bool    `mapstructure:"stdout"`
 }
 
 // AdminConfig admin server configuration
@@ -616,6 +628,11 @@ func FromEnvironments() error {
 func FromConfigFile(configPath string) error {
 	v := viper.New()
 	v.SetDefault("authentication.enable_register", true)
+	v.SetDefault("otel.host", "localhost")
+	v.SetDefault("otel.port", 4318)
+	v.SetDefault("otel.sample_ratio", 1.0)
+	v.SetDefault("otel.secure", false)
+	v.SetDefault("otel.stdout", false)
 	v.SetDefault("file_syncer.max_concurrent_syncs", 4)
 	v.SetDefault("file_syncer.sync_interval", 3)
 
@@ -656,6 +673,12 @@ func FromConfigFile(configPath string) error {
 		return fmt.Errorf("unmarshal config error: %w", err)
 	}
 
+	if cfg.OTel.Port < 1 || cfg.OTel.Port > 65535 || strings.TrimSpace(cfg.OTel.Host) == "" {
+		return fmt.Errorf("invalid otel host or port")
+	}
+	if ratio := cfg.OTel.SampleRatio; math.IsNaN(ratio) || ratio < 0 || ratio > 1 {
+		return fmt.Errorf("otel.sample_ratio must be between 0 and 1")
+	}
 	globalConfig = &cfg
 
 	// Set default values for admin configuration if not configured

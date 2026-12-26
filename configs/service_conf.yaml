@@ -199,6 +199,14 @@ task_executor:
   metrics_enabled: true
   metrics_port: 9464
 
+# Optional Go extensions use OTLP over HTTP. This section starts no exporter.
+otel:
+  host: 'localhost'
+  port: 4318
+  secure: false
+  sample_ratio: 1.0
+  stdout: false
+
 observability:
   # OTel 自动埋点开关（FastAPI/SQLAlchemy/Redis/httpx 四件套，初始化单点在
   # common/observability.py，经 bootstrap 启用）。默认关闭零开销；
