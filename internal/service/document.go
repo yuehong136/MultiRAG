@@ -83,16 +83,6 @@ func NewDocumentService(documentEngines ...engine.DocEngine) *DocumentService {
 	}
 }
 
-// CreateDocumentRequest create document request
-type CreateDocumentRequest struct {
-	Name      string `json:"name" binding:"required"`
-	KbID      string `json:"kb_id" binding:"required"`
-	ParserID  string `json:"parser_id" binding:"required"`
-	CreatedBy string `json:"-"`
-	Type      string `json:"type"`
-	Source    string `json:"source"`
-}
-
 // UpdateDocumentRequest update document request
 type UpdateDocumentRequest struct {
 	Name        *string  `json:"name"`
@@ -125,23 +115,6 @@ type DocumentResponse struct {
 	Status          *string `json:"status,omitempty"`
 	CreatedAt       string  `json:"created_at"`
 	UpdatedAt       string  `json:"updated_at"`
-}
-
-// CreateDocument registers a document without an uploaded object.
-func (s *DocumentService) CreateDocument(ctx context.Context, req *CreateDocumentRequest) (*entity.Document, error) {
-	if req == nil || strings.TrimSpace(req.Name) == "" {
-		return nil, errors.New("invalid document name")
-	}
-	kb, err := s.readableMetadataKB(ctx, req.KbID, req.CreatedBy)
-	if err != nil {
-		return nil, err
-	}
-	doc := s.newDatasetDocument(kb, req.CreatedBy, req.Name, "", req.Type, nil, req.Source, 0, nil)
-	doc.ParserID = req.ParserID
-	if err := s.insertDocument(ctx, kb, doc, nil, true); err != nil {
-		return nil, err
-	}
-	return doc, nil
 }
 
 // GetDocumentByID get document by ID
@@ -2417,10 +2390,6 @@ var errDuplicateDocumentName = errors.New("Duplicated document name in the same 
 // counter, document, folders, file and mapping together. Verify each object
 // write and compensate even when a failed Put has persisted its bytes.
 func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowledgebase, doc *entity.Document, blob []byte) error {
-	return s.insertDocument(ctx, kb, doc, blob, false)
-}
-
-func (s *DocumentService) insertDocument(ctx context.Context, kb *entity.Knowledgebase, doc *entity.Document, blob []byte, registration bool) error {
 	store := storage.GetStorageFactory().GetStorage()
 	var created []linkObject
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -2453,16 +2422,19 @@ func (s *DocumentService) insertDocument(ctx context.Context, kb *entity.Knowled
 			return errors.New("invalid document name")
 		}
 		doc.Name = &name
-		if registration {
+		if doc.Type == "virtual" {
 			// The dataset may have switched canvases since the visibility check.
 			// Snapshot the ID and its node parameters under the same write lock.
 			doc.PipelineID = current.PipelineID
 			doc.ParserConfig = current.ParserConfig
 		}
+		if doc.PipelineID != nil && strings.TrimSpace(*doc.PipelineID) != "" {
+			doc.ParserID = ""
+		}
 		if doc.ParserConfig == nil {
 			doc.ParserConfig = entity.JSONMap{}
 		}
-		if !registration && doc.Type != "virtual" {
+		if doc.Type != "virtual" {
 			key := name
 			if *doc.Location != "" {
 				key = *doc.Location + "/" + key

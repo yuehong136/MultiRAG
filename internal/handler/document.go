@@ -27,7 +27,6 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/httputil"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -57,7 +56,6 @@ type documentServiceIface interface {
 	BatchUpdateDocumentMetadatas(context.Context, string, string, *service.DocumentMetadataSelector, []service.DocumentMetadataUpdate, []service.DocumentMetadataDelete) (*service.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error)
 	UploadDocumentInfos(context.Context, string, []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error)
 	UploadDocumentInfoByURL(context.Context, string, string) (*service.AgentUploadDescriptor, common.ErrorCode, error)
-	CreateDocument(context.Context, *service.CreateDocumentRequest) (*entity.Document, error)
 	GetDocumentByID(context.Context, string, string) (*service.DocumentResponse, error)
 	UpdateDocument(context.Context, string, string, *service.UpdateDocumentRequest) error
 	ListDocuments(context.Context, string, int, int) ([]*service.DocumentResponse, int64, error)
@@ -103,42 +101,6 @@ func documentMetadataReadError(c *gin.Context, err error) {
 		status, code = http.StatusNotFound, common.CodeDataError
 	}
 	common.ResponseWithHttpCodeData(c, status, code, nil, "Document metadata is unavailable.")
-}
-
-// CreateDocument create document
-// @Summary Create Document
-// @Description Create new document
-// @Tags documents
-// @Accept json
-// @Produce json
-// @Param request body service.CreateDocumentRequest true "document info"
-// @Success 200 {object} map[string]interface{}
-// @Router /api/v1/documents [post]
-func (h *DocumentHandler) CreateDocument(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
-
-	var req service.CreateDocumentRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
-		return
-	}
-
-	req.CreatedBy = user.ID
-	document, err := h.documentService.CreateDocument(c.Request.Context(), &req)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
-		return
-	}
-
-	common.SuccessWithData(c, document, "created successfully")
 }
 
 // GetDocumentByID get document by ID
@@ -847,7 +809,7 @@ func (h *DocumentHandler) ListIngestionTasks(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		common.ResponseWithCodeData(c, httputil.IngestionTaskErrorCode(err), nil, "Failed to list ingestion tasks.")
+		common.ResponseWithCodeData(c, IngestionTaskErrorCode(err), nil, "Failed to list ingestion tasks.")
 		return
 	}
 	common.SuccessWithData(c, tasks, "success")
@@ -868,7 +830,7 @@ func (h *DocumentHandler) StopIngestionTasks(c *gin.Context) {
 	}
 	stopped, err := h.documentService.StopIngestionTasks(c.Request.Context(), user.ID, req.Tasks)
 	if err != nil {
-		common.ResponseWithCodeData(c, httputil.IngestionTaskErrorCode(err), nil, "failed to stop ingestion tasks")
+		common.ResponseWithCodeData(c, IngestionTaskErrorCode(err), nil, "failed to stop ingestion tasks")
 		return
 	}
 	common.SuccessWithData(c, stopped, "success")
@@ -897,7 +859,7 @@ func (h *DocumentHandler) RemoveIngestionTasks(c *gin.Context) {
 	}
 	removed, err := h.documentService.RemoveIngestionTasks(c.Request.Context(), user.ID, req.Tasks)
 	if err != nil {
-		common.ResponseWithCodeData(c, httputil.IngestionTaskErrorCode(err), nil, "failed to remove ingestion tasks")
+		common.ResponseWithCodeData(c, IngestionTaskErrorCode(err), nil, "failed to remove ingestion tasks")
 		return
 	}
 	common.SuccessWithData(c, removed, "success")
@@ -1051,15 +1013,15 @@ func (h *DocumentHandler) uploadWebDocument(c *gin.Context, kb *entity.Knowledge
 
 // mapDocKeysWithRunStatus renames a freshly-created document's raw keys to the
 // public response shape (chunk_num→chunk_count, token_num→token_count,
-// kb_id→dataset_id, parser_id→chunk_method) and reports run as a label.
+// kb_id→dataset_id) and reports run as a label.
 // Mirrors Python map_doc_keys_with_run_status / map_doc_keys.
 func mapDocKeysWithRunStatus(raw map[string]interface{}) map[string]interface{} {
 	out := map[string]interface{}{
-		"chunk_count":  raw["chunk_num"],
-		"token_count":  raw["token_num"],
-		"dataset_id":   raw["kb_id"],
-		"chunk_method": raw["parser_id"],
-		"run":          "UNSTART",
+		"chunk_count": raw["chunk_num"],
+		"token_count": raw["token_num"],
+		"dataset_id":  raw["kb_id"],
+		"parser_id":   raw["parser_id"],
+		"run":         "UNSTART",
 	}
 	for _, k := range []string{"id", "name", "type", "size", "suffix", "source_type", "created_by", "parser_config", "location", "pipeline_id", "content_hash"} {
 		if v, ok := raw[k]; ok {

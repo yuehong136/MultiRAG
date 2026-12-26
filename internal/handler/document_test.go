@@ -763,7 +763,7 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 			t.Fatal(response)
 		}
 		doc := rows[0].(map[string]any)
-		if raw && (doc["kb_id"] != kb || doc["parser_id"] != "manual") || !raw && (doc["dataset_id"] != kb || doc["run"] != "UNSTART" || doc["chunk_method"] != "manual") || doc["created_by"] != actor || doc["parser_config"].(map[string]any)["keep"] != true {
+		if raw && (doc["kb_id"] != kb || doc["parser_id"] != "manual") || !raw && (doc["dataset_id"] != kb || doc["run"] != "UNSTART" || doc["parser_id"] != "manual" || doc["chunk_method"] != nil) || doc["created_by"] != actor || doc["parser_config"].(map[string]any)["keep"] != true {
 			t.Fatal(doc)
 		}
 		var name string
@@ -797,7 +797,7 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 		t.Fatal(response)
 	}
 	uploaded := rows[0].(map[string]any)
-	if uploaded["pipeline_id"] != flowID || uploaded["parser_config"].(map[string]any)["table_column_mode"] != "manual" {
+	if uploaded["parser_id"] != "" || uploaded["pipeline_id"] != flowID || uploaded["parser_config"].(map[string]any)["table_column_mode"] != "manual" {
 		t.Fatal(uploaded)
 	}
 	var matched bool

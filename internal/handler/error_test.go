@@ -1,7 +1,8 @@
-package httputil
+package handler
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"multirag/internal/common"
@@ -39,6 +40,9 @@ func TestIngestionTaskErrorCode(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
+		if got := IngestionTaskErrorCode(fmt.Errorf("task operation: %w", tc.err)); got != tc.want {
+			t.Fatalf("%s (wrapped): got %d, want %d", tc.name, got, tc.want)
+		}
 		if got := IngestionTaskErrorCode(tc.err); got != tc.want {
 			t.Fatalf("%s: got %d, want %d", tc.name, got, tc.want)
 		}

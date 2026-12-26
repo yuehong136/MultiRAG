@@ -340,7 +340,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Document routes
 			documents := v1.Group("/documents")
 			{
-				documents.POST("", r.documentHandler.CreateDocument)
 				documents.POST("/upload", r.documentHandler.UploadInfo)
 				documents.POST("/ingest", r.documentHandler.Ingest)
 				documents.GET("", r.documentHandler.ListDocuments)

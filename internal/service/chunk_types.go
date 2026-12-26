@@ -736,7 +736,7 @@ func CheckDuplicateIDs(ids []string, kind string) ([]string, []string) {
 	return unique, duplicates
 }
 
-// StopParsing also removes indexed history, unlike documents/stop.
+// StopParsing cancels active tasks while preserving indexed history.
 func (s *ChunkService) StopParsing(ctx context.Context, userID, datasetID string, req StopParsingRequest) (*StopParsingResponse, common.ErrorCode, error) {
 	ids, duplicates := CheckDuplicateIDs(req.DocumentIDs, "document")
 	selected, err := normalizedDocumentDeleteIDs(ids, false)

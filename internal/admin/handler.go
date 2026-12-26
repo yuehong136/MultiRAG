@@ -28,7 +28,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/engine/redis"
 	"multirag/internal/entity/models"
-	"multirag/internal/httputil"
+	"multirag/internal/handler"
 	"multirag/internal/server"
 	"multirag/internal/service"
 	"multirag/internal/storage"
@@ -992,7 +992,7 @@ func (f *ingestionTaskFilter) UnmarshalJSON(data []byte) error {
 }
 
 func respondIngestionTaskError(c *gin.Context, err error) {
-	code := httputil.IngestionTaskErrorCode(err)
+	code := handler.IngestionTaskErrorCode(err)
 	status := http.StatusInternalServerError
 	if code == common.CodeNotFound || code == common.CodeConflict {
 		status = int(code)

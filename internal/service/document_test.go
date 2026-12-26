@@ -485,6 +485,20 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	if _, code, err := chunks.StopParsing(ctx, actor, kb, StopParsingRequest{DocumentIDs: []string{pdf, other}}); err == nil || code == 0 {
 		t.Fatal(code, err)
 	}
+	// A failing ingestion lookup must not be treated as an inactive task.
+	if err := f.DB.Exec("ALTER TABLE ingestion_task RENAME COLUMN document_id TO doc_unavailable").Error; err != nil {
+		t.Fatal(err)
+	}
+	if result, code, err := chunks.StopParsing(ctx, actor, kb, stop); result != nil || code != common.CodeServerError || err == nil {
+		t.Fatalf("stop with failed task lookup: %v %v %v", result, code, err)
+	}
+	var unchanged bool
+	if err := f.Read.QueryRow("SELECT i.status=$1 AND d.run='1' FROM ingestion_task i JOIN t_ai_documents d ON i.doc_unavailable=d.id WHERE i.id='live-native'", common.IngestionTaskRunning).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatal("failed read changed task state", err)
+	}
+	if err := f.DB.Exec("ALTER TABLE ingestion_task RENAME COLUMN doc_unavailable TO document_id").Error; err != nil {
+		t.Fatal(err)
+	}
 	// A stop is not a reset. No chunk deletion should run, even when
 	// the deletion path itself would lose the storage acknowledgement.
 	store.fail = true
@@ -654,7 +668,7 @@ func TestUploadDocumentsScratch(t *testing.T) {
 			t.Fatal(fail)
 		}
 		doc := rows[0]
-		if doc["parser_id"] != "presentation" || doc["pipeline_id"] != pipeline || doc["name"] != want || doc["size"] != int64(3) || doc["location"] != "nested/path/"+want || doc["content_hash"] != "06b05ab6733a618578af5f94892f3950" || doc["parser_config"].(map[string]any)["extra"] != "keep" || doc["parser_config"].(map[string]any)["table_column_mode"] != "manual" {
+		if doc["parser_id"] != "" || doc["pipeline_id"] != pipeline || doc["name"] != want || doc["size"] != int64(3) || doc["location"] != "nested/path/"+want || doc["content_hash"] != "06b05ab6733a618578af5f94892f3950" || doc["parser_config"].(map[string]any)["extra"] != "keep" || doc["parser_config"].(map[string]any)["table_column_mode"] != "manual" {
 			t.Fatal(doc)
 		}
 		checkEnabled(doc["id"].(string))
@@ -680,7 +694,7 @@ func TestUploadDocumentsScratch(t *testing.T) {
 		t.Fatal("request changed dataset config")
 	}
 	doc, code, err := svc.UploadEmptyDocument(ctx, kb, owner, "virtual")
-	if err != nil || code != 0 || doc["type"] != "virtual" || doc["location"] != "" || doc["parser_id"] != "manual" {
+	if err != nil || code != 0 || doc["type"] != "virtual" || doc["location"] != "" || doc["parser_id"] != "" {
 		t.Fatal(doc, code, err)
 	}
 	checkEnabled(doc["id"].(string))
@@ -708,16 +722,14 @@ func TestUploadDocumentsScratch(t *testing.T) {
 		t.Fatal(web, code, err)
 	}
 	checkEnabled(web["id"].(string))
-	req := &CreateDocumentRequest{Name: "registered.doc", KbID: kb.ID, ParserID: "manual", Type: "virtual", CreatedBy: "foreign"}
-	if _, err := svc.CreateDocument(ctx, req); err == nil {
+	if _, code, err := svc.UploadEmptyDocument(ctx, kb, "foreign", "registered.doc"); err == nil || code == 0 {
 		t.Fatal("foreign create")
 	}
-	req.CreatedBy = owner
-	registered, err := svc.CreateDocument(ctx, req)
-	if err != nil || registered.ID == "" || registered.ParserConfig == nil {
-		t.Fatal(registered, err)
+	registered, code, err := svc.UploadEmptyDocument(ctx, kb, owner, "registered.doc")
+	if err != nil || code != 0 || registered["id"] == "" || registered["parser_config"] == nil {
+		t.Fatal(registered, code, err)
 	}
-	checkEnabled(registered.ID)
+	checkEnabled(registered["id"].(string))
 	before := f.ObjectKeys(t)
 	f.Store.PutFailure = true
 	if rows, fail := upload("failed.txt"); len(rows) != 0 || len(fail) != 1 {

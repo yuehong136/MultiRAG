@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -24,6 +25,7 @@ import (
 	"go.uber.org/zap"
 
 	"multirag/internal/common"
+	"multirag/internal/service"
 )
 
 // jsonInternalError records the backend error type and preserves the
@@ -46,4 +48,20 @@ func HandleNoRoute(c *gin.Context) {
 		"data":    nil,
 		"error":   "Not Found",
 	})
+}
+
+// IngestionTaskErrorCode classifies task failures for both administrator and document endpoints.
+func IngestionTaskErrorCode(err error) common.ErrorCode {
+	var transitionErr *service.InvalidTaskTransitionError
+	if errors.As(err, &transitionErr) {
+		return common.CodeConflict
+	}
+	var conflictErr *service.TaskStatusConflictError
+	if errors.As(err, &conflictErr) || errors.Is(err, common.ErrTaskStateConflict) {
+		return common.CodeConflict
+	}
+	if errors.Is(err, common.ErrTaskNotFound) {
+		return common.CodeNotFound
+	}
+	return common.CodeExceptionError
 }
