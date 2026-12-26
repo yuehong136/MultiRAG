@@ -203,6 +203,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		public.GET("/system/ping", r.systemHandler.Ping)
 		public.GET("/language", r.systemHandler.Language)
 		public.GET("/pipelines", handler.ListPipelines)
+		public.GET("/pipelines/:id", handler.GetPipeline)
 		public.GET("/system/healthz", r.systemHandler.Healthz)
 		public.GET("/system/config", r.systemHandler.GetConfig)
 		public.GET("/system/version", r.systemHandler.GetVersion)

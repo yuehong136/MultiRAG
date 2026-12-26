@@ -37,7 +37,7 @@ def _registry() -> dict[str, dict[str, Any]]:
         if not isinstance(template, dict):
             raise ValueError("Invalid builtin pipeline template")
         validate_document_pipeline(template.get("dsl"))
-        item = {"parser_id": parser_id, "title": _label(template.get("title"), parser_id), "filename": path.name, "dsl": template["dsl"]}
+        item = {"id": parser_id, "title": _label(template.get("title"), parser_id), "filename": path.name, "dsl": template["dsl"]}
         if description := _label(template.get("description"), ""):
             item["description"] = description
         catalog[parser_id] = item
@@ -58,7 +58,13 @@ def parser_unavailable_reason(parser_id: str | None) -> str | None:
 
 
 def list_builtin_pipelines() -> list[dict[str, Any]]:
-    return [{**deepcopy(item), "enabled": parser_unavailable_reason(parser_id) is None} for parser_id, item in _registry().items()]
+    return [{**{k: v for k, v in item.items() if k != "dsl"}, "enabled": parser_unavailable_reason(parser_id) is None} for parser_id, item in _registry().items()]
+
+
+def builtin_pipeline_dsl(pipeline_id: str) -> dict[str, Any] | None:
+    """Return an independent copy of a bundled graph, never a user canvas."""
+    item = _registry().get(canonical_parser_id(pipeline_id.strip()))
+    return deepcopy(item["dsl"]) if item is not None else None
 
 
 def is_builtin_parser(parser_id: object) -> bool:

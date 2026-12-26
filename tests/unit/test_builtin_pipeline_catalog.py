@@ -17,14 +17,18 @@ def test_public_pipeline_catalog_and_parser_contract(client: Any) -> None:
     catalog = response.json()["data"]
     assert catalog == client.get("/api/v1/pipelines").json()["data"]
     expected = sorted("general qa resume manual table paper book laws presentation picture one audio email tag".split())
-    assert [entry["parser_id"] for entry in catalog] == expected
-    for entry in catalog:
-        parser_id = entry["parser_id"]
+    assert set(catalog) == {"canvas", "total"}
+    assert catalog["total"] == len(expected)
+    assert [entry["id"] for entry in catalog["canvas"]] == expected
+    for entry in catalog["canvas"]:
+        parser_id = entry["id"]
         assert entry["filename"] == f"ingestion_pipeline_{parser_id}.json"
         template = json.loads((Path(__file__).parents[2] / "agent" / "templates" / entry["filename"]).read_text())
         assert entry["title"] == template["title"]["en"]
-        assert entry["dsl"] == template["dsl"]
-        assert set(entry) <= {"title", "filename", "description", "parser_id", "dsl", "enabled"}
+        details = client.get(f"/api/v1/pipelines/{parser_id}")
+        assert details.status_code == 200 and details.json()["code"] == 0
+        assert details.json()["data"] == {"dsl": template["dsl"]}
+        assert set(entry) <= {"title", "filename", "description", "id", "enabled"}
     assert client.get("/api/v1/pipelines?type=user").status_code == 400
     for parser_id in [*expected, "naive"]:
         assert CreateDatasetRequest(name="test", chunk_method=parser_id).chunk_method == parser_id
@@ -37,8 +41,16 @@ def test_public_pipeline_catalog_and_parser_contract(client: Any) -> None:
             with pytest.raises(ValidationError):
                 request(name="test", chunk_method=parser_id)
     first = builtin_pipelines.list_builtin_pipelines()
-    first[0]["dsl"]["components"].clear()
-    assert builtin_pipelines.list_builtin_pipelines() == catalog
+    first[0]["title"] = "mutated"
+    assert builtin_pipelines.list_builtin_pipelines() == catalog["canvas"]
+    dsl = builtin_pipelines.builtin_pipeline_dsl("naive")
+    assert dsl is not None and dsl == builtin_pipelines.builtin_pipeline_dsl("general")
+    dsl["components"].clear()
+    fresh = client.get("/api/v1/pipelines/naive").json()["data"]
+    assert fresh["dsl"]["components"] and fresh == client.get("/api/v1/pipelines/general").json()["data"]
+    for unknown_id in ("unknown", "knowledge_graph", "0" * 32):
+        error = client.get(f"/api/v1/pipelines/{unknown_id}")
+        assert error.status_code == 200 and error.json() == {"code": 102, "message": "pipeline not found"}
 
 
 @pytest.mark.parametrize("content", [None, "{", "{}", '{"dsl": {}}', '{"dsl": {"components": {"File": {}}}}'])
@@ -48,9 +60,10 @@ def test_missing_or_malformed_pipeline_fails_closed(client: Any, tmp_path: Path,
         (tmp_path / "ingestion_pipeline_general.json").write_text(content)
     builtin_pipelines._registry.cache_clear()
     try:
-        response = client.get("/api/v1/pipelines")
-        assert response.status_code == 500 and response.json()["code"] == 500
-        assert "data" not in response.json() and str(tmp_path) not in response.text
+        for path in ("/api/v1/pipelines", "/api/v1/pipelines/general"):
+            response = client.get(path)
+            assert response.status_code == 500 and response.json()["code"] == 500
+            assert "data" not in response.json() and str(tmp_path) not in response.text
     finally:
         builtin_pipelines._registry.cache_clear()
 
@@ -58,8 +71,8 @@ def test_missing_or_malformed_pipeline_fails_closed(client: Any, tmp_path: Path,
 @pytest.mark.parametrize(("engine", "enabled"), [("milvus", False), ("infinity", False), ("elasticsearch", True)])
 def test_enabled_reflects_engine_without_mutating_catalog(client: Any, monkeypatch: pytest.MonkeyPatch, engine: str, enabled: bool) -> None:
     monkeypatch.setenv("DOC_ENGINE", engine)
-    rows = client.get("/api/v1/pipelines").json()["data"]
-    assert {item["parser_id"]: item["enabled"] for item in rows} == {item["parser_id"]: enabled if item["parser_id"] == "tag" else True for item in rows}
+    rows = client.get("/api/v1/pipelines").json()["data"]["canvas"]
+    assert {item["id"]: item["enabled"] for item in rows} == {item["id"]: enabled if item["id"] == "tag" else True for item in rows}
 
 
 @pytest.mark.parametrize("request_type", [CreateDatasetRequest, UpdateDatasetRequest])

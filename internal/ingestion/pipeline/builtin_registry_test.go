@@ -20,7 +20,16 @@ func TestBuiltinRegistry(t *testing.T) {
 	if !slices.Equal(r.Refs(), expected) || !r.IsValid("naive") {
 		t.Fatal(r.Refs())
 	}
-	for i, entry := range r.List() {
+	catalog := r.List()
+	if catalog.Total != len(expected) || len(catalog.BuiltinPipelines) != catalog.Total {
+		t.Fatalf("invalid total: %+v", catalog)
+	}
+	for i, meta := range catalog.BuiltinPipelines {
+		tpl, ok := r.Get(meta.ParserID)
+		if !ok || tpl.BuiltinPipelineMeta != meta {
+			t.Fatalf("missing or inconsistent %s", meta.ParserID)
+		}
+		entry := *tpl
 		raw, err := templates.Ingestion.ReadFile(entry.Filename)
 		if err != nil {
 			t.Fatal(err)
@@ -34,8 +43,18 @@ func TestBuiltinRegistry(t *testing.T) {
 		}
 		assertPipelineFamilies(t, entry)
 		entry.DSL[0] = 0
-		if !json.Valid(r.List()[i].DSL) {
+		again, ok := r.Get(entry.ParserID)
+		if !ok || !json.Valid(again.DSL) {
 			t.Fatal("caller mutated registry")
+		}
+	}
+	catalog.BuiltinPipelines[0].Title = ""
+	if r.List().BuiltinPipelines[0].Title == "" {
+		t.Fatal("caller mutated catalog")
+	}
+	for _, id := range []string{"unknown", "other-tenant-canvas", "", "../manual"} {
+		if entry, ok := r.Get(id); ok || entry != nil {
+			t.Errorf("unexpected template %q", id)
 		}
 	}
 	general, err := LoadBuiltinDSL("general")

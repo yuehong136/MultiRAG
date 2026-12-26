@@ -16,13 +16,22 @@ import (
 
 const templatePrefix = "ingestion_pipeline_"
 
+type BuiltinPipelineMeta struct {
+	ParserID    string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Filename    string `json:"filename"`
+	Enabled     bool   `json:"enabled"`
+}
+
 type BuiltinPipeline struct {
-	ParserID    string          `json:"parser_id"`
-	Title       string          `json:"title"`
-	Description string          `json:"description,omitempty"`
-	Filename    string          `json:"filename"`
-	DSL         json.RawMessage `json:"dsl"`
-	Enabled     bool            `json:"enabled"`
+	BuiltinPipelineMeta
+	DSL json.RawMessage `json:"-"`
+}
+
+type BuiltinPipelineListResponse struct {
+	BuiltinPipelines []BuiltinPipelineMeta `json:"canvas"`
+	Total            int                   `json:"total"`
 }
 
 // The registry keeps immutable bytes. Each dispatch decodes its own copy
@@ -67,7 +76,13 @@ func newRegistry(files fs.FS) (*Registry, error) {
 		if err != nil || len(terminals) != 1 {
 			return nil, fmt.Errorf("invalid builtin pipeline terminal for %s", id)
 		}
-		r.templates[id] = BuiltinPipeline{ParserID: id, Title: englishText(data.Title, id), Description: englishText(data.Description, ""), Filename: name, DSL: data.DSL, Enabled: true}
+		r.templates[id] = BuiltinPipeline{
+			BuiltinPipelineMeta: BuiltinPipelineMeta{
+				ParserID: id, Title: englishText(data.Title, id),
+				Description: englishText(data.Description, ""), Filename: name, Enabled: true,
+			},
+			DSL: data.DSL,
+		}
 		r.refs = append(r.refs, id)
 	}
 	if !r.IsValid("general") {
@@ -98,14 +113,22 @@ func englishText(value any, fallback string) string {
 	return fallback
 }
 
-func (r *Registry) List() []BuiltinPipeline {
-	items := make([]BuiltinPipeline, 0, len(r.refs))
+func (r *Registry) List() BuiltinPipelineListResponse {
+	items := make([]BuiltinPipelineMeta, 0, len(r.refs))
 	for _, id := range r.refs {
-		item := r.templates[id]
-		item.DSL = bytes.Clone(item.DSL)
-		items = append(items, item)
+		items = append(items, r.templates[id].BuiltinPipelineMeta)
 	}
-	return items
+	return BuiltinPipelineListResponse{BuiltinPipelines: items, Total: len(items)}
+}
+
+// Get returns an isolated definition so a caller cannot mutate a later run.
+func (r *Registry) Get(id string) (*BuiltinPipeline, bool) {
+	item, ok := r.templates[common.CanonicalParserID(strings.TrimSpace(id))]
+	if !ok {
+		return nil, false
+	}
+	item.DSL = bytes.Clone(item.DSL)
+	return &item, true
 }
 
 func (r *Registry) Refs() []string { return slices.Clone(r.refs) }
