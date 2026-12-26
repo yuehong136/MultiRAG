@@ -24,7 +24,9 @@ import (
 )
 
 // VarRefPattern matches the RAGFlow variable reference syntax.
-// Like Python ComponentBase, only the first @ separates the node and field.
+// IDs include both generated names (userfillup_abc) and legacy names
+// (UserFillUp:CateInput). Like Python ComponentBase, only the first @
+// separates the node and field.
 // Remaining @ characters belong to the output name.
 var VarRefPattern = regexp.MustCompile(`\{+\s*([a-zA-Z:0-9_]+@[A-Za-z0-9_.-][A-Za-z0-9_@.-]*|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+|item|index)\s*\}+`)
 

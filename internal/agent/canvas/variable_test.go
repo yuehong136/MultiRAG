@@ -5,22 +5,7 @@
 //   - sys.<name>       (e.g. "sys.query", "sys.user_id")
 //   - env.<name>       (e.g. "env.max_tokens")
 //
-// Out of scope for Phase 1 (deferred to Phase 2 P2 Iteration/Loop batch):
-//   - {{item}} / {{index}} aliases — base.py:369 has a separate
-//     iteration_alias_patt consulted only by iteration components.
-//
-// Additional supported aliases:
-//   - {{item}} / {{index}} iteration aliases
-//
-// Out of scope:
-//   - nested dot paths (cpn_0@result.answer) — base.py:400-410 does this
-//     in canvas.get_value_with_variable AFTER the regex match succeeds.
-//   - list indexing (xs.0) — same nested-path machinery.
-//
-// Cpn IDs in tests use underscores (e.g. "llm_0") which is the real RAGFlow
-// naming convention; the plan's documented regex `[a-zA-Z:0-9]+` did not
-// allow underscores — a documentation bug fixed in this Phase 1 deliverable
-// (see variable.go VarRefPattern comment).
+// Test the public canvas entry points shared by compiled workflows.
 package canvas
 
 import (
@@ -203,5 +188,22 @@ func TestExtractRefs(t *testing.T) {
 	want := []string{"a@x", "b@y", "sys.q"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ExtractRefs: got %v want %v", got, want)
+	}
+}
+
+func TestVariableReferencesFromSavedCanvas(t *testing.T) {
+	state := NewCanvasState("run", "task")
+	state.SetVar("userfillup_abc", "line", "answer")
+	state.SetVar("Retrieval:KB_search", "content@text", "source")
+	state.Sys["query"] = "query"
+	state.Env["lang"] = "en"
+	template := "Repeat: {userfillup_abc@line} {{Retrieval:KB_search@content@text}} {sys.query} {env.lang} {line} {userfillup_abc@line}"
+	want := []string{"userfillup_abc@line", "Retrieval:KB_search@content@text", "sys.query", "env.lang"}
+	if got := ExtractRefs(template); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ExtractRefs: got %v, want %v", got, want)
+	}
+	got, err := ResolveTemplate(template, state)
+	if err != nil || got != "Repeat: answer source query en {line} answer" {
+		t.Fatalf("ResolveTemplate: got %q, err %v", got, err)
 	}
 }

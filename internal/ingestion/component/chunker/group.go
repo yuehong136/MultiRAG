@@ -241,22 +241,28 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, p *titleChunkerParam, pl
 	return chunks
 }
 
-// extractLineRecords reads the chunker inputs in the same order the
-// python BaseTitleChunker.extract_line_records uses:
-//
-//  1. If upstream emitted chunks (output_format == "chunks") OR
-//     upstream emitted JSON, normalise from the list payload.
-//  2. Otherwise, treat text/markdown/html as a "one record per line"
-//     stream (preserving indentation for non-text formats, strip-only
-//     for the text format).
+// extractLineRecords follows the declared output, even when an earlier
+// parser's JSON is still present alongside the current component's payload.
 func extractLineRecords(inputs map[string]any) []lineRecord {
+	format, _ := inputs["output_format"].(string)
+	switch format {
+	case "text", "html", "markdown":
+		text, _ := stringFromInputs(inputs, format)
+		records := lineRecordsFromText(text)
+		if format == "text" {
+			for i := range records {
+				records[i].text = trim(records[i].text)
+			}
+		}
+		return records
+	case "chunks", "json":
+		return recordsFromStructured(chunksFromInputs(map[string]any{format: inputs[format]}))
+	}
+	// Older canvases can send untagged structured data or plain text.
 	if docs := chunksFromInputs(inputs); docs != nil {
 		return recordsFromStructured(docs)
 	}
 	text, _ := stringFromInputs(inputs, "text", "content")
-	if text == "" {
-		return nil
-	}
 	return lineRecordsFromText(text)
 }
 
