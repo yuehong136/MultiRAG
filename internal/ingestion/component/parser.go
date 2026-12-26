@@ -359,7 +359,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	// exists for markdown ("md" vs "markdown") and slides
 	// ("ppt"/"pptx" vs "slides") and is intentional — the python
 	// ParserParam collapses the slide family into a single key.
-	fileTypeExt := fileTypeFromInputs(inputs)
+	fileTypeExt := resolveParserFileType(inputs, filename, c.Setups)
 	fileTypeFam := pythonFamilyName(string(fileTypeExt))
 
 	// 2a. Validate the requested output_format against the

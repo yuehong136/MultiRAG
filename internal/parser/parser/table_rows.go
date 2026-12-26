@@ -7,17 +7,50 @@ import (
 	"strings"
 )
 
+const (
+	maxTableRows    = 1_048_576
+	maxTableColumns = 16_384
+	// The aggregate number of allocated cell slots is bounded separately
+	// from individual Excel coordinates (one Go interface uses two words).
+	maxTableCells = maxExpandedBytes / 16
+)
+
+// StructuredTable opts in only local spreadsheet graphs with explicit column
+// settings. Older generic JSON parsers and the TCADP service retain their wire format.
+func StructuredTable(setup map[string]any) bool {
+	method, _ := setup["parse_method"].(string)
+	mode, _ := setup["column_mode"].(string)
+	return setup["output_format"] == "json" && (mode == "auto" || mode == "manual") && normalizeXLSXParseMethod(method) != "tcadp"
+}
+
+func tableSetup(setup map[string]any) map[string]any {
+	if !StructuredTable(setup) {
+		return nil
+	}
+	return map[string]any{"column_mode": setup["column_mode"], "column_roles": setup["column_roles"]}
+}
+
 // tableRows projects one sheet before the HTML renderer loses cell types and
 // coordinates. Column names describe discovery, not a positional schema. Even
 // in automatic mode an explicit role must not leak a cell to the other channel.
-func tableRows(rows [][]any, sheetIndex int, setup map[string]any) ([]map[string]any, error) {
+func tableRows(rows [][]any, sheetIndex int, setup map[string]any, physicalRows ...int) ([]map[string]any, error) {
+	if len(physicalRows) != 0 && len(physicalRows) != len(rows) {
+		return nil, fmt.Errorf("invalid table row positions")
+	}
 	roles, err := tableRowRoles(setup)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]map[string]any, 0)
 	var names []string
+	remaining := maxExpandedBytes
 	for rowIndex, row := range rows {
+		if len(physicalRows) > 0 {
+			rowIndex = physicalRows[rowIndex]
+		}
+		if rowIndex < 0 || rowIndex >= maxTableRows || len(row) > maxTableColumns {
+			return nil, fmt.Errorf("table coordinate exceeds worksheet limits")
+		}
 		if len(names) == 0 {
 			names = tableRowHeaders(row)
 			continue
@@ -34,6 +67,16 @@ func tableRows(rows [][]any, sheetIndex int, setup map[string]any) ([]map[string
 			}
 			name := names[i]
 			role := roles[name]
+			// Repeated long headers and shared strings can expand far beyond
+			// the source size. Charge both projections before concatenation.
+			cost := len(name) + len(text) + 4
+			remaining -= cost
+			if role == "" || role == "both" {
+				remaining -= cost
+			}
+			if remaining < 0 {
+				return nil, fmt.Errorf("table output exceeds size limit")
+			}
 			if role != "metadata" {
 				lines = append(lines, "- "+name+": "+text)
 			}

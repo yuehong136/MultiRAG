@@ -999,6 +999,10 @@ class Parser(ProcessBase):
                         md_content += table + "\n\n"
 
                 self.set_output("markdown", md_content)
+        elif conf.get("output_format") == "json" and conf.get("column_mode") in ("auto", "manual") and name.lower().endswith((".csv", ".tsv", ".xlsx")):
+            from core.flow.parser.table_rows import parse_table_rows
+
+            self.set_output("json", parse_table_rows(name, blob, conf))
         else:
             # Default DeepDOC parser
             spreadsheet_parser = ExcelParser()
