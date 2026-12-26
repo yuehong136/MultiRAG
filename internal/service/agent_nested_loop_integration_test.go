@@ -17,7 +17,7 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 	graph := json.RawMessage(`{
 		"version":1,
 		"components":{
-			"begin":{"obj":{"component_name":"Begin"},"upstream":[],"downstream":["loop"]},
+			"begin":{"obj":{"component_name":"Begin","params":{"inputs":{"topic":{"type":"line"}}}},"upstream":[],"downstream":["loop"]},
 			"loop":{"obj":{"component_name":"Loop","params":{
 				"maximum_loop_count":2,
 				"loop_variables":[{"variable":"counter","input_mode":"constant","value":0,"type":"number"}],
@@ -26,7 +26,7 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 			"increment":{"obj":{"component_name":"VariableAssigner","params":{
 				"variables":[{"variable":"loop@counter","operator":"+=","parameter":1,"input_mode":"constant"}]
 			}},"upstream":["loop"],"downstream":["ask"]},
-			"ask":{"obj":{"component_name":"UserFillUp","params":{"tips":"Please reply"}},"upstream":["increment"],"downstream":["message"]},
+			"ask":{"obj":{"component_name":"UserFillUp","params":{"tips":"Please reply to {{begin@topic}}","inputs":{"answer":{"type":"line"}}}},"upstream":["increment"],"downstream":["message"]},
 			"message":{"obj":{"component_name":"Message","params":{"text":"{{begin@query}} / {{loop@counter}} / {{ask@user_input}}"}},"upstream":["ask"],"downstream":[]}
 		}
 	}`)
@@ -42,6 +42,10 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 			}
 		}
 		event := agentEvent(t, events, "waiting_for_user")
+		spec, _ := event.Data["input_spec"].(map[string]any)
+		if spec["tips"] != "Please reply to original" || spec["component_id"] != "ask" {
+			t.Fatalf("expected a fresh wait after the starter field: %#v", spec)
+		}
 		id, _ := event.Data["interrupt_id"].(string)
 		record := f.record(t, runID)
 		if id == "" || record.Status != "waiting" || record.ActorID != f.owner ||
