@@ -74,14 +74,14 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 	withState := runtime.WithState(ctx, state)
 	globals.SeedIngestionGlobals(withState, map[string]any{"name": "stored.md", "tenant_id": "spoof", "model_id": "spoof"})
 	if _, ok := state.GetGlobal("model_id"); ok {
-		t.Fatal("model ID must be per component")
+		t.Fatal("model ID must not enter shared globals")
 	}
 	callsBefore := len(stub.callInputs)
 	override, err := NewTokenizerComponentWithResolver(map[string]any{
 		"search_method": []string{"embedding"},
 		"setups":        map[string]any{"embedding_model": " selected "},
 	}, func(_ context.Context, kb *entity.Knowledgebase) (Embedder, error) {
-		if kb.TenantID != "tenant" || kb.ID != "kb" || kb.EmbdID != "selected" || kb.TenantEmbdID != nil {
+		if kb.TenantID != "tenant" || kb.ID != "kb" || kb.EmbdID != "dataset-model" || kb.TenantEmbdID != nil {
 			t.Fatalf("wrong scoped model: %+v", kb)
 		}
 		return stub, nil

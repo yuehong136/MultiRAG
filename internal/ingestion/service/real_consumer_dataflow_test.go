@@ -262,7 +262,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	// A separate manual run has a new task id. Its output replaces the same
 	// indexed row. Switch to a real tokenizer terminal to check its own
 	// dataset binding, token usage and vector persistence on the same data.
-	const tokenized = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"],"downstream":["tok"]},"tok":{"obj":{"component_name":"Tokenizer","params":{"search_method":["full_text","embedding"],"setups":{"embedding_model":"owned-tei@Builtin"}}},"upstream":["parse"]}},"path":["file","parse","tok"]}`
+	const tokenized = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"],"downstream":["tok"]},"tok":{"obj":{"component_name":"Tokenizer","params":{"search_method":["full_text","embedding"],"setups":{"embedding_model":"unregistered@Builtin"}}},"upstream":["parse"]}},"path":["file","parse","tok"]}`
 	override := utility.GenerateUUID()
 	var overrideDSL entity.JSONMap
 	if err := json.Unmarshal([]byte(tokenized), &overrideDSL); err != nil {
@@ -277,10 +277,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if _, err := docs.Ingest(t.Context(), owner, request); err == nil {
 		t.Fatal("missing canvas was replaced by dataset pipeline")
 	}
-	// Only the explicit tokenizer setup resolves to a registered model.
-	if err := db.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("embd_id", "unregistered@Builtin").Error; err != nil {
-		t.Fatal(err)
-	}
+	// The stale setup is unregistered. Only the dataset binding can produce the vector.
 	if err := db.Model(&entity.Document{}).Where("id=?", id).Update("pipeline_id", override).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -309,9 +306,6 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		t.Fatal("expected two distinct runs", runs, err)
 	}
 	t.Log("manual reparse replaced the indexed row with a weighted title/content vector and updated token totals")
-	if err := db.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("embd_id", model+"@Builtin").Error; err != nil {
-		t.Fatal(err)
-	}
 	plain := utility.GenerateUUID()
 	empty := ""
 	if err := db.Create(&entity.Document{ID: plain, KbID: kb, Name: &pdfName, Location: &pdfLoc, Type: "pdf", ParserID: "one", PipelineID: &empty, Status: &active, ParserConfig: entity.JSONMap{"chunk_token_num": 128}}).Error; err != nil {

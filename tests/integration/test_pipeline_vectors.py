@@ -226,15 +226,17 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     group, tid, model = (uuid4().hex for _ in range(3))
     template = {"id": tid, "kind": "knowledge_graph", "name": "Planets", "config": {"kind": "knowledge_graph", "llm_id": model}}
     dsl = _compiler_flow()
-    embedding_id = "model:" + uuid4().hex
-    dsl["components"]["Tokenizer:fixture"]["obj"]["params"]["setups"] = {"embedding_model": embedding_id}
+    stale_id = "model:" + uuid4().hex
+    dsl["components"]["Tokenizer:fixture"]["obj"]["params"]["setups"] = {"embedding_model": stale_id}
     dsl["components"]["Compiler:fixture"]["obj"]["params"]["compilation_template_group_ids"] = [group]
     with Session(env["engine"]) as db:
         db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name=group, scope="file", templates=[template]))
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
         db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(pipeline_id=env["canvas"]))
         db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=None))
-        name = db.get(Knowledgebase, kb).name
+        dataset = db.get(Knowledgebase, kb)
+        name, embedding_id = dataset.name, dataset.embd_id
+        assert embedding_id and embedding_id != stale_id and dataset.tenant_embd_id is None
         db.commit()
 
     class Encoder:

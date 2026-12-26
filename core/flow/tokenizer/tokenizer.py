@@ -97,14 +97,12 @@ class Tokenizer(ProcessBase):
         parts = sum(["full_text" in self._param.search_method, "embedding" in self._param.search_method])
         token_count = 0
         with db_connection() as db:
-            selected = self._param.setups.get("embedding_model", "").strip()
+            # Stored DSL may contain obsolete model selectors. The index and query must use the same dataset binding.
             kb = KnowledgebaseService.get_by_id(db, self._canvas._kb_id) if self._canvas._kb_id else None
             if self._canvas._kb_id and (not kb or kb.tenant_id != self._canvas._tenant_id):
                 raise ValueError("Dataset embedding model is unavailable")
-            if selected:
-                embd_config = get_model_config_by_type_and_name(db, self._canvas._tenant_id, LLMType.EMBEDDING.value, selected)
-            elif kb:
-                if not (kb.tenant_embd_id or kb.embd_id):
+            if kb:
+                if not (kb.tenant_embd_id or (kb.embd_id or "").strip()):
                     raise ValueError("Dataset embedding model is unavailable")
                 if kb.tenant_embd_id:
                     embd_config = get_model_config_by_id(db, kb.tenant_embd_id, tenant_id=kb.tenant_id, model_type="embedding")

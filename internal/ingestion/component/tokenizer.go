@@ -34,7 +34,6 @@ import (
 
 	"multirag/internal/agent/runtime"
 	"multirag/internal/entity"
-	"multirag/internal/entity/models"
 	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
@@ -105,9 +104,8 @@ var DefaultEmbedderResolver EmbedderResolver
 //	                              `embedding_token_consumption` output)
 //	output_format                — always "chunks" (matches python set_output)
 type TokenizerComponent struct {
-	embeddingModel string
-	param          schema.TokenizerParam
-	resolver       EmbedderResolver
+	param    schema.TokenizerParam
+	resolver EmbedderResolver
 }
 
 // NewTokenizerComponent constructs a TokenizerComponent from DSL
@@ -168,7 +166,7 @@ func newTokenizerComponent(params map[string]any, resolver EmbedderResolver) (ru
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("Tokenizer: param check: %w", err)
 	}
-	return &TokenizerComponent{param: p, resolver: resolver, embeddingModel: embeddingModelFromSetups(params)}, nil
+	return &TokenizerComponent{param: p, resolver: resolver}, nil
 }
 
 type embeddingBatchSizeKey struct{}
@@ -176,22 +174,6 @@ type embeddingBatchSizeKey struct{}
 // WithEmbeddingBatchSize bounds each run independently.
 func WithEmbeddingBatchSize(ctx context.Context, n int) context.Context {
 	return context.WithValue(ctx, embeddingBatchSizeKey{}, n)
-}
-
-// embeddingModelFromSetups extracts the embedding-model identifier from the
-// component's setups map (params["setups"]["embedding_model"]). The embedding
-// model id is a Tokenizer-scoped setup rather than a run-level global so it is
-// never mistaken for, e.g., a chat model id shared across components. Empty
-// when unset — the resolver then falls back to the dataset's configured model.
-func embeddingModelFromSetups(params map[string]any) string {
-	setups, ok := params["setups"].(map[string]any)
-	if !ok {
-		return ""
-	}
-	if v, ok := setups["embedding_model"].(string); ok {
-		return strings.TrimSpace(v)
-	}
-	return ""
 }
 
 // Inputs returns the parameter metadata.
@@ -279,19 +261,6 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunk
 		if err != nil {
 			return nil, 0, err
 		}
-	}
-	if c.embeddingModel != "" && kb != nil {
-		selected := *kb
-		selected.TenantEmbdID = nil
-		selected.EmbdID = c.embeddingModel
-		if id, registered := strings.CutPrefix(c.embeddingModel, "model:"); registered {
-			if !models.IsRegisteredModelID(id) {
-				return nil, 0, fmt.Errorf("Tokenizer: invalid registered embedding model")
-			}
-			selected.TenantEmbdID = &id
-			selected.EmbdID = ""
-		}
-		kb = &selected
 	}
 	embedder, err := resolver(ctx, kb)
 	if err != nil {

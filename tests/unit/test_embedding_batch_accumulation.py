@@ -235,10 +235,11 @@ async def test_embedding_only_accepts_parser_payload_without_a_filename(monkeypa
     assert tokenizer.output("embedding_token_consumption") == 3
 
 
-async def test_run_setup_selects_only_the_target_tokenizer_and_restores_dsl(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+async def test_tokenizer_ignores_stored_and_runtime_models_and_restores_dsl(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
     from core.flow import pipeline
 
     chosen = []
+    monkeypatch.setattr(tokenizer_module.KnowledgebaseService, "get_by_id", lambda *_: SimpleNamespace(tenant_id="owner", tenant_embd_id=None, embd_id="dataset"))
     encoder = Encoder("float32", 3)
     monkeypatch.setattr(tokenizer_module, "db_connection", lambda: nullcontext(db))
     monkeypatch.setattr(tokenizer_module, "get_model_config_by_type_and_name", lambda session, owner, kind, ref: chosen.append((owner, kind, ref)) or {})
@@ -247,10 +248,25 @@ async def test_run_setup_selects_only_the_target_tokenizer_and_restores_dsl(monk
     monkeypatch.setattr(pipeline.REDIS_CONN, "set_obj", lambda *a: None)
     node = {"obj": {"component_name": "Tokenizer", "params": {"setups": {"embedding_model": "saved"}, "search_method": ["embedding"]}}, "upstream": [], "downstream": []}
     runner = pipeline.Pipeline({"components": {"File": node, "Tokenizer:other": node}}, tenant_id="owner")
+    runner._kb_id = "kb"
     runner.callback = lambda *a: None
     component = runner.get_component_obj("File")
     component.callback = lambda *a: None
     result = await runner.run(setups={"File": {"embedding_model": "override"}}, name="title", chunks=[{"text": "1"}], output_format="chunks")
-    assert chosen == [("owner", "embedding", "override")]
+    assert chosen == [("owner", "embedding", "dataset")]
     assert result["embedding_token_consumption"] == 6 and encoder.calls == [["title"], ["1"]]
     assert component._param.setups == runner.get_component_obj("Tokenizer:other")._param.setups == {"embedding_model": "saved"}
+
+
+@pytest.mark.parametrize("binding", [None, SimpleNamespace(tenant_id="other", embd_id="external"), SimpleNamespace(tenant_id="owner", tenant_embd_id=None, embd_id=" ")])
+async def test_stale_embedding_setup_never_rescues_inaccessible_or_unbound_dataset(monkeypatch: pytest.MonkeyPatch, db: Session, binding: Any) -> None:
+    monkeypatch.setattr(tokenizer_module, "db_connection", lambda: nullcontext(db))
+    monkeypatch.setattr(tokenizer_module.KnowledgebaseService, "get_by_id", lambda *_: binding)
+    monkeypatch.setattr(tokenizer_module, "get_model_config_by_type_and_name", lambda *_: pytest.fail("unexpected model override"))
+    monkeypatch.setattr(tokenizer_module, "get_tenant_default_model_by_type", lambda *_: pytest.fail("unexpected tenant fallback"))
+    tokenizer = tokenizer_module.Tokenizer.__new__(tokenizer_module.Tokenizer)
+    tokenizer._canvas = SimpleNamespace(_tenant_id="owner", _kb_id="kb")
+    tokenizer._param = tokenizer_module.TokenizerParam()
+    tokenizer._param.setups = {"embedding_model": "old"}
+    with pytest.raises(ValueError, match="Dataset embedding model is unavailable"):
+        await tokenizer._embedding("title", [{"text": "1"}])
