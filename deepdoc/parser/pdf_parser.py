@@ -26,7 +26,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from copy import deepcopy
 from io import BytesIO
-from itertools import pairwise
+from itertools import groupby, pairwise
 from timeit import default_timer as timer
 from typing import Any
 
@@ -176,7 +176,26 @@ class RAGFlowPdfParser:
         return fea
 
     @staticmethod
-    def sort_X_by_page(arr, threshold):
+    def _move_leading_titles_first(boxes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep column-major content intact after each reading-order pass."""
+        ordered = []
+        for _, page in groupby(boxes, key=lambda box: box["page_number"]):
+            items = list(page)
+            body = [box for box in items if box.get("layout_type") != "title"]
+            first_top = min((box["top"] for box in body), default=math.inf)
+            body_columns = {box.get("col_id", 0) for box in body}
+            titles, rest = [], []
+            for box in items:
+                if box.get("layout_type") == "title" and box.get("col_id", 0) not in body_columns and box["bottom"] <= first_top:
+                    titles.append(box)
+                else:
+                    rest.append(box)
+            ordered.extend(sorted(titles, key=lambda box: (box["top"], box["x0"])))
+            ordered.extend(rest)
+        return ordered
+
+    @staticmethod
+    def sort_X_by_page(arr: list[dict[str, Any]], threshold: int | float) -> list[dict[str, Any]]:
         # sort using y1 first and then x1
         arr = sorted(arr, key=lambda r: (r["page_number"], r["x0"], r["top"]))
         for i in range(len(arr) - 1):
@@ -186,7 +205,7 @@ class RAGFlowPdfParser:
                     tmp = arr[j]
                     arr[j] = arr[j + 1]
                     arr[j + 1] = tmp
-        return arr
+        return RAGFlowPdfParser._move_leading_titles_first(arr)
 
     def _has_color(self, o):
         if o.get("ncs", "") == "DeviceGray":
@@ -494,7 +513,19 @@ class RAGFlowPdfParser:
 
         return best_angle, best_img, results
 
-    def _table_transformer_job(self, ZM, auto_rotate=True):
+    @staticmethod
+    def _map_clockwise_rotated_point_to_original(x: float, y: float, angle: int, width: int | float, height: int | float) -> tuple[float, float]:
+        if angle == 0:
+            return x, y
+        if angle == 90:
+            return y, height - x
+        if angle == 180:
+            return width - x, height - y
+        if angle == 270:
+            return width - y, x
+        return x, y
+
+    def _table_transformer_job(self, ZM: int | float, auto_rotate: bool = True) -> None:
         """
         Process table structure recognition.
 
@@ -519,7 +550,7 @@ class RAGFlowPdfParser:
         assert len(self.page_layout) == len(self.page_images)
 
         # Collect layout info for all tables
-        table_layouts = []  # [(page, table_layout, left, top, right, bott), ...]
+        table_layouts = []
 
         table_index = 0
         for p, tbls in enumerate(self.page_layout):  # for page
@@ -527,16 +558,21 @@ class RAGFlowPdfParser:
             tbcnt.append(len(tbls))
             if not tbls:
                 continue
-            for tb in tbls:  # for table
-                left, top, right, bott = tb["x0"] - MARGIN, tb["top"] - MARGIN, tb["x1"] + MARGIN, tb["bottom"] + MARGIN
-                left *= ZM
-                top *= ZM
-                right *= ZM
-                bott *= ZM
-                pos.append((left, top, p, table_index))  # Add page and table_index
+            for page_table_index, tb in enumerate(tbls):  # for table
+                # Keep the forward and inverse transforms on the same pixel grid.
+                width, height = self.page_images[p].size
+                if not (max(0, tb["x0"]) < min(width / ZM, tb["x1"]) and max(0, tb["top"]) < min(height / ZM, tb["bottom"])):
+                    tbcnt[-1] -= 1
+                    continue
+                left = max(0, int((tb["x0"] - MARGIN) * ZM))
+                top = max(0, int((tb["top"] - MARGIN) * ZM))
+                right = min(width, int((tb["x1"] + MARGIN) * ZM))
+                bott = min(height, int((tb["bottom"] + MARGIN) * ZM))
+                layoutno = f"table-{page_table_index}"
+                pos.append((left, top, p, table_index, layoutno))
 
                 # Record table layout info
-                table_layouts.append({"page": p, "table_index": table_index, "layout": tb, "coords": (left, top, right, bott)})
+                table_layouts.append({"page": p, "table_index": table_index, "layoutno": layoutno, "layout": tb, "coords": (left, top, right, bott)})
 
                 # Crop table image
                 table_img = self.page_images[p].crop((left, top, right, bott))
@@ -577,7 +613,28 @@ class RAGFlowPdfParser:
         if auto_rotate:
             self._ocr_rotated_tables(ZM, table_layouts, recos, tbcnt)
 
-        # Process TSR results (keep original logic but handle rotated coordinates)
+        def _map_tsr_component_to_page_space(component: dict[str, Any], table_pos: tuple[int, int, int, int, str]) -> None:
+            crop_left, crop_top, page, table_index, _ = table_pos
+            rotation_info = self.table_rotations.get(table_index, {})
+            angle = rotation_info.get("best_angle", 0)
+            original_pos = rotation_info.get("original_pos", (crop_left, crop_top, crop_left, crop_top))
+            width = original_pos[2] - original_pos[0]
+            height = original_pos[3] - original_pos[1]
+            points = [
+                (component["x0_rotated"], component["top_rotated"]),
+                (component["x1_rotated"], component["top_rotated"]),
+                (component["x0_rotated"], component["bottom_rotated"]),
+                (component["x1_rotated"], component["bottom_rotated"]),
+            ]
+            mapped = [self._map_clockwise_rotated_point_to_original(float(x), float(y), angle, width, height) for x, y in points]
+            xs = [p[0] for p in mapped]
+            ys = [p[1] for p in mapped]
+            component["x0"] = min(xs) / ZM + crop_left / ZM
+            component["x1"] = max(xs) / ZM + crop_left / ZM
+            component["top"] = min(ys) / ZM + crop_top / ZM + self.page_cum_height[page]
+            component["bottom"] = max(ys) / ZM + crop_top / ZM + self.page_cum_height[page]
+
+        # Process TSR results and align structure boxes with page-cumulative OCR boxes.
         tbcnt = np.cumsum(tbcnt)
         for i in range(len(tbcnt) - 1):  # for page
             pg = []
@@ -590,15 +647,14 @@ class RAGFlowPdfParser:
                     it["top_rotated"] = it["top"]
                     it["bottom_rotated"] = it["bottom"]
 
-                    # For rotated tables, coordinate transformation to page space requires rotation
-                    # Since we already re-OCR'd on rotated image, keep simple processing here
                     it["pn"] = poss[j][2]  # page number
-                    it["layoutno"] = j
+                    it["layoutno"] = poss[j][4]
                     it["table_index"] = poss[j][3]  # table index
+                    _map_tsr_component_to_page_space(it, poss[j])
                     pg.append(it)
             self.tb_cpns.extend(pg)
 
-        def gather(kwd, fzy=10, ption=0.6):
+        def gather(kwd: str, fzy: int = 10, ption: float = 0.6) -> list[dict[str, Any]]:
             eles = Recognizer.sort_Y_firstly([r for r in self.tb_cpns if re.match(kwd, r["label"])], fzy)
             eles = Recognizer.layouts_cleanup(self.boxes, eles, 5, ption)
             return Recognizer.sort_Y_firstly(eles, 0)
@@ -607,8 +663,13 @@ class RAGFlowPdfParser:
         headers = gather(r".*header$")
         rows = gather(r".* (row|header)")
         spans = gather(r".*spanning")
-        clmns = sorted([r for r in self.tb_cpns if re.match(r"table column$", r["label"])], key=lambda x: (x["pn"], x["layoutno"], x["x0_rotated"] if "x0_rotated" in x else x["x0"]))
+        clmns = sorted([r for r in self.tb_cpns if re.match(r"table column$", r["label"])], key=lambda x: (x["pn"], x["layoutno"], x["x0"]))
         clmns = Recognizer.layouts_cleanup(self.boxes, clmns, 5, 0.5)
+        # Layout numbers restart on every page. Horizontal matching alone
+        # cannot distinguish the first table on two different pages.
+        page_columns = defaultdict(list)
+        for column in clmns:
+            page_columns[column["pn"] + 1].append(column)
 
         for b in self.boxes:
             if b.get("layout_type", "") != "table":
@@ -627,6 +688,7 @@ class RAGFlowPdfParser:
                 b["H_right"] = headers[ii]["x1"]
                 b["H"] = ii
 
+            clmns = page_columns[b["page_number"]]
             ii = Recognizer.find_horizontally_tightest_fit(b, clmns)
             if ii is not None:
                 b["C"] = ii
@@ -653,11 +715,11 @@ class RAGFlowPdfParser:
         """
         tbcnt = np.cumsum(tbcnt)
 
-        def _table_region(layout, page_index):
-            table_x0 = layout["x0"]
-            table_top = layout["top"]
-            table_x1 = layout["x1"]
-            table_bottom = layout["bottom"]
+        def _table_region(layout: dict[str, Any], page_index: int) -> tuple[float, float, float, float, float, float]:
+            table_x0 = float(layout["x0"])
+            table_top = float(layout["top"])
+            table_x1 = float(layout["x1"])
+            table_bottom = float(layout["bottom"])
             table_top_cum = table_top + self.page_cum_height[page_index]
             table_bottom_cum = table_bottom + self.page_cum_height[page_index]
             return table_x0, table_top, table_x1, table_bottom, table_top_cum, table_bottom_cum
@@ -681,36 +743,20 @@ class RAGFlowPdfParser:
                 self.boxes.pop(i)
             return original_boxes, insert_at
 
-        def _restore_boxes(original_boxes, insert_at):
+        def _restore_boxes(original_boxes: list[dict[str, Any]], insert_at: int) -> int:
             for b in original_boxes:
                 self.boxes.insert(insert_at, b)
                 insert_at += 1
             return insert_at
 
-        def _map_rotated_point(x, y, angle, width, height):
-            # Map a point from rotated image coords back to original image coords.
-            if angle == 0:
-                return x, y
-            if angle == 90:
-                # clockwise 90: original->rotated (x', y') = (y, width - x)
-                # inverse:
-                return width - y, x
-            if angle == 180:
-                return width - x, height - y
-            if angle == 270:
-                # clockwise 270: original->rotated (x', y') = (height - y, x)
-                # inverse:
-                return y, height - x
-            return x, y
-
         def _insert_ocr_boxes(
-            ocr_results: Any, page_index: int, table_x0: int | float, table_top: int | float, insert_at: int, table_index: int, best_angle: int, table_w_px: int | float, table_h_px: int | float
+            ocr_results: Any, page_index: int, crop_left: int, crop_top: int, insert_at: int, table_index: int, layoutno: str, best_angle: int, table_w_px: int | float, table_h_px: int | float
         ) -> int:
             added = 0
             for bbox, (text, conf) in ocr_results:
                 if conf < 0.5:
                     continue
-                mapped = [_map_rotated_point(p[0], p[1], best_angle, table_w_px, table_h_px) for p in bbox]
+                mapped = [self._map_clockwise_rotated_point_to_original(float(p[0]), float(p[1]), best_angle, table_w_px, table_h_px) for p in bbox]
                 x_coords = [p[0] for p in mapped]
                 y_coords = [p[1] for p in mapped]
                 box_x0 = min(x_coords) / ZM
@@ -719,13 +765,13 @@ class RAGFlowPdfParser:
                 box_bottom = max(y_coords) / ZM
                 new_box = {
                     "text": text,
-                    "x0": box_x0 + table_x0,
-                    "x1": box_x1 + table_x0,
-                    "top": box_top + table_top + self.page_cum_height[page_index],
-                    "bottom": box_bottom + table_top + self.page_cum_height[page_index],
+                    "x0": box_x0 + crop_left / ZM,
+                    "x1": box_x1 + crop_left / ZM,
+                    "top": box_top + crop_top / ZM + self.page_cum_height[page_index],
+                    "bottom": box_bottom + crop_top / ZM + self.page_cum_height[page_index],
                     "page_number": page_index + 1,
                     "layout_type": "table",
-                    "layoutno": f"table-{table_index}",
+                    "layoutno": layoutno,
                     "_rotated": True,
                     "_rotation_angle": best_angle,
                     "_table_index": table_index,
@@ -779,15 +825,18 @@ class RAGFlowPdfParser:
             added = _insert_ocr_boxes(
                 ocr_results,
                 page,
-                table_x0,
-                table_top,
+                left,
+                top,
                 insert_at,
                 table_index,
+                tbl_info["layoutno"],
                 best_angle,
                 table_w_px,
                 table_h_px,
             )
 
+            if not added:
+                _restore_boxes(original_boxes, insert_at)
             logging.info(f"Added {added} OCR results from rotated table {table_index}")
 
     def __ocr(self, pagenum: int, img: Image.Image | np.ndarray, chars: list[dict[str, Any]], ZM: int | float = 3, device_id: int | None = None) -> None:
@@ -1044,17 +1093,13 @@ class RAGFlowPdfParser:
             i += 1
         self.boxes = bxs
 
-    def _naive_vertical_merge(self, zoomin=3):
-        # bxs = self._assign_column(self.boxes, zoomin)
-        bxs = self.boxes
-
+    def _naive_vertical_merge(self, zoomin: int | float = 3) -> None:
         grouped = defaultdict(list)
-        for b in bxs:
-            # grouped[(b["page_number"], b.get("col_id", 0))].append(b)
-            grouped[(b["page_number"], "x")].append(b)
+        for b in self.boxes:
+            grouped[(b["page_number"], b.get("col_id", 0))].append(b)
 
         merged_boxes = []
-        for (pg, col), bxs in grouped.items():
+        for (pg, _), bxs in sorted(grouped.items()):
             bxs = sorted(bxs, key=lambda x: (x["top"], x["x0"]))
             if not bxs:
                 continue
@@ -1122,10 +1167,9 @@ class RAGFlowPdfParser:
 
             merged_boxes.extend(bxs)
 
-        # self.boxes = sorted(merged_boxes, key=lambda x: (x["page_number"], x.get("col_id", 0), x["top"]))
-        self.boxes = merged_boxes
+        self.boxes = self._move_leading_titles_first(merged_boxes)
 
-    def _final_reading_order_merge(self, zoomin=3):
+    def _final_reading_order_merge(self, zoomin: int | float = 3) -> None:
         if not self.boxes:
             return
 
@@ -1146,7 +1190,7 @@ class RAGFlowPdfParser:
             for col in sorted(pages[pg].keys()):
                 new_boxes.extend(pages[pg][col])
 
-        self.boxes = new_boxes
+        self.boxes = self._move_leading_titles_first(new_boxes)
 
     def _concat_downward(self, concat_between_pages=True):
         self.boxes = Recognizer.sort_Y_firstly(self.boxes, 0)

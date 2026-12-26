@@ -162,8 +162,8 @@ func stringPtrVal(s *string) string {
 // HTML / spreadsheet QA extraction
 // ---------------------------------------------------------------------------
 
-var htmlTR = regexp.MustCompile(`(?i)<tr[^>]*>(.*?)</tr>`)
-var htmlTD = regexp.MustCompile(`(?i)<t[dh][^>]*>(.*?)</t[dh]>`)
+var htmlTR = regexp.MustCompile(`(?is)<tr[^>]*>(.*?)</tr>`)
+var htmlTD = regexp.MustCompile(`(?is)<t[dh][^>]*>(.*?)</t[dh]>`)
 var htmlTag = regexp.MustCompile(`<[^>]+>`)
 
 func extractQATable(htmlStr string) []qaPair {
@@ -247,33 +247,38 @@ func extractQAMarkdown(md string) []qaPair {
 // Text / delimiter-based QA extraction (txt, csv)
 // ---------------------------------------------------------------------------
 
+var quotedQAField = regexp.MustCompile(`"(?:[^"]|"")*"`)
+
 func extractQAText(text string) []qaPair {
 	if text == "" {
 		return nil
 	}
-	lines := strings.Split(text, "\n")
-
-	delimiter := detectDelimiter(lines)
-
+	// Embedded newlines and separators in quoted fields must not influence
+	// the delimiter vote. Read complete records, not individual lines.
+	delimiter := detectDelimiter(strings.Split(quotedQAField.ReplaceAllString(text, ""), "\n"))
+	reader := csv.NewReader(strings.NewReader(text))
+	reader.Comma = rune(delimiter[0])
+	reader.FieldsPerRecord = -1
+	reader.LazyQuotes = true
 	var pairs []qaPair
 	var question, answer string
-
-	for _, line := range lines {
-		if strings.TrimSpace(line) == "" {
-			continue
+	for {
+		start := reader.InputOffset()
+		parts, err := reader.Read()
+		if err != nil {
+			break
 		}
-		parts := splitQA(line, delimiter)
 		if len(parts) != 2 {
 			if question != "" {
-				answer += "\n" + line
+				line := strings.Trim(text[start:reader.InputOffset()], "\r\n")
+				answer += "\n" + strings.ReplaceAll(line, "\r\n", "\n")
 			}
 			continue
 		}
 		if question != "" && answer != "" {
 			pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer)})
 		}
-		question = parts[0]
-		answer = parts[1]
+		question, answer = parts[0], parts[1]
 	}
 	if question != "" {
 		pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer)})

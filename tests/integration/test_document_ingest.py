@@ -1918,14 +1918,20 @@ def test_pdf_provider_windows_index_once_with_original_page_positions(ingest_api
     submitted: list[list[str]] = []
 
     def parse(**kwargs: Any) -> Any:
-        with PdfReader(BytesIO(kwargs["files"]["file"][1])) as reader:
+        assert kwargs["url"] == "http://opendataloader.invalid/v1/convert/file"
+        assert kwargs["data"]["to_formats"] == '["json", "md"]'
+        with PdfReader(BytesIO(kwargs["files"]["files"][1])) as reader:
             pages = [page.extract_text().splitlines()[0] for page in reader.pages]
         submitted.append(pages)
         blocks = [
-            {"type": "paragraph", "content": f"{text} contains indexed source text for the selected original page.", "page_number": i, "bounding_box": [30, 40, 80, 60]}
+            {
+                "label": "paragraph",
+                "text": f"{text} contains indexed source text for the selected original page.",
+                "prov": [{"page_no": i, "bbox": {"l": 30, "t": 40, "r": 80, "b": 60, "coord_origin": "TOPLEFT"}}],
+            }
             for i, text in enumerate(pages, 1)
         ]
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"json_doc": {"children": blocks}})
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"document": {"json_content": {"texts": blocks}}})
 
     parser = opendataloader_parser.OpenDataLoaderParser()
     parser.api_url = "http://opendataloader.invalid"

@@ -19,24 +19,33 @@ def _text(item: _Row) -> str:
 
 
 def _pairs(text: str, *, tags: bool) -> Iterator[tuple[str, str]]:
-    lines = [line for line in text.splitlines() if line.strip()]
-    delimiter = max(("\t", ","), key=lambda char: sum(line.count(char) == 1 for line in lines))
-    prefix: list[str] = []
-    question = ""
-    for line in lines:
-        parts = line.split("\t") if delimiter == "\t" else next(csv.reader([line]))
-        if len(parts) != 2:
-            if tags or question:
+    if tags:
+        lines = [line for line in text.splitlines() if line.strip()]
+        delimiter = max(("\t", ","), key=lambda char: sum(line.count(char) == 1 for line in lines))
+        prefix: list[str] = []
+        for line in lines:
+            parts = line.split("\t") if delimiter == "\t" else next(csv.reader([line]))
+            if len(parts) != 2:
                 prefix.append(line)
-        elif tags:
-            yield "\n".join([*prefix, parts[0]]).strip(), parts[1]
-            prefix.clear()
-        else:
-            if question:
-                yield question, "\n".join(prefix).strip()
-            question, prefix = parts[0].strip(), [parts[1]]
+            else:
+                yield "\n".join([*prefix, parts[0]]).strip(), parts[1]
+                prefix.clear()
+        return
+
+    from core.app.qa import qa_csv_rows
+
+    question = ""
+    answer: list[str] = []
+    for _, parts, raw in qa_csv_rows(text.splitlines()):
+        if len(parts) != 2:
+            if question and raw.strip():
+                answer.append(raw)
+            continue
+        if question:
+            yield question, "\n".join(answer).strip()
+        question, answer = parts[0].strip(), [parts[1]]
     if question:
-        yield question, "\n".join(prefix).strip()
+        yield question, "\n".join(answer).strip()
 
 
 def _markdown_pairs(text: str) -> Iterator[tuple[str, str]]:

@@ -210,3 +210,28 @@ def test_pipeline_templates_keep_editor_and_executable_edges_in_sync() -> None:
             assert params["field_name"] and params["auto_keywords"] == params["auto_questions"] == 0
         runtime = Pipeline(raw["dsl"], tenant_id="owner")
         assert set(runtime.components) == set(nodes)
+
+
+@pytest.mark.parametrize("fmt", ["html", "text"])
+async def test_qa_pipeline_quoted_records(monkeypatch: pytest.MonkeyPatch, fmt: str) -> None:
+    from core.flow.parser import parser as flow
+
+    text = 'first,one\n"second,\nquestion","two\t""words""\ncontinued"\nthird,three'
+    graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
+    monkeypatch.setattr(graph, "callback", lambda *args, **kwargs: None)
+    payload = {"name": "questions.csv", "output_format": fmt, "text": text}
+    if fmt == "html":
+        monkeypatch.setattr(flow.FileService, "get_blob", lambda *_: text.encode())
+        param = flow.ParserParam().update({"spreadsheet": {"output_format": "html", "suffix": ["csv"]}})
+        param.check()
+        payload = await flow.Parser(graph, "Parser:sheet", param).invoke(name="questions.csv", file={"created_by": "owner", "id": "input"})
+        assert not payload.get("_ERROR"), payload.get("_ERROR")
+        assert payload["output_format"] == "html"
+    qa = component_class("QAChunker")(graph, "QAChunker", component_class("QAChunkerParam")())
+    result = await qa.invoke(**payload)
+    assert not result.get("_ERROR"), result.get("_ERROR")
+    assert [row["content_with_weight"] for row in result["chunks"]] == [
+        "Question: first\tAnswer: one",
+        'Question: second,\nquestion\tAnswer: two\t"words"\ncontinued',
+        "Question: third\tAnswer: three",
+    ]

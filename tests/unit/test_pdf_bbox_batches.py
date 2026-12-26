@@ -198,7 +198,7 @@ def test_rotated_table_ocr_keeps_local_page_until_final_offset() -> None:
     parser.rotated_table_imgs = {0: Image.new("RGB", (40, 40))}
     parser.ocr = lambda image: [([[0, 0], [10, 0], [10, 10], [0, 10]], ("new", 0.99))]
     layout = {"x0": 10, "x1": 50, "top": 20, "bottom": 60}
-    parser._ocr_rotated_tables(1, [{"table_index": 0, "page": 1, "layout": layout, "coords": (10, 20, 50, 60)}], [], [0, 0, 1])
+    parser._ocr_rotated_tables(1, [{"table_index": 0, "page": 1, "layout": layout, "layoutno": "table-0", "coords": (10, 20, 50, 60)}], [], [0, 0, 1])
     assert len(parser.boxes) == 1
     assert parser.boxes[0]["text"] == "new"
     assert parser.boxes[0]["page_number"] == 2

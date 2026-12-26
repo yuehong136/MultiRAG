@@ -188,3 +188,44 @@ def test_assign_column_uses_textual_boxes_only():
 
     assert page1_cols == {0, 1}
     assert page2_cols == {0}
+
+
+def test_page_titles_survive_column_merge_and_final_sort() -> None:
+    parser = _Parser.__new__(_Parser)
+    parser.mean_height = [12, 12]
+    parser.is_english = True
+
+    def line(text: str, col: int, x: int, y: int, kind: str = "text", page: int = 1) -> dict[str, object]:
+        return {"page_number": page, "layout_type": kind, "col_id": col, "layoutno": f"{kind}-{col}", "text": text, "x0": x, "x1": x + 120, "top": y, "bottom": y + 12}
+
+    parser.boxes = [
+        line("right", 1, 400, 100),
+        line("left", 0, 50, 90),
+        line("continued.", 0, 50, 106),
+        line("right heading", 1, 400, 50, "title"),
+        line("overlaps", 3, 300, 82, "title"),
+        line("title", 2, 220, 20, "title"),
+        line("next", 0, 50, 190, page=2),
+        line("next title", 1, 220, 170, "title", page=2),
+    ]
+    parser._naive_vertical_merge()
+    expected = ["title", "left continued.", "right heading", "right", "overlaps", "next title", "next"]
+    assert [box["text"] for box in parser.boxes] == expected
+    assert (parser.boxes[1]["top"], parser.boxes[1]["bottom"]) == (90, 118)
+    parser.boxes.sort(key=lambda box: box["top"])
+    parser._final_reading_order_merge()
+    assert [box["text"] for box in parser.boxes] == expected
+    flow_boxes = parser.sort_X_by_page(parser.boxes, 60)
+    assert [box["text"] for box in flow_boxes if box["page_number"] == 2] == ["next title", "next"]
+    assert flow_boxes[0]["text"] == "title"
+
+
+def test_assign_column_promotes_only_isolated_leading_title() -> None:
+    parser = _Parser.__new__(_Parser)
+    parser.boxes = [
+        {"text": text, "page_number": 1, "x0": left, "x1": right, "top": top, "bottom": top + 10, "layout_type": role}
+        for text, role, left, right, top in (("body1", "text", 50, 650, 100), ("title", "title", 250, 450, 30), ("body2", "text", 50, 650, 200))
+    ]
+    parser._final_reading_order_merge()
+    assert [box["text"] for box in parser.boxes] == ["title", "body1", "body2"]
+    assert parser.boxes[0]["col_id"] != parser.boxes[1]["col_id"]

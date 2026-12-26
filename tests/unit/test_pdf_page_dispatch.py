@@ -34,7 +34,8 @@ def test_general_chunker_sends_each_page_once(monkeypatch: pytest.MonkeyPatch, d
         return SimpleNamespace(status_code=200, json=lambda: {"chunks": [{"text": text} for text in pages]})
 
     def odl_post(**kwargs: Any) -> Any:
-        pages = _text_by_page(kwargs["files"]["file"][1])
+        assert kwargs["url"] == "http://odl.invalid/v1/convert/file"
+        pages = _text_by_page(kwargs["files"]["files"][1])
         uploads.append(pages)
         nodes = [
             {"type": "paragraph", "text": text + " contains original source text with a page position.", "page_number": page, "bounding_box": [30, 40, 80, 60]} for page, text in enumerate(pages, 1)
@@ -159,3 +160,39 @@ def test_pdf_media_context_uses_the_same_original_page_as_the_table() -> None:
 
     assert result[0] == ((None, "Context from this page.Positioned table"), positions)
     assert result[1] == tables[1]
+
+
+@pytest.mark.parametrize("pages,expected", [([], [1, 2]), ([(2, 3)], [1])])
+def test_mineru_cross_page_archive_honors_page_window(monkeypatch: pytest.MonkeyPatch, pages: list[tuple[int, int]], expected: list[int]) -> None:
+    parser = mineru_parser.MinerUParser(mineru_api="http://mineru.invalid")
+    archive = BytesIO()
+    data = [{"type": "table", "page_idx": 0, "bbox": [100, 100, 900, 900], "table_body": "<table><tr><td>first row</td><td>second row</td></tr></table>"}]
+    regions = [
+        {"page_idx": i, "page_size": [200, 400], "para_blocks": [{"type": "table", "bbox": [20, 40, 180, 360] if i == 0 else [20, 0, 180, 80], "content": text}]}
+        for i, text in enumerate(("first row", "second row"))
+    ]
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("report/auto/report_content_list.json", json.dumps(data))
+        zipped.writestr("report/auto/report_middle.json", json.dumps({"pdf_info": regions}))
+    archive.seek(0)
+
+    def post(**kwargs: Any) -> Any:
+        form = kwargs["data"]
+        assert (form["start_page_id"], form["end_page_id"], form["return_middle_json"]) == (1, 2, True)
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.headers = {"Content-Type": "application/zip"}
+        response.raw = archive
+        return response
+
+    monkeypatch.setattr(mineru_parser.requests, "post", post)
+    try:
+        sections, tables = parser.parse_pdf("report.pdf", make_pdf(4), parse_method="naive", page_from=1, page_to=3, parser_config={"mineru_table_enable": True, "pages": pages})
+        assert not sections and len(tables) == 1
+        assert [position[0] for position in tables[0][1]] == expected
+        assert tables[0][1][0][1:] == pytest.approx((48, 432, 56, 504))
+        if len(expected) == 2:
+            assert tables[0][1][1][1:] == pytest.approx((36, 324, 0, 120))
+    finally:
+        for image in parser.page_images:
+            image.close()

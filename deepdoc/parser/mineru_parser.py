@@ -25,7 +25,8 @@ import tempfile
 import threading
 import time
 import zipfile
-from collections.abc import Callable
+from collections import defaultdict
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from io import BytesIO
@@ -45,6 +46,9 @@ from deepdoc.parser.utils import extract_pdf_outlines
 LOCK_KEY_pdfplumber = "global_shared_lock_pdfplumber"
 if LOCK_KEY_pdfplumber not in sys.modules:
     sys.modules[LOCK_KEY_pdfplumber] = threading.Lock()
+
+
+_MinerUBBox = tuple[float, float, float, float]
 
 
 class MinerUContentType(StrEnum):
@@ -405,29 +409,62 @@ class MinerUParser(RAGFlowPdfParser):
             self.total_page = 0
             self.logger.exception(e)
 
+    @staticmethod
+    def _normalize_bbox(bbox: Any) -> _MinerUBBox | None:
+        if not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
+            return None
+        try:
+            x0, top, x1, bottom = (float(value) for value in bbox[:4])
+        except (ValueError, TypeError, OverflowError):
+            return None
+        if not all(map(math.isfinite, (x0, top, x1, bottom))):
+            return None
+        return min(x0, x1), min(top, bottom), max(x0, x1), max(top, bottom)
+
+    def _content_bbox_to_page_space(self, page_idx: int, bbox: Any) -> _MinerUBBox | None:
+        bounds = self._normalize_bbox(bbox)
+        if not bounds or not getattr(self, "page_images", None):
+            return bounds
+        if not 0 <= page_idx < len(self.page_images):
+            return None
+        width, height = self.page_images[page_idx].size
+        x0, top, x1, bottom = (max(0.0, min(v / 1000, 1.0)) for v in bounds)
+        return x0 * width, top * height, x1 * width, bottom * height
+
+    def _middle_bbox_to_page_space(self, page_idx: int, bbox: Any, page_size: Any = None) -> _MinerUBBox | None:
+        bounds = self._normalize_bbox(bbox)
+        if not bounds or not getattr(self, "page_images", None) or not 0 <= page_idx < len(self.page_images):
+            return None
+        width, height = self.page_images[page_idx].size
+        if max(map(abs, bounds)) <= 1:
+            source_w, source_h = 1.0, 1.0
+        elif isinstance(page_size, (list, tuple)) and len(page_size) >= 2:
+            try:
+                source_w, source_h = float(page_size[0]), float(page_size[1])
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not (0 < source_w < math.inf and 0 < source_h < math.inf):
+                return None
+        else:
+            source_w, source_h = width, height
+        x0, top, x1, bottom = bounds
+        return (max(x0 / source_w, 0.0) * width, max(top / source_h, 0.0) * height, min(x1 / source_w, 1.0) * width, min(bottom / source_h, 1.0) * height)
+
+    @staticmethod
+    def _format_line_tag(page_idx: int, bbox: _MinerUBBox) -> str:
+        x0, top, x1, bottom = bbox
+        return f"@@{page_idx + 1}\t{x0:.1f}\t{x1:.1f}\t{top:.1f}\t{bottom:.1f}##"
+
     def _line_tag(self, bx: dict[str, Any]) -> str:
+        if positions := bx.get("_mineru_positions"):
+            return "".join(self._format_line_tag(pos["page_idx"], pos["bbox"]) for pos in positions)
         page_idx = bx.get("page_idx")
-        if page_idx is None:
+        if not isinstance(page_idx, int) or page_idx < 0:
             return ""
-        pn = [page_idx + 1]
-        positions = bx.get("bbox", (0, 0, 0, 0))
-        x0, top, x1, bott = positions
-        # Normalize flipped coordinates (MinerU may report inverted bbox for flipped images)
-        if x0 > x1:
-            x0, x1 = x1, x0
-        if top > bott:
-            top, bott = bott, top
+        bounds = self._content_bbox_to_page_space(page_idx, bx.get("bbox", (0, 0, 0, 0)))
+        return self._format_line_tag(page_idx, bounds) if bounds else ""
 
-        if hasattr(self, "page_images") and self.page_images and len(self.page_images) > bx["page_idx"]:
-            page_width, page_height = self.page_images[bx["page_idx"]].size
-            x0 = (x0 / 1000.0) * page_width
-            x1 = (x1 / 1000.0) * page_width
-            top = (top / 1000.0) * page_height
-            bott = (bott / 1000.0) * page_height
-
-        return "@@{}\t{:.1f}\t{:.1f}\t{:.1f}\t{:.1f}##".format("-".join([str(p) for p in pn]), x0, x1, top, bott)
-
-    def crop(self, text, ZM=1, need_position=False):
+    def crop(self, text: str, ZM: int | float = 1, need_position: bool = False) -> Image.Image | tuple[Image.Image | None, list[tuple[int, int, int, int, int]] | None] | None:
         imgs = []
         poss = self.extract_positions(text)
         if not poss:
@@ -461,7 +498,6 @@ class MinerUParser(RAGFlowPdfParser):
                 return None, None
             return
 
-        max_width = max(np.max([right - left for (_, left, right, _, _) in poss]), 6)
         GAP = 6
         pos = poss[0]
         first_page_idx = pos[0][0]
@@ -486,8 +522,6 @@ class MinerUParser(RAGFlowPdfParser):
 
         positions = []
         for ii, (pns, left, right, top, bottom) in enumerate(poss):
-            right = left + max_width
-
             if bottom <= top:
                 bottom = top + 2
 
@@ -502,7 +536,7 @@ class MinerUParser(RAGFlowPdfParser):
                 continue
 
             img0 = self.page_images[pns[0]]
-            x0, y0, x1, y1 = int(left), int(top), int(right), int(min(bottom, img0.size[1]))
+            x0, y0, x1, y1 = max(0, int(left)), max(0, int(top)), min(int(right), img0.size[0]), int(min(bottom, img0.size[1]))
             if x0 > x1:
                 x0, x1 = x1, x0
             if y0 > y1:
@@ -520,7 +554,7 @@ class MinerUParser(RAGFlowPdfParser):
                     self.logger.warning(f"[MinerU] Page index {pn} out of range for {page_count} pages during crop; skipping this page.")
                     continue
                 page = self.page_images[pn]
-                x0, y0, x1, y1 = int(left), 0, int(right), int(min(bottom, page.size[1]))
+                x0, y0, x1, y1 = max(0, int(left)), 0, min(int(right), page.size[0]), int(min(bottom, page.size[1]))
                 if x0 > x1:
                     x0, x1 = x1, x0
                 if y0 > y1:
@@ -567,6 +601,131 @@ class MinerUParser(RAGFlowPdfParser):
             left, right, top, bottom = float(left), float(right), float(top), float(bottom)
             poss.append(([int(p) - 1 for p in pn.split("-")], left, right, top, bottom))
         return poss
+
+    @staticmethod
+    def _find_middle_json(output_dir: Path, subdir: Path, file_stem: str, safe_stem: str) -> Path | None:
+        # Pair with the already selected content list. A recursive generic
+        # middle.json can belong to another document in the same extraction.
+        names = tuple(dict.fromkeys((f"{file_stem}_middle.json", f"{safe_stem}_middle.json")))
+        for base in dict.fromkeys((subdir, output_dir)):
+            candidates = [base / name for name in names if Path(name).name == name]
+            if base == subdir and len(list(base.glob("*content_list.json"))) == 1:
+                candidates.append(base / "middle.json")
+            for candidate in candidates:
+                if candidate.is_file() and candidate.resolve().is_relative_to(output_dir.resolve()):
+                    return candidate
+        return None
+
+    @classmethod
+    def _normalize_match_text(cls, text: str) -> str:
+        return re.sub(r"\s+", "", cls._sanitize_section_text(text)).casefold()
+
+    @classmethod
+    def _table_match_text(cls, output: dict[str, Any]) -> str:
+        text = str(output.get("table_body") or "")
+        for key in ("table_caption", "table_footnote"):
+            text += "".join(str(value) for value in output.get(key) or [])
+        return cls._normalize_match_text(text)
+
+    @classmethod
+    def _middle_block_text(cls, value: Any) -> str:
+        parts = []
+
+        def collect(node: Any) -> None:
+            if isinstance(node, str):
+                parts.append(node)
+            elif isinstance(node, list):
+                for item in node:
+                    collect(item)
+            elif isinstance(node, dict):
+                for key, child in node.items():
+                    if key not in {"type", "bbox", "page_idx", "page_size", "img_path", "image_path"}:
+                        collect(child)
+
+        collect(value)
+        return cls._normalize_match_text(" ".join(parts))
+
+    def _iter_middle_blocks(self, middle_data: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        pages = middle_data.get("pdf_info")
+        if not isinstance(pages, list):
+            return
+        for index, page in enumerate(pages):
+            if not isinstance(page, dict):
+                continue
+            idx = page.get("page_idx", index)
+            if not isinstance(idx, int) or idx < 0:
+                continue
+            for key in ("para_blocks", "preproc_blocks"):
+                if not isinstance(page.get(key), list):
+                    continue
+                for block in page[key]:
+                    if not isinstance(block, dict) or block.get("type") != "table":
+                        continue
+                    bbox = self._middle_bbox_to_page_space(idx, block.get("bbox"), page.get("page_size"))
+                    if bbox and bbox[0] < bbox[2] and bbox[1] < bbox[3]:
+                        yield {"type": "table", "page_idx": idx, "bbox": bbox, "text": self._middle_block_text(block)}
+
+    @staticmethod
+    def _overlap_ratio(a: _MinerUBBox, b: _MinerUBBox) -> float:
+        left, top, right, bottom = a
+        width = max(0.0, min(right, b[2]) - max(left, b[0]))
+        height = max(0.0, min(bottom, b[3]) - max(top, b[1]))
+        return width * height / max((right - left) * (bottom - top), 1.0)
+
+    def _middle_positions_for_output(self, output: dict[str, Any], middle_blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        page = output.get("page_idx")
+        if output.get("type") != MinerUContentType.TABLE or not isinstance(page, int):
+            return []
+        bounds = self._content_bbox_to_page_space(page, output.get("bbox"))
+        if not bounds:
+            return []
+        # Anchor in the source region before matching any continuation text.
+        anchors = [b for b in middle_blocks if b["type"] == "table" and b["page_idx"] == page and self._overlap_ratio(bounds, b["bbox"]) >= 0.5]
+        if not anchors:
+            return []
+        anchor = max(anchors, key=lambda b: self._overlap_ratio(bounds, b["bbox"]))
+        positions = [{"page_idx": page, "bbox": anchor["bbox"]}]
+        target = self._table_match_text(output)
+        seen = {anchor["text"]}
+        for block in middle_blocks:
+            idx, text = block["page_idx"], block["text"]
+            if idx <= page or block["type"] != "table" or block.get("standalone"):
+                continue
+            if idx > positions[-1]["page_idx"] + 1:
+                break
+            # A repeated header, separate table, or duplicate preproc block
+            # must not make us point to another region or a distant page.
+            if len(text) < 4 or text in seen or text not in target:
+                continue
+            seen.add(text)
+            if idx == positions[-1]["page_idx"] and self._overlap_ratio(positions[-1]["bbox"], block["bbox"]) >= 0.5:
+                continue
+            positions.append({"page_idx": idx, "bbox": block["bbox"]})
+        return positions
+
+    def _enrich_outputs_with_middle_positions(self, outputs: list[dict[str, Any]], middle_json: Path) -> None:
+        try:
+            with middle_json.open(encoding="utf-8") as stream:
+                middle_data = json.load(stream)
+        except (OSError, ValueError, RecursionError):
+            self.logger.warning("[MinerU] Cannot read middle JSON, keeping content-list positions.")
+            return
+        if not isinstance(middle_data, dict):
+            return
+        blocks = sorted(self._iter_middle_blocks(middle_data), key=lambda b: (b["page_idx"], b["bbox"][1], b["bbox"][0]))
+        if not blocks:
+            return
+        tables = [o for o in outputs if o.get("type") == MinerUContentType.TABLE and isinstance(o.get("page_idx"), int)]
+        primary = defaultdict(list)
+        for table in tables:
+            if bbox := self._content_bbox_to_page_space(table["page_idx"], table.get("bbox")):
+                primary[table["page_idx"]].append(bbox)
+        for block in blocks:
+            block["standalone"] = any(self._overlap_ratio(bbox, block["bbox"]) >= 0.5 for bbox in primary[block["page_idx"]])
+        for table in tables:
+            positions = self._middle_positions_for_output(table, blocks)
+            if len(positions) > 1:
+                table["_mineru_positions"] = positions
 
     def _read_output(self, output_dir: Path, file_stem: str, method: str = "auto", backend: str = "pipeline") -> list[dict[str, Any]]:
         # mirror MinerU's sanitize_filename to align ZIP naming
@@ -641,6 +800,12 @@ class MinerUParser(RAGFlowPdfParser):
             data = json.load(f)
 
         for item in data:
+            item.pop("_mineru_positions", None)
+        selected_stem = json_file.name.removesuffix("_content_list.json") if json_file.name != "content_list.json" else file_stem
+        middle = self._find_middle_json(output_dir, subdir, selected_stem, safe_stem)
+        if middle:
+            self._enrich_outputs_with_middle_positions(data, middle)
+        for item in data:
             for key in ("img_path", "table_img_path", "equation_img_path"):
                 if item.get(key):
                     item[key] = str((subdir / item[key]).resolve())
@@ -670,6 +835,12 @@ class MinerUParser(RAGFlowPdfParser):
         for output in outputs:
             page_idx = output.get("page_idx")
             if page_idx is None or any(start <= page_from + page_idx < end for start, end in spans):
+                if positions := output.get("_mineru_positions"):
+                    output = dict(output)
+                    visible = [pos for pos in positions if any(start <= page_from + pos["page_idx"] < end for start, end in spans)]
+                    output.pop("_mineru_positions")
+                    if len(visible) > 1:
+                        output["_mineru_positions"] = visible
                 selected.append(output)
         return selected
 
