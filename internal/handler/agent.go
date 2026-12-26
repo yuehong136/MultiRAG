@@ -271,8 +271,14 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		return
 	}
 	// Authorize before parsing a body that may spill to temporary files.
-	if _, code, err := h.agentService.AuthorizeUpload(c.Request.Context(), user.ID, c.Param("agent_id")); err != nil {
+	canvas, code, err := h.agentService.AuthorizeUpload(c.Request.Context(), user.ID, c.Param("agent_id"))
+	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, err.Error())
+		return
+	}
+	// A public share never inherits the issuing user's team memberships.
+	if c.GetBool("bot_beta") && (canvas == nil || canvas.UserID != user.ID) {
+		common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Make sure you have permission to access the agent.")
 		return
 	}
 	rawURL, valid := agentUploadURL(c.Request.URL)
@@ -280,7 +286,7 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid upload parameters.")
 		return
 	}
-	err := c.Request.ParseMultipartForm(32 << 20)
+	err = c.Request.ParseMultipartForm(32 << 20)
 	if c.Request.MultipartForm != nil {
 		defer c.Request.MultipartForm.RemoveAll()
 	}
