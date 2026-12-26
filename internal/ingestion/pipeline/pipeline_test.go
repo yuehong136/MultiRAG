@@ -710,6 +710,29 @@ func TestPipelineRunOverrideParamsIsolation(t *testing.T) {
 			t.Fatalf("marker = %v, want %v", got, tt.want)
 		}
 	}
+	// An imported canvas can be reused concurrently with independent datasets.
+	// Share the override map too: only the compiled stage may mutate its copy.
+	t.Run("concurrent", func(t *testing.T) {
+		for i := range 8 {
+			t.Run(fmt.Sprint(i), func(t *testing.T) {
+				t.Parallel()
+				params, want := override, "temporary:request"
+				if i%2 == 0 {
+					params, want = nil, "saved:saved"
+				}
+				out, err := pipe.Run(t.Context(), inputs, params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := out["stage"].(map[string]any)["marker"]; got != want {
+					t.Fatalf("marker = %v, want %v", got, want)
+				}
+			})
+		}
+	})
+	if nested["value"] != "request" {
+		t.Fatal("concurrent runs mutated overrides")
+	}
 }
 
 func TestDocumentParametersWarnOnStaleNodes(t *testing.T) {
