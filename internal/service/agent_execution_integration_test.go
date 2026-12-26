@@ -1076,7 +1076,7 @@ func TestAgentExecutionIntegrationSearchToDocument(t *testing.T) {
 		t.Fatal("session key must be absent before test")
 	}
 	f.keys = append(f.keys, key)
-	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,update_time bigint,update_date timestamptz)`)
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,round bigint DEFAULT 0,update_time bigint,update_date timestamptz)`)
 	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.owner)
 	runID := f.reserveRun(t, svc)
 	events := f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "find report", sessionID: sessionID})
@@ -1213,7 +1213,7 @@ func TestAgentExecutionIntegrationRetrievalMessage(t *testing.T) {
 	f.keys = append(f.keys, key)
 	f.exec(t, `CREATE TABLE usr_ai.t_ai_knowledgebases(id varchar(32) PRIMARY KEY, tenant_id varchar(32), created_by varchar(32), status varchar(1), permission text, name text);
  CREATE TABLE usr_ai.t_ai_documents(id varchar(32) PRIMARY KEY,kb_id varchar(32));
- CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,update_time bigint,update_date timestamptz)`)
+ CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,round bigint DEFAULT 0,update_time bigint,update_date timestamptz)`)
 	f.exec(t, `INSERT INTO t_ai_knowledgebases(id, tenant_id, created_by, status, permission, name) VALUES ('kb-1', ?, ?, '1','team','shared')`, f.owner, f.owner)
 	f.exec(t, `INSERT INTO t_ai_documents(id, kb_id) VALUES ('doc-1','kb-1')`)
 	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.team)
@@ -1460,13 +1460,13 @@ func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
 		t.Fatal("session key exists")
 	}
 	f.keys = append(f.keys, key)
-	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,update_time bigint,update_date timestamptz, reject_updates boolean NOT NULL, CHECK (NOT reject_updates OR message='[]'::jsonb))`)
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,round bigint DEFAULT 0,update_time bigint,update_date timestamptz, reject_updates boolean NOT NULL, CHECK (NOT reject_updates OR message='[]'::jsonb))`)
 	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference,reject_updates) VALUES (?,?,?,'agent','[]','[]',?)`, session, row.ID, f.owner, action == "persist-error")
 	checkHistory := func(committed bool, replyID string) {
 		t.Helper()
 		var raw []byte
-		var refs int
-		if err := f.read.QueryRow("SELECT message,jsonb_array_length(reference) FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2", session, f.owner).Scan(&raw, &refs); err != nil {
+		var refs, rounds int
+		if err := f.read.QueryRow("SELECT message,jsonb_array_length(reference),round FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2", session, f.owner).Scan(&raw, &refs, &rounds); err != nil {
 			t.Fatal(err)
 		}
 		var messages []struct{ Role, Content, ID string }
@@ -1474,10 +1474,10 @@ func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
 			t.Fatal(err)
 		}
 		if committed {
-			if len(messages) != 2 || messages[0].Content != "check" || messages[1].Role != "assistant" || messages[1].Content != "A[<think>想法</think>甲甲]" || messages[1].ID != replyID || refs != 1 {
+			if len(messages) != 2 || messages[0].Content != "check" || messages[1].Role != "assistant" || messages[1].Content != "A[<think>想法</think>甲甲]" || messages[1].ID != replyID || refs != 1 || rounds != 1 {
 				t.Fatal(messages, refs)
 			}
-		} else if len(messages) != 0 || refs != 0 {
+		} else if len(messages) != 0 || refs != 0 || rounds != 0 {
 			t.Fatal("unexpected partial commit", messages, refs)
 		}
 	}
@@ -1604,7 +1604,7 @@ func TestAgentExecutionIntegrationSessionHistory(t *testing.T) {
 		err := f.read.QueryRowContext(ctx, `SELECT jsonb_array_length(message)=2*$1 AND jsonb_array_length(reference)=$1
  AND jsonb_array_length(dsl->'history')=2*$1 AND jsonb_array_length(dsl#>'{globals,sys.history}')=2*$1
  AND dsl#>>'{globals,exact_id}'='9007199254740993' AND dsl#>>'{globals,sys.user_id}'=$2
- AND dsl#>>'{globals,sys.files}'='[]' AND (dsl#>>'{globals,sys.conversation_turns}')::int=$1
+ AND dsl#>>'{globals,sys.files}'='[]' AND (dsl#>>'{globals,sys.conversation_turns}')::int=$1 AND round=$1
  AND dsl#>>'{history,0,1}'='hi' AND dsl#>>'{history,1,1,content}'=message->1->>'content'
  AND version_title=$3 AND ($1=1 OR message->2->>'content'='again')
  FROM t_ai_api4conversations WHERE id=$4 AND user_id=$2 AND dialog_id=$5 AND source='agent'`,

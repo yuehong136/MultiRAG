@@ -46,7 +46,16 @@ func agentTurnContent(messages []map[string]any) (string, []map[string]any) {
 	var downloads []component.DownloadInfo
 	for _, m := range messages {
 		downloads = append(downloads, component.ExtractDownloads(m["downloads"])...)
-		content.WriteString(AgentMessageText(m))
+		// Legacy stored deltas may include the last reasoning token and the
+		// end marker together. Keep it inside the span, as in Python's
+		// logged_content. Live streams produce separate marker frames.
+		if m["end_to_think"] == true && m["start_to_think"] != true {
+			text, _ := m["content"].(string)
+			content.WriteString(text)
+			content.WriteString("</think>")
+		} else {
+			content.WriteString(AgentMessageText(m))
+		}
 	}
 	return content.String(), component.DownloadMetadata(downloads)
 }
@@ -72,6 +81,11 @@ func appendAgentTurn(session *entity.API4Conversation, question, messageID strin
 	now := time.Now().Unix()
 	appendMessage := func(role, id, text string) error {
 		message := map[string]any{"role": role, "id": id, "content": text, "created_at": now}
+		if role == "assistant" && len(messages) > 0 {
+			if pause, ok := messages[len(messages)-1]["runtime_pause"].(map[string]any); ok {
+				message["runtime_pause"] = pause
+			}
+		}
 		if role == "assistant" && len(downloads) != 0 {
 			if generated != nil {
 				for _, item := range downloads {
@@ -175,7 +189,10 @@ func finalizeAgentTurn(ctx context.Context, client *redis.Client, runID, token s
 			if err = appendAgentTurn(&session, question, messageID, messages, ref, req.generated); err != nil {
 				return err
 			}
-			result := scoped().Updates(map[string]any{"message": session.Message, "reference": session.Reference, "dsl": snapshot})
+			result := scoped().Updates(map[string]any{
+				"message": session.Message, "reference": session.Reference, "dsl": snapshot,
+				"round": gorm.Expr("COALESCE(round, 0) + 1"),
+			})
 			if result.Error != nil {
 				return result.Error
 			}
