@@ -1409,6 +1409,10 @@ def test_region_catalog_effective_status_order_and_provider_key_readback(http: t
     with Session(engine) as db:
         config = get_model_config_by_id(db, items[2]["id"], tenant_id=owner, model_type="chat")
         assert config["api_key"] == "historical-key" and config["region"] == "intl" and config["api_base"] == "https://api.siliconflow.com/v1"
+    for connection in items[1:]:
+        url = "/api/v1/providers/SILICONFLOW/instances/" + connection["instance_id"] + "/model-catalog"
+        assert [row["model_name"] for row in client.get(url).json()["data"]["items"]] == ["intl_only"]
+        assert client.get(url + "?region=cn").status_code == 422
     item = next(row for row in client.get("/api/v1/models").json()["data"]["items"] if row["id"] == identifier)
     assert item["status"] == "active" and item["effective_status"] == "inactive"
 
@@ -2491,3 +2495,127 @@ def test_instance_inventory_aliases_atomic_replace_and_secret_retention(http: tu
         assert db.scalars(select(TenantModelInstance)).one().api_key == "private-test-key"
         assert get_tenant_default_model_by_type(db, owner, "vision")["mdl_type"] == "image2text"
         assert get_model_config_by_id(db, identifier, tenant_id=owner, model_type="asr")["mdl_type"] == "speech2text"
+
+
+def test_instance_catalog_is_additive_scoped_and_atomic(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _ = http
+    first = create(client)
+    second = create(client, "second")
+    path = "/api/v1/providers/OpenAI/instances/" + first["id"]
+    existing = client.get(path + "/models").json()["data"]["items"][0]
+    assert client.patch("/api/v1/models/default", json={"model_type": "chat", "model_id": existing["id"]}).status_code == 200
+    original = client.get(path + "/model-catalog").json()["data"]
+    assert original["total"] == 1 and original["supports_remote"] is False
+    assert client.post(path + "/model-catalog", json={}).status_code == 400
+    assert client.patch(path + "/models/catalog-chat", json={"status": "inactive"}).status_code == 200
+    presets = [
+        {"llm_name": "catalog-chat", "mdl_type": "chat", "max_tokens": 42},
+        {"llm_name": "org/voice", "mdl_type": "tts", "max_tokens": 0},
+        {"llm_name": "new-chat", "mdl_type": "chat", "max_tokens": 100000, "features": ["is_tools", "thinking"]},
+    ]
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": presets}])
+    refreshed = client.get(path + "/model-catalog")
+    assert refreshed.status_code == 200 and refreshed.headers["cache-control"] == "no-store"
+    catalog = refreshed.json()["data"]
+    assert catalog["total"] == 3 and catalog["version"] != original["version"]
+    selection = {"model_names": ["org/voice", "catalog-chat", "new-chat"], "version": catalog["version"], "remote": False}
+    url = path + "/model-imports"
+    assert client.post(url, json={**selection, "version": original["version"]}).status_code == 409
+    assert client.post(url.replace(first["id"], second["id"]), json=selection).status_code == 409
+    assert client.post(url, json={**selection, "model_names": ["org/voice", "unknown"]}).status_code == 400
+    assert client.post(url, json={**selection, "model_names": ["org/voice", "org/voice"]}).status_code == 422
+    with engine.begin() as db:
+        db.execute(text("ALTER TABLE usr_ai.t_ai_tenant_models ADD CONSTRAINT reject_one CHECK (model_name <> 'new-chat')"))
+    assert client.post(url, json=selection).status_code == 409
+    with Session(engine) as db:
+        assert list(db.scalars(select(TenantModel.model_name))) == ["catalog-chat", "catalog-chat"]
+    with engine.begin() as db:
+        db.execute(text("ALTER TABLE usr_ai.t_ai_tenant_models DROP CONSTRAINT reject_one"))
+    result = client.post(url, json=selection)
+    assert result.status_code == 200, result.text
+    assert result.json()["data"]["skipped"] == ["catalog-chat"]
+    assert [(item["name"], item["extra"]["verify"]) for item in result.json()["data"]["added"]] == [("org/voice", "unknown"), ("new-chat", "unknown")]
+    replay = client.post(url, json=selection).json()["data"]
+    assert replay["added"] == [] and replay["skipped"] == selection["model_names"]
+    with Session(engine) as db:
+        rows = {row.model_name: row for row in db.scalars(select(TenantModel).where(TenantModel.instance_id == first["id"]))}
+        assert set(rows) == set(selection["model_names"])
+        assert rows["org/voice"].max_tokens == 0 and rows["org/voice"].model_types == ["tts"]
+        assert rows["new-chat"].max_tokens == 100000 and rows["new-chat"].is_tools
+        assert rows["catalog-chat"].id == existing["id"] and rows["catalog-chat"].status == "inactive"
+        assert rows["catalog-chat"].max_tokens == 8192 and rows["catalog-chat"].is_tools
+        assert db.get(Tenant, owner).tenant_llm_id == existing["id"]
+        assert db.scalar(select(func.count()).select_from(TenantModel).where(TenantModel.instance_id == second["id"])) == 1
+
+
+def test_saved_model_discovery_uses_owned_connection_and_no_inference(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils.api_utils import async_current_user
+
+    client, _, engine, _ = http
+    name = "OpenAI-API-Compatible"
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": name, "llm": [{"llm_name": "known", "mdl_type": "tts", "max_tokens": 0}]}])
+    calls: list[str] = []
+    data = [{"id": "known"}, {"id": "org/embed", "context_length": 123}]
+    rotate_key = False
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            calls.append(self.path)
+            assert self.headers["Authorization"] == "Bearer owned-provider-fixture"
+            if rotate_key:
+                with engine.begin() as db:
+                    db.execute(update(TenantModelInstance).where(TenantModelInstance.id == instance_id).values(api_key="rotated-fixture"))
+            body = json.dumps({"data": data}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with registered_provider(Provider, "instance-remote-catalog") as base:
+        prefix = f"/api/v1/providers/{name}/instances"
+        created = client.post(prefix, json={"instance_name": "local", "api_key": "owned-provider-fixture", "base_url": base + "/v1"})
+        assert created.status_code == 200, created.text
+        instance_id = created.json()["data"]["id"]
+        path = prefix + "/" + instance_id
+        url = path + "/model-catalog"
+        assert client.get(url).json()["data"]["supports_remote"] is True
+        assert client.post(url, json={"base_url": "https://override.invalid"}).status_code == 422
+        assert client.post(url + "?api_key=invalid", json={}).status_code == 422
+        assert not calls
+        response = client.post(url, json={})
+        assert response.status_code == 200 and "owned-provider-fixture" not in response.text
+        assert response.headers["cache-control"] == "no-store" and calls == ["/v1/models"]
+        catalog = response.json()["data"]
+        assert [(item["model_name"], item["model_types"], item["source"]) for item in catalog["items"]] == [("known", ["tts"], "static"), ("org/embed", ["embedding"], "remote")]
+        selection = {"remote": True, "version": catalog["version"], "model_names": ["org/embed"]}
+        data.append({"id": "changed"})
+        assert client.post(path + "/model-imports", json=selection).status_code == 409
+        data.pop()
+        data.append({"id": "owned-provider-fixture"})
+        failed = client.post(url, json={})
+        assert failed.status_code == 502 and "owned-provider-fixture" not in failed.text
+        data.pop()
+        with Session(engine) as db:
+            assert list(db.scalars(select(TenantModel.model_name))) == ["known"]
+        assert client.post(path + "/model-imports", json=selection).status_code == 200
+        with Session(engine) as db:
+            row = db.scalars(select(TenantModel).where(TenantModel.model_name == "org/embed")).one()
+            assert row.model_types == ["embedding"] and row.max_tokens == 123
+        assert calls == ["/v1/models"] * 4
+        with monkeypatch.context() as override:
+            override.setitem(client.app.dependency_overrides, async_current_user, lambda: SimpleNamespace(id=uuid4().hex))
+            assert client.get(url).status_code == 404
+            assert client.post(url, json={}).status_code == 404
+            assert client.post(path + "/model-imports", json=selection).status_code == 404
+        assert len(calls) == 4
+        # Rotate the credential in a separate transaction while the catalog is in flight.
+        # The original response must never be applied to the revised connection.
+        rotate_key = True
+        assert client.post(path + "/model-imports", json=selection).status_code == 409
+        assert len(calls) == 5
+        with Session(engine) as db:
+            assert db.get(TenantModelInstance, instance_id).api_key == "rotated-fixture"
+            assert set(db.scalars(select(TenantModel.model_name))) == {"known", "org/embed"}
