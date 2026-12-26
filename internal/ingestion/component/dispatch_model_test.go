@@ -23,8 +23,8 @@ func TestParserMediaUsesBoundTenant(t *testing.T) {
 		calls++
 		return audioDriver{}, "speech", &models.APIConfig{}, nil
 	})
-	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
-	c.Param.Setups["audio"] = schema.ParserSetup{"output_format": "text"}
+	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
+	c.Setups["audio"] = schema.ParserSetup{"output_format": "text"}
 	inputs := map[string]any{"name": "sample.mp3", "binary": []byte("payload")}
 	out, err := c.Invoke(ctx, inputs)
 	if err != nil || out["text"] != "heard payload" {
@@ -56,8 +56,8 @@ func TestParserVideoDescriptionOnce(t *testing.T) {
 			}
 			return driver, "vision", &models.APIConfig{}, nil
 		})
-		parser := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
-		parser.Param.Setups["video"] = schema.ParserSetup{"output_format": "text", "prompt": "Describe."}
+		parser := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
+		parser.Setups["video"] = schema.ParserSetup{"output_format": "text", "prompt": "Describe."}
 		out, err := parser.Invoke(ctx, map[string]any{"name": "clip.mp4", "binary": []byte("sample")})
 		if driver.calls != 1 {
 			t.Fatalf("model called %d times", driver.calls)

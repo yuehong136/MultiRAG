@@ -289,7 +289,7 @@ func familyToExt(family string) utility.FileType {
 }
 
 // pythonFamilyName normalises a free-form file-type hint to the
-// python family identifier used by schema.ParserParam.Setups.
+// python family identifier used by ParserComponent.Setups.
 // Returns "" when the hint is unknown.
 func pythonFamilyName(raw string) string {
 	switch raw {
@@ -313,7 +313,7 @@ func pythonFamilyName(raw string) string {
 		return "epub"
 	case "json", "jsonl", "ldjson":
 		return "json"
-	case "txt", "py", "js", "java", "c", "cpp", "h", "php",
+	case "text&code", "txt", "py", "js", "java", "c", "cpp", "h", "php",
 		"go", "ts", "sh", "cs", "kt", "sql":
 		return "text&code"
 	case "video", "mp4", "avi", "mkv", "mov", "webm", "flv",
