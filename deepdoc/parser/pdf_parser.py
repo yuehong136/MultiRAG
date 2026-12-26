@@ -26,7 +26,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from copy import deepcopy
 from io import BytesIO
-from itertools import pairwise
+from itertools import groupby, pairwise
 from timeit import default_timer as timer
 from typing import Any
 
@@ -176,7 +176,26 @@ class RAGFlowPdfParser:
         return fea
 
     @staticmethod
-    def sort_X_by_page(arr, threshold):
+    def _move_leading_titles_first(boxes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep column-major content intact after each reading-order pass."""
+        ordered = []
+        for _, page in groupby(boxes, key=lambda box: box["page_number"]):
+            items = list(page)
+            body = [box for box in items if box.get("layout_type") != "title"]
+            first_top = min((box["top"] for box in body), default=math.inf)
+            body_columns = {box.get("col_id", 0) for box in body}
+            titles, rest = [], []
+            for box in items:
+                if box.get("layout_type") == "title" and box.get("col_id", 0) not in body_columns and box["bottom"] <= first_top:
+                    titles.append(box)
+                else:
+                    rest.append(box)
+            ordered.extend(sorted(titles, key=lambda box: (box["top"], box["x0"])))
+            ordered.extend(rest)
+        return ordered
+
+    @staticmethod
+    def sort_X_by_page(arr: list[dict[str, Any]], threshold: int | float) -> list[dict[str, Any]]:
         # sort using y1 first and then x1
         arr = sorted(arr, key=lambda r: (r["page_number"], r["x0"], r["top"]))
         for i in range(len(arr) - 1):
@@ -186,7 +205,7 @@ class RAGFlowPdfParser:
                     tmp = arr[j]
                     arr[j] = arr[j + 1]
                     arr[j + 1] = tmp
-        return arr
+        return RAGFlowPdfParser._move_leading_titles_first(arr)
 
     def _has_color(self, o):
         if o.get("ncs", "") == "DeviceGray":
@@ -1044,17 +1063,13 @@ class RAGFlowPdfParser:
             i += 1
         self.boxes = bxs
 
-    def _naive_vertical_merge(self, zoomin=3):
-        # bxs = self._assign_column(self.boxes, zoomin)
-        bxs = self.boxes
-
+    def _naive_vertical_merge(self, zoomin: int | float = 3) -> None:
         grouped = defaultdict(list)
-        for b in bxs:
-            # grouped[(b["page_number"], b.get("col_id", 0))].append(b)
-            grouped[(b["page_number"], "x")].append(b)
+        for b in self.boxes:
+            grouped[(b["page_number"], b.get("col_id", 0))].append(b)
 
         merged_boxes = []
-        for (pg, col), bxs in grouped.items():
+        for (pg, _), bxs in sorted(grouped.items()):
             bxs = sorted(bxs, key=lambda x: (x["top"], x["x0"]))
             if not bxs:
                 continue
@@ -1122,10 +1137,9 @@ class RAGFlowPdfParser:
 
             merged_boxes.extend(bxs)
 
-        # self.boxes = sorted(merged_boxes, key=lambda x: (x["page_number"], x.get("col_id", 0), x["top"]))
-        self.boxes = merged_boxes
+        self.boxes = self._move_leading_titles_first(merged_boxes)
 
-    def _final_reading_order_merge(self, zoomin=3):
+    def _final_reading_order_merge(self, zoomin: int | float = 3) -> None:
         if not self.boxes:
             return
 
@@ -1146,7 +1160,7 @@ class RAGFlowPdfParser:
             for col in sorted(pages[pg].keys()):
                 new_boxes.extend(pages[pg][col])
 
-        self.boxes = new_boxes
+        self.boxes = self._move_leading_titles_first(new_boxes)
 
     def _concat_downward(self, concat_between_pages=True):
         self.boxes = Recognizer.sort_Y_firstly(self.boxes, 0)
