@@ -110,3 +110,32 @@ async def test_real_canvas_iteration_runs_local_code_and_message(monkeypatch: py
         canvas._thread_pool.shutdown(wait=True)
         for instance_id in list(provider._instances):
             provider.destroy_instance(instance_id)
+
+
+async def test_codeexec_reads_nested_selectors_from_real_canvas_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    canvas = _canvas()
+    tool = canvas.get_component_obj("CodeExec:child")
+    original = {"value": {"query": "sys.query", "list": ["{item}", "{{ index }}", "env.fallback", False, 0, None, "", "literal", "visitor@example.org"]}}
+    tool._param.arguments = json.loads(json.dumps(original))
+    tool._param.script = 'def main(value): return {"literal": "{sys.query}"}'
+    calls: list[dict[str, Any]] = []
+
+    def execute(code: str, language: str, timeout: int, arguments: dict[str, Any]) -> ExecutionResult:
+        assert code == tool._param.script and language == "python"
+        calls.append(arguments)
+        return ExecutionResult(stdout="", stderr="", exit_code=0, execution_time=0, metadata={"result_present": True, "result_value": arguments})
+
+    monkeypatch.setattr(sandbox_client, "execute_code", execute)
+    monkeypatch.setattr(Message, "_save_to_memory", AsyncMock())
+    monkeypatch.setattr(Canvas, "is_canceled", lambda self: False)
+    with canvas._thread_pool:
+        assert canvas.get_component_input_form("CodeExec:child") == {"value": {"name": "value", "type": "line"}}
+        assert tool.get_input() == {}
+        events = [event async for event in canvas.run(query="literal {env.fallback}")]
+        assert events[-1]["event"] == "workflow_finished" and not canvas.error
+        assert len(calls) == 4
+        for index, item in enumerate([0, False, "", {"nested": [0, False]}]):
+            assert calls[index] == {"value": {"query": "literal {env.fallback}", "list": [item, index, 42, False, 0, None, "", "literal", "visitor@example.org"]}}
+        assert tool._param.arguments == original
+        tool._invoke(value=False, script="ignored", lang="ignored")
+        assert calls[-1] == {"value": False}
