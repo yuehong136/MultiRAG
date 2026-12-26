@@ -292,7 +292,7 @@ func TestGitHubSearchFailures(t *testing.T) {
 			}))
 			defer srv.Close()
 			helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
-			raw, err := NewGitHubTool(helper).InvokableRun(t.Context(), `{"query":"C++ &language" }`)
+			raw, err := NewGitHubToolWith(helper).InvokableRun(t.Context(), `{"query":"C++ &language" }`)
 			var env githubEnvelope
 			if json.Unmarshal([]byte(raw), &env) != nil || strings.Contains(raw, "private-address") {
 				t.Fatal("unsafe or invalid result")
