@@ -237,9 +237,6 @@ func streamVisibleAnswer(ctx context.Context, model *models.ChatModel, history [
 			firstError = err
 			return err
 		}
-		if content != nil && *content == "[DONE]" {
-			return nil
-		}
 		if thought != nil {
 			reasoning.WriteString(*thought)
 		}
