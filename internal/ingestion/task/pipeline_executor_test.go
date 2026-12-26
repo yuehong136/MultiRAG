@@ -891,3 +891,48 @@ func TestPipelineTableRowsKeepDistinctIdentityAndMetadataPrecedence(t *testing.T
 		t.Fatal(got)
 	}
 }
+
+func TestPipelineQueuedRunRejectsChangedParametersAndDefinition(t *testing.T) {
+	defer setupPipelineExecutorTestDB(t)()
+	task := makeTaskCtx()
+	task.Doc.ParserConfig = entity.JSONMap{"Parser": map[string]any{"pdf": map[string]any{"remove_toc": false}}}
+	dsl := entity.JSONMap{"components": map[string]any{"saved": true}}
+	if err := dao.NewUserCanvasDAO().Create(&entity.UserCanvas{ID: "owned", UserID: task.Tenant.ID, CanvasCategory: "dataflow_canvas", DSL: dsl}); err != nil {
+		t.Fatal(err)
+	}
+	svc := mustNewPipelineExecutor(t, task, "owned", 0, 0)
+	load := func(id string, valid bool) {
+		t.Helper()
+		_, _, err := svc.loadDSLFunc(t.Context(), id)
+		if valid != (err == nil) {
+			t.Fatalf("load %s want valid=%v err=%v", id, valid, err)
+		}
+	}
+	digest, err := service.IngestionBindingDigest(&task.Doc, "owned", dsl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.IngestionTask.Schema = entity.JSONMap{"pipeline_id": "owned", "binding_digest": digest}
+	load("owned", true)
+	original := task.Doc.ParserConfig
+	task.Doc.ParserConfig = entity.JSONMap{"Parser": map[string]any{"pdf": map[string]any{"remove_toc": true}}}
+	load("owned", false)
+	task.Doc.ParserConfig = original
+	task.Doc.Name = strPtr("replacement.pdf")
+	load("owned", false)
+	task.Doc.Name = strPtr("test-doc.pdf")
+	if err := dao.DB.Model(&entity.UserCanvas{}).Where("id=?", "owned").Update("dsl", entity.JSONMap{"components": map[string]any{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	load("owned", false)
+	digest, err = service.IngestionBindingDigest(&task.Doc, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.IngestionTask.Schema = entity.JSONMap{"parser_id": "naive", "dsl": dsl, "binding_digest": digest}
+	load("task-1", true)
+	task.Doc.ParserConfig = entity.JSONMap{}
+	load("task-1", false)
+	delete(task.IngestionTask.Schema, "binding_digest")
+	load("task-1", true)
+}

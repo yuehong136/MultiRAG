@@ -613,6 +613,26 @@ func (s *PipelineExecutor) WithProgressSink(sink pipelinepkg.ProgressSink) *Pipe
 	return s
 }
 
+func (s *PipelineExecutor) checkIngestionBinding(pipelineID string, dsl entity.JSONMap) error {
+	task := s.taskCtx.IngestionTask
+	if task == nil {
+		return nil
+	}
+	expected, exists := task.Schema["binding_digest"]
+	if !exists {
+		// Deliveries published before binding checks keep their prior semantics.
+		return nil
+	}
+	actual, err := service.IngestionBindingDigest(s.Doc(), pipelineID, dsl)
+	if err != nil {
+		return err
+	}
+	if expected != actual {
+		return errors.New("document ingestion binding changed")
+	}
+	return nil
+}
+
 func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, dataflowID string) (string, string, error) {
 	if s == nil || s.taskCtx == nil {
 		return "", "", fmt.Errorf("pipeline executor: nil task context")
@@ -625,6 +645,9 @@ func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, dataflowID str
 			value, ok := t.Schema[key]
 			if !ok {
 				continue
+			}
+			if err := s.checkIngestionBinding("", nil); err != nil {
+				return "", "", err
 			}
 			var raw []byte
 			switch v := value.(type) {
@@ -650,6 +673,9 @@ func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, dataflowID str
 		err := dao.DB.WithContext(ctx).Where("id=? AND user_id=? AND canvas_category=?", dataflowID, s.Tenant().ID, "dataflow_canvas").Take(&canvas).Error
 		if err != nil {
 			return "", "", fmt.Errorf("load dataflow canvas %s: %w", dataflowID, err)
+		}
+		if err := s.checkIngestionBinding(dataflowID, canvas.DSL); err != nil {
+			return "", "", err
 		}
 		if canvas.Title != nil {
 			title := []rune(*canvas.Title)

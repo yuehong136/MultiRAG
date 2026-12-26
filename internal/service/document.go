@@ -1278,20 +1278,13 @@ func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.D
 		return nil, nil
 	}
 	if target == ResolveIngestionPipelineID(doc, kb) {
-		if req.PipelineID != nil {
-			return nil, requireOwnedPipeline(tx, kb.TenantID, target)
-		}
-		return nil, nil
+		return nil, requireOwnedPipeline(tx, kb.TenantID, target)
 	}
-	var row entity.UserCanvas
-	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("dsl").Where("id=? AND user_id=?", target, kb.TenantID).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, errPipelineUnavailable
-	}
+	raw, err := ownedPipelineDSL(tx, kb.TenantID, target)
 	if err != nil {
 		return nil, err
 	}
-	dsl := map[string]any(row.DSL)
+	dsl := map[string]any(raw)
 	if inner, ok := dsl["dsl"].(map[string]any); ok {
 		dsl = inner
 	}
@@ -2356,7 +2349,7 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 			break
 		}
 		name := fh.Filename
-		typ := utility.FilenameType(name)
+		typ := utility.DocumentFilenameType(name, ResolveIngestionPipelineID(nil, kb) != "")
 		if typ == string(utility.FileTypeOTHER) {
 			failures = append(failures, name+": This type of file has not been supported yet!")
 			continue

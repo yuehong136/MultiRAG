@@ -281,7 +281,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 		&entity.UserTenant{ID: f.Prefix + "m", TenantID: owner, UserID: actor, Role: "admin", Status: &active},
 		&entity.Knowledgebase{ID: kb, TenantID: owner, CreatedBy: owner, Status: &active, Name: kb, ParserConfig: entity.JSONMap{"llm_id": "model", "enable_metadata": true, "metadata": map[string]any{"foo": "value"}, "field_map": "old"}, ChunkNum: 1, TokenNum: 7},
 		&entity.Knowledgebase{ID: other, TenantID: "foreign", CreatedBy: "foreign", Status: &active, Name: other, ParserConfig: entity.JSONMap{}},
-		&entity.UserCanvas{ID: flowID, UserID: owner},
+		&entity.UserCanvas{ID: flowID, UserID: owner, CanvasCategory: "dataflow_canvas", DSL: entity.JSONMap{}},
 		&entity.Document{ID: pdf, KbID: kb, CreatedBy: owner, Status: &active, Run: &done, ParserID: "naive", Type: "pdf", Location: &pdfName, Name: &pdfName, ChunkNum: 1, TokenNum: 7, ProcessDuration: 23, ParserConfig: entity.JSONMap{"task_page_size": 2}},
 		&entity.Document{ID: csv, KbID: kb, CreatedBy: owner, Status: &active, Run: &idle, ParserID: "table", Type: "txt", Location: &csvName, Name: &csvName, ParserConfig: entity.JSONMap{}},
 		&entity.Document{ID: pipeline, KbID: kb, CreatedBy: owner, Status: &active, Run: &idle, ParserID: "naive", PipelineID: &flowID, ParserConfig: entity.JSONMap{}},

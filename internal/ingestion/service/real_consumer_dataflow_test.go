@@ -213,6 +213,9 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if err := db.Where("document_id=?", id).Take(&task).Error; err != nil {
 		t.Fatal(err)
 	}
+	if signature, ok := task.Schema["binding_digest"].(string); !ok || len(signature) != 64 || task.Schema["parser_config"] != nil {
+		t.Fatal("missing document binding or exposed unredacted settings")
+	}
 	wait := func() {
 		t.Helper()
 		deadline := time.Now().Add(30 * time.Second)

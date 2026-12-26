@@ -461,7 +461,7 @@ class FileService(CommonService):
                     raise LookupError("Dataset is unavailable.")
                 filename = duplicate_name(lambda *args, **kwargs: DocumentService.query(db, *args, **kwargs), name=filename, kb_id=kb.id)
 
-                filetype = filename_type(filename)
+                filetype = filename_type(filename, ingestion_pipeline=bool(pipeline_id))
                 if filetype == FileType.OTHER.value:
                     raise RuntimeError("This type of file has not been supported yet!")
 

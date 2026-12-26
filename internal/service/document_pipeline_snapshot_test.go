@@ -177,6 +177,7 @@ func TestSwitchDocumentPipelineSnapshotHTTP(t *testing.T) {
 	graph := map[string]any{"components": map[string]any{"File": node("File"), "Parser:initial": node("Parser"), "prep": node("Extractor"), "chunker": node("TokenChunker")}}
 	f.add(t, &entity.UserCanvas{ID: selected, UserID: owner, CanvasCategory: "dataflow_canvas", DSL: entity.JSONMap{"dsl": graph}})
 	f.add(t, &entity.UserCanvas{ID: other, UserID: owner, CanvasCategory: "dataflow_canvas", DSL: graph})
+	f.add(t, &entity.UserCanvas{ID: "chat", UserID: owner, CanvasCategory: "agent_canvas", DSL: graph})
 	f.add(t, &entity.UserCanvas{ID: "foreign", UserID: f.outsider, CanvasCategory: "dataflow_canvas", DSL: graph})
 	f.add(t, &entity.UserCanvas{ID: "colliding", UserID: owner, CanvasCategory: "dataflow_canvas", DSL: entity.JSONMap{"components": map[string]any{"metadata": node("Parser")}}})
 	kbConfig := entity.JSONMap{
@@ -231,6 +232,7 @@ func TestSwitchDocumentPipelineSnapshotHTTP(t *testing.T) {
 		}
 	}
 	check(`{"pipeline_id":"foreign"}`, common.CodeDataError, &old, initial)
+	check(`{"pipeline_id":"chat"}`, common.CodeDataError, &old, initial)
 	check(`{"pipeline_id":"missing"}`, common.CodeDataError, &old, initial)
 	plain := common.DeepMergeMaps(global, map[string]any{"prep": map[string]any{"enabled": true}})
 	check(`{"pipeline_id":"other-canvas","parser_config":{"prep":{"enabled":true}}}`, 0, &other, plain)

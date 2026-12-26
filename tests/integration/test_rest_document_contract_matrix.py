@@ -580,6 +580,44 @@ def test_partial_upload_committed_inventory_and_failed_only_retry(rest_documents
     )
 
 
+def test_pipeline_tsv_upload_keeps_roles_and_source_bytes(rest_documents: dict[str, Any]) -> None:
+    import json
+    from pathlib import Path
+    from uuid import uuid4
+
+    from sqlalchemy.orm import Session
+
+    from api.db.db_models import Knowledgebase, UserCanvas
+
+    env = rest_documents
+    dataset = env["datasets"][0]
+    path = f"/datasets/{dataset}/documents"
+    flow = uuid4().hex
+    dsl = json.loads((Path(__file__).parents[2] / "agent/templates/ingestion_pipeline_table.json").read_text())["dsl"]
+    roles = {"table_column_mode": "manual", "table_column_roles": {"title": "indexing", "title_3": "metadata", "title_2": "metadata"}}
+    source = b"title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n"
+
+    def send() -> Any:
+        return call(env, "POST", path, files=[("file", ("rows.TSV", source))], data={"parser_config": json.dumps(roles)})
+
+    rejected = send()
+    assert rejected.status_code == 200 and rejected.json()["code"] != 0
+    assert not documents(env)
+    with Session(env["engine"]) as writer:
+        writer.add(UserCanvas(id=flow, user_id=env["owners"][0], canvas_category="dataflow_canvas", dsl=dsl))
+        writer.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(pipeline_id=flow, parser_id="naive", parser_config={}))
+        writer.commit()
+    accepted = send()
+    assert accepted.status_code == 200 and accepted.json()["code"] == 0, accepted.text
+    [item] = accepted.json()["data"]
+    state = snapshot(env)
+    [stored] = [row for row in state["sql"][Document.__tablename__] if row["id"] == item["id"]]
+    assert stored["pipeline_id"] == item["pipeline_id"] == flow
+    assert stored["name"] == "rows.TSV" and stored["type"] == "doc"
+    assert stored["parser_config"] == item["parser_config"] == {**roles, "table_column_overrides": roles}
+    assert state["objects"][f"{dataset}/{stored['location']}"] == source
+
+
 def test_upload_keeps_one_parser_snapshot_across_dataset_pipeline_switch(rest_documents: dict[str, Any]) -> None:
     import json
     from uuid import uuid4

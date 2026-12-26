@@ -716,6 +716,8 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 	app := gin.New()
 	app.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: actor}) })
 	app.POST("/:dataset_id/documents", handler.NewDocumentHandler(service.NewDocumentService()).UploadDocuments)
+	override := "{broken"
+	payload := "abc"
 	send := func(raw bool, want common.ErrorCode, names ...string) map[string]any {
 		t.Helper()
 		var buf bytes.Buffer
@@ -725,11 +727,11 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = part.Write([]byte("abc")); err != nil {
+			if _, err = part.Write([]byte(payload)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := form.WriteField("parser_config", "{broken"); err != nil {
+		if err := form.WriteField("parser_config", override); err != nil {
 			t.Fatal(err)
 		}
 		if err := form.Close(); err != nil {
@@ -777,6 +779,31 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 	}
 	if keys := f.ObjectKeys(t); len(keys) != 3 {
 		t.Fatalf("stored objects do not match successful uploads: %v", keys)
+	}
+
+	override = `{"table_column_mode":"manual","table_column_roles":{"title":"indexing","title_3":"metadata","title_2":"metadata"}}`
+	payload = "title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n"
+	send(false, common.CodeServerError, "rows.TSV")
+	if len(f.ObjectKeys(t)) != 3 {
+		t.Fatal("unbound TSV persisted bytes")
+	}
+	flowID := patchTestID()
+	if err := f.DB.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("pipeline_id", flowID).Error; err != nil {
+		t.Fatal(err)
+	}
+	response := send(false, common.CodeSuccess, "rows.TSV")
+	rows := response["data"].([]any)
+	if len(rows) != 1 {
+		t.Fatal(response)
+	}
+	uploaded := rows[0].(map[string]any)
+	if uploaded["pipeline_id"] != flowID || uploaded["parser_config"].(map[string]any)["table_column_mode"] != "manual" {
+		t.Fatal(uploaded)
+	}
+	var matched bool
+	err := f.Read.QueryRow("SELECT pipeline_id=$1 AND type='doc' AND parser_config#>>'{table_column_roles,title_3}'='metadata' AND parser_config#>>'{table_column_roles,title}'='indexing' AND size=$2 FROM t_ai_documents WHERE id=$3 AND kb_id=$4", flowID, len(payload), uploaded["id"], kb).Scan(&matched)
+	if err != nil || !matched || len(f.ObjectKeys(t)) != 4 {
+		t.Fatalf("TSV storage or role mismatch: %v, %v", matched, err)
 	}
 }
 
