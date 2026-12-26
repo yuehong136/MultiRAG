@@ -130,6 +130,9 @@ func TestVisibleServiceIDsAndQueueTypes(t *testing.T) {
 	}
 	for _, row := range visible {
 		detail, err := (&Service{}).GetServiceDetails(row)
+		if row["name"] == "nats" && detail["message"] != "Message queue engine not initialized" {
+			t.Fatalf("missing queue diagnostic: %v", detail)
+		}
 		if err != nil || detail["status"] != "unknown" || detail["service_name"] != row["name"] {
 			t.Fatal(detail, err)
 		}

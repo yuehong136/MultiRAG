@@ -327,3 +327,18 @@ func TestAdminDependencyCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminListUsersRejectsDuplicateResponseWithoutUserData(t *testing.T) {
+	const reply = `{"code":0,"data":[{"email":"private@example.invalid"}]}`
+	for _, action := range []string{"admin_list_users_command", "admin_list_users_condition_command"} {
+		resp := &Response{StatusCode: http.StatusOK, Body: []byte(reply + reply)}
+		result, err := decodeAdminRows(NewCommand(action), resp, nil)
+		if result != nil || err == nil || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), fmt.Sprintf("byte %d", len(reply)+1)) {
+			t.Fatalf("%s must report the byte offset without response content", action)
+		}
+		resp.Body = []byte(`{"code":400,"message":"private@example.invalid"}`)
+		if _, err := decodeAdminRows(NewCommand(action), resp, nil); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatalf("%s must redact server errors", action)
+		}
+	}
+}

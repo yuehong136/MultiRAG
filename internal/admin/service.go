@@ -1006,11 +1006,11 @@ func (s *Service) GetServiceDetails(configDict map[string]interface{}) (map[stri
 		case "redis":
 			return s.getRedisInfo(name)
 		case "nats":
-			status := "unknown"
-			if queue := engine.GetMessageQueueEngine(); queue != nil {
-				status = queue.CheckStatus()
+			queue := engine.GetMessageQueueEngine()
+			if queue == nil {
+				return map[string]any{"service_name": name, "status": "unknown", "message": "Message queue engine not initialized"}, nil
 			}
-			return map[string]any{"service_name": name, "status": status}, nil
+			return map[string]any{"service_name": name, "status": queue.CheckStatus()}, nil
 		default:
 			return map[string]any{"service_name": name, "status": "unknown", "message": "Unsupported message queue"}, nil
 		}

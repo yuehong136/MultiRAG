@@ -19,6 +19,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -838,8 +839,15 @@ func HandleCommonResponse(resp *Response, command string) (ResponseIf, error) {
 		}
 		return result, nil
 	}
-	strict := command == "admin_list_users_condition_command" || command == "admin_list_user_ingestion_tasks"
-	if err := checkResponse(command, resp, strict || !strings.HasPrefix(command, "admin_")); err != nil {
+	listUsers := command == "admin_list_users_command" || command == "admin_list_users_condition_command"
+	strict := listUsers || command == "admin_list_user_ingestion_tasks"
+	if err := checkResponse(command, resp, strict); err != nil {
+		// A duplicate JSON envelope used to be emitted by the users endpoint.
+		// Keep the parse location useful without printing the user directory.
+		var syntax *json.SyntaxError
+		if listUsers && errors.As(err, &syntax) {
+			return nil, fmt.Errorf("%w at byte %d of %d", err, syntax.Offset, len(resp.Body))
+		}
 		return nil, err
 	}
 	var result CommonResponse
