@@ -970,6 +970,7 @@ def _transcript_events(model: LLMBundle, path: str, form_stream: bool) -> Genera
     # Existing query clients understand delta/partial + final. The multipart
     # stream emits partial text followed by one done marker instead.
     emitted = ""
+    received_text = False
     try:
         with closing(model.stream_transcription(path)) as events:
             for item in events:
@@ -988,6 +989,7 @@ def _transcript_events(model: LLMBundle, path: str, form_stream: bool) -> Genera
                         yield event(item)
                     return
                 if text and kind in {"partial", "delta"}:
+                    received_text = received_text or bool(text.strip())
                     if form_stream:
                         # Some ASR drivers send cumulative partials, others deltas.
                         extra = text.removeprefix(emitted)
@@ -996,6 +998,13 @@ def _transcript_events(model: LLMBundle, path: str, form_stream: bool) -> Genera
                             yield event({"event": "partial", "text": extra})
                     else:
                         yield event(item)
+            else:
+                # Some drivers finish normally after their last delta. Only the
+                # multipart protocol needs an extra terminator in that case.
+                if received_text:
+                    if form_stream:
+                        yield event({"event": "done", "text": "[DONE]"})
+                    return
     except Exception as exc:
         logger.warning("Speech recognition stream failed (%s)", type(exc).__name__)
     yield event({"event": "error", "text": "Speech recognition failed"})
@@ -1029,6 +1038,8 @@ async def transcription(
         asr_mdl = await db.run_sync(lambda s: LLMBundle(s, tenant_id, asr_config))  # TODO(async-phase4)
     except Exception as exc:
         logger.warning("ASR model unavailable (%s)", type(exc).__name__)
+        if isinstance(exc, LookupError):
+            return _error("No default speech2text model is available.")
         return _error("Speech recognition is unavailable")
     asr_mdl.db = None
     await db.rollback()
