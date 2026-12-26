@@ -480,6 +480,14 @@ func (m *ModelProviderService) ShowInstanceBalance(ctx context.Context, provider
 }
 
 func (m *ModelProviderService) CheckProviderConnection(providerName, instanceName, userID string) (common.ErrorCode, error) {
+	return m.CheckProviderConnectionContext(context.Background(), providerName, instanceName, userID)
+}
+
+// CheckProviderConnectionContext propagates cancellation from the authenticated request.
+func (m *ModelProviderService) CheckProviderConnectionContext(ctx context.Context, providerName, instanceName, userID string) (common.ErrorCode, error) {
+	if err := ctx.Err(); err != nil {
+		return common.CodeServerError, err
+	}
 	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
 	if err != nil {
 		return common.CodeServerError, err
@@ -504,13 +512,7 @@ func (m *ModelProviderService) CheckProviderConnection(providerName, instanceNam
 	if err != nil {
 		return common.CodeDataError, err
 	}
-	if err = driver.CheckConnection(apiConfig); err != nil {
-		if errors.Is(err, modelModule.ErrUnsupportedCapability) {
-			return common.CodeServerError, errors.New("provider connection check is unsupported")
-		}
-		return common.CodeServerError, errors.New("provider connection failed")
-	}
-	return common.CodeSuccess, nil
+	return probeProviderConnection(ctx, apiConfig, driver.CheckConnection)
 }
 
 var errDuplicateInstance = errors.New("instance name already exists")

@@ -18,7 +18,9 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -330,8 +332,14 @@ func (h *ProviderHandler) CheckInstanceConnection(c *gin.Context) {
 		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
-	if errorCode, err := h.modelProviderService.CheckProviderConnection(providerName, instanceName, user.ID); err != nil {
-		common.ResponseWithCodeData(c, errorCode, nil, "Provider connection failed")
+	if errorCode, err := h.modelProviderService.CheckProviderConnectionContext(c.Request.Context(), providerName, instanceName, user.ID); err != nil {
+		message := "Provider connection failed"
+		if errors.Is(err, context.DeadlineExceeded) {
+			message = "Provider connection timed out"
+		} else if errors.Is(err, context.Canceled) {
+			message = "Provider connection cancelled"
+		}
+		common.ResponseWithCodeData(c, errorCode, nil, message)
 		return
 	}
 	common.SuccessNoData(c, "success")
