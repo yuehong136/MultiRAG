@@ -144,3 +144,53 @@ async def test_system_email_follows_config(monkeypatch: pytest.MonkeyPatch, smtp
         server.login.assert_not_called()
     server.send_message.assert_called_once()
     assert server.send_message.call_args.args[0]["To"] == "to@example.test"
+
+
+@pytest.mark.asyncio
+async def test_email_resolves_saved_and_debug_fields_once(tool: Email, smtp: tuple[MagicMock, MagicMock]) -> None:
+    from email.header import decode_header, make_header
+
+    tool._canvas.globals.update({"sys.date": "2026-07-14 03:04:05", "sys.query": "query {sys.date}"})
+    tool._param.to_email = "a@example.test; b@example.test\nc@example.test"
+    tool._param.cc_email = "copy@example.test"
+    tool._param.subject = "Date {{ sys.date }}\r\n{sys.query}"
+    tool._param.content = "saved {sys.query}"
+    assert await tool.invoke_async(**tool.get_input()) is True
+    assert await tool.invoke_async(to_email="debug@example.test", password="ignored", smtp_server="ignored") is True
+    plain, secure = smtp
+    plain.assert_not_called()
+    server = secure.return_value.__enter__.return_value
+    assert secure.call_count == 2
+    assert server.login.call_args == call("sender@example.test", "unused")
+    for sent, expected in zip(server.send_message.call_args_list, [["a@example.test", "b@example.test", "c@example.test"], ["debug@example.test"]], strict=True):
+        msg, sender, recipients = sent.args
+        assert msg["To"] == ", ".join(expected)
+        assert msg["Cc"] == "copy@example.test"
+        assert str(make_header(decode_header(msg["Subject"]))) == "Date 2026-07-14 03:04:05query {sys.date}"
+        assert msg.get_payload(0).get_payload(decode=True) == b"saved query {sys.date}"
+        assert sender == "sender@example.test"
+        assert recipients == [*expected, "copy@example.test"]
+
+
+@pytest.mark.parametrize(("port", "to"), [(True, "ok@example.test"), (465.4, "ok@example.test"), (65536, "ok@example.test"), (465, "not an address"), (465, ",;")])
+def test_email_rejects_invalid_envelope_before_connect(tool: Email, smtp: tuple[MagicMock, MagicMock], port: object, to: str) -> None:
+    tool._param.smtp_port = port
+    assert tool.invoke(to_email=to) is False
+    assert tool.output("success") is False and tool.error()
+    for transport in smtp:
+        transport.assert_not_called()
+
+
+@pytest.mark.parametrize("prior", ["", "  ", None, "2026-07-14 03:04:05"])
+def test_email_date_on_canvas_load(prior: str | None) -> None:
+    import datetime
+    import json
+
+    canvas = Canvas(json.dumps({"components": {}, "path": [], "retrieval": [], "globals": {"sys.date": prior}}))
+    try:
+        date = canvas.globals["sys.date"]
+        assert datetime.datetime.strptime(date, "%Y-%m-%d %H:%M:%S")
+        if prior and prior.strip():
+            assert date == prior
+    finally:
+        canvas._thread_pool.shutdown(wait=True)

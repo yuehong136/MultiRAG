@@ -15,17 +15,20 @@
 #
 import logging
 import os
+import re
 import smtplib
 import ssl
 import time
 from abc import ABC
+from email.errors import HeaderParseError
 from email.header import Header
+from email.headerregistry import Address
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
 from typing import Any
 
-from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
+from agent.tools.base import ToolBase, ToolMeta, ToolParamBase, current_tool_call
 from common.connection_utils import timeout
 
 
@@ -63,7 +66,7 @@ class EmailParam(ToolParamBase):
 
     def get_input_form(self) -> dict[str, dict]:
         return {
-            "to_email": {"name": "To ", "type": "line"},
+            "to_email": {"name": "To", "type": "line"},
             "subject": {"name": "Subject", "type": "line", "optional": True},
             "cc_email": {"name": "CC To", "type": "line", "optional": True},
         }
@@ -72,31 +75,61 @@ class EmailParam(ToolParamBase):
 class Email(ToolBase, ABC):
     component_name = "Email"
 
+    def _field(self, key: str, kwargs: dict[str, Any]) -> str:
+        # The scheduler already resolved supplied values. Only fill missing
+        # debug fields from the saved node, never from model arguments.
+        if key in kwargs or current_tool_call() is not None:
+            return str(kwargs.get(key) or "")
+        template = str(self.get_param(key) or "")
+        fields = self.get_input_elements_from_text(template)
+        return self.string_format(template, {key: item["value"] for key, item in fields.items()})
+
+    @staticmethod
+    def _addresses(text: str) -> list[str]:
+        addresses = [address.strip() for address in re.split(r"[,;\r\n]", text) if address.strip()]
+        for address in addresses:
+            parsed = Address(addr_spec=address)
+            if not parsed.username or not parsed.domain:
+                raise ValueError("Invalid email address")
+        return addresses
+
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 60)))
     def _invoke(self, **kwargs: Any) -> bool | str | None:
         self.set_output("success", False)
         if self.check_if_canceled("Email processing"):
             return None
         if not kwargs.get("to_email"):
+            self.set_output("_ERROR", "Recipient is required")
             return ""
 
-        msg = MIMEMultipart("alternative")
-        msg["From"] = formataddr((str(Header(self._param.sender_name, "utf-8")), self._param.email))
-        msg["To"] = kwargs["to_email"]
-        recipients = [kwargs["to_email"]]
-        if kwargs.get("cc_email"):
-            msg["Cc"] = kwargs["cc_email"]
-            recipients.extend(address.strip() for address in kwargs["cc_email"].split(",") if address.strip())
-        msg["Subject"] = Header(kwargs.get("subject", "No Subject"), "utf-8").encode()
-        msg.attach(MIMEText(kwargs.get("content", "No content provided"), "html", "utf-8"))
-
         try:
-            port = int(self._param.smtp_port)
+            raw_port = self._param.smtp_port
+            if isinstance(raw_port, bool) or not isinstance(raw_port, (str, int)) or not str(raw_port).strip().isascii() or not str(raw_port).strip().isdigit():
+                raise ValueError
+            port = int(raw_port)
             if not 1 <= port <= 65535:
                 raise ValueError
-        except (TypeError, ValueError):
+        except ValueError:
             self.set_output("_ERROR", "Invalid SMTP port")
             return False
+
+        try:
+            to = self._addresses(self._field("to_email", kwargs))
+            cc = self._addresses(self._field("cc_email", kwargs))
+            if not to or self._addresses(self._param.email) != [self._param.email] or any(c in self._param.sender_name for c in "\r\n"):
+                raise ValueError
+        except (ValueError, IndexError, HeaderParseError):
+            self.set_output("_ERROR", "Invalid email address or sender")
+            return False
+        recipients = to + cc
+        msg = MIMEMultipart("alternative")
+        msg["From"] = formataddr((str(Header(self._param.sender_name, "utf-8")), self._param.email))
+        msg["To"] = ", ".join(to)
+        if cc:
+            msg["Cc"] = ", ".join(cc)
+        subject = self._field("subject", kwargs).replace("\r", "").replace("\n", "")
+        msg["Subject"] = Header(subject or "No Subject", "utf-8").encode()
+        msg.attach(MIMEText(self._field("content", kwargs), "html", "utf-8"))
 
         context = ssl.create_default_context()
         error_msg = "SMTP connection failed"

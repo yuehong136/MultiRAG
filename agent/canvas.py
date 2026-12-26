@@ -481,7 +481,7 @@ class Canvas(Graph):
             self.globals.setdefault("sys.file_refs", [])
             if "sys.history" not in self.globals:
                 self.globals["sys.history"] = []
-            if "sys.date" not in self.globals:
+            if not str(self.globals.get("sys.date") or "").strip():
                 self.globals["sys.date"] = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d %H:%M:%S")
         else:
             self.globals = {
