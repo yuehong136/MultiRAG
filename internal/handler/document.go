@@ -646,7 +646,7 @@ func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 		return
 	}
 
-	common.SuccessNoMessage(c, data)
+	common.SuccessWithData(c, data, "success")
 }
 
 type batchDocumentStatusRequest struct {
