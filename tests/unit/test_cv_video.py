@@ -302,7 +302,8 @@ async def test_base_video_chat_returns_error_for_empty_choices(monkeypatch: pyte
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(("frame_count", "positions"), [(1, [0, 0, 0]), (10, [1, 5, 9])])
-async def test_registered_vision_driver_decodes_real_video_in_time_order(tmp_path: Path, frame_count: int, positions: list[int]) -> None:
+@pytest.mark.parametrize("provider", ["OpenAI-API-Compatible", "SILICONFLOW", "ZHIPU-AI"])
+async def test_registered_vision_driver_decodes_real_video_in_time_order(tmp_path: Path, frame_count: int, positions: list[int], provider: str) -> None:
     from core.llm import CvModel
 
     clip = tmp_path / "sample.avi"
@@ -313,7 +314,8 @@ async def test_registered_vision_driver_decodes_real_video_in_time_order(tmp_pat
             writer.write(np.full((48, 64, 3), 20 + index * 20, dtype=np.uint8))
     finally:
         writer.release()
-    model, completions = _base_model(_response(), CvModel["OpenAI-API-Compatible"])
+    summary = "<|begin_of_box|>video summary<|end_of_box|>" if provider == "ZHIPU-AI" else "video summary"
+    model, completions = _base_model(_response(summary), CvModel[provider])
     answer, tokens = await model.async_chat(
         "system",
         [{"role": "user", "content": [{"type": "input_text", "text": "Which direction?"}]}],
