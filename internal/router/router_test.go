@@ -162,7 +162,7 @@ func TestUpdateDatasetHTTPAndSQL(t *testing.T) {
 	foreign.request(t, "PUT", f.kb, `{"name":"foreign"}`, foreign.owner, 200, false)
 }
 
-func initDatasetQueue(t *testing.T) *redisengine.RedisClient {
+func initDatasetQueue(t *testing.T) *redisengine.Client {
 	t.Helper()
 	port, err := strconv.Atoi(os.Getenv("MULTIRAG_DATASET_REDIS_PORT"))
 	if err != nil {

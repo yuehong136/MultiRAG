@@ -1679,7 +1679,7 @@ func datasetIndexTaskFinishAtColumn(indexType string) string {
 	return ""
 }
 
-func clearGraphPhaseMarkers(ctx context.Context, redisClient *redisengine.RedisClient, datasetID string) error {
+func clearGraphPhaseMarkers(ctx context.Context, redisClient *redisengine.Client, datasetID string) error {
 	prefix := "graphrag:phase:" + datasetID + ":"
 	return redisClient.GetClient().Del(ctx, prefix+graphPhaseResolutionDone, prefix+graphPhaseCommunityDone).Err()
 }
