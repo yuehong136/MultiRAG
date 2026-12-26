@@ -295,6 +295,9 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		t.Fatal("metadata update changed the stored workflow", err)
 	}
 	_, raw = request("POST", "/agents/"+id+"/run?user_input=wire", "")
+	if !bytes.HasSuffix(raw, []byte("data:[DONE]\n\n")) || bytes.Count(raw, []byte("[DONE]")) != 1 {
+		t.Fatalf("invalid run terminator: %s", raw)
+	}
 	var runID string
 	messages, finished := 0, false
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -663,7 +666,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			t.Helper()
 			data, _ := json.Marshal(map[string]any{"agent_id": id, "session_id": sessionID, "stream": true, "messages": []map[string]string{{"role": "user", "content": text}}})
 			_, frames := request("POST", "/agents/chat/completions", string(data))
-			if !strings.HasSuffix(string(frames), "data: [DONE]\n\n") {
+			if !strings.HasSuffix(string(frames), "data:[DONE]\n\n") || bytes.Count(frames, []byte("[DONE]")) != 1 {
 				t.Fatalf("chat did not close SSE: %s", frames)
 			}
 			var events []service.AgentRunEvent

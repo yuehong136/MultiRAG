@@ -1323,3 +1323,229 @@ func TestAgentExecutionIntegrationCategorize(t *testing.T) {
 		t.Fatal("unavailable model did not fail before provider call")
 	}
 }
+
+// The real model adapter reads from a loopback provider blocked after the
+// first content delta. A final-response splitter cannot pass this test.
+func TestAgentExecutionIntegrationStreamingModel(t *testing.T) {
+	for _, kind := range []string{"LLM", "Agent"} {
+		for _, action := range []string{"success", "buffered", "provider-error", "cancel", "disconnect", "persist-error"} {
+			t.Run(kind+"/"+action, func(t *testing.T) {
+				events := runAgentStreamingModel(t, kind, action)
+				var text strings.Builder
+				endings, finished, failures, cancelled := 0, 0, 0, 0
+				for _, event := range events {
+					switch event.Event {
+					case "message":
+						text.WriteString(AgentMessageText(event.Data))
+					case "message_end":
+						endings++
+					case "workflow_finished":
+						finished++
+						if event.Data["outputs"] != "A[<think>想法</think>甲甲]" {
+							t.Fatal(event.Data)
+						}
+					case "error":
+						failures++
+					case "cancelled":
+						cancelled++
+					}
+				}
+				if action == "success" || action == "buffered" {
+					if text.String() != "A[<think>想法</think>甲甲]" || endings != 1 || finished != 1 || failures+cancelled != 0 {
+						t.Fatal(text.String(), endings, finished, failures, cancelled)
+					}
+				} else {
+					if finished+endings != 0 || !strings.HasPrefix(text.String(), "A[<think>想法</think>甲") {
+						t.Fatal(text.String(), endings, finished)
+					}
+					if action == "cancel" && cancelled != 1 || (action == "provider-error" || action == "persist-error") && failures != 1 {
+						t.Fatal(failures, cancelled)
+					}
+				}
+			})
+		}
+	}
+}
+
+func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
+	t.Helper()
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	provider, instance, modelID := agentTestID(), agentTestID(), agentTestID()
+	f.journal.Event("reserve-streaming-model-fixture", map[string]any{"tenant": f.owner, "provider": provider, "instance": instance, "model": modelID})
+	if kind == "Agent" {
+		if err := f.db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []any{
+			&entity.TenantModelProvider{ID: provider, TenantID: f.owner, ProviderName: "Moonshot"},
+			&entity.TenantModelInstance{ID: instance, InstanceName: "loopback", ProviderID: provider, APIKey: "fixture"},
+			&entity.TenantModel{ID: modelID, ProviderID: provider, InstanceID: instance, ModelName: "fixture", ModelType: int(entity.ModelTypeChat)},
+		} {
+			if err := f.db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	release, closed := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	var calls atomic.Int32
+	f.journal.Event("reserve-local-streaming-model", map[string]any{"host": "127.0.0.1", "port": 0})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) != 1 {
+			http.Error(w, "unexpected retry", 500)
+			return
+		}
+		defer close(closed)
+		var req struct {
+			Stream bool
+			Model  string
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Stream != (action != "buffered") || req.Model != "fixture" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("incorrect model request")
+			http.Error(w, "invalid fixture", 400)
+			return
+		}
+		if !req.Stream {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":"想法","content":"甲甲"}}]}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"reasoning_content":"想法","content":"甲"}}]}`+"\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-release:
+		case <-time.After(8 * time.Second):
+			t.Error("model blocked before live content was delivered")
+			return
+		}
+		if action == "provider-error" {
+			fmt.Fprint(w, "data: "+`{"error":{"message":"private fixture fault"}}`+"\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"content":"甲"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	f.journal.Event("local-streaming-model-listening", map[string]any{"endpoint": server.URL})
+	defer func() {
+		unblock()
+		server.Close()
+		conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+		f.journal.Event("local-streaming-model-stopped", map[string]any{"absent": err != nil})
+		if err == nil {
+			conn.Close()
+			t.Error("model listener survived shutdown")
+		}
+	}()
+	svc.modelResolver = func(_ context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+		if tenant != f.owner || id != modelID {
+			return nil, errors.New("unexpected streaming model binding")
+		}
+		name, key := "fixture", "fixture"
+		driver := models.NewMoonshotModel(map[string]string{"default": server.URL}, models.URLSuffix{Chat: "chat/completions"})
+		return models.NewEinoChatModel(models.NewChatModel(driver, &name, &models.APIConfig{APIKey: &key}), nil), nil
+	}
+	dsl := json.RawMessage(fmt.Sprintf(`{"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["source"]},
+ "source":{"obj":{"component_name":%q,"params":{"model_id":%q,"user_prompt":"{{sys.query}}","max_rounds":3}},"upstream":["begin"],"downstream":["answer"]},
+ "answer":{"obj":{"component_name":"Message","params":{"content":["A[{{source@content}}]"]}},"upstream":["source"],"downstream":[]}
+ }}`, kind, modelID))
+	row := f.create(t, svc, f.owner, dsl, "me")
+	session := agentTestID()
+	key := agentSessionKey(f.owner, row.ID, session)
+	f.journal.Event("reserve-live-message-session", map[string]any{"table": "usr_ai.t_ai_api4conversations", "session": session, "redis_key": key})
+	if count, err := f.redisRead.Exists(t.Context(), key).Result(); err != nil || count != 0 {
+		t.Fatal("session key exists")
+	}
+	f.keys = append(f.keys, key)
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,update_time bigint,update_date timestamptz, reject_updates boolean NOT NULL, CHECK (NOT reject_updates OR message='[]'::jsonb))`)
+	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference,reject_updates) VALUES (?,?,?,'agent','[]','[]',?)`, session, row.ID, f.owner, action == "persist-error")
+	checkHistory := func(committed bool, replyID string) {
+		t.Helper()
+		var raw []byte
+		var refs int
+		if err := f.read.QueryRow("SELECT message,jsonb_array_length(reference) FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2", session, f.owner).Scan(&raw, &refs); err != nil {
+			t.Fatal(err)
+		}
+		var messages []struct{ Role, Content, ID string }
+		if err := json.Unmarshal(raw, &messages); err != nil {
+			t.Fatal(err)
+		}
+		if committed {
+			if len(messages) != 2 || messages[0].Content != "check" || messages[1].Role != "assistant" || messages[1].Content != "A[<think>想法</think>甲甲]" || messages[1].ID != replyID || refs != 1 {
+				t.Fatal(messages, refs)
+			}
+		} else if len(messages) != 0 || refs != 0 {
+			t.Fatal("unexpected partial commit", messages, refs)
+		}
+	}
+	runID := f.reserveRun(t, svc)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	draft := false
+	events, code, err := svc.RunAgentChat(ctx, f.owner, row.ID, AgentChatRunRequest{SessionID: session, Query: "check", Buffered: action == "buffered", Release: &draft, RequireExistingSession: true})
+	assertAgentSuccess(t, code, err)
+	ensureAgentIntegrationRunCleanup(t, cancel, events, unblock)
+	var seen []AgentRunEvent
+	first := false
+	var messageID string
+	for event := range events {
+		if messageID == "" {
+			messageID = event.MessageID
+		}
+		if event.MessageID != messageID || event.RunID != runID || event.SessionID != session {
+			t.Fatal("unstable event identity")
+		}
+		seen = append(seen, event)
+		if !first && event.Event == "message" && event.Data["content"] == "甲" && action != "buffered" {
+			first = true
+			select {
+			case <-closed:
+				t.Fatal("provider already finished")
+			default:
+			}
+			checkHistory(false, "")
+			if f.record(t, runID).Status != "running" {
+				t.Fatal("response arrived after finalization")
+			}
+			switch action {
+			case "cancel":
+				if code, err := svc.CancelAgent(t.Context(), f.owner, row.ID, runID); err != nil || code != common.CodeSuccess {
+					t.Fatal(code, err)
+				}
+			case "disconnect":
+				cancel()
+			default:
+				unblock()
+			}
+		}
+	}
+	if !first && action != "buffered" {
+		t.Fatalf("no live delta: %+v", seen)
+	}
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("model request remained open")
+	}
+	if calls.Load() != 1 {
+		t.Fatal("model retried after visible data", calls.Load())
+	}
+	status := "succeeded"
+	switch action {
+	case "cancel", "disconnect":
+		status = "cancelled"
+	case "provider-error", "persist-error":
+		status = "failed"
+	}
+	if got := f.record(t, runID).Status; got != status {
+		t.Fatalf("status got %s want %s", got, status)
+	}
+	checkHistory(status == "succeeded", messageID)
+	if raw, err := json.Marshal(seen); err != nil || bytes.Contains(raw, []byte("private fixture fault")) {
+		t.Fatal("unsafe emitted error")
+	}
+	return seen
+}

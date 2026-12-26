@@ -169,11 +169,21 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 		switch ev.Event {
 		case "message":
 			content, _ := ev.Data["content"].(string)
-			answer.WriteString(content)
+			if !body.Stream {
+				answer.WriteString(service.AgentMessageText(ev.Data))
+				continue
+			}
 
-			// The public stream must never include raw workflow data.
-			ev.Data = map[string]any{"content": content}
-			if body.Stream && service.WriteChatbotRunEvent(c.Writer, ev) != nil {
+			// Only the message and its reasoning boundaries are public. In
+			// particular, do not copy raw workflow inputs or tool metadata.
+			public := map[string]any{"content": content}
+			for _, key := range []string{"start_to_think", "end_to_think"} {
+				if ev.Data[key] == true {
+					public[key] = true
+				}
+			}
+			ev.Data = public
+			if service.WriteChatbotRunEvent(c.Writer, ev) != nil {
 				return
 			}
 		case "workflow_finished", "done":

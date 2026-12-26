@@ -38,15 +38,21 @@ type ThinkStreamState struct {
 }
 
 func (s *ThinkStreamState) Feed(delta string) (visible, reasoning string) {
-	s.pending += delta
 	var answer, thought strings.Builder
-	emit := func(text string) {
-		if s.depth > 0 {
+	s.feedSections(delta, func(text string, thinking bool) {
+		if thinking {
 			thought.WriteString(text)
 		} else {
 			answer.WriteString(text)
 		}
-	}
+	})
+	return answer.String(), thought.String()
+}
+
+// feedSections preserves order when one provider delta contains both the
+// closing think tag and the start of the visible answer.
+func (s *ThinkStreamState) feedSections(delta string, emit func(text string, thinking bool)) {
+	s.pending += delta
 	for s.pending != "" {
 		lower := strings.ToLower(s.pending)
 		if strings.HasPrefix(lower, "<think>") {
@@ -69,10 +75,9 @@ func (s *ThinkStreamState) Feed(delta string) (visible, reasoning string) {
 		if next >= 0 {
 			n = next + 1
 		}
-		emit(s.pending[:n])
+		emit(s.pending[:n], s.depth > 0)
 		s.pending = s.pending[n:]
 	}
-	return answer.String(), thought.String()
 }
 
 // Finish discards ambiguous tag prefixes and unclosed private content at EOF.

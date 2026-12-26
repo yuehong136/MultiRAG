@@ -794,7 +794,7 @@ func parseBotSSEFrames(t *testing.T, body []byte) []string {
 		if line == "" {
 			continue
 		}
-		if line == "data: [DONE]" {
+		if line == "data: [DONE]" || line == "data:[DONE]" {
 			frames = append(frames, "[DONE]")
 			continue
 		}
@@ -867,4 +867,27 @@ func TestAgentbotCompletionInterruptedAndWaiting(t *testing.T) {
 
 func (s *stubBotService) GetAgentbotLogs(context.Context, string, string, string) (any, common.ErrorCode, error) {
 	return nil, common.CodeDataError, errors.New("unexpected tool log request")
+}
+
+func TestAgentbotCompletionReasoningBoundaries(t *testing.T) {
+	stub := &stubBotService{agentbotCompleteFn: func(_ context.Context, _, _ string, _ service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error) {
+		ch := make(chan service.AgentRunEvent, 5)
+		for _, data := range []map[string]any{{"start_to_think": true, "private": "secret"}, {"content": "plan"}, {"end_to_think": true}, {"content": "answer", "tool_call": "secret"}} {
+			ch <- service.AgentRunEvent{Event: "message", Data: data}
+		}
+		ch <- service.AgentRunEvent{Event: "workflow_finished"}
+		close(ch)
+		return ch, common.CodeSuccess, nil
+	}}
+	engine := botTestEngine(stub)
+	const url = "/api/v1/agentbots/a1/completions"
+	wire := doJSON(engine, http.MethodPost, url, `{"question":"hello","stream":true}`).Body.String()
+	if strings.Contains(wire, "secret") || strings.Count(wire, "start_to_think") != 1 || strings.Count(wire, "end_to_think") != 1 || !strings.HasSuffix(wire, "data:[DONE]\n\n") {
+		t.Fatal(wire)
+	}
+	raw := doJSON(engine, http.MethodPost, url, `{"question":"hello","stream":false}`).Body.Bytes()
+	var result struct{ Data struct{ Answer string } }
+	if json.Unmarshal(raw, &result) != nil || result.Data.Answer != "<think>plan</think>answer" {
+		t.Fatal(string(raw))
+	}
 }

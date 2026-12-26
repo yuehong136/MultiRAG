@@ -121,6 +121,7 @@ func browserModelFromBinding(tenantID string, bound *models.ChatModel) (componen
 // AgentRunRequest is the explicit Go execution API, independent of Python sessions.
 // Resume uses the immutable stored DSL and accepts exactly one interrupt target.
 type AgentRunRequest struct {
+	buffered         bool
 	shared           bool
 	newSharedSession bool
 	generated        func(string) bool
@@ -489,7 +490,14 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		if req.RunID != "" {
 			input = nil
 		}
-		result := canvas.Run(canvas.WithRunMeta(runCtx, emit), compiled, graph, state, runID, input)
+		streamCtx, delivery := newAgentDelivery(runCtx, graph, !req.buffered && req.webhookPayload == nil, emit)
+		result := canvas.Run(canvas.WithRunMeta(streamCtx, emit), compiled, graph, state, runID, input)
+		if err := delivery.complete(&result, state); err != nil {
+			result = canvas.RunResult{Status: "failed", Event: "error", Data: map[string]any{"message": "Unable to finalize the Agent answer."}}
+		}
+		if runCtx.Err() != nil && result.Status == "succeeded" {
+			result = canvas.RunResult{Status: "cancelled", Event: "cancelled"}
+		}
 		record.Status = result.Status
 		record.InterruptIDs = result.InterruptIDs
 		event, data := result.Event, result.Data
@@ -508,20 +516,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 			data["outputs"] = workflowOutputs(content, downloads)
 			prompt, completion, total, calls := tokenizer.GetRunUsage(runCtx).Snapshot()
 			data["usage"] = map[string]int{"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total, "calls": calls}
-			for _, message := range result.Messages {
-				if ref != nil {
-					message["reference"] = ref
-				}
-				emit("message", message)
-				end := map[string]any{"component_id": message["component_id"]}
-				if files := message["downloads"]; files != nil {
-					end["downloads"] = files
-				}
-				if ref != nil {
-					end["reference"] = ref
-				}
-				emit("message_end", end)
-			}
+			delivery.publish(result.Messages, ref, emit)
 		}
 		done()
 		emit(event, data)
@@ -577,6 +572,7 @@ func agentSessionKey(actorID, canvasID, sessionID string) string {
 
 // AgentChatRunRequest carries the authenticated chat endpoint's run options.
 type AgentChatRunRequest struct {
+	Buffered               bool
 	shared                 bool
 	SessionID              string
 	Query                  string
@@ -620,7 +616,7 @@ func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID strin
 			return nil, common.CodeNotFound, errors.New("Agent session not found.")
 		}
 	}
-	req := &AgentRunRequest{shared: chat.shared, newSharedSession: chat.shared && chat.SessionID == "", pinSnapshot: chat.Release != nil || chat.RequireExistingSession, sessionID: sessionID, previousRun: previous, Query: chat.Query, Inputs: chat.Inputs, uploads: chat.Files}
+	req := &AgentRunRequest{buffered: chat.Buffered, shared: chat.shared, newSharedSession: chat.shared && chat.SessionID == "", pinSnapshot: chat.Release != nil || chat.RequireExistingSession, sessionID: sessionID, previousRun: previous, Query: chat.Query, Inputs: chat.Inputs, uploads: chat.Files}
 	if previous != "" {
 		record, err := readAgentExecution(ctx, client, previous, actorID, canvasID)
 		if err != nil && !errors.Is(err, redis.Nil) {

@@ -218,7 +218,7 @@ func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, 
 				maps.Copy(event.Data, agentInputEventData(event))
 			}
 		}
-		if completionSession != "" {
+		if completionSession != "" || event.Event == "done" {
 			return service.WriteChatbotRunEvent(c.Writer, event)
 		}
 		raw, err := runtime.SafeJSONMarshal(event)
@@ -235,13 +235,13 @@ func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, 
 		if c.Request.Context().Err() != nil || writeEvent(event) != nil {
 			return
 		}
-		if completionSession != "" && (event.Event == "error" || event.Event == "cancelled" || event.Event == "done") {
+		if event.Event == "error" || event.Event == "cancelled" || event.Event == "done" {
 			return
 		}
 		emitted = true
 	}
-	if completionSession != "" && c.Request.Context().Err() == nil {
-		if !emitted {
+	if c.Request.Context().Err() == nil {
+		if !emitted && completionSession != "" {
 			event := service.AgentRunEvent{SessionID: completionSession, CreatedAt: time.Now().Unix(), Data: map[string]any{}}
 			if writeEvent(event) != nil {
 				return
@@ -363,7 +363,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	}
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
-	run := service.AgentChatRunRequest{SessionID: req.SessionID, Query: question, Files: req.Files, Release: req.Release}
+	run := service.AgentChatRunRequest{Buffered: !req.Stream, SessionID: req.SessionID, Query: question, Files: req.Files, Release: req.Release}
 	if req.OpenAICompat {
 		run.RequireExistingSession = req.SessionID != ""
 		if run.SessionID == "" {
@@ -413,8 +413,7 @@ func writeAgentAnswer(c *gin.Context, events <-chan service.AgentRunEvent, sessi
 			common.ResponseWithCodeData(c, common.CodeServerError, nil, "Agent execution did not complete.")
 			return
 		case "message":
-			text, _ := event.Data["content"].(string)
-			content.WriteString(text)
+			content.WriteString(service.AgentMessageText(event.Data))
 			if final.Event == "" {
 				final = event
 			}
