@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"multirag/internal/entity/models"
 )
 
 // ResponseIf is the unified result of a command execution. Command functions
@@ -119,10 +121,11 @@ func (r *SimpleResponse) PrintOut() {
 }
 
 type NonStreamResponse struct {
-	Code             int    `json:"code"`
-	ReasoningContent string `json:"reasoning_content"`
-	Answer           string `json:"answer"`
-	Message          string `json:"message"`
+	Code             int               `json:"code"`
+	ReasoningContent string            `json:"reasoning_content"`
+	Answer           string            `json:"answer"`
+	Message          string            `json:"message"`
+	Usage            *models.ChatUsage `json:"usage,omitempty"`
 	Duration         float64
 	outputFormat     OutputFormat
 }
@@ -137,6 +140,10 @@ func (r *NonStreamResponse) PrintOut() {
 			fmt.Printf("Thinking: %s\n", r.ReasoningContent)
 		}
 		fmt.Printf("Answer: %s\n", r.Answer)
+		if r.Usage != nil {
+			fmt.Printf("Input tokens: %d\n", r.Usage.PromptTokens)
+			fmt.Printf("Output tokens: %d\n", r.Usage.CompletionTokens)
+		}
 	} else {
 		fmt.Println("ERROR")
 		fmt.Printf("%d, %s\n", r.Code, r.Message)

@@ -93,7 +93,7 @@ func (v *VLLMModel) chat(name string, messages []Message, apiConfig *APIConfig, 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var result aliyunChatResponse
+	var result chatReplyWithUsage
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("vllm: decode response: %w", err)
 	}
@@ -104,7 +104,10 @@ func (v *VLLMModel) chat(name string, messages []Message, apiConfig *APIConfig, 
 		return nil, fmt.Errorf("vllm: no text answer")
 	}
 	message := result.Choices[0].Message
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
+	if err := result.validateUsage(); err != nil {
+		return nil, fmt.Errorf("vllm: %w", err)
+	}
+	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: result.Usage}, nil
 }
 func (v *VLLMModel) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
 	return v.chat(name, messages, apiConfig, config)

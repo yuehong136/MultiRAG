@@ -143,6 +143,25 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 	return resp, nil
 }
 
+// A missing usage object means the provider did not report counts.
+// Preserve an explicit zero instead of substituting a local estimate.
+type chatReplyWithUsage struct {
+	aliyunChatResponse
+	Usage *ChatUsage `json:"usage"`
+}
+
+func (r *chatReplyWithUsage) validateUsage() error {
+	if usage := r.Usage; usage != nil {
+		if usage.TotalTokens == 0 {
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		}
+		if usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.TotalTokens < 0 {
+			return fmt.Errorf("invalid token usage")
+		}
+	}
+	return nil
+}
+
 func extractUsageFromMap(raw json.RawMessage) *ChatUsage {
 	if len(raw) == 0 {
 		return nil

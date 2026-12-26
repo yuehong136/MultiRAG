@@ -77,7 +77,7 @@ func (z *ZhipuAIModel) ChatWithMessages(modelName string, messages []Message, ap
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var result aliyunChatResponse
+	var result chatReplyWithUsage
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("zhipu-ai: decode response: %w", err)
 	}
@@ -88,11 +88,16 @@ func (z *ZhipuAIModel) ChatWithMessages(modelName string, messages []Message, ap
 		return nil, fmt.Errorf("zhipu-ai: no text answer")
 	}
 	message := result.Choices[0].Message
-	if message.ReasoningContent != nil {
+	if config == nil || config.Thinking == nil || !*config.Thinking {
+		message.ReasoningContent = nil
+	} else if message.ReasoningContent != nil {
 		reason := strings.TrimPrefix(*message.ReasoningContent, "\n")
 		message.ReasoningContent = &reason
 	}
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
+	if err := result.validateUsage(); err != nil {
+		return nil, fmt.Errorf("zhipu-ai: %w", err)
+	}
+	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: result.Usage}, nil
 }
 
 func (z *ZhipuAIModel) historyBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
