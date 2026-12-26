@@ -324,10 +324,11 @@ func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, orde
 		p.UserPrompt = formatAgentRuntimePrompt(inputs, p.UserPrompt)
 	}
 	if p.OptimizeMultiTurn && state != nil {
-		if question := optimizeMultiTurnQuestion(ctx, p, state.HistorySnapshot()); question != "" {
+		if question := optimizeMultiTurnQuestion(ctx, p, state.PriorHistorySnapshot()); question != "" {
 			p.UserPrompt = question
 		}
 	}
+	memoryPrompt := p.UserPrompt
 	p.UserPrompt = appendUploadText(p.UserPrompt, attachmentText)
 	// Child tool output belongs to its supervisor. A citation rewrite must
 	// finish before any ungrounded text can reach the user.
@@ -346,7 +347,7 @@ func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, orde
 	calls := extractToolCalls(msg)
 	if state != nil && len(calls) > 0 {
 		if summary := summarizeToolCalls(ctx, p, calls); summary != "" {
-			state.AppendHistory("assistant", summary)
+			state.AppendMemory(memoryPrompt, msg.Content, summary)
 		}
 	}
 	out := map[string]any{

@@ -236,10 +236,11 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	if resolved != "" {
 		rendered = renderMessage(RenderRequest{Format: format, Text: resolved})
 	}
-	out := map[string]any{"content": rendered}
-	if metadata := DownloadMetadata(downloads); len(metadata) > 0 {
-		out["downloads"] = metadata
+	metadata := DownloadMetadata(downloads)
+	if metadata == nil {
+		metadata = []map[string]any{}
 	}
+	out := map[string]any{"content": rendered, "downloads": metadata}
 	request := extractAudioConfig(inputs, m.audioConfig)
 	if request.Engine != audio.EngineEmpty && ctx.Value(skipMessageAudioKey{}) != true && strings.TrimSpace(resolved) != "" {
 		request.Text = resolved

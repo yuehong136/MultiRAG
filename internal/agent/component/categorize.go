@@ -253,12 +253,7 @@ func categorizeHistory(ctx context.Context, window int, query string) []categori
 	var messages []categorizeHistoryMessage
 	if window > 1 {
 		if state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx); err == nil && state != nil {
-			history := state.HistorySnapshot()
-			// During normal execution the current user turn has already been
-			// appended. Debug invocations can end on the last assistant turn.
-			if n := len(history); n > 0 && history[n-1]["role"] == "user" {
-				history = history[:n-1]
-			}
+			history := state.PriorHistorySnapshot()
 			for _, entry := range history[max(0, len(history)-(window-1)):] {
 				role, _ := entry["role"].(string)
 				content, _ := entry["content"].(string)

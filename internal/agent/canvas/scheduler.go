@@ -91,7 +91,19 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			state.EnsureSysDate()
 			return state
 		}
-		return NewCanvasState("", "")
+		state := NewCanvasState("", "")
+		state.SetHistory(c.History)
+		state.SetMemory(c.Memory)
+		for key, value := range c.Globals {
+			if name, ok := strings.CutPrefix(key, "env."); ok {
+				state.SetEnv(name, value)
+			} else if key == "sys.history" || key == "sys.conversation_turns" {
+				state.SetSys(strings.TrimPrefix(key, "sys."), value)
+			} else if !strings.HasPrefix(key, "sys.") {
+				state.SetGlobal(key, value)
+			}
+		}
+		return state
 	}
 
 	wf := compose.NewWorkflow[map[string]any, map[string]any](

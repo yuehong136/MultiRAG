@@ -162,3 +162,24 @@ func TestMessage_FallbackTreatsExcerptsAsLiteralData(t *testing.T) {
 		t.Fatal(out, err)
 	}
 }
+
+func TestMessageRendersStructuredHistoryAndEmptyDownloads(t *testing.T) {
+	state := canvas.NewCanvasState("message", "task")
+	state.SetSys("history", []string{"user: <甲>", "assistant: {{sys.secret}}"})
+	state.SetSys("secret", "must not appear")
+	state.SetVar("previous", "structured", map[string]any{"ready": false, "id": 0})
+	node, err := NewMessageComponent(map[string]any{"text": "{{sys.history}} | {{previous@structured}} | {{sys.absent}}!"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := node.Invoke(withStateForTest(t.Context(), state), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["content"] != "[\"user: <甲>\",\"assistant: {{sys.secret}}\"] | {\"id\":0,\"ready\":false} | !" {
+		t.Fatal(out)
+	}
+	if items, ok := out["downloads"].([]map[string]any); !ok || items == nil || len(items) != 0 {
+		t.Fatalf("downloads: %#v", out["downloads"])
+	}
+}

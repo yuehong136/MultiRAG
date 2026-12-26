@@ -23,6 +23,7 @@ type Canvas struct {
 	Version    int                        `json:"version"`
 	Components map[string]CanvasComponent `json:"components"`
 	Path       []string                   `json:"path"`
+	Memory     []map[string]any           `json:"memory,omitempty"`
 	History    []map[string]any           `json:"history,omitempty"`
 	Retrieval  map[string]any             `json:"retrieval,omitempty"`
 	Globals    map[string]any             `json:"globals,omitempty"`

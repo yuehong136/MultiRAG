@@ -449,7 +449,7 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 	msgs := buildMessagesWithImages(p.SystemPrompt, p.UserPrompt, p.VisualFiles)
 	if p.MessageHistoryWindowSize > 0 {
 		if state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx); state != nil {
-			msgs = prependHistory(msgs, state.HistorySnapshot(), p.MessageHistoryWindowSize)
+			msgs = prependHistory(msgs, state.PriorHistorySnapshot(), p.MessageHistoryWindowSize)
 		}
 	}
 	inv := chatInvokerFor(ctx)
