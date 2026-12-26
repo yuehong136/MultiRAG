@@ -416,11 +416,9 @@ func writeAgentAnswer(c *gin.Context, events <-chan service.AgentRunEvent, sessi
 		case "message_end":
 			final = event
 		case "waiting_for_user", "user_inputs":
-			if final.Event != "message_end" {
-				final = event
-				final.Event = "user_inputs"
-				final.Data = agentInputEventData(event)
-			}
+			final = event
+			final.Event = "user_inputs"
+			final.Data = agentInputEventData(event)
 		case "node_finished":
 			outputs, _ := event.Data["outputs"].(map[string]any)
 			id, _ := event.Data["component_id"].(string)

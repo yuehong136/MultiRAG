@@ -186,6 +186,13 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 			if service.WriteChatbotRunEvent(c.Writer, ev) != nil {
 				return
 			}
+		case "message_end":
+			if body.Stream {
+				ev.Data = map[string]any{}
+				if service.WriteChatbotRunEvent(c.Writer, ev) != nil {
+					return
+				}
+			}
 		case "workflow_finished", "done":
 			if body.Stream {
 				ev.Data = nil
@@ -206,7 +213,9 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 				}
 				_ = service.WriteChatbotRunEvent(c.Writer, service.AgentRunEvent{Event: "done"})
 			} else {
-				data := gin.H{"session_id": ev.SessionID, "event": "user_inputs", "message_id": ev.MessageID, "waiting_for_user": agentWaitingForUser(ev)}
+				form := agentInputEventData(ev)
+				form["content"] = answer.String()
+				data := gin.H{"session_id": ev.SessionID, "event": "user_inputs", "message_id": ev.MessageID, "waiting_for_user": agentWaitingForUser(ev), "data": form}
 				common.SuccessWithData(c, data, "success")
 			}
 			return

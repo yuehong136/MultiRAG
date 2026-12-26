@@ -257,7 +257,9 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		}
 		c.Next()
 	})
-	router.RegisterAgentExecutionRoutes(engine.Group("/api/v1"), handler.NewAgentHandler(service.NewAgentService()))
+	svc := service.NewAgentService()
+	router.RegisterAgentExecutionRoutes(engine.Group("/api/v1"), handler.NewAgentHandler(svc))
+	engine.POST("/api/v1/agentbots/:agent_id/completions", handler.NewBotHandler(service.NewBotService(svc, nil)).AgentbotCompletion)
 	web := testsupport.NewHTTP(t, engine)
 	request := func(method, path, body string) (int, []byte) {
 		t.Helper()
@@ -527,7 +529,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message)=$4 AND jsonb_array_length(reference)=$5
  AND jsonb_array_length(dsl->'history')=$4 AND jsonb_array_length(dsl#>'{globals,sys.history}')=$4
  AND dsl#>>'{history,0,0}'='user' AND dsl#>>'{history,0,1}'='native'
- AND (dsl#>>'{globals,sys.conversation_turns}')::int=$6 AND dsl#>>'{globals,sys.user_id}'=$3
+ AND (dsl#>>'{globals,sys.conversation_turns}')::int=$6 AND round=$6 AND dsl#>>'{globals,sys.user_id}'=$3
  AND ($5=0 OR dsl#>>'{history,2,1,content}'='Accepted approved')
  FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND source='agent'`, sid, id, owner, messages, refs, turns).Scan(&ok)
 			if err != nil || !ok {
@@ -604,6 +606,173 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 
 	// An editor-shaped Iteration with two independent forms exercises the actual
 	// HTTP transport, persisted checkpoints, and one-at-a-time resumes.
+	t.Run("loop messages and terminal output", func(t *testing.T) {
+		const draft = `{"graph":{"nodes":[{"id":"tick","parentId":"loop"}]},"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["loop"]},
+ "loop":{"obj":{"component_name":"Loop","params":{"maximum_loop_count":3}},"upstream":["begin"],"downstream":["final"]},
+ "tick":{"obj":{"component_name":"Message","params":{"text":"tick"}},"upstream":[],"downstream":[]},
+ "final":{"obj":{"component_name":"Message","params":{"text":"done"}},"upstream":["loop"],"downstream":[]}}}`
+		_, raw := request("PUT", "/agents/"+id, `{"dsl":`+draft+`}`)
+		if !bytes.Contains(raw, []byte(`"code":0`)) {
+			t.Fatal("loop draft update failed")
+		}
+		for _, stream := range []bool{false, true} {
+			_, body := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"check","stream":%t,"release":false}`, id, stream))
+			var sid string
+			if stream {
+				var text string
+				var ends, ticks int
+				var loopFinished, final bool
+				for _, line := range strings.Split(string(body), "\n") {
+					payload, ok := strings.CutPrefix(line, "data: ")
+					if !ok {
+						continue
+					}
+					var ev service.AgentRunEvent
+					if err := json.Unmarshal([]byte(payload), &ev); err != nil || ev.SessionID == "" {
+						t.Fatal("invalid SSE", err)
+					}
+					if sid != "" && sid != ev.SessionID {
+						t.Fatal("mixed session IDs")
+					}
+					sid = ev.SessionID
+					switch ev.Event {
+					case "message":
+						text += service.AgentMessageText(ev.Data)
+						if ev.Data["component_id"] == "tick" {
+							if loopFinished {
+								t.Fatal("iteration was buffered until macro completion")
+							}
+							ticks++
+						}
+					case "node_finished":
+						if ev.Data["component_id"] == "loop" {
+							loopFinished = true
+						}
+					case "workflow_finished":
+						final = true
+					case "message_end":
+						ends++
+					case "cancelled", "error":
+						t.Fatal(ev.Event)
+					}
+				}
+				if !final || !loopFinished || ticks != 3 || ends != 4 || text != "tickticktickdone" || !bytes.HasSuffix(body, []byte("data:[DONE]\n\n")) {
+					t.Fatalf("unexpected loop: %s", body)
+				}
+				j.Event("go-loop-wire", map[string]any{"frames": string(body)})
+			} else {
+				var response struct {
+					Code int
+					Data service.AgentRunEvent
+				}
+				if json.Unmarshal(body, &response) != nil || response.Code != 0 || response.Data.Event != "message_end" || response.Data.Data["content"] != "tickticktickdone" {
+					t.Fatalf("buffered loop: %s", body)
+				}
+				sid = response.Data.SessionID
+			}
+			var ok bool
+			err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message)=2 AND message#>>'{1,content}'='tickticktickdone'
+   AND jsonb_array_length(dsl->'history')=2 AND dsl#>>'{history,1,1,content}'='done'
+   AND dsl#>>'{globals,sys.conversation_turns}'='1' FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND source='agent'`, sid, id, owner).Scan(&ok)
+			if err != nil || !ok {
+				t.Fatal("unexpected loop history", err)
+			}
+		}
+	})
+	t.Run("answer before a form", func(t *testing.T) {
+		const draft = `{"components":{"begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["before"]},"before":{"obj":{"component_name":"Message","params":{"text":"Before input"}},"upstream":["begin"],"downstream":["wait"]},"wait":{"obj":{"component_name":"UserFillUp","params":{"inputs":{"approval":{"type":"text"}},"tips":"Enter reply"}},"downstream":["done"],"upstream":["before"]},"done":{"obj":{"component_name":"Message","params":{"text":"Accepted {{wait@approval}}"}},"downstream":[],"upstream":["wait"]}}}`
+		_, raw := request("PUT", "/agents/"+id, `{"dsl":`+draft+`}`)
+		if !bytes.Contains(raw, []byte(`"code":0`)) {
+			t.Fatal("draft update failed")
+		}
+		// Use the same draft through the public bot handler with the fixture actor.
+		botPath := "/agentbots/" + id + "/completions?release=false"
+		status, pause := request("POST", botPath, `{"query":"check","stream":true}`)
+		if status != 200 || !bytes.Contains(pause, []byte(`"event":"user_inputs"`)) || !bytes.Contains(pause, []byte(`"event":"message_end"`)) || !bytes.Contains(pause, []byte("Before input")) || bytes.Contains(pause, []byte(`"input_spec"`)) {
+			t.Fatalf("bot pause: %s", pause)
+		}
+		var bot service.AgentRunEvent
+		first := strings.SplitN(string(pause), "\n", 2)[0]
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(first, "data: ")), &bot); err != nil || bot.SessionID == "" {
+			t.Fatal("invalid bot response", err)
+		}
+		_, continued := request("POST", botPath, fmt.Sprintf(`{"session_id":%q,"query":"approved","stream":true}`, bot.SessionID))
+		if !bytes.Contains(continued, []byte("Accepted approved")) || bytes.Contains(continued, []byte("Before input")) {
+			t.Fatalf("bot resume: %s", continued)
+		}
+		j.Event("go-bot-early-wire", map[string]any{"turn": 1, "frames": string(pause)})
+		j.Event("go-bot-early-wire", map[string]any{"turn": 2, "frames": string(continued)})
+		var firstSession = bot.SessionID
+		for _, stream := range []bool{false, true} {
+			_, wait := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"check","release":false,"stream":%t}`, id, stream))
+			var sid string
+			if stream {
+				decode := func(raw []byte) []service.AgentRunEvent {
+					t.Helper()
+					var events []service.AgentRunEvent
+					if !bytes.HasSuffix(raw, []byte("data:[DONE]\n\n")) {
+						t.Fatal("missing completion marker")
+					}
+					for _, line := range strings.Split(string(raw), "\n") {
+						if payload, ok := strings.CutPrefix(line, "data: "); ok {
+							var event service.AgentRunEvent
+							if json.Unmarshal([]byte(payload), &event) != nil || event.SessionID == "" {
+								t.Fatal("invalid frame")
+							}
+							if sid != "" && sid != event.SessionID {
+								t.Fatal("unexpected session change")
+							}
+							sid = event.SessionID
+							events = append(events, event)
+						}
+					}
+					return events
+				}
+				events := decode(wait)
+				if len(events) < 3 || events[len(events)-1].Event != "waiting_for_user" || events[len(events)-2].Event != "message_end" || bytes.Count(wait, []byte(`"event":"message"`)) != 1 {
+					t.Fatalf("partial stream: %s", wait)
+				}
+				j.Event("go-early-answer-wire", map[string]any{"turn": 1, "frames": string(wait)})
+				_, reply := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"session_id":%q,"query":"approved","release":false,"stream":true}`, id, sid))
+				events = decode(reply)
+				if events[len(events)-1].Event != "workflow_finished" || bytes.Contains(reply, []byte("Before input")) || bytes.Count(reply, []byte(`"event":"message"`)) != 1 || !bytes.Contains(reply, []byte("Accepted approved")) {
+					t.Fatalf("replayed answer: %s", reply)
+				}
+				j.Event("go-early-answer-wire", map[string]any{"turn": 2, "frames": string(reply)})
+			} else {
+				var response struct {
+					Code int
+					Data service.AgentRunEvent
+				}
+				if json.Unmarshal(wait, &response) != nil || response.Code != 0 || response.Data.Event != "user_inputs" || response.Data.Data["content"] != "Before input" || response.Data.Data["tips"] != "Enter reply" || response.Data.Data["inputs"] == nil {
+					t.Fatalf("missing form: %s", wait)
+				}
+				sid = response.Data.SessionID
+				_, reply := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"session_id":%q,"query":"approved","release":false}`, id, sid))
+				if json.Unmarshal(reply, &response) != nil || response.Code != 0 || response.Data.Event != "message_end" || response.Data.Data["content"] != "Accepted approved" {
+					t.Fatalf("resume: %s", reply)
+				}
+			}
+			if sid == "" || sid == firstSession {
+				t.Fatal("missing or reused session")
+			}
+			firstSession = sid
+			var ok bool
+			err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message)=4 AND message#>>'{1,content}'='Before input'
+  AND message#>>'{1,runtime_pause,tips}'='Enter reply' AND message#>>'{1,runtime_pause,answer_completed}'='true'
+  AND message#>>'{1,runtime_pause,inputs,approval,type}'='text' AND message#>>'{3,content}'='Accepted approved'
+  AND message#>'{3,runtime_pause}' IS NULL AND dsl#>>'{globals,sys.conversation_turns}'='2'
+  FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND source='agent'`, sid, id, owner).Scan(&ok)
+			if err != nil || !ok {
+				t.Fatal("incomplete session", stream, err)
+			}
+		}
+		_, raw = request("PUT", "/agents/"+id, `{"dsl":`+dsl+`}`)
+		if !bytes.Contains(raw, []byte(`"code":0`)) {
+			t.Fatal("failed to restore draft")
+		}
+	})
 	t.Run("parallel forms round trip", func(t *testing.T) {
 		const draft = `{"globals":{"env.items":["first","second"]},"variables":{"items":{"value":["first","second"],"type":"array"}},"history":[{"role":"user","content":"old"}],"graph":{"nodes":[{"id":"wait","parentId":"p"}]},"components":{"p":{"obj":{"component_name":"Iteration","params":{"items_ref":"env.items","max_concurrency":2,"outputs":{"answers":{"ref":"wait@user_input"}}}},"upstream":[],"downstream":["done"]},"wait":{"obj":{"component_name":"UserFillUp","params":{}},"upstream":[],"downstream":[]},"done":{"obj":{"component_name":"Message","params":{"text":"{{p@answers.0}} and {{p@answers.1}}"}},"upstream":["p"],"downstream":[]}}}`
 		path := "/agents/" + id

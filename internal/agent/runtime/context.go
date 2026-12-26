@@ -87,3 +87,18 @@ func MessageEmitterFromContext(ctx context.Context) MessageEmitter {
 	emit, _ := ctx.Value(messageEmitterKey{}).(MessageEmitter)
 	return emit
 }
+
+// CanvasMessageEmitter consumes a rendered Message, including its authorized
+// download metadata. It is scoped to one invocation and distinct from the
+// token-level sink attached to a model.
+type CanvasMessageEmitter func(map[string]any) error
+type canvasMessageEmitterKey struct{}
+
+func WithCanvasMessageEmitter(ctx context.Context, emit CanvasMessageEmitter) context.Context {
+	return context.WithValue(ctx, canvasMessageEmitterKey{}, emit)
+}
+
+func CanvasMessageEmitterFromContext(ctx context.Context) CanvasMessageEmitter {
+	emit, _ := ctx.Value(canvasMessageEmitterKey{}).(CanvasMessageEmitter)
+	return emit
+}

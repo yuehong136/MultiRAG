@@ -452,3 +452,62 @@ func TestLoopLifecycleWithExplicitLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestLoopMessageEmitterAndCancellation(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		dsl := counterLoopDSL(1, 3, 50)
+		bump := dsl.Components["bump"]
+		bump.Downstream = []string{"say"}
+		dsl.Components["bump"] = bump
+		dsl.Components["say"] = CanvasComponent{Obj: CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "tick"}}, Upstream: []string{"bump"}}
+		if ids := dsl.RepeatedMessageIDs(); len(ids) != 1 || !ids["say"] {
+			t.Fatalf("loop messages: %v", ids)
+		}
+		cc, err := Compile(t.Context(), dsl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		ctx := withState(t.Context(), NewCanvasState("task", "run"))
+		ctx = WithCanvasMessageEmitters(ctx, map[string]runtime.CanvasMessageEmitter{"say": func(out map[string]any) error {
+			if out["content"] != "tick" {
+				return errors.New("unexpected message content")
+			}
+			count++
+			if abort {
+				return context.Canceled
+			}
+			return nil
+		}})
+		_, err = cc.Workflow.Invoke(ctx, map[string]any{"query": "go"})
+		dsl.Close()
+		if abort {
+			if count != 1 || !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancellation: count=%d err=%v", count, err)
+			}
+		} else if err != nil || count != 3 {
+			t.Fatalf("count=%d err=%v", count, err)
+		}
+	}
+}
+
+func TestLoopParallelMessageScope(t *testing.T) {
+	for _, grouped := range []bool{false, true} {
+		dsl := &Canvas{Components: map[string]CanvasComponent{
+			"fan":    {Obj: CanvasComponentObj{ComponentName: "Parallel"}, Downstream: []string{"inner"}},
+			"inner":  {Obj: CanvasComponentObj{ComponentName: "Loop"}, Downstream: []string{"mid"}},
+			"mid":    {Obj: CanvasComponentObj{ComponentName: "Message"}, Downstream: []string{"last"}},
+			"last":   {Obj: CanvasComponentObj{ComponentName: "Message"}},
+			"answer": {Obj: CanvasComponentObj{ComponentName: "Message"}},
+		}}
+		if grouped {
+			dsl.NodeParents = map[string]string{"inner": "fan", "mid": "inner", "last": "inner"}
+		}
+		if ids := dsl.RepeatedMessageIDs(); len(ids) != 0 {
+			t.Errorf("grouped=%t repeated=%v", grouped, ids)
+		}
+		if ids := dsl.TerminalMessageIDs(); len(ids) != 1 || ids[0] != "answer" {
+			t.Errorf("grouped=%t terminals=%v", grouped, ids)
+		}
+	}
+}

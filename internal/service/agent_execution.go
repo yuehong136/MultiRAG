@@ -513,7 +513,14 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 			result = canvas.RunResult{Status: "cancelled", Event: "cancelled"}
 		}
 		if record.SessionID != "" && (result.Status == "succeeded" || result.Status == "waiting") {
-			next, err := persistedAgentDSL(record.DSL, state, result.Messages)
+			// The visible transcript concatenates all emitted segments. A
+			// completed DSL turn records the final component's output, while
+			// an interrupted turn records the partial answer so far.
+			history := result.Messages
+			if result.Status == "succeeded" && len(history) > 1 {
+				history = history[len(history)-1:]
+			}
+			next, err := persistedAgentDSL(record.DSL, state, history)
 			if err != nil {
 				result = canvas.RunResult{Status: "failed", Event: "error", Data: map[string]any{"message": "Unable to save the Agent session."}}
 			} else {
@@ -538,6 +545,8 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 			data["outputs"] = workflowOutputs(content, downloads)
 			prompt, completion, total, calls := tokenizer.GetRunUsage(runCtx).Snapshot()
 			data["usage"] = map[string]int{"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total, "calls": calls}
+			delivery.publish(result.Messages, ref, emit)
+		} else if status == "waiting" {
 			delivery.publish(result.Messages, ref, emit)
 		}
 		done()

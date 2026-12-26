@@ -275,6 +275,15 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 			}
 		}
 	}
+	if emit := runtime.CanvasMessageEmitterFromContext(ctx); emit != nil {
+		if err := emit(maps.Clone(out)); err != nil {
+			return nil, err
+		}
+	} else if emit := runtime.MessageEmitterFromContext(ctx); emit != nil && rendered != "" {
+		if err := emit(rendered, ""); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 

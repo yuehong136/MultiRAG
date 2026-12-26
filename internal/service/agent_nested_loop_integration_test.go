@@ -34,12 +34,23 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 	otherCanvas := f.create(t, initial, f.owner, agentMessageDSL("wrong canvas"), "me")
 	runID := f.reserveRun(t, initial)
 
-	pause := func(events []AgentRunEvent) string {
+	pause := func(events []AgentRunEvent, want string) string {
+		text := ""
+		ends := 0
 		t.Helper()
 		for _, event := range events {
-			if event.RunID != runID || event.Event == "message" || event.Event == "workflow_finished" {
+			if event.Event == "message" {
+				text += AgentMessageText(event.Data)
+			}
+			if event.Event == "message_end" {
+				ends++
+			}
+			if event.RunID != runID || event.Event == "workflow_finished" {
 				t.Fatalf("unexpected event before resume: %v", event)
 			}
+		}
+		if text != want || want == "" && ends != 0 || want != "" && ends != 1 || events[len(events)-1].Event != "waiting_for_user" {
+			t.Fatalf("partial message %q ends %d; events=%+v", text, ends, events)
 		}
 		event := agentEvent(t, events, "waiting_for_user")
 		spec, _ := event.Data["input_spec"].(map[string]any)
@@ -54,7 +65,7 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 		}
 		return id
 	}
-	firstID := pause(f.run(t, initial, f.owner, row.ID, &AgentRunRequest{Query: "original"}))
+	firstID := pause(f.run(t, initial, f.owner, row.ID, &AgentRunRequest{Query: "original"}), "")
 	snapshot := f.record(t, runID).DSL
 	checkpointKey := "agent:cp:" + runID
 	readCheckpoint := func() []byte {
@@ -96,7 +107,7 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 	assertAgentSuccess(t, code, err)
 	secondID := pause(f.run(t, resumed, f.owner, row.ID, &AgentRunRequest{
 		RunID: runID, InterruptID: firstID, Resume: "continue",
-	}))
+	}), "original / 1 / continue")
 	if secondID == firstID || bytes.Equal(readCheckpoint(), firstCheckpoint) {
 		t.Fatal("second iteration did not persist a distinct wait")
 	}
@@ -109,7 +120,9 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 	if message.RunID != runID || message.Data["content"] != "original / 2 / finish" {
 		t.Fatalf("lost prior checkpoint state or replayed a completed iteration: %v", message)
 	}
-	agentEvent(t, events, "workflow_finished")
+	if answer := agentEvent(t, events, "workflow_finished").Data["outputs"]; answer != "original / 2 / finish" {
+		t.Fatal("duplicated loop reply", answer)
+	}
 	record := f.record(t, runID)
 	if record.Status != "succeeded" || !bytes.Equal(record.DSL, snapshot) || len(record.InterruptIDs) != 0 || f.modelCalls.Load() != 0 {
 		t.Fatal("terminal state does not reflect the immutable model-free run")

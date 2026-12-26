@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"multirag/internal/agent/canvas"
+	"multirag/internal/agent/runtime"
 )
 
 // TestMessage_ResolveTemplate asserts the canonical {{sys.x}} substitution
@@ -181,5 +182,39 @@ func TestMessageRendersStructuredHistoryAndEmptyDownloads(t *testing.T) {
 	}
 	if items, ok := out["downloads"].([]map[string]any); !ok || items == nil || len(items) != 0 {
 		t.Fatalf("downloads: %#v", out["downloads"])
+	}
+}
+
+func TestMessagePrefersScopedCanvasOutput(t *testing.T) {
+	c, _ := NewMessageComponent(nil)
+	ctx := withStateForTest(t.Context(), canvas.NewCanvasState("run", "task"))
+	var model, rendered []string
+	ctx = runtime.WithMessageEmitter(ctx, func(text, thinking string) error {
+		if thinking != "" {
+			t.Fatal("unexpected thinking")
+		}
+		model = append(model, text)
+		return nil
+	})
+	input := map[string]any{"content": "tick"}
+	if _, err := c.Invoke(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	scoped := runtime.WithCanvasMessageEmitter(ctx, func(message map[string]any) error {
+		rendered = append(rendered, message["content"].(string))
+		delete(message, "content")
+		return nil
+	})
+	for range 3 {
+		out, err := c.Invoke(scoped, input)
+		if err != nil || out["content"] != "tick" {
+			t.Fatal(out, err)
+		}
+	}
+	if len(rendered) != 3 || len(model) != 1 || model[0] != "tick" {
+		t.Fatal(rendered, model)
+	}
+	if _, err := c.Invoke(runtime.WithCanvasMessageEmitter(ctx, func(map[string]any) error { return context.Canceled }), input); err != context.Canceled {
+		t.Fatal(err)
 	}
 }

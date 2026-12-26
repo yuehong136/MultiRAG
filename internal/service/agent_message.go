@@ -138,17 +138,54 @@ func (m *agentMessage) finish(rendered string, state *canvas.CanvasState) error 
 }
 
 type agentDelivery struct {
-	mu      sync.Mutex
-	closed  bool
-	targets map[string]*agentMessage
+	mu          sync.Mutex
+	closed      bool
+	targets     map[string]*agentMessage
+	repeated    map[string]bool
+	occurrences []*agentMessage
+	outputs     []map[string]any
 }
 
 // Select only a single-use, direct source of a terminal Message. A model
 // consumed by a branch, a tool or a transformation is not public output.
 // Terminal order matches canvas.Run: later siblings wait for earlier ones.
 func newAgentDelivery(ctx context.Context, graph *canvas.Canvas, live bool, emit func(string, map[string]any)) (context.Context, *agentDelivery) {
-	d := &agentDelivery{targets: make(map[string]*agentMessage)}
+	d := &agentDelivery{targets: make(map[string]*agentMessage), repeated: graph.RepeatedMessageIDs()}
+	sinks := make(map[string]runtime.CanvasMessageEmitter, len(d.repeated))
+	for id := range d.repeated {
+		sinks[id] = func(message map[string]any) error {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.closed {
+				return context.Canceled
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			// One target per invocation. Equal consecutive answers are intentional.
+			target := &agentMessage{id: id}
+			rendered, _ := message["content"].(string)
+			if err := target.finish(rendered, nil); err != nil {
+				return err
+			}
+			message["component_id"] = id
+			message["content"] = target.history.String()
+			d.occurrences = append(d.occurrences, target)
+			d.outputs = append(d.outputs, message)
+			if live {
+				for _, frame := range target.tail {
+					emit("message", frame)
+				}
+				target.tail = nil
+			}
+			return ctx.Err()
+		}
+	}
+	ctx = canvas.WithCanvasMessageEmitters(ctx, sinks)
 	for index, id := range graph.TerminalMessageIDs() {
+		if d.repeated[id] {
+			continue
+		}
 		terminal := graph.Components[id]
 		if len(terminal.Upstream) != 1 {
 			continue
@@ -188,11 +225,17 @@ func (d *agentDelivery) complete(result *canvas.RunResult, state *canvas.CanvasS
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.closed = true
-	if result.Status != "succeeded" {
+	if result.Status != "succeeded" && result.Status != "waiting" {
 		return nil
 	}
-	for _, message := range result.Messages {
+	terminals := result.Messages
+	result.Messages = d.outputs
+	for _, message := range terminals {
 		id, _ := message["component_id"].(string)
+		if d.repeated[id] {
+			continue
+		}
+		result.Messages = append(result.Messages, message)
 		target := d.targets[id]
 		if target == nil {
 			target = &agentMessage{id: id}
@@ -204,6 +247,11 @@ func (d *agentDelivery) complete(result *canvas.RunResult, state *canvas.CanvasS
 		}
 		message["content"] = target.history.String()
 	}
+	if result.Status == "waiting" && len(result.Messages) > 0 {
+		if spec, ok := result.Data["input_spec"].(map[string]any); ok {
+			result.Messages[len(result.Messages)-1]["runtime_pause"] = map[string]any{"inputs": spec["inputs"], "tips": spec["tips"], "answer_completed": true}
+		}
+	}
 	for _, target := range d.targets {
 		if target.started && target.emit != nil {
 			return errors.New("streamed message is missing from the completed run")
@@ -213,11 +261,15 @@ func (d *agentDelivery) complete(result *canvas.RunResult, state *canvas.CanvasS
 }
 
 func (d *agentDelivery) publish(messages []map[string]any, reference map[string]any, emit func(string, map[string]any)) {
-	for _, message := range messages {
+	for i, message := range messages {
 		id, _ := message["component_id"].(string)
 		target := d.targets[id]
+		if i < len(d.occurrences) {
+			target = d.occurrences[i]
+		}
 		end := maps.Clone(message)
 		delete(end, "content")
+		delete(end, "runtime_pause")
 		if reference != nil {
 			end["reference"] = reference
 		}

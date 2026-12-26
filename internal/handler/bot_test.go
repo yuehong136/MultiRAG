@@ -922,3 +922,41 @@ func TestAgentbotCompletionAudioAndCancellation(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentbotEarlyAnswerAndPause(t *testing.T) {
+	stub := &stubBotService{agentbotCompleteFn: func(ctx context.Context, tenantID, agentID string, req service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error) {
+		events := make(chan service.AgentRunEvent, 3)
+		events <- service.AgentRunEvent{Event: "message", SessionID: "early", Data: map[string]any{"content": "Before input", "secret": "hidden"}}
+		events <- service.AgentRunEvent{Event: "message_end", SessionID: "early", Data: map[string]any{"secret": "hidden"}}
+		events <- service.AgentRunEvent{Event: "waiting_for_user", SessionID: "early", Data: map[string]any{"input_spec": map[string]any{"inputs": map[string]any{"approval": map[string]any{"type": "text"}}, "tips": "Enter reply", "secret": "hidden"}}}
+		close(events)
+		return events, common.CodeSuccess, nil
+	}}
+	engine := botTestEngine(stub)
+	for _, body := range []string{`{"query":"check","stream":true}`, `{"query":"check","stream":false}`} {
+		response := doJSON(engine, http.MethodPost, "/api/v1/agentbots/a1/completions", body)
+		raw := response.Body.String()
+		if !strings.Contains(raw, "Before input") || !strings.Contains(raw, "Enter reply") || strings.Contains(raw, "hidden") {
+			t.Fatal(raw)
+		}
+		if strings.Contains(body, "true") {
+			frames := parseBotSSEFrames(t, response.Body.Bytes())
+			if len(frames) != 4 || !strings.Contains(frames[1], `"event":"message_end"`) || !strings.Contains(frames[2], `"event":"user_inputs"`) || frames[3] != "[DONE]" {
+				t.Fatal(frames)
+			}
+		} else {
+			var form struct {
+				Data struct {
+					Event string
+					Data  struct {
+						Content, Tips string
+						Inputs        map[string]any
+					}
+				}
+			}
+			if json.Unmarshal(response.Body.Bytes(), &form) != nil || form.Data.Event != "user_inputs" || form.Data.Data.Content != "Before input" || form.Data.Data.Tips != "Enter reply" || form.Data.Data.Inputs["approval"] == nil {
+				t.Fatal(raw)
+			}
+		}
+	}
+}

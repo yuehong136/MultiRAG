@@ -4,10 +4,13 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"multirag/internal/entity"
+	"multirag/internal/storage"
 )
 
 func TestAgentbotExecutionScratch(t *testing.T) {
@@ -54,5 +57,61 @@ func TestAgentbotExecutionScratch(t *testing.T) {
 		if got, err := f.redisRead.Get(ctx, agentSessionKey(f.owner, canvas.ID, session)).Result(); err != nil || got != run || f.record(t, run).Status != "succeeded" {
 			t.Fatalf("session or run not persisted: %v", err)
 		}
+	}
+}
+
+func TestAgentbotAttachmentAndPauseScratch(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	ctx := t.Context()
+	factory := storage.GetStorageFactory()
+	old := factory.GetStorage()
+	factory.SetStorage(newMemoryAgentUploadStore())
+	t.Cleanup(func() { factory.SetStorage(old) })
+	t.Setenv("MAX_FILE_NUM_PER_USER", "")
+	row := f.create(t, s, f.owner, json.RawMessage(`{"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{"layout_recognize":"Plain Text"}},"upstream":[],"downstream":["early"]},
+ "early":{"obj":{"component_name":"Message","params":{"text":"{{sys.files}}"}},"upstream":["begin"],"downstream":["wait"]},
+ "wait":{"obj":{"component_name":"UserFillUp","params":{"inputs":{"approval":{"type":"text"}},"tips":"Enter reply"}},"upstream":["early"],"downstream":["final"]},
+ "final":{"obj":{"component_name":"Message","params":{"text":"Accepted {{wait@approval}}"}},"upstream":["wait"],"downstream":[]}}}`), "me")
+	f.journal.Event("reserve-agentbot-attachment-table", map[string]any{"table": "usr_ai.t_ai_api4conversations"})
+	if err := f.db.AutoMigrate(&entity.API4Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	headers := agentUploadFileHeaders(t, string(agentAttachmentPDF("Attachment")))
+	headers[0].Filename = "bot.pdf"
+	headers[0].Header.Set("Content-Type", "application/pdf")
+	raw, code, err := s.UploadFiles(ctx, f.owner, row.ID, headers)
+	assertAgentSuccess(t, code, err)
+	d := raw.(AgentUploadDescriptor)
+	files := []map[string]any{{"id": d.ID, "created_by": d.CreatedBy, "mime_type": d.MIMEType, "name": d.Name, "created_at": d.CreatedAt}}
+	bot := NewBotService(s, nil)
+	run := f.reserveRun(t, s)
+	stream, code, err := bot.AgentbotCompletion(ctx, f.owner, row.ID, AgentbotCompletionRequest{Query: "read", Files: files, Shared: true, Stream: true})
+	assertAgentSuccess(t, code, err)
+	events := collectAgentIntegrationEvents(t, ctx, stream)
+	sid := agentEvent(t, events, "waiting_for_user").SessionID
+	key := agentSessionKey(f.owner, row.ID, sid)
+	f.journal.Event("agentbot-attachment-owned-key", map[string]any{"key": key})
+	f.keys = append(f.keys, key)
+	if sid == "" || events[len(events)-2].Event != "message_end" || !strings.Contains(AgentMessageText(agentEvent(t, events, "message").Data), "Attachment") {
+		t.Fatal("attachment did not reach the form")
+	}
+	if _, _, err := bot.AgentbotCompletion(ctx, f.owner, row.ID, AgentbotCompletionRequest{SessionID: sid, Files: files, Query: "replace", Shared: true}); err == nil {
+		t.Fatal("resume replaced the upload")
+	}
+	stream, code, err = bot.AgentbotCompletion(ctx, f.owner, row.ID, AgentbotCompletionRequest{SessionID: sid, Query: "approved", Shared: true, Stream: true})
+	assertAgentSuccess(t, code, err)
+	events = collectAgentIntegrationEvents(t, ctx, stream)
+	final := agentEvent(t, events, "workflow_finished")
+	if final.RunID != run || final.Data["outputs"] != "Accepted approved" {
+		t.Fatal("changed or replayed the form", final.Data["outputs"])
+	}
+	var ok bool
+	err = f.read.QueryRowContext(ctx, `SELECT jsonb_array_length(message)=4 AND message#>>'{1,runtime_pause,answer_completed}'='true'
+ AND message#>>'{3,content}'='Accepted approved' AND dsl#>'{globals,sys.files}'='[]'::jsonb
+ FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2 AND dialog_id=$3 AND source='agent'`, sid, f.owner, row.ID).Scan(&ok)
+	if err != nil || !ok {
+		t.Fatal("bot session not committed", err)
 	}
 }
