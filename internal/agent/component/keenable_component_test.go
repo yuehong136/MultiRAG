@@ -236,3 +236,25 @@ func TestKeenableSearch_PublicAndMalformed(t *testing.T) {
 		t.Fatalf("invalid output %v err=%v", out, err)
 	}
 }
+
+func TestKeenableSearchResolvesSavedWebPickerValues(t *testing.T) {
+	state := runtime.NewCanvasState("run", "task")
+	state.SetSys("query", "current question")
+	state.SetVar("Agent:writer", "content", "generated query")
+	ctx := runtime.WithState(t.Context(), state)
+	for _, tc := range []struct{ saved, want string }{
+		{"sys.query", "current question"},
+		{"Agent:writer@content", "generated query"},
+		{"{Agent:writer@content}", "generated query"},
+		{"site:example.org", "site:example.org"},
+	} {
+		fake := &fakeKeenableInvoker{}
+		node := newKeenableSearchComponentWithInvoker(fake, map[string]any{"query": tc.saved})
+		if _, err := node.Invoke(ctx, nil); err != nil || fake.args["query"] != tc.want {
+			t.Fatal(tc.saved, fake.args, err)
+		}
+		if _, err := node.Invoke(ctx, map[string]any{"query": "sys.query"}); err != nil || fake.args["query"] != "sys.query" {
+			t.Fatal("runtime search text resolved as a reference")
+		}
+	}
+}

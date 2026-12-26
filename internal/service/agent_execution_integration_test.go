@@ -29,6 +29,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	agenttool "multirag/internal/agent/tool"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -1112,4 +1113,45 @@ func TestAgentExecutionIntegrationSearchToDocument(t *testing.T) {
 		t.Fatalf("session readback: %q %q %q %d err=%v", content, file, source, total, err)
 	}
 	f.journal.Event("agent-document-readback", map[string]any{"message_end": true, "workflow_finished": true, "document": file, "references": total})
+}
+
+// Use the owned scratch reader at the dialer seam. PostgreSQL, the read-only
+// transaction, result scanning and independent readback are real.
+func TestAgentExecutionIntegrationExeSQL(t *testing.T) {
+	for _, write := range []bool{false, true} {
+		t.Run(fmt.Sprintf("function_write_%t", write), func(t *testing.T) {
+			f := newAgentExecutionFixture(t)
+			f.journal.Event("reserve-agent-sql-sequence", map[string]any{"sequence": "usr_ai.readonly_counter", "write": write})
+			f.exec(t, "CREATE SEQUENCE usr_ai.readonly_counter")
+			query := "SELECT 'a;b' AS note; SELECT $$second;value$$ AS value"
+			if write {
+				query = "SELECT nextval('usr_ai.readonly_counter')"
+			}
+			tool := agenttool.NewExeSQLTool(agenttool.ExeSQLConnParams{DBType: "postgres", Host: "db.example.invalid", Port: 5432, Username: "reader", Database: "fixture", SQL: query}).WithExeSQLDialer(func(driver, dsn string) (*sql.DB, error) {
+				if driver != "postgres" {
+					t.Fatal("unexpected driver")
+				}
+				return f.read, nil
+			})
+			raw, err := tool.InvokableRun(t.Context(), "{}")
+			if write {
+				if err == nil || !strings.Contains(err.Error(), "read-only transaction") {
+					t.Fatal("expected real read-only refusal")
+				}
+			} else {
+				var result struct {
+					Rows []map[string]any
+					Sets []struct{ Count int } `json:"result_sets"`
+				}
+				if err != nil || json.Unmarshal([]byte(raw), &result) != nil || len(result.Rows) != 2 || result.Rows[0]["note"] != "a;b" || result.Rows[1]["value"] != "second;value" || len(result.Sets) != 2 || result.Sets[0].Count != 1 || result.Sets[1].Count != 1 {
+					t.Fatal("SQL batch lost result boundaries")
+				}
+			}
+			var unchanged bool
+			if err := f.db.Raw("SELECT NOT is_called FROM usr_ai.readonly_counter").Scan(&unchanged).Error; err != nil || !unchanged {
+				t.Fatal("sequence changed unexpectedly")
+			}
+			f.journal.Event("agent-sql-sequence-readback", map[string]any{"unchanged": unchanged, "write": write})
+		})
+	}
 }

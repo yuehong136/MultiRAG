@@ -165,6 +165,9 @@ func TestExeSQLComponentMixedResultSets(t *testing.T) {
 func TestExeSQLComponentRejectsUnresolvedAndInvalidResponses(t *testing.T) {
 	stub := &exesqlInvokerStub{}
 	c := &exesqlComponent{inner: stub, sql: "SELECT {Agent:missing@value}"}
+	if result, err := c.Invoke(t.Context(), nil); err != nil || result["_ERROR"] == nil || stub.arguments != "" {
+		t.Fatal("missing state must stop before invoking SQL")
+	}
 	ctx := runtime.WithState(t.Context(), runtime.NewCanvasState("run", "task"))
 	result, err := c.Invoke(ctx, nil)
 	if err != nil || result["_ERROR"] == nil || stub.arguments != "" {

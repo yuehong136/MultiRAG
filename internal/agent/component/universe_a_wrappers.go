@@ -492,7 +492,11 @@ func (c *exesqlComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	if value, ok := inputs["sql"].(string); ok && strings.TrimSpace(value) != "" {
 		sqlText = value
 	}
-	if state, _, stateErr := runtime.GetStateFromContext[*runtime.CanvasState](ctx); stateErr == nil && state != nil {
+	if runtime.VarRefPattern.MatchString(sqlText) {
+		state, _, stateErr := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+		if stateErr != nil || state == nil {
+			return exeSQLFailure("ExeSQL template requires canvas state"), nil
+		}
 		resolved, resolveErr := runtime.ResolveTemplate(sqlText, state)
 		if resolveErr != nil {
 			return exeSQLFailure(resolveErr.Error()), nil
@@ -1645,7 +1649,12 @@ func (c *keenableSearchComponent) Invoke(ctx context.Context, inputs map[string]
 	// Only saved node parameters may select credentials, mode and result limits.
 	query, supplied := inputs["query"].(string)
 	if !supplied {
-		query = c.query
+		query = strings.TrimSpace(c.query)
+		// The Web variable picker stores bare sys.query and node@field
+		// values. A query supplied at runtime is ordinary search text.
+		if candidate := "{" + query + "}"; runtime.VarRefPattern.FindString(candidate) == candidate {
+			query = candidate
+		}
 	}
 	site := c.site
 	if strings.TrimSpace(site) == "" {
