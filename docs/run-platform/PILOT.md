@@ -119,7 +119,6 @@ python -m api.run_platform gate open
 - 每种事件的 `data` 在写入时就按 [`payloads.py`](../../api/run_platform/payloads.py) 校验，新增种类或字段要先改那里。
 - 客户端遇到不认识的事件要跳过内容，但仍要推进序号。
 - Web 保存一份副本。[consumer 检查](../../tests/integration/test_run_contract_web_consumer.py)比较两者，不一致就失败。
-  Web 当前固定的提交还没有这份副本，所以这条检查在更新固定提交之前会失败。
   契约变了，先在 Web 运行 `npm run runs:types -- --from <这个文件>` 并推送，再更新 `.github/consumer-web.json`，最后推后端。
 
 ## Web 可靠运行页
@@ -172,8 +171,8 @@ Web                  node scripts/browser/verify-reliable-runs.mjs stage.json <�
 | 上一版 Web 对这个后端，这个 Web 对关闭 v2 的后端 | 没有入口，v1 对话和表单照常 |
 | 回退：清空 `agents`、停 worker、关 `enabled`、再打开 | 入口随之消失，已受理的走完，重新打开后同一批运行还在，没有重跑 |
 
-consumer 套件里与 Agent、对话补全、会话和契约有关的 10 条也在 Linux 上通过，用的是本期的 Web 提交，
-不是 `.github/consumer-web.json` 现在固定的那个。
+consumer 套件里与 Agent、对话补全、会话和契约有关的 10 条也在 Linux 上通过，用的是本期的 Web 提交；
+当时 `.github/consumer-web.json` 还没有指到包含本期页面的提交。
 
 **没有覆盖：** 经过真实 nginx 的断线（本机没有 nginx，配置只做过静态检查）、多台机器、数据库主从切换、真实模型和 MCP 服务、长期负载、远程 CI，
 以及 consumer 套件里的知识库、连接器和记忆用例（与本期改动无关，没有重跑）。
