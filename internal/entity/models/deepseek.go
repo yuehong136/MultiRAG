@@ -75,6 +75,13 @@ func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, a
 		reqBody["stop"] = *chatModelConfig.Stop
 	}
 
+	if chatModelConfig.Tools != nil {
+		reqBody["tools"] = chatModelConfig.Tools
+		if chatModelConfig.ToolChoice != nil {
+			reqBody["tool_choice"] = *chatModelConfig.ToolChoice
+		}
+	}
+
 	if chatModelConfig.Thinking != nil {
 		if *chatModelConfig.Thinking {
 			var thinkingFlag string
@@ -138,7 +145,7 @@ func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, a
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
-	response, err := decodeLegacyChatResponse(resp.Body)
+	response, err := decodeLegacyChatWithTools(resp.Body, chatModelConfig.Tools != nil)
 	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -153,6 +160,13 @@ func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, a
 }
 
 func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, sender func(*string, *string) error) error {
+	results := chatModelConfig
+	if results != nil {
+		results.UsageResult = nil
+		if results.ToolCallsResult != nil {
+			*results.ToolCallsResult = nil
+		}
+	}
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil || apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
@@ -200,6 +214,13 @@ func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Mess
 
 	if chatModelConfig.Stop != nil {
 		reqBody["stop"] = *chatModelConfig.Stop
+	}
+
+	if chatModelConfig.Tools != nil {
+		reqBody["tools"] = chatModelConfig.Tools
+		if chatModelConfig.ToolChoice != nil {
+			reqBody["tool_choice"] = *chatModelConfig.ToolChoice
+		}
 	}
 
 	if chatModelConfig.Thinking != nil {
@@ -266,7 +287,7 @@ func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Mess
 		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
 
-	return readLegacyChatStream(resp.Body, apiConfig, false, sender)
+	return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, results)
 }
 
 func (m *DeepSeekModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig) ([]EmbeddingData, error) {

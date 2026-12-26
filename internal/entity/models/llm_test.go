@@ -2,11 +2,15 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 	"io"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -150,5 +154,104 @@ func TestEinoAdapterHTTPReaderCloseCancelsRequest(t *testing.T) {
 	case <-stopped:
 	case <-time.After(2 * time.Second):
 		t.Fatal("provider HTTP leaked after close")
+	}
+}
+
+func TestEinoDeepSeekBoundToolsAndHistory(t *testing.T) {
+	var requests atomic.Int32
+	srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if requests.Add(1) == 3 {
+			if body["tools"] != nil || body["tool_choice"] != nil {
+				t.Error("tool schema leaked into independent request")
+			}
+			io.WriteString(w, `{"choices":[{"message":{"content":"plain"}}]}`)
+			return
+		}
+		tools, ok := body["tools"].([]any)
+		if !ok || len(tools) != 1 || body["tool_choice"] != "auto" || body["temperature"] != float64(0) {
+			t.Error("model options or tools missing")
+			return
+		}
+		fn := tools[0].(map[string]any)["function"].(map[string]any)
+		if fn["name"] != "search_my_dataset" || fn["description"] != "Search." || fn["parameters"].(map[string]any)["properties"].(map[string]any)["query"] == nil {
+			t.Error("wrong tool definition")
+		}
+		if body["stream"] == true {
+			msgs := body["messages"].([]any)
+			assistant := msgs[1].(map[string]any)
+			if len(msgs) != 3 || assistant["reasoning_content"] != "thinking" || len(assistant["tool_calls"].([]any)) != 1 || msgs[2].(map[string]any)["tool_call_id"] != "first" {
+				t.Error("tool call history not preserved")
+			}
+			for _, line := range []string{
+				`{"choices":[{"delta":{"content":"intro","tool_calls":[{"index":1,"id":"second","function":{"name":"search_my_dataset","arguments":"{\"query\":\"b"}}]}}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"search_my_dataset","arguments":"{\"query\":\"a\"}"}}]}}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\"}"}}]},"finish_reason":"tool_calls"}]}`,
+				`{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`,
+				"[DONE]",
+			} {
+				fmt.Fprintf(w, "data: %s\n\n", line)
+			}
+			return
+		}
+		io.WriteString(w, `{"choices":[{"finish_reason":"tool_calls","message":{"reasoning_content":"\nthinking","content":null,"tool_calls":[{"type":"function","id":"first","function":{"name":"search_my_dataset","arguments":"{\"query\":\"a\"}"}}]}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`)
+	}))
+	key, name := "test", "deepseek-chat"
+	cm := NewChatModel(newDeepSeekForTest(srv.URL), &name, &APIConfig{APIKey: &key})
+	base := NewEinoChatModel(cm, nil)
+	info := &schema.ToolInfo{Name: "search_my_dataset", Desc: "Search.", ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{"query": {Type: schema.String, Required: true}})}
+	bound, err := base.WithTools([]*schema.ToolInfo{info})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info.Name = "changed"
+	msgs := []*schema.Message{schema.UserMessage("question")}
+	resp, err := bound.Generate(t.Context(), msgs, model.WithTemperature(0))
+	if err != nil || len(resp.ToolCalls) != 1 || resp.ReasoningContent != "thinking" || resp.ResponseMeta.Usage.TotalTokens != 4 {
+		t.Fatal(resp, err)
+	}
+	msgs = append(msgs, resp, &schema.Message{Role: schema.Tool, ToolCallID: "first", Content: "result"})
+	stream, err := bound.Stream(t.Context(), msgs, model.WithTemperature(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	delta, err := stream.Recv()
+	if err != nil || delta.Content != "intro" {
+		t.Fatal(delta, err)
+	}
+	delta, err = stream.Recv()
+	if err != nil || len(delta.ToolCalls) != 2 || delta.ToolCalls[0].ID != "first" || delta.ToolCalls[1].Function.Arguments != `{"query":"b"}` {
+		t.Fatal(delta, err)
+	}
+	if _, err = stream.Recv(); err != io.EOF {
+		t.Fatal(err)
+	}
+	plain, err := base.Generate(t.Context(), msgs[:1])
+	if err != nil || plain.Content != "plain" || cm.ModelConfig.Tools != nil || cm.ModelConfig.ToolCallsResult != nil {
+		t.Fatal(plain, err)
+	}
+	cm.APIConfig.ModelInfo = &Model{Tools: &ModelTools{Support: false}}
+	if _, err = base.WithTools([]*schema.ToolInfo{info}); !errors.Is(err, ErrUnsupportedCapability) {
+		t.Fatal("disabled tools accepted")
+	}
+}
+
+func TestDeepSeekRejectsIncompleteCalls(t *testing.T) {
+	for _, body := range []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"gap","function":{"name":"query","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"partial","function":{"name":"query","arguments":"{"}}]},"finish_reason":"tool_calls"}]}`,
+		`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"cut","function":{"name":"query","arguments":"{}"}}]},"finish_reason":"length"}]}`,
+	} {
+		cfg := &ChatConfig{Tools: []map[string]any{{"type": "function"}}}
+		err := readLegacyChatWithTools(strings.NewReader("data: "+body+"\n\ndata: [DONE]\n\n"), &APIConfig{}, false, func(*string, *string) error { t.Fatal("invalid result emitted"); return nil }, cfg)
+		if err == nil || cfg.ToolCallsResult != nil {
+			t.Fatal("invalid call accepted")
+		}
 	}
 }
