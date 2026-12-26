@@ -133,6 +133,8 @@ class Graph:
         self.task_id = task_id if task_id else get_uuid()
         self.artifact_owner_id = run_context.principal.platform_user_id if run_context is not None and run_context.principal is not None else tenant_id
         self.artifact_session_id: str | None = None
+        # Only a document actually written in this run may become a shared download.
+        self.generated_attachment_ids: set[str] = set()
         # The files tools made for the run's user in this run, as ``keep_run_file`` notes them.
         self.run_files: list[dict[str, Any]] = []
         self.custom_header = custom_header

@@ -153,6 +153,8 @@ class DocGenerator(Message, ABC):
                 file_size = len(file_bytes)
                 doc_id = get_uuid()
                 settings.STORAGE_IMPL.put(self._canvas.artifact_owner_id, doc_id, file_bytes)
+                if isinstance(generated := getattr(self._canvas, "generated_attachment_ids", None), set):
+                    generated.add(doc_id)
 
                 logging.info(
                     "Successfully generated %s: %s (Size: %s bytes)",
