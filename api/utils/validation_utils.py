@@ -15,7 +15,6 @@
 #
 import json
 import math
-import os
 import pathlib
 import re
 import string
@@ -42,6 +41,7 @@ from api.db import FileType
 from api.db.model_contract import parse_model_id
 from api.utils.builtin_pipelines import builtin_parser_error, is_builtin_parser
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, RestPageSize
+from common import settings
 from common.constants import RetCode
 from common.graphrag_config import GraphRAGExecutionConfig
 from common.metadata_config import MetadataConfig, MetadataField, validate_parser_metadata
@@ -646,8 +646,7 @@ class CreateDatasetReq(Base):
     def validate_embedding_model(cls, value: str | None) -> str | None:
         if value is None or parse_model_id(value) is not None:
             return value
-        builtin_name = os.getenv("TEI_MODEL")
-        if builtin_name and "tei-" in os.getenv("COMPOSE_PROFILES", "") and value in {builtin_name, f"{builtin_name}@Builtin"}:
+        if settings.builtin_embedding_name(value):
             return value
         raise PydanticCustomError("format_invalid", "Embedding model must be a registered model ID.")
 

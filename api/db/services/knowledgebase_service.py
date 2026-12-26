@@ -15,6 +15,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.table_discovery import TableColumns, active_ranges, task_owners
 from api.db.services.user_service import TenantService
 from api.utils.api_utils import get_data_error_result
+from common import settings
 from common.constants import StatusEnum, TaskStatus
 from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, datetime_format
@@ -62,7 +63,10 @@ def resolve_embedding_spaces(db: Session, bindings: Sequence[tuple[str, str | No
             name = names.get((owner, identifier))
             keys.append(("embedding", name) if name else ("unavailable", owner, identifier))
         elif reference:
-            keys.append(("embedding", reference.rsplit("@", 2)[0]))
+            if builtin := settings.builtin_embedding_name(reference):
+                keys.append(("builtin", builtin))
+            else:
+                keys.append(("embedding", reference.rsplit("@", 2)[0]))
         else:
             keys.append(("default", owner))
     return keys

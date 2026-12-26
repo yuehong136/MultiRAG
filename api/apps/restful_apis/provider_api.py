@@ -538,10 +538,10 @@ async def delete_models(provider_name: str, instance_name: str, body: DropModels
 
 
 @router.get("/models/default")
-async def default_models(db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+async def default_models(request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     try:
         async with inventory_read(db, user.id):
-            return result(await service.defaults_for_owner(db, user.id))
+            return result(await service.defaults_for_owner(db, user.id, include_builtin=flag(request, "include_builtin")))
     except LookupError:
         raise failure(404, "Tenant not found") from None
 

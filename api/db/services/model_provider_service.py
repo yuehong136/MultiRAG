@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import os
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -931,10 +930,27 @@ async def _default_selection_instance(db: AsyncSession, tenant_id: str, model_pr
     return provider, active[0]
 
 
+def _builtin_embedding(owner: Tenant) -> dict[str, Any] | None:
+    name = settings.builtin_embedding_name()
+    if not name or len(name + "@Builtin") > 128 or not name.isprintable() or owner.status != StatusEnum.VALID.value:
+        return None
+    if not settings.builtin_embedding_endpoint(settings.EMBEDDING_CFG.get("base_url")):
+        return None
+    return {"model_type": "embedding", "model_id": "", "model_provider": "Builtin", "model_instance": "default", "model_name": name, "enable": True}
+
+
 async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_id: str, *, model_provider: str = "", model_instance: str = "", model_name: str = "") -> None:
     owner = await lock_owner(db, tenant_id)
     model_type = canonical_model_type(model_type)
     field = DEFAULT_MODEL_FIELDS[model_type]
+    if not model_id and model_provider == "Builtin":
+        builtin = _builtin_embedding(owner)
+        if not builtin or model_type != "embedding" or model_instance != "default" or model_name != builtin["model_name"]:
+            raise LookupError("Builtin model unavailable")
+        owner.embd_id = model_name + "@Builtin"
+        owner.tenant_embd_id = None
+        await db.flush()
+        return
     if model_id or model_name:
         query = model_records().where(TenantModelProvider.tenant_id == tenant_id)
         if model_id:
@@ -965,13 +981,12 @@ async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_i
     await db.flush()
 
 
-async def defaults_for_owner(db: AsyncSession, tenant_id: str) -> dict[str, Any]:
-    from api.db.services.tenant_llm_service import TenantLLMService
-
+async def defaults_for_owner(db: AsyncSession, tenant_id: str, *, include_builtin: bool = False) -> dict[str, Any]:
     owner = await db.get(Tenant, tenant_id)
     if owner is None:
         raise LookupError("Tenant not found")
     rows = {model.id: (model, instance, provider) for model, instance, provider in await models_for_owner(db, tenant_id)}
+    builtin = _builtin_embedding(owner)
     models = []
     for capability, field in DEFAULT_MODEL_FIELDS.items():
         identifier = getattr(owner, "tenant_" + field)
@@ -988,20 +1003,12 @@ async def defaults_for_owner(db: AsyncSession, tenant_id: str) -> dict[str, Any]
                     "enable": capability in model.model_types and model_projection(*row)["effective_status"] == "active",
                 }
             )
-        elif identifier is None and capability == "embedding" and "tei-" in os.getenv("COMPOSE_PROFILES", ""):
-            name, provider_name = TenantLLMService.split_model_name_and_factory(getattr(owner, field) or "")
-            if name and name == os.getenv("TEI_MODEL", "") and provider_name in {None, "Builtin"}:
-                models.append(
-                    {
-                        "model_type": capability,
-                        "model_id": "",
-                        "model_provider": "Builtin",
-                        "model_instance": "default",
-                        "model_name": name,
-                        "enable": True,
-                    }
-                )
-    return {"models": models}
+        elif identifier is None and capability == "embedding" and builtin and settings.builtin_embedding_name(getattr(owner, field) or ""):
+            models.append(builtin)
+    result = {"models": models}
+    if include_builtin:
+        result["builtin_models"] = [builtin] if builtin else []
+    return result
 
 
 async def resolve_config(db: AsyncSession, tenant_id: str, model_id: str, model_type: str) -> dict[str, Any]:
