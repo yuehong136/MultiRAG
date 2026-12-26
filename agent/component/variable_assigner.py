@@ -13,6 +13,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
+import json
 import numbers
 import os
 from abc import ABC
@@ -39,7 +40,7 @@ class VariableAssignerParam(ComponentParamBase):
         return True
 
     def get_input_form(self) -> dict[str, dict]:
-        return {"items": {"type": "json", "name": "Items"}}
+        return {"items": {"type": "line", "name": "Items"}}
 
 
 # Distinct from a stored null. In particular, append/extend turn a real
@@ -274,28 +275,39 @@ class VariableAssigner(ComponentBase, ABC):
         return _UNKNOWN
 
     def _invoke(self, *, _assignment_batch: list[_VariableWrites] | None = None, **kwargs: Any) -> None:
-        if not isinstance(self._param.variables, list):
+        # Only an isolated single-step run may supply a new list. The DAG
+        # scheduler already checked conflicts against the saved assignments.
+        items = self._param.variables
+        if _assignment_batch is None and "items" in kwargs:
+            override = kwargs["items"]
+            if isinstance(override, str) and override.strip():
+                override = json.loads(override)
+            if override is not None and override != "":
+                if not isinstance(override, list):
+                    raise ValueError("Items must be a list of assignments.")
+                items = override
+        if not isinstance(items, list):
             return
         writes = _VariableWrites(self._canvas)
-        self._evaluate(writes)
+        self._evaluate(writes, items)
         if _assignment_batch is None:
             publish_assignments(self._canvas, [writes])
         else:
             _assignment_batch.append(writes)
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
-    def _evaluate(self, writes: _VariableWrites) -> None:
+    def _evaluate(self, writes: _VariableWrites, items: list[dict[str, Any]]) -> None:
         # timeout executes this body on a worker that may outlive its caller.
         # Only the waiting caller can publish after a successful return.
         token = _current.set(writes)
         try:
-            self._apply()
+            self._apply(items)
             writes.check_result()
         finally:
             _current.reset(token)
 
-    def _apply(self) -> None:
-        for item in self._param.variables:
+    def _apply(self, items: list[dict[str, Any]]) -> None:
+        for item in items:
             if not isinstance(item, dict):
                 raise ValueError("Variable is not complete.")
             variable = item.get("variable")

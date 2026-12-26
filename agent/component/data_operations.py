@@ -14,8 +14,10 @@
 #  limitations under the License.
 #
 import ast
+import json
 import os
 from abc import ABC
+from collections.abc import Iterator
 from typing import Any
 
 from agent.component.base import ComponentBase, ComponentParamBase
@@ -45,17 +47,34 @@ class DataOperationsParam(ComponentParamBase):
 class DataOperations(ComponentBase, ABC):
     component_name = "DataOperations"
 
-    def get_input_form(self) -> dict[str, dict]:
-        return {k: {"name": o.get("name", ""), "type": "line"} for input_item in (self._param.query or []) for k, o in self.get_input_elements_from_text(input_item).items()}
+    def _query_references(self) -> Iterator[tuple[str, str]]:
+        queries = self._param.query
+        for query in queries if isinstance(queries, (list, tuple)) else [queries]:
+            if not query:
+                continue
+            # The picker saves a bare reference. Imported graphs may wrap
+            # one or more references in the same template.
+            text = query if "{" in query else "{" + query + "}"
+            for match, ref in self._iter_input_references(text):
+                yield match.group(1) or match.group(2), ref
+
+    def iter_variable_references(self) -> Iterator[str]:
+        for _, ref in self._query_references():
+            yield ref
+
+    def get_input_form(self) -> dict[str, dict[str, str]]:
+        return self._reference_input_form(self._query_references())
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
     def _invoke(self, **kwargs: Any) -> None:
         self.input_objects = []
-        inputs = getattr(self._param, "query", None)
-        if not isinstance(inputs, (list, tuple)):
-            inputs = [inputs]
-        for input_ref in inputs:
-            input_object = self._canvas.get_variable_value(input_ref)
+        for key, input_ref in self._query_references():
+            if key in kwargs:
+                input_object = kwargs[key]
+                if isinstance(input_object, str) and input_object.lstrip().startswith(("{", "[")):
+                    input_object = json.loads(input_object)
+            else:
+                input_object = self._canvas.get_variable_value(input_ref)
             self.set_input_value(input_ref, input_object)
             if input_object is None:
                 continue
