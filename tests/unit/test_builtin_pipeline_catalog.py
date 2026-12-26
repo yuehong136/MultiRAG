@@ -66,3 +66,21 @@ def test_enabled_reflects_engine_without_mutating_catalog(client: Any, monkeypat
 def test_ambiguous_extension_cannot_override_parser(request_type: type[CreateDatasetRequest] | type[UpdateDatasetRequest]) -> None:
     with pytest.raises(ValidationError, match="only one parser"):
         request_type(name="test", ext={"parser_id": "general", "chunk_method": "manual"})
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "paper.PDF", "book.docx", "inventory.xlsx", "faq.md"])
+def test_preview_accepts_general_where_naive_is_supported(name: str) -> None:
+    from api.db.services.document_service import DocumentService
+
+    legacy, _ = DocumentService._resolve_parser_for_filename(name, "naive")
+    current, parser_id = DocumentService._resolve_parser_for_filename(name, "general")
+    assert current is legacy and parser_id == "general"
+
+
+@pytest.mark.parametrize("name", ["slide.pptx", "mail.eml", "photo.png", "speech.mp3"])
+def test_preview_respects_media_restrictions_for_both_general_aliases(name: str) -> None:
+    from api.db.services.document_service import DocumentService
+
+    for parser_id in ("naive", "general"):
+        with pytest.raises(ValueError, match="Unsupported parser_id"):
+            DocumentService._resolve_parser_for_filename(name, parser_id)

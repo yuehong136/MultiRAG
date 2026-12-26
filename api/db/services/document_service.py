@@ -4,6 +4,7 @@ import random
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from types import ModuleType
 from typing import Any
 
 import xxhash
@@ -1406,9 +1407,11 @@ class DocumentService(CommonService):
         return PARSER_FACTORY.get(parser_id, naive)
 
     @classmethod
-    def _resolve_parser_for_filename(cls, filename: str, requested_parser_id: str | None):
+    def _resolve_parser_for_filename(cls, filename: str, requested_parser_id: str | None) -> tuple[ModuleType, str]:
         allowed = cls._get_allowed_parsers_for_filename(filename)
         if requested_parser_id:
+            if "naive" in allowed:
+                allowed.add("general")
             if requested_parser_id not in allowed:
                 raise ValueError(f"Unsupported parser_id '{requested_parser_id}' for file '{filename}'. Allowed: {sorted(allowed)}")
             return cls._get_module_by_parser_id(requested_parser_id), requested_parser_id

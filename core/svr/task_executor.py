@@ -3396,7 +3396,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
         progress_message = f"Embedding chunks ({timer() - start_ts:.2f}s)"
         logging.info(progress_message)
         progress_callback(msg=progress_message)
-        needs_toc = task["parser_id"].lower() == "naive" and task["parser_config"].get("toc_extraction", False)
+        needs_toc = task["parser_id"].lower() in {"naive", "general"} and task["parser_config"].get("toc_extraction", False)
 
     if task_type == "raptor":
         collection_name = search.index_name_one(task_tenant_id, kb_name)

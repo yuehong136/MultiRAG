@@ -130,8 +130,10 @@ async def test_pre_toc_exits_do_not_allocate_a_pool(db: Session, monkeypatch: py
     assert lifecycle.inserted == []
 
 
+@pytest.mark.parametrize("parser", ["naive", "general"])
 @pytest.mark.parametrize("toc_enabled", [True, False])
-async def test_real_toc_and_worker_completion_close_only_owned_pool(db: Session, lifecycle: Lifecycle, toc_enabled: bool) -> None:
+async def test_real_toc_and_worker_completion_close_only_owned_pool(db: Session, lifecycle: Lifecycle, parser: str, toc_enabled: bool) -> None:
+    lifecycle.task["parser_id"] = parser
     lifecycle.task["parser_config"]["toc_extraction"] = toc_enabled
     await task_executor.do_handle_task(db, lifecycle.task)
     assert len(lifecycle.pools) == int(toc_enabled)
