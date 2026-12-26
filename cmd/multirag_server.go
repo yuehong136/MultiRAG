@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -204,7 +203,10 @@ func run(args serverArgs) (err error) {
 	}
 	server.SetLogger(common.Logger)
 	if args.mode == "api" || args.mode == "admin" {
-		if err := server.StartServer(context.Background(), serviceName); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), server.DefaultConnectTimeout)
+		err = server.StartServer(ctx, serviceName)
+		cancel()
+		if err != nil {
 			return fmt.Errorf("start server tracing: %w", err)
 		}
 		defer func() {
@@ -733,8 +735,8 @@ func runIngestor(cfg *server.Config, name string, migrateDB bool) (err error) {
 		}
 		defer func() { err = errors.Join(err, redisengine.Close()) }()
 	}
-	// Respect the Go runtime's CPU quota, including container limits.
-	ingestor := ingestion.NewIngestor(name, runtime.GOMAXPROCS(0))
+	// Limit concurrent document pipelines, including CPU-heavy PDF parsing.
+	ingestor := ingestion.NewIngestor(name, 2)
 
 	reporter := startHeartbeat(common.ServerTypeWorker, name)
 	if reporter != nil {

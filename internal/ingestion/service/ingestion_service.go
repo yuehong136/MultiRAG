@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,7 +51,7 @@ type Ingestor struct {
 func NewIngestor(name string, maxConcurrency int) *Ingestor {
 	ctx, cancel := context.WithCancel(context.Background())
 	if maxConcurrency < 1 {
-		maxConcurrency = 1
+		maxConcurrency = runtime.NumCPU()
 	}
 	ing := &Ingestor{
 		done:              make(chan struct{}),

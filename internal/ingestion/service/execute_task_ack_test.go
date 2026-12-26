@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +14,16 @@ import (
 	taskpkg "multirag/internal/ingestion/task"
 	"multirag/internal/ingestion/testutil"
 )
+
+func TestNewIngestorConcurrency(t *testing.T) {
+	for _, tc := range []struct{ requested, want int }{{-1, runtime.NumCPU()}, {0, runtime.NumCPU()}, {1, 1}, {2, 2}, {7, 7}} {
+		worker := NewIngestor("test", tc.requested)
+		worker.cancel()
+		if worker.maxConcurrency != tc.want || cap(worker.taskChan) != tc.want {
+			t.Fatalf("workers(%d) = %d, queue capacity %d, want %d", tc.requested, worker.maxConcurrency, cap(worker.taskChan), tc.want)
+		}
+	}
+}
 
 // fakeTaskHandle records Ack/Nack/InProgress calls so tests can assert the worker
 // acknowledges the MQ message at the right time without a live broker. The
@@ -170,10 +181,13 @@ func TestExecuteTask_HeartbeatsInProgressDuringLongTask(t *testing.T) {
 	go ingestor.executeTask(newAckTaskCtx(context.Background(), taskID, docID, handle))
 
 	<-started
-	time.Sleep(30 * time.Millisecond) // let the ticker fire a few times
-	close(proceed)                    // release the long task
-
-	if handle.inProgress.Load() == 0 {
+	heartbeatDeadline := time.Now().Add(2 * time.Second)
+	for handle.inProgress.Load() == 0 && time.Now().Before(heartbeatDeadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	heartbeats := handle.inProgress.Load()
+	close(proceed)
+	if heartbeats == 0 {
 		t.Fatal("expected InProgress heartbeats while runDocumentTask was blocked, got 0")
 	}
 
