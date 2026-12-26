@@ -4,6 +4,7 @@ import asyncio
 import re
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -126,6 +127,19 @@ def flag(request: Request, name: str) -> bool:
     if len(values) > 1 or (values and values[0] not in {"true", "false"}):
         raise failure(422, "Invalid boolean query parameter")
     return bool(values and values[0] == "true")
+
+
+@asynccontextmanager
+async def inventory_read(db: AsyncSession, owner: str | None, *, instance_id: str | None = None) -> AsyncIterator[None]:
+    """Commit repairs only after successful request validation and projection."""
+    try:
+        repaired = owner is not None and await service.repair_missing_model_types(db, owner, instance_id=instance_id)
+        yield
+        if repaired:
+            await db.commit()
+    except SQLAlchemyError:
+        await db.rollback()
+        raise failure(500, "Model inventory operation failed") from None
 
 
 async def write(db: AsyncSession, operation: Callable[[], Awaitable[Any]]) -> dict[str, Any]:
@@ -386,7 +400,10 @@ async def instance_models(provider_name: str, instance_name: str, request: Reque
         return catalog_page(regional_provider(label, region), service.catalog(label, region), request)
     ranks = model_ranks()
     owner_name = await model_owner_name(db, user.id, user.id)
-    return page([listed_model(service.model_projection(*row), user.id, owner_name, ranks) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id], request)
+    async with inventory_read(db, user.id, instance_id=instance.id):
+        return page(
+            [listed_model(service.model_projection(*row), user.id, owner_name, ranks) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id and row[0].model_type], request
+        )
 
 
 @router.put("/providers/{provider_name}/instances/{instance_name}/models")
@@ -518,7 +535,8 @@ async def delete_models(provider_name: str, instance_name: str, body: DropModels
 @router.get("/models/default")
 async def default_models(db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     try:
-        return result(await service.defaults_for_owner(db, user.id))
+        async with inventory_read(db, user.id):
+            return result(await service.defaults_for_owner(db, user.id))
     except LookupError:
         raise failure(404, "Tenant not found") from None
 
@@ -541,5 +559,8 @@ async def models(request: Request, db: AsyncSession = Depends(get_async_db), use
     owner_name = await model_owner_name(db, user.id, owner)
     active = active or owner != user.id
     ranks = model_ranks()
-    items = [listed_model(service.model_projection(*row), owner, owner_name, ranks) for row in await service.models_for_owner(db, owner)]
-    return page([item for item in items if (not active or item["effective_status"] == "active") and (not capabilities or capabilities[0] in item["model_types"])], request)
+    # Shared inventories are strictly read-only. Rows without any known
+    # capability are not valid selections, but stay available for correction.
+    async with inventory_read(db, user.id if owner == user.id else None):
+        items = [listed_model(service.model_projection(*row), owner, owner_name, ranks) for row in await service.models_for_owner(db, owner) if row[0].model_type]
+        return page([item for item in items if (not active or item["effective_status"] == "active") and (not capabilities or capabilities[0] in item["model_types"])], request)

@@ -810,6 +810,50 @@ async def inventory_owner_name(db: AsyncSession, user_id: str, owner_id: str) ->
     return owner[0] or ""
 
 
+async def repair_missing_model_types(db: AsyncSession, tenant_id: str, *, instance_id: str | None = None, model_id: str | None = None) -> bool:
+    """Repair historical zero masks using only the owning instance's local catalog."""
+    query = (
+        select(TenantModel, TenantModelProvider.provider_name, TenantModelInstance.region)
+        .join(TenantModelInstance, (TenantModel.instance_id == TenantModelInstance.id) & (TenantModel.provider_id == TenantModelInstance.provider_id))
+        .join(TenantModelProvider, TenantModel.provider_id == TenantModelProvider.id)
+        .where(TenantModelProvider.tenant_id == tenant_id, TenantModel.model_type == 0)
+        .order_by(TenantModel.provider_id, TenantModel.instance_id, TenantModel.id)
+        .with_for_update(of=TenantModel)
+    )
+    if instance_id is not None:
+        query = query.where(TenantModel.instance_id == instance_id)
+    if model_id is not None:
+        query = query.where(TenantModel.id == model_id)
+    # Row locks recheck the zero predicate after concurrent explicit edits.
+    # Do not guess by model name alone or import a different region's mask.
+    repaired = False
+    catalog_masks: dict[tuple[str, str], int] = {}
+    for model, provider, region in await db.execute(query):
+        try:
+            label = regional_provider(provider, region)
+        except ValueError:
+            continue
+        key = (label, model.model_name)
+        if key not in catalog_masks:
+            factories = [item for item in settings.FACTORY_LLM_INFOS if item["name"] == label]
+            if len(factories) != 1:
+                continue
+            entries = [item for item in factories[0].get("llm", []) if item["llm_name"] == model.model_name]
+            if len(entries) != 1:
+                continue
+            try:
+                registration, _ = _catalog_entries({"llm": entries})[0]
+            except ValueError:
+                # A partial or invalid declaration is not a safe migration.
+                continue
+            catalog_masks[key] = sum(MODEL_TYPE_BITS[kind] for kind in registration.model_types)
+        model.model_type = catalog_masks[key]
+        repaired = True
+    if repaired:
+        await db.flush()
+    return repaired
+
+
 async def models_for_owner(db: AsyncSession, tenant_id: str) -> list[ModelRecord]:
     query = model_records().where(TenantModelProvider.tenant_id == tenant_id)
     rows = [(row[0], row[1], row[2]) for row in (await db.execute(query)).all()]
@@ -899,6 +943,9 @@ async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_i
         if row is None:
             raise LookupError("Model not found")
         model_id = row[0].id
+        if row[0].model_type == 0:
+            await repair_missing_model_types(db, tenant_id, model_id=model_id)
+            await db.refresh(row[0], attribute_names=["model_type"])
         try:
             model_config(*row, capability=model_type)
         except LookupError as exc:
