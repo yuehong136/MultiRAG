@@ -42,6 +42,7 @@ type AgentParam struct {
 	ModelID               string
 	SystemPrompt          string
 	UserPrompt            string
+	Temperature           *float64
 	TopP                  *float64
 	Tools                 []string                  // Agent-visible tool names resolved into Eino BaseTool instances
 	ToolParams            map[string]map[string]any // node-level tool constructor params keyed by tool name
@@ -115,6 +116,9 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []ma
 
 	input := toEinoMessages(buildMessagesWithImages("", p.UserPrompt, p.VisualFiles))
 	options := thinkingOptions(p.Thinking)
+	if p.Temperature != nil {
+		options = append(options, model.WithTemperature(float32(*p.Temperature)))
+	}
 	if p.TopP != nil {
 		options = append(options, model.WithTopP(float32(*p.TopP)))
 	}
@@ -206,6 +210,9 @@ func (c *AgentComponent) Reset() {
 // Invoke runs the ReAct loop via the configured agentRunner and returns
 // the output map.
 func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	if err := validateTemperature(inputs); err != nil {
+		return nil, err
+	}
 	p := mergeAgentParam(c.param, inputs, true)
 	if p.Driver != "" || p.APIKey != "" || p.BaseURL != "" {
 		return nil, fmt.Errorf("DSL provider credentials and endpoints are not accepted")
@@ -357,7 +364,7 @@ func summarizeToolCalls(ctx context.Context, p AgentParam, calls []map[string]an
 
 func invokeAgentFollowUp(ctx context.Context, p AgentParam, system, user string) (string, error) {
 	response, err := chatInvokerFor(ctx).Invoke(ctx, ChatInvokeRequest{
-		ModelName: p.ModelID, Messages: buildMessages(system, user), TopP: p.TopP,
+		ModelName: p.ModelID, Messages: buildMessages(system, user), Temperature: p.Temperature, TopP: p.TopP,
 	})
 	if err != nil {
 		return "", err
@@ -551,6 +558,7 @@ func mergeAgentParam(base AgentParam, inputs map[string]any, runtimeInputs bool)
 	if v, ok := intFrom(inputs, "max_rounds"); ok {
 		p.MaxRounds = v
 	}
+	p.Temperature = mergeTemperature(p.Temperature, inputs)
 	if v, ok := floatFrom(inputs, "top_p"); ok {
 		p.TopP = &v
 	}
@@ -626,6 +634,9 @@ func nestedMapFrom(inputs map[string]any, name string) (map[string]map[string]an
 // init registers AgentComponent with the orchestrator-owned registry.
 func init() {
 	Register("Agent", func(params map[string]any) (Component, error) {
+		if err := validateTemperature(params); err != nil {
+			return nil, err
+		}
 		if _, present := params["top_p"]; present {
 			value, ok := floatFrom(params, "top_p")
 			if !ok || value < 0 || value > 1 {

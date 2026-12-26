@@ -737,10 +737,7 @@ func mergeLLMParam(base LLMParam, inputs map[string]any) LLMParam {
 	if v, ok := stringFrom(inputs, "base_url"); ok {
 		p.BaseURL = v
 	}
-	if v, ok := floatFrom(inputs, "temperature"); ok {
-		f := v
-		p.Temperature = &f
-	}
+	p.Temperature = mergeTemperature(p.Temperature, inputs)
 	if v, ok := intFrom(inputs, "max_tokens"); ok {
 		i := v
 		p.MaxTokens = &i
@@ -879,6 +876,40 @@ func resolvePrompt(ctx context.Context, text string) (string, error) {
 	return runtime.ResolveTemplateAuto(text, state)
 }
 
+// Imported Web graphs can carry temperature as a decimal string. Keep
+// that conversion local so other numeric options keep their strict types.
+func temperatureFrom(inputs map[string]any) (float64, bool) {
+	if s, ok := inputs["temperature"].(string); ok {
+		return floatFrom(map[string]any{"temperature": json.Number(strings.TrimSpace(s))}, "temperature")
+	}
+	return floatFrom(inputs, "temperature")
+}
+
+func mergeTemperature(base *float64, inputs map[string]any) *float64 {
+	if enabled, set := boolFrom(inputs, "temperatureEnabled"); set && !enabled {
+		return nil
+	}
+	if value, ok := temperatureFrom(inputs); ok {
+		return &value
+	}
+	return base
+}
+
+func validateTemperature(inputs map[string]any) error {
+	if _, present := inputs["temperatureEnabled"]; present {
+		if _, ok := boolFrom(inputs, "temperatureEnabled"); !ok {
+			return &ParamError{Field: "temperatureEnabled", Reason: "must be a boolean"}
+		}
+	}
+	if _, present := inputs["temperature"]; present {
+		value, ok := temperatureFrom(inputs)
+		if !ok || value < 0 || value > 2 {
+			return &ParamError{Field: "temperature", Reason: "must be a finite number between 0 and 2"}
+		}
+	}
+	return nil
+}
+
 func validateLLMOptions(inputs map[string]any) error {
 	for _, field := range []string{"presence_penalty", "frequency_penalty"} {
 		if raw := inputs[field]; raw != nil {
@@ -888,11 +919,8 @@ func validateLLMOptions(inputs map[string]any) error {
 			}
 		}
 	}
-	if _, present := inputs["temperature"]; present {
-		value, ok := floatFrom(inputs, "temperature")
-		if !ok || value < 0 || value > 2 {
-			return &ParamError{Field: "temperature", Reason: "must be a finite number between 0 and 2"}
-		}
+	if err := validateTemperature(inputs); err != nil {
+		return err
 	}
 	if _, present := inputs["max_tokens"]; present {
 		value, ok := intFrom(inputs, "max_tokens")
