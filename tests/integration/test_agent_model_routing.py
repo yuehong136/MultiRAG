@@ -3,6 +3,7 @@
 import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -76,7 +77,12 @@ async def routing(bootstrapped_engine: Engine, bootstrapped_async_engine: AsyncE
     monkeypatch.setattr(Canvas, "tool_use_callback", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(REDIS_CONN, "delete", lambda *_args: None)
     tool = Tool()
-    monkeypatch.setattr(agent_with_tools.Agent, "_load_tool_obj", lambda *_args: tool)
+    load_tool = agent_with_tools.Agent._load_tool_obj
+
+    def load_registered_tool(agent: agent_with_tools.Agent, config: dict[str, Any]) -> object:
+        return tool if config["component_name"] == "Fixture" else load_tool(agent, config)
+
+    monkeypatch.setattr(agent_with_tools.Agent, "_load_tool_obj", load_registered_tool)
     wire: list[dict[str, Any]] = []
     answers: list[str] = []
 
@@ -87,7 +93,9 @@ async def routing(bootstrapped_engine: Engine, bootstrapped_async_engine: AsyncE
         if not needs_tool and answers:
             message["content"] = answers.pop(0)
         if needs_tool:
-            message["tool_calls"] = [{"id": "controlled-tool", "type": "function", "function": {"name": body["tools"][0]["function"]["name"], "arguments": '{"value":"called"}'}}]
+            name = body["tools"][0]["function"]["name"]
+            args = {"user_prompt": "Delegate this task", "reasoning": "summarize", "context": "additional context"} if name == "Agent_0" else {"value": "called"}
+            message["tool_calls"] = [{"id": "controlled-tool", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]
         return {
             "id": "controlled",
             "object": "chat.completion",
@@ -126,7 +134,7 @@ async def routing(bootstrapped_engine: Engine, bootstrapped_async_engine: AsyncE
             journal.event("sql-cleanup-independent-readback", absent=absent, database=engine.url.database)
 
 
-def load(env: dict[str, Any], kind: str, owner: str | None = None) -> tuple[Canvas, llm.LLM]:
+def load(env: dict[str, Any], kind: str, owner: str | None = None, saved: dict[str, Any] | None = None) -> tuple[Canvas, llm.LLM]:
     params: dict[str, Any] = {
         "llm_id": str(env["id"]),
         "sys_prompt": "system",
@@ -135,7 +143,9 @@ def load(env: dict[str, Any], kind: str, owner: str | None = None) -> tuple[Canv
         "cite": False,
         "max_retries": 0,
     }
-    if kind == "Agent":
+    if saved is not None:
+        params = saved
+    elif kind == "Agent":
         params.update(tools=[{"component_name": "Fixture", "params": {}}], max_rounds=2)
     canvas = Canvas(
         json.dumps(
@@ -306,3 +316,35 @@ async def test_agent_instance_denials_have_no_provider_effect(routing: dict[str,
     assert canvas.error and not env["wire"] and not env["tool"].calls
     with Session(env["engine"]) as reader:
         assert reader.get(TenantModel, env["id"]).used_tokens == 0
+
+
+async def test_nested_agent_resolves_the_child_instance_in_the_parent_tenant(routing: dict[str, Any]) -> None:
+    """Exercise the editor's AgentBottom -> AgentTop edge through the actual tool router."""
+    env = routing
+    saved = json.loads((Path(__file__).parents[1] / "fixtures" / "agent_nested_tool.json").read_text())
+    saved["llm_id"] = env["id"]
+    saved["tools"][0]["params"]["llm_id"] = env["instance"]
+    canvas, parent = load(env, "Agent", saved=saved)
+    assert isinstance(parent, agent_with_tools.Agent)
+    child = parent.tools["Agent_0"]
+    assert isinstance(child, agent_with_tools.Agent)
+    try:
+        events = [event async for event in canvas.run(query="Parent request")]
+        assert not canvas.error and parent.output("content") == "answer"
+        assert child._param.llm_id == env["instance"] and child.output("content") == "answer"
+        assert len(env["wire"]) == 3 and env["wire"][0]["tools"][0]["function"]["name"] == "Agent_0"
+        child_request = env["wire"][1]
+        assert not child_request.get("tools") and child_request["temperature"] == 0
+        text = json.dumps(child_request["messages"])
+        assert "Work on a single request." in text and "Delegate this task" in text and "additional context" in text
+        assert any(message["role"] == "tool" and "answer" in message["content"] for message in env["wire"][2]["messages"])
+        assert "fixture-key" not in json.dumps(events, default=str) and "fixture.invalid" not in json.dumps(events, default=str)
+        with Session(env["engine"]) as db:
+            db.get(TenantModelInstance, env["instance"]).status = "inactive"
+            db.commit()
+        prior = len(env["wire"])
+        outcome = await parent.toolcall_session.tool_call_async("Agent_0", {"user_prompt": "reject", "context": "private", "reasoning": "test"})
+        assert len(env["wire"]) == prior and "fixture.invalid" not in str(outcome) and env["instance"] not in str(outcome)
+    finally:
+        if child.chat_mdl is not None:
+            await child.chat_mdl.aclose()

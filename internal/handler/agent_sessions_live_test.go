@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,28 @@ import (
 	"multirag/internal/utility"
 )
 
+// A disposable PostgreSQL instance uses a random loopback port. Accept it
+// only if the independent execution fixture names exactly the same endpoint.
+func agentSessionsLocalPostgres(endpoint string) bool {
+	if endpoint == "127.0.0.1:5432" {
+		return true
+	}
+	raw, err := os.ReadFile(os.Getenv("MULTIRAG_AGENT_EXECUTION_CONFIG"))
+	if err != nil {
+		return false
+	}
+	var cfg struct {
+		PostgreSQL struct {
+			Host string
+			Port int
+		}
+	}
+	if json.Unmarshal(raw, &cfg) != nil || cfg.PostgreSQL.Host != "127.0.0.1" || cfg.PostgreSQL.Port < 1 || cfg.PostgreSQL.Port > 65535 {
+		return false
+	}
+	return endpoint == net.JoinHostPort(cfg.PostgreSQL.Host, strconv.Itoa(cfg.PostgreSQL.Port))
+}
+
 // TestAgentSessionsScratchPostgres exercises real JWT/API auth, HTTP and PostgreSQL.
 func TestAgentSessionsScratchPostgres(t *testing.T) {
 	path := os.Getenv("MULTIRAG_AGENT_SESSIONS_CONFIG")
@@ -51,7 +74,7 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 		t.Fatal("private config unavailable")
 	}
 	u, err := url.Parse(cfg.AdminDSN)
-	if err != nil || u.Host != "127.0.0.1:5432" || cfg.PGEndpoint != u.Host || !strings.HasPrefix(cfg.Listen, "127.0.0.1:") || strings.HasSuffix(cfg.Listen, ":0") {
+	if err != nil || !agentSessionsLocalPostgres(u.Host) || cfg.PGEndpoint != u.Host || !strings.HasPrefix(cfg.Listen, "127.0.0.1:") || strings.HasSuffix(cfg.Listen, ":0") {
 		t.Fatal("explicit local endpoints required")
 	}
 	if err = server.FromConfigFile(path); err != nil {

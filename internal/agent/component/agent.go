@@ -44,7 +44,8 @@ type AgentParam struct {
 	UserPrompt            string
 	Temperature           *float64
 	TopP                  *float64
-	Tools                 []string                  // Agent-visible tool names resolved into Eino BaseTool instances
+	Tools                 []string // Agent-visible tool names resolved into Eino BaseTool instances
+	children              []*childAgent
 	ToolParams            map[string]map[string]any // node-level tool constructor params keyed by tool name
 	MaxRounds             int
 	Cite                  bool
@@ -153,7 +154,14 @@ func buildAgentTools(p AgentParam) ([]einotool.BaseTool, error) {
 			}
 		}
 	}
-	return agenttool.BuildAll(p.Tools, p.ToolParams)
+	tools, err := agenttool.BuildAll(p.Tools, p.ToolParams)
+	if err != nil {
+		return nil, err
+	}
+	for _, child := range p.children {
+		tools = append(tools, child)
+	}
+	return tools, nil
 }
 
 // NewAgentComponent builds an AgentComponent from raw params.
@@ -210,6 +218,10 @@ func (c *AgentComponent) Reset() {
 // Invoke runs the ReAct loop via the configured agentRunner and returns
 // the output map.
 func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	return c.invoke(ctx, inputs, "")
+}
+
+func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, order string) (map[string]any, error) {
 	if err := validateTemperature(inputs); err != nil {
 		return nil, err
 	}
@@ -220,7 +232,7 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	if p.ModelID == "" {
 		return nil, &ParamError{Field: "model_id", Reason: "required"}
 	}
-	if shouldFallbackToSysQuery(p.UserPrompt) {
+	if order != "" || shouldFallbackToSysQuery(p.UserPrompt) {
 		p.UserPrompt = ""
 	}
 	if p.MaxRounds <= 0 || p.MaxRounds > 100 {
@@ -242,9 +254,14 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	if err != nil {
 		return nil, fmt.Errorf("Agent system prompt: %w", err)
 	}
-	p.UserPrompt, err = resolvePrompt(promptCtx, p.UserPrompt)
-	if err != nil {
-		return nil, fmt.Errorf("Agent user prompt: %w", err)
+	if order != "" {
+		// Supervisor input is literal text, not another saved DSL template.
+		p.UserPrompt = order
+	} else {
+		p.UserPrompt, err = resolvePrompt(promptCtx, p.UserPrompt)
+		if err != nil {
+			return nil, fmt.Errorf("Agent user prompt: %w", err)
+		}
 	}
 	state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
 	// Never re-interpret the user's query as a template.
@@ -645,15 +662,6 @@ func nestedMapFrom(inputs map[string]any, name string) (map[string]map[string]an
 // init registers AgentComponent with the orchestrator-owned registry.
 func init() {
 	Register("Agent", func(params map[string]any) (Component, error) {
-		if err := validateTemperature(params); err != nil {
-			return nil, err
-		}
-		if _, present := params["top_p"]; present {
-			value, ok := floatFrom(params, "top_p")
-			if !ok || value < 0 || value > 1 {
-				return nil, &ParamError{Field: "top_p", Reason: "must be between 0 and 1"}
-			}
-		}
-		return NewAgentComponent(mergeAgentParam(AgentParam{}, params, false)), nil
+		return agentFromDSL(params, 0)
 	})
 }
