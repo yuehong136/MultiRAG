@@ -216,6 +216,7 @@ func (s *PipelineExecutor) Execute(ctx context.Context) error {
 		return err
 	}
 
+	start := time.Now()
 	dsl, correctedID, err := s.loadDSLFunc(ctx, s.dataflowID)
 	if err != nil {
 		return err
@@ -233,12 +234,11 @@ func (s *PipelineExecutor) Execute(ctx context.Context) error {
 		return nil
 	}
 	s.pipelineDSL = pipelineDSL
-	return s.processOutput(ctx, pipelineOutput)
+	return s.processOutput(ctx, start, pipelineOutput)
 }
 
 // processOutput validates the terminal payload before any external write.
-func (s *PipelineExecutor) processOutput(ctx context.Context, output map[string]any) error {
-	start := time.Now()
+func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, output map[string]any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

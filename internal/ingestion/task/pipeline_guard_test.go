@@ -7,6 +7,7 @@ import (
 	"multirag/internal/ingestion/pipeline"
 	"reflect"
 	"testing"
+	"time"
 
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
@@ -28,7 +29,7 @@ func TestRunDataflowInvalidOutputNeverIndexes(t *testing.T) {
 		{{"text": "a", "q_2_vec": []float64{0, 1}, "img_id": "other-user-filename"}},
 		{{"text": "a", "q_2_vec": []float64{0, 1}, "image": "!!!"}},
 	} {
-		if err := svc.processOutput(t.Context(), map[string]any{"chunks": rows}); err == nil {
+		if err := svc.processOutput(t.Context(), time.Now(), map[string]any{"chunks": rows}); err == nil {
 			t.Fatal("invalid payload accepted")
 		}
 	}
@@ -60,7 +61,7 @@ func TestRunDataflowImagesAndPositions(t *testing.T) {
 		}
 		return nil, nil
 	})
-	run := func() error { return svc.processOutput(t.Context(), map[string]any{"chunks": rows}) }
+	run := func() error { return svc.processOutput(t.Context(), time.Now(), map[string]any{"chunks": rows}) }
 	if run() == nil || mem.ObjExist("kb-1", second) || !mem.ObjExist("kb-1", first) {
 		t.Fatal("partial insert rollback")
 	}
@@ -123,7 +124,7 @@ func TestDataflowFillsOnlyMissingVectors(t *testing.T) {
 		if conflict {
 			existing = map[string]any{"text": "done", "q_3_vec": []float64{1, 0, 0}}
 		}
-		err := svc.processOutput(t.Context(), map[string]any{
+		err := svc.processOutput(t.Context(), time.Now(), map[string]any{
 			EmbeddingTokenConsumptionKey: 7,
 			"chunks":                     []map[string]any{{"text": "first"}, existing, {"text": "last"}},
 		})

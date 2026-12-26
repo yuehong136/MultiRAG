@@ -35,6 +35,7 @@ import (
 	"multirag/internal/utility"
 
 	"github.com/cloudwego/eino/compose"
+	"go.uber.org/zap"
 )
 
 // Pipeline is a compiled ingestion canvas plus task-scoped metadata.
@@ -170,6 +171,23 @@ func ResolveDocumentParameters(dsl string, config map[string]any, modelID string
 		return DocumentParameters{}, err
 	}
 	components, _ := graph["components"].(map[string]any)
+	// Documents can outlive the graph they were configured against. Never log
+	// user-controlled keys or values, which may include text and credentials.
+	unknown := 0
+	for id := range config {
+		if _, present := components[id]; present {
+			continue
+		}
+		switch id {
+		case "llm_id", "graphrag", "raptor", "metadata", "built_in_metadata", "enable_metadata",
+			"compilation_template_group_id", "ext", "table_column_mode", "table_column_roles", "table_column_names":
+			continue
+		}
+		unknown++
+	}
+	if unknown > 0 {
+		common.Warn("Ignoring parser configuration keys absent from the pipeline", zap.Int("count", unknown))
+	}
 	selected := DocumentParameters{Snapshot: dsl, Overrides: make(map[string]any)}
 	sheets := 0
 	for id, item := range components {

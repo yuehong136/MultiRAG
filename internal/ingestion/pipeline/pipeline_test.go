@@ -29,6 +29,10 @@ import (
 
 	"multirag/internal/agent/canvas"
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -705,6 +709,29 @@ func TestPipelineRunOverrideParamsIsolation(t *testing.T) {
 		if got := out["stage"].(map[string]any)["marker"]; got != tt.want {
 			t.Fatalf("marker = %v, want %v", got, tt.want)
 		}
+	}
+}
+
+func TestDocumentParametersWarnOnStaleNodes(t *testing.T) {
+	core, entries := observer.New(zap.WarnLevel)
+	original := common.Logger
+	common.Logger = zap.New(core)
+	t.Cleanup(func() { common.Logger = original })
+
+	const dsl = `{"components":{"parse":{"obj":{"component_name":"Parser","params":{}}}}}`
+	settings := map[string]any{"llm_id": "secret", "table_column_mode": "auto", "parse": map[string]any{}}
+	if _, err := ResolveDocumentParameters(dsl, settings, ""); err != nil || entries.Len() != 0 {
+		t.Fatal("valid configuration warned", err, entries.Len())
+	}
+	settings["private-title"] = map[string]any{"body": "secret"}
+	settings["Parser:removed"] = map[string]any{}
+	params, err := ResolveDocumentParameters(dsl, settings, "")
+	if err != nil || len(params.Overrides) != 0 || entries.Len() != 1 {
+		t.Fatal(err, params.Overrides, entries.Len())
+	}
+	entry := entries.All()[0]
+	if !reflect.DeepEqual(entry.ContextMap(), map[string]any{"count": int64(2)}) || strings.Contains(entry.Message, "secret") || strings.Contains(entry.Message, "private-title") {
+		t.Fatal("unexpected fields in pipeline diagnostic", entry)
 	}
 }
 
