@@ -15,7 +15,6 @@
 #
 import numbers
 import os
-import re
 from abc import ABC
 from collections.abc import Iterator
 from copy import deepcopy
@@ -230,7 +229,7 @@ class VariableAssigner(ComponentBase, ABC):
                 # as JSON, so a nested read cannot assume a missing child.
                 result: Any = parameter if current is not _UNKNOWN else _UNKNOWN
                 if isinstance(parameter, str):
-                    for match in re.finditer(self.variable_ref_patt, parameter):
+                    for match in self.variable_ref_patt_re.finditer(parameter):
                         yield match.group(1), None
                         result = _UNKNOWN
             elif index < last_use:

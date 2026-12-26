@@ -274,7 +274,7 @@ class Graph:
             pass
 
     def get_value_with_variable(self, value: str) -> Any:
-        pat = re.compile(ComponentBase.variable_ref_patt)
+        pat = ComponentBase.variable_ref_patt_re
         out_parts = []
         last = 0
 
@@ -440,7 +440,7 @@ class Canvas(Graph):
                     if is_assigner and key == "parameter" and value.get("operator") == "set" and isinstance(item, str):
                         # VariableAssigner.set only reads braced substitutions.
                         # A bare component name is stored literally.
-                        for match in re.finditer(ComponentBase.variable_ref_patt, item):
+                        for match in ComponentBase.variable_ref_patt_re.finditer(item):
                             yield from references(match.group(1))
                     else:
                         yield from references(item)
