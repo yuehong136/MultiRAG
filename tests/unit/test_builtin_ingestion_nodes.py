@@ -24,7 +24,7 @@ def test_builtin_graphs_load_all_registered_nodes() -> None:
         ("One", "json", [{"text": "one"}, {"text": "two", "image": "img"}], [{"text": "one\ntwo", "doc_type_kwd": "text", "ck_type": "text", "image": "img"}]),
         ("Table", "json", [{"text": "row1"}, {"text": "row2"}], [{"text": "row1"}, {"text": "row2"}]),
         ("Presentation", "json", [{"text": "slide", "image": "img"}], [{"text": "slide", "image": "img"}]),
-        ("QA", "markdown", "# Parent\n## Child\nAnswer: detail", [{"content_with_weight": "Question: Parent\nChild\tAnswer: detail"}]),
+        ("QA", "markdown", "# Parent\n## Child\nAnswer: detail", [{"content_with_weight": "Question: Parent\nChild\tAnswer: <p>detail</p>"}]),
         ("QA", "html", "<table><tr><td>Question: one?</td><td>A: two</td></tr></table>", [{"content_with_weight": "Question: one?\tAnswer: two"}]),
         ("QA", "text", "Q: ask\tA: answer\nmore", [{"content_with_weight": "Question: ask\tAnswer: answer\nmore"}]),
         ("Tag", "text", "prefix\nbody\tone.two, three", [{"content_with_weight": "prefix\nbody", "tag_kwd": ["one_two", "three"]}]),
@@ -147,3 +147,31 @@ async def test_full_text_tokenizer_normalizes_index_arrays() -> None:
     assert chunk["question_kwd"] == ["Q1, Q2?", "Q3?"]
     assert chunk["important_kwd"] == ["first", "second", "third", "fourth"]
     assert chunk["question_tks"] and chunk["important_tks"]
+
+
+@pytest.mark.parametrize(
+    ("lang", "fmt", "content", "expected"),
+    [
+        ("", "text", "A language model\tQ How does it work", "Question: A language model\tAnswer: Q How does it work"),
+        ("ENGLISH", "text", "QUESTION: Hello\tANSWER：world", "Question: Hello\tAnswer: world"),
+        ("Chinese", "text", "问题：谁？\t回答：我", "问题：谁？\t回答：我"),
+        ("", "markdown", "#Parent\n###Child\nANSWER: **text**", "Question: Parent\nChild\tAnswer: <p><strong>text</strong></p>"),
+    ],
+)
+async def test_qa_chunker_content(lang: str, fmt: str, content: str, expected: str) -> None:
+    graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
+    params = component_class("QAChunkerParam")()
+    params.update({"lang": lang})
+    qa = component_class("QAChunker")(graph, "QAChunker", params)
+    result = await qa.invoke(name="doc", output_format=fmt, **{fmt: content})
+    assert not result.get("_ERROR")
+    assert [item["content_with_weight"] for item in result["chunks"]] == [expected]
+
+
+def test_qa_markdown_respects_fences_and_heading_depth() -> None:
+    from core.app.qa import rmPrefix
+    from core.flow.chunker.builtin import _markdown_pairs
+
+    assert rmPrefix("Assistant\tResponse") == "Response"
+    text = "#One\n```\n#Not a heading\n```\n#######Not a heading\n##Two\nnext"
+    assert list(_markdown_pairs(text)) == [("One", text.split("\n", 1)[1].split("\n##Two")[0]), ("One\nTwo", "next")]

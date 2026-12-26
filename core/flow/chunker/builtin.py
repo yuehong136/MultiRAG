@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from bs4 import BeautifulSoup
+from markdown import markdown
 
 from core.flow.base import ProcessBase, ProcessParamBase
 from core.flow.chunker.schema import TokenChunkerFromUpstream
@@ -45,7 +46,7 @@ def _markdown_pairs(text: str) -> Iterator[tuple[str, str]]:
     for line in text.splitlines():
         if line.strip().startswith("```"):
             fenced = not fenced
-        heading = None if fenced else re.match(r"^(#{1,6})\s+(.+)", line.strip())
+        heading = None if fenced else re.match(r"^(#{1,6})(?!#)[ \t]*(\S.*)", line.rstrip())
         if not heading:
             answer.append(line)
             continue
@@ -94,7 +95,9 @@ class TableChunkerParam(_BuiltinParam):
 
 
 class QAChunkerParam(_BuiltinParam):
-    pass
+    def __init__(self) -> None:
+        super().__init__()
+        self.lang = ""
 
 
 class TagChunkerParam(_BuiltinParam):
@@ -147,9 +150,19 @@ class QAChunker(_Builtin):
     component_name = "QAChunker"
 
     def split(self, data: TokenChunkerFromUpstream) -> list[_Row]:
-        from core.app.qa import beAdoc
+        from core.app.qa import beAdoc, rmPrefix
 
-        return [beAdoc({"doc_type_kwd": "text"}, q, a, True, language=getattr(self._canvas, "_language", None)) for q, a in _records(data, tags=False) if q]
+        lang = (self._param.lang or "").strip()
+        english = not lang or lang.casefold() == "english"
+        language = lang or getattr(self._canvas, "_language", None)
+        rows = []
+        for question, answer in _records(data, tags=False):
+            if not question:
+                continue
+            if data.output_format == "markdown":
+                answer = markdown(rmPrefix(answer), extensions=["tables", "fenced_code"])
+            rows.append(beAdoc({"doc_type_kwd": "text"}, question, answer, english, language=language))
+        return rows
 
 
 class TagChunker(_Builtin):

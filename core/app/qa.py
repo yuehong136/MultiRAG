@@ -237,8 +237,8 @@ class Docx(DocxParser):
         return qai_list, tbls
 
 
-def rmPrefix(txt):
-    return re.sub(r"^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[\t:： ]+", "", txt.strip(), flags=re.IGNORECASE)
+def rmPrefix(txt: str) -> str:
+    return re.sub(r"^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[ \t]*(?:[:：]|\t)[ \t]*", "", txt.strip(), flags=re.IGNORECASE)
 
 
 def beAdocPdf(d: Any, q: Any, a: Any, eng: Any, image: Any, poss: Any, language: str | None = None) -> dict[str, Any]:
