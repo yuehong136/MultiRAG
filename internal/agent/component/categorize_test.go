@@ -206,8 +206,8 @@ func TestCategorize_HistoryWindowRealData(t *testing.T) {
 	state.History = []map[string]any{
 		{"role": "user", "content": "old user"},
 		{"role": "assistant", "content": "prior answer"},
-		{"role": "user", "content": "stale latest"},
 	}
+	state.AppendCurrentUser("stale latest")
 	ctx := runtime.WithState(context.Background(), state)
 
 	c := NewCategorizeComponent(CategorizeParam{
@@ -526,5 +526,20 @@ func TestCategorizeAuthorizedModelErrors(t *testing.T) {
 	cancel()
 	if _, err := resolveChatModel(canceled, "other"); !errors.Is(err, context.Canceled) || calls != 2 {
 		t.Fatalf("calls=%d, err=%v", calls, err)
+	}
+}
+
+func TestCategorizePriorUnansweredUserIsPreserved(t *testing.T) {
+	state := runtime.NewCanvasState("run", "canvas")
+	state.AppendHistory("user", "question")
+	ctx := runtime.WithState(t.Context(), state)
+	for _, marked := range []bool{false, true} {
+		if marked {
+			state.AppendCurrentUser("question")
+		}
+		got := categorizeHistory(ctx, 3, "question")
+		if len(got) != 2 || got[0].Content != "question" || got[1].Content != "question" {
+			t.Fatal(marked, got)
+		}
 	}
 }

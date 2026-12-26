@@ -83,7 +83,7 @@ func TestParserComponent_InputsOutputs_NonEmpty(t *testing.T) {
 // owned by the canvas framework, not by this component, so they are
 // not asserted here.
 func TestParserComponent_Invoke_TextInput(t *testing.T) {
-	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
+	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary": "hello world",
 	})
@@ -106,7 +106,7 @@ func TestParserComponent_Invoke_TextInput(t *testing.T) {
 // form-feed boundaries are honored: "A\fB\fC" yields three
 // pages, in input order, with text intact.
 func TestParserComponent_Invoke_PageRangeFilter(t *testing.T) {
-	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
+	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary": "pageA\fpageB\fpageC",
 	})
@@ -141,7 +141,7 @@ func TestParserComponent_Invoke_PageRangeFilter(t *testing.T) {
 // stable across runs, which is the contract the downstream
 // chunker relies on for stable chunk IDs.
 func TestParserComponent_Invoke_DeterministicMerge(t *testing.T) {
-	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
+	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	// 8 form-feed-separated pages.
 	input := "p1\fp2\fp3\fp4\fp5\fp6\fp7\fp8"
 
@@ -189,6 +189,15 @@ func TestParserComponent_New_Defaults(t *testing.T) {
 	if !ok {
 		t.Fatalf("NewParserComponent returned %T, want *ParserComponent", c)
 	}
+	// Spot-check a few entries that the Python class initializes.
+	for _, key := range []string{"pdf", "docx", "image", "audio", "video", "email", "epub"} {
+		if _, ok := pc.Setups[key]; !ok {
+			t.Errorf("default Setups missing key %q", key)
+		}
+	}
+	if got := pc.Setups["pdf"]["parse_method"]; got != "deepdoc" {
+		t.Errorf("default pdf parse_method = %v, want deepdoc", got)
+	}
 	defaults := schema.ParserParam{}.Defaults()
 	if !reflect.DeepEqual(pc.Param, defaults) {
 		t.Errorf("Param differs from Defaults:\n got=%+v\nwant=%+v", pc.Param, defaults)
@@ -213,7 +222,7 @@ func TestParserComponent_New_Overrides(t *testing.T) {
 	if !ok {
 		t.Fatalf("NewParserComponent returned %T", c)
 	}
-	setup, ok := pc.Param.Setups["text&code"]
+	setup, ok := pc.Setups["text&code"]
 	if !ok {
 		t.Fatalf("Setups[text&code] missing after override")
 	}
@@ -221,7 +230,7 @@ func TestParserComponent_New_Overrides(t *testing.T) {
 		t.Errorf("Setups[text&code][chunk_token_num] = %v, want 256", setup["chunk_token_num"])
 	}
 	// Defaults must still be present for other file types.
-	if _, ok := pc.Param.Setups["pdf"]; !ok {
+	if _, ok := pc.Setups["pdf"]; !ok {
 		t.Errorf("Setups[pdf] missing; override should not erase defaults")
 	}
 }
@@ -229,7 +238,7 @@ func TestParserComponent_New_Overrides(t *testing.T) {
 // TestParserComponent_Invoke_DocIDCarried asserts the optional
 // doc_id input flows through to the "name" output.
 func TestParserComponent_Invoke_DocIDCarried(t *testing.T) {
-	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
+	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary": "x",
 		"doc_id": "doc-123",
@@ -264,7 +273,7 @@ func TestParserComponent_Invoke_ResolvesBinaryFromDocID(t *testing.T) {
 		t.Fatalf("seed doc: %v", err)
 	}
 
-	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
+	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	out, err := c.Invoke(context.Background(), map[string]any{"doc_id": "doc-parser"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -287,7 +296,7 @@ func TestParserComponent_Invoke_ResolvesBinaryFromBucketPath(t *testing.T) {
 		t.Fatalf("seed storage: %v", err)
 	}
 
-	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
+	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"bucket": "bucket-1",
 		"path":   "docs/explicit.txt",
@@ -310,7 +319,7 @@ func TestParserComponent_Invoke_ResolvesBinaryFromBucketPath(t *testing.T) {
 // look like this if a caller mistakenly handed a base64 string
 // without decoding it).
 func TestParserComponent_Invoke_RejectsInvalidUTF8(t *testing.T) {
-	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
+	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	_, err := c.Invoke(context.Background(), map[string]any{
 		// 0xFF alone is not valid UTF-8 start byte.
 		"binary": string([]byte{0xFF, 0xFE, 0xFD}),
@@ -327,7 +336,7 @@ func TestParserComponent_Invoke_RejectsInvalidUTF8(t *testing.T) {
 // caller's normal form ([]byte) — the alternative to a UTF-8
 // string.
 func TestParserComponent_Invoke_AcceptsBytes(t *testing.T) {
-	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
+	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary": []byte("alpha\fbeta"),
 	})
@@ -370,6 +379,53 @@ func TestBuildPagesFromBytes_FormatAgnostic(t *testing.T) {
 	for i := range got {
 		if got[i]["doc_type_kwd"] != "text" {
 			t.Fatalf("got[%d][doc_type_kwd] = %v, want text", i, got[i]["doc_type_kwd"])
+		}
+	}
+}
+
+func TestParserComponent_FileFamilies(t *testing.T) {
+	legacy := map[string]any{"parse_method": "CustomVLM", "lang": "English", "output_format": "markdown"}
+	direct := map[string]any{"output_format": "json", "remove_toc": false}
+	component, err := NewParserComponent(map[string]any{
+		"setups": map[string]any{"pdf": legacy, "image": map[string]any{"prompt": "prior"}},
+		"pdf":    direct, "pptx": map[string]any{"parse_method": "slides"},
+		"outputs": map[string]any{"pdf": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := component.(*ParserComponent).Setups
+	if got["pdf"]["parse_method"] != "deepdoc" || got["pdf"]["lang"] != "Chinese" || got["pdf"]["output_format"] != "json" || got["pdf"]["remove_toc"] != false {
+		t.Fatal(got["pdf"])
+	}
+	if got["slides"]["parse_method"] != "slides" || got["image"]["prompt"] != "prior" || got["outputs"] != nil {
+		t.Fatal(got)
+	}
+	got["pdf"]["remove_toc"] = true
+	if direct["remove_toc"] != false || legacy["lang"] != "English" || defaultSetups()["pdf"]["remove_toc"] != false {
+		t.Fatal("shared settings")
+	}
+	for _, bad := range []map[string]any{{"setups": false}, {"pdf": "text"}, {"setups": map[string]any{"docx": 0}}} {
+		if _, err := NewParserComponent(bad); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+}
+
+func TestParserComponent_PDFLayoutRoute(t *testing.T) {
+	for _, tc := range []struct {
+		layout string
+		vision bool
+	}{
+		{" mInERu ", false}, {"MinerU-v2", false}, {"layout@MinERu:deployment", false}, {" PLAIN TEXT ", false}, {"model:registered", true},
+	} {
+		component, err := NewParserComponent(map[string]any{"pdf": map[string]any{"layout_recognizer": tc.layout}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setup := component.(*ParserComponent).Setups["pdf"]
+		if method, useVision := resolvePDFVisionModelID(setup); useVision != tc.vision || (useVision && method != tc.layout) {
+			t.Errorf("layout %q: got %s, vision %t", tc.layout, method, useVision)
 		}
 	}
 }

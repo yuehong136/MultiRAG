@@ -255,6 +255,9 @@ class Base(ABC):
                 if not ok:
                     raise RuntimeError("Failed to encode video frame.")
                 frames.append(encoded.tobytes())
+                if frame_count == 1:
+                    # Every requested position denotes the same decoded frame.
+                    return frames * 3
             return frames
         finally:
             if capture is not None:

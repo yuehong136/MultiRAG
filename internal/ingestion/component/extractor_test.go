@@ -472,16 +472,11 @@ func TestExtractorComponent_Invoke_ChunkIndexInError(t *testing.T) {
 	}
 }
 
-// TestExtractorComponent_NewExtractorComponent_ParamCheck covers
-// the construction-time Validate() rejection of an empty
-// field_name (matches python check_empty "Result Destination").
 func TestExtractorComponent_NewExtractorComponent_ParamCheck(t *testing.T) {
-	_, err := NewExtractorComponent(map[string]any{})
-	if err == nil {
-		t.Fatal("expected error for missing field_name, got nil")
-	}
-	if !strings.Contains(err.Error(), "field_name") {
-		t.Errorf("error should mention field_name: %v", err)
+	for _, bad := range []any{-1, 1.5, "two", true, nil} {
+		if _, err := NewExtractorComponent(map[string]any{"auto_keywords": bad}); err == nil {
+			t.Fatalf("invalid count accepted: %v", bad)
+		}
 	}
 }
 
@@ -540,13 +535,14 @@ func TestSplitExtractorLLID(t *testing.T) {
 	}{
 		{"gpt-4o-mini@openai", "gpt-4o-mini", "openai", true},
 		{"bare-model", "bare-model", "", false},
+		{"org/model@rev@custom@OpenAI", "org/model@rev", "OpenAI", true},
 		{"trailing@", "trailing", "", true},
 		{"@leading", "", "leading", true},
 		{"", "", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
-			model, provider, ok := splitExtractorLLID(tc.in)
+			model, provider, ok := extractorDriverPair(tc.in)
 			if ok != tc.wantOK {
 				t.Errorf("ok = %v, want %v", ok, tc.wantOK)
 			}

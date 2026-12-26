@@ -24,7 +24,7 @@ def test_builtin_graphs_load_all_registered_nodes() -> None:
         ("One", "json", [{"text": "one"}, {"text": "two", "image": "img"}], [{"text": "one\ntwo", "doc_type_kwd": "text", "ck_type": "text", "image": "img"}]),
         ("Table", "json", [{"text": "row1"}, {"text": "row2"}], [{"text": "row1"}, {"text": "row2"}]),
         ("Presentation", "json", [{"text": "slide", "image": "img"}], [{"text": "slide", "image": "img"}]),
-        ("QA", "markdown", "# Parent\n## Child\nAnswer: detail", [{"content_with_weight": "Question: Parent\nChild\tAnswer: detail"}]),
+        ("QA", "markdown", "# Parent\n## Child\nAnswer: detail", [{"content_with_weight": "Question: Parent\nChild\tAnswer: <p>detail</p>"}]),
         ("QA", "html", "<table><tr><td>Question: one?</td><td>A: two</td></tr></table>", [{"content_with_weight": "Question: one?\tAnswer: two"}]),
         ("QA", "text", "Q: ask\tA: answer\nmore", [{"content_with_weight": "Question: ask\tAnswer: answer\nmore"}]),
         ("Tag", "text", "prefix\nbody\tone.two, three", [{"content_with_weight": "prefix\nbody", "tag_kwd": ["one_two", "three"]}]),
@@ -147,3 +147,66 @@ async def test_full_text_tokenizer_normalizes_index_arrays() -> None:
     assert chunk["question_kwd"] == ["Q1, Q2?", "Q3?"]
     assert chunk["important_kwd"] == ["first", "second", "third", "fourth"]
     assert chunk["question_tks"] and chunk["important_tks"]
+
+
+@pytest.mark.parametrize(
+    ("lang", "fmt", "content", "expected"),
+    [
+        ("", "text", "A language model\tQ How does it work", "Question: A language model\tAnswer: Q How does it work"),
+        ("ENGLISH", "text", "QUESTION: Hello\tANSWER：world", "Question: Hello\tAnswer: world"),
+        ("Chinese", "text", "问题：谁？\t回答：我", "问题：谁？\t回答：我"),
+        ("", "markdown", "#Parent\n###Child\nANSWER: **text**", "Question: Parent\nChild\tAnswer: <p><strong>text</strong></p>"),
+    ],
+)
+async def test_qa_chunker_content(lang: str, fmt: str, content: str, expected: str) -> None:
+    graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
+    params = component_class("QAChunkerParam")()
+    params.update({"lang": lang})
+    qa = component_class("QAChunker")(graph, "QAChunker", params)
+    result = await qa.invoke(name="doc", output_format=fmt, **{fmt: content})
+    assert not result.get("_ERROR")
+    assert [item["content_with_weight"] for item in result["chunks"]] == [expected]
+
+
+def test_qa_markdown_respects_fences_and_heading_depth() -> None:
+    from core.app.qa import rmPrefix
+    from core.flow.chunker.builtin import _markdown_pairs
+
+    assert rmPrefix("Assistant\tResponse") == "Response"
+    text = "#One\n```\n#Not a heading\n```\n#######Not a heading\n##Two\nnext"
+    assert list(_markdown_pairs(text)) == [("One", text.split("\n", 1)[1].split("\n##Two")[0]), ("One\nTwo", "next")]
+
+
+def test_pipeline_templates_keep_editor_and_executable_edges_in_sync() -> None:
+    templates = Path(__file__).parents[2] / "agent/templates"
+    files = sorted(templates.glob("ingestion_pipeline_*.json"))
+    assert len(files) == 14
+    files.extend(templates / f"{key}.json" for key in ("advanced_ingestion_pipeline", "chunk_summary", "title_chunker"))
+    auto = "Extractor:AutoExtractDefault"
+    seen_ids = set()
+    for path in files:
+        raw = json.loads(path.read_text())
+        assert raw["id"] not in seen_ids
+        seen_ids.add(raw["id"])
+        graph = raw["dsl"]["graph"]
+        nodes = raw["dsl"]["components"]
+        assert {n["id"] for n in graph["nodes"]} == set(nodes)
+        assert {(e["source"], e["target"]) for e in graph["edges"]} == {(key, target) for key, node in nodes.items() for target in node["downstream"]}
+        parser = next(n["obj"]["params"] for n in nodes.values() if n["obj"]["component_name"] == "Parser")
+        assert "setups" not in parser and set(parser) - {"outputs"}
+        if path.stem.startswith("ingestion_pipeline_"):
+            name = path.stem.removeprefix("ingestion_pipeline_")
+            assert (auto in nodes) == (name not in {"qa", "tag", "resume", "table"})
+        if auto in nodes:
+            params = nodes[auto]["obj"]["params"]
+            assert params["field_name"] == params["llm_id"] == ""
+            assert params["auto_keywords"] == params["auto_questions"] == 0
+            (before,) = nodes[auto]["upstream"]
+            (after,) = nodes[auto]["downstream"]
+            assert nodes[before]["downstream"] == [auto] and nodes[after]["upstream"] == [auto]
+            assert nodes[after]["obj"]["component_name"] == "Tokenizer"
+        if path.stem == "ingestion_pipeline_resume":
+            params = nodes["Extractor:ThreeDrinksAct"]["obj"]["params"]
+            assert params["field_name"] and params["auto_keywords"] == params["auto_questions"] == 0
+        runtime = Pipeline(raw["dsl"], tenant_id="owner")
+        assert set(runtime.components) == set(nodes)

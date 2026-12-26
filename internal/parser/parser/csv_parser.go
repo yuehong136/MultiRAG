@@ -35,6 +35,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"html"
+	"io"
 	"regexp"
 	"strings"
 )
@@ -50,6 +51,7 @@ const csvSheetName = "Data"
 
 // CSVParser reads RFC-4180 CSV data and emits HTML <table> payloads.
 type CSVParser struct {
+	table                          map[string]any
 	ParseMethod                    string
 	OutputFormat                   string
 	ChunkRows                      int
@@ -75,6 +77,7 @@ func (p *CSVParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
+	p.table = tableSetup(setup)
 	if v, ok := setup["parse_method"].(string); ok && v != "" {
 		p.ParseMethod = v
 	}
@@ -136,6 +139,9 @@ func (p *CSVParser) ParseWithResultContext(ctx context.Context, filename string,
 		}
 	}
 
+	if p.table != nil {
+		return parseDelimitedTable(ctx, filename, data, p.table)
+	}
 	text := string(data)
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{
@@ -150,6 +156,7 @@ func (p *CSVParser) ParseWithResultContext(ctx context.Context, filename string,
 	}
 
 	reader := csv.NewReader(strings.NewReader(text))
+	reader.FieldsPerRecord = -1 // Keep short and long rows in the rendered table.
 	reader.LazyQuotes = true
 	reader.TrimLeadingSpace = true
 
@@ -253,4 +260,48 @@ func buildCSVHeaderRow(row []string) string {
 	}
 	b.WriteString("</tr>\n")
 	return b.String()
+}
+
+// FieldPos is one-based and counts both skipped blanks and embedded newlines.
+// Keep only actual CSV records, never one slice per intervening physical line.
+func parseDelimitedTable(ctx context.Context, filename string, data []byte, setup map[string]any) ParseResult {
+	if len(data) > MaxDocumentBytes {
+		return ParseResult{Err: fmt.Errorf("delimited table exceeds size limit")}
+	}
+	reader := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(data), "\uFEFF")))
+	reader.FieldsPerRecord = -1
+	if strings.HasSuffix(strings.ToLower(filename), ".tsv") {
+		reader.Comma = '\t'
+	}
+	var rows [][]any
+	var indices []int
+	remaining := maxTableCells
+	for {
+		if err := ctx.Err(); err != nil {
+			return ParseResult{Err: err}
+		}
+		record, err := reader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return ParseResult{Err: fmt.Errorf("delimited table: %w", err)}
+		}
+		line, _ := reader.FieldPos(0)
+		if line > maxTableRows || len(record) > maxTableColumns || len(record) > remaining {
+			return ParseResult{Err: fmt.Errorf("delimited table exceeds worksheet limits")}
+		}
+		remaining -= len(record)
+		row := make([]any, len(record))
+		for i, value := range record {
+			row[i] = csvIllegalCharsRe.ReplaceAllString(value, " ")
+		}
+		rows = append(rows, row)
+		indices = append(indices, line-1)
+	}
+	projected, err := tableRows(rows, 0, setup, indices...)
+	if err != nil {
+		return ParseResult{Err: err}
+	}
+	return ParseResult{OutputFormat: "json", JSON: projected, File: map[string]any{"name": filename, "size": len(data), "encoding": "utf-8"}}
 }

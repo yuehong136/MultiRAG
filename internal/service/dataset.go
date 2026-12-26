@@ -27,6 +27,7 @@ import (
 	"gorm.io/gorm/clause"
 	"math"
 	"math/rand"
+	"multirag/internal/agent/canvas"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -385,10 +386,15 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 		parserConfig = applyAutoMetadataConfig(parserConfig, req.AutoMetadataConfig)
 	}
 
-	parserConfig = common.GetParserConfig(parserID, parserConfig)
-	parserConfig["llm_id"] = tenant.LLMID
-	if tenant.TenantLLMID != nil && models.IsRegisteredModelID(*tenant.TenantLLMID) {
-		parserConfig["llm_id"] = *tenant.TenantLLMID
+	if pipelineID == nil {
+		parserConfig = common.GetParserConfig(parserID, parserConfig)
+		parserConfig["llm_id"] = datasetChatModel(tenant)
+		if err := validateDatasetParserConfigSize(parserConfig); err != nil {
+			return nil, common.CodeDataError, err
+		}
+	} else if parserID == "" {
+		// Retain a usable builtin when the dataset later leaves the pipeline.
+		parserID = "naive"
 	}
 
 	embdID := tenant.EmbdID
@@ -449,17 +455,23 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 		kb.Language = language
 	}
 
-	if pipelineID != nil && *pipelineID != "" {
+	if pipelineID != nil {
 		err = dao.DB.Transaction(func(tx *gorm.DB) error {
-			if err := requireOwnedPipeline(tx, tenantID, *pipelineID); err != nil {
+			defaults, err := datasetPipelineDefaults(tx, tenantID, *pipelineID, parserConfig)
+			if err != nil {
 				return err
 			}
+			cfg, err := defaults.parserConfig(defaults.params, parserConfig, datasetChatModel(tenant))
+			if err != nil {
+				return err
+			}
+			kb.ParserConfig = cfg
 			return tx.Create(kb).Error
 		})
 	} else {
 		err = s.kbDAO.Create(kb)
 	}
-	if errors.Is(err, errPipelineUnavailable) {
+	if errors.Is(err, errPipelineUnavailable) || errors.Is(err, errDatasetParserConfig) {
 		return nil, common.CodeDataError, err
 	}
 	if err != nil {
@@ -746,6 +758,87 @@ func normalizeDatasetPipelineID(pipelineID string) (*string, error) {
 
 	normalized := strings.ToLower(pipelineID)
 	return &normalized, nil
+}
+
+func datasetChatModel(tenant *entity.Tenant) string {
+	if tenant.TenantLLMID != nil && models.IsRegisteredModelID(*tenant.TenantLLMID) {
+		return *tenant.TenantLLMID
+	}
+	return tenant.LLMID
+}
+
+var errDatasetParserConfig = errors.New("Invalid dataset parser configuration")
+
+type datasetPipeline struct {
+	params  map[string]any
+	parsers map[string]bool
+}
+
+// Lock the owned canvas through the write. A foreign or non-dataflow ID must
+// never expose even the default parameters of its components.
+func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]any) (*datasetPipeline, error) {
+	raw, err := ownedPipelineDSL(tx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	dsl := map[string]any(raw)
+	if inner, ok := dsl["dsl"].(map[string]any); ok {
+		dsl = inner
+	}
+	graph, err := canvas.DecodeFromDSL(dsl)
+	if err != nil || graph.Components["File"].Obj.ComponentName != "File" || len(graph.Path) > 0 || len(graph.Components["File"].Upstream) > 0 {
+		return nil, errDatasetParserConfig
+	}
+	parsers := make(map[string]bool)
+	for key, value := range patch {
+		node, known := graph.Components[key]
+		if !known {
+			if strings.Contains(key, ":") {
+				return nil, errDatasetParserConfig
+			}
+			continue
+		}
+		params, ok := value.(map[string]any)
+		if !ok || params == nil || node.Obj.ComponentName == "File" {
+			return nil, errDatasetParserConfig
+		}
+		if node.Obj.ComponentName == "Parser" {
+			parsers[key] = true
+			if setups, present := params["setups"]; present {
+				families, ok := setups.(map[string]any)
+				if !ok || families == nil {
+					return nil, errDatasetParserConfig
+				}
+				if _, outputs := families["outputs"]; outputs {
+					return nil, errDatasetParserConfig
+				}
+			}
+		}
+		if _, hasOutputs := params["outputs"]; hasOutputs {
+			return nil, errDatasetParserConfig
+		}
+	}
+	for _, node := range graph.Components {
+		for _, edges := range [][]string{node.Upstream, node.Downstream} {
+			for _, next := range edges {
+				if _, ok := graph.Components[next]; !ok {
+					return nil, errDatasetParserConfig
+				}
+			}
+		}
+	}
+	return &datasetPipeline{params: common.ExtractPipelineDefaults(dsl), parsers: parsers}, nil
+}
+
+// A save merges nested defaults. A later run replaces only the supplied
+// top-level parameter keys of each component.
+func (p datasetPipeline) parserConfig(base, patch map[string]any, seedModel string) (entity.JSONMap, error) {
+	cfg := common.MergePipelineParameters(base, patch, p.params, p.parsers)
+	common.InjectExtractorLLMID(cfg, seedModel)
+	if err := validateDatasetParserConfigSize(cfg); err != nil {
+		return nil, fmt.Errorf("%w: %v", errDatasetParserConfig, err)
+	}
+	return cfg, nil
 }
 
 func validateDatasetParserConfigSize(parserConfig map[string]interface{}) error {
@@ -1079,7 +1172,7 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID 
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// A tenant lock serializes colliding renames across different datasets.
 		var tenant entity.Tenant
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id=? AND status=?", tenantID, "1").Take(&tenant).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "llm_id", "tenant_llm_id").Where("id=? AND status=?", tenantID, "1").Take(&tenant).Error; err != nil {
 			return err
 		}
 		var kb entity.Knowledgebase
@@ -1091,13 +1184,11 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID 
 			code = common.CodeDataError
 			return err
 		}
-		if selected, ok := updates["pipeline_id"].(*string); ok && selected != nil {
-			if err := requireOwnedPipeline(tx, kb.TenantID, *selected); err != nil {
-				if errors.Is(err, errPipelineUnavailable) {
-					code = common.CodeDataError
-				}
-				return err
+		if err := updateDatasetParser(tx, &tenant, &kb, req, updates); err != nil {
+			if errors.Is(err, errPipelineUnavailable) || errors.Is(err, errDatasetParserConfig) {
+				code = common.CodeDataError
 			}
+			return err
 		}
 		if req.Name != nil {
 			var n int64
@@ -1260,7 +1351,7 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req UpdateData
 		}
 		updates["pipeline_id"] = pipeline
 	} else if provided && kb.PipelineID != nil {
-		updates["pipeline_id"] = ""
+		updates["pipeline_id"] = (*string)(nil)
 	}
 	emb, explicit, err := datasetUpdateEmbeddingID(req)
 	if err != nil {
@@ -1286,22 +1377,97 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req UpdateData
 		}
 		updates["embd_id"] = emb
 	}
+	return updates, nil
+}
+
+// Settings for dataset-wide indexes and metadata are independent of the
+// selected canvas. Changing them must not require the old canvas to exist.
+func datasetSettings(config map[string]any) map[string]any {
+	var shared map[string]any
+	for _, key := range []string{"llm_id", "raptor", "graphrag", "metadata", "built_in_metadata", "enable_metadata", "compilation_template_group_id"} {
+		if value, exists := config[key]; exists {
+			if shared == nil {
+				shared = make(map[string]any)
+			}
+			shared[key] = value
+		}
+	}
+	return shared
+}
+
+func updateDatasetParser(tx *gorm.DB, tenant *entity.Tenant, kb *entity.Knowledgebase, req UpdateDatasetRequest, updates map[string]any) error {
 	if req.AutoMetadataConfig != nil {
 		req.ParserConfig = applyAutoMetadataConfig(req.ParserConfig, req.AutoMetadataConfig)
 	}
-	if len(req.ParserConfig) > 0 {
-		cfg := common.DeepMergeMaps(kb.ParserConfig, normalizeDatasetUpdateParserConfig(req.ParserConfig))
-		if children, ok := cfg["enable_children"].(bool); ok && !children && req.ParserConfig["parent_child"] != nil {
-			cfg["parent_child"] = map[string]any{}
-		}
-		if err := validateDatasetParserConfigSize(cfg); err != nil {
-			return nil, err
-		}
-		updates["parser_config"] = entity.JSONMap(cfg)
-	} else if provided && common.CanonicalParserID(parser) != common.CanonicalParserID(kb.ParserID) {
-		updates["parser_config"] = entity.JSONMap(common.GetParserConfig(parser, nil))
+	parser, provided := updates["parser_id"].(string)
+	if !provided {
+		parser = kb.ParserID
 	}
-	return updates, nil
+	current := ""
+	if kb.PipelineID != nil {
+		current = *kb.PipelineID
+	}
+	selected := current
+	change, explicit := updates["pipeline_id"].(*string)
+	if explicit {
+		selected = ""
+		if change != nil {
+			selected = *change
+		}
+	}
+	if selected != "" {
+		if !explicit && len(datasetSettings(req.ParserConfig)) == len(req.ParserConfig) {
+			if len(req.ParserConfig) > 0 {
+				cfg, err := (datasetPipeline{}).parserConfig(kb.ParserConfig, req.ParserConfig, "")
+				if err != nil {
+					return err
+				}
+				updates["parser_config"] = cfg
+			}
+			return nil
+		}
+		defaults, err := datasetPipelineDefaults(tx, kb.TenantID, selected, req.ParserConfig)
+		if err != nil {
+			return err
+		}
+		base := map[string]any(kb.ParserConfig)
+		model := ""
+		if selected != current {
+			base = common.DeepMergeMaps(defaults.params, datasetSettings(kb.ParserConfig))
+			model = datasetChatModel(tenant)
+		}
+		if selected != current || len(req.ParserConfig) > 0 {
+			cfg, err := defaults.parserConfig(base, req.ParserConfig, model)
+			if err != nil {
+				return err
+			}
+			updates["parser_config"] = cfg
+		}
+		return nil
+	}
+	switched := current != "" || (provided && common.CanonicalParserID(parser) != common.CanonicalParserID(kb.ParserID))
+	if len(req.ParserConfig) == 0 && !switched {
+		return nil
+	}
+	base := map[string]any(kb.ParserConfig)
+	if current != "" {
+		base = common.GetParserConfig(parser, datasetSettings(kb.ParserConfig))
+	} else if switched {
+		base = common.GetParserConfig(parser, nil)
+	}
+	patch := normalizeDatasetUpdateParserConfig(req.ParserConfig)
+	cfg := common.DeepMergeMaps(base, patch)
+	if children, ok := cfg["enable_children"].(bool); ok && !children && patch["parent_child"] != nil {
+		cfg["parent_child"] = map[string]any{}
+	}
+	if roles, ok := patch["table_column_roles"]; ok {
+		cfg["table_column_roles"] = roles
+	}
+	if err := validateDatasetParserConfigSize(cfg); err != nil {
+		return fmt.Errorf("%w: %v", errDatasetParserConfig, err)
+	}
+	updates["parser_config"] = entity.JSONMap(cfg)
+	return nil
 }
 
 func (s *DatasetService) newRaptorOrGraphRagTask(tx *gorm.DB, sampleDoc *entity.Document, taskType string, taskDocID string, queueDocID string, docIDs []string) (*entity.Task, map[string]interface{}, error) {

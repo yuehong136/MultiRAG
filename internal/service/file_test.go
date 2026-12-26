@@ -3,7 +3,11 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +17,7 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/parser/parser"
 	"multirag/internal/server"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/scratch"
@@ -330,4 +335,94 @@ func (index *renameIndex) UpdateChunks(ctx context.Context, condition, values ma
 		return errors.New("controlled lost title acknowledgement")
 	}
 	return nil
+}
+
+func agentAttachmentPDF(text string) []byte {
+	var pdf bytes.Buffer
+	pdf.WriteString("%PDF-1.4\n")
+	stream := "BT /F1 14 Tf 50 700 Td (" + text + ") Tj ET\n"
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(stream), stream),
+	}
+	var offsets []int
+	for i, obj := range objects {
+		offsets = append(offsets, pdf.Len())
+		fmt.Fprintf(&pdf, "%d 0 obj\n%s\nendobj\n", i+1, obj)
+	}
+	xref := pdf.Len()
+	fmt.Fprintf(&pdf, "xref\n0 %d\n0000000000 65535 f \n", len(objects)+1)
+	for _, offset := range offsets {
+		fmt.Fprintf(&pdf, "%010d 00000 n \n", offset)
+	}
+	fmt.Fprintf(&pdf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
+	return pdf.Bytes()
+}
+
+func TestAgentAttachmentPDF(t *testing.T) {
+	data := agentAttachmentPDF("Attachment")
+	for _, method := range []string{"", "Plain Text", "plain_text", "PlainText"} {
+		content, err := parseAgentUploadContent(t.Context(), "input.PDF", data, method)
+		if err != nil || strings.TrimSpace(content) != "Attachment" {
+			t.Fatal(method, content, err)
+		}
+	}
+	if _, err := parseAgentUploadContent(t.Context(), "input.pdf", data, "remote@mineru"); !errors.Is(err, parser.ErrUnsupported) {
+		t.Fatal(err)
+	}
+	for _, invalid := range [][]byte{nil, []byte("invalid"), agentAttachmentPDF("")} {
+		if text, err := parseAgentUploadContent(t.Context(), "input.pdf", invalid, ""); err == nil || text != "" {
+			t.Fatal("unreadable PDF accepted")
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := parseAgentUploadContent(ctx, "input.pdf", data, ""); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentAttachmentOrderScratch(t *testing.T) {
+	t.Setenv("MAX_FILE_NUM_PER_USER", "")
+	f := scratch.New(t)
+	factory := storage.GetStorageFactory()
+	old := factory.GetStorage()
+	factory.SetStorage(f.Store)
+	t.Cleanup(func() { factory.SetStorage(old) })
+	service := NewFileService()
+	data := agentAttachmentPDF("Attachment")
+	var imageData bytes.Buffer
+	if err := png.Encode(&imageData, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	files := agentUploadFileHeaders(t, "first", string(data), imageData.String())
+	files[1].Filename = "report.pdf"
+	files[2].Filename = "inline.png"
+	rows, err := service.UploadInfos(t.Context(), f.Prefix, files)
+	if err != nil || len(rows) != 3 {
+		t.Fatal(err)
+	}
+	f.ReadObject(t, f.Prefix+"-downloads", rows[1].ID, data)
+	var refs []map[string]any
+	for _, row := range rows {
+		refs = append(refs, map[string]any{"id": row.ID, "name": row.Name, "mime_type": row.MIMEType, "created_by": row.CreatedBy, "created_at": row.CreatedAt})
+	}
+	items, err := service.ParseAgentUploads(t.Context(), f.Prefix, refs, "Plain Text")
+	if err != nil || len(items) != 3 || !strings.Contains(items[0].(string), "first") || !strings.Contains(items[1].(string), "Attachment") || items[2] != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(imageData.Bytes()) {
+		t.Fatal(items, err)
+	}
+	if _, err := service.ParseAgentUploads(t.Context(), "other", refs, "Plain Text"); !errors.Is(err, ErrAgentFileUnavailable) {
+		t.Fatal(err)
+	}
+	if contents, err := service.ParseAgentUploads(t.Context(), f.Prefix, refs, "untrusted"); !errors.Is(err, parser.ErrUnsupported) || contents != nil {
+		t.Fatal(contents, err)
+	}
+	refs[1]["name"] = "plain.txt"
+	if contents, err := service.ParseAgentUploads(t.Context(), f.Prefix, refs, "Plain Text"); !errors.Is(err, ErrAgentFileUnavailable) || contents != nil {
+		t.Fatal(contents, err)
+	}
+	f.Journal.Event("agent-ordered-attachments-readback", map[string]any{"files": len(items), "tenant_checked": true})
 }

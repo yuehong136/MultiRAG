@@ -39,6 +39,7 @@ import (
 	"io"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
@@ -297,12 +298,11 @@ func TestIntegration_LoopStatePersistedOnInterrupt(t *testing.T) {
 	}
 }
 
-// TestIntegration_MaxIterationsExceeded_OnInvokePath asserts
-// that a sustained (non-converging) loop run surfaces
-// ErrLoopMaxIterationsExceeded through the outer invoke. This
-// uses a non-interrupting sub-workflow so the loop actually
-// reaches the cap.
-func TestIntegration_MaxIterationsExceeded_OnInvokePath(t *testing.T) {
+// TestIntegration_ExplicitMaxIterationsStops_OnInvokePath asserts that a
+// sustained non-converging loop returns normally when it reaches an explicit
+// cap. This uses a non-interrupting sub-workflow so the loop actually reaches
+// the cap.
+func TestIntegration_ExplicitMaxIterationsStops_OnInvokePath(t *testing.T) {
 	var subCalls atomic.Int64
 	subStore := newInMemoryStore()
 	sub := counterSub(t, &subCalls)
@@ -328,9 +328,12 @@ func TestIntegration_MaxIterationsExceeded_OnInvokePath(t *testing.T) {
 		t.Fatalf("compile: %v", err)
 	}
 
-	_, err = compiled.Invoke(context.Background(), 0)
-	if !errors.Is(err, ErrLoopMaxIterationsExceeded) {
-		t.Fatalf("got %v, want ErrLoopMaxIterationsExceeded", err)
+	out, err := compiled.Invoke(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if out != 3 {
+		t.Errorf("output: got %d, want 3", out)
 	}
 	if got := subCalls.Load(); got != 3 {
 		t.Errorf("sub invocations: got %d, want 3", got)
@@ -956,4 +959,50 @@ func contains(haystack, needle string) bool {
 		}
 	}
 	return false
+}
+
+func TestLoopStreamLifecycleAndSafetyCap(t *testing.T) {
+	for _, explicit := range []bool{true, false} {
+		var started int
+		finished := make(chan error, 2)
+		outer := compose.NewWorkflow[int, int]()
+		options := []LoopOption{
+			WithLoopStream(LoopStreamEveryIteration),
+			WithLoopLifecycleHooks(func(ctx context.Context, input any) { started++ }, func(ctx context.Context, err error) { finished <- err }),
+		}
+		if explicit {
+			options = append(options, WithLoopMaxIterations(3))
+		}
+		node, err := AddLoopNode(t.Context(), outer, "loop", buildSubIncrement(t), func(ctx context.Context, i, prev, next int) (bool, error) { return false, nil }, options...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		node.AddInput(compose.START)
+		outer.End().AddInput("loop")
+		compiled, err := outer.Compile(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader, err := compiled.Stream(t.Context(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks, err := drainStreamUntilError(t, reader)
+		var finishErr error
+		select {
+		case finishErr = <-finished:
+		case <-time.After(time.Second):
+			t.Fatal("missing loop finish")
+		}
+		if started != 1 || len(finished) > 0 {
+			t.Fatal("unbalanced lifecycle", started, len(finished))
+		}
+		if explicit {
+			if err != nil || finishErr != nil || len(chunks) != 3 || chunks[2] != 3 {
+				t.Fatal(chunks, err, finishErr)
+			}
+		} else if !errors.Is(err, ErrLoopMaxIterationsExceeded) || !errors.Is(finishErr, ErrLoopMaxIterationsExceeded) {
+			t.Fatal("missing safety cap error", err, finishErr)
+		}
+	}
 }

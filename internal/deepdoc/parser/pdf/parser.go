@@ -163,7 +163,10 @@ func (p *Parser) processPage(ctx context.Context, engine pdf.PDFEngine, pg int,
 	medianH := util.MedianCharHeight(chars)
 	medianW := util.MedianCharWidth(chars)
 	isEnglish := util.DetectEnglishPage(chars, p.SampleChars)
-	isScanNoise := util.IsScanNoise(util.FullTextFromChars(map[int][]pdf.TextChar{pg: chars}))
+	pageText := util.FullTextFromChars(map[int][]pdf.TextChar{pg: chars})
+	// Short words can trip the scan heuristic before IsGarbledPage runs.
+	// Keep unsupported scripts unless the extractor emitted placeholder glyphs.
+	isScanNoise := util.IsScanNoise(pageText) && (util.PdfOxideUnmappedGarbled(pageText) || util.OcrCanRepresent(pageText))
 
 	if err := ctx.Err(); err != nil {
 		return pageResult{

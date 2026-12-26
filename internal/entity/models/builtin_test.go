@@ -190,7 +190,7 @@ func TestBuiltinInvalidCallsHaveNoHTTPAndUnsupportedFails(t *testing.T) {
 }
 
 func TestBuiltinConfigurationAndDiscovery(t *testing.T) {
-	for _, endpoint := range []string{"", "ftp://example.test", "http://", "http://user:pass@example.test", "http://example.test?q=x", "http://example.test/#fragment"} {
+	for _, endpoint := range []string{"", "ftp://example.test", "http://", "http://:9000", "http://example.test:0", "https://example.test:65536", "http://user:pass@example.test", "http://example.test?q=x", "http://example.test/#fragment"} {
 		if model, err := NewBuiltinModel(endpoint, "owned-model"); model != nil || err == nil {
 			t.Fatal("invalid endpoint accepted", endpoint)
 		}

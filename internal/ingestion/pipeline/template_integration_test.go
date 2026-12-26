@@ -767,7 +767,9 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read template: %v", err)
 			}
-			if templateUsesComponent(t, templateBytes, "Extractor") {
+			// Only the resume template uses a custom prompt. The other files
+			// must run their own graph, including the disabled Extractor.
+			if filepath.Base(file) == "ingestion_pipeline_resume.json" {
 				runResumeTemplateEndpoint(t)
 				return
 			}
@@ -817,6 +819,17 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 			chunks, ok := payload["chunks"].([]map[string]any)
 			if !ok || len(chunks) == 0 {
 				t.Fatalf("chunks = %T/%v, want non-empty []map[string]any", payload["chunks"], payload["chunks"])
+			}
+			if templateUsesComponent(t, templateBytes, "Extractor") {
+				state := stateFromRunOutput(t, out)
+				entry, ok := state["Extractor:AutoExtractDefault"]
+				if !ok || entry["output_format"] != "chunks" {
+					t.Fatalf("automatic extraction did not reach the tokenizer: %v", entry)
+				}
+				forwarded, ok := entry["chunks"].([]map[string]any)
+				if !ok || len(forwarded) != len(chunks) {
+					t.Fatalf("extractor discarded rows: %T, want %d", entry["chunks"], len(chunks))
+				}
 			}
 			var joined strings.Builder
 			for _, chunk := range chunks {

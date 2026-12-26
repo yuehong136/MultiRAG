@@ -55,9 +55,10 @@ func TestDispatch_PDFVisionJSON_RealPDFFixture(t *testing.T) {
 	data := testpdf.Build("MultiRAG portable PDF fixture")
 
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["parse_method"] = "CustomVLM"
-	param.Setups["pdf"]["output_format"] = "json"
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "CustomVLM"
+	setups["pdf"]["output_format"] = "json"
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    data,
@@ -100,8 +101,9 @@ func TestDispatch_PDFMarkdown_UsesConfiguredOutputFormat(t *testing.T) {
 	data := testpdf.Build("MultiRAG portable PDF fixture")
 
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["output_format"] = "markdown"
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["output_format"] = "markdown"
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    data,
@@ -127,9 +129,10 @@ func TestDispatch_PDFPlainText_UsesConfiguredBackend(t *testing.T) {
 	data := testpdf.Build("MultiRAG portable PDF fixture")
 
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["parse_method"] = "plain_text"
-	param.Setups["pdf"]["output_format"] = "json"
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "plain_text"
+	setups["pdf"]["output_format"] = "json"
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    data,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"multirag/internal/agent/runtime"
 	"multirag/internal/agent/workflowx"
@@ -91,7 +92,19 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			state.EnsureSysDate()
 			return state
 		}
-		return NewCanvasState("", "")
+		state := NewCanvasState("", "")
+		state.SetHistory(c.History)
+		state.SetMemory(c.Memory)
+		for key, value := range c.Globals {
+			if name, ok := strings.CutPrefix(key, "env."); ok {
+				state.SetEnv(name, value)
+			} else if key == "sys.history" || key == "sys.conversation_turns" {
+				state.SetSys(strings.TrimPrefix(key, "sys."), value)
+			} else if !strings.HasPrefix(key, "sys.") {
+				state.SetGlobal(key, value)
+			}
+		}
+		return state
 	}
 
 	wf := compose.NewWorkflow[map[string]any, map[string]any](
@@ -249,7 +262,28 @@ func addMacroNode(ctx context.Context, wf *compose.Workflow[map[string]any, map[
 		if err != nil {
 			return nil, nil, err
 		}
-		var opts []workflowx.LoopOption
+		// The macro does not run through the ordinary component wrapper.
+		// Bracket the whole invocation, including the stream's lifetime, once.
+		opts := []workflowx.LoopOption{
+			workflowx.WithLoopStream(workflowx.LoopStreamEveryIteration),
+			workflowx.WithLoopLifecycleHooks(
+				func(ctx context.Context, input any) {
+					if emit, _ := ctx.Value(runMetaKey{}).(func(string, map[string]any)); emit != nil {
+						in, _ := input.(map[string]any)
+						emit("node_started", map[string]any{"component_id": id, "component_name": "Loop", "component_type": "Loop", "created_at": time.Now().Unix(), "inputs": nodeInputs(in)})
+					}
+				},
+				func(ctx context.Context, err error) {
+					if emit, _ := ctx.Value(runMetaKey{}).(func(string, map[string]any)); emit != nil && !IsInterruptError(err) {
+						event := map[string]any{"component_id": id, "component_name": "Loop", "component_type": "Loop", "created_at": time.Now().Unix()}
+						if err != nil {
+							event["error"] = "Node execution failed."
+						}
+						emit("node_finished", event)
+					}
+				},
+			),
+		}
 		if exp.MaxIters > 0 {
 			opts = append(opts, workflowx.WithLoopMaxIterations(exp.MaxIters))
 		}

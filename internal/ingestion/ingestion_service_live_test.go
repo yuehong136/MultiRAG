@@ -45,7 +45,7 @@ func TestIngestorJetStreamRedelivery(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	if err := engine.InitMessageQueueEngine(cfg.TaskExecutor.MessageQueueType); err != nil {
+	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
 		t.Fatal(err)
 	}
 	queue := engine.GetMessageQueueEngine()

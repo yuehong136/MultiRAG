@@ -17,14 +17,13 @@ package canvas
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"testing"
 
 	"multirag/internal/agent/runtime"
 )
 
-// stubComponent records the params it was constructed with so a test can
-// assert that buildNodeBody forwarded the merged setups. Its Invoke is a
-// no-op echo.
 type stubComponent struct {
 	params map[string]any
 }
@@ -33,35 +32,19 @@ func (s *stubComponent) Invoke(_ context.Context, in map[string]any) (map[string
 	return in, nil
 }
 
-// TestBuildNodeBody_OverrideParams asserts that a run-level setups override
-// (threaded via ctx, keyed by cpnID) is merged into the component's
-// `params["setups"]` before the factory is called. Only the entry for the
-// component's own cpnID applies. The merge is shallow: a top-level key
-// present in the override fully replaces the base entry for that key
-// (no inner deep-merge), while base keys absent from the override survive.
 func TestBuildNodeBody_OverrideParams(t *testing.T) {
 	captured := map[string]any{}
 	factory := func(name string, params map[string]any) (runtime.Component, error) {
-		// Deep-shallow copy so later mutations by the builder don't
-		// hide what the factory actually received.
-		cp := make(map[string]any, len(params))
-		for k, v := range params {
-			cp[k] = v
-		}
-		captured = cp
-		return &stubComponent{params: cp}, nil
+		captured = params
+		return &stubComponent{params: params}, nil
 	}
 
 	baseParams := map[string]any{
-		"setups": map[string]any{
-			"pdf": map[string]any{
-				"output_format": "one",
-				"parse_method":  "naive",
-			},
-			"doc": map[string]any{
-				"output_format": "one",
-			},
-		},
+		"pdf":       map[string]any{"output_format": "one", "parse_method": "naive"},
+		"doc":       map[string]any{"output_format": "one"},
+		"formats":   []any{"a", "b"},
+		"enabled":   true,
+		"threshold": 1,
 	}
 	// Run-level override is keyed by cpnID. For "cpn-parser": the whole
 	// "pdf" entry is replaced (parse_method is dropped), and a new "docx"
@@ -69,6 +52,9 @@ func TestBuildNodeBody_OverrideParams(t *testing.T) {
 	// override. The entry for a different cpnID must not leak in.
 	override := map[string]any{
 		"cpn-parser": map[string]any{
+			"formats":   []any{"x"},
+			"enabled":   false,
+			"threshold": 0,
 			"pdf": map[string]any{
 				"output_format": "detailed",
 			},
@@ -94,44 +80,24 @@ func TestBuildNodeBody_OverrideParams(t *testing.T) {
 		t.Fatalf("body: %v", err)
 	}
 
-	got, ok := captured["setups"].(map[string]any)
-	if !ok {
-		t.Fatalf("factory did not receive a setups map: %#v", captured["setups"])
+	want := map[string]any{
+		"pdf":       map[string]any{"output_format": "detailed"},
+		"doc":       map[string]any{"output_format": "one"},
+		"docx":      map[string]any{"output_format": "one"},
+		"formats":   []any{"x"},
+		"enabled":   false,
+		"threshold": 0,
 	}
-	// doc is untouched (absent from the override).
-	if v, _ := got["doc"].(map[string]any); v == nil || v["output_format"] != "one" {
-		t.Errorf("doc should be preserved from base: %#v", got["doc"])
-	}
-	// docx injected by the override (was absent in base).
-	if v, _ := got["docx"].(map[string]any); v == nil || v["output_format"] != "one" {
-		t.Errorf("docx injection missing: %#v", got["docx"])
-	}
-	// pdf: the override fully replaces the base entry, so output_format is
-	// overridden and the base-only parse_method is dropped (shallow merge).
-	pdf, _ := got["pdf"].(map[string]any)
-	if pdf == nil {
-		t.Fatalf("pdf setup missing: %#v", got)
-	}
-	if pdf["output_format"] != "detailed" {
-		t.Errorf("pdf.output_format not overridden: %#v", pdf)
-	}
-	if _, ok := pdf["parse_method"]; ok {
-		t.Errorf("pdf.parse_method should be dropped by shallow merge: %#v", pdf)
+	if !reflect.DeepEqual(captured, want) {
+		t.Fatalf("params=%#v want=%#v", captured, want)
 	}
 }
 
-// TestBuildNodeBody_OverrideParamsNilIsNoOp asserts that with no override in
-// ctx the component receives exactly its base params (no spurious setups key
-// injected, and the original map is untouched).
 func TestBuildNodeBody_OverrideParamsNilIsNoOp(t *testing.T) {
 	captured := map[string]any{}
 	factory := func(name string, params map[string]any) (runtime.Component, error) {
-		cp := make(map[string]any, len(params))
-		for k, v := range params {
-			cp[k] = v
-		}
-		captured = cp
-		return &stubComponent{params: cp}, nil
+		captured = params
+		return &stubComponent{params: params}, nil
 	}
 	baseParams := map[string]any{"name": "x"}
 
@@ -143,10 +109,47 @@ func TestBuildNodeBody_OverrideParamsNilIsNoOp(t *testing.T) {
 	if _, err := body(context.Background(), map[string]any{}); err != nil {
 		t.Fatalf("body: %v", err)
 	}
-	if _, ok := captured["setups"]; ok {
-		t.Errorf("setups key should not be injected when no override is present: %#v", captured)
+	if !reflect.DeepEqual(captured, map[string]any{"name": "x"}) || !reflect.DeepEqual(captured, baseParams) {
+		t.Fatalf("unexpected params=%#v base=%#v", captured, baseParams)
 	}
-	if _, ok := baseParams["setups"]; ok {
-		t.Errorf("base params map must not be mutated: %#v", baseParams)
+}
+
+func TestCompile_OverrideParamsIsolatedAfterFactoryFailure(t *testing.T) {
+	base := map[string]any{"doc": map[string]any{"tags": []string{"base"}}}
+	patch := map[string]any{"pdf": map[string]any{"tags": []string{"override"}}}
+	graph := &Canvas{
+		Components: map[string]CanvasComponent{
+			"parser": {Obj: CanvasComponentObj{ComponentName: "Parser", Params: base}},
+		},
+		Path: []string{"parser"},
+	}
+	originalBase := runtime.CloneComponentParams(base)
+	originalPatch := runtime.CloneComponentParams(patch)
+	failure := errors.New("invalid parser settings")
+	runs := 0
+	ctx := WithComponentFactory(context.Background(), func(_ string, params map[string]any) (runtime.Component, error) {
+		runs++
+		for key, want := range map[string]string{"doc": "base", "pdf": "override"} {
+			item, _ := params[key].(map[string]any)
+			tags, _ := item["tags"].([]string)
+			if len(tags) != 1 || tags[0] != want {
+				t.Fatalf("run %d %s tags=%#v want %q", runs, key, tags, want)
+			}
+			tags[0] = "changed"
+		}
+		if runs == 1 {
+			return nil, failure
+		}
+		return &stubComponent{params: params}, nil
+	})
+	option := WithOverrideParams(map[string]any{"parser": patch})
+	if _, err := Compile(ctx, graph, option); !errors.Is(err, failure) {
+		t.Fatalf("first compile: %v", err)
+	}
+	if _, err := Compile(ctx, graph, option); err != nil {
+		t.Fatalf("second compile: %v", err)
+	}
+	if runs != 2 || !reflect.DeepEqual(base, originalBase) || !reflect.DeepEqual(patch, originalPatch) {
+		t.Fatalf("factory runs=%d base=%#v override=%#v", runs, base, patch)
 	}
 }

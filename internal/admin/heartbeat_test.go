@@ -138,3 +138,27 @@ func TestVisibleServiceIDsAndQueueTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheIsSeparateFromQueueAndWorkerHeartbeats(t *testing.T) {
+	raw := []map[string]any{
+		{"service_type": "cache", "name": "redis", "extra": map[string]any{"database": 2, "password": "private"}},
+		{"service_type": "ingestor", "name": "ingestor"},
+		{"service_type": "message_queue", "name": "nats"},
+	}
+	rows := visibleServiceConfigs(raw)
+	if len(rows) != 2 || rows[0]["name"] != "redis" || rows[1]["name"] != "nats" {
+		t.Fatal("static inventory must not duplicate worker heartbeats")
+	}
+	if extra := publicServiceConfig(rows[0])["extra"].(map[string]any); len(extra) != 1 || extra["database"] != 2 {
+		t.Fatal("cache exposed private configuration")
+	}
+	service := &Service{}
+	result, err := service.GetServiceDetails(rows[0])
+	if err != nil || result["service_name"] != "redis" || result["status"] != "timeout" || result["error"] != "Redis client not initialized" {
+		t.Errorf("missing Redis diagnostic: %v %v", result, err)
+	}
+	legacy, err := service.GetServiceDetails(map[string]any{"service_type": "message_queue", "name": "redis"})
+	if err != nil || legacy["status"] != "unknown" {
+		t.Fatalf("old Redis queue probe still active: %v %v", legacy, err)
+	}
+}

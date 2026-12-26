@@ -961,7 +961,7 @@ func visibleServiceConfigs(configs []map[string]any) []map[string]any {
 	result := make([]map[string]any, 0, len(configs))
 	for _, config := range configs {
 		switch config["service_type"] {
-		case "message_queue", "meta_data", "retrieval", "file_store", "olap", "tracing":
+		case "cache", "message_queue", "meta_data", "retrieval", "file_store", "olap", "tracing":
 			item := maps.Clone(config)
 			item["id"] = len(result)
 			result = append(result, item)
@@ -1018,10 +1018,13 @@ func (s *Service) GetServiceDetails(configDict map[string]interface{}) (map[stri
 		return s.checkOlapAlive(name)
 	case "meta_data":
 		return s.getMySQLStatus(name)
+	case "cache":
+		if name == "redis" {
+			return s.getRedisInfo(name)
+		}
+		return map[string]any{"service_name": name, "status": "unknown", "message": "Unsupported cache"}, nil
 	case "message_queue":
 		switch name {
-		case "redis":
-			return s.getRedisInfo(name)
 		case "nats":
 			queue := engine.GetMessageQueueEngine()
 			if queue == nil {
@@ -1045,8 +1048,6 @@ func (s *Service) GetServiceDetails(configDict map[string]interface{}) (map[stri
 		return s.checkMultiRAGServerAlive(name)
 	case "file_store":
 		return s.checkMinioAlive(name)
-	case "task_executor":
-		return s.checkTaskExecutorAlive(name)
 	default:
 		return map[string]interface{}{
 			"service_name": name,
@@ -1363,16 +1364,6 @@ func (s *Service) checkMinioAlive(name string) (map[string]interface{}, error) {
 		"service_name": name,
 		"status":       "timeout",
 		"message":      fmt.Sprintf("Confirm elapsed: %.1f ms.", float64(elapsed)),
-	}, nil
-}
-
-// checkTaskExecutorAlive checks if task executor is alive
-func (s *Service) checkTaskExecutorAlive(name string) (map[string]interface{}, error) {
-	// TODO: Implement actual task executor health check
-	return map[string]interface{}{
-		"service_name": name,
-		"status":       "unknown",
-		"message":      "Task executor health check not implemented",
 	}, nil
 }
 
@@ -1765,7 +1756,7 @@ func publicServiceConfig(config map[string]interface{}) map[string]interface{} {
 	}
 	if extra, ok := config["extra"].(map[string]interface{}); ok {
 		visible := make(map[string]interface{})
-		for _, key := range []string{"database", "db_name", "message_queue_type", "meta_type", "mq_type", "retrieval_type", "store_type"} {
+		for _, key := range []string{"database", "db_name", "meta_type", "mq_type", "retrieval_type", "store_type"} {
 			if val, ok := extra[key]; ok {
 				visible[key] = val
 			}

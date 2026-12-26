@@ -80,3 +80,52 @@ func TestOptionalServiceHostValidation(t *testing.T) {
 	}
 	t.Fatal("no service row for enabled analytics")
 }
+
+func TestIngestorUsesOwnQueueAndRedisRemainsCache(t *testing.T) {
+	oldCfg, oldViper, oldRows := globalConfig, globalViper, allConfigs
+	t.Cleanup(func() { globalConfig, globalViper, allConfigs = oldCfg, oldViper, oldRows })
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	load := func(extra string) error {
+		t.Helper()
+		input := "task_executor: {message_queue_type: redis}\nredis: {host: '127.0.0.1:6380', db: 3}\nnats: {host: localhost, port: 4223}\n" + extra
+		if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return Init(path)
+	}
+	if err := load("ingestor: {mq_type: nats}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if GetConfig().Ingestor.MQType != "nats" {
+		t.Fatal("Python worker configuration overrode ingestor")
+	}
+	inventory := map[string]map[string]any{}
+	for _, item := range GetAllConfigs() {
+		inventory[item["name"].(string)] = item
+	}
+	cache := inventory["redis"]
+	if cache["service_type"] != "cache" || cache["extra"].(map[string]any)["mq_type"] != nil || cache["extra"].(map[string]any)["database"] != 3 {
+		t.Fatal("invalid cache inventory")
+	}
+	if inventory["nats"]["service_type"] != "message_queue" || inventory["nats"]["port"] != 4223 || inventory["task_executor"] != nil {
+		t.Fatal("incorrect queue inventory")
+	}
+	if row := inventory["ingestor"]; row["service_type"] != "ingestor" || row["extra"].(map[string]any)["mq_type"] != "nats" {
+		t.Fatal("no ingestor configuration")
+	}
+	if err := load(""); err != nil || GetConfig().Ingestor.MQType != "" {
+		t.Fatalf("retained a stale queue on reload: %v", err)
+	}
+	for _, item := range GetAllConfigs() {
+		if item["name"] == "ingestor" {
+			t.Fatal("invented an unconfigured ingestor")
+		}
+	}
+	if err := load("ingestor: {mq_type: redis}\n"); err == nil {
+		t.Fatal("unsupported Go queue accepted")
+	}
+	t.Setenv("MULTIRAG_INGESTOR_MQ_TYPE", "nats")
+	if err := load(""); err != nil || GetConfig().Ingestor.MQType != "nats" {
+		t.Fatalf("environment override lost: %v", err)
+	}
+}

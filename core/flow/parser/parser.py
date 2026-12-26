@@ -19,7 +19,7 @@ import logging
 import os
 import random
 import re
-from copy import copy
+from copy import copy, deepcopy
 from typing import Any
 
 import numpy as np
@@ -53,6 +53,7 @@ from core.flow.parser.schema import ParserFromUpstream
 from core.flow.parser.utils import (
     enhance_media_sections_with_vision,
     extract_word_outlines,
+    is_tcadp_method,
     remove_toc,
     remove_toc_pdf,
     remove_toc_word,
@@ -67,7 +68,10 @@ from deepdoc.parser.tcadp_parser import TCADPParser
 
 
 def _pdf_method(conf: dict[str, Any]) -> str:
-    raw = (conf.get("parse_method") or conf.get("layout_recognizer") or "").strip()
+    layout = (conf.get("layout_recognizer") or "").strip()
+    if layout.casefold().startswith("mineru") or "@mineru" in layout.casefold():
+        return "mineru"
+    raw = (conf.get("parse_method") or layout).strip()
     return {"plaintext": "plain_text", "plain text": "plain_text", "tcadp": "tcadp parser", "tcadp_parser": "tcadp parser"}.get(raw.lower(), raw)
 
 
@@ -177,6 +181,7 @@ class ParserParam(ProcessParamBase):
                     "xls",
                     "xlsx",
                     "csv",
+                    "tsv",
                 ],
             },
             "doc": {
@@ -264,6 +269,31 @@ class ParserParam(ProcessParamBase):
                 "output_format": "json",
             },
         }
+
+    def update(self, conf: dict[str, Any], allow_redundant: bool = False) -> "ParserParam":
+        """Load both saved setups and direct family parameters without mutating the graph."""
+        options = deepcopy(conf)
+        saved = options.pop("setups", {})
+        if not isinstance(saved, dict):
+            raise ValueError("Parser setups must be an object")
+        for family, defaults in self.setups.items():
+            # A run-level family replaces that entire branch of the saved DSL.
+            # Only parser defaults can fill missing keys in the replacement.
+            config = options.pop(family, saved.get(family, {}))
+            if not isinstance(config, dict):
+                raise ValueError(f"Parser {family} must be an object")
+            if family == "pdf" and config.get("layout_recognizer"):
+                defaults.pop("parse_method", None)
+            if family in {"audio", "video"} and "llm_id" in config:
+                config["vlm"] = {"llm_id": config["llm_id"]}
+            defaults.update(config)
+        super().update(options, allow_redundant)
+        return self
+
+    def as_dict(self) -> dict[str, Any]:
+        params = super().as_dict()
+        params.update(params.pop("setups"))
+        return params
 
     def check(self) -> None:
         for file_type, setup in self.setups.items():
@@ -592,7 +622,7 @@ class Parser(ProcessBase):
                     box["positions"] = [[position[0] + 1, position[1], position[2], position[3], position[4]] for position in positions]
                 bboxes.append(box)
 
-        elif parse_method.lower() == "tcadp parser":
+        elif is_tcadp_method(parse_method):
             table_result_type = conf.get("table_result_type", "1")
             markdown_image_response_type = conf.get("markdown_image_response_type", "1")
             pdf_parser = TCADPParser(
@@ -910,7 +940,7 @@ class Parser(ProcessBase):
         parse_method = conf.get("parse_method", "deepdoc")
 
         # Handle TCADP parser
-        if parse_method.lower() == "tcadp parser":
+        if is_tcadp_method(parse_method):
             table_result_type = conf.get("table_result_type", "1")
             markdown_image_response_type = conf.get("markdown_image_response_type", "1")
             tcadp_parser = TCADPParser(table_result_type=table_result_type, markdown_image_response_type=markdown_image_response_type)
@@ -971,6 +1001,10 @@ class Parser(ProcessBase):
                         md_content += table + "\n\n"
 
                 self.set_output("markdown", md_content)
+        elif conf.get("output_format") == "json" and conf.get("column_mode") in ("auto", "manual") and name.lower().endswith((".csv", ".tsv", ".xlsx")):
+            from core.flow.parser.table_rows import parse_table_rows
+
+            self.set_output("json", parse_table_rows(name, blob, conf))
         else:
             # Default DeepDOC parser
             spreadsheet_parser = ExcelParser()
@@ -1117,7 +1151,7 @@ class Parser(ProcessBase):
         parse_method = conf.get("parse_method", "deepdoc")
 
         # Handle TCADP parser
-        if parse_method.lower() == "tcadp parser":
+        if is_tcadp_method(parse_method):
             table_result_type = conf.get("table_result_type", "1")
             markdown_image_response_type = conf.get("markdown_image_response_type", "1")
             tcadp_parser = TCADPParser(table_result_type=table_result_type, markdown_image_response_type=markdown_image_response_type)

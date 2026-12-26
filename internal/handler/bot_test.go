@@ -922,3 +922,69 @@ func TestAgentbotCompletionAudioAndCancellation(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentbotEarlyAnswerAndPause(t *testing.T) {
+	stub := &stubBotService{agentbotCompleteFn: func(ctx context.Context, tenantID, agentID string, req service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error) {
+		events := make(chan service.AgentRunEvent, 3)
+		events <- service.AgentRunEvent{Event: "message", SessionID: "early", Data: map[string]any{"content": "Before input", "secret": "hidden"}}
+		events <- service.AgentRunEvent{Event: "message_end", SessionID: "early", Data: map[string]any{"secret": "hidden"}}
+		events <- service.AgentRunEvent{Event: "waiting_for_user", SessionID: "early", Data: map[string]any{"input_spec": map[string]any{"inputs": map[string]any{"approval": map[string]any{"type": "text"}}, "tips": "Enter reply", "secret": "hidden"}}}
+		close(events)
+		return events, common.CodeSuccess, nil
+	}}
+	engine := botTestEngine(stub)
+	for _, body := range []string{`{"query":"check","stream":true}`, `{"query":"check","stream":false}`} {
+		response := doJSON(engine, http.MethodPost, "/api/v1/agentbots/a1/completions", body)
+		raw := response.Body.String()
+		if !strings.Contains(raw, "Before input") || !strings.Contains(raw, "Enter reply") || strings.Contains(raw, "hidden") {
+			t.Fatal(raw)
+		}
+		if strings.Contains(body, "true") {
+			frames := parseBotSSEFrames(t, response.Body.Bytes())
+			if len(frames) != 4 || !strings.Contains(frames[1], `"event":"message_end"`) || !strings.Contains(frames[2], `"event":"user_inputs"`) || frames[3] != "[DONE]" {
+				t.Fatal(frames)
+			}
+		} else {
+			var form struct {
+				Data struct {
+					Event string
+					Data  struct {
+						Content, Tips string
+						Inputs        map[string]any
+					}
+				}
+			}
+			if json.Unmarshal(response.Body.Bytes(), &form) != nil || form.Data.Event != "user_inputs" || form.Data.Data.Content != "Before input" || form.Data.Data.Tips != "Enter reply" || form.Data.Data.Inputs["approval"] == nil {
+				t.Fatal(raw)
+			}
+		}
+	}
+}
+
+func TestAgentbotCompletionFormInputs(t *testing.T) {
+	var captured service.AgentbotCompletionRequest
+	stub := &stubBotService{agentbotCompleteFn: func(ctx context.Context, tenantID, agentID string, req service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error) {
+		captured = req
+		ch := make(chan service.AgentRunEvent, 1)
+		ch <- service.AgentRunEvent{Event: "workflow_finished", SessionID: req.SessionID}
+		close(ch)
+		return ch, common.CodeSuccess, nil
+	}}
+	router := botTestEngine(stub)
+	for _, sid := range []string{"", "continued"} {
+		payload := `{"query":"","inputs":{"approval":{"type":"text","order":0,"value":"approved"},"flag":{"type":"bool","value":false},"none":{"type":"text"},"raw":"yes","nested":{"type":"object","value":"{\"value\":9007199254740993}"},"partial":{"type":"object","value":"{"},"legacy":{"free":1}},"session_id":"` + sid + `","stream":false}`
+		response := doJSON(router, http.MethodPost, "/api/v1/agentbots/a1/completions", payload)
+		if response.Code != http.StatusOK || captured.SessionID != sid || captured.Question != "" || captured.Query != "" {
+			t.Fatalf("request: %s", response.Body.String())
+		}
+		fields := captured.UserInput
+		if len(fields) != 7 || fields["approval"] != "approved" || fields["flag"] != false || fields["none"] != nil || fields["partial"] != "{" || fields["raw"] != "yes" {
+			t.Fatalf("form fields: %#v", fields)
+		}
+		nested, _ := fields["nested"].(map[string]any)
+		legacy, _ := fields["legacy"].(map[string]any)
+		if nested["value"] != json.Number("9007199254740993") || legacy["free"] == nil {
+			t.Fatalf("object changed: %#v", fields)
+		}
+	}
+}

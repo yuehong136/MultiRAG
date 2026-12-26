@@ -306,8 +306,8 @@ func runAPI(config *server.Config, name string, migrateDB bool) error {
 		return fmt.Errorf("initialize query builder: %w", err)
 	}
 
-	if config.TaskExecutor.MessageQueueType == "nats" {
-		if err := engine.InitMessageQueueEngine("nats"); err != nil {
+	if config.Ingestor.MQType != "" {
+		if err := engine.InitMessageQueueEngine(config.Ingestor.MQType); err != nil {
 			return fmt.Errorf("initialize document queue: %w", err)
 		}
 		defer engine.GetMessageQueueEngine().Close()
@@ -366,6 +366,7 @@ func startServer(config *server.Config, name string) error {
 	taskHandler := handler.NewTaskHandler(taskService)
 	searchbotService := service.NewSearchbotService(modelProviderService)
 	chatHandler.SetMindMapDependencies(searchService, chunkService, searchbotService)
+	chatHandler.SetAudioModels(modelProviderService)
 	searchbotHandler := handler.NewSearchbotHandlerWithAsk(searchbotService, chunkService, askService)
 	pluginHandler := handler.NewPluginHandler(service.NewPluginService())
 	store := engine.Get()
@@ -584,7 +585,7 @@ func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) (err error) {
 		defer storage.CloseStorage()
 	}
 	// The admin server can still serve reads when the ingestion queue is unavailable.
-	if err := engine.InitMessageQueueEngine(cfg.TaskExecutor.MessageQueueType); err != nil {
+	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
 		common.Warn("Ingestion message queue unavailable", zap.Error(err))
 	} else {
 		defer engine.GetMessageQueueEngine().Close()
@@ -692,7 +693,7 @@ func loadModelCatalog() error {
 }
 
 func runIngestor(cfg *server.Config, name string, migrateDB bool) (err error) {
-	if err := engine.InitMessageQueueEngine(cfg.TaskExecutor.MessageQueueType); err != nil {
+	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
 		return fmt.Errorf("initialize message queue: %w", err)
 	}
 	queue := engine.GetMessageQueueEngine()

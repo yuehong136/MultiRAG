@@ -11,21 +11,24 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 from collections import Counter
-from collections.abc import AsyncIterator, Generator
-from contextlib import aclosing
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator
+from contextlib import aclosing, closing
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal, Self
 
-from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
-from starlette.concurrency import iterate_in_threadpool
+from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
+from starlette.formparsers import MultiPartException
+from starlette.types import Message
 
 from api.apps.restful_apis._generation_params import GenerationParameters, GenerationValidationRoute, merge_generation_config, pop_generation_config
 from api.apps.services.app_list_scope import resolve_list_owner_ids
@@ -44,7 +47,7 @@ from api.db.services.search_service import SearchService
 from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.user_service import TenantService, UserTenantService
 from api.identity.principal import Principal
-from api.utils.agent_streaming import AgentStreamingResponse, sound_response
+from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import async_current_tenant_id, async_current_user, check_duplicate_ids, get_error_data_result, get_result
 from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
@@ -56,7 +59,43 @@ from common.misc_utils import get_uuid
 from core.prompts.generator import chunks_format
 from core.prompts.template import load_prompt
 
-router = APIRouter(route_class=GenerationValidationRoute)
+_AUDIO_FILE_LIMIT = 20 << 20
+_AUDIO_STREAM_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+class _ChatRoute(GenerationValidationRoute):
+    """Bound audio bodies before FastAPI decodes JSON or spools uploads."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+        multipart = self.path.endswith("/chat/audio/transcription")
+        if not multipart and not self.path.endswith("/chat/audio/speech"):
+            return handler
+        limit = (64 << 20) if multipart else (1 << 20)
+
+        async def bounded(request: Request) -> Response:
+            remaining = limit
+            length = request.headers.get("content-length")
+            if length and (not length.isdecimal() or len(length) > 10 or int(length) > limit):
+                raise HTTPException(413, "Audio request too large")
+
+            async def receive() -> Message:
+                nonlocal remaining
+                message = await request.receive()
+                remaining -= len(message.get("body", b""))
+                if remaining < 0:
+                    if multipart:
+                        # Make Starlette close any already spooled files.
+                        raise MultiPartException("Audio request too large")
+                    raise HTTPException(413, "Audio request too large")
+                return message
+
+            return await handler(Request(request.scope, receive))
+
+        return bounded
+
+
+router = APIRouter(route_class=_ChatRoute)
 logger = logging.getLogger(__name__)
 
 
@@ -886,95 +925,154 @@ async def tts(
     request: TTSRequest,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
-):
+) -> Response:
+    if not request.text.strip():
+        return _error("Text is required")
     try:
         tts_config = await db.run_sync(lambda s: get_tenant_default_model_by_type(s, tenant_id, LLMType.TTS))  # TODO(async-phase4)
-    except Exception as e:
-        return _error(str(e))
-
-    tts_mdl = await db.run_sync(lambda s: LLMBundle(s, tenant_id, tts_config))  # TODO(async-phase4)
-    tts_mdl.db = None  # run_sync 的 facade 不得逸出 greenlet（AGENTS.md 规约）
+        tts_mdl = await db.run_sync(lambda s: LLMBundle(s, tenant_id, tts_config))  # TODO(async-phase4)
+    except Exception as exc:
+        logger.warning("TTS model unavailable (%s)", type(exc).__name__)
+        return _error("Speech synthesis is unavailable")
+    tts_mdl.db = None
+    await db.rollback()
 
     def stream_audio() -> Generator[bytes, None, None]:
-        try:
-            for txt in tts_mdl.speech_parts(request.text):
-                yield from tts_mdl.tts(txt)
-        except Exception as e:
-            yield (
-                "data:"
-                + json.dumps(
-                    {"code": 500, "message": str(e), "data": {"answer": "**ERROR**: " + str(e)}},
-                    ensure_ascii=False,
-                )
-            ).encode("utf-8")
+        for txt in tts_mdl.speech_parts(request.text):
+            try:
+                for chunk in tts_mdl.tts(txt):
+                    if isinstance(chunk, bytes) and chunk:
+                        yield chunk
+            except Exception as exc:
+                # A failed clause must not corrupt the MP3 stream with a JSON error.
+                logger.warning("Speech segment failed (%s)", type(exc).__name__)
 
-    # TTS 同步流式产物逐项在线程池拉取，不阻塞事件循环；听者离开时立即关闭
-    resp = sound_response(stream_audio())
-    resp.headers["Cache-Control"] = "no-cache"
-    resp.headers["Connection"] = "keep-alive"
-    resp.headers["X-Accel-Buffering"] = "no"
-    return resp
+    audio = stream_audio()
+    first = await run_in_threadpool(next, audio, None)
+    if not first:
+        return _error("Speech synthesis produced no audio")
+
+    async def chunks(start: bytes) -> AsyncIterator[bytes]:
+        yield start
+        async for block in iterate_in_threadpool(audio):
+            yield block
+
+    async def close() -> None:
+        await run_in_threadpool(audio.close)
+
+    return AgentStreamingResponse(chunks(first), media_type="audio/mpeg", headers=_AUDIO_STREAM_HEADERS, close_callback=close)
+
+
+def _transcript_events(model: LLMBundle, path: str, form_stream: bool) -> Generator[str, None, None]:
+    def event(data: dict[str, Any]) -> str:
+        return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    # Existing query clients understand delta/partial + final. The multipart
+    # stream emits partial text followed by one done marker instead.
+    emitted = ""
+    try:
+        with closing(model.stream_transcription(path)) as events:
+            for item in events:
+                kind, text = item.get("event"), item.get("text")
+                if kind == "error" or not isinstance(text, str):
+                    break
+                if kind == "final":
+                    if not text.strip():
+                        break
+                    if form_stream:
+                        extra = text.removeprefix(emitted)
+                        if extra:
+                            yield event({"event": "partial", "text": extra})
+                        yield event({"event": "done", "text": "[DONE]"})
+                    else:
+                        yield event(item)
+                    return
+                if text and kind in {"partial", "delta"}:
+                    if form_stream:
+                        # Some ASR drivers send cumulative partials, others deltas.
+                        extra = text.removeprefix(emitted)
+                        if extra:
+                            emitted += extra
+                            yield event({"event": "partial", "text": extra})
+                    else:
+                        yield event(item)
+    except Exception as exc:
+        logger.warning("Speech recognition stream failed (%s)", type(exc).__name__)
+    yield event({"event": "error", "text": "Speech recognition failed"})
 
 
 @router.post("/chat/audio/transcription", summary="Transcribe audio")
 async def transcription(
+    request: Request,
     file: UploadFile = File(...),
-    stream: str = "false",
+    stream: str | None = None,
+    form_stream: str | None = Form(None, alias="stream"),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
-    stream_mode = stream.lower() == "true"
-    allowed_exts = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".webm", ".opus", ".wma"}
+    fields = await request.form()
+    if len(fields.getlist("file")) != 1 or len(fields.getlist("stream")) > 1 or len(request.query_params.getlist("stream")) > 1:
+        return _error("Expected one audio file and at most one stream option")
+    if stream is not None and form_stream is not None and stream.lower() != form_stream.lower():
+        return _error("Conflicting stream options")
+    stream_mode = (form_stream or stream or "false").lower()
+    if stream_mode not in {"true", "false"}:
+        return _error("Invalid stream option")
 
-    filename = file.filename or ""
-    suffix = os.path.splitext(filename)[-1].lower()
-    if suffix not in allowed_exts:
-        return _error(f"Unsupported audio format: {suffix}. Allowed: {', '.join(sorted(allowed_exts))}")
+    suffix = os.path.splitext(file.filename or "")[-1].lower()
+    if suffix not in {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".webm", ".opus", ".wma"}:
+        return _error("Unsupported audio format")
+    if file.size is None or not 0 < file.size <= _AUDIO_FILE_LIMIT:
+        return _error("Expected a nonempty audio file up to 20 MiB")
+    try:
+        asr_config = await db.run_sync(lambda s: get_tenant_default_model_by_type(s, tenant_id, LLMType.SPEECH2TEXT))  # TODO(async-phase4)
+        asr_mdl = await db.run_sync(lambda s: LLMBundle(s, tenant_id, asr_config))  # TODO(async-phase4)
+    except Exception as exc:
+        logger.warning("ASR model unavailable (%s)", type(exc).__name__)
+        return _error("Speech recognition is unavailable")
+    asr_mdl.db = None
+    await db.rollback()
 
     fd, temp_audio_path = tempfile.mkstemp(suffix=suffix)
-    os.close(fd)
     stream_owns_file = False
     try:
-        content = await file.read()
-        with open(temp_audio_path, "wb") as temp_file:
-            temp_file.write(content)
-
-        try:
-            asr_config = await db.run_sync(lambda s: get_tenant_default_model_by_type(s, tenant_id, LLMType.SPEECH2TEXT))  # TODO(async-phase4)
-        except Exception as e:
-            return _error(str(e))
-
-        asr_mdl = await db.run_sync(lambda s: LLMBundle(s, tenant_id, asr_config))  # TODO(async-phase4)
-        asr_mdl.db = None  # run_sync 的 facade 不得逸出 greenlet（AGENTS.md 规约）
-        if not stream_mode:
-            # ASR 同步 HTTP 不持有 Session，工作线程执行
-            text = await asyncio.to_thread(asr_mdl.transcription, temp_audio_path)
-            return get_result(data={"text": text})
-
-        async def event_stream():
+        with os.fdopen(fd, "wb") as dest:
+            await run_in_threadpool(shutil.copyfileobj, file.file, dest)
+        if stream_mode == "false":
             try:
-                # 同步 ASR 流逐项经线程池拉取（局部、不持有 Session 的第三方 IO 桥接）
-                async for evt in iterate_in_threadpool(asr_mdl.stream_transcription(temp_audio_path)):
-                    yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
-            except Exception as e:
-                yield f"data: {json.dumps({'event': 'error', 'text': str(e)}, ensure_ascii=False)}\n\n"
-            finally:
-                try:
-                    os.remove(temp_audio_path)
-                except Exception as e:
-                    logging.error("Failed to remove temp audio file: %s", str(e))
+                text = await run_in_threadpool(asr_mdl.transcription, temp_audio_path)
+                if text.strip():
+                    return get_result(data={"text": text})
+            except Exception as exc:
+                logger.warning("Speech recognition failed (%s)", type(exc).__name__)
+            return _error("Speech recognition failed")
 
-        response = StreamingResponse(event_stream(), media_type="text/event-stream")
+        events = _transcript_events(asr_mdl, temp_audio_path, form_stream is not None)
+
+        closed = False
+
+        async def close() -> None:
+            nonlocal closed
+            if not closed:
+                try:
+                    await run_in_threadpool(events.close)
+                finally:
+                    os.unlink(temp_audio_path)
+                    closed = True
+
+        async def frames() -> AsyncIterator[str]:
+            async for frame in iterate_in_threadpool(events):
+                yield frame
+            # Finish cleanup before the HTTP end-of-body reaches the client.
+            # The close callback also covers disconnects before the first frame.
+            await close()
+
+        response = AgentStreamingResponse(frames(), media_type="text/event-stream", headers=_AUDIO_STREAM_HEADERS, close_callback=close)
         stream_owns_file = True
         return response
     finally:
         if not stream_owns_file:
-            try:
-                os.remove(temp_audio_path)
-            except FileNotFoundError:
-                pass
-            except Exception as e:
-                logging.error("Failed to remove temp audio file: %s", str(e))
+            os.unlink(temp_audio_path)
 
 
 def _search_configuration(s: Session, search_id: str, tenant_id: str) -> tuple[str, dict[str, Any]]:

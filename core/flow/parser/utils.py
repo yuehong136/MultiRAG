@@ -29,6 +29,10 @@ from core.nlp import is_english, random_choices, remove_contents_table
 from deepdoc.parser.figure_parser import VisionFigureParser
 
 
+def is_tcadp_method(method: object) -> bool:
+    return isinstance(method, str) and method.strip().casefold() in {"tcadp", "tcadp_parser", "tcadp parser"}
+
+
 def remove_toc(items):
     indexed = [(_item_text(item), i) for i, item in enumerate(items)]
     remove_contents_table(indexed, eng=_is_english(indexed))

@@ -44,7 +44,9 @@
                         "temperature": 0.1,
                         "temperatureEnabled": true,
                         "topPEnabled": true,
-                        "top_p": 0.3
+                        "top_p": 0.3,
+                        "auto_keywords": 0,
+                        "auto_questions": 0
                     }
                 },
                 "upstream": [
@@ -86,52 +88,50 @@
                                 "value": ""
                             }
                         },
-                        "setups": {
-                            "docx": {
-                                "flatten_media_to_text": true,
-                                "output_format": "json",
-                                "preprocess": [
-                                    "main_content"
-                                ],
-                                "suffix": [
-                                    "docx"
-                                ],
-                                "vlm": {}
-                            },
-                            "pdf": {
-                                "flatten_media_to_text": true,
-                                "output_format": "json",
-                                "parse_method": "DeepDOC",
-                                "preprocess": [
-                                    "main_content"
-                                ],
-                                "suffix": [
-                                    "pdf"
-                                ],
-                                "vlm": {}
-                            },
-                            "text&code": {
-                                "output_format": "json",
-                                "preprocess": [
-                                    "main_content"
-                                ],
-                                "suffix": [
-                                    "txt",
-                                    "py",
-                                    "js",
-                                    "java",
-                                    "c",
-                                    "cpp",
-                                    "h",
-                                    "php",
-                                    "go",
-                                    "ts",
-                                    "sh",
-                                    "cs",
-                                    "kt",
-                                    "sql"
-                                ]
-                            }
+                        "docx": {
+                            "flatten_media_to_text": true,
+                            "output_format": "json",
+                            "preprocess": [
+                                "main_content"
+                            ],
+                            "suffix": [
+                                "docx"
+                            ],
+                            "vlm": {}
+                        },
+                        "pdf": {
+                            "flatten_media_to_text": true,
+                            "output_format": "json",
+                            "parse_method": "DeepDOC",
+                            "preprocess": [
+                                "main_content"
+                            ],
+                            "suffix": [
+                                "pdf"
+                            ],
+                            "vlm": {}
+                        },
+                        "text&code": {
+                            "output_format": "json",
+                            "preprocess": [
+                                "main_content"
+                            ],
+                            "suffix": [
+                                "txt",
+                                "py",
+                                "js",
+                                "java",
+                                "c",
+                                "cpp",
+                                "h",
+                                "php",
+                                "go",
+                                "ts",
+                                "sh",
+                                "cs",
+                                "kt",
+                                "sql"
+                            ]
                         }
                     }
                 },
@@ -419,7 +419,9 @@
                             "temperature": 0.1,
                             "temperatureEnabled": true,
                             "topPEnabled": true,
-                            "top_p": 0.3
+                            "top_p": 0.3,
+                            "auto_keywords": 0,
+                            "auto_questions": 0
                         },
                         "label": "Extractor",
                         "name": "Auto Metadata"

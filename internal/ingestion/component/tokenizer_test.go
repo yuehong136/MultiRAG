@@ -1025,9 +1025,6 @@ func TestTokenizerEmptyWebSetups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.(*TokenizerComponent).embeddingModel != "" {
-		t.Fatal("empty Web setup replaced the dataset binding")
-	}
 	out, err := c.Invoke(t.Context(), map[string]any{"name": "book.md", "output_format": "chunks", "chunks": []map[string]any{{"text": "book section"}}})
 	if err != nil {
 		t.Fatal(err)

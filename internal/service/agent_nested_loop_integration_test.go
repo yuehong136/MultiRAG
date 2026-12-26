@@ -17,7 +17,7 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 	graph := json.RawMessage(`{
 		"version":1,
 		"components":{
-			"begin":{"obj":{"component_name":"Begin"},"upstream":[],"downstream":["loop"]},
+			"begin":{"obj":{"component_name":"Begin","params":{"inputs":{"topic":{"type":"line"}}}},"upstream":[],"downstream":["loop"]},
 			"loop":{"obj":{"component_name":"Loop","params":{
 				"maximum_loop_count":2,
 				"loop_variables":[{"variable":"counter","input_mode":"constant","value":0,"type":"number"}],
@@ -26,7 +26,7 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 			"increment":{"obj":{"component_name":"VariableAssigner","params":{
 				"variables":[{"variable":"loop@counter","operator":"+=","parameter":1,"input_mode":"constant"}]
 			}},"upstream":["loop"],"downstream":["ask"]},
-			"ask":{"obj":{"component_name":"UserFillUp","params":{"tips":"Please reply"}},"upstream":["increment"],"downstream":["message"]},
+			"ask":{"obj":{"component_name":"UserFillUp","params":{"tips":"Please reply to {{begin@topic}}","inputs":{"answer":{"type":"line"}}}},"upstream":["increment"],"downstream":["message"]},
 			"message":{"obj":{"component_name":"Message","params":{"text":"{{begin@query}} / {{loop@counter}} / {{ask@user_input}}"}},"upstream":["ask"],"downstream":[]}
 		}
 	}`)
@@ -34,14 +34,29 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 	otherCanvas := f.create(t, initial, f.owner, agentMessageDSL("wrong canvas"), "me")
 	runID := f.reserveRun(t, initial)
 
-	pause := func(events []AgentRunEvent) string {
+	pause := func(events []AgentRunEvent, want string) string {
+		text := ""
+		ends := 0
 		t.Helper()
 		for _, event := range events {
-			if event.RunID != runID || event.Event == "message" || event.Event == "workflow_finished" {
+			if event.Event == "message" {
+				text += AgentMessageText(event.Data)
+			}
+			if event.Event == "message_end" {
+				ends++
+			}
+			if event.RunID != runID || event.Event == "workflow_finished" {
 				t.Fatalf("unexpected event before resume: %v", event)
 			}
 		}
+		if text != want || want == "" && ends != 0 || want != "" && ends != 1 || events[len(events)-1].Event != "waiting_for_user" {
+			t.Fatalf("partial message %q ends %d; events=%+v", text, ends, events)
+		}
 		event := agentEvent(t, events, "waiting_for_user")
+		spec, _ := event.Data["input_spec"].(map[string]any)
+		if spec["tips"] != "Please reply to original" || spec["component_id"] != "ask" {
+			t.Fatalf("expected a fresh wait after the starter field: %#v", spec)
+		}
 		id, _ := event.Data["interrupt_id"].(string)
 		record := f.record(t, runID)
 		if id == "" || record.Status != "waiting" || record.ActorID != f.owner ||
@@ -50,7 +65,7 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 		}
 		return id
 	}
-	firstID := pause(f.run(t, initial, f.owner, row.ID, &AgentRunRequest{Query: "original"}))
+	firstID := pause(f.run(t, initial, f.owner, row.ID, &AgentRunRequest{Query: "original"}), "")
 	snapshot := f.record(t, runID).DSL
 	checkpointKey := "agent:cp:" + runID
 	readCheckpoint := func() []byte {
@@ -92,7 +107,7 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 	assertAgentSuccess(t, code, err)
 	secondID := pause(f.run(t, resumed, f.owner, row.ID, &AgentRunRequest{
 		RunID: runID, InterruptID: firstID, Resume: "continue",
-	}))
+	}), "original / 1 / continue")
 	if secondID == firstID || bytes.Equal(readCheckpoint(), firstCheckpoint) {
 		t.Fatal("second iteration did not persist a distinct wait")
 	}
@@ -105,7 +120,9 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 	if message.RunID != runID || message.Data["content"] != "original / 2 / finish" {
 		t.Fatalf("lost prior checkpoint state or replayed a completed iteration: %v", message)
 	}
-	agentEvent(t, events, "workflow_finished")
+	if answer := agentEvent(t, events, "workflow_finished").Data["outputs"]; answer != "original / 2 / finish" {
+		t.Fatal("duplicated loop reply", answer)
+	}
 	record := f.record(t, runID)
 	if record.Status != "succeeded" || !bytes.Equal(record.DSL, snapshot) || len(record.InterruptIDs) != 0 || f.modelCalls.Load() != 0 {
 		t.Fatal("terminal state does not reflect the immutable model-free run")

@@ -739,6 +739,76 @@ def test_failed_restore_retains_durable_material_and_retry_restores_exact_state(
     assert not REDIS_CONN.REDIS.exists(recovery_key(env["docs"]["a"]))
 
 
+def test_pipeline_switch_uses_only_selected_node_parameters(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    original, replacement = env["canvas"], uuid4().hex
+    env["parser_record"]["manifest"]["canvas"].append(replacement)
+    save(env["parser_record_path"], env["parser_record"])
+    doc_id = env["docs"]["a"]
+    old = {"Parser": {"text&code": {"suffix": ["txt"], "output_format": "json"}}, "TokenChunker": {"chunk_token_size": 64}}
+    current = {"Parser": {"text&code": {"suffix": ["txt"], "output_format": "text"}}, "TokenChunker": {"chunk_token_size": 128}}
+    with Session(env["engine"]) as db:
+        graph = db.get_one(UserCanvas, original)
+        db.add(UserCanvas(id=replacement, user_id=graph.user_id, title="Second dataflow", canvas_category="dataflow_canvas", permission="team", dsl=copy.deepcopy(graph.dsl)))
+        kb = db.get_one(Knowledgebase, env["ids"]["kb"])
+        kb.pipeline_id, kb.parser_config = original, {**current, "llm_id": "dataset", "chunk_token_num": 256, "dataset_only": {}}
+        doc = db.get_one(Document, doc_id)
+        retained = {**doc.parser_config, "table_column_overrides": {"table_column_mode": "manual", "table_column_roles": {"title": "both"}}, "OldOnly:1": {"enabled": True}}
+        doc.pipeline_id, doc.parser_config = original, {**retained, **old}
+        db.commit()
+
+    assert patch(env, {"pipeline_id": original})["data"]["parser_config"] == {**retained, **old}
+    before = snapshot(env)
+    assert patch(env, {"pipeline_id": replacement, "parser_config": old}, status=422)["code"] == "DOCUMENT_UPDATE_VALIDATION"
+    assert snapshot(env) == before
+    switched = patch(env, {"pipeline_id": replacement, "parser_config": {"chunk_token_num": 768}})["data"]
+    expected = {**retained, "chunk_token_num": 768}
+    assert switched["parser_config"] == _read_metadata_document(env)["parser_config"] == expected
+    with Session(env["engine"]) as db:
+        doc = db.get_one(Document, doc_id)
+        assert doc.pipeline_id == replacement and doc.parser_config == expected
+        # Losing access to the old pipeline must not prevent switching to a permitted one.
+        db.get_one(UserCanvas, replacement).user_id = env["ids"]["other"]
+        db.commit()
+    assert patch(env, {"pipeline_id": replacement}, status=404)["code"] == "DOCUMENT_UPDATE_UNAVAILABLE"
+    restored = patch(env, {"pipeline_id": original, "parser_config": {"delimiter": "|"}})["data"]
+    expected = {**expected, **current, "delimiter": "|"}
+    assert restored["parser_config"] == _read_metadata_document(env)["parser_config"] == expected
+    with Session(env["engine"]) as db:
+        doc = db.get_one(Document, doc_id)
+        assert doc.pipeline_id == original and doc.parser_config == expected
+        assert db.get_one(Knowledgebase, env["ids"]["kb"]).parser_config["llm_id"] == "dataset"
+
+
+def test_pipeline_switch_rejects_invalid_default_node_snapshot(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    for invalid in [{"File": {"name": "other.txt"}}, {"Parser": []}, {"TokenChunker": {"outputs": {}}}]:
+        with Session(env["engine"]) as db:
+            kb = db.get_one(Knowledgebase, env["ids"]["kb"])
+            kb.pipeline_id, kb.parser_config = env["canvas"], invalid
+            db.get_one(Document, env["docs"]["a"]).pipeline_id = ""
+            db.commit()
+        before = snapshot(env)
+        assert patch(env, {"pipeline_id": env["canvas"]}, status=400)["code"] == "DOCUMENT_UPDATE_INVALID"
+        assert snapshot(env) == before
+
+
+def test_pipeline_switch_rejects_ambiguous_global_settings(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    with Session(env["engine"]) as db:
+        canvas = db.get_one(UserCanvas, env["canvas"])
+        dsl = copy.deepcopy(canvas.dsl)
+        nodes = dsl["components"]
+        nodes["metadata"] = nodes.pop("Parser")
+        nodes["File"]["downstream"] = nodes["TokenChunker"]["upstream"] = ["metadata"]
+        canvas.dsl = dsl
+        db.commit()
+    before = snapshot(env)
+    payload = {"pipeline_id": env["canvas"], "parser_config": {"metadata": {"type": "object", "properties": {}}}}
+    assert patch(env, payload, status=400)["code"] == "DOCUMENT_UPDATE_INVALID"
+    assert snapshot(env) == before
+
+
 def test_non_parser_patches_preserve_pipeline_and_history_until_explicit_switch(parser_api: dict[str, Any]) -> None:
     env = parser_api
     doc_id = env["docs"]["a"]

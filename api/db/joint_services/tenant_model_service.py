@@ -1,6 +1,5 @@
 import asyncio
 import enum
-import os
 from typing import Any
 
 from sqlalchemy import select
@@ -120,15 +119,20 @@ def get_model_config_by_type_and_name(
     expected = model_type.value if hasattr(model_type, "value") else model_type
     if parse_model_id(model_name):
         return get_model_config_by_id(db, model_name, tenant_id=tenant_id, model_type=expected)
-    name, factory = TenantLLMService.split_model_name_and_factory(model_name)
-    if expected == LLMType.EMBEDDING.value and "tei-" in os.getenv("COMPOSE_PROFILES", "") and name == os.getenv("TEI_MODEL", "") and factory in {"Builtin", None}:
+    if expected == LLMType.EMBEDDING.value and (name := settings.builtin_embedding_name(model_name)):
+        owner = db.get(Tenant, tenant_id)
+        if owner is None or owner.status != "1" or owner.tenant_embd_id is not None or settings.builtin_embedding_name(owner.embd_id) != name:
+            raise LookupError("Builtin embedding model is unavailable for this tenant")
         embedding = settings.EMBEDDING_CFG
+        endpoint = settings.builtin_embedding_endpoint(embedding.get("base_url"))
+        if not endpoint:
+            raise LookupError("Builtin embedding endpoint is unavailable")
         return {
             "id": None,
             "llm_factory": "Builtin",
             "api_key": embedding["api_key"],
             "llm_name": name,
-            "api_base": embedding["base_url"],
+            "api_base": endpoint,
             "mdl_type": expected,
             "max_tokens": embedding.get("max_tokens", 8192),
         }

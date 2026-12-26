@@ -1,5 +1,7 @@
 package common
 
+import "strings"
+
 // deepCopyMap duplicates a JSON-like map so later merges do not mutate shared defaults.
 func deepCopyMap(source map[string]interface{}) map[string]interface{} {
 	if source == nil {
@@ -76,47 +78,107 @@ func GetParserConfig(parserID string, parserConfig map[string]interface{}) map[s
 			"auto_questions":   0,
 			"html4excel":       false,
 			"topn_tags":        3,
-			"raptor": map[string]interface{}{
-				"use_raptor":  true,
-				"prompt":      "Please summarize the following paragraphs. Be careful with the numbers, do not make things up. Paragraphs as following:\n      {cluster_content}\nThe above is the content you need to summarize.",
-				"max_token":   256,
-				"threshold":   0.1,
-				"max_cluster": 64,
-				"random_seed": 0,
-			},
-			"graphrag": map[string]interface{}{
-				"use_graphrag": true,
-				"entity_types": []interface{}{"organization", "person", "geo", "event", "category"},
-				"method":       "light",
-			},
-		},
-		"qa": {
-			"raptor":   map[string]interface{}{"use_raptor": false},
-			"graphrag": map[string]interface{}{"use_graphrag": false},
-		},
-		"resume": nil,
-		"manual": {
-			"raptor":   map[string]interface{}{"use_raptor": false},
-			"graphrag": map[string]interface{}{"use_graphrag": false},
-		},
-		"paper": {
-			"raptor":   map[string]interface{}{"use_raptor": false},
-			"graphrag": map[string]interface{}{"use_graphrag": false},
-		},
-		"book": {
-			"raptor":   map[string]interface{}{"use_raptor": false},
-			"graphrag": map[string]interface{}{"use_graphrag": false},
-		},
-		"laws": {
-			"raptor":   map[string]interface{}{"use_raptor": false},
-			"graphrag": map[string]interface{}{"use_graphrag": false},
-		},
-		"presentation": {
-			"raptor":   map[string]interface{}{"use_raptor": false},
-			"graphrag": map[string]interface{}{"use_graphrag": false},
 		},
 	}
 
 	merged := DeepMergeMaps(baseDefaults, defaultConfigs[CanonicalParserID(parserID)])
 	return DeepMergeMaps(merged, parserConfig)
+}
+
+// ExtractPipelineDefaults returns editable node parameters. File inputs and
+// output declarations belong to the canvas and are never dataset settings.
+func ExtractPipelineDefaults(dsl map[string]any) map[string]any {
+	if inner, ok := dsl["dsl"].(map[string]any); ok {
+		dsl = inner
+	}
+	components, _ := dsl["components"].(map[string]any)
+	var defaults map[string]any
+	for id, raw := range components {
+		node, _ := raw.(map[string]any)
+		obj, _ := node["obj"].(map[string]any)
+		name, _ := obj["component_name"].(string)
+		params, _ := obj["params"].(map[string]any)
+		if id == "" || name == "" || name == "File" || params == nil {
+			continue
+		}
+		editable := deepCopyMap(params)
+		if name == "Parser" {
+			FlattenParserSetups(editable)
+		}
+		delete(editable, "outputs")
+		if defaults == nil {
+			defaults = make(map[string]any)
+		}
+		defaults[id] = editable
+	}
+	return defaults
+}
+
+// FlattenParserSetups expands legacy families on an isolated parameter map.
+// Direct families replace their whole legacy counterpart, including {}.
+func FlattenParserSetups(params map[string]any) {
+	families, ok := params["setups"].(map[string]any)
+	if !ok {
+		return
+	}
+	delete(params, "setups")
+	for family, options := range families {
+		if family == "outputs" || family == "setups" {
+			continue
+		}
+		if _, direct := params[family]; !direct {
+			params[family] = options
+		}
+	}
+}
+
+// MergePipelineParameters seeds only edited parameter keys missing from the
+// saved node. A saved key already replaces the entire canvas value at runtime.
+func MergePipelineParameters(saved, patch, defaults map[string]any, parserIDs map[string]bool) map[string]any {
+	base := DeepMergeMaps(nil, saved)
+	changes := deepCopyMap(patch)
+	for id, raw := range changes {
+		edit, ok := raw.(map[string]any)
+		node, known := defaults[id].(map[string]any)
+		if !ok || (!known && !parserIDs[id]) {
+			continue
+		}
+		current, _ := base[id].(map[string]any)
+		if current == nil {
+			current = make(map[string]any)
+			base[id] = current
+		}
+		if parserIDs[id] {
+			FlattenParserSetups(current)
+			FlattenParserSetups(edit)
+		}
+		for key := range edit {
+			if _, exists := current[key]; !exists {
+				if value, found := node[key]; found {
+					current[key] = value
+				}
+			}
+		}
+	}
+	return DeepMergeMaps(base, changes)
+}
+
+// InjectExtractorLLMID binds newly selected extractors to the dataset tenant.
+// Old canvases use an underscore between the operator and its instance ID.
+func InjectExtractorLLMID(config map[string]any, modelID string) bool {
+	if strings.TrimSpace(modelID) == "" {
+		return false
+	}
+	updated := false
+	for id, raw := range config {
+		key := strings.ToLower(id)
+		if !strings.HasPrefix(key, "extractor:") && !strings.HasPrefix(key, "extractor_") {
+			continue
+		}
+		if params, ok := raw.(map[string]any); ok && params != nil {
+			params["llm_id"] = modelID
+			updated = true
+		}
+	}
+	return updated
 }

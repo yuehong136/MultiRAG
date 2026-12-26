@@ -20,6 +20,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"encoding/xml"
@@ -610,13 +611,28 @@ func ResolveIngestionPipelineID(doc *entity.Document, kb *entity.Knowledgebase) 
 
 var errPipelineUnavailable = errors.New("Dataset pipeline is unavailable.")
 
-func requireOwnedPipeline(tx *gorm.DB, tenantID, id string) error {
+func ownedPipelineDSL(tx *gorm.DB, tenantID, id string) (entity.JSONMap, error) {
 	var row entity.UserCanvas
-	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Where("id=? AND user_id=?", id, tenantID).Take(&row).Error
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "dsl").Where("id=? AND user_id=? AND canvas_category=?", id, tenantID, "dataflow_canvas").Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return errPipelineUnavailable
+		return nil, errPipelineUnavailable
 	}
+	return row.DSL, err
+}
+
+func requireOwnedPipeline(tx *gorm.DB, tenantID, id string) error {
+	_, err := ownedPipelineDSL(tx, tenantID, id)
 	return err
+}
+
+// IngestionBindingDigest fences queued runs without copying document settings
+// into the task response. Built-in jobs already store their own immutable DSL.
+func IngestionBindingDigest(doc *entity.Document, pipelineID string, dsl entity.JSONMap) (string, error) {
+	raw, err := json.Marshal([]any{pipelineID, dsl, doc.ParserConfig, doc.Name})
+	if err != nil {
+		return "", fmt.Errorf("encode ingestion binding: %w", err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(raw)), nil
 }
 
 // BuiltinDocumentDSL returns an isolated canvas for a single document.
@@ -633,9 +649,21 @@ func BuiltinDocumentDSL(doc *entity.Document) (map[string]any, error) {
 	if !ok {
 		return nil, errors.New("invalid ingestion template components")
 	}
-	for _, n := range nodes {
+	for id, n := range nodes {
 		node, _ := n.(map[string]any)
 		obj, _ := node["obj"].(map[string]any)
+		if id == "Extractor:AutoExtractDefault" && obj["component_name"] == "Extractor" {
+			params, ok := obj["params"].(map[string]any)
+			if !ok {
+				return nil, errors.New("invalid extractor parameters")
+			}
+			for _, key := range []string{"auto_keywords", "auto_questions"} {
+				if value, ok := doc.ParserConfig[key]; ok {
+					params[key] = value
+				}
+			}
+			continue
+		}
 		if obj["component_name"] != "TokenChunker" {
 			continue
 		}
@@ -663,8 +691,11 @@ func (p *parsePublication) prepare(ctx context.Context, tx *gorm.DB, kb *entity.
 			return err
 		}
 		schema := entity.JSONMap{}
+		var canvas entity.JSONMap
 		if flowID != "" {
-			if err := requireOwnedPipeline(tx, kb.TenantID, flowID); err != nil {
+			var err error
+			canvas, err = ownedPipelineDSL(tx, kb.TenantID, flowID)
+			if err != nil {
 				return err
 			}
 			schema["pipeline_id"] = flowID
@@ -676,6 +707,11 @@ func (p *parsePublication) prepare(ctx context.Context, tx *gorm.DB, kb *entity.
 			schema["parser_id"] = doc.ParserID
 			schema["dsl"] = dsl
 		}
+		digest, err := IngestionBindingDigest(doc, flowID, canvas)
+		if err != nil {
+			return err
+		}
+		schema["binding_digest"] = digest
 		p.ingestion = append(p.ingestion, &entity.IngestionTask{ID: utility.GenerateUUID(), DocumentID: doc.ID, UserID: p.actor, DatasetID: kb.ID, Schema: schema, Status: common.IngestionTaskCreated})
 		return nil
 	}

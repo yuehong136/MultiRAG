@@ -61,12 +61,15 @@ def _normalize_filename_for_type(filename):
     return base.lower(), True
 
 
-def filename_type(filename):
+def filename_type(filename: object, *, ingestion_pipeline: bool = False) -> str:
     """Return file type from extension. Handles None, empty, path-only, and oversized names."""
     normalized, ok = _normalize_filename_for_type(filename)
     if not ok:
         return FileType.OTHER.value
     filename = normalized
+
+    if ingestion_pipeline and normalized.endswith(".tsv"):
+        return FileType.DOC.value
 
     if re.match(r".*\.pdf$", filename):
         return FileType.PDF.value

@@ -73,11 +73,53 @@ def test_multisheet_union_lossless_mixed_types_and_single_update(parser: Any, mo
     assert collect_table_metadata(rows) == {"title": ["One"], "value": ["2", "not a number"], "notes": ["Keep, entire; cell"]}
 
 
-def test_duplicate_and_normalized_colliding_columns_fail(parser: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("engine", ["milvus", "elasticsearch"])
+@pytest.mark.parametrize("extension", ["csv", "txt", "xlsx"])
+def test_duplicate_names_reserve_original_suffixes(parser: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, engine: str, extension: str) -> None:
+    monkeypatch.setattr(table.settings, "DOC_ENGINE", engine)
+    headers = ["name", "name", "name_2", "name", "name_4"]
+    values = ["Alice", "Engineer", "Team A", "Paris", "North"]
+    if extension == "xlsx":
+        book = Workbook()
+        assert book.active is not None
+        book.active.append(headers)
+        book.active.append(values)
+        data = BytesIO()
+        book.save(data)
+        binary = data.getvalue()
+    else:
+        sep = "," if extension == "csv" else "\t"
+        binary = f"{sep.join(headers)}\n{sep.join(values)}\n".encode()
+    rows = table.chunk("names." + extension, binary=binary, table_metadata_carrier=True, callback=lambda *a: None, kb_id="kb")
+    assert len(rows) == 1
+    expected = ["name", "name_3", "name_2", "name_5", "name_4"]
+    assert parser[0]["table_column_names"] == expected
+    assert rows[0][TABLE_METADATA] == dict(zip(expected, values, strict=True))
+    assert rows[0]["content_with_weight"].splitlines() == [f"- {name}: {value}" for name, value in zip(expected, values, strict=True)]
+    if engine == "elasticsearch":
+        assert rows[0]["table_name_3_raw"] == "Engineer"
+    else:
+        assert rows[0]["chunk_data"]["name_3"] == "Engineer"
+
+
+def test_duplicate_excel_image_belongs_to_second_column(parser: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    book = Workbook()
+    assert book.active is not None
+    book.active.append(["photo", "photo", "photo_2"])
+    book.active.append(["portrait", None, "landscape"])
+    out = BytesIO()
+    book.save(out)
+    monkeypatch.setattr(table.Excel, "_extract_images_from_worksheet", staticmethod(lambda *a, **kw: [{"span_type": "single_cell", "row_from": 2, "col_from": 2}]))
+    monkeypatch.setattr(table, "vision_figure_parser_figure_xlsx_wrapper", lambda **kw: [[(None, "forest")]])
+    rows = table.chunk("photos.xlsx", binary=out.getvalue(), callback=lambda *a: None, kb_id="kb", table_metadata_carrier=True)
+    assert parser[0]["table_column_names"] == ["photo", "photo_3", "photo_2"]
+    assert rows[0][TABLE_METADATA] == {"photo": "portrait", "photo_3": "forest", "photo_2": "landscape"}
+
+
+def test_distinct_names_with_conflicting_storage_fields_still_fail(parser: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(table.settings, "DOC_ENGINE", "elasticsearch")
-    for csv in [b"name,name\na,b\n", b"name/a,name/b\na,b\n"]:
-        with pytest.raises(ValueError):
-            table.chunk("collision.csv", binary=csv, table_metadata_carrier=True, callback=lambda *a: None, kb_id="kb")
+    with pytest.raises(ValueError, match="conflicting storage fields"):
+        table.chunk("collision.csv", binary=b"name/a,name/b\na,b\n", table_metadata_carrier=True, callback=lambda *a: None, kb_id="kb")
     assert parser == []
 
 

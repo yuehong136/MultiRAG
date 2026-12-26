@@ -98,16 +98,11 @@ def test_update_dataset_flattens_parent_child_config(monkeypatch):
     }
     kb = SimpleNamespace(**kb_payload)
 
-    def fake_get_or_none(_db, **kwargs):
-        if "id" in kwargs:
-            return kb
-        return None
-
     def fake_update_by_id(_db, _kb_id, payload):
         captured.update(payload)
         return True
 
-    monkeypatch.setattr(dataset_service.KnowledgebaseService, "get_or_none", fake_get_or_none)
+    monkeypatch.setattr(dataset_service, "_locked_dataset", lambda db, tenant_id, dataset_id: kb)
     monkeypatch.setattr(dataset_service.KnowledgebaseService, "update_by_id", fake_update_by_id)
     monkeypatch.setattr(
         dataset_service.KnowledgebaseService,
@@ -161,16 +156,11 @@ def test_update_dataset_clears_disabled_parent_child_config(monkeypatch):
     }
     kb = SimpleNamespace(**kb_payload)
 
-    def fake_get_or_none(_db, **kwargs):
-        if "id" in kwargs:
-            return kb
-        return None
-
     def fake_update_by_id(_db, _kb_id, payload):
         captured.update(payload)
         return True
 
-    monkeypatch.setattr(dataset_service.KnowledgebaseService, "get_or_none", fake_get_or_none)
+    monkeypatch.setattr(dataset_service, "_locked_dataset", lambda db, tenant_id, dataset_id: kb)
     monkeypatch.setattr(dataset_service.KnowledgebaseService, "update_by_id", fake_update_by_id)
     monkeypatch.setattr(
         dataset_service.KnowledgebaseService,

@@ -80,11 +80,32 @@ def test_admin_probes_and_scoped_listing(sandbox_admin_runtime: tuple[Any, dict[
                 # and list/detail routes all run unchanged against this listener.
                 with monkeypatch.context() as patch:
                     config = importlib.import_module("config")
-                    patch.setattr(config, "read_config", lambda _: {"clickhouse": {"enabled": True, "password": "private-key"}, "observability": {"enabled": True}})
+                    patch.setattr(
+                        config,
+                        "read_config",
+                        lambda _: {
+                            "clickhouse": {"enabled": True, "password": "private-key"},
+                            "observability": {"enabled": True},
+                            "redis": {"host": "localhost:6379", "db": 3},
+                            "nats": {"host": "localhost", "port": 4223},
+                        },
+                    )
                     patch.setattr(config.SERVICE_CONFIGS, "configs", config.load_configurations("service_conf.yaml"))
                     patch.setattr(health_utils, "check_olap_alive", lambda _: {"status": "alive", "server_version": "26.5.5.8"})
                     patch.setattr(health_utils, "check_tracing_alive", lambda *_: {"status": "timeout"})
-                    for path in ("services", "services/0", "services/1", "service_types/olap", "service_types/tracing"):
+                    patch.setattr(health_utils, "get_redis_info", lambda: {"status": "alive"})
+                    patch.setattr(health_utils, "get_nats_info", lambda *_: {"status": "timeout"})
+                    for path in (
+                        "services",
+                        "services/0",
+                        "services/1",
+                        "services/2",
+                        "services/3",
+                        "service_types/olap",
+                        "service_types/tracing",
+                        "service_types/cache",
+                        "service_types/message_queue",
+                    ):
                         for denied in ({}, headers["user"]):
                             assert http.get("/api/v1/admin/" + path, headers=denied).status_code in (401, 403)
                         response = client.request("GET", "admin/" + path, use_api_base=True, auth_kind="admin")
@@ -93,8 +114,8 @@ def test_admin_probes_and_scoped_listing(sandbox_admin_runtime: tuple[Any, dict[
                     capsys.readouterr()
                     shell.execute_command(shell.parse_command("LIST SERVICES;"))
                     listing = capsys.readouterr().out
-                    assert all(word in listing for word in ("clickhouse", "olap", "jaeger", "tracing", "alive", "timeout"))
-                    for number, expected in enumerate(("Service clickhouse is alive", "Service jaeger is timeout")):
+                    assert all(word in listing for word in ("clickhouse", "olap", "jaeger", "tracing", "alive", "timeout", "redis", "cache", "nats", "message_queue"))
+                    for number, expected in enumerate(("Service clickhouse is alive", "Service jaeger is timeout", "Service redis is alive", "Service nats is timeout")):
                         shell.execute_command(shell.parse_command(f"SHOW SERVICE {number};"))
                         assert expected in capsys.readouterr().out
                 for target in ("STORE", "CACHE", "ENGINE", "MQ"):

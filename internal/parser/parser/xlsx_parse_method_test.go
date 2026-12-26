@@ -27,7 +27,7 @@ func TestSpreadsheetLocalMethodAliases(t *testing.T) {
 	if err := archive.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range []string{"DeepDOC", " DeePDoC PaRSer "} {
+	for _, method := range []string{"DeepDOC", " DeePDoC PaRSer ", "PaddleOCR", "MinerU", "Plain Text", "some-model@somark"} {
 		setup := map[string]any{"parse_method": method, "output_format": "html"}
 		xlsx := NewXLSXParser()
 		xlsx.ConfigureFromSetup(setup)
@@ -48,5 +48,19 @@ func TestSpreadsheetLocalMethodAliases(t *testing.T) {
 	}
 	if normalizeXLSXParseMethod("TCADP Parser") != "tcadp" || normalizeXLSXParseMethod("unknown") != "unknown" {
 		t.Fatal("unrelated parse method changed")
+	}
+}
+
+func TestCSVVariableRowWidthsPreserveCells(t *testing.T) {
+	p := NewCSVParser()
+	p.ConfigureFromSetup(map[string]any{"parse_method": "PaddleOCR"})
+	got := p.ParseWithResult("data.csv", []byte("a,b\nonly\n1,2,3\n4,\"a,b\"\n"))
+	if got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	for _, part := range []string{"<th>a</th><th>b</th>", "<td>only</td>", "<td>1</td><td>2</td><td>3</td>", "<td>4</td><td>a,b</td>"} {
+		if !strings.Contains(got.HTML, part) {
+			t.Fatalf("lost %q in %s", part, got.HTML)
+		}
 	}
 }

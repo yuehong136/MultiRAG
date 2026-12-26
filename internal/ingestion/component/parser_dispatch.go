@@ -61,6 +61,22 @@ type parserSetupConfigurer interface {
 	ConfigureFromSetup(setup map[string]any)
 }
 
+// A spreadsheet hint cannot distinguish CSV/TSV from an OOXML workbook.
+// Resolve it before setup validation so task-scoped restrictions still apply.
+func resolveParserFileType(inputs map[string]any, filename string, setups map[string]schema.ParserSetup) utility.FileType {
+	if parser.StructuredTable(setups["spreadsheet"]) {
+		switch utility.GetFileExtension(filename) {
+		case "csv", "tsv":
+			return utility.FileTypeCSV
+		case "xlsx":
+			return utility.FileTypeXLSX
+		case "xls":
+			return utility.FileTypeXLS
+		}
+	}
+	return fileTypeFromInputs(inputs)
+}
+
 func resolveParserFamily(fileType utility.FileType) string {
 	if family := pythonFamilyName(string(fileType)); family != "" {
 		return family
@@ -289,7 +305,7 @@ func familyToExt(family string) utility.FileType {
 }
 
 // pythonFamilyName normalises a free-form file-type hint to the
-// python family identifier used by schema.ParserParam.Setups.
+// python family identifier used by ParserComponent.Setups.
 // Returns "" when the hint is unknown.
 func pythonFamilyName(raw string) string {
 	switch raw {
@@ -313,7 +329,7 @@ func pythonFamilyName(raw string) string {
 		return "epub"
 	case "json", "jsonl", "ldjson":
 		return "json"
-	case "txt", "py", "js", "java", "c", "cpp", "h", "php",
+	case "text&code", "txt", "py", "js", "java", "c", "cpp", "h", "php",
 		"go", "ts", "sh", "cs", "kt", "sql":
 		return "text&code"
 	case "video", "mp4", "avi", "mkv", "mov", "webm", "flv",

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
@@ -63,11 +64,15 @@ func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]compon
 }
 
 // newEmbedderResolver only accepts a dataset authorized by lookupDocument.
-// A DSL may select its embedding model, never the authorizing tenant or dataset.
+// An unbound dataset has no encoder. An explicit embedding request then
+// fails at the tokenizer, before any calls to a tenant default provider.
 func newEmbedderResolver(getEmbeddingModel func(context.Context, *entity.Knowledgebase) (*models.EmbeddingModel, error)) componentpkg.EmbedderResolver {
 	return func(ctx context.Context, kb *entity.Knowledgebase) (componentpkg.Embedder, error) {
 		if kb == nil || kb.ID == "" || kb.TenantID == "" {
 			return nil, errors.New("task dataset embedding unavailable")
+		}
+		if kb.TenantEmbdID == nil && strings.TrimSpace(kb.EmbdID) == "" {
+			return nil, nil
 		}
 		model, err := getEmbeddingModel(ctx, kb)
 		if err != nil {

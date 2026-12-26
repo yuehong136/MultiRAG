@@ -105,6 +105,12 @@ func TestBuiltinParserContractChecksPipelineOwner(t *testing.T) {
 	if err := db.Create(&entity.UserCanvas{ID: "selected", UserID: "owner", CanvasCategory: "dataflow_canvas", DSL: entity.JSONMap{}}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Create(&entity.UserCanvas{ID: "chat", UserID: "owner", CanvasCategory: "agent_canvas", DSL: entity.JSONMap{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := requireOwnedPipeline(db, "owner", "chat"); err != errPipelineUnavailable {
+		t.Fatal("agent canvas accepted", err)
+	}
 	if err := requireOwnedPipeline(db, "owner", "selected"); err != nil {
 		t.Fatal(err)
 	}
@@ -143,5 +149,23 @@ func TestBuiltinParserPageRanges(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestBuiltinDocumentDSLProjectsOnlyFlatAutoExtraction(t *testing.T) {
+	const id = "Extractor:AutoExtractDefault"
+	for _, parser := range []string{"naive", "book"} {
+		for _, n := range []int{2, 0} {
+			doc := &entity.Document{ParserID: parser, ParserConfig: entity.JSONMap{"auto_keywords": n, "auto_questions": n + 1, id: map[string]any{"auto_keywords": 99, "llm_id": "foreign"}}}
+			dsl, err := BuiltinDocumentDSL(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defaults := common.ExtractPipelineDefaults(dsl)
+			values, ok := defaults[id].(map[string]any)
+			if !ok || values["auto_keywords"] != n || values["auto_questions"] != n+1 || values["llm_id"] == "foreign" {
+				t.Fatalf("bad extractor for %s: %v", parser, values)
+			}
+		}
 	}
 }

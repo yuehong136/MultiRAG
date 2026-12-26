@@ -1,12 +1,11 @@
 """Configured TEI defaults have a display identity without a selectable model ID."""
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
+from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import DEFAULT_MODEL_FIELDS, MODEL_TYPE_BITS
 from api.db.services import model_provider_service
 from common import settings
@@ -18,8 +17,11 @@ async def test_unregistered_tei_default_has_readonly_display_identity(monkeypatc
     monkeypatch.setenv("COMPOSE_PROFILES", "milvus,tei-cpu")
     monkeypatch.setenv("TEI_MODEL", name)
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "Builtin"}])
-    owner = SimpleNamespace(
-        **{field: reference if capability == "embedding" else "" for capability, field in DEFAULT_MODEL_FIELDS.items()}, **{"tenant_" + field: None for field in DEFAULT_MODEL_FIELDS.values()}
+    monkeypatch.setattr(settings, "EMBEDDING_CFG", {"api_key": "", "base_url": "http://tei.invalid"})
+    owner = Tenant(
+        status="1",
+        **{field: reference if capability == "embedding" else "" for capability, field in DEFAULT_MODEL_FIELDS.items()},
+        **{"tenant_" + field: None for field in DEFAULT_MODEL_FIELDS.values()},
     )
     db = AsyncSession()
     monkeypatch.setattr(db, "get", AsyncMock(return_value=owner))
@@ -29,13 +31,19 @@ async def test_unregistered_tei_default_has_readonly_display_identity(monkeypatc
     assert embedding == {"model_type": "embedding", "model_id": "", "enable": True, "model_provider": "Builtin", "model_instance": "default", "model_name": name}
 
 
-@pytest.mark.parametrize(("profile", "configured", "reference"), [("milvus", "model", "model"), ("tei-cpu", "other", "model"), ("tei-cpu", "", ""), ("tei-cpu", "model", "model@Other")])
+@pytest.mark.parametrize(
+    ("profile", "configured", "reference"),
+    [("milvus", "model", "model"), ("tei-cpu", "other", "model"), ("tei-cpu", "", ""), ("tei-cpu", "model", "model@Other"), ("not-tei-cpu", "model", "model"), ("tei-", "model", "model")],
+)
 async def test_unmatched_configuration_does_not_claim_builtin_identity(monkeypatch: pytest.MonkeyPatch, profile: str, configured: str, reference: str) -> None:
     monkeypatch.setenv("COMPOSE_PROFILES", profile)
     monkeypatch.setenv("TEI_MODEL", configured)
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "Builtin"}, {"name": "Other"}])
-    owner = SimpleNamespace(
-        **{field: reference if capability == "embedding" else "" for capability, field in DEFAULT_MODEL_FIELDS.items()}, **{"tenant_" + field: None for field in DEFAULT_MODEL_FIELDS.values()}
+    monkeypatch.setattr(settings, "EMBEDDING_CFG", {"api_key": "", "base_url": "http://tei.invalid"})
+    owner = Tenant(
+        status="1",
+        **{field: reference if capability == "embedding" else "" for capability, field in DEFAULT_MODEL_FIELDS.items()},
+        **{"tenant_" + field: None for field in DEFAULT_MODEL_FIELDS.values()},
     )
     db = AsyncSession()
     monkeypatch.setattr(db, "get", AsyncMock(return_value=owner))
@@ -48,7 +56,9 @@ async def test_unmatched_configuration_does_not_claim_builtin_identity(monkeypat
 async def test_registered_default_never_becomes_a_builtin_placeholder(monkeypatch: pytest.MonkeyPatch, registered: bool) -> None:
     monkeypatch.setenv("COMPOSE_PROFILES", "tei-cpu")
     monkeypatch.setenv("TEI_MODEL", "model")
-    owner = SimpleNamespace(
+    monkeypatch.setattr(settings, "EMBEDDING_CFG", {"api_key": "", "base_url": "http://tei.invalid"})
+    owner = Tenant(
+        status="1",
         **{field: "model" if capability == "embedding" else "" for capability, field in DEFAULT_MODEL_FIELDS.items()},
         **{"tenant_" + field: "a" * 32 if field == "embd_id" else None for field in DEFAULT_MODEL_FIELDS.values()},
     )
@@ -65,3 +75,26 @@ async def test_registered_default_never_becomes_a_builtin_placeholder(monkeypatc
         assert result["models"] == [{"model_type": "embedding", "model_id": "a" * 32, "model_provider": "OpenAI", "model_instance": "local", "model_name": "registered", "enable": True}]
     else:
         assert result == {"models": []}
+
+
+@pytest.mark.parametrize("endpoint", ["", "bad://host", "http://user:secret@tei.invalid", "https://tei.invalid:99999", "http://[broken", "https://tei.invalid/?secret=foo"])
+def test_tei_endpoint_must_be_configured_without_secrets(endpoint: str) -> None:
+    assert settings.builtin_embedding_endpoint(endpoint) == ""
+
+
+def test_tei_identity_preserves_revision_and_opaque_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.orm import Session
+
+    from api.db.services.knowledgebase_service import resolve_embedding_spaces
+
+    name = "org/embedding @revision"
+    monkeypatch.setenv("COMPOSE_PROFILES", "postgres, tei-cpu")
+    monkeypatch.setenv("TEI_MODEL", name)
+    refs = [name, name + "@Builtin", name + "@default@Builtin", "org/embedding@Builtin"]
+    with Session() as db:
+        identities = resolve_embedding_spaces(db, [("tenant", None, ref) for ref in refs])
+    assert identities[:3] == [("builtin", name)] * 3
+    assert identities[-1] != identities[0]
+    for reserved in ("a" * 32, "123", "model:" + "a" * 32):
+        monkeypatch.setenv("TEI_MODEL", reserved)
+        assert not settings.builtin_embedding_name(reserved)

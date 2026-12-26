@@ -1961,3 +1961,92 @@ def test_pdf_provider_windows_index_once_with_original_page_positions(ingest_api
         assert reader.execute(sa.select(Document.chunk_num, Document.progress).where(Document.id == doc_id)).one() == (5, 1)
         assert reader.scalars(sa.select(Task.progress).where(Task.doc_id == doc_id)).all() == [1, 1, 1]
     evidence(env, "pdf-page-windows", {"ranges": submitted, "page_numbers": [row["page_num_int"] for row in indexed], "images": [row["img_id"] for row in indexed]})
+
+
+@pytest.mark.parametrize("upload", [False, True], ids=["direct", "upload-legacy-html"])
+def test_pipeline_table_columns_reach_index_and_owned_document_metadata(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, upload: bool) -> None:
+    """Exercise a real File → Parser → TableChunker → Tokenizer run, controlling only embedding."""
+    from api.db.db_models import DocumentMetadata, PipelineOperationLog
+    from api.db.services.doc_metadata_service import DocMetadataService
+    from core.flow.tokenizer.tokenizer import Tokenizer
+    from core.svr import task_executor as worker
+
+    env = ingest_api
+    dsl = json.loads((Path(__file__).parents[2] / "agent/templates/ingestion_pipeline_table.json").read_text())["dsl"]
+    parser = next(name for name in dsl["components"] if name.startswith("Parser:"))
+    sheet = dsl["components"][parser]["obj"]["params"]["spreadsheet"]
+    assert sheet["column_mode"] == "auto" and "tsv" in sheet["suffix"]
+    effective = {**sheet, "column_mode": "manual", "column_roles": {"title": "indexing", "title_3": "metadata", "title_2": "metadata"}}
+    source = b"title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n"
+    documents_url = env["base"] + f"/api/v1/datasets/{env['kb']}/documents"
+    headers = {"Authorization": "Bearer " + env["jwt"]}
+    config: dict[str, Any]
+    if upload:
+        sheet["output_format"] = "html"
+        choices = {"table_column_mode": "manual", "table_column_roles": effective["column_roles"]}
+        config = {**choices, "table_column_overrides": choices}
+        env["ingest_manifest"]["objects"].append(f"{env['kb']}/table.tsv")
+        evidence(env, "manifest", env["ingest_manifest"])
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["kb"]).values(pipeline_id=env["canvas"], parser_config={}))
+            db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
+            db.commit()
+        response = requests.post(documents_url, headers=headers, params={"type": "local"}, files={"file": ("table.tsv", source)}, data={"parser_config": json.dumps(choices)}, timeout=30)
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        [uploaded] = response.json()["data"]
+        document_id = uploaded["id"]
+        env["ingest_manifest"]["document_ids"].append(document_id)
+        env["ingest_manifest"]["redis_keys"].append(recovery_key(document_id))
+        evidence(env, "manifest", env["ingest_manifest"])
+        assert uploaded["pipeline_id"] == env["canvas"] and uploaded["parser_config"] == config
+    else:
+        config = {parser: {"spreadsheet": effective}}
+        document_id = env["a"]
+        env["storage_adapter"].put(env["kb"], "a.txt", source)
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
+            db.execute(sa.update(Document).where(Document.id == document_id).values(name="table.tsv", pipeline_id=env["canvas"], parser_config=config))
+            db.commit()
+    with Session(env["engine"]) as db:
+        assert db.get(Document, document_id).parser_config == config
+        assert DocMetadataService.update_document_metadata(db, document_id, {"owner": "user"})
+
+    seen: list[dict[str, Any]] = []
+
+    async def embedding(tokenizer: Tokenizer, name: str, chunks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        assert name == "table.tsv"
+        seen.extend(copy.deepcopy(chunks))
+        for chunk in chunks:
+            chunk["q_768_vec"] = [0.2] * 768
+        return chunks, 9
+
+    monkeypatch.setattr(Tokenizer, "_embedding", embedding)
+    settings.docStoreConn.create_idx(env["collection"], env["kb"], 768)
+    if upload:
+        response = requests.post(documents_url + "/parse", headers=headers, json={"document_ids": [document_id]}, timeout=30)
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+    else:
+        assert post(env, [document_id])["code"] == 0
+    task_id = tasks(env, document_id)[0]["id"]
+    env["ingest_manifest"]["redis_keys"].extend([f"{env['canvas']}-{task_id}-logs", f"dataflow:{task_id}:checkpoint"])
+    evidence(env, "manifest", env["ingest_manifest"])
+    with Session(env["engine"]) as db:
+        task = TaskService.get_task(db, task_id)
+        assert task is not None and task["parser_config"] == config
+        task.update(task_type="dataflow", dataflow_id=env["canvas"], file=None)
+        asyncio.run(worker.run_dataflow(db, task))
+    assert [row["text"] for row in seen] == ["- title: shared"] * 2
+    assert [row["chunk_data"]["title_3"] for row in seen] == ["001", "002"]
+    assert tasks(env, document_id)[0]["progress"] == 1
+    indexed = index_snapshot(env)
+    assert len(indexed) == len({row["pk"] for row in indexed}) == 2
+    assert all(row["content_with_weight"] == "- title: shared" and "__table_row_key__" not in row for row in indexed)
+    with Session(env["engine"]) as db:
+        assert db.get(UserCanvas, env["canvas"]).dsl == dsl
+        assert db.get(Document, document_id).chunk_num == 2
+        columns = {"title_3": ["001", "002"], "title_2": ["red", "blue"]}
+        assert DocMetadataService.get_document_metadata(db, document_id) == {"owner": "user", **columns}
+        assert db.get(DocumentMetadata, document_id).table_metadata_state["owned"] == columns
+        record = db.scalar(sa.select(PipelineOperationLog).where(PipelineOperationLog.document_id == document_id))
+        assert record is not None and record.dsl["components"][parser]["obj"]["params"]["spreadsheet"] == effective
+    evidence(env, "pipeline-table", {"task": task_id, "columns": columns, "indexed": [row["pk"] for row in indexed]})

@@ -23,13 +23,13 @@ import (
 	"net/mail"
 	"net/url"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"multirag/internal/common"
+	"multirag/internal/engine/clickhouse"
 
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
@@ -56,7 +56,7 @@ type Config struct {
 	Redis            RedisConfig            `mapstructure:"redis"`
 	Nats             NatsConfig             `mapstructure:"nats"`
 	FileSyncer       FileSyncerConfig       `mapstructure:"file_syncer"`
-	TaskExecutor     TaskExecutorConfig     `mapstructure:"task_executor"`
+	Ingestor         IngestorConfig         `mapstructure:"ingestor"`
 	Log              LogConfig              `mapstructure:"log"`
 	DocEngine        DocEngineConfig        `mapstructure:"doc_engine"`
 	StorageEngine    StorageConfig          `mapstructure:"storage_engine"`
@@ -68,28 +68,12 @@ type Config struct {
 	Language         string                 `mapstructure:"language"`
 }
 
-var serviceHost = regexp.MustCompile("^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*[.]?$")
-
 func validServiceHost(host string) bool {
-	return host != "-" && (net.ParseIP(host) != nil || serviceHost.MatchString(host))
+	return common.ValidServiceHost(host)
 }
 
-// ValidEndpoint requires a bare host. A malformed DSN may contain credentials
-// and must not be shown in the inventory even when the connection fails.
-func (cfg ClickHouseConfig) ValidEndpoint() bool {
-	return validServiceHost(cfg.Host) && cfg.Port >= 1 && cfg.Port <= 65535
-}
-
-// ClickHouseConfig holds opt-in connection settings for the admin service.
-type ClickHouseConfig struct {
-	Enabled  bool   `mapstructure:"enabled"`
-	Host     string `mapstructure:"host"`
-	Port     int    `mapstructure:"port"`
-	User     string `mapstructure:"user"`
-	Password string `mapstructure:"password" json:"-"`
-	Database string `mapstructure:"database"`
-	Secure   bool   `mapstructure:"secure"`
-}
+// ClickHouseConfig is shared with the optional native client.
+type ClickHouseConfig = clickhouse.Config
 
 // OTelConfig controls OTLP/HTTP tracing for the Go API and admin servers.
 type OTelConfig struct {
@@ -306,8 +290,8 @@ type FileSyncerConfig struct {
 	SyncInterval       int `mapstructure:"sync_interval"`
 }
 
-type TaskExecutorConfig struct {
-	MessageQueueType string `mapstructure:"message_queue_type"`
+type IngestorConfig struct {
+	MQType string `mapstructure:"mq_type"`
 }
 
 var (
@@ -437,9 +421,8 @@ func Init(configPath string) error {
 			configDict["name"] = "redis"
 			configDict["host"] = host
 			configDict["port"] = port
-			configDict["service_type"] = "message_queue"
+			configDict["service_type"] = "cache"
 			configDict["extra"] = map[string]interface{}{
-				"mq_type":  "redis",
 				"database": db,
 				"password": password,
 			}
@@ -506,15 +489,14 @@ func Init(configPath string) error {
 			configDict["port"] = globalConfig.Nats.Port
 			configDict["service_type"] = "message_queue"
 			configDict["extra"] = map[string]any{"mq_type": "nats"}
-		case "task_executor":
-			mqType := getString(configDict, "message_queue_type")
-			configDict["id"] = id
-			configDict["name"] = "task_executor"
-			configDict["service_type"] = "task_executor"
-			configDict["extra"] = map[string]interface{}{
-				"message_queue_type": mqType,
+		case "ingestor":
+			if globalConfig.Ingestor.MQType == "" {
+				continue
 			}
-			delete(configDict, "message_queue_type")
+			configDict = map[string]any{
+				"id": id, "name": "ingestor", "service_type": "ingestor",
+				"extra": map[string]any{"mq_type": globalConfig.Ingestor.MQType},
+			}
 		case "admin":
 			// Skip admin section
 			continue
@@ -676,6 +658,7 @@ func FromConfigFile(configPath string) error {
 	v.SetDefault("clickhouse.user", "multirag")
 	v.SetDefault("clickhouse.password", "")
 	v.SetDefault("clickhouse.secure", false)
+	v.SetDefault("ingestor.mq_type", "")
 	v.SetDefault("otel.enabled", false)
 	v.SetDefault("otel.host", "localhost")
 	v.SetDefault("otel.port", 4318)
@@ -722,6 +705,9 @@ func FromConfigFile(configPath string) error {
 		return fmt.Errorf("unmarshal config error: %w", err)
 	}
 
+	if cfg.Ingestor.MQType != "" && cfg.Ingestor.MQType != "nats" {
+		return fmt.Errorf("unsupported ingestor.mq_type, expected nats")
+	}
 	if cfg.OTel.Port < 1 || cfg.OTel.Port > 65535 || !validServiceHost(cfg.OTel.Host) {
 		return fmt.Errorf("invalid otel host or port")
 	}

@@ -15,7 +15,6 @@ import (
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/service"
-	"multirag/internal/utility"
 )
 
 // Agent execution uses a strict body so unsupported Python session options
@@ -342,6 +341,22 @@ func (f *agentFiles) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Both chat surfaces accept Web form descriptors. Unwrap only the
+// outer field before either a Begin or an interrupted UserFillUp consumes it.
+func agentFormInputs(inputs map[string]any) map[string]any {
+	values := maps.Clone(inputs)
+	for name, field := range inputs {
+		if desc, ok := field.(map[string]any); ok {
+			if _, exists := desc["value"]; exists {
+				values[name] = runtime.FormValue(desc)
+			} else if _, typed := desc["type"]; typed {
+				values[name] = nil
+			}
+		}
+	}
+	return values
+}
+
 func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
@@ -367,25 +382,12 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	run := service.AgentChatRunRequest{Buffered: !req.Stream, AudioOutput: req.AudioOutput, SessionID: req.SessionID, Query: question, Files: req.Files, Release: req.Release}
 	if req.OpenAICompat {
 		run.RequireExistingSession = req.SessionID != ""
-		if run.SessionID == "" {
-			run.SessionID = utility.GenerateToken()
-		}
+		run.EnsureSessionID()
 		h.handleOpenAICompat(c, ctx, user.ID, req.AgentID, run, req.Stream)
 		return
 	}
-	for name, field := range req.Inputs {
-		if desc, ok := field.(map[string]any); ok {
-			if _, exists := desc["value"]; exists {
-				req.Inputs[name] = runtime.FormValue(desc)
-			} else if _, typed := desc["type"]; typed {
-				req.Inputs[name] = nil
-			}
-		}
-	}
-	run.Inputs = req.Inputs
-	if run.SessionID == "" {
-		run.SessionID = utility.GenerateToken()
-	}
+	run.Inputs = agentFormInputs(req.Inputs)
+	run.EnsureSessionID()
 	events, code, err := h.agentService.RunAgentChat(ctx, user.ID, req.AgentID, run)
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, err.Error())
@@ -421,11 +423,9 @@ func writeAgentAnswer(c *gin.Context, events <-chan service.AgentRunEvent, sessi
 		case "message_end":
 			final = event
 		case "waiting_for_user", "user_inputs":
-			if final.Event != "message_end" {
-				final = event
-				final.Event = "user_inputs"
-				final.Data = agentInputEventData(event)
-			}
+			final = event
+			final.Event = "user_inputs"
+			final.Data = agentInputEventData(event)
 		case "node_finished":
 			outputs, _ := event.Data["outputs"].(map[string]any)
 			id, _ := event.Data["component_id"].(string)

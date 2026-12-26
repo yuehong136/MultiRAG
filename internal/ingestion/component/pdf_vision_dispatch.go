@@ -108,6 +108,13 @@ func resolvePDFVisionModelID(setup schema.ParserSetup) (string, bool) {
 	if setup == nil {
 		return "", false
 	}
+	// MinerU may include an instance name or a deployment suffix. In
+	// either spelling the PDF backend, not a vision model, owns the input.
+	layout, _ := setup["layout_recognizer"].(string)
+	normalized := strings.ToLower(strings.TrimSpace(layout))
+	if strings.HasPrefix(normalized, "mineru") || strings.Contains(normalized, "@mineru") {
+		return "", false
+	}
 	if raw, ok := setup["parse_method"].(string); ok {
 		method := strings.TrimSpace(raw)
 		if method != "" {

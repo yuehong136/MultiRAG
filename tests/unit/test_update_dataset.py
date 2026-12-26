@@ -18,13 +18,8 @@ import api.apps.services.dataset_api_service as svc
 def _patch_update_common(monkeypatch: pytest.MonkeyPatch, kb: Any, captured_update: dict[str, Any]) -> None:
     monkeypatch.setattr(Session, "execute", Mock(return_value=Mock(mappings=lambda: [])))
 
-    # 第一处 get_or_none 取 kb（带 id），第二处取重名（带 name）→ 返回 None 表示无冲突
-    def fake_get_or_none(d, **kw):
-        if "id" in kw:
-            return kb
-        return None
-
-    monkeypatch.setattr(svc.KnowledgebaseService, "get_or_none", fake_get_or_none)
+    monkeypatch.setattr(svc, "_locked_dataset", lambda db, tenant_id, dataset_id: kb)
+    monkeypatch.setattr(svc.KnowledgebaseService, "get_or_none", lambda d, **kw: None)
     monkeypatch.setattr(svc, "ensure_tenant_model_id_for_params", lambda d, tid, p: p)
     monkeypatch.setattr(svc, "remap_dictionary_keys", lambda d: d)
     monkeypatch.setattr(svc, "deep_merge", lambda a, b: {**(a or {}), **(b or {})})
@@ -45,7 +40,7 @@ def test_update_no_props(db):
 
 
 def test_update_permission_error(monkeypatch, db):
-    monkeypatch.setattr(svc.KnowledgebaseService, "get_or_none", lambda d, **kw: None)
+    monkeypatch.setattr(svc, "_locked_dataset", lambda db, tenant_id, dataset_id: None)
     ok, msg = svc.update_dataset(db, "t1", "kb1", {"description": "x"})
     assert ok is False
     assert "lacks permission" in msg
@@ -69,8 +64,7 @@ def test_update_duplicate_name(monkeypatch, db, fake_kb):
     kb = fake_kb(name="old")
     cap = {}
     _patch_update_common(monkeypatch, kb, cap)
-    # 重名冲突：第二处 get_or_none(name=...) 返回已存在
-    monkeypatch.setattr(svc.KnowledgebaseService, "get_or_none", lambda d, **kw: kb if "id" in kw else fake_kb(name="new"))
+    monkeypatch.setattr(svc.KnowledgebaseService, "get_or_none", lambda d, **kw: fake_kb(name="new"))
     ok, msg = svc.update_dataset(db, "t1", "kb1", {"name": "new"})
     assert ok is False
     assert "already exists" in msg

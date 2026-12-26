@@ -45,6 +45,7 @@ class ServiceType(Enum):
 
     METADATA = "metadata"
     RETRIEVAL = "retrieval"
+    CACHE = "cache"
     MESSAGE_QUEUE = "message_queue"
     MULTIRAG_SERVER = "multirag_server"
     TASK_EXECUTOR = "task_executor"
@@ -234,7 +235,7 @@ class MessageQueueConfig(BaseConfig):
         return result
 
 
-class RedisConfig(MessageQueueConfig):
+class RedisConfig(BaseConfig):
     """Redis 配置"""
 
     database: int
@@ -585,7 +586,7 @@ def load_configurations(config_path: str) -> list[BaseConfig]:
                 port = int(parts[1])
                 password = v.get("password") or None
                 db = v.get("db", 0)
-                config = RedisConfig(id=id_count, name=name, host=host, port=port, password=password, database=db, service_type="message_queue", mq_type="redis", detail_func_name="get_redis_info")
+                config = RedisConfig(id=id_count, name=name, host=host, port=port, password=password, database=db, service_type="cache", detail_func_name="get_redis_info")
                 configurations.append(config)
                 id_count += 1
 

@@ -137,7 +137,7 @@ multirag> list services;
 | 4  | elasticsearch | localhost       | 1200  | retrieval       | Timeout | {'retrieval_type': 'elasticsearch', 'username': 'elastic', 'password': 'infini_rag_flow'}                                                  |
 | 5  | infinity      | infinity        | 23817 | retrieval       | Timeout | {'retrieval_type': 'infinity', 'db_name': 'default_db'}                                                                                    |
 | 6  | vastbase      | 192.168.188.210 | 5434  | retrieval       | Timeout | {'retrieval_type': 'vastbase', 'database': 'datav', 'user': 'datav', 'schema': 'public'}                                                   |
-| 7  | redis         | 127.0.0.1       | 6379  | message_queue   | Alive   | {'mq_type': 'redis', 'database': 1}                                                                                                        |
+| 7  | redis         | 127.0.0.1       | 6379  | cache           | Alive   | {'database': 1}                                                                                                                            |
 | 8  | task_executor | -               | -     | task_executor   | Alive   | {'message_queue_type': 'redis'}                                                                                                            |
 +----+---------------+-----------------+-------+-----------------+---------+--------------------------------------------------------------------------------------------------------------------------------------------+
 ```
