@@ -1638,6 +1638,19 @@ class FuturMixChat(Base):
         super().__init__(key, model_name, base_url or "https://futurmix.ai/v1", **kwargs)
 
 
+def _aliyun_tool_choice(model_name: str, history: list[dict[str, Any]], configured: Any) -> Any:
+    """Avoid reissuing an automatic Flash call after receiving this turn's results."""
+    if isinstance(configured, dict) or (isinstance(configured, str) and configured.strip().lower() not in {"", "auto"}):
+        return configured
+    if model_name.rsplit("/", 1)[-1].strip().lower().startswith("qwen-flash"):
+        for message in reversed(history):
+            if message.get("role") == "user":
+                break
+            if message.get("role") == "tool" and message.get("tool_call_id"):
+                return "none"
+    return "auto"
+
+
 class LiteLLMBase(_AsyncToolChat):
     _FACTORY_NAME = [
         "Tongyi-Qianwen",
@@ -1887,12 +1900,10 @@ class LiteLLMBase(_AsyncToolChat):
                 }
             )
         if tools and self.tools:
-            completion_args.update(
-                {
-                    "tools": self.tools,
-                    "tool_choice": "auto",
-                }
-            )
+            choice = "auto"
+            if self.provider in {SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.Dashscope}:
+                choice = _aliyun_tool_choice(self.model_name, history, kwargs.get("tool_choice"))
+            completion_args.update(tools=self.tools, tool_choice=choice)
         if self.provider in FACTORY_DEFAULT_BASE_URL:
             completion_args.update({"api_base": self.base_url})
         elif self.provider == SupportedLiteLLMProvider.Bedrock:
