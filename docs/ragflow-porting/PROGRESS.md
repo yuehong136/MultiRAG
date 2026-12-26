@@ -3,9 +3,11 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
-## 2026-12-27 · 第八批派发
+## 2026-12-27 · 第八批本地组合验收
 
-从 `af3813b2182c6a17a52e4fa49c668f6f5f601c1b` 到 `0e3a579fec170ad593ef4ec74538f431414324ec` [派发 20 项](batch-after-0f94e05f.md)，拆为 35 个子项。此前连续本地验收到 `0f94e05ffa38658bee297ebe92d2ca6a80d4f1d5`。本批另行验收。
+[第八批](batch-after-0f94e05f.md)从 `af3813b2182c6a17a52e4fa49c668f6f5f601c1b` 到 `0e3a579fec170ad593ef4ec74538f431414324ec`，共 20 项、35 个子项。累计连续本地验收 160 项、301 个子项，103 项复核 Web 版本。受验后端 `4bc5f6599cc394659845c515c9712caf9071ee5c`，Web `c104dcf1a3d5a658c8601b5ca17d8f6b2ad3c884`。下一项为 `a150db627706cfffade722e6b19f9f631e9cf470`。
+
+Python 去重后通过 20838 项，1 项缺 Kimodo 运行时。核心集成通过 100 项，Infinity 通过 50 项。单模型错误契约已修复并复验。固定 Web 消费者 100 项通过，另 1 项复现基线超时。实际受验版本、分组及限制见本批账本。
 
 ## 2026-12-27 · 第七批本地组合验收
 
