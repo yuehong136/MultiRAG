@@ -1707,6 +1707,57 @@ func decodeUserUsage(cmd *Command, resp *Response, err error, key string) (Commo
 	return result, nil
 }
 
+func (c *CLI) requestAdminStats(cmd *Command, suffix string, query url.Values) (*Response, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	for _, name := range []string{"from", "to"} {
+		if raw, ok := cmd.Params[name]; ok {
+			value, ok := raw.(string)
+			if !ok || value == "" {
+				return nil, fmt.Errorf("invalid statistics date")
+			}
+			query.Set(name, value)
+		}
+	}
+	if _, _, err := common.TokenStatsRange(query.Get("from"), query.Get("to")); err != nil {
+		return nil, err
+	}
+	path := "/admin/stats/token" + suffix
+	if len(query) != 0 {
+		path += "?" + query.Encode()
+	}
+	resp, err := c.AdminServerClient.Request("GET", path, "admin", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("token statistics request failed")
+	}
+	return resp, nil
+}
+
+func (c *CLI) AdminStatsUserCommand(cmd *Command) (ResponseIf, error) {
+	user, _ := cmd.Params["user_name"].(string)
+	granularity, _ := cmd.Params["granularity"].(string)
+	if strings.TrimSpace(user) == "" || (granularity != "HOUR" && granularity != "DAY" && granularity != "MONTH") {
+		return nil, fmt.Errorf("invalid user or granularity")
+	}
+	resp, err := c.requestAdminStats(cmd, "", url.Values{"user_name": {user}, "granularity": {granularity}})
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminStatsUsersCommand(cmd *Command) (ResponseIf, error) {
+	top, ok := cmd.Params["top"].(int)
+	if !ok || top <= 0 {
+		return nil, fmt.Errorf("invalid top")
+	}
+	resp, err := c.requestAdminStats(cmd, "/users", url.Values{"top": {fmt.Sprint(top)}})
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminStatsSummaryCommand(cmd *Command) (ResponseIf, error) {
+	resp, err := c.requestAdminStats(cmd, "/summary", url.Values{})
+	return decodeAdminObject(cmd, resp, err)
+}
+
 func (c *CLI) AdminShowUsersPlanSummaryCommand(cmd *Command) (ResponseIf, error) {
 	if !c.hasAdminSession() {
 		return nil, fmt.Errorf("an admin session is required")

@@ -790,7 +790,7 @@ func HandleCommonDataResponse(resp *Response, command string) (ResponseIf, error
 	}
 	strict := false
 	switch command {
-	case "admin_show_user_summary_command", "admin_show_users_summary_command", "admin_show_users_plan_summary", "admin_show_users_plan_quota",
+	case "admin_stats_summary", "admin_show_user_summary_command", "admin_show_users_summary_command", "admin_show_users_plan_summary", "admin_show_users_plan_quota",
 		"admin_show_data_summary", "admin_show_data_orphan", "admin_show_data_storage", "admin_show_data_index",
 		"admin_show_tasks_summary", "admin_show_quota_summary":
 		strict = true
@@ -847,7 +847,7 @@ func HandleCommonResponse(resp *Response, command string) (ResponseIf, error) {
 		return result, nil
 	}
 	listUsers := command == "admin_list_users_command" || command == "admin_list_users_condition_command"
-	strict := listUsers || command == "admin_list_user_ingestion_tasks"
+	strict := listUsers || command == "admin_list_user_ingestion_tasks" || command == "admin_stats_user" || command == "admin_stats_users"
 	if err := checkResponse(command, resp, strict); err != nil {
 		// A duplicate JSON envelope used to be emitted by the users endpoint.
 		// Keep the parse location useful without printing the user directory.
