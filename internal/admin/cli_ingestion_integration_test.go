@@ -43,10 +43,15 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 	if err := f.handler.catalog.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}); err != nil {
+	if err := f.db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}); err != nil {
 		t.Fatal(err)
 	}
 	active := "1"
+	for _, id := range []string{"owned", "other"} {
+		if err := f.db.Create(&entity.Tenant{ID: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := f.db.Create(&entity.UserTenant{ID: "membership", UserID: "admin", TenantID: "owned", Role: "owner", Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -55,8 +60,11 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	data := f.request(t, "GET", "/providers/", "", f.client.AdminServerClient.LoginToken, 200)["data"].([]any)
-	if len(data) != 1 || data[0].(map[string]any)["name"] != "OpenAI" {
+	if err := f.db.Create(&entity.TenantModelInstance{ID: "instance", ProviderID: "one", InstanceName: "primary"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	data := f.request(t, "GET", "/providers", "", f.client.AdminServerClient.LoginToken, 200)["data"].([]any)
+	if len(data) != 1 || data[0].(map[string]any)["name"] != "OpenAI" || data[0].(map[string]any)["has_instance"] != true {
 		t.Fatal("configured providers not tenant scoped", data)
 	}
 	root := t.TempDir()
