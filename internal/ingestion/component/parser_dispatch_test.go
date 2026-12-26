@@ -592,7 +592,7 @@ func TestDispatch_PDFDoclingMarkdown_UsesConfiguredBackend(t *testing.T) {
 
 func TestDispatch_PDFOpenDataLoaderMarkdown_UsesConfiguredBackend(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/file_parse" {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/convert/file" {
 			http.NotFound(w, r)
 			return
 		}
