@@ -105,6 +105,9 @@ func maybeDispatchVideo(ctx context.Context,
 	if resp != nil && resp.Answer != nil {
 		txt = strings.TrimSpace(*resp.Answer)
 	}
+	if txt == "" {
+		return parserDispatchResult{}, true, fmt.Errorf("Parser: video description is empty")
+	}
 
 	outputFormat, _ := setup["output_format"].(string)
 	if outputFormat == "" {

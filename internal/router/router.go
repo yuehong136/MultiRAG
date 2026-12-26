@@ -201,6 +201,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 	public := engine.Group("/api/v1")
 	{
 		public.GET("/system/ping", r.systemHandler.Ping)
+		public.GET("/language", r.systemHandler.Language)
 		public.GET("/pipelines", handler.ListPipelines)
 		public.GET("/system/healthz", r.systemHandler.Healthz)
 		public.GET("/system/config", r.systemHandler.GetConfig)

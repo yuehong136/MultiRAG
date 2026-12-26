@@ -61,6 +61,12 @@ async def ping():
     return PlainTextResponse("pong")
 
 
+@router.get("/language", summary="获取后端运行语言")
+async def language() -> dict[str, Any]:
+    """Identify the parser catalog runtime without requiring a tenant session."""
+    return {"code": 0, "message": "success", "data": {"language": "python"}}
+
+
 @router.get("/system/version", summary="获取版本", response_description="成功获取版本")
 async def version() -> Response:
     """

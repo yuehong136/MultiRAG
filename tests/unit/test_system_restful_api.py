@@ -98,6 +98,17 @@ def test_system_restful_healthz_sets_status(monkeypatch):
     assert response.status_code == 500
 
 
+def test_public_runtime_language(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import api.apps as apps
+
+    monkeypatch.setattr(apps.app, "dependency_overrides", {})
+    response = client.get("/api/v1/language")
+    assert response.status_code == 200
+    assert response.json() == {"code": 0, "message": "success", "data": {"language": "python"}}
+    assert client.post("/api/v1/language").status_code == 405
+    assert client.get("/api/v1/system/status").status_code == 401
+
+
 def test_system_restful_version_returns_version_envelope(client):
     resp = client.get("/api/v1/system/version")
 

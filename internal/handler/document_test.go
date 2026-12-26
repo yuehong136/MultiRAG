@@ -393,6 +393,13 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if remaining, err := runtime.Exists(ctx, receipt).Result(); err != nil || remaining != 0 {
 		t.Fatal("acknowledged cleanup left a receipt")
 	}
+	// Editing presentation and metadata must not implicitly select a parser.
+	metadataOnly := patch(`{"meta_fields":{"stage":"review"}}`, 0)["data"].(map[string]any)
+	if metadataOnly["pipeline_id"] != "pipeline-one" ||
+		f.read.QueryRow("SELECT pipeline_id FROM t_ai_documents WHERE id=$1", doc).Scan(&pipeline) != nil || pipeline != "pipeline-one" {
+		t.Fatal("metadata update lost the selected pipeline")
+	}
+	f.journal.Event("document-parser-preserved", map[string]any{"pipeline_id": pipeline, "metadata_only": true})
 	const chooseBuiltin = `{"chunk_method":"qa"}`
 	builtin := patch(chooseBuiltin, 0)
 	f.journal.Event("document-parser-choice", map[string]any{"selection": "builtin", "request": chooseBuiltin, "response": builtin})

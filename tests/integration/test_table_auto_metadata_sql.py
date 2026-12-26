@@ -18,11 +18,11 @@ from core.svr import task_executor as worker
 from core.utils.table_metadata import TABLE_METADATA, TABLE_ROW_KEY
 
 
-@pytest.mark.parametrize("mode", [None, "auto"])
-async def test_default_auto_worker_metadata_commits_lossless_values(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch, mode: str | None) -> None:
+@pytest.mark.parametrize(("mode", "empty_rows"), [(None, 1), ("auto", 1), ("auto", 257)])
+async def test_default_auto_worker_metadata_commits_lossless_values(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch, mode: str | None, empty_rows: int) -> None:
     tenant, dataset, document, task_id = [uuid4().hex for _ in range(4)]
     config: dict[str, Any] = {} if mode is None else {"table_column_mode": mode}
-    binary = b"title,country,score,notes\nFirst,Brazil,0,\nSecond,Japan,2,Keep entire cell\n"
+    binary = b"title,country,score,notes\n" + b"First,Brazil,0,\n" * empty_rows + b"Second,Japan,2,Keep entire cell\n"
     expected = {
         "title": ["First", "Second"],
         "country": ["Brazil", "Japan"],
@@ -51,7 +51,7 @@ async def test_default_auto_worker_metadata_commits_lossless_values(bootstrapped
         "location": "rows.csv",
         "size": len(binary),
         "from_page": 0,
-        "to_page": 10,
+        "to_page": empty_rows + 10,
         "language": "English",
         "parser_id": "table",
         "parser_config": {},
@@ -66,7 +66,7 @@ async def test_default_auto_worker_metadata_commits_lossless_values(bootstrapped
             assert DocMetadataService.update_document_metadata(db, document, {"owner": "Ada", "country": ["manual"]})
         with Session(bootstrapped_engine) as db:
             chunks = await worker.build_chunks(task, lambda *a, **kw: None, db)
-        assert len(chunks) == 2
+        assert len(chunks) == empty_rows + 1
         assert all(TABLE_METADATA not in ck and TABLE_ROW_KEY not in ck for ck in chunks)
         assert task["table_metadata"] == expected
         assert "table_column_names" not in task["kb_parser_config"]  # snapshot stays stale
