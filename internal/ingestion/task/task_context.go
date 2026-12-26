@@ -108,8 +108,24 @@ func LoadFromIngestionTask(ingestionTask *entity.IngestionTask) (*TaskContext, e
 		return nil, fmt.Errorf("task tenant unavailable")
 	}
 	pipelineID := service.ResolveIngestionPipelineID(doc, kb)
-	if expected, ok := ingestionTask.Schema["pipeline_id"].(string); ok && strings.TrimSpace(expected) != pipelineID {
-		return nil, fmt.Errorf("document pipeline changed")
+	if expected, exists := ingestionTask.Schema["pipeline_id"]; exists {
+		id, ok := expected.(string)
+		if !ok || strings.TrimSpace(id) == "" || strings.TrimSpace(id) != pipelineID {
+			return nil, fmt.Errorf("document pipeline changed")
+		}
+	}
+	if expected, exists := ingestionTask.Schema["parser_id"]; exists {
+		id, ok := expected.(string)
+		if !ok || pipelineID != "" || common.CanonicalParserID(id) != common.CanonicalParserID(doc.ParserID) {
+			return nil, fmt.Errorf("document parser changed")
+		}
+	}
+	if pipelineID == "" && len(ingestionTask.Schema) == 0 {
+		dsl, err := service.BuiltinDocumentDSL(doc)
+		if err != nil {
+			return nil, err
+		}
+		ingestionTask.Schema = entity.JSONMap{"dsl": dsl, "parser_id": doc.ParserID}
 	}
 	if ingestionTask.Schema["dsl"] != nil || ingestionTask.Schema["pipeline"] != nil {
 		pipelineID = ingestionTask.ID

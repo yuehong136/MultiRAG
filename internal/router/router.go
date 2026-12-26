@@ -201,6 +201,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 	public := engine.Group("/api/v1")
 	{
 		public.GET("/system/ping", r.systemHandler.Ping)
+		public.GET("/pipelines", handler.ListPipelines)
 		public.GET("/system/healthz", r.systemHandler.Healthz)
 		public.GET("/system/config", r.systemHandler.GetConfig)
 		public.GET("/system/version", r.systemHandler.GetVersion)
@@ -223,9 +224,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		public.POST("/auth/password/forgot/otp/verify", r.userHandler.ForgotVerifyOTP)
 		public.POST("/auth/password/reset", r.userHandler.ForgotResetPassword)
 		public.POST("/users", r.userHandler.Register)
-		public.GET("/auth/login/channels", r.userHandler.GetLoginChannels)
-		public.GET("/auth/login/:channel", r.userHandler.OAuthLogin)
-		public.GET("/auth/oauth/:channel/callback", r.userHandler.OAuthCallback)
+		r.registerLoginRoutes(public)
 		public.GET("/auth/oauth/callback", unavailableAuthFeature)
 		public.GET("/auth/icbc/callback", unavailableAuthFeature)
 		public.GET("/auth/azure/callback", unavailableAuthFeature)
@@ -606,4 +605,10 @@ func (r *Router) Setup(engine *gin.Engine) {
 // These edition-specific endpoints must not issue credentials or disclose account data.
 func unavailableAuthFeature(c *gin.Context) {
 	common.ResponseWithHttpCodeData(c, 501, common.CodeNotImplemented, nil, "Feature unavailable")
+}
+
+func (r *Router) registerLoginRoutes(public *gin.RouterGroup) {
+	public.GET("/auth/login/channels", r.userHandler.GetLoginChannels)
+	public.GET("/auth/login/:channel", r.userHandler.OAuthLogin)
+	public.GET("/auth/oauth/:channel/callback", r.userHandler.OAuthCallback)
 }

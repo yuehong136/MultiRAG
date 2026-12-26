@@ -16,6 +16,8 @@
 
 package common
 
+import "math"
+
 // CoalesceInt returns *val if val is non-nil and positive; otherwise returns
 // defaultVal. It is useful for optional int parameters (e.g. pagination)
 // where nil or a value <= 0 means "use the default".
@@ -35,4 +37,9 @@ func IsZeroVector(v []float64) bool {
 		}
 	}
 	return true
+}
+
+// AlmostEqual64 compares finite values with an absolute tolerance of 1e-9.
+func AlmostEqual64(a, b float64) bool {
+	return math.Abs(a-b) <= 1e-9
 }

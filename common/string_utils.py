@@ -82,6 +82,11 @@ def is_content_empty(content: str | None) -> bool:
     return content is None or not str(content).strip()
 
 
+def split_questions(raw: str) -> list[str]:
+    """Keep punctuation inside a question and discard empty lines."""
+    return [question for line in raw.split("\n") if (question := line.strip())]
+
+
 def split_and_sanitize_terms(
     raw: str | list[str] | tuple[str, ...] | None,
     split_pattern: str = r"[,，;；、\n\r|]+",

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -202,7 +203,7 @@ func run(args serverArgs) error {
 		if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
 			return errors.New("invalid configured API port")
 		}
-		runAPI(cfg, args.name, args.migrateDB)
+		return runAPI(cfg, args.name, args.migrateDB)
 	case "admin":
 		if cfg.Admin.Port < 1 || cfg.Admin.Port > 65535 {
 			return errors.New("invalid configured admin port")
@@ -238,7 +239,7 @@ func runSyncer(cfg *server.Config, name string) error {
 	return worker.Run(ctx, dao.DB)
 }
 
-func runAPI(config *server.Config, name string, migrateDB bool) {
+func runAPI(config *server.Config, name string, migrateDB bool) error {
 	common.Info("Server mode", zap.String("mode", config.Server.Mode))
 
 	server.PrintAll()
@@ -297,12 +298,11 @@ func runAPI(config *server.Config, name string, migrateDB bool) {
 		}
 		defer engine.GetMessageQueueEngine().Close()
 	}
-	startServer(config, name)
-
-	common.Info("Server exited")
+	defer common.Info("Server exited")
+	return startServer(config, name)
 }
 
-func startServer(config *server.Config, name string) {
+func startServer(config *server.Config, name string) error {
 
 	// Gin debug redirects print raw URLs. The application level is controlled by zap.
 	gin.SetMode(gin.ReleaseMode)
@@ -393,15 +393,18 @@ func startServer(config *server.Config, name string) {
 	if coreBlobs != nil {
 		coreStore = coreBlobs
 	}
-	stopCore, coreErr := handler.AttachSkillCore(ginEngine, config, skills.New(dao.DB, nil, nil, nil).Authenticate, func(ctx context.Context, tenant string) (any, error) {
-		return (&skills.LegacyModels{DB: dao.DB, Providers: dao.GetModelProviderManager()}).List(ctx, tenant)
-	}, coreStore)
-	if coreErr != nil {
-		panic(coreErr)
-	}
-	defer stopCore()
-	stopSkills := skills.Attach(ginEngine, config)
-	defer stopSkills()
+	return server.WithExtensions(
+		func() error { return serveAPI(config, name, ginEngine) },
+		func() (func(), error) {
+			return handler.AttachSkillCore(ginEngine, config, skills.New(dao.DB, nil, nil, nil).Authenticate, func(ctx context.Context, tenant string) (any, error) {
+				return (&skills.LegacyModels{DB: dao.DB, Providers: dao.GetModelProviderManager()}).List(ctx, tenant)
+			}, coreStore)
+		},
+		func() (func(), error) { return skills.Attach(ginEngine, config), nil },
+	)
+}
+
+func serveAPI(config *server.Config, name string, ginEngine *gin.Engine) error {
 
 	// Create HTTP server
 	addr := net.JoinHostPort(config.Server.Host, strconv.Itoa(config.Server.Port))
@@ -410,7 +413,8 @@ func startServer(config *server.Config, name string) {
 		Handler: ginEngine,
 	}
 
-	// Start server in a goroutine
+	// Notify the caller of bind failures so that extension defers still run.
+	listenErr := make(chan error, 1)
 	go func() {
 		common.Info(
 			"\n     __  ___      ____  _ ____  ___   ______\n" +
@@ -421,9 +425,7 @@ func startServer(config *server.Config, name string) {
 		)
 		common.Info(fmt.Sprintf("MultiRAG Go Version: %s", common.GetMultiRAGVersion()))
 		common.Info(fmt.Sprintf("Server starting on port: %d", config.Server.Port))
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			common.Fatal("Failed to start server", zap.Error(err))
-		}
+		listenErr <- srv.ListenAndServe()
 	}()
 
 	// Get local IP address for heartbeat reporting
@@ -448,7 +450,7 @@ func startServer(config *server.Config, name string) {
 		common.Warn("Failed to initialize heartbeat service", zap.Error(err))
 	} else {
 		heartbeatReporter := utility.NewScheduledTask("Heartbeat reporter", 3*time.Second, func() {
-			if err = heartbeatService.SendHeartbeat(); err == nil {
+			if err := heartbeatService.SendHeartbeat(); err == nil {
 				local.SetAdminStatus(0, "")
 			} else {
 				local.SetAdminStatus(1, err.Error())
@@ -462,7 +464,12 @@ func startServer(config *server.Config, name string) {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
 	defer signal.Stop(quit)
-	sig := <-quit
+	var sig os.Signal
+	select {
+	case err := <-listenErr:
+		return fmt.Errorf("serve API: %w", err)
+	case sig = <-quit:
+	}
 
 	common.Info(fmt.Sprintf("Receives %s signal to shutdown server", strings.ToUpper(sig.String())))
 	common.Info("Shutting down server...")
@@ -472,9 +479,7 @@ func startServer(config *server.Config, name string) {
 	defer cancel()
 
 	// Shutdown server
-	if err := shutdownServer(ctx, srv); err != nil {
-		common.Fatal("Server forced to shutdown", zap.Error(err))
-	}
+	return shutdownServer(ctx, srv)
 }
 
 // shutdownServer stops accepting HTTP requests and cancels browser sessions
@@ -689,7 +694,16 @@ func runIngestor(cfg *server.Config, name string, migrateDB bool) (err error) {
 		return errors.Join(err, queue.Close(), db.Close())
 	}
 	defer engine.Close()
-	ingestor := ingestion.NewIngestor(name, 2)
+	// Configured Redis enables per-attempt checkpoints for the NATS worker.
+	// Absent Redis configuration still permits a checkpoint-free deployment.
+	if cfg.Redis.Host != "" {
+		if err := redisengine.Init(&cfg.Redis); err != nil {
+			return errors.Join(fmt.Errorf("initialize ingestion checkpoints: %w", err), queue.Close(), db.Close())
+		}
+		defer func() { err = errors.Join(err, redisengine.Close()) }()
+	}
+	// Respect the Go runtime's CPU quota, including container limits.
+	ingestor := ingestion.NewIngestor(name, runtime.GOMAXPROCS(0))
 
 	reporter := startHeartbeat(common.ServerTypeWorker, name)
 	if reporter != nil {

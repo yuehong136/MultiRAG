@@ -692,3 +692,39 @@ func TestRunCounterSurvivesProgressAndChecksAttempt(t *testing.T) {
 		t.Fatalf("stale attempt still active %v", err)
 	}
 }
+
+func TestIngestionTaskServiceTerminalWritesAreIdempotent(t *testing.T) {
+	db := setupIngestionServiceDB(t)
+	svc := NewIngestionTaskService()
+	for _, status := range []string{common.IngestionTaskCompleted, common.IngestionTaskStopped, common.IngestionTaskFailed} {
+		rec := &entity.IngestionTask{ID: "task-" + status, DocumentID: "doc-" + status, AttemptID: "attempt", Status: status}
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, mark := range []func(*gorm.DB, *entity.IngestionTask) error{svc.MarkCompleted, svc.MarkStopped, svc.MarkFailed} {
+			if err := mark(db, rec); err != nil {
+				t.Fatal(err)
+			}
+			if got := loadIngestionTask(t, rec.ID).Status; got != status {
+				t.Fatalf("overwrote %s with %s", status, got)
+			}
+		}
+		if err := db.Model(rec).Updates(map[string]any{"status": common.IngestionTaskRunning, "attempt_id": "replacement"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		prior := &entity.IngestionTask{ID: rec.ID, AttemptID: "attempt"}
+		if settled, err := svc.DeliverySettled(t.Context(), prior); err != nil || !settled {
+			t.Fatalf("old attempt: %v %v", settled, err)
+		}
+		prior.AttemptID = "replacement"
+		if settled, err := svc.DeliverySettled(t.Context(), prior); err != nil || settled {
+			t.Fatalf("running attempt: %v %v", settled, err)
+		}
+		if err := db.Delete(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+		if settled, err := svc.DeliverySettled(t.Context(), prior); err != nil || !settled {
+			t.Fatalf("deleted attempt: %v %v", settled, err)
+		}
+	}
+}

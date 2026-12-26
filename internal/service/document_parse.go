@@ -26,7 +26,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -40,12 +39,14 @@ import (
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/pipeline"
 	"multirag/internal/server"
 	"multirag/internal/utility"
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const maximumPageNumber = 100000
@@ -90,22 +91,44 @@ func pdfParseTaskRanges(ctx context.Context, doc *entity.Document, bucket, objec
 	if err != nil {
 		return nil, err
 	}
-	pages := estimatePDFPageCount(binary)
-	pageSize := int64(parserConfigInt(doc.ParserConfig, "task_page_size", 12))
-	if doc.ParserID == string(entity.ParserTypePaper) {
-		pageSize = int64(parserConfigInt(doc.ParserConfig, "task_page_size", 22))
-	}
-	if doc.ParserID == string(entity.ParserTypeOne) ||
+	return pdfPageRanges(doc, estimatePDFPageCount(binary)), nil
+}
 
-		parserConfigString(doc.ParserConfig, "layout_recognize", "DeepDOC") != "DeepDOC" ||
-		parserConfigBool(doc.ParserConfig, "toc_extraction", false) {
+// pdfPageRanges serves the Redis page worker. The NATS worker consumes the
+// complete document through its builtin or explicitly selected canvas.
+func pdfPageRanges(doc *entity.Document, pages int64) []parsePageRange {
+	unknown := pages <= 0
+	defaultEnd := int64(maximumPageNumber)
+	if unknown {
+		pages = maximumTaskPageNumber
+		defaultEnd = pages + 1
+	}
+	if doc.ParserID == string(entity.ParserTypeResume) {
+		return []parsePageRange{{from: 0, to: pages}}
+	}
+	defaultSize := 12
+	if doc.ParserID == string(entity.ParserTypePaper) {
+		defaultSize = 22
+	}
+	pageSize := int64(parserConfigInt(doc.ParserConfig, "task_page_size", defaultSize))
+	if pageSize <= 0 {
+		pageSize = int64(defaultSize)
+	}
+	layout := strings.TrimSpace(parserConfigString(doc.ParserConfig, "layout_recognize", "DeepDOC"))
+	mineru := strings.EqualFold(layout, "MinerU")
+	if unknown || doc.ParserID == string(entity.ParserTypeOne) || doc.ParserID == "knowledge_graph" || mineru || parserConfigBool(doc.ParserConfig, "toc_extraction", false) {
 		pageSize = maximumTaskPageNumber
 	}
-	if pageSize <= 0 {
-		pageSize = 12
+	pageRanges := parserConfigPageRanges(doc.ParserConfig, defaultEnd)
+	if mineru && len(pageRanges) > 1 {
+		// MinerU uploads the source once and filters the requested gaps later.
+		span := pageRanges[0]
+		for _, part := range pageRanges[1:] {
+			span.from = min(span.from, part.from)
+			span.to = max(span.to, part.to)
+		}
+		pageRanges = []parsePageRange{span}
 	}
-
-	pageRanges := parserConfigPageRanges(doc.ParserConfig)
 	ranges := make([]parsePageRange, 0)
 	for _, configuredRange := range pageRanges {
 		start := configuredRange.from - 1
@@ -113,7 +136,7 @@ func pdfParseTaskRanges(ctx context.Context, doc *entity.Document, bucket, objec
 			start = 0
 		}
 		end := configuredRange.to - 1
-		if pages >= 0 && end > pages {
+		if end > pages {
 			end = pages
 		}
 		for page := start; page < end; page += pageSize {
@@ -127,7 +150,7 @@ func pdfParseTaskRanges(ctx context.Context, doc *entity.Document, bucket, objec
 	if len(ranges) == 0 {
 		ranges = append(ranges, parsePageRange{from: 0, to: maximumTaskPageNumber})
 	}
-	return ranges, nil
+	return ranges
 }
 
 func tableParseTaskRanges(ctx context.Context, doc *entity.Document, bucket, objectName string) ([]parsePageRange, error) {
@@ -279,8 +302,8 @@ func parserConfigBool(config map[string]interface{}, key string, fallback bool) 
 	return fallback
 }
 
-func parserConfigPageRanges(config map[string]interface{}) []parsePageRange {
-	defaultRanges := []parsePageRange{{from: 1, to: maximumPageNumber}}
+func parserConfigPageRanges(config map[string]interface{}, defaultEnd int64) []parsePageRange {
+	defaultRanges := []parsePageRange{{from: 1, to: defaultEnd}}
 	raw, ok := config["pages"]
 	if !ok || raw == nil {
 		return defaultRanges
@@ -585,68 +608,79 @@ func ResolveIngestionPipelineID(doc *entity.Document, kb *entity.Knowledgebase) 
 	return ""
 }
 
+var errPipelineUnavailable = errors.New("Dataset pipeline is unavailable.")
+
+func requireOwnedPipeline(tx *gorm.DB, tenantID, id string) error {
+	var row entity.UserCanvas
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Where("id=? AND user_id=?", id, tenantID).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return errPipelineUnavailable
+	}
+	return err
+}
+
+// BuiltinDocumentDSL returns an isolated canvas for a single document.
+// Workers without a stored snapshot apply the same overrides as publishers.
+func BuiltinDocumentDSL(doc *entity.Document) (map[string]any, error) {
+	if doc == nil || strings.TrimSpace(doc.ParserID) == "" {
+		return nil, errors.New("no pipeline_id or parser_id configured")
+	}
+	dsl, err := pipeline.LoadBuiltinDSL(doc.ParserID)
+	if err != nil {
+		return nil, err
+	}
+	nodes, ok := dsl["components"].(map[string]any)
+	if !ok {
+		return nil, errors.New("invalid ingestion template components")
+	}
+	for _, n := range nodes {
+		node, _ := n.(map[string]any)
+		obj, _ := node["obj"].(map[string]any)
+		if obj["component_name"] != "TokenChunker" {
+			continue
+		}
+		params, ok := obj["params"].(map[string]any)
+		if !ok {
+			return nil, errors.New("invalid chunker parameters")
+		}
+		for key, target := range map[string]string{"chunk_token_num": "chunk_token_size", "overlapped_percent": "overlapped_percent", "table_context_size": "table_context_size", "image_context_size": "image_context_size"} {
+			if value, ok := doc.ParserConfig[key]; ok {
+				params[target] = value
+			}
+		}
+	}
+
+	return dsl, nil
+}
+
 func (p *parsePublication) prepare(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, parseChunks bool) error {
 	flowID := ResolveIngestionPipelineID(doc, kb)
+	if flowID == "" && strings.TrimSpace(doc.ParserID) == "" {
+		return errors.New("no pipeline_id or parser_id configured")
+	}
 	if p.queue != nil {
 		if _, _, err := NewDocumentFileService(tx).GetDocumentStorageAddress(ctx, doc); err != nil {
 			return err
 		}
 		schema := entity.JSONMap{}
 		if flowID != "" {
-			var flow entity.UserCanvas
-			if err := tx.Select("id").Where("id=? AND user_id=?", flowID, kb.TenantID).Take(&flow).Error; err != nil {
+			if err := requireOwnedPipeline(tx, kb.TenantID, flowID); err != nil {
 				return err
 			}
 			schema["pipeline_id"] = flowID
 		} else {
-			family := doc.ParserID
-			switch family {
-			case "naive", "general", "":
-				family = "general"
-			case "book", "laws", "manual", "one", "paper", "resume", "audio", "email", "picture", "presentation", "qa", "table", "tag":
-			default:
-				return fmt.Errorf("no Go ingestion template for parser %q", doc.ParserID)
-			}
-			raw, err := os.ReadFile(filepath.Join(utility.GetProjectRoot(), "agent", "templates", "ingestion_pipeline_"+family+".json"))
+			dsl, err := BuiltinDocumentDSL(doc)
 			if err != nil {
 				return err
 			}
-			var tpl map[string]any
-			if err = json.Unmarshal(raw, &tpl); err != nil {
-				return err
-			}
-			dsl, ok := tpl["dsl"].(map[string]any)
-			if !ok {
-				return errors.New("missing ingestion template DSL")
-			}
-			nodes, ok := dsl["components"].(map[string]any)
-			if !ok {
-				return errors.New("invalid ingestion template components")
-			}
-			for _, n := range nodes {
-				node, _ := n.(map[string]any)
-				obj, _ := node["obj"].(map[string]any)
-				if obj["component_name"] != "TokenChunker" {
-					continue
-				}
-				params, ok := obj["params"].(map[string]any)
-				if !ok {
-					return errors.New("invalid chunker parameters")
-				}
-				for key, target := range map[string]string{"chunk_token_num": "chunk_token_size", "overlapped_percent": "overlapped_percent", "table_context_size": "table_context_size", "image_context_size": "image_context_size"} {
-					if value, ok := doc.ParserConfig[key]; ok {
-						params[target] = value
-					}
-				}
-			}
+			schema["parser_id"] = doc.ParserID
 			schema["dsl"] = dsl
 		}
 		p.ingestion = append(p.ingestion, &entity.IngestionTask{ID: utility.GenerateUUID(), DocumentID: doc.ID, UserID: p.actor, DatasetID: kb.ID, Schema: schema, Status: common.IngestionTaskCreated})
 		return nil
 	}
 	if !parseChunks && flowID != "" {
-		var flow entity.UserCanvas
-		if err := tx.Select("id").Where("id=? AND user_id=?", flowID, kb.TenantID).Take(&flow).Error; err != nil {
+		if err := requireOwnedPipeline(tx, kb.TenantID, flowID); err != nil {
 			return err
 		}
 		task := newDocumentParseTask(doc, 0, maximumTaskPageNumber, 0)

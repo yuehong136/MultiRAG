@@ -252,53 +252,66 @@ func TestExecuteTask_ReleasesTaskFromCurrentTasks(t *testing.T) {
 	}
 }
 
-// TestSettleMessage_AckOnTerminal: body returns true -> Ack, no Nack.
-func TestSettleMessage_AckOnTerminal(t *testing.T) {
-	ingestor := NewIngestor("test", 1)
-	handle := &fakeTaskHandle{}
-	taskCtx := newAckTaskCtx(context.Background(), "task-1", "doc-1", handle)
-
-	ingestor.settleMessage(taskCtx, func(ctx context.Context) bool { return true })
-
-	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
-		t.Fatalf("body=true: expected 1 Ack/0 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+func TestSettleMessageUsesCommittedAttempt(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	defer testutil.ReplaceDBForTest(t, db)()
+	ingestor := NewIngestor("settlement", 1)
+	defer ingestor.cancel()
+	for _, tc := range []struct {
+		status   string
+		terminal bool
+	}{
+		{common.IngestionTaskCompleted, true}, {common.IngestionTaskStopped, true}, {common.IngestionTaskFailed, true}, {common.IngestionTaskRunning, false}, {common.IngestionTaskStopping, false},
+	} {
+		task := &entity.IngestionTask{ID: "task-" + tc.status, DocumentID: "doc-" + tc.status, Status: tc.status}
+		if err := db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		handle := &fakeTaskHandle{}
+		ctx := newAckTaskCtx(t.Context(), task.ID, task.DocumentID, handle)
+		got := ingestor.settleMessage(ctx, func(context.Context) bool { return !tc.terminal })
+		if got != tc.terminal || handle.acks.Load()+handle.nacks.Load() != 1 || (handle.acks.Load() == 1) != tc.terminal {
+			t.Fatalf("state %s: %+v", tc.status, handle)
+		}
+		if tc.terminal {
+			if !ingestor.finishTask(ctx, common.IngestionTaskFailed, errors.New("late failure")) {
+				t.Fatal("terminal result rejected")
+			}
+			var current entity.IngestionTask
+			var logs int64
+			if err := db.First(&current, "id=?", task.ID).Error; err != nil || current.Status != tc.status {
+				t.Fatal(current.Status, err)
+			}
+			if err := db.Model(&entity.IngestionTaskLog{}).Where("task_id=?", task.ID).Count(&logs).Error; err != nil || logs != 0 {
+				t.Fatal(logs, err)
+			}
+		}
 	}
 }
 
-// TestSettleMessage_NackOnNonTerminal: body returns false -> Nack, no Ack.
-func TestSettleMessage_NackOnNonTerminal(t *testing.T) {
+func TestSettleMessageRecoversPanicsAndRefusesUnconfirmedAck(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	defer testutil.ReplaceDBForTest(t, db)()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
 	ingestor := NewIngestor("test", 1)
+	defer ingestor.cancel()
 	handle := &fakeTaskHandle{}
-	taskCtx := newAckTaskCtx(context.Background(), "task-1", "doc-1", handle)
-
-	ingestor.settleMessage(taskCtx, func(ctx context.Context) bool { return false })
-
-	if handle.nacks.Load() != 1 || handle.acks.Load() != 0 {
-		t.Fatalf("body=false: expected 1 Nack/0 Ack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+	tc := newAckTaskCtx(t.Context(), taskID, docID, handle)
+	ingestor.settleMessage(tc, func(context.Context) bool { panic("private input") })
+	var persisted entity.IngestionTask
+	if err := db.First(&persisted, "id=?", taskID).Error; err != nil || persisted.Status != common.IngestionTaskFailed || handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+		t.Fatalf("panic: %v %+v %s", err, handle, persisted.Status)
 	}
-}
-
-// TestSettleMessage_NackOnPanic: if body panics, the message is still Nacked
-// (terminal=false default) and the panic propagates.
-func TestSettleMessage_NackOnPanic(t *testing.T) {
-	ingestor := NewIngestor("test", 1)
-	handle := &fakeTaskHandle{}
-	taskCtx := newAckTaskCtx(context.Background(), "task-1", "doc-1", handle)
-
-	panicked := true
-	func() {
-		defer func() { recover() }()
-		ingestor.settleMessage(taskCtx, func(ctx context.Context) bool {
-			panic("boom")
-		})
-		panicked = false
-	}()
-
-	if !panicked {
-		t.Fatal("expected panic to propagate, got none")
+	var log entity.IngestionTaskLog
+	if err := db.Where("task_id=?", taskID).Take(&log).Error; err != nil || log.Checkpoint["error"] != "ingestion worker panicked" {
+		t.Fatal(log, err)
 	}
-	if handle.nacks.Load() != 1 || handle.acks.Load() != 0 {
-		t.Fatalf("body=panic: expected 1 Nack/0 Ack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+	if err := db.Migrator().DropTable(&entity.IngestionTask{}); err != nil {
+		t.Fatal(err)
+	}
+	ingestor.settleMessage(tc, func(context.Context) bool { return true })
+	if handle.acks.Load() != 1 || handle.nacks.Load() != 1 {
+		t.Fatalf("accepted unconfirmed success: %+v", handle)
 	}
 }
 

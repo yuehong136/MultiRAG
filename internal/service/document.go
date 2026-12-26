@@ -828,21 +828,6 @@ type UpdateDatasetDocumentResponse struct {
 	UpdateDate      *time.Time             `json:"update_date,omitempty"`
 }
 
-var allowedDocumentChunkMethods = map[string]struct{}{
-	"naive":        {},
-	"manual":       {},
-	"qa":           {},
-	"table":        {},
-	"paper":        {},
-	"book":         {},
-	"laws":         {},
-	"presentation": {},
-	"picture":      {},
-	"one":          {},
-	"email":        {},
-	"tag":          {},
-}
-
 func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool) (common.ErrorCode, error) {
 	if req == nil {
 		return common.CodeDataError, errors.New("Invalid request payload")
@@ -865,22 +850,37 @@ func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity
 		}
 	}
 
-	if present["chunk_method"] {
-		if req.ChunkMethod == nil || strings.TrimSpace(*req.ChunkMethod) == "" {
-			return common.CodeDataError, errors.New("`chunk_method` (empty string) is not valid")
-		}
-		chunkMethod := strings.TrimSpace(*req.ChunkMethod)
-		if _, ok := allowedDocumentChunkMethods[chunkMethod]; !ok {
-			return common.CodeDataError, fmt.Errorf("`chunk_method` %s doesn't exist", chunkMethod)
-		}
-		if doc.Type == "visual" || isPresentationFile(doc.Name) {
-			return common.CodeDataError, errors.New("Not supported yet!")
-		}
+	if present["chunk_method"] && present["parser_id"] {
+		return common.CodeDataError, errors.New("Supply only one parser field")
 	}
-	if present["parser_id"] && req.ParserID != nil {
-		parserID := strings.TrimSpace(*req.ParserID)
-		if (doc.Type == "visual" && parserID != "picture") || (isPresentationFile(doc.Name) && parserID != "presentation") {
-			return common.CodeDataError, errors.New("Not supported yet!")
+	if present["chunk_method"] || present["parser_id"] {
+		if present["pipeline_id"] && req.PipelineID != nil && strings.TrimSpace(*req.PipelineID) != "" {
+			return common.CodeDataError, errors.New("Nonempty pipeline_id conflicts with a builtin parser")
+		}
+		value := req.ParserID
+		if present["chunk_method"] {
+			value = req.ChunkMethod
+		}
+		if value == nil {
+			return common.CodeDataError, errors.New("A builtin parser is required")
+		}
+		id := strings.TrimSpace(*value)
+		if err := validateParserID(id); err != nil {
+			return common.CodeDataError, err
+		}
+		filename := ""
+		if doc.Name != nil {
+			filename = *doc.Name
+		}
+		kind := utility.FileType(doc.Type)
+		if kind != utility.FileTypeVISUAL && kind != utility.FileTypeAURAL {
+			kind = utility.GetFileType(filename)
+		}
+		if kind == utility.FileTypeVIDEO {
+			kind = utility.FileTypeVISUAL
+		}
+		if required := selectUploadParser(kind, filename, ""); required != "" && id != required {
+			return common.CodeDataError, fmt.Errorf("This document requires the %s builtin parser", required)
 		}
 	}
 	if present["name"] && req.Name != nil {
@@ -926,14 +926,6 @@ func (s *DocumentService) validateDocumentName(tx *gorm.DB, doc *entity.Document
 	}
 
 	return nil
-}
-
-func isPresentationFile(name *string) bool {
-	if name == nil {
-		return false
-	}
-	ext := strings.ToLower(filepath.Ext(*name))
-	return ext == ".ppt" || ext == ".pptx" || ext == ".pages"
 }
 
 func validateMetaFields(meta map[string]any) error {
@@ -1061,6 +1053,14 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 			code = validationCode
 			return err
 		}
+		if present["pipeline_id"] && req.PipelineID != nil && strings.TrimSpace(*req.PipelineID) != "" {
+			if err := requireOwnedPipeline(tx, kb.TenantID, strings.TrimSpace(*req.PipelineID)); err != nil {
+				if errors.Is(err, errPipelineUnavailable) {
+					code = common.CodeDataError
+				}
+				return err
+			}
+		}
 		if s.docEngine == nil {
 			return errors.New("Document index unavailable.")
 		}
@@ -1081,11 +1081,15 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		switch {
 		case present["pipeline_id"] && req.PipelineID != nil && strings.TrimSpace(*req.PipelineID) != "":
 			updates["pipeline_id"] = strings.TrimSpace(*req.PipelineID)
-			reset = true
+			reset = ResolveIngestionPipelineID(doc, &kb) != strings.TrimSpace(*req.PipelineID)
 		case present["parser_id"] && req.ParserID != nil && strings.TrimSpace(*req.ParserID) != "":
-			updates["parser_id"] = strings.TrimSpace(*req.ParserID)
+			parserID := strings.TrimSpace(*req.ParserID)
+			changed := common.CanonicalParserID(parserID) != common.CanonicalParserID(doc.ParserID)
+			if changed {
+				updates["parser_id"] = parserID
+			}
 			updates["pipeline_id"] = ""
-			reset = true
+			reset = changed || ResolveIngestionPipelineID(doc, &kb) != ""
 		case present["chunk_method"] && req.ChunkMethod != nil:
 			reset, config = s.updateChunkMethod(doc, req, present, updates)
 			reset = reset || ResolveIngestionPipelineID(doc, &kb) != ""
@@ -1249,12 +1253,12 @@ func (s *DocumentService) updateDocumentParserConfig(doc *entity.Document, confi
 
 func (s *DocumentService) updateChunkMethod(doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool, updates map[string]any) (bool, map[string]any) {
 	method := strings.TrimSpace(*req.ChunkMethod)
-	changed := !strings.EqualFold(doc.ParserID, method)
+	changed := common.CanonicalParserID(doc.ParserID) != common.CanonicalParserID(method)
 	if changed {
 		updates["parser_id"] = method
 	}
-	if !present["parser_config"] {
-		return changed, common.GetParserConfig(method, nil)
+	if changed && !present["parser_config"] {
+		return true, common.GetParserConfig(method, nil)
 	}
 	return changed, req.ParserConfig
 }

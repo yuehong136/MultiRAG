@@ -75,10 +75,7 @@ func TestProcessMessage_AlreadyCompletedAcks(t *testing.T) {
 	}
 }
 
-// TestProcessMessage_ClaimFailsAcks: a RUNNING task whose claim fails
-// (redelivery guard) is acked without enqueuing — another worker is already
-// processing it.
-func TestProcessMessage_ClaimFailsAcks(t *testing.T) {
+func TestProcessMessage_RenewDuplicateLease(t *testing.T) {
 	db := testutil.SetupTestDB(t)
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
@@ -91,8 +88,8 @@ func TestProcessMessage_ClaimFailsAcks(t *testing.T) {
 	handle := newFakeHandle(taskID, common.TaskTypeIngestionTask)
 
 	ingestor.processMessage(handle)
-	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
-		t.Fatalf("claim-fail: expected 1 Ack/0 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+	if handle.acks.Load() != 0 || handle.nacks.Load() != 0 || handle.inProgress.Load() != 1 {
+		t.Fatalf("duplicate delivery settled early: %+v", handle)
 	}
 	if len(ingestor.taskChan) != 0 {
 		t.Fatal("expected no task enqueued when claim fails")

@@ -90,3 +90,60 @@ def test_legacy_empty_tokenizer_settings_only() -> None:
     params.setups = ["foreign"]
     with pytest.raises(ValueError, match="embedding model identifier"):
         params.check()
+
+
+@pytest.mark.parametrize("weight", [-0.01, 1.1, float("nan"), float("inf")])
+def test_tokenizer_rejects_bad_filename_weight(weight: float) -> None:
+    params = component_class("TokenizerParam")()
+    params.filename_embd_weight = weight
+    with pytest.raises(ValueError, match="Filename weight"):
+        params.check()
+
+
+@pytest.mark.parametrize("bad_call", [0, 1, 2])
+async def test_tokenizer_truncates_title_and_rejects_negative_usage(monkeypatch: pytest.MonkeyPatch, bad_call: int) -> None:
+    from contextlib import nullcontext
+
+    import numpy as np
+
+    from core.flow.tokenizer import tokenizer
+
+    calls: list[list[str]] = []
+
+    class Encoder:
+        max_length = 11
+
+        def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+            calls.append(texts)
+            return np.ones((len(texts), 3)), -1 if len(calls) == bad_call else 2
+
+    graph = Pipeline({"components": {}}, tenant_id="owner")
+    params = tokenizer.TokenizerParam()
+    params.search_method = ["embedding"]
+    node = tokenizer.Tokenizer(graph, "Tokenizer", params)
+    monkeypatch.setattr(tokenizer, "db_connection", nullcontext)
+    monkeypatch.setattr(tokenizer, "get_tenant_default_model_by_type", lambda *args: {})
+    monkeypatch.setattr(tokenizer, "LLMBundle", lambda *args: Encoder())
+    chunks: list[dict[str, Any]] = [{"text": "world again"}]
+    if bad_call:
+        with pytest.raises(ValueError, match="token consumption"):
+            await node._embedding("hello there", chunks)
+        assert "q_3_vec" not in chunks[0] and len(calls) == bad_call
+    else:
+        result, tokens = await node._embedding("hello there", chunks)
+        assert calls == [["hello"], ["world"]]
+        assert result[0]["q_3_vec"] == [1.0] * 3 and tokens == 4
+
+
+async def test_full_text_tokenizer_normalizes_index_arrays() -> None:
+    graph = Pipeline({"components": {}}, tenant_id="owner")
+    graph.callback = lambda *args, **kwargs: None
+    params = component_class("TokenizerParam")()
+    params.search_method = ["full_text"]
+    row = {"text": "Test body", "questions": " Q1, Q2?\r\n \nQ3?\n", "keywords": 'first，second、third | second; "fourth"'}
+    result = await component_class("Tokenizer")(graph, "Tokenizer", params).invoke(name="doc", output_format="chunks", chunks=[row])
+    assert not result.get("_ERROR"), result
+    chunk = result["chunks"][0]
+    assert chunk["question_kwd"] == ["Q1, Q2?", "Q3?"]
+    assert chunk["important_kwd"] == ["first", "second", "third", "fourth"]
+    assert chunk["question_tks"] and chunk["important_tks"]

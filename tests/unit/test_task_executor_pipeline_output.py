@@ -46,3 +46,33 @@ def test_normalize_pipeline_output_chunks_keeps_the_indexed_toc_payload() -> Non
 
     assert chunks == [ordinary, {"content_with_weight": payload, "toc_kwd": "toc", "available_int": 0}]
     assert toc["toc"] == payload
+
+
+def test_index_terms_preserve_explicit_embedding_only_selection() -> None:
+    from core.flow.tokenizer.tokenizer import finalize_index_terms
+
+    chunk = {"questions": " Q1, Q2?\r\n\nQ3?  ", "keywords": "one，two;three | one", "summary": "summary"}
+    finalize_index_terms(chunk, tokenizer_ran=True, language="English")
+    assert chunk == {"question_kwd": ["Q1, Q2?", "Q3?"], "important_kwd": ["one", "two", "three"]}
+
+
+def test_index_terms_preserve_tokenizer_arrays_and_tokens() -> None:
+    from core.flow.tokenizer.tokenizer import finalize_index_terms
+
+    stored = {"question_kwd": ["selected"], "question_tks": "Q", "important_kwd": ["keyword"], "important_tks": "K", "content_ltks": "L", "content_sm_ltks": "S"}
+    for ran in (True, False):
+        chunk = dict(stored, questions="original", keywords="original", summary="original")
+        finalize_index_terms(chunk, tokenizer_ran=ran, language=None)
+        assert chunk == stored
+
+
+def test_embedding_token_count_represents_a_valid_document_ledger() -> None:
+    import pytest
+
+    from common.token_utils import embedding_token_count
+
+    assert embedding_token_count(7.0, 1) == 8
+    assert embedding_token_count(0) == 0
+    for count in (-1, True, 1.1, float("inf"), float("nan"), "1", None, 2**31 - 1):
+        with pytest.raises(ValueError, match="token consumption"):
+            embedding_token_count(count, 1)

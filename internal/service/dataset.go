@@ -34,6 +34,8 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+	"multirag/internal/ingestion/pipeline"
+	"multirag/internal/server"
 
 	"multirag/internal/utility"
 	"regexp"
@@ -47,21 +49,6 @@ import (
 var ErrDatasetAccessDenied = errors.New("dataset is not accessible")
 
 var (
-	datasetAllowedChunkMethods = map[string]struct{}{
-		"naive":        {},
-		"book":         {},
-		"email":        {},
-		"laws":         {},
-		"manual":       {},
-		"one":          {},
-		"paper":        {},
-		"picture":      {},
-		"presentation": {},
-		"qa":           {},
-		"resume":       {},
-		"table":        {},
-		"tag":          {},
-	}
 	datasetSupportedAvatarMIMETypes = map[string]struct{}{
 		"image/jpeg": {},
 		"image/png":  {},
@@ -70,7 +57,6 @@ var (
 		"create_time": {},
 		"update_time": {},
 	}
-	datasetChunkMethodErrorMessage = "Input should be 'naive', 'book', 'email', 'laws', 'manual', 'one', 'paper', 'picture', 'presentation', 'qa', 'resume', 'table' or 'tag'"
 )
 
 // DatasetService implements the RESTful dataset APIs from dataset_api.py.
@@ -252,7 +238,7 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 	}
 	if req.ChunkMethod != nil {
 		parserID = strings.TrimSpace(*req.ChunkMethod)
-		if err := validateDatasetChunkMethod(parserID); err != nil {
+		if err := validateParserID(parserID); err != nil {
 			return nil, common.CodeDataError, err
 		}
 		pipelineID = nil
@@ -278,6 +264,9 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 	}
 
 	// ext mirrors the Python REST implementation and overrides known top-level fields.
+	if err := validateParserExtension(req.Ext); err != nil {
+		return nil, common.CodeDataError, err
+	}
 	for key, value := range req.Ext {
 		switch key {
 		case "name":
@@ -344,14 +333,16 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 		case "chunk_method", "parser_id":
 			parserIDValue, ok := value.(string)
 			if !ok {
-				return nil, common.CodeDataError, errors.New(datasetChunkMethodErrorMessage)
+				return nil, common.CodeDataError, validateParserID("")
 			}
 			parserIDValue = strings.TrimSpace(parserIDValue)
-			if err := validateDatasetChunkMethod(parserIDValue); err != nil {
+			if err := validateParserID(parserIDValue); err != nil {
 				return nil, common.CodeDataError, err
 			}
 			parserID = parserIDValue
-			pipelineID = nil
+			if _, explicit := req.Ext["pipeline_id"]; !explicit {
+				pipelineID = nil
+			}
 		case "pipeline_id":
 			pipelineIDValue, ok := value.(string)
 			if !ok {
@@ -458,7 +449,20 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 		kb.Language = language
 	}
 
-	if err = s.kbDAO.Create(kb); err != nil {
+	if pipelineID != nil && *pipelineID != "" {
+		err = dao.DB.Transaction(func(tx *gorm.DB) error {
+			if err := requireOwnedPipeline(tx, tenantID, *pipelineID); err != nil {
+				return err
+			}
+			return tx.Create(kb).Error
+		})
+	} else {
+		err = s.kbDAO.Create(kb)
+	}
+	if errors.Is(err, errPipelineUnavailable) {
+		return nil, common.CodeDataError, err
+	}
+	if err != nil {
 		return nil, common.CodeServerError, errors.New("Failed to save dataset")
 	}
 
@@ -650,9 +654,41 @@ func (s *DatasetService) deleteDataset(tenantID string, kb *entity.Knowledgebase
 	})
 }
 
-func validateDatasetChunkMethod(chunkMethod string) error {
-	if _, ok := datasetAllowedChunkMethods[chunkMethod]; !ok {
-		return errors.New(datasetChunkMethodErrorMessage)
+// ParserEnabled mirrors the production document engine restriction on tags.
+func ParserEnabled(id string) bool {
+	cfg := server.GetConfig()
+	return id != "tag" || cfg == nil || (cfg.DocEngine.Type != server.EngineMilvus && cfg.DocEngine.Type != server.EngineInfinity)
+}
+
+func validateParserExtension(ext map[string]any) error {
+	_, parser := ext["parser_id"]
+	_, chunk := ext["chunk_method"]
+	if parser && chunk {
+		return errors.New("Supply only one parser field in ext")
+	}
+	for _, key := range []string{"parser_id", "chunk_method"} {
+		if value, ok := ext[key]; ok {
+			id, _ := value.(string)
+			return validateParserID(strings.TrimSpace(id))
+		}
+	}
+	return nil
+}
+
+func validateParserID(id string) error {
+	r, err := pipeline.DefaultRegistry()
+	if err != nil {
+		return fmt.Errorf("builtin pipeline registry unavailable: %w", err)
+	}
+	if !r.IsValid(id) {
+		refs := r.Refs()
+		if len(refs) == 1 {
+			return fmt.Errorf("Input should be '%s'", refs[0])
+		}
+		return fmt.Errorf("Input should be '%s' or '%s'", strings.Join(refs[:len(refs)-1], "', '"), refs[len(refs)-1])
+	}
+	if !ParserEnabled(id) {
+		return errors.New("The chunking method Tag is unsupported by this document engine.")
 	}
 	return nil
 }
@@ -881,6 +917,9 @@ func datasetConnectorsOrEmpty(connectors []*dao.ConnectorDatasetListItem) []*dao
 }
 
 func datasetUpdateParserID(req UpdateDatasetRequest) (string, bool, error) {
+	if req.ParserID != nil && req.ChunkMethod != nil {
+		return "", true, errors.New("Supply only one parser field")
+	}
 	parserID := ""
 	provided := false
 	if req.ParserID != nil {
@@ -894,7 +933,7 @@ func datasetUpdateParserID(req UpdateDatasetRequest) (string, bool, error) {
 	if !provided {
 		return "", false, nil
 	}
-	if err := validateDatasetChunkMethod(parserID); err != nil {
+	if err := validateParserID(parserID); err != nil {
 		return "", true, err
 	}
 	return parserID, true, nil
@@ -978,6 +1017,9 @@ func normalizeDatasetUpdateExt(req UpdateDatasetRequest) (UpdateDatasetRequest, 
 	if len(req.Ext) == 0 {
 		return req, nil
 	}
+	if err := validateParserExtension(req.Ext); err != nil {
+		return req, err
+	}
 	fields := map[string]any{}
 	for key, v := range req.Ext {
 		switch key {
@@ -1036,6 +1078,14 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID 
 		if err != nil {
 			code = common.CodeDataError
 			return err
+		}
+		if selected, ok := updates["pipeline_id"].(*string); ok && selected != nil {
+			if err := requireOwnedPipeline(tx, kb.TenantID, *selected); err != nil {
+				if errors.Is(err, errPipelineUnavailable) {
+					code = common.CodeDataError
+				}
+				return err
+			}
 		}
 		if req.Name != nil {
 			var n int64
@@ -1236,7 +1286,7 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req UpdateData
 			return nil, err
 		}
 		updates["parser_config"] = entity.JSONMap(cfg)
-	} else if provided && parser != kb.ParserID {
+	} else if provided && common.CanonicalParserID(parser) != common.CanonicalParserID(kb.ParserID) {
 		updates["parser_config"] = entity.JSONMap(common.GetParserConfig(parser, nil))
 	}
 	return updates, nil

@@ -104,7 +104,7 @@ def test_explicit_builtin_leaves_pipeline_once_and_empty_clears() -> None:
 
 
 @pytest.mark.parametrize(
-    "patch", [{"chunk_method": "general"}, {"pipeline_id": "invalid"}, {"chunk_method": "paper", "pipeline_id": "a" * 32}, {"chunk_count": 3}, {"token_count": 1}, {"progress": 0}]
+    "patch", [{"chunk_method": "knowledge_graph"}, {"pipeline_id": "invalid"}, {"chunk_method": "paper", "pipeline_id": "a" * 32}, {"chunk_count": 3}, {"token_count": 1}, {"progress": 0}]
 )
 def test_invalid_mixed_request_never_prepares_effects(monkeypatch: pytest.MonkeyPatch, patch: dict[str, Any]) -> None:
     def forbidden(*args: Any, **kwargs: Any) -> Any:

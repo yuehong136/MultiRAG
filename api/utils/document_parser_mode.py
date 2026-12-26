@@ -12,7 +12,7 @@ from enum import Enum
 from pathlib import PurePath
 from typing import Any, Literal
 
-from common.constants import ParserType
+from api.utils.builtin_pipelines import canonical_parser_id, is_builtin_parser
 
 
 class Unset(Enum):
@@ -20,7 +20,6 @@ class Unset(Enum):
 
 
 UNSET = Unset.TOKEN
-BUILTIN_PARSERS = frozenset(parser.value for parser in ParserType)
 
 
 @dataclass(frozen=True)
@@ -94,18 +93,21 @@ def resolve_parser_mode(
     Config-only/non-parser PATCH omit both. Special files permit their automatic
     builtin or pipeline selection; pipeline-only bypasses builtin validation.
     """
-    if not isinstance(current_builtin, str) or current_builtin not in BUILTIN_PARSERS | {"general"}:
+    if not isinstance(current_builtin, str) or (current_builtin != "knowledge_graph" and not is_builtin_parser(current_builtin)):
         raise ValueError("current document has no supported builtin parser")
     if current_pipeline is not None and not isinstance(current_pipeline, str):
         raise ValueError("current pipeline must be a string or None")
     old_pipeline = current_pipeline or ""
-    if chunk_method is not UNSET and (not isinstance(chunk_method, str) or chunk_method not in BUILTIN_PARSERS):
+    if chunk_method is not UNSET and not is_builtin_parser(chunk_method):
         raise ValueError("chunk_method must be a supported builtin parser")
     if pipeline_id is not UNSET and (not isinstance(pipeline_id, str) or (pipeline_id != "" and re.fullmatch(r"[0-9a-f]{32}", pipeline_id) is None)):
         raise ValueError("pipeline_id must be empty or 32 lowercase hex characters")
     if isinstance(pipeline_id, str) and pipeline_id and chunk_method is not UNSET:
         raise ValueError("nonempty pipeline_id conflicts with chunk_method")
     parser = chunk_method if isinstance(chunk_method, str) else current_builtin
+    if canonical_parser_id(parser) == canonical_parser_id(current_builtin):
+        # Alias-only changes must not delete an already indexed generation.
+        parser = current_builtin
     pipeline = old_pipeline
     if isinstance(pipeline_id, str):
         pipeline = pipeline_id

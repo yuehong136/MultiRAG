@@ -46,6 +46,15 @@ def num_tokens_from_string(string: str) -> int:
         return 0
 
 
+def embedding_token_count(value: object, previous: int = 0) -> int:
+    """Check model or JSON usage before adding it to a document's INTEGER ledger."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or previous < 0 or value + previous > 2**31 - 1:
+        raise ValueError("Invalid embedding token consumption")
+    return previous + value
+
+
 def total_token_count_from_response(resp):
     """
     Extract token count from LLM response in various formats.

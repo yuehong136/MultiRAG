@@ -252,9 +252,9 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, output map[string]
 			return fmt.Errorf("ingestion pipeline produced no usable output")
 		}
 	}
-	tokenCount := GetEmbeddingTokenConsumption(output)
-	if tokenCount < 0 {
-		return errors.New("negative embedding token count")
+	tokenCount, err := GetEmbeddingTokenConsumption(output)
+	if err != nil {
+		return err
 	}
 	images := make(chunkImages)
 	dimension := 0
@@ -325,7 +325,10 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, output map[string]
 			}
 		}
 	}
-	metadata := s.processChunks(chunks)
+	metadata, err := s.processChunks(chunks)
+	if err != nil {
+		return err
+	}
 	// IDs are content-addressed. Index duplicate sections once and count the
 	// distinct stored rows. Keep all extraction results in merged metadata.
 	seen := map[string]bool{}
@@ -438,6 +441,9 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 	prog := 0.8
 	var allVects [][]float64
 	for i := 0; i < len(texts); i += batchSize {
+		if err := ctx.Err(); err != nil {
+			return nil, tokenConsumption, err
+		}
 		end := i + batchSize
 		if end > len(texts) {
 			end = len(texts)
@@ -466,7 +472,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 		}
 		tokenConsumption += tc
 		prog += delta
-		s.progress(prog, fmt.Sprintf("%d / %d", i+1, len(texts)/batchSize))
+		s.progress(prog, fmt.Sprintf("%d / %d", end, len(texts)))
 	}
 	if len(allVects) != len(chunks) {
 		return nil, 0, fmt.Errorf("vector count mismatch: %d vs %d", len(allVects), len(chunks))
@@ -480,7 +486,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 	return chunks, tokenConsumption, nil
 }
 
-func (s *PipelineExecutor) processChunks(chunks []map[string]any) map[string]any {
+func (s *PipelineExecutor) processChunks(chunks []map[string]any) (map[string]any, error) {
 	return ProcessChunksForPipeline(
 		chunks,
 		s.taskCtx.Doc.ID,

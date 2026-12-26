@@ -218,3 +218,42 @@ func TestPipelineRunRequiresPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBuiltinParserSnapshotChecksBinding(t *testing.T) {
+	db := setupTestDB(t)
+	pushDB(t, db)
+	for _, row := range []any{
+		&entity.Tenant{ID: "owner", Status: ptr("1")},
+		&entity.Knowledgebase{ID: "kb", TenantID: "owner", Status: ptr("1"), ParserConfig: entity.JSONMap{}},
+		&entity.Document{ID: "doc", KbID: "kb", ParserID: "naive", Status: ptr("1"), ParserConfig: entity.JSONMap{}},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := &entity.IngestionTask{ID: "task", DatasetID: "kb", DocumentID: "doc", UserID: "owner"}
+	ctx, err := LoadFromIngestionTask(task)
+	if err != nil || ctx.PipelineID != "task" || task.Schema["dsl"] == nil {
+		t.Fatalf("legacy builtin task: %v", err)
+	}
+	task.Schema["parser_id"] = "general"
+	if _, err := LoadFromIngestionTask(task); err != nil {
+		t.Fatalf("compatible alias rejected: %v", err)
+	}
+	task.Schema["parser_id"] = "book"
+	if _, err := LoadFromIngestionTask(task); err == nil {
+		t.Fatal("stale parser snapshot accepted")
+	}
+	task.Schema = entity.JSONMap{"pipeline_id": "changed"}
+	if _, err := LoadFromIngestionTask(task); err == nil {
+		t.Fatal("stale canvas accepted")
+	}
+	if err := db.Model(&entity.Document{}).Where("id=?", "doc").Update("pipeline_id", "custom").Error; err != nil {
+		t.Fatal(err)
+	}
+	task.Schema = nil
+	ctx, err = LoadFromIngestionTask(task)
+	if err != nil || ctx.PipelineID != "custom" || task.Schema != nil {
+		t.Fatalf("custom binding fell back: %v", err)
+	}
+}

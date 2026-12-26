@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.apps.services import dataset_api_service, dataset_embedding_service, dataset_search_service, ingestion_task_service
 from api.db.db_models import Knowledgebase, get_async_db
 from api.utils.api_utils import async_current_tenant_id, get_error_data_result, get_result, model_error_response
+from api.utils.builtin_pipelines import builtin_parser_error, is_builtin_parser
 from api.utils.dataset_search import SearchDatasetRequest, SearchDatasetsRequest
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from api.utils.validation_utils import CreateDatasetReq, validate_partial_parser_config
@@ -42,6 +43,11 @@ logger = logging.getLogger(__name__)
 def validate_dataset_extension_identity(value: dict[str, Any]) -> dict[str, Any]:
     if value.keys() & {"id", "tenant_id", "created_by", "status"}:
         raise ValueError("Dataset identity and ownership fields cannot be supplied through ext")
+    if "parser_id" in value and "chunk_method" in value:
+        raise ValueError("Supply only one parser field in ext")
+    for key in ("parser_id", "chunk_method"):
+        if key in value and not is_builtin_parser(value[key]):
+            raise ValueError(builtin_parser_error())
     return value
 
 
@@ -74,9 +80,6 @@ class UpdateDatasetRequest(BaseModel):
     def validate_dataset_field(cls, value: str | None, info: ValidationInfo) -> str | None:
         field = info.field_name
         assert field is not None
-        # These parsers are also used by the existing Web dataset editor.
-        if field == "chunk_method" and value in {"knowledge_graph", "audio"}:
-            return value
         validated = CreateDatasetReq.model_validate({"name": "validation", field: value})
         return getattr(validated, field)
 

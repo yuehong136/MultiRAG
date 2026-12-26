@@ -303,7 +303,7 @@ func TestPrepareTexts_EmptyChunks(t *testing.T) {
 
 func TestPrepareTexts_InvalidOrMissingText(t *testing.T) {
 	invalid := map[string]any{"text": []string{"private payload"}}
-	if text, err := MustGetChunkTextString(invalid); err == nil || text != "" || strings.Contains(err.Error(), "private payload") {
+	if text, err := GetChunkTextString(invalid); err == nil || text != "" || strings.Contains(err.Error(), "private payload") {
 		t.Fatal("malformed text must return a safe error", err)
 	}
 	got := PrepareTextsForPipelineEmbedding([]map[string]any{nil, {}, invalid, {"text": "ok"}})

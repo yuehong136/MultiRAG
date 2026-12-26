@@ -508,7 +508,7 @@ func TestIngestionTerminalRollbackDoesNotAcknowledge(t *testing.T) {
 	prev := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = prev })
-	task := &entity.IngestionTask{ID: "already-stopped", Status: common.IngestionTaskStopped}
+	task := &entity.IngestionTask{ID: "not-yet-running", Status: common.IngestionTaskCreated}
 	if err := db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +527,7 @@ func TestIngestionTerminalRollbackDoesNotAcknowledge(t *testing.T) {
 	if err := db.First(&reloaded, "id=?", task.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if logs != 0 || handle.acked != 0 || handle.nacked != 1 || reloaded.Status != common.IngestionTaskStopped {
+	if logs != 0 || handle.acked != 0 || handle.nacked != 1 || reloaded.Status != common.IngestionTaskCreated {
 		t.Fatalf("unexpected rollback state %d %v %v", logs, handle, reloaded.Status)
 	}
 }

@@ -10,7 +10,10 @@ func TestProcessPipelineOutputForGolden_Markdown(t *testing.T) {
 		"markdown": "# Title\n\nContent",
 	}
 
-	result := ProcessPipelineOutputForGolden(input, "doc-1", "kb-1", "sample.md")
+	result, err := ProcessPipelineOutputForGolden(input, "doc-1", "kb-1", "sample.md")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if len(result.NormalizedChunks) != 1 {
 		t.Fatalf("normalized len = %d, want 1", len(result.NormalizedChunks))
@@ -41,7 +44,7 @@ func TestProcessChunksForPipeline_StableFields(t *testing.T) {
 		},
 	}
 
-	meta := ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "sample.md", now)
+	meta := mustProcessChunks(t, chunks, "doc-1", "kb-1", "sample.md", now)
 
 	chunk := chunks[0]
 	if chunk["doc_id"] != "doc-1" {
@@ -67,5 +70,12 @@ func TestProcessChunksForPipeline_StableFields(t *testing.T) {
 	}
 	if meta["author"] != "Alice" {
 		t.Fatalf("metadata merge failed: %v", meta)
+	}
+}
+
+func TestProcessPipelineOutputForGolden_RejectsInvalidChunk(t *testing.T) {
+	_, err := ProcessPipelineOutputForGolden(map[string]any{"chunks": []any{map[string]any{"text": []any{"malformed"}}}}, "doc-1", "kb-1", "sample.md")
+	if err == nil {
+		t.Fatal("invalid chunk accepted")
 	}
 }

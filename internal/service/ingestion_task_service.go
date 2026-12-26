@@ -277,15 +277,42 @@ func (s *IngestionTaskService) RequestStop(tx *gorm.DB, task *entity.IngestionTa
 	}
 }
 
+func IsTerminalIngestionStatus(status string) bool {
+	return status == common.IngestionTaskCompleted || status == common.IngestionTaskFailed || status == common.IngestionTaskStopped
+}
+
+// DeliverySettled reads the committed attempt independently of worker state.
+// Deleted or superseded attempts cannot perform work on a newer document.
+func (s *IngestionTaskService) DeliverySettled(ctx context.Context, task *entity.IngestionTask) (bool, error) {
+	var current entity.IngestionTask
+	err := dao.DB.WithContext(ctx).Select("status", "attempt_id").Where("id=?", task.ID).Take(&current).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return current.AttemptID != task.AttemptID || IsTerminalIngestionStatus(current.Status), nil
+}
+
 func (s *IngestionTaskService) MarkCompleted(tx *gorm.DB, task *entity.IngestionTask) error {
+	if IsTerminalIngestionStatus(task.Status) {
+		return nil
+	}
 	return s.transition(tx, task, common.IngestionTaskCompleted)
 }
 
 func (s *IngestionTaskService) MarkFailed(tx *gorm.DB, task *entity.IngestionTask) error {
+	if IsTerminalIngestionStatus(task.Status) {
+		return nil
+	}
 	return s.transition(tx, task, common.IngestionTaskFailed)
 }
 
 func (s *IngestionTaskService) MarkStopped(tx *gorm.DB, task *entity.IngestionTask) error {
+	if IsTerminalIngestionStatus(task.Status) {
+		return nil
+	}
 	if task.Status == common.IngestionTaskRunning {
 		if err := s.RequestStop(tx, task); err != nil {
 			return err

@@ -35,6 +35,7 @@ from api.db.services.pipeline_operation_log_service import PipelineOperationLogS
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
 from api.db.services.user_service import TenantService, UserService
 from api.utils.api_utils import deep_merge, flatten_parent_child_config, get_parser_config, remap_dictionary_keys, verify_embedding_availability
+from api.utils.builtin_pipelines import builtin_parser_error, canonical_parser_id, is_builtin_parser, parser_unavailable_reason
 from api.utils.document_pipeline_validation import validate_document_pipeline
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common import settings
@@ -76,17 +77,6 @@ _INDEX_TYPE_TO_DISPLAY_NAME = {
 }
 
 
-def _tag_chunk_method_guard(parser_id: str | None) -> str | None:
-    """`tag` chunking 在 Infinity/Milvus 暂不支持（承接旧 web 守卫）。返回错误信息或 None。"""
-    if not parser_id or str(parser_id).lower() != "tag":
-        return None
-    if settings.DOC_ENGINE_INFINITY:
-        return "The chunking method Tag has not been supported by Infinity yet."
-    if os.environ.get("DOC_ENGINE", "milvus") == "milvus":
-        return "The chunking method Tag has not been supported by milvus yet."
-    return None
-
-
 def _validate_dataset_pipeline(db: Session, tenant_id: str, req: dict[str, Any]) -> None:
     value = req.get("pipeline_id")
     if value is None or value == "":
@@ -115,7 +105,7 @@ def _validate_compilation_groups(db: Session, tenant_id: str, config: dict[str, 
     resolve_templates(db, tenant_id, config, lock=True)
 
 
-def create_dataset(db: Session, tenant_id: str, req: dict) -> tuple[bool, Any]:
+def create_dataset(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bool, Any]:
     """创建数据集。"""
     # 承接 ext：把前端塞进 ext 的旧 web 参数合并回 req
     ext_fields = req.pop("ext", None) or {}
@@ -133,8 +123,11 @@ def create_dataset(db: Session, tenant_id: str, req: dict) -> tuple[bool, Any]:
 
     req.update(ext_fields)
 
-    final_parser_id = parser_id or "naive"
-    if err := _tag_chunk_method_guard(final_parser_id):
+    extension_method = req.pop("chunk_method", None)
+    final_parser_id = req.pop("parser_id", extension_method or parser_id or "naive")
+    if not is_builtin_parser(final_parser_id):
+        return False, builtin_parser_error()
+    if err := parser_unavailable_reason(final_parser_id):
         return False, err
 
     if KnowledgebaseService.get_or_none(db, name=req["name"], tenant_id=tenant_id, status=StatusEnum.VALID.value):
@@ -275,8 +268,6 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     # 字段名转换
     if "embedding_model" in req:
         req["embd_id"] = req.pop("embedding_model")
-    if "chunk_method" in req:
-        req["parser_id"] = req.pop("chunk_method")
 
     # 承接 ext：合并前端塞进 ext 的旧 web 参数
     ext_fields = req.pop("ext", None) or {}
@@ -287,6 +278,8 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
         parser_cfg = apply_metadata_config(req.get("parser_config") or {}, auto_meta)
         req["parser_config"] = parser_cfg
 
+    if "chunk_method" in req:
+        req["parser_id"] = req.pop("chunk_method")
     req.update(ext_fields)
 
     if not req:
@@ -301,8 +294,13 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     except ValueError as exc:
         return False, str(exc)
 
+    if "chunk_method" in req:
+        req["parser_id"] = req.pop("chunk_method")
+    if "parser_id" in req and not is_builtin_parser(req["parser_id"]):
+        return False, builtin_parser_error()
+
     # tag 守卫（parser_id 可能来自 chunk_method 或 ext）
-    if (pid := req.get("parser_id")) and (err := _tag_chunk_method_guard(pid)):
+    if (pid := req.get("parser_id")) and (err := parser_unavailable_reason(pid)):
         return False, err
 
     # 抽出 connectors，不写入 KB 表（仅在显式传入时绑定，避免误清空已有关联）
@@ -330,7 +328,7 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
         if "table_column_roles" in parser_config:
             req["parser_config"]["table_column_roles"] = parser_config["table_column_roles"]
 
-    if (chunk_method := req.get("parser_id")) and chunk_method != kb.parser_id:
+    if (chunk_method := req.get("parser_id")) and canonical_parser_id(chunk_method) != canonical_parser_id(kb.parser_id):
         if not req.get("parser_config"):
             req["parser_config"] = get_parser_config(chunk_method, None)
     elif "parser_config" in req and not req["parser_config"]:
