@@ -803,7 +803,7 @@ type UpdateDatasetDocumentResponse struct {
 	Thumbnail       *string                `json:"thumbnail,omitempty"`
 	DatasetID       string                 `json:"dataset_id"`
 	ChunkMethod     string                 `json:"chunk_method"`
-	PipelineID      *string                `json:"pipeline_id,omitempty"`
+	PipelineID      *string                `json:"pipeline_id"`
 	ParserConfig    map[string]interface{} `json:"parser_config"`
 	SourceType      string                 `json:"source_type"`
 	Type            string                 `json:"type"`
