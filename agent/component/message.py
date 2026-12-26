@@ -67,7 +67,10 @@ class MessageParam(ComponentParamBase):
         }
 
     def check(self) -> bool:
-        self.check_empty(self.content, "[Message] Content")
+        if isinstance(self.content, str):
+            self.content = [self.content]
+        if not isinstance(self.content, list) or any(not isinstance(item, str) for item in self.content):
+            raise ValueError("[Message] Content must be text or a list of strings")
         self.check_boolean(self.stream, "[Message] stream")
         self.check_boolean(self.structured_memory, "[Message] structured_memory")
         return True
@@ -300,7 +303,25 @@ class Message(ComponentBase):
             if key in self._param.outputs:
                 self.set_output(key, None)
 
-        rand_cnt = random.choice(self._param.content)
+        self._param.outputs.pop("_ERROR", None)
+        self.set_output("downloads", [])
+        self.set_output("content", "")
+        runtime_text = kwargs.pop("text", None)
+        runtime_content = kwargs.pop("content", None)
+        selected = runtime_text if isinstance(runtime_text, str) and runtime_text else runtime_content
+        if isinstance(selected, list) and selected and isinstance(selected[0], str):
+            selected = selected[0]
+        if not selected:
+            if not self._param.content:
+                raise ValueError("[Message] Content is empty")
+            selected = random.choice(self._param.content)
+        if descriptors := self._extract_downloads(selected):
+            # A whole descriptor is a file, never a Jinja template or spoken text.
+            self.set_output("downloads", [self._normalize_download_info(item) for item in descriptors])
+            return
+        if not isinstance(selected, str):
+            raise ValueError("[Message] Content must be text or a download descriptor")
+        rand_cnt = selected
         if self._param.stream and not self._is_jinjia2(rand_cnt):
             self.set_output("content", partial(self._stream, rand_cnt))
             return
