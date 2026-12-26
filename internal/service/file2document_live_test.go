@@ -50,7 +50,7 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, file := range []entity.File{{ID: root, ParentID: root, TenantID: owner, CreatedBy: owner, Name: "/", Type: "folder"}, {ID: folder, ParentID: root, TenantID: owner, CreatedBy: owner, Name: "nested", Type: "folder"}, {ID: one, ParentID: folder, TenantID: owner, CreatedBy: owner, Name: "one.txt", Type: "doc", SourceType: "local", Location: &location, Size: 3}, {ID: two, ParentID: folder, TenantID: owner, CreatedBy: owner, Name: "two.txt", Type: "doc", SourceType: "local", Location: &location, Size: 3}} {
+	for _, file := range []entity.File{{ID: root, ParentID: root, TenantID: owner, CreatedBy: owner, Name: "/", Type: "folder"}, {ID: folder, ParentID: root, TenantID: owner, CreatedBy: owner, Name: "nested", Type: "folder"}, {ID: one, ParentID: folder, TenantID: owner, CreatedBy: owner, Name: "report.v2(1).pptx", Type: "doc", SourceType: "local", Location: &location, Size: 3}, {ID: two, ParentID: folder, TenantID: owner, CreatedBy: owner, Name: "report.v2(1).pptx", Type: "doc", SourceType: "local", Location: &location, Size: 3}} {
 		if err := f.DB.Create(&file).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -90,6 +90,9 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 			t.Fatalf("counter/readback got %d/%d want %d error=%v", actual, count, want, err)
 		}
 	}
+	if err := link([]string{one}, []string{a}, "add"); err != nil {
+		t.Fatal(err)
+	}
 	if err := link([]string{folder, one}, []string{a, a}, "replace"); err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +115,17 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 	}
 	assertCount(a, 2)
 	assertCount(b, 2)
+	// Existing collision in a, same-batch collision in b, independent names.
+	for _, kb := range []string{a, b} {
+		var matched int
+		if err := f.Read.QueryRow("SELECT count(DISTINCT name) FROM t_ai_documents WHERE kb_id=$1 AND name IN ('report.v2(1).pptx', 'report.v2(2).pptx') AND suffix='pptx' AND parser_id='presentation' AND location=$2", kb, location).Scan(&matched); err != nil || matched != 2 {
+			t.Fatal(kb, matched, err)
+		}
+	}
+	var unchanged int
+	if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_files WHERE id IN ($1,$2) AND name='report.v2(1).pptx' AND location=$3", one, two, location).Scan(&unchanged); err != nil || unchanged != 2 {
+		t.Fatal(unchanged, err)
+	}
 	taskID, queue := p+"task", p+"queue"
 	f.Journal.Event("reserve-link-task-queue", map[string]any{"task": taskID, "document": before[0], "queue": queue, "cancel_key": taskID + "-cancel"})
 	if err := f.DB.Create(&entity.Task{ID: taskID, DocID: before[0], Progress: 0.2}).Error; err != nil {
@@ -418,6 +432,20 @@ func TestFileLinkArguments(t *testing.T) {
 	}{{LinkToDatasetsRequest{}, "replace"}, {LinkToDatasetsRequest{FileIDs: []string{}, KBIDs: []string{}}, "add"}, {LinkToDatasetsRequest{FileIDs: []string{"f"}, KBIDs: []string{"k"}}, "unknown"}, {LinkToDatasetsRequest{FileIDs: []string{"../x"}, KBIDs: []string{"k"}}, "add"}} {
 		if err := NewFile2DocumentService().LinkToDatasets(t.Context(), "actor", test.req, test.mode); !errors.Is(err, ErrLinkArgument) {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestFileLinkDocumentNames(t *testing.T) {
+	for _, tt := range []struct{ source, want string }{
+		{"file.tar.gz", "file.tar(1).gz"},
+		{".env", ".env(1)"},
+		{"plain", "plain(1)"},
+		{"deck (12).pptx", "deck(13).pptx"},
+		{"报告(99999999999999999999).eml", "报告(100000000000000000000).eml"},
+	} {
+		if got := uniqueUploadName(tt.source, map[string]bool{tt.source: true}); got != tt.want {
+			t.Errorf("rename %q = %q, want %q", tt.source, got, tt.want)
 		}
 	}
 }

@@ -33,6 +33,8 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
     env = release_api
     root, leaf, denied_folder, foreign_leaf, dataset, additional_dataset, foreign_dataset = [uuid4().hex for _ in range(7)]
     owner, other = env["owners"][:2]
+    copies = [uuid4().hex for _ in range(2)]
+    original = "report.v2.pptx"
 
     @contextmanager
     def scratch_connection() -> Any:
@@ -44,13 +46,13 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
         for identifier, tenant in ((dataset, owner), (additional_dataset, owner), (foreign_dataset, other)):
             db.add(Knowledgebase(id=identifier, tenant_id=tenant, created_by=tenant, name=identifier, embd_id="unused"))
         for identifier, parent, tenant, kind in ((root, "", owner, "folder"), (leaf, root, owner, "doc"), (denied_folder, "", other, "folder"), (foreign_leaf, root, other, "doc")):
-            db.add(File(id=identifier, parent_id=parent, tenant_id=tenant, created_by=tenant, name=identifier + ".txt", type=kind, location=identifier))
+            db.add(File(id=identifier, parent_id=parent, tenant_id=tenant, created_by=tenant, name=original if identifier == leaf else identifier + ".txt", type=kind, location=identifier))
         db.commit()
 
     def snapshot() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         with Session(env["engine"]) as db:
             docs = [doc.to_dict() for doc in db.scalars(sa.select(Document).where(Document.kb_id.in_([dataset, additional_dataset, foreign_dataset])).order_by(Document.id))]
-            links = [link.to_dict() for link in db.scalars(sa.select(File2Document).where(File2Document.file_id.in_([leaf, foreign_leaf])))]
+            links = [link.to_dict() for link in db.scalars(sa.select(File2Document).where(File2Document.file_id.in_([leaf, foreign_leaf, *copies])))]
             return docs, links
 
     def link(files: list[str], datasets: list[str], token: str | None = None, mode: str | None = None) -> Any:
@@ -123,11 +125,27 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
         while len(snapshot()[0]) != 1 and time.monotonic() < deadline:
             time.sleep(0.05)
         assert snapshot()[0] == [first_doc]
+
+        with Session(env["engine"]) as db:
+            for file_id in copies:
+                db.add(File(id=file_id, parent_id=root, tenant_id=owner, created_by=owner, name=original, type="doc", location=file_id))
+            db.commit()
+            file_convert_service.convert_files(db, copies, [dataset, additional_dataset], owner)
+        docs, mappings = snapshot()
+        assert len(docs) == len(mappings) == 5
+        assert sorted(doc["name"] for doc in docs if doc["kb_id"] == dataset) == ["report.v2(1).pptx", "report.v2(2).pptx", original]
+        assert sorted(doc["name"] for doc in docs if doc["kb_id"] == additional_dataset) == ["report.v2(1).pptx", original]
+        assert all(doc["parser_id"] == "presentation" and doc["suffix"] == "pptx" for doc in docs)
+        with Session(env["engine"]) as db:
+            sources = db.scalars(sa.select(File).where(File.id.in_([leaf, *copies]))).all()
+            assert len(sources) == 3 and all(source.name == original and source.location == source.id for source in sources)
+            assert db.get(Knowledgebase, dataset).doc_num == 3
+            assert db.get(Knowledgebase, additional_dataset).doc_num == 2
     finally:
         with Session(env["engine"]) as db:
-            db.execute(sa.delete(File2Document).where(File2Document.file_id.in_([leaf, foreign_leaf])))
+            db.execute(sa.delete(File2Document).where(File2Document.file_id.in_([leaf, foreign_leaf, *copies])))
             db.execute(sa.delete(Document).where(Document.kb_id.in_([dataset, additional_dataset, foreign_dataset])))
-            db.execute(sa.delete(File).where(File.id.in_([root, leaf, denied_folder, foreign_leaf])))
+            db.execute(sa.delete(File).where(File.id.in_([root, leaf, denied_folder, foreign_leaf, *copies])))
             db.execute(sa.delete(Knowledgebase).where(Knowledgebase.id.in_([dataset, additional_dataset, foreign_dataset])))
             db.commit()
         assert snapshot() == ([], [])

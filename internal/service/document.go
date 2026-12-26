@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -36,6 +37,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -2202,18 +2204,31 @@ func docToRawMap(doc *entity.Document) map[string]interface{} {
 	return m
 }
 
-// uniqueUploadName appends a numeric suffix until the name is free, mirroring
-// Python duplicate_name.
+var uploadCounter = regexp.MustCompile(`^(.*)\(([0-9]+)\)$`)
+
+func uploadNameParts(name string) (string, string) {
+	if i := strings.LastIndexByte(name, '.'); i > 0 && i < len(name)-1 {
+		return name[:i], name[i:]
+	}
+	return name, ""
+}
+
+// uniqueUploadName increments a terminal counter before the last suffix,
+// including names already numbered by Python's duplicate_name.
 func uniqueUploadName(name string, taken map[string]bool) string {
 	if !taken[name] {
 		return name
 	}
-	base, ext := name, ""
-	if i := strings.LastIndex(name, "."); i >= 0 {
-		base, ext = name[:i], name[i:]
+	base, ext := uploadNameParts(name)
+	var counter big.Int
+	if parts := uploadCounter.FindStringSubmatch(base); parts != nil {
+		base = strings.TrimRightFunc(parts[1], unicode.IsSpace)
+		counter.SetString(parts[2], 10)
 	}
-	for i := 1; ; i++ {
-		candidate := fmt.Sprintf("%s(%d)%s", base, i, ext)
+	one := big.NewInt(1)
+	for {
+		counter.Add(&counter, one)
+		candidate := base + "(" + counter.String() + ")" + ext
 		if !taken[candidate] {
 			return candidate
 		}
