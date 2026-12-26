@@ -382,6 +382,9 @@ func TestGetComponentInputFormToolNodes(t *testing.T) {
 		params map[string]any
 		fields map[string]map[string]string
 	}{
+		{"CodeExec", map[string]any{"script": "fixture", "lang": "python", "arguments": map[string]any{"num": "sys.query", "nested": []any{false}}}, map[string]map[string]string{
+			"num": {"name": "num", "type": "line"}, "nested": {"name": "nested", "type": "line"},
+		}},
 		{"VariableAssigner", map[string]any{"variables": []any{}}, map[string]map[string]string{"items": {"name": "Items", "type": "line"}}},
 		{"StringTransform", map[string]any{"method": "split", "delimiters": []any{","}}, map[string]map[string]string{"line": {"name": "String", "type": "line"}}},
 		{"StringTransform", map[string]any{"method": "merge", "script": "constant"}, map[string]map[string]string{}},

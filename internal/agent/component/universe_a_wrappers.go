@@ -39,6 +39,7 @@ import (
 	"multirag/internal/dao"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1160,6 +1161,11 @@ func (c *codeExecComponent) Inputs() map[string]string {
 	}
 }
 
+func (c *codeExecComponent) GetInputForm() map[string]any {
+	args, _ := c.params["arguments"].(map[string]any)
+	return lineInputForm(slices.Collect(maps.Keys(args)))
+}
+
 func (c *codeExecComponent) Outputs() map[string]string {
 	return map[string]string{
 		"result":      "The main(...) return value rendered as the legacy CodeExec result field.",
@@ -1180,7 +1186,22 @@ func (c *codeExecComponent) Invoke(ctx context.Context, inputs map[string]any) (
 		}
 	}
 	if args, ok := c.params["arguments"].(map[string]any); ok {
-		call["arguments"] = resolveCodeExecArguments(args, inputs)
+		state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+		// Older direct callers only supply the scheduler snapshot.
+		if snapshot, ok := inputs["state"].(map[string]map[string]any); ok && state == nil {
+			state = runtime.NewCanvasState("", "")
+			state.Outputs = snapshot
+		}
+		_, forwarded := inputs["__cpn_id__"]
+		resolved := make(map[string]any, len(args))
+		for key, value := range args {
+			if direct, set := inputs[key]; set && !forwarded && key != "state" {
+				resolved[key] = direct
+			} else {
+				resolved[key] = resolveCodeExecArgument(value, state)
+			}
+		}
+		call["arguments"] = resolved
 	}
 	common.Debug("CodeExec wrapper invoke", zap.Int("params_keys", len(c.params)), zap.Int("inputs_keys", len(inputs)), zap.Int("merged_keys", len(call)), zap.Bool("has_arguments", call["arguments"] != nil))
 	raw, err := json.Marshal(call)
@@ -1286,56 +1307,31 @@ func isCodeExecSystemOutput(name string) bool {
 	}
 }
 
-func resolveCodeExecArguments(args map[string]any, merged map[string]any) map[string]any {
-	if args == nil {
-		return nil
-	}
-	out := make(map[string]any, len(args))
-	for k, v := range args {
-		out[k] = resolveCodeExecArgumentValue(v, merged)
-	}
-	return out
-}
-
-func resolveCodeExecArgumentValue(v any, merged map[string]any) any {
-	switch x := v.(type) {
+// Only exact selectors are resolved. Preserve the original types and
+// never interpret a value obtained from the canvas as another reference.
+func resolveCodeExecArgument(value any, state *runtime.CanvasState) any {
+	switch x := value.(type) {
 	case map[string]any:
-		return resolveCodeExecArguments(x, merged)
+		result := make(map[string]any, len(x))
+		for key, item := range x {
+			result[key] = resolveCodeExecArgument(item, state)
+		}
+		return result
 	case []any:
-		out := make([]any, 0, len(x))
-		for _, item := range x {
-			out = append(out, resolveCodeExecArgumentValue(item, merged))
+		result := make([]any, len(x))
+		for i, item := range x {
+			result[i] = resolveCodeExecArgument(item, state)
 		}
-		return out
+		return result
 	case string:
-		if resolved, ok := lookupCodeExecArgumentRef(x, merged); ok {
-			return resolved
-		}
-		return x
-	default:
-		return v
-	}
-}
-
-func lookupCodeExecArgumentRef(ref string, merged map[string]any) (any, bool) {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return nil, false
-	}
-	at := strings.Index(ref, "@")
-	if at <= 0 || at >= len(ref)-1 {
-		return nil, false
-	}
-	cpnID := ref[:at]
-	param := ref[at+1:]
-
-	stateByNode, _ := merged["state"].(map[string]map[string]any)
-	if bucket, ok := stateByNode[cpnID]; ok {
-		if v, ok := bucket[param]; ok {
-			return v, true
+		ref := stripVarBraces(x)
+		if wrapped := "{" + ref + "}"; state != nil && runtime.VarRefPattern.FindString(wrapped) == wrapped {
+			if v, err := state.GetVar(ref); err == nil && v != nil {
+				return v
+			}
 		}
 	}
-	return nil, false
+	return value
 }
 
 var legacyRetrievalQueryPattern = regexp.MustCompile(`(?s)^\s*UserFillUp:\s*(.*?)\s+Input\s+(.*?)\s*$`)
