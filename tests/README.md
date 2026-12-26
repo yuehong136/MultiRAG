@@ -22,6 +22,8 @@
 [`integration_suites.py`](support/integration_suites.py)，新增文件默认纳入核心完整依赖，
 经确认后才能加入数据库或并行分组。标签负责用例筛选，文件分组负责避免收集无关模块。
 
+核心分片中的创作台媒体测试需要 `ffmpeg` 和 `ffprobe`，Agent 共享文档测试需要 `pandoc`。本地运行这些用例前，确认对应命令在 `PATH` 中可用。
+
 Infinity、Elasticsearch 和 `external_consumer` 由各自的 CI 必过 job 验证。
 `studio_engine` 标记的创作台用例要用本机安装的 Blender 或走位模型，CI 没有这些引擎，不验证它们。
 设置标记里写的环境变量（`STUDIO_BLENDER_ROOT`、`STUDIO_KIMODO_ROOT`、`STUDIO_TEST_INTERCHANGE`）后才会选中，
