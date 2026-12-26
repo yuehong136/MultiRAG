@@ -382,8 +382,17 @@ func TestGetComponentInputFormToolNodes(t *testing.T) {
 		params map[string]any
 		fields map[string]map[string]string
 	}{
+		{"VariableAssigner", map[string]any{"variables": []any{}}, map[string]map[string]string{"items": {"name": "Items", "type": "line"}}},
+		{"StringTransform", map[string]any{"method": "split", "delimiters": []any{","}}, map[string]map[string]string{"line": {"name": "String", "type": "line"}}},
+		{"StringTransform", map[string]any{"method": "merge", "script": "constant"}, map[string]map[string]string{}},
+		{"StringTransform", map[string]any{"method": "merge", "script": "{{ sys.query }} {{node_1@field@name}} {sys.query} {sys.user_id}"}, map[string]map[string]string{
+			"sys.query": {"name": "sys.query", "type": "line"}, "node_1@field@name": {"name": "node_1@field@name", "type": "line"},
+		}},
+		{"DataOperations", map[string]any{"query": []any{"node_1@obj@name", "{{ node_1@obj@name }} {env.source} {sys.tenant_id}"}}, map[string]map[string]string{
+			"node_1@obj@name": {"name": "node_1@obj@name", "type": "line"}, "env.source": {"name": "env.source", "type": "line"},
+		}},
 		{"ExeSQL", map[string]any{"database": "db", "username": "demo", "host": "db.invalid", "port": float64(3306), "top_n": float64(50)}, map[string]map[string]string{"sql": {"type": "line", "name": "SQL"}}},
-		{"Browser", map[string]any{"llm_id": "model", "prompts": "{sys.query}"}, map[string]map[string]string{"prompts": {"type": "text", "name": "Prompts"}, "upload_sources": {"type": "line", "name": "Upload sources"}}},
+		{"Browser", map[string]any{"llm_id": "model", "prompts": "{sys.query}"}, map[string]map[string]string{"prompts": {"type": "paragraph", "name": "Prompts"}, "upload_sources": {"type": "line", "name": "Upload sources"}}},
 		{"YahooFinance", map[string]any{}, map[string]map[string]string{"stock_code": {"type": "line", "name": "Stock code/Company name"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

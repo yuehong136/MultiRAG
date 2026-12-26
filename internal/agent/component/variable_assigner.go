@@ -133,6 +133,10 @@ func NewVariableAssignerComponent(params map[string]any) (Component, error) {
 // Name returns the registered component name.
 func (v *VariableAssignerComponent) Name() string { return v.name }
 
+func (v *VariableAssignerComponent) GetInputForm() map[string]any {
+	return map[string]any{"items": map[string]any{"name": "Items", "type": "line"}}
+}
+
 // Invoke walks the param.variables list, evaluates each tuple against
 // the canvas state, and writes the result back unless the operator
 // returned an "ERROR:..." sentinel. The list of refs that were
@@ -148,14 +152,23 @@ func (v *VariableAssignerComponent) Invoke(ctx context.Context, inputs map[strin
 	}
 
 	items := v.param.Variables
-	// Allow runtime override via inputs["variables"] (a list of tuples
-	// in the same shape as param.variables).
-	if override, ok := inputs["variables"].([]any); ok && len(override) > 0 {
-		items = make([]map[string]any, 0, len(override))
-		for _, raw := range override {
-			if m, ok := raw.(map[string]any); ok {
-				items = append(items, m)
+	// A predecessor may itself return items. Only a direct debug call
+	// can replace the assignment list. Never change the stored parameters.
+	if _, forwarded := inputs["__cpn_id__"]; !forwarded {
+		override := inputs["items"]
+		if override == nil || override == "" {
+			override = inputs["variables"]
+		}
+		if override != nil {
+			raw, err := decodeFormJSON("items", override)
+			if err != nil {
+				return nil, err
 			}
+			var replacement variableAssignerParam
+			if err := replacement.Update(map[string]any{"variables": raw}); err != nil {
+				return nil, err
+			}
+			items = replacement.Variables
 		}
 	}
 
@@ -215,6 +228,7 @@ func (v *VariableAssignerComponent) Stream(ctx context.Context, inputs map[strin
 // Inputs returns the public parameter surface.
 func (v *VariableAssignerComponent) Inputs() map[string]string {
 	return map[string]string{
+		"items":     "Assignment list for the single-step debugger.",
 		"variables": "Optional runtime override: a list of {variable, operator, parameter} dicts.",
 	}
 }
