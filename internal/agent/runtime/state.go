@@ -591,6 +591,14 @@ func (s *CanvasState) GetSys(key string) any {
 	return cloneValue(s.Sys[key])
 }
 
+// CloneComponentParams copies the JSON containers passed to a component factory.
+func CloneComponentParams(params map[string]any) map[string]any {
+	if params == nil {
+		return nil
+	}
+	return cloneValue(params).(map[string]any)
+}
+
 func cloneValue(value any) any {
 	switch v := value.(type) {
 	case map[string]any:

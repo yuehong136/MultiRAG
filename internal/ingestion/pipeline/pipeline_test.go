@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -81,7 +82,7 @@ func TestPipelineRunHappyPath(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 
-	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc-canvas"})
+	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc-canvas"}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -102,7 +103,7 @@ func TestPipelineRunHappyPath(t *testing.T) {
 
 func TestPipelineRunNilPipeline(t *testing.T) {
 	var p *Pipeline
-	if _, err := p.Run(context.Background(), nil); err == nil {
+	if _, err := p.Run(context.Background(), nil, nil); err == nil {
 		t.Fatal("expected error for nil pipeline")
 	}
 }
@@ -127,7 +128,7 @@ func TestPipelineRunStageErrorBubbles(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 
-	if _, err := pipe.Run(context.Background(), map[string]any{"name": "x"}); err == nil {
+	if _, err := pipe.Run(context.Background(), map[string]any{"name": "x"}, nil); err == nil {
 		t.Fatal("expected stage error")
 	}
 }
@@ -166,7 +167,7 @@ func TestIngestionCannotRunAgentTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pipe.Run(t.Context(), nil); err == nil {
+	if _, err := pipe.Run(t.Context(), nil, nil); err == nil {
 		t.Fatal("agent tool accepted in ingestion DSL")
 	}
 }
@@ -244,7 +245,7 @@ func TestPipelineRun_InstanceFactoryOverridesDefaultFactory(t *testing.T) {
 		return &factorySentinelStage{marker: "instance"}, nil
 	})
 
-	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc"})
+	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc"}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -298,7 +299,7 @@ func TestPipelineRun_TaskScopedFactoriesDoNotLeakAcrossConcurrentPipelines(t *te
 	results := make(chan result, 2)
 	run := func(pipe *Pipeline) {
 		defer wg.Done()
-		out, err := pipe.Run(context.Background(), map[string]any{"name": "doc"})
+		out, err := pipe.Run(context.Background(), map[string]any{"name": "doc"}, nil)
 		if err != nil {
 			results <- result{err: err}
 			return
@@ -359,7 +360,7 @@ func TestPipelineRunResumableAutoResumes(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 
-	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc-resume"})
+	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc-resume"}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -423,7 +424,7 @@ func TestPipelineRunResumableCrossRunResume(t *testing.T) {
 		return nil, fmt.Errorf("unexpected component %s", name)
 	})
 	inputs := map[string]any{"name": "redelivery"}
-	if _, err := pipe.Run(ctx, inputs); err == nil || first.calls != 1 || last.attempts != 1 || last.calls != 0 {
+	if _, err := pipe.Run(ctx, inputs, nil); err == nil || first.calls != 1 || last.attempts != 1 || last.calls != 0 {
 		t.Fatalf("first delivery err=%v first=%d terminal=%d/%d", err, first.calls, last.calls, last.attempts)
 	}
 	if raw, ok, err := store.Get(ctx, taskID); err != nil || !ok || len(raw) == 0 {
@@ -432,7 +433,7 @@ func TestPipelineRunResumableCrossRunResume(t *testing.T) {
 	if id, ok, err := tracker.GetInterruptID(ctx, taskID); err != nil || !ok || id == "" {
 		t.Fatalf("missing interrupt after failed delivery: ok=%v err=%v", ok, err)
 	}
-	result, err := pipe.Run(ctx, inputs)
+	result, err := pipe.Run(ctx, inputs, nil)
 	output, _ := result["output"].(map[string]any)
 	if err != nil || first.calls != 1 || last.attempts != 2 || last.calls != 1 || output["finished"] != true {
 		t.Fatalf("redelivery err=%v first=%d terminal=%d/%d output=%v", err, first.calls, last.calls, last.attempts, output)
@@ -465,7 +466,7 @@ func TestPipelineRun_RequireResumeRejectsWithoutStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
-	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"})
+	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"}, nil)
 	if !errors.Is(err, ErrResumeUnavailable) {
 		t.Fatalf("expected ErrResumeUnavailable, got %v", err)
 	}
@@ -527,7 +528,7 @@ func TestPipelineRunForwardsProgressToSink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
-	if _, err := pipe.Run(context.Background(), map[string]any{"name": "doc-sink"}); err != nil {
+	if _, err := pipe.Run(context.Background(), map[string]any{"name": "doc-sink"}, nil); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -620,7 +621,7 @@ func TestRunPlain_WithTracker_Success(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 
-	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"})
+	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -651,8 +652,57 @@ func TestRunPlain_WithTracker_Error(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 
-	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"})
+	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"}, nil)
 	if err == nil {
 		t.Fatal("expected stage error, got nil")
+	}
+}
+
+func TestPipelineRunOverrideParamsIsolation(t *testing.T) {
+	pipe, err := NewPipelineFromDSL([]byte(`{
+        "components":{
+            "begin":{"obj":{"component_name":"Begin","params":{}},"downstream":["stage"]},
+            "stage":{"obj":{"component_name":"Tokenizer","params":{"setups":{"embedding_model":"saved","nested":[{"value":"saved"}]}}},"upstream":["begin"]}
+        },
+        "path":["begin","stage"],"graph":{"nodes":[]}
+    }`), "task-override")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe.WithComponentFactory(func(name string, params map[string]any) (runtime.Component, error) {
+		if name == "Begin" {
+			return &mockCanvasStage{}, nil
+		}
+		setup := params["setups"].(map[string]any)
+		choice := setup["embedding_model"].(string)
+		nested := setup["nested"].([]any)[0].(map[string]any)
+		marker := choice + ":" + nested["value"].(string)
+		nested["value"] = "changed"
+		if choice == "fail" {
+			return nil, errors.New("factory failed")
+		}
+		return &factorySentinelStage{marker: marker}, nil
+	})
+	inputs := map[string]any{"name": "doc"}
+	nested := map[string]any{"value": "request"}
+	override := map[string]any{"stage": map[string]any{"embedding_model": "fail", "nested": []any{nested}}}
+	if _, err := pipe.Run(t.Context(), inputs, override); err == nil || !strings.Contains(err.Error(), "factory failed") {
+		t.Fatalf("factory error = %v", err)
+	}
+	if nested["value"] != "request" {
+		t.Fatal("failed compile mutated overrides")
+	}
+	override["stage"].(map[string]any)["embedding_model"] = "temporary"
+	for _, tt := range []struct {
+		override map[string]any
+		want     string
+	}{{override, "temporary:request"}, {nil, "saved:saved"}, {nil, "saved:saved"}, {override, "temporary:request"}} {
+		out, err := pipe.Run(t.Context(), inputs, tt.override)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := out["stage"].(map[string]any)["marker"]; got != tt.want {
+			t.Fatalf("marker = %v, want %v", got, tt.want)
+		}
 	}
 }

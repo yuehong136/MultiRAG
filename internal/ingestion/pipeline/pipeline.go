@@ -203,22 +203,13 @@ func cloneMapOrEmpty(m map[string]any) map[string]any {
 var defaultCheckpointTTL = 24 * time.Hour
 
 // Run executes the ingestion graph, resuming an existing checkpoint if present.
-func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, setups ...map[string]any) (map[string]any, error) {
+// overrideParams is keyed by component ID and replaces individual setup keys for this run.
+func (p *Pipeline) Run(ctx context.Context, inputs, overrideParams map[string]any) (map[string]any, error) {
 	if p == nil {
 		return nil, fmt.Errorf("pipeline: Run on nil pipeline")
 	}
 	if p.canvas == nil {
 		return nil, fmt.Errorf("pipeline: canvas is nil")
-	}
-	// runSetups, when non-nil, overrides components' DSL-baked
-	// `params["setups"]` at compile time. It is keyed by cpnID; each
-	// component is merged only with its own entry, and within that entry a
-	// top-level key fully replaces the base entry for that key (see
-	// canvas.mergeSetups). It is variadic so existing callers that pass
-	// only (ctx, inputs) keep working.
-	var runSetups map[string]any
-	if len(setups) > 0 {
-		runSetups = setups[0]
 	}
 	if runtime.DefaultFactory() == nil {
 		runtime.InstallDefaultRegistryFactory()
@@ -256,9 +247,9 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, setups ...map
 			canvas.WithInterruptAfterNonTerminalCpn(),
 		)
 	}
-	// Run-level setups (keyed by cpnID) override the DSL-baked component
-	// setups at compile time (higher priority; see canvas.WithSetupOverrides).
-	compileOpts = append(compileOpts, canvas.WithSetupOverrides(runSetups))
+	if overrideParams != nil {
+		compileOpts = append(compileOpts, canvas.WithOverrideParams(overrideParams))
+	}
 	compiled, err := canvas.Compile(compileCtx, p.canvas, compileOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: Run: compile canvas: %w", err)

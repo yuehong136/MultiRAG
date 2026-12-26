@@ -125,7 +125,7 @@ func (s *PipelineExecutor) defaultRunPipeline(ctx context.Context, dsl string) (
 	inputs["kb_id"] = s.taskCtx.KB.ID
 	ctx = componentpkg.WithEmbeddingBatchSize(ctx, s.embeddingBatchSize)
 
-	output, err := pipe.Run(ctx, inputs)
+	output, err := pipe.Run(ctx, inputs, nil)
 	if err != nil {
 		return nil, dsl, err
 	}
