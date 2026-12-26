@@ -21,6 +21,7 @@ from api.db.services import tenant_llm_service
 from api.db.services.document_service import DocumentService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.task_service import TaskService
+from common import settings
 from common.constants import TaskStatus
 from core.svr import task_executor as worker
 from tests.support.document_parse_retirement import index_snapshot
@@ -186,6 +187,34 @@ def test_heterogeneous_xlsx_multi_turn_sql_chat(table_chat: RestChatContract) ->
         assert all(chunk["dataset_id"] == env["kb"] and ids[chunk["document_name"]] == chunk["document_id"] for chunk in chunks)
         assert Counter(chunk["document_id"] for chunk in data["reference"]["chunks"]) == citations
         env["journal"].event("table-chat-turn", question=question, answer=data["answer"], session=session_id, citations=citations, model_calls=len(ctx.provider["calls"]))
+
+    for enabled, expected_sources in [(0, {employees: 3}), (1, {employees: 3, products: 3})]:
+        changed = ctx.request("POST", f"/datasets/{env['kb']}/documents/batch-update-status", json={"doc_ids": [products], "status": enabled})
+        assert changed.status_code == 200 and changed.json()["code"] == 0, changed.text
+        assert changed.json()["data"] == {products: {"status": str(enabled)}}
+        assert Counter(row["doc_id"] for row in index_snapshot(env) if row["available_int"] == 1) == expected_sources
+        with Session(env["engine"]) as db:
+            assert db.get(Document, products).status == str(enabled)
+            assert ("product" in KnowledgebaseService.get_field_map(db, [env["kb"]])) is bool(enabled)
+
+        ctx.provider.update(answer="", calls=[])
+        body = {"chat_id": chat["id"], "session_id": session_id, "messages": [{"role": "user", "content": "How many rows in the dataset?"}], "stream": False}
+        response = ctx.request("POST", "/chat/completions", json=body)
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        data = response.json()["data"]
+        actual_sources = Counter(chunk["document_id"] for chunk in data["reference"]["chunks"])
+        env["journal"].event("table-chat-status", enabled=enabled, answer=data["answer"], returned=dict(actual_sources), visible=expected_sources)
+        assert data["answer"].splitlines()[2:] == [f"|{sum(expected_sources.values())}|"], data
+        assert actual_sources == expected_sources and ctx.provider["calls"] == []
+        # Exercise an unfiltered aggregate and a disjunction. A trailing AND
+        # without grouping would let the disabled first operand through.
+        store = settings.docStoreConn
+        assert store.sql(f"SELECT COUNT(*) AS rows FROM {table}", 128, "json")["rows"] == [[sum(expected_sources.values())]]
+        both = f"SELECT doc_id, docnm_kwd FROM {table} WHERE doc_id = '{products}' OR doc_id = '{employees}'"
+        matches = store.sql(both, 128, "json")
+        assert Counter(row[0] for row in matches["rows"]) == expected_sources
+        total = store.sql(f"""SELECT SUM(chunk_data["price"]) AS total FROM {table} WHERE doc_id = '{products}'""", 128, "json")
+        assert total["rows"] == ([[1377]] if enabled else [])
 
     deleted = ctx.request("DELETE", f"/datasets/{env['kb']}/documents", json={"ids": [products]})
     assert deleted.status_code == 200 and deleted.json() == {"code": 0, "data": {"deleted": 1}}, deleted.text

@@ -405,7 +405,12 @@ class MilvusConnectionBase(DocStoreConnection):
 
             # --- Execute Milvus query ---
             conn = self.get_client()
-            filter_expr = source_filter(filter_expr, conn.describe_collection(collection_name))
+            schema = conn.describe_collection(collection_name)
+            filter_expr = source_filter(filter_expr, schema)
+            # The same active rows must feed counts, aggregates, details and
+            # citations. Standalone SQL collections may have no visibility field.
+            if any(field["name"] == "available_int" for field in schema.get("fields", [])):
+                filter_expr = f"({filter_expr}) && available_int == 1" if filter_expr else "available_int == 1"
             if simple_count:
                 count = conn.query(collection_name, filter=filter_expr, output_fields=["count(*)"])[0]["count(*)"]
                 return {"rows": [[count]], "columns": [{"name": simple_count.group(1) or "COUNT(*)"}]} if format == "json" else [[count]]
