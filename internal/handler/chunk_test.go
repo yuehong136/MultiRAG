@@ -423,3 +423,57 @@ func TestChunkHandlerAddChunkHidesServerErrorDetails(t *testing.T) {
 		t.Fatalf("server error details leaked: %s", w.Body.String())
 	}
 }
+
+type parseDocumentRecorder struct {
+	chunkService
+	request *service.ParseFileRequest
+}
+
+func (r *parseDocumentRecorder) Parse(_ context.Context, actor, dataset string, req *service.ParseFileRequest) (map[string]any, common.ErrorCode, error) {
+	if actor != "actor" || dataset != "kb" {
+		return nil, common.CodeDataError, service.ErrDatasetAccessDenied
+	}
+	r.request = req
+	if len(req.DocumentIDs) > 1 {
+		return map[string]any{"success_count": 1, "errors": []string{"duplicate"}}, common.CodeSuccess, nil
+	}
+	return nil, common.CodeSuccess, nil
+}
+
+func TestParseDocumentsSelectionHTTP(t *testing.T) {
+	recorder := &parseDocumentRecorder{}
+	app := gin.New()
+	app.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: "actor"}) })
+	app.POST("/:dataset_id/documents/parse", NewChunkHandler(recorder, nil).ParseDocuments)
+	for _, tc := range []struct {
+		body  string
+		count int
+	}{
+		{`{}`, 0},
+		{`{"documents":["a"],"dataset_id":"kb"}`, 0},
+		{`{"document_ids":[]}`, 0},
+		{`{"document_ids":null}`, 0},
+		{`{"document_ids":[3]}`, 0},
+		{`{"document_ids":["a"],"document_ids":["b"]}`, 0},
+		{`{"document_ids":["a"]} {}`, 0},
+		{`{"document_ids":["a"]}`, 1},
+		{`{"document_ids":["a","a"]}`, 1},
+	} {
+		recorder.request = nil
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/kb/documents/parse", strings.NewReader(tc.body)))
+		var response struct {
+			Code common.ErrorCode
+			Data struct {
+				Count int `json:"success_count"`
+			}
+		}
+		want := common.CodeDataError
+		if tc.count > 0 {
+			want = common.CodeSuccess
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Code != want || response.Data.Count != tc.count || (recorder.request != nil) != (tc.count > 0) {
+			t.Errorf("%s: status %d response %s service called %t", tc.body, w.Code, w.Body.String(), recorder.request != nil)
+		}
+	}
+}

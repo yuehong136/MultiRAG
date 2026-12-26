@@ -318,7 +318,12 @@ func (h *ChunkHandler) parse(c *gin.Context, includeCount bool) {
 	}
 
 	var req service.ParseFileRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if includeCount {
+		if err := bindObjectJSON(c, &req); err != nil || len(req.DocumentIDs) == 0 {
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, "`document_ids` is required")
+			return
+		}
+	} else if err := c.ShouldBindJSON(&req); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
