@@ -1976,7 +1976,7 @@ def test_orphan_list_keeps_dataset_filters_counts_sort_and_pages(parser_api: dic
     save(env["parser_record_path"], env["parser_record"])
 
 
-def test_template_switch_without_counts_retires_navigation_and_pipeline(parser_api: dict[str, Any]) -> None:
+def test_template_switch_without_counts_keeps_navigation_and_pipeline_until_reset(parser_api: dict[str, Any]) -> None:
     from uuid import uuid4
 
     from pymilvus import MilvusClient
@@ -2005,8 +2005,60 @@ def test_template_switch_without_counts_retires_navigation_and_pipeline(parser_a
         patch(env, {"parser_config": {GROUP_FIELD: [group]}})
         with Session(env["engine"]) as db:
             source = db.get(Document, doc)
-            assert source.pipeline_id == "" and source.parser_config[GROUP_FIELD] == [group]
+            assert source.pipeline_id == env["canvas"] and source.parser_config[GROUP_FIELD] == [group]
+            assert db.get(CompilationRow, (tenant, kb, nav)) is not None
+        assert reader.get(index.collection, ids=manifest["parts"], output_fields=["parent_kwd"], consistency_level="Strong")[0]["parent_kwd"] == "root"
+        patch(env, {"pipeline_id": "", "parser_config": {GROUP_FIELD: []}})
+        with Session(env["engine"]) as db:
+            source = db.get_one(Document, doc)
+            assert source.pipeline_id == "" and source.parser_config[GROUP_FIELD] == []
             assert db.get(CompilationRow, (tenant, kb, nav)) is None
         assert not reader.get(index.collection, ids=manifest["parts"], output_fields=["parent_kwd"], consistency_level="Strong")
     finally:
         reader.close()
+
+
+def test_template_patch_preserves_original_chunks_vectors_and_counts(parser_api: dict[str, Any]) -> None:
+    from api.db.db_models import CompilationTemplateGroup
+    from api.db.services.compilation_template_group_service import GROUP_FIELD
+
+    env = parser_api
+    tenant, kb, doc = env["ids"]["owner"], env["ids"]["kb"], env["docs"]["a"]
+    old, new, foreign = uuid4().hex, uuid4().hex, uuid4().hex
+    with Session(env["engine"]) as db:
+        for group, owner in [(old, tenant), (new, tenant), (foreign, env["ids"]["other"])]:
+            db.add(CompilationTemplateGroup(id=group, tenant_id=owner, name=group, scope="file", templates=[{"name": "Tree", "id": uuid4().hex, "kind": "tree", "config": {}}]))
+        source = db.get_one(Document, doc)
+        source.parser_config = {**source.parser_config, "ext": {GROUP_FIELD: old}}
+        source.token_num = db.get_one(Knowledgebase, kb).token_num = 41
+        db.commit()
+    before = snapshot(env)
+    assert all(len(row["q_768_vec"]) == 768 for row in before["index"]["kb"]["rows"])
+    patch(env, {"parser_config": {GROUP_FIELD: [foreign]}}, status=400)
+    assert snapshot(env) == before
+    for payload, expected in [
+        ({"parser_config": {GROUP_FIELD: [" " + new, new]}}, [new]),
+        ({"parser_config": {GROUP_FIELD: []}}, []),
+        ({"chunk_method": "naive", "parser_config": {GROUP_FIELD: old}}, [old]),
+    ]:
+        data = patch(env, payload)["data"]
+        assert data["parser_config"][GROUP_FIELD] == expected and data["run"] == "DONE"
+        assert data["chunk_count"] == 2 and data["token_count"] == 41
+        with Session(env["engine"]) as db:
+            source = db.get_one(Document, doc)
+            assert source.parser_config[GROUP_FIELD] == expected and source.parser_config["unknown"] == [0]
+            assert source.pipeline_id is None and (source.chunk_num, source.token_num, source.process_duration) == (2, 41, 7)
+        current = snapshot(env)
+        for name in ("index", "objects", "queue", "redis_states"):
+            assert current[name] == before[name]
+        for model in (Knowledgebase, Task):
+            assert current["sql"][model.__tablename__] == before["sql"][model.__tablename__]
+    switched = patch(env, {"chunk_method": "book", "parser_config": {GROUP_FIELD: [new]}})["data"]
+    assert switched["run"] == "UNSTART" and switched["chunk_count"] == switched["token_count"] == 0
+    with Session(env["engine"]) as db:
+        source, dataset = db.get_one(Document, doc), db.get_one(Knowledgebase, kb)
+        assert source.parser_id == "book" and source.parser_config[GROUP_FIELD] == [new]
+        assert (source.chunk_num, source.token_num, dataset.chunk_num, dataset.token_num) == (0, 0, 1, 0)
+    after = snapshot(env)
+    assert not any(row["doc_id"] == doc for row in after["index"]["kb"]["rows"])
+    assert after["index"]["foreign"] == before["index"]["foreign"]

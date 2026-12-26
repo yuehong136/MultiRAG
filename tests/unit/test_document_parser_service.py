@@ -237,15 +237,17 @@ def test_presentation_update_does_not_require_source(monkeypatch: pytest.MonkeyP
             prepare(document(), {**patch, **parser_patch})
 
 
-def test_changed_template_selection_resets_even_zero_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_template_selection_keeps_history_unless_parser_changes(monkeypatch: pytest.MonkeyPatch) -> None:
     field = "compilation_template_group_id"
     doc = document()
     doc.pipeline_id = "a" * 32
     doc.parser_config[field] = ["old"]
     monkeypatch.setattr(service, "resolve_templates", lambda *args, **kwargs: [])
-    plan = prepare(doc, {"parser_config": {field: []}})
-    assert plan.reset and plan.values["pipeline_id"] == ""
+    canvas = UserCanvas(id=doc.pipeline_id, user_id="owner", canvas_category="dataflow_canvas", dsl=definition())
+    plan = prepare(doc, {"parser_config": {field: []}}, ReadOnlySession(canvas=canvas))
+    assert not plan.reset and "pipeline_id" not in plan.values
     assert plan.values["parser_config"][field] == []
     doc.pipeline_id = ""
     assert not prepare(doc, {"parser_config": {field: ["old"]}}).reset
-    assert prepare(doc, {"chunk_method": "naive", "parser_config": {field: ["new"]}}).reset
+    assert not prepare(doc, {"chunk_method": "naive", "parser_config": {field: ["new"]}}).reset
+    assert prepare(doc, {"chunk_method": "book", "parser_config": {field: ["new"]}}).reset
