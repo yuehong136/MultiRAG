@@ -52,6 +52,7 @@ func TestProviderSelectorLifecycle(t *testing.T) {
 	})
 	const base = "/providers/:provider_name/instances"
 	app.GET("/providers", h.ListProviders)
+	app.GET("/providers/:provider_name/models", h.ListModels)
 	app.GET("/models/default", NewTenantHandler(service.NewTenantService(), nil).GetModels)
 	app.POST(base, h.CreateProviderInstance)
 	app.GET(base, h.ListProviderInstances)
@@ -176,6 +177,13 @@ func TestProviderSelectorLifecycle(t *testing.T) {
 			}
 		}
 	}
+	presets := page("owner", "/providers/p-owner/models?page=1&page_size=100", 3, 100, 1)
+	if presets[2].(map[string]any)["is_tools"] != true || presets[2].(map[string]any)["model_name"] != "Z" {
+		t.Fatal(presets)
+	}
+	request("other", "GET", "/providers/p-owner/models?page=1", "", false)
+	request("owner", "GET", "/providers/OpenAI/models?region=cn&region=intl&page=1", "", false)
+	page("owner", "/providers/OpenAI/models?page=1", 3, 100, 1)
 	page("owner", path+"?page=1&page_size=100", 2, 100, 1)
 	page("owner", "/models?page=1&page_size=100", 4, 100, 1)
 	page("owner", "/models?page=2&page_size=3", 4, 3, 2)

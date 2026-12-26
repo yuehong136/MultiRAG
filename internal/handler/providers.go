@@ -126,6 +126,23 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
 		return
 	}
+	page, ok := inventoryPageFromRequest(c)
+	if !ok {
+		return
+	}
+	if page.size > 0 {
+		if len(c.QueryArray("region")) > 1 {
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "duplicate region")
+			return
+		}
+		presets, err := h.modelProviderService.ProviderPresets(c.Request.Context(), c.GetString("user_id"), providerName, c.Query("region"))
+		if err != nil {
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "provider catalog unavailable")
+			return
+		}
+		page.respond(c, presets)
+		return
+	}
 	models, err := dao.GetModelProviderManager().ListModels(providerName)
 	if err != nil {
 		common.ErrorWithCode(c, common.CodeNotFound, err.Error())

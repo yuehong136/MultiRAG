@@ -96,6 +96,42 @@ func (change InstanceChange) apply(row *entity.TenantModelInstance, provider str
 	return nil
 }
 
+// ProviderPresets returns catalog defaults, not the instance's registered rows.
+// A public catalog may be browsed before the tenant creates its first instance.
+func (m *ModelProviderService) ProviderPresets(ctx context.Context, userID, selector, region string) ([]map[string]any, error) {
+	tenant, err := activeOwnedModelTenant(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	var registered entity.TenantModelProvider
+	err = dao.LookupTenantProvider(dao.DB.WithContext(ctx), tenant, selector, &registered)
+	if err == nil {
+		selector = registered.ProviderName
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	if strings.EqualFold(selector, "SiliconFlow") || strings.EqualFold(selector, "Tongyi-Qianwen") {
+		switch region {
+		case "", "default", "cn", "intl":
+		default:
+			return nil, errInvalidModelChange
+		}
+	}
+	entries, err := m.catalogInventory(selector, region)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]map[string]any, 0, len(entries))
+	for _, entry := range entries {
+		types := (entity.ModelTypeFromStrings(entry.Types) &^ entity.ModelTypeDocumentParse).HumanReadable()
+		if len(types) == 0 {
+			continue
+		}
+		rows = append(rows, map[string]any{"model_name": entry.Name, "max_tokens": *entry.MaxTokens, "model_types": types, "is_tools": entry.Extra.Tools != nil && *entry.Extra.Tools})
+	}
+	return rows, nil
+}
+
 // catalogInventory applies only to a new active connection with no explicit
 // model_info. Empty inventories and name-only drafts intentionally stay empty.
 // A catalog declaration is not proof of a successful network verification.
