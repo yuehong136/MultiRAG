@@ -339,10 +339,11 @@ func buildWikipediaTool(params map[string]any) (einotool.BaseTool, error) {
 		}
 	}
 	if _, configured := params["top_n"]; configured {
-		topN, _ = intParam(params, "top_n")
-	}
-	if topN <= 0 {
-		return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "wikipedia")
+		var valid bool
+		topN, valid = intParam(params, "top_n")
+		if !valid || topN <= 0 {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "wikipedia")
+		}
 	}
 	if _, configured := params["language"]; configured {
 		v, _ := stringParam(params, "language")
@@ -572,11 +573,12 @@ func buildArxivTool(params map[string]any) (einotool.BaseTool, error) {
 			return nil, fmt.Errorf("agent tool: tool %q does not accept node-level param %s", "arxiv", key)
 		}
 	}
-	if _, ok := params["top_n"]; ok {
-		topN, _ = intParam(params, "top_n")
-	}
-	if topN <= 0 {
-		return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "arxiv")
+	if _, configured := params["top_n"]; configured {
+		var valid bool
+		topN, valid = intParam(params, "top_n")
+		if !valid || topN <= 0 {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "arxiv")
+		}
 	}
 	if v, ok := stringParam(params, "sort_by"); ok {
 		sortBy = v

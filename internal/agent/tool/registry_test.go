@@ -2,10 +2,49 @@ package tool
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 )
+
+func TestBuildByNameArticleSearchTopN(t *testing.T) {
+	for name, defaultN := range map[string]int{"wikipedia": defaultWikipediaTopN, "wikipedia_search": defaultWikipediaTopN, "arxiv": defaultArxivTopN} {
+		t.Run(name, func(t *testing.T) {
+			// A failed integer conversion can still return a positive truncated value.
+			for _, bad := range []any{1.5, int64(1 << 31), json.Number("2147483648"), json.Number("1.5"), 0, -1, true, "2", nil} {
+				if _, err := BuildByName(name, map[string]any{"top_n": bad}); err == nil || !strings.Contains(err.Error(), "top_n") {
+					t.Errorf("top_n=%#v: got %v, want a top_n error", bad, err)
+				}
+			}
+			for _, tc := range []struct {
+				params map[string]any
+				want   int
+			}{
+				{nil, defaultN},
+				{map[string]any{"top_n": 2.0}, 2},
+				{map[string]any{"top_n": json.Number("3")}, 3},
+			} {
+				search, err := BuildByName(name, tc.params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got int
+				switch tool := search.(type) {
+				case *WikipediaTool:
+					got = tool.topN
+				case *ArxivTool:
+					got = tool.defaults.TopN
+				default:
+					t.Fatalf("unexpected search tool %T", search)
+				}
+				if got != tc.want {
+					t.Errorf("params=%v: got top_n %d, want %d", tc.params, got, tc.want)
+				}
+			}
+		})
+	}
+}
 
 func TestBuildAll_KnownTools(t *testing.T) {
 	tools, err := BuildAll([]string{"arxiv", "wikipedia"}, nil)
