@@ -1,49 +1,56 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
-from typing import Any
+from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
 
 from api.db.db_models import get_async_db
-from api.db.services.api_service import API4ConversationService
-from api.db.services.user_service import UserTenantService
+from api.db.services.stats_service import StatsService
 from api.utils.api_utils import Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
+from common.constants import RetCode
 
 router = APIRouter()
 
 
-def _stats(db: Session, user_id: str, from_date: str | None, to_date: str | None, canvas_id: str | None) -> JSONResponse:
-    tenants = UserTenantService.query(db, user_id=user_id)
-    if not tenants:
-        return get_data_error_result(retmsg="Tenant not found!")
-    start = from_date or (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d 00:00:00")
-    end = to_date or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    rows = API4ConversationService.stats(db, tenants[0].tenant_id, start, end, "agent" if canvas_id else None)
-    result: dict[str, list[Any]] = {"pv": [], "uv": [], "speed": [], "tokens": [], "round": [], "thumb_up": []}
-    for row in rows:
-        date = row["dt"]
-        result["pv"].append((date, row["pv"]))
-        result["uv"].append((date, row["uv"]))
-        result["speed"].append((date, float(row["tokens"]) / (float(row["duration"]) + 0.1)))
-        result["tokens"].append((date, float(row["tokens"]) / 1000.0))
-        result["round"].append((date, row["round"]))
-        result["thumb_up"].append((date, row["thumb_up"]))
-    return get_json_result(data=result)
+def _stats_date(value: str, *, end: bool = False) -> datetime:
+    if len(value) == 10:
+        return datetime.strptime(value, "%Y-%m-%d") + timedelta(days=int(end))
+    if len(value) == 19 and value[10] == " ":
+        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None or value[10:11] != "T":
+        raise ValueError("Expected an RFC 3339 timestamp")
+    return parsed.astimezone(UTC).replace(tzinfo=None)
 
 
 @router.get("/system/stats", summary="获取API使用统计", response_description="成功获取API使用统计")
 async def stats(
+    request: Request,
     from_date: str | None = None,
     to_date: str | None = None,
     canvas_id: str | None = None,
     db: AsyncSession = Depends(get_async_db),
     user: Principal = Depends(async_current_user),
 ) -> JSONResponse:
+    for key in ("from_date", "to_date", "canvas_id"):
+        values = request.query_params.getlist(key)
+        if len(values) > 1 or (values and not values[0].strip()):
+            return get_data_error_result(retcode=RetCode.ARGUMENT_ERROR, retmsg="Invalid stats query.")
+    now = datetime.now(UTC).replace(tzinfo=None)
     try:
-        return await db.run_sync(lambda session: _stats(session, user.id, from_date, to_date, canvas_id))  # TODO(async-phase4)
+        start = _stats_date(from_date) if from_date else (now - timedelta(days=7)).replace(hour=0, minute=0, second=0, microsecond=0)
+        end = _stats_date(to_date, end=True) if to_date else now
+    except (ValueError, OverflowError):
+        return get_data_error_result(retcode=RetCode.ARGUMENT_ERROR, retmsg="Invalid stats date.")
+    if start >= end:
+        return get_data_error_result(retcode=RetCode.ARGUMENT_ERROR, retmsg="Invalid date range.")
+    try:
+        return get_json_result(data=await StatsService.get_stats(db, user.id, start, end, canvas_id))
+    except (PermissionError, LookupError):
+        if canvas_id is None:
+            return get_data_error_result(retmsg="Tenant not found!")
+        return get_data_error_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="No authorization.")
     except Exception as exc:
         return server_error_response(exc)

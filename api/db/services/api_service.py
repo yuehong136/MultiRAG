@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import desc as sa_desc
 from sqlalchemy.sql.elements import ColumnElement
 
-from api.db.db_models import API4Conversation, APIToken, Dialog
+from api.db.db_models import API4Conversation, APIToken
 from api.db.services.common_service import CommonService
 from common.time_utils import current_timestamp, datetime_format
 
@@ -215,84 +215,6 @@ class API4ConversationService(CommonService):
         return 1
 
     # ---------- 统计 ----------
-    @classmethod
-    def stats(
-        cls,
-        db: Session,
-        tenant_id: str,
-        from_date: str,
-        to_date: str,
-        source: str | None = None,
-    ) -> list[dict]:
-        """
-        输出字段：
-        - dt（按天聚合）
-        - pv: 会话数
-        - uv: 去重 user_id 数
-        - tokens: SUM(tokens)
-        - duration: SUM(duration)
-        - round: AVG(round)
-        - thumb_up: SUM(thumb_up)
-
-        Postgres: date_trunc('day', create_date)
-        MySQL:    DATE(create_date)
-        这里做了一个简单的方言判断，以 Postgres 为优先。
-        """
-        # 结束日补时分秒（兼容传入仅日期）
-        if len(to_date) == 10:
-            to_date += " 23:59:59"
-
-        # 解析时间
-        def _parse_dt(s: str) -> datetime:
-            return datetime.strptime(s, "%Y-%m-%d %H:%M:%S") if len(s) == 19 else datetime.strptime(s, "%Y-%m-%d")
-
-        dt_from = _parse_dt(from_date)
-        dt_to = _parse_dt(to_date)
-
-        # 方言选择
-        dialect_name = db.get_bind().dialect.name.lower()
-        if "postg" in dialect_name:
-            # Postgres
-            dt_expr = func.date_trunc("day", cls.model.create_date).label("dt")
-        elif "mysql" in dialect_name:
-            # MySQL
-            dt_expr = func.date(cls.model.create_date).label("dt")
-        else:
-            # 其它方言：退化为 CAST(date)
-            dt_expr = func.date(cls.model.create_date).label("dt")
-
-        # join Dialog 保证租户隔离
-        base = (
-            select(
-                dt_expr,
-                func.count(cls.model.id).label("pv"),
-                func.count(func.distinct(cls.model.user_id)).label("uv"),
-                func.sum(cls.model.tokens).label("tokens"),
-                func.sum(cls.model.duration).label("duration"),
-                func.avg(cls.model.round).label("round"),
-                func.sum(cls.model.thumb_up).label("thumb_up"),
-            )
-            .select_from(cls.model)
-            .join(Dialog, (cls.model.dialog_id == Dialog.id) & (Dialog.tenant_id == tenant_id))
-            .where(cls.model.create_date >= dt_from, cls.model.create_date <= dt_to)
-        )
-
-        if source is not None:
-            base = base.where(cls.model.source == source)
-
-        base = base.group_by(dt_expr).order_by(dt_expr.asc())
-
-        rows = db.execute(base).mappings().all()
-        # 将 dt 统一格式化为 "YYYY-MM-DD"
-        out = []
-        for r in rows:
-            d = dict(r)
-            dtv = d.get("dt")
-            if isinstance(dtv, datetime):
-                d["dt"] = dtv.strftime("%Y-%m-%d")
-            out.append(d)
-        return out
-
     @classmethod
     def delete_by_dialog_ids(cls, db: Session, dialog_ids: list[str]) -> int:
         """根据对话ID列表删除所有相关的API会话记录"""
