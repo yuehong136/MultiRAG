@@ -42,7 +42,7 @@ func decodeProviderInstanceExtra(raw string) (*providerInstanceExtra, error) {
 	}
 	return extra, nil
 }
-func encodeProviderInstanceExtra(region, baseURL string) (string, error) {
+func EncodeProviderInstanceExtra(region, baseURL string) (string, error) {
 	raw, err := json.Marshal(providerInstanceExtra{Region: region, BaseURL: baseURL})
 	if err != nil {
 		return "", err

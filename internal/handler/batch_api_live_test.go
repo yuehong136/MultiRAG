@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -158,7 +160,7 @@ func TestBatchGoAPI(t *testing.T) {
 	cs := service.NewConnectorService()
 	readEngine := &batchGReadEngine{}
 	chunkService := chunkservice.NewChunkService(readEngine)
-	routes := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(us), handler.NewTenantHandler(ts, us), nil, handler.NewDatasetsHandler(service.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), handler.NewChunkStoreHandler(service.NewChunkStoreService()), handler.NewChunkHandler(chunkService, us), handler.NewChatHandler(service.NewChatService(), us), nil, nil, nil, handler.NewConnectorHandler(cs, us), handler.NewSearchHandler(service.NewSearchService(), us), nil, nil, nil, nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(us), handler.NewTenantHandler(ts, us), nil, handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), handler.NewChunkStoreHandler(service.NewChunkStoreService()), handler.NewChunkHandler(chunkService, us), handler.NewChatHandler(service.NewChatService(), us), nil, nil, nil, handler.NewConnectorHandler(cs, us), handler.NewSearchHandler(service.NewSearchService(), us), nil, nil, nil, nil, nil, nil, nil)
 	routes.SetMCPHandler(handler.NewMCPHandler(service.NewMCPServiceWithDiscovery(func(ctx context.Context, opts utility.FetchOptions) ([]utility.Tool, error) {
 		if opts.URL != "https://example.invalid/mcp" || opts.Headers["Authorization"] != "secret-header" || opts.ServerType != "sse" {
 			return nil, fmt.Errorf("unexpected MCP discovery request")

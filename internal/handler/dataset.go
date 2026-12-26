@@ -17,6 +17,8 @@
 package handler
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,7 +40,7 @@ import (
 
 // DatasetsHandler handles the RESTful dataset endpoints.
 type DatasetsHandler struct {
-	datasetsService       *service.DatasetService
+	datasetsService       *datasetsvc.DatasetService
 	documentEngine        func() engine.DocEngine
 	searchDatasetsService searchDatasetsService
 	searchDatasetService  searchDatasetService
@@ -59,7 +61,7 @@ type listDatasetsExt struct {
 }
 
 // NewDatasetsHandler creates a new datasets handler.
-func NewDatasetsHandler(datasetsService *service.DatasetService, documentEngines ...engine.DocEngine) *DatasetsHandler {
+func NewDatasetsHandler(datasetsService *datasetsvc.DatasetService, documentEngines ...engine.DocEngine) *DatasetsHandler {
 	getter := engine.Get
 	if len(documentEngines) > 0 {
 		getter = func() engine.DocEngine { return documentEngines[0] }

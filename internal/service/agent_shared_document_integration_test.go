@@ -51,7 +51,7 @@ func TestAgentExecutionIntegrationSharedDocument(t *testing.T) {
 	if err != nil || !shared || doc == "" || files[0]["doc_id"] != doc {
 		t.Fatalf("missing trusted generated download: %v", err)
 	}
-	reader := NewFileService()
+	reader := NewAttachmentService()
 	data, err := reader.DownloadSharedAttachment(t.Context(), f.owner, row.ID, sessionID, doc)
 	if err != nil || !strings.Contains(string(data), "from shared document") {
 		t.Fatalf("generated download: %v", err)

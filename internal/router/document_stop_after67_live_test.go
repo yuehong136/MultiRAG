@@ -1,6 +1,8 @@
 package router
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -28,7 +30,7 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
-	"multirag/internal/service"
+
 	"multirag/internal/testsupport"
 	"multirag/internal/utility"
 )
@@ -240,8 +242,8 @@ func TestDocumentStopAfter67Live(t *testing.T) {
 	oldAdmin := local.GetAdminStatus()
 	local.SetAdminStatus(0, "owned after67 test")
 	t.Cleanup(func() { local.SetAdminStatus(oldAdmin.Status, oldAdmin.Reason) })
-	documents := &service.DocumentService{}
-	documents.SetDocumentStopService(service.NewDocumentStopService(db, client))
+	documents := &docsvc.DocumentService{}
+	documents.SetDocumentStopService(docsvc.NewDocumentStopService(db, client))
 	app := gin.New()
 	(&Router{authHandler: handler.NewAuthHandler(), documentHandler: handler.NewDocumentHandler(documents)}).Setup(app)
 	addr := "127.0.0.1:19967"

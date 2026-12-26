@@ -17,6 +17,9 @@
 package handler
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+	docsvc "multirag/internal/service/document"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -38,7 +41,7 @@ import (
 )
 
 type documentMetadataReader interface {
-	ListDocumentsByKBID(context.Context, string, string, int, int) ([]*service.DocumentResponse, int64, error)
+	ListDocumentsByKBID(context.Context, string, string, int, int) ([]*docsvc.DocumentResponse, int64, error)
 	GetDocumentMetadataByID(context.Context, string, string) (map[string]interface{}, error)
 	GetMetadataSummary(context.Context, string, string, []string) (map[string]interface{}, error)
 }
@@ -52,27 +55,27 @@ type documentServiceIface interface {
 	ListIngestionTasks(context.Context, string, *string, int, int) ([]*entity.IngestionTask, error)
 	StopIngestionTasks(context.Context, string, []string) ([]map[string]string, error)
 	RemoveIngestionTasks(context.Context, string, []string) ([]map[string]string, error)
-	Ingest(context.Context, string, *service.IngestDocumentRequest) (common.ErrorCode, error)
-	BatchUpdateDocumentMetadatas(context.Context, string, string, *service.DocumentMetadataSelector, []service.DocumentMetadataUpdate, []service.DocumentMetadataDelete) (*service.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error)
+	Ingest(context.Context, string, *docsvc.IngestDocumentRequest) (common.ErrorCode, error)
+	BatchUpdateDocumentMetadatas(context.Context, string, string, *docsvc.DocumentMetadataSelector, []docsvc.DocumentMetadataUpdate, []docsvc.DocumentMetadataDelete) (*docsvc.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error)
 	UploadDocumentInfos(context.Context, string, []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error)
 	UploadDocumentInfoByURL(context.Context, string, string) (*service.AgentUploadDescriptor, common.ErrorCode, error)
-	GetDocumentByID(context.Context, string, string) (*service.DocumentResponse, error)
-	UpdateDocument(context.Context, string, string, *service.UpdateDocumentRequest) error
-	ListDocuments(context.Context, string, int, int) ([]*service.DocumentResponse, int64, error)
+	GetDocumentByID(context.Context, string, string) (*docsvc.DocumentResponse, error)
+	UpdateDocument(context.Context, string, string, *docsvc.UpdateDocumentRequest) error
+	ListDocuments(context.Context, string, int, int) ([]*docsvc.DocumentResponse, int64, error)
 	SetDocumentMetadata(context.Context, string, string, map[string]interface{}) error
 	DeleteDocumentMetadata(context.Context, string, string, []string) error
 	GetMetadataByKBs(context.Context, string, []string) (map[string]interface{}, error)
 	GetThumbnails(context.Context, string, []string) (map[string]*string, error)
 	GetDocumentImage(context.Context, string, string) ([]byte, string, error)
-	ListDocumentsByDatasetIDWithOptions(context.Context, string, dao.DocumentListOptions, int, int) (*service.DatasetDocuments, common.ErrorCode, error)
-	UpdateDatasetDocument(context.Context, string, string, string, *service.UpdateDatasetDocumentRequest, map[string]bool) (*service.UpdateDatasetDocumentResponse, common.ErrorCode, error)
+	ListDocumentsByDatasetIDWithOptions(context.Context, string, dao.DocumentListOptions, int, int) (*docsvc.DatasetDocuments, common.ErrorCode, error)
+	UpdateDatasetDocument(context.Context, string, string, string, *docsvc.UpdateDatasetDocumentRequest, map[string]bool) (*docsvc.UpdateDatasetDocumentResponse, common.ErrorCode, error)
 	StopParseDocuments(context.Context, string, string, []string) (int, error)
 	DeleteDocuments(context.Context, string, string, []string, bool) (int, error)
 	BatchUpdateDocumentStatus(ctx context.Context, userID, datasetID, status string, documentIDs []string) (map[string]interface{}, common.ErrorCode, error)
 }
 
 type DocumentHandler struct {
-	datasetService  *service.DatasetService
+	datasetService  *datasetsvc.DatasetService
 	documentService documentServiceIface
 	fileService     documentFileReader
 	metadataService documentMetadataReader
@@ -81,7 +84,7 @@ type DocumentHandler struct {
 // NewDocumentHandler create document handler
 func NewDocumentHandler(documentService documentServiceIface) *DocumentHandler {
 	return &DocumentHandler{
-		datasetService:  service.NewDatasetService(),
+		datasetService:  datasetsvc.NewDatasetService(),
 		documentService: documentService,
 	}
 }
@@ -165,7 +168,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 		return
 	}
 
-	var req service.UpdateDocumentRequest
+	var req docsvc.UpdateDocumentRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": err.Error(),
@@ -478,7 +481,7 @@ func (h *DocumentHandler) GetThumbnails(c *gin.Context) {
 	data, err := h.documentService.GetThumbnails(c.Request.Context(), user.ID, docIDs)
 	if err != nil {
 		code := common.CodeServerError
-		if errors.Is(err, service.ErrInvalidImage) {
+		if errors.Is(err, docsvc.ErrInvalidImage) {
 			code = common.CodeArgumentError
 		}
 		common.ResponseWithCodeData(c, code, nil, "Thumbnails could not be read.")
@@ -499,10 +502,10 @@ func (h *DocumentHandler) GetDocumentImage(c *gin.Context) {
 	data, mime, err := h.documentService.GetDocumentImage(c.Request.Context(), user.ID, strings.TrimPrefix(c.Param("image_id"), "/"))
 	if err != nil {
 		code := common.CodeServerError
-		if errors.Is(err, service.ErrImageUnavailable) {
+		if errors.Is(err, docsvc.ErrImageUnavailable) {
 			code = common.CodeDataError
 		}
-		if errors.Is(err, service.ErrInvalidImage) {
+		if errors.Is(err, docsvc.ErrInvalidImage) {
 			code = common.CodeArgumentError
 		}
 		common.ResponseWithCodeData(c, code, nil, "Image could not be read.")
@@ -594,7 +597,7 @@ func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
-	var req service.UpdateDatasetDocumentRequest
+	var req docsvc.UpdateDatasetDocumentRequest
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	if err := decoder.Decode(&req); err != nil {
@@ -713,9 +716,9 @@ func (h *DocumentHandler) UploadInfo(c *gin.Context) {
 }
 
 type documentMetadataBatchRequest struct {
-	Selector *service.DocumentMetadataSelector `json:"selector"`
-	Updates  []service.DocumentMetadataUpdate  `json:"updates"`
-	Deletes  []service.DocumentMetadataDelete  `json:"deletes"`
+	Selector *docsvc.DocumentMetadataSelector `json:"selector"`
+	Updates  []docsvc.DocumentMetadataUpdate  `json:"updates"`
+	Deletes  []docsvc.DocumentMetadataDelete  `json:"deletes"`
 }
 
 func (h *DocumentHandler) MetadataBatchUpdate(c *gin.Context) {
@@ -774,7 +777,7 @@ func (h *DocumentHandler) Ingest(c *gin.Context) {
 		return
 	}
 
-	var req service.IngestDocumentRequest
+	var req docsvc.IngestDocumentRequest
 	if err := bindObjectJSON(c, &req); err != nil {
 		common.ErrorWithCode(c, common.CodeBadRequest, err.Error())
 		return

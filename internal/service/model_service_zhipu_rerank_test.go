@@ -45,7 +45,7 @@ func TestZhipuRerankConfiguredInstancesHTTP(t *testing.T) {
 				fmt.Fprintf(w, `{"results":[{"index":1,"relevance_score":%g},{"index":0,"relevance_score":0}]}`, score)
 			}))
 			defer server.Close()
-			extra, _ := encodeProviderInstanceExtra("office", server.URL+"/"+instance+"/v4/")
+			extra, _ := EncodeProviderInstanceExtra("office", server.URL+"/"+instance+"/v4/")
 			driver, api, err := instanceModelDriver(provider, &entity.TenantModelInstance{Status: "active", APIKey: instance, Extra: extra})
 			if err != nil {
 				t.Fatal(err)

@@ -1,6 +1,8 @@
 package service
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"errors"
 	"fmt"
@@ -295,10 +297,10 @@ func (e *Ingestor) finishTask(tc *taskpkg.TaskContext, status string, cause erro
 		if record.Schema != nil && record.UserID != "" {
 			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND kb_id=? AND run=? AND status=?", record.DocumentID, record.DatasetID, entity.TaskStatusRunning, "1").Take(&doc).Error
 			if err == nil {
-				_, accessErr := service.AuthorizeDocumentDelete(tx, record.DatasetID, record.UserID, true)
+				_, accessErr := docsvc.AuthorizeDocumentDelete(tx, record.DatasetID, record.UserID, true)
 				if accessErr == nil {
 					updateDocument = true
-				} else if !errors.Is(accessErr, service.ErrDocumentDeleteForbidden) {
+				} else if !errors.Is(accessErr, docsvc.ErrDocumentDeleteForbidden) {
 					return accessErr
 				}
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {

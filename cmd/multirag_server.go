@@ -1,6 +1,10 @@
 package main
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+	docsvc "multirag/internal/service/document"
+	filesvc "multirag/internal/service/file"
+
 	"context"
 	"errors"
 	"flag"
@@ -325,8 +329,8 @@ func startServer(config *server.Config, name string) error {
 
 	// Initialize service layer
 	userService := service.NewUserService()
-	documentService := service.NewDocumentService()
-	datasetsService := service.NewDatasetService()
+	documentService := docsvc.NewDocumentService()
+	datasetsService := datasetsvc.NewDatasetService()
 
 	modelProviderService := service.NewModelProviderService()
 	chunkService := chunk.NewChunkServiceWithModels(modelProviderService)
@@ -340,10 +344,10 @@ func startServer(config *server.Config, name string) error {
 	systemService := service.NewSystemService()
 	connectorService := service.NewConnectorService()
 	searchService := service.NewSearchService()
-	fileService := service.NewFileService()
+	fileService := filesvc.NewFileService()
 	memoryService := service.NewMemoryService()
 	taskService := service.NewTaskService(dao.DB, redisengine.Get().GetClient())
-	documentService.SetDocumentStopService(service.NewDocumentStopService(dao.DB, redisengine.Get().GetClient()))
+	documentService.SetDocumentStopService(docsvc.NewDocumentStopService(dao.DB, redisengine.Get().GetClient()))
 
 	// Initialize handler layer
 	authHandler := handler.NewAuthHandler()
@@ -393,7 +397,7 @@ func startServer(config *server.Config, name string) error {
 	r.SetMCPServerHandler(handler.NewMCPServerHandler(datasetsService.ListMCPDatasets, chatService.ListMCPChats, datasetsService.MCPRetrieval))
 	r.SetSearchbotHandler(searchbotHandler)
 	r.SetModelHandler(handler.NewModelHandler(modelProviderService))
-	r.SetFileCommitHandler(handler.NewFileCommitHandler(service.NewFileCommitService()))
+	r.SetFileCommitHandler(handler.NewFileCommitHandler(filesvc.NewFileCommitService()))
 	r.SetPluginHandler(pluginHandler)
 	r.SetDifyRetrievalHandler(difyHandler)
 

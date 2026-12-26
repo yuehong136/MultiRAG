@@ -1,4 +1,4 @@
-package service
+package service_test
 
 import (
 	"bytes"
@@ -26,6 +26,8 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"multirag/internal/server"
+	coresvc "multirag/internal/service"
+	datasetsvc "multirag/internal/service/dataset"
 	"multirag/internal/testsupport"
 )
 
@@ -169,8 +171,8 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := dao.GetModelProviderManager()
-	resolver := NewModelProviderService()
-	us := NewUserService()
+	resolver := coresvc.NewModelProviderService()
+	us := coresvc.NewUserService()
 	for index, name := range []string{"whisper-large-v3", "whisper-large-v3-turbo"} {
 		t.Run(name, func(t *testing.T) {
 			definition, err := manager.GetModelByName("Groq", name)
@@ -178,7 +180,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				t.Fatal("catalog zero precondition", err)
 			}
 			cfg.UserDefaultLLM.DefaultModels = server.DefaultModelsConfig{ASRModel: server.ModelConfig{Factory: "Groq", Name: name, APIKey: "owned-asr-key", BaseURL: srv.URL + "/v1"}}
-			req := &RegisterRequest{Email: name + "@owned.invalid", Nickname: "zero", Password: base64.StdEncoding.EncodeToString(encrypted)}
+			req := &coresvc.RegisterRequest{Email: name + "@owned.invalid", Nickname: "zero", Password: base64.StdEncoding.EncodeToString(encrypted)}
 			if index == 0 {
 				if _, err := read.Exec("ALTER TABLE t_ai_files ADD CONSTRAINT zero_asr_reject_root CHECK (name != '/')"); err != nil {
 					t.Fatal(err)
@@ -214,7 +216,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if err := read.QueryRow("SELECT count(*) FROM tenant_model m JOIN tenant_model_provider p ON p.id=m.provider_id WHERE p.tenant_id=$1", user.ID).Scan(&overrides); err != nil || overrides != 0 {
 				t.Fatal("catalog zero created a custom/disabled override", overrides, err)
 			}
-			driver, resolvedName, api, err := resolver.getModelConfig(user.ID, "", entity.ModelTypeSpeech2Text)
+			driver, resolvedName, api, err := coresvc.ResolveModelForTest(resolver, user.ID, "", entity.ModelTypeSpeech2Text)
 			if err != nil || resolvedName != name {
 				t.Fatal("default zero resolver failed", err)
 			}
@@ -233,7 +235,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				t.Fatal(err)
 			}
 			beforeCalls := calls.Load()
-			if _, _, _, err := resolver.getModelConfig(user.ID, "", entity.ModelTypeSpeech2Text); !errors.Is(err, errModelDisabled) {
+			if _, _, _, err := coresvc.ResolveModelForTest(resolver, user.ID, "", entity.ModelTypeSpeech2Text); !errors.Is(err, coresvc.ErrModelDisabledForTest) {
 				t.Fatal("catalog disable marker bypassed", err)
 			}
 			if calls.Load() != beforeCalls {
@@ -242,11 +244,11 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if _, code, err := resolver.AlterModel("Groq", "default-asr", name, user.ID, "", map[string]any{"status": "active"}); err != nil || code != 0 {
 				t.Fatal(err)
 			}
-			if _, _, _, err := resolver.getModelConfig(user.ID, "", entity.ModelTypeSpeech2Text); err != nil {
+			if _, _, _, err := coresvc.ResolveModelForTest(resolver, user.ID, "", entity.ModelTypeSpeech2Text); err != nil {
 				t.Fatal("catalog re-enable failed", err)
 			}
 			if index == 0 {
-				dataset, code, err := NewDatasetService().CreateDataset(&CreateDatasetRequest{Name: "Dutch reader", Ext: map[string]any{"language": "Dutch"}}, user.ID)
+				dataset, code, err := datasetsvc.NewDatasetService().CreateDataset(&coresvc.CreateDatasetRequest{Name: "Dutch reader", Ext: map[string]any{"language": "Dutch"}}, user.ID)
 				if err != nil || code != 0 || dataset["language"] != "Dutch" {
 					t.Fatal("dataset language extension", code, err)
 				}
@@ -255,7 +257,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 					t.Fatal("dataset language readback", language, err)
 				}
 				journal.Event("reserve-explicit-zero-model", map[string]any{"tenant": user.ID, "provider": "Groq", "instance": "default-asr", "model": "explicit-zero-asr@a@q8_0", "maxTokens": 0})
-				request := &ModelRequest{ProviderName: "Groq", InstanceName: "default-asr", ModelName: "explicit-zero-asr@a@q8_0", ModelTypes: []string{"asr"}, MaxTokens: 0}
+				request := &coresvc.ModelRequest{ProviderName: "Groq", InstanceName: "default-asr", ModelName: "explicit-zero-asr@a@q8_0", ModelTypes: []string{"asr"}, MaxTokens: 0}
 				if code, err := resolver.AddCustomModel(request, user.ID); err != nil || code != 0 {
 					t.Fatal("explicit zero custom model rejected", code, err)
 				}
@@ -268,7 +270,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				if err := json.Unmarshal([]byte(storedExtra), &values); err != nil || values["max_tokens"] != float64(0) || storedType != int(entity.ModelTypeSpeech2Text) {
 					t.Fatal("explicit zero or normalized capability changed", err)
 				}
-				customDriver, customName, customAPI, err := resolver.getModelConfig(user.ID, request.ModelName+"@default-asr@Groq", entity.ModelTypeSpeech2Text)
+				customDriver, customName, customAPI, err := coresvc.ResolveModelForTest(resolver, user.ID, request.ModelName+"@default-asr@Groq", entity.ModelTypeSpeech2Text)
 				if err != nil || customName != request.ModelName {
 					t.Fatal("explicit zero custom resolver failed", err)
 				}
@@ -291,11 +293,11 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			journal.Event("zero-asr-contract", map[string]any{"model": name, "maxTokens": definition.MaxTokens, "defaultResolver": true, "controlledMultipart": true, "disabledProviderCalls": 0})
 		})
 	}
-	if extra, err := decodeCustomModelExtra(`{"max_tokens":0,"model_types":["asr"]}`); err != nil || extra.MaxTokens != 0 {
+	if extra, err := coresvc.DecodeCustomModelExtraForTest(`{"max_tokens":0,"model_types":["asr"]}`); err != nil || extra.MaxTokens != 0 {
 		t.Fatal("explicit zero custom token limit rejected", err)
 	}
 	for _, raw := range []string{`{}`, `{"max_tokens":null}`, `{"max_tokens":-1}`, `{"max_tokens":1.5}`, `{"max_tokens":true}`} {
-		if _, err := decodeCustomModelExtra(raw); err == nil {
+		if _, err := coresvc.DecodeCustomModelExtraForTest(raw); err == nil {
 			t.Fatal("invalid custom token declaration accepted", raw)
 		}
 	}

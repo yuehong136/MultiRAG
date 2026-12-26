@@ -1,6 +1,8 @@
 package handler
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"errors"
 	"net/http"
@@ -10,14 +12,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
-	"multirag/internal/service"
+
 	"multirag/internal/utility"
 )
 
 type documentFileReader interface {
-	GetDocumentPreview(context.Context, string, string, bool) (*service.DocumentFile, error)
-	DownloadDocument(context.Context, string, string, string) (*service.DocumentFile, error)
-	GetDocumentArtifact(context.Context, string, string, string, *string) (*service.DocumentFile, error)
+	GetDocumentPreview(context.Context, string, string, bool) (*docsvc.DocumentFile, error)
+	DownloadDocument(context.Context, string, string, string) (*docsvc.DocumentFile, error)
+	GetDocumentArtifact(context.Context, string, string, string, *string) (*docsvc.DocumentFile, error)
 }
 
 func documentFileHeaders(c *gin.Context) {
@@ -26,17 +28,17 @@ func documentFileHeaders(c *gin.Context) {
 }
 func documentFileError(c *gin.Context, err error) {
 	status, code, message := http.StatusInternalServerError, common.CodeExceptionError, "Document could not be read."
-	if errors.Is(err, service.ErrDocumentFileUnavailable) {
+	if errors.Is(err, docsvc.ErrDocumentFileUnavailable) {
 		status, code, message = http.StatusNotFound, common.CodeDataError, "Document not found!"
 	}
-	if errors.Is(err, service.ErrDocumentDownloadDenied) {
+	if errors.Is(err, docsvc.ErrDocumentDownloadDenied) {
 		status, code, message = http.StatusForbidden, common.CodeForbidden, "No download permission. Please contact your administrator."
 	}
 	common.ResponseWithHttpCodeData(c, status, code, nil, message)
 }
-func sendDocumentFile(c *gin.Context, file *service.DocumentFile, download, artifact bool) {
+func sendDocumentFile(c *gin.Context, file *docsvc.DocumentFile, download, artifact bool) {
 	if file == nil {
-		documentFileError(c, service.ErrDocumentFileStorage)
+		documentFileError(c, docsvc.ErrDocumentFileStorage)
 		return
 	}
 	ext := utility.GetFileExtension(file.FileName)
@@ -62,7 +64,7 @@ func (h *DocumentHandler) binaryReader() documentFileReader {
 	if h.fileService != nil {
 		return h.fileService
 	}
-	return service.NewDocumentFileService()
+	return docsvc.NewDocumentFileService()
 }
 func (h *DocumentHandler) GetDocumentPreview(c *gin.Context)   { h.readDocumentFile(c, false) }
 func (h *DocumentHandler) DownloadDocumentFile(c *gin.Context) { h.readDocumentFile(c, true) }
@@ -105,7 +107,7 @@ func (h *DocumentHandler) GetDocumentArtifact(c *gin.Context) {
 	}
 	values, err := url.ParseQuery(c.Request.URL.RawQuery)
 	if err != nil || len(values["run_id"]) != 1 || len(values["session_id"]) > 1 {
-		documentFileError(c, service.ErrDocumentFileUnavailable)
+		documentFileError(c, docsvc.ErrDocumentFileUnavailable)
 		return
 	}
 	var sessionID *string

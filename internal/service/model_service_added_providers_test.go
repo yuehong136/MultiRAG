@@ -101,7 +101,7 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 					}
 					t.Logf("resource-closed-readback httptest %s", address)
 				})
-				extra, err := encodeProviderInstanceExtra("office", server.URL+"/instance/")
+				extra, err := EncodeProviderInstanceExtra("office", server.URL+"/instance/")
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -1,6 +1,8 @@
 package handler
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -181,7 +183,7 @@ func (r *chunkRecorder) StopParsing(_ context.Context, actor, kb string, req ser
 		return nil, common.CodeForbidden, service.ErrDatasetAccessDenied
 	}
 	if req.DocumentIDs[0] == "idle" {
-		return &service.StopParsingResponse{Data: map[string]any{"error_code": "DOC_STOP_PARSING_INVALID_STATE"}}, common.CodeDataError, service.ErrDocumentStopInactive
+		return &service.StopParsingResponse{Data: map[string]any{"error_code": "DOC_STOP_PARSING_INVALID_STATE"}}, common.CodeDataError, docsvc.ErrDocumentStopInactive
 	}
 	if len(req.DocumentIDs) > 1 {
 		return &service.StopParsingResponse{Data: map[string]any{"success_count": 1}, Message: "partial"}, 0, nil

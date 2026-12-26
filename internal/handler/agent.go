@@ -17,6 +17,8 @@
 package handler
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,13 +37,13 @@ import (
 type AgentHandler struct {
 	loader       canvasLoader
 	agentService *service.AgentService
-	fileService  *service.FileService
+	fileService  *filesvc.FileService
 	loadPrompt   func(string) (string, error)
 }
 
 // NewAgentHandler create agent handler
 func NewAgentHandler(agentService *service.AgentService) *AgentHandler {
-	return &AgentHandler{loader: agentService, agentService: agentService, fileService: service.NewFileService()}
+	return &AgentHandler{loader: agentService, agentService: agentService, fileService: filesvc.NewFileService()}
 }
 
 // DownloadAgentFile accepts only runtime upload IDs owned by the authenticated caller.

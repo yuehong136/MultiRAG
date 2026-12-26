@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	modelModule "multirag/internal/entity/models"
 
 	"context"
@@ -97,7 +99,7 @@ func TestSkillCoreLiveServer(t *testing.T) {
 		}
 		c.Set("user", &entity.User{ID: tenant})
 	})
-	fh := handler.NewFileHandler(service.NewFileService(), service.NewUserService())
+	fh := handler.NewFileHandler(filesvc.NewFileService(), service.NewUserService())
 	files.GET("", fh.ListFiles)
 	files.POST("", fh.UploadFile)
 	files.DELETE("", fh.DeleteFiles)

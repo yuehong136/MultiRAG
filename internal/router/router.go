@@ -17,6 +17,8 @@
 package router
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	"github.com/gin-gonic/gin"
 	"strings"
 
@@ -173,7 +175,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		r.agentHandler = handler.NewAgentHandler(service.NewAgentService())
 	}
 	if r.fileCommitHandler == nil {
-		r.fileCommitHandler = handler.NewFileCommitHandler(service.NewFileCommitService())
+		r.fileCommitHandler = handler.NewFileCommitHandler(filesvc.NewFileCommitService())
 	}
 	if r.searchbotHandler == nil {
 		models := service.NewModelProviderService()

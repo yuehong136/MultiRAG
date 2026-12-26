@@ -30,7 +30,7 @@ func TestOpenAIConfiguredInstanceHTTP(t *testing.T) {
 				fmt.Fprintf(w, `{"data":[{"id":%q}]}`, instance)
 			}))
 			defer server.Close()
-			extra, err := encodeProviderInstanceExtra("", server.URL+"/instance/v1/")
+			extra, err := EncodeProviderInstanceExtra("", server.URL+"/instance/v1/")
 			if err != nil {
 				t.Fatal(err)
 			}

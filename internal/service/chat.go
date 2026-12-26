@@ -360,7 +360,7 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 	if llmID == "" {
 		llmID = tenant.LLMID
 		if tenant.TenantLLMID != nil {
-			if id, ok := registeredSelector(*tenant.TenantLLMID); ok {
+			if id, ok := RegisteredSelector(*tenant.TenantLLMID); ok {
 				llmID = id
 			} else {
 				req["tenant_llm_id"] = tenant.TenantLLMID
@@ -505,7 +505,7 @@ func (s *ChatService) validateCreateDatasetIDs(value interface{}, tenantID strin
 		kbs = append(kbs, kb)
 	}
 
-	if _, err := validateDatasetEmbeddingModels(context.Background(), kbs, NewModelProviderService(), false); err != nil {
+	if _, err := ValidateDatasetEmbeddingModels(context.Background(), kbs, NewModelProviderService(), false); err != nil {
 		return nil, err
 	}
 	return normalizedIDs, nil

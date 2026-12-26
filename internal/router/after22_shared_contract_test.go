@@ -1,6 +1,8 @@
 package router
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	modelModule "multirag/internal/entity/models"
 
 	"bytes"
@@ -184,7 +186,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	catalog.FindProvider("OpenAI").URL = map[string]string{"default": baseURL}
 	models := service.NewModelProviderServiceWithCatalog(catalog, nil)
 	r := NewRouter(handler.NewAuthHandler(), nil, handler.NewTenantHandler(service.NewTenantServiceWithModels(models), nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, models), nil, nil, nil, nil)
-	r.SetFileCommitHandler(handler.NewFileCommitHandler(&service.FileCommitService{DB: env.DB, Store: env.Store}))
+	r.SetFileCommitHandler(handler.NewFileCommitHandler(&filesvc.FileCommitService{DB: env.DB, Store: env.Store}))
 	app := gin.New()
 	r.Setup(app)
 	for _, retired := range []string{"PATCH /api/v1/models", "GET /api/v1/providers/:provider_name/connection"} {

@@ -24,7 +24,7 @@ func TestProviderInstanceExtraAndDriverIsolation(t *testing.T) {
 	original := map[string]string{"default": "http://catalog.invalid/v1"}
 	provider := &models.Provider{Name: "vllm", URL: original, URLSuffix: models.URLSuffix{Chat: "chat/completions"}}
 	for _, address := range []string{"http://one.invalid/v1", "http://two.invalid/v1"} {
-		raw, err := encodeProviderInstanceExtra("", " "+address+" ")
+		raw, err := EncodeProviderInstanceExtra("", " "+address+" ")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +96,7 @@ func TestCustomModelMultipleCapabilities(t *testing.T) {
 func TestLocalAIInstanceWithoutKey(t *testing.T) {
 	provider := &models.Provider{Name: "LocalAI", URLSuffix: models.URLSuffix{Models: "models"}}
 	for _, base := range []string{"http://one.invalid/v1", "http://two.invalid/v1"} {
-		raw, err := encodeProviderInstanceExtra("", base)
+		raw, err := EncodeProviderInstanceExtra("", base)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -116,7 +116,7 @@ func TestLocalAIInstanceWithoutKey(t *testing.T) {
 func TestMinerULocalInstanceWithoutKey(t *testing.T) {
 	provider := &models.Provider{Name: "mineru_local", URLSuffix: models.URLSuffix{DocumentParse: "file_parse", Task: "tasks"}}
 	for _, base := range []string{"http://one.invalid", "http://two.invalid"} {
-		raw, err := encodeProviderInstanceExtra("", base)
+		raw, err := EncodeProviderInstanceExtra("", base)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,7 +136,7 @@ func TestMinerULocalInstanceWithoutKey(t *testing.T) {
 func TestPaddleOCRLocalInstanceWithoutKey(t *testing.T) {
 	provider := &models.Provider{Name: "PaddleOCR_Local", URLSuffix: models.URLSuffix{OCR: "layout-parsing"}}
 	for _, base := range []string{"http://one.invalid", "http://two.invalid"} {
-		raw, err := encodeProviderInstanceExtra("office", base)
+		raw, err := EncodeProviderInstanceExtra("office", base)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,7 +152,7 @@ func TestPaddleOCRLocalInstanceWithoutKey(t *testing.T) {
 		t.Fatal("missing local endpoint accepted")
 	}
 	provider.Name = "PaddleOCR"
-	raw, err := encodeProviderInstanceExtra("", "http://hosted.invalid")
+	raw, err := EncodeProviderInstanceExtra("", "http://hosted.invalid")
 	if err != nil {
 		t.Fatal(err)
 	}

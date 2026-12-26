@@ -1,6 +1,8 @@
 package handler
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	modelModule "multirag/internal/entity/models"
 
 	"context"
@@ -437,7 +439,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		if _, err := chats.PatchChat("owner", chat["id"].(string), map[string]any{"llm_id": byName}); err != nil {
 			t.Fatal("chat named selection", err)
 		}
-		datasets := service.NewDatasetService()
+		datasets := datasetsvc.NewDatasetService()
 		dataset, code, err := datasets.CreateDataset(&service.CreateDatasetRequest{Name: "default-kb"}, "owner")
 		if err != nil || code != common.CodeSuccess {
 			t.Fatal("dataset default identity", dataset, err)

@@ -1,18 +1,133 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/pipeline"
+	"multirag/internal/server"
 )
 
-// selectDatasetParser resolves the mode before validating either selector. A
+// ParserEnabled mirrors the production document engine restriction on tags.
+func ParserEnabled(id string) bool {
+	cfg := server.GetConfig()
+	return id != "tag" || cfg == nil || (cfg.DocEngine.Type != server.EngineMilvus && cfg.DocEngine.Type != server.EngineInfinity)
+}
+
+func ValidateParserID(id string) error {
+	r, err := pipeline.DefaultRegistry()
+	if err != nil {
+		return fmt.Errorf("builtin pipeline registry unavailable: %w", err)
+	}
+	if !r.IsValid(id) {
+		refs := r.Refs()
+		if len(refs) == 1 {
+			return fmt.Errorf("Input should be '%s'", refs[0])
+		}
+		return fmt.Errorf("Input should be '%s' or '%s'", strings.Join(refs[:len(refs)-1], "', '"), refs[len(refs)-1])
+	}
+	if !ParserEnabled(id) {
+		return errors.New("The chunking method Tag is unsupported by this document engine.")
+	}
+	return nil
+}
+
+// Settings for dataset-wide indexes and metadata are independent of the
+// selected canvas. Changing them must not require the old canvas to exist.
+func DatasetSettings(config map[string]any) map[string]any {
+	var shared map[string]any
+	for _, key := range []string{"llm_id", "raptor", "graphrag", "metadata", "built_in_metadata", "enable_metadata", "compilation_template_group_id"} {
+		if value, exists := config[key]; exists {
+			if shared == nil {
+				shared = make(map[string]any)
+			}
+			shared[key] = value
+		}
+	}
+	return shared
+}
+
+const MaximumTaskPageNumber = int64(100000000)
+
+// NormalizeDatasetID maps UUIDs of any version to the storage key. Nil is reserved.
+func NormalizeDatasetID(id string) (string, error) {
+	parsed, err := uuid.Parse(id)
+	if err != nil || parsed == uuid.Nil {
+		return "", errors.New("Invalid UUID format")
+	}
+	return strings.ReplaceAll(parsed.String(), "-", ""), nil
+}
+
+// Dataset configuration compares base names across instances. Retrieval also
+// verifies every active tenant binding before sharing one query vector. A
+// registered reference always takes precedence over a cached display name.
+func ValidateDatasetEmbeddingModels(ctx context.Context, kbs []*entity.Knowledgebase, provider *ModelProviderService, retrieval bool) (string, error) {
+	var first string
+	var space EmbeddingModelIdentity
+	for i, kb := range kbs {
+		selector := kb.EmbdID
+		var resolved EmbeddingModelIdentity
+		_, registered := RegisteredSelector(selector)
+		switch {
+		case kb.TenantEmbdID == nil && selector == "":
+		// No embedding configured. Do not implicitly load a tenant default.
+		case retrieval || registered || kb.TenantEmbdID != nil:
+			var err error
+			selector, err = retrievalModelSelector(ctx, kb.TenantID, entity.ModelTypeEmbedding, kb.TenantEmbdID, selector)
+			if err != nil {
+				return "", fmt.Errorf("embedding selector unavailable: %w", err)
+			}
+			if kb.TenantEmbdID != nil {
+				resolved, err = provider.ResolvedEmbeddingIdentityByID(ctx, kb.TenantID, *kb.TenantEmbdID)
+			} else {
+				resolved, err = provider.ResolvedEmbeddingIdentity(ctx, kb.TenantID, selector)
+			}
+			if err != nil {
+				return "", fmt.Errorf("embedding binding unavailable: %w", err)
+			}
+		case strings.Contains(selector, "@"):
+			name, _, _, err := splitModelInstance(selector)
+			if err != nil {
+				return "", err
+			}
+			resolved.Model = name
+		default:
+			resolved.Model = selector
+		}
+		if i == 0 {
+			first, space = selector, resolved
+		} else if resolved.Model != space.Model || (retrieval && resolved != space) {
+			return "", ErrMixedEmbeddingModels
+		}
+	}
+	return first, nil
+}
+
+// SelectDatasetParser resolves the mode before validating either selector. A
 // form may post both fields when it switches between a builtin and a canvas.
-func selectDatasetParser(mode *int, parser, canvas *string) (*string, *string, error) {
+func SelectDatasetParser(mode *int, parser, canvas *string) (*string, *string, error) {
 	if mode == nil {
 		if parser != nil && canvas != nil {
 			return nil, nil, errors.New("parser_id and pipeline_id are mutually exclusive")
@@ -38,7 +153,7 @@ func selectDatasetParser(mode *int, parser, canvas *string) (*string, *string, e
 
 // Filter only the component portion of mixed parser_config. Do not copy
 // wiring, removed node IDs, or undeclared parameters into a new pipeline.
-func filterPipelineParams(defaults, values map[string]any) map[string]any {
+func FilterPipelineParams(defaults, values map[string]any) map[string]any {
 	cleaned := common.DeepMergeMaps(nil, values)
 	for id, value := range cleaned {
 		schema, known := defaults[id].(map[string]any)
@@ -73,8 +188,8 @@ func BuiltinParserConfig(parserID string, saved, patch map[string]any) (entity.J
 		return nil, fmt.Errorf("load builtin parameters: %w", err)
 	}
 	defaults := common.ExtractPipelineDefaults(dsl)
-	base := common.GetParserConfig(parserID, common.DeepMergeMaps(defaults, filterPipelineParams(defaults, saved)))
-	changes := filterPipelineParams(defaults, patch)
+	base := common.GetParserConfig(parserID, common.DeepMergeMaps(defaults, FilterPipelineParams(defaults, saved)))
+	changes := FilterPipelineParams(defaults, patch)
 	config := common.DeepMergeMaps(base, changes)
 	components, _ := dsl["components"].(map[string]any)
 	for id, raw := range components {
@@ -82,7 +197,7 @@ func BuiltinParserConfig(parserID string, saved, patch map[string]any) (entity.J
 		obj, _ := node["obj"].(map[string]any)
 		params, _ := config[id].(map[string]any)
 		edited, _ := changes[id].(map[string]any)
-		for flat, key := range builtinParserKeys(id, obj["component_name"]) {
+		for flat, key := range BuiltinParserKeys(id, obj["component_name"]) {
 			if v, ok := edited[key]; ok {
 				config[flat] = v
 			} else if v, ok := config[flat]; ok && params != nil {
@@ -93,7 +208,7 @@ func BuiltinParserConfig(parserID string, saved, patch map[string]any) (entity.J
 	return config, nil
 }
 
-func builtinParserKeys(id string, kind any) map[string]string {
+func BuiltinParserKeys(id string, kind any) map[string]string {
 	if id == "Extractor:AutoExtractDefault" && kind == "Extractor" {
 		return map[string]string{"auto_keywords": "auto_keywords", "auto_questions": "auto_questions"}
 	}

@@ -1,6 +1,8 @@
 package handler
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +16,6 @@ import (
 
 	"multirag/internal/common"
 	"multirag/internal/entity"
-	"multirag/internal/service"
 )
 
 func TestListDatasetsParsingStatus(t *testing.T) {
@@ -61,7 +62,7 @@ func TestListDatasetsParsingStatus(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	svc := service.NewDatasetService()
+	svc := datasetsvc.NewDatasetService()
 	app := gin.New()
 	app.GET("/api/v1/datasets", func(c *gin.Context) { c.Set("user", &entity.User{ID: "self"}) }, NewDatasetsHandler(svc).ListDatasets)
 	call := func(query string, code common.ErrorCode, batches int) []map[string]any {

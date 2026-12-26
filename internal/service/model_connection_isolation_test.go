@@ -51,7 +51,7 @@ func TestLocalConnectionInstanceIsolationHTTP(t *testing.T) {
 						base = server.URL + "/" + id
 						key = id + "-key"
 					}
-					raw, err := encodeProviderInstanceExtra("", base)
+					raw, err := EncodeProviderInstanceExtra("", base)
 					if err != nil {
 						t.Error(err)
 						return

@@ -67,7 +67,7 @@ func TestVolcEngineAliyunDiscoveryInstanceIsolationHTTP(t *testing.T) {
 			provider := &models.Provider{Name: name, URL: urls, URLSuffix: catalog.URLSuffix, ModelDriver: catalog.ModelDriver}
 			// Unknown regions without an explicit endpoint fail before factory or
 			// network access; discovery must not silently fall back to default.
-			invalidRegion, err := encodeProviderInstanceExtra("unknown", "")
+			invalidRegion, err := EncodeProviderInstanceExtra("unknown", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,7 +87,7 @@ func TestVolcEngineAliyunDiscoveryInstanceIsolationHTTP(t *testing.T) {
 				{"two", server.URL + "/two/", "two"},
 			} {
 				group.Go(func() {
-					raw, err := encodeProviderInstanceExtra(test.region, test.base)
+					raw, err := EncodeProviderInstanceExtra(test.region, test.base)
 					if err != nil {
 						t.Error(err)
 						return

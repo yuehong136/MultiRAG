@@ -66,7 +66,7 @@ func TestBaiduOpenAICatalogBoundCapabilitiesHTTP(t *testing.T) {
 					}
 				}))
 				defer server.Close()
-				extra, err := encodeProviderInstanceExtra("office", server.URL+"/instance/v2/")
+				extra, err := EncodeProviderInstanceExtra("office", server.URL+"/instance/v2/")
 				if err != nil {
 					t.Fatal(err)
 				}

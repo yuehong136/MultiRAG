@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -24,7 +26,6 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
-	"multirag/internal/service"
 )
 
 // Real handlers and independent SQL readback; identity is supplied at the middleware boundary.
@@ -131,7 +132,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		}
 		c.Next()
 	})
-	datasets := handler.NewDatasetsHandler(service.NewDatasetService())
+	datasets := handler.NewDatasetsHandler(datasetsvc.NewDatasetService())
 	kbDAO := dao.NewKnowledgebaseDAO()
 	app.POST("/api/v1/datasets", datasets.CreateDataset)
 	app.GET("/api/v1/datasets", datasets.ListDatasets)

@@ -1,6 +1,9 @@
 package router
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+	docsvc "multirag/internal/service/document"
+
 	modelModule "multirag/internal/entity/models"
 
 	"bytes"
@@ -211,7 +214,7 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 		}
 		return []utility.Tool{{Name: "search"}}, nil
 	})
-	(&Router{mcpHandler: handler.NewMCPHandler(mcpService), authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(service.NewUserService()), systemHandler: handler.NewSystemHandler(service.NewSystemService()), documentHandler: handler.NewDocumentHandler(service.NewDocumentService(nil)), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetService()), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(nil), service.NewUserService()), providerHandler: handler.NewProviderHandler(service.NewUserService(), modelService)}).Setup(app)
+	(&Router{mcpHandler: handler.NewMCPHandler(mcpService), authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(service.NewUserService()), systemHandler: handler.NewSystemHandler(service.NewSystemService()), documentHandler: handler.NewDocumentHandler(docsvc.NewDocumentService(nil)), datasetsHandler: handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(nil), service.NewUserService()), providerHandler: handler.NewProviderHandler(service.NewUserService(), modelService)}).Setup(app)
 	api := start("127.0.0.1:18931", app)
 	tokens := map[string]string{}
 	for _, id := range []string{"owner", "member", "foreign", "revoked"} {

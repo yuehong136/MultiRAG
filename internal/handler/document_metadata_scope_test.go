@@ -1,6 +1,8 @@
 package handler
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,14 +27,14 @@ type fakeDocumentMetadataReader struct {
 	listErr, metadataErr, summaryErr error
 }
 
-func (f *fakeDocumentMetadataReader) ListDocumentsByKBID(ctx context.Context, kbID, userID string, page, pageSize int) ([]*service.DocumentResponse, int64, error) {
+func (f *fakeDocumentMetadataReader) ListDocumentsByKBID(ctx context.Context, kbID, userID string, page, pageSize int) ([]*docsvc.DocumentResponse, int64, error) {
 	f.calls = append(f.calls, "list")
 	f.ctx = ctx
 	f.kbID = kbID
 	f.userID = userID
 	f.page = page
 	f.pageSize = pageSize
-	return []*service.DocumentResponse{{ID: "doc-1", KbID: kbID}}, 1, f.listErr
+	return []*docsvc.DocumentResponse{{ID: "doc-1", KbID: kbID}}, 1, f.listErr
 }
 func (f *fakeDocumentMetadataReader) GetDocumentMetadataByID(ctx context.Context, docID, userID string) (map[string]interface{}, error) {
 	f.calls = append(f.calls, "metadata")

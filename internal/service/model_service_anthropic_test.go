@@ -41,7 +41,7 @@ func TestAnthropicCatalogBoundChatHTTP(t *testing.T) {
 				fmt.Fprintf(w, `{"content":[{"type":"thinking","thinking":"reason"},{"type":"text","text":%q}]}`, instance)
 			}))
 			defer fixture.Close()
-			extra, err := encodeProviderInstanceExtra("office", fixture.URL+"/instance/")
+			extra, err := EncodeProviderInstanceExtra("office", fixture.URL+"/instance/")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -17,11 +17,12 @@
 package task
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"testing"
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/service"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -194,11 +195,11 @@ func TestResolvePipelineID(t *testing.T) {
 		want  string
 	}{{nil, "inherited"}, {ptr("   "), ""}, {ptr(""), ""}, {ptr(" doc "), "doc"}} {
 		doc := &entity.Document{ParserID: "naive", PipelineID: tc.value}
-		if got := service.ResolveIngestionPipelineID(doc, kb); got != tc.want {
+		if got := docsvc.ResolveIngestionPipelineID(doc, kb); got != tc.want {
 			t.Fatalf("got=%q want=%q", got, tc.want)
 		}
 	}
-	if got := service.ResolveIngestionPipelineID(nil, nil); got != "" {
+	if got := docsvc.ResolveIngestionPipelineID(nil, nil); got != "" {
 		t.Fatal(got)
 	}
 }

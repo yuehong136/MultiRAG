@@ -163,7 +163,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	for _, item := range []struct{ tenant, suffix string }{{owner, "owner"}, {other, "other"}} {
 		providerID, instanceID := "m-provider-"+item.suffix, "m-instance-"+item.suffix
 		create(&entity.TenantModelProvider{ID: providerID, TenantID: item.tenant, ProviderName: providerName})
-		extra, err := encodeProviderInstanceExtra("default", server.URL)
+		extra, err := EncodeProviderInstanceExtra("default", server.URL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -496,18 +496,18 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		defer update(&entity.TenantModel{}, id, "id", "m-model-owner")
 		kbs := []*entity.Knowledgebase{{TenantID: owner, TenantEmbdID: &id, EmbdID: "stale@name"}, {TenantID: other, EmbdID: modernComposite}}
 		for _, retrieval := range []bool{false, true} {
-			if got, err := validateDatasetEmbeddingModels(t.Context(), kbs, service, retrieval); err != nil || got != "model:"+id {
+			if got, err := ValidateDatasetEmbeddingModels(t.Context(), kbs, service, retrieval); err != nil || got != "model:"+id {
 				t.Fatal("matching registered and composite selections", got, err)
 			}
 		}
 		kbs[0].TenantID = other
-		if _, err := validateDatasetEmbeddingModels(t.Context(), kbs, service, true); err == nil {
+		if _, err := ValidateDatasetEmbeddingModels(t.Context(), kbs, service, true); err == nil {
 			t.Fatal("foreign registered ID reused")
 		}
 		kbs[0].TenantID = owner
 		update(&entity.TenantModel{}, id, "status", "disabled")
 		defer update(&entity.TenantModel{}, id, "status", "active")
-		if _, err := validateDatasetEmbeddingModels(t.Context(), kbs, service, true); err == nil {
+		if _, err := ValidateDatasetEmbeddingModels(t.Context(), kbs, service, true); err == nil {
 			t.Fatal("disabled registered ID resolved via stale name")
 		}
 	})
@@ -527,20 +527,20 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		t.Fatal("shared Builtin embedding identity differed by tenant")
 	}
 	for _, tt := range []struct{ region, endpoint string }{{"default", server.URL + "/other"}, {"other-region", server.URL}} {
-		extra, err := encodeProviderInstanceExtra(tt.region, tt.endpoint)
+		extra, err := EncodeProviderInstanceExtra(tt.region, tt.endpoint)
 		if err != nil {
 			t.Fatal(err)
 		}
 		update(&entity.TenantModelInstance{}, "m-instance-other", "extra", extra)
 		selected := []*entity.Knowledgebase{{TenantID: owner, EmbdID: modernComposite}, {TenantID: other, EmbdID: modernComposite}}
-		if _, err := validateDatasetEmbeddingModels(t.Context(), selected, service, true); !errors.Is(err, errMixedEmbeddingModels) {
+		if _, err := ValidateDatasetEmbeddingModels(t.Context(), selected, service, true); !errors.Is(err, ErrMixedEmbeddingModels) {
 			t.Fatal("mismatched dataset endpoints", err)
 		}
 		if identity(other, modernComposite) == ownerIdentity {
 			t.Fatal("different endpoint/region shared embedding identity")
 		}
 	}
-	extra, _ := encodeProviderInstanceExtra("default", server.URL)
+	extra, _ := EncodeProviderInstanceExtra("default", server.URL)
 	update(&entity.TenantModelInstance{}, "m-instance-other", "extra", extra)
 	if identity(other, "different-model@default@"+providerName) == ownerIdentity {
 		t.Fatal("different model shared embedding identity")

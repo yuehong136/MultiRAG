@@ -1106,7 +1106,7 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 			return nil, "", nil, fmt.Errorf("no default %s model is set", modelType)
 		}
 	}
-	if id, ok := registeredSelector(compositeName); ok {
+	if id, ok := RegisteredSelector(compositeName); ok {
 		return m.getModelConfigByID(ctx, tenantID, id, modelType, identity, chatDefaults...)
 	}
 	if modelType == entity.ModelTypeEmbedding {
@@ -1568,7 +1568,7 @@ func (r *ModelRequest) UnmarshalJSON(data []byte) error {
 	payload.declaration = new(declaration)
 	// The wire declaration must not reinterpret explicit null inventories or
 	// duplicate fields as an omitted capability list.
-	fields, err := strictJSONObject(data)
+	fields, err := StrictJSONObject(data)
 	if err != nil {
 		return fmt.Errorf("invalid model declaration")
 	}
@@ -1593,7 +1593,7 @@ func (r *ModelRequest) UnmarshalJSON(data []byte) error {
 		}
 	}
 	if raw, present := fields["extra"]; present {
-		attrs, err := strictJSONObject(raw)
+		attrs, err := StrictJSONObject(raw)
 		if err != nil || len(attrs) != 1 || json.Unmarshal(attrs["is_tools"], &decoded.Tools) != nil || decoded.Tools == nil {
 			return errInvalidModelChange
 		}
@@ -1829,4 +1829,14 @@ func (m *ModelProviderService) newEmbeddingModel(driver modelModule.ModelDriver,
 		}
 	}
 	return bound
+}
+
+// DatasetEmbeddingID validates the tenant binding and returns the stable
+// registered ID when the selected embedding has one.
+func (m *ModelProviderService) DatasetEmbeddingID(tenantID, selector string) (string, error) {
+	_, _, cfg, err := m.getModelConfig(tenantID, selector, entity.ModelTypeEmbedding)
+	if err != nil || cfg == nil {
+		return "", err
+	}
+	return cfg.RegisteredModelID, nil
 }

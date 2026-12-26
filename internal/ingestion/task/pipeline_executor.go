@@ -17,6 +17,8 @@
 package task
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,16 +65,16 @@ type defaultChunkCounter struct {
 }
 
 func (d *defaultDocService) GetDocumentMetadataByID(id string) (map[string]any, error) {
-	return service.NewDocumentService().GetDocumentMetadataByID(d.ctx, id, d.userID)
+	return docsvc.NewDocumentService().GetDocumentMetadataByID(d.ctx, id, d.userID)
 }
 func (d *defaultDocService) SetDocumentMetadata(id string, meta map[string]any) error {
-	return service.NewDocumentService().SetDocumentMetadata(d.ctx, id, d.userID, meta)
+	return docsvc.NewDocumentService().SetDocumentMetadata(d.ctx, id, d.userID, meta)
 }
 func (d *defaultChunkCounter) IncrementChunkNum(docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
 	if d.tx == nil || d.doc == nil || d.doc.ID != docID || d.doc.KbID != kbID {
 		return fmt.Errorf("missing ingestion transaction")
 	}
-	return service.NewDocumentService().ApplyDocumentCounts(d.tx, d.doc, int64(chunkNum), int64(tokenConsumption), duration)
+	return docsvc.NewDocumentService().ApplyDocumentCounts(d.tx, d.doc, int64(chunkNum), int64(tokenConsumption), duration)
 }
 
 type PipelineExecutor struct {
@@ -385,14 +387,14 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 		if t == nil || t.UserID == "" || t.ID == "" || t.DocumentID != s.Doc().ID || t.DatasetID != s.KB().ID || engine.Get() == nil {
 			return errors.New("missing ingestion persistence context")
 		}
-		store := service.NewDocumentService()
+		store := docsvc.NewDocumentService()
 		err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			var doc entity.Document
 			lock := clause.Locking{Strength: "UPDATE"}
 			if err := tx.Clauses(lock).Where("id=? AND kb_id=? AND status=?", t.DocumentID, t.DatasetID, "1").Take(&doc).Error; err != nil {
 				return err
 			}
-			kb, err := service.AuthorizeDocumentDelete(tx, t.DatasetID, t.UserID, true)
+			kb, err := docsvc.AuthorizeDocumentDelete(tx, t.DatasetID, t.UserID, true)
 			if err != nil {
 				return err
 			}
@@ -623,7 +625,7 @@ func (s *PipelineExecutor) checkIngestionBinding(pipelineID string, dsl entity.J
 		// Deliveries published before binding checks keep their prior semantics.
 		return nil
 	}
-	actual, err := service.IngestionBindingDigest(s.Doc(), pipelineID, dsl)
+	actual, err := docsvc.IngestionBindingDigest(s.Doc(), pipelineID, dsl)
 	if err != nil {
 		return err
 	}

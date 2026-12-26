@@ -78,7 +78,7 @@ func authorizedAgentChat(ctx context.Context, tenantID, modelID string) (*models
 	if modelID == "" {
 		bound, err = provider.GetChatModelWithContext(ctx, tenantID, "")
 	} else {
-		if id, ok := registeredSelector(modelID); ok {
+		if id, ok := RegisteredSelector(modelID); ok {
 			modelID = id
 		}
 		bound, err = provider.GetChatModelByIDWithContext(ctx, tenantID, modelID)
@@ -382,7 +382,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	// File references belong to the authenticated uploader, even on a team canvas.
 	// Save the resolved values once so a paused run resumes its original input.
 	if len(req.uploads) > 0 {
-		files, err := NewFileService().ParseAgentUploads(runCtx, actorID, req.uploads, beginLayoutRecognize(graph))
+		files, err := NewAttachmentService().ParseAgentUploads(runCtx, actorID, req.uploads, beginLayoutRecognize(graph))
 		if err != nil {
 			cancel()
 			switch {

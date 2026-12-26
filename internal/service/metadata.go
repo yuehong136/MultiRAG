@@ -38,10 +38,14 @@ type MetadataService struct {
 }
 
 // NewMetadataService creates a new metadata service
-func NewMetadataService() *MetadataService {
+func NewMetadataService(stores ...engine.DocEngine) *MetadataService {
+	store := engine.Get()
+	if len(stores) > 0 {
+		store = stores[0]
+	}
 	return &MetadataService{
 		kbDAO:     dao.NewKnowledgebaseDAO(),
-		docEngine: engine.Get(),
+		docEngine: store,
 	}
 }
 
@@ -133,7 +137,7 @@ func (s *MetadataService) SearchMetadataByKBsContext(ctx context.Context, kbIDs 
 			return nil, err
 		}
 		index := BuildMetadataIndexName(tenant)
-		rows, err := s.searchMetadataDirectory(ctx, tenant, groups[tenant], size)
+		rows, err := s.SearchMetadataDirectory(ctx, tenant, groups[tenant], size)
 		if err != nil {
 			return nil, err
 		}
@@ -145,9 +149,9 @@ func (s *MetadataService) SearchMetadataByKBsContext(ctx context.Context, kbIDs 
 	return result, ctx.Err()
 }
 
-// searchMetadataDirectory reads a complete, stable tenant selection. The size
+// SearchMetadataDirectory reads a complete, stable tenant selection. The size
 // controls batch memory and never limits the directory used by metadata filters.
-func (s *MetadataService) searchMetadataDirectory(ctx context.Context, tenant string, kbIDs []string, size int) ([]map[string]interface{}, error) {
+func (s *MetadataService) SearchMetadataDirectory(ctx context.Context, tenant string, kbIDs []string, size int) ([]map[string]interface{}, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -262,10 +266,10 @@ func (s *MetadataService) GetFlattedMetaByKBsContext(ctx context.Context, kbIDs 
 		return nil, err
 	}
 
-	return flattenMetadataRows(result.Chunks)
+	return FlattenMetadataRows(result.Chunks)
 }
 
-func flattenMetadataRows(rows []map[string]interface{}) (common.MetaData, error) {
+func FlattenMetadataRows(rows []map[string]interface{}) (common.MetaData, error) {
 	flattedMeta := make(common.MetaData)
 	for _, chunk := range rows {
 		// Extract doc_id from chunk
@@ -378,13 +382,13 @@ func ExtractDocumentID(chunk map[string]interface{}) (string, bool) {
 
 // ExtractMetaFields extracts meta_fields from a chunk, handling different types
 func ExtractMetaFields(chunk map[string]interface{}) (map[string]interface{}, error) {
-	return decodeDocumentMetadata(chunk["meta_fields"])
+	return DecodeDocumentMetadata(chunk["meta_fields"])
 }
 
-// mergeFieldValues merges two field values when the same key appears multiple times
+// MergeFieldValues merges two field values when the same key appears multiple times
 // Arrays are flattened and all supported JSON scalars are retained.
 // Returns []interface{} with all merged values (flattened).
-func mergeFieldValues(existing, new interface{}) []interface{} {
+func MergeFieldValues(existing, new interface{}) []interface{} {
 	result := []interface{}{}
 
 	var addValue func(v interface{})

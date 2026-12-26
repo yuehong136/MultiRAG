@@ -1,6 +1,9 @@
 package handler
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,7 +59,7 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	datasets := service.NewDatasetService()
+	datasets := datasetsvc.NewDatasetService()
 	created, code, err := datasets.CreateDataset(&service.CreateDatasetRequest{Name: "new random dataset"}, "dataset-owner")
 	if err != nil || code != common.CodeSuccess {
 		t.Fatal("actual CreateDataset", code, err)
@@ -104,12 +107,12 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	if err := db.Create(&entity.Document{ID: docID, KbID: id, ParserID: "naive", ParserConfig: entity.JSONMap{}, CreatedBy: "dataset-owner", Type: "doc", Name: &docName, Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
-	documents := service.NewDocumentService(nil)
+	documents := docsvc.NewDocumentService(nil)
 	if page, code, err := documents.ListDocumentsByDatasetIDWithOptions(t.Context(), "dataset-owner", dao.DocumentListOptions{KbID: id}, 1, 30); err != nil || code != 0 || page.Total != 1 || len(page.Docs) != 1 {
 		t.Fatal("document listing rejected v4", page, code, err)
 	}
 	failedIndex := &datasetIDStoreProbe{}
-	indexedDocuments := service.NewDocumentService(failedIndex)
+	indexedDocuments := docsvc.NewDocumentService(failedIndex)
 	if page, code, err := indexedDocuments.ListDocumentsByDatasetIDWithOptions(t.Context(), "dataset-owner", dao.DocumentListOptions{KbID: id, ForFilter: true}, 1, 30); err == nil || code != common.CodeServerError || page != nil || failedIndex.searches != 1 {
 		t.Fatal("failed index returned partial metadata counts", page, code, err)
 	}

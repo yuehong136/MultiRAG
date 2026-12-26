@@ -17,6 +17,9 @@
 package handler
 
 import (
+	docsvc "multirag/internal/service/document"
+	filesvc "multirag/internal/service/file"
+
 	"errors"
 	"mime"
 	"net/http"
@@ -35,17 +38,17 @@ import (
 
 // FileHandler file handler
 type FileHandler struct {
-	fileService          *service.FileService
+	fileService          *filesvc.FileService
 	userService          *service.UserService
-	file2DocumentService *service.File2DocumentService
+	file2DocumentService *docsvc.File2DocumentService
 }
 
 // NewFileHandler create file handler
-func NewFileHandler(fileService *service.FileService, userService *service.UserService) *FileHandler {
+func NewFileHandler(fileService *filesvc.FileService, userService *service.UserService) *FileHandler {
 	return &FileHandler{
 		fileService:          fileService,
 		userService:          userService,
-		file2DocumentService: service.NewFile2DocumentService(),
+		file2DocumentService: docsvc.NewFile2DocumentService(),
 	}
 }
 
@@ -76,7 +79,7 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 		if errors.Is(err, service.ErrLinkArgument) {
 			code = common.CodeArgumentError
 			message = err.Error()
-		} else if errors.Is(err, service.ErrLinkUnavailable) || errors.Is(err, service.ErrDocumentDeleteForbidden) {
+		} else if errors.Is(err, service.ErrLinkUnavailable) || errors.Is(err, docsvc.ErrDocumentDeleteForbidden) {
 			code = common.CodeDataError
 			message = service.ErrLinkUnavailable.Error()
 		}

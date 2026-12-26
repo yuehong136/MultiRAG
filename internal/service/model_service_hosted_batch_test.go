@@ -142,7 +142,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 					}
 				}))
 				t.Cleanup(fixture.Close)
-				extra, _ := encodeProviderInstanceExtra("office", fixture.URL+"/instance/")
+				extra, _ := EncodeProviderInstanceExtra("office", fixture.URL+"/instance/")
 				if e := db.Create(&entity.TenantModelInstance{ID: instance, ProviderID: providerID, InstanceName: fmt.Sprint(i), APIKey: instance, Status: "active", Extra: extra}).Error; e != nil {
 					t.Fatal(e)
 				}

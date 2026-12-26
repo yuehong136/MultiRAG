@@ -421,7 +421,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		texts, images := []string{}, []string{}
 		if entries, ok := parseFileDicts(files); ok {
 			var err error
-			texts, images, err = NewFileService().GetFileContents(ctx, actor, entries, false)
+			texts, images, err = NewAttachmentService().GetFileContents(ctx, actor, entries, false)
 			if err != nil {
 				return nil, err
 			}

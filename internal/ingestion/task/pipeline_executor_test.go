@@ -1,6 +1,8 @@
 package task
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +20,6 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/service"
 )
 
 // =============================================================================
@@ -783,7 +784,7 @@ func TestEmbedChunks_ErrorReportsNegativeProgressAndReturnsError(t *testing.T) {
 type stubDocService struct {
 	err       error
 	metaData  map[string]any
-	lastReq   *service.UpdateDocumentRequest
+	lastReq   *docsvc.UpdateDocumentRequest
 	lastDocID string
 }
 
@@ -797,7 +798,7 @@ type stubChunkCounter struct {
 	callCount    int
 }
 
-func (s *stubDocService) UpdateDocument(id string, req *service.UpdateDocumentRequest) error {
+func (s *stubDocService) UpdateDocument(id string, req *docsvc.UpdateDocumentRequest) error {
 	s.lastDocID = id
 	s.lastReq = req
 	return s.err
@@ -916,7 +917,7 @@ func TestPipelineQueuedRunRejectsChangedParametersAndDefinition(t *testing.T) {
 			t.Fatalf("load %s want valid=%v err=%v", id, valid, err)
 		}
 	}
-	digest, err := service.IngestionBindingDigest(&task.Doc, "owned", dsl)
+	digest, err := docsvc.IngestionBindingDigest(&task.Doc, "owned", dsl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -933,7 +934,7 @@ func TestPipelineQueuedRunRejectsChangedParametersAndDefinition(t *testing.T) {
 		t.Fatal(err)
 	}
 	load("owned", false)
-	digest, err = service.IngestionBindingDigest(&task.Doc, "", nil)
+	digest, err = docsvc.IngestionBindingDigest(&task.Doc, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

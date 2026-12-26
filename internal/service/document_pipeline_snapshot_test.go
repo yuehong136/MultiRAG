@@ -1,6 +1,8 @@
 package service_test
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -74,8 +76,8 @@ func newDocumentSnapshotAPI(t *testing.T) *documentSnapshotAPI {
 	}
 
 	index := emptySnapshotIndex{}
-	svc := service.NewDocumentService(index)
-	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, server.EngineElasticsearch))
+	svc := docsvc.NewDocumentService(index)
+	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, server.EngineElasticsearch))
 	app := gin.New()
 	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(svc), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
 	fixture.api = testsupport.NewHTTP(t, app)

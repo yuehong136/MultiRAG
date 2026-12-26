@@ -33,9 +33,9 @@ import (
 
 // SkillSpaceService handles business logic for skills space operations
 type SkillSpaceService struct {
-	spaceDAO      *dao.SkillSpaceDAO
-	fileDAO       *dao.FileDAO
-	fileService   *FileService
+	spaceDAO *dao.SkillSpaceDAO
+	fileDAO  *dao.FileDAO
+
 	configDAO     *dao.SkillSearchConfigDAO
 	tenantDAO     *dao.TenantDAO
 	spaceCreateMu sync.Map // tenant-scoped locks for space creation (prevents TOCTOU races)
@@ -44,11 +44,11 @@ type SkillSpaceService struct {
 // NewSkillSpaceService creates a new SkillSpaceService instance
 func NewSkillSpaceService() *SkillSpaceService {
 	return &SkillSpaceService{
-		spaceDAO:    dao.NewSkillSpaceDAO(),
-		fileDAO:     dao.NewFileDAO(),
-		fileService: NewFileService(),
-		configDAO:   dao.NewSkillSearchConfigDAO(),
-		tenantDAO:   dao.NewTenantDAO(),
+		spaceDAO: dao.NewSkillSpaceDAO(),
+		fileDAO:  dao.NewFileDAO(),
+
+		configDAO: dao.NewSkillSearchConfigDAO(),
+		tenantDAO: dao.NewTenantDAO(),
 	}
 }
 
@@ -70,8 +70,8 @@ type UpdateSpaceRequest struct {
 	TopK        int    `json:"top_k"`
 }
 
-// getSkillsFolderID gets or creates the skills folder for a tenant
-func (s *SkillSpaceService) getSkillsFolderID(tenantID string) (string, error) {
+// EnsureSkillsFolder gets or creates the skills folder for a tenant
+func (s *SkillSpaceService) EnsureSkillsFolder(tenantID string) (string, error) {
 	root, err := s.fileDAO.GetRootFolder(tenantID)
 	if err != nil {
 		return "", err
@@ -122,7 +122,7 @@ func (s *SkillSpaceService) CreateSpace(req *CreateSpaceRequest) (map[string]int
 	}
 
 	// Get skills folder ID
-	skillsFolderID, err := s.getSkillsFolderID(req.TenantID)
+	skillsFolderID, err := s.EnsureSkillsFolder(req.TenantID)
 	if err != nil {
 		common.Error("Failed to get skills folder ID", err)
 		return nil, common.CodeOperatingError, err

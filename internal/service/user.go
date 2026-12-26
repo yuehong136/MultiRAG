@@ -589,7 +589,7 @@ func (s *UserService) SetTenantInfo(userID string, req *SetTenantInfoRequest) er
 				updates["tenant_"+f.key] = nil
 				continue
 			}
-			if id, ok := registeredSelector(value); ok {
+			if id, ok := RegisteredSelector(value); ok {
 				model, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenantID, id, entity.ModelTypeFromString(f.kind))
 				if err != nil {
 					return fmt.Errorf("model is unavailable for this tenant and capability")

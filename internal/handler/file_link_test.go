@@ -1,6 +1,8 @@
 package handler
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	"bytes"
 	"encoding/json"
 	"net/http"
@@ -37,7 +39,7 @@ func TestFileLinkDefaultAddsWithoutReplacing(t *testing.T) {
 	if err := f.Store.Put(root, location, []byte("xyz")); err != nil {
 		t.Fatal(err)
 	}
-	handler := NewFileHandler(service.NewFileService(), nil)
+	handler := NewFileHandler(filesvc.NewFileService(), nil)
 	router := gin.New()
 	router.POST("/api/v1/files/link-to-datasets", func(c *gin.Context) { c.Set("user", actor) }, handler.LinkToDatasets)
 	var initial string

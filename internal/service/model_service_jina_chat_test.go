@@ -39,7 +39,7 @@ func TestJinaCatalogBoundChatHTTP(t *testing.T) {
 				fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, instance)
 			}))
 			defer fixture.Close()
-			extra, err := encodeProviderInstanceExtra("deepsearch", fixture.URL+"/custom/")
+			extra, err := EncodeProviderInstanceExtra("deepsearch", fixture.URL+"/custom/")
 			if err != nil {
 				t.Fatal(err)
 			}

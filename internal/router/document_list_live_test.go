@@ -1,6 +1,8 @@
 package router
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -27,7 +29,6 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
-	"multirag/internal/service"
 )
 
 func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
@@ -156,7 +157,7 @@ func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
 	}
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), documentHandler: handler.NewDocumentHandler(service.NewDocumentService())}).Setup(app)
+	(&Router{authHandler: handler.NewAuthHandler(), documentHandler: handler.NewDocumentHandler(docsvc.NewDocumentService())}).Setup(app)
 	httpServer := httptest.NewServer(app)
 	defer httpServer.Close()
 	request := func(id, query, actor string) map[string]any {

@@ -48,7 +48,7 @@ func (m *ModelProviderService) CheckConnection(ctx context.Context, providerName
 	if strings.EqualFold(provider.Class, "local") && strings.TrimSpace(req.BaseURL) == "" {
 		return common.CodeArgumentError, errors.New("Local provider requires base_url.")
 	}
-	extra, err := encodeProviderInstanceExtra(region, req.BaseURL)
+	extra, err := EncodeProviderInstanceExtra(region, req.BaseURL)
 	if err != nil {
 		return common.CodeArgumentError, errors.New("Invalid provider endpoint.")
 	}

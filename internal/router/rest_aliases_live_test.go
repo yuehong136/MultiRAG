@@ -1,6 +1,8 @@
 package router
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -99,7 +101,7 @@ func TestRESTAliasesHTTPAndSQL(t *testing.T) {
 	}
 	users := service.NewUserService()
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(users), tenantHandler: handler.NewTenantHandler(service.NewTenantService(), users), fileHandler: handler.NewFileHandler(service.NewFileService(), users), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(), users)}).Setup(app)
+	(&Router{authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(users), tenantHandler: handler.NewTenantHandler(service.NewTenantService(), users), fileHandler: handler.NewFileHandler(filesvc.NewFileService(), users), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(), users)}).Setup(app)
 	request := func(method, path, body, actor string) (int, map[string]any) {
 		t.Helper()
 		w := httptest.NewRecorder()

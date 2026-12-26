@@ -68,7 +68,7 @@ func TestLMStudioConfiguredInstanceHTTPIsolation(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			raw, err := encodeProviderInstanceExtra(test.region, server.URL+"/v1/")
+			raw, err := EncodeProviderInstanceExtra(test.region, server.URL+"/v1/")
 			if err != nil {
 				t.Fatal(err)
 			}

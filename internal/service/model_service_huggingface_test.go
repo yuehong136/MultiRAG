@@ -53,7 +53,7 @@ func TestHuggingFaceCatalogBoundCapabilitiesHTTP(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			extra, _ := encodeProviderInstanceExtra("office", server.URL+"/v1/")
+			extra, _ := EncodeProviderInstanceExtra("office", server.URL+"/v1/")
 			driver, api, err := instanceModelDriver(provider, &entity.TenantModelInstance{Status: "active", APIKey: instance, Extra: extra})
 			if err != nil {
 				t.Fatal(err)
