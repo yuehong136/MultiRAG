@@ -26,6 +26,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from copy import deepcopy
 from io import BytesIO
+from itertools import pairwise
 from timeit import default_timer as timer
 from typing import Any
 
@@ -196,6 +197,60 @@ class RAGFlowPdfParser:
 
     # CID pattern regex for unmapped font characters from pdfminer
     _CID_PATTERN = re.compile(r"\(cid\s*:\s*\d+\s*\)")
+
+    _OCR_ALPHABET: set[str] | None = None
+
+    @classmethod
+    def _ocr_can_represent(cls, text: str, min_coverage: float = 0.8) -> bool:
+        """True if the OCR recogniser's alphabet covers this text well enough to be worth OCRing."""
+        if not text:
+            return True
+        if cls._OCR_ALPHABET is None:
+            res = os.path.join(get_project_base_directory(), "core/res/deepdoc/ocr.res")
+            try:
+                with open(res, encoding="utf-8") as f:
+                    cls._OCR_ALPHABET = set(f.read())
+            except (OSError, UnicodeDecodeError) as e:
+                logging.warning("Could not load OCR alphabet from %s: %s; treating all text as representable.", res, e)
+                cls._OCR_ALPHABET = set()
+        if not cls._OCR_ALPHABET:
+            return True  # Unknown alphabet: preserve existing behaviour.
+        letters = [c for c in text if c.strip()]
+        if not letters:
+            return True
+        covered = sum(1 for c in letters if c in cls._OCR_ALPHABET)
+        return covered / len(letters) >= min_coverage
+
+    # CJK scripts (Han, Hiragana, Katakana, Hangul) do not separate words with
+    # spaces, so a geometric gap between their glyphs must not become one.
+    _CJK_PATTERN = re.compile(r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0002fa1f]")
+
+    @classmethod
+    def _insert_word_spaces(cls, chars: list[dict[str, Any]], gap_ratio: float = 0.25) -> None:
+        """Recover missing spaces from character geometry.
+
+        Many PDFs encode no space glyphs and separate words by positioning alone.
+        Append a space to a char when the gap to the next exceeds ``gap_ratio`` of
+        the mean char width; intra-word kerns fall well below that. CJK is skipped:
+        it does not write inter-word spaces, so a gap between CJK glyphs is ordinary
+        tracking, not a boundary. ``chars`` is a list of pdfplumber-style dicts and
+        is mutated in place.
+        """
+        widths = [c["width"] for c in chars if c["text"] and c["text"].strip()]
+        mean_w = sum(widths) / len(widths) if widths else 0
+        if mean_w <= 0:
+            return
+        for cur, nxt in pairwise(chars):
+            if (
+                cur["text"]
+                and nxt["text"]
+                and not cur["text"][-1].isspace()
+                and not nxt["text"][0].isspace()
+                and not cls._CJK_PATTERN.search(cur["text"])
+                and not cls._CJK_PATTERN.search(nxt["text"])
+                and nxt["x0"] - cur["x1"] > mean_w * gap_ratio
+            ):
+                cur["text"] += " "
 
     @staticmethod
     def _is_garbled_char(ch):
@@ -807,10 +862,8 @@ class RAGFlowPdfParser:
                             if self._is_garbled_char(ch):
                                 garbled_count += 1
             del b["chars"]
-            # If the majority of characters from pdfplumber are garbled,
-            # clear the text so OCR recognition will be used as fallback.
-            # Strategy 1: PUA / unmapped CID characters
-            if total_count > 0 and garbled_count / total_count >= 0.5:
+            # PUA and unmapped glyphs are unusable regardless of the OCR alphabet.
+            if total_count > 0 and (garbled_count / total_count >= 0.5 or self._CID_PATTERN.search(b["text"])):
                 logging.info(
                     "Page %d: detected garbled pdfplumber text (garbled=%d/%d), falling back to OCR for box at (%.1f, %.1f)",
                     pagenum,
@@ -820,6 +873,8 @@ class RAGFlowPdfParser:
                     b["top"],
                 )
                 b["text"] = ""
+                continue
+            if total_count > 0 and not self._ocr_can_represent(b["text"]):
                 continue
             # Strategy 2: font-encoding garbling — all chars are ASCII
             # punctuation from subset fonts (no CJK output)
@@ -1601,6 +1656,7 @@ class RAGFlowPdfParser:
         self.page_layout = []
         self.page_from = page_from
         self.is_english = False
+        unsupported_pages: set[int] = set()
         self.total_page = 0
         start = timer()
         try:
@@ -1633,6 +1689,10 @@ class RAGFlowPdfParser:
                             self.page_chars[pi] = []
                             continue
                         # Strategy 2: font-encoding garbling (CJK mapped to ASCII)
+                        if not self._ocr_can_represent(sample_text):
+                            # A mostly English document can include pages the recognizer cannot read.
+                            unsupported_pages.add(pi)
+                            continue
                         if self._is_garbled_by_font_encoding(page_ch):
                             logging.warning(
                                 "Page %d: detected font-encoding garbled text (subset fonts with no CJK output, %d chars), clearing to use OCR fallback.",
@@ -1656,21 +1716,11 @@ class RAGFlowPdfParser:
             self.is_english = False
 
         def prepare(i: int) -> list[dict[str, Any]]:
-            chars = self.page_chars[i] if not self.is_english else []
+            chars = self.page_chars[i] if not self.is_english or i in unsupported_pages else []
             self.mean_height.append(np.median([c["height"] for c in chars]) if chars else 0)
             self.mean_width.append(np.median([c["width"] for c in chars]) if chars else 8)
             self.page_cum_height.append(self.page_images[i].size[1] / zoomin)
-            j = 0
-            while j + 1 < len(chars):
-                if (
-                    chars[j]["text"]
-                    and chars[j + 1]["text"]
-                    and re.match(r"[0-9a-zA-Z,.:;!%]+", chars[j]["text"] + chars[j + 1]["text"])
-                    and chars[j + 1]["x0"] - chars[j]["x1"] >= min(chars[j + 1]["width"], chars[j]["width"]) / 2
-                ):
-                    chars[j]["text"] += " "
-                j += 1
-
+            self._insert_word_spaces(chars)
             return chars
 
         start = timer()
