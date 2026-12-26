@@ -14,9 +14,64 @@ from sqlalchemy.orm import Session
 from api.db.db_models import CompilationRow, CompilationVersion
 from api.db.joint_services import tenant_model_service
 from core.utils.compilation_index import CompilationIndex
+from tests.support.dataset_search_http import request
 from tests.support.dataset_search_http import search_api as search_api
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 from tests.support.web_consumer import tsx_runner
+
+
+def test_wiki_topics_count_published_articles_before_pagination(search_api: dict[str, Any]) -> None:
+    env = search_api
+    kb, owner = env["dataset"], env["owners"][0]
+    added: list[str] = []
+
+    def add(topic: str | None, page_type: str, *, kind: str = "artifact_page", tenant: str = owner, domain: str = "artifact", title: str = "") -> None:
+        row_id = uuid4().hex
+        added.append(row_id)
+        db.add(
+            CompilationRow(
+                id=row_id,
+                kb_id=kb,
+                tenant_id=tenant,
+                doc_id=kb,
+                kind=kind,
+                domain=domain,
+                payload={"topic_kwd": topic, "page_type_kwd": page_type, "title_kwd": title, "slug_kwd": "topic/" + title if title else ""},
+            )
+        )
+
+    def topics(page: int) -> dict[str, Any]:
+        response = request(env, "GET", "/artifacts_topics", params={"page": page, "page_size": 1})
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    with Session(env["engine"]) as db:
+        try:
+            add("empty", "topic", kind="artifact_page_topic", title="legacy")
+            add("empty", "topic", title="Landing")
+            add("empty", "entity", tenant=env["owners"][1])
+            add("empty", "entity", domain="structure")
+            add(None, "concept")
+            add(" ", "concept")
+            db.commit()
+            assert topics(1) == {"total": 0, "items": []}
+            add("Orchard", "topic", title="Fruit")
+            add("Orchard", "topic", title="Fruit")
+            add("Orchard", "concept")
+            add("Orchard", "entity")
+            add("boats", "entity")
+            add("zebra", "concept")
+            add("zebra", "topic", title="Apple")
+            db.commit()
+            assert topics(1) == {"total": 3, "items": [{"topic": "Orchard", "title": "Fruit", "slug": "topic/Fruit", "page_count": 2}]}
+            assert topics(2) == {"total": 3, "items": [{"topic": "zebra", "title": "Apple", "slug": "topic/Apple", "page_count": 1}]}
+            assert topics(3) == {"total": 3, "items": [{"topic": "boats", "title": "boats", "slug": "boats", "page_count": 1}]}
+            assert topics(4) == {"total": 3, "items": []}
+            assert request({**env, "dataset": env["foreign"]}, "GET", "/artifacts_topics").status_code in (403, 404)
+        finally:
+            db.rollback()
+            db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb, CompilationRow.id.in_(added)))
+            db.commit()
 
 
 @pytest.mark.external_consumer
@@ -64,6 +119,21 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         {"id": uuid4().hex, "compile_kwd": "skill_all", "skill_with_weight": json.dumps(tree)},
         {"id": uuid4().hex, "compile_kwd": "artifact_page_topic", "topic_kwd": "Solar System", "slug_kwd": "topic/solar-system", "title_kwd": "Solar System", "content_with_weight": "Solar System"},
     ]
+
+    for page_type in ("concept", "entity"):
+        inputs.append(
+            {
+                "id": uuid4().hex,
+                "compile_kwd": "artifact_page",
+                "title_kwd": page_type.title(),
+                "page_type_kwd": page_type,
+                "slug_kwd": page_type + "/earth",
+                "topic_kwd": "Solar System",
+                "content_with_weight": "Earth",
+                "outlinks_int": 0,
+                "source_doc_ids": [env["doc"]],
+            }
+        )
 
     class Embedding:
         def encode_queries(self, text: str) -> tuple[list[float], int]:

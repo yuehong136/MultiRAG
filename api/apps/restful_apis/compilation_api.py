@@ -20,6 +20,7 @@ from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from api.utils.api_utils import async_current_tenant_id
 from common.constants import TaskStatus
 from common.misc_utils import thread_pool_exec
+from core.advanced_rag.knowlege_compile.wiki import WIKI_PAGE_COMPILE_KWD
 from core.utils.compilation_index import CompilationIndex
 
 router = APIRouter(prefix="/datasets/{dataset_id}", route_class=CommitRoute)
@@ -86,7 +87,7 @@ async def navigation(db: DB, kb: Read) -> Data:
 
 @router.get("/any_artifact")
 async def has_artifact(db: DB, kb: Read) -> Data:
-    return success({"has": bool(await db.scalar(select(Row.id).where(*_scope(kb), Row.kind == "artifact_page").limit(1)))})
+    return success({"has": bool(await db.scalar(select(Row.id).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD).limit(1)))})
 
 
 async def _skill_root(kb: Knowledgebase, db: DB) -> Data | None:
@@ -144,16 +145,42 @@ async def skill(db: DB, kb: Read, skill_kwd: str, user: User, response: Response
 
 @router.get("/artifacts_topics")
 async def list_wiki_topics(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000)) -> Data:
-    query = select(Row.payload).where(*_scope(kb), Row.kind == "artifact_page_topic")
-    total = await db.scalar(select(func.count()).select_from(query.subquery()))
-    query = query.order_by(Row.payload["topic_kwd"].astext, Row.id).offset((page - 1) * page_size).limit(page_size)
-    rows = await _read(kb, list(await db.scalars(query)))
-    return success({"total": total, "items": [{"topic": r["topic_kwd"], "title": r["title_kwd"], "slug": r["slug_kwd"]} for r in rows]})
+    # Only published article manifests contribute. A landing page can name a
+    # folder, but it does not prove the folder contains any articles.
+    scope = (*_scope(kb), Row.domain == "artifact", Row.kind == WIKI_PAGE_COMPILE_KWD)
+    topic = Row.payload["topic_kwd"].astext
+    page_type = Row.payload["page_type_kwd"].astext
+    counts = (
+        select(topic.label("topic"), func.count().label("page_count"))
+        .where(*scope, page_type.in_(("concept", "entity")), func.jsonb_typeof(Row.payload["topic_kwd"]) == "string", func.btrim(topic) != "")
+        .group_by(topic)
+        .subquery()
+    )
+    total = await db.scalar(select(func.count()).select_from(counts))
+    if not total:
+        return success({"total": 0, "items": []})
+    landing = (
+        select(topic.label("topic"), Row.payload["title_kwd"].astext.label("title"), Row.payload["slug_kwd"].astext.label("slug"))
+        .where(*scope, page_type == "topic")
+        .distinct(topic)
+        .order_by(topic, Row.id)
+        .subquery()
+    )
+    title = func.coalesce(func.nullif(landing.c.title, ""), counts.c.topic)
+    slug = func.coalesce(func.nullif(landing.c.slug, ""), counts.c.topic)
+    query = (
+        select(counts.c.topic, title.label("title"), slug.label("slug"), counts.c.page_count)
+        .outerjoin(landing, landing.c.topic == counts.c.topic)
+        .order_by(counts.c.page_count.desc(), func.lower(title), counts.c.topic)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    return success({"total": total, "items": [dict(row) for row in (await db.execute(query)).mappings()]})
 
 
 @router.get("/artifacts")
 async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000), page_type: str | None = None, topic: str | None = None) -> Data:
-    query = select(Row.payload).where(*_scope(kb), Row.kind == "artifact_page")
+    query = select(Row.payload).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD)
     if page_type and page_type.strip():
         query = query.where(Row.payload["page_type_kwd"].astext == page_type.strip())
     if topic and topic.strip():
@@ -165,7 +192,7 @@ async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int
 
 @router.get("/artifacts/graph")
 async def artifact_graph(db: DB, kb: Read, node: str = "") -> Data:
-    query = select(Row.payload).where(*_scope(kb), Row.kind == "artifact_page")
+    query = select(Row.payload).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD)
     if node:
         seed = await db.scalar(query.where(Row.payload["slug_kwd"].astext == node))
         if not seed:
@@ -215,7 +242,7 @@ async def clear_artifacts(db: DB, kb: Write) -> Data:
 
 async def _page(db: DB, kb: Knowledgebase, page_type: str, slug: str) -> Row:
     full = slug if slug.startswith(page_type + "/") else f"{page_type}/{slug}"
-    row = await db.scalar(select(Row).where(*_scope(kb), Row.kind == "artifact_page", Row.payload["page_type_kwd"].astext == page_type, Row.payload["slug_kwd"].astext.in_([full, slug])))
+    row = await db.scalar(select(Row).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD, Row.payload["page_type_kwd"].astext == page_type, Row.payload["slug_kwd"].astext.in_([full, slug])))
     if not row:
         raise CommitError(404, "Artifact not found")
     return row
