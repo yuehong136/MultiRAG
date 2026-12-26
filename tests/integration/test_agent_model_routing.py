@@ -348,3 +348,77 @@ async def test_nested_agent_resolves_the_child_instance_in_the_parent_tenant(rou
     finally:
         if child.chat_mdl is not None:
             await child.chat_mdl.aclose()
+
+
+@pytest.mark.parametrize("reference", ["id", "instance"])
+async def test_categorize_revalidates_registered_model_and_routes(routing: dict[str, Any], reference: str) -> None:
+    env = routing
+    params = {
+        "llm_id": str(env[reference]),
+        "query": "sys.query",
+        "max_retries": 0,
+        "message_history_window_size": 0,
+        "category_description": {"Greeting": {"description": "friendly", "examples": ["hello"], "to": ["welcome"]}, "Other": {"to": ["other"]}},
+    }
+    graph = {
+        "components": {
+            "begin": {"obj": {"component_name": "Begin", "params": {"prologue": ""}}, "upstream": [], "downstream": ["category"]},
+            "category": {"obj": {"component_name": "Categorize", "params": params}, "upstream": ["begin"], "downstream": ["welcome", "other"]},
+            "welcome": {"obj": {"component_name": "Message", "params": {"content": ["Selected {category@category_name}"]}}, "upstream": ["category"], "downstream": []},
+            "other": {"obj": {"component_name": "Message", "params": {"content": ["Not selected"]}}, "upstream": ["category"], "downstream": []},
+        },
+        "path": [],
+        "history": [],
+        "retrieval": [],
+    }
+    canvas = Canvas(json.dumps(graph), tenant_id=env["owner"])
+    env["canvases"].append(canvas)
+    component = canvas.get_component_obj("category")
+    bundle = component.chat_mdl
+    env["answers"].append("Greeting")
+    events = [event async for event in canvas.run(query="hi")]
+    assert not canvas.error and component.chat_mdl is bundle
+    assert component.output("category_name") == "Greeting"
+    assert "".join(event["data"]["content"] for event in events if event["event"] == "message") == "Selected Greeting"
+    assert len(env["wire"]) == 1
+    request = env["wire"][0]
+    assert any('USER: "hello" -> Greeting' in message["content"] for message in request["messages"] if message["role"] == "system")
+    assert 'USER: "hi"' in request["messages"][-1]["content"]
+    with Session(env["engine"]) as reader:
+        used = reader.get(TenantModel, env["id"]).used_tokens
+        assert used > 0
+    with Session(env["engine"]) as writer:
+        writer.get(TenantModel, env["id"]).status = "inactive"
+        writer.commit()
+    events = [event async for event in canvas.run(query="denied")]
+    assert canvas.error and len(env["wire"]) == 1 and not any(event["event"] == "message" for event in events)
+    with Session(env["engine"]) as writer:
+        row = writer.get(TenantModel, env["id"])
+        assert row.used_tokens == used
+        row.status = "active"
+        row.extra = {**row.extra, "max_tokens": row.max_tokens + 1}
+        writer.commit()
+    env["answers"].append("Other")
+    events = [event async for event in canvas.run(query="next")]
+    assert not canvas.error and len(env["wire"]) == 2
+    assert component.chat_mdl is not bundle and bundle._provider_closed
+    assert "".join(event["data"]["content"] for event in events if event["event"] == "message") == "Not selected"
+    assert not env["tool"].calls
+
+
+@pytest.mark.parametrize("denial", ["foreign", "inactive-instance", "non-chat"])
+async def test_categorize_refuses_unavailable_model(routing: dict[str, Any], denial: str) -> None:
+    env = routing
+    with Session(env["engine"]) as writer:
+        if denial == "inactive-instance":
+            writer.get(TenantModelInstance, env["instance"]).status = "inactive"
+        if denial == "non-chat":
+            writer.get(TenantModel, env["id"]).model_type = MODEL_TYPE_BITS["image2text"]
+        writer.commit()
+    params = {"llm_id": str(env["id"]), "category_description": {"Selected": {"to": ["never"]}}}
+    canvas, component = load(env, "Categorize", saved=params, owner=uuid4().hex if denial == "foreign" else None)
+    [event async for event in canvas.run(query="refused")]
+    assert canvas.error and not env["wire"] and not env["tool"].calls
+    assert not component.output("category_name")
+    with Session(env["engine"]) as reader:
+        assert reader.get(TenantModel, env["id"]).used_tokens == 0

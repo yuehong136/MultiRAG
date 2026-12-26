@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from agent.canvas import Canvas
-from agent.component import categorize, llm
+from agent.component import llm
 from agent.tools.retrieval import Retrieval
 from core.utils.redis_conn import REDIS_CONN
 
@@ -90,10 +90,6 @@ def runtime(monkeypatch: pytest.MonkeyPatch, db: Session) -> Iterator[tuple[list
         calls.append(("model", tenant_id, model_ref))
         return ["chat"]
 
-    async def classify_model(tenant_id: str, model_type: str, model_ref: str) -> Model:
-        assert (tenant_id, model_type, model_ref) == ("template-owner", "chat", "314")
-        return Model()
-
     async def retrieve(self: Retrieval, query: str) -> None:
         assert self._canvas.get_tenant_id() == "template-owner"
         assert self._dataset_ids == ["selected-" + self._id]
@@ -104,7 +100,6 @@ def runtime(monkeypatch: pytest.MonkeyPatch, db: Session) -> Iterator[tuple[list
     monkeypatch.setattr(llm, "resolve_model_type", resolve)
     monkeypatch.setattr(llm, "get_model_config_by_type_and_name", lambda *args: {})
     monkeypatch.setattr(llm, "LLMBundle", lambda *args, **kwargs: Model())
-    monkeypatch.setattr(categorize, "build_named_bundle_async", classify_model)
     monkeypatch.setattr(Retrieval, "_retrieve_kb", retrieve)
     monkeypatch.setattr(Canvas, "is_canceled", lambda self: False)
     monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)

@@ -27,8 +27,6 @@ def test_categorize_rejects_invalid_history_window(window: Any) -> None:
 
 
 async def test_zero_window_omits_saved_history_and_uses_current_query(monkeypatch: pytest.MonkeyPatch) -> None:
-    from agent.component import categorize
-
     dsl = paused_dsl()
     dsl["history"] = [["user", "private old question"], ["assistant", {"content": "private old answer"}]]
     dsl["globals"] = {"sys.history": ["private saved history"], "sys.query": "current question"}
@@ -40,10 +38,8 @@ async def test_zero_window_omits_saved_history_and_uses_current_query(monkeypatc
             prompts.append(history[0]["content"])
             return "Other"
 
-    async def build(*args: Any, **kwargs: Any) -> Model:
-        return Model()
-
-    monkeypatch.setattr(categorize, "build_named_bundle_async", build)
+    model = Model()
+    monkeypatch.setattr("agent.component.categorize.Categorize._load_chat_model", lambda self: (model, None))
     monkeypatch.setattr(Canvas, "is_canceled", lambda self: False)
     param = CategorizeParam()
     param.message_history_window_size = 0
