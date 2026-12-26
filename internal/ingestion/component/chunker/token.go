@@ -40,8 +40,8 @@
 //     optional overlap (mergeByTokenSizeFromJSON). The JSON and text
 //     payload paths share the same merge after splitting.
 //
-//   - JSON-STRUCTURED INPUT (output_format == "json", or the default
-//     parser-style branch when output_format is unset) is normalized
+//   - Structured input (output_format == "chunks" uses upstream chunks,
+//     "json" or an unset format uses the parser JSON) is normalized
 //     into the same internal chunk shape via a parallel fan-out.
 //     Media-context attachment is per-item sequential; merge is
 //     index-deterministic.
@@ -233,6 +233,13 @@ func (c *TokenChunkerComponent) invoke(ctx context.Context, inputs map[string]an
 		}
 		return c.invokeTextPayload(ctx, *upstream.HTMLResult, delimPattern, childrenPattern), nil
 	default:
+		// A TitleChunker may forward the raw parser JSON as well. An empty
+		// chapter list is authoritative, too.
+		items := upstream.JSONResult
+		if upstream.OutputFormat == schema.PayloadFormatChunks {
+			items = upstream.Chunks
+		}
+
 		// Re-acquire the source PDF (if the Parser forwarded storage
 		// refs) so image/table sections are cropped on demand rather
 		// than carried through the wire. Best-effort: a nil engine
@@ -244,7 +251,7 @@ func (c *TokenChunkerComponent) invoke(ctx context.Context, inputs map[string]an
 		if engine != nil {
 			defer engine.Close()
 		}
-		return c.invokeJSONPayload(ctx, upstream.JSONResult, delimPattern, childrenPattern, engine), nil
+		return c.invokeJSONPayload(ctx, items, delimPattern, childrenPattern, engine), nil
 	}
 }
 
@@ -470,6 +477,21 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 		return emptyOutputs()
 	}
 	mode := c.param.DelimiterMode
+	if mode == "one" {
+		var sections []string
+		for _, item := range items {
+			if err := ctx.Err(); err != nil {
+				return map[string]any{"_ERROR": fmt.Sprintf("TokenChunker: %v", err)}
+			}
+			if text := itemTextOrFallback(item); strings.TrimSpace(text) != "" {
+				sections = append(sections, text)
+			}
+		}
+		if len(sections) == 0 {
+			return emptyOutputs()
+		}
+		return chunkOutputs([]schema.ChunkDoc{{Text: strings.Join(sections, "\n")}})
+	}
 	workers := 4
 	if workers < 1 {
 		workers = 1

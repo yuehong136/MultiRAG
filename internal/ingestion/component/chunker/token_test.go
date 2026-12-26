@@ -18,6 +18,7 @@ package chunker
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"multirag/internal/agent/runtime"
@@ -325,5 +326,69 @@ func TestTokenChunker_InvokeOneMode_EmitsSingleChunk(t *testing.T) {
 	}
 	if text, _ := chunks[0]["text"].(string); text != "first\n\nsecond\n\nthird" {
 		t.Errorf("text = %q, want full input", text)
+	}
+}
+
+func TestTokenChunker_PrefersUpstreamChunks(t *testing.T) {
+	for _, mode := range []string{"one", "delimiter", "token_size", "length"} {
+		t.Run(mode, func(t *testing.T) {
+			c, err := NewTokenChunker(map[string]any{"delimiter_mode": mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, test := range []struct {
+				format string
+				chunks []map[string]any
+				want   string
+			}{
+				{"chunks", []map[string]any{{"text": "CHAPTER-AWARE"}}, "CHAPTER-AWARE"},
+				{"chunks", []map[string]any{}, ""},
+				{"chunks", nil, ""},
+				{"json", []map[string]any{{"text": "CHAPTER-AWARE"}}, "RAW-PARSER-JSON"},
+				{"", []map[string]any{{"text": "CHAPTER-AWARE"}}, "RAW-PARSER-JSON"},
+			} {
+				out, err := c.Invoke(t.Context(), map[string]any{
+					"name": "doc.md", "output_format": test.format,
+					"chunks": test.chunks, "json": []map[string]any{{"text": "RAW-PARSER-JSON"}},
+				})
+				if err != nil || out["_ERROR"] != nil || out["output_format"] != "chunks" {
+					t.Fatalf("format %q, input %v: %v, %v", test.format, test.chunks, out, err)
+				}
+				got, ok := out["chunks"].([]map[string]any)
+				if !ok || (test.want == "" && len(got) != 0) || (test.want != "" && (len(got) != 1 || got[0]["text"] != test.want)) {
+					t.Fatalf("format %q, input %v: got %v, want %q", test.format, test.chunks, got, test.want)
+				}
+			}
+		})
+	}
+}
+
+func TestTokenChunker_FromTitleChunker(t *testing.T) {
+	title, err := NewTitleChunker(map[string]any{"method": "hierarchy", "hierarchy": 1, "levels": [][]string{{"^# "}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chapters, err := title.Invoke(t.Context(), map[string]any{
+		"name": "doc.md", "output_format": "markdown", "markdown": "# One\nBody A\n# Two\nBody B",
+		"json": []map[string]any{{"text": "RAW-PARSER-JSON"}},
+	})
+	if err != nil || chapters["_ERROR"] != nil || chapters["output_format"] != "chunks" {
+		t.Fatalf("TitleChunker: %v, %v", chapters, err)
+	}
+	parts := chapters["chunks"].([]map[string]any)
+	if len(parts) != 2 || !strings.Contains(parts[0]["text"].(string), "Body A") || !strings.Contains(parts[1]["text"].(string), "Body B") {
+		t.Fatalf("wanted two chapter headings: %v", parts)
+	}
+	chapters["name"] = "doc.md"
+	chapters["json"] = []map[string]any{{"text": "RAW-PARSER-JSON"}}
+	token, err := NewTokenChunker(map[string]any{"delimiter_mode": "one", "delimiters": []string{"`Body`"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := token.Invoke(t.Context(), chapters)
+	got, ok := out["chunks"].([]map[string]any)
+	want := parts[0]["text"].(string) + "\n" + parts[1]["text"].(string)
+	if err != nil || out["_ERROR"] != nil || !ok || len(got) != 1 || got[0]["text"] != want {
+		t.Fatalf("TokenChunker: %v, %v, want %q", out, err, want)
 	}
 }

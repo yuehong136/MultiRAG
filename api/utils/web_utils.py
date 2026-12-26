@@ -7,6 +7,7 @@ import os
 import re
 import smtplib
 import socket
+import ssl
 import stat
 from collections.abc import Sequence
 from email.message import EmailMessage
@@ -64,16 +65,16 @@ def _send_email_sync(message: EmailMessage) -> None:
     accepted = False
     try:
         if settings.MAIL_USE_SSL:
-            with smtplib.SMTP_SSL(settings.MAIL_SERVER, settings.MAIL_PORT) as smtp:
+            with smtplib.SMTP_SSL(settings.MAIL_SERVER, settings.MAIL_PORT, timeout=10, context=ssl.create_default_context()) as smtp:
                 if settings.MAIL_USERNAME:
                     smtp.login(settings.MAIL_USERNAME, settings.MAIL_PASSWORD)
                 smtp.send_message(message)
                 accepted = True
             return
 
-        with smtplib.SMTP(settings.MAIL_SERVER, settings.MAIL_PORT) as smtp:
+        with smtplib.SMTP(settings.MAIL_SERVER, settings.MAIL_PORT, timeout=10) as smtp:
             if settings.MAIL_USE_TLS:
-                smtp.starttls()
+                smtp.starttls(context=ssl.create_default_context())
             if settings.MAIL_USERNAME:
                 smtp.login(settings.MAIL_USERNAME, settings.MAIL_PASSWORD)
             smtp.send_message(message)
@@ -296,7 +297,7 @@ def get_float(req: dict, key: str, default: float | int = 10.0) -> float:
 
 
 # Email functionality
-async def send_email_html(subject: str, to_email: str, template_key: str, **context):
+async def send_email_html(subject: str, to_email: str, template_key: str, **context: Any) -> None:
     """
     Generic HTML email sender using shared templates.
     template_key must exist in EMAIL_TEMPLATES.
@@ -325,7 +326,7 @@ async def send_email_html(subject: str, to_email: str, template_key: str, **cont
 
     message = _build_email_message(subject, to_email, html_body)
     await _send_email_message(message)
-    logging.info(f"Email '{subject}' sent to {to_email}")
+    logging.info("Email accepted by SMTP server")
 
 
 async def send_invite_email(to_email: str, invite_url: str, tenant_id: str, inviter: str):

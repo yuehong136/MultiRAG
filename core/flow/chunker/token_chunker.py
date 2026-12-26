@@ -374,7 +374,9 @@ class TokenChunker(ProcessBase):
             self.callback(1, "Done.")
             return
 
-        json_result = from_upstream.json_result or []
+        # A title splitter also forwards parser JSON. Its declared output wins,
+        # even if it deliberately emitted no chunks.
+        json_result = (from_upstream.chunks if from_upstream.output_format == "chunks" else from_upstream.json_result) or []
         if self._param.delimiter_mode == "one":
             sections = []
             for item in json_result:

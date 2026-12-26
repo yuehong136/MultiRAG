@@ -21,6 +21,8 @@ import (
 	"errors"
 	"strings"
 
+	"multirag/internal/dao"
+	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 )
 
@@ -55,4 +57,49 @@ func chatStreamWithContext(ctx context.Context, model *models.ChatModel, message
 	}
 	api.Context, local.APIConfig = ctx, &api
 	return local.ChatStreamlyWithSender(messages, config, send)
+}
+
+// StreamMindMap may replace a deleted saved ID with the owner's default before
+// generation. Never retry a stream, even if it failed before the first token.
+func (s *SearchbotService) StreamMindMap(ctx context.Context, tenantID string, selector any, messages []models.Message, send func(string) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	model, err := s.bindModel(ctx, tenantID, selector)
+	if errors.Is(err, errSearchbotBindingMissing) && ctx.Err() == nil && dao.DB != nil {
+		// A scoped miss can also mean an inactive, foreign or incompatible
+		// binding. Check existence only, without loading another tenant's data.
+		ref, parseErr := searchbotSelector(selector)
+		if parseErr == nil && validModelReference(ref) {
+			var count int64
+			db := dao.DB.WithContext(ctx)
+			if models.IsRegisteredModelID(ref) {
+				db = db.Model(&entity.TenantModel{}).Where("id = ?", ref)
+			} else {
+				id, _ := legacyBindingID(ref)
+				db = db.Model(&entity.TenantLLM{}).Where("id = ?", id)
+			}
+			if lookupErr := db.Count(&count).Error; lookupErr != nil {
+				return lookupErr
+			}
+			if count == 0 && ctx.Err() == nil {
+				model, err = s.bindModel(ctx, tenantID, nil)
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if model == nil || model.ModelDriver == nil || model.ModelName == nil {
+		return errors.New("chat model unavailable")
+	}
+	return chatStreamWithContext(ctx, model, messages, map[string]interface{}{"thinking": false}, func(content, _ *string) error {
+		if content == nil || *content == "[DONE]" {
+			return nil
+		}
+		return send(*content)
+	})
 }
