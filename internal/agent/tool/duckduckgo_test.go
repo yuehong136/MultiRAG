@@ -19,16 +19,14 @@ package tool
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-
-	"net/url"
-	"strings"
-	"testing"
-
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/flow/agent/react"
 	"github.com/cloudwego/eino/schema"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
 )
 
 func TestDuckDuckGo_BuildSearchURL(t *testing.T) {
@@ -334,5 +332,48 @@ func TestDuckDuckGo_RealReactAgent_ExecutesTool(t *testing.T) {
 	}
 	if hitCount == 0 {
 		t.Error("test server was never hit; the tool did not actually call the upstream")
+	}
+}
+
+func TestDuckDuckGo_ComponentReferencesAndDefaults(t *testing.T) {
+	t.Parallel()
+
+	built, err := BuildByName("duckduckgo", map[string]any{
+		"top_n":   float64(4),
+		"channel": "news",
+		"outputs": map[string]any{"json": map[string]any{}},
+	})
+	if err != nil {
+		t.Fatalf("BuildByName: %v", err)
+	}
+	duck := built.(*DuckDuckGoTool)
+	if duck.defaults.TopN != 4 || duck.defaults.Channel != "news" {
+		t.Fatalf("defaults = %+v", duck.defaults)
+	}
+	for _, params := range []map[string]any{{"top_n": 0}, {"top_n": 1.5}, {"channel": "images"}} {
+		if _, err := BuildByName("duckduckgo", params); err == nil {
+			t.Fatalf("BuildByName(%#v) succeeded", params)
+		}
+	}
+	spec := duck.ComponentSpec()
+	if channel, ok := spec.InputForm["channel"].(map[string]any); !ok || channel["value"] != "general" {
+		t.Fatalf("channel input form = %#v", spec.InputForm["channel"])
+	}
+	envelope := map[string]any{"results": []any{map[string]any{
+		"title": "Story", "url": "https://news.example/story", "body": "Breaking update",
+	}}}
+	chunks, docAggs := duck.BuildReferences(context.Background(), envelope)
+	if len(chunks) != 1 || len(docAggs) != 1 || chunks[0]["content"] != "Breaking update" {
+		t.Fatalf("references = %#v / %#v", chunks, docAggs)
+	}
+	outputs := duck.BuildComponentOutputs(envelope)
+	if results, ok := outputs["json"].([]any); !ok || len(results) != 1 {
+		t.Fatalf("json output = %#v", outputs["json"])
+	}
+	if !strings.Contains(outputs["formalized_content"].(string), "Breaking update") {
+		t.Fatalf("formalized_content = %q", outputs["formalized_content"])
+	}
+	if _, exists := envelope["chunks"]; exists {
+		t.Fatalf("output conversion mutated envelope: %#v", envelope)
 	}
 }

@@ -47,15 +47,15 @@ func TestKeenableSearch_RegisteredFactory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(KeenableSearch) errored: %v", err)
 	}
-	kc, ok := c.(*keenableSearchComponent)
+	kc, ok := c.(*ToolBackedComponent)
 	if !ok {
-		t.Fatalf("New(KeenableSearch) returned %T, want *keenableSearchComponent", c)
+		t.Fatalf("New(KeenableSearch) returned %T, want *ToolBackedComponent", c)
 	}
-	if kc.mode != "realtime" {
-		t.Fatalf("mode = %q, want realtime", kc.mode)
+	if kc.params["mode"] != "realtime" {
+		t.Fatalf("mode = %q, want realtime", kc.params["mode"])
 	}
-	if kc.topN != 3 {
-		t.Fatalf("topN = %d, want 3", kc.topN)
+	if toIntParam(kc.params["top_n"]) != 3 {
+		t.Fatalf("topN = %d, want 3", toIntParam(kc.params["top_n"]))
 	}
 
 	formGetter, ok := c.(interface{ GetInputForm() map[string]any })
@@ -89,7 +89,7 @@ func TestKeenableSearch_InvokeAdaptsCanvasInputsAndOutputs(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeKeenableInvoker{}
-	c := newKeenableSearchComponentWithInvoker(fake, map[string]any{
+	c := fixtureToolComponent("KeenableSearch", fake, map[string]any{
 		"mode":  "pro",
 		"top_n": 5,
 		"site":  "example.com",
@@ -153,7 +153,7 @@ func TestKeenableSearch_InvokeAdaptsCanvasInputsAndOutputs(t *testing.T) {
 func TestKeenableSearch_InvokeEmptyQueryReturnsEmptyPayload(t *testing.T) {
 	t.Parallel()
 
-	c := newKeenableSearchComponentWithInvoker(&fakeKeenableInvoker{}, nil)
+	c := fixtureToolComponent("KeenableSearch", &fakeKeenableInvoker{}, nil)
 	out, err := c.Invoke(context.Background(), map[string]any{"query": "   "})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)
@@ -249,7 +249,7 @@ func TestKeenableSearchResolvesSavedWebPickerValues(t *testing.T) {
 		{"site:example.org", "site:example.org"},
 	} {
 		fake := &fakeKeenableInvoker{}
-		node := newKeenableSearchComponentWithInvoker(fake, map[string]any{"query": tc.saved})
+		node := fixtureToolComponent("KeenableSearch", fake, map[string]any{"query": tc.saved})
 		if _, err := node.Invoke(ctx, nil); err != nil || fake.args["query"] != tc.want {
 			t.Fatal(tc.saved, fake.args, err)
 		}

@@ -44,6 +44,7 @@ func NewAuthHandler() *AuthHandler {
 // Validates that the user is authenticated and is a superuser (admin)
 func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		upload := c.Request.Method == http.MethodPost && c.FullPath() == "/api/v1/agents/:agent_id/upload"
 		attachment := c.Request.Method == http.MethodGet && c.FullPath() == "/api/v1/agents/attachments/:attachment_id/download"
 		if attachment {
 			c.Header("Cache-Control", "no-store")
@@ -56,7 +57,7 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		if attachment {
+		if attachment || upload {
 			parts := strings.Fields(token)
 			if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.Contains(parts[1], ",") {
 				common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Invalid access token")
@@ -71,12 +72,17 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 		if err != nil || code != common.CodeSuccess || user == nil || user.ID == "" {
 			authViaAPIToken = true
 			user, code, err = h.userService.GetUserByAPIToken(token)
-			// A share is scoped to this exact download route. It cannot
-			// authorize previews or the caller's upload namespace.
-			if attachment && (err != nil || code != common.CodeSuccess || user == nil) {
-				query := c.Request.URL.Query()
-				agentID := query.Get("agent_id")
-				if agentID != "" && len(query["agent_id"]) == 1 && len(query["session_id"]) == 1 && query.Get("session_id") != "" {
+			// Scope beta credentials to these two exact file routes. The
+			// upload authorizes its path owner before parsing multipart data.
+			if (attachment || upload) && (err != nil || code != common.CodeSuccess || user == nil) {
+				agentID := c.Param("agent_id")
+				if attachment {
+					query := c.Request.URL.Query()
+					if len(query["agent_id"]) == 1 && len(query["session_id"]) == 1 && query.Get("session_id") != "" {
+						agentID = query.Get("agent_id")
+					}
+				}
+				if agentID != "" {
 					user, code, err = h.userService.GetUserByBotToken(token, "", agentID)
 					if err == nil && code == common.CodeSuccess && user != nil {
 						c.Set("bot_beta", true)

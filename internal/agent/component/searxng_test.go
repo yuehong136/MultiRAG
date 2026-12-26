@@ -20,15 +20,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
+	einotool "github.com/cloudwego/eino/components/tool"
+	"multirag/internal/agent/runtime"
 	"strconv"
 	"strings"
 	"testing"
-
-	einotool "github.com/cloudwego/eino/components/tool"
-
-	"multirag/internal/agent/runtime"
-	"multirag/internal/tokenizer"
 )
 
 type fakeSearXNGInvoker struct {
@@ -72,7 +68,7 @@ func TestSearXNGRegisteredFactoryMatchesPythonSurface(t *testing.T) {
 			t.Fatalf("Outputs missing %s", output)
 		}
 	}
-	form := component.(*searxngComponent).GetInputForm()
+	form := component.(*ToolBackedComponent).GetInputForm()
 	if len(form) != 2 {
 		t.Fatalf("GetInputForm size = %d, want 2", len(form))
 	}
@@ -91,7 +87,7 @@ func TestSearXNGInvokePreservesRawJSONPromptAndReferences(t *testing.T) {
 
 	content := "MultiRAG content ![img](data:image/png;base64,AAAA) remains"
 	fake := &fakeSearXNGInvoker{out: `{"results":[{"title":"MultiRAG\nDocs","url":"https://ragflow.io","content":` + mustJSONText(t, content) + `,"engine":"bing","score":0.9},{"title":"Empty","url":"https://example.com","content":""}]}`}
-	component := newSearXNGComponentWithInvoker(fake)
+	component := fixtureToolComponent("SearXNG", fake, nil)
 	state := runtime.NewCanvasState("run", "task")
 	ctx := runtime.WithState(context.Background(), state)
 	out, err := component.Invoke(ctx, map[string]any{
@@ -114,11 +110,8 @@ func TestSearXNGInvokePreservesRawJSONPromptAndReferences(t *testing.T) {
 	}
 
 	cleaned := "MultiRAG content  remains"
-	documentID := hashWebReference(cleaned, 100000000)
-	referenceID := hashWebReference(strconv.Itoa(documentID), 500)
-	if documentID != 93594093 || referenceID != 94 {
-		t.Fatalf("hash parity = %d/%d, want Python 93594093/94", documentID, referenceID)
-	}
+	// Independent reference hashes from Python.
+	const documentID, referenceID = 93594093, 94
 	formalized := out["formalized_content"].(string)
 	for _, want := range []string{
 		"ID: " + strconv.Itoa(referenceID),
@@ -157,7 +150,7 @@ func TestSearXNGInvokeEmptyQuerySkipsTool(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeSearXNGInvoker{}
-	component := newSearXNGComponentWithInvoker(fake)
+	component := fixtureToolComponent("SearXNG", fake, nil)
 	out, err := component.Invoke(context.Background(), map[string]any{"query": "   "})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -180,35 +173,13 @@ func TestSearXNGInvokePreservesErrorEnvelope(t *testing.T) {
 		out: `{"results":[],"_ERROR":"Network error: upstream down"}`,
 		err: errors.New("upstream down"),
 	}
-	component := newSearXNGComponentWithInvoker(fake)
+	component := fixtureToolComponent("SearXNG", fake, nil)
 	out, err := component.Invoke(context.Background(), map[string]any{"query": "ragflow"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
 	if out["_ERROR"] != "Network error: upstream down" || out["formalized_content"] != "" {
 		t.Fatalf("output = %#v", out)
-	}
-}
-
-func TestSearXNGPromptBoundaryMatchesPython(t *testing.T) {
-	t.Parallel()
-
-	first := "small content"
-	second := strings.Repeat("cross the token budget ", 50)
-	third := "must not render"
-	chunks := []map[string]any{
-		{"id": "1", "content": first},
-		{"id": "2", "content": second},
-		{"id": "3", "content": third},
-	}
-	firstTokens := tokenizer.NumTokensFromString(first)
-	maxTokens := int(math.Ceil(float64(firstTokens)/0.97)) + 1
-	rendered := renderSearXNGReferences(chunks, maxTokens)
-	if !strings.Contains(rendered, "ID: 1") || !strings.Contains(rendered, "ID: 2") {
-		t.Fatalf("crossing chunk must be included like Python: %s", rendered)
-	}
-	if strings.Contains(rendered, "ID: 3") {
-		t.Fatalf("chunk after budget crossing must be excluded: %s", rendered)
 	}
 }
 

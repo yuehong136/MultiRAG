@@ -27,38 +27,40 @@ import (
 	"sync"
 )
 
-// RetrievalChunk is the minimal shape RetrievalService returns. The
-// full Chunk type (with document_id, docnm_kwd, position, etc.)
-// lives in internal/entity and is wired in by a follow-up phase.
+// RetrievalChunk carries the data needed for both model context and source attribution.
 type RetrievalChunk struct {
-	ID         string
-	Content    string
-	DocumentID string
-	Score      float64
+	ID               string
+	Content          string
+	DocumentID       string
+	DocumentName     string
+	DatasetID        string
+	ImageID          string
+	URL              string
+	Positions        any
+	Score            float64
+	TermSimilarity   float64
+	VectorSimilarity float64
 }
 
 // RetrievalRequest is the input to RetrievalService.Search.
 type RetrievalRequest struct {
-	Query               string
-	DatasetIDs          []string
-	TopN                int
-	UseKG               bool
-	UseRerank           bool
-	RerankID            string
-	TOCEnhance          bool
-	MetadataFilter      map[string]string
-	SimilarityThreshold float64
-	// TenantID is the calling tenant (== user_id in RAGFlow's data model).
-	// Optional for the nlp adapter; the KG adapter uses it to resolve the
-	// tenant's default chat + embedding models. Reads from
-	// CanvasState.Sys["user_id"] when empty (set by the Begin component at
-	// internal/agent/component/begin.go:82).
+	Query                    string
+	DatasetIDs               []string
+	TopN                     int
+	TopK                     int
+	KeywordsSimilarityWeight *float64
+	UseKG                    bool
+	UseRerank                bool
+	RerankID                 string
+	TOCEnhance               bool
+	MetadataFilter           map[string]string
+	SimilarityThreshold      float64
+	// TenantID comes from authenticated canvas state. Dataset reads are
+	// always authorized separately with the calling user's identity.
 	TenantID string
 }
 
-// RetrievalService is the interface the Retrieval tool uses.
-// Today only the stub impl exists; production code can register
-// a real impl via SetRetrievalService during boot.
+// RetrievalService receives authenticated tool requests at runtime.
 type RetrievalService interface {
 	Search(ctx context.Context, req RetrievalRequest) ([]RetrievalChunk, error)
 }

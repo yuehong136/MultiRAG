@@ -227,3 +227,13 @@ func TestEmail_Info(t *testing.T) {
 		t.Errorf("Desc = %q, want to mention SMTP", info.Desc)
 	}
 }
+
+func TestEmailConfiguredSenderAndDefaults(t *testing.T) {
+	configured, err := BuildByName("email", map[string]any{"email": "sender@example.test", "password": "configured"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sender := configured.(*EmailTool).sender; sender == nil || sender.SMTPPort != 465 || sender.Username != sender.FromAddr {
+		t.Fatal("invalid saved sender defaults")
+	}
+}

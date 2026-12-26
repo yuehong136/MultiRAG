@@ -14,6 +14,7 @@ package component
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	einotool "github.com/cloudwego/eino/components/tool"
@@ -144,11 +145,11 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []ma
 func buildAgentTools(p AgentParam) ([]einotool.BaseTool, error) {
 	for _, name := range p.Tools {
 		switch strings.ToLower(strings.TrimSpace(name)) {
-		case "code_exec":
+		case "code_exec", "codeexec":
 			if stub, ok := agenttool.GetSandboxClient().(interface{ IsStubSandboxClient() bool }); ok && stub.IsStubSandboxClient() {
 				return nil, fmt.Errorf("%w: CodeExec has no configured Canvas sandbox", agenttool.ErrToolUnavailable)
 			}
-		case "retrieval", "search_my_dataset", "search_my_dateset":
+		case "retrieval", "searchmydataset", "search_my_dataset", "search_my_dateset":
 			if _, ok := agenttool.GetRetrievalService().(*agenttool.NLPRetrievalAdapter); !ok {
 				return nil, fmt.Errorf("%w: authorized retrieval is unavailable", agenttool.ErrToolUnavailable)
 			}
@@ -192,10 +193,17 @@ func (c *AgentComponent) GetInputForm() map[string]any {
 		return form
 	}
 	for _, tool := range tools {
-		if getter, ok := tool.(interface{ InputForm() map[string]any }); ok {
+		var fields map[string]any
+		switch value := tool.(type) {
+		case agenttool.ToolComponent:
+			fields = value.ComponentSpec().InputForm
+		case interface{ InputForm() map[string]any }:
+			fields = value.InputForm()
+		}
+		if len(fields) > 0 {
 			info, err := tool.Info(context.Background())
 			if err == nil && info != nil && info.Name != "" && info.Name != "self" {
-				form[info.Name] = getter.InputForm()
+				form[info.Name] = fields
 			}
 		}
 	}
@@ -599,6 +607,11 @@ func mergeAgentParam(base AgentParam, inputs map[string]any, runtimeInputs bool)
 	if v, ok := intFrom(inputs, "optimize_history_window"); ok {
 		p.OptimizeHistoryWindow = v
 	}
+	// A predecessor emits data, never transport credentials or a new set
+	// of model-callable tools. Direct invocation can configure both.
+	if _, forwarded := inputs["__cpn_id__"]; runtimeInputs && forwarded {
+		return p
+	}
 	if v, ok := stringFrom(inputs, "driver"); ok {
 		p.Driver = v
 	}
@@ -608,13 +621,96 @@ func mergeAgentParam(base AgentParam, inputs map[string]any, runtimeInputs bool)
 	if v, ok := stringFrom(inputs, "base_url"); ok {
 		p.BaseURL = v
 	}
-	if v, ok := sliceFrom(inputs, "tools"); ok {
-		p.Tools = v
+	if tools, params, ok := agentToolsFrom(inputs, "tools"); ok {
+		p.Tools = tools
+		p.ToolParams = mergeToolParams(p.ToolParams, params)
 	}
-	if v, ok := nestedMapFrom(inputs, "tool_params"); ok {
-		p.ToolParams = v
+	if overrides, ok := nestedMapFrom(inputs, "tool_params"); ok {
+		p.ToolParams = mergeToolParams(p.ToolParams, overrides)
 	}
 	return p
+}
+
+// agentToolsFrom extracts the Agent tools list. The Go-native shape is
+// []string; the canvas DSL shape stores tool component objects with
+// component_name and params.
+func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]map[string]any, bool) {
+	v, ok := inputs[name]
+	if !ok {
+		return nil, nil, false
+	}
+	switch x := v.(type) {
+	case []string:
+		return append([]string(nil), x...), nil, true
+	case []any:
+		out := make([]string, 0, len(x))
+		params := make(map[string]map[string]any)
+		for _, item := range x {
+			switch tool := item.(type) {
+			case string:
+				if strings.TrimSpace(tool) == "" {
+					continue
+				}
+				out = append(out, strings.TrimSpace(tool))
+			case map[string]any:
+				// Child agents are bound separately by agentFromDSL.
+				if tool["component_name"] == "Agent" {
+					continue
+				}
+				toolName, toolParams, ok := agentToolObject(tool)
+				if !ok {
+					continue
+				}
+				out = append(out, toolName)
+				if len(toolParams) != 0 {
+					params[strings.ToLower(strings.TrimSpace(toolName))] = toolParams
+				}
+			}
+		}
+		return out, params, true
+	}
+	return nil, nil, false
+}
+
+func agentToolObject(item map[string]any) (string, map[string]any, bool) {
+	toolName, ok := stringFrom(item, "component_name")
+	if !ok || strings.TrimSpace(toolName) == "" {
+		toolName, ok = stringFrom(item, "tool_name")
+	}
+	if !ok || strings.TrimSpace(toolName) == "" {
+		toolName, ok = stringFrom(item, "name")
+	}
+	if !ok || strings.TrimSpace(toolName) == "" {
+		return "", nil, false
+	}
+	toolName = strings.TrimSpace(toolName)
+
+	rawParams, _ := item["params"].(map[string]any)
+	toolParams := maps.Clone(rawParams)
+	if fn, ok := stringFrom(item, "function_name"); ok && strings.TrimSpace(fn) != "" {
+		if toolParams == nil {
+			toolParams = make(map[string]any)
+		}
+		toolParams["function_name"] = strings.TrimSpace(fn)
+	}
+	return toolName, toolParams, true
+}
+
+// BuildAll looks up normalized tool names first. Give explicit tool_params
+// the same precedence regardless of the case used in the saved graph.
+func mergeToolParams(base, overrides map[string]map[string]any) map[string]map[string]any {
+	if len(base) == 0 && len(overrides) == 0 {
+		return nil
+	}
+	merged := make(map[string]map[string]any, len(base)+len(overrides))
+	for _, group := range []map[string]map[string]any{base, overrides} {
+		for name, params := range group {
+			if key := strings.ToLower(strings.TrimSpace(name)); key != "" && len(params) > 0 {
+				merged[key] = maps.Clone(params)
+			}
+		}
+	}
+	return merged
 }
 
 // sliceFrom extracts []string from inputs[name].

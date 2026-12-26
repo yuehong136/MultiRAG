@@ -46,21 +46,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/schema"
+	"github.com/go-sql-driver/mysql"
 	"math"
 	"net"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
-
-	// SQL drivers — registered via their init() side effects.
-	_ "github.com/denisenkom/go-mssqldb"
-	"github.com/go-sql-driver/mysql"
-	_ "github.com/lib/pq"
-
-	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/schema"
 )
 
 // ExeSQL-specific errors. The previous Phase 3 batch 1 stub returned
@@ -746,4 +742,131 @@ func isSQLIdentifierStartByte(b byte) bool {
 
 func isSQLIdentifierByte(b byte) bool {
 	return isSQLIdentifierStartByte(b) || b >= '0' && b <= '9' || b == '$'
+}
+
+func (e *ExeSQLTool) ComponentSpec() ComponentSpec {
+	return ComponentSpec{
+		Inputs: map[string]string{
+			"sql": "SQL statement to execute (SELECT-only; DML/DDL rejected).",
+		},
+		Outputs: map[string]string{
+			"formalized_content": "SQL result rendered as Markdown.",
+			"json":               "Raw SQL statement results.",
+		},
+		InputForm: map[string]any{
+			"sql": map[string]any{"name": "SQL", "type": "line"},
+		},
+	}
+}
+
+func formatExeSQLCanvasOutput(decoded map[string]any) (map[string]any, error) {
+	rows, ok := decoded["rows"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("canvas: ExeSQL: missing rows")
+	}
+	for _, value := range rows {
+		if _, ok := value.(map[string]any); !ok {
+			return nil, fmt.Errorf("canvas: ExeSQL: invalid row")
+		}
+	}
+	// Rows named "content" are ordinary database values. Only the explicit
+	// zero-row envelope signals an empty statement.
+	if decoded["empty"] == true {
+		rows = nil
+	}
+	jsonResult := []any{}
+	rendered := []string{}
+	addResult := func(columns, group []any) {
+		if len(group) == 0 {
+			const empty = "No record in the database!"
+			jsonResult = append(jsonResult, map[string]any{"content": empty})
+			rendered = append(rendered, empty)
+			return
+		}
+		jsonResult = append(jsonResult, group)
+		rendered = append(rendered, renderExeSQLMarkdown(columns, group))
+	}
+	if raw, ok := decoded["result_sets"]; ok {
+		sets, valid := raw.([]any)
+		if !valid || len(sets) == 0 {
+			return nil, fmt.Errorf("canvas: ExeSQL: invalid result sets")
+		}
+		for _, item := range sets {
+			set, _ := item.(map[string]any)
+			columns, ok := set["columns"].([]any)
+			count, _ := set["count"].(json.Number)
+			n, err := count.Int64()
+			if !ok || err != nil || n < 0 || n > int64(len(rows)) {
+				return nil, fmt.Errorf("canvas: ExeSQL: invalid result boundary")
+			}
+			addResult(columns, rows[:n])
+			rows = rows[n:]
+		}
+		if len(rows) != 0 {
+			return nil, fmt.Errorf("canvas: ExeSQL: result count mismatch")
+		}
+	} else {
+		columns, _ := decoded["columns"].([]any)
+		addResult(columns, rows)
+	}
+	return map[string]any{
+		"formalized_content": strings.Join(rendered, "\n\n"),
+		"json":               jsonResult,
+	}, nil
+}
+
+func renderExeSQLMarkdown(columns, rows []any) string {
+	columnNames := make([]string, 0, len(columns))
+	for _, column := range columns {
+		columnNames = append(columnNames, fmt.Sprint(column))
+	}
+	if len(columnNames) == 0 {
+		if first, ok := rows[0].(map[string]any); ok {
+			for column := range first {
+				columnNames = append(columnNames, column)
+			}
+			sort.Strings(columnNames)
+		}
+	}
+	if len(columnNames) == 0 {
+		return ""
+	}
+	var builder strings.Builder
+	escape := strings.NewReplacer("|", "\\|", "\r\n", "<br>", "\n", "<br>", "\r", "<br>")
+	headings := make([]string, len(columnNames))
+	for i, col := range columnNames {
+		headings[i] = escape.Replace(col)
+	}
+	fmt.Fprintf(&builder, "| %s |\n", strings.Join(headings, " | "))
+	separators := make([]string, len(columnNames))
+	for i := range separators {
+		separators[i] = "---"
+	}
+	fmt.Fprintf(&builder, "| %s |\n", strings.Join(separators, " | "))
+	for _, value := range rows {
+		row := value.(map[string]any)
+		cells := make([]string, len(columnNames))
+		for i, column := range columnNames {
+			if row[column] != nil {
+				cells[i] = escape.Replace(fmt.Sprint(row[column]))
+			}
+		}
+		fmt.Fprintf(&builder, "| %s |\n", strings.Join(cells, " | "))
+	}
+	return strings.TrimSuffix(builder.String(), "\n")
+}
+
+func exeSQLFailure(message string) map[string]any {
+	return map[string]any{"formalized_content": "", "json": []any{}, "_ERROR": message}
+}
+
+func (e *ExeSQLTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
+	if message, _ := envelope["_ERROR"].(string); message != "" {
+		return exeSQLFailure(message)
+	}
+	out, err := formatExeSQLCanvasOutput(envelope)
+	if err != nil {
+		return exeSQLFailure(err.Error())
+	}
+	return out
 }

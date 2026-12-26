@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"multirag/internal/agent/canvas"
 	"multirag/internal/agent/runtime"
+	agenttool "multirag/internal/agent/tool"
 	"net"
 	"net/textproto"
 	"strings"
@@ -71,8 +72,8 @@ func TestEmailComponentCanvas(t *testing.T) {
 				"cc_email": "copy@example.test\nthird@example.test", "subject": "Today {{ sys.date }}\r\ncompletion", "content": "Message from {sys.query}"}
 			factory := func(name string, values map[string]any) (runtime.Component, error) {
 				comp, err := New(name, values)
-				if email, ok := comp.(*emailComponent); ok {
-					email.transport.WithResolver(func(string) (string, net.IP, error) { return "smtp.invalid", net.ParseIP("127.0.0.1"), nil })
+				if email, ok := comp.(*ToolBackedComponent); ok && email.name == "Email" {
+					email.tool.(*agenttool.EmailTool).WithResolver(func(string) (string, net.IP, error) { return "smtp.invalid", net.ParseIP("127.0.0.1"), nil })
 				}
 				return comp, err
 			}
@@ -124,8 +125,8 @@ func TestEmailComponentDebugAndConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sender := node.(*emailComponent).sender; sender.SMTPPort != 465 || sender.Username != sender.FromAddr {
-		t.Fatal("incorrect default transport")
+	if params := node.(*ToolBackedComponent).params; params["smtp_server"] != nil || params["password"] != nil {
+		t.Fatal("sender config in invocation fields")
 	}
 	stream, err := node.Stream(t.Context(), map[string]any{"smtp_server": "ignored", "to_email": "invalid"})
 	if err != nil {

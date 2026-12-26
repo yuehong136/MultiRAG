@@ -24,6 +24,51 @@ import (
 	"multirag/internal/agent/canvas"
 )
 
+func TestDataOperations_GetInputForm(t *testing.T) {
+	c, err := NewDataOperationsComponent(map[string]any{
+		"operations": "select_keys", "select_keys": []string{"count"},
+		"query": []string{
+			"{{sys.query}}",
+			"{{CodeExec:Run@result}}",
+			"{{sys.query}}",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDataOperationsComponent: %v", err)
+	}
+
+	got := c.(*DataOperationsComponent).GetInputForm()
+	want := map[string]any{
+		"sys.query": map[string]any{
+			"name": "sys.query",
+			"type": "line",
+		},
+		"CodeExec:Run@result": map[string]any{
+			"name": "CodeExec:Run@result",
+			"type": "line",
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("GetInputForm = %#v, want %#v", got, want)
+	}
+
+	state := canvas.NewCanvasState("run", "task")
+	ctx := canvas.WithState(t.Context(), state)
+	// An absent optional input contributes no rows, just as in the Python node.
+	if empty, err := c.Invoke(ctx, nil); err != nil || !reflect.DeepEqual(empty["result"], []any{}) {
+		t.Fatalf("missing input created rows: %v, %v", empty, err)
+	}
+	if _, err := c.Invoke(ctx, map[string]any{"CodeExec:Run@result": "{"}); err == nil {
+		t.Fatal("invalid debug object accepted")
+	}
+	state.SetSys("query", map[string]any{"count": 0})
+	state.SetVar("CodeExec:Run", "result", map[string]any{"count": false})
+	out, err := c.Invoke(ctx, nil)
+	if err != nil || !reflect.DeepEqual(out["result"], []any{map[string]any{"count": 0}, map[string]any{"count": false}, map[string]any{"count": 0}}) {
+		t.Fatal(out, err)
+	}
+}
+
 // TestDataOperations_SelectKeys: keep only specified keys.
 func TestDataOperations_SelectKeys(t *testing.T) {
 	c, err := NewDataOperationsComponent(map[string]any{

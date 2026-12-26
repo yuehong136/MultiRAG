@@ -19,8 +19,8 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"multirag/internal/tokenizer"
 	"net/http"
-
 	"net/url"
 	"strings"
 	"testing"
@@ -248,5 +248,75 @@ func TestGoogleExplicitFirstPageAndRejectedSearch(t *testing.T) {
 	out, err := search.InvokableRun(context.Background(), `{"q":"next","start":0}`)
 	if err == nil || strings.Contains(err.Error()+out, "stored") {
 		t.Fatalf("expected sanitized failure, got %q %v", out, err)
+	}
+}
+
+func TestGoogle_ComponentReferencesAndOutputs(t *testing.T) {
+	t.Parallel()
+
+	google := NewGoogleTool()
+	spec := google.ComponentSpec()
+	if query, ok := spec.InputForm["q"].(map[string]any); !ok || query["name"] != "Query" || query["type"] != "line" {
+		t.Fatalf("query input form = %#v", spec.InputForm["q"])
+	}
+	envelope := map[string]any{"results": []any{
+		map[string]any{
+			"title":   "RAGFlow",
+			"link":    "https://ragflow.io",
+			"snippet": "Go-first snippet",
+			"about_this_result": map[string]any{"source": map[string]any{
+				"description": "fallback description",
+			}},
+			"custom": "preserved",
+		},
+		map[string]any{
+			"title": "Fallback",
+			"link":  "https://example.com",
+			"about_this_result": map[string]any{"source": map[string]any{
+				"description": "about content",
+			}},
+		},
+	}}
+	chunks, docAggs := google.BuildReferences(context.Background(), envelope)
+	if len(chunks) != 2 || len(docAggs) != 2 {
+		t.Fatalf("references = %#v / %#v", chunks, docAggs)
+	}
+	if chunks[0]["content"] != "Go-first snippet" || chunks[1]["content"] != "about content" || chunks[0]["similarity"] != 1 {
+		t.Fatalf("reference content = %#v", chunks)
+	}
+	outputs := google.BuildComponentOutputs(envelope)
+	results, ok := outputs["json"].([]any)
+	if !ok || len(results) != 2 || results[0].(map[string]any)["custom"] != "preserved" {
+		t.Fatalf("json output = %#v", outputs["json"])
+	}
+	rendered, _ := outputs["formalized_content"].(string)
+	for _, want := range []string{"Title: RAGFlow", "Go-first snippet", "about content"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("formalized_content missing %q: %q", want, rendered)
+		}
+	}
+	if _, exists := envelope["chunks"]; exists {
+		t.Fatalf("output conversion mutated envelope: %#v", envelope)
+	}
+}
+
+func TestRenderGoogleReferencesStopsBeforeOverBudgetBlock(t *testing.T) {
+	t.Parallel()
+
+	chunks := []map[string]any{
+		{"id": "1", "document_name": "First", "url": "https://first.example", "content": "first reference content"},
+		{"id": "2", "document_name": "Second", "url": "https://second.example", "content": "second reference content"},
+	}
+	firstBlock := renderGoogleReferences(chunks[:1], 0)
+	firstTokens := tokenizer.NumTokensFromString(firstBlock)
+	maxTokens := (firstTokens*100 + 96) / 97
+	if got := renderGoogleReferences(chunks, maxTokens); got != firstBlock {
+		t.Fatalf("rendered = %q, want only first block %q", got, firstBlock)
+	}
+	if got := renderGoogleReferences(chunks, 1); got != "" {
+		t.Fatalf("over-budget first block was appended: %q", got)
+	}
+	if got := renderGoogleReferences(chunks, 0); !strings.Contains(got, "Title: First") || !strings.Contains(got, "Title: Second") {
+		t.Fatalf("unlimited rendering dropped blocks: %q", got)
 	}
 }

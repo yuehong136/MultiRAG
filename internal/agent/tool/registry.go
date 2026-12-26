@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"strconv"
 	"strings"
 
 	einotool "github.com/cloudwego/eino/components/tool"
@@ -46,7 +48,7 @@ var registry = map[string]Factory{
 	"crawler":               noConfig("crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
 	"deepl":                 noConfig("deepl", func() einotool.BaseTool { return NewDeepLTool() }),
 	"duckduckgo":            buildDuckDuckGoTool,
-	"email":                 noConfig("email", func() einotool.BaseTool { return NewEmailTool() }),
+	"email":                 buildEmailTool,
 	"execute_sql":           buildExeSQLTool,
 	"exesql":                buildExeSQLTool,
 	"github":                buildGitHubTool,
@@ -57,18 +59,18 @@ var registry = map[string]Factory{
 	"keenable":              buildKeenableTool,
 	"pubmed":                buildPubMedTool,
 	"qweather":              noConfig("qweather", func() einotool.BaseTool { return NewQWeatherTool() }),
-	"retrieval":             noConfig("retrieval", func() einotool.BaseTool { return NewRetrievalTool() }),
-	"search_my_dataset":     noConfig("search_my_dataset", func() einotool.BaseTool { return NewRetrievalTool() }),
-	"search_my_dateset":     noConfig("search_my_dateset", func() einotool.BaseTool { return NewRetrievalTool() }),
+	"retrieval":             buildRetrievalTool,
+	"search_my_dataset":     buildRetrievalTool,
+	"search_my_dateset":     buildRetrievalTool,
 	"searxng":               buildSearXNGTool,
-	"tavily":                tavilyFactory(false),
-	"tavily_extract":        tavilyFactory(true),
+	"tavily":                buildTavilyTool,
+	"tavily_extract":        buildTavilyExtractTool,
 	"tushare":               noConfig("tushare", func() einotool.BaseTool { return NewTushareTool() }),
 	"wencai":                noConfig("wencai", func() einotool.BaseTool { return NewWencaiTool() }),
 	"web_crawler":           noConfig("web_crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
 	"wikipedia":             buildWikipediaTool,
 	"wikipedia_search":      buildWikipediaTool,
-	"yahoo_finance":         noConfig("yahoo_finance", func() einotool.BaseTool { return NewYahooFinanceTool() }),
+	"yahoo_finance":         buildYahooFinanceTool,
 }
 
 func noConfig(name string, fn func() einotool.BaseTool) Factory {
@@ -83,6 +85,22 @@ func noConfig(name string, fn func() einotool.BaseTool) Factory {
 // BuildByName resolves a tool name into an Eino BaseTool.
 func BuildByName(name string, params map[string]any) (einotool.BaseTool, error) {
 	key := strings.ToLower(strings.TrimSpace(name))
+	switch key {
+	case "googlescholar":
+		key = "google_scholar"
+	case "keenablesearch":
+		key = "keenable"
+	case "tavilysearch":
+		key = "tavily"
+	case "tavilyextract":
+		key = "tavily_extract"
+	case "yahoofinance":
+		key = "yahoo_finance"
+	case "searchmydataset":
+		key = "retrieval"
+	case "codeexec":
+		key = "code_exec"
+	}
 	if key == "" {
 		return nil, fmt.Errorf("agent tool: empty tool name")
 	}
@@ -95,6 +113,25 @@ func BuildByName(name string, params map[string]any) (einotool.BaseTool, error) 
 	}
 	if factory == nil {
 		return nil, fmt.Errorf("agent tool: nil factory for %q", name)
+	}
+	// The editor stores output declarations and node layout alongside tool configuration.
+	// Never mutate the caller's saved graph when separating them.
+	if len(params) > 0 {
+		config := make(map[string]any, len(params))
+		for field, value := range params {
+			if field == "query" {
+				switch key {
+				case "arxiv", "bgpt", "github", "pubmed", "searxng", "wikipedia", "wikipedia_search":
+					continue
+				}
+			}
+			switch field {
+			case "inputs", "outputs", "setups", "function_name", "description", "max_retries", "delay_after_error", "exception_method", "exception_default_value", "exception_goto":
+			default:
+				config[field] = value
+			}
+		}
+		params = config
 	}
 	return factory(params)
 }
@@ -182,9 +219,6 @@ func buildGoogleTool(params map[string]any) (einotool.BaseTool, error) {
 }
 
 func buildGoogleScholarTool(params map[string]any) (einotool.BaseTool, error) {
-	if len(params) == 0 {
-		return NewGoogleScholarTool(), nil
-	}
 	for key := range params {
 		switch key {
 		case "query", "top_n", "sort_by", "year_low", "year_high", "patents":
@@ -196,20 +230,41 @@ func buildGoogleScholarTool(params map[string]any) (einotool.BaseTool, error) {
 	if v, ok := stringParam(params, "query"); ok {
 		defaults.Query = v
 	}
-	if v, ok := intParam(params, "top_n"); ok {
-		defaults.TopN = v
+	if _, ok := params["top_n"]; ok {
+		topN, valid := intParam(params, "top_n")
+		if !valid || topN <= 0 {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "google_scholar")
+		}
+		defaults.TopN = topN
 	}
-	if v, ok := stringParam(params, "sort_by"); ok {
-		defaults.SortBy = v
+	if value, ok := params["sort_by"]; ok {
+		sortBy, valid := value.(string)
+		if !valid || (sortBy != "date" && sortBy != "relevance") {
+			return nil, fmt.Errorf("agent tool: tool %q has unsupported sort_by %q", "google_scholar", sortBy)
+		}
+		defaults.SortBy = sortBy
 	}
-	if v, ok := intParam(params, "year_low"); ok {
-		defaults.YearLow = v
+	if _, ok := params["year_low"]; ok && params["year_low"] != nil {
+		yearLow, valid := intParam(params, "year_low")
+		if !valid || yearLow <= 0 {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param year_low", "google_scholar")
+		}
+		defaults.YearLow = yearLow
 	}
-	if v, ok := intParam(params, "year_high"); ok {
-		defaults.YearHigh = v
+	if _, ok := params["year_high"]; ok && params["year_high"] != nil {
+		yearHigh, valid := intParam(params, "year_high")
+		if !valid || yearHigh <= 0 {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param year_high", "google_scholar")
+		}
+		defaults.YearHigh = yearHigh
 	}
 	if v, ok := boolParam(params, "patents"); ok {
 		defaults.Patents = &v
+	}
+	if value, ok := params["patents"]; ok {
+		if _, valid := value.(bool); !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires boolean node-level param patents", "google_scholar")
+		}
 	}
 	return NewGoogleScholarToolWithDefaults(nil, defaults), nil
 }
@@ -241,19 +296,38 @@ func buildPubMedTool(params map[string]any) (einotool.BaseTool, error) {
 }
 
 func buildKeenableTool(params map[string]any) (einotool.BaseTool, error) {
-	if len(params) == 0 {
-		return NewKeenableTool(), nil
-	}
-	for key := range params {
-		if key != "api_key" {
-			return nil, fmt.Errorf("agent tool: tool %q only accepts node-level param api_key", "keenable")
+	key, _ := stringParam(params, "api_key")
+	if use, ok := params["use_server_key"].(bool); ok && use {
+		key = strings.TrimSpace(os.Getenv("KEENABLE_API_KEY"))
+		if key == "" {
+			return nil, fmt.Errorf("Keenable server API key is not configured")
 		}
+	} else if _, present := params["use_server_key"]; present && !ok {
+		return nil, fmt.Errorf("invalid Keenable credential setting")
 	}
-	apiKey, ok := params["api_key"].(string)
-	if !ok || strings.TrimSpace(apiKey) == "" {
-		return nil, fmt.Errorf("agent tool: tool %q requires non-empty string node-level param api_key", "keenable")
+	if _, present := params["api_key"]; present && strings.TrimSpace(key) == "" {
+		return nil, fmt.Errorf("agent tool: keenable requires non-empty string node-level param api_key")
 	}
-	return NewKeenableToolWithAPIKey(nil, apiKey), nil
+	tool := NewKeenableToolWithAPIKey(nil, key)
+	if _, ok := params["top_n"]; ok {
+		limit, valid := intParam(params, "top_n")
+		if !valid || limit <= 0 {
+			return nil, fmt.Errorf("Keenable top_n must be positive")
+		}
+		tool.defaults.TopN = limit
+	}
+	tool.defaults.Site, _ = stringParam(params, "site")
+	tool.defaults.Mode, _ = stringParam(params, "mode")
+	switch tool.defaults.Mode {
+	case "realtime":
+		if strings.TrimSpace(key) == "" {
+			return nil, fmt.Errorf("Keenable realtime mode requires an API key")
+		}
+	case "", "pro":
+	default:
+		return nil, fmt.Errorf("Keenable mode must be pro or realtime")
+	}
+	return tool, nil
 }
 
 func buildWikipediaTool(params map[string]any) (einotool.BaseTool, error) {
@@ -346,22 +420,111 @@ func buildBGPTTool(params map[string]any) (einotool.BaseTool, error) {
 }
 
 // Keep credentials on each configured tool instance, outside the model schema.
-func tavilyFactory(extract bool) Factory {
-	return func(params map[string]any) (einotool.BaseTool, error) {
-		key, ok := params["api_key"].(string)
-		if len(params) > 0 && (!ok || len(params) != 1 || strings.TrimSpace(key) == "") {
-			return nil, fmt.Errorf("tavily: expected an API key")
+func buildTavilyTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := tavilyParams{}
+	if value, ok := params["api_key"]; ok {
+		apiKey, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "tavily")
 		}
-		credential := func() string { return strings.TrimSpace(key) }
-		if extract {
-			return NewTavilyExtractToolWithEnvKey(nil, credential), nil
-		}
-		return NewTavilyToolWithEnvKey(nil, credential), nil
+		defaults.APIKey = apiKey
 	}
+	if value, ok := params["search_depth"]; ok {
+		searchDepth, valid := value.(string)
+		if !valid || (searchDepth != "basic" && searchDepth != "advanced") {
+			return nil, fmt.Errorf("agent tool: tool %q has unsupported search_depth %q", "tavily", searchDepth)
+		}
+		defaults.SearchDepth = searchDepth
+	}
+	if _, ok := params["max_results"]; ok {
+		maxResults, valid := intParam(params, "max_results")
+		if !valid || maxResults <= 0 || maxResults > 20 {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param max_results within [1, 20]", "tavily")
+		}
+		defaults.MaxResults = maxResults
+	}
+	if _, ok := params["days"]; ok {
+		days, valid := intParam(params, "days")
+		if !valid || days <= 0 {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param days", "tavily")
+		}
+		defaults.Days = days
+	}
+	for _, key := range []string{"include_answer", "include_raw_content", "include_images", "include_image_descriptions"} {
+		value, ok := params[key]
+		if !ok {
+			continue
+		}
+		flag, valid := value.(bool)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires boolean node-level param %s", "tavily", key)
+		}
+		switch key {
+		case "include_answer":
+			defaults.IncludeAnswer = flag
+		case "include_raw_content":
+			defaults.IncludeRawContent = flag
+		case "include_images":
+			defaults.IncludeImages = flag
+		case "include_image_descriptions":
+			defaults.IncludeImageDescriptions = flag
+		}
+	}
+	for _, field := range []string{"topic", "include_domains", "exclude_domains"} {
+		if value, ok := params[field]; ok {
+			raw, err := json.Marshal(map[string]any{field: value})
+			if err != nil || json.Unmarshal(raw, &defaults) != nil {
+				return nil, fmt.Errorf("tavily: invalid %s", field)
+			}
+		}
+	}
+	tool := NewTavilyToolWithEnvKey(nil, func() string { return defaults.APIKey })
+	tool.defaults = defaults
+	return tool, nil
+}
+func buildTavilyExtractTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := tavilyExtractParams{}
+	if value, ok := params["api_key"]; ok {
+		apiKey, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "tavily_extract")
+		}
+		defaults.APIKey = apiKey
+	}
+	if value, ok := params["urls"]; ok {
+		defaults.URLs = value
+	}
+	if value, ok := params["extract_depth"]; ok {
+		extractDepth, valid := value.(string)
+		if !valid || (extractDepth != "basic" && extractDepth != "advanced") {
+			return nil, fmt.Errorf("agent tool: tool %q has unsupported extract_depth %q", "tavily_extract", extractDepth)
+		}
+		defaults.ExtractDepth = extractDepth
+	}
+	if value, ok := params["format"]; ok {
+		format, valid := value.(string)
+		if !valid || (format != "markdown" && format != "text") {
+			return nil, fmt.Errorf("agent tool: tool %q has unsupported format %q", "tavily_extract", format)
+		}
+		defaults.Format = format
+	}
+	tool := NewTavilyExtractToolWithEnvKey(nil, func() string { return defaults.APIKey })
+	tool.defaults = defaults
+	return tool, nil
+}
+func buildYahooFinanceTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := defaultYahooFinanceParams()
+	if value, exists := params["info"]; exists {
+		flag, valid := value.(bool)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires boolean node-level param info", "yahoo_finance")
+		}
+		defaults.Info = flag
+	}
+	return NewYahooFinanceToolWithDefaults(nil, defaults), nil
 }
 
 func buildDuckDuckGoTool(params map[string]any) (einotool.BaseTool, error) {
-	d := NewDuckDuckGoTool()
 	for key := range params {
 		switch key {
 		case "query", "channel", "top_n":
@@ -369,9 +532,24 @@ func buildDuckDuckGoTool(params map[string]any) (einotool.BaseTool, error) {
 			return nil, fmt.Errorf("agent tool: tool %q does not accept node-level param %s", "duckduckgo", key)
 		}
 	}
-	d.defaults.Query, _ = stringParam(params, "query")
-	d.defaults.Channel, _ = stringParam(params, "channel")
-	d.defaults.TopN, _ = intParam(params, "top_n")
+	defaults := duckduckgoParams{}
+	if _, ok := params["top_n"]; ok {
+		topN, valid := intParam(params, "top_n")
+		if !valid || topN <= 0 {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "duckduckgo")
+		}
+		defaults.TopN = topN
+	}
+	if value, ok := params["channel"]; ok {
+		channel, valid := value.(string)
+		if !valid || (channel != "text" && channel != "general" && channel != "news") {
+			return nil, fmt.Errorf("agent tool: tool %q has unsupported channel %q", "duckduckgo", channel)
+		}
+		defaults.Channel = normalizeDuckDuckGoChannel(channel)
+	}
+	defaults.Query, _ = stringParam(params, "query")
+	d := NewDuckDuckGoTool()
+	d.defaults = defaults
 	return d, nil
 }
 
@@ -459,4 +637,122 @@ func buildSearXNGTool(params map[string]any) (einotool.BaseTool, error) {
 		defaults.SearXNGURL = searxngURL
 	}
 	return newSearXNGToolWithDefaults(nil, defaults), nil
+}
+
+func buildEmailTool(params map[string]any) (einotool.BaseTool, error) {
+	if len(params) == 0 {
+		return NewEmailTool(), nil
+	}
+	port := 465
+	if value := params["smtp_port"]; value != nil && value != "" {
+		parsed, valid := intParam(params, "smtp_port")
+		if !valid {
+			raw, ok := value.(string)
+			number, err := strconv.Atoi(raw)
+			if !ok || err != nil {
+				return nil, fmt.Errorf("email: invalid SMTP port")
+			}
+			parsed = number
+		}
+		if parsed < 1 || parsed > 65535 {
+			return nil, fmt.Errorf("email: invalid SMTP port")
+		}
+		port = parsed
+	}
+	from, _ := stringParam(params, "email")
+	host, _ := stringParam(params, "smtp_server")
+	username, _ := stringParam(params, "smtp_username")
+	password, _ := stringParam(params, "password")
+	sender, _ := stringParam(params, "sender_name")
+	if username == "" && password != "" {
+		username = from
+	}
+	return &EmailTool{sender: &EmailRequest{SMTPHost: host, SMTPPort: port, Username: username, Password: password, FromAddr: from, SenderName: sender}}, nil
+}
+
+func buildRetrievalTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := retrievalArgs{}
+	for key := range params {
+		switch key {
+		case "dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold",
+			"keywords_similarity_weight", "use_kg", "rerank_id", "empty_response",
+			"toc_enhance", "meta_data_filter", "retrieval_from", "memory_ids",
+			"kb_vars", "cross_languages", "function_name", "description", "meta",
+			"inputs", "outputs", "query", "user_id":
+		default:
+			return nil, fmt.Errorf("agent tool: retrieval tool does not accept node-level param %s", key)
+		}
+	}
+
+	if ids, ok, err := stringSliceParam(params, "dataset_ids"); err != nil {
+		return nil, fmt.Errorf("agent tool: retrieval config: %w", err)
+	} else if ok {
+		defaults.DatasetIDs = ids
+	}
+	if ids, ok, err := stringSliceParam(params, "kb_ids"); err != nil {
+		return nil, fmt.Errorf("agent tool: retrieval config: %w", err)
+	} else if ok {
+		defaults.KBIDs = ids
+		if len(defaults.DatasetIDs) == 0 {
+			defaults.DatasetIDs = ids
+		}
+	}
+
+	for key, target := range map[string]*int{"top_n": &defaults.TopN, "top_k": &defaults.TopK} {
+		if _, present := params[key]; !present {
+			continue
+		}
+		value, ok := intParam(params, key)
+		if !ok || value <= 0 || key == "top_n" && value > 100 {
+			return nil, fmt.Errorf("retrieval: invalid %s", key)
+		}
+		*target = value
+	}
+	if _, present := params["use_kg"]; present {
+		flag, ok := boolParam(params, "use_kg")
+		if !ok {
+			return nil, fmt.Errorf("retrieval: use_kg must be boolean")
+		}
+		defaults.UseKG = flag
+	}
+	for _, key := range []string{"similarity_threshold", "keywords_similarity_weight"} {
+		if _, present := params[key]; !present {
+			continue
+		}
+		value, ok := numberFromMap(params, key)
+		if !ok || math.IsNaN(value) || value < 0 || value > 1 {
+			return nil, fmt.Errorf("retrieval: %s must be in [0,1]", key)
+		}
+		if key == "similarity_threshold" {
+			defaults.SimilarityThreshold = value
+		} else {
+			defaults.KeywordsSimilarityWeight = &value
+		}
+	}
+	return NewRetrievalToolWithDefaults(defaults), nil
+}
+
+func stringSliceParam(params map[string]any, key string) ([]string, bool, error) {
+	v, ok := params[key]
+	if !ok {
+		return nil, false, nil
+	}
+	switch x := v.(type) {
+	case []string:
+		return append([]string(nil), x...), true, nil
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			s, ok := item.(string)
+			if !ok {
+				return nil, true, fmt.Errorf("%s must be a string list", key)
+			}
+			if strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out, true, nil
+	default:
+		return nil, true, fmt.Errorf("%s must be a string list", key)
+	}
 }

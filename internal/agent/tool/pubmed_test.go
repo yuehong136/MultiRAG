@@ -277,3 +277,30 @@ func TestPubMed_BuildByNameRejectsInvalidTopN(t *testing.T) {
 		t.Fatalf("err = %q, want positive integer validation", err.Error())
 	}
 }
+
+func TestPubMed_ComponentReferencesAndOutputs(t *testing.T) {
+	t.Parallel()
+
+	pubmed := NewPubMedTool()
+	spec := pubmed.ComponentSpec()
+	if query, ok := spec.InputForm["query"].(map[string]any); !ok || query["type"] != "line" {
+		t.Fatalf("query input form = %#v", spec.InputForm["query"])
+	}
+	envelope := map[string]any{"results": []any{map[string]any{
+		"title": "Paper", "url": "https://pubmed.ncbi.nlm.nih.gov/1", "content": "Title: Paper\nAbstract: Evidence.",
+	}}}
+	chunks, docAggs := pubmed.BuildReferences(context.Background(), envelope)
+	if len(chunks) != 1 || len(docAggs) != 1 || chunks[0]["document_name"] != "Paper" {
+		t.Fatalf("references = %#v / %#v", chunks, docAggs)
+	}
+	outputs := pubmed.BuildComponentOutputs(envelope)
+	if results, ok := outputs["json"].([]any); !ok || len(results) != 1 {
+		t.Fatalf("json output = %#v", outputs["json"])
+	}
+	if !strings.Contains(outputs["formalized_content"].(string), "Abstract: Evidence.") {
+		t.Fatalf("formalized_content = %q", outputs["formalized_content"])
+	}
+	if _, exists := envelope["chunks"]; exists {
+		t.Fatalf("output conversion mutated envelope: %#v", envelope)
+	}
+}

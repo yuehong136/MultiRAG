@@ -19,7 +19,7 @@ func TestYahooFinanceCanvasNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	component := node.(*yahooFinanceComponent)
+	component := node.(*ToolBackedComponent)
 	if component.Name() != "YahooFinance" || component.Inputs()["stock_code"] == "" || component.Outputs()["report"] == "" {
 		t.Fatal(component)
 	}
@@ -39,18 +39,18 @@ func TestYahooFinanceCanvasNode(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"quoteResponse":{"result":[{"symbol":"AAPL","regularMarketPrice":177}]}}`))}, nil
 	})}
-	component.inner = agenttool.NewYahooFinanceToolWith(agenttool.NewHTTPHelper().WithClient(client))
+	component.tool = agenttool.NewYahooFinanceToolWith(agenttool.NewHTTPHelper().WithClient(client))
 	stream, err := component.Stream(ctx, nil)
 	if err != nil || stream == nil {
 		t.Fatal(err)
 	}
-	records := (<-stream)["report"].([]any)
-	if _, open := <-stream; open || len(records) != 1 || records[0].(map[string]any)["symbol"] != "AAPL" {
+	records := (<-stream)["report"].(string)
+	if _, open := <-stream; open || !strings.Contains(records, "AAPL") || !strings.Contains(records, "177") {
 		t.Fatal(records)
 	}
 	for _, code := range []string{" ", "FAIL"} {
 		result, err := component.Invoke(ctx, map[string]any{"stock_code": code})
-		if err != nil || result["_ERROR"] == nil || result["report"] != nil {
+		if err != nil || result["report"] != "" || (code == "FAIL") != (result["_ERROR"] != nil) {
 			t.Fatal(result, err)
 		}
 	}

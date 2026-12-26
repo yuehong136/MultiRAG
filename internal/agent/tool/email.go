@@ -22,15 +22,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/schema"
 	"net"
 	"net/mail"
 	"net/smtp"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/schema"
 )
 
 const emailToolName = "email"
@@ -63,7 +62,10 @@ type emailEnvelope struct {
 // RFC 822 message and submits it via the stdlib net/smtp client. All
 // authentication modes supported by net/smtp.Auth are available
 // (PLAIN, LOGIN, CRAM-MD5) by selecting the appropriate creds.
-type EmailTool struct{ resolve Resolver }
+type EmailTool struct {
+	resolve Resolver
+	sender  *EmailRequest
+}
 
 // NewEmailTool returns an EmailTool. There is no shared HTTPHelper
 // (SMTP is not HTTP), so the constructor is the simplest possible.
@@ -73,6 +75,12 @@ func NewEmailTool() *EmailTool {
 
 // Info returns the tool's metadata for the chat model.
 func (e *EmailTool) Info(_ context.Context) (*schema.ToolInfo, error) {
+	if e.sender != nil {
+		return &schema.ToolInfo{Name: emailToolName, Desc: emailToolDescription, ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
+			"to_email": {Type: schema.String, Desc: "Recipients.", Required: true}, "cc_email": {Type: schema.String, Desc: "Copy recipients."},
+			"subject": {Type: schema.String, Desc: "Subject."}, "content": {Type: schema.String, Desc: "Message body.", Required: true},
+		})}, nil
+	}
 	return &schema.ToolInfo{
 		Name: emailToolName,
 		Desc: emailToolDescription,
@@ -148,11 +156,27 @@ func buildEmailMessage(p EmailRequest) []byte {
 // and sends through a context-owned connection with explicit TLS policy.
 func (e *EmailTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.Option) (string, error) {
 	var p EmailRequest
-	if err := json.Unmarshal([]byte(argsJSON), &p); err != nil {
+	if e.sender != nil {
+		var fields map[string]string
+		if err := json.Unmarshal([]byte(argsJSON), &fields); err != nil {
+			return emailErrJSON(fmt.Errorf("invalid email fields")), err
+		}
+		p = *e.sender
+		p.ToAddrs = splitEmailAddresses(fields["to_email"])
+		p.CCAddrs = splitEmailAddresses(fields["cc_email"])
+		p.Subject = strings.NewReplacer("\r", "", "\n", "").Replace(fields["subject"])
+		if p.Subject == "" {
+			p.Subject = "No Subject"
+		}
+		p.Body = fields["content"]
+	} else if err := json.Unmarshal([]byte(argsJSON), &p); err != nil {
 		return emailErrJSON(fmt.Errorf("email: parse arguments: %w", err)),
 			fmt.Errorf("email: parse arguments: %w", err)
 	}
 	if err := e.Send(ctx, p); err != nil {
+		if e.sender != nil {
+			err = fmt.Errorf("SMTP delivery could not be confirmed")
+		}
 		return emailErrJSON(err), err
 	}
 	return emailJSON(emailEnvelope{OK: true}), nil
@@ -311,3 +335,37 @@ func sendSMTP(ctx context.Context, p EmailRequest, addr string) error {
 // WithResolver enables an explicitly trusted SMTP deployment configured by the
 // operator. The default rejects private networks and pins the resolved address.
 func (e *EmailTool) WithResolver(resolve Resolver) *EmailTool { e.resolve = resolve; return e }
+
+func (e *EmailTool) ComponentSpec() ComponentSpec {
+	return ComponentSpec{
+		Inputs: map[string]string{
+			"to_email": "Recipient email address list.",
+			"cc_email": "Optional CC recipient list.",
+			"content":  "Email body.",
+			"subject":  "Email subject.",
+		},
+		Outputs: map[string]string{
+			"success": "Whether the email was sent successfully.",
+		},
+		InputForm: map[string]any{
+			"to_email": map[string]any{"name": "To", "type": "line"},
+			"subject":  map[string]any{"name": "Subject", "type": "line", "optional": true},
+			"cc_email": map[string]any{"name": "CC To", "type": "line", "optional": true},
+		},
+	}
+}
+
+func (e *EmailTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
+	ok, _ := envelope["ok"].(bool)
+	return map[string]any{"success": ok}
+}
+
+func splitEmailAddresses(value string) []string {
+	var addresses []string
+	for _, part := range strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(",;\r\n", r) }) {
+		if address := strings.TrimSpace(part); address != "" {
+			addresses = append(addresses, address)
+		}
+	}
+	return addresses
+}

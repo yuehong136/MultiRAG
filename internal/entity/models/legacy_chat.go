@@ -11,14 +11,20 @@ import (
 // The legacy provider payload builders keep their own thinking options, while
 // their responses share one bounded, typed OpenAI text contract.
 func decodeLegacyChatResponse(reader io.Reader) (*ChatResponse, error) {
+	return decodeLegacyChatWithTools(reader, false)
+}
+
+func decodeLegacyChatWithTools(reader io.Reader, allowTools bool) (*ChatResponse, error) {
 	var response struct {
 		Choices []*struct {
 			FinishReason *string `json:"finish_reason"`
 			Message      *struct {
-				Content   *string `json:"content"`
-				Reasoning *string `json:"reasoning_content"`
+				ToolCalls []map[string]any `json:"tool_calls"`
+				Content   *string          `json:"content"`
+				Reasoning *string          `json:"reasoning_content"`
 			} `json:"message"`
 		} `json:"choices"`
+		Usage json.RawMessage `json:"usage"`
 		Error json.RawMessage `json:"error"`
 		Code  json.RawMessage `json:"code"`
 	}
@@ -35,6 +41,18 @@ func decodeLegacyChatResponse(reader io.Reader) (*ChatResponse, error) {
 		return nil, fmt.Errorf("model chat response has no choices")
 	}
 	for _, choice := range response.Choices {
+		if choice != nil && choice.Message != nil && len(choice.Message.ToolCalls) > 0 {
+			if !allowTools || choice.FinishReason != nil && *choice.FinishReason != "tool_calls" && *choice.FinishReason != "stop" {
+				return nil, fmt.Errorf("unexpected tool call response")
+			}
+			if _, err := toolCallsFromInternal(choice.Message.ToolCalls); err != nil {
+				return nil, err
+			}
+			if choice.Message.Content == nil {
+				choice.Message.Content = new(string)
+			}
+			continue
+		}
 		if choice == nil || choice.Message == nil || choice.Message.Content == nil || strings.TrimSpace(*choice.Message.Content) == "" {
 			return nil, fmt.Errorf("model chat response has no text answer")
 		}
@@ -43,7 +61,7 @@ func decodeLegacyChatResponse(reader io.Reader) (*ChatResponse, error) {
 		}
 	}
 	message := response.Choices[0].Message
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.Reasoning}, nil
+	return &ChatResponse{Answer: message.Content, ReasoningContent: message.Reasoning, ToolCalls: message.ToolCalls, Usage: extractUsageFromMap(response.Usage)}, nil
 }
 
 func modelResponseHasError(raw json.RawMessage) bool {
@@ -54,15 +72,50 @@ func modelResponseHasError(raw json.RawMessage) bool {
 // before delivering its content. A provider terminal, a visible text answer and
 // successful sender calls are all required before forwarding [DONE].
 func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error) error {
+	return readLegacyChatWithTools(reader, api, requireDone, sender, nil)
+}
+
+func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig) error {
 	if sender == nil {
 		return fmt.Errorf("model stream sender is required")
 	}
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer, finished := false, false
+	var calls map[int]*openAIToolDelta
+	if config != nil && config.Tools != nil {
+		calls = make(map[int]*openAIToolDelta)
+	}
+	toolFinish := false
 	complete := func() error {
 		if err := requestContext(api).Err(); err != nil {
 			return err
+		}
+		if toolFinish && len(calls) == 0 {
+			return fmt.Errorf("missing streamed tool calls")
+		}
+		if len(calls) > 0 {
+			result := make([]map[string]any, 0, len(calls))
+			for i := 0; i < len(calls); i++ {
+				call := calls[i]
+				if call == nil {
+					return fmt.Errorf("missing streamed tool call index")
+				}
+				result = append(result, map[string]any{"id": call.ID, "type": "function", "function": map[string]any{"name": call.Function.Name, "arguments": call.Function.Arguments}})
+			}
+			if _, err := toolCallsFromInternal(result); err != nil {
+				return err
+			}
+			done := "[DONE]"
+			if err := sender(&done, nil); err != nil {
+				return err
+			}
+			if config.ToolCallsResult == nil {
+				config.ToolCallsResult = &result
+			} else {
+				*config.ToolCallsResult = result
+			}
+			return nil
 		}
 		if !receivedAnswer {
 			return fmt.Errorf("model stream returned no text answer")
@@ -108,6 +161,11 @@ func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, se
 		if err := validateModelResponseCode(event.Code); err != nil {
 			return err
 		}
+		if config != nil {
+			if usage := extractUsageFromMap(event.Usage); usage != nil {
+				config.UsageResult = usage
+			}
+		}
 		if event.Choices == nil {
 			return fmt.Errorf("model stream event is missing choices")
 		}
@@ -123,8 +181,12 @@ func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, se
 			if choice == nil {
 				return fmt.Errorf("invalid model stream choice")
 			}
-			if err := validateStrictChatFinish(choice.FinishReason); err != nil {
+			if calls != nil && choice.FinishReason != nil && *choice.FinishReason == "tool_calls" {
+				toolFinish = true
+			} else if err := validateStrictChatFinish(choice.FinishReason); err != nil {
 				return err
+			} else if choice.FinishReason != nil && *choice.FinishReason == "length" && (len(calls) > 0 || choice.Delta != nil && len(choice.Delta.ToolCalls) > 0) {
+				return fmt.Errorf("truncated tool call")
 			}
 			if choice.Delta == nil && (choice.FinishReason == nil || *choice.FinishReason == "") {
 				return fmt.Errorf("invalid model stream delta")
@@ -144,6 +206,24 @@ func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, se
 		choice := (*event.Choices)[0]
 		if choice.Delta != nil {
 			delta := choice.Delta
+			for _, fragment := range delta.ToolCalls {
+				if calls == nil || finished || fragment.Index < 0 || fragment.Index >= 128 {
+					return fmt.Errorf("unexpected tool call fragment")
+				}
+				current := calls[fragment.Index]
+				if current == nil {
+					current = &openAIToolDelta{}
+					calls[fragment.Index] = current
+				}
+				if fragment.ID != "" {
+					if current.ID != "" && current.ID != fragment.ID {
+						return fmt.Errorf("conflicting streamed tool call ID")
+					}
+					current.ID = fragment.ID
+				}
+				current.Function.Name += fragment.Function.Name
+				current.Function.Arguments += fragment.Function.Arguments
+			}
 			if delta.Reasoning != nil && *delta.Reasoning != "" {
 				if err := sender(nil, delta.Reasoning); err != nil {
 					return err

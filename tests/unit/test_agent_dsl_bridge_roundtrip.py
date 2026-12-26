@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -43,3 +45,26 @@ def test_go_editor_dsl_preserves_executable_components_and_layout() -> None:
     assert restored["components"]["message"]["upstream"] == ["begin"]
     assert restored["components"]["begin"]["obj"]["component_name"] == "Begin"
     assert restored["components"]["message"]["obj"]["params"]["content"] == ["Hello"]
+
+
+def test_importing_retrieval_before_canvas_registers_agent_in_fresh_process() -> None:
+    # The module cache in this process already contains a fully loaded canvas.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+from agent.tools import retrieval
+from agent.component import component_class
+from agent.component.agent_with_tools import Agent, AgentParam
+
+assert component_class("Agent") is Agent
+assert component_class("AgentParam") is AgentParam
+assert component_class("Retrieval") is retrieval.Retrieval
+assert component_class("RetrievalParam") is retrieval.RetrievalParam
+""",
+        ],
+        cwd=Path(__file__).resolve().parents[2],
+        check=True,
+        timeout=180,
+    )

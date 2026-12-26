@@ -48,6 +48,36 @@ from common.exceptions import TaskCanceledException
 from common.misc_utils import get_uuid
 
 
+def _fallback_message_text(inputs: dict[str, Any]) -> str:
+    """Use unambiguous upstream text, never control fields or transport credentials."""
+    formalized = inputs.get("formalized_content")
+    if isinstance(formalized, str) and formalized.strip():
+        return formalized
+    candidates = []
+    for key, value in inputs.items():
+        if key.startswith(("_", "sys.")) or key in {
+            "state",
+            "output_format",
+            "voice",
+            "lang",
+            "auto_play",
+            "memory_save",
+            "stream",
+            "memory_ids",
+            "memory_error",
+            "downloads",
+            "api_key",
+            "password",
+            "token",
+            "user_id",
+            "tenant_id",
+        }:
+            continue
+        if isinstance(value, str) and value.strip():
+            candidates.append(value)
+    return candidates[0] if len(candidates) == 1 else ""
+
+
 class MessageParam(ComponentParamBase):
     """
     Define the Message component parameters.
@@ -168,6 +198,20 @@ class Message(ComponentBase):
     def get_input_elements(self) -> dict[str, Any]:
         return self.get_input_elements_from_text("".join(self._param.content))
 
+    def get_input(self, key: str | None = None) -> Any:
+        if key or not isinstance(self._param, MessageParam) or any(self._param.content):
+            return super().get_input(key)
+        # Only read a completed predecessor in the active branch. A join
+        # with multiple producers requires an explicit output template.
+        upstream = self.get_upstream()
+        if len(upstream) != 1 or not self._canvas.variable_available(f"{upstream[0]}@content"):
+            return {}
+        previous = self._canvas.get_component_obj(upstream[0])
+        if previous.error():
+            return {}
+        text = _fallback_message_text(previous.output())
+        return {"formalized_content": text} if text else {}
+
     def get_kwargs(
         self,
         script: str,
@@ -222,12 +266,12 @@ class Message(ComponentBase):
             buf += t
         return buf
 
-    async def _stream(self, rand_cnt: str) -> AsyncIterator[str]:
+    async def _stream(self, rand_cnt: str, *, literal: bool = False) -> AsyncIterator[str]:
         s = 0
         all_content = ""
         cache: dict[str, str] = {}
         downloads: list[dict[str, Any]] = []
-        for r, ref in self._iter_input_references(rand_cnt):
+        for r, ref in () if literal else self._iter_input_references(rand_cnt):
             if self.check_if_canceled("Message streaming"):
                 raise TaskCanceledException("Task has been canceled")
 
@@ -318,10 +362,15 @@ class Message(ComponentBase):
         selected = runtime_text if isinstance(runtime_text, str) and runtime_text else runtime_content
         if isinstance(selected, list) and selected and isinstance(selected[0], str):
             selected = selected[0]
-        if not selected:
-            if not self._param.content:
-                raise ValueError("[Message] Content is empty")
+        if not selected and self._param.content:
             selected = random.choice(self._param.content)
+        # Tool output is data. Braces in an excerpt are not a second
+        # template and must not read unrelated canvas variables.
+        literal = not selected
+        if literal:
+            selected = _fallback_message_text(kwargs)
+            if not selected:
+                raise ValueError("[Message] Content is empty")
         if descriptors := self._extract_downloads(selected):
             # A whole descriptor is a file, never a Jinja template or spoken text.
             self.set_output("downloads", [self._normalize_download_info(item) for item in descriptors])
@@ -329,23 +378,25 @@ class Message(ComponentBase):
         if not isinstance(selected, str):
             raise ValueError("[Message] Content must be text or a download descriptor")
         rand_cnt = selected
-        if self._param.stream and not self._is_jinjia2(rand_cnt):
-            self.set_output("content", partial(self._stream, rand_cnt))
+        if self._param.stream and (literal or not self._is_jinjia2(rand_cnt)):
+            self.set_output("content", partial(self._stream, rand_cnt, literal=True) if literal else partial(self._stream, rand_cnt))
             return
 
         downloads: list[dict[str, Any]] = []
-        rand_cnt, bindings, context = self.get_kwargs(rand_cnt, kwargs, downloads=downloads)
-        template = _jinja2_sandbox.from_string(rand_cnt)
-        try:
-            content = template.render(context)
-        except Exception as e:
-            logging.warning("Jinja2 template rendering failed kind=%s", type(e).__name__)
+        if literal:
             content = rand_cnt
+        else:
+            rand_cnt, bindings, context = self.get_kwargs(rand_cnt, kwargs, downloads=downloads)
+            template = _jinja2_sandbox.from_string(rand_cnt)
+            try:
+                content = template.render(context)
+            except Exception as e:
+                logging.warning("Jinja2 template rendering failed kind=%s", type(e).__name__)
+                content = rand_cnt
+            content = self._apply_kwargs(content, bindings)
 
         if self.check_if_canceled("Message processing"):
             return
-
-        content = self._apply_kwargs(content, bindings)
 
         self.set_output("downloads", downloads)
         self.set_output("content", content)

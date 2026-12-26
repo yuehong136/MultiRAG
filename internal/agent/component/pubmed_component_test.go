@@ -84,7 +84,7 @@ func TestPubMed_InvokeOnlyPassesQuery(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakePubMedInvoker{}
-	c := newPubMedComponentWithInvoker(fake)
+	c := fixtureToolComponent("PubMed", fake, nil)
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"query":  "  retrieval augmented generation  ",
 		"top_n":  float64(8),
@@ -101,7 +101,7 @@ func TestPubMed_InvokeOnlyPassesQuery(t *testing.T) {
 		t.Fatalf("runtime args = %#v, want only query", fake.args)
 	}
 	formalized, _ := out["formalized_content"].(string)
-	for _, want := range []string{"ID: 0", "Title: Deep learning for retrieval augmented generation", "URL: https://pubmed.ncbi.nlm.nih.gov/12345678", "Content:", "Abstract: A short abstract."} {
+	for _, want := range []string{"ID: 54", "Title: Deep learning for retrieval augmented generation", "URL: https://pubmed.ncbi.nlm.nih.gov/12345678", "Content:", "Abstract: A short abstract."} {
 		if !strings.Contains(formalized, want) {
 			t.Fatalf("formalized_content missing %q: %s", want, formalized)
 		}
@@ -115,7 +115,7 @@ func TestPubMed_InvokeOnlyPassesQuery(t *testing.T) {
 func TestPubMed_InvokeEmptyQueryReturnsEmptyPayload(t *testing.T) {
 	t.Parallel()
 
-	c := newPubMedComponentWithInvoker(&fakePubMedInvoker{})
+	c := fixtureToolComponent("PubMed", &fakePubMedInvoker{}, nil)
 	out, err := c.Invoke(context.Background(), map[string]any{"query": "   "})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)
@@ -136,7 +136,7 @@ func TestPubMed_InvokeSurfacesToolErrorEnvelope(t *testing.T) {
 		out: `{"results":[],"_ERROR":"upstream down"}`,
 		err: errors.New("boom"),
 	}
-	c := newPubMedComponentWithInvoker(fake)
+	c := fixtureToolComponent("PubMed", fake, nil)
 	out, err := c.Invoke(context.Background(), map[string]any{"query": "pubmed"})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)

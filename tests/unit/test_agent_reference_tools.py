@@ -366,3 +366,29 @@ async def test_saved_wencai_does_not_report_a_successful_empty_search(tool_canva
     assert await session.tool_call_async("iwencai", {"query": "stocks"}) == "WenCai is unavailable"
     assert calls[-1]["status"] == "failed" and calls[-1]["error_code"] == "tool_unavailable"
     get.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["BGPT", "Google", "GoogleScholar", "SearXNG", "Wikipedia", "ArXiv", "PubMed", "GitHub"])
+def test_search_budget_counts_complete_blocks_only_for_applicable_tools(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    from agent.tools import base, bgpt, google, googlescholar
+
+    modules = {"BGPT": bgpt, "Google": google, "GoogleScholar": googlescholar, "SearXNG": searxng, "Wikipedia": wikipedia, "ArXiv": arxiv, "PubMed": pubmed, "GitHub": github}
+    module = modules[name]
+    node = getattr(module, name)(tool_canvas, f"{name}:search", getattr(module, f"{name}Param")())
+    monkeypatch.setattr(base, "_REFERENCE_TOKEN_BUDGET", 64)
+    rows = [
+        {"title": "small", "content": "one"},
+        {"title": "very long title " * 100, "content": "two"},
+        {"title": "later", "content": "three"},
+    ]
+    node._retrieve_chunks(rows, get_title=lambda row: row["title"], get_url=lambda row: "https://example.invalid/", get_content=lambda row: row["content"])
+    prompt = node.output("formalized_content")
+    assert "small" in prompt and "one" in prompt
+    if name in {"ArXiv", "PubMed", "GitHub"}:
+        assert "very long title" in prompt and "later" in prompt
+    else:
+        assert "very long title" not in prompt and "two" not in prompt and "later" not in prompt
+        assert base.num_tokens_from_string(prompt) <= 64 * 0.97
+    # The frontend still sees all successful records even when the prompt is truncated.
+    assert tool_canvas.get_reference()["total"] == 3
+    assert len(tool_canvas.get_reference()["doc_aggs"]) == 3

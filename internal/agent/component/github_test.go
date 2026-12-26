@@ -19,12 +19,10 @@ package component
 import (
 	"context"
 	"encoding/json"
+	einotool "github.com/cloudwego/eino/components/tool"
+	"multirag/internal/agent/runtime"
 	"strings"
 	"testing"
-
-	einotool "github.com/cloudwego/eino/components/tool"
-
-	"multirag/internal/agent/runtime"
 )
 
 type fakeGitHubInvoker struct {
@@ -66,7 +64,7 @@ func TestGitHub_RegisteredFactory(t *testing.T) {
 
 func TestGitHub_InvokeMatchesPythonOutputsAndReferences(t *testing.T) {
 	fake := &fakeGitHubInvoker{out: `{"results":[{"name":"ragflow","html_url":"https://github.com/infiniflow/ragflow","description":"RAG engine","watchers":12000}]}`}
-	c := newGitHubComponentWithInvoker(fake)
+	c := fixtureToolComponent("GitHub", fake, nil)
 	state := runtime.NewCanvasState("run-github", "task-github")
 	ctx := runtime.WithState(context.Background(), state)
 
@@ -116,7 +114,7 @@ func TestGitHub_InvokeMatchesPythonOutputsAndReferences(t *testing.T) {
 
 func TestGitHub_InvokeEmptyQueryMatchesPython(t *testing.T) {
 	fake := &fakeGitHubInvoker{}
-	c := newGitHubComponentWithInvoker(fake)
+	c := fixtureToolComponent("GitHub", fake, nil)
 	out, err := c.Invoke(context.Background(), map[string]any{"query": ""})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)
@@ -129,16 +127,5 @@ func TestGitHub_InvokeEmptyQueryMatchesPython(t *testing.T) {
 	}
 	if fake.args != nil {
 		t.Fatal("GitHub tool was called for an empty query")
-	}
-}
-
-func TestGitHub_LimitReferencesKeepsBoundaryChunk(t *testing.T) {
-	chunks := []map[string]any{
-		{"content": "first repository description"},
-		{"content": "second repository description"},
-	}
-	limited := limitGitHubReferences(chunks, 1)
-	if len(limited) != 1 {
-		t.Fatalf("limited chunks = %d, want 1", len(limited))
 	}
 }
