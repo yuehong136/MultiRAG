@@ -531,3 +531,67 @@ def test_mcp_chat_discovery_only_returns_visible_metadata(rest_chat_contract: Re
 
     asyncio.run(inspect())
     assert ctx.snapshot() == before
+
+
+def test_concurrent_chat_list_and_bound_dataset_deletion(rest_chat_contract: RestChatContract, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.apps.services import dataset_api_service
+    from api.db.db_models import Knowledgebase
+
+    ctx = rest_chat_contract
+
+    @contextmanager
+    def scratch_db() -> Iterator[Session]:
+        with Session(ctx.runtime["engine"]) as db:
+            yield db
+
+    monkeypatch.setattr(dataset_api_service, "db_connection", scratch_db)
+    identifiers = {ctx.create_chat(name=f"list-{index}")["id"] for index in range(5)}
+    before = ctx.snapshot()
+
+    def read(_: int) -> set[str]:
+        response = ctx.request("GET", "/chats")
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        data = response.json()["data"]
+        assert data["total"] == len(data["chats"]) == 5
+        return {c["id"] for c in data["chats"]}
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        assert list(pool.map(read, range(10))) == [identifiers] * 10
+    assert ctx.snapshot() == before
+    dataset = ctx.datasets["parsed"]
+    chat = ctx.create_chat(name="bound-before-delete", dataset_ids=[dataset])
+    assert chat["dataset_ids"] == [dataset] and chat["kb_names"] == ["parsed"]
+    removed = ctx.request("DELETE", "/datasets", json={"ids": [dataset]})
+    assert removed.status_code == 200 and removed.json()["code"] == 0, removed.text
+    with Session(ctx.runtime["engine"]) as db:
+        assert db.get(Knowledgebase, dataset) is None
+        assert db.get(Knowledgebase, ctx.datasets["unparsed"]) is not None
+    response = ctx.request("GET", "/chats", params={"keywords": chat["name"]})
+    assert response.status_code == 200 and response.json()["code"] == 0, response.text
+    assert response.json()["data"]["total"] == 1
+    (listed,) = response.json()["data"]["chats"]
+    assert listed["id"] == chat["id"] and listed["dataset_ids"] == [] and listed["kb_names"] == []
+    assert ctx.read_chat(chat["id"])["status"] == "1"
+
+
+def test_put_dataset_and_icon_roundtrip_with_model_and_prompt_settings(rest_chat_contract: RestChatContract) -> None:
+    ctx = rest_chat_contract
+    dataset = ctx.datasets["parsed"]
+    icon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    chat = ctx.create_chat(name="before", llm_setting={"temperature": 0, "top_p": 1, "max_token": 1024})
+    assert chat["llm_setting"] == {"temperature": 0, "top_p": 1, "max_token": 1024}
+    settings = {"temperature": 1, "top_p": 0, "max_token": 0, "presence_penalty": -1, "frequency_penalty": 0}
+    prompt = {"system": "Use {knowledge}", "parameters": [{"key": "knowledge", "optional": True}], "empty_response": "", "prologue": "Welcome", "quote": False}
+    fields = {"name": "renamed", "icon": icon, "dataset_ids": [dataset], "llm_setting": settings, "prompt_config": prompt, "similarity_threshold": 0, "vector_similarity_weight": 1, "top_n": 1}
+    path = f"/chats/{chat['id']}"
+    for selected in ([dataset], []):
+        fields["dataset_ids"] = selected
+        updated = ctx.request("PUT", path, json=fields)
+        assert updated.status_code == 200 and updated.json()["code"] == 0, updated.text
+        read = ctx.request("GET", path)
+        assert read.status_code == 200 and read.json()["code"] == 0, read.text
+        data, row = read.json()["data"], ctx.read_chat(chat["id"])
+        for key, expected in fields.items():
+            assert data[key] == expected and row["kb_ids" if key == "dataset_ids" else key] == expected, key
+        assert data["kb_names"] == (["parsed"] if selected else [])
+        assert data["llm_id"] == ctx.model_id("chat")
