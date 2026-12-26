@@ -166,10 +166,21 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             assert filtered["total"] == 1 and filtered["items"][0]["topic"] == "Solar System"
             for params in ({"topic": "Solar"}, {"topic": "Solar System", "page_type": "entity"}):
                 assert (await client.get(base + "/artifacts", params=params)).json()["data"] == {"total": 0, "items": []}
-            body = {"content_md": "New [[concept/earth]]", "title": "Update", "comments": "Link Earth"}
+            external = f"[other](https://other.invalid/artifact/{dataset}/concept/jupiter)"
+            literal = f"`[example](artifact/{dataset}/entity/image)`"
+            body = {
+                "content_md": f"New [[concept/earth]] [red-dwarf](/artifact/{dataset}/entity/red-dwarf) [[concept/earth|Gaia]] {external} {literal}",
+                "title": "Update",
+                "comments": "Link Earth",
+            }
+            expected = f"New [Earth](artifact/{dataset}/concept/earth) [Red Dwarf](artifact/{dataset}/entity/red-dwarf) [Gaia](artifact/{dataset}/concept/earth) {external} {literal}"
             for _ in range(2):
                 response = (await client.put(url, json=body)).json()["data"]
-                assert response["outlinks"] == ["concept/earth"] and response["topic"] == "Solar System"
+                assert response["outlinks"] == ["concept/earth", "entity/red-dwarf"] and response["topic"] == "Solar System"
+                assert response["content_md_rendered"] == expected
+                body["content_md"] = response["content_md_rendered"]
+            edited = (await client.get(url)).json()["data"]
+            assert edited["outlinks"] == ["concept/earth", "entity/red-dwarf"] and edited["content_md_rendered"] == expected
             revisions = (await client.get(base + "/commits", params={"slug": "concept/mars"})).json()["data"]
             assert revisions["total"] == 2
             summary = revisions["commits"][0]
@@ -234,13 +245,13 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     monkeypatch.setattr(search, "db_connection", lambda: Session(env["engine"]))
     monkeypatch.setitem(vars(settings), "docStoreConn", env["store"])
     monkeypatch.setitem(vars(settings), "retriever", search.Dealer(env["store"]))
-    chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="# Mars\n\nA planet."))
+    chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="# Mars\n\nA planet. [[concept/mars]] [[entity/red-dwarf]]"))
     monkeypatch.setattr(worker, "build_named_bundle_async", AsyncMock(return_value=Embedding()))
     monkeypatch.setattr(worker, "build_default_bundle_async", AsyncMock(return_value=chat))
     extract = AsyncMock(
         side_effect=[
             {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": "A planet"}]},
-            {"pages": [{"slug": "concept/mars", "page_type": "concept", "title": "Mars", "topic": "  Solar System  ", "entity_names": ["Mars"]}]},
+            {"pages": [{"slug": "concept/mars", "page_type": "concept", "title": "The Red Planet", "topic": "  Solar System  ", "entity_names": ["Mars"]}]},
         ]
     )
     monkeypatch.setattr(wiki, "gen_json", extract)
@@ -270,6 +281,8 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         assert not index.rank(old, [0.0, 1.0], 1)
         (page,) = index.read(index.rank(live, [0.0, 1.0], 1, 0.9))
         assert page["topic_kwd"] == "Solar System"
+        assert f"[The Red Planet](artifact/{kb}/concept/mars) [Red Dwarf](artifact/{kb}/entity/red-dwarf)" in page["content_with_weight"]
+        assert page["outlinks_kwd"] == ["concept/mars", "entity/red-dwarf"]
         (folder_manifest,) = [m for m in live if m["compile_kwd"] == "artifact_page_topic"]
         (folder,) = index.read([folder_manifest])
         assert folder["content_with_weight"] == folder["topic_kwd"] == "Solar System"
