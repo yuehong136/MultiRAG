@@ -392,3 +392,31 @@ def test_search_budget_counts_complete_blocks_only_for_applicable_tools(tool_can
     # The frontend still sees all successful records even when the prompt is truncated.
     assert tool_canvas.get_reference()["total"] == 3
     assert len(tool_canvas.get_reference()["doc_aggs"]) == 3
+
+
+@pytest.mark.parametrize(
+    ("status", "payload", "want"),
+    [
+        (403, {"message": "API rate limit exceeded for private-address."}, "API rate limit exceeded"),
+        (429, {}, "API rate limit exceeded"),
+        (422, {"message": "Validation Failed", "errors": ["private-address"]}, "Validation Failed"),
+        (200, {"message": "Invalid query"}, "Invalid query"),
+        (403, {"message": "Bearer private-address"}, "GitHub search returned HTTP 403"),
+        (200, {"items": None}, "Invalid GitHub search results"),
+        (200, {"items": [{}]}, "Invalid GitHub repository"),
+        (200, [], "Invalid GitHub search results"),
+    ],
+)
+async def test_github_failed_search_is_safe_and_retryable(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, status: int, payload: Any, want: str) -> None:
+    get = Mock(side_effect=[_json_response(payload, status), _json_response(payload, status), _json_response({"items": []})])
+    monkeypatch.setattr(requests, "get", get)
+    node = github.GitHub(tool_canvas, "GitHub:test", github.GitHubParam())
+    assert node.invoke(query="q") == want
+    assert node.output("_ERROR") == want
+    calls: list[dict[str, Any]] = []
+    session = LLMToolPluginCallSession({"github_search": node}, partial(Mock()), emit=lambda event, data: calls.append(data))
+    assert await session.tool_call_async("github_search", {"query": "q"}) == want
+    assert calls[-1]["status"] == "failed" and calls[-1]["error_code"] == "github_search_failed"
+    assert "private-address" not in caplog.text + str(calls) + str(node.output())
+    node.invoke(query="q")
+    assert not node.error() and node.output("json") == []

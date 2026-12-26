@@ -269,3 +269,41 @@ func TestGitHub_LimitReferencesKeepsBoundaryChunk(t *testing.T) {
 		t.Fatalf("limited chunks = %d, want 1", len(limited))
 	}
 }
+
+func TestGitHubSearchFailures(t *testing.T) {
+	for _, tc := range []struct {
+		status     int
+		data, want string
+	}{
+		{403, `{"message":"API rate limit exceeded for private-address."}`, "API rate limit exceeded"},
+		{429, `{}`, "API rate limit exceeded"},
+		{422, `{"message":"Validation Failed","errors":["private-address"]}`, "Validation Failed"},
+		{200, `{"message":"Invalid query"}`, "Invalid query"},
+		{403, `{"message":"Bearer private-address"}`, "HTTP 403"},
+		{200, `{"items":null}`, "Invalid GitHub search results"},
+		{200, `{"items":[{}]}`, "invalid repository"},
+		{200, `[`, "Invalid GitHub search results"},
+		{200, `{"items":[]}`, ""},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.data))
+			}))
+			defer srv.Close()
+			helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
+			raw, err := NewGitHubTool(helper).InvokableRun(t.Context(), `{"query":"C++ &language" }`)
+			var env githubEnvelope
+			if json.Unmarshal([]byte(raw), &env) != nil || strings.Contains(raw, "private-address") {
+				t.Fatal("unsafe or invalid result")
+			}
+			if tc.want == "" {
+				if err != nil || env.Error != "" || env.Results == nil || len(env.Results) != 0 {
+					t.Fatal("valid empty response was rejected")
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) || env.Error != err.Error() {
+				t.Fatalf("expected safe failure %q but got %v", tc.want, err)
+			}
+		})
+	}
+}

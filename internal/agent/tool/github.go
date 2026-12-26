@@ -53,7 +53,8 @@ type githubParams struct {
 // component stores response["items"] in its json output, so narrowing this to
 // selected fields would change downstream DSL behaviour.
 type githubResponse struct {
-	Items []map[string]any `json:"items"`
+	Items   []map[string]any `json:"items"`
+	Message string           `json:"message"`
 }
 
 // githubEnvelope is the shared tool-to-component transport shape.
@@ -155,22 +156,36 @@ func (g *GitHubTool) InvokableRun(ctx context.Context, argsJSON string, _ ...too
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return githubErrJSON(fmt.Errorf("github: upstream returned %d", resp.StatusCode)),
-			fmt.Errorf("github: upstream returned %d", resp.StatusCode)
-	}
-
 	var raw githubResponse
-	if err := decodeToolJSON(resp.Body, &raw); err != nil {
-		return githubErrJSON(fmt.Errorf("github: decode response: %w", err)),
-			fmt.Errorf("github: decode response: %w", err)
-	}
-	if raw.Items == nil {
-		err := fmt.Errorf("github: missing items list")
+	decodeErr := decodeToolJSON(resp.Body, &raw)
+	if resp.StatusCode != http.StatusOK || decodeErr != nil || raw.Items == nil {
+		// A raw error can include query text, caller IP or credentials.
+		detail := "Invalid GitHub search results"
+		switch {
+		case resp.StatusCode == http.StatusTooManyRequests || strings.HasPrefix(raw.Message, "API rate limit exceeded"):
+			detail = "API rate limit exceeded"
+		case raw.Message == "Invalid query":
+			detail = raw.Message
+		case resp.StatusCode == http.StatusUnprocessableEntity || raw.Message == "Validation Failed":
+			detail = "Validation Failed"
+		case resp.StatusCode != http.StatusOK:
+			detail = fmt.Sprintf("GitHub search returned HTTP %d", resp.StatusCode)
+		}
+		err := fmt.Errorf("github: %s", detail)
 		return githubErrJSON(err), err
 	}
 	if len(raw.Items) > p.TopN {
 		raw.Items = raw.Items[:p.TopN]
+	}
+	for _, repo := range raw.Items {
+		_, name := repo["name"].(string)
+		_, url := repo["html_url"].(string)
+		_, desc := repo["description"]
+		_, watchers := repo["watchers"]
+		if !name || !url || !desc || !watchers {
+			err := fmt.Errorf("github: invalid repository")
+			return githubErrJSON(err), err
+		}
 	}
 	return githubJSON(githubEnvelope{Results: raw.Items}), nil
 }
