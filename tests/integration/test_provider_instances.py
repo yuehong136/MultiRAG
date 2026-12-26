@@ -2944,3 +2944,50 @@ def test_builtin_dataset_creation_preserves_the_selected_embedding(http: tuple[A
     assert client.post(dataset_path, json={"name": "unregistered", "embedding_model": uuid4().hex}).json()["code"] != 0
     with Session(engine) as reader:
         assert set(reader.scalars(select(Knowledgebase.name).where(Knowledgebase.tenant_id == owner))) == {"registered", "builtin"}
+
+
+def test_chat_usage_is_per_request_and_matches_sql(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services import tenant_llm_service
+    from api.db.services.tenant_llm_service import TenantLLMService
+    from common.token_utils import AgentRunUsage, ChatTokens, agent_run_usage
+
+    client, owner, engine, _ = http
+    with Session(engine) as db:
+        identifier = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="catalog-chat", model_types=("chat",), api_key="fixture-chat-key").id
+        db.commit()
+    path = "/api/v1/providers/OpenAI/instances/fixture/models/catalog-chat"
+    writer = create_async_engine(engine.url)
+    event.listen(writer.sync_engine, "before_cursor_execute", engine._provider_reserve)
+    monkeypatch.setattr(tenant_llm_service, "async_session_factory", async_sessionmaker(writer, expire_on_commit=False))
+
+    class Chat:
+        async def async_chat(self, system: str, history: list[dict[str, str]], options: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
+            match history[0]["content"]:
+                case "hi":
+                    return "first", ChatTokens(10, 7, 3)
+                case "second":
+                    return "second", ChatTokens(8, 5, 3)
+                case "fail":
+                    raise RuntimeError("private-provider-error")
+                case _:
+                    return "unknown", 0
+
+    monkeypatch.setattr(TenantLLMService, "model_instance_from_config", staticmethod(lambda *_args, **_kwargs: Chat()))
+    enclosing = AgentRunUsage(tenant_id=owner, session_id=None, user_id=owner)
+    enclosing.record(10, 10, 20)
+    token = agent_run_usage.set(enclosing)
+    try:
+        first = client.post(path, json={"message": "hi"})
+        assert first.status_code == 200 and first.json()["data"] == {"answer": "first", "reasoning_content": "", "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}}
+        failed = client.post(path, json={"message": "fail"})
+        assert failed.status_code == 502 and "private-provider-error" not in failed.text and "usage" not in failed.text
+        second = client.post(path, json={"message": "second"})
+        assert second.status_code == 200 and second.json()["data"]["usage"] == {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+        unknown = client.post(path, json={"message": "unknown"})
+        assert unknown.json()["data"] == {"answer": "unknown", "reasoning_content": ""}
+        assert enclosing.snapshot() == {"prompt_tokens": 22, "completion_tokens": 16, "total_tokens": 38, "calls": 3}
+        with Session(engine) as reader:
+            assert reader.get(TenantModel, identifier).used_tokens == 18
+    finally:
+        agent_run_usage.reset(token)
+        client.portal.call(writer.dispose)
