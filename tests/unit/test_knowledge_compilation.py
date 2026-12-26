@@ -99,6 +99,50 @@ async def test_structure_links_source_chunks(monkeypatch: pytest.MonkeyPatch) ->
     assert entity["source_chunk_ids"] == ["c1"] and entity["name"] == "Mars"
 
 
+def test_wiki_links_follow_source_order_and_keep_custom_labels() -> None:
+    raw = (
+        "[[entity/new-york]] [solar_system](/artifact/kb/concept/solar_system) "
+        "[[entity/new-york|纽约市]] [new-york](https://artifact/kb/entity/new-york) "
+        "[Custom](./artifact/kb/concept/solar_system) [Luna](kb/concept/luna) "
+        "[[concept/deep-space]] [火星](artifact/kb/entity/%E7%81%AB%E6%98%9F)"
+    )
+    titles = {"entity/new-york": "  New York City  ", "entity/火星": "火星"}
+    rendered, links = wiki._wiki_transform_links(raw, "kb", titles)
+    assert rendered == (
+        "[New York City](artifact/kb/entity/new-york) [Solar System](artifact/kb/concept/solar_system) "
+        "[纽约市](artifact/kb/entity/new-york) [New York City](artifact/kb/entity/new-york) "
+        "[Custom](artifact/kb/concept/solar_system) [Luna](artifact/kb/concept/luna) "
+        "[Deep Space](artifact/kb/concept/deep-space) [火星](artifact/kb/entity/火星)"
+    )
+    assert links == ["entity/new-york", "concept/solar_system", "concept/luna", "concept/deep-space", "entity/火星"]
+    assert wiki._wiki_transform_links(rendered, "kb", titles) == (rendered, links)
+
+
+def test_wiki_links_escape_planned_title_without_creating_another_link() -> None:
+    titles = {"concept/earth": "Earth](outside)\n[Moon"}
+    rendered = r"[Earth\](outside) \[Moon](artifact/kb/concept/earth)"
+    assert wiki._wiki_transform_links("[[concept/earth]]", "kb", titles) == (rendered, ["concept/earth"])
+    assert wiki._wiki_transform_links(rendered, "kb") == (rendered, ["concept/earth"])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[name](artifact/different/entity/name) [name](https://other.invalid/artifact/kb/entity/name)",
+        "[name](https://artifact.example/kb/entity/name) [name](https://artifact@other.invalid/kb/entity/name)",
+        "[name](//other.invalid/kb/entity/name) [name](file://artifact/kb/entity/name) [malformed](https://[/kb/entity/name)",
+        "[id](artifact/kb/entity/id#note) [id](artifact/kb/entity/id?raw=1) [jump](#note) [id](artifact/kb/entity/%FF)",
+        "[id](artifact/kb/entity/../id) [id](artifact/kb/entity/%2F) [id](artifact/kb/entity/%252f) [[../foreign]]",
+        "![photo](artifact/kb/entity/name) `[[entity/name]]` `[name](artifact/kb/entity/name)`",
+        r"\[[entity/name]] \[name](artifact/kb/entity/name) [[ ]] [[missing",
+        "```markdown\r\n[[entity/name]]\r\n```\r\n    [[concept/other]]\n",
+        "~~~\n[Earth](artifact/kb/concept/earth)\n~~~",
+    ],
+)
+def test_wiki_links_ignore_unrelated_markdown_and_malformed_paths(text: str) -> None:
+    assert wiki._wiki_transform_links(text, "kb") == (text, [])
+
+
 async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(worker, "has_canceled", lambda _: False)
     doc = source("artifacts")
@@ -110,7 +154,7 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
         ]
     )
     monkeypatch.setattr(wiki, "gen_json", extractor)
-    chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="# Mars\n\nA planet. [[concept/space]]"))
+    chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="# Mars\n\nA planet. [[concept/space]] [mars](artifact/kb/concept/mars)"))
     with store.activate():
         for _ in range(2):
             await worker.compile_artifacts(store, [doc], {"id": "task", "language": "en"}, {"t": chat}, Embedding(), "test", "")
@@ -124,10 +168,10 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     assert pages[0]["topic_kwd"] == "Mars"
     assert [r["slug_kwd"] for r in store.rows.values() if r["compile_kwd"] == "artifact_page_topic"] == ["topic/mars"]
     assert pages[0]["content_with_weight"].endswith(" edited")
-    assert pages[0]["outlinks_kwd"] == ["concept/space"]
+    assert pages[0]["outlinks_kwd"] == ["concept/space", "concept/mars"]
     assert pages[0]["source_doc_ids"] == ["document"]
     assert pages[0]["source_chunk_ids"] == ["c1"]
-    assert "(artifact/kb/concept/space)" in pages[0]["content_with_weight"]
+    assert "[Space](artifact/kb/concept/space) [Mars](artifact/kb/concept/mars)" in pages[0]["content_with_weight"]
 
 
 async def test_tree_navigation_and_cluster_vectors_share_the_template_binding(monkeypatch: pytest.MonkeyPatch) -> None:

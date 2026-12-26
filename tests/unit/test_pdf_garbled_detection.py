@@ -22,68 +22,20 @@ Tests cover:
 - layout_recognizer.__is_garbage: CID pattern filtering
 """
 
-import importlib.util
-import os
+import asyncio
 import re
-import sys
-from unittest import mock
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import Mock
 
-# Import RAGFlowPdfParser directly by file path to avoid triggering
-# deepdoc/parser/__init__.py which pulls in heavy dependencies
-# (pdfplumber, xgboost, etc.) that may not be available in test environments.
-#
-# We mock the heavy third-party modules so that pdf_parser.py can be loaded
-# purely for its static detection methods.
-_MOCK_MODULES = [
-    "numpy",
-    "np",
-    "pdfplumber",
-    "xgboost",
-    "xgb",
-    "huggingface_hub",
-    "PIL",
-    "PIL.Image",
-    "pypdf",
-    "sklearn",
-    "sklearn.cluster",
-    "sklearn.metrics",
-    "common",
-    "common.file_utils",
-    "common.misc_utils",
-    "common.settings",
-    "common.token_utils",
-    "deepdoc",
-    "deepdoc.vision",
-    "deepdoc.parser",
-    "core",
-    "core.nlp",
-    "core.nlp.rag_tokenizer",
-    "core.prompts",
-    "core.prompts.generator",
-]
-for _m in _MOCK_MODULES:
-    if _m not in sys.modules:
-        sys.modules[_m] = mock.MagicMock()
+import numpy as np
+import pytest
 
+from deepdoc.parser import pdf_parser
+from tests.pdf_bbox_support import make_parser, make_pdf
 
-def _find_project_root(marker="pyproject.toml"):
-    """Walk up from this file until a directory containing *marker* is found."""
-    cur = os.path.dirname(os.path.abspath(__file__))
-    while True:
-        if os.path.exists(os.path.join(cur, marker)):
-            return cur
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            raise FileNotFoundError(f"Could not locate project root (missing {marker})")
-        cur = parent
-
-
-_MODULE_PATH = os.path.join(_find_project_root(), "deepdoc", "parser", "pdf_parser.py")
-_spec = importlib.util.spec_from_file_location("pdf_parser", _MODULE_PATH)
-_mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
-
-_Parser = _mod.RAGFlowPdfParser
+_Parser = pdf_parser.RAGFlowPdfParser
 is_garbled_char = _Parser._is_garbled_char
 is_garbled_text = _Parser._is_garbled_text
 has_subset_font_prefix = _Parser._has_subset_font_prefix
@@ -419,3 +371,111 @@ class TestLayoutRecognizerIsGarbage:
 
     def test_cid_with_large_number(self):
         assert _is_garbage({"text": "(cid:99999)"}) is True
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("Minimum edit distance", True), ("О книге как-то иначе", False), ("", True), (" \t", True)],
+)
+def test_ocr_can_represent(monkeypatch: pytest.MonkeyPatch, text: str, expected: bool) -> None:
+    monkeypatch.setattr(_Parser, "_OCR_ALPHABET", set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-"))
+    assert _Parser._ocr_can_represent(text) is expected
+
+
+def test_ocr_alphabet_loading_and_coverage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_Parser, "_OCR_ALPHABET", None)
+    monkeypatch.setattr(pdf_parser, "get_project_base_directory", lambda: str(tmp_path))
+    assert _Parser._ocr_can_represent("О книге")
+    path = tmp_path / "core/res/deepdoc/ocr.res"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xff")
+    monkeypatch.setattr(_Parser, "_OCR_ALPHABET", None)
+    assert _Parser._ocr_can_represent("О книге")
+    path.write_text("a\nb\nc\nd", encoding="utf-8")
+    monkeypatch.setattr(_Parser, "_OCR_ALPHABET", None)
+    assert _Parser._ocr_can_represent("a b c d x")
+    path.unlink()
+    assert not _Parser._ocr_can_represent("abcxx")
+
+
+def _line(words: list[str], width: float = 5.0, gap: float = 2.0, kern: float = 0.0) -> list[dict[str, Any]]:
+    chars: list[dict[str, Any]] = []
+    x = 0.0
+    for index, word in enumerate(words):
+        if index:
+            x += gap
+        for i, ch in enumerate(word):
+            if i:
+                x += kern
+            chars.append({"text": ch, "x0": x, "x1": x + width, "width": width, "top": 1.0, "bottom": 12.0, "height": 11.0, "fontname": "DY1+Font"})
+            x += width
+    return chars
+
+
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    [
+        (["Окниге", "както"], "Окниге както"),
+        (["Hello,", "World"], "Hello, World"),
+        (["乙", "丙"], "乙丙"),
+        (["乙", "A"], "乙A"),
+        (["ア", "イ"], "アイ"),
+        (["한", "글"], "한글"),
+        (["А ", "Б"], "А Б"),
+    ],
+)
+def test_insert_word_spaces(words: list[str], expected: str) -> None:
+    chars = _line(words, kern=0.3)
+    for _ in range(2):
+        _Parser._insert_word_spaces(chars)
+        assert "".join(c["text"] for c in chars) == expected
+
+
+def test_word_spacing_threshold_and_empty_lines() -> None:
+    for width in (0.0, 8.0):
+        chars = _line(["О", "к"], width=width, gap=2.0)
+        _Parser._insert_word_spaces(chars)
+        assert "".join(c["text"] for c in chars) == "Ок"
+    _Parser._insert_word_spaces([])
+
+
+@pytest.mark.parametrize(
+    ("text", "fallback"),
+    [("Я!!Я!", False), ("A!!B!", True), ("\ue001\ue002Ж", True), ("(cid:42)Ж", True), ("", True)],
+)
+def test_ocr_fallback_preserves_unsupported_clean_text(monkeypatch: pytest.MonkeyPatch, text: str, fallback: bool) -> None:
+    # Use the real overlap, glyph merge, fallback and crop decision, without loading model weights.
+    monkeypatch.setattr(_Parser, "_OCR_ALPHABET", set("AB!"))
+    parser = _Parser.__new__(_Parser)
+    parser.mean_height = [11]
+    parser.ocr = Mock()
+    image = np.zeros((16, 96, 3), dtype=np.uint8)
+    parser.ocr.detect.return_value = [(np.array([[0, 0], [90, 0], [90, 14], [0, 14]], dtype=np.float32), ("", 0))]
+    parser.ocr.recognize_batch.return_value = ["Recovered"] if fallback else []
+    boxes, unused = parser._recognize_page(1, image, _line([text]), 1, None)
+    assert not unused
+    assert [box["text"] for box in boxes] == (["Recovered"] if fallback else [text])
+    assert parser.ocr.get_rotate_crop_image.call_count == int(fallback)
+    assert len(parser.ocr.recognize_batch.call_args.args[0]) == int(fallback)
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_mixed_pdf_keeps_unrecognizable_page_through_dispatch(monkeypatch: pytest.MonkeyPatch, parallel: bool) -> None:
+    # Render real PDF pages. Substitute the embedded font mapping and OCR model output.
+    monkeypatch.setattr(_Parser, "_OCR_ALPHABET", set("AB!"))
+    pages = [["AB" * 16], ["Я!!Я!" * 3, "Я!!Я!"], ["AB" * 16], ["A!!B!" * 5], ["AB" * 16]]
+    monkeypatch.setattr(pdf_parser.pdfplumber.page.Page, "dedupe_chars", lambda page: SimpleNamespace(chars=_line(pages[page.page_number - 1])))
+    parser = make_parser()
+    if parallel:
+        parser.parallel_limiter = [asyncio.Semaphore(1), asyncio.Semaphore(1)]
+    parser.ocr = Mock()
+    parser.ocr.detect.return_value = [(np.array([[0, 0], [250, 0], [250, 14], [0, 14]], dtype=np.float32), ("", 0))]
+    parser.ocr.recognize_batch.side_effect = lambda images, *args, **kwargs: ["Recovered"] * len(images)
+    try:
+        parser.__images__(make_pdf(len(pages)), zoomin=1)
+        assert parser.is_english
+        assert parser.page_chars[3] == []  # Representable punctuation-heavy subset font.
+        assert [boxes[0]["text"] for boxes in parser.boxes] == ["Recovered", " ".join(pages[1]), "Recovered", "Recovered", "Recovered"]
+        assert parser.ocr.get_rotate_crop_image.call_count == 4
+    finally:
+        parser._release_loaded_window()

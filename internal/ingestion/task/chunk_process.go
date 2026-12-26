@@ -188,3 +188,121 @@ func processChunkPositions(ck map[string]any) {
 	}
 	AddPositions(ck, positions)
 }
+
+// AggregateTableDocMetadata reads the original scalar cells, not tokenized text.
+// Keep first occurrence order within each column and leave chunk_data intact for indexing.
+func AggregateTableDocMetadata(chunks []map[string]any, parserConfig map[string]any) map[string]any {
+	columns := tableMetadataColumns(parserConfig)
+	if len(columns) == 0 {
+		return nil
+	}
+	seen := make(map[string]map[string]bool)
+	out := make(map[string]any)
+	for _, chunk := range chunks {
+		row, _ := chunk["chunk_data"].(map[string]any)
+		for name, value := range row {
+			if !columns[name] {
+				continue
+			}
+			switch cell := value.(type) {
+			case string:
+				if strings.TrimSpace(cell) == "" {
+					continue
+				}
+			case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, json.Number:
+			default:
+				continue
+			}
+			// JSON keys distinguish false, 0 and "0". Ignore non-finite numbers.
+			key, err := json.Marshal(value)
+			if err != nil || seen[name][string(key)] {
+				continue
+			}
+			if seen[name] == nil {
+				seen[name] = make(map[string]bool)
+			}
+			seen[name][string(key)] = true
+			values, _ := out[name].([]any)
+			out[name] = append(values, value)
+		}
+	}
+	return out
+}
+
+// A flat document override is authoritative as a unit, including an explicit reset.
+// A graph with several spreadsheet parsers must supply the active one, never a map-order guess.
+func resolveTableColumnConfig(config map[string]any) (mode, roles, names any) {
+	for _, key := range []string{"table_column_mode", "table_column_roles", "table_column_names"} {
+		if _, ok := config[key]; ok {
+			return config["table_column_mode"], config["table_column_roles"], config["table_column_names"]
+		}
+	}
+	var selected map[string]any
+	for id, value := range config {
+		if !strings.HasPrefix(id, "Parser:") {
+			continue
+		}
+		component, _ := value.(map[string]any)
+		sheet, _ := component["spreadsheet"].(map[string]any)
+		if sheet == nil {
+			continue
+		}
+		if selected != nil {
+			return nil, nil, nil
+		}
+		selected = sheet
+	}
+	return selected["column_mode"], selected["column_roles"], selected["column_names"]
+}
+
+func tableMetadataColumns(config map[string]any) map[string]bool {
+	mode, rawRoles, rawNames := resolveTableColumnConfig(config)
+	if mode != nil && mode != "" && mode != "auto" && mode != "manual" {
+		return nil
+	}
+	var roles map[string]any
+	switch fields := rawRoles.(type) {
+	case nil:
+	case map[string]any:
+		roles = fields
+	case map[string]string:
+		roles = make(map[string]any, len(fields))
+		for name, role := range fields {
+			roles[name] = role
+		}
+	default:
+		return nil
+	}
+	columns := make(map[string]bool)
+	add := func(name string) {
+		role, set := roles[name]
+		if strings.TrimSpace(name) != "" && (!set || role == "metadata" || role == "both") {
+			columns[name] = true
+		}
+	}
+	switch names := rawNames.(type) {
+	case nil:
+	case []string:
+		for _, name := range names {
+			add(name)
+		}
+		if len(names) > 0 {
+			return columns
+		}
+	case []any:
+		for _, value := range names {
+			if name, ok := value.(string); ok {
+				add(name)
+			}
+		}
+		if len(names) > 0 {
+			return columns
+		}
+	default:
+		return nil
+	}
+	for name := range roles {
+		add(name)
+	}
+	return columns
+}

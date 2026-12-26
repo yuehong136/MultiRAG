@@ -2,6 +2,8 @@
 
 import copy
 import json
+import math
+from collections.abc import Iterable
 from typing import Any
 
 TABLE_METADATA = "__table_metadata__"
@@ -49,17 +51,53 @@ def append_unique(target: list[Any], values: list[Any]) -> None:
             seen.add(key)
 
 
-def collect_table_metadata(chunks: list[dict[str, Any]]) -> dict[str, list[Any]]:
-    """Consume raw carriers before storage; sparse rows never require field-name probing."""
+def _unique_column_values(cells: Iterable[tuple[str, Any]]) -> dict[str, list[Any]]:
     result: dict[str, list[Any]] = {}
     seen: dict[str, set[str]] = {}
-    for chunk in chunks:
-        for name, value in chunk.pop(TABLE_METADATA, {}).items():
-            key = value_key(value)
-            if key not in seen.setdefault(name, set()):
-                result.setdefault(name, []).append(value)
-                seen[name].add(key)
+    for name, value in cells:
+        key = value_key(value)
+        if key not in seen.setdefault(name, set()):
+            result.setdefault(name, []).append(value)
+            seen[name].add(key)
     return result
+
+
+def collect_table_metadata(chunks: list[dict[str, Any]]) -> dict[str, list[Any]]:
+    """Consume raw carriers before storage; sparse rows never require field-name probing."""
+    return _unique_column_values((name, value) for chunk in chunks for name, value in chunk.pop(TABLE_METADATA, {}).items())
+
+
+def _pipeline_metadata_columns(config: dict[str, Any]) -> set[str]:
+    # An explicit flat document override, even a reset, replaces component settings.
+    if any(key in config for key in ("table_column_mode", "table_column_roles", "table_column_names")):
+        sheet, prefix = config, "table_column_"
+    else:
+        sheets = [item["spreadsheet"] for key, item in config.items() if key.startswith("Parser:") and isinstance(item, dict) and isinstance(item.get("spreadsheet"), dict)]
+        if len(sheets) != 1:
+            # A graph with multiple spreadsheet parsers must supply the active one.
+            return set()
+        sheet, prefix = sheets[0], "column_"
+    if sheet.get(prefix + "mode") not in (None, "", "auto", "manual"):
+        return set()
+    roles, names = sheet.get(prefix + "roles"), sheet.get(prefix + "names")
+    if (roles is not None and not isinstance(roles, dict)) or (names is not None and not isinstance(names, list)):
+        return set()
+    roles = roles or {}
+    return {name for name in names or roles if isinstance(name, str) and name.strip() and roles.get(name, "both") in ("metadata", "both")}
+
+
+def _table_scalar(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
+
+
+def aggregate_table_doc_metadata(chunks: list[dict[str, Any]], parser_config: dict[str, Any]) -> dict[str, list[Any]]:
+    """Read selected pipeline cells without consuming index data or native table carriers."""
+    columns = _pipeline_metadata_columns(parser_config)
+    if not columns:
+        return {}
+    return _unique_column_values((name, value) for chunk in chunks if isinstance(row := chunk.get("chunk_data"), dict) for name, value in row.items() if name in columns and _table_scalar(value))
 
 
 def replace_owned_metadata(existing: dict[str, Any], old_owned: dict[str, list[Any]], contributions: list[dict[str, list[Any]]]) -> tuple[dict[str, Any], dict[str, list[Any]]]:

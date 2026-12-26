@@ -39,6 +39,7 @@ import logging
 import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import xxhash as _xxhash
 
@@ -2796,44 +2797,70 @@ async def _wiki_build_source_context(
 
 # --- artifactlink rewriting and doc-id collection ------------------------------
 
-_WIKILINK_PIPE_RE = re.compile(r"\[\[([^\[\]\|]+?)\|([^\[\]]+?)\]\]")
-_WIKILINK_SIMPLE_RE = re.compile(r"\[\[([^\[\]\|]+?)\]\]")
+# One pass preserves first occurrence order across both forms and keeps code,
+# escaped delimiters and image destinations out of the navigation graph.
+_WIKI_INLINE = re.compile(
+    r"\\.|(?<!`)(?P<ticks>`++)[^`]*+(?P=ticks)(?!`)"
+    r"|(?P<image>!)?(?:"
+    r"\[\[(?P<wiki>[^\[\]|]+)(?:\|(?P<display>[^\[\]]+))?\]\]"
+    r"|\[(?P<label>(?:\\.|[^\\\[\]])+)\]\((?P<href>[^()\s]+)\))"
+)
+_WIKI_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
-def _wiki_transform_links(content_md: str, kb_id: str) -> tuple[str, list[str]]:
-    """Rewrite ``[[slug]]`` / ``[[slug|display]]`` wikilinks to standard
-    markdown links whose href encodes ``(kb_id, slug)`` so a renderer can
-    fetch the target page from ES.
+def _wiki_artifact_slug(href: str, kb_id: str) -> str | None:
+    """Accept only local artifact paths. Preserve external links, anchors and queries as written."""
+    if "#" in href or "?" in href:
+        return None
+    try:
+        url = urlsplit(href)
+    except ValueError:
+        return None
+    if (url.scheme or url.netloc) and (url.scheme not in {"http", "https"} or url.netloc != "artifact"):
+        return None
+    path = url.path.removeprefix("./").removeprefix("/").removeprefix("artifact/")
+    dataset, _, slug = path.partition("/")
+    if dataset != kb_id or re.search(r"%2f", slug, re.IGNORECASE):
+        return None
+    try:
+        return unquote(slug, errors="strict")
+    except UnicodeDecodeError:
+        return None
 
-    Returns ``(rewritten_md, unique_outlinks)`` — outlinks are slug strings
-    in first-seen order. The href format is ``artifact/{kb_id}/{slug}`` which is
-    relative; clients are expected to map this to whatever route serves the
-    page (e.g. ``/api/v1/artifact/{kb_id}/{slug}``).
-    """
-    kb_id_str = str(kb_id)
-    seen: set[str] = set()
-    outlinks: list[str] = []
 
-    def _track(slug: str) -> None:
-        s = slug.strip()
-        if s and s not in seen:
-            seen.add(s)
-            outlinks.append(s)
+def _wiki_transform_links(content_md: str, kb_id: str, page_titles: dict[str, str] | None = None) -> tuple[str, list[str]]:
+    """Render readable same-KB links and return their unique slugs in document order."""
+    titles = page_titles or {}
+    links: dict[str, None] = {}
 
-    def _piped(m: re.Match) -> str:
-        slug = m.group(1).strip()
-        text = m.group(2).strip()
-        _track(slug)
-        return f"[{text}](artifact/{kb_id_str}/{slug})"
+    def render(match: re.Match[str]) -> str:
+        original = match[0]
+        if match["image"] or not (match["wiki"] or match["href"]):
+            return original
+        slug = match["wiki"].strip() if match["wiki"] else _wiki_artifact_slug(match["href"], kb_id)
+        if not slug or re.search(r"""[\\%?#"'<>\s\x00-\x1f()\[\]]""", slug) or any(part in {"", ".", ".."} for part in slug.split("/")):
+            return original
+        label = (match["display"] or match["label"] or slug).strip()
+        tail = slug.rsplit("/", 1)[-1]
+        if not match["display"] and label in {slug, tail}:
+            title = titles.get(slug, "").strip() or tail.replace("-", " ").replace("_", " ").strip().title()
+            # A plan title is plain text, never new Markdown syntax.
+            label = re.sub(r"([\\\[\]*_`<>])", r"\\\1", " ".join(title.split()) or label)
+        links[slug] = None
+        return f"[{label}](artifact/{kb_id}/{slug})"
 
-    def _simple(m: re.Match) -> str:
-        slug = m.group(1).strip()
-        _track(slug)
-        return f"[{slug}](artifact/{kb_id_str}/{slug})"
-
-    rewritten = _WIKILINK_PIPE_RE.sub(_piped, content_md or "")
-    rewritten = _WIKILINK_SIMPLE_RE.sub(_simple, rewritten)
-    return rewritten, outlinks
+    lines = (content_md or "").splitlines(keepends=True)
+    fence = ""
+    for i, line in enumerate(lines):
+        marker = _WIKI_FENCE.match(line)
+        if marker:
+            if not fence:
+                fence = marker[1]
+            elif marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif not fence and not line.startswith(("    ", "\t")):
+            lines[i] = _WIKI_INLINE.sub(render, line)
+    return "".join(lines), list(links)
 
 
 async def _wiki_collect_doc_ids(
@@ -3319,6 +3346,7 @@ async def wiki_refine_from_plan(
     all_claims = plan.get("_claims") or []
     # ``all_plan_slugs`` is implicitly deduped now (pages_spec is unique).
     all_plan_slugs = [p["slug"] for p in pages_spec]
+    page_titles = {str(p["slug"]): str(p.get("title") or "").strip() for p in pages_spec}
 
     # Build canonical entity/concept lookups for evidence fallback. When MAP
     # produced no claims (a real failure mode we've seen on Chinese / dense
@@ -3440,7 +3468,7 @@ async def wiki_refine_from_plan(
                     )
 
                 # Render artifactlinks once, here, after all LLM transforms.
-                content_md_rendered, outlinks = _wiki_transform_links(content_md_raw, kb_id)
+                content_md_rendered, outlinks = _wiki_transform_links(content_md_raw, kb_id, page_titles=page_titles)
                 source_doc_ids = await _wiki_collect_doc_ids(source_chunk_ids, tenant_id, kb_id)
                 summary = _wiki_extract_summary(content_md_rendered) or title
 

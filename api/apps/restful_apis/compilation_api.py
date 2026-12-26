@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -247,7 +246,6 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
     old = page["content_with_weight"]
     rendered, links = _wiki_transform_links(body.content_md, kb.id)
     if old != rendered:
-        links = list(dict.fromkeys([*links, *re.findall(r"\]\(artifact/" + re.escape(kb.id) + r"/([^)]+)\)", rendered)]))
         page = {
             **{k: v for k, v in page.items() if not k.endswith("_vec")},
             "content_with_weight": rendered,
