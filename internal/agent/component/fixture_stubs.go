@@ -67,4 +67,5 @@ func init() {
 	Register("PubMed", newPubMedComponent)
 	Register("ArXiv", newArxivComponent)
 	Register("GitHub", newGitHubComponent)
+	Register("KeenableSearch", newKeenableSearchComponent)
 }

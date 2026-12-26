@@ -480,6 +480,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 				}
 				emit("message", message)
 				end := map[string]any{"component_id": message["component_id"]}
+				if files := message["downloads"]; files != nil {
+					end["downloads"] = files
+				}
 				if ref != nil {
 					end["reference"] = ref
 				}

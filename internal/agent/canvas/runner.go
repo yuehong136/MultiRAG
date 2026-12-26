@@ -127,11 +127,11 @@ func nodeInputs(input map[string]any) map[string]any {
 	out := map[string]any{}
 	for key, value := range input {
 		k := strings.ToLower(key)
-		if strings.HasPrefix(k, "_") || strings.HasPrefix(k, "env.") {
+		if strings.HasPrefix(k, "_") || strings.HasPrefix(k, "env.") || strings.HasSuffix(k, "@download") || strings.HasSuffix(k, "@download_info") {
 			continue
 		}
 		switch k {
-		case "state", "user_id", "tenant_id", "webhook_payload", "files", "headers", "content", "audio", "system_prompt", "reasoning_content":
+		case "state", "user_id", "tenant_id", "webhook_payload", "files", "headers", "content", "audio", "download", "download_info", "system_prompt", "reasoning_content":
 			continue
 		}
 		if strings.Contains(k, "token") || strings.Contains(k, "secret") || strings.Contains(k, "password") || strings.Contains(k, "key") || strings.Contains(k, "auth") || strings.Contains(k, "cookie") {

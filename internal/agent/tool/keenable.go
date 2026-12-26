@@ -213,6 +213,19 @@ func (k *KeenableTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	}, nil
 }
 
+func (k *KeenableTool) GetInputForm() map[string]any {
+	return map[string]any{
+		"query": map[string]any{
+			"name": "Query",
+			"type": "line",
+		},
+		"site": map[string]any{
+			"name": "Site",
+			"type": "line",
+		},
+	}
+}
+
 // InvokableRun performs the Keenable search.
 func (k *KeenableTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.Option) (string, error) {
 	var p keenableParams
@@ -265,7 +278,7 @@ func (k *KeenableTool) InvokableRun(ctx context.Context, argsJSON string, _ ...t
 	}
 
 	body := keenableRequestBody{
-		Query: p.Query,
+		Query: strings.TrimSpace(p.Query),
 		Mode:  mode,
 	}
 	if site := strings.TrimSpace(p.Site); site != "" {
@@ -293,6 +306,10 @@ func (k *KeenableTool) InvokableRun(ctx context.Context, argsJSON string, _ ...t
 			fmt.Errorf("keenable: decode response: %w", err)
 	}
 
+	if raw.Results == nil {
+		err := fmt.Errorf("keenable: response is missing results")
+		return keenableErrJSON(err), err
+	}
 	results := raw.Results
 	if len(results) > topN {
 		results = results[:topN]

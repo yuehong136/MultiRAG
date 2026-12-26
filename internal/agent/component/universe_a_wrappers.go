@@ -37,6 +37,7 @@ import (
 	"maps"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/dao"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1462,6 +1463,221 @@ func googleAboutDescription(v any) string {
 		return ""
 	}
 	return stringParam(source["description"])
+}
+
+type keenableInvoker interface {
+	InvokableRun(ctx context.Context, argsJSON string, opts ...einotool.Option) (string, error)
+}
+
+type keenableSearchComponent struct {
+	inner             keenableInvoker
+	query, site, mode string
+	topN              int
+}
+
+func newKeenableSearchComponent(params map[string]any) (Component, error) {
+	key, _ := params["api_key"].(string)
+	if use, ok := params["use_server_key"].(bool); ok && use {
+		key = strings.TrimSpace(os.Getenv("KEENABLE_API_KEY"))
+		if key == "" {
+			return nil, errors.New("Keenable server API key is not configured")
+		}
+	} else if _, present := params["use_server_key"]; present && !ok {
+		return nil, errors.New("invalid Keenable credential setting")
+	}
+	if _, present := params["top_n"]; present && toIntParam(params["top_n"]) <= 0 {
+		return nil, errors.New("Keenable top_n must be positive")
+	}
+	switch strings.TrimSpace(stringParam(params["mode"])) {
+	case "realtime":
+		if strings.TrimSpace(key) == "" {
+			return nil, errors.New("Keenable realtime mode requires an API key")
+		}
+	case "", "pro":
+	default:
+		return nil, errors.New("Keenable mode must be pro or realtime")
+	}
+	return newKeenableSearchComponentWithInvoker(agenttool.NewKeenableToolWithAPIKey(nil, key), params), nil
+}
+
+func newKeenableSearchComponentWithInvoker(inner keenableInvoker, params map[string]any) Component {
+	if inner == nil {
+		inner = agenttool.NewKeenableTool()
+	}
+	mode := strings.TrimSpace(stringParam(params["mode"]))
+	if mode == "" {
+		mode = "pro"
+	}
+	topN := toIntParam(params["top_n"])
+	if topN <= 0 {
+		topN = 10
+	}
+	return &keenableSearchComponent{
+		inner: inner,
+		query: stringParam(params["query"]),
+		mode:  mode,
+		topN:  topN,
+		site:  stringParam(params["site"]),
+	}
+}
+
+func (c *keenableSearchComponent) Name() string { return "KeenableSearch" }
+
+func (c *keenableSearchComponent) Inputs() map[string]string {
+	return map[string]string{"query": "Search query.", "site": "Optional single-domain filter."}
+}
+
+func (c *keenableSearchComponent) GetInputForm() map[string]any {
+	return agenttool.NewKeenableTool().GetInputForm()
+}
+
+func (c *keenableSearchComponent) Outputs() map[string]string {
+	return map[string]string{
+		"formalized_content": "Rendered search results for downstream LLM prompts.",
+		"json":               "Raw Keenable result list.",
+	}
+}
+
+func (c *keenableSearchComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Only saved node parameters may select credentials, mode and result limits.
+	query, supplied := inputs["query"].(string)
+	if !supplied {
+		query = c.query
+	}
+	site := c.site
+	if strings.TrimSpace(site) == "" {
+		site = stringParam(inputs["site"])
+	}
+	state, _, stateErr := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	for _, value := range []*string{&query, &site} {
+		if runtime.VarRefPattern.MatchString(*value) {
+			if stateErr != nil || state == nil {
+				return nil, errors.New("Keenable template requires canvas state")
+			}
+			resolved, err := runtime.ResolveTemplate(*value, state)
+			if err != nil {
+				return nil, err
+			}
+			*value = resolved
+		}
+		*value = strings.TrimSpace(*value)
+	}
+	if query == "" {
+		return map[string]any{"formalized_content": "", "json": []any{}}, nil
+	}
+	args := map[string]any{"query": query, "mode": c.mode, "top_n": c.topN}
+	if site != "" {
+		args["site"] = site
+	}
+	argsJSON, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.inner.InvokableRun(ctx, string(argsJSON))
+	if err != nil {
+		return nil, fmt.Errorf("canvas: KeenableSearch: %w", err)
+	}
+	decoded, err := parseToolEnvelope(out)
+	if err != nil {
+		return nil, err
+	}
+	if message := strings.TrimSpace(stringParam(decoded["_ERROR"])); message != "" {
+		return nil, fmt.Errorf("canvas: KeenableSearch: %s", message)
+	}
+	results, ok := decoded["results"].([]any)
+	if !ok {
+		return nil, errors.New("canvas: KeenableSearch: invalid results list")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	chunks, docAggs := buildKeenableReferences(results)
+	if stateErr == nil && state != nil {
+		state.SetRetrievalReferences(chunks, docAggs)
+	}
+	return map[string]any{
+		"formalized_content": renderKeenableReferences(chunks),
+		"json":               results,
+	}, nil
+}
+
+func (c *keenableSearchComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
+	out, err := c.Invoke(ctx, inputs)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan map[string]any, 1)
+	ch <- out
+	close(ch)
+	return ch, nil
+}
+
+func buildKeenableReferences(results []any) ([]map[string]any, []map[string]any) {
+	chunks := make([]map[string]any, 0, len(results))
+	docAggs := make([]map[string]any, 0, len(results))
+	for _, item := range results {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		content := strings.TrimSpace(stringParam(m["snippet"]))
+		if content == "" {
+			content = stringParam(m["description"])
+		}
+		content = truncateRunes(strings.Join(strings.Fields(content), " "), 10000)
+		if content == "" {
+			continue
+		}
+		documentID := strconv.FormatInt(githubHashInt(content, 100000000), 10)
+		title := keenableValueString(m["title"])
+		url := keenableValueString(m["url"])
+		displayID := strconv.FormatInt(githubHashInt(documentID, 500), 10)
+		chunks = append(chunks, map[string]any{
+			"id":            displayID,
+			"chunk_id":      documentID,
+			"content":       content,
+			"doc_id":        documentID,
+			"document_id":   documentID,
+			"docnm_kwd":     title,
+			"document_name": title,
+			"similarity":    1,
+			"score":         1,
+			"url":           url,
+		})
+		docAggs = append(docAggs, map[string]any{
+			"doc_name": title,
+			"doc_id":   documentID,
+			"count":    1,
+			"url":      url,
+		})
+	}
+	return chunks, docAggs
+}
+
+func renderKeenableReferences(chunks []map[string]any) string {
+	if len(chunks) == 0 {
+		return ""
+	}
+	blocks := make([]string, 0, len(chunks))
+	for _, chunk := range chunks {
+		blocks = append(blocks, strings.Join([]string{
+			"\nID: " + keenableValueString(chunk["id"]),
+			"├── Title: " + keenableValueString(chunk["docnm_kwd"]),
+			"├── URL: " + keenableValueString(chunk["url"]),
+			"└── Content:\n" + keenableValueString(chunk["content"]),
+		}, "\n"))
+	}
+	return strings.Join(blocks, "\n")
+}
+
+func keenableValueString(value any) string {
+	if value == nil {
+		return "None"
+	}
+	return strings.TrimSpace(fmt.Sprint(value))
 }
 
 type duckDuckGoInvoker interface {
