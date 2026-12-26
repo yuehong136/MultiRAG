@@ -43,6 +43,7 @@ type AgentParam struct {
 	ModelID               string
 	SystemPrompt          string
 	UserPrompt            string
+	emptyUserPrompt       bool // An explicitly blank prompt after a form differs from an omitted prompt.
 	Temperature           *float64
 	TopP                  *float64
 	Tools                 []string // Agent-visible tool names resolved into Eino BaseTool instances
@@ -310,7 +311,7 @@ func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, orde
 	state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
 	// Never re-interpret the user's query as a template.
 	if shouldFallbackToSysQuery(p.UserPrompt) {
-		if state != nil {
+		if state != nil && (!p.emptyUserPrompt || strings.TrimSpace(p.SystemPrompt) == "") {
 			p.UserPrompt, _ = state.GetSys("query").(string)
 		}
 		if strings.TrimSpace(p.UserPrompt) == "" {
@@ -531,7 +532,7 @@ const agentUserPromptSchemaDefault = "This is the order you need to send to the 
 
 // promptMessagesFromParams extracts the Python DSL `prompts` list into
 // the single system/user prompt shape supported by the Go ReAct runner.
-func promptMessagesFromParams(params map[string]any) (systemPrompt, userPrompt string, ok bool) {
+func promptMessagesFromParams(params map[string]any) (systemPrompt, userPrompt string, hasUser bool) {
 	raw, exists := params["prompts"]
 	if !exists {
 		return "", "", false
@@ -561,7 +562,7 @@ func promptMessagesFromParams(params map[string]any) (systemPrompt, userPrompt s
 		if len(systems) == 0 && len(users) == 0 {
 			return "", "", false
 		}
-		return strings.Join(systems, "\n"), strings.Join(users, "\n"), true
+		return strings.Join(systems, "\n"), strings.Join(users, "\n"), len(users) > 0
 	case []map[string]any:
 		items := make([]any, 0, len(v))
 		for _, item := range v {
@@ -625,14 +626,15 @@ func mergeAgentParam(base AgentParam, inputs map[string]any, runtimeInputs bool)
 	}
 	// Configured prompts take precedence over the legacy user_prompt.
 	// A runtime user_prompt overrides either form for a delegated task.
-	sys, user, ok := promptMessagesFromParams(inputs)
-	if ok {
-		p.SystemPrompt = appendPromptText(p.SystemPrompt, sys)
-		if !shouldFallbackToSysQuery(user) {
+	sys, user, hasUser := promptMessagesFromParams(inputs)
+	p.SystemPrompt = appendPromptText(p.SystemPrompt, sys)
+	if hasUser {
+		p.emptyUserPrompt = strings.TrimSpace(user) == ""
+		if p.emptyUserPrompt || !shouldFallbackToSysQuery(user) {
 			p.UserPrompt = user
 		}
 	}
-	if v, ok := stringFrom(inputs, "user_prompt"); ok && !shouldFallbackToSysQuery(v) && (runtimeInputs || shouldFallbackToSysQuery(user)) {
+	if v, ok := stringFrom(inputs, "user_prompt"); ok && !shouldFallbackToSysQuery(v) && (runtimeInputs || (!p.emptyUserPrompt && shouldFallbackToSysQuery(user))) {
 		p.UserPrompt = v
 	}
 	if v, ok := intFrom(inputs, "max_rounds"); ok {
