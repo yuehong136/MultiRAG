@@ -295,7 +295,7 @@ func (s *TenantService) ListTenantDefaultModelsWithContext(ctx context.Context, 
 
 func providerAllowsEmptyModelKey(name string) bool {
 	switch strings.ToLower(name) {
-	case "vllm", "ollama", "lm-studio", "localai", "xinference", "mineru_local", "paddleocr_local", "modelscope":
+	case "funasr", "vllm", "ollama", "lm-studio", "localai", "xinference", "mineru_local", "paddleocr_local", "modelscope":
 		return true
 	}
 	return false
