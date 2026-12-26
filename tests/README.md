@@ -277,7 +277,7 @@ xdist 的每个进程使用独立 scratch 库和随机外部资源，进程内�
 - `run.json`：套件、选中/未选择的文件（仓库相对 POSIX 路径）、依赖服务、复用/临时来源、准备与总耗时、退出码、Python/平台/关键包版本。
 - `execution-main.json` / `execution-gw*.json`：收集耗时、选中/排除用例、乱序种子、fixture 并发数和 setup/call/teardown 结果。
 - `events-main.jsonl` / `events-gw*.jsonl`：逐用例开始和阶段完成记录；进程中途退出也能定位停顿。
-- `junit.xml`：pytest 标准结果；控制台同时打印最慢 25 项。
+- `junit.xml`：pytest 标准结果；控制台打印最慢的 25 个阶段，并按用例合计准备、执行与清理耗时。满 1、5、10 秒分别标为 `**`、`***`、`****`，最多显示 25 条慢用例。
 
 `REQUIRE_SERVICES=1` 下，选中集成/质量用例及模块收集时的意外 skip 转为失败，正常 xfail
 保持 pytest 语义。CI 保存报告和失败时服务日志 14 天。证据目录忽略入库，不写配置或凭据。

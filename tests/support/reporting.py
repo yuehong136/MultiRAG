@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import time
+from collections import defaultdict
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any
@@ -123,3 +124,20 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     path = root / f"execution-{state['worker']}.json"
     path.write_text(json.dumps(state, indent=2) + "\n")
     path.chmod(0o600)
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter, config: pytest.Config) -> None:
+    """Group setup, call and teardown across workers without changing outcomes."""
+    if not config.getoption("--test-report-dir"):
+        return
+    totals: dict[str, float] = defaultdict(float)
+    for reports in terminalreporter.stats.values():
+        for report in reports:
+            if isinstance(report, pytest.TestReport):
+                totals[report.nodeid] += report.duration
+    slow = sorted(((seconds, nodeid) for nodeid, seconds in totals.items() if seconds >= 1), reverse=True)
+    if slow:
+        terminalreporter.write_sep("=", "slow tests including setup and teardown (up to 25)")
+        for seconds, nodeid in slow[:25]:
+            marker = "****" if seconds >= 10 else "***" if seconds >= 5 else "**"
+            terminalreporter.write_line(f"{marker:4} [{seconds:.3f}s] {nodeid}")
