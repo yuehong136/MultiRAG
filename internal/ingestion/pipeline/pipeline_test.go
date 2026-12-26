@@ -378,6 +378,73 @@ func TestPipelineRunResumableAutoResumes(t *testing.T) {
 	}
 }
 
+type oneShotErrStage struct {
+	mockCanvasStage
+	attempts int
+}
+
+func (s *oneShotErrStage) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	s.attempts++
+	if s.attempts == 1 {
+		return nil, errors.New("simulated terminal failure")
+	}
+	return s.mockCanvasStage.Invoke(ctx, inputs)
+}
+
+// A redelivery of the same attempt can recover a persisted checkpoint.
+// The terminal stage failed after the last non-terminal stage completed.
+func TestPipelineRunResumableCrossRunResume(t *testing.T) {
+	ctx := t.Context()
+	store := newMemCheckpointStore()
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	tracker := canvas.NewRunTrackerWithClient(client, time.Hour)
+	first := &mockCanvasStage{output: map[string]any{"parsed": true}}
+	last := &oneShotErrStage{mockCanvasStage: mockCanvasStage{output: map[string]any{"finished": true}}}
+	const taskID = "cross-run"
+	pipe, err := NewPipelineFromDSL([]byte(`{"components":{
+		"begin":{"obj":{"component_name":"Begin","params":{}},"downstream":["input"]},
+		"input":{"obj":{"component_name":"Parser","params":{}},"upstream":["begin"],"downstream":["output"]},
+		"output":{"obj":{"component_name":"Tokenizer","params":{}},"upstream":["input"]}
+	},"path":["begin","input","output"],"graph":{"nodes":[]}}`), taskID, WithCheckPointStore(store), WithRunTracker(tracker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe.WithComponentFactory(func(name string, _ map[string]any) (runtime.Component, error) {
+		switch name {
+		case "Begin":
+			return &mockCanvasStage{}, nil
+		case "Parser":
+			return first, nil
+		case "Tokenizer":
+			return last, nil
+		}
+		return nil, fmt.Errorf("unexpected component %s", name)
+	})
+	inputs := map[string]any{"name": "redelivery"}
+	if _, err := pipe.Run(ctx, inputs); err == nil || first.calls != 1 || last.attempts != 1 || last.calls != 0 {
+		t.Fatalf("first delivery err=%v first=%d terminal=%d/%d", err, first.calls, last.calls, last.attempts)
+	}
+	if raw, ok, err := store.Get(ctx, taskID); err != nil || !ok || len(raw) == 0 {
+		t.Fatalf("missing checkpoint after failed delivery: ok=%v err=%v", ok, err)
+	}
+	if id, ok, err := tracker.GetInterruptID(ctx, taskID); err != nil || !ok || id == "" {
+		t.Fatalf("missing interrupt after failed delivery: ok=%v err=%v", ok, err)
+	}
+	result, err := pipe.Run(ctx, inputs)
+	output, _ := result["output"].(map[string]any)
+	if err != nil || first.calls != 1 || last.attempts != 2 || last.calls != 1 || output["finished"] != true {
+		t.Fatalf("redelivery err=%v first=%d terminal=%d/%d output=%v", err, first.calls, last.calls, last.attempts, output)
+	}
+	if _, ok, err := store.Get(ctx, taskID); err != nil || ok {
+		t.Fatalf("checkpoint retained after success: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := tracker.GetInterruptID(ctx, taskID); err != nil || ok {
+		t.Fatalf("interrupt retained after success: ok=%v err=%v", ok, err)
+	}
+}
+
 // TestPipelineRun_RequireResumeRejectsWithoutStore verifies M4 (plan §6.a
 // 方案 A): with WithRequireResume set and no checkpoint store resolvable (no
 // injected store, no global Redis in unit scope), Run must refuse to start
