@@ -48,7 +48,7 @@ def test_missing_replica_bootstraps_authorized_sql_draft(release_api: dict[str, 
     )
     assert denied.status_code == 403 and denied.json()["retcode"] != 0
     assert sorted(REDIS_CONN.REDIS.keys(f"canvas:replica:{agent_id}:*")) == keys_before
-    result = env["client"].post(f"{env['base']}/api/v1/agents/chat/completions", json={"agent_id": agent_id, "user_id": runtime_user, "query": "runtime query"}, timeout=30)
+    result = env["client"].post(f"{env['base']}/api/v1/agents/chat/completions", json={"agent_id": agent_id, "user_id": runtime_user, "query": "runtime query", "stream": True}, timeout=30)
     assert result.status_code == 200 and result.headers["content-type"].startswith("text/event-stream"), result.text
     events = sse_events(result.text)
     assert any(event["event"] == "message" and event["data"]["content"] == "draft reply" for event in events)
@@ -133,6 +133,7 @@ def test_runtime_question_headers_keep_authenticated_context(release_api: dict[s
             "tenant_id": env["owners"][1],
             "run_context": {"tenant_id": env["owners"][1]},
             "prepared_run": {},
+            "stream": True,
         },
         timeout=30,
     )

@@ -36,7 +36,7 @@ def test_generated_download_bytes_and_owner_scope(runtime_upload_api: dict[str, 
     generator._param.include_download_info_in_content = include
     generator._param.content = "Confidential generation marker 中文"
     generator._param.filename = "generated-report"
-    generator._canvas = SimpleNamespace(get_tenant_id=lambda: env["owners"][0])
+    generator._canvas = SimpleNamespace(get_tenant_id=lambda: env["owners"][0], artifact_owner_id=env["owners"][0])
     generator._default_output_directory = str(tmp_path / "generated")
     headers = {"Authorization": f"Bearer {env['jwt']}"}
     foreign_headers = {"Authorization": "Bearer " + apps.manager.create_access_token(data={"sub": env["owners"][1]})}
@@ -64,7 +64,7 @@ def test_generated_download_bytes_and_owner_scope(runtime_upload_api: dict[str, 
             info = generator._invoke()
         payload = json.loads(generator.output("download"))
         assert payload == info
-        assert set(info) == {"doc_id", "filename", "mime_type", "size", "base64", "include_download_info_in_content"}
+        assert set(info) == {"doc_id", "preview_url", "filename", "mime_type", "size", "base64", "include_download_info_in_content"}
         assert info["filename"] == f"generated-report.{extension}" and info["mime_type"] == mime
         physical = read_object(env["storage"], env["bucket"], f"{env['owners'][0]}/{info['doc_id']}")
         assert base64.b64decode(info["base64"], validate=True) == generated["bytes"] == physical == expected

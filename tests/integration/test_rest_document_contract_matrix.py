@@ -39,11 +39,11 @@ def test_document_list_parameter_matrix_and_concurrent_readback(rest_documents: 
     path = f"/datasets/{env['datasets'][0]}/documents"
     token = env[credential_kind][0]
     before = snapshot(env)
-    # Time filters deliberately preserve the pre-time-filter total in this API.
+    # Time filters run in SQL with the others, so the total counts only matching rows.
     filters = [
         ({}, 5, 5),
-        ({"create_time_from": 9999999999000}, 0, 5),
-        ({"create_time_to": 1}, 0, 5),
+        ({"create_time_from": 9999999999000}, 0, 0),
+        ({"create_time_to": 1}, 0, 0),
         ({"create_time_from": 0, "create_time_to": 9999999999000}, 5, 5),
         ({"keywords": ""}, 5, 5),
         ({"keywords": "0"}, 1, 1),
