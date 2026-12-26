@@ -102,21 +102,64 @@ func ExtractPipelineDefaults(dsl map[string]any) map[string]any {
 			continue
 		}
 		editable := deepCopyMap(params)
-		delete(editable, "outputs")
-		if families, ok := editable["setups"].(map[string]any); ok && name == "Parser" {
-			delete(editable, "setups")
-			for family, opts := range families {
-				if _, direct := editable[family]; !direct {
-					editable[family] = opts
-				}
-			}
+		if name == "Parser" {
+			flattenParserSetups(editable)
 		}
+		delete(editable, "outputs")
 		if defaults == nil {
 			defaults = make(map[string]any)
 		}
 		defaults[id] = editable
 	}
 	return defaults
+}
+
+// Direct families replace their whole legacy counterpart, including {}.
+func flattenParserSetups(params map[string]any) {
+	families, ok := params["setups"].(map[string]any)
+	if !ok {
+		return
+	}
+	delete(params, "setups")
+	for family, options := range families {
+		if family == "outputs" || family == "setups" {
+			continue
+		}
+		if _, direct := params[family]; !direct {
+			params[family] = options
+		}
+	}
+}
+
+// MergePipelineParameters seeds only edited parameter keys missing from the
+// saved node. A saved key already replaces the entire canvas value at runtime.
+func MergePipelineParameters(saved, patch, defaults map[string]any, parserIDs map[string]bool) map[string]any {
+	base := DeepMergeMaps(nil, saved)
+	changes := deepCopyMap(patch)
+	for id, raw := range changes {
+		edit, ok := raw.(map[string]any)
+		node, known := defaults[id].(map[string]any)
+		if !ok || (!known && !parserIDs[id]) {
+			continue
+		}
+		current, _ := base[id].(map[string]any)
+		if current == nil {
+			current = make(map[string]any)
+			base[id] = current
+		}
+		if parserIDs[id] {
+			flattenParserSetups(current)
+			flattenParserSetups(edit)
+		}
+		for key := range edit {
+			if _, exists := current[key]; !exists {
+				if value, found := node[key]; found {
+					current[key] = value
+				}
+			}
+		}
+	}
+	return DeepMergeMaps(base, changes)
 }
 
 // InjectExtractorLLMID binds newly selected extractors to the dataset tenant.

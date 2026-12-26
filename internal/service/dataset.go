@@ -461,7 +461,7 @@ func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID strin
 			if err != nil {
 				return err
 			}
-			cfg, err := pipelineParserConfig(defaults, parserConfig, datasetChatModel(tenant))
+			cfg, err := defaults.parserConfig(defaults.params, parserConfig, datasetChatModel(tenant))
 			if err != nil {
 				return err
 			}
@@ -769,9 +769,14 @@ func datasetChatModel(tenant *entity.Tenant) string {
 
 var errDatasetParserConfig = errors.New("Invalid dataset parser configuration")
 
+type datasetPipeline struct {
+	params  map[string]any
+	parsers map[string]bool
+}
+
 // Lock the owned canvas through the write. A foreign or non-dataflow ID must
 // never expose even the default parameters of its components.
-func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]any) (map[string]any, error) {
+func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]any) (*datasetPipeline, error) {
 	var row entity.UserCanvas
 	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "dsl").Where("id=? AND user_id=? AND canvas_category=?", id, tenantID, "dataflow_canvas").Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -788,6 +793,7 @@ func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]
 	if err != nil || graph.Components["File"].Obj.ComponentName != "File" || len(graph.Path) > 0 || len(graph.Components["File"].Upstream) > 0 {
 		return nil, errDatasetParserConfig
 	}
+	parsers := make(map[string]bool)
 	for key, value := range patch {
 		node, known := graph.Components[key]
 		if !known {
@@ -799,6 +805,18 @@ func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]
 		params, ok := value.(map[string]any)
 		if !ok || params == nil || node.Obj.ComponentName == "File" {
 			return nil, errDatasetParserConfig
+		}
+		if node.Obj.ComponentName == "Parser" {
+			parsers[key] = true
+			if setups, present := params["setups"]; present {
+				families, ok := setups.(map[string]any)
+				if !ok || families == nil {
+					return nil, errDatasetParserConfig
+				}
+				if _, outputs := families["outputs"]; outputs {
+					return nil, errDatasetParserConfig
+				}
+			}
 		}
 		if _, hasOutputs := params["outputs"]; hasOutputs {
 			return nil, errDatasetParserConfig
@@ -813,13 +831,13 @@ func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]
 			}
 		}
 	}
-	return common.ExtractPipelineDefaults(dsl), nil
+	return &datasetPipeline{params: common.ExtractPipelineDefaults(dsl), parsers: parsers}, nil
 }
 
 // A save merges nested defaults. A later run replaces only the supplied
 // top-level parameter keys of each component.
-func pipelineParserConfig(base, patch map[string]any, seedModel string) (entity.JSONMap, error) {
-	cfg := common.DeepMergeMaps(base, patch)
+func (p datasetPipeline) parserConfig(base, patch map[string]any, seedModel string) (entity.JSONMap, error) {
+	cfg := common.MergePipelineParameters(base, patch, p.params, p.parsers)
 	common.InjectExtractorLLMID(cfg, seedModel)
 	if err := validateDatasetParserConfigSize(cfg); err != nil {
 		return nil, fmt.Errorf("%w: %v", errDatasetParserConfig, err)
@@ -1404,7 +1422,7 @@ func updateDatasetParser(tx *gorm.DB, tenant *entity.Tenant, kb *entity.Knowledg
 	if selected != "" {
 		if !explicit && len(datasetSettings(req.ParserConfig)) == len(req.ParserConfig) {
 			if len(req.ParserConfig) > 0 {
-				cfg, err := pipelineParserConfig(kb.ParserConfig, req.ParserConfig, "")
+				cfg, err := (datasetPipeline{}).parserConfig(kb.ParserConfig, req.ParserConfig, "")
 				if err != nil {
 					return err
 				}
@@ -1419,11 +1437,11 @@ func updateDatasetParser(tx *gorm.DB, tenant *entity.Tenant, kb *entity.Knowledg
 		base := map[string]any(kb.ParserConfig)
 		model := ""
 		if selected != current {
-			base = common.DeepMergeMaps(defaults, datasetSettings(kb.ParserConfig))
+			base = common.DeepMergeMaps(defaults.params, datasetSettings(kb.ParserConfig))
 			model = datasetChatModel(tenant)
 		}
 		if selected != current || len(req.ParserConfig) > 0 {
-			cfg, err := pipelineParserConfig(base, req.ParserConfig, model)
+			cfg, err := defaults.parserConfig(base, req.ParserConfig, model)
 			if err != nil {
 				return err
 			}
