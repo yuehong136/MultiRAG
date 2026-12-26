@@ -166,15 +166,16 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
 
 
 def instance_projection(instance: TenantModelInstance, provider: TenantModelProvider) -> dict[str, Any]:
+    label = catalog_label(provider.provider_name)
     return {
         "id": instance.id,
         "provider_id": provider.id,
         "provider_name": provider.provider_name,
         "instance_name": instance.instance_name,
         "has_api_key": bool(instance.api_key),
-        "supports_balance": supports_balance(provider.provider_name),
+        "supports_balance": supports_balance(label),
         "base_url": instance.base_url,
-        "region": provider_transport(provider.provider_name, instance.api_key, instance.base_url, instance.region, stored=True)[2] if instance.api_key or instance.base_url or instance.region else "",
+        "region": provider_transport(label, instance.api_key, instance.base_url, instance.region, stored=True)[2] if instance.api_key or instance.base_url or instance.region else "",
         "status": instance.status,
     }
 
@@ -205,7 +206,7 @@ async def lock_owner(db: AsyncSession, tenant_id: str) -> Tenant:
     return owner
 
 
-def _catalog_selector(selector: str) -> str:
+def catalog_label(selector: str) -> str:
     """Keep the factory's spelling when a catalog label has a unique match."""
     selector = selector.strip()
     matches = {item["name"] for item in public_factories() if item["name"].lower() == selector.lower()}
@@ -230,7 +231,7 @@ async def _find_provider(db: AsyncSession, tenant_id: str, selector: str) -> Ten
 async def catalog_provider_name(db: AsyncSession, tenant_id: str, selector: str) -> str:
     """A public factory can be browsed before it has a tenant registration."""
     provider = await _find_provider(db, tenant_id, selector)
-    return provider.provider_name if provider is not None else _catalog_selector(selector)
+    return catalog_label(provider.provider_name if provider is not None else selector)
 
 
 async def provider_for_owner(db: AsyncSession, tenant_id: str, name: str) -> TenantModelProvider:
@@ -256,7 +257,7 @@ async def instance_for_owner(db: AsyncSession, tenant_id: str, provider_name: st
 
 async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
-    name = _catalog_selector(name)
+    name = catalog_label(name)
     if name not in {item["name"] for item in public_factories()}:
         raise LookupError("Provider not found")
     catalog(name)
@@ -265,7 +266,7 @@ async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str,
         raise ModelConflict("Ambiguous provider name")
     if existing:
         provider = existing[0]
-        return {"id": provider.id, "name": provider.provider_name, "status": provider.status}
+        return {"id": provider.id, "name": name, "status": provider.status}
     provider = TenantModelProvider(id=uuid4().hex, tenant_id=tenant_id, provider_name=name, status="active")
     db.add(provider)
     await db.flush()
@@ -328,8 +329,9 @@ async def update_instance_models(db: AsyncSession, tenant_id: str, provider_name
     missing = set(request.model_name) - registered.keys()
     declarations = {}
     if missing:
-        region = provider_transport(provider.provider_name, instance.api_key, instance.base_url, instance.region, stored=True)[2]
-        declarations = {model.model_name: model for model in catalog(provider.provider_name, region) if model.model_name in missing}
+        label = catalog_label(provider.provider_name)
+        region = provider_transport(label, instance.api_key, instance.base_url, instance.region, stored=True)[2]
+        declarations = {model.model_name: model for model in catalog(label, region) if model.model_name in missing}
         if missing - declarations.keys():
             raise LookupError("Model not found")
 
@@ -412,7 +414,7 @@ async def verify_candidate(db: AsyncSession, tenant_id: str, provider_name: str,
     if db.new or db.dirty or db.deleted:
         raise ValueError("Connection verification requires a clean transaction")
     provider = await _find_provider(db, tenant_id, provider_name)
-    name = provider.provider_name if provider is not None else provider_name
+    name = catalog_label(provider.provider_name if provider is not None else provider_name)
     return await _verify_registration(db, tenant_id, provider, name, request, candidate_models(name, request))
 
 
@@ -637,10 +639,8 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     selector = provider_name
     existing = await _find_provider(db, tenant_id, selector)
     existing_id = existing.id if existing is not None else None
-    if existing is not None:
-        provider_name = existing.provider_name
-    else:
-        provider_name = _catalog_selector(provider_name)
+    stored_name = existing.provider_name if existing is not None else None
+    provider_name = catalog_label(stored_name if stored_name is not None else selector)
     draft = request.model_fields_set == {"instance_name"}
     if draft and provider_name not in {item["name"] for item in public_factories()}:
         raise LookupError("Provider not found")
@@ -656,7 +656,7 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     provider = await _find_provider(db, tenant_id, selector)
     if existing_id is not None and (provider is None or provider.id != existing_id):
         raise ModelConflict("Provider changed during verification")
-    if provider is not None and provider.provider_name != provider_name:
+    if provider is not None and provider.provider_name != (stored_name if stored_name is not None else provider_name):
         raise ModelConflict("Provider changed during verification")
     if provider is None:
         if await db.scalar(select(TenantModelProvider.id).where(TenantModelProvider.tenant_id == tenant_id, func.lower(TenantModelProvider.provider_name) == provider_name.lower())):

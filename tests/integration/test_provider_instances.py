@@ -2619,3 +2619,47 @@ def test_saved_model_discovery_uses_owned_connection_and_no_inference(http: tupl
         with Session(engine) as db:
             assert db.get(TenantModelInstance, instance_id).api_key == "rotated-fixture"
             assert set(db.scalars(select(TenantModel.model_name))) == {"known", "org/embed"}
+
+
+def test_historical_provider_spelling_uses_catalog_without_rewriting_identity(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _ = http
+    root = "/api/v1/providers"
+    instance = create(client)
+    identifier = instance["provider_id"]
+    with Session(engine) as db:
+        db.execute(update(TenantModelProvider).where(TenantModelProvider.id == identifier).values(provider_name="openai"))
+        db.commit()
+
+    for suffix in ("", "?available=true"):
+        response = client.get(root + suffix, follow_redirects=False)
+        assert response.status_code == 200
+        (row,) = response.json()["data"]["items"]
+        assert row["name"] == "OpenAI" and row["has_instance"] is True
+        assert "image2text" in row["model_types"]
+    repeated = client.put(root, json={"provider_name": " OpEnAi "}, follow_redirects=False)
+    assert repeated.status_code == 200
+    assert repeated.json()["data"] == {"id": identifier, "name": "OpenAI", "status": "active"}
+    for selector in (identifier, "OpenAI", "openai"):
+        path = f"{root}/{selector}"
+        assert client.get(path).json()["data"]["name"] == "OpenAI"
+        assert client.get(f"{path}/instances").json()["data"]["items"][0]["id"] == instance["id"]
+        for suffix in ("/models", "/instances/first/models?supported=true"):
+            response = client.get(path + suffix)
+            assert response.status_code == 200 and "catalog-chat" in response.text
+    draft = client.post(root + "/OpenAI/instances", json={"instance_name": "draft"})
+    assert draft.status_code == 200 and draft.json()["data"]["provider_id"] == identifier
+
+    other = uuid4().hex
+    with Session(engine) as reader:
+        assert reader.scalar(select(TenantModelProvider.provider_name).where(TenantModelProvider.id == identifier)) == "openai"
+        assert reader.scalar(select(func.count()).select_from(TenantModelProvider).where(TenantModelProvider.tenant_id == owner)) == 1
+        assert reader.scalar(select(func.count()).select_from(TenantModelInstance).where(TenantModelInstance.provider_id == identifier)) == 2
+        reader.add(TenantModelProvider(id=other, tenant_id=owner, provider_name="OpenAI", status="active"))
+        reader.commit()
+
+    # Two exact selectors must never be collapsed or inherit each other's instances.
+    rows = client.get(root).json()["data"]["items"]
+    assert {row["name"]: (row["id"], row["has_instance"]) for row in rows} == {"OpenAI": (other, False), "openai": (identifier, True)}
+    assert client.get(root + "/OpenAI/instances").json()["data"]["items"] == []
+    assert client.get(root + "/OPENAI/instances").status_code == 404
+    assert client.put(root, json={"provider_name": "openai"}).status_code == 409

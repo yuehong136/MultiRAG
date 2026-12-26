@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from typing import Any
 
@@ -159,11 +160,14 @@ async def write(db: AsyncSession, operation: Callable[[], Awaitable[Any]]) -> di
 
 @router.get("/providers")
 async def providers(request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
-    configured = set(
-        await db.scalars(
-            select(TenantModelProvider.provider_name).join(TenantModelInstance, TenantModelInstance.provider_id == TenantModelProvider.id).where(TenantModelProvider.tenant_id == user.id).distinct()
-        )
-    )
+    has_instance = select(TenantModelInstance.id).where(TenantModelInstance.provider_id == TenantModelProvider.id).exists()
+    query = select(TenantModelProvider, has_instance).where(TenantModelProvider.tenant_id == user.id)
+    rows = (await db.execute(query)).all()
+    variants = Counter(row.provider_name.lower() for row, _ in rows)
+    # A catalog label is a usable selector only for a unique registration.
+    # Historical variants must remain separately addressable by exact name.
+    labels = {row.id: service.catalog_label(row.provider_name) if variants[row.provider_name.lower()] == 1 else row.provider_name for row, _ in rows}
+    configured = {labels[row.id] for row, active in rows if active}
     if flag(request, "available"):
         items = [
             {
@@ -175,19 +179,19 @@ async def providers(request: Request, db: AsyncSession = Depends(get_async_db), 
             for factory in public_factories()
         ]
     else:
-        rows = (await db.scalars(select(TenantModelProvider).where(TenantModelProvider.tenant_id == user.id).order_by(TenantModelProvider.provider_name))).all()
         known = {factory["name"] for factory in public_factories()}
         stored_types = await service.provider_capabilities_for_owner(db, user.id)
         items = []
-        for row in rows:
-            catalog_types = service.supported_capabilities(row.provider_name) if row.provider_name in known else set()
+        for row, _ in rows:
+            label = labels[row.id]
+            catalog_types = service.supported_capabilities(label) if label in known else set()
             items.append(
                 {
                     "id": row.id,
-                    "name": row.provider_name,
+                    "name": label,
                     "status": row.status,
                     "model_types": sorted(catalog_types | stored_types.get(row.provider_name, set())),
-                    **({"url": provider_urls(row.provider_name)} if provider_urls(row.provider_name) else {}),
+                    **({"url": provider_urls(label)} if provider_urls(label) else {}),
                 }
             )
     for item in items:
@@ -372,7 +376,8 @@ async def instance_models(provider_name: str, instance_name: str, request: Reque
         raise failure(404, "Instance not found") from None
     if flag(request, "supported"):
         region = service.instance_projection(instance, _provider)["region"]
-        return catalog_page(regional_provider(_provider.provider_name, region), service.catalog(_provider.provider_name, region), request)
+        label = service.catalog_label(_provider.provider_name)
+        return catalog_page(regional_provider(label, region), service.catalog(label, region), request)
     ranks = model_ranks()
     owner_name = await model_owner_name(db, user.id, user.id)
     return page([listed_model(service.model_projection(*row), user.id, owner_name, ranks) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id], request)
