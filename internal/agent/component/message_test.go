@@ -148,6 +148,8 @@ func TestMessage_FallbackTreatsExcerptsAsLiteralData(t *testing.T) {
 		want  string
 	}{
 		{map[string]any{"formalized_content": literal, "other": "also present"}, literal},
+		{map[string]any{"content": literal, "__cpn_id__": "model"}, literal},
+		{map[string]any{"text": literal, "__cpn_id__": "model"}, literal},
 		{map[string]any{"report": literal, "_created_time": "now", "voice": "ignore"}, literal},
 		{map[string]any{"a": "one", "b": "two"}, ""},
 		{map[string]any{"api_key": "ignore", "__cpn_id__": "node"}, ""},

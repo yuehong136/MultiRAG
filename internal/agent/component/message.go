@@ -155,7 +155,8 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	// content. Only direct calls supply an explicit override of a saved
 	// template. A blank Message can still consume forwarded content.
 	text := m.text
-	if _, forwarded := inputs["__cpn_id__"]; !forwarded || text == "" {
+	_, forwarded := inputs["__cpn_id__"]
+	if !forwarded {
 		if override := extractMessageText(inputs); override != "" {
 			text = override
 		}
@@ -165,7 +166,12 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	if text == "" {
 		// A retrieved excerpt is data, not a second template. In particular,
 		// do not resolve braces or file references embedded in source text.
-		resolved = fallbackMessageText(inputs)
+		if forwarded {
+			resolved = extractMessageText(inputs)
+		}
+		if resolved == "" {
+			resolved = fallbackMessageText(inputs)
+		}
 	} else {
 		// Resolve download references separately so descriptor maps and bytes
 		// never become the visible message text.

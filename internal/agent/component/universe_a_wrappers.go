@@ -57,19 +57,10 @@ func parseRetrievalParams(params map[string]any) retrievalParams {
 	if params == nil {
 		return out
 	}
-	ids := params["dataset_ids"]
-	if ids == nil {
-		ids = params["kb_ids"]
-	}
-	if v, ok := ids.([]any); ok {
-		for _, x := range v {
-			if s, ok := x.(string); ok {
-				out.KbIDs = append(out.KbIDs, s)
-			}
-		}
-	}
-	if v, ok := ids.([]string); ok {
-		out.KbIDs = append(out.KbIDs, v...)
+	// Python falls back to the legacy list for an explicitly empty selection.
+	out.KbIDs = toStringSlice(params["dataset_ids"])
+	if len(out.KbIDs) == 0 {
+		out.KbIDs = toStringSlice(params["kb_ids"])
 	}
 	if v, ok := params["top_n"]; ok {
 		out.TopN = toIntParam(v)
