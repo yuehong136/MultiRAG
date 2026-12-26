@@ -372,8 +372,10 @@ class TaskService(CommonService):
                 logging.warning("Update_progress error: task not found")
                 return
 
-            if task.task_type in ("", "dataflow", "dataflow_rerun") and task.progress >= 1 and info.get("progress") == -1:
-                # A late failure must not undo the winning worker's completion.
+            if task.task_type in ("", "dataflow", "dataflow_rerun") and task.doc_id != CANVAS_DEBUG_DOC_ID and task.progress >= 1 and info.get("progress") == -1:
+                # A late failure must not undo the winning worker's completion. A preview has no
+                # rival worker: it fails after completion only when its result could not be stored,
+                # and redelivery repairs it only if the task records that failure.
                 return
             filters = [cls.model.id == id, ~func.coalesce(cls.model.progress_msg, "").contains(TASK_CANCEL_MARKER)]
 
