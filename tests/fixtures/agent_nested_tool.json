@@ -1,0 +1,78 @@
+{
+  "llm_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "temperature": 0,
+  "top_p": 0.3,
+  "presence_penalty": 0.4,
+  "frequency_penalty": 0.7,
+  "max_tokens": 512,
+  "description": "",
+  "user_prompt": "",
+  "sys_prompt": "Delegate to the selected child.",
+  "prompts": [
+    {
+      "role": "user",
+      "content": "{sys.query}"
+    }
+  ],
+  "message_history_window_size": 12,
+  "max_retries": 3,
+  "delay_after_error": 1,
+  "visual_files_var": "",
+  "max_rounds": 5,
+  "exception_method": "",
+  "exception_goto": [],
+  "exception_default_value": "",
+  "tools": [
+    {
+      "component_name": "Agent",
+      "id": "Agent:child",
+      "name": "Agent",
+      "params": {
+        "llm_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "temperature": 0,
+        "top_p": 0.3,
+        "presence_penalty": 0.4,
+        "frequency_penalty": 0.7,
+        "max_tokens": 512,
+        "description": "Summarize a request.",
+        "user_prompt": "",
+        "sys_prompt": "Work on a single request.",
+        "prompts": [
+          {
+            "role": "user",
+            "content": "{sys.query}"
+          }
+        ],
+        "message_history_window_size": 12,
+        "max_retries": 3,
+        "delay_after_error": 1,
+        "visual_files_var": "",
+        "max_rounds": 3,
+        "exception_method": "",
+        "exception_goto": [],
+        "exception_default_value": "",
+        "tools": [],
+        "mcp": [],
+        "cite": true,
+        "showStructuredOutput": false,
+        "outputs": {
+          "content": {
+            "type": "string",
+            "value": ""
+          }
+        },
+        "temperatureEnabled": true
+      }
+    }
+  ],
+  "mcp": [],
+  "cite": true,
+  "showStructuredOutput": false,
+  "outputs": {
+    "content": {
+      "type": "string",
+      "value": ""
+    }
+  },
+  "temperatureEnabled": true
+}

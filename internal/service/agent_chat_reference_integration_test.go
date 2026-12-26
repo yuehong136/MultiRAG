@@ -4,11 +4,16 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
 	"multirag/internal/agent/component"
+	"multirag/internal/agent/runtime"
 	"multirag/internal/entity"
 )
 
@@ -54,6 +59,7 @@ func TestAgentExecutionIntegrationChatInstanceReference(t *testing.T) {
 			t.Fatalf("denied reference reached the model or exposed configuration: %v", err)
 		}
 	}
+	exerciseAgentDelegation(t, f, primary, instance)
 	invoke(f.owner, primary, true)
 	invoke(f.owner, instance, true)
 	invoke(f.team, instance, false)
@@ -76,4 +82,105 @@ func TestAgentExecutionIntegrationChatInstanceReference(t *testing.T) {
 		t.Fatal(active, err)
 	}
 	f.journal.Event("agent-chat-models-readback", map[string]any{"active": active, "calls": calls})
+}
+
+// The parent returns an actual Eino tool call. Only the model transport is
+// controlled. The child resolves its saved instance against the caller's SQL tenant.
+type agentDelegateModel struct {
+	args  string
+	child bool
+}
+
+func (m *agentDelegateModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	if m.child || len(tools) != 1 || tools[0].Name != "Agent_0" {
+		return nil, errors.New("unexpected inherited tools")
+	}
+	return m, nil
+}
+
+func (m *agentDelegateModel) Generate(_ context.Context, in []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+	if m.child {
+		last := in[len(in)-1]
+		if last.Role != schema.User || !strings.Contains(last.Content, "Order {sys.query}") || !strings.Contains(last.Content, "private context") {
+			return nil, errors.New("child order was not delivered verbatim")
+		}
+		return schema.AssistantMessage("child result", nil), nil
+	}
+	for _, msg := range in {
+		if msg.Role == schema.Tool {
+			if !strings.Contains(msg.Content, "child result") {
+				return nil, errors.New("missing child result")
+			}
+			return schema.AssistantMessage("delegated", nil), nil
+		}
+	}
+	return schema.AssistantMessage("", []schema.ToolCall{{ID: "delegate", Type: "function", Function: schema.FunctionCall{Name: "Agent_0", Arguments: m.args}}}), nil
+}
+
+func (m *agentDelegateModel) Stream(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	msg, err := m.Generate(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{msg}), nil
+}
+
+func exerciseAgentDelegation(t *testing.T, f *agentExecutionFixture, primary, instance string) {
+	t.Helper()
+	service := f.service()
+	// This is the AgentBottom -> AgentTop edge serialized by Web as a child
+	// in tools[].params. The parent and child share the one registered model.
+	raw, err := os.ReadFile("../../tests/fixtures/agent_nested_tool.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]any
+	if err = json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	saved["llm_id"] = primary
+	child := saved["tools"].([]any)[0].(map[string]any)["params"].(map[string]any)
+	state := runtime.NewCanvasState("test-run", "agent-task")
+	state.SetSys("query", "Parent request")
+	ctx := runtime.WithState(t.Context(), state)
+	invoke := func(ref, args string, want int) {
+		t.Helper()
+		child["llm_id"] = ref
+		count := 0
+		service.modelResolver = func(ctx context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+			count++
+			if tenant != f.owner || id != primary {
+				return nil, errors.New("wrong tenant or binding")
+			}
+			return &agentDelegateModel{child: count == 2, args: args}, nil
+		}
+		node, err := component.New("Agent", saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := node.Invoke(service.WithAgentModels(ctx, f.owner), nil)
+		if count != want {
+			t.Fatalf("resolved %d models, expected %d (%v)", count, want, err)
+		}
+		if want == 2 {
+			if err != nil || result["content"] != "delegated" {
+				t.Fatalf("delegation failed: %v, %v", result, err)
+			}
+		} else if err == nil || strings.Contains(err.Error(), ref) || strings.Contains(err.Error(), "fixture-key") {
+			t.Fatalf("unsafe child delegation: %v", err)
+		}
+	}
+	args := `{"user_prompt":"Order {sys.query}","reasoning":"summarize","context":"private context"}`
+	invoke(instance, args, 2)
+	invoke(agentTestID(), args, 1)
+	invoke(instance, `{"user_prompt":"order","llm_id":"override"}`, 1)
+	child["api_key"] = "fixture-key"
+	if _, err := component.New("Agent", saved); err == nil || strings.Contains(err.Error(), "fixture-key") {
+		t.Fatal("child provider settings accepted or disclosed")
+	}
+	delete(child, "api_key")
+	child["tools"] = saved["tools"]
+	if _, err := component.New("Agent", saved); err == nil {
+		t.Fatal("recursive child tool accepted")
+	}
 }
