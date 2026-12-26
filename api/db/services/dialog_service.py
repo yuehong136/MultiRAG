@@ -136,10 +136,21 @@ def sync_async_generator(async_gen: AsyncGenerator[Any, None]) -> Generator[Any,
         loop.close()
 
 
+def _research_depth(configured: object, requested: object) -> int:
+    """An explicit level overrides the chat. Legacy switches only opt in."""
+    if type(requested) is int and 0 <= requested <= 4:
+        return requested
+    if type(configured) is int and 1 <= configured <= 4:
+        return configured
+    return 3 if requested is True or configured is True else 0
+
+
 async def _deep_research_events(
     reasoner: DeepResearcher,
     kbinfos: dict[str, Any],
     question: str,
+    *,
+    depth: int = 3,
 ) -> AsyncGenerator[str, None]:
     """Bridge DeepResearcher callbacks into one ordered async event stream."""
     queue: asyncio.Queue[str] = asyncio.Queue()
@@ -147,7 +158,7 @@ async def _deep_research_events(
     async def callback(message: str) -> None:
         await queue.put(message + "<br/>")
 
-    task = asyncio.create_task(reasoner.research(kbinfos, question, question, callback=callback))
+    task = asyncio.create_task(reasoner.research(kbinfos, question, question, depth=depth, callback=callback))
     reached_end = False
     try:
         while True:
@@ -891,7 +902,7 @@ def chat(
     if "knowledge" in param_keys and has_retrieval_source:
         tenant_ids = list({kb.tenant_id for kb in kbs})
         knowledges = []
-        if prompt_config.get("reasoning", False) or kwargs.get("reasoning"):
+        if depth := _research_depth(prompt_config.get("reasoning"), kwargs.get("reasoning")):
             reasoner = DeepResearcher(
                 chat_mdl,
                 prompt_config,
@@ -912,7 +923,7 @@ def chat(
                 internet_enabled=use_web_search,
             )
 
-            research_events = sync_async_generator(_deep_research_events(reasoner, kbinfos, questions[-1]))
+            research_events = sync_async_generator(_deep_research_events(reasoner, kbinfos, questions[-1], depth=depth))
             try:
                 for message in research_events:
                     if stream:
@@ -1318,7 +1329,7 @@ async def async_chat(
         logging.debug("Proceeding with retrieval")
         tenant_ids = list({kb.tenant_id for kb in kbs})
         knowledges = []
-        if prompt_config.get("reasoning", False) or kwargs.get("reasoning"):
+        if depth := _research_depth(prompt_config.get("reasoning"), kwargs.get("reasoning")):
             reasoner = DeepResearcher(
                 chat_mdl,
                 prompt_config,
@@ -1339,7 +1350,7 @@ async def async_chat(
                 internet_enabled=use_web_search,
             )
 
-            async with aclosing(_deep_research_events(reasoner, kbinfos, questions[-1])) as research_events:
+            async with aclosing(_deep_research_events(reasoner, kbinfos, questions[-1], depth=depth)) as research_events:
                 async for message in research_events:
                     if stream:
                         payload = _deep_research_event_payload(message)

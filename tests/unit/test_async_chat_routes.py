@@ -428,3 +428,22 @@ def test_sdk_completion_request_models_expose_internet(client):
     assert chat_request.internet is True
     assert openai_request.internet is True
     assert chatbot_request.internet is True
+
+
+@pytest.mark.parametrize("level", [0, 1, 2, 3, 4, None, True, False])
+def test_session_completion_delivers_exact_research_level(client: TestClient, monkeypatch: pytest.MonkeyPatch, chat_route_stubs: Any, level: int | bool | None) -> None:
+    chat_api = _route_module("api.apps.restful_apis.chat")
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(chat_api, "_owned_chat_exists", lambda *_args: True)
+    monkeypatch.setattr(chat_api, "async_chat", _fake_async_chat([{"answer": "answer", "reference": {}, "final": True}], calls))
+    request = {"chat_id": "dlg-1", "session_id": "conv-1", "question": "hi", "reasoning": level, "quote": False, "audio_output": "none", "filter_condition": ""}
+    response = client.post("/api/v1/chat/completions", json=request)
+    assert response.status_code == 200 and "answer" in response.text
+    assert calls[0]["reasoning"] == level and type(calls[0]["reasoning"]) is type(level)
+
+
+@pytest.mark.parametrize("invalid", [-1, 5, 2.0, 2.5, "1", "false", [], {}])
+def test_session_completion_rejects_invalid_research_before_writes(client: TestClient, chat_route_stubs: Any, invalid: Any) -> None:
+    response = client.post("/api/v1/chat/completions", json={"chat_id": "dlg-1", "question": "hi", "reasoning": invalid})
+    assert response.status_code == 422
+    assert chat_route_stubs.updates == []

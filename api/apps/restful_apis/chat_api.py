@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Generator
 from contextlib import aclosing
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -159,6 +159,9 @@ class SessionCompletionRequest(GenerationParameters):
     stream: StrictBool = True
     legacy: bool = Field(False, description="Stream accumulated answer snapshots with inline thinking tags.")
     internet: StrictBool | None = None
+    reasoning: Annotated[int, Field(strict=True, ge=0, le=4)] | StrictBool | None = Field(
+        None, description="Maximum retrieval depth for this turn (0 disables research). Booleans retain the legacy enable switch."
+    )
     audio_output: Literal["configured", "none"] = Field("configured", description="`none` answers with text only, whatever the chat's text-to-speech setting says.")
 
     @field_validator("legacy", mode="before")

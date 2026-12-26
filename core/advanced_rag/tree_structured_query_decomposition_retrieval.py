@@ -104,7 +104,7 @@ class TreeStructuredQueryDecompositionRetrieval:
         depth: int = 3,
         callback: DeepResearchCallback | None = None,
     ) -> str:
-        if depth == 0:
+        if depth <= 0:
             return ""
         if callback:
             await callback(f"Searching by `{query}`...")
@@ -115,6 +115,9 @@ class TreeStructuredQueryDecompositionRetrieval:
         await self._async_update_chunk_info(chunk_info, ret)
         ret = "\n\n".join(kb_prompt(ret, self.chat_mdl.max_length * 0.5))
 
+        # No planner calls when this branch cannot search again.
+        if depth == 1:
+            return ret
         if callback:
             await callback("Checking the sufficiency for retrieved information.")
         suff = await sufficiency_check(self.chat_mdl, question, ret)
@@ -124,10 +127,11 @@ class TreeStructuredQueryDecompositionRetrieval:
             return ret
 
         succ_question_info = await multi_queries_gen(self.chat_mdl, question, query, suff.get("missing_information", []), ret)
+        questions = succ_question_info["questions"][:3]
+        if not questions:
+            return ret
         if callback:
-            await callback("Next step is to search for the following questions:</br> - " + "</br> - ".join(step["question"] for step in succ_question_info["questions"]))
-        steps = []
-        for step in succ_question_info["questions"]:
-            steps.append(asyncio.create_task(self._research(chunk_info, step["question"], step["query"], depth - 1, callback)))
-        results = await asyncio.gather(*steps, return_exceptions=True)
-        return "\n".join([str(r) for r in results])
+            await callback("Next step is to search for the following questions:</br> - " + "</br> - ".join(step["question"] for step in questions))
+        async with asyncio.TaskGroup() as group:
+            steps = [group.create_task(self._research(chunk_info, step["question"], step["query"], depth - 1, callback)) for step in questions]
+        return "\n".join(step.result() for step in steps)

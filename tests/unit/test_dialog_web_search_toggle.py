@@ -883,6 +883,7 @@ def test_deep_research_uses_retrieval_envelopes(message: str, answer: str) -> No
     }
 
 
+@pytest.mark.parametrize("requested, expected_depth", [(True, 3), (1, 1), (2, 2), (4, 4)])
 @pytest.mark.parametrize("asynchronous", [False, True])
 async def test_deep_research_final_answer_keeps_independent_history(
     monkeypatch: pytest.MonkeyPatch,
@@ -890,6 +891,8 @@ async def test_deep_research_final_answer_keeps_independent_history(
     async_db: AsyncSession,
     dialog_pipeline_stubs: _PipelineProbe,
     asynchronous: bool,
+    requested: int | bool,
+    expected_depth: int,
 ) -> None:
     from api.db.services.conversation_service import structure_answer
 
@@ -901,6 +904,7 @@ async def test_deep_research_final_answer_keeps_independent_history(
         depth: int = 3,
         callback: Any = None,
     ) -> None:
+        assert depth == expected_depth
         await callback("<START_DEEP_RESEARCH>")
         await callback("lookup")
         await callback("<END_DEEP_RESEARCH>")
@@ -921,7 +925,7 @@ async def test_deep_research_final_answer_keeps_independent_history(
                 dialog_pipeline_stubs.dialog,
                 dialog_pipeline_stubs.messages,
                 async_db,
-                reasoning=True,
+                reasoning=requested,
                 stream=True,
             )
         ]
@@ -933,7 +937,7 @@ async def test_deep_research_final_answer_keeps_independent_history(
                     dialog_pipeline_stubs.dialog,
                     dialog_pipeline_stubs.messages,
                     db,
-                    reasoning=True,
+                    reasoning=requested,
                     stream=True,
                 )
             )
@@ -1108,3 +1112,66 @@ async def test_async_chat_knowledge_answer(async_db: AsyncSession, dialog_pipeli
     _assert_knowledge_answer(events, case, prompts)
     if stream:
         assert events[-1]["final"] is True
+
+
+@pytest.mark.parametrize(
+    "setting,requested,expected",
+    [(True, 0, 0), (False, 1, 1), (True, 2, 2), (None, 3, 3), (True, 4, 4), (True, None, 3), (True, False, 3), (False, True, 3), (False, None, 0), (2, None, 2)],
+)
+def test_per_turn_research_depth(setting: object, requested: object, expected: int) -> None:
+    assert dialog_service._research_depth(setting, requested) == expected
+
+
+@pytest.mark.parametrize("depth,expected_lookups,expected_plans", [(1, 1, 0), (2, 4, 1), (3, 13, 4), (4, 40, 13)])
+async def test_research_depth_bounds_real_retrieval_and_planning(monkeypatch: pytest.MonkeyPatch, depth: int, expected_lookups: int, expected_plans: int) -> None:
+    reasoner = deep_research_module.TreeStructuredQueryDecompositionRetrieval(_PipelineBundle(), {})
+    lookups: list[str] = []
+    checks: list[str] = []
+    plans: list[str] = []
+
+    async def retrieve(query: str) -> dict[str, Any]:
+        lookups.append(query)
+        return {"total": 1, "chunks": [{"chunk_id": query}], "doc_aggs": []}
+
+    async def check(model: Any, question: str, ret: str) -> dict[str, Any]:
+        checks.append(question)
+        return {"is_sufficient": False}
+
+    async def plan(model: Any, question: str, query: str, missing: list[str], ret: str) -> dict[str, Any]:
+        plans.append(question)
+        return {"questions": [{"question": f"{question}.{i}", "query": f"{query}.{i}"} for i in range(5)]}
+
+    monkeypatch.setattr(reasoner, "_retrieve_information", retrieve)
+    monkeypatch.setattr(deep_research_module, "kb_prompt", lambda *_args: ["context"])
+    monkeypatch.setattr(deep_research_module, "sufficiency_check", check)
+    monkeypatch.setattr(deep_research_module, "multi_queries_gen", plan)
+    result: dict[str, Any] = {"total": 0, "chunks": [], "doc_aggs": []}
+    events = [event async for event in dialog_service._deep_research_events(reasoner, result, "q", depth=depth)]
+    assert events[0].startswith("<START_DEEP_RESEARCH>") and events[-1].startswith("<END_DEEP_RESEARCH>")
+    assert len(lookups) == len(result["chunks"]) == result["total"] == expected_lookups
+    assert len(plans) == len(checks) == expected_plans
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_explicit_zero_uses_ordinary_retrieval_without_changing_chat(
+    monkeypatch: pytest.MonkeyPatch,
+    db: Session,
+    async_db: AsyncSession,
+    dialog_pipeline_stubs: _PipelineProbe,
+    asynchronous: bool,
+) -> None:
+    dialog = dialog_pipeline_stubs.dialog
+    dialog.prompt_config["reasoning"] = True
+    messages = dialog_pipeline_stubs.messages
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("an explicit zero must override the persisted switch")
+
+    monkeypatch.setattr(dialog_service, "DeepResearcher", unexpected)
+    with pytest.raises(_GenerationReached):
+        if asynchronous:
+            async for _ in dialog_service.async_chat(dialog, messages, async_db, reasoning=0, stream=False):
+                pass
+        else:
+            await asyncio.to_thread(lambda: list(dialog_service.chat(dialog, messages, db, reasoning=0, stream=False)))
+    assert dialog.prompt_config["reasoning"] is True
