@@ -3834,7 +3834,14 @@
             "logo": "",
             "tags": "OCR",
             "status": "1",
-            "llm": []
+            "llm": [
+                {
+                    "llm_name": "MinerU-model",
+                    "tags": "OCR",
+                    "max_tokens": 8192,
+                    "mdl_type": "ocr"
+                }
+            ]
         },
         {
             "name": "PaddleOCR",
@@ -3886,7 +3893,14 @@
             "logo": "",
             "tags": "OCR",
             "status": "1",
-            "llm": []
+            "llm": [
+                {
+                    "llm_name": "OpenDataLoader-model",
+                    "tags": "OCR",
+                    "max_tokens": 8192,
+                    "mdl_type": "ocr"
+                }
+            ]
         },
         {
             "name": "SoMark",
@@ -3895,7 +3909,14 @@
             "url": "https://somark.cn/api/v1",
             "status": "1",
             "rank": "930",
-            "llm": []
+            "llm": [
+                {
+                    "llm_name": "SoMark-model",
+                    "tags": "OCR",
+                    "max_tokens": 8192,
+                    "mdl_type": "ocr"
+                }
+            ]
         },
         {
             "name": "n1n",

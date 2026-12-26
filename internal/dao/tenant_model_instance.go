@@ -37,7 +37,7 @@ func (dao *TenantModelInstanceDAO) Create(instance *entity.TenantModelInstance) 
 
 func (dao *TenantModelInstanceDAO) GetAllInstancesByProviderID(providerID string) ([]*entity.TenantModelInstance, error) {
 	var instances []*entity.TenantModelInstance
-	err := DB.Where("provider_id = ?", providerID).Order("instance_name, id").Find(&instances).Error
+	err := DB.Where("provider_id = ?", providerID).Order("create_time DESC NULLS LAST, instance_name, id").Find(&instances).Error
 	if err != nil {
 		return nil, err
 	}

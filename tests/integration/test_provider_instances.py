@@ -552,15 +552,23 @@ def test_image_generation_models_are_registered_and_listed_and_have_no_tenant_de
 
 def test_inactive_instances_and_models_keep_stable_order_across_pages(http: tuple[Any, ...]) -> None:
     client, _owner, engine, _module = http
-    for name in ("c_last", "a_first", "b_middle"):
-        create(client, name)
+    ids = {name: create(client, name)["id"] for name in ("c_last", "a_first", "b_middle")}
+    with Session(engine) as db:
+        for name, timestamp in [("b_middle", 30), ("c_last", 20), ("a_first", 20)]:
+            db.execute(update(TenantModelInstance).where(TenantModelInstance.id == ids[name]).values(create_time=timestamp))
+        db.commit()
     prefix = "/api/v1/providers/OpenAI/instances"
     assert client.put(prefix + "/a_first", json={"status": "inactive"}).status_code == 200
     pages = [client.get(f"{prefix}?page={page}&page_size=1").json()["data"] for page in (1, 2, 3)]
     assert all(page["total"] == 3 for page in pages)
     instances = [page["items"][0] for page in pages]
-    assert [row["instance_name"] for row in instances] == ["a_first", "b_middle", "c_last"]
-    assert [row["status"] for row in instances] == ["inactive", "active", "active"]
+    assert [row["instance_name"] for row in instances] == ["b_middle", "a_first", "c_last"]
+    assert [row["status"] for row in instances] == ["active", "inactive", "active"]
+    with Session(engine) as db:
+        assert db.execute(select(TenantModelInstance.create_time).order_by(TenantModelInstance.instance_name)).scalars().all() == [20, 30, 20]
+        db.execute(update(TenantModelInstance).where(TenantModelInstance.id == ids["a_first"]).values(create_time=None))
+        db.commit()
+    assert [row["id"] for row in client.get(prefix).json()["data"]["items"]] == [ids["b_middle"], ids["c_last"], ids["a_first"]]
 
     model_path = prefix + "/b_middle/models"
     for name in ("z_last", "a_first", "m_middle"):
@@ -2663,3 +2671,26 @@ def test_historical_provider_spelling_uses_catalog_without_rewriting_identity(ht
     assert client.get(root + "/OpenAI/instances").json()["data"]["items"] == []
     assert client.get(root + "/OPENAI/instances").status_code == 404
     assert client.put(root, json={"provider_name": "openai"}).status_code == 409
+
+
+def test_ocr_catalog_selection_saves_only_selected_models(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _module = http
+    factories = json.loads((Path(__file__).resolve().parents[2] / "configs" / "llm_factories.json").read_text(encoding="utf-8"))["factory_llm_infos"]
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", factories)
+    for provider in ["MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"]:
+        path = f"/api/v1/providers/{provider}"
+        rows = client.get(path + "/models").json()["data"]["items"]
+        name = "PaddleOCR-VL" if provider == "PaddleOCR" else provider + "-model"
+        assert len(rows) == len({row["model_name"] for row in rows})
+        (preset,) = [row for row in rows if row["model_name"] == name]
+        assert preset["model_types"] == ["ocr"] and preset["max_tokens"] == (16384 if provider == "PaddleOCR" else 8192)
+        payload = {"instance_name": "configured", "model_ids": [name], "base_url": "https://private.invalid/ocr", "api_key": ""}
+        saved = client.post(path + "/instances", json=payload)
+        assert saved.status_code == 200, saved.text
+        assert client.post(path + "/instances", json=payload).status_code == 409
+        models = client.get(path + "/instances/configured/models").json()["data"]["items"]
+        assert [(row["name"], row["model_types"], row["max_tokens"]) for row in models] == [(name, ["ocr"], preset["max_tokens"])]
+        with Session(engine) as db:
+            assert db.get_one(TenantModel, models[0]["id"]).model_name == name
+            assert db.get_one(TenantModelInstance, saved.json()["data"]["id"]).base_url == payload["base_url"]
+            assert db.get_one(Tenant, owner).tenant_ocr_id is None

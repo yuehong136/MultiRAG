@@ -246,7 +246,13 @@ async def instances(provider_name: str, request: Request, db: AsyncSession = Dep
         provider = await service.provider_for_owner(db, user.id, provider_name)
     except LookupError:
         raise failure(404, "Provider not found") from None
-    rows = (await db.scalars(select(TenantModelInstance).where(TenantModelInstance.provider_id == provider.id).order_by(TenantModelInstance.instance_name))).all()
+    rows = (
+        await db.scalars(
+            select(TenantModelInstance)
+            .where(TenantModelInstance.provider_id == provider.id)
+            .order_by(TenantModelInstance.create_time.desc().nulls_last(), TenantModelInstance.instance_name, TenantModelInstance.id)
+        )
+    ).all()
     return page([service.instance_projection(instance, provider) for instance in rows], request)
 
 
