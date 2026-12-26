@@ -357,6 +357,17 @@ uv run --no-sync pytest tests/unit/test_qwen_rerank_contract.py -q
 选项使用 AWS 默认凭据链。`bedrock_region` 缺省或为空时为 `us-east-1`。
 STS 凭据按调用获取并关闭客户端，避免持有过期 session token。
 
+## Bedrock 重排
+
+选择 Bedrock 的重排类型，手工填写所在区域可用的基础模型 ID，例如 `amazon.rerank-v1:0`。
+认证方式和区域沿用图像描述的配置。重排要求显式填写认证模式，调用 `bedrock-agent-runtime` 的 `rerank`。
+连接验证使用一条短查询和一条短文档，保存后由租户实例创建同一适配器。
+
+每次最多 1,000 条文档，按分页令牌读取完整结果，并按每批的原始序号还原顺序。
+查询和单条文档最多 32,000 个字符，文档另有本地 token 上限，Cohere 为 2,048，其余为 8,192。
+用量按送出的查询和文档在本地估算。缺少、重复或越界的序号以及无效分数都会令请求失败。
+空查询和空文档列表不发请求。
+
 ## HTTP 超时与重排错误
 
 活动模型模块中的直接 HTTP 调用均有有界超时：embedding / rerank 通常 30 秒，
