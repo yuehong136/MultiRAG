@@ -17,14 +17,11 @@ from api.db.services.document_ingest_service import DocumentMutationPlan, Select
 from api.db.services.document_status_service import finish_status_write
 from api.db.services.document_update_effects import prepare_update_effects
 from api.utils.builtin_pipelines import parser_unavailable_reason
-from api.utils.document_parser_config import DocumentParserConfigPatch, merge_document_parser_config
+from api.utils.document_parser_config import merge_document_parser_config
 from api.utils.document_parser_mode import UNSET, resolve_parser_mode, resolve_pipeline_id
-from api.utils.document_pipeline_validation import validate_document_pipeline
+from api.utils.document_pipeline_validation import global_parser_keys, validate_document_pipeline
 from api.utils.document_update_contract import DocumentUpdateError, DocumentUpdatePatch
-from api.utils.validation_utils import ParserConfig
 from common.constants import FileSource
-
-_GLOBAL_PARSER_KEYS = ParserConfig.model_fields.keys() | DocumentParserConfigPatch.model_fields.keys() | {"table_column_overrides", "field_map"}
 
 
 def _authorize(db: Session, dataset_id: str, document_id: str, principal_id: str) -> tuple[Document, Knowledgebase]:
@@ -73,7 +70,7 @@ def _switch_pipeline_config(components: dict[str, Any], config: dict[str, Any], 
     """Keep document settings, resetting only IDs the newly authorized graph can consume."""
     result = copy.deepcopy(config)
     for identifier, node in components.items():
-        if identifier in _GLOBAL_PARSER_KEYS and (identifier in result or identifier in inherited):
+        if identifier in global_parser_keys() and (identifier in result or identifier in inherited):
             raise DocumentUpdateError("Document pipeline component conflicts with a parser setting.")
         result.pop(identifier, None)
         if identifier in inherited:

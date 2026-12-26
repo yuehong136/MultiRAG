@@ -2,7 +2,18 @@
 
 import copy
 import re
+from functools import cache
 from typing import Any
+
+
+@cache
+def global_parser_keys() -> frozenset[str]:
+    """Shared settings cannot be treated as node identifiers in a saved or running graph."""
+    # The request schema also validates builtin pipelines through this module.
+    from api.utils.document_parser_config import DocumentParserConfigPatch
+    from api.utils.validation_utils import ParserConfig
+
+    return frozenset(ParserConfig.model_fields.keys() | DocumentParserConfigPatch.model_fields.keys() | {"table_column_overrides", "field_map"})
 
 
 def pipeline_definition(dsl: Any) -> dict[str, Any]:
