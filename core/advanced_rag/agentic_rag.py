@@ -114,7 +114,7 @@ class RAGTools:
     async def progress(self, stage: Stage, *, count: int = 0, round_number: int = 0) -> None:
         await emit(self.callback, stage, count=count, round_number=round_number)
 
-    async def lookup(self, query: str, *, kb: str | None = None, docs: list[str] | None = None, mode: str | None = None, chunk_ids: list[str] | None = None) -> Row:
+    async def lookup(self, query: str, *, kb: str | None = None, docs: list[str] | None = None, mode: str | None = None, chunk_ids: list[str] | None = None, dataset_map: bool = False) -> Row:
         if self._kb_retrieve is None or self.doc_ids == [] or self.doc_ids == ["-999"]:
             return _empty()
         options: Row = {}
@@ -142,6 +142,14 @@ class RAGTools:
             options["search_mode"] = {mode: {}}
         selected = options.get("doc_ids", self.doc_ids)
         datasets = options.get("kb_ids", self.kb_ids)
+        if dataset_map and self.reader_id is not None:
+            if kb is None:
+                raise ValueError("Dataset navigation requires a dataset binding")
+            # A map miss is still a reader-scoped source lookup. Do not
+            # serve a cached hit after membership changes within a turn.
+            if selected is None:
+                options.update(source_reader_id=self.reader_id, dataset_map_fallback=True)
+            return self._checked_result(await self._kb_retrieve(question=query, **options), datasets, selected)
         # Bindings, filters and limits come from the immutable per-turn retriever.
         # Exact source reads preserve publication order before pagination.
         key = (" ".join(query.split()).casefold(), tuple(datasets), mode, None if selected is None else tuple(sorted(selected)), None if chunk_ids is None else tuple(options["chunk_ids"]))

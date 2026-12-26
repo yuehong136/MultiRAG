@@ -19,7 +19,7 @@ from sqlalchemy.pool import NullPool
 from api.db import db_models
 from api.db.db_models import CompilationRow, Conversation, Dialog, Document, Knowledgebase, TenantModel, TenantModelInstance, TenantModelProvider, UserTenant
 from api.db.services import tenant_llm_service
-from api.db.services.dialog_service import _research_sources
+from api.db.services.dialog_service import _research_sources, _research_tools
 from api.db.services.raptor_graph_service import build_raptor_graph
 from common import settings
 from core.advanced_rag import RAGTools
@@ -291,6 +291,17 @@ def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(sear
             assert all(c["content_with_weight"] == "availability dataset regression" for c in result["chunks"])
             return {c["chunk_id"] for c in result["chunks"]}
 
+        # "regression" appears only in source text, so a lexical map scan
+        # must fall back to hybrid retrieval using the original snapshot.
+        chat = SimpleNamespace(tenant_id=reader, prompt_config={}, top_n=8, similarity_threshold=0.0, vector_similarity_weight=0.0)
+        kbs = [SimpleNamespace(id=kb, tenant_id=tenant, name=name) for kb, tenant, name in zip(datasets, owners, names, strict=True)]
+        tools = _research_tools(chat, [], None, dealer, kbs, None, None, {}, "", None, None, nav_snapshot, False)
+
+        def fallback() -> set[str]:
+            result = asyncio.run(dataset_navigate(tools, "regression"))
+            return {c["chunk_id"] for c in result["chunks"]}
+
+        assert fallback() == {own, shared}
         assert route() == {own, shared}
         assert route([env["foreign_doc"]]) == {shared}
         assert route([]) == set()
@@ -305,11 +316,13 @@ def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(sear
             db.commit()
         assert recall() == {own}
         assert route() == {own}
+        assert fallback() == {own}
         with Session(env["engine"]) as db:
             db.execute(sa.update(Document).where(Document.id == env["doc"]).values(status="0"))
             db.commit()
         assert recall() == set()
         assert route() == set()
+        assert fallback() == set()
         assert all(
             {
                 r["available_int"]
