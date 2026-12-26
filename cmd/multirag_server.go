@@ -366,6 +366,7 @@ func startServer(config *server.Config, name string) error {
 	taskHandler := handler.NewTaskHandler(taskService)
 	searchbotService := service.NewSearchbotService(modelProviderService)
 	chatHandler.SetMindMapDependencies(searchService, chunkService, searchbotService)
+	chatHandler.SetAudioModels(modelProviderService)
 	searchbotHandler := handler.NewSearchbotHandlerWithAsk(searchbotService, chunkService, askService)
 	pluginHandler := handler.NewPluginHandler(service.NewPluginService())
 	store := engine.Get()
