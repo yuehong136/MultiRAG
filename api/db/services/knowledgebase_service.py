@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import and_, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,12 +9,12 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from api.constants import DATASET_NAME_LIMIT
 from api.db import TenantPermission, UserTenantRole
-from api.db.db_models import Document, Knowledgebase, TenantModel, TenantModelInstance, TenantModelProvider, User, UserCanvas, UserTenant
+from api.db.db_models import Document, DocumentMetadata, Knowledgebase, TenantModel, TenantModelInstance, TenantModelProvider, User, UserCanvas, UserTenant
 from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
 from api.db.services.common_service import CommonService
 from api.db.services.user_service import TenantService
 from api.utils.api_utils import get_data_error_result
-from common.constants import StatusEnum
+from common.constants import StatusEnum, TaskStatus
 from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, datetime_format
 
@@ -393,6 +394,57 @@ class KnowledgebaseService(CommonService):
         # 这会保留所有字段的键名，包括 .label() 定义的别名
         return dict(query._mapping)  # todo 用dict(query._mapping)替换原先手动访问所有字段方案，目前只在此处做了
 
+    @staticmethod
+    def _table_schemas(db: Session, configs: dict[str, dict[str, Any]], change: tuple[str, dict[str, dict[str, Any]]] | None = None) -> dict[str, dict[str, Any]]:
+        """Project the current row ranges in one query, without reading cell values."""
+        fields: dict[str, dict[str, str]] = {kb_id: {} for kb_id in configs}
+        columns: dict[str, dict[str, None]] = {kb_id: {} for kb_id in configs}
+        unowned_fields = {kb_id: dict(config.get("field_map") or {}) for kb_id, config in configs.items()}
+        unowned_names = {kb_id: dict.fromkeys(config.get("table_column_names") or ()) for kb_id, config in configs.items()}
+        legacy = set()
+        query = (
+            select(Document.kb_id, Document.id, Document.status, Document.run, DocumentMetadata.table_metadata_state["discovery"])
+            .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
+            .outerjoin(DocumentMetadata, and_(DocumentMetadata.id == Document.id, DocumentMetadata.kb_id == Document.kb_id, DocumentMetadata.tenant_id == Knowledgebase.tenant_id))
+            .where(Document.kb_id.in_(configs), Document.parser_id == "table")
+            .order_by(Document.create_time, Document.id)
+        )
+        for kb_id, doc_id, status, run, discovery in db.execute(query):
+            # Strip known contributions before overlaying a reparse or deletion.
+            # Otherwise a sibling with no historical manifest would keep stale fields.
+            for snapshot in (discovery or {}).values():
+                for field in snapshot.get("field_map", {}):
+                    unowned_fields[kb_id].pop(field, None)
+                for name in snapshot.get("table_column_names", ()):
+                    unowned_names[kb_id].pop(name, None)
+            if status != StatusEnum.VALID.value:
+                continue
+            if change is not None and doc_id == change[0]:
+                discovery = change[1]
+            if discovery is None:
+                if run == TaskStatus.DONE.value:
+                    legacy.add(kb_id)
+                continue
+            for snapshot in discovery.values():
+                fields[kb_id].update(snapshot.get("field_map", {}))
+                columns[kb_id].update(dict.fromkeys(snapshot.get("table_column_names", ())))
+        for kb_id in legacy:
+            fields[kb_id].update(unowned_fields[kb_id])
+            columns[kb_id].update(unowned_names[kb_id])
+        return {kb_id: {"field_map": fields[kb_id], "table_column_names": list(columns[kb_id])} for kb_id in configs}
+
+    @classmethod
+    def refresh_table_parser_fields(cls, db: Session, kb_id: str, doc_id: str, discovery: dict[str, dict[str, Any]]) -> None:
+        """Publish inside the caller's transaction, before replacing or deleting the old snapshot."""
+        kb = db.scalar(select(cls.model).where(cls.model.id == kb_id).with_for_update().execution_options(populate_existing=True))
+        if kb is None:
+            raise LookupError("Table dataset disappeared.")
+        config = kb.parser_config or {}
+        # Publishers lock the dataset last. An ordinary read now sees prior commits
+        # without taking any sibling document lock in reverse order.
+        schema = cls._table_schemas(db, {kb_id: config}, (doc_id, discovery))[kb_id]
+        kb.parser_config = {**config, **schema}
+
     @classmethod
     def update_table_parser_fields(cls, db: Session, kb_id: str, field_map: dict[str, str], column_names: list[str]) -> None:
         """Replace the table-owned discovery snapshot without retaining indexing-only fields."""
@@ -455,7 +507,7 @@ class KnowledgebaseService(CommonService):
         cls.update_by_id(db, id, {"parser_config": kb.parser_config})
 
     @classmethod
-    def get_field_map(cls, db: Session, ids):
+    def get_field_map(cls, db: Session, ids: list[str]) -> dict[str, str]:
         """
         根据知识库ID列表获取字段映射配置。
 
@@ -463,13 +515,15 @@ class KnowledgebaseService(CommonService):
         :param ids: 知识库ID列表。
         :return: 字段映射配置的合并结果。
         """
-        conf = {}
-        # 根据ID列表查询知识库，并提取字段映射配置
         kbs = cls.get_by_ids(db, ids)
-        for k in kbs:
-            if k.parser_config and "field_map" in k.parser_config:
-                conf.update(k.parser_config["field_map"])
-        return conf
+        tables = {kb.id: kb.parser_config for kb in kbs if kb.parser_config and ("table_column_names" in kb.parser_config or (kb.parser_id == "table" and "field_map" in kb.parser_config))}
+        # A deleted or disabled document must disappear from the SQL prompt
+        # immediately, even if no later upload refreshes the dataset cache.
+        live = cls._table_schemas(db, tables) if tables else {}
+        fields: dict[str, str] = {}
+        for kb in kbs:
+            fields.update(live.get(kb.id, kb.parser_config or {}).get("field_map") or {})
+        return fields
 
     @classmethod
     def get_by_name(cls, db: Session, kb_name, tenant_id):

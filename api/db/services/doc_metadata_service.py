@@ -202,7 +202,7 @@ class DocMetadataService:
         return cls._store().get(db, doc_id, tenant_id, kb_id)
 
     @classmethod
-    def replace_table_metadata(cls, db: Session, doc_id: str, task_id: str, metadata: dict[str, list[Any]]) -> None:
+    def replace_table_metadata(cls, db: Session, doc_id: str, task_id: str, metadata: dict[str, list[Any]], *, discovery: dict[str, Any] | None = None) -> None:
         """Replace this task's contribution under the caller's document ownership lock.
 
         SQL state stays private, separate from user-visible filter values. Multiple row
@@ -235,7 +235,16 @@ class DocMetadataService:
             row = db.get(DocumentMetadata, doc_id, populate_existing=True)
             if row is None:
                 raise RuntimeError("Table metadata state write could not be confirmed.")
-            row.table_metadata_state = {"tasks": tasks, "owned": owned}
+            updated = {"tasks": tasks, "owned": owned}
+            if discovery is not None or "discovery" in state:
+                from api.db.services.knowledgebase_service import KnowledgebaseService
+
+                by_range = {key: value for key, value in state.get("discovery", {}).items() if key in tasks}
+                if discovery is not None:
+                    by_range[active[task_id]] = discovery
+                updated["discovery"] = by_range
+                KnowledgebaseService.refresh_table_parser_fields(db, kb_id, doc_id, by_range)
+            row.table_metadata_state = updated
             db.commit()
         except BaseException:
             db.rollback()

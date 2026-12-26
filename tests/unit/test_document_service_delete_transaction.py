@@ -107,6 +107,7 @@ def _successful_delete_side_effects(*, remaining_refs: int = 0, delete_file_rowc
             one={
                 "id": "doc-1",
                 "kb_id": "kb-1",
+                "parser_id": "naive",
                 "token_num": 11,
                 "chunk_num": 7,
                 "thumbnail": "thumb.png",
@@ -156,10 +157,12 @@ def test_delete_document_db_state_returns_none_when_document_missing() -> None:
 
 
 def test_delete_document_db_state_deletes_orphan_file_and_locks_rows() -> None:
-    db = _build_session(*_successful_delete_side_effects())
+    expected_sql = _successful_delete_side_effects()
+    db = _build_session(*expected_sql)
 
     snapshot = DocumentService._delete_document_db_state(db, "doc-1")
 
+    assert len(db.executed_statements) == len(expected_sql), "Ordinary deletes must not read or write table schemas"
     assert snapshot == DeleteDocumentSnapshot(
         doc_id="doc-1",
         kb_id="kb-1",

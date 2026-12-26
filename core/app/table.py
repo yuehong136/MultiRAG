@@ -484,7 +484,10 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
     if tbls:
         document = {"docnm_kwd": filename, "title_tks": rag_tokenizer.for_language(lang).tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
         res.extend(tokenize_table(tbls, document, is_english, language=lang))
-    if kwargs.get("kb_id"):
+    if (discovery := kwargs.get("table_discovery")) is not None:
+        # Workers publish this snapshot only when the current task commits.
+        discovery.update(field_map=field_map, table_column_names=columns)
+    elif kwargs.get("kb_id"):
         with db_connection() as db:
             KnowledgebaseService.update_table_parser_fields(db, kwargs["kb_id"], field_map, columns)
     callback(0.35, "")

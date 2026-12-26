@@ -70,7 +70,7 @@ async def test_default_auto_worker_metadata_commits_lossless_values(bootstrapped
         assert all(TABLE_METADATA not in ck and TABLE_ROW_KEY not in ck for ck in chunks)
         assert task["table_metadata"] == expected
         assert "table_column_names" not in task["kb_parser_config"]  # snapshot stays stale
-        write_task_table_metadata(bootstrapped_engine, task_id, document, dataset, task["table_metadata"])
+        write_task_table_metadata(bootstrapped_engine, task_id, document, dataset, task["table_metadata"], discovery=task["table_discovery"])
         with Session(bootstrapped_engine) as reader:
             assert DocMetadataService.get_document_metadata(reader, document) == {"owner": "Ada", **expected, "country": ["manual", "Brazil", "Japan"]}
             state = reader.get(DocumentMetadata, document)
