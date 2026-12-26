@@ -165,7 +165,9 @@ def test_chatbot_first_request_only_opens_session(chatbot_http: dict[str, Any], 
         writer.commit()
     response = env["client"].post(f"{env['base']}/api/v1/chatbots/{dialog_id}/completions", headers=env["headers"], json={"stream": stream, "question": "not sent"}, timeout=30)
     assert response.status_code == 200, response.text
-    events = sse_events(response.text) if stream else [response.json()]
+    if not stream:
+        assert response.json()["code"] == 0 and isinstance(response.json()["data"], str)
+    events = sse_events(response.text if stream else response.json()["data"])
     assert len(events) == (2 if stream else 1)
     if stream:
         assert events[-1]["data"] is True and events[-1]["code"] == 0
@@ -175,8 +177,10 @@ def test_chatbot_first_request_only_opens_session(chatbot_http: dict[str, Any], 
     with Session(env["engine"]) as writer:
         sync = list(conversation_service.iframe_completion(writer, dialog_id, "ignored", stream=stream, tenant_id=actor))
         writer.commit()
-    assert len(sync) == len(events)
-    plain = sse_events("".join(sync))[0]["data"] if stream else sync[0]
+    assert len(sync) == 2
+    direct = sse_events("".join(sync))
+    assert direct[1]["data"] is True
+    plain = direct[0]["data"]
     assert plain["session_id"] != payload["session_id"] and plain["answer"] == expected
     with Session(env["engine"]) as reader:
         for identifier in (plain["session_id"], payload["session_id"]):

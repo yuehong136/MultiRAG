@@ -334,11 +334,9 @@ def _iframe_session(dialog: Dialog, tenant_id: str) -> dict[str, Any]:
     }
 
 
-def _iframe_handshake(session: dict[str, Any], stream: bool | None) -> Iterator[str | dict[str, Any]]:
+def _iframe_handshake(session: dict[str, Any]) -> Iterator[str]:
+    # The iframe client also decodes the first SSE frame inside non-streaming data.
     data = {"answer": session["message"][0]["content"], "reference": {}, "audio_binary": None, "id": None, "session_id": session["id"]}
-    if not stream:
-        yield data
-        return
     for frame in (data, True):
         yield "data:" + json.dumps({"code": 0, "message": "", "data": frame}, ensure_ascii=False) + "\n\n"
 
@@ -348,7 +346,7 @@ def iframe_completion(db: Session, dialog_id: str, question: str | None, session
     if not session_id:
         initial_conv = _iframe_session(dia, tenant_id)
         API4ConversationService.save(db, **initial_conv)
-        yield from _iframe_handshake(initial_conv, stream)
+        yield from _iframe_handshake(initial_conv)
         return
     assert existing_conv is not None
     # Keep runtime JSON mutations outside the request's identity map. Model
@@ -407,7 +405,7 @@ async def async_iframe_completion(
     if not session_id:
         initial_conv = _iframe_session(dia, tenant_id)
         await db.run_sync(lambda s: API4ConversationService.save(s, **initial_conv))  # TODO(async-phase4)
-        for frame in _iframe_handshake(initial_conv, stream):
+        for frame in _iframe_handshake(initial_conv):
             yield frame
         return
     assert existing_conv is not None
