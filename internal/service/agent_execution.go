@@ -470,6 +470,8 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 			event = "cancelled"
 			data = nil
 		} else if status == "succeeded" {
+			content, downloads := agentTurnContent(result.Messages)
+			data["outputs"] = workflowOutputs(content, downloads)
 			prompt, completion, total, calls := tokenizer.GetRunUsage(runCtx).Snapshot()
 			data["usage"] = map[string]int{"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total, "calls": calls}
 			for _, message := range result.Messages {

@@ -2,6 +2,7 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -93,5 +94,41 @@ func TestMessage_StreamReassemblesTextAndCompletes(t *testing.T) {
 	}
 	if !done || !reflect.DeepEqual(chunks, []string{"First. ", "Second?  ", "Third!"}) {
 		t.Fatalf("chunks=%q done=%v", chunks, done)
+	}
+}
+
+func TestMessage_RuntimeContentAndDownloadDescriptors(t *testing.T) {
+	node, err := NewMessageComponent(map[string]any{"content": []any{"configured"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := runtime.NewCanvasState("run", "canvas")
+	ctx := runtime.WithState(context.Background(), state)
+	for _, value := range []any{"from upstream", []string{"from upstream"}, []any{"from upstream"}} {
+		out, err := node.Invoke(ctx, map[string]any{"content": value})
+		if err != nil || out["content"] != "from upstream" {
+			t.Fatalf("content: %v, %v", out, err)
+		}
+	}
+	info := map[string]any{"doc_id": "doc", "filename": "report.md", "mime_type": "text/markdown", "size": 42, "download": "/api/v1/agents/attachments/doc/download", "include_download_info_in_content": true, "content": "private bytes", "preview_url": "javascript:unsafe"}
+	raw, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.SetVar("writer", "download", string(raw))
+	state.SetVar("writer", "download_info", info)
+	for _, value := range []any{string(raw), "[" + string(raw) + "]", "{{writer@download}}", "{writer@download_info}"} {
+		out, err := node.Invoke(ctx, map[string]any{
+			"text":  value,
+			"files": map[string]any{"nested": []any{map[string]string{"doc_id": "doc", "filename": "alternate", "mime_type": "text/plain", "url": "/api/alternate"}}},
+		})
+		meta, _ := out["downloads"].([]map[string]any)
+		if err != nil || out["content"] != "" || len(meta) != 1 || meta[0]["doc_id"] != "doc" || meta[0]["url"] != info["download"] || meta[0]["content"] != nil || meta[0]["preview_url"] != nil || meta[0]["size"] != 42 {
+			t.Fatalf("input=%v output=%v err=%v", value, out, err)
+		}
+	}
+	out, err := node.Invoke(ctx, map[string]any{"content": "Ready {writer@download}now", "files": []any{string(raw)}})
+	if err != nil || out["content"] != "Ready now" || len(out["downloads"].([]map[string]any)) != 1 {
+		t.Fatalf("%v %v", out, err)
 	}
 }

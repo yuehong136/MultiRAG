@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"multirag/internal/agent/component"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/utility"
@@ -38,15 +39,11 @@ func agentTurnQuestion(req *AgentRunRequest) (string, error) {
 	return string(raw), err
 }
 
-func appendAgentTurn(session *entity.API4Conversation, question, messageID string, messages []map[string]any, reference map[string]any) error {
-	var history []json.RawMessage
-	if len(session.Message) > 0 {
-		if err := json.Unmarshal(session.Message, &history); err != nil {
-			return err
-		}
-	}
+func agentTurnContent(messages []map[string]any) (string, []map[string]any) {
 	var content strings.Builder
+	var downloads []component.DownloadInfo
 	for _, m := range messages {
+		downloads = append(downloads, component.ExtractDownloads(m["downloads"])...)
 		text, _ := m["content"].(string)
 		content.WriteString(text)
 		if m["start_to_think"] == true {
@@ -55,9 +52,31 @@ func appendAgentTurn(session *entity.API4Conversation, question, messageID strin
 			content.WriteString("</think>")
 		}
 	}
+	return content.String(), component.DownloadMetadata(downloads)
+}
+
+func workflowOutputs(content string, downloads []map[string]any) any {
+	if len(downloads) == 0 {
+		return content
+	}
+	return map[string]any{"content": content, "downloads": downloads}
+}
+
+func appendAgentTurn(session *entity.API4Conversation, question, messageID string, messages []map[string]any, reference map[string]any) error {
+	var history []json.RawMessage
+	if len(session.Message) > 0 {
+		if err := json.Unmarshal(session.Message, &history); err != nil {
+			return err
+		}
+	}
+	content, downloads := agentTurnContent(messages)
 	now := time.Now().Unix()
 	appendMessage := func(role, id, text string) error {
-		value, err := json.Marshal(map[string]any{"role": role, "id": id, "content": text, "created_at": now})
+		message := map[string]any{"role": role, "id": id, "content": text, "created_at": now}
+		if role == "assistant" && len(downloads) != 0 {
+			message["downloads"] = downloads
+		}
+		value, err := json.Marshal(message)
 		if err == nil {
 			history = append(history, value)
 		}
@@ -68,7 +87,7 @@ func appendAgentTurn(session *entity.API4Conversation, question, messageID strin
 			return err
 		}
 	}
-	if err := appendMessage("assistant", messageID, content.String()); err != nil {
+	if err := appendMessage("assistant", messageID, content); err != nil {
 		return err
 	}
 	previous, err := decodeAgentSessionJSON(session.Reference)

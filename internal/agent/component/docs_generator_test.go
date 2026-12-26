@@ -18,7 +18,10 @@ package component
 
 import (
 	"context"
+	"strings"
 	"testing"
+
+	"multirag/internal/agent/runtime"
 )
 
 // TestDocsGenerator_Registered: the component is registered under
@@ -43,11 +46,6 @@ func TestDocsGenerator_Registered(t *testing.T) {
 	}
 }
 
-// TestDocsGenerator_Invoke_HappyPath: with valid params, the
-// component runs without error and produces a non-nil output map.
-// Real PDF/DOCX generation needs an actual font file on disk
-// (see docs_generator.go's font initialization); when that's
-// missing the generator returns a soft error.
 func TestDocsGenerator_Invoke_HappyPath(t *testing.T) {
 	c, err := New("DocsGenerator", map[string]any{
 		"output_format": "txt",
@@ -57,8 +55,58 @@ func TestDocsGenerator_Invoke_HappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(DocsGenerator): %v", err)
 	}
-	_, _ = c.Invoke(context.Background(), map[string]any{})
-	// We do not assert err == nil here because txt output requires
-	// the internal writer (which may not be available in this
-	// checkout). The test pins that the call doesn't panic.
+	out, err := c.Invoke(context.Background(), nil)
+	if err != nil || out["filename"] != "test.txt" || !strings.Contains(string(out["bytes"].([]byte)), "Hello world") || out["stored"] != false || out["download_info"] != nil {
+		t.Fatalf("unexpected document: %v, %v", out, err)
+	}
+}
+
+func TestDocGenerator_TemplateAndOverrides(t *testing.T) {
+	node, err := New("DocGenerator", map[string]any{
+		"output_format": "txt", "content": "Summary {writer@content}", "header": "Header",
+		"footer": "old", "footer_text": "End", "add_timestamp": false, "include_download_info_in_content": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := node.(*DocsGenerator).GetInputForm()["content"].(map[string]any)
+	if form["name"] != "Content" || form["type"] != "line" || node.(*DocsGenerator).param.AsDict()["include_download_info_in_content"] != true {
+		t.Fatalf("form=%v", form)
+	}
+	state := runtime.NewCanvasState("run", "canvas")
+	state.SetVar("writer", "content", "<think>private</think>visible")
+	ctx := runtime.WithState(context.Background(), state)
+	for _, tc := range []struct {
+		inputs map[string]any
+		want   string
+	}{
+		{map[string]any{"query": "unused"}, "Summary visible"},
+		{map[string]any{"content": "other {{writer@content}}"}, "other visible"},
+	} {
+		out, err := node.Invoke(ctx, tc.inputs)
+		if err != nil || string(out["bytes"].([]byte)) != "Header\n\n"+tc.want+"\nEnd" {
+			t.Fatalf("output=%v err=%v", out, err)
+		}
+	}
+	for _, input := range []string{"{missing@content}", "<think>private", "<think>secret</think>"} {
+		if out, err := node.Invoke(ctx, map[string]any{"content": input}); err == nil || out != nil {
+			t.Fatalf("unexpected success %v", out)
+		}
+	}
+}
+
+func TestDocGenerator_RuntimeFallback(t *testing.T) {
+	node, err := New("DocGenerator", map[string]any{"output_format": "txt", "add_timestamp": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"content", "query", "output", "text"} {
+		out, err := node.Invoke(context.Background(), map[string]any{key: "report"})
+		if err != nil || string(out["bytes"].([]byte)) != "\nreport" {
+			t.Fatalf("%s: output=%v err=%v", key, out, err)
+		}
+	}
+	if out, err := node.Invoke(context.Background(), map[string]any{"content": "  "}); err == nil || out != nil {
+		t.Fatalf("empty content generated %v", out)
+	}
 }
