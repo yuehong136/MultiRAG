@@ -148,8 +148,19 @@ redis:
   password: '${REDIS_PASSWORD:-}'
   host: '${REDIS_HOST:-redis}:6379'
 
-# Optional Go extension settings for the jaeger profile (OTLP/HTTP).
+clickhouse:
+  enabled: ${CLICKHOUSE_ENABLED:-false}
+  host: '${CLICKHOUSE_HOST:-clickhouse}'
+  port: ${CLICKHOUSE_TCP_PORT:-9000}
+  http_port: ${CLICKHOUSE_HTTP_PORT:-8123}
+  user: '${CLICKHOUSE_USER:-multirag}'
+  password: '${CLICKHOUSE_PASSWORD:-}'
+  database: '${CLICKHOUSE_DATABASE:-multirag}'
+  secure: ${CLICKHOUSE_SECURE:-false}
+
+# Optional Go API and admin tracing for the jaeger profile (OTLP/HTTP).
 otel:
+  enabled: ${OTEL_ENABLED:-false}
   host: '${OTEL_HOST:-jaeger}'
   port: ${OTEL_PORT:-4318}
   secure: false

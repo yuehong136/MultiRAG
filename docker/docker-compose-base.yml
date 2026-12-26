@@ -398,6 +398,39 @@ services:
       timeout: 10s
       retries: 120
 
+  clickhouse:
+    profiles: [clickhouse]
+    image: clickhouse/clickhouse-server:26.5.5.8
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        : "$${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD before enabling the clickhouse profile}"
+        exec /entrypoint.sh
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-multirag}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:-multirag}
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    ports:
+      - "127.0.0.1:${EXPOSE_CLICKHOUSE_TCP_PORT:-9900}:9000"
+      - "127.0.0.1:${EXPOSE_CLICKHOUSE_HTTP_PORT:-18123}:8123"
+    mem_limit: ${MEM_LIMIT}
+    ulimits:
+      nofile:
+        soft: 655350
+        hard: 655350
+    healthcheck:
+      test: ["CMD-SHELL", 'clickhouse-client --user "$$CLICKHOUSE_USER" --database "$$CLICKHOUSE_DB" --query "SELECT 1"']
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    networks:
+      - multirag
+    restart: unless-stopped
+
   jaeger:
     profiles: [jaeger]
     image: jaegertracing/jaeger:${JAEGER_VERSION:-2.19.0}
@@ -531,6 +564,8 @@ volumes:
   seekdb_data:
     driver: local
   minio_data:
+    driver: local
+  clickhouse_data:
     driver: local
   nats_data:
     driver: local

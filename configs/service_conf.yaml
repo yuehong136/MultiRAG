@@ -199,8 +199,21 @@ task_executor:
   metrics_enabled: true
   metrics_port: 9464
 
-# Optional Go extensions use OTLP over HTTP. This section starts no exporter.
+# Host ports of the optional clickhouse profile. The API uses 8123.
+# Supply the password through a local override before enabling admin probes.
+clickhouse:
+  enabled: false
+  host: 'localhost'
+  port: 9900
+  http_port: 18123
+  user: 'multirag'
+  password: ''
+  database: 'multirag'
+  secure: false
+
+# Go API and admin tracing (OTLP/HTTP) is independent of Python observability.
 otel:
+  enabled: false
   host: 'localhost'
   port: 4318
   secure: false

@@ -3,7 +3,7 @@ import os
 import re
 from typing import Any
 
-from config import SERVICE_CONFIGS, BaseConfig
+from config import SERVICE_CONFIGS, BaseConfig, ClickHouseServiceConfig, TracingServiceConfig
 from sandbox_service import SandboxMgr as SandboxMgr
 from sqlalchemy.orm import Session
 
@@ -346,8 +346,13 @@ class ServiceMgr:
 
         # 调用健康检查函数获取状态和详细信息
         try:
-            detail_func = getattr(health_utils, service_config.detail_func_name)
-            health_info = detail_func(service_config.host, service_config.port) if service_config.detail_func_name == "get_nats_info" else detail_func()
+            if isinstance(service_config, TracingServiceConfig):
+                health_info = health_utils.check_tracing_alive(service_config.host, service_config.port, service_config.secure)
+            elif isinstance(service_config, ClickHouseServiceConfig):
+                health_info = health_utils.check_olap_alive(service_config.connection)
+            else:
+                detail_func = getattr(health_utils, service_config.detail_func_name)
+                health_info = detail_func(service_config.host, service_config.port) if service_config.detail_func_name == "get_nats_info" else detail_func()
 
             # 设置状态
             if "status" in health_info:

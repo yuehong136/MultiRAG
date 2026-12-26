@@ -34,6 +34,7 @@ import (
 	"multirag/internal/agent/tool"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/engine/clickhouse"
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/handler"
 	_ "multirag/internal/ingestion/wire"
@@ -161,7 +162,7 @@ func main() {
 	}
 }
 
-func run(args serverArgs) error {
+func run(args serverArgs) (err error) {
 	serviceName := args.name
 	if serviceName == "" {
 		serviceName = "multirag-" + args.mode
@@ -202,6 +203,16 @@ func run(args serverArgs) error {
 		return fmt.Errorf("configure logging: %w", err)
 	}
 	server.SetLogger(common.Logger)
+	if args.mode == "api" || args.mode == "admin" {
+		if err := server.StartServer(context.Background(), serviceName); err != nil {
+			return fmt.Errorf("start server tracing: %w", err)
+		}
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*server.DefaultConnectTimeout)
+			defer cancel()
+			err = errors.Join(err, server.ShutdownServer(ctx))
+		}()
+	}
 	switch args.mode {
 	case "api":
 		if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
@@ -212,7 +223,7 @@ func run(args serverArgs) error {
 		if cfg.Admin.Port < 1 || cfg.Admin.Port > 65535 {
 			return errors.New("invalid configured admin port")
 		}
-		runAdmin(cfg, args.initSuperuser, args.migrateDB)
+		return runAdmin(cfg, args.initSuperuser, args.migrateDB)
 	case "ingestor":
 		return runIngestor(cfg, args.name, args.migrateDB)
 	case "syncer":
@@ -220,7 +231,6 @@ func run(args serverArgs) error {
 	default:
 		return errors.New("unsupported service")
 	}
-	return nil
 }
 
 func runSyncer(cfg *server.Config, name string) error {
@@ -250,27 +260,27 @@ func runAPI(config *server.Config, name string, migrateDB bool) error {
 
 	// Initialize database
 	if err := dao.InitDB(migrateDB); err != nil {
-		common.Fatal("Failed to initialize database", zap.Error(err))
+		return fmt.Errorf("initialize database: %w", err)
 	}
 
 	if err := loadModelCatalog(); err != nil {
-		common.Fatal("Failed to load global model catalog", zap.Error(err))
+		return fmt.Errorf("load global model catalog: %w", err)
 	}
 
 	// Initialize doc engine
 	if err := engine.Init(&config.DocEngine); err != nil {
-		common.Fatal("Failed to initialize doc engine", zap.Error(err))
+		return fmt.Errorf("initialize doc engine: %w", err)
 	}
 	defer engine.Close()
 
 	// Initialize Redis cache
 	if err := redisengine.Init(&config.Redis); err != nil {
-		common.Fatal("Failed to initialize Redis", zap.Error(err))
+		return fmt.Errorf("initialize Redis: %w", err)
 	}
 	defer redisengine.Close()
 
 	if err := storage.InitStorageFactory(); err != nil {
-		common.Fatal("Failed to initialize storage factory", zap.Error(err))
+		return fmt.Errorf("initialize storage factory: %w", err)
 	}
 	defer storage.CloseStorage()
 
@@ -287,18 +297,18 @@ func runAPI(config *server.Config, name string, migrateDB bool) error {
 	// DictPath is auto-detected: RAG_DICT_PATH env > ./resource > /usr/share/infinity/resource
 	tokenizerCfg := &tokenizer.PoolConfig{}
 	if err := tokenizer.Init(tokenizerCfg); err != nil {
-		common.Fatal("Failed to initialize tokenizer", zap.Error(err))
+		return fmt.Errorf("initialize tokenizer: %w", err)
 	}
 	defer tokenizer.Close()
 
 	// Initialize global QueryBuilder using tokenizer's DictPath
 	if err := nlp.InitQueryBuilderFromTokenizer(tokenizerCfg.DictPath); err != nil {
-		common.Fatal("Failed to initialize query builder", zap.Error(err))
+		return fmt.Errorf("initialize query builder: %w", err)
 	}
 
 	if config.TaskExecutor.MessageQueueType == "nats" {
 		if err := engine.InitMessageQueueEngine("nats"); err != nil {
-			common.Fatal("Failed to initialize document queue", zap.Error(err))
+			return fmt.Errorf("initialize document queue: %w", err)
 		}
 		defer engine.GetMessageQueueEngine().Close()
 	}
@@ -386,6 +396,7 @@ func startServer(config *server.Config, name string) error {
 
 	// Create Gin engine
 	ginEngine := gin.New()
+	server.TraceRequests(ginEngine)
 
 	// Setup routes
 	r.Setup(ginEngine)
@@ -542,30 +553,28 @@ func setAdminGinMode(mode string) {
 	gin.SetMode(gin.DebugMode)
 }
 
-func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) {
+func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) (err error) {
 	setAdminGinMode(cfg.Server.Mode)
 	common.Info("Server mode", zap.String("mode", gin.Mode()))
 
 	// Initialize database
 	if err := dao.InitDB(migrateDB); err != nil {
-		common.Error("Failed to initialize database", err)
-		common.Sync()
-		os.Exit(1)
+		return fmt.Errorf("initialize admin database: %w", err)
 	}
 
 	if err := loadModelCatalog(); err != nil {
-		common.Fatal("Failed to load global model catalog", zap.Error(err))
+		return fmt.Errorf("load global model catalog: %w", err)
 	}
 
 	// Initialize doc engine
 	if err := engine.Init(&cfg.DocEngine); err != nil {
-		common.Fatal("Failed to initialize doc engine", zap.Error(err))
+		return fmt.Errorf("initialize doc engine: %w", err)
 	}
 	defer engine.Close()
 
 	// Initialize Redis cache
 	if err := redisengine.Init(&cfg.Redis); err != nil {
-		common.Fatal("Failed to initialize Redis", zap.Error(err))
+		return fmt.Errorf("initialize Redis: %w", err)
 	}
 	defer redisengine.Close()
 
@@ -592,8 +601,17 @@ func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) {
 
 	if initSuperuser {
 		if err := adminService.InitDefaultAdmin(); err != nil {
-			common.Fatal("Failed to initialize default admin user", zap.Error(err))
+			return fmt.Errorf("initialize default admin user: %w", err)
 		}
+	}
+
+	// The admin inventory is the only consumer. A probe can retry a failed
+	// startup connection without making ClickHouse an API dependency.
+	if cfg.ClickHouse.Enabled {
+		if err := clickhouse.Init(&cfg.ClickHouse, context.Background()); err != nil {
+			common.Warn("ClickHouse unavailable at startup")
+		}
+		defer func() { err = errors.Join(err, clickhouse.Close()) }()
 	}
 
 	// Initialize router
@@ -601,6 +619,7 @@ func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) {
 
 	// Create Gin engine
 	ginEngine := gin.New()
+	server.TraceRequests(ginEngine)
 
 	ginEngine.Use(common.GinLogger(), gin.RecoveryWithWriter(nil))
 
@@ -628,19 +647,25 @@ func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) {
 		"  / /  / / /_/ / / /_/ / _, _/ ___ / /_/ /  / ___ / /_/ / / / / / / / / / /\n" +
 		" /_/  /_/\\__,_/_/\\__/_/_/ |_/_/  |_\\____/  /_/  |_\\__,_/_/ /_/ /_/_/_/ /_/ \n")
 
-	// Start server in a goroutine
+	listenErr := make(chan error, 1)
 	go func() {
 		common.Info(fmt.Sprintf("Admin Go Version: %s", common.GetMultiRAGVersion()))
 		common.Info(fmt.Sprintf("Starting MultiRAG admin server on port: %d", cfg.Admin.Port))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			common.Fatal("Failed to start server", zap.Error(err))
+			listenErr <- fmt.Errorf("start admin server: %w", err)
 		}
 	}()
 
 	// Wait for interrupt signal to gracefully shutdown
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
-	sig := <-quit
+	defer signal.Stop(quit)
+	var sig os.Signal
+	select {
+	case err := <-listenErr:
+		return err
+	case sig = <-quit:
+	}
 
 	common.Info("Received signal", zap.String("signal", sig.String()))
 	common.Info("Shutting down server...")
@@ -651,10 +676,11 @@ func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) {
 
 	// Shutdown server
 	if err := srv.Shutdown(ctx); err != nil {
-		common.Fatal("Server forced to shutdown", zap.Error(err))
+		return fmt.Errorf("shut down admin server: %w", err)
 	}
 
 	common.Info("Server exited")
+	return nil
 }
 
 func loadModelCatalog() error {

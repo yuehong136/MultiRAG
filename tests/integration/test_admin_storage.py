@@ -76,6 +76,27 @@ def test_admin_probes_and_scoped_listing(sandbox_admin_runtime: tuple[Any, dict[
                 shell = cli.MultiRAGCLI()
                 shell.multirag_client = cli.MultiRAGClient(client, "admin")
                 capsys.readouterr()
+                # Keep probes deterministic here; the client, authentication, inventory
+                # and list/detail routes all run unchanged against this listener.
+                with monkeypatch.context() as patch:
+                    config = importlib.import_module("config")
+                    patch.setattr(config, "read_config", lambda _: {"clickhouse": {"enabled": True, "password": "private-key"}, "observability": {"enabled": True}})
+                    patch.setattr(config.SERVICE_CONFIGS, "configs", config.load_configurations("service_conf.yaml"))
+                    patch.setattr(health_utils, "check_olap_alive", lambda _: {"status": "alive", "server_version": "26.5.5.8"})
+                    patch.setattr(health_utils, "check_tracing_alive", lambda *_: {"status": "timeout"})
+                    for path in ("services", "services/0", "services/1", "service_types/olap", "service_types/tracing"):
+                        for denied in ({}, headers["user"]):
+                            assert http.get("/api/v1/admin/" + path, headers=denied).status_code in (401, 403)
+                        response = client.request("GET", "admin/" + path, use_api_base=True, auth_kind="admin")
+                        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+                        assert "private-key" not in response.text and "connection" not in response.text
+                    capsys.readouterr()
+                    shell.execute_command(shell.parse_command("LIST SERVICES;"))
+                    listing = capsys.readouterr().out
+                    assert all(word in listing for word in ("clickhouse", "olap", "jaeger", "tracing", "alive", "timeout"))
+                    for number, expected in enumerate(("Service clickhouse is alive", "Service jaeger is timeout")):
+                        shell.execute_command(shell.parse_command(f"SHOW SERVICE {number};"))
+                        assert expected in capsys.readouterr().out
                 for target in ("STORE", "CACHE", "ENGINE", "MQ"):
                     shell.execute_command(shell.parse_command(f"ping {target};"))
                     assert capsys.readouterr().out.strip() == "SUCCESS"

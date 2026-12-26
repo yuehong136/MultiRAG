@@ -1,0 +1,155 @@
+"""Optional service probes must be opt-in and never return credentials or remote errors."""
+
+import importlib
+import json
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import httpx
+import pytest
+
+from api.utils import health_utils
+from common.app_config import AppConfig, ClickHouseConfig
+
+
+@pytest.fixture
+def admin_inventory(monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleType, ModuleType]:
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "admin/server"))
+    config = importlib.import_module("config")
+    services = importlib.import_module("services")
+    monkeypatch.setattr(config.SERVICE_CONFIGS, "configs", [])
+    return config, services
+
+
+def test_disabled_clickhouse_is_not_a_dependency(admin_inventory: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = admin_inventory
+    for section in ({}, {"clickhouse": {"enabled": "false", "host": "unused"}}):
+        monkeypatch.setattr(config, "read_config", lambda _: section)
+        assert not config.load_configurations("service_conf.yaml")
+
+    def forbidden(**kwargs: Any) -> None:
+        pytest.fail("disabled service tried to open a connection")
+
+    monkeypatch.setattr(httpx, "Client", forbidden)
+    assert health_utils.check_olap_alive(AppConfig().clickhouse) == {"status": "unknown"}
+
+
+def test_clickhouse_inventory_and_active_database(admin_inventory: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch) -> None:
+    config, services = admin_inventory
+    section = {"enabled": True, "host": "analytics", "user": "test-user", "password": "test-key", "database": "private-db", "port": 9000, "http_port": 8443, "secure": True}
+    monkeypatch.setattr(config, "read_config", lambda _: {"clickhouse": section})
+    inventory = config.load_configurations("service_conf.yaml")
+    config.SERVICE_CONFIGS.configs = inventory
+    assert len(inventory) == 1
+    assert "test-key" not in repr(inventory)
+    assert "connection" not in inventory[0].model_dump()
+    requests: list[httpx.Request] = []
+    client = httpx.Client
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, content=b"26.5.5.8\n")
+
+    def transport(**kwargs: Any) -> httpx.Client:
+        assert not kwargs["trust_env"] and not kwargs["follow_redirects"]
+        return client(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", transport)
+    rows = services.ServiceMgr.get_all_services()
+    assert rows == [{"id": 0, "service_type": "olap", "name": "clickhouse", "host": "analytics", "port": 8443, "status": "alive"}]
+    detail = services.ServiceMgr.get_service_details(rows[0]["id"])
+    assert detail["extra"] == {"server_version": "26.5.5.8"}
+    assert detail["service_name"] == "clickhouse" and detail["status"] == "alive"
+    assert services.ServiceMgr.get_services_by_type("olap")[0]["id"] == 0
+    assert len(requests) == 2
+    for request in requests:
+        assert str(request.url) == "https://analytics:8443/"
+        assert request.method == "POST" and request.content == b"SELECT version() FORMAT TabSeparated"
+        assert request.headers["X-ClickHouse-User"] == "test-user"
+        assert request.headers["X-ClickHouse-Key"] == "test-key"
+        assert request.headers["X-ClickHouse-Database"] == "private-db"
+    assert not any(value in json.dumps(detail) for value in ("private-db", "test-key", "test-user"))
+
+
+@pytest.mark.parametrize("status", [200, 307, 401, 500, None])
+def test_unconfirmed_response_cannot_expose_body_or_redirect(monkeypatch: pytest.MonkeyPatch, status: int | None) -> None:
+    client = httpx.Client
+    urls: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        if status is None:
+            raise httpx.ConnectError("sensitive upstream details")
+        return httpx.Response(status, headers={"location": "https://elsewhere.invalid"}, content=b"not a version, sensitive upstream details")
+
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+    assert health_utils.check_olap_alive(ClickHouseConfig(enabled=True)) == {"status": "timeout"}
+    assert urls == ["http://localhost:18123/"]
+
+
+def test_tracing_inventory_checks_the_grpc_service(admin_inventory: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    import grpc
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest, ExportTraceServiceResponse
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import TraceServiceServicer, add_TraceServiceServicer_to_server
+
+    calls: list[int] = []
+
+    class Collector(TraceServiceServicer):
+        def Export(self, request: ExportTraceServiceRequest, context: grpc.ServicerContext) -> ExportTraceServiceResponse:
+            calls.append(len(request.resource_spans))
+            if len(calls) > 1:
+                context.abort(grpc.StatusCode.UNAVAILABLE, "private response")
+            return ExportTraceServiceResponse()
+
+    config, services = admin_inventory
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_INSECURE", "true")
+    section: dict[str, Any] = {"enabled": False}
+    monkeypatch.setattr(config, "read_config", lambda _: {"observability": section})
+    assert config.load_configurations("service_conf.yaml") == []
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        server = grpc.server(threads)
+        add_TraceServiceServicer_to_server(Collector(), server)
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        try:
+            section.update(enabled=True, otlp_endpoint=f"http://127.0.0.1:{port}/?label=private")
+            config.SERVICE_CONFIGS.configs = config.load_configurations("service_conf.yaml")
+            rows = services.ServiceMgr.get_all_services()
+            assert rows == [{"id": 0, "host": "127.0.0.1", "port": port, "name": "jaeger", "service_type": "tracing", "status": "alive"}]
+            detail = services.ServiceMgr.get_service_details(0)
+            assert detail["status"] == "timeout" and "private" not in json.dumps(detail)
+            assert calls == [0, 0]
+        finally:
+            server.stop(0).wait(timeout=5)
+
+
+@pytest.mark.parametrize("endpoint", ["invalid", "https://[", "http://private@host:4317", "http://private:65536"])
+def test_bad_tracing_endpoint_is_unavailable_without_exposure(admin_inventory: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch, endpoint: str) -> None:
+    config, services = admin_inventory
+    monkeypatch.setattr(config, "read_config", lambda _: {"observability": {"enabled": True, "otlp_endpoint": endpoint}})
+    config.SERVICE_CONFIGS.configs = config.load_configurations("service_conf.yaml")
+    detail = services.ServiceMgr.get_service_details(0)
+    assert detail["status"] == "timeout" and "private" not in json.dumps(detail)
+
+
+@pytest.mark.parametrize("host", ["http://user:private@host", "private?key=1", "private:9000", "host/private", "invalid host"])
+def test_analytics_inventory_does_not_echo_malformed_hosts(admin_inventory: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    config, services = admin_inventory
+    monkeypatch.setattr(config, "read_config", lambda _: {"clickhouse": {"enabled": True, "host": host}})
+    config.SERVICE_CONFIGS.configs = config.load_configurations("service_conf.yaml")
+    result = services.ServiceMgr.get_service_details(0)
+    assert (result["status"], result["host"], result["port"]) == ("timeout", "-", "-")
+    assert host not in json.dumps(result)
+
+
+@pytest.mark.parametrize("secret", ["123456", "true", "", "null"])
+def test_analytics_environment_preserves_literal_credentials(monkeypatch: pytest.MonkeyPatch, secret: str) -> None:
+    from common.config_utils import _apply_env_overlay
+
+    monkeypatch.setenv("MULTIRAG_CLICKHOUSE__PASSWORD", secret)
+    configuration: dict[str, Any] = {}
+    _apply_env_overlay(configuration)
+    assert ClickHouseConfig.model_validate(configuration["clickhouse"]).password.get_secret_value() == secret

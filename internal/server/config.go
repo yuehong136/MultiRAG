@@ -23,6 +23,7 @@ import (
 	"net/mail"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,6 +47,7 @@ type AuthenticationConfig struct {
 
 // Config application configuration
 type Config struct {
+	ClickHouse       ClickHouseConfig       `mapstructure:"clickhouse"`
 	OTel             OTelConfig             `mapstructure:"otel"`
 	SMTP             common.SMTPConfig      `mapstructure:"smtp"`
 	Authentication   AuthenticationConfig   `mapstructure:"authentication"`
@@ -66,9 +68,32 @@ type Config struct {
 	Language         string                 `mapstructure:"language"`
 }
 
-// OTelConfig holds optional OTLP/HTTP extension settings. Loading these
-// settings does not install a tracer or change Python's observability switch.
+var serviceHost = regexp.MustCompile("^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*[.]?$")
+
+func validServiceHost(host string) bool {
+	return host != "-" && (net.ParseIP(host) != nil || serviceHost.MatchString(host))
+}
+
+// ValidEndpoint requires a bare host. A malformed DSN may contain credentials
+// and must not be shown in the inventory even when the connection fails.
+func (cfg ClickHouseConfig) ValidEndpoint() bool {
+	return validServiceHost(cfg.Host) && cfg.Port >= 1 && cfg.Port <= 65535
+}
+
+// ClickHouseConfig holds opt-in connection settings for the admin service.
+type ClickHouseConfig struct {
+	Enabled  bool   `mapstructure:"enabled"`
+	Host     string `mapstructure:"host"`
+	Port     int    `mapstructure:"port"`
+	User     string `mapstructure:"user"`
+	Password string `mapstructure:"password" json:"-"`
+	Database string `mapstructure:"database"`
+	Secure   bool   `mapstructure:"secure"`
+}
+
+// OTelConfig controls OTLP/HTTP tracing for the Go API and admin servers.
 type OTelConfig struct {
+	Enabled     bool    `mapstructure:"enabled"`
 	Host        string  `mapstructure:"host"`
 	Port        int     `mapstructure:"port"`
 	SampleRatio float64 `mapstructure:"sample_ratio"`
@@ -305,6 +330,7 @@ func Init(configPath string) error {
 		return err
 	}
 
+	allConfigs = nil
 	id := 0
 	for k, v := range globalViper.AllSettings() {
 		configDict, ok := v.(map[string]interface{})
@@ -458,6 +484,21 @@ func Init(configPath string) error {
 			delete(configDict, "max_connections")
 			delete(configDict, "user")
 			delete(configDict, "password")
+		case "otel":
+			cfg := globalConfig.OTel
+			if !cfg.Enabled {
+				continue
+			}
+			configDict = map[string]any{"id": id, "name": "jaeger", "service_type": "tracing", "host": cfg.Host, "port": cfg.Port}
+		case "clickhouse":
+			cfg := globalConfig.ClickHouse
+			if !cfg.Enabled {
+				continue
+			}
+			if !cfg.ValidEndpoint() {
+				cfg.Host, cfg.Port = "-", 0
+			}
+			configDict = map[string]any{"id": id, "name": "clickhouse", "service_type": "olap", "host": cfg.Host, "port": cfg.Port}
 		case "nats":
 			configDict["id"] = id
 			configDict["name"] = "nats"
@@ -628,6 +669,14 @@ func FromEnvironments() error {
 func FromConfigFile(configPath string) error {
 	v := viper.New()
 	v.SetDefault("authentication.enable_register", true)
+	v.SetDefault("clickhouse.enabled", false)
+	v.SetDefault("clickhouse.host", "localhost")
+	v.SetDefault("clickhouse.port", 9900)
+	v.SetDefault("clickhouse.database", "multirag")
+	v.SetDefault("clickhouse.user", "multirag")
+	v.SetDefault("clickhouse.password", "")
+	v.SetDefault("clickhouse.secure", false)
+	v.SetDefault("otel.enabled", false)
 	v.SetDefault("otel.host", "localhost")
 	v.SetDefault("otel.port", 4318)
 	v.SetDefault("otel.sample_ratio", 1.0)
@@ -673,7 +722,7 @@ func FromConfigFile(configPath string) error {
 		return fmt.Errorf("unmarshal config error: %w", err)
 	}
 
-	if cfg.OTel.Port < 1 || cfg.OTel.Port > 65535 || strings.TrimSpace(cfg.OTel.Host) == "" {
+	if cfg.OTel.Port < 1 || cfg.OTel.Port > 65535 || !validServiceHost(cfg.OTel.Host) {
 		return fmt.Errorf("invalid otel host or port")
 	}
 	if ratio := cfg.OTel.SampleRatio; math.IsNaN(ratio) || ratio < 0 || ratio > 1 {

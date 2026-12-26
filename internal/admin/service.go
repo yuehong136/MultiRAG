@@ -28,6 +28,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/engine/clickhouse"
 	"multirag/internal/engine/elasticsearch"
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
@@ -960,7 +961,7 @@ func visibleServiceConfigs(configs []map[string]any) []map[string]any {
 	result := make([]map[string]any, 0, len(configs))
 	for _, config := range configs {
 		switch config["service_type"] {
-		case "message_queue", "meta_data", "retrieval", "file_store":
+		case "message_queue", "meta_data", "retrieval", "file_store", "olap", "tracing":
 			item := maps.Clone(config)
 			item["id"] = len(result)
 			result = append(result, item)
@@ -1003,6 +1004,18 @@ func (s *Service) GetServiceDetails(configDict map[string]interface{}) (map[stri
 
 	// Call detail function based on service type
 	switch serviceType {
+	case "tracing":
+		cfg := server.GetConfig()
+		status := "unknown"
+		if cfg != nil && cfg.OTel.Enabled {
+			status = "timeout"
+			if server.TracingAlive(context.Background(), cfg.OTel) {
+				status = "alive"
+			}
+		}
+		return map[string]any{"service_name": name, "status": status}, nil
+	case "olap":
+		return s.checkOlapAlive(name)
 	case "meta_data":
 		return s.getMySQLStatus(name)
 	case "message_queue":
@@ -1169,6 +1182,24 @@ func (s *Service) getInfinityStatus(name string) (map[string]interface{}, error)
 		"status":       "unknown",
 		"message":      "Infinity health check not implemented",
 	}, nil
+}
+
+func (s *Service) checkOlapAlive(name string) (map[string]any, error) {
+	unavailable := map[string]any{"service_name": name, "status": "timeout", "message": "ClickHouse unavailable"}
+	cfg := server.GetConfig()
+	if cfg == nil || !cfg.ClickHouse.Enabled {
+		return map[string]any{"service_name": name, "status": "unknown", "message": "ClickHouse disabled"}, nil
+	}
+	if clickhouse.GetDriver() == nil {
+		if err := clickhouse.Init(&cfg.ClickHouse, context.Background()); err != nil {
+			return unavailable, nil
+		}
+	}
+	status, err := clickhouse.GetDriver().Status()
+	if err != nil {
+		return unavailable, nil
+	}
+	return map[string]any{"service_name": name, "status": "alive", "message": status}, nil
 }
 
 // checkMultiRAGServerAlive checks if MultiRAG server is alive
