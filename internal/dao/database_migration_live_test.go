@@ -19,7 +19,8 @@ import (
 	"multirag/internal/server"
 )
 
-func TestUserEmailMigration(t *testing.T) {
+func migrationTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	path := os.Getenv("MULTIRAG_GO_EMAIL_MIGRATION_CONFIG")
 	if path == "" {
 		if os.Getenv("REQUIRE_SERVICES") == "1" {
@@ -54,7 +55,16 @@ func TestUserEmailMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(func() { pool.Close() })
+	return db
+}
+
+func TestUserEmailMigration(t *testing.T) {
+	db := migrationTestDB(t)
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
 	exec := func(stmt string, args ...any) {
 		t.Helper()
 		if err := db.Exec(stmt, args...).Error; err != nil {

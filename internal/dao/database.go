@@ -273,8 +273,28 @@ func findModelConfigDir() (string, error) {
 	return "", errors.New("configs/models not found")
 }
 
+// Keep the MySQL mapping in sync with the explicit migration. Otherwise
+// AutoMigrate would narrow LONGTEXT and rewrite VARCHAR to TEXT on each boot.
+type mysqlTenantLLM struct {
+	entity.TenantLLM
+	APIKey *string `gorm:"column:api_key;size:8192"`
+}
+
 // autoMigrateSafely tolerates known schema drift before manual migrations.
 func autoMigrateSafely(db *gorm.DB, model any) error {
+	if _, ok := model.(*entity.TenantLLM); ok {
+		// Resolve historic composite keys before AutoMigrate can add a new
+		// identity column or rewrite existing IDs behind the migration.
+		if db.Dialector.Name() == "mysql" {
+			if err := migrateTenantModelKey(db); err != nil {
+				return err
+			}
+			model = &mysqlTenantLLM{}
+		}
+		if err := migrateTenantLLMPrimaryKey(db); err != nil {
+			return err
+		}
+	}
 	if _, ok := model.(*entity.TenantModel); ok {
 		if err := migrateModelCapabilities(db); err != nil {
 			return err

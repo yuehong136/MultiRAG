@@ -16,21 +16,6 @@
 
 package entity
 
-// LLMFactories LLM factory model
-type LLMFactories struct {
-	Name   string  `gorm:"column:name;primaryKey;size:128" json:"name"`
-	Logo   *string `gorm:"column:logo;type:text" json:"logo,omitempty"`
-	Tags   string  `gorm:"column:tags;size:255;not null;index" json:"tags"`
-	Rank   int64   `gorm:"column:rank;default:0" json:"rank"`
-	Status *string `gorm:"column:status;size:1;index" json:"status,omitempty"`
-	BaseModel
-}
-
-// TableName specify table name
-func (LLMFactories) TableName() string {
-	return "t_ai_llm_factories"
-}
-
 // LLM LLM model
 type LLM struct {
 	ID        string  `gorm:"column:id;not null;index" json:"id"`
@@ -47,20 +32,6 @@ type LLM struct {
 // TableName specify table name
 func (LLM) TableName() string {
 	return "t_ai_llms"
-}
-
-// TenantLangfuse tenant langfuse model
-type TenantLangfuse struct {
-	TenantID  string `gorm:"column:tenant_id;primaryKey;size:32" json:"tenant_id"`
-	SecretKey string `gorm:"column:secret_key;size:2048;not null" json:"-"`
-	PublicKey string `gorm:"column:public_key;size:2048;not null" json:"-"`
-	Host      string `gorm:"column:host;size:128;not null;index" json:"host"`
-	BaseModel
-}
-
-// TableName specify table name
-func (TenantLangfuse) TableName() string {
-	return "t_ai_tenant_langfuse"
 }
 
 // LangfuseInfoResponse exposes the verified project, never its credentials.
