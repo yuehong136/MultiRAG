@@ -49,12 +49,14 @@ func (p *XLSXParser) ConfigureFromSetup(setup map[string]any) {
 
 func normalizeXLSXParseMethod(raw string) string {
 	method := strings.ToLower(strings.TrimSpace(raw))
-	// Built-in templates use DeepDOC for local CSV and spreadsheet parsing.
-	if method == "deepdoc" || method == "deepdoc parser" {
-		return ""
-	}
-	if method == "tcadp parser" {
+	// A shared dataset setup can carry a PDF method into the spreadsheet
+	// branch. Only TCADP has a spreadsheet endpoint of its own.
+	pdfMethod := normalizePDFParseMethod(strings.TrimSuffix(method, " parser"))
+	if pdfMethod == "tcadp" {
 		return "tcadp"
+	}
+	if _, ok := supportedPDFParseMethods[pdfMethod]; ok {
+		return ""
 	}
 	return method
 }

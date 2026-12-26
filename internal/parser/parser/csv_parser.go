@@ -150,6 +150,7 @@ func (p *CSVParser) ParseWithResultContext(ctx context.Context, filename string,
 	}
 
 	reader := csv.NewReader(strings.NewReader(text))
+	reader.FieldsPerRecord = -1 // Keep short and long rows in the rendered table.
 	reader.LazyQuotes = true
 	reader.TrimLeadingSpace = true
 

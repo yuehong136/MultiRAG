@@ -141,3 +141,34 @@ func TestApplyPDFPostProcess_ReordersMultiColumnText(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyPDFPostProcessTOCWithoutPageOneOutline(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		outlines []deepdoctype.Outline
+		texts    []string
+		pages    []int
+		want     []string
+	}{
+		{"no outlines", nil, []string{"封面", "目录", "", "第一讲 1", "第二讲 2", "第一讲 正文", "内容"}, []int{1, 1, 1, 1, 1, 2, 2}, []string{"封面", "第一讲 正文", "内容"}},
+		{"starts later", []deepdoctype.Outline{{Title: "Intro", PageNumber: 3}}, []string{"Cover", "Table of Contents", "Intro 3", "Intro text", "Contents", "Keep me"}, []int{1, 2, 2, 3, 3, 3}, []string{"Cover", "Intro text", "Contents", "Keep me"}},
+		{"page one outline", []deepdoctype.Outline{{Title: "Intro", PageNumber: 1}}, []string{"Contents", "Contents are listed here"}, []int{1, 2}, []string{"Contents", "Contents are listed here"}},
+		{"trailing blanks", nil, []string{"Body", "目录", "  "}, []int{1, 2, 2}, []string{"Body"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := &deepdoctype.ParseResult{Outlines: test.outlines}
+			for i, text := range test.texts {
+				result.Sections = append(result.Sections, makePDFSection(text, "text", test.pages[i], 1, 2, 3, 4))
+			}
+			applyPDFPostProcess(result, pdfPostProcessOptions{removeTOC: true})
+			if len(result.Sections) != len(test.want) {
+				t.Fatalf("got sections %+v", result.Sections)
+			}
+			for i, text := range test.want {
+				if result.Sections[i].Text != text || len(result.Sections[i].Positions) != 1 {
+					t.Fatalf("lost page or content: %+v", result.Sections[i])
+				}
+			}
+		})
+	}
+}
