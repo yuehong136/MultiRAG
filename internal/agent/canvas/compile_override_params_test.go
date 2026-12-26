@@ -17,31 +17,17 @@ package canvas
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"multirag/internal/agent/runtime"
 )
 
-// TestCompile_OverrideParams exercises the full canvas-level wiring:
-//
-//	canvas.Compile(ctx, dsl, WithOverrideParams(override))
-//
-// threads the cpnID-keyed override through ctx into
-// BuildWorkflow → buildNodeBody → applyOverrideParams → mergeSetups, so
-// each component's factory receives its own merged params["setups"]. Only
-// the entry for a component's own cpnID applies; components absent from the
-// override map keep their base params (no spurious "setups" injected).
 func TestCompile_OverrideParams(t *testing.T) {
 	captured := map[string]map[string]any{} // component_name -> params received by factory
 	factory := func(name string, params map[string]any) (runtime.Component, error) {
-		// Deep-shallow copy so later mutations don't hide what the
-		// factory actually received.
-		cp := make(map[string]any, len(params))
-		for k, v := range params {
-			cp[k] = v
-		}
-		captured[name] = cp
-		return &stubComponent{params: cp}, nil
+		captured[name] = params
+		return &stubComponent{params: params}, nil
 	}
 
 	dsl := &Canvas{
@@ -50,15 +36,8 @@ func TestCompile_OverrideParams(t *testing.T) {
 				Obj: CanvasComponentObj{
 					ComponentName: "Parser",
 					Params: map[string]any{
-						"setups": map[string]any{
-							"pdf": map[string]any{
-								"output_format": "one",
-								"parse_method":  "naive",
-							},
-							"doc": map[string]any{
-								"output_format": "one",
-							},
-						},
+						"pdf": map[string]any{"output_format": "one", "parse_method": "naive"},
+						"doc": map[string]any{"output_format": "one"},
 					},
 				},
 				Upstream:   []string{},
@@ -83,7 +62,7 @@ func TestCompile_OverrideParams(t *testing.T) {
 	override := map[string]any{
 		"parser_0": map[string]any{
 			"pdf": map[string]any{
-				"output_format": "detailed",
+				"output_format": "two",
 			},
 			"docx": map[string]any{
 				"output_format": "one",
@@ -96,34 +75,16 @@ func TestCompile_OverrideParams(t *testing.T) {
 		t.Fatalf("Compile: %v", err)
 	}
 
-	// parser_0: override merged into params["setups"] before the factory.
-	got, ok := captured["Parser"]["setups"].(map[string]any)
-	if !ok {
-		t.Fatalf("Parser factory did not receive a setups map: %#v", captured["Parser"])
+	want := map[string]any{
+		"pdf":  map[string]any{"output_format": "two"},
+		"doc":  map[string]any{"output_format": "one"},
+		"docx": map[string]any{"output_format": "one"},
 	}
-	// doc preserved from base.
-	if v, _ := got["doc"].(map[string]any); v == nil || v["output_format"] != "one" {
-		t.Errorf("doc should be preserved from base: %#v", got["doc"])
+	if !reflect.DeepEqual(captured["Parser"], want) {
+		t.Errorf("Parser params = %#v, want %#v", captured["Parser"], want)
 	}
-	// docx injected by the override (was absent in base).
-	if v, _ := got["docx"].(map[string]any); v == nil || v["output_format"] != "one" {
-		t.Errorf("docx injection missing: %#v", got["docx"])
-	}
-	// pdf: override fully replaces the base entry (shallow merge).
-	pdf, _ := got["pdf"].(map[string]any)
-	if pdf == nil {
-		t.Fatalf("pdf setup missing: %#v", got)
-	}
-	if pdf["output_format"] != "detailed" {
-		t.Errorf("pdf.output_format not overridden: %#v", pdf)
-	}
-	if _, ok := pdf["parse_method"]; ok {
-		t.Errorf("pdf.parse_method should be dropped by shallow merge: %#v", pdf)
-	}
-
-	// sink_0: absent from the override → no setups key injected.
-	if _, ok := captured["Sink"]["setups"]; ok {
-		t.Errorf("Sink should not receive a setups key: %#v", captured["Sink"])
+	if !reflect.DeepEqual(captured["Sink"], map[string]any{"name": "sink"}) {
+		t.Errorf("unexpected Sink params: %#v", captured["Sink"])
 	}
 
 	for _, invalid := range []map[string]any{{"absent": map[string]any{}}, {"parser_0": "wrong-type"}} {
