@@ -3,8 +3,10 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"multirag/internal/agent/runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -19,15 +21,19 @@ type CategorizeComponent struct {
 
 // CategorizeParam captures the (resolved) DSL parameters for a Categorize node.
 type CategorizeParam struct {
-	ModelID         string
-	Items           []string
-	Categories      []string
-	CategoryRoutes  map[string][]string
-	SysPrompt       string
-	DefaultCategory string
-	Driver          string
-	APIKey          string
-	BaseURL         string
+	ModelID                  string
+	Items                    []string
+	Categories               []string
+	CategoryRoutes           map[string][]string
+	CategoryDescriptions     map[string]string
+	CategoryExamples         map[string][]string
+	Query                    string
+	MessageHistoryWindowSize int
+	SysPrompt                string
+	DefaultCategory          string
+	Driver                   string
+	APIKey                   string
+	BaseURL                  string
 }
 
 // CategorizeOutput mirrors the outputs map (per plan §2.11.3 row 6):
@@ -54,15 +60,33 @@ func (c *CategorizeComponent) Name() string { return "Categorize" }
 // returns the chosen category (or the default if the model returned
 // something outside the configured set).
 func (c *CategorizeComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
-	p := mergeCategorizeParam(c.param, inputs)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p := c.param
+	// A predecessor supplies values, not a replacement model or routing table.
+	if _, forwarded := inputs["__cpn_id__"]; !forwarded {
+		p = mergeCategorizeParam(p, inputs)
+	}
 	if p.Driver != "" || p.APIKey != "" || p.BaseURL != "" {
 		return nil, fmt.Errorf("DSL provider credentials and endpoints are not accepted")
 	}
-	if p.ModelID == "" {
+	if strings.TrimSpace(p.ModelID) == "" {
 		return nil, &ParamError{Field: "model_id", Reason: "required"}
 	}
 	if len(p.Categories) == 0 {
 		return nil, &ParamError{Field: "categories", Reason: "at least one category is required"}
+	}
+	if p.MessageHistoryWindowSize < 0 {
+		return nil, &ParamError{Field: "message_history_window_size", Reason: "must be a non-negative integer"}
+	}
+	for _, name := range p.Categories {
+		if strings.TrimSpace(name) == "" {
+			return nil, &ParamError{Field: "categories", Reason: "category name is required"}
+		}
+	}
+	if p.DefaultCategory != "" && !slices.Contains(p.Categories, p.DefaultCategory) {
+		return nil, &ParamError{Field: "default_category", Reason: "must be a configured category"}
 	}
 	if p.DefaultCategory == "" {
 		// Fall back to the first category so the run never fails purely
@@ -73,9 +97,13 @@ func (c *CategorizeComponent) Invoke(ctx context.Context, inputs map[string]any)
 	inv := chatInvokerFor(ctx)
 	sysPrompt := p.SysPrompt
 	if sysPrompt == "" {
-		sysPrompt = "You are a strict classifier."
+		sysPrompt = buildCategorizeSystemPrompt(p)
 	}
-	userPrompt := buildCategorizePrompt(p)
+	query, err := resolveCategorizeQuery(ctx, p.Query, inputs)
+	if err != nil {
+		return nil, err
+	}
+	userPrompt := buildCategorizePrompt(categorizeHistory(ctx, p.MessageHistoryWindowSize, query))
 	msgs := []schema.Message{
 		{Role: schema.System, Content: sysPrompt},
 		{Role: schema.User, Content: userPrompt},
@@ -97,7 +125,7 @@ func (c *CategorizeComponent) Invoke(ctx context.Context, inputs map[string]any)
 	chosen, score := pickCategory(resp.Content, p.Categories, p.DefaultCategory)
 	out := map[string]any{"category": chosen, "category_name": chosen, "scores": score}
 	if next := p.CategoryRoutes[chosen]; len(next) != 0 {
-		out["_next"] = next
+		out["_next"] = slices.Clone(next)
 	}
 	return out, nil
 }
@@ -120,13 +148,23 @@ func (c *CategorizeComponent) Stream(ctx context.Context, inputs map[string]any)
 // Inputs returns parameter metadata for tooling.
 func (c *CategorizeComponent) Inputs() map[string]string {
 	return map[string]string{
-		"model_id":         "Provider-side model identifier",
-		"items":            "Optional list of items to classify (added to the prompt as context)",
-		"categories":       "List of allowed category names (response must match one)",
-		"sys_prompt":       "Optional system prompt; defaults to a strict classifier instruction",
-		"default_category": "Category returned if the model's answer is not in `categories` (defaults to categories[0])",
-		"driver":           "Provider driver name",
-		"api_key":          "Override API key",
+		"model_id":                    "Provider-side model identifier",
+		"query":                       "Variable reference to classify. Defaults to sys.query.",
+		"items":                       "Optional list of items to classify (added to the prompt as context)",
+		"categories":                  "List of allowed category names (response must match one)",
+		"sys_prompt":                  "Optional system prompt; defaults to a strict classifier instruction",
+		"default_category":            "Category returned if the model's answer is not in `categories` (defaults to categories[0])",
+		"message_history_window_size": "Maximum messages in the classification prompt. Zero keeps only the current query.",
+		"category_description":        "Descriptions, examples and downstream component IDs by category",
+	}
+}
+
+func (c *CategorizeComponent) GetInputForm() map[string]any {
+	return map[string]any{
+		"query": map[string]any{
+			"type": "line",
+			"name": "Query",
+		},
 	}
 }
 
@@ -140,29 +178,136 @@ func (c *CategorizeComponent) Outputs() map[string]string {
 	}
 }
 
-// buildCategorizePrompt assembles a prompt that asks the model to pick a
-// category. The categories are listed deterministically (sorted) so the
-// prompt is stable across runs.
-func buildCategorizePrompt(p CategorizeParam) string {
+func buildCategorizeSystemPrompt(p CategorizeParam) string {
 	cats := append([]string(nil), p.Categories...)
 	sort.Strings(cats)
 	var b strings.Builder
-	b.WriteString("Classify the following item into exactly one of these categories:\n")
+	b.WriteString("You are an advanced classification system that categorizes user questions into specific types. Analyze the input question and classify it into ONE of the following categories:\n")
 	for _, c := range cats {
 		b.WriteString("- ")
 		b.WriteString(c)
 		b.WriteString("\n")
 	}
-	if len(p.Items) > 0 {
-		b.WriteString("\nItems:\n")
-		for _, it := range p.Items {
-			b.WriteString("- ")
-			b.WriteString(it)
+
+	if len(p.CategoryDescriptions) > 0 {
+		b.WriteString("\nHere's description of each category:\n")
+		for _, c := range cats {
+			desc := strings.TrimSpace(p.CategoryDescriptions[c])
+			if desc == "" {
+				continue
+			}
+			b.WriteString("\n------\nCategory: ")
+			b.WriteString(c)
+			b.WriteString("\nDescription: ")
+			b.WriteString(desc)
 			b.WriteString("\n")
 		}
 	}
-	b.WriteString("\nRespond with ONLY the category name, no other text.")
+
+	b.WriteString("\n---- Instructions ----\n")
+	b.WriteString("- Consider both explicit mentions and implied context\n")
+	b.WriteString("- Prioritize the most specific applicable category\n")
+	b.WriteString("- Return only the category name without explanations\n")
+	if slices.Contains(cats, "Other") {
+		b.WriteString("- Use \"Other\" only when no other category fits\n")
+	}
+
+	examples := categorizeExamples(p, cats)
+	if len(examples) > 0 {
+		b.WriteString("\n---- Examples ----\n")
+		for _, line := range examples {
+			b.WriteString(line)
+			b.WriteString("\n")
+		}
+	}
 	return b.String()
+}
+
+func categorizeExamples(p CategorizeParam, cats []string) []string {
+	var lines []string
+	for _, c := range cats {
+		for _, example := range p.CategoryExamples[c] {
+			example = strings.TrimSpace(strings.ReplaceAll(example, "\n", "    "))
+			if example == "" {
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("USER: %q -> %s", example, c))
+		}
+	}
+	for _, it := range p.Items {
+		it = strings.TrimSpace(strings.ReplaceAll(it, "\n", "    "))
+		if it == "" {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("USER: %q", it))
+	}
+	return lines
+}
+
+type categorizeHistoryMessage struct {
+	Role    string
+	Content string
+}
+
+func categorizeHistory(ctx context.Context, window int, query string) []categorizeHistoryMessage {
+	var messages []categorizeHistoryMessage
+	if window > 1 {
+		if state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx); err == nil && state != nil {
+			history := state.HistorySnapshot()
+			// During normal execution the current user turn has already been
+			// appended. Debug invocations can end on the last assistant turn.
+			if n := len(history); n > 0 && history[n-1]["role"] == "user" {
+				history = history[:n-1]
+			}
+			for _, entry := range history[max(0, len(history)-(window-1)):] {
+				role, _ := entry["role"].(string)
+				content, _ := entry["content"].(string)
+				if (role == "user" || role == "assistant") && content != "" {
+					messages = append(messages, categorizeHistoryMessage{Role: role, Content: content})
+				}
+			}
+		}
+	}
+	return append(messages, categorizeHistoryMessage{Role: "user", Content: query})
+}
+
+func buildCategorizePrompt(history []categorizeHistoryMessage) string {
+	parts := make([]string, 0, len(history))
+	for _, msg := range history {
+		role := strings.ToUpper(strings.TrimSpace(msg.Role))
+		if role == "" {
+			role = "USER"
+		}
+		content := strings.NewReplacer("\r\n", "", "\n", "", "\r", "").Replace(msg.Content)
+		parts = append(parts, fmt.Sprintf("%s: %q", role, content))
+	}
+	return fmt.Sprintf("\n---- Real Data ----\n%s ->\n", strings.Join(parts, " | "))
+}
+
+func resolveCategorizeQuery(ctx context.Context, ref string, inputs map[string]any) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		ref = "sys.query"
+	}
+	if value, ok := inputs[ref]; ok && value != nil {
+		return fmt.Sprint(value), nil
+	}
+	if _, forwarded := inputs["__cpn_id__"]; !forwarded || ref == "sys.query" {
+		if value, ok := inputs["query"]; ok && value != nil {
+			return fmt.Sprint(value), nil
+		}
+	}
+	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	if err == nil && state != nil {
+		value, err := state.GetVar(ref)
+		if err != nil {
+			return "", fmt.Errorf("component: Categorize: query: %w", err)
+		}
+		if value != nil {
+			return fmt.Sprint(value), nil
+		}
+	}
+	return "", nil
 }
 
 // pickCategory extracts a category from the model's response. Strategy:
@@ -181,6 +326,18 @@ func pickCategory(response string, categories []string, def string) (string, map
 		scores[c] = 0
 	}
 	resp := strings.TrimSpace(response)
+	if strings.HasPrefix(resp, "{") {
+		var result struct {
+			CategoryName string `json:"category_name"`
+			Category     string `json:"category"`
+		}
+		if json.Unmarshal([]byte(resp), &result) == nil {
+			resp = result.CategoryName
+			if resp == "" {
+				resp = result.Category
+			}
+		}
+	}
 	resp = strings.Trim(resp, "\"'`\n\r\t ")
 	resp = strings.TrimPrefix(resp, "category:")
 	resp = strings.TrimPrefix(resp, "Category:")
@@ -203,13 +360,8 @@ func pickCategory(response string, categories []string, def string) (string, map
 	return def, scores
 }
 
-// mergeCategorizeParam layers raw inputs over the receiver's default param set.
-//
-// v1 aliases accepted alongside the v2 names: "llm_id" → "model_id",
-// "category_description" (a map[string]string) → "categories" (the keys
-// of the map), and "base_url" → "BaseURL". v1 fixtures use the
-// short / dict forms; without these aliases the v1→v2 conversion step
-// would have to run before the factory builds the component.
+// mergeCategorizeParam accepts the saved Web category_description map and
+// the direct component API's explicit categories and item records.
 func mergeCategorizeParam(base CategorizeParam, inputs map[string]any) CategorizeParam {
 	p := base
 	p.Categories = slices.Clone(p.Categories)
@@ -219,41 +371,46 @@ func mergeCategorizeParam(base CategorizeParam, inputs map[string]any) Categoriz
 	} else if v, ok := stringFrom(inputs, "llm_id"); ok {
 		p.ModelID = v
 	}
+	if _, provided := inputs["message_history_window_size"]; provided {
+		value, ok := intFrom(inputs, "message_history_window_size")
+		if !ok {
+			value = -1
+		}
+		p.MessageHistoryWindowSize = value
+	}
 	if v, ok := sliceFrom(inputs, "items"); ok {
 		p.Items = v
 	}
 	if v, ok := sliceFrom(inputs, "categories"); ok {
-		p.Categories = v
-	} else if m, ok := stringMapFrom(inputs, "category_description"); ok && len(m) > 0 {
-		// v1 stores the categories as a map of {name: description}.
-		// We only need the keys to drive the picker.
-		keys := make([]string, 0, len(m))
-		for k := range m {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		p.Categories = keys
+		p.Categories = slices.Clone(v)
 	}
 	if raw, ok := inputs["category_description"].(map[string]any); ok {
-		routes := make(map[string][]string, len(raw))
-		for category, value := range raw {
-			entry, _ := value.(map[string]any)
-			routes[category] = switchGroupTargets(entry)
+		inferNames := len(p.Categories) == 0
+		p.CategoryDescriptions = maps.Clone(p.CategoryDescriptions)
+		p.CategoryExamples = maps.Clone(p.CategoryExamples)
+		for name, value := range raw {
+			if inferNames {
+				p.Categories = append(p.Categories, name)
+			}
+			p.addCategory(name, value)
 		}
-		p.CategoryRoutes = routes
+		if inferNames {
+			sort.Strings(p.Categories)
+		}
 	}
 	if raw, ok := inputs["items"].([]any); ok {
+		p.CategoryDescriptions = maps.Clone(p.CategoryDescriptions)
+		p.CategoryExamples = maps.Clone(p.CategoryExamples)
 		for _, value := range raw {
 			entry, _ := value.(map[string]any)
 			name, _ := entry["name"].(string)
 			if name == "" {
 				continue
 			}
-			if p.CategoryRoutes == nil {
-				p.CategoryRoutes = make(map[string][]string)
+			if !slices.Contains(p.Categories, name) {
+				p.Categories = append(p.Categories, name)
 			}
-			p.Categories = append(p.Categories, name)
-			p.CategoryRoutes[name] = switchGroupTargets(entry)
+			p.addCategory(name, entry)
 		}
 	}
 	if v, ok := stringFrom(inputs, "sys_prompt"); ok {
@@ -276,41 +433,36 @@ func mergeCategorizeParam(base CategorizeParam, inputs map[string]any) Categoriz
 	return p
 }
 
-// stringMapFrom extracts map[string]string from inputs[name]. The v1
-// "category_description" field is shaped this way (name → human
-// description); we only consume the keys.
-func stringMapFrom(inputs map[string]any, name string) (map[string]string, bool) {
-	v, ok := inputs[name]
-	if !ok {
-		return nil, false
-	}
-	raw, ok := v.(map[string]any)
-	if !ok {
-		return nil, false
-	}
-	out := make(map[string]string, len(raw))
-	for k, child := range raw {
-		if s, ok := child.(string); ok {
-			out[k] = s
-			continue
-		}
-		// Some encoders nest the description under a "description"
-		// key; handle that fallback defensively.
-		if nested, ok := child.(map[string]any); ok {
-			if s, ok := nested["description"].(string); ok {
-				out[k] = s
-				continue
+func (p *CategorizeParam) addCategory(name string, value any) {
+	description, _ := value.(string)
+	if entry, ok := value.(map[string]any); ok {
+		description, _ = entry["description"].(string)
+		if examples, ok := sliceFrom(entry, "examples"); ok {
+			if p.CategoryExamples == nil {
+				p.CategoryExamples = make(map[string][]string)
 			}
+			p.CategoryExamples[name] = examples
 		}
-		out[k] = ""
+		if routes := switchGroupTargets(entry); len(routes) > 0 {
+			if p.CategoryRoutes == nil {
+				p.CategoryRoutes = make(map[string][]string)
+			}
+			p.CategoryRoutes[name] = routes
+		}
 	}
-	return out, true
+	if description != "" {
+		if p.CategoryDescriptions == nil {
+			p.CategoryDescriptions = make(map[string]string)
+		}
+		p.CategoryDescriptions[name] = description
+	}
 }
 
 // init registers CategorizeComponent with the orchestrator-owned registry.
 func init() {
 	Register("Categorize", func(params map[string]any) (Component, error) {
-		p := mergeCategorizeParam(CategorizeParam{}, params)
+		p := mergeCategorizeParam(CategorizeParam{MessageHistoryWindowSize: 1}, params)
+		p.Query, _ = stringFrom(params, "query")
 		return NewCategorizeComponent(p), nil
 	})
 }
