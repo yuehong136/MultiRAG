@@ -322,25 +322,33 @@ def validate_iframe_access(db: Session, dialog_id: str, tenant_id: str, session_
     raise PermissionError("Authentication error: no access to this chatbot!")
 
 
+def _iframe_session(dialog: Dialog, tenant_id: str) -> dict[str, Any]:
+    """The first request only opens a conversation, even if it carried a question."""
+    prologue = (dialog.prompt_config or {}).get("prologue")
+    return {
+        "id": get_uuid(),
+        "dialog_id": dialog.id,
+        "user_id": tenant_id,
+        "source": "dialog",
+        "message": [{"role": "assistant", "content": prologue if isinstance(prologue, str) else "", "created_at": time.time()}],
+    }
+
+
+def _iframe_handshake(session: dict[str, Any], stream: bool | None) -> Iterator[str | dict[str, Any]]:
+    data = {"answer": session["message"][0]["content"], "reference": {}, "audio_binary": None, "id": None, "session_id": session["id"]}
+    if not stream:
+        yield data
+        return
+    for frame in (data, True):
+        yield "data:" + json.dumps({"code": 0, "message": "", "data": frame}, ensure_ascii=False) + "\n\n"
+
+
 def iframe_completion(db: Session, dialog_id: str, question: str | None, session_id: str | None = None, stream: bool | None = True, *, tenant_id: str, **kwargs: Any) -> Iterator[Any]:
     dia, existing_conv = validate_iframe_access(db, dialog_id, tenant_id, session_id)
     if not session_id:
-        session_id = get_uuid()
-        initial_conv: dict[str, Any] = {
-            "id": session_id,
-            "dialog_id": dialog_id,
-            "user_id": tenant_id,
-            "message": [{"role": "assistant", "content": dia.prompt_config["prologue"], "created_at": time.time()}],
-        }
+        initial_conv = _iframe_session(dia, tenant_id)
         API4ConversationService.save(db, **initial_conv)
-        yield (
-            "data:"
-            + json.dumps(
-                {"code": 0, "message": "", "data": {"answer": initial_conv["message"][0]["content"], "reference": {}, "audio_binary": None, "id": None, "session_id": session_id}}, ensure_ascii=False
-            )
-            + "\n\n"
-        )
-        yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
+        yield from _iframe_handshake(initial_conv, stream)
         return
     assert existing_conv is not None
     # Keep runtime JSON mutations outside the request's identity map. Model
@@ -397,22 +405,10 @@ async def async_iframe_completion(
     """异步版本的 iframe_completion(AsyncSession;遗留同步 service 经 run_sync 桥接)"""
     dia, existing_conv = await db.run_sync(lambda s: validate_iframe_access(s, dialog_id, tenant_id, session_id))  # TODO(async-phase4)
     if not session_id:
-        session_id = get_uuid()
-        initial_conv: dict[str, Any] = {
-            "id": session_id,
-            "dialog_id": dialog_id,
-            "user_id": tenant_id,
-            "message": [{"role": "assistant", "content": dia.prompt_config["prologue"], "created_at": time.time()}],
-        }
+        initial_conv = _iframe_session(dia, tenant_id)
         await db.run_sync(lambda s: API4ConversationService.save(s, **initial_conv))  # TODO(async-phase4)
-        yield (
-            "data:"
-            + json.dumps(
-                {"code": 0, "message": "", "data": {"answer": initial_conv["message"][0]["content"], "reference": {}, "audio_binary": None, "id": None, "session_id": session_id}}, ensure_ascii=False
-            )
-            + "\n\n"
-        )
-        yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
+        for frame in _iframe_handshake(initial_conv, stream):
+            yield frame
         return
     assert existing_conv is not None
     # Keep runtime JSON mutations outside the request's identity map. Model
