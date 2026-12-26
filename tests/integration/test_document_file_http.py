@@ -512,3 +512,17 @@ def test_agent_attachment_preview_is_scoped_to_the_authenticated_namespace(docum
         assert response.status_code == 200 and response.headers["Content-Disposition"].startswith("attachment")
         assert response.headers["X-Content-Type-Options"] == "nosniff" and "X-Test" not in response.headers
     assert snapshot(env) == before
+
+
+def test_document_legacy_metadata_survives_download(document_files: dict[str, Any]) -> None:
+    env = document_files
+    doc_id = env["docs"]["own"]
+    historical = {"flag": False, "nested": {"number": 0}, "tags": ["合同", "schema"]}
+    with env["engine"].begin() as db:
+        assert db.scalar(sa.select(Document.meta_fields).where(Document.id == doc_id)) == {}
+        db.execute(sa.update(Document).where(Document.id == doc_id).values(meta_fields=historical))
+    response = request_file(env, f"/api/v1/documents/{doc_id}/download")
+    assert response.status_code == 200 and response.content == b"own\x00 bytes"
+    with Session(env["engine"]) as reader:
+        assert reader.get(Document, doc_id).meta_fields == historical
+        assert reader.get(Document, env["docs"]["empty"]).meta_fields == {}
