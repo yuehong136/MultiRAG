@@ -173,6 +173,13 @@ func (c *ToolBackedComponent) arguments(ctx context.Context, inputs map[string]a
 			args[k] = text
 		}
 	}
+	// query is a runtime alias, never a second advertised parameter or a
+	// reason to override an explicit stock code on the node.
+	if c.name == "YahooFinance" && !forwarded && strings.TrimSpace(stringParam(args["stock_code"])) == "" {
+		if query, ok := inputs["query"]; ok {
+			args["query"] = query
+		}
+	}
 	if c.name == "BGPT" {
 		if limit := toIntParam(args["top_n"]); limit > 0 {
 			args["num_results"] = limit
