@@ -100,7 +100,7 @@ type Knowledgebase struct {
 	Avatar                 *string    `gorm:"column:avatar;type:text" json:"avatar,omitempty"`
 	TenantID               string     `gorm:"column:tenant_id;size:32;not null;index" json:"tenant_id"`
 	Name                   string     `gorm:"column:name;size:128;not null;index" json:"name"`
-	Language               *string    `gorm:"column:language;size:32;index" json:"language,omitempty"`
+	Language               *string    `gorm:"column:language;size:32;index;default:'English'" json:"language,omitempty"`
 	Description            *string    `gorm:"column:description;type:text" json:"description,omitempty"`
 	EmbdID                 string     `gorm:"column:embd_id;size:128;not null;index" json:"embd_id"`
 	TenantEmbdID           *string    `gorm:"column:tenant_embd_id;size:32;index" json:"tenant_embd_id,omitempty"`
@@ -121,7 +121,12 @@ type Knowledgebase struct {
 	RaptorTaskFinishAt     *time.Time `gorm:"column:raptor_task_finish_at" json:"raptor_task_finish_at,omitempty"`
 	MindmapTaskID          *string    `gorm:"column:mindmap_task_id;size:32;index" json:"mindmap_task_id,omitempty"`
 	MindmapTaskFinishAt    *time.Time `gorm:"column:mindmap_task_finish_at" json:"mindmap_task_finish_at,omitempty"`
-	Status                 *string    `gorm:"column:status;size:1;index" json:"status,omitempty"`
+	// Compilation timestamps are local wall times in the production schema.
+	ArtifactTaskID       *string    `gorm:"column:artifact_task_id;size:32;index" json:"artifact_task_id,omitempty"`
+	ArtifactTaskFinishAt *time.Time `gorm:"column:artifact_task_finish_at;type:timestamp" json:"artifact_task_finish_at,omitempty"`
+	SkillTaskID          *string    `gorm:"column:skill_task_id;size:32;index" json:"skill_task_id,omitempty"`
+	SkillTaskFinishAt    *time.Time `gorm:"column:skill_task_finish_at;type:timestamp" json:"skill_task_finish_at,omitempty"`
+	Status               *string    `gorm:"column:status;size:1;index;default:'1'" json:"status,omitempty"`
 	BaseModel
 }
 
@@ -180,6 +185,18 @@ func (kb *Knowledgebase) ToMap() map[string]interface{} {
 	if kb.MindmapTaskFinishAt != nil {
 		result["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format("2006-01-02 15:04:05")
 	}
+	if kb.ArtifactTaskID != nil {
+		result["artifact_task_id"] = *kb.ArtifactTaskID
+	}
+	if kb.ArtifactTaskFinishAt != nil {
+		result["artifact_task_finish_at"] = kb.ArtifactTaskFinishAt.Format("2006-01-02 15:04:05")
+	}
+	if kb.SkillTaskID != nil {
+		result["skill_task_id"] = *kb.SkillTaskID
+	}
+	if kb.SkillTaskFinishAt != nil {
+		result["skill_task_finish_at"] = kb.SkillTaskFinishAt.Format("2006-01-02 15:04:05")
+	}
 	if kb.UpdateTime != nil {
 		result["update_time"] = *kb.UpdateTime
 	}
@@ -211,6 +228,10 @@ type KnowledgebaseDetail struct {
 	RaptorTaskFinishAt   *string  `json:"raptor_task_finish_at,omitempty"`
 	MindmapTaskID        *string  `json:"mindmap_task_id,omitempty"`
 	MindmapTaskFinishAt  *string  `json:"mindmap_task_finish_at,omitempty"`
+	ArtifactTaskID       *string  `json:"artifact_task_id,omitempty"`
+	ArtifactTaskFinishAt *string  `json:"artifact_task_finish_at,omitempty"`
+	SkillTaskID          *string  `json:"skill_task_id,omitempty"`
+	SkillTaskFinishAt    *string  `json:"skill_task_finish_at,omitempty"`
 	CreateTime           *int64   `json:"create_time,omitempty"`
 	UpdateTime           *int64   `json:"update_time,omitempty"`
 	Size                 int64    `json:"size"`
