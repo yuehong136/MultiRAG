@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 )
@@ -223,5 +225,107 @@ func TestSearchbotEverySelectorRequiresActiveOwner(t *testing.T) {
 				t.Fatal("inactive owner constructed a provider")
 			}
 		}
+	}
+}
+
+func TestMindMapStreamOnlyReplacesRemovedBindings(t *testing.T) {
+	db := setupChatRESTUpdateServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.TenantLLM{}); err != nil {
+		t.Fatal(err)
+	}
+	const owner = "user-1"
+	const missing = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const foreign = "1234567890abcdef1234567890abcdef"
+	if err := db.Model(&entity.TenantModelProvider{}).Where("id = ?", "provider").Update("tenant_id", "other").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.TenantLLM{ID: 7, TenantID: "other", Status: "1", LLMFactory: "OpenAI"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		selector any
+		ok       bool
+	}{
+		{"removed", missing, true},
+		{"missing-owner", missing, false},
+		{"removed-prefixed", "model:" + missing, true},
+		{"removed-numeric", 8, true},
+		{"foreign", foreign, false},
+		{"foreign-numeric", 7, false},
+		{"malformed", -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSearchbotService(NewModelProviderService())
+			s.loadTenant = func(_ context.Context, tenant string) (*entity.Tenant, error) {
+				if tc.name == "missing-owner" {
+					return nil, gorm.ErrRecordNotFound
+				}
+				return &entity.Tenant{ID: tenant, Status: new("1")}, nil
+			}
+			driver := &answerTestDriver{deltas: []answerTestDelta{{"# To", "hidden"}, {"pic", ""}}}
+			defaults := 0
+			s.bindModel = func(ctx context.Context, tenant string, selector any) (*models.ChatModel, error) {
+				if tenant != owner {
+					t.Fatal("wrong model owner")
+				}
+				if selector != nil {
+					return s.chatModel(ctx, tenant, selector)
+				}
+				defaults++
+				return models.NewChatModel(driver, new("default"), &models.APIConfig{}), nil
+			}
+			var answer string
+			err := s.StreamMindMap(t.Context(), owner, tc.selector, []models.Message{{Role: "user", Content: "Output:"}}, func(text string) error {
+				answer += text
+				return nil
+			})
+			if tc.ok {
+				if err != nil || answer != "# Topic" || defaults != 1 || driver.consumed != 2 {
+					t.Fatalf("expected one default stream, got %q, defaults=%d, err=%v", answer, defaults, err)
+				}
+			} else if err == nil || defaults != 0 || answer != "" || driver.consumed != 0 {
+				t.Fatalf("invalid binding reached a model: defaults=%d err=%v", defaults, err)
+			}
+		})
+	}
+}
+
+func TestMindMapStreamDoesNotRetryProviderOrCancellation(t *testing.T) {
+	failure := errors.New("provider unavailable")
+	for _, phase := range []string{"binding", "stream", "cancelled", "sender"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			driver := &answerTestDriver{deltas: []answerTestDelta{{"part", ""}, {"ial", ""}}}
+			if phase == "stream" {
+				driver.failure = failure
+			}
+			calls := 0
+			s := NewSearchbotService(nil)
+			s.bindModel = func(context.Context, string, any) (*models.ChatModel, error) {
+				calls++
+				if phase == "binding" {
+					return nil, failure
+				}
+				return models.NewChatModel(driver, new("saved"), &models.APIConfig{}), nil
+			}
+			err := s.StreamMindMap(ctx, "owner", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", []models.Message{{Role: "user", Content: "Output:"}}, func(string) error {
+				if phase == "cancelled" {
+					cancel()
+				}
+				if phase == "sender" {
+					return failure
+				}
+				return nil
+			})
+			want := failure
+			if phase == "cancelled" {
+				want = context.Canceled
+			}
+			if !errors.Is(err, want) || calls != 1 {
+				t.Fatalf("err=%v calls=%d", err, calls)
+			}
+		})
 	}
 }
