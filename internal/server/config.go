@@ -23,13 +23,13 @@ import (
 	"net/mail"
 	"net/url"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"multirag/internal/common"
+	"multirag/internal/engine/clickhouse"
 
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
@@ -68,28 +68,12 @@ type Config struct {
 	Language         string                 `mapstructure:"language"`
 }
 
-var serviceHost = regexp.MustCompile("^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*[.]?$")
-
 func validServiceHost(host string) bool {
-	return host != "-" && (net.ParseIP(host) != nil || serviceHost.MatchString(host))
+	return common.ValidServiceHost(host)
 }
 
-// ValidEndpoint requires a bare host. A malformed DSN may contain credentials
-// and must not be shown in the inventory even when the connection fails.
-func (cfg ClickHouseConfig) ValidEndpoint() bool {
-	return validServiceHost(cfg.Host) && cfg.Port >= 1 && cfg.Port <= 65535
-}
-
-// ClickHouseConfig holds opt-in connection settings for the admin service.
-type ClickHouseConfig struct {
-	Enabled  bool   `mapstructure:"enabled"`
-	Host     string `mapstructure:"host"`
-	Port     int    `mapstructure:"port"`
-	User     string `mapstructure:"user"`
-	Password string `mapstructure:"password" json:"-"`
-	Database string `mapstructure:"database"`
-	Secure   bool   `mapstructure:"secure"`
-}
+// ClickHouseConfig is shared with the optional native client.
+type ClickHouseConfig = clickhouse.Config
 
 // OTelConfig controls OTLP/HTTP tracing for the Go API and admin servers.
 type OTelConfig struct {

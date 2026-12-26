@@ -89,7 +89,7 @@ func TestNonStreamChatUsesThinkingPayload(t *testing.T) {
 			t.Errorf("decode body: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"code":0,"reasoning_content":"reason","answer":"answer"}`))
+		_, _ = w.Write([]byte(`{"code":0,"reasoning_content":"reason","answer":"answer","usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}`))
 	}))
 	defer server.Close()
 
@@ -120,6 +120,12 @@ func TestNonStreamChatUsesThinkingPayload(t *testing.T) {
 	result, ok := response.(*NonStreamResponse)
 	if !ok || result.Answer != "answer" || result.ReasoningContent != "reason" {
 		t.Fatalf("response = %#v", response)
+	}
+	if result.Usage == nil || result.Usage.TotalTokens != 10 || renderUsage(t, result, OutputFormatPlain) != "Thinking: reason\nAnswer: answer\nInput tokens: 7\nOutput tokens: 3\n" {
+		t.Fatal("missing model token split", result.Usage)
+	}
+	if got := renderUsage(t, &NonStreamResponse{Answer: "plain"}, OutputFormatPlain); got != "Answer: plain\n" {
+		t.Fatal("invented usage for a provider without counts", got)
 	}
 }
 

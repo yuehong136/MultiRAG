@@ -32,14 +32,17 @@ func (l *LocalAIModel) Name() string { return "LocalAI" }
 // Request-scoped drivers share connections; credentials remain on requests.
 var providerModelTransport = providerHTTPTransport()
 
-// providerHTTPTransport retains dial and TLS deadlines with custom defaults.
-
+// providerHTTPTransport retains explicit deadlines and extends the Go
+// default handshake budget for model endpoints.
 func providerHTTPTransport() *http.Transport {
 	var transport *http.Transport
 	if standard, ok := http.DefaultTransport.(*http.Transport); ok && standard != nil {
 		transport = standard.Clone()
 	} else {
-		transport = &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext, TLSHandshakeTimeout: 10 * time.Second, ExpectContinueTimeout: time.Second}
+		transport = &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext, ExpectContinueTimeout: time.Second}
+	}
+	if transport.TLSHandshakeTimeout == 0 || transport.TLSHandshakeTimeout == 10*time.Second {
+		transport.TLSHandshakeTimeout = 30 * time.Second
 	}
 	transport.MaxIdleConns = 100
 	transport.MaxIdleConnsPerHost = 10

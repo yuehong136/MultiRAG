@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -358,12 +360,14 @@ func tenantDefaultModelName(tenant *entity.Tenant, modelType entity.ModelType) (
 
 // GetModelInfo parses and validates a stored tenant default-model identifier.
 func (s *TenantService) GetModelInfo(tenantID, defaultModel, modelType string) (*string, *string, *string, bool, error) {
-	name, instance, provider, err := splitModelInstance(defaultModel)
+	typ, err := normalizeCustomModelType(modelType)
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
-	typ, err := normalizeCustomModelType(modelType)
-	if err != nil {
+	name, instance, provider, err := splitModelInstance(defaultModel)
+	if builtin, ok := builtinEmbeddingName(defaultModel); ok && typ == entity.ModelTypeEmbedding {
+		name, instance, provider = builtin, "default", "Builtin"
+	} else if err != nil {
 		return nil, nil, nil, false, err
 	}
 	_, _, _, err = s.tenantModels().getModelConfig(tenantID, defaultModel, typ)
@@ -414,6 +418,37 @@ func (s *TenantService) ListTenantDefaultModels(userID string) ([]ModelItem, err
 	return result, nil
 }
 
+// Tenant.embd_id stores the entire reference in a varchar(128). Keep
+// catalog choices writable without restricting legacy registered bindings.
+func validateBuiltinDefault(name, instance string, typ entity.ModelType) error {
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name+"@Builtin") > 128 || strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return fmt.Errorf("invalid builtin default model name")
+	}
+	_, _, err := configuredBuiltinEmbedding(name, instance, typ)
+	return err
+}
+
+// AvailableBuiltinEmbedding returns only the public selection fields. A
+// tenant can switch back from a registered model without a synthetic ID.
+func (s *TenantService) AvailableBuiltinEmbedding(ctx context.Context, userID string) (*ModelItem, error) {
+	name := strings.TrimSpace(common.GetEnv(common.EnvTEIModel))
+	if err := validateBuiltinDefault(name, "default", entity.ModelTypeEmbedding); err != nil {
+		return nil, nil
+	}
+	tenantID, err := activeOwnedModelTenant(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkBuiltinEnrollment(dao.DB.WithContext(ctx), tenantID, name, true); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, errModelDisabled) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	provider, instance := "Builtin", "default"
+	return &ModelItem{ModelProvider: &provider, ModelInstance: &instance, ModelName: &name, ModelType: "embedding", Enable: true}, nil
+}
+
 // SetTenantDefaultModels validates and stores one default model selection.
 func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInstance, modelName, modelType, modelID string) error {
 	typ, err := normalizeCustomModelType(modelType)
@@ -445,6 +480,15 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 		var tenant entity.Tenant
 		if err := tx.Clauses(lock).Where("id = ? AND status = ?", owner.TenantID, "1").Take(&tenant).Error; err != nil {
 			return err
+		}
+		if modelID == "" && modelProvider == "Builtin" {
+			if err := validateBuiltinDefault(modelName, modelInstance, typ); err != nil {
+				return err
+			}
+			if err := checkBuiltinEnrollment(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenant.ID, modelName, true); err != nil {
+				return err
+			}
+			return tx.Model(&tenant).Updates(map[string]any{"embd_id": modelName + "@Builtin", "tenant_embd_id": nil}).Error
 		}
 		if modelID == "" && (modelProvider != "" || modelInstance != "" || modelName != "") {
 			_, _, config, err := s.tenantModels().getModelConfig(tenant.ID, modelName+"@"+modelInstance+"@"+modelProvider, typ)

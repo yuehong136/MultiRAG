@@ -96,7 +96,17 @@ type einoCompletedDriver struct{ DummyModel }
 
 func (d *einoCompletedDriver) ChatStreamlyWithSender(_ string, _ []Message, _ *APIConfig, _ *ChatConfig, send func(*string, *string) error) error {
 	answer, done := "answer", "[DONE]"
+	if err := send(nil, nil); err != nil {
+		return err
+	}
 	if err := send(&answer, nil); err != nil {
+		return err
+	}
+	literal := "text containing [DONE]"
+	if err := send(&literal, nil); err != nil {
+		return err
+	}
+	if err := send(nil, &done); err != nil {
 		return err
 	}
 	return send(&done, nil)
@@ -112,6 +122,14 @@ func TestEinoAdapterStreamTerminal(t *testing.T) {
 	first, err := reader.Recv()
 	if err != nil || first.Content != "answer" {
 		t.Fatal(first, err)
+	}
+	literal, err := reader.Recv()
+	if err != nil || literal.Content != "text containing [DONE]" {
+		t.Fatal("literal text changed", literal, err)
+	}
+	reason, err := reader.Recv()
+	if err != nil || reason.ReasoningContent != "[DONE]" {
+		t.Fatal("reasoning changed", reason, err)
 	}
 	if _, err := reader.Recv(); !errors.Is(err, io.EOF) {
 		t.Fatal("terminal leaked", err)

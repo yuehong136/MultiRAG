@@ -14,8 +14,27 @@ import (
 	ch "github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
-	"multirag/internal/server"
+	"multirag/internal/common"
 )
+
+const connectTimeout = 5 * time.Second
+
+// ValidEndpoint requires a bare host. A malformed DSN may contain credentials
+// and must not be shown in the inventory even when the connection fails.
+func (cfg Config) ValidEndpoint() bool {
+	return common.ValidServiceHost(cfg.Host) && cfg.Port >= 1 && cfg.Port <= 65535
+}
+
+// Config holds opt-in connection settings for the admin service.
+type Config struct {
+	Enabled  bool   `mapstructure:"enabled"`
+	Host     string `mapstructure:"host"`
+	Port     int    `mapstructure:"port"`
+	User     string `mapstructure:"user"`
+	Password string `mapstructure:"password" json:"-"`
+	Database string `mapstructure:"database"`
+	Secure   bool   `mapstructure:"secure"`
+}
 
 var (
 	mu           sync.RWMutex
@@ -33,7 +52,7 @@ func GetDriver() *Driver {
 }
 
 // Init publishes only a connected client. A failed probe can be retried.
-func Init(config *server.ClickHouseConfig, ctx context.Context) error {
+func Init(config *Config, ctx context.Context) error {
 	if config == nil || !config.Enabled {
 		return nil
 	}
@@ -51,8 +70,8 @@ func Init(config *server.ClickHouseConfig, ctx context.Context) error {
 	options := &ch.Options{
 		Addr:         []string{net.JoinHostPort(config.Host, strconv.Itoa(config.Port))},
 		Auth:         ch.Auth{Database: config.Database, Username: config.User, Password: config.Password},
-		DialTimeout:  server.DefaultConnectTimeout,
-		ReadTimeout:  server.DefaultConnectTimeout,
+		DialTimeout:  connectTimeout,
+		ReadTimeout:  connectTimeout,
 		MaxOpenConns: 10, MaxIdleConns: 5, ConnMaxLifetime: time.Hour,
 	}
 	if config.Secure {
@@ -62,7 +81,7 @@ func Init(config *server.ClickHouseConfig, ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("open ClickHouse: %w", err)
 	}
-	probe, cancel := context.WithTimeout(ctx, server.DefaultConnectTimeout)
+	probe, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 	if err := conn.Ping(probe); err != nil {
 		return errors.Join(fmt.Errorf("ping ClickHouse: %w", err), conn.Close())
@@ -86,7 +105,7 @@ func (d *Driver) Status() (map[string]any, error) {
 	if d == nil || d != globalDriver {
 		return nil, errors.New("ClickHouse is not connected")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), server.DefaultConnectTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
 	// Query the configured database on every probe. Cached handshake data
 	// alone would still report the server as alive after a disconnect.

@@ -62,10 +62,11 @@ type TTSResponse struct {
 	Format string `json:"format"`
 }
 type ASRConfig struct {
-	Params   map[string]any `json:"params,omitempty"`
-	Language []string       `json:"language,omitempty"`
-	Prompt   string         `json:"prompt,omitempty"`
-	Format   string         `json:"format,omitempty"`
+	uploadFormat string
+	Params       map[string]any `json:"params,omitempty"`
+	Language     []string       `json:"language,omitempty"`
+	Prompt       string         `json:"prompt,omitempty"`
+	Format       string         `json:"format,omitempty"`
 }
 type TTSConfig struct {
 	Params map[string]any `json:"params,omitempty"`
@@ -142,13 +143,24 @@ func ValidateSpeechText(text string) error {
 	return nil
 }
 
+// NewChatASRConfig preserves the uploaded file extension when forwarding the
+// recording. Explicit provider and CLI format options retain their own limits.
+func NewChatASRConfig(format string) (*ASRConfig, error) {
+	switch format {
+	case "wav", "mp3", "m4a", "aac", "flac", "ogg", "webm", "opus", "wma":
+		return &ASRConfig{Format: format, uploadFormat: format}, nil
+	default:
+		return nil, fmt.Errorf("unsupported audio format")
+	}
+}
+
 func ValidateASRConfig(config *ASRConfig) error {
 	if config != nil {
 		if _, err := CloneMediaParams(config.Params); err != nil {
 			return err
 		}
 	}
-	if config != nil && config.Format != "" && config.Format != "wav" && config.Format != "mp3" {
+	if config != nil && config.Format != "" && config.Format != "wav" && config.Format != "mp3" && config.Format != config.uploadFormat {
 		return fmt.Errorf("ASR format must be wav or mp3")
 	}
 	return nil

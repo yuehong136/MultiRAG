@@ -50,22 +50,11 @@ type openAIChatDriver struct {
 var openAIChatTransport = newOpenAIChatTransport()
 
 func newOpenAIChatTransport() http.RoundTripper {
-	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
-	var transport *http.Transport
-	if ok && defaultTransport != nil {
-		transport = defaultTransport.Clone()
-	} else if !ok && http.DefaultTransport != nil {
-		// Preserve caller routing, tracing and policy wrappers that cannot
-		// be cloned as standard connection pools.
+	if _, ok := http.DefaultTransport.(*http.Transport); !ok && http.DefaultTransport != nil {
+		// Keep caller wrappers for routing, tracing and policy.
 		return http.DefaultTransport
-	} else {
-		transport = &http.Transport{Proxy: http.ProxyFromEnvironment}
 	}
-	transport.MaxIdleConns = 100
-	transport.MaxIdleConnsPerHost = 10
-	transport.IdleConnTimeout = 90 * time.Second
-	transport.ResponseHeaderTimeout = 60 * time.Second
-	return transport
+	return providerHTTPTransport()
 }
 
 func newOpenAIChatDriver(baseURL map[string]string, suffix URLSuffix, provider string, buildBody func(string, []Message, *ChatConfig, bool) (map[string]interface{}, error)) *openAIChatDriver {
@@ -152,6 +141,38 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 		return nil, fmt.Errorf("openai-compatible request failed (HTTP %d)", resp.StatusCode)
 	}
 	return resp, nil
+}
+
+// A missing usage object means the provider did not report counts.
+// Preserve an explicit zero instead of substituting a local estimate.
+type chatReplyWithUsage struct {
+	aliyunChatResponse
+	Usage *ChatUsage `json:"usage"`
+}
+
+func normalizeReplyUsage(usage *ChatUsage) error {
+	if usage != nil {
+		if usage.TotalTokens == 0 {
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		}
+		if usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.TotalTokens < 0 {
+			return fmt.Errorf("invalid token usage")
+		}
+	}
+	return nil
+}
+
+// Streaming counts are cumulative. Publish only the final snapshot after a
+// complete response, so failed or interrupted streams cannot leak stale usage.
+func finishUsageStream(config *ChatConfig, usage *ChatUsage, sender func(*string, *string) error) error {
+	done := "[DONE]"
+	if err := sender(&done, nil); err != nil {
+		return err
+	}
+	if config != nil {
+		config.UsageResult = usage
+	}
+	return nil
 }
 
 func extractUsageFromMap(raw json.RawMessage) *ChatUsage {

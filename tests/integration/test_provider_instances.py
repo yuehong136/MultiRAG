@@ -216,6 +216,77 @@ def test_builtin_default_is_readonly_without_selectable_placeholder(http: tuple[
         assert all(reader.scalar(select(func.count()).select_from(model)) == 0 for model in (TenantModelProvider, TenantModelInstance, TenantModel))
 
 
+def test_builtin_selection_registration_switch_and_inference(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.tenant_llm_service import TenantLLMService
+
+    client, owner, engine, _ = http
+    name = "org/embed @revision"
+    monkeypatch.setenv("COMPOSE_PROFILES", "postgres, tei-cpu")
+    monkeypatch.setenv("TEI_MODEL", name)
+    seen: list[tuple[str, dict[str, Any], str | None]] = []
+
+    class TEI(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"]))), self.headers.get("Authorization")))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"[[0,1]]")
+
+    path = "/api/v1/models/default"
+    selection = {"model_type": "embedding", "model_provider": "Builtin", "model_instance": "default", "model_name": name}
+    display = {**selection, "model_id": "", "enable": True}
+    other = uuid4().hex
+    with registered_provider(TEI, "builtin-embedding-registered-switch") as endpoint:
+        monkeypatch.setattr(settings, "EMBEDDING_CFG", {"api_key": "must-not-forward", "base_url": endpoint + "/embed", "max_tokens": 0})
+        with Session(engine) as db:
+            db.add(tenant(other))
+            registered = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="registered", model_types=("embedding",)).id
+            db.commit()
+        assert client.get(path).json()["data"] == {"models": []}
+        assert client.get(path + "?include_builtin=true").json()["data"] == {"models": [], "builtin_models": [display]}
+        assert client.get(path + "?include_builtin=true&include_builtin=false").status_code == 422
+        assert client.patch(path, json={"model_type": "embedding", "model_id": registered}).status_code == 200
+        for change in ({"model_type": "chat"}, {"model_instance": "wrong"}, {"model_name": "other"}, {"model_id": registered}):
+            assert client.patch(path, json=selection | change).status_code == 404
+        for key, value in (("COMPOSE_PROFILES", "not-tei-cpu"), ("TEI_MODEL", "other")):
+            with monkeypatch.context() as patch:
+                patch.setenv(key, value)
+                assert client.get(path + "?include_builtin=true").json()["data"]["builtin_models"] == ([] if key == "COMPOSE_PROFILES" else [{**display, "model_name": value}])
+                assert client.patch(path, json=selection).status_code == 404
+        with Session(engine) as reader:
+            assert reader.get(Tenant, owner).tenant_embd_id == registered
+            with pytest.raises(LookupError):
+                get_model_config_by_type_and_name(reader, owner, "embedding", name + "@Builtin")
+        assert client.patch(path, json=selection).status_code == 200
+        assert client.get(path).json()["data"] == {"models": [display]}
+        with Session(engine) as reader:
+            row = reader.get(Tenant, owner)
+            assert row.embd_id == name + "@Builtin" and row.tenant_embd_id is None
+            assert all(reader.scalar(select(func.count()).select_from(model)) == 1 for model in (TenantModelProvider, TenantModelInstance, TenantModel))
+            for tenant_id in (other, uuid4().hex):
+                with pytest.raises(LookupError):
+                    get_model_config_by_type_and_name(reader, tenant_id, "embedding", name + "@Builtin")
+            config = get_tenant_default_model_by_type(reader, owner, "embedding")
+            assert config["id"] is None and config["llm_name"] == name and config["api_base"] == endpoint
+            for reference in (name, name + "@Builtin", name + "@default@Builtin"):
+                assert get_model_config_by_type_and_name(reader, owner, "embedding", reference) == config
+            driver = TenantLLMService.model_instance(reader, owner, config)
+            vectors, _ = driver.encode(["owned input"])
+            assert vectors.tolist() == [[0, 1]]
+        assert seen == [("/embed", {"inputs": ["owned input"]}, None)]
+        assert client.patch(path, json={"model_type": "embedding", "model_id": registered}).status_code == 200
+        assert client.get(path).json()["data"]["models"][0]["model_id"] == registered
+        assert client.patch(path, json={"model_type": "embedding", "model_id": ""}).status_code == 200
+        with Session(engine) as reader:
+            row = reader.get(Tenant, owner)
+            assert row.embd_id == "" and row.tenant_embd_id is None
+            assert reader.get(Tenant, other).embd_id == ""
+        assert len(seen) == 1
+
+
 def test_search_stream_uses_registered_default_and_rejects_foreign_override(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
 
@@ -2839,3 +2910,84 @@ def test_inventory_repair_distinguishes_provider_spelling_region_and_ambiguity(h
     with Session(engine) as reader:
         assert [reader.get(TenantModel, identifier).model_type for identifier in ids] == [4, 9, 0, 0]
         assert {row.provider_name for row in reader.scalars(select(TenantModelProvider))} == {"siliconflow", "Other"}
+
+
+def test_builtin_dataset_creation_preserves_the_selected_embedding(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.apps.restful_apis import dataset_api
+    from api.db.db_models import Knowledgebase
+    from api.utils.api_utils import async_current_tenant_id
+
+    client, owner, engine, _ = http
+    client.app.include_router(dataset_api.router, prefix="/api/v1")
+    client.app.dependency_overrides[async_current_tenant_id] = lambda: owner
+    name = "org/embed @revision"
+    monkeypatch.setenv("COMPOSE_PROFILES", "postgres,tei-cpu")
+    monkeypatch.setenv("TEI_MODEL", name)
+    monkeypatch.setattr(settings, "EMBEDDING_CFG", {"api_key": "", "base_url": "http://tei.invalid"})
+    choice = {"model_type": "embedding", "model_provider": "Builtin", "model_instance": "default", "model_name": name}
+    assert client.patch("/api/v1/models/default", json=choice).status_code == 200
+    with Session(engine) as db:
+        registered = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="registered", model_types=("embedding",)).id
+        db.commit()
+    dataset_path = "/api/v1/datasets"
+    for label, model in (("builtin", name + "@Builtin"), ("registered", registered)):
+        response = client.post(dataset_path, json={"name": label, "embedding_model": model, "chunk_method": "naive"})
+        assert response.status_code == 200 and response.json()["code"] == 0
+        with Session(engine) as reader:
+            stored = reader.scalars(select(Knowledgebase).where(Knowledgebase.tenant_id == owner, Knowledgebase.name == label)).one()
+            assert stored.embd_id == model
+            assert stored.tenant_embd_id == (registered if label == "registered" else None)
+    with monkeypatch.context() as patch:
+        patch.setenv("COMPOSE_PROFILES", "not-tei-cpu")
+        assert client.post(dataset_path, json={"name": "inactive", "embedding_model": name + "@Builtin"}).status_code == 422
+    assert client.post(dataset_path, json={"name": "arbitrary", "embedding_model": "other@Builtin"}).status_code == 422
+    assert client.post(dataset_path, json={"name": "unregistered", "embedding_model": uuid4().hex}).json()["code"] != 0
+    with Session(engine) as reader:
+        assert set(reader.scalars(select(Knowledgebase.name).where(Knowledgebase.tenant_id == owner))) == {"registered", "builtin"}
+
+
+def test_chat_usage_is_per_request_and_matches_sql(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services import tenant_llm_service
+    from api.db.services.tenant_llm_service import TenantLLMService
+    from common.token_utils import AgentRunUsage, ChatTokens, agent_run_usage
+
+    client, owner, engine, _ = http
+    with Session(engine) as db:
+        identifier = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="catalog-chat", model_types=("chat",), api_key="fixture-chat-key").id
+        db.commit()
+    path = "/api/v1/providers/OpenAI/instances/fixture/models/catalog-chat"
+    writer = create_async_engine(engine.url)
+    event.listen(writer.sync_engine, "before_cursor_execute", engine._provider_reserve)
+    monkeypatch.setattr(tenant_llm_service, "async_session_factory", async_sessionmaker(writer, expire_on_commit=False))
+
+    class Chat:
+        async def async_chat(self, system: str, history: list[dict[str, str]], options: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
+            match history[0]["content"]:
+                case "hi":
+                    return "first", ChatTokens(10, 7, 3)
+                case "second":
+                    return "second", ChatTokens(8, 5, 3)
+                case "fail":
+                    raise RuntimeError("private-provider-error")
+                case _:
+                    return "unknown", 0
+
+    monkeypatch.setattr(TenantLLMService, "model_instance_from_config", staticmethod(lambda *_args, **_kwargs: Chat()))
+    enclosing = AgentRunUsage(tenant_id=owner, session_id=None, user_id=owner)
+    enclosing.record(10, 10, 20)
+    token = agent_run_usage.set(enclosing)
+    try:
+        first = client.post(path, json={"message": "hi"})
+        assert first.status_code == 200 and first.json()["data"] == {"answer": "first", "reasoning_content": "", "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}}
+        failed = client.post(path, json={"message": "fail"})
+        assert failed.status_code == 502 and "private-provider-error" not in failed.text and "usage" not in failed.text
+        second = client.post(path, json={"message": "second"})
+        assert second.status_code == 200 and second.json()["data"]["usage"] == {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+        unknown = client.post(path, json={"message": "unknown"})
+        assert unknown.json()["data"] == {"answer": "unknown", "reasoning_content": ""}
+        assert enclosing.snapshot() == {"prompt_tokens": 22, "completion_tokens": 16, "total_tokens": 38, "calls": 3}
+        with Session(engine) as reader:
+            assert reader.get(TenantModel, identifier).used_tokens == 18
+    finally:
+        agent_run_usage.reset(token)
+        client.portal.call(writer.dispose)

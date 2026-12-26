@@ -348,7 +348,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 	go func() {
 		defer close(events)
 		sender := func(content, reasoning *string) error {
-			if content != nil && *content == "[DONE]" {
+			if content == nil && reasoning == nil || content != nil && *content == "[DONE]" {
 				return nil
 			}
 			message := &schema.Message{Role: schema.Assistant}

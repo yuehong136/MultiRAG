@@ -44,6 +44,7 @@ from api.model_catalog import all_models_router, show_provider_model
 from api.utils.api_utils import Principal, async_current_user
 from common.asyncio_utils import finish_owned_work
 from common.constants import canonical_model_type
+from common.token_utils import AgentRunUsage, agent_run_usage
 from core.llm import ImageGenerationModel
 from core.llm.model_meta import DiscoveryError
 
@@ -512,6 +513,10 @@ async def chat_to_model(
 
     if body.stream:
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    # The model instance can be shared. Limit accounting to this call and
+    # restore the enclosing run even on provider failure or cancellation.
+    local = AgentRunUsage(tenant_id=user.id, session_id=None, user_id=user.id)
+    token = agent_run_usage.set(local)
     try:
         async with llm_bundle_scope():
             bundle = await finish_owned_work(asyncio.to_thread(LLMBundle.from_prepared, prepared))
@@ -520,7 +525,13 @@ async def chat_to_model(
             raise RuntimeError("Model rejected the message")
     except Exception:
         raise failure(502, "Model chat failed") from None
-    return result({"answer": answer, "reasoning_content": ""})
+    finally:
+        agent_run_usage.reset(token)
+        usage = local.snapshot()
+        calls = usage.pop("calls")
+        if calls and (parent := agent_run_usage.get()) is not None:
+            parent.record(usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"], calls=calls)
+    return result({"answer": answer, "reasoning_content": "", **({"usage": usage} if calls else {})})
 
 
 @router.delete("/providers/{provider_name}/instances/{instance_name}/models")
@@ -538,10 +549,10 @@ async def delete_models(provider_name: str, instance_name: str, body: DropModels
 
 
 @router.get("/models/default")
-async def default_models(db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+async def default_models(request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     try:
         async with inventory_read(db, user.id):
-            return result(await service.defaults_for_owner(db, user.id))
+            return result(await service.defaults_for_owner(db, user.id, include_builtin=flag(request, "include_builtin")))
     except LookupError:
         raise failure(404, "Tenant not found") from None
 

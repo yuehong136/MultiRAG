@@ -105,7 +105,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 			if body["stream"] == true {
 				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"reason-%d\",\"content\":\"answer-%d\"}}]}\n\ndata: [DONE]\n\n", i, i)
 			} else {
-				fmt.Fprintf(w, `{"choices":[{"message":{"content":"answer-%d","reasoning_content":"reason-%d"}}]}`, i, i)
+				fmt.Fprintf(w, `{"choices":[{"message":{"content":"answer-%d","reasoning_content":"reason-%d"}}],"usage":{"prompt_tokens":%d,"completion_tokens":3,"total_tokens":%d}}`, i, i, 7+i, 10+i)
 			}
 		}))
 		defer fixtures[i].Close()
@@ -222,10 +222,14 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if result["code"] != float64(0) || result["answer"] != fmt.Sprintf("answer-%d", i) {
 			t.Fatalf("chat %v", result)
 		}
+		usage := map[string]any{"prompt_tokens": float64(7 + i), "completion_tokens": float64(3), "total_tokens": float64(10 + i)}
+		if !reflect.DeepEqual(result["usage"], usage) {
+			t.Fatal("wrong tenant model usage", result)
+		}
 
 		body = map[string]interface{}{"model_id": modelID, "message": "q", "thinking": false}
 		_, result = request("POST", "/api/v1/chat/to_model", "owner", body)
-		if result["code"] != float64(0) || result["answer"] != fmt.Sprintf("answer-%d", i) {
+		if result["code"] != float64(0) || result["answer"] != fmt.Sprintf("answer-%d", i) || !reflect.DeepEqual(result["usage"], usage) {
 			t.Fatalf("registered chat %v", result)
 		}
 

@@ -517,7 +517,7 @@ func (e *TOCEnhancer) scoreEntries(ctx context.Context, entries []tocEntry, limi
 			repaired = raw
 		}
 		scores = nil
-		if err := json.Unmarshal([]byte(repaired), &scores); err != nil {
+		if err = json.Unmarshal([]byte(repaired), &scores); err != nil {
 			lastErr = err.Error()
 			common.Warn("TOC enhancer: JSON parse failed, retrying",
 				zap.Error(err), zap.Int("attempt", attempt))

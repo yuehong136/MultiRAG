@@ -616,6 +616,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		"code":              0,
 		"reasoning_content": response.ReasoningContent,
 		"answer":            response.Answer,
+		"usage":             response.Usage,
 	})
 }
 
