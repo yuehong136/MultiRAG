@@ -509,10 +509,19 @@ class OllamaEmbed(Base):
 
     _special_tokens = ["<|endoftext|>"]
 
-    def __init__(self, key, model_name, **kwargs):
-        self.client = Client(host=kwargs["base_url"]) if not key or key == "x" else Client(host=kwargs["base_url"], headers={"Authorization": f"Bearer {key}"})
+    def __init__(self, key: str | None, model_name: str, **kwargs: Any) -> None:
+        # Ollama resolves /api/embed against its native host, including any reverse proxy mount.
+        host = kwargs["base_url"]
+        self.base_url = host.rstrip("/") if host else host
+        self.client = Client(host=self.base_url) if not key or key == "x" else Client(host=self.base_url, headers={"Authorization": f"Bearer {key}"})
         self.model_name = model_name
         self.keep_alive = kwargs.get("ollama_keep_alive", int(os.environ.get("OLLAMA_KEEP_ALIVE", -1)))
+
+    def close(self) -> None:
+        # The pinned Ollama SDK owns an httpx client without exposing close().
+        transport = getattr(getattr(self, "client", None), "_client", None)
+        if transport is not None:
+            transport.close()
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
         return self._batched_encode(texts, self._call)
