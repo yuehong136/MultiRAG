@@ -11,6 +11,29 @@ import (
 	"testing"
 )
 
+func TestPublicRuntimeLanguage(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	app := gin.New()
+	r := &Router{authHandler: handler.NewAuthHandler(), systemHandler: handler.NewSystemHandler(nil)}
+	r.Setup(app)
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/language", nil))
+	var body struct {
+		Code    *int
+		Message string
+		Data    map[string]string
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || body.Code == nil ||
+		*body.Code != 0 || body.Message != "success" || body.Data["language"] != "go" || len(body.Data) != 1 {
+		t.Fatalf("anonymous language response %d %s", w.Code, w.Body.String())
+	}
+	post := httptest.NewRecorder()
+	app.ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/api/v1/language", nil))
+	if post.Code != http.StatusNotFound && post.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("unexpected write route %d", post.Code)
+	}
+}
+
 func TestCLIAPIRouteScope(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
