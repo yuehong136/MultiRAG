@@ -3,6 +3,8 @@ package models
 import (
 	"context"
 	"encoding/json"
+
+	"multirag/internal/common"
 )
 
 // Message carries text or OpenAI-style text/image_url content parts.
@@ -19,12 +21,12 @@ type ModelDriver interface {
 	Name() string
 
 	// ChatWithMessages sends multiple role-tagged messages and returns a response.
-	ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig) (*ChatResponse, error)
+	ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error)
 	// ChatStreamlyWithSender preserves roles and request cancellation while streaming.
-	ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, sender func(*string, *string) error) error
+	ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error
 	// Embed returns indexed embeddings for a list of texts with the selected configuration.
-	Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig) ([]EmbeddingData, error)
-	Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error)
+	Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error)
+	Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error)
 	// ListModels lists models supported by the configured provider instance.
 	ListModels(apiConfig *APIConfig) ([]ListModelResponse, error)
 
@@ -57,15 +59,15 @@ type ListModelResponse struct {
 	Dimensions   []int          `json:"dimensions"`
 }
 
-// ChatUsage belongs to one response. Never reuse it between requests.
-type ChatUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+// TokenUsage belongs to one response. Never reuse it between requests.
+type TokenUsage struct {
+	PromptTokens     int `json:"prompt_tokens" mapstructure:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens" mapstructure:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens" mapstructure:"total_tokens"`
 }
 
 type ChatResponse struct {
-	Usage            *ChatUsage               `json:"usage,omitempty"`
+	Usage            *TokenUsage              `json:"usage,omitempty"`
 	ToolCalls        []map[string]interface{} `json:"tool_calls,omitempty"`
 	Answer           *string                  `json:"answer"`
 	ReasoningContent *string                  `json:"reasoning_content"`
@@ -91,7 +93,7 @@ type URLSuffix struct {
 }
 
 type ChatConfig struct {
-	UsageResult      *ChatUsage `json:"-"`
+	UsageResult      *TokenUsage `json:"-"`
 	Tools            any
 	ToolChoice       *string
 	ToolCallsResult  *[]map[string]interface{} `json:"-"`

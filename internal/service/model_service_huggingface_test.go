@@ -60,12 +60,12 @@ func TestHuggingFaceCatalogBoundCapabilitiesHTTP(t *testing.T) {
 			}
 			name := "org/m"
 			messages := []models.Message{{Role: "user", Content: "q"}}
-			response, err := driver.ChatWithMessages(name, messages, api, nil)
+			response, err := driver.ChatWithMessages(name, messages, api, nil, nil)
 			if err != nil || response == nil || *response.Answer != "answer" {
 				t.Fatal(response, err)
 			}
 			frames := []string{}
-			err = driver.ChatStreamlyWithSender(name, messages, api, nil, func(c, r *string) error {
+			err = driver.ChatStreamlyWithSender(name, messages, api, nil, nil, func(c, r *string) error {
 				if c != nil {
 					frames = append(frames, *c)
 				}
@@ -81,7 +81,7 @@ func TestHuggingFaceCatalogBoundCapabilitiesHTTP(t *testing.T) {
 			if err := driver.CheckConnection(api); err != nil {
 				t.Fatal(err)
 			}
-			vectors, err := embeddingVectorsForTest(driver.Embed(&name, []string{"a", "b"}, api, nil))
+			vectors, err := embeddingVectorsForTest(driver.Embed(&name, []string{"a", "b"}, api, nil, nil))
 			if err != nil || !reflect.DeepEqual(vectors, [][]float64{{0, 1}, {2, 0}}) {
 				t.Fatal(vectors, err)
 			}

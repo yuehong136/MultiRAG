@@ -3,6 +3,8 @@ package models
 import (
 	"fmt"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // FunASRModel only exposes the audio side of a local OpenAI-compatible deployment.
@@ -50,6 +52,6 @@ func (f *FunASRModel) CheckConnection(api *APIConfig) error {
 	return err
 }
 
-func (f *FunASRModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+func (f *FunASRModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	return multipartASR(f.httpClient, f.BaseURL, f.URLSuffix.ASR, name, audio, funASRConfig(api), config)
 }

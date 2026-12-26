@@ -1,6 +1,10 @@
 package models
 
-import "fmt"
+import (
+	"fmt"
+
+	"multirag/internal/common"
+)
 
 // BaichuanModel provides chat and strictly validated batched embeddings.
 type BaichuanModel struct{ *openAIChatDriver }
@@ -9,7 +13,7 @@ func NewBaichuanModel(baseURL map[string]string, suffix URLSuffix) *BaichuanMode
 	return &BaichuanModel{newOpenAIChatDriver(baseURL, suffix, "BaiChuan", openAIChatBody)}
 }
 
-func (b *BaichuanModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (b *BaichuanModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(b.httpClient, b.BaseURL, b.URLSuffix.Embedding, name, texts, api, config)
 }
 

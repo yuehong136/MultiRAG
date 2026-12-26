@@ -130,7 +130,7 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 					}
 					name := "voice-id"
 					chat := models.NewChatModel(driver, &name, api)
-					if response, err := chat.ChatWithMessages([]models.Message{{Role: "user", Content: "q"}}, nil); err == nil || response != nil {
+					if response, err := chat.ChatWithMessages([]models.Message{{Role: "user", Content: "q"}}, nil, nil); err == nil || response != nil {
 						t.Fatal("unsupported FishAudio chat succeeded")
 					}
 					if calls.Load() != 3 {
@@ -140,11 +140,11 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 					name := "chat-model"
 					chat := models.NewChatModel(driver, &name, api)
 					messages := []models.Message{{Role: "user", Content: "q"}}
-					if response, err := chat.ChatWithMessages(messages, nil); err != nil || response == nil || *response.Answer != "answer" {
+					if response, err := chat.ChatWithMessages(messages, nil, nil); err != nil || response == nil || *response.Answer != "answer" {
 						t.Fatal(response, err)
 					}
 					var output []string
-					if err := chat.ChatStreamlyWithSender(messages, nil, func(answer, reasoning *string) error {
+					if err := chat.ChatStreamlyWithSender(messages, nil, nil, func(answer, reasoning *string) error {
 						if answer != nil {
 							output = append(output, *answer)
 						}

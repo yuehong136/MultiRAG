@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 // openAIChatDriver shares the HTTP and response contract of the hosted chat providers.
@@ -147,10 +149,10 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 // Preserve an explicit zero instead of substituting a local estimate.
 type chatReplyWithUsage struct {
 	aliyunChatResponse
-	Usage *ChatUsage `json:"usage"`
+	Usage *TokenUsage `json:"usage"`
 }
 
-func normalizeReplyUsage(usage *ChatUsage) error {
+func normalizeReplyUsage(usage *TokenUsage) error {
 	if usage != nil {
 		if usage.TotalTokens == 0 {
 			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
@@ -164,7 +166,7 @@ func normalizeReplyUsage(usage *ChatUsage) error {
 
 // Streaming counts are cumulative. Publish only the final snapshot after a
 // complete response, so failed or interrupted streams cannot leak stale usage.
-func finishUsageStream(config *ChatConfig, usage *ChatUsage, sender func(*string, *string) error) error {
+func finishUsageStream(config *ChatConfig, usage *TokenUsage, sender func(*string, *string) error) error {
 	done := "[DONE]"
 	if err := sender(&done, nil); err != nil {
 		return err
@@ -175,7 +177,7 @@ func finishUsageStream(config *ChatConfig, usage *ChatUsage, sender func(*string
 	return nil
 }
 
-func extractUsageFromMap(raw json.RawMessage) *ChatUsage {
+func extractUsageFromMap(raw json.RawMessage) *TokenUsage {
 	if len(raw) == 0 {
 		return nil
 	}
@@ -187,7 +189,7 @@ func extractUsageFromMap(raw json.RawMessage) *ChatUsage {
 	if n <= 0 {
 		return nil
 	}
-	return &ChatUsage{PromptTokens: p, CompletionTokens: c, TotalTokens: n}
+	return &TokenUsage{PromptTokens: p, CompletionTokens: c, TotalTokens: n}
 }
 
 func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
@@ -296,11 +298,11 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	}
 	return &ChatResponse{Answer: answer, ReasoningContent: reasoning, Usage: extractUsageFromMap(result.Usage)}, nil
 }
-func (d *openAIChatDriver) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (d *openAIChatDriver) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	return d.chat(name, messages, apiConfig, config)
 }
 
-func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, sender func(*string, *string) error) (streamErr error) {
+func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
 	if config != nil {
 		config.UsageResult = nil
 	}
@@ -624,10 +626,10 @@ func (s *activeModelStream) Read(raw []byte) (int, error) {
 func rejectModelRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // These capabilities are deliberately unavailable in this driver batch.
-func (d *openAIChatDriver) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (d *openAIChatDriver) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return nil, fmt.Errorf("%w: %s embedding", ErrUnsupportedCapability, d.provider)
 }
-func (d *openAIChatDriver) Rerank(name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error) {
+func (d *openAIChatDriver) Rerank(name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%w: %s rerank", ErrUnsupportedCapability, d.provider)
 }
 func (d *openAIChatDriver) Balance(api *APIConfig) (map[string]interface{}, error) {

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"multirag/internal/entity/models"
+
+	"multirag/internal/common"
 )
 
 type batchOnlyEmbedding struct {
@@ -13,7 +15,7 @@ type batchOnlyEmbedding struct {
 	encode func([]string) ([][]float64, error)
 }
 
-func (f batchOnlyEmbedding) Embed(_ *string, texts []string, _ *models.APIConfig, _ *models.EmbeddingConfig) ([]models.EmbeddingData, error) {
+func (f batchOnlyEmbedding) Embed(_ *string, texts []string, _ *models.APIConfig, _ *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	vectors, err := f.encode(texts)
 	if err != nil {
 		return nil, err

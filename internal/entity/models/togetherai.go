@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 type TogetherAIModel struct{ *openAIChatDriver }
@@ -64,7 +66,7 @@ func (t *TogetherAIModel) CheckConnection(api *APIConfig) error {
 	return err
 }
 
-func (t *TogetherAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (t *TogetherAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(t.httpClient, t.BaseURL, t.URLSuffix.Embedding, name, texts, api, config)
 }
 

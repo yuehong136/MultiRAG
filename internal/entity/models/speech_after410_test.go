@@ -60,12 +60,12 @@ func TestAfter410SpeechProvidersHTTP(t *testing.T) {
 			defer srv.Close()
 			d := after410SpeechDriver(provider, srv.URL)
 			config := &TTSConfig{Format: "wav", Voice: "selected", Params: map[string]any{"voice": "other", "response_format": "mp3"}}
-			r, err := d.(TTSDriver).AudioSpeech(&name, "hello", &APIConfig{APIKey: &key}, config)
+			r, err := d.(TTSDriver).AudioSpeech(&name, "hello", &APIConfig{APIKey: &key}, config, nil)
 			if err != nil || !bytes.Equal(r.Audio, audio) || r.Format != "wav" {
 				t.Fatal(r, err)
 			}
 			var combined []byte
-			err = d.(TTSStreamDriver).AudioSpeechWithSender(&name, "hello", &APIConfig{APIKey: &key}, config, func(r *TTSResponse) error {
+			err = d.(TTSStreamDriver).AudioSpeechWithSender(&name, "hello", &APIConfig{APIKey: &key}, config, nil, func(r *TTSResponse) error {
 				if r.Format != "wav" {
 					t.Error("stream format lost")
 				}
@@ -79,7 +79,7 @@ func TestAfter410SpeechProvidersHTTP(t *testing.T) {
 				t.Fatal("caller config mutated")
 			}
 			stop := errors.New("sender stopped")
-			if err := d.(TTSStreamDriver).AudioSpeechWithSender(&name, "hello", &APIConfig{APIKey: &key}, config, func(*TTSResponse) error { return stop }); !errors.Is(err, stop) {
+			if err := d.(TTSStreamDriver).AudioSpeechWithSender(&name, "hello", &APIConfig{APIKey: &key}, config, nil, func(*TTSResponse) error { return stop }); !errors.Is(err, stop) {
 				t.Fatal("sender error lost", err)
 			}
 		})
@@ -120,10 +120,10 @@ func TestAfter410SpeechFailures(t *testing.T) {
 					cancel()
 					api.Context = ctx
 				}
-				if _, err := d.(TTSDriver).AudioSpeech(&name, "hello", api, nil); err == nil || strings.Contains(err.Error(), "private-body") || strings.Contains(err.Error(), key) {
+				if _, err := d.(TTSDriver).AudioSpeech(&name, "hello", api, nil, nil); err == nil || strings.Contains(err.Error(), "private-body") || strings.Contains(err.Error(), key) {
 					t.Fatal("speech failure lost/leaked", err)
 				}
-				if err := d.(TTSStreamDriver).AudioSpeechWithSender(&name, "hello", api, nil, func(*TTSResponse) error { return nil }); err == nil {
+				if err := d.(TTSStreamDriver).AudioSpeechWithSender(&name, "hello", api, nil, nil, func(*TTSResponse) error { return nil }); err == nil {
 					t.Fatal("speech stream failure lost")
 				}
 			})
@@ -141,7 +141,7 @@ func TestAfter410SpeechFailures(t *testing.T) {
 			fmt.Fprint(w, raw)
 		}))
 		d := after410SpeechDriver("StepFun", srv.URL)
-		if err := d.(TTSStreamDriver).AudioSpeechWithSender(&name, "hello", &APIConfig{APIKey: &key}, nil, func(*TTSResponse) error { return nil }); err == nil {
+		if err := d.(TTSStreamDriver).AudioSpeechWithSender(&name, "hello", &APIConfig{APIKey: &key}, nil, nil, func(*TTSResponse) error { return nil }); err == nil {
 			t.Fatal("bad StepFun stream accepted", raw)
 		}
 		srv.Close()
@@ -192,12 +192,12 @@ func TestSiliconFlowASRMultipartContract(t *testing.T) {
 	defer srv.Close()
 	d := NewSiliconFlowModel(map[string]string{"default": srv.URL}, URLSuffix{ASR: "asr"})
 	config := &ASRConfig{Format: "mp3", Language: []string{"en"}, Prompt: "context", Params: map[string]any{"temperature": 0}}
-	if r, err := d.TranscribeAudio(&name, []byte("audio bytes"), &APIConfig{APIKey: &key}, config); err != nil || *r.Text != "transcription" {
+	if r, err := d.TranscribeAudio(&name, []byte("audio bytes"), &APIConfig{APIKey: &key}, config, nil); err != nil || *r.Text != "transcription" {
 		t.Fatal(r, err)
 	}
 	for _, bad := range []string{`{}`, `{"text":null}`, `{"error":"private-body"}`, `{"code":9,"text":"no"}`, `bad`} {
 		response = bad
-		if _, err := d.TranscribeAudio(&name, []byte("audio bytes"), &APIConfig{APIKey: &key}, config); err == nil || strings.Contains(err.Error(), "private-body") {
+		if _, err := d.TranscribeAudio(&name, []byte("audio bytes"), &APIConfig{APIKey: &key}, config, nil); err == nil || strings.Contains(err.Error(), "private-body") {
 			t.Fatal("bad ASR accepted/leaked", err)
 		}
 	}

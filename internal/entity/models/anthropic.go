@@ -10,6 +10,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 const anthropicVersion = "2023-06-01"
@@ -65,7 +67,7 @@ func (a *AnthropicModel) request(method, suffix string, api *APIConfig, body any
 	return resp, nil
 }
 
-func (a *AnthropicModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (a *AnthropicModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("anthropic: model name is required")
 	}

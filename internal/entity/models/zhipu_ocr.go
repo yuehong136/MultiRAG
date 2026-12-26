@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+
+	"multirag/internal/common"
 )
 
-func (z *ZhipuAIModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
+func (z *ZhipuAIModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	return z.ocr(name, content, "", api)
 }
-func (z *ZhipuAIModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
+func (z *ZhipuAIModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	return z.ocr(name, nil, fileURL, api)
 }
 func (z *ZhipuAIModel) ocr(name *string, content []byte, fileURL string, api *APIConfig) (*OCRResponse, error) {

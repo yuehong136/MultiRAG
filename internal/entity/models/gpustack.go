@@ -5,6 +5,8 @@ import (
 	"maps"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 // GPUStackModel supports tenant-hosted chat, embeddings and discovery with an optional key.
@@ -31,7 +33,7 @@ func gpuStackChatBody(name string, messages []Message, config *ChatConfig, strea
 }
 
 // Embed uses the catalog's v1-openai endpoint and preserves strict indexed batches.
-func (g *GPUStackModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (g *GPUStackModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(g.httpClient, g.BaseURL, g.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{optionalAPIKey: true})
 }
 

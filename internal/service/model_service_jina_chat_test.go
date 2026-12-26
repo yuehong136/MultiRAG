@@ -48,7 +48,7 @@ func TestJinaCatalogBoundChatHTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			name := "jina-vlm"
-			answer, err := models.NewChatModel(driver, &name, api).ChatWithMessages([]models.Message{{Role: "user", Content: "q"}}, nil)
+			answer, err := models.NewChatModel(driver, &name, api).ChatWithMessages([]models.Message{{Role: "user", Content: "q"}}, nil, nil)
 			if err != nil || answer == nil || answer.Answer == nil || *answer.Answer != instance {
 				t.Fatal(answer, err)
 			}

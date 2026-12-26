@@ -80,7 +80,7 @@ func TestBoundOpenAIToolRounds(t *testing.T) {
 			msgs := []Message{{Role: "user", Content: "search"}}
 			var answer string
 			if stream {
-				err := model.ChatStreamlyWithSender(msgs, nil, func(delta, _ *string) error {
+				err := model.ChatStreamlyWithSender(msgs, nil, nil, func(delta, _ *string) error {
 					if delta != nil && *delta != "[DONE]" {
 						answer += *delta
 					}
@@ -90,7 +90,7 @@ func TestBoundOpenAIToolRounds(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				response, err := model.ChatWithMessages(msgs, nil)
+				response, err := model.ChatWithMessages(msgs, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

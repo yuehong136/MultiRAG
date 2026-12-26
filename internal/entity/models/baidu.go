@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // BaiduModel implements Qianfan chat, embeddings, reranking and model discovery.
@@ -52,7 +54,7 @@ func baiduChatBody(name string, messages []Message, config *ChatConfig, stream b
 	return body, nil
 }
 
-func (b *BaiduModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (b *BaiduModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if config != nil && config.Tools != nil {
 		local, cancel := modelCallConfig(api)
 		defer cancel()
@@ -67,7 +69,7 @@ func (b *BaiduModel) ChatWithMessages(name string, messages []Message, api *APIC
 		defer response.Body.Close()
 		return decodeBoundToolResponse(response.Body, local)
 	}
-	response, err := b.openAIChatDriver.ChatWithMessages(name, messages, api, config)
+	response, err := b.openAIChatDriver.ChatWithMessages(name, messages, api, config, modelUsage)
 	if err != nil {
 		return nil, err
 	}
@@ -78,21 +80,21 @@ func (b *BaiduModel) ChatWithMessages(name string, messages []Message, api *APIC
 	return response, nil
 }
 
-func (b *BaiduModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (b *BaiduModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	return embedHTTPWithConfig(b.httpClient, b.BaseURL, b.URLSuffix.Embedding, name, texts, local, config)
 }
 
-func (b *BaiduModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (b *BaiduModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(b.httpClient, b.BaseURL, b.URLSuffix.Rerank, name, query, texts, api, config, map[string]any{"return_documents": nil})
 }
 
 var _ ModelDriver = (*BaiduModel)(nil)
 
-func (b *BaiduModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
+func (b *BaiduModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	if config == nil || config.Tools == nil {
-		return b.openAIChatDriver.ChatStreamlyWithSender(name, messages, api, config, sender)
+		return b.openAIChatDriver.ChatStreamlyWithSender(name, messages, api, config, modelUsage, sender)
 	}
 	if sender == nil {
 		return fmt.Errorf("model stream sender is required")

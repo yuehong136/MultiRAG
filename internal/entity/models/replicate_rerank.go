@@ -6,11 +6,13 @@ import (
 	"math"
 	"net/http"
 	"sort"
+
+	"multirag/internal/common"
 )
 
 // Rerank uses the bge pair-list prediction schema. Scores are raw similarities,
 // not probabilities. Every score retains its original document index.
-func (r *ReplicateModel) Rerank(name *string, query string, documents []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (r *ReplicateModel) Rerank(name *string, query string, documents []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	top, err := RerankTopN(len(documents), config)
 	if err != nil {
 		return nil, err

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // HuggingFaceModel uses the shared chat transport and the HF inference vector format.
@@ -41,7 +43,7 @@ func huggingFaceChatBody(name string, messages []Message, config *ChatConfig, st
 	return body, nil
 }
 
-func (h *HuggingFaceModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (h *HuggingFaceModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	if config != nil && config.Dimension < 0 {
 		return nil, fmt.Errorf("embedding dimension must be non-negative")
 	}

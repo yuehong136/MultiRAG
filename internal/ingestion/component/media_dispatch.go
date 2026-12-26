@@ -96,7 +96,7 @@ func maybeDispatchVideo(ctx context.Context,
 		},
 	}}
 	vision := true
-	resp, err := driver.ChatWithMessages(modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision})
+	resp, err := driver.ChatWithMessages(modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
 	if err != nil {
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: video describe: %w", err)
@@ -229,7 +229,7 @@ func maybeDispatchImage(ctx context.Context,
 		},
 	}}
 	vision := true
-	resp, err := driver.ChatWithMessages(modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision})
+	resp, err := driver.ChatWithMessages(modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
 	if err != nil {
 		if ocrText != "" {
 			return parserDispatchResult{
@@ -302,7 +302,7 @@ func maybeDispatchAudio(ctx context.Context,
 	if err := modelModule.ValidateMediaBytes(binary); err != nil {
 		return parserDispatchResult{}, true, err
 	}
-	resp, err := asr.TranscribeAudio(&modelName, binary, apiConfig, nil)
+	resp, err := asr.TranscribeAudio(&modelName, binary, apiConfig, nil, nil)
 	if err != nil {
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: audio transcription: %w", err)

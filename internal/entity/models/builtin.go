@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 // BuiltinModel calls the explicitly configured TEI embedding endpoint. It has
@@ -44,7 +46,7 @@ func NewBuiltinModel(baseURL, model string) (*BuiltinModel, error) {
 
 func (b *BuiltinModel) Name() string { return "Builtin" }
 
-func (b *BuiltinModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (b *BuiltinModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	if name == nil || *name != b.model {
 		return nil, fmt.Errorf("builtin model does not match the configured TEI model")
 	}
@@ -130,7 +132,7 @@ func (b *BuiltinModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 }
 
 func (b *BuiltinModel) CheckConnection(api *APIConfig) error {
-	_, err := b.Embed(&b.model, []string{"test"}, api, nil)
+	_, err := b.Embed(&b.model, []string{"test"}, api, nil, nil)
 	return err
 }
 

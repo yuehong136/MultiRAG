@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // Only the Fun-ASR-Flash family uses this DashScope native payload. Other
@@ -93,7 +95,7 @@ func (r funASRResult) transcript() (string, error) {
 	return strings.TrimSpace(r.Output.Text), nil
 }
 
-func (m *AliyunModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+func (m *AliyunModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	local, cancel := modelLongOpConfig(api)
 	defer cancel()
 	resp, err := m.funASRRequest(name, audio, local, config, false)
@@ -118,7 +120,7 @@ func (m *AliyunModel) TranscribeAudio(name *string, audio []byte, api *APIConfig
 	return &ASRResponse{Text: &text}, nil
 }
 
-func (m *AliyunModel) TranscribeAudioWithSender(name *string, audio []byte, api *APIConfig, config *ASRConfig, send func(*ASRResponse) error) error {
+func (m *AliyunModel) TranscribeAudioWithSender(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage, send func(*ASRResponse) error) error {
 	if send == nil {
 		return errors.New("ASR sender required")
 	}

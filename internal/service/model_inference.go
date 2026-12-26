@@ -102,7 +102,7 @@ func (m *ModelProviderService) RerankDocument(provider, instance, name, user, qu
 	if resolved.ModelName != "" {
 		name = resolved.ModelName
 	}
-	response, err := driver.Rerank(&name, query, documents, resolved, config)
+	response, err := driver.Rerank(&name, query, documents, resolved, config, nil)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}

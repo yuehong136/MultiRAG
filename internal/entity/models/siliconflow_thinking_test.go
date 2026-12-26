@@ -41,9 +41,9 @@ func TestSiliconFlowThinkingPayload(t *testing.T) {
 				cfg := &ChatConfig{Thinking: tc.set}
 				var err error
 				if stream {
-					err = driver.ChatStreamlyWithSender(tc.name, msgs, api, cfg, func(*string, *string) error { return nil })
+					err = driver.ChatStreamlyWithSender(tc.name, msgs, api, cfg, nil, func(*string, *string) error { return nil })
 				} else {
-					_, err = driver.ChatWithMessages(tc.name, msgs, api, cfg)
+					_, err = driver.ChatWithMessages(tc.name, msgs, api, cfg, nil)
 				}
 				if err != nil {
 					t.Fatal(err)

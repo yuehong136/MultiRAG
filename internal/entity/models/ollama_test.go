@@ -94,12 +94,12 @@ func TestOllamaChatDiscoveryAndStreaming(t *testing.T) {
 	messages := []Message{{Role: "system", Content: "rules"}, {Role: "assistant", Content: "previous", ReasoningContent: stringPtr("previous thought")}, {Role: "user", Content: []any{map[string]any{"type": "text", "text": "first"}, map[string]any{"type": "text", "text": "second"}, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,aGVsbG8="}}}}}
 	off, zero := false, 0.0
 	config := &ChatConfig{Thinking: &off, Temperature: &zero}
-	answer, err := driver.ChatWithMessages("qwen3:latest", messages, nil, config)
+	answer, err := driver.ChatWithMessages("qwen3:latest", messages, nil, config, nil)
 	if err != nil || *answer.Answer != "answer" || *answer.ReasoningContent != "reason" {
 		t.Fatal(answer, err)
 	}
 	var frames []string
-	if err := driver.ChatStreamlyWithSender("qwen3:latest", messages, nil, config, func(c, r *string) error {
+	if err := driver.ChatStreamlyWithSender("qwen3:latest", messages, nil, config, nil, func(c, r *string) error {
 		if r != nil {
 			frames = append(frames, *r)
 		}
@@ -120,7 +120,7 @@ func TestOllamaChatDiscoveryAndStreaming(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "m"
-	if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, nil, nil)); err == nil {
+	if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, nil, nil, nil)); err == nil {
 		t.Fatal("unconfigured embedding endpoint succeeded")
 	}
 	if _, err := NewRerankModel(driver, &name, nil).Rerank("q", []string{"d"}); err == nil {
@@ -133,10 +133,10 @@ func TestOllamaFailureContracts(t *testing.T) {
 		driver := NewOllamaModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "api/chat", Models: "api/tags"})
 		history := []Message{{Role: "user", Content: "q"}}
 		done := false
-		if _, err := driver.ChatWithMessages("m", history, nil, nil); err == nil {
+		if _, err := driver.ChatWithMessages("m", history, nil, nil, nil); err == nil {
 			t.Error("bad response accepted")
 		}
-		err := driver.ChatStreamlyWithSender("m", history, nil, nil, func(c, r *string) error {
+		err := driver.ChatStreamlyWithSender("m", history, nil, nil, nil, func(c, r *string) error {
 			if c != nil && *c == "[DONE]" {
 				done = true
 			}
@@ -157,12 +157,12 @@ func TestOllamaFailureContracts(t *testing.T) {
 	driver := NewOllamaModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "api/chat"})
 	history := []Message{{Role: "user", Content: "q"}}
 	want := errors.New("sender failed")
-	if err := driver.ChatStreamlyWithSender("m", history, nil, nil, func(*string, *string) error { return want }); !errors.Is(err, want) {
+	if err := driver.ChatStreamlyWithSender("m", history, nil, nil, nil, func(*string, *string) error { return want }); !errors.Is(err, want) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := driver.ChatWithMessages("m", history, &APIConfig{Context: ctx}, nil); !errors.Is(err, context.Canceled) {
+	if _, err := driver.ChatWithMessages("m", history, &APIConfig{Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if _, err := ollamaBody("m", multimodalFixture(), nil, false); err == nil {

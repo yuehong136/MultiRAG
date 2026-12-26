@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 type CometAPIModel struct{ *openAIChatDriver }
@@ -26,7 +28,7 @@ func cometAPIChatBody(name string, messages []Message, config *ChatConfig, strea
 	return openAIChatBody(name, messages, config, stream)
 }
 
-func (c *CometAPIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (c *CometAPIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(c.httpClient, c.BaseURL, c.URLSuffix.Embedding, name, texts, api, config)
 }
 

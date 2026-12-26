@@ -1,6 +1,10 @@
 package models
 
-import "time"
+import (
+	"time"
+
+	"multirag/internal/common"
+)
 
 // OrcaRouterModel implements chat, discovery and binary speech.
 type OrcaRouterModel struct{ *openAIChatDriver }
@@ -29,7 +33,7 @@ func orcaRouterChatBody(name string, messages []Message, config *ChatConfig, str
 	}
 	return body, nil
 }
-func (o *OrcaRouterModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (o *OrcaRouterModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, err := speechInput(name, text, config)
 	if err != nil {
 		return nil, err

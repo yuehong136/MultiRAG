@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // FileParser submits an asynchronous parse job. A pending job is never a parsed document.
 type FileParser interface {
-	ParseFile(*string, []byte, string, *APIConfig) (*ParseTask, error)
+	ParseFile(*string, []byte, string, *APIConfig, *common.ModelUsage) (*ParseTask, error)
 }
 
 type TaskReader interface {

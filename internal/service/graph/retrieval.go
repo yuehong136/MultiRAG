@@ -41,7 +41,7 @@ func rewrite(ctx context.Context, model *models.ChatModel, question string, pool
 	}
 	api.Context = ctx
 	local.APIConfig = &api
-	response, err := local.ChatWithMessages([]models.Message{{Role: "system", Content: common.BuildQueryRewritePrompt(question, string(raw))}, {Role: "user", Content: "Output:"}}, nil)
+	response, err := local.ChatWithMessages([]models.Message{{Role: "system", Content: common.BuildQueryRewritePrompt(question, string(raw))}, {Role: "user", Content: "Output:"}}, nil, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("KG rewrite failed: %w", err)
 	}

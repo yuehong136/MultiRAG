@@ -60,12 +60,12 @@ func TestNVIDIAConfiguredInstancesHTTP(t *testing.T) {
 			off := false
 			model.ModelConfig.Thinking = &off
 			history := []models.Message{{Role: "system", Content: "rules"}, {Role: "assistant", Content: "previous"}, {Role: "user", Content: "q"}}
-			answer, err := model.ChatWithMessages(history, nil)
+			answer, err := model.ChatWithMessages(history, nil, nil)
 			if err != nil || *answer.Answer != instance {
 				t.Fatal(answer, err)
 			}
 			done, content := 0, ""
-			err = model.ChatStreamlyWithSender(history, nil, func(c, r *string) error {
+			err = model.ChatStreamlyWithSender(history, nil, nil, func(c, r *string) error {
 				if c != nil {
 					if *c == "[DONE]" {
 						done++

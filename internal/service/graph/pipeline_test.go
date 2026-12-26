@@ -16,6 +16,8 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity/models"
 	"multirag/tests/support"
+
+	"multirag/internal/common"
 )
 
 type pipelineStore struct {
@@ -81,7 +83,7 @@ type rewriteDriver struct {
 	calls   int
 }
 
-func (d *rewriteDriver) ChatWithMessages(_ string, _ []models.Message, api *models.APIConfig, _ *models.ChatConfig) (*models.ChatResponse, error) {
+func (d *rewriteDriver) ChatWithMessages(_ string, _ []models.Message, api *models.APIConfig, _ *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
 	d.calls++
 	d.context = api.Context
 	return &models.ChatResponse{Answer: &d.answer}, d.err

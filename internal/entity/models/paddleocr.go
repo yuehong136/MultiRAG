@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 const (
@@ -165,10 +167,10 @@ func (p *PaddleOCRModel) jobJSON(method, endpoint string, api *APIConfig, conten
 	return requestContext(api).Err()
 }
 
-func (p *PaddleOCRModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
+func (p *PaddleOCRModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	return p.ocr(name, content, "", api)
 }
-func (p *PaddleOCRModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
+func (p *PaddleOCRModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	return p.ocr(name, nil, fileURL, api)
 }
 func (p *PaddleOCRModel) ocr(name *string, content []byte, fileURL string, api *APIConfig) (*OCRResponse, error) {

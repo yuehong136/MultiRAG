@@ -1,6 +1,10 @@
 package models
 
-import "strings"
+import (
+	"strings"
+
+	"multirag/internal/common"
+)
 
 // OpenAIModel supports chat, discovery and validated embeddings with optional dimensions.
 type OpenAIModel struct{ *openAIChatDriver }
@@ -35,7 +39,7 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 	return &OpenAIModel{d}
 }
 
-func (o *OpenAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (o *OpenAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	return embedHTTPWithConfig(o.httpClient, o.BaseURL, o.URLSuffix.Embedding, name, texts, local, config)

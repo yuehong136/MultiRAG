@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 var errAudioTerminal = errors.New("audio terminal received")
@@ -131,7 +133,7 @@ func decodeAudioTranscription(resp *http.Response, format string, api *APIConfig
 	return &ASRResponse{Text: &text}, nil
 }
 
-func (o *OpenAIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+func (o *OpenAIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	local, cancel := modelLongOpConfig(api)
 	defer cancel()
 	resp, format, err := openAIASRRequest(o.httpClient, o.BaseURL, o.URLSuffix.ASR, name, audio, local, config, false)
@@ -142,7 +144,7 @@ func (o *OpenAIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig
 	return decodeAudioTranscription(resp, format, local)
 }
 
-func (o *OpenAIModel) TranscribeAudioWithSender(name *string, audio []byte, api *APIConfig, config *ASRConfig, send func(*ASRResponse) error) error {
+func (o *OpenAIModel) TranscribeAudioWithSender(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage, send func(*ASRResponse) error) error {
 	if send == nil {
 		return fmt.Errorf("ASR sender required")
 	}
@@ -255,7 +257,7 @@ func openAIAudioSpeechBody(name *string, text string, config *TTSConfig, stream 
 	}
 	return body, format, mode, nil
 }
-func (o *OpenAIModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (o *OpenAIModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, _, err := openAIAudioSpeechBody(name, text, config, false)
 	if err != nil {
 		return nil, err
@@ -276,7 +278,7 @@ func (o *OpenAIModel) AudioSpeech(name *string, text string, api *APIConfig, con
 	}
 	return result, nil
 }
-func (o *OpenAIModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, send func(*TTSResponse) error) error {
+func (o *OpenAIModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
 	if send == nil {
 		return fmt.Errorf("speech sender required")
 	}

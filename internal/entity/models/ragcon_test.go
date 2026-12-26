@@ -86,48 +86,48 @@ data: {"type":"transcript.text.done","text":"hello"}
 		t.Fatal(err)
 	}
 	docs := []string{"zero", "one"}
-	vectors, err := d.Embed(&model, docs, api, &EmbeddingConfig{Dimension: 2})
+	vectors, err := d.Embed(&model, docs, api, &EmbeddingConfig{Dimension: 2}, nil)
 	if err != nil || len(vectors) != 2 || vectors[0].Embedding[1] != 2 || vectors[1].Embedding[1] != 4 {
 		t.Fatal(vectors, err)
 	}
-	ranked, err := d.Rerank(&model, "find", docs, api, &RerankConfig{TopN: 1})
+	ranked, err := d.Rerank(&model, "find", docs, api, &RerankConfig{TopN: 1}, nil)
 	if err != nil || len(ranked.Data) != 1 || ranked.Data[0].Index != 1 || ranked.Data[0].RelevanceScore != 0.9 {
 		t.Fatal(ranked, err)
 	}
-	if v, e := d.Embed(&model, nil, api, nil); e != nil || len(v) != 0 {
+	if v, e := d.Embed(&model, nil, api, nil, nil); e != nil || len(v) != 0 {
 		t.Fatal(v, e)
 	}
-	if v, e := d.Rerank(&model, "find", nil, api, nil); e != nil || len(v.Data) != 0 {
+	if v, e := d.Rerank(&model, "find", nil, api, nil, nil); e != nil || len(v.Data) != 0 {
 		t.Fatal(v, e)
 	}
 	cfg := &ASRConfig{Language: []string{"zh"}}
-	result, err := d.TranscribeAudio(&model, []byte("voice"), api, cfg)
+	result, err := d.TranscribeAudio(&model, []byte("voice"), api, cfg, nil)
 	if err != nil || *result.Text != "hello" {
 		t.Fatal(result, err)
 	}
 	var text string
-	err = d.TranscribeAudioWithSender(&model, []byte("voice"), api, cfg, func(part *ASRResponse) error { text += *part.Text; return nil })
+	err = d.TranscribeAudioWithSender(&model, []byte("voice"), api, cfg, nil, func(part *ASRResponse) error { text += *part.Text; return nil })
 	if err != nil || text != "hello" {
 		t.Fatal(text, err)
 	}
 	synth := &TTSConfig{Voice: "alloy", Format: "mp3"}
-	sound, err := d.AudioSpeech(&model, "speak", api, synth)
+	sound, err := d.AudioSpeech(&model, "speak", api, synth, nil)
 	if err != nil || string(sound.Audio) != "ID3voice" {
 		t.Fatal(sound, err)
 	}
 	var speech []byte
-	err = d.AudioSpeechWithSender(&model, "speak", api, synth, func(part *TTSResponse) error { speech = append(speech, part.Audio...); return nil })
+	err = d.AudioSpeechWithSender(&model, "speak", api, synth, nil, func(part *TTSResponse) error { speech = append(speech, part.Audio...); return nil })
 	if err != nil || string(speech) != "ID3voice" {
 		t.Fatal(string(speech), err)
 	}
 	stop := errors.New("done")
-	if err = d.AudioSpeechWithSender(&model, "speak", api, synth, func(*TTSResponse) error { return stop }); !errors.Is(err, stop) {
+	if err = d.AudioSpeechWithSender(&model, "speak", api, synth, nil, func(*TTSResponse) error { return stop }); !errors.Is(err, stop) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	api.Context = ctx
-	if _, err = d.TranscribeAudio(&model, []byte("audio"), api, cfg); !errors.Is(err, context.Canceled) {
+	if _, err = d.TranscribeAudio(&model, []byte("audio"), api, cfg, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -147,13 +147,13 @@ func TestRAGconRejectsInvalidResponses(t *testing.T) {
 	if _, err := d.ListModels(api); err == nil {
 		t.Fatal("duplicate deployment accepted")
 	}
-	if _, err := d.Rerank(&model, "query", []string{"doc"}, api, nil); err == nil {
+	if _, err := d.Rerank(&model, "query", []string{"doc"}, api, nil, nil); err == nil {
 		t.Fatal("out-of-range rank")
 	}
-	if _, err := d.TranscribeAudio(&model, []byte("audio"), api, nil); err == nil {
+	if _, err := d.TranscribeAudio(&model, []byte("audio"), api, nil, nil); err == nil {
 		t.Fatal("missing transcript")
 	}
-	if _, err := d.AudioSpeech(&model, "text", api, &TTSConfig{Voice: "alloy"}); err == nil || strings.Contains(err.Error(), "private body") {
+	if _, err := d.AudioSpeech(&model, "text", api, &TTSConfig{Voice: "alloy"}, nil); err == nil || strings.Contains(err.Error(), "private body") {
 		t.Fatal(err)
 	}
 }
