@@ -232,13 +232,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		public.POST("/auth/password/reset", r.userHandler.ForgotResetPassword)
 		public.POST("/users", r.userHandler.Register)
 		r.registerLoginRoutes(public)
-		public.GET("/auth/oauth/callback", unavailableAuthFeature)
-		public.GET("/auth/icbc/callback", unavailableAuthFeature)
-		public.GET("/auth/azure/callback", unavailableAuthFeature)
-		public.GET("/auth/azure/login", unavailableAuthFeature)
-		public.POST("/auth/register/captcha", unavailableAuthFeature)
-		public.POST("/auth/register/otp", unavailableAuthFeature)
-		public.POST("/auth/register/otp/verify", unavailableAuthFeature)
+		RegisterEENoAuthRouter(public, r)
 		public.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
 		public.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
 		public.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
@@ -610,13 +604,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 	engine.NoRoute(handler.HandleNoRoute)
 }
 
-// These edition-specific endpoints must not issue credentials or disclose account data.
-func unavailableAuthFeature(c *gin.Context) {
-	common.ResponseWithHttpCodeData(c, 501, common.CodeNotImplemented, nil, "Feature unavailable")
-}
-
 func (r *Router) registerLoginRoutes(public *gin.RouterGroup) {
 	public.GET("/auth/login/channels", r.userHandler.GetLoginChannels)
 	public.GET("/auth/login/:channel", r.userHandler.OAuthLogin)
-	public.GET("/auth/oauth/:channel/callback", r.userHandler.OAuthCallback)
 }
