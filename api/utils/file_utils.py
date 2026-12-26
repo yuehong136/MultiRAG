@@ -49,7 +49,7 @@ def get_home_cache_dir():
     return dir
 
 
-def _normalize_filename_for_type(filename):
+def _normalize_filename_for_type(filename: object) -> tuple[str, bool]:
     """Extract a safe basename for type detection. Returns (normalized_str, True) or ("", False)."""
     if filename is None:
         return "", False
@@ -66,23 +66,24 @@ def filename_type(filename: object, *, ingestion_pipeline: bool = False) -> str:
     normalized, ok = _normalize_filename_for_type(filename)
     if not ok:
         return FileType.OTHER.value
-    filename = normalized
 
     if ingestion_pipeline and normalized.endswith(".tsv"):
         return FileType.DOC.value
 
-    if re.match(r".*\.pdf$", filename):
+    if re.match(r".*\.pdf$", normalized):
         return FileType.PDF.value
 
     if re.match(
-        r".*\.(msg|eml|doc|docx|ppt|pptx|yml|xml|htm|json|jsonl|ldjson|csv|txt|ini|xls|xlsx|wps|rtf|hlp|pages|numbers|key|md|mdx|py|js|java|c|cpp|h|php|go|ts|sh|cs|kt|html|sql|epub)$", filename
+        r".*\.(msg|eml|doc|docx|ppt|pptx|yml|xml|htm|json|jsonl|ldjson|csv|txt|ini|xls|xlsx|wps|rtf|hlp|pages|numbers|key|md|mdx|py|js|java|c|cpp|h|php|go|ts|sh|cs|kt|html|sql|epub)$", normalized
     ):
         return FileType.DOC.value
 
-    if re.match(r".*\.(wav|flac|ape|alac|wavpack|wv|mp3|aac|ogg|vorbis|opus)$", filename):
+    if re.match(r".*\.(wav|flac|ape|alac|wavpack|wv|mp3|aac|ogg|vorbis|opus)$", normalized):
         return FileType.AURAL.value
 
-    if re.match(r".*\.(jpg|jpeg|png|tif|gif|pcx|tga|exif|fpx|svg|psd|cdr|pcd|dxf|ufo|eps|ai|raw|WMF|webp|avif|apng|icon|ico|mpg|mpeg|avi|rm|rmvb|mov|wmv|asf|dat|asx|wvx|mpe|mpa|mp4|mkv)$", filename):
+    if re.match(
+        r".*\.(jpg|jpeg|png|tif|gif|pcx|tga|exif|fpx|svg|psd|cdr|pcd|dxf|ufo|eps|ai|raw|WMF|webp|avif|apng|icon|ico|mpg|mpeg|avi|rm|rmvb|mov|wmv|asf|dat|asx|wvx|mpe|mpa|mp4|mkv)$", normalized
+    ):
         return FileType.VISUAL.value
 
     return FileType.OTHER.value
