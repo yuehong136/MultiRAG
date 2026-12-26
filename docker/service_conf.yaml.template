@@ -176,6 +176,10 @@ file_syncer:
   max_concurrent_syncs: 4
   sync_interval: 3
 
+# Go ingestion uses NATS independently of the Python Redis worker.
+ingestor:
+  mq_type: 'nats'
+
 task_executor:
   message_queue_type: 'redis'
 

@@ -56,6 +56,8 @@ def test_default_docker_template_renders_valid_app_config(tmp_path: Path) -> Non
     assert config.smtp.mail_password == ""
     assert config.smtp.mail_default_sender == ["MultiRAG", ""]
     assert not config.clickhouse.enabled and config.clickhouse.password.get_secret_value() == ""
+    assert rendered["ingestor"] == {"mq_type": "nats"}
+    assert rendered["task_executor"]["message_queue_type"] == config.task_executor.message_queue_type == "redis"
     assert not rendered["otel"]["enabled"] and not config.observability.enabled
 
 
