@@ -54,6 +54,25 @@ func TestMetaFilterOperators(t *testing.T) {
 	}
 }
 
+func TestMetaFilterKeepsLiteralCaseAndConditionState(t *testing.T) {
+	metadata := MetaData{"state": {"None": {"b", "c"}, "Active": {"a"}}, "score": {"5": {"a"}, "10": {"b"}}}
+	q := &MetaFilterInput{Logic: "and", Conditions: []MetaCondition{
+		{Key: "score", Operator: ">", Value: "5"},
+		{Key: "state", Operator: "=", Value: "none"},
+	}}
+	if got := MetaFilter(metadata, q); !reflect.DeepEqual(got, []string{"b"}) {
+		t.Fatalf("AND result %v", got)
+	}
+	q.Logic = "or"
+	if got := MetaFilter(metadata, q); !reflect.DeepEqual(got, []string{"b", "c"}) {
+		t.Fatalf("OR result %v", got)
+	}
+	q.Conditions = []MetaCondition{{Key: "state", Operator: "≠", Value: "none"}}
+	if got := MetaFilter(metadata, q); !reflect.DeepEqual(got, []string{"a"}) {
+		t.Fatalf("negated result %v", got)
+	}
+}
+
 func TestMetaFilterBooleanScope(t *testing.T) {
 	metadata := MetaData{"status": {"ready": {"first", "second"}}, "version": {"v2": {"second", "third"}}}
 	for _, logic := range []string{"and", "or"} {
