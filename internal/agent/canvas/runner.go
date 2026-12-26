@@ -36,6 +36,19 @@ type RunResult struct {
 	Messages     []map[string]any
 }
 
+// TerminalMessageIDs returns the public output order used by both the live
+// stream and the committed conversation. Nested messages stay in their scope.
+func (c *Canvas) TerminalMessageIDs() []string {
+	terminals := []string{}
+	for id, node := range c.Components {
+		if c.NodeParents[id] == "" && len(node.Downstream) == 0 && strings.EqualFold(node.Obj.ComponentName, "Message") {
+			terminals = append(terminals, id)
+		}
+	}
+	sort.Strings(terminals)
+	return terminals
+}
+
 // Run invokes the compiled workflow with its persisted checkpoint key.
 func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *CanvasState, runID string, input map[string]any) (result RunResult) {
 	defer func() {
@@ -90,14 +103,7 @@ func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *Ca
 		}
 	default:
 		result.Status = "succeeded"
-		terminals := []string{}
-		for id, node := range graph.Components {
-			if graph.NodeParents[id] == "" && len(node.Downstream) == 0 && strings.EqualFold(node.Obj.ComponentName, "Message") {
-				terminals = append(terminals, id)
-			}
-		}
-		sort.Strings(terminals)
-		for _, id := range terminals {
+		for _, id := range graph.TerminalMessageIDs() {
 			if value, err := state.GetVar(id + "@content"); err == nil {
 				if content, ok := value.(string); ok {
 					message := map[string]any{"content": content, "component_id": id}

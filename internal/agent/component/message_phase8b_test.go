@@ -33,9 +33,11 @@ func TestMessage_PersistenceAudioAndSafeDownloads(t *testing.T) {
 		saved = append(saved, req)
 		return nil
 	}))
+	calls := 0
 	prev := audio.GetSynthesizer()
 	t.Cleanup(func() { audio.SetSynthesizer(prev) })
 	audio.SetSynthesizer(messageSynthesizer(func(_ context.Context, req audio.SynthesizeRequest) (*audio.SynthesizeResponse, error) {
+		calls++
 		if req.Text != "<heading>" || req.Engine != audio.EngineGTTS {
 			t.Fatalf("synthesis request=%+v", req)
 		}
@@ -64,8 +66,12 @@ func TestMessage_PersistenceAudioAndSafeDownloads(t *testing.T) {
 	if len(meta) != 1 || meta[0]["doc_id"] != "doc" || meta[0]["content"] != nil || audioOut["media_type"] != "audio/mpeg" || string(audioOut["data_b64"].([]byte)) != "sample" {
 		t.Fatalf("outputs=%v", out)
 	}
+	silent, err := node.Invoke(WithoutMessageAudio(ctx), map[string]any{"output_format": "plain", "auto_play": true})
+	if err != nil || silent["content"] != "<heading>" || silent["audio"] != nil || silent["audio_error"] != nil || calls != 1 || len(saved) != 2 {
+		t.Fatalf("text-only output=%v calls=%d saves=%d err=%v", silent, calls, len(saved), err)
+	}
 	out, err = node.Invoke(ctx, map[string]any{"output_format": "plain", "memory_save": false})
-	if err != nil || out["content"] != "<heading>" || len(saved) != 1 {
+	if err != nil || out["content"] != "<heading>" || out["audio"] == nil || calls != 2 || len(saved) != 2 {
 		t.Fatalf("override output=%v err=%v", out, err)
 	}
 }

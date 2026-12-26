@@ -292,18 +292,19 @@ func (h *AgentHandler) ResetAgent(c *gin.Context) {
 }
 
 type agentChatCompletionsRequest struct {
-	AgentID      string           `json:"agent_id"`
-	Question     string           `json:"question"`
-	Query        string           `json:"query"`
-	SessionID    string           `json:"session_id"`
-	Messages     []map[string]any `json:"messages"`
-	OpenAICompat bool             `json:"openai-compatible"`
-	Stream       bool             `json:"stream"`
-	ReturnTrace  bool             `json:"return_trace"`
-	Model        string           `json:"model"`
-	Files        agentFiles       `json:"files"`
-	Inputs       map[string]any   `json:"inputs"`
-	Release      *bool            `json:"release"`
+	AudioOutput  service.AgentAudioOutput `json:"audio_output"`
+	AgentID      string                   `json:"agent_id"`
+	Question     string                   `json:"question"`
+	Query        string                   `json:"query"`
+	SessionID    string                   `json:"session_id"`
+	Messages     []map[string]any         `json:"messages"`
+	OpenAICompat bool                     `json:"openai-compatible"`
+	Stream       bool                     `json:"stream"`
+	ReturnTrace  bool                     `json:"return_trace"`
+	Model        string                   `json:"model"`
+	Files        agentFiles               `json:"files"`
+	Inputs       map[string]any           `json:"inputs"`
+	Release      *bool                    `json:"release"`
 }
 
 // agentFiles carries the uploaded file references for a canvas run. The
@@ -348,7 +349,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		return
 	}
 	var req agentChatCompletionsRequest
-	if err := bindAgentRequest(c, &req, map[string]bool{"session_id": true, "files": true}, "agent_id", "question", "query", "session_id", "messages", "openai-compatible", "stream", "return_trace", "model", "files", "inputs", "release"); err != nil || req.AgentID == "" {
+	if err := bindAgentRequest(c, &req, map[string]bool{"session_id": true, "files": true}, "agent_id", "question", "query", "session_id", "messages", "openai-compatible", "stream", "return_trace", "model", "files", "inputs", "release", "audio_output"); err != nil || req.AgentID == "" {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid agent completion request.")
 		return
 	}
@@ -363,7 +364,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	}
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
-	run := service.AgentChatRunRequest{Buffered: !req.Stream, SessionID: req.SessionID, Query: question, Files: req.Files, Release: req.Release}
+	run := service.AgentChatRunRequest{Buffered: !req.Stream, AudioOutput: req.AudioOutput, SessionID: req.SessionID, Query: question, Files: req.Files, Release: req.Release}
 	if req.OpenAICompat {
 		run.RequireExistingSession = req.SessionID != ""
 		if run.SessionID == "" {

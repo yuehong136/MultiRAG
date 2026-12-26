@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"sort"
 	"strings"
 	"sync"
 
@@ -31,14 +30,14 @@ func AgentMessageText(data map[string]any) string {
 // sent while the model is running. References, remaining text and message_end
 // wait for successful finalization of the run lease and conversation.
 type agentMessage struct {
-	id, source, prefix string
-	emit               func(string, map[string]any)
-	raw, history       strings.Builder
-	parser             ThinkStreamState
-	thinking           bool
-	started            bool
-	held               bool
-	tail               []map[string]any
+	id, source, prefix    string
+	emit                  func(string, map[string]any)
+	raw, history, leading strings.Builder
+	parser                ThinkStreamState
+	thinking              bool
+	started               bool
+	held                  bool
+	tail                  []map[string]any
 }
 
 func (m *agentMessage) frame(data map[string]any) {
@@ -72,17 +71,32 @@ func (m *agentMessage) text(text string, thinking bool) {
 }
 
 func (m *agentMessage) delta(content, reasoning string) {
-	if m.held || (content == "" && reasoning == "") {
+	if content == "" && reasoning == "" {
 		return
 	}
-	// A raw JSON download descriptor is filtered by Message.Invoke. Do not
-	// reveal its fields before the terminal has classified the complete value.
-	if m.raw.Len() == 0 && content != "" {
+	// A raw JSON download descriptor is filtered by Message.Invoke. Only
+	// buffer the leading whitespace until we can classify the first token.
+	if !m.held && m.raw.Len() == 0 && content != "" {
 		first := strings.TrimSpace(m.prefix + content)
-		if first == "" || first[0] == '{' || first[0] == '[' {
+		switch {
+		case first == "":
+			m.leading.WriteString(content)
+			content = ""
+		case first[0] == '{' || first[0] == '[':
 			m.held = true
-			return
+		case m.leading.Len() != 0:
+			content = m.leading.String() + content
+			m.leading.Reset()
 		}
+	}
+	if m.held {
+		if m.started {
+			m.text(reasoning, true)
+		}
+		return
+	}
+	if content == "" && reasoning == "" {
+		return
 	}
 	if !m.started {
 		m.started = true
@@ -102,7 +116,7 @@ func (m *agentMessage) finish(rendered string, state *canvas.CanvasState) error 
 	if !ok {
 		return errors.New("stream does not match the rendered message")
 	}
-	if !m.started && m.source != "" {
+	if !m.started && m.source != "" && state != nil {
 		// A non-streaming provider or a post-processed answer (e.g. grounding).
 		reasoning, _ := state.GetVar(m.source + "@thinking")
 		if thought, _ := reasoning.(string); thought != "" {
@@ -134,14 +148,7 @@ type agentDelivery struct {
 // Terminal order matches canvas.Run: later siblings wait for earlier ones.
 func newAgentDelivery(ctx context.Context, graph *canvas.Canvas, live bool, emit func(string, map[string]any)) (context.Context, *agentDelivery) {
 	d := &agentDelivery{targets: make(map[string]*agentMessage)}
-	var ids []string
-	for id, node := range graph.Components {
-		if graph.NodeParents[id] == "" && len(node.Downstream) == 0 && strings.EqualFold(node.Obj.ComponentName, "Message") {
-			ids = append(ids, id)
-		}
-	}
-	sort.Strings(ids)
-	for index, id := range ids {
+	for index, id := range graph.TerminalMessageIDs() {
 		terminal := graph.Components[id]
 		if len(terminal.Upstream) != 1 {
 			continue
@@ -196,6 +203,11 @@ func (d *agentDelivery) complete(result *canvas.RunResult, state *canvas.CanvasS
 			return err
 		}
 		message["content"] = target.history.String()
+	}
+	for _, target := range d.targets {
+		if target.started && target.emit != nil {
+			return errors.New("streamed message is missing from the completed run")
+		}
 	}
 	return nil
 }

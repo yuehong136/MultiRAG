@@ -211,16 +211,16 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 			}
 			return
 		case "error", "cancelled":
-			agentbotCompletionError(c, body.Stream)
+			agentbotCompletionError(c, body.Stream, ev)
 			return
 		}
 	}
-	agentbotCompletionError(c, body.Stream)
+	agentbotCompletionError(c, body.Stream, service.AgentRunEvent{Event: "error"})
 }
 
-func agentbotCompletionError(c *gin.Context, stream bool) {
+func agentbotCompletionError(c *gin.Context, stream bool, event service.AgentRunEvent) {
 	if stream {
-		_ = service.WriteChatbotRunEvent(c.Writer, service.AgentRunEvent{Event: "error"})
+		_ = service.WriteChatbotRunEvent(c.Writer, event)
 		return
 	}
 	common.ResponseWithCodeData(c, common.CodeServerError, nil, "Completion failed.")

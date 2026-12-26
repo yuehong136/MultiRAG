@@ -43,6 +43,9 @@ func TestAgentStreamSessionAndCallbacks(t *testing.T) {
 	for _, surface := range []string{"", "session"} {
 		for _, terminal := range []string{"error", "cancelled"} {
 			raw := render(surface, false, service.AgentRunEvent{Event: "message", Data: map[string]any{"content": "partial"}}, service.AgentRunEvent{Event: terminal}, service.AgentRunEvent{Event: "done"})
+			if surface != "" && (!strings.Contains(raw, `"event":"error"`) || strings.Contains(raw, `"message":"Task has been canceled"`) != (terminal == "cancelled")) {
+				t.Fatalf("wrong completion error: %s", raw)
+			}
 			if strings.Contains(raw, "[DONE]") || !strings.Contains(raw, "partial") {
 				t.Fatal(raw)
 			}

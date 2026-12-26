@@ -38,6 +38,14 @@ import (
 
 const componentNameMessage = "Message"
 
+type skipMessageAudioKey struct{}
+
+// WithoutMessageAudio disables speech for this run, including node overrides.
+// Text rendering, attachments and memory saves still run normally.
+func WithoutMessageAudio(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipMessageAudioKey{}, true)
+}
+
 // MessageComponent is the canvas terminal output node. It owns the
 // resolved text template as a per-instance field — the factory sets
 // it from the DSL params at build time, and Invoke falls back to it
@@ -233,7 +241,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 		out["downloads"] = metadata
 	}
 	request := extractAudioConfig(inputs, m.audioConfig)
-	if request.Engine != audio.EngineEmpty && strings.TrimSpace(resolved) != "" {
+	if request.Engine != audio.EngineEmpty && ctx.Value(skipMessageAudioKey{}) != true && strings.TrimSpace(resolved) != "" {
 		request.Text = resolved
 		response, err := audio.GetSynthesizer().Synthesize(ctx, request)
 		if err != nil || response == nil || len(response.Audio) == 0 {

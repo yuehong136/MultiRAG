@@ -1,8 +1,6 @@
 package service
 
 import (
-	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -82,6 +80,7 @@ func TestAgentMessageDeferredDisplayAndTerminalErrors(t *testing.T) {
 		t.Fatal(m.history.String(), err)
 	}
 	descriptor := agentMessage{id: "download", emit: func(string, map[string]any) { t.Fatal("raw download escaped the renderer") }}
+	descriptor.delta("  ", "")
 	descriptor.delta(`{"doc_id":"private"`, "")
 	descriptor.delta(`}`, "")
 	if err := descriptor.finish("", state); err != nil || descriptor.history.Len() != 0 {
@@ -98,13 +97,12 @@ func TestAgentMessageDeferredDisplayAndTerminalErrors(t *testing.T) {
 	}
 }
 
-func TestAgentMessageDeliveryIsScopedAndCancellable(t *testing.T) {
+func TestAgentMessageDeliveryIsScoped(t *testing.T) {
 	graph := &canvas.Canvas{Components: map[string]canvas.CanvasComponent{
 		"llm":    {Obj: canvas.CanvasComponentObj{ComponentName: "LLM"}, Downstream: []string{"answer"}},
 		"answer": {Obj: canvas.CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "{llm@content}"}}, Upstream: []string{"llm"}},
 	}}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	ctx := t.Context()
 	_, d := newAgentDelivery(ctx, graph, true, func(string, map[string]any) {})
 	if d.targets["answer"] == nil || d.targets["answer"].emit == nil {
 		t.Fatal("no live target")
@@ -118,8 +116,22 @@ func TestAgentMessageDeliveryIsScopedAndCancellable(t *testing.T) {
 	if len(hidden.targets) != 0 {
 		t.Fatal("a shared producer may be hidden by another branch")
 	}
-	cancel()
-	if !errors.Is(ctx.Err(), context.Canceled) {
-		t.Fatal(ctx.Err())
+	d.targets["answer"].delta("partial", "")
+	if err := d.complete(&canvas.RunResult{Status: "succeeded"}, nil); err == nil {
+		t.Fatal("committed a lost partial answer")
+	}
+}
+
+func TestAgentMessagePreservesLeadingSpaceBeforeLiveContent(t *testing.T) {
+	var visible strings.Builder
+	m := agentMessage{id: "answer", emit: func(_ string, frame map[string]any) { visible.WriteString(AgentMessageText(frame)) }}
+	m.delta(" ", "")
+	m.delta("\n", "")
+	m.delta("hello", "")
+	if visible.String() != " \nhello" {
+		t.Fatalf("late or changed content: %q", visible.String())
+	}
+	if err := m.finish(" \nhello!", nil); err != nil || m.history.String() != " \nhello!" {
+		t.Fatal(m.history.String(), err)
 	}
 }

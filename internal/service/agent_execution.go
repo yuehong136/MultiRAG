@@ -122,6 +122,7 @@ func browserModelFromBinding(tenantID string, bound *models.ChatModel) (componen
 // Resume uses the immutable stored DSL and accepts exactly one interrupt target.
 type AgentRunRequest struct {
 	buffered         bool
+	textOnly         bool
 	shared           bool
 	newSharedSession bool
 	generated        func(string) bool
@@ -330,6 +331,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	runCtx, cancel := context.WithTimeout(ctx, agentExecutionTimeout)
 	runCtx = tokenizer.WithRunUsage(runCtx)
 	runCtx = component.WithAttachmentOwner(runCtx, actorID)
+	if req.textOnly || req.webhookPayload != nil {
+		runCtx = component.WithoutMessageAudio(runCtx)
+	}
 	if req.shared {
 		runCtx, req.generated = component.TrackGeneratedAttachments(runCtx)
 	}
@@ -570,8 +574,22 @@ func agentSessionKey(actorID, canvasID, sessionID string) string {
 	return "agent:chat:" + hex.EncodeToString(digest[:])
 }
 
+// AgentAudioOutput selects configured speech or text-only delivery. Omission
+// keeps the canvas settings. Complete (non-streaming) replies are always text.
+type AgentAudioOutput string
+
+func (mode *AgentAudioOutput) UnmarshalJSON(raw []byte) error {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil || (value != "configured" && value != "none") {
+		return errors.New("audio_output must be configured or none")
+	}
+	*mode = AgentAudioOutput(value)
+	return nil
+}
+
 // AgentChatRunRequest carries the authenticated chat endpoint's run options.
 type AgentChatRunRequest struct {
+	AudioOutput            AgentAudioOutput
 	Buffered               bool
 	shared                 bool
 	SessionID              string
@@ -616,7 +634,7 @@ func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID strin
 			return nil, common.CodeNotFound, errors.New("Agent session not found.")
 		}
 	}
-	req := &AgentRunRequest{buffered: chat.Buffered, shared: chat.shared, newSharedSession: chat.shared && chat.SessionID == "", pinSnapshot: chat.Release != nil || chat.RequireExistingSession, sessionID: sessionID, previousRun: previous, Query: chat.Query, Inputs: chat.Inputs, uploads: chat.Files}
+	req := &AgentRunRequest{buffered: chat.Buffered, textOnly: chat.Buffered || chat.AudioOutput == "none", shared: chat.shared, newSharedSession: chat.shared && chat.SessionID == "", pinSnapshot: chat.Release != nil || chat.RequireExistingSession, sessionID: sessionID, previousRun: previous, Query: chat.Query, Inputs: chat.Inputs, uploads: chat.Files}
 	if previous != "" {
 		record, err := readAgentExecution(ctx, client, previous, actorID, canvasID)
 		if err != nil && !errors.Is(err, redis.Nil) {

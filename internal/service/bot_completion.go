@@ -149,7 +149,13 @@ func WriteChatbotRunEvent(w http.ResponseWriter, ev AgentRunEvent) error {
 		return nil
 	}
 	if ev.Event == "error" || ev.Event == "cancelled" {
-		return writeSSEJSON(w, map[string]any{"code": 500, "message": "an internal error occurred", "data": false})
+		message := "an internal error occurred"
+		if ev.Event == "cancelled" {
+			message = "Task has been canceled"
+		}
+		// Both chat surfaces recognize cancellation from the public error envelope.
+		// Never expose the provider error or the private workflow data.
+		return writeSSEJSON(w, map[string]any{"event": "error", "session_id": ev.SessionID, "code": 500, "message": message, "data": false})
 	}
 	if ev.Data == nil {
 		ev.Data = map[string]any{}
