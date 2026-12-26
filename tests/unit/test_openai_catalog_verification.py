@@ -87,11 +87,12 @@ def test_probe_default_does_not_override_explicit_selection(monkeypatch: pytest.
     monkeypatch.setattr(async_db, "scalar", AsyncMock(return_value=None))
     rollback = AsyncMock()
     monkeypatch.setattr(async_db, "rollback", rollback)
-    verify = AsyncMock(return_value={"verified": True})
+    receipt = {"verified": True, "model_name": expected, "model_type": "chat"}
+    verify = AsyncMock(return_value=receipt)
     monkeypatch.setattr(provider_verification, "verify_model", verify)
     client.app.dependency_overrides[get_async_db] = lambda: async_db
     response = client.post("/api/v1/providers/OpenAI/connection", json={"api_key": "fixture", **selection})
-    assert response.status_code == 200 and response.json()["data"] == {"verified": True}
+    assert response.status_code == 200 and response.json()["data"] == receipt
     assert verify.await_args.args[3].model_name == expected
     rollback.assert_awaited_once()
 

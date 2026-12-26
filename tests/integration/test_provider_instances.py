@@ -1265,6 +1265,7 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
     use_owned_provider_probe(monkeypatch, journal)
     requests_seen: list[str] = []
     state = {"failure": False, "malformed": False}
+    unblock = threading.Event()
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *args: Any) -> None:
@@ -1275,6 +1276,9 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
             assert self.headers["Authorization"] == "Bearer probe-SECRET-key"
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests_seen.append(payload["model"])
+            if payload["model"] == "delayed":
+                unblock.wait(5)
+                return
             if state["failure"]:
                 status, body = 401, {"error": {"message": "probe-SECRET-key", "type": "authentication_error"}}
             elif state["malformed"]:
@@ -1364,6 +1368,15 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
         assert "probe-SECRET-key" not in caplog.text
         assert client.delete(endpoint).status_code == 200
         assert counts() == (0, 0, 0)
+        if provider_name == "OpenAI":
+            monkeypatch.setenv("LLM_PROBE_TIMEOUT_SECONDS", "0.5")
+            delayed = {**candidate, "custom_model": {**candidate["custom_model"], "model_name": "delayed"}}
+            try:
+                timed_out = client.post(endpoint + "/instances", json={"instance_name": "delay", **delayed})
+                assert timed_out.status_code == 400 and "timed out" in timed_out.text and "probe-SECRET-key" not in timed_out.text
+                assert requests_seen[-1] == "delayed" and counts() == (0, 0, 0)
+            finally:
+                unblock.set()
         journal.event("sql-independent-readback", tenant=owner, counts=list(counts()), provider_calls=len(requests_seen))
     with socket.socket() as reader:
         assert reader.connect_ex(address) != 0
@@ -2131,7 +2144,7 @@ def test_replaced_provider_cannot_receive_previously_verified_credentials(http: 
             other.flush()
             other.add(TenantModelProvider(id=replacement, tenant_id=owner, provider_name="OpenAI", status="active"))
             other.commit()
-        return {"verified": True, "model_name": declaration.model_name}
+        return {"verified": True, "model_name": declaration.model_name, "model_type": declaration.model_types[0]}
 
     monkeypatch.setattr(provider_verification, "verify_model", replace)
     response = client.post(f"/api/v1/providers/{old}/instances", json={"instance_name": "east", "api_key": "fixture-private"})
@@ -2996,3 +3009,65 @@ def test_chat_usage_is_per_request_and_matches_sql(http: tuple[Any, ...], monkey
     finally:
         agent_run_usage.reset(token)
         client.portal.call(writer.dispose)
+
+
+def test_selected_probe_results_are_scoped_and_atomic(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    import core.llm as drivers
+
+    client, owner, engine, _ = http
+    calls: list[str] = []
+    closed: list[str] = []
+
+    class Driver:
+        def __init__(self, model_name: str, **_: Any) -> None:
+            self.name = model_name
+
+        async def async_chat(self, *_: Any) -> tuple[str, int]:
+            calls.append(self.name)
+            if self.name == "slow":
+                await asyncio.sleep(5)
+            return ("OK" if self.name == "good" else " ", 1)
+
+        async def aclose(self) -> None:
+            closed.append(self.name)
+
+    def stored() -> dict[str, str]:
+        with Session(engine) as db:
+            assert all(row.tenant_id == owner for row in db.scalars(select(TenantModelProvider)))
+            return {row.model_name: row.extra["verify"] for row in db.scalars(select(TenantModel))}
+
+    monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
+    monkeypatch.setitem(drivers.ChatModel, "OpenAI", Driver)
+    monkeypatch.setenv("LLM_PROBE_TIMEOUT_SECONDS", "0.5")
+    endpoint = "/api/v1/providers/OpenAI"
+    instances = endpoint + "/instances"
+    models = [{"model_name": name, "model_types": ["chat"], "max_tokens": 64} for name in ("slow", "good", "empty")]
+    candidate = {"api_key": "private-test-marker", "model_ids": [], "custom_models": models}
+    for url, additional in ((endpoint + "/connection", {}), (instances, {"instance_name": "bad"})):
+        response = client.post(url, json={**candidate, "custom_models": models[::2], **additional})
+        assert response.status_code == 400 and "private-test-marker" not in response.text
+        assert [row["reason"] for row in response.json()["data"]["results"]] == ["timeout", "empty"]
+        assert not stored()
+        with Session(engine) as db:
+            assert db.scalar(select(TenantModelInstance)) is None and db.scalar(select(TenantModelProvider)) is None
+    verified = client.post(endpoint + "/connection", json=candidate)
+    assert verified.status_code == 200 and "private-test-marker" not in verified.text
+    data = verified.json()["data"]
+    assert data["model_name"] == "good" and data["model_type"] == "chat" and data["verified"] is True
+    assert [(row["model_name"], row["verified"], row.get("reason")) for row in data["results"]] == [("slow", False, "timeout"), ("good", True, None), ("empty", False, "empty")]
+    assert not stored()
+    result = client.post(instances, json={**candidate, "instance_name": "mixed"})
+    assert result.status_code == 200 and "private-test-marker" not in result.text
+    expected = {"slow": "fail", "good": "success", "empty": "fail"}
+    path = instances + "/mixed"
+    assert stored() == expected
+    projected = client.get(path + "/models").json()["data"]["items"]
+    assert {row["name"]: row["extra"]["verify"] for row in projected} == expected
+    inventory = [{"model_name": model["model_name"], "model_type": ["chat"], "max_tokens": 128} for model in models]
+    assert client.put(path, json={"model_info": inventory[::2]}).status_code == 400
+    assert stored() == expected
+    assert client.put(path, json={"model_info": inventory[1:]}).status_code == 200
+    assert stored() == {"good": "success", "empty": "fail"}
+    assert sorted(calls) == sorted(closed) and calls.count("good") == 3

@@ -299,7 +299,7 @@ def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) 
 
 
 async def add_model(
-    db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool = False
+    db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool | None = None
 ) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
@@ -312,14 +312,16 @@ async def add_model(
     return model_projection(model, instance, provider)
 
 
-def registered_model(provider: TenantModelProvider, instance: TenantModelInstance, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool = False) -> TenantModel:
+def registered_model(
+    provider: TenantModelProvider, instance: TenantModelInstance, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool | None = None
+) -> TenantModel:
     return TenantModel(
         provider_id=provider.id,
         instance_id=instance.id,
         model_name=registration.model_name,
         model_type=sum(MODEL_TYPE_BITS[capability] for capability in registration.model_types),
         status="active",
-        extra={**(extra or {}), **({"verify": "success"} if verified else {}), "max_tokens": registration.max_tokens, "is_tools": registration.is_tools},
+        extra={**(extra or {}), **({"verify": "success" if verified else "fail"} if verified is not None else {}), "max_tokens": registration.max_tokens, "is_tools": registration.is_tools},
     )
 
 
@@ -397,7 +399,7 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
     # Explicit selections and connection tests must always have a probe target.
     if not models and not (isinstance(request, InstanceInput) and request.model_ids is None):
         raise ValueError("Select a catalog model or supply a custom model for verification")
-    # Validate the entire candidate before a probe of its first model can incur a charge.
+    # Validate the entire candidate before any selected model can incur a charge.
     for model in models:
         validate_video_model(provider_name, model.model_name, model.model_types)
     return models
@@ -431,18 +433,22 @@ async def _verify_registration(
     request: ConnectionCandidate,
     models: list[ModelRegistration],
 ) -> dict[str, Any]:
-    from api.db.services.provider_verification import verify_model
+    from api.db.services.provider_verification import verify_models
 
-    probe = models[0]
-    if request.model_ids is None and request.custom_model is None and not request.custom_models and not (isinstance(request, InstanceInput) and request.model_info):
-        target = regional_provider(provider_name, request.region)
-        factory = next(item for item in settings.FACTORY_LLM_INFOS if item["name"] == target)
-        preferred = factory.get("default_probe_model")
-        if preferred is not None:
-            selected = next((model for model in models if model.model_name == preferred), None)
-            if selected is None:
+    # An implicit catalog may contain many costly models. Keep the configured
+    # single-model probe unless the caller explicitly selected a set.
+    selected = models
+    if request.model_ids is None and not (isinstance(request, InstanceInput) and request.model_info):
+        custom = [request.custom_model] if request.custom_model is not None else request.custom_models
+        if custom:
+            selected = custom
+        else:
+            target = regional_provider(provider_name, request.region)
+            factory = next(item for item in settings.FACTORY_LLM_INFOS if item["name"] == target)
+            preferred = factory.get("default_probe_model")
+            selected = models[:1] if preferred is None else [model for model in models if model.model_name == preferred]
+            if not selected:
                 raise ValueError("Default verification model is not in the provider catalog")
-            probe = selected
     owner = await db.get(Tenant, tenant_id)
     if owner is None or owner.status != "1":
         raise LookupError("Tenant not found")
@@ -454,7 +460,13 @@ async def _verify_registration(
     # external I/O; creation rechecks owner/status/uniqueness under its write lock.
     await db.rollback()
     key, base, _region = provider_transport(provider_name, request.api_key, request.base_url, request.region)
-    return await verify_model(provider_name, key, base, probe)
+    return await verify_models(provider_name, key, base, selected)
+
+
+def _verification_statuses(verification: dict[str, Any]) -> dict[str, bool]:
+    if not verification:
+        return {}
+    return {row["model_name"]: row["verified"] for row in verification.get("results", [verification]) if row.get("attempted", True)}
 
 
 async def instance_balance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str) -> dict[str, Any]:
@@ -683,21 +695,22 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     )
     db.add(instance)
     await db.flush()
+    verified = _verification_statuses(verification)
     extras = {item.model_name: dict(item.extra) for item in request.model_info or []}
     for model in models:
-        await add_model(
-            db, tenant_id, provider.id, instance.id, model, extra=extras.get(model.model_name), verified=verification.get("verified") is True and verification.get("model_name") == model.model_name
-        )
+        await add_model(db, tenant_id, provider.id, instance.id, model, extra=extras.get(model.model_name), verified=verified.get(model.model_name))
     return instance_projection(instance, provider)
 
 
-async def _replace_model_inventory(db: AsyncSession, tenant_id: str, provider: TenantModelProvider, instance: TenantModelInstance, entries: list[InstanceModelInput], verified: str | None) -> None:
+async def _replace_model_inventory(
+    db: AsyncSession, tenant_id: str, provider: TenantModelProvider, instance: TenantModelInstance, entries: list[InstanceModelInput], verified: dict[str, bool]
+) -> None:
     rows = await db.scalars(select(TenantModel).where(TenantModel.provider_id == provider.id, TenantModel.instance_id == instance.id).order_by(TenantModel.id).with_for_update())
     existing = {model.model_name: model for model in rows}
     for entry in entries:
         model = existing.pop(entry.model_name, None)
         if model is None:
-            await add_model(db, tenant_id, provider.id, instance.id, entry.registration(), extra=dict(entry.extra), verified=entry.model_name == verified)
+            await add_model(db, tenant_id, provider.id, instance.id, entry.registration(), extra=dict(entry.extra), verified=verified.get(entry.model_name))
             continue
         mask = sum(MODEL_TYPE_BITS[kind] for kind in entry.model_type)
         if model.model_type & ~mask:
@@ -706,20 +719,20 @@ async def _replace_model_inventory(db: AsyncSession, tenant_id: str, provider: T
             model.model_type = mask
             model.extra = {**model.extra, "verify": "unknown"}
         model.extra = {**model.extra, **entry.extra, "max_tokens": entry.max_tokens}
-        if entry.model_name == verified:
-            model.extra = {**model.extra, "verify": "success"}
+        if entry.model_name in verified:
+            model.extra = {**model.extra, "verify": "success" if verified[entry.model_name] else "fail"}
     await delete_models(db, [(model, instance, provider) for model in existing.values()])
 
 
 async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, request: InstancePatch) -> dict[str, Any]:
-    verified = None
+    verified: dict[str, bool] = {}
     snapshot = None
     if request.model_info:
         provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
         for item in request.model_info:
             validate_video_model(provider.provider_name, item.model_name, item.model_type)
         if request.verify:
-            from api.db.services.provider_verification import verify_model
+            from api.db.services.provider_verification import verify_models
 
             if request.clear_api_key or (request.base_url is not None and request.base_url != instance.base_url and not request.api_key and instance.api_key):
                 raise ValueError("Supply credentials to verify a changed endpoint")
@@ -732,14 +745,14 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
                 request.region if request.region is not None else instance.region,
                 stored=not bool(request.api_key),
             )
-            probe = request.model_info[0].registration()
+            probes = [item.registration() for item in request.model_info]
             if db.new or db.dirty or db.deleted:
                 raise ValueError("Connection verification requires a clean transaction")
             await db.rollback()
-            result = await verify_model(name, key, base, probe)
-            if result.get("verified") is not True or result.get("model_name") != probe.model_name:
+            result = await verify_models(name, key, base, probes)
+            verified = _verification_statuses(result)
+            if not any(verified.get(model.model_name) for model in probes):
                 raise ValueError("Model verification failed")
-            verified = probe.model_name
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
     if snapshot is not None and snapshot != (provider.id, instance.id, instance.api_key, instance.base_url, instance.region, instance.status, provider.status):
