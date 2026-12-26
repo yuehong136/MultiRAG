@@ -11,6 +11,19 @@ import (
 	"time"
 )
 
+// DefaultAudioModel only selects the authenticated owner's active default.
+// Neither the provider credentials nor a model override come from the upload.
+func (m *ModelProviderService) DefaultAudioModel(ctx context.Context, userID string, typ entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+	if typ != entity.ModelTypeTTS && typ != entity.ModelTypeSpeech2Text {
+		return nil, "", nil, fmt.Errorf("expected an audio model")
+	}
+	tenantID, err := activeOwnedModelTenant(ctx, userID)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return m.getModelConfigWithContext(ctx, tenantID, "", typ)
+}
+
 func mediaContext(api *models.APIConfig) context.Context {
 	if api != nil && api.Context != nil {
 		return api.Context

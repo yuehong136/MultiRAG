@@ -322,6 +322,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 			v1.POST("/chat/completions", r.chatSessionHandler.ChatCompletions)
 			v1.POST("/chat/recommendation", r.chatHandler.Recommendation)
 			v1.POST("/chat/mindmap", r.chatHandler.MindMap)
+			v1.POST("/chat/audio/speech", r.chatHandler.ChatAudioSpeech)
+			v1.POST("/chat/audio/transcription", r.chatHandler.ChatAudioTranscription)
 			v1.POST("/openai/:chat_id/chat/completions", r.openaiChatHandler.OpenAIChatCompletions)
 			v1.POST("/tasks/:task_id/cancel", r.taskHandler.Cancel)
 			v1.PATCH("/tasks/:task_id", r.taskHandler.Update)

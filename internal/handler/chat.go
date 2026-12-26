@@ -32,6 +32,7 @@ import (
 
 // ChatHandler chat handler
 type ChatHandler struct {
+	audio       chatAudioModels
 	searchSvc   *service.SearchService
 	chunkSvc    chunkRetriever
 	llm         chatLLM
