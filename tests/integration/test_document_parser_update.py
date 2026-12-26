@@ -739,6 +739,34 @@ def test_failed_restore_retains_durable_material_and_retry_restores_exact_state(
     assert not REDIS_CONN.REDIS.exists(recovery_key(env["docs"]["a"]))
 
 
+def test_non_parser_patches_preserve_pipeline_and_history_until_explicit_switch(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    doc_id = env["docs"]["a"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Document).where(Document.id == doc_id).values(pipeline_id=env["canvas"]))
+        db.commit()
+    before = snapshot(env)
+    for payload in [{"name": "published.txt"}, {"meta_fields": {"score": 0}}, {"enabled": True}]:
+        data = patch(env, payload)["data"]
+        assert data["pipeline_id"] == env["canvas"] and data["chunk_count"] == 2 and data["state"] == "DONE"
+        with Session(env["engine"]) as db:
+            assert db.get_one(Document, doc_id).pipeline_id == env["canvas"]
+        current = snapshot(env)
+        assert current["sql"][Task.__tablename__] == before["sql"][Task.__tablename__]
+        assert current["objects"] == before["objects"] and current["queue"] == before["queue"]
+        assert current["index"]["foreign"] == before["index"]["foreign"]
+        assert [row["id"] for row in current["index"]["kb"]["rows"]] == [row["id"] for row in before["index"]["kb"]["rows"]]
+    data = patch(env, {"chunk_method": "naive"})["data"]
+    assert data["pipeline_id"] == "" and data["chunk_count"] == 0 and data["state"] == "UNSTART"
+    with Session(env["engine"]) as db:
+        assert db.get_one(Document, doc_id).pipeline_id == ""
+    after = snapshot(env)
+    assert not document_history(settings.docStoreConn, env["collections"]["kb"], env["ids"]["kb"], doc_id)
+    assert after["index"]["foreign"] == before["index"]["foreign"]
+    assert env["storage"].get_bytes(env["ids"]["kb"], "history.png") is None
+    assert env["storage"].get_bytes(env["ids"]["kb"], "shared.png") is not None
+
+
 def test_rename_and_enabled_preserve_full_native_history_and_shared_sources(parser_api: dict[str, Any]) -> None:
     env = parser_api
     before = snapshot(env)
