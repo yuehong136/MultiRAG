@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -382,6 +381,9 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 				removals = append(removals, doc)
 			}
 		}
+		// Targets are locked. Include names reserved earlier in this batch
+		// without reloading an entire dataset for each file.
+		reserved := make(map[string]map[string]bool)
 		for _, id := range leaves {
 			file := files[id]
 			existing := map[string]bool{}
@@ -452,14 +454,26 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 						return errors.New("source bytes do not match file size")
 					}
 				}
-				name := file.Name
-				suffix := strings.TrimPrefix(filepath.Ext(name), ".")
+				if reserved[kbID] == nil {
+					names, err := dao.NewDocumentDAO().ListNamesByKbID(tx, kbID)
+					if err != nil {
+						return err
+					}
+					reserved[kbID] = make(map[string]bool, len(names))
+					for _, name := range names {
+						reserved[kbID][name] = true
+					}
+				}
+				name := uniqueUploadName(file.Name, reserved[kbID])
+				reserved[kbID][name] = true
+				_, ext := uploadNameParts(name)
+				suffix := strings.TrimPrefix(ext, ".")
 				parserConfig := kb.ParserConfig
 				if parserConfig == nil {
 					parserConfig = entity.JSONMap{}
 				}
 				status, run := "1", "0"
-				doc := entity.Document{ID: docID, KbID: kbID, ParserID: selectUploadParser(utility.FileType(file.Type), file.Name, kb.ParserID), ParserConfig: parserConfig, PipelineID: kb.PipelineID, CreatedBy: actor, Type: file.Type, Name: &name, Suffix: suffix, Location: &location, Size: file.Size, Status: &status, Run: &run, SourceType: "local"}
+				doc := entity.Document{ID: docID, KbID: kbID, ParserID: selectUploadParser(utility.FileType(file.Type), name, kb.ParserID), ParserConfig: parserConfig, PipelineID: kb.PipelineID, CreatedBy: actor, Type: file.Type, Name: &name, Suffix: suffix, Location: &location, Size: file.Size, Status: &status, Run: &run, SourceType: "local"}
 				if err = tx.Create(&doc).Error; err != nil {
 					return err
 				}
