@@ -47,10 +47,10 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		Host, User, Password, Database string
 		Port                           int
 	}
-	if json.Unmarshal(raw, &cfg) != nil || cfg.Host != "127.0.0.1" || cfg.Port != 5432 || cfg.Database != "multirag_go_models_afteraab_m_20261029" {
+	if json.Unmarshal(raw, &cfg) != nil || cfg.Host != "127.0.0.1" || cfg.Port < 1 || cfg.Port > 65535 || cfg.Database != "multirag_go_models_afteraab_m_20261029" {
 		t.Fatal("exact owned M TCP database required")
 	}
-	endpoint := url.URL{Scheme: "postgres", User: url.UserPassword(cfg.User, cfg.Password), Host: "127.0.0.1:5432", Path: cfg.Database, RawQuery: "sslmode=disable"}
+	endpoint := url.URL{Scheme: "postgres", User: url.UserPassword(cfg.User, cfg.Password), Host: net.JoinHostPort(cfg.Host, fmt.Sprint(cfg.Port)), Path: cfg.Database, RawQuery: "sslmode=disable"}
 	tables := []string{"t_ai_tenants", "t_ai_tenant_llms", "tenant_model_provider", "tenant_model_instance", "tenant_model"}
 	journal.Event("reserve-schema-before-AutoMigrate", map[string]any{"host": cfg.Host, "port": cfg.Port, "database": cfg.Database, "schema": "public", "tables": tables})
 	db, err := gorm.Open(postgres.Open(endpoint.String()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -269,6 +269,36 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 			t.Fatal("owned M fixture mutation failed", column)
 		}
 	}
+	// The TEI default can be configured before any local enrollment exists.
+	// Keep a different active declaration, including one for another tenant.
+	const configuredName = "org/embed @rev"
+	t.Setenv("TEI_MODEL", configuredName)
+	deny("explicit unbound TEI with different default", bind(owner, configuredName+"@Builtin"))
+	update(&entity.Tenant{}, owner, "embd_id", configuredName+"@Builtin")
+	beforeRows := snapshot()
+	for _, selector := range []string{"", configuredName, configuredName + "@Builtin", configuredName + "@default@Builtin"} {
+		bound, err := service.GetEmbeddingModelWithContext(t.Context(), owner, selector)
+		if err != nil || bound.APIConfig.RegisteredModelID != "" {
+			t.Fatalf("unregistered TEI default did not bind %q: %v", selector, err)
+		}
+		bound.EmbeddingConfig = &models.EmbeddingConfig{Dimension: 0}
+		data, err := bound.Embed([]string{"owned input"})
+		if err != nil || len(data) != 1 || !reflect.DeepEqual(data[0].Embedding, []float64{0, 1}) {
+			t.Fatal("unregistered TEI embedding changed", err)
+		}
+	}
+	if !reflect.DeepEqual(beforeRows, snapshot()) {
+		t.Fatal("TEI lookup must not create a registration")
+	}
+	deny("unregistered default does not cross tenants", bind(other, configuredName+"@Builtin"))
+	deny("unregistered TEI wrong instance", bind(owner, configuredName+"@foreign@Builtin"))
+	update(&entity.Tenant{}, owner, "tenant_embd_id", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	deny("missing registered default blocks fallback", bind(owner, ""))
+	deny("stale textual default cannot bypass ID", bind(owner, configuredName+"@Builtin"))
+	update(&entity.Tenant{}, owner, "tenant_embd_id", nil)
+	update(&entity.Tenant{}, owner, "embd_id", builtinComposite)
+	t.Setenv("TEI_MODEL", builtinName)
+	journal.Event("unregistered-builtin-independent-readback", map[string]any{"model": configuredName, "accepted_aliases": 4, "registration_created": false})
 	// The same provider/name also exists in the modern tables. Numeric IDs
 	// remain direct legacy identities; converting to a name would select the
 	// modern endpoint and credentials and silently change the embedding space.
