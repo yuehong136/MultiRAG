@@ -42,6 +42,9 @@ def _extract_classes_from_module(module: ModuleType) -> None:
             globals()[name] = obj
 
 
+# Agent imports ToolBase during component discovery. Initialize its parent
+# package first so importing a tool directly cannot expose a partial ToolBase.
+importlib.import_module("agent.component.base")
 _import_submodules()
 
 __all__ = list(__all_classes.keys()) + ["__all_classes"]

@@ -199,7 +199,7 @@ class Message(ComponentBase):
         return self.get_input_elements_from_text("".join(self._param.content))
 
     def get_input(self, key: str | None = None) -> Any:
-        if key or any(self._param.content):
+        if key or not isinstance(self._param, MessageParam) or any(self._param.content):
             return super().get_input(key)
         # Only read a completed predecessor in the active branch. A join
         # with multiple producers requires an explicit output template.
