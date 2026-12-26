@@ -89,8 +89,11 @@ async def test_mixed_probe_outcomes_do_not_cross_models(monkeypatch: pytest.Monk
     monkeypatch.delitem(drivers.ChatModel, FACTORY)
     fallback = await probes.verify_model(FACTORY, "", "", declared("vector", "chat", "embedding"))
     assert fallback["model_type"] == "embedding"
-    with pytest.raises(probes.ModelVerificationFailed) as failed:
-        await probes.verify_models(FACTORY, "", "", [declared("unknown"), declared("other")])
+    with pytest.raises(ValueError, match=r"^Provider connection verification failed$"):
+        await probes.verify_models(FACTORY, "private-credential", "", [declared("unknown")])
+    with pytest.raises(probes.ModelVerificationFailed, match=r"^Provider connection verification failed$") as failed:
+        await probes.verify_models(FACTORY, "private-credential", "", [declared("unknown"), declared("other")])
+    assert "private-credential" not in str(failed.value.results)
     assert [r["reason"] for r in failed.value.results] == ["unavailable", "unavailable"]
 
 

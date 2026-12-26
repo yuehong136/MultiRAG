@@ -166,6 +166,13 @@ def _probe_budget() -> float:
     return seconds
 
 
+class _UnavailableAdapter(ValueError):
+    """Keep the single-model error generic while identifying missing adapters in batches."""
+
+    def __init__(self) -> None:
+        super().__init__("Provider connection verification failed")
+
+
 class ModelVerificationFailed(ValueError):
     """Public, credential-free outcomes when every selected model failed."""
 
@@ -184,7 +191,7 @@ def _probe_reason(error: Exception) -> str:
         return "empty"
     if "could not connect" in message:
         return "network"
-    if "unavailable" in message or "Unsupported provider capability" in message:
+    if isinstance(error, _UnavailableAdapter) or "unavailable" in message:
         return "unavailable"
     if "provider rejected" in message or "provider denied" in message:
         return "rejected"
@@ -282,8 +289,7 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
             registry = getattr(importlib.import_module("core.llm"), _REGISTRIES[capability])
             cls = registry.get(provider)
             if cls is None:
-                failure_message = "Unsupported provider capability"
-                raise ValueError(failure_message)
+                raise _UnavailableAdapter()
             # Keep a partially initialized adapter reachable for owned cleanup.
             model = cls.__new__(cls)
             options = {"key": key, "model_name": declaration.model_name, "base_url": base_url, "provider": provider, "max_retries": 0}
@@ -399,6 +405,9 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
                 failure_message = failure_message or "Provider connection verification failed: empty or invalid model response"
                 raise ValueError("Invalid provider response")
         return {"verified": True, "model_name": declaration.model_name, "model_type": capability}
+    except _UnavailableAdapter:
+        logging.warning("Unsupported provider capability")
+        raise
     except TimeoutError:
         logging.warning("Provider connection verification timed out")
         raise ValueError("Provider connection verification timed out") from None
