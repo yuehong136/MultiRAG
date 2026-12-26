@@ -45,7 +45,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	oldDB := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = oldDB })
-	if err := db.AutoMigrate(&entity.Chat{}, &entity.ChatSession{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.Tenant{}, &entity.User{}, &entity.UserTenant{}); err != nil {
+	if err := db.AutoMigrate(&entity.API4Conversation{}, &entity.Chat{}, &entity.ChatSession{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.Tenant{}, &entity.User{}, &entity.UserTenant{}); err != nil {
 		t.Fatal(err)
 	}
 	readback, err := sql.Open("pgx", dsn)
@@ -76,6 +76,17 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
+		}
+		if len(body.Messages) > 0 && body.Messages[len(body.Messages)-1]["content"] == "shared question" {
+			if !reflect.DeepEqual(body.Messages, []map[string]string{{"role": "system", "content": "rules"}, {"role": "user", "content": "shared question"}}) || body.Model != "kimi-k2.5" {
+				t.Errorf("unexpected shared history %v", body.Messages)
+			}
+			if body.Stream {
+				fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"shared answer"}}]}`+"\n\ndata: [DONE]\n\n")
+			} else {
+				fmt.Fprint(w, `{"choices":[{"message":{"content":"shared answer"}}]}`)
+			}
+			return
 		}
 		want := []map[string]string{{"role": "system", "content": "rules"}, {"role": "user", "content": "old"}, {"role": "assistant", "content": "previous"}, {"role": "user", "content": "question"}}
 		if !reflect.DeepEqual(body.Messages, want) || body.Model != "kimi-k2.5" || body.Temperature != 0 || body.TopP != 0.8 {
@@ -136,6 +147,69 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	}
 	svc := NewChatSessionService()
 	svc.modelProviderService.providerManager = manager
+	t.Run("shared session handshake", func(t *testing.T) {
+		bot := NewBotService(nil, svc)
+		for i, tc := range []struct {
+			prologue, question string
+			stream             bool
+		}{{"欢迎", "", true}, {"", "initial text", true}, {"Hello", "initial text", false}} {
+			dialogID := fmt.Sprintf("shared-%d", i)
+			chat := &entity.Chat{ID: dialogID, TenantID: "session-tenant", Status: &active, LLMID: name, LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{"system": "rules", "prologue": tc.prologue}, KBIDs: entity.JSONSlice{}}
+			if err := db.Create(chat).Error; err != nil {
+				t.Fatal(err)
+			}
+			before := requests.Load()
+			collect := func(req ChatbotCompletionRequest) []ChatbotSSEFrame {
+				t.Helper()
+				out, code, err := bot.ChatbotCompletion(t.Context(), chat.TenantID, dialogID, req)
+				if code != 0 || err != nil {
+					t.Fatalf("shared chat %v %v", code, err)
+				}
+				var frames []ChatbotSSEFrame
+				for f := range out {
+					if f.Err != nil {
+						t.Fatal(f.Err)
+					}
+					frames = append(frames, f)
+				}
+				if len(frames) != 2 || frames[0].SessionID == "" || frames[0].Done || !frames[1].Done {
+					t.Fatalf("shared frames %#v", frames)
+				}
+				return frames
+			}
+			frames := collect(ChatbotCompletionRequest{Question: tc.question, Stream: tc.stream})
+			if frames[0].Data != tc.prologue || requests.Load() != before {
+				t.Fatalf("handshake called provider or lost prologue: %#v", frames)
+			}
+			sid := frames[0].SessionID
+			check := func(round int) {
+				t.Helper()
+				var raw []byte
+				if err := readback.QueryRow(`SELECT message FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2 AND dialog_id=$3 AND source='dialog' AND round=$4`, sid, chat.TenantID, dialogID, round).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				msgs, err := parseMessages(raw)
+				if err != nil || len(msgs) != 1+round*2 || msgs[0]["role"] != "assistant" || msgs[0]["content"] != tc.prologue {
+					t.Fatalf("saved shared history %s %v", raw, err)
+				}
+				if round == 1 && (msgs[1]["content"] != "shared question" || msgs[2]["content"] != "shared answer") {
+					t.Fatalf("saved turn %s", raw)
+				}
+			}
+			check(0)
+			for _, args := range [][3]string{{"session-user", dialogID, "shared question"}, {chat.TenantID, "session-dialog", "shared question"}, {chat.TenantID, dialogID, "  "}} {
+				if _, _, err := bot.ChatbotCompletion(t.Context(), args[0], args[1], ChatbotCompletionRequest{SessionID: sid, Question: args[2]}); err == nil {
+					t.Fatal("accepted invalid session or blank question")
+				}
+			}
+			check(0)
+			frames = collect(ChatbotCompletionRequest{SessionID: sid, Question: "shared question", Stream: tc.stream})
+			if frames[0].SessionID != sid || frames[0].Data != "shared answer" || requests.Load() != before+1 {
+				t.Fatalf("shared continuation %#v", frames)
+			}
+			check(1)
+		}
+	})
 	messages := []map[string]interface{}{{"role": "user", "content": "old"}, {"role": "assistant", "content": "previous"}, {"role": "user", "content": "question", "id": "msg"}}
 	config := map[string]interface{}{"thinking": false, "temperature": 0.0, "stream": false}
 	if err := json.Unmarshal([]byte(`{"max_tokens":128,"stop":["END","DONE"]}`), &config); err != nil {
@@ -193,6 +267,67 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	if readStored("embedded-session") == before || !strings.Contains(readStored("embedded-session"), "answer") {
 		t.Fatal("model override lost the session answer")
 	}
+	t.Run("owner scoped model ID override", func(t *testing.T) {
+		const modelID = "3d2d824e7e5d11f1a845455b140cef90"
+		const instance = "alternate-instance"
+		var calls atomic.Int32
+		alternate := registeredModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			var body struct {
+				Model  string
+				Stream bool
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != "kimi-k2.5" || r.URL.Path != "/alternate/chat/completions" || r.Header.Get("Authorization") != "Bearer alternate-key" {
+				t.Error("wrong model instance or authentication")
+			}
+			if body.Stream {
+				fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"alternate stream"}}]}`+"\n\ndata: [DONE]\n\n")
+			} else {
+				fmt.Fprint(w, `{"choices":[{"message":{"content":"alternate answer"}}]}`)
+			}
+		}))
+		defer alternate.Close()
+		provider.URL["alternate"] = alternate.URL + "/alternate"
+		if err := db.Create(&entity.TenantModelInstance{ID: instance, ProviderID: "session-provider", InstanceName: "alternate", APIKey: "alternate-key", Extra: `{"region":"alternate"}`}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&entity.TenantModel{ID: modelID, InstanceID: instance, ProviderID: "session-provider", ModelName: "kimi-k2.5", ModelType: int(entity.ModelTypeChat)}).Error; err != nil {
+			t.Fatal(err)
+		}
+		defaultCalls := requests.Load()
+		var seen []string
+		for _, stream := range []bool{false, true} {
+			var sender func(string) error
+			want := "alternate answer"
+			if stream {
+				want = "alternate stream"
+				sender = func(frame string) error { seen = append(seen, frame); return nil }
+			}
+			_, err := svc.ChatCompletions(t.Context(), actor, "session-dialog", "embedded-session", messages, "", nil, modelID, map[string]any{"stream": stream}, true, false, sender)
+			if err != nil || !strings.Contains(readStored("embedded-session"), want) {
+				t.Fatalf("model ID override stream=%t err=%v", stream, err)
+			}
+		}
+		if len(seen) == 0 || !strings.Contains(seen[len(seen)-1], `"data":true`) || strings.Contains(strings.Join(seen, ""), "[DONE]") {
+			t.Fatalf("invalid stream terminal %v", seen)
+		}
+		before := readStored("embedded-session")
+		for _, change := range []map[string]any{{"status": "disabled"}, {"status": "active", "model_type": int(entity.ModelTypeEmbedding)}, {"model_type": int(entity.ModelTypeChat), "provider_id": "foreign-provider"}} {
+			if err := db.Model(&entity.TenantModel{}).Where("id=?", modelID).Updates(change).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.ChatCompletions(t.Context(), actor, "session-dialog", "embedded-session", messages, "", nil, modelID, config, true, false, nil); err == nil {
+				t.Fatal("invalid binding accepted", change)
+			}
+		}
+		if calls.Load() != 2 || requests.Load() != defaultCalls || readStored("embedded-session") != before {
+			t.Fatal("override leaked or failed generation persisted")
+		}
+		var saved string
+		if err := readback.QueryRow(`SELECT llm_id FROM t_ai_dialogs WHERE id='session-dialog' AND tenant_llm_id IS NULL`).Scan(&saved); err != nil || saved != name {
+			t.Fatalf("saved default changed %q: %v", saved, err)
+		}
+	})
 	if messages[len(messages)-1]["role"] != "user" || len(messages) != 3 {
 		t.Fatal("caller input mutated")
 	}

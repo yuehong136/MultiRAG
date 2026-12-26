@@ -229,7 +229,21 @@ def loopback_llm(request: pytest.FixtureRequest) -> Iterator[Any]:
             )
 
 
-@pytest.mark.parametrize("factory", ["VLLM", "OpenAI"])
+def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
+    result = {"role": "tool", "tool_call_id": "call-1", "content": "done"}
+    for model in ("qwen-flash", "openai/qwen-flash-2025-07-28"):
+        assert chat._aliyun_tool_choice(model, [result], None) == "none"
+        assert chat._aliyun_tool_choice(model, [result], "auto") == "none"
+        assert chat._aliyun_tool_choice(model, [result], "required") == "required"
+        assert chat._aliyun_tool_choice(model, [], "none") == "none"
+        assert chat._aliyun_tool_choice(model, [result, {"role": "user", "content": "next"}], None) == "auto"
+        assert chat._aliyun_tool_choice(model, [{"role": "tool"}], None) == "auto"
+        named = {"type": "function", "function": {"name": "search"}}
+        assert chat._aliyun_tool_choice(model, [result], named) == named
+    assert chat._aliyun_tool_choice("qwen-plus", [result], None) == "auto"
+
+
+@pytest.mark.parametrize("factory", ["VLLM", "OpenAI", "Tongyi-Qianwen"])
 @pytest.mark.parametrize("registration", ["legacy", "decorated"])
 @pytest.mark.parametrize("stream", [False, True])
 async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytest.MonkeyPatch, db: Session, loopback_llm: Any, factory: str, registration: str, stream: bool) -> None:
@@ -241,7 +255,8 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         return True
 
     monkeypatch.setattr(TenantLLMService, "increase_usage_by_id_async", classmethod(record))
-    config = {"id": 17, "llm_name": "test-model", "llm_factory": factory, "mdl_type": "chat", "api_key": "controlled-key", "api_base": loopback_llm.url, "is_tools": True}
+    model_name = "qwen-flash" if factory == "Tongyi-Qianwen" else "test-model"
+    config = {"id": 17, "llm_name": model_name, "llm_factory": factory, "mdl_type": "chat", "api_key": "controlled-key", "api_base": loopback_llm.url, "is_tools": True}
     bundle = LLMBundle(db, "controlled-tenant", config, max_retries=0, max_rounds=1)
     session = _Session()
     if registration == "legacy":
@@ -270,6 +285,12 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         assert len(loopback_llm.requests) == 2
         assert [msg["role"] for msg in loopback_llm.requests[1]["messages"]] == ["user", "assistant", "tool", "tool"]
         assert all(item["type"] == "function" for item in loopback_llm.requests[0]["tools"])
+        if factory == "Tongyi-Qianwen":
+            assert [body["model"] for body in loopback_llm.requests] == ["qwen-flash", "qwen-flash"]
+            assert [body["tool_choice"] for body in loopback_llm.requests] == ["auto", "none"]
+            assert [message["tool_call_id"] for message in loopback_llm.requests[1]["messages"][2:]] == ["call-first", "call-second"]
+        else:
+            assert loopback_llm.requests[1].get("tool_choice") != "none"
         # Each of the two provider rounds reports five tokens. Repeated
         # cumulative snapshots within a stream count only once for that round.
         assert usages == [(17, 10)]

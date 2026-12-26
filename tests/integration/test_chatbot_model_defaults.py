@@ -151,6 +151,45 @@ def start_session(env: dict[str, Any]) -> str:
     return identifier
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("prompt", "expected"), [({"prologue": "欢迎"}, "欢迎"), ({}, ""), ({"prologue": ""}, "")])
+def test_chatbot_first_request_only_opens_session(chatbot_http: dict[str, Any], stream: bool, prompt: dict[str, str], expected: str) -> None:
+    env = chatbot_http
+    dialog_id = env["dialog_id"]
+    actor = env["owners"][0]
+    with Session(env["engine"]) as writer:
+        dialog = writer.get(Dialog, dialog_id)
+        assert dialog is not None
+        dialog.prompt_config = prompt
+        dialog.tenant_llm_id = env["model_id"]
+        writer.commit()
+    response = env["client"].post(f"{env['base']}/api/v1/chatbots/{dialog_id}/completions", headers=env["headers"], json={"stream": stream, "question": "not sent"}, timeout=30)
+    assert response.status_code == 200, response.text
+    if not stream:
+        assert response.json()["code"] == 0 and isinstance(response.json()["data"], str)
+    events = sse_events(response.text if stream else response.json()["data"])
+    assert len(events) == (2 if stream else 1)
+    if stream:
+        assert events[-1]["data"] is True and events[-1]["code"] == 0
+    payload = events[0]["data"]
+    assert events[0]["code"] == 0 and payload["answer"] == expected and payload["session_id"]
+    assert payload["id"] is None and payload["audio_binary"] is None and payload["reference"] == {}
+    with Session(env["engine"]) as writer:
+        sync = list(conversation_service.iframe_completion(writer, dialog_id, "ignored", stream=stream, tenant_id=actor))
+        writer.commit()
+    assert len(sync) == 2
+    direct = sse_events("".join(sync))
+    assert direct[1]["data"] is True
+    plain = direct[0]["data"]
+    assert plain["session_id"] != payload["session_id"] and plain["answer"] == expected
+    with Session(env["engine"]) as reader:
+        for identifier in (plain["session_id"], payload["session_id"]):
+            row = reader.get(API4Conversation, identifier)
+            assert row is not None and row.dialog_id == dialog_id and row.source == "dialog" and row.user_id == actor
+            assert [(msg["role"], msg["content"]) for msg in row.message] == [("assistant", expected)]
+    assert not env["wire"]
+
+
 @pytest.mark.parametrize("selection", ["default_id", "binding", "binding_stale_name", "id_field"])
 @pytest.mark.parametrize("stream", [False, True])
 def test_chatbot_http_resolves_server_model_and_commits_answer(chatbot_http: dict[str, Any], selection: str, stream: bool) -> None:

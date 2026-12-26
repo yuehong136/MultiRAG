@@ -56,7 +56,17 @@ func chatStreamWithContext(ctx context.Context, model *models.ChatModel, message
 		api = *model.APIConfig
 	}
 	api.Context, local.APIConfig = ctx, &api
-	return local.ChatStreamlyWithSender(messages, config, nil, send)
+	if send == nil {
+		return errors.New("chat sender is required")
+	}
+	// The bound model validates the driver terminator and records usage on
+	// success. This layer reports completion by returning, never as text.
+	return local.ChatStreamlyWithSender(messages, config, nil, func(content, reasoning *string) error {
+		if content != nil && *content == "[DONE]" {
+			return nil
+		}
+		return send(content, reasoning)
+	})
 }
 
 // StreamMindMap may replace a deleted saved ID with the owner's default before
@@ -97,7 +107,7 @@ func (s *SearchbotService) StreamMindMap(ctx context.Context, tenantID string, s
 		return errors.New("chat model unavailable")
 	}
 	return chatStreamWithContext(ctx, model, messages, map[string]interface{}{"thinking": false}, func(content, _ *string) error {
-		if content == nil || *content == "[DONE]" {
+		if content == nil {
 			return nil
 		}
 		return send(*content)

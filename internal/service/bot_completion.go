@@ -187,7 +187,8 @@ func (s *BotService) ChatbotCompletion(ctx context.Context, tenantID, dialogID s
 		session = &entity.API4Conversation{ID: utility.GenerateUUID(), DialogID: dialogID, UserID: tenantID, Source: &source, Message: seed, Reference: json.RawMessage("[]")}
 	}
 	out := make(chan ChatbotSSEFrame, 4)
-	if req.SessionID == "" && strings.TrimSpace(req.Question) == "" {
+	// Opening a session never submits a turn, even when a caller sent text.
+	if req.SessionID == "" {
 		if err = s.api4ConversationDAO.Create(ctx, session); err != nil {
 			return nil, common.CodeServerError, errors.New("Unable to start chatbot session.")
 		}
@@ -232,17 +233,13 @@ func (s *BotService) ChatbotCompletion(ctx context.Context, tenantID, dialogID s
 				return send(ChatbotSSEFrame{Data: frame.Answer, Reference: map[string]any{}, SessionID: session.ID})
 			}
 		}
-		result, err := s.chatSessionService.AsyncChat(ctx, tenantID, dialog, history, config, stream)
+		result, err := s.chatSessionService.AsyncChat(ctx, tenantID, dialog, s.chatSessionService.filterSystemAndLeadingAssistant(history), config, stream)
 		if err == nil && ctx.Err() == nil {
 
 			turns = append(turns, history[len(history)-1], map[string]any{"role": "assistant", "content": result.Answer, "created_at": time.Now().Unix()})
 			session.Message, err = json.Marshal(turns)
 			if err == nil {
-				if req.SessionID == "" {
-					err = s.api4ConversationDAO.Create(ctx, session)
-				} else {
-					err = s.api4ConversationDAO.Update(ctx, session)
-				}
+				err = s.api4ConversationDAO.Update(ctx, session)
 			}
 		}
 		if err != nil || ctx.Err() != nil {
