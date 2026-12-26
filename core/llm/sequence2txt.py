@@ -104,6 +104,13 @@ class GPTSeq2txt(Base):
         return False
 
 
+class FunASRSeq2txt(GPTSeq2txt):
+    _FACTORY_NAME = "FunASR"
+
+    def __init__(self, key: str | None, model_name: str = "sensevoice", base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key or "funasr", model_name, base_url or "http://localhost:8000/v1", **kwargs)
+
+
 class NewAPISeq2txt(GPTSeq2txt):
     _FACTORY_NAME = "New API"
 
@@ -139,6 +146,11 @@ class QWenSeq2txt(Base):
         self.model_name = model_name
 
     def transcription(self, audio_path: str) -> tuple[str, int]:
+        if self.model_name.startswith("fun-asr-flash"):
+            from core.llm.fun_asr_flash import transcribe
+
+            return transcribe(self.api_key, self._dashscope_http_api_url, self.model_name, audio_path)
+
         import dashscope
 
         if audio_path.startswith("http"):
@@ -159,6 +171,12 @@ class QWenSeq2txt(Base):
         return text, num_tokens_from_string(text)
 
     def stream_transcription(self, audio_path: str) -> Any:
+        if self.model_name.startswith("fun-asr-flash"):
+            from core.llm.fun_asr_flash import stream_transcription
+
+            yield from stream_transcription(self.api_key, self._dashscope_http_api_url, self.model_name, audio_path)
+            return
+
         import dashscope
 
         if audio_path.startswith("http"):

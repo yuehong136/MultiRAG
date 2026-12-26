@@ -379,6 +379,46 @@
                     "max_tokens": 8192
                 },
                 {
+                    "llm_name": "qwen3-vl-plus",
+                    "max_tokens": 260096,
+                    "mdl_type": [
+                        "image2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "qwen-tts-flash",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "tts"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "qwen-asr-flash",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "speech2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "fun-asr",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "speech2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "fun-asr-flash-2026-06-15",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "speech2text"
+                    ],
+                    "is_tools": false
+                },
+                {
                     "llm_name": "qwen-mt-flash",
                     "max_tokens": 8192,
                     "is_tools": false,
@@ -3916,6 +3956,14 @@
                     "is_tools": true
                 }
             ]
+        },
+        {
+            "name": "FunASR",
+            "url": "http://localhost:8000/v1",
+            "logo": "",
+            "tags": "SPEECH2TEXT",
+            "status": "1",
+            "llm": []
         },
         {
             "name": "RAGcon",

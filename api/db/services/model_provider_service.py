@@ -101,6 +101,10 @@ def supported_capabilities(provider_name: str) -> set[str]:
         from core.llm.new_api import CAPABILITIES
 
         capabilities.update(CAPABILITIES)
+    if provider_name == "FunASR":
+        capabilities.add("speech2text")
+    if provider_name == "RAGcon":
+        capabilities.update({"chat", "image2text", "embedding", "rerank", "speech2text", "tts"})
     if provider_name in {"MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}:
         capabilities.add("ocr")
     return capabilities
@@ -275,6 +279,8 @@ async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str,
 
 def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) -> None:
     """Only the supported video IDs have job adapters. Never probe or route them as chat."""
+    if provider == "FunASR" and list(capabilities) != ["speech2text"]:
+        raise ValueError("FunASR only supports speech transcription")
     if provider == "New API":
         from core.llm.new_api import CAPABILITIES, wire_name
 
@@ -360,7 +366,7 @@ async def update_instance_models(db: AsyncSession, tenant_id: str, provider_name
 def validate_key(provider_name: str, api_key: str) -> None:
     # Local servers and parser adapters may carry empty credentials. All other
     # structured provider envelopes are retained verbatim, without key echo.
-    optional = {"Ollama", "VLLM", "LocalAI", "LM-Studio", "Xinference", "ModelScope", "Builtin", "MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}
+    optional = {"FunASR", "Ollama", "VLLM", "LocalAI", "LM-Studio", "Xinference", "ModelScope", "Builtin", "MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}
     if not api_key.strip() and provider_name not in optional:
         raise ValueError("API key is required for this provider")
     if api_key and api_key != api_key.strip():

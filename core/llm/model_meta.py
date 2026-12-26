@@ -279,16 +279,30 @@ class OpenAIAPICompatible(Base):
     async def get_model_list(self) -> list[ModelMetadata]:
         base = endpoint(self.base_url)
         headers = authorization(self.api_key, base)
-        if self._FACTORY_NAME == "VLLM" and not self.api_key:
+        if self._FACTORY_NAME in {"VLLM", "FunASR"} and not self.api_key:
             # Non-secret placeholder for an unauthenticated self-hosted server.
             # A caller-supplied key still requires HTTPS or literal loopback.
-            headers["Authorization"] = "Bearer x"
+            headers["Authorization"] = "Bearer funasr" if self._FACTORY_NAME == "FunASR" else "Bearer x"
         try:
             async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
                 raw = await self._request(client, "GET", base + "/v1/models", headers=headers)
                 return [metadata for model in inventory(raw, limit=MAX_INVENTORY_MODELS) if (metadata := self._metadata(model)) is not None]
         except TimeoutError:
             raise DiscoveryError("Model discovery timed out") from None
+
+
+class FunASR(OpenAIAPICompatible):
+    _FACTORY_NAME = "FunASR"
+
+    def _metadata(self, model: dict[str, Any]) -> ModelMetadata:
+        # Deployment IDs can be arbitrary, including names without an ASR hint.
+        name = identifier(model.get("id"))
+        return ModelMetadata(name, ["speech2text"], display_name=name)
+
+
+class RAGcon(OpenAIAPICompatible):
+    _FACTORY_NAME = "RAGcon"
+    _SUPPORTED = {"chat", "image2text", "embedding", "rerank", "speech2text", "tts"}
 
 
 class NewAPI(OpenAIAPICompatible):

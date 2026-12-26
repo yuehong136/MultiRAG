@@ -1,0 +1,116 @@
+"""Exercise saved providers through the real SDKs against a process-owned HTTP service."""
+
+import json
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from api.db.db_models import TenantModel, TenantModelInstance
+from api.db.joint_services.tenant_model_service import get_model_config_by_id
+from api.db.services.tenant_llm_service import TenantLLMService
+from common import settings
+from common.app_config import get_factory_llm_infos
+from tests.support.provider_instances import http as http
+from tests.support.provider_instances import owned_engine as owned_engine
+from tests.support.provider_instances import registered_provider, use_owned_provider_probe
+from tests.support.resource_journal import ResourceJournal
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.mark.parametrize("provider", ["FunASR", "RAGcon"])
+def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, provider: str, tmp_path: Path) -> None:
+    client, owner, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("owned-speech-provider"))
+    calls: list[tuple[str, bool]] = []
+    local = provider == "FunASR"
+    key = "" if local else "fixture-ragcon"
+    asr_id = "custom/sensevoice" if local else "whisper-1"
+    identifiers = {asr_id: "speech2text"}
+    if not local:
+        identifiers.update({"assistant": "chat", "embed-1": "embedding", "rerank-1": "rerank", "tts-1": "tts"})
+
+    class Supplier(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def reply(self, body: dict[str, Any] | bytes) -> None:
+            calls.append((self.path, self.headers.get("Authorization") == f"Bearer {key or 'funasr'}"))
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg" if isinstance(body, bytes) else "application/json")
+            self.end_headers()
+            self.wfile.write(body if isinstance(body, bytes) else json.dumps(body).encode())
+
+        def do_GET(self) -> None:
+            assert self.path == "/relay/v1/models"
+            self.reply({"data": [{"id": name} for name in identifiers]})
+
+        def do_POST(self) -> None:
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/relay/v1/audio/transcriptions":
+                assert asr_id.encode() in data and b'name="file"' in data and b"RIFF" in data
+                self.reply({"text": "  Recorded  "})
+                return
+            payload = json.loads(data)
+            match self.path:
+                case "/relay/v1/chat/completions":
+                    assert payload["model"] == "assistant"
+                    self.reply(
+                        {
+                            "id": "fixture",
+                            "created": 1,
+                            "object": "chat.completion",
+                            "model": "assistant",
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                            "usage": {"total_tokens": 5},
+                        }
+                    )
+                case "/relay/v1/rerank":
+                    assert payload["model"] == "rerank-1" and len(payload["documents"]) == 1
+                    self.reply({"results": [{"index": 0, "relevance_score": 0.8}]})
+                case "/relay/v1/embeddings":
+                    assert payload["model"] == "embed-1" and len(payload["input"]) == 1
+                    self.reply({"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.5]}], "usage": {"total_tokens": 1}})
+                case "/relay/v1/audio/speech":
+                    assert payload["model"] == "tts-1" and payload["input"]
+                    self.reply(b"ID3fixture")
+                case _:
+                    raise AssertionError(self.path)
+
+    with registered_provider(Supplier, "owned-voice-probe") as origin:
+        api = f"/api/v1/providers/{provider}"
+        connection = {"base_url": origin + "/relay/v1", "api_key": key}
+        inventory = client.post(api + "/models/discovery", json=connection)
+        assert inventory.status_code == 200, inventory.text
+        assert {item["model_name"]: item["model_types"][0] for item in inventory.json()["data"]["items"]} == identifiers
+        for name, capability in identifiers.items():
+            model = {"model_types": [capability], "model_name": name, "max_tokens": 8192}
+            candidate = {**connection, "model_ids": [], "custom_model": model}
+            probe = client.post(api + "/connection", json=candidate)
+            assert probe.status_code == 200 and probe.json()["data"]["verified"], (name, probe.text, calls)
+        if local:
+            unsupported = client.post(api + "/instances", json={**candidate, "instance_name": "rejected", "custom_model": {**model, "model_types": ["chat"]}})
+            assert unsupported.status_code == 400
+        saved = client.post(
+            api + "/instances", json={**connection, "model_ids": [], "instance_name": "speech", "custom_model": {"model_types": ["speech2text"], "model_name": asr_id, "max_tokens": 8192}}
+        )
+        assert saved.status_code == 200 and saved.json()["data"]["has_api_key"] == bool(key), saved.text
+        with Session(engine) as reader:
+            assert reader.scalars(select(TenantModelInstance.api_key)).one() == key
+            model_id = reader.scalars(select(TenantModel.id)).one()
+            config = get_model_config_by_id(reader, model_id, tenant_id=owner, model_type="speech2text")
+            adapter = TenantLLMService.model_instance(reader, owner, config)
+        try:
+            assert adapter.model_name == asr_id and str(adapter.client.base_url).endswith("/relay/v1/")
+            recording = tmp_path / "test.wav"
+            ResourceJournal("owned-speech-provider").event("reserve-file", path=str(recording))
+            recording.write_bytes(b"RIFFfixture")
+            assert adapter.transcription(str(recording))[0] == "Recorded"
+        finally:
+            adapter.client.close()
+        assert len(calls) == len(identifiers) + 3 and all(ok for _, ok in calls)
