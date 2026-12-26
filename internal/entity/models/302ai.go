@@ -110,11 +110,9 @@ func listStrictHostedModels(driver *openAIChatDriver, api *APIConfig) ([]string,
 	}
 	defer resp.Body.Close()
 	var result struct {
-		Data *[]struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Error json.RawMessage `json:"error"`
-		Code  json.RawMessage `json:"code"`
+		Data  *[]ModelListItem `json:"data"`
+		Error json.RawMessage  `json:"error"`
+		Code  json.RawMessage  `json:"code"`
 	}
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		if err := requestContext(local).Err(); err != nil {

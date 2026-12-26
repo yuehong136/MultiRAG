@@ -210,9 +210,7 @@ func (m *AliyunModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, err
 	}
 	defer resp.Body.Close()
 	var result struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Data   []ModelListItem `json:"data"`
 		Output struct {
 			Models []struct {
 				Name string `json:"model_name"`

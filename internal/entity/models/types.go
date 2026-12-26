@@ -1,6 +1,9 @@
 package models
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+)
 
 // Message carries text or OpenAI-style text/image_url content parts.
 type Message struct {
@@ -28,6 +31,20 @@ type ModelDriver interface {
 	Balance(apiConfig *APIConfig) (map[string]interface{}, error)
 
 	CheckConnection(apiConfig *APIConfig) error
+}
+
+// ModelListItem is the common provider wire format. A catalog alias or
+// ownership suffix affects lookup only where a driver explicitly supports it.
+type ModelListItem struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	OwnedBy string `json:"owned_by"`
+}
+
+type ModelList struct {
+	Object string          `json:"object"`
+	Models []ModelListItem `json:"data"`
+	Error  json.RawMessage `json:"error,omitempty"`
 }
 
 type ListModelResponse struct {

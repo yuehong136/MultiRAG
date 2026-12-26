@@ -239,23 +239,18 @@ func (l *LMStudioModel) ListModels(config *APIConfig) ([]ListModelResponse, erro
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var result struct {
-		Data *[]struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Error json.RawMessage `json:"error"`
-	}
+	var result ModelList
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, err
 	}
-	if len(result.Error) != 0 && string(result.Error) != "null" {
+	if modelResponseHasError(result.Error) {
 		return nil, fmt.Errorf("lmstudio: model list error")
 	}
-	if result.Data == nil {
+	if result.Models == nil {
 		return nil, fmt.Errorf("lmstudio: missing model list")
 	}
-	names := make([]string, 0, len(*result.Data))
-	for _, item := range *result.Data {
+	names := make([]string, 0, len(result.Models))
+	for _, item := range result.Models {
 		if strings.TrimSpace(item.ID) == "" {
 			return nil, fmt.Errorf("lmstudio: invalid model ID")
 		}

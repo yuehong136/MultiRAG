@@ -41,9 +41,7 @@ func (t *TogetherAIModel) ListModels(api *APIConfig) ([]ListModelResponse, error
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var result *[]struct {
-		ID string `json:"id"`
-	}
+	var result *[]ModelListItem
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil || result == nil {
 		return nil, fmt.Errorf("togetherai: invalid model list")
 	}

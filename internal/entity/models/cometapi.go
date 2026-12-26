@@ -3,7 +3,6 @@
 package models
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -41,21 +40,16 @@ func (c *CometAPIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var result struct {
-		Data *[]struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Error json.RawMessage `json:"error"`
-	}
+	var result ModelList
 	if err := decodeCoHereJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("cometapi: invalid model list: %w", err)
 	}
-	if result.Data == nil || len(result.Error) > 0 && string(result.Error) != "null" {
+	if result.Models == nil || modelResponseHasError(result.Error) {
 		return nil, fmt.Errorf("cometapi: missing model list or provider error")
 	}
-	names := make([]string, 0, len(*result.Data))
+	names := make([]string, 0, len(result.Models))
 	seen := map[string]bool{}
-	for _, item := range *result.Data {
+	for _, item := range result.Models {
 		if strings.TrimSpace(item.ID) == "" || seen[item.ID] {
 			return nil, fmt.Errorf("cometapi: invalid or duplicate model ID")
 		}

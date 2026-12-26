@@ -2,7 +2,6 @@ package models
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,22 +35,16 @@ func listProviderModels(client *http.Client, urls map[string]string, suffix stri
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("model discovery failed (HTTP %d)", resp.StatusCode)
 	}
-	var result struct {
-		Data *[]struct {
-			ID      string `json:"id"`
-			OwnedBy string `json:"owned_by"`
-		} `json:"data"`
-		Error any `json:"error"`
-	}
+	var result ModelList
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("decode model discovery: %w", err)
 	}
-	if result.Error != nil || result.Data == nil {
+	if modelResponseHasError(result.Error) || result.Models == nil {
 		return nil, fmt.Errorf("model discovery returned an error or missing data")
 	}
-	names := make([]string, 0, len(*result.Data))
-	seen := make(map[string]bool, len(*result.Data))
-	for _, item := range *result.Data {
+	names := make([]string, 0, len(result.Models))
+	seen := make(map[string]bool, len(result.Models))
+	for _, item := range result.Models {
 		if item.ID == "" || strings.TrimSpace(item.ID) != item.ID || seen[item.ID] {
 			return nil, fmt.Errorf("model discovery returned an invalid or duplicate ID")
 		}
@@ -81,20 +74,15 @@ func decodeBoundedModelJSON(reader io.Reader, target any) error {
 }
 
 func strictProviderModelNames(reader io.Reader) ([]string, error) {
-	var response struct {
-		Data *[]struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Error json.RawMessage `json:"error"`
-	}
-	if err := decodeBoundedModelJSON(reader, &response); err != nil || response.Data == nil {
+	var response ModelList
+	if err := decodeBoundedModelJSON(reader, &response); err != nil || response.Models == nil {
 		return nil, fmt.Errorf("invalid or missing provider model list")
 	}
-	if len(response.Error) > 0 && string(response.Error) != "null" {
+	if modelResponseHasError(response.Error) {
 		return nil, fmt.Errorf("provider model list failed")
 	}
-	names, seen := make([]string, 0, len(*response.Data)), map[string]bool{}
-	for _, item := range *response.Data {
+	names, seen := make([]string, 0, len(response.Models)), map[string]bool{}
+	for _, item := range response.Models {
 		if item.ID == "" || strings.TrimSpace(item.ID) != item.ID || seen[item.ID] {
 			return nil, fmt.Errorf("invalid or duplicate provider model ID")
 		}

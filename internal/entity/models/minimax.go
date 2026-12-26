@@ -276,10 +276,8 @@ func (m *MinimaxModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, er
 	}
 	var result struct {
 		minimaxStatus
-		Error json.RawMessage `json:"error"`
-		Data  *[]struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Error json.RawMessage  `json:"error"`
+		Data  *[]ModelListItem `json:"data"`
 	}
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("minimax: decode model list: %w", err)

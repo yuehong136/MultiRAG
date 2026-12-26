@@ -584,23 +584,18 @@ func (d *openAIChatDriver) ListModels(config *APIConfig) ([]ListModelResponse, e
 		}
 		return ParseListModel(config, d.Name(), names, err)
 	}
-	var result struct {
-		Data *[]struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Error json.RawMessage `json:"error"`
+	var result ModelList
+	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
+		return nil, fmt.Errorf("invalid model list")
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-	if len(result.Error) != 0 && string(result.Error) != "null" {
+	if modelResponseHasError(result.Error) {
 		return nil, fmt.Errorf("openai-compatible: model list error")
 	}
-	if result.Data == nil {
+	if result.Models == nil {
 		return nil, fmt.Errorf("openai-compatible: missing model list")
 	}
-	names := make([]string, 0, len(*result.Data))
-	for _, item := range *result.Data {
+	names := make([]string, 0, len(result.Models))
+	for _, item := range result.Models {
 		if strings.TrimSpace(item.ID) == "" {
 			return nil, fmt.Errorf("openai-compatible: invalid model ID")
 		}
