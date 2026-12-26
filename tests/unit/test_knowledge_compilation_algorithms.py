@@ -1,11 +1,16 @@
+import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
 
-from core.advanced_rag.knowlege_compile import dataset_nav, wiki
+from common.exceptions import TaskCanceledException
+from core.advanced_rag.knowlege_compile import dataset_nav, structure, wiki
 from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
+from core.utils.compilation_store import CompilationStore
 
 
 @pytest.mark.parametrize("builder", ["raptor", "psi"])
@@ -100,3 +105,188 @@ async def test_skill_folders_are_unique_and_link_source_documents(monkeypatch: p
         await generate_skills("kb", docs, chat, None, lambda: True)
     with pytest.raises(ValueError, match="No source text"):
         await generate_skills("kb", [], chat, None, lambda: False)
+
+
+async def test_model_pool_prioritizes_publication_and_releases_canceled_tickets() -> None:
+    pool = structure.LLMCallPool(1)
+    order: list[str] = []
+    gate = asyncio.Event()
+
+    async def respond(system: str, history: list[dict[str, Any]], **kwargs: Any) -> str:
+        order.append(system)
+        if system == "hold":
+            await gate.wait()
+        if system == "broken":
+            raise RuntimeError("failed call")
+        return system
+
+    chat = SimpleNamespace(async_chat=respond, max_length=8192)
+    extract, merge = pool.wrap(chat, priority=30), pool.wrap(chat, priority=20)
+    assert extract.max_length == merge.max_length == 8192
+    calls = [asyncio.create_task(model.async_chat(label, [])) for model, label in [(extract, "hold"), (extract, "a"), (merge, "cancel"), (merge, "broken"), (merge, "b"), (extract, "c")]]
+    try:
+        await asyncio.sleep(0)
+        assert order == ["hold"]
+        calls[2].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await calls[2]
+        gate.set()
+        async with asyncio.timeout(3):
+            results = await asyncio.gather(*calls, return_exceptions=True)
+        assert isinstance(results[3], RuntimeError)
+        assert order == ["hold", "broken", "b", "a", "c"]
+        assert await merge.async_chat("next", []) == "next"
+    finally:
+        gate.set()
+        await asyncio.gather(*calls, return_exceptions=True)
+
+
+def _row(name: str, *, relation: str | None = None, vector: list[float] | None = None, template: str = "temp") -> dict[str, Any]:
+    item = {"name": name} if relation is None else {"source": name, "target": relation}
+    return structure._struct_to_es_doc(
+        item, "hypergraph", "doc", [name + (relation or "")], vector or [1.0, 0.0], "relation" if relation else "entity", "source", "target", template, "knowledge_graph"
+    )
+
+
+class _Vectors:
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
+        self.texts.extend(texts)
+        return [[1.0, 0.0] for _ in texts], len(texts)
+
+
+async def test_local_alias_chain_rewrites_relation_keys_and_preserves_citations(monkeypatch: pytest.MonkeyPatch) -> None:
+    embedding = _Vectors()
+    judge = AsyncMock(
+        side_effect=[
+            {"duplicated": True, "merged": {"name": "AB"}},
+            {"duplicated": True, "merged": {"name": "ABC"}},
+            {"duplicated": True, "merged": {"source": "other", "target": "wrong", "description": "joined"}},
+        ]
+    )
+    monkeypatch.setattr(structure, "gen_json", judge)
+    rows = [_row("A"), _row("B"), _row("C"), _row("A", relation="Z"), _row("C", relation="Z")]
+    compiled, aliases = await structure.prepare_structure_merge(rows, None, embedding)
+    entity, edge = compiled
+    assert structure._resolve_alias("B", aliases) == "ABC" and structure._resolve_alias("A", aliases) == "ABC"
+    assert structure._resolve_alias("A", {"A": "B", "B": "A"}) == "A"
+    assert entity["source_chunk_ids"] == ["A", "B", "C"] and edge["source_chunk_ids"] == ["AZ", "CZ"]
+    assert entity["id"] == rows[0]["id"] and edge["id"] == rows[3]["id"]
+    assert edge["from_entity_kwd"] == "ABC" and edge["to_entity_kwd"] == "Z"
+    assert json.loads(edge["content_with_weight"]) == {"source": "ABC", "target": "Z", "description": "joined"}
+    assert embedding.texts == ["AB", "ABC", "ABC Z", "ABC Z", "ABC Z joined"]
+    for row in compiled:
+        assert row["compilation_template_ids"] == ["temp"] and row["compilation_template_kind_kwd"] == "knowledge_graph"
+        assert row["q_2_vec"] == [1.0, 0.0]
+
+
+async def test_independent_components_run_together_and_never_blend_templates(monkeypatch: pytest.MonkeyPatch) -> None:
+    active = 0
+    simultaneous = asyncio.Event()
+
+    async def decide(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal active
+        active += 1
+        if active == 2:
+            simultaneous.set()
+        await simultaneous.wait()
+        return {"duplicated": False}
+
+    monkeypatch.setattr(structure, "gen_json", decide)
+    rows = [_row("A"), _row("B"), _row("C", vector=[0.0, 1.0]), _row("D", vector=[0.0, 1.0]), _row("E", template="other")]
+    async with asyncio.timeout(3):
+        result, aliases = await structure.prepare_structure_merge(rows, None, _Vectors())
+    assert active == 2 and result == rows and not aliases
+
+
+async def test_index_groups_update_existing_edges_and_keep_rejected_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    prior = [_row("A"), _row("A", relation="C"), _row("A", template="other")]
+    store = CompilationStore("t", "kb", [], prior)
+    embedding = _Vectors()
+    judge = AsyncMock(return_value={"groups": [{"group_id": "0", "duplicate_indices": [0], "merged": {"name": "Canonical"}}]})
+    monkeypatch.setattr(structure, "gen_json", judge)
+    first, second = _row("B", vector=[1.0, 0.14]), _row("C", vector=[1.0, -0.14])
+    aliases: dict[str, str] = {}
+    with store.activate():
+        stats = await structure.merge_compiled_structures([first, second], None, embedding, "t", "kb", prior_aliases=aliases)
+        assert stats == {"inserted": 1, "updated": 1, "duplicates_dropped": 0, "graphs": 1}
+        assert judge.await_count == 1 and aliases == {"A": "Canonical", "B": "Canonical"}
+        assert store.rows[prior[0]["id"]]["source_chunk_ids"] == ["A", "B"]
+        assert store.rows[prior[1]["id"]]["from_entity_kwd"] == "Canonical" and store.rows[prior[1]["id"]]["to_entity_kwd"] == "C"
+        assert store.rows[prior[2]["id"]] == prior[2]
+        assert second["id"] in store.rows and first["id"] not in store.rows
+        assert embedding.texts == ["Canonical", "Canonical C"]
+        # A subsequent relation-only flush must still use earlier decisions.
+        await structure.merge_compiled_structures([_row("B", relation="D")], None, embedding, "t", "kb", prior_aliases=aliases)
+        graph = next(row for row in store.rows.values() if row["knowledge_graph_kwd"] == "graph")
+        assert [(edge["from"], edge["to"]) for edge in json.loads(graph["content_with_weight"])["relations"]] == [("Canonical", "C"), ("Canonical", "D")]
+        assert embedding.texts[-1] == "Canonical D"
+
+
+@pytest.mark.parametrize("response", [RuntimeError("unavailable"), {"duplicated": "false", "merged": {"name": "wrong"}}, {"duplicated": True, "merged": {}}, None])
+async def test_bad_judgment_preserves_distinct_items(monkeypatch: pytest.MonkeyPatch, response: Any) -> None:
+    judge = AsyncMock(side_effect=response) if isinstance(response, Exception) else AsyncMock(return_value=response)
+    monkeypatch.setattr(structure, "gen_json", judge)
+    first, second = _row("A"), _row("B")
+    rows, aliases = await structure.prepare_structure_merge([first, second, {**first, "source_chunk_ids": ["again"]}], None, _Vectors())
+    assert len(rows) == 2 and not aliases and rows[0]["source_chunk_ids"] == ["A", "again"]
+    assert rows[1] == second and judge.await_count == 1
+
+
+async def test_cancel_during_model_decision_is_never_downgraded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(structure, "gen_json", AsyncMock(side_effect=TaskCanceledException("cancel")))
+    with pytest.raises(TaskCanceledException):
+        await structure.prepare_structure_merge([_row("A"), _row("B")], None, _Vectors())
+    with pytest.raises(TaskCanceledException):
+        await structure.validate_and_correct_chain([_row("A", relation="B"), _row("A", relation="C")], {}, None, "timeline")
+
+
+@pytest.mark.parametrize("indices", [[True], [-1], [0, 2], ["1"], None])
+async def test_invalid_duplicate_indices_keep_every_incoming_row(monkeypatch: pytest.MonkeyPatch, indices: Any) -> None:
+    judge = AsyncMock(return_value={"groups": [{"group_id": "0", "duplicate_indices": indices, "merged": {"name": "Unexpected"}}]})
+    monkeypatch.setattr(structure, "gen_json", judge)
+    old, first, second = _row("A"), _row("B", vector=[1.0, 0.14]), _row("C", vector=[1.0, -0.14])
+    stage = CompilationStore("t", "kb", [], [old])
+    with stage.activate():
+        stats = await structure.merge_compiled_structures([first, second], None, _Vectors(), "t", "kb")
+    assert stats == {"inserted": 2, "updated": 0, "duplicates_dropped": 0, "graphs": 1}
+    assert judge.await_count == 1 and stage.rows[old["id"]] == old
+    assert first["id"] in stage.rows and second["id"] in stage.rows
+
+
+def test_reversed_canonical_decision_keeps_aliases_acyclic() -> None:
+    aliases = structure._combine_aliases({"earliest": "middle", "middle": "recent", "other": "recent"}, {"recent": "earliest"})
+    assert "earliest" not in aliases
+    assert {structure._resolve_alias(name, aliases) for name in aliases} == {"earliest"}
+
+
+async def test_index_groups_advance_one_survivor_across_model_rounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    sizes: list[int] = []
+    old = _row("base")
+    incoming = [_row(f"incoming {i}") for i in range(35)]
+    stage = CompilationStore("t", "kb", [], [old])
+    embedding = _Vectors()
+
+    async def decide(system: str, prompt: str, *_: Any, **kwargs: Any) -> dict[str, Any]:
+        (group,) = json.loads(prompt)
+        assert group["existing"]["name"] == (f"round {len(sizes)}" if sizes else "base")
+        sizes.append(len(group["incoming"]))
+        return {"groups": [{"group_id": "0", "duplicate_indices": list(range(sizes[-1])), "merged": {"name": f"round {len(sizes)}"}}]}
+
+    monkeypatch.setattr(structure, "gen_json", decide)
+    with stage.activate():
+        stats = await structure.merge_compiled_structures(incoming, None, embedding, "t", "kb", local_aliases={})
+    assert sizes == [16, 16, 3] and embedding.texts == ["round 3"]
+    assert stats == {"inserted": 0, "updated": 1, "duplicates_dropped": 34, "graphs": 1}
+    assert stage.rows[old["id"]]["source_chunk_ids"] == ["base", *(f"incoming {i}" for i in range(35))]
+
+
+async def test_oversized_decision_does_not_truncate_or_remove_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    chat = SimpleNamespace(max_length=8)
+    judge = AsyncMock(return_value={"duplicated": True, "merged": {"name": "not called"}})
+    monkeypatch.setattr(structure, "gen_json", judge)
+    groups = [(_row("a"), [_row("b"), _row("c")]), (_row("d"), [_row("e")])]
+    assert await structure._judge_group_batch(groups, chat) == [([], None), ([], None)]
+    judge.assert_not_awaited()

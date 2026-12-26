@@ -124,6 +124,10 @@ def test_check_and_switch_leave_stored_vectors_unchanged(embedding_api: dict[str
     env = embedding_api
     dataset = env["datasets"][0]
     before_sql, before_vectors = sql_state(env), vectors(env)
+    removed = request_api(env, "POST", f"/datasets/{dataset}/embedding", credential=env[kind][0], payload={})
+    assert removed.status_code == 404
+    assert not env["embedding_state"]["calls"]
+    assert sql_state(env) == before_sql and vectors(env) == before_vectors
     path = f"/datasets/{dataset}/embedding/check"
     response = request_api(env, "POST", path, credential=env[kind][0], payload={"embd_id": env["model_ids"][1], "check_num": 5})
     assert response.status_code == 200 and response.json()["code"] == 0, response.text

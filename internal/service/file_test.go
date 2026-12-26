@@ -13,8 +13,10 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/server"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/scratch"
+	"multirag/internal/tokenizer"
 )
 
 func TestFileServiceUploadInfoScratch(t *testing.T) {
@@ -221,4 +223,111 @@ func TestFileNamesAreTenantScoped(t *testing.T) {
 	if ids, err := s.fileDAO.GetIDListByID("root", f.Prefix, []string{"", "shared"}, 1, []string{"root"}); err != nil || !reflect.DeepEqual(ids, []string{"root", id}) {
 		t.Fatal(ids, err)
 	}
+}
+
+func TestMoveFilesRenamesAllLinkedDocuments(t *testing.T) {
+	f := scratch.New(t)
+	beforeDB := dao.DB
+	factory := storage.GetStorageFactory()
+	old := factory.GetStorage()
+	dao.DB = f.DB
+	factory.SetStorage(f.Store)
+	t.Cleanup(func() { dao.DB = beforeDB; factory.SetStorage(old) })
+	if err := f.DB.AutoMigrate(&entity.File{}, &entity.File2Document{}, &entity.Document{}, &entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	leaf, first, second, name := "leaf", "first", "second", "before.txt"
+	source, destination := f.Prefix+"source", f.Prefix+"target"
+	for _, row := range []any{
+		&entity.File{ID: source, ParentID: source, TenantID: f.Prefix, CreatedBy: f.Prefix, Name: "source", Type: FileTypeFolder},
+		&entity.File{ID: destination, ParentID: source, TenantID: f.Prefix, CreatedBy: f.Prefix, Name: "target", Type: FileTypeFolder},
+		&entity.File{ID: leaf, ParentID: source, TenantID: f.Prefix, CreatedBy: f.Prefix, Name: name, Type: "doc", Location: &name},
+		&entity.Knowledgebase{ID: "kb", Name: "fixture", TenantID: f.Prefix, CreatedBy: f.Prefix},
+		&entity.Knowledgebase{ID: "foreign", Name: "foreign", TenantID: "other", CreatedBy: "other"},
+		&entity.Document{ID: first, KbID: "kb", Name: &name, ParserID: "naive", ParserConfig: entity.JSONMap{}},
+		&entity.Document{ID: second, KbID: "foreign", Name: &name, ParserID: "naive", ParserConfig: entity.JSONMap{}},
+		&entity.File2Document{ID: "a", FileID: &leaf, DocumentID: &first},
+		&entity.File2Document{ID: "b", FileID: &leaf, DocumentID: &first},
+		&entity.File2Document{ID: "c", FileID: &leaf, DocumentID: &second},
+	} {
+		if err := f.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Store.Put(source, name, []byte("payload")); err != nil {
+		t.Fatal(err)
+	}
+	check := func(title, parent, key string) {
+		t.Helper()
+		var count int
+		if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_files WHERE id=$1 AND name=$2 AND parent_id=$3 AND location=$4", leaf, title, parent, key).Scan(&count); err != nil || count != 1 {
+			t.Fatal("wrong source file", err, count)
+		}
+		if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_documents WHERE name=$1", title).Scan(&count); err != nil || count != 2 {
+			t.Fatal("partial rename", err, count)
+		}
+		f.ReadObject(t, parent, key, []byte("payload"))
+	}
+	svc := NewFileService()
+	if ok, _ := svc.MoveFiles(f.Prefix, []string{leaf}, destination, "renamed.txt"); ok {
+		t.Fatal("foreign link accepted")
+	}
+	check(name, source, name)
+	if err := f.DB.Model(&entity.Document{}).Where("id=?", second).Update("kb_id", "kb").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DB.Exec("ALTER TABLE t_ai_documents ADD CONSTRAINT reject_second CHECK(id<>'second' OR name<>'rejected.txt')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, msg := svc.MoveFiles(f.Prefix, []string{leaf}, destination, "rejected.txt"); ok || msg != "Database error (Document rename)!" {
+		t.Fatal(ok, msg)
+	}
+	check(name, source, name)
+	// Lose the acknowledgement on the second index write, after both rows were changed.
+	if tokenizer.GetPoolStats()["initialized"] != true {
+		t.Chdir("../..")
+		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(tokenizer.Close)
+	}
+	index := &renameIndex{deleteLiveIndex: &deleteLiveIndex{datasets: map[string]bool{"kb": true}, rows: map[string]map[string]any{
+		first: {"doc_id": first, "kb_id": "kb", "docnm_kwd": name}, second: {"doc_id": second, "kb_id": "kb", "docnm_kwd": name},
+	}}}
+	service := NewDocumentService(index)
+	service.engineType = server.EngineElasticsearch
+	if err := renameFile(&entity.File{ID: leaf, TenantID: f.Prefix}, &entity.File{ID: destination}, "lost.txt", service); err == nil {
+		t.Fatal("lost acknowledgement accepted")
+	}
+	check(name, source, name)
+	if index.writes != 4 || index.rows[first]["docnm_kwd"] != name || index.rows[second]["docnm_kwd"] != name {
+		t.Fatal("title rollback failed", index.writes, index.rows)
+	}
+	if ok, msg := svc.MoveFiles(f.Prefix, []string{leaf}, "", "renamed.txt"); !ok {
+		t.Fatal(msg)
+	}
+	check("renamed.txt", source, name)
+	if ok, msg := svc.MoveFiles(f.Prefix, []string{leaf}, destination, "moved.txt"); !ok {
+		t.Fatal(msg)
+	}
+	check("moved.txt", destination, "moved.txt")
+	if f.Store.ObjExist(source, name) {
+		t.Fatal("unexpected old object")
+	}
+}
+
+type renameIndex struct {
+	*deleteLiveIndex
+	writes int
+}
+
+func (index *renameIndex) UpdateChunks(ctx context.Context, condition, values map[string]any, base, kb string) error {
+	if err := index.deleteLiveIndex.UpdateChunks(ctx, condition, values, base, kb); err != nil {
+		return err
+	}
+	index.writes++
+	if index.writes == 2 {
+		return errors.New("controlled lost title acknowledgement")
+	}
+	return nil
 }

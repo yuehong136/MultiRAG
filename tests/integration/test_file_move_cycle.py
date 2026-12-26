@@ -10,8 +10,10 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import File
+from api.db.db_models import Document, File, File2Document, Knowledgebase
 from common import resources, settings
+from common.config_utils import CONFIGS
+from core.nlp import rag_tokenizer, search
 from core.utils.encrypted_storage import EncryptedStorageWrapper
 from tests.support.agent_update_release import release_api as release_api
 
@@ -181,3 +183,95 @@ def test_move_ignores_foreign_same_name_folder(move_tree: dict[str, Any]) -> Non
             db.commit()
         with Session(env["engine"]) as db:
             assert db.get(File, foreign) is None
+
+
+@pytest.mark.parametrize("case", ["rename", "move", "foreign", "storage_error", "db_error"])
+def test_move_renames_all_links_or_rolls_back(move_tree: dict[str, Any], case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pymilvus import MilvusClient
+
+    env, ids = move_tree, move_tree["ids"]
+    owner, other = env["owners"][:2]
+    kb, foreign, first, second = (uuid4().hex for _ in range(4))
+    collection = search.index_name_one(owner, kb)
+    cfg = CONFIGS["milvus"]
+    reader = MilvusClient(uri=cfg["hosts"], user=cfg.get("username", ""), password=cfg.get("password", ""), db_name=cfg.get("db_name") or "default")
+
+    def titles() -> list[dict[str, Any]]:
+        rows = reader.query(collection, filter="pk != ''", output_fields=["*", "vector"], consistency_level="Strong", limit=10)
+        for row in rows:
+            row["vector"] = list(row["vector"])
+        return sorted(rows, key=lambda row: row["pk"])
+
+    constraint = "reject_rename_" + second
+    try:
+        with Session(env["engine"]) as db:
+            for identity, tenant in ((kb, owner), (foreign, other)):
+                db.add(Knowledgebase(id=identity, name=identity, created_by=tenant, tenant_id=tenant, embd_id="unused"))
+            for doc in [first, second]:
+                foreign_link = doc == second and case == "foreign"
+                db.add(Document(id=doc, kb_id=foreign if foreign_link else kb, parser_id="naive", type="doc", name="leaf", created_by=other if foreign_link else owner, location="leaf", chunk_num=1))
+            for doc in [first, first, second]:
+                db.add(File2Document(id=uuid4().hex, file_id=ids["leaf"], document_id=doc))
+            db.commit()
+        store = settings.docStoreConn
+        assert store.db_type() == "milvus"
+        assert store.create_idx(collection, kb, 768) is not False
+        for n, doc in enumerate([first, second]):
+            if doc == second and case == "foreign":
+                continue
+            row = {"id": doc, "pk": doc, "kb_id": kb, "doc_id": doc, "content_with_weight": "keep", "docnm_kwd": "leaf", "available_int": n, "vector": [0.2] * 768, "q_768_vec": [0.3] * 768}
+            assert store.insert([row], collection, kb) == []
+        before, expected = snapshot(env), titles()
+        assert len(expected) == (1 if case == "foreign" else 2)
+        if case == "db_error":
+            with env["engine"].begin() as conn:
+                conn.execute(sa.text(f"ALTER TABLE usr_ai.t_ai_documents ADD CONSTRAINT {constraint} CHECK(id <> '{second}' OR name <> 'renamed') NOT VALID"))
+        if case == "storage_error":
+            monkeypatch.setattr(env["storage"], "move", lambda *_: False)
+        body: dict[str, Any] = {"src_file_ids": [ids["leaf"]], "new_name": "renamed"}
+        if case != "rename":
+            body["dest_file_id"] = ids["other"]
+        response = env["client"].post(env["base"] + "/api/v1/files/move", json=body, timeout=30)
+        success = case in {"rename", "move"}
+        assert response.status_code == 200 and (response.json()["code"] == 0) == success, response.text
+        with Session(env["engine"]) as db:
+            assert db.get(File, ids["leaf"]).name == ("renamed" if success else "leaf")
+            for doc in [first, second]:
+                assert db.get(Document, doc).name == ("renamed" if success else "leaf")
+        if success:
+            title = rag_tokenizer.tokenize("renamed")
+            for row in expected:
+                row.update(docnm_kwd="renamed", title_tks=title, title_sm_tks=rag_tokenizer.fine_grained_tokenize(title))
+        else:
+            assert snapshot(env) == before
+        assert titles() == expected
+        if case == "move":
+            assert env["storage"].get(ids["other"], "renamed") == b"nested-file"
+            assert not env["storage"].obj_exist(ids["source"], "leaf")
+        else:
+            assert env["storage"].get(ids["source"], "leaf") == b"nested-file"
+    finally:
+        if reader.has_collection(collection):
+            reader.drop_collection(collection)
+        assert not reader.has_collection(collection)
+        reader.close()
+        with env["engine"].begin() as conn:
+            if case == "db_error":
+                conn.execute(sa.text(f"ALTER TABLE usr_ai.t_ai_documents DROP CONSTRAINT IF EXISTS {constraint}"))
+            conn.execute(sa.delete(File2Document).where(File2Document.file_id == ids["leaf"]))
+            conn.execute(sa.delete(Document).where(Document.id.in_([first, second])))
+            conn.execute(sa.delete(Knowledgebase).where(Knowledgebase.id.in_([kb, foreign])))
+        with Session(env["engine"]) as db:
+            assert not db.scalars(sa.select(File2Document).filter_by(file_id=ids["leaf"])).all()
+            assert not db.scalars(sa.select(Document).where(Document.id.in_([first, second]))).all()
+            assert not db.scalars(sa.select(Knowledgebase).where(Knowledgebase.id.in_([kb, foreign]))).all()
+
+
+def test_rename_without_link_preserves_object_address(move_tree: dict[str, Any]) -> None:
+    env, ids = move_tree, move_tree["ids"]
+    response = env["client"].post(env["base"] + "/api/v1/files/move", json={"src_file_ids": [ids["leaf"]], "new_name": "renamed"}, timeout=30)
+    assert response.status_code == 200 and response.json()["code"] == 0, response.text
+    with Session(env["engine"]) as db:
+        file = db.get(File, ids["leaf"])
+        assert file is not None and (file.parent_id, file.name, file.location) == (ids["source"], "renamed", "leaf")
+    assert env["storage"].get(ids["source"], "leaf") == b"nested-file"

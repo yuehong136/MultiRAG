@@ -815,6 +815,9 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 		}
 
 		for _, file := range files {
+			if file.TenantID != destFolder.TenantID {
+				return false, "Cannot move files across tenants."
+			}
 			if file.Type != FileTypeFolder {
 				continue
 			}
@@ -869,39 +872,121 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 		}
 	}
 
-	// 6. Perform the move operation
-	if destFolder != nil {
-		// Move to destination folder
-		for _, file := range files {
-			if err := s.moveEntryRecursive(file, destFolder, newName); err != nil {
-				return false, err.Error()
+	// Folder moves still need to rebuild the destination tree recursively.
+	if newName != "" && (destFolder == nil || files[0].Type != FileTypeFolder) {
+		if err := renameFile(files[0], destFolder, newName, NewDocumentService()); err != nil {
+			return false, err.Error()
+		}
+		return true, ""
+	}
+	if destFolder == nil {
+		return false, "new_name is required for rename"
+	}
+	for _, file := range files {
+		if err := s.moveEntryRecursive(file, destFolder, newName); err != nil {
+			return false, err.Error()
+		}
+	}
+	return true, ""
+}
+
+// renameFile locks every link in stable order. No index or object write may
+// start before the entire owned set has passed SQL validation and updates.
+func renameFile(source, destination *entity.File, name string, service *DocumentService) error {
+	var undo []func() error
+	err := dao.DB.Transaction(func(tx *gorm.DB) error {
+		lock := clause.Locking{Strength: "UPDATE"}
+		var file entity.File
+		if err := tx.Clauses(lock).Where("id = ? AND tenant_id = ?", source.ID, source.TenantID).Take(&file).Error; err != nil {
+			return errors.New("Source file unavailable.")
+		}
+		var links []entity.File2Document
+		if err := tx.Clauses(lock).Where("file_id = ?", file.ID).Order("id").Find(&links).Error; err != nil {
+			return errors.New("File links unavailable.")
+		}
+		var ids []string
+		seen := map[string]bool{}
+		for _, link := range links {
+			if link.DocumentID != nil && *link.DocumentID != "" && !seen[*link.DocumentID] {
+				ids = append(ids, *link.DocumentID)
+				seen[*link.DocumentID] = true
 			}
 		}
-	} else {
-		// Pure rename: no storage operation needed
-		if newName == "" {
-			return false, "new_name is required for rename"
+		var docs []entity.Document
+		datasets := map[string]*entity.Knowledgebase{}
+		if len(ids) > 0 {
+			if err := tx.Clauses(lock).Where("id IN ?", ids).Order("kb_id, id").Find(&docs).Error; err != nil || len(docs) != len(ids) {
+				return errors.New("Linked document unavailable.")
+			}
+			for _, doc := range docs {
+				if datasets[doc.KbID] != nil {
+					continue
+				}
+				var kb entity.Knowledgebase
+				if err := tx.Clauses(lock).Where("id = ? AND tenant_id = ?", doc.KbID, file.TenantID).Take(&kb).Error; err != nil {
+					return errors.New("Linked document unavailable.")
+				}
+				datasets[kb.ID] = &kb
+			}
+			result := tx.Model(&entity.Document{}).Where("id IN ?", ids).Update("name", name)
+			if result.Error != nil || result.RowsAffected != int64(len(ids)) {
+				return errors.New("Database error (Document rename)!")
+			}
 		}
-		if len(srcFileIDs) == 0 {
-			return false, "Source files not found!"
+		changes := map[string]any{"name": name}
+		store := storage.GetStorageFactory().GetStorage()
+		location := name
+		transfer := destination != nil && destination.ID != file.ParentID
+		if transfer {
+			if store == nil || file.Location == nil || *file.Location == "" {
+				return errors.New("File location unavailable.")
+			}
+			for store.ObjExist(destination.ID, location) {
+				location += "_"
+			}
+			changes["parent_id"], changes["location"] = destination.ID, location
 		}
-		file := filesMap[srcFileIDs[0]]
-		if err := s.fileDAO.UpdateByID(file.ID, map[string]interface{}{"name": newName}); err != nil {
-			return false, "Database error (File rename)!"
+		result := tx.Model(&entity.File{}).Where("id = ?", file.ID).Updates(changes)
+		if result.Error != nil || result.RowsAffected != 1 {
+			return errors.New("Database error (File rename)!")
 		}
-
-		// Update associated document name if exists
-		informs, err := s.file2DocumentDAO.GetByFileID(file.ID)
-		if err == nil && len(informs) > 0 && informs[0].DocumentID != nil {
-			docID := *informs[0].DocumentID
-			documentDAO := dao.NewDocumentDAO()
-			if err := documentDAO.UpdateByID(docID, map[string]interface{}{"name": newName}); err != nil {
-				return false, "Database error (Document rename)!"
+		for i := range docs {
+			doc := &docs[i]
+			if service.docEngine == nil && doc.ChunkNum == 0 {
+				continue
+			}
+			if service.docEngine == nil || doc.Name == nil {
+				return errors.New("Document chunk store unavailable.")
+			}
+			write := func(title *string) error {
+				return service.updateDatasetDocumentChunks(context.Background(), tx, datasets[doc.KbID], doc, &UpdateDatasetDocumentRequest{Name: title}, false, true, false)
+			}
+			undo = append(undo, func() error { return write(doc.Name) })
+			if err := write(&name); err != nil {
+				return errors.New("Document chunk rename failed.")
+			}
+		}
+		if transfer {
+			if !store.Move(file.ParentID, *file.Location, destination.ID, location) {
+				return errors.New("Move file failed at storage layer.")
+			}
+			undo = append(undo, func() error {
+				if !store.Move(destination.ID, location, file.ParentID, *file.Location) {
+					return errors.New("Failed to restore source object.")
+				}
+				return nil
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		for i := len(undo) - 1; i >= 0; i-- {
+			if undo[i]() != nil {
+				err = errors.Join(err, errors.New("Failed to restore linked file state."))
 			}
 		}
 	}
-
-	return true, ""
+	return err
 }
 
 // moveEntryRecursive recursively moves a file or folder entry
@@ -981,25 +1066,9 @@ func (s *FileService) moveEntryRecursive(sourceFile *entity.File, destFolder *en
 		updates["location"] = newLocation
 	}
 
-	if overrideName != "" {
-		updates["name"] = overrideName
-	}
-
 	if len(updates) > 0 {
 		if err := s.fileDAO.UpdateByID(sourceFile.ID, updates); err != nil {
 			return fmt.Errorf("database error (File update): %w", err)
-		}
-	}
-
-	// Update associated document name if renamed
-	if overrideName != "" {
-		informs, err := s.file2DocumentDAO.GetByFileID(sourceFile.ID)
-		if err == nil && len(informs) > 0 && informs[0].DocumentID != nil {
-			docID := *informs[0].DocumentID
-			documentDAO := dao.NewDocumentDAO()
-			if err := documentDAO.UpdateByID(docID, map[string]interface{}{"name": overrideName}); err != nil {
-				return fmt.Errorf("database error (Document rename): %w", err)
-			}
 		}
 	}
 

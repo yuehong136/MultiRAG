@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 
 import xxhash
-from sqlalchemy import asc, delete, desc, func, select, update
+from sqlalchemy import asc, delete, desc, func, or_, select, update
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Session
 
@@ -223,7 +223,7 @@ class TaskService(CommonService):
         if written and prog == -1:
             db.execute(
                 update(Document)
-                .where(Document.id == locked_task.doc_id, Document.run.not_in((TaskStatus.CANCEL.value, TaskStatus.DONE.value)))
+                .where(Document.id == locked_task.doc_id, or_(Document.run.is_(None), Document.run.not_in((TaskStatus.CANCEL.value, TaskStatus.DONE.value))))
                 .values(progress=-1, run=TaskStatus.FAIL.value, progress_msg=progress_msg, update_time=current_timestamp(), update_date=get_format_time())
             )
 
@@ -394,7 +394,7 @@ class TaskService(CommonService):
                 if written and 0 < prog < 1 and task.task_type in ("dataflow", "dataflow_rerun"):
                     db.execute(
                         update(Document)
-                        .where(Document.id == task.doc_id, Document.run == TaskStatus.RUNNING.value, Document.progress < prog)
+                        .where(Document.id == task.doc_id, or_(Document.run.is_(None), Document.run == TaskStatus.RUNNING.value), Document.progress < prog)
                         .values(progress=prog, progress_msg=task.progress_msg, update_time=current_timestamp(), update_date=get_format_time())
                     )
                 if written and prog == -1:
@@ -402,7 +402,7 @@ class TaskService(CommonService):
                     failure: dict[str, Any] = {"progress": -1, "run": TaskStatus.FAIL.value, "update_time": current_timestamp(), "update_date": get_format_time()}
                     if info.get("progress_msg"):
                         failure["progress_msg"] = progress_msg
-                    db.execute(update(Document).where(Document.id == task.doc_id, Document.run.not_in((TaskStatus.CANCEL.value, TaskStatus.DONE.value))).values(**failure))
+                    db.execute(update(Document).where(Document.id == task.doc_id, or_(Document.run.is_(None), Document.run.not_in((TaskStatus.CANCEL.value, TaskStatus.DONE.value)))).values(**failure))
 
             # Update process_duration after progress updates.
             begin_at = cls._coerce_begin_at(task.begin_at)
