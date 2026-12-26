@@ -1,4 +1,5 @@
 from ...agentic_rag import RAGTools
+from ...think_log import Stage
 from ..pipeline import Pipeline
 from ..planner import planner_node
 from ..sufficiency import compute_fusion_score
@@ -27,13 +28,12 @@ async def orchestrator_loop(tools: RAGTools, query: str, route: RouteDecision, p
         before = len(tools.kbinfos["chunks"])
         if claims:
             seen.update(c.query.casefold() for c in claims)
-            noun = "target" if len(claims) == 1 else "targets"
-            await tools.progress(f"Checking {len(claims)} search {noun} (round {cycle + 1}).")
+            await tools.progress(Stage.TARGETS, count=len(claims), round_number=cycle + 1)
             for result in await pipeline.run(claims, run):
                 tools.merge(tools.kbinfos, result)
         if not cycle and not route.requires_decomposition and tools.has_web:
             tools.merge(tools.kbinfos, await tools.web())
-        await tools.progress("Checking sources and coverage.")
+        await tools.progress(Stage.CHECK)
         verdict = await compute_fusion_score(query, plan, tools)
         tools.outcome = verdict.status
         if verdict.status == "sufficient" or not verdict.missing or cycle + 1 == mode.max_orchestrator_cycles:

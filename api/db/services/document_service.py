@@ -85,6 +85,24 @@ class DocumentService(CommonService):
         ids = list(dict.fromkeys(doc_ids))
         return set((await db.scalars(select(cls.model.id).where(cls.model.id.in_(ids)))).all())
 
+    @classmethod
+    async def get_live_source_ids_async(cls, db: AsyncSession, reader_id: str, tenant_id: str, kb_id: str, doc_ids: list[str]) -> set[str]:
+        """Recheck published references against the current dataset owner and reader."""
+        if not doc_ids:
+            return set()
+        stmt = (
+            select(cls.model.id)
+            .join(Knowledgebase, Knowledgebase.id == cls.model.kb_id)
+            .where(
+                cls.model.id.in_(doc_ids),
+                cls.model.kb_id == kb_id,
+                cls.model.status == StatusEnum.VALID.value,
+                Knowledgebase.tenant_id == tenant_id,
+                KnowledgebaseService._visibility_and_status_filter(reader_id),
+            )
+        )
+        return set((await db.scalars(stmt)).all())
+
     def __init__(self):
         super().__init__(Document)
 

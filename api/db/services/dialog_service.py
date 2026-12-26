@@ -166,7 +166,8 @@ def _research_sources(db: Session, dialog: Any, depth: int) -> dict[str, tuple[s
         select(CompilationRow.kb_id, CompilationRow.doc_id, CompilationRow.kind, CompilationRow.payload)
         .where(
             tuple_(CompilationRow.kb_id, CompilationRow.tenant_id).in_([(key, value[0]) for key, value in bindings.items()]),
-            ((CompilationRow.domain == "artifact") & (CompilationRow.kind == "artifact_page")) | ((CompilationRow.domain == "structure") & CompilationRow.doc_id.in_(live)),
+            ((CompilationRow.domain == "artifact") & (CompilationRow.kind == "artifact_page"))
+            | (((CompilationRow.domain == "structure") | ((CompilationRow.domain == "raptor") & (CompilationRow.kind == "raptor_graph"))) & CompilationRow.doc_id.in_(live)),
         )
         .order_by(CompilationRow.kb_id, CompilationRow.kind, CompilationRow.id)
         .limit(2048)
@@ -232,7 +233,9 @@ def _research_tools(
             kb_ids=[kb.id for kb in tables],
             research=True,
         )
-    return RAGTools(chat_mdl, dialog.prompt_config, lookup, internet_enabled=use_web_search, messages=messages, sql=sql, compilation={key: value[1] for key, value in sources.items()})
+    return RAGTools(
+        chat_mdl, dialog.prompt_config, lookup, reader_id=dialog.tenant_id, internet_enabled=use_web_search, messages=messages, sql=sql, compilation={key: value[1] for key, value in sources.items()}
+    )
 
 
 def _research_knowledge(kbinfos: dict[str, Any], max_tokens: int) -> list[str]:

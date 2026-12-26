@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -15,10 +16,16 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from api.db import db_models
-from api.db.db_models import CompilationRow, Conversation, Dialog, Document, Knowledgebase, TenantModel, TenantModelInstance, TenantModelProvider
+from api.db.db_models import CompilationRow, Conversation, Dialog, Document, Knowledgebase, TenantModel, TenantModelInstance, TenantModelProvider, UserTenant
 from api.db.services import tenant_llm_service
+from api.db.services.dialog_service import _research_sources
+from api.db.services.raptor_graph_service import build_raptor_graph
 from common import settings
+from core.advanced_rag import RAGTools
+from core.advanced_rag.harness.tools.navigation import catalog_navigate
 from core.nlp.search import Dealer
+from core.utils.compilation_index import CompilationIndex
+from tests.support.dataset_search_http import search_api as search_api
 from tests.support.openai_http import intercept_chat
 from tests.support.registered_model import register_model
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
@@ -44,10 +51,11 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
         assert kb_ids == [dataset] and req["dataset_indices"] == [(indices[0], dataset)] and len(indices) == 1
         assert req["topk"] == 123 and req["similarity"] == 0.4 and req["search_mode"] == {"sparse": {}}
         assert req["doc_ids"] in (None, [doc])
+        assert req["available_int"] == 1 and req.get("id") == (["retained"] if req["doc_ids"] else None)
         requests_seen.append(dict(req))
         if broken:
             raise RuntimeError("Controlled retrieval unavailable")
-        chunk = {"kb_id": dataset, "doc_id": doc, "docnm_kwd": "channel.md", "content_with_weight": source, "content_ltks": "blue channel", "_score": 0.95}
+        chunk = {"kb_id": dataset, "doc_id": doc, "available_int": 1, "docnm_kwd": "channel.md", "content_with_weight": source, "content_ltks": "blue channel", "_score": 0.95}
         return Dealer.SearchResult(total=2, ids=["retained", "gone"], field={"retained": chunk, "gone": {**chunk, "doc_id": "deleted", "content_with_weight": "RETIRED DOCUMENT"}}, query_vector=[])
 
     dealer = Dealer.__new__(Dealer)
@@ -107,7 +115,7 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
             writer.add(Knowledgebase(id=dataset, created_by=owner, name="Source library", tenant_id=owner, embd_id="", chunk_num=1, parser_config={}))
             writer.add(Document(id=doc, kb_id=dataset, created_by=owner, name="channel.md", parser_id="naive", type="doc", run="3"))
             writer.flush()
-            entry = {"id": page, "kb_id": dataset, "compile_kwd": "artifact_page", "source_doc_ids": [doc], "content_with_weight": "Compiled channel index"}
+            entry = {"id": page, "kb_id": dataset, "compile_kwd": "artifact_page", "source_doc_ids": [doc], "source_chunk_ids": ["retained"], "content_with_weight": "Compiled channel index"}
             writer.add(CompilationRow(tenant_id=owner, kb_id=dataset, id=page, domain="artifact", doc_id=dataset, kind="artifact_page", payload=entry))
             config = {"system": "Configured voice {knowledge}", "parameters": [{"key": "knowledge"}], "quote": True, "reasoning": 3}
             writer.add(Dialog(id=chat, tenant_id=owner, name="Research", llm_id=model_id, tenant_llm_id=model_id, kb_ids=[dataset], prompt_config=config, top_k=123, similarity_threshold=0.4))
@@ -118,7 +126,21 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
         assert all(event["code"] == 0 for event in frames), frames[-1]
         assert frames[-1]["data"] is True and frames[-2]["data"]["final"]
         assert frames[0]["data"]["answer"] == "<retrieving>" and any(event["data"].get("answer") == "</retrieving>" for event in frames[:-1])
-        assert any(event["data"].get("answer") == "Checking 1 search target (round 1).<br/>" for event in frames[:-1])
+        progress = [event["data"]["answer"] for event in frames[:-1]]
+        progress = progress[: progress.index("</retrieving>") + 1]
+        assert progress == [
+            "<retrieving>",
+            "[Agentic RAG] Searching sources.<br/>",
+            "[Formalizing the question] Choosing a search strategy.<br/>",
+            "[Preliminary search] Looking for initial evidence.<br/>",
+            "[Planner] Planning follow-up searches.<br/>",
+            "[Orchestrator] Checking 1 search target (round 1).<br/>",
+            "[Wiki lookup] Checking the compiled wiki.<br/>",
+            "[Agentic research] Checking sources and coverage.<br/>",
+            "[Composing the answer] Preparing an answer from the sources.<br/>",
+            "</retrieving>",
+        ]
+        assert all(word not in "".join(progress) for word in (dataset, doc, source, "channel", "Finished source check", "wiki_query", "<think>"))
         assert [req["doc_ids"] for req in requests_seen] == [None, [doc]]
         assert any(any(m["role"] == "tool" and source in str(m["content"]) for m in body["messages"]) for body in calls)
         assert sum(bool(body.get("stream")) for body in calls) == 1
@@ -131,6 +153,7 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
         failed = stream(third, 1)
         assert failed[-1]["code"] != 0 and all(frame["data"] is not True for frame in failed)
         assert failed[-1]["message"] == "Research request failed." and "Controlled retrieval unavailable" not in str(failed)
+        assert "[Direct search]" in str(failed) and "[Composing the answer]" not in str(failed)
         attempted = len(requests_seen), len(calls)
         with Session(engine) as reader:
             for key in (first, second):
@@ -143,7 +166,11 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
             assert reader.get(Dialog, chat).prompt_config["reasoning"] == 3
             assert reader.get(TenantModel, model_id).used_tokens > 0
         history = requests.get(f"{env['base']}/api/v1/chats/{chat}/sessions/{first}", headers=headers, timeout=10).json()["data"]
-        assert history["messages"][-1]["content"].endswith(answer) and history["reference"][-1]["chunks"][0]["document_id"] == doc
+        assert history["messages"][-1]["content"] == "".join(progress) + answer
+        assert history["reference"][-1]["chunks"][0]["document_id"] == doc
+        # Exercise the same public progress contract in consumer replays without
+        # storing request headers, model prompts or tool arguments.
+        env["journal"].event("research-public-trace", progress=progress, answer=answer, history=history["messages"][-1]["content"])
         with Session(engine) as writer:
             writer.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(tenant_id=foreign, created_by=foreign))
             writer.commit()
@@ -170,3 +197,89 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
             assert not reader.scalar(sa.select(TenantModelInstance.id).where(TenantModelInstance.base_url == "http://fixture.invalid/v1"))
             assert not reader.scalar(sa.select(TenantModel.id).where(TenantModel.model_name == "research-fixture"))
             env["journal"].event("cleanup-agentic-search", sql_absent=True)
+
+
+def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(search_api: dict[str, Any]) -> None:
+    """Published native graphs, independent SQL authorization, real Milvus filters."""
+    env = search_api
+    reader, teammate = env["owners"]
+    membership = uuid4().hex
+    keys = ["dataset", "foreign"]
+    datasets = [env[key] for key in keys]
+    names = ["search_" + dataset for dataset in datasets]
+    owners = [reader, teammate]
+    indices = [CompilationIndex(owner, dataset, name) for owner, dataset, name in zip(owners, datasets, names, strict=True)]
+    publications: list[tuple[CompilationIndex, list[dict[str, Any]]]] = []
+    dialog = SimpleNamespace(kb_ids=datasets, tenant_id=reader)
+    env["journal"].event("reserve-source-graphs", datasets=datasets, membership=membership)
+    try:
+        with Session(env["engine"]) as db:
+            db.add(UserTenant(id=membership, user_id=reader, tenant_id=teammate, role="normal", invited_by=teammate))
+            db.commit()
+            with pytest.raises(PermissionError, match="unavailable"):
+                _research_sources(db, dialog, 4)
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["foreign"]).values(permission="team"))
+            for index, key in zip(indices, keys, strict=True):
+                origin = env["rows"][key]
+                ids = [row["id"] for row in origin] + [env["rows"]["second"][1]["id"]]
+                graph = build_raptor_graph([{"content_with_weight": "Currency", "raptor_layer_int": 1, "source_chunk_ids": ids}])
+                entry = {
+                    "id": uuid4().hex,
+                    "kb_id": env[key],
+                    "doc_id": origin[0]["doc_id"],
+                    "compile_kwd": "raptor_graph",
+                    "compilation_template_kind_kwd": "raptor",
+                    "content_with_weight": json.dumps(graph),
+                    "available_int": 0,
+                }
+                manifests = index.write([entry])
+                publications.append((index, manifests))
+                db.add(CompilationRow(tenant_id=index.tenant_id, kb_id=index.kb_id, doc_id=entry["doc_id"], id=entry["id"], kind="raptor_graph", domain="raptor", payload=manifests[0]))
+            db.commit()
+            snapshot = _research_sources(db, dialog, 4)
+            assert all(not rows for _, rows in _research_sources(db, dialog, 2).values())
+        assert all(len(rows) == 1 and rows[0]["parts"] and "content_with_weight" not in rows[0] for _, rows in snapshot.values())
+        dealer = Dealer(settings.docStoreConn)
+
+        def recall(docs: list[str] | None = None, expression: str = "") -> set[str]:
+            lookup = partial(dealer.retrieval, tenant_id=owners, kb_ids=datasets, kb_names=names, doc_ids=docs, filter_exp=expression, embd_mdl=None, page=1, page_size=8)
+            tools = RAGTools(None, {}, lookup, reader_id=reader, compilation={kb: rows for kb, (_, rows) in snapshot.items()})
+            result = asyncio.run(catalog_navigate(tools, "Currency"))
+            assert all(c["content_with_weight"] == "availability dataset regression" for c in result["chunks"])
+            return {c["chunk_id"] for c in result["chunks"]}
+
+        own, shared = (env["rows"][key][1]["id"] for key in keys)
+        assert recall() == {own, shared}
+        assert recall([env["foreign_doc"]]) == {shared}
+        assert recall([]) == set()
+        assert recall([env["second_doc"]]) == set()
+        assert recall(expression="content_with_weight LIKE '%no_match%'") == set()
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(UserTenant).where(UserTenant.id == membership).values(status="0"))
+            db.commit()
+        assert recall() == {own}
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(Document).where(Document.id == env["doc"]).values(status="0"))
+            db.commit()
+        assert recall() == set()
+        assert all(
+            {
+                r["available_int"]
+                for r in env["reader"].query(index.collection, filter="pk in " + json.dumps([r["id"] for r in env["rows"][key]]), output_fields=["available_int"], consistency_level="Strong")
+            }
+            == {0, 1}
+            for index, key in zip(indices, keys, strict=True)
+        )
+        env["journal"].event("verified-source-graphs", shared=True, disabled_excluded=True, revoked_excluded=True, empty_preserved=True)
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(sa.delete(CompilationRow).where(CompilationRow.kb_id.in_(datasets)))
+            db.execute(sa.delete(UserTenant).where(UserTenant.id == membership))
+            db.commit()
+        for index, manifests in publications:
+            index.remove(manifests)
+            assert not env["reader"].query(index.collection, filter="pk in " + json.dumps(manifests[0]["parts"]), output_fields=["pk"], consistency_level="Strong")
+        with Session(env["engine"]) as db:
+            assert not db.scalar(sa.select(CompilationRow.id).where(CompilationRow.kb_id.in_(datasets)))
+            assert db.get(UserTenant, membership) is None
+        env["journal"].event("cleanup-source-graphs", sql_absent=True, physical_absent=True)

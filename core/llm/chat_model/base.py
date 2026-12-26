@@ -199,8 +199,9 @@ class Base(ToolHistoryMixin, ABC):
         logging.error("Model request failed code=%s", error_code)
         return f"{ERROR_PREFIX}: {error_code} - {e!s}"
 
-    def _verbose_tool_use(self, name, args, res):
-        return "<tool_call>" + json.dumps({"name": name, "args": args, "result": res}, ensure_ascii=False, indent=2) + "</tool_call>"
+    def _verbose_tool_use(self, name: str, args: dict[str, Any], res: Any) -> str:
+        payload = json.dumps({"name": name, "args": args, "result": res}, ensure_ascii=False, indent=2)
+        return "<tool_call>" + payload.replace("<", r"\u003c") + "</tool_call>"
 
     def bind_tools(self, toolcall_session, tools):
         if not (toolcall_session and tools):
@@ -221,8 +222,8 @@ class Base(ToolHistoryMixin, ABC):
         for attempt in range(self.max_retries + 1):
             history = deepcopy(hist)
             try:
-                for _ in range(self.max_rounds + 1):
-                    logging.info("[ToolLoop] tools=%d", len(self.tools or ()))
+                for turn in range(self.max_rounds + 1):
+                    logging.info("[Tool loop] Checking whether step %d needs tools.", turn + 1)
                     response = self.client.chat.completions.create(model=self.model_name, messages=history, tools=self.tools, tool_choice="auto", **gen_conf)
                     tk_count += self.total_token_count(response)
                     if not response.choices or not response.choices[0].message:
@@ -231,6 +232,7 @@ class Base(ToolHistoryMixin, ABC):
                     message = response.choices[0].message
                     reasoning_content = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None) or ""
                     if not hasattr(message, "tool_calls") or not message.tool_calls:
+                        logging.info("[Tool loop] No tools requested at step %d.", turn + 1)
                         if reasoning_content:
                             ans += "<think>" + reasoning_content + "</think>"
 
@@ -241,8 +243,8 @@ class Base(ToolHistoryMixin, ABC):
                         return ans, tk_count
 
                     results: list[ToolResult] = []
+                    logging.info("[Tool loop] Processing %d tool call%s.", len(message.tool_calls), "" if len(message.tool_calls) == 1 else "s")
                     for tool_call in message.tool_calls:
-                        logging.info("[ToolLoop] processing tool call")
                         name = tool_call.function.name
                         try:
                             args = json_repair.loads(tool_call.function.arguments)
@@ -250,7 +252,7 @@ class Base(ToolHistoryMixin, ABC):
                             results.append((tool_call, name, args, tool_response, None))
                             ans += self._verbose_tool_use(name, args, tool_response)
                         except Exception as e:
-                            logging.error("[ToolLoop] tool invocation failed")
+                            logging.error("[Tool loop] Tool invocation failed.")
                             results.append((tool_call, name, {}, None, e))
                             ans += self._verbose_tool_use(name, {}, tool_failure_text(e))
                     history = self._append_history_batch(history, results, reasoning_content=reasoning_content if self._need_reasoning_content_back() else None)
@@ -311,10 +313,10 @@ class Base(ToolHistoryMixin, ABC):
         for attempt in range(self.max_retries + 1):
             history = deepcopy(hist)
             try:
-                for _ in range(self.max_rounds + 1):
+                for turn in range(self.max_rounds + 1):
                     reasoning_start = False
                     reasoning_content = ""
-                    logging.info("[ToolLoop] tools=%d", len(tools or ()))
+                    logging.info("[Tool loop] Checking whether step %d needs tools.", turn + 1)
                     response = self.client.chat.completions.create(model=self.model_name, messages=history, stream=True, tools=tools, tool_choice="auto", **gen_conf)
                     final_tool_calls = {}
                     answer = ""
@@ -371,20 +373,23 @@ class Base(ToolHistoryMixin, ABC):
                             yield self._length_stop("")
 
                     if answer and not final_tool_calls:
+                        logging.info("[Tool loop] No tools requested at step %d.", turn + 1)
                         yield total_tokens
                         return
 
                     results = []
+                    if final_tool_calls:
+                        logging.info("[Tool loop] Processing %d tool call%s.", len(final_tool_calls), "" if len(final_tool_calls) == 1 else "s")
                     for tool_call in final_tool_calls.values():
                         name = tool_call.function.name
                         try:
                             args = json_repair.loads(tool_call.function.arguments)
-                            yield self._verbose_tool_use(name, args, "Begin to call...")
+                            yield self._verbose_tool_use(name, {}, "Running tool...")
                             tool_response = self.toolcall_sessions.tool_call(name, args)
                             results.append((tool_call, name, args, tool_response, None))
                             yield self._verbose_tool_use(name, args, tool_response)
                         except Exception as e:
-                            logging.error("[ToolLoop] tool invocation failed")
+                            logging.error("[Tool loop] Tool invocation failed.")
                             results.append((tool_call, name, {}, None, e))
                             yield self._verbose_tool_use(name, {}, tool_failure_text(e))
                     history = self._append_history_batch(history, results, reasoning_content=reasoning_content if self._need_reasoning_content_back() else None)
