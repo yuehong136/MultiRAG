@@ -5,10 +5,10 @@
 > 当前 v1 仍以代码和 [Channel CONTRACT](../channel-program/CONTRACT.md) 为准
 
 本文定义通用远程 Run API 的目标契约。下文 Dialog、多模态、公开路由与订阅示例仍待实现。
-隔离宿主只接受 [ADMISSION](ADMISSION.md) 所列十个方法和路径。受理模型在
-[commands.py](../../api/run_platform/commands.py)，[生成 Schema](../../api/run_platform/protocol/generated/admission.schema.json)
-用于结构检查。目标与操作的联合约束、版本有无、摘要、身份和时限还须按运行时校验器及事务裁决执行。
-当前没有公开 OpenAPI 或生成客户端，后续从后端机器契约生成类型。
+试点只接受 [ADMISSION](ADMISSION.md) 所列十个方法和路径，以及 [PILOT](PILOT.md#读接口) 所列五个读接口。受理模型在
+[commands.py](../../api/run_platform/commands.py)，[生成 Schema](../../api/run_platform/protocol/generated/client.schema.json)
+用于结构检查和生成客户端类型。目标与操作的联合约束、版本有无、摘要、身份和时限还须按运行时校验器及事务裁决执行。
+当前没有公开 OpenAPI。
 
 ## 1. 契约原则
 

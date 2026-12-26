@@ -179,15 +179,16 @@ class Bench:
             db.add(UserCanvasVersion(id=version, user_canvas_id=agent, dsl=dsl, release=True, title="Frozen"))
         return {"type": "multirag.canvas", "id": agent, "mode": "published", "revision": version}
 
-    def start(self, target: dict[str, Any], text: str = PRIVATE, revision: int = 0) -> str:
-        async def create(db: AsyncSession) -> str:
-            await ledger.authority(db, self.generation, lock=True)
-            goal = CanvasTarget.model_validate(target)
-            source = await source_for(db, self.access, goal, lock=True, new_history=uuid4().hex)
-            payload = {"protocol": "forms-v1", "input": {"parts": [{"type": "text", "text": text}]}}
-            return (await admission.create(db, self.access, source, goal, revision, payload, self.tools)).id
+    async def creating(self, db: AsyncSession, target: dict[str, Any], text: str = PRIVATE, revision: int = 0) -> str:
+        """What the create command does after it has checked its key."""
+        await ledger.authority(db, self.generation, lock=True)
+        goal = CanvasTarget.model_validate(target)
+        source = await source_for(db, self.access, goal, lock=True, new_history=uuid4().hex)
+        payload = {"protocol": "forms-v1", "input": {"parts": [{"type": "text", "text": text}]}}
+        return (await admission.create(db, self.access, source, goal, revision, payload, admission.Offer(self.tools))).id
 
-        return self.host(create)
+    def start(self, target: dict[str, Any], text: str = PRIVATE, revision: int = 0) -> str:
+        return self.host(lambda db: self.creating(db, target, text, revision))
 
     def answer(self, run_id: str, response: dict[str, dict[str, Any]]) -> None:
         self.host(lambda db: self.answering(db, run_id, response))

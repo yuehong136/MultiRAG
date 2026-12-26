@@ -11,6 +11,8 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.mcp_outbound import service_address
+
 
 @dataclass(frozen=True, slots=True)
 class Action:
@@ -60,6 +62,8 @@ class ToolPolicy:
     effect: Literal["read", "prepare", "side_effect"]
     replay_mode: Literal["reusable", "single_use"]
     action: Action | None = field(default=None)
+    # The declaration is about the server at this place. An owner can point the same ID to another one.
+    address: str = ""
 
     def __post_init__(self) -> None:
         if not self.server_id or not self.tool:
@@ -74,7 +78,7 @@ class ToolPolicy:
     @property
     def revision(self) -> str:
         """Changes with every part of the declaration, so nobody has to remember to raise a number."""
-        parts: list[Any] = [self.server_id, self.tool, self.effect, self.replay_mode]
+        parts: list[Any] = [self.server_id, self.tool, self.effect, self.replay_mode, self.address]
         if (action := self.action) is not None:
             promise = action.idempotent.total_seconds() if action.idempotent else None
             parts += [action.account, action.operation, action.lookup, action.reference, action.key, action.key_argument, sorted(action.refusals), promise, action.approval]
@@ -144,10 +148,17 @@ class Tools:
         """Whether any of them can change something outside."""
         return any(policy.effect == "side_effect" for policy in self._policies.values())
 
-    def find(self, server_id: str, tool: str) -> ToolPolicy | None:
+    def find(self, server_id: str, tool: str, url: str | None = None) -> ToolPolicy | None:
+        """``url`` is where the server is now, if the caller knows it."""
         policy = self._policies.get((server_id, tool))
         if policy is None or not policy.usable or (policy.action is not None and policy.action.approval and self.approvals is None):
             return None
+        if policy.address and url is not None:
+            try:
+                if service_address(url) != policy.address:
+                    return None
+            except ValueError:
+                return None
         return policy
 
 

@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from api.db.run_models import Run, RunCommand, RunLease, RunNodeResult, RunOutbox, RunPermit, RunSend, RunToolCall
 from api.db.services.canvas_run_access import background_access
 from api.run_platform.commands import Refused
-from api.run_platform.ledger import read_events
+from api.run_platform.reading import events
 from api.run_platform.stream import streams
 from common.config_utils import CONFIGS
 from tests.integration.conftest import _ensure_service
@@ -153,7 +153,7 @@ class Reader(threading.Thread):
     async def _page(sessions: Any, access: Any, generation: str, run_id: str, after: int) -> list[Any]:
         try:
             async with sessions() as db, db.begin():
-                return list(await read_events(db, access, generation, run_id, after=after, limit=random.choice([1, 3, 200])))
+                return (await events(db, access, generation, run_id, after=after, limit=random.choice([1, 3, 200]))).events
         except Refused as refusal:
             assert refusal.status == 503
             return []

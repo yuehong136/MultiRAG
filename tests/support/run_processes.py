@@ -229,27 +229,28 @@ def _connect(outside: Outside) -> None:
     safe_mcp_http.assert_url_is_safe = admitted
 
 
-def _child(arguments: list[str], url: str, valkey: dict[str, Any], limits: dict[str, Any], faults: Faults, folder: Path, name: str, outside: Outside | None, tools: Tools) -> None:
+def _child(arguments: list[str], url: str, generation: str, valkey: dict[str, Any], limits: dict[str, Any], faults: Faults, folder: Path, name: str, outside: Outside | None, tools: Tools) -> None:
     import pytest_socket
 
     pytest_socket.enable_socket()
     pytest_socket.socket_allow_hosts(["127.0.0.1", "::1", "localhost"], allow_unix_socket=True)
     with (folder / f"{name}.log").open("w", encoding="utf-8", buffering=1) as log, redirect_stderr(log), redirect_stdout(log):
         from api.db import db_models
-        from api.run_platform import enquiry, settler, worker
+        from api.run_platform import assembly, enquiry, settler, worker
         from api.run_platform.__main__ import main
         from common import app_config
 
-        # Only the addresses differ from what the command line would read.
-        settings = app_config.get_app_config().model_copy(update={"redis": app_config.RedisConfig(**valkey)})
+        # Only the addresses and the declared tools differ from what the command line would read.
+        pilot = app_config.RunPlatformConfig(generation=generation)
+        settings = app_config.get_app_config().model_copy(update={"redis": app_config.RedisConfig(**valkey), "run_platform": pilot})
+        assembly.declared_tools = lambda config: tools
         with patch.object(db_models, "DATABASE_URL", url), patch.object(app_config, "get_app_config", lambda: settings):
             (_install_settler if arguments[0] == "settler" else _install)(folder, name, faults)
             if outside is not None:
                 _connect(outside)
             enquiry.TURN = limits.pop("turn", enquiry.TURN)
-            parts = [(worker, "Limits", limits), (settler, "Pace", limits), (worker, "Host", {"tools": tools}), (settler, "Clerk", {"tools": tools})]
-            for owner, part, given in parts:
-                setattr(owner, part, partial(getattr(owner, part), **given))
+            for owner, part in ((worker, "Limits"), (settler, "Pace")):
+                setattr(owner, part, partial(getattr(owner, part), **limits))
             code = main(arguments)
     raise SystemExit(code)
 
@@ -323,7 +324,7 @@ class Crew:
     def _start(self, arguments: list[str], limits: dict[str, Any], faults: Faults) -> Member:
         name = f"{arguments[0]}-{len(self.members)}"
         url = self.url.render_as_string(hide_password=False)
-        process = self._context.Process(target=_child, args=([*arguments, "--generation", self.generation], url, self.valkey, limits, faults, self.folder, name, self.outside, self.tools))
+        process = self._context.Process(target=_child, args=(arguments, url, self.generation, self.valkey, limits, faults, self.folder, name, self.outside, self.tools))
         process.start()
         member = Member(name, process, self.folder / f"{name}.log")
         self.members.append(member)
@@ -351,10 +352,10 @@ class Crew:
         overlay, log = self.folder / f"{arguments[0]}.json", self.folder / f"{arguments[0]}-command.log"
         # It holds credentials, and the loader insists on a private file.
         overlay.touch(mode=0o600)
-        overlay.write_text(json.dumps({"postgresql": database, "redis": self.valkey}), encoding="utf-8")
+        overlay.write_text(json.dumps({"postgresql": database, "redis": self.valkey, "run_platform": {"generation": self.generation}}), encoding="utf-8")
         with log.open("wb") as out:
             process = subprocess.Popen(
-                [sys.executable, "-m", "api.run_platform", *arguments, "--generation", self.generation],
+                [sys.executable, "-m", "api.run_platform", *arguments],
                 env={**os.environ, "MULTIRAG_CONFIG_OVERLAY_FILE": str(overlay)},
                 stdout=out,
                 stderr=subprocess.STDOUT,

@@ -40,8 +40,10 @@ def question(*plan: list[tuple[str, dict[str, Any] | str]], say: str = "done") -
 
 def planned(number: int, messages: list[dict[str, Any]]) -> dict[str, Any]:
     """The reply to this request, given what it contains."""
-    script = json.loads(next(message["content"] for message in messages if message["role"] == "user"))
-    at = sum(message["role"] == "assistant" for message in messages)
+    # A draft keeps its conversation, so earlier questions may come first.
+    asked = max(at for at, message in enumerate(messages) if message["role"] == "user")
+    script = json.loads(messages[asked]["content"])
+    at = sum(message["role"] == "assistant" for message in messages[asked:])
     if at >= len(script["plan"]):
         return {"role": "assistant", "content": script["say"]}
     calls = [
@@ -74,11 +76,17 @@ def _application(folder: Path) -> Any:
         nonlocal asked
         asked += 1
         number = asked
-        messages = (await request.json())["messages"]
+        body = await request.json()
+        messages = body["messages"]
         _note(folder, "asked", {"number": number, "results": [message["content"] for message in messages if message["role"] == "tool"]})
         reply = planned(number, messages)
-        choice = {"index": 0, "message": reply, "finish_reason": "tool_calls" if reply.get("tool_calls") else "stop"}
-        return JSONResponse({"id": "outside", "object": "chat.completion", "created": 1, "model": "test-model", "choices": [choice]})
+        head = {"id": "outside", "created": 1, "model": "test-model"}
+        choice = {"index": 0, "finish_reason": "tool_calls" if reply.get("tool_calls") else "stop"}
+        if body.get("stream"):
+            delta = reply | {"tool_calls": [call | {"index": at} for at, call in enumerate(reply["tool_calls"])]} if reply.get("tool_calls") else reply
+            chunk = json.dumps(head | {"object": "chat.completion.chunk", "choices": [choice | {"delta": delta}]})
+            return Response(f"data: {chunk}\n\ndata: [DONE]\n\n", media_type="text/event-stream")
+        return JSONResponse(head | {"object": "chat.completion", "choices": [choice | {"message": reply}]})
 
     return Starlette(routes=[Route("/v1/chat/completions", model, methods=["POST"])])
 
@@ -165,7 +173,7 @@ def _bank(folder: Path) -> Any:
         key = order or request
         _note(folder, "looked", {"key": key})
         looked[key] += 1
-        found = key in done and not key.startswith("hidden-") and (not key.startswith("late-") or looked[key] >= 3)
+        found = key in done and "hidden-" not in key and (not key.startswith("late-") or looked[key] >= 3)
         return {"number": done[key]} if found else {"code": "unknown_order"}
 
     return server

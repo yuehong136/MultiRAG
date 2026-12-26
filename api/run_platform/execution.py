@@ -61,7 +61,9 @@ class Execution:
         return run
 
     def policy(self, request: ToolRequest) -> ToolPolicy | None:
-        return self.tools.find(request.target.server, request.target.tool) if request.target else None
+        """What is declared about the tool, if its session still talks to the declared server."""
+        target = request.target
+        return self.tools.find(target.server, target.tool, getattr(target.session, "server_url", "")) if target else None
 
     async def slot(self, db: AsyncSession, request: ToolRequest) -> RunToolCall:
         """The row of one call. The caller holds the lock of the Run."""

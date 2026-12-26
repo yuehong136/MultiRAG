@@ -11,7 +11,6 @@ that calls of the current step still need, and no command can answer it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -27,7 +26,9 @@ from api.run_platform.canvas import Source, conflict, existing
 from api.run_platform.commands import CanvasTarget, Refused, RunSnapshot, RunState, SubmitInteraction, Waiting, invalid, unavailable
 from api.run_platform.domain import DesiredRunState, RunLifecycle, RunStatus
 from api.run_platform.forms import first_position, validate_answer, validate_position
+from api.run_platform.payloads import require_known
 from api.run_platform.schemas import RunEventEnvelope
+from api.run_platform.views import ActionView
 
 MAX_WAIT = timedelta(days=1)
 # A process can stop in the middle of a transaction and keep its row locks. The
@@ -69,27 +70,6 @@ def event_envelope(run: Run, event: RunEvent) -> RunEventEnvelope:
     return RunEventEnvelope(v=2, event_id=event.id, run_id=run.id, thread_id=run.scope_id, turn_id=run.turn_id, seq=event.seq, type=event.kind, created_at=event.created_at, data=event.data)
 
 
-async def read_events(db: AsyncSession, access: Access, generation: str, run_id: str, *, after: int, limit: int = 200) -> list[RunEventEnvelope]:
-    """Committed events behind ``after`` without a gap. A notification only says that it is worth asking."""
-    if after < 0 or not 0 < limit <= 1000:
-        unavailable()
-    await authority(db, generation, lock=False)
-    run, _ = await existing(db, access, run_id, "read", lock=False)
-    query = sa.select(RunEvent).where(RunEvent.run_id == run.id, RunEvent.seq > after).order_by(RunEvent.seq).limit(limit)
-    return [event_envelope(run, event) for event in await db.scalars(query)]
-
-
-@dataclass(frozen=True, slots=True)
-class ActionView:
-    """One action of a Run as its owner may see it. ``sent`` says that it was allowed to leave."""
-
-    id: str
-    operation: str
-    state: str
-    sent: bool
-    reference: str | None
-
-
 async def read_actions(db: AsyncSession, access: Access, generation: str, run_id: str, *, limit: int = 200) -> list[ActionView]:
     """What a Run has set in motion outside, also after it has ended. The number is the one that its receiver gave."""
     if not 0 < limit <= 1000:
@@ -98,13 +78,13 @@ async def read_actions(db: AsyncSession, access: Access, generation: str, run_id
     run, _ = await existing(db, access, run_id, "read", lock=False)
     number = sa.select(RunReceipt.reference).where(RunReceipt.command_id == RunCommand.id, RunReceipt.verdict == "applied").order_by(RunReceipt.observed_at).limit(1).scalar_subquery()
     query = (
-        sa.select(RunCommand.id, RunCommand.operation, RunCommand.state, RunPermit.id.is_not(None), number)
+        sa.select(RunCommand.id, RunCommand.operation, RunCommand.state, RunPermit.id.is_not(None).label("sent"), number.label("reference"))
         .outerjoin(RunPermit, RunPermit.command_id == RunCommand.id)
         .where(RunCommand.run_id == run.id)
         .order_by(RunCommand.created_at, RunCommand.id)
         .limit(limit)
     )
-    return [ActionView(*row._tuple()) for row in await db.execute(query)]
+    return [ActionView.model_validate(dict(row)) for row in (await db.execute(query)).mappings()]
 
 
 async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target: RunStatus | None = None, data: dict[str, Any] | None = None) -> None:
@@ -124,7 +104,7 @@ async def append(db: AsyncSession, run: Run, now: datetime, kind: str, *, target
     run.updated_at = now
     run.last_seq += 1
     event = RunEvent(id=uuid4().hex, tenant_id=run.tenant_id, run_id=run.id, seq=run.last_seq, kind=kind, data=data or {}, created_at=now)
-    event_envelope(run, event)
+    require_known(event_envelope(run, event))
     # Flush in dependency order. There are intentionally no lazy relationships.
     await db.flush()
     db.add(event)

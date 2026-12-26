@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from itertools import product
 from typing import Any
@@ -83,19 +83,33 @@ def _successors(node: dict[str, Any], components: dict[str, Any]) -> list[str]:
     return targets
 
 
-def _check_agent(key: str, params: dict[str, Any], tools: Tools) -> None:
+def mentioned_servers(snapshot: dict[str, Any]) -> set[str]:
+    """The MCP servers of every Agent, also of one that nothing leads to."""
+    found: set[str] = set()
+    components = snapshot.get("components")
+    for node in components.values() if isinstance(components, dict) else ():
+        servers = _obj(_mapping(node))[1].get("mcp")
+        found.update(str(_mapping(server).get("mcp_id")) for server in (servers if isinstance(servers, list) else ()))
+    return found
+
+
+def _check_agent(key: str, params: dict[str, Any], tools: Tools, urls: Mapping[str, str] | None) -> None:
     """Only an Agent whose every tool belongs to a declared MCP server."""
     servers, outputs = params.get("mcp"), params.get("outputs")
     if not isinstance(servers, list) or not servers or any(params.get(name) for name in _AGENT_EXTRAS) or (isinstance(outputs, dict) and outputs.get("structured")):
         raise GraphRefused("component_not_supported", component_id=key)
     for server in servers:
-        names = _mapping(_mapping(server).get("tools"))
-        if not names or any(tools.find(str(server.get("mcp_id")), name) is None for name in names):
+        names, server_id = _mapping(_mapping(server).get("tools")), str(server.get("mcp_id"))
+        url = None if urls is None else urls.get(server_id, "")
+        if not names or any(tools.find(server_id, name, url) is None for name in names):
             raise GraphRefused("tool_not_declared", component_id=key)
 
 
-def executable_graph(snapshot: dict[str, Any], tools: Tools = NO_TOOLS) -> dict[str, Any]:
-    """Keep only what Begin can reach. A disconnected draft is neither checked nor built."""
+def executable_graph(snapshot: dict[str, Any], tools: Tools = NO_TOOLS, urls: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Keep only what Begin can reach. A disconnected draft is neither checked nor built.
+
+    ``urls`` says where the servers of ``mentioned_servers`` are now.
+    """
     components = _mapping(_mapping(snapshot).get("components"))
     starts = {(node.get("parent_id"), _obj(node)[0]): key for key, node in reversed(components.items()) if isinstance(node, dict) and node.get("parent_id")}
     kept: set[str] = set()
@@ -114,7 +128,7 @@ def executable_graph(snapshot: dict[str, Any], tools: Tools = NO_TOOLS) -> dict[
         if kind not in _RESUMABLE or (kind == "Begin") != (key == "begin") or (kind == "Message" and any(params.get(name) for name in _MESSAGE_EFFECTS)):
             raise GraphRefused("component_not_supported", component_id=key)
         if kind == "Agent":
-            _check_agent(key, params, tools)
+            _check_agent(key, params, tools, urls)
         if kind == "UserFillUp":
             try:
                 validate_position(snapshot, (key,))
@@ -289,9 +303,9 @@ def _first_failure(steps: dict[_State, list[_Step]], failures: dict[_State, _Fai
     return None
 
 
-def check_graph(snapshot: dict[str, Any], tools: Tools = NO_TOOLS) -> None:
+def check_graph(snapshot: dict[str, Any], tools: Tools = NO_TOOLS, urls: Mapping[str, str] | None = None) -> None:
     """Refuse a graph that must stop at an input nobody produced. Never add the missing step."""
-    routes = _Routes(executable_graph(snapshot, tools))
+    routes = _Routes(executable_graph(snapshot, tools, urls))
     start: _State = (("begin",), frozenset())
     steps: dict[_State, list[_Step]] = {}
     failures: dict[_State, _Failure] = {}

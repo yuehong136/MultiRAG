@@ -61,6 +61,7 @@ from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, queue_dataflow
 from api.db.services.user_canvas_version import UserCanvasVersionService
 from api.db.services.user_service import TenantService
 from api.identity.mcp_delegation.contracts import DelegationErrorCode, McpDelegationError
+from api.run_platform.reading import Holding, holding
 from api.utils.agent_completion import BUILDER_ONLY_EVENTS, TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, public_agent_event
 from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import BusinessError, Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
@@ -288,6 +289,11 @@ def templates(db: Session = Depends(get_db), user: User = Depends(manager)) -> J
     return get_json_result(data=CanvasTemplateService.list_for_tenant(db, user.id))
 
 
+def _held_by_runs(held: Holding) -> JSONResponse:
+    reason = f"This agent has {held.running} unfinished reliable runs and {held.unsettled} actions with an unknown outcome."
+    return get_json_result(data={"running": held.running, "unsettled": held.unsettled}, retmsg=reason, retcode=RetCode.OPERATING_ERROR)
+
+
 @router.delete("/agents/{agent_id:canvas_id}", summary="删除Canvas", response_description="成功删除Canvas")
 async def rm(agent_id: str, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> JSONResponse:
     """
@@ -306,6 +312,7 @@ async def rm(agent_id: str, db: AsyncSession = Depends(get_async_db), user: Prin
 
     异常处理：
     - 如果用户无权限，返回 OPERATING_ERROR
+    - 有未结束的可靠运行，或有结果不明的动作时（包括团队成员发起的），返回 OPERATING_ERROR，data 给出数量
     - 文件清理无法确认时返回 EXCEPTION_ERROR：已清理的会话已删除，其余会话和Canvas保留，可重试
 
     注意：
@@ -313,16 +320,25 @@ async def rm(agent_id: str, db: AsyncSession = Depends(get_async_db), user: Prin
     - Canvas删除后没有接口能再打开或删除它的会话，所以会话随Canvas一起删除
     - 版本快照不在此接口删除
     """
-    owner_id = await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id, UserCanvas.user_id == user.id))
+    owned = select(UserCanvas.user_id).where(UserCanvas.id == agent_id, UserCanvas.user_id == user.id)
+    owner_id = await db.scalar(owned)
+    held = await holding(db, owner_id, agent_id) if owner_id is not None else None
     await db.rollback()
     if owner_id is None:
         return get_json_result(data=False, retmsg="Only owner of canvas authorized for this operation.", retcode=RetCode.OPERATING_ERROR)
+    if held:
+        return _held_by_runs(held)
     try:
         await RuntimeAttachmentService.delete_agent_sessions(db, agent_id=agent_id, agent_owner_id=owner_id, deleter_id=user.platform_user_id)
     except RuntimeUploadCleanupError:
         logging.exception("Agent session file cleanup failed")
         return get_json_result(retcode=RetCode.EXCEPTION_ERROR, retmsg="Session file cleanup could not be confirmed; retry deletion.", data=False)
     try:
+        # A run that was accepted since then shares this row. From here on no other can be.
+        await db.scalar(owned.with_for_update())
+        if held := await holding(db, owner_id, agent_id):
+            await db.rollback()
+            return _held_by_runs(held)
         await db.execute(delete(UserCanvas).where(UserCanvas.id == agent_id, UserCanvas.user_id == owner_id))
         await db.commit()
     except BaseException:

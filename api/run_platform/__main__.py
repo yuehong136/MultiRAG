@@ -1,9 +1,13 @@
 """Run one process of the pilot by hand. Nothing in the repository starts these.
 
-python -m api.run_platform worker --generation <epoch>
-python -m api.run_platform dispatcher --generation <epoch>
-python -m api.run_platform settler --generation <epoch>
-python -m api.run_platform retire --generation <epoch> --engine <older engine>
+All of them take the generation and the declared tools from ``run_platform`` in
+the configuration, like the API does.
+
+python -m api.run_platform gate open|drain
+python -m api.run_platform worker
+python -m api.run_platform dispatcher
+python -m api.run_platform settler
+python -m api.run_platform retire --engine <older engine>
 """
 
 from __future__ import annotations
@@ -27,12 +31,13 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     worker = commands.add_parser("worker", help="execute Runs")
     worker.add_argument("--slots", type=int, default=4)
     worker.add_argument("--drain", action="store_true", help="only finish what this engine has begun")
-    dispatcher = commands.add_parser("dispatcher", help="send committed notifications")
-    settler = commands.add_parser("settler", help="end cancelled Runs from the evidence about their actions")
+    commands.add_parser("dispatcher", help="send committed notifications")
+    commands.add_parser("settler", help="end cancelled Runs from the evidence about their actions")
     retire = commands.add_parser("retire", help="end the Runs of an engine whose last worker is gone")
     retire.add_argument("--engine", type=int, required=True)
-    for command in (worker, dispatcher, settler, retire):
-        command.add_argument("--generation", required=True, help="the issuer generation this host is trusted for")
+    gate = commands.add_parser("gate", help="open the ledger for the configured generation, or let it run empty")
+    gate.add_argument("mode", choices=["open", "drain"])
+    gate.add_argument("--replace", metavar="GENERATION", help="the older generation that ends here for good")
     arguments = parser.parse_args(argv)
     if arguments.command == "worker" and arguments.slots < 1:
         parser.error("--slots must be positive")
@@ -51,21 +56,22 @@ async def _serve(arguments: argparse.Namespace) -> int:
 
     from api.db.db_models import DATABASE_URL, engine_kwargs
     from api.db.services.canvas_run_access import background_access
-    from api.run_platform.maintenance import retire, stranded
+    from api.run_platform.assembly import declared_tools, generation_of
+    from api.run_platform.maintenance import retire, set_gate, stranded
     from common.app_config import get_app_config
 
     def engine() -> AsyncEngine:
         connect = {"connect_timeout": 5, "application_name": "run-" + arguments.command} | engine_kwargs.get("connect_args", {})
         return create_async_engine(DATABASE_URL, **(engine_kwargs | {"connect_args": connect, "hide_parameters": True}))
 
-    generation: str = arguments.generation
-    redis = get_app_config().redis
+    pilot, redis = get_app_config().run_platform, get_app_config().redis
+    generation, tools = generation_of(pilot), declared_tools(pilot)
     if arguments.command == "worker":
         # Only this process loads the graph and the model clients.
         from api.run_platform.stream import hints
         from api.run_platform.worker import EXIT_STUCK, Host, Limits, Worker
 
-        worker = Worker(Host(engine, generation, background_access, drain=arguments.drain), Limits(slots=arguments.slots), hints=hints(redis, generation))
+        worker = Worker(Host(engine, generation, background_access, drain=arguments.drain, tools=tools), Limits(slots=arguments.slots), hints=hints(redis, generation))
         _on_signal(worker.leave)
         return 0 if await worker.run() else EXIT_STUCK
     pool = engine()
@@ -77,13 +83,18 @@ async def _serve(arguments: argparse.Namespace) -> int:
             if arguments.command == "settler":
                 from api.run_platform.settler import Clerk, Settler
 
-                await Settler(Clerk(sessions, generation, background_access)).run(leaving)
+                await Settler(Clerk(sessions, generation, background_access, tools)).run(leaving)
                 return 0
             from api.run_platform.dispatcher import serve
             from api.run_platform.stream import client
 
             async with client(redis) as connection:
                 await serve(sessions, connection, generation, leaving)
+            return 0
+        if arguments.command == "gate":
+            async with sessions() as db, db.begin():
+                await set_gate(db, generation, arguments.mode, replace=arguments.replace)
+            LOGGER.info("run_event=gate_set generation=%s mode=%s", generation, arguments.mode)
             return 0
         ended = 0
         while True:

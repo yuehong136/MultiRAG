@@ -44,7 +44,7 @@ EventTypeT = TypeVar("EventTypeT", bound=str)
 EventDataT = TypeVar("EventDataT")
 
 
-class _RunEventEnvelopeBase(RunContractModel, Generic[EventTypeT, EventDataT]):
+class RunEventOf(RunContractModel, Generic[EventTypeT, EventDataT]):
     v: Literal[2]
     event_id: str
     run_id: str
@@ -56,7 +56,7 @@ class _RunEventEnvelopeBase(RunContractModel, Generic[EventTypeT, EventDataT]):
     data: EventDataT
 
 
-class RunEventEnvelope(_RunEventEnvelopeBase[str, dict[str, JsonValue]]):
+class RunEventEnvelope(RunEventOf[str, dict[str, JsonValue]]):
     """The stable identity-free v2 envelope for additive event types."""
 
     @field_validator("data")
@@ -86,7 +86,7 @@ class MessageDeltaData(RunContractModel):
     delta: str
 
 
-class MessageDeltaEvent(_RunEventEnvelopeBase[Literal["message.delta"], MessageDeltaData]):
+class MessageDeltaEvent(RunEventOf[Literal["message.delta"], MessageDeltaData]):
     """The concrete message.delta envelope frozen by RUN-F1a."""
 
 

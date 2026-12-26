@@ -34,8 +34,8 @@ POST /api/v1/internal/channel-bindings/{binding_id}/executions
 - `api/channels/runtime_client.py` 在同一连接内读取并校验 SSE；
 - Channel 的 `queued/running/final/error/cancelled` 主要是 worker 进程内回复状态；
 - CHN-U16 已覆盖可协作停机，但不承诺 `kill -9`、机器故障、跨实例接管或断线后事件重放；
-- 这条生产路径尚未接到隔离试点的 `Run`、`RunEvent` 和 `RunOutbox`。当前不提供远程 Run 查询或
-  以 PostgreSQL 为真相源的 `Last-Event-ID` 续传。
+- 这条生产路径尚未接到隔离试点的 `Run`、`RunEvent` 和 `RunOutbox`。远程 Run 查询和
+  以 PostgreSQL 为真相源的续传只在[试点](PILOT.md)里，默认关闭。
 
 这条 v1 路径继续是现状契约，不能把本目录的目标设计描述成已上线能力。
 
@@ -67,6 +67,7 @@ SSE 回放。慢消费者必须收到 `slow_consumer + cursor` 后主动重连�
 | [PROGRESS](PROGRESS.md) | 05.2 的图预检、工具批次、进度和命令字段 |
 | [EXECUTION](EXECUTION.md) | 05.2 的领取、租约、接管、结束、投递、调度版本和进程命令 |
 | [COMMANDS](COMMANDS.md) | 05.2 的逐轮保存、工具声明、命令、许可、发送、核对、审批、取消收尾与到期清理 |
+| [PILOT](PILOT.md) | 05.3 的配置、工具锁、浏览器请求、读接口、界面和回退 |
 | [ARCHITECTURE](ARCHITECTURE.md) | 当前 v1 与目标 v2 的组件、实体、状态机、事务和故障边界 |
 | [CONTRACT](CONTRACT.md) | v2 API、事件 envelope、游标/续传、幂等、取消授权和兼容规则 |
 | [ROADMAP](ROADMAP.md) | 阶段、依赖、工作量、验收、部署顺序和 v1/v2 灰度 |
@@ -124,7 +125,7 @@ F0 已建立文档基线。RUN-F1a 的核心可以单独导入。
 - `api/run_platform/domain.py`：九状态、四终态和完整合法转换表；
 - `api/run_platform/schemas.py`：九字段 v2 envelope 与 `message.delta` data 的 strict schema；
 - `api/run_platform/events.py`：按 `seq` 的纯投影、identity 稳定、terminal 不可追加；
-- [生成目录](../../api/run_platform/protocol/generated/)保留两份 F1a Schema，另有 H0-05.1 的 `admission.schema.json`。
+- [生成目录](../../api/run_platform/protocol/generated/)保留两份 F1a Schema，另有给客户端生成类型的 `client.schema.json`。
 
 按 [ADR-14](DECISIONS.md#run-adr-14--无发送受理试点)，[显式宿主](../../api/run_platform/http.py)复用以上核心，
 持久化[七张表](../../api/db/run_models.py)，只在隔离环境用受控表单验证协议。

@@ -7,7 +7,7 @@ import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from cryptography.fernet import Fernet
@@ -19,6 +19,7 @@ from api.db.db_models import get_async_db
 from api.run_platform.access import Access
 from api.run_platform.commands import Refused, Rejection
 from api.run_platform.http import create_admission_app
+from api.run_platform.live import Live
 from api.run_platform.tickets import KeyMaterial, Keyring
 
 _ROOT = "/api/v2/runs"
@@ -40,6 +41,7 @@ class _Ingress:
     client: TestClient
     db: AsyncMock
     authenticate: AsyncMock
+    ring: Keyring
     key: str
     ticket: str
 
@@ -83,7 +85,7 @@ def ingress(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Ingress]:
     app = create_admission_app(ring, authenticate)
     app.dependency_overrides[get_async_db] = session
     with TestClient(app, raise_server_exceptions=False, follow_redirects=False) as client:
-        yield _Ingress(client, db, authenticate, secret, ticket)
+        yield _Ingress(client, db, authenticate, ring, secret, ticket)
 
 
 @pytest.mark.parametrize("value", [None, "Basic synthetic.session", "Bearer", "Bearer synthetic.session extra"], ids=["missing", "scheme", "empty", "extra"])
@@ -115,6 +117,38 @@ def test_only_one_bearer_is_accepted(ingress: _Ingress, value: str | None) -> No
 )
 def test_issue_ticket_rejects_mixed_credentials_origins_and_unexpected_controls(ingress: _Ingress, extra: str, value: str) -> None:
     ingress.check(ingress.client.post(_ROOT + "/reservation-tickets", headers=[_AUTH, (extra, value)]))
+
+
+_SAME = ("Sec-Fetch-Site", "same-origin")
+
+
+@pytest.mark.parametrize(
+    ("headers", "allowed"),
+    [
+        ([], True),
+        ([("Origin", "http://testserver")], True),
+        ([("Origin", "https://testserver")], True),
+        ([_SAME, ("Origin", "http://testserver")], True),
+        # A proxy that rewrites the host cannot make a browser's own judgement wrong.
+        ([_SAME, ("Origin", "https://public.invalid")], True),
+        ([("Sec-Fetch-Site", "cross-site"), ("Origin", "http://testserver")], False),
+        ([("Sec-Fetch-Site", "same-site")], False),
+        ([("Sec-Fetch-Site", "none")], False),
+        ([("Origin", "http://testserver:8080")], False),
+        ([("Origin", "http://testserver.evil.invalid")], False),
+        ([("Origin", "null")], False),
+        ([("Origin", "")], False),
+        ([("Origin", "http://[broken")], False),
+        ([("Origin", "http://testserver"), ("Origin", "http://testserver")], False),
+        ([_SAME, _SAME], False),
+        ([_SAME, ("Cookie", "session=admission-private")], False),
+    ],
+)
+def test_only_a_page_of_this_site_may_ask(ingress: _Ingress, headers: list[tuple[str, str]], allowed: bool) -> None:
+    ingress.db.scalar.side_effect = RuntimeError("reached the ledger")
+    response = ingress.client.post(_ROOT + "/reservation-tickets", headers=[_AUTH, *headers])
+    assert (response.status_code != 400) == allowed and ingress.authenticate.await_count == int(allowed)
+    assert not [name for name in response.headers if name.startswith("access-control-")]
 
 
 @pytest.mark.parametrize("combined", [False, True], ids=["second-field", "merged-value"])
@@ -190,6 +224,67 @@ def test_invalid_run_path_ids(ingress: _Ingress, suffix: str) -> None:
 @pytest.mark.parametrize("query", ["?ref=admission-private", "?access_token=admission-private", "?stream=true", "?x=1&x=1"], ids=["ref", "token", "stream", "repeated"])
 def test_no_query_parameters_even_when_authenticated(ingress: _Ingress, query: str) -> None:
     ingress.check(ingress.client.get(_ROOT + "/receipt" + query, headers=[_AUTH, _REF, _OP]))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "",
+        "?agent_id=",
+        "?agent_id=a.b",
+        "?agent_id=a%31",
+        "?agent_id=a&agent_id=a",
+        "?agent_id=a&limit=0",
+        "?agent_id=a&limit=101",
+        "?agent_id=a&limit=-1",
+        "?agent_id=a&limit=1_0",
+        "?agent_id=a&offset=1",
+        "/targets/a?agent_id=a",
+        "/targets/a.b",
+        "/run1/events?after=-1",
+        "/run1/events?after=9007199254740992",
+        "/run1/events?limit=201",
+        "/run1/events?before=run1",
+        "/run1/actions?after=1",
+        "/run1?after=1",
+        "/run1/stream?limit=1",
+        "/run1/stream?access_token=admission-private",
+    ],
+)
+def test_reads_take_only_their_own_query_parameters(ingress: _Ingress, path: str) -> None:
+    ingress.check(ingress.client.get(_ROOT + path, headers=[_AUTH]))
+
+
+def test_a_stream_belongs_to_an_assembled_pilot(ingress: _Ingress) -> None:
+    ingress.check(ingress.client.get(_ROOT + "/run1/stream", headers=[_AUTH]), 503, "RUN_CONTROL_PLANE_UNAVAILABLE")
+    ingress.check(ingress.client.get(_ROOT + "/run1/stream"), 401, "AUTHENTICATION_REQUIRED")
+    ingress.authenticate.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("query", "header", "expected"),
+    [
+        ("", None, 0),
+        ("?after=7", None, 7),
+        ("", "7", 7),
+        ("?after=7", "7", 7),
+        ("?after=7", "8", "CURSOR_CONFLICT"),
+        ("?after=0", "8", "CURSOR_CONFLICT"),
+        ("", "x", _INVALID),
+        ("?after=x", None, _INVALID),
+    ],
+)
+def test_both_ways_to_give_a_cursor_must_agree(ingress: _Ingress, query: str, header: str | None, expected: int | str) -> None:
+    opened = AsyncMock(side_effect=Refused(404, "RUN_NOT_FOUND"))
+    app = create_admission_app(ingress.ring, ingress.authenticate, live=Mock(spec=Live, open=opened))
+    with TestClient(app, raise_server_exceptions=False) as client:
+        answer = client.get(_ROOT + "/run1/stream" + query, headers=[_AUTH, *([("Last-Event-ID", header)] if header else [])])
+    if isinstance(expected, str):
+        ingress.check(answer, 400, expected)
+        opened.assert_not_awaited()
+    else:
+        ingress.check(answer, 404, "RUN_NOT_FOUND")
+        assert opened.await_args is not None and opened.await_args.args[:2] == ("run1", expected)
 
 
 @pytest.mark.parametrize(

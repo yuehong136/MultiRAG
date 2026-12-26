@@ -37,7 +37,7 @@ from common.config_utils import decrypt_database_password, read_config
 from common.constants import SERVICE_CONF
 from common.file_utils import get_project_base_directory
 from common.mcp_interactions import decode_interaction_payload_key
-from common.mcp_outbound import McpOutboundConfig
+from common.mcp_outbound import McpOutboundConfig, service_address
 
 ENV_PREFIX = "MULTIRAG_"
 
@@ -1184,6 +1184,107 @@ class ImageArtworkConfig(_Section):
         return value
 
 
+class RunActionConfig(BaseModel):
+    """What the receiver of an action promises. See ``api.run_platform.tools.Action``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    account: str = Field(min_length=1)
+    operation: str = Field(min_length=1)
+    lookup: str = Field(min_length=1)
+    reference: str = Field(min_length=1)
+    key: tuple[str, ...] = ()
+    key_argument: str = ""
+    refusals: frozenset[str] = frozenset()
+    idempotent_seconds: PositiveInt | None = None
+    # There is no way to leave the confirmation out.
+    approval: Literal[True]
+
+    @model_validator(mode="after")
+    def one_kind_of_key(self) -> Self:
+        if bool(self.key) == bool(self.key_argument):
+            raise ValueError("an action needs either key or key_argument")
+        return self
+
+
+class RunToolConfig(BaseModel):
+    """One tool that a reliable run may use. With ``action`` it changes something outside, and nothing else may call it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    server_id: str = Field(min_length=1)
+    url: str
+    tool: str = Field(min_length=1)
+    action: RunActionConfig | None = None
+
+    @field_validator("url")
+    @classmethod
+    def check_url(cls, value: str) -> str:
+        service_address(value)
+        return value
+
+    @property
+    def address(self) -> str:
+        return service_address(self.url)
+
+
+class RunPlatformConfig(_Section):
+    """The pilot of reliable runs, disabled by default. Every process of it reads this section."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    enabled: bool = False
+    generation: str = Field(default="", pattern=r"^[A-Za-z0-9_-]{0,32}$")
+    active_key_id: str = Field(default="", pattern=r"^[A-Za-z0-9_-]{0,32}$")
+    keyring: dict[str, SecretStr] = Field(default_factory=dict)
+    # Who may start a run. An empty list lets the accepted ones finish.
+    agents: frozenset[str] = frozenset()
+    # Also in force while the pilot is disabled, because it keeps everyone else away from the actions.
+    tools: tuple[RunToolConfig, ...] = ()
+
+    @field_validator("agents", "tools", mode="before")
+    @classmethod
+    def blank_list(cls, value: Any) -> Any:
+        return () if value in (None, "") else value
+
+    @field_validator("keyring", mode="before")
+    @classmethod
+    def blank_ring(cls, value: Any) -> Any:
+        return {} if value in (None, "") else value
+
+    @field_validator("keyring")
+    @classmethod
+    def check_keyring(cls, value: dict[str, SecretStr]) -> dict[str, SecretStr]:
+        if len({_decode_identity_hmac_key(secret.get_secret_value()) for secret in value.values()}) != len(value):
+            raise ValueError("keyring must not repeat a key")
+        return value
+
+    @model_validator(mode="after")
+    def check_complete(self) -> Self:
+        if len({(tool.server_id, tool.tool) for tool in self.tools}) != len(self.tools):
+            raise ValueError("a tool is declared twice")
+        if self.enabled and not (self.generation and self.active_key_id in self.keyring):
+            raise ValueError("an enabled run_platform needs generation, active_key_id and its key")
+        return self
+
+    def secrets(self) -> dict[str, bytes]:
+        return {name: _decode_identity_hmac_key(secret.get_secret_value()) for name, secret in self.keyring.items()}
+
+    def reserves(self, server_id: str, url: str, tool: str) -> bool:
+        """Whether only a reliable run may call this tool. The same server under another ID or name of itself counts."""
+        actions = [declared for declared in self.tools if declared.action is not None and declared.tool == tool]
+        if not actions:
+            return False
+        if any(declared.server_id == server_id for declared in actions):
+            return True
+        try:
+            address = service_address(url)
+        except ValueError:
+            # Nothing can be sent there either.
+            return False
+        return any(declared.address == address for declared in actions)
+
+
 class AppConfig(BaseModel):
     """service_conf.yaml（含 local 覆盖与 env 覆盖）的类型化视图。"""
 
@@ -1220,6 +1321,7 @@ class AppConfig(BaseModel):
     skill_use: SkillUseConfig = Field(default_factory=SkillUseConfig)
     creative_studio: CreativeStudioConfig = Field(default_factory=CreativeStudioConfig)
     mcp_outbound: McpOutboundConfig = Field(default_factory=McpOutboundConfig)
+    run_platform: RunPlatformConfig = Field(default_factory=RunPlatformConfig)
 
     _raw: dict[str, Any] = PrivateAttr(default_factory=dict)
 

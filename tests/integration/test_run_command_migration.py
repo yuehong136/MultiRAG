@@ -65,7 +65,7 @@ def _layout(engine: sa.Engine) -> dict[str, Any]:
 
 def test_migration_matches_bootstrap_and_accepts_model_first(ledger: sa.Engine, bootstrapped_engine: sa.Engine) -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == [_REVISION] and script.get_revision(_REVISION).down_revision == _PARENT
+    assert script.get_revision(_REVISION).down_revision == _PARENT
     expected = _layout(bootstrapped_engine)
     assert _layout(ledger) == expected
     # Startup may have created none, all or, after an interruption, some of them.

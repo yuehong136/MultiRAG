@@ -7,10 +7,10 @@ import math
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any, Literal, NoReturn, Self
+from typing import Annotated, Any, Literal, NoReturn, Self, TypedDict
 from uuid import uuid4
 
-from pydantic import Field, RootModel, ValidationError, model_validator
+from pydantic import ConfigDict, Field, RootModel, ValidationError, model_validator, with_config
 
 from api.run_platform.domain import DesiredRunState, RunStatus
 from api.run_platform.schemas import AwareDatetime, RunContractModel
@@ -19,6 +19,7 @@ Identifier = Annotated[str, Field(min_length=1, max_length=32, pattern=r"^[a-zA-
 Version = Annotated[int, Field(ge=1, le=2**53 - 1)]
 Operation = Literal["message", "interaction", "cancel", "retry"]
 MAX_REQUEST_BYTES = 65536
+ROOT = "/api/v2/runs"
 
 
 class CanvasTarget(RunContractModel):
@@ -128,11 +129,17 @@ class Reservation(Receipt):
     request_key: str | None = None
 
 
+@with_config(ConfigDict(extra="forbid", strict=True))
+class FormField(TypedDict):
+    type: Literal["line", "paragraph", "number", "boolean"]
+    optional: bool
+
+
 class Waiting(RunContractModel):
     interaction_id: Identifier
     revision: Version
     expires_at: AwareDatetime
-    forms: dict[str, dict[str, dict[str, str | bool]]]
+    forms: dict[str, dict[str, FormField]]
     # Confirmation records that a person has to decide about. The interaction command cannot answer them.
     approvals: list[Identifier] | None = None
 
