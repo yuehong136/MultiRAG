@@ -103,3 +103,21 @@ func TestAfter10bbeAskRejectsActorAndInputBeforeDependencies(t *testing.T) {
 		}
 	}
 }
+
+func TestAskSummaryPrompt(t *testing.T) {
+	prompt, err := LoadPrompt("ask_summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, knowledge := range []string{"苹果公司生产手机", "Apple is a fruit.", "", "Paris – a name, a date, or a city"} {
+		rendered := RenderPrompt(prompt, map[string]interface{}{"knowledge": knowledge})
+		for _, want := range []string{knowledge, "partially relevant", "closest relevant content", "a name, date, or phrase", "completely irrelevant", "language of user's question", "DO NOT make things up"} {
+			if !strings.Contains(rendered, want) {
+				t.Errorf("missing %q", want)
+			}
+		}
+		if strings.Contains(rendered, "JUST SAY") || strings.Contains(rendered, "{{ knowledge }}") {
+			t.Fatal("fixed refusal or missing knowledge substitution")
+		}
+	}
+}

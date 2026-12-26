@@ -135,7 +135,6 @@ func (s *AskService) Stream(ctx context.Context, actor string, req *AskRequest, 
 	// Summary generation never needs provider reasoning; inline think tags are
 	// still parsed because providers may ignore this explicit configuration.
 	settings["thinking"] = false
-	enabled := true
 	result, err := s.chunks.RetrievalTest(ctx, retrieval, actor)
 	if err != nil {
 		return err
@@ -160,23 +159,17 @@ func (s *AskService) Stream(ctx context.Context, actor string, req *AskRequest, 
 	if err != nil {
 		return err
 	}
-	if len(selected) == 0 {
-		return sendAnswerFrame(ctx, sender, AnswerFrame{Answer: "Sorry, no relevant information provided.", Reference: answerReference(nil), Final: true})
-	}
+	// An empty retrieval still needs a response in the question's language.
+	// Ask the same grounded model as Python, without inventing citations.
+	enabled := len(selected) != 0
 	model, err := NewSearchbotService(s.models).chatModel(ctx, owner, selector)
 	if err != nil {
 		return err
 	}
 	history := []models.Message{{Role: "system", Content: RenderPrompt(prompt, map[string]interface{}{"knowledge": knowledge})}, {Role: "user", Content: req.Question}}
-	emit := func(frame AnswerFrame) error {
-		return sender(withoutNoAnswerCitations(frame, "Sorry, no relevant information provided."))
-	}
-	answer, reasoning, err := streamVisibleAnswer(ctx, model, history, settings, selected, enabled, emit)
+	answer, reasoning, err := streamVisibleAnswer(ctx, model, history, settings, selected, enabled, sender)
 	if err != nil {
 		return err
-	}
-	if isNoAnswer(answer, "Sorry, no relevant information provided.") {
-		enabled = false
 	}
 	answer, refs, err := finalizeCitations(ctx, s.chunks, actor, answer, selected, result, enabled)
 	if err != nil {
