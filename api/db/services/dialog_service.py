@@ -1748,6 +1748,9 @@ async def use_sql(
 
     # Construct the full table name
     base_table = index_name(tenant_id, kb_names)
+    # Milvus SQL accepts one physical collection, not the Python repr of a list.
+    if doc_engine == "milvus" and isinstance(base_table, list) and len(base_table) == 1:
+        base_table = base_table[0]
     if doc_engine == "infinity" and kb_ids and len(kb_ids) == 1:
         table_name = f"{base_table}_{kb_ids[0]}"
         logging.debug(f"use_sql: Using Infinity table name: {table_name}")

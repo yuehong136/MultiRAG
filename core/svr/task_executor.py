@@ -745,6 +745,7 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
         # writable while storing previews and indexing the resulting chunks.
         progress_callback(prog=min(prog, 0.7) if prog is not None else None, msg=msg)
 
+    discovery: dict[str, Any] = {}
     try:
         async with chunk_limiter:
             cks = await thread_pool_exec(
@@ -759,6 +760,7 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
                 parser_config=merge_table_parser_config_from_kb(task),
                 tenant_id=task["tenant_id"],
                 table_metadata_carrier=task["parser_id"].lower() == "table",
+                **({"table_discovery": discovery} if task["parser_id"].lower() == "table" else {}),
             )
         logging.info("Chunking({}) {}/{}".format(timer() - st, task["location"], task["name"]))
     except TaskCanceledException:
@@ -770,6 +772,7 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
 
     if task["parser_id"].lower() == "table":
         task["table_metadata"] = collect_table_metadata(cks)
+        task["table_discovery"] = discovery
     outline = cks[0].pop("__outline__", None) if cks else None
     for ck in cks[1:]:
         ck.pop("__outline__", None)
@@ -3281,7 +3284,9 @@ async def do_handle_task(db: Session, task: Any) -> None:
         logging.info(f"Build document {task_document_name}: {timer() - start_ts:.2f}s")
         if not chunks:
             if task["parser_id"].lower() == "table":
-                await finish_status_write(asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, task_doc_id, task_dataset_id, task.get("table_metadata", {})))
+                await finish_status_write(
+                    asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, task_doc_id, task_dataset_id, task.get("table_metadata", {}), discovery=task.get("table_discovery"))
+                )
             await _compile_document(db, task)
             progress_callback(1.0, msg=f"No chunk built from {task_document_name}")
             return
@@ -3449,7 +3454,9 @@ async def do_handle_task(db: Session, task: Any) -> None:
             return
 
         if task["parser_id"].lower() == "table":
-            await finish_status_write(asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, task_doc_id, task_dataset_id, task.get("table_metadata", {})))
+            await finish_status_write(
+                asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, task_doc_id, task_dataset_id, task.get("table_metadata", {}), discovery=task.get("table_discovery"))
+            )
 
         logging.info(f"Indexing doc({task_document_name}), page({task_from_page}-{task_to_page}), chunks({len(chunks)}), elapsed: {timer() - start_ts:.2f}")
 

@@ -24,12 +24,11 @@ from api.db.services import duplicate_name
 from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentDeletePrecondition, DocumentService
 from api.db.services.file2document_service import File2DocumentService
-from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.skills.file_guard import SKILL_SOURCES, file_folder_lock, ordinary_folders
 from api.utils.file_utils import filename_type, read_potential_broken_pdf, sanitize_path, thumbnail_img
 from api.utils.validation_utils import validate_upload_parser_config
 from common import settings
-from common.constants import MAXIMUM_PAGE_NUMBER, FileSource, ParserType, TaskStatus
+from common.constants import MAXIMUM_PAGE_NUMBER, FileSource, ParserType
 from common.misc_utils import get_uuid
 from common.safe_crawl import SafeCrawlNetwork
 from common.ssrf_guard import assert_url_is_safe, pin_dns
@@ -620,7 +619,6 @@ class FileService(CommonService):
         elif any(doc_id not in delete_preconditions for doc_id in doc_ids):
             raise ValueError("Conditional deletion requires a precondition for every document")
         errors = ""
-        kb_table_num_map = {}
         for doc_id in doc_ids:
             try:
                 doc = DocumentService.get_by_id(db, doc_id)
@@ -632,24 +630,11 @@ class FileService(CommonService):
                 if not tenant_id:
                     raise Exception("Tenant not found!")
 
-                # 在删除文档前保存需要的属性，避免访问已删除对象
-                doc_parser = doc.parser_id
-                kb_id = doc.kb_id
-
                 if delete_preconditions is None:
                     if not DocumentService.remove_document(db, doc, tenant_id):
                         raise Exception("Database error (Document removal)!")
                 elif not DocumentService.remove_document(db, doc, tenant_id, precondition=delete_preconditions[doc_id]):
-                    # A changed snapshot must not trigger parser/table cleanup.
                     continue
-
-                if doc_parser == ParserType.TABLE:
-                    if kb_id not in kb_table_num_map:
-                        counts = DocumentService.count_by_kb_id(db, kb_id=kb_id, keywords="", run_status=[TaskStatus.DONE], types=[])
-                        kb_table_num_map[kb_id] = counts
-                    kb_table_num_map[kb_id] -= 1
-                    if kb_table_num_map[kb_id] <= 0:
-                        KnowledgebaseService.delete_field_map(db, kb_id)
             except Exception as e:
                 errors += str(e)
 

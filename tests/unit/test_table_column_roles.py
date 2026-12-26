@@ -141,6 +141,9 @@ async def test_real_build_chunks_merges_kb_config_consumes_carriers_and_cached_k
     assert all(row["important_kwd"] == ["功能", "配置", "参数", "问题", "排查"] for row in rows)
     assert all(TABLE_METADATA not in row and TABLE_ROW_KEY not in row for row in rows)
     assert task["table_metadata"] == {"title": ["First", "Second"], "country": ["Brazil", "Japan"]}
+    assert task["table_discovery"]["table_column_names"] == ["title", "country"]
+    assert set(task["table_discovery"]["field_map"].values()) == {"title", "country"}
+    assert parser == [], "Chunking alone must not publish settings before the worker has committed the metadata"
 
 
 async def test_dataflow_keywords_use_the_same_delimiters_and_whitespace_filter(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:

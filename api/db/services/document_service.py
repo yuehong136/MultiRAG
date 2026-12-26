@@ -2116,6 +2116,7 @@ class DocumentService(CommonService):
                     select(
                         cls.model.id,
                         cls.model.kb_id,
+                        cls.model.parser_id,
                         cls.model.token_num,
                         cls.model.chunk_num,
                         cls.model.thumbnail,
@@ -2209,6 +2210,9 @@ class DocumentService(CommonService):
                 # another document at the same address keeps this object alive.
                 if doc_row["location"] and not file_row["shared_object"]:
                     orphan_file_payloads.append(OrphanFilePayload(file_id=file_id, bucket=doc_row["kb_id"], location=doc_row["location"]))
+
+            if doc_row["parser_id"] == ParserType.TABLE:
+                KnowledgebaseService.refresh_table_parser_fields(db, doc_row["kb_id"], doc_id, {})
 
             deleted_document = db.execute(sa_delete(cls.model).where(cls.model.id == doc_id))
             if not deleted_document.rowcount:
