@@ -316,3 +316,24 @@ def test_dify_prunes_sql_document_deleted_after_native_retrieval(rest_chunk_cont
     response = ctx.request("POST", "/dify/retrieval", credential="sdk_token", json={"knowledge_id": ctx.env["dataset"], "query": "contract"})
     assert response.status_code == 200 and response.json() == {"records": []}, response.text
     assert ctx.snapshot()["document"] is None and len(ctx.native()) == 1
+
+
+def test_single_and_batch_delete_disappear_from_retrieval_without_dropping_survivors(rest_chunk_contract: RestChunkContract) -> None:
+    ctx = rest_chunk_contract
+    ids = [ctx.add(f"contract recall marker {index}")["id"] for index in range(5)]
+    assert len(set(ids)) == 5
+
+    def assert_visible(expected: list[str]) -> None:
+        ctx.wait_for_count(len(expected))
+        result = ctx.retrieve(question="contract recall marker")
+        assert result.status_code == 200 and result.json()["code"] == 0, result.text
+        chunks = result.json()["data"]["chunks"]
+        assert len(chunks) == len(expected) and {c["id"] for c in chunks} == set(expected)
+        assert {c["pk"] for c in ctx.native()} == set(expected)
+        ctx.assert_count(len(expected))
+
+    assert_visible(ids)
+    for deleted, survivors in ((ids[:1], ids[1:]), (ids[1:4], ids[4:])):
+        response = ctx.request("DELETE", json={"chunk_ids": deleted})
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        assert_visible(survivors)
