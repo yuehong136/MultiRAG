@@ -13,6 +13,8 @@ import (
 
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+
+	"multirag/internal/common"
 )
 
 type searchbotTestDriver struct {
@@ -20,7 +22,7 @@ type searchbotTestDriver struct {
 	chat func(string, *models.APIConfig, []models.Message, *models.ChatConfig) (*models.ChatResponse, error)
 }
 
-func (d *searchbotTestDriver) ChatWithMessages(name string, messages []models.Message, api *models.APIConfig, config *models.ChatConfig) (*models.ChatResponse, error) {
+func (d *searchbotTestDriver) ChatWithMessages(name string, messages []models.Message, api *models.APIConfig, config *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
 	return d.chat(name, api, messages, config)
 }
 

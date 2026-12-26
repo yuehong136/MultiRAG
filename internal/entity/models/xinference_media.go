@@ -1,12 +1,16 @@
 package models
 
-import "fmt"
+import (
+	"fmt"
 
-func (x *XinferenceModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+	"multirag/internal/common"
+)
+
+func (x *XinferenceModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	return multipartASR(x.httpClient, x.BaseURL, x.URLSuffix.ASR, name, audio, api, config, mediaHTTPOptions{optionalAPIKey: true})
 }
 
-func (x *XinferenceModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (x *XinferenceModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, err := speechInput(name, text, config)
 	if err != nil {
 		return nil, err

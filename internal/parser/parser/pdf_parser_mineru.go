@@ -54,7 +54,7 @@ func parsePDFWithMinerU(ctx context.Context, filename string, data []byte, parse
 		apiConfig.APIKey = &apiKey
 	}
 
-	task, err := driver.ParseFile(&backend, data, "", apiConfig)
+	task, err := driver.ParseFile(&backend, data, "", apiConfig, nil)
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: MinerU submit: %w", err)}
 	}

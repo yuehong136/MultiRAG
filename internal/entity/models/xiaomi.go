@@ -54,11 +54,12 @@ func xiaomiChatBody(name string, messages []Message, config *ChatConfig, stream 
 		}
 		body["thinking"] = map[string]any{"type": thinking}
 	}
+	addBoundChatTools(body, config, stream)
 	return body, nil
 }
 
 // This catalog has no model discovery endpoint. A successful chat does not
-// establish support for discovery, tools or other model capabilities.
+// establish support for discovery or other model capabilities.
 func (m *XiaomiModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	return nil, fmt.Errorf("%w: xiaomi model discovery", ErrUnsupportedCapability)
 }

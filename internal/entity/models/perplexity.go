@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 // PerplexityModel retains the Sonar chat contract and decodes native int8
@@ -29,7 +31,7 @@ func NewPerplexityModel(urls map[string]string, suffix URLSuffix) *PerplexityMod
 	return &PerplexityModel{d}
 }
 
-func (p *PerplexityModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (p *PerplexityModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}

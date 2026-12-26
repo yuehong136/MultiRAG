@@ -221,7 +221,7 @@ func TestProviderFixReplicateRerank(t *testing.T) {
 							fmt.Fprintf(w, `{"id":"pred-1","status":"succeeded","output":%s}`, raw)
 						}
 					}))
-					result, err := newReplicateTestModel(srv.URL).Rerank(&name, "q", []string{"a", "b", "c"}, &APIConfig{APIKey: stringPtr("key")}, &RerankConfig{TopN: top})
+					result, err := newReplicateTestModel(srv.URL).Rerank(&name, "q", []string{"a", "b", "c"}, &APIConfig{APIKey: stringPtr("key")}, &RerankConfig{TopN: top}, nil)
 					expected := 3
 					if top == 1 {
 						expected = 1
@@ -244,7 +244,7 @@ func TestProviderFixReplicateRerankRawAndTerminal(t *testing.T) {
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprintf(w, `{"id":"p","status":"succeeded","output":%s}`, raw)
 			}))
-			data, err := newReplicateTestModel(srv.URL).Rerank(stringPtr("owner/model"), "q", []string{"a"}, &APIConfig{APIKey: stringPtr("key")}, nil)
+			data, err := newReplicateTestModel(srv.URL).Rerank(stringPtr("owner/model"), "q", []string{"a"}, &APIConfig{APIKey: stringPtr("key")}, nil, nil)
 			if err == nil || data != nil {
 				t.Fatal(data, err)
 			}
@@ -255,7 +255,7 @@ func TestProviderFixReplicateRerankRawAndTerminal(t *testing.T) {
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprintf(w, `{"id":"p","status":%q,"output":[0]}`, status)
 			}))
-			if data, err := newReplicateTestModel(srv.URL).Rerank(stringPtr("owner/model"), "q", []string{"a"}, &APIConfig{APIKey: stringPtr("key")}, nil); err == nil || data != nil {
+			if data, err := newReplicateTestModel(srv.URL).Rerank(stringPtr("owner/model"), "q", []string{"a"}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err == nil || data != nil {
 				t.Fatal(data, err)
 			}
 		})
@@ -272,7 +272,7 @@ func TestProviderFixReplicateRerankRawAndTerminal(t *testing.T) {
 		}))
 		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
 		defer cancel()
-		if _, err := newReplicateTestModel(srv.URL).Rerank(stringPtr("owner/model"), "q", []string{"a"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := newReplicateTestModel(srv.URL).Rerank(stringPtr("owner/model"), "q", []string{"a"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}
 	})
@@ -295,17 +295,17 @@ func TestProviderFixTokenHubZeroAndInvalid(t *testing.T) {
 	zero := 0.0
 	yes := true
 	messages := []Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}
-	result, err := d.ChatWithMessages("model", messages, &APIConfig{APIKey: stringPtr("key")}, &ChatConfig{Temperature: &zero, TopP: &zero, Stream: &yes})
+	result, err := d.ChatWithMessages("model", messages, &APIConfig{APIKey: stringPtr("key")}, &ChatConfig{Temperature: &zero, TopP: &zero, Stream: &yes}, nil)
 	if err != nil || *result.Answer != "ok" {
 		t.Fatal(result, err)
 	}
 	for _, temp := range []float64{math.NaN(), math.Inf(1), -1, 3} {
-		if _, err := d.ChatWithMessages("model", messages, &APIConfig{APIKey: stringPtr("key")}, &ChatConfig{Temperature: &temp}); err == nil {
+		if _, err := d.ChatWithMessages("model", messages, &APIConfig{APIKey: stringPtr("key")}, &ChatConfig{Temperature: &temp}, nil); err == nil {
 			t.Fatal("invalid temperature")
 		}
 	}
 	for _, messages := range [][]Message{nil, {{Role: "invalid", Content: "q"}}, {{Role: "user", Content: 3}}} {
-		if _, err := d.ChatWithMessages("model", messages, &APIConfig{APIKey: stringPtr("key")}, nil); err == nil {
+		if _, err := d.ChatWithMessages("model", messages, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err == nil {
 			t.Fatal("invalid messages")
 		}
 	}
@@ -353,20 +353,20 @@ func TestProviderFixXAIAudio(t *testing.T) {
 	}))
 	x := NewXAIModel(map[string]string{"default": srv.URL}, URLSuffix{ASR: "stt", TTS: "tts"})
 	api := &APIConfig{APIKey: stringPtr("key")}
-	asr, err := x.TranscribeAudio(stringPtr("stt"), []byte("wav-data"), api, &ASRConfig{Language: []string{"zh"}, Params: map[string]any{"temperature": float64(0)}})
+	asr, err := x.TranscribeAudio(stringPtr("stt"), []byte("wav-data"), api, &ASRConfig{Language: []string{"zh"}, Params: map[string]any{"temperature": float64(0)}}, nil)
 	if err != nil || *asr.Text != "识别结果" {
 		t.Fatal(asr, err)
 	}
-	speech, err := x.AudioSpeech(stringPtr("eve"), "hello", api, nil)
+	speech, err := x.AudioSpeech(stringPtr("eve"), "hello", api, nil, nil)
 	if err != nil || string(speech.Audio) != "mp3-data" {
 		t.Fatal(speech, err)
 	}
 	var data []byte
-	if err := x.AudioSpeechWithSender(stringPtr("eve"), "hello", api, nil, func(r *TTSResponse) error { data = append(data, r.Audio...); return nil }); err != nil || string(data) != "mp3-data" {
+	if err := x.AudioSpeechWithSender(stringPtr("eve"), "hello", api, nil, nil, func(r *TTSResponse) error { data = append(data, r.Audio...); return nil }); err != nil || string(data) != "mp3-data" {
 		t.Fatal(err, string(data))
 	}
 	marker := errors.New("sender stopped")
-	if err := x.AudioSpeechWithSender(stringPtr("eve"), "hello", api, nil, func(*TTSResponse) error { return marker }); !errors.Is(err, marker) {
+	if err := x.AudioSpeechWithSender(stringPtr("eve"), "hello", api, nil, nil, func(*TTSResponse) error { return marker }); !errors.Is(err, marker) {
 		t.Fatal(err)
 	}
 }
@@ -382,7 +382,7 @@ func TestProviderFixXAIAudioFailures(t *testing.T) {
 			}))
 			x := NewXAIModel(map[string]string{"default": srv.URL}, URLSuffix{TTS: "tts"})
 			calls := 0
-			if err := x.AudioSpeechWithSender(stringPtr("eve"), "hello", &APIConfig{APIKey: stringPtr("key")}, nil, func(*TTSResponse) error { calls++; return nil }); err == nil || calls != 0 {
+			if err := x.AudioSpeechWithSender(stringPtr("eve"), "hello", &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(*TTSResponse) error { calls++; return nil }); err == nil || calls != 0 {
 				t.Fatal(err, calls)
 			}
 		})
@@ -397,7 +397,7 @@ func TestProviderFixXAIAudioFailures(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
 		defer cancel()
 		x := NewXAIModel(map[string]string{"default": srv.URL}, URLSuffix{TTS: "tts"})
-		if err := x.AudioSpeechWithSender(stringPtr("eve"), "hello", &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, func(*TTSResponse) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
+		if err := x.AudioSpeechWithSender(stringPtr("eve"), "hello", &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil, func(*TTSResponse) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}
 	})
@@ -422,7 +422,7 @@ func TestProviderFixRegionalInstanceIsolation(t *testing.T) {
 			urls["china"] = "https://mutated.invalid"
 			region := "china"
 			api := &APIConfig{APIKey: stringPtr("china-key"), Region: &region}
-			if _, err := d.ChatWithMessages("m", []Message{{Role: "user", Content: "q"}}, api, nil); err != nil {
+			if _, err := d.ChatWithMessages("m", []Message{{Role: "user", Content: "q"}}, api, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if calls.Load() != 1 {

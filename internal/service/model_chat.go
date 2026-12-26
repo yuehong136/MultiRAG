@@ -41,7 +41,7 @@ func (s *SearchbotService) Chat(ctx context.Context, tenantID string, selector a
 		api = *model.APIConfig
 	}
 	api.Context, local.APIConfig = ctx, &api
-	response, err := local.ChatWithMessages(messages, config)
+	response, err := local.ChatWithMessages(messages, config, nil)
 	if err != nil {
 		return "", err
 	}
@@ -56,7 +56,7 @@ func chatStreamWithContext(ctx context.Context, model *models.ChatModel, message
 		api = *model.APIConfig
 	}
 	api.Context, local.APIConfig = ctx, &api
-	return local.ChatStreamlyWithSender(messages, config, send)
+	return local.ChatStreamlyWithSender(messages, config, nil, send)
 }
 
 // StreamMindMap may replace a deleted saved ID with the owner's default before

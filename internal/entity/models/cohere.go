@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // CoHereModel adapts Cohere V2 chat, embeddings and rerank to ModelDriver.
@@ -59,7 +61,7 @@ func decodeCoHereJSON(reader io.Reader, target any) error {
 	return nil
 }
 
-func (c *CoHereModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (c *CoHereModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	body, err := cohereChatBody(name, messages, config, false)
 	if err != nil {
 		return nil, err
@@ -106,7 +108,7 @@ func (c *CoHereModel) ChatWithMessages(name string, messages []Message, api *API
 	return &ChatResponse{Answer: &a, ReasoningContent: &r}, nil
 }
 
-func (c *CoHereModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
+func (c *CoHereModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	api, cancelCall := modelStreamConfig(api)
 	defer cancelCall()
 	if sender == nil {
@@ -193,7 +195,7 @@ func (c *CoHereModel) ChatStreamlyWithSender(name string, messages []Message, ap
 	return io.ErrUnexpectedEOF
 }
 
-func (c *CoHereModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (c *CoHereModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
@@ -263,7 +265,7 @@ func (c *CoHereModel) Embed(name *string, texts []string, api *APIConfig, config
 	return embeddingData(vectors), nil
 }
 
-func (c *CoHereModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (c *CoHereModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(c.httpClient, c.BaseURL, c.URLSuffix.Rerank, name, query, texts, api, config, nil)
 }
 

@@ -13,6 +13,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // VolcEngine implements Ark chat, discovery and text input to multimodal embedding.
@@ -130,11 +132,11 @@ func (v *VolcEngine) chat(name string, messages []Message, apiConfig *APIConfig,
 	message := result.Choices[0].Message
 	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
 }
-func (v *VolcEngine) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (v *VolcEngine) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	return v.chat(name, messages, apiConfig, config)
 }
 
-func (v *VolcEngine) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
+func (v *VolcEngine) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
@@ -232,7 +234,7 @@ func (v *VolcEngine) CheckConnection(config *APIConfig) error {
 	return resp.Body.Close()
 }
 
-func (v *VolcEngine) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (v *VolcEngine) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}

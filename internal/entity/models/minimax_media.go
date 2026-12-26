@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+
+	"multirag/internal/common"
 )
 
 type minimaxSpeechEvent struct {
@@ -92,7 +94,7 @@ func minimaxSpeechBody(name *string, text string, config *TTSConfig, stream bool
 	}
 	return body, format, nil
 }
-func (m *MinimaxModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (m *MinimaxModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, err := minimaxSpeechBody(name, text, config, false)
 	if err != nil {
 		return nil, err
@@ -128,7 +130,7 @@ func (m *MinimaxModel) AudioSpeech(name *string, text string, api *APIConfig, co
 	}
 	return result, nil
 }
-func (m *MinimaxModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, send func(*TTSResponse) error) error {
+func (m *MinimaxModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
 	if send == nil {
 		return fmt.Errorf("speech sender is required")
 	}

@@ -79,12 +79,12 @@ func TestLMStudioConfiguredInstanceHTTPIsolation(t *testing.T) {
 			bound := models.NewChatModel(driver, &test.name, api)
 			bound.ModelConfig.Thinking = &off
 			history := []models.Message{{Role: "system", Content: "rules"}, {Role: "assistant", Content: "previous"}, {Role: "user", Content: "q"}}
-			response, err := bound.ChatWithMessages(history, nil)
+			response, err := bound.ChatWithMessages(history, nil, nil)
 			if err != nil || response == nil || *response.Answer != test.name || *response.ReasoningContent != "reason" {
 				t.Fatal(response, err)
 			}
 			var frames []string
-			err = bound.ChatStreamlyWithSender(history, nil, func(c, r *string) error {
+			err = bound.ChatStreamlyWithSender(history, nil, nil, func(c, r *string) error {
 				if r != nil {
 					frames = append(frames, *r)
 				}

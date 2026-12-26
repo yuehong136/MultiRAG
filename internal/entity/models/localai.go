@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"multirag/internal/common"
 )
 
 // LocalAIModel uses a tenant endpoint, optional authentication, and no media capability.
@@ -119,7 +121,7 @@ func (m localAIMessage) reasoning() *string {
 	}
 	return nil
 }
-func (l *LocalAIModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (l *LocalAIModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	body, err := localAIChatBody(name, messages, config, false)
 	if err != nil {
 		return nil, err
@@ -153,7 +155,7 @@ func (l *LocalAIModel) ChatWithMessages(name string, messages []Message, api *AP
 	return &ChatResponse{Answer: message.Content, ReasoningContent: message.reasoning()}, nil
 }
 
-func (l *LocalAIModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
+func (l *LocalAIModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	if sender == nil {
 		return fmt.Errorf("sender is required")
 	}
@@ -287,10 +289,10 @@ func (l *LocalAIModel) ChatStreamlyWithSender(name string, messages []Message, a
 	}
 	return io.ErrUnexpectedEOF
 }
-func (l *LocalAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (l *LocalAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(l.httpClient, l.BaseURL, l.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{optionalAPIKey: true})
 }
-func (l *LocalAIModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (l *LocalAIModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(l.httpClient, l.BaseURL, l.URLSuffix.Rerank, name, query, texts, api, config, map[string]any{"return_documents": nil}, rerankHTTPOptions{optionalAPIKey: true})
 }
 func (l *LocalAIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {

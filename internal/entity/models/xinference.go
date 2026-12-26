@@ -3,6 +3,8 @@ package models
 import (
 	"maps"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // XinferenceModel reuses the local OpenAI transport, optional authentication,
@@ -28,20 +30,20 @@ func xinferenceChatConfig(config *ChatConfig) *ChatConfig {
 	return &local
 }
 
-func (x *XinferenceModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
-	return x.LocalAIModel.ChatWithMessages(name, messages, api, xinferenceChatConfig(config))
+func (x *XinferenceModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	return x.LocalAIModel.ChatWithMessages(name, messages, api, xinferenceChatConfig(config), modelUsage)
 }
 
-func (x *XinferenceModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
-	return x.LocalAIModel.ChatStreamlyWithSender(name, messages, api, xinferenceChatConfig(config), sender)
+func (x *XinferenceModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	return x.LocalAIModel.ChatStreamlyWithSender(name, messages, api, xinferenceChatConfig(config), modelUsage, sender)
 }
 
-func (x *XinferenceModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
-	return x.LocalAIModel.Embed(name, texts, api, config)
+func (x *XinferenceModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	return x.LocalAIModel.Embed(name, texts, api, config, modelUsage)
 }
 
-func (x *XinferenceModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
-	return x.LocalAIModel.Rerank(name, query, texts, api, config)
+func (x *XinferenceModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	return x.LocalAIModel.Rerank(name, query, texts, api, config, modelUsage)
 }
 
 var _ ModelDriver = (*XinferenceModel)(nil)

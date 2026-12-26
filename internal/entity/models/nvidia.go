@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 // NVIDIAModel implements NVIDIA chat, embeddings, reranking and model discovery.
@@ -44,7 +46,7 @@ func nvidiaChatBody(name string, messages []Message, config *ChatConfig, stream 
 	return body, nil
 }
 
-func (n *NVIDIAModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (n *NVIDIAModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	inputType := "query"
 	if config != nil && !config.Query {
 		inputType = "passage"
@@ -67,7 +69,7 @@ func (n *NVIDIAModel) Embed(name *string, texts []string, api *APIConfig, config
 }
 
 // Rerank uses NIM's query/passages payload and preserves raw logit scores.
-func (n *NVIDIAModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (n *NVIDIAModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	top, err := RerankTopN(len(texts), config)
 	if err != nil {
 		return nil, err

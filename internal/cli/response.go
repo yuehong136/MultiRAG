@@ -121,11 +121,11 @@ func (r *SimpleResponse) PrintOut() {
 }
 
 type NonStreamResponse struct {
-	Code             int               `json:"code"`
-	ReasoningContent string            `json:"reasoning_content"`
-	Answer           string            `json:"answer"`
-	Message          string            `json:"message"`
-	Usage            *models.ChatUsage `json:"usage,omitempty"`
+	Code             int                `json:"code"`
+	ReasoningContent string             `json:"reasoning_content"`
+	Answer           string             `json:"answer"`
+	Message          string             `json:"message"`
+	Usage            *models.TokenUsage `json:"usage,omitempty"`
 	Duration         float64
 	outputFormat     OutputFormat
 }

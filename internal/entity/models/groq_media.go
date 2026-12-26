@@ -3,6 +3,8 @@ package models
 import (
 	"fmt"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 func groqChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
@@ -30,7 +32,7 @@ func groqChatBody(name string, messages []Message, config *ChatConfig, stream bo
 	return body, nil
 }
 
-func (g *GroqModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+func (g *GroqModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	local, cancel := modelLongOpConfig(api)
 	defer cancel()
 	resp, format, err := openAIASRRequest(g.httpClient, g.BaseURL, g.URLSuffix.ASR, name, audio, local, config, false)
@@ -41,7 +43,7 @@ func (g *GroqModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, 
 	return decodeAudioTranscription(resp, format, local)
 }
 
-func (g *GroqModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (g *GroqModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, err := openAISpeechBody(name, text, config, false)
 	if err != nil {
 		return nil, err

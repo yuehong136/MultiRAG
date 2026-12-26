@@ -62,7 +62,7 @@ func TestMinerULocalMultipartAndResult(t *testing.T) {
 			}
 			base["default"] = "http://changed.invalid"
 			api := &APIConfig{APIKey: &key}
-			task, err := driver.(FileParser).ParseFile(nil, []byte("%PDF-local"), "", api)
+			task, err := driver.(FileParser).ParseFile(nil, []byte("%PDF-local"), "", api, nil)
 			if err != nil || task.TaskID != "job-1" || task.Status != "pending" || len(task.Segments) != 0 {
 				t.Fatal(task, err)
 			}
@@ -95,7 +95,7 @@ func TestMinerULocalRejectsInvalidResponses(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, test.response) }))
 			defer srv.Close()
 			m := NewMinerULocalModel(map[string]string{"default": srv.URL}, URLSuffix{DocumentParse: "file_parse"})
-			if _, err := m.ParseFile(nil, []byte("pdf"), "", nil); err == nil || strings.Contains(err.Error(), "private-secret") {
+			if _, err := m.ParseFile(nil, []byte("pdf"), "", nil, nil); err == nil || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal("accepted invalid response or leaked body", err)
 			}
 		})
@@ -121,10 +121,10 @@ func TestMinerULocalInputCancellationAndHTTP(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := NewMinerULocalModel(map[string]string{"default": srv.URL}, URLSuffix{DocumentParse: "file_parse", Task: "tasks"})
-	if _, err := m.ParseFile(nil, nil, "", nil); err == nil {
+	if _, err := m.ParseFile(nil, nil, "", nil, nil); err == nil {
 		t.Fatal("empty file accepted")
 	}
-	if _, err := m.ParseFile(nil, []byte("pdf"), "https://files.invalid/a.pdf", nil); !errors.Is(err, ErrUnsupportedCapability) {
+	if _, err := m.ParseFile(nil, []byte("pdf"), "https://files.invalid/a.pdf", nil, nil); !errors.Is(err, ErrUnsupportedCapability) {
 		t.Fatal(err)
 	}
 	if _, err := m.ShowTask("../job", nil); err == nil || calls.Load() != 0 {
@@ -132,7 +132,7 @@ func TestMinerULocalInputCancellationAndHTTP(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := m.ParseFile(nil, []byte("pdf"), "", &APIConfig{Context: ctx}); !errors.Is(err, context.Canceled) {
+	if _, err := m.ParseFile(nil, []byte("pdf"), "", &APIConfig{Context: ctx}, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancellation lost", err)
 	}
 	if _, err := m.ShowTask("job-1", nil); err == nil || strings.Contains(err.Error(), "private-secret") {

@@ -222,7 +222,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if !ok {
 				t.Fatal("ASR capability missing")
 			}
-			result, err := capability.TranscribeAudio(&resolvedName, audio, api, nil)
+			result, err := capability.TranscribeAudio(&resolvedName, audio, api, nil, nil)
 			if err != nil || result == nil || result.Text == nil || *result.Text != "catalog zero works" {
 				t.Fatal("controlled default ASR failed", err)
 			}
@@ -276,7 +276,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				if !ok {
 					t.Fatal("explicit zero custom ASR capability missing")
 				}
-				customResult, err := customASR.TranscribeAudio(&customName, audio, customAPI, nil)
+				customResult, err := customASR.TranscribeAudio(&customName, audio, customAPI, nil, nil)
 				if err != nil || customResult == nil || customResult.Text == nil || *customResult.Text != "catalog zero works" {
 					t.Fatal("explicit zero controlled ASR failed", err)
 				}

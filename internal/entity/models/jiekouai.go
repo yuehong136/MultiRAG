@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 type JieKouAIModel struct{ *openAIChatDriver }
@@ -46,11 +48,11 @@ func jieKouAIModelName(name *string) *string {
 	return &value
 }
 
-func (j *JieKouAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (j *JieKouAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(j.httpClient, j.BaseURL, j.URLSuffix.Embedding, jieKouAIModelName(name), texts, api, config)
 }
 
-func (j *JieKouAIModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (j *JieKouAIModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	if len(texts) > 0 && strings.TrimSpace(query) == "" {
 		return nil, fmt.Errorf("jiekouai: rerank query is required")
 	}

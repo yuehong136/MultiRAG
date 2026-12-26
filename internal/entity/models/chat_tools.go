@@ -59,7 +59,7 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 
 // Each tool round makes one provider request. Keep the per-response usage
 // local to the invocation since parallel nodes can share the same model.
-func recordUsageFromResponse(ctx context.Context, usage *ChatUsage, estimate int) int {
+func recordUsageFromResponse(ctx context.Context, usage *TokenUsage, estimate int) int {
 	if usage != nil && usage.TotalTokens > 0 {
 		tokenizer.RecordRunTokenUsage(ctx, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens)
 		return usage.TotalTokens
@@ -70,7 +70,7 @@ func recordUsageFromResponse(ctx context.Context, usage *ChatUsage, estimate int
 	return estimate
 }
 
-func recordToolUsage(ctx context.Context, usage *ChatUsage, text string) int {
+func recordToolUsage(ctx context.Context, usage *TokenUsage, text string) int {
 	if usage != nil && usage.TotalTokens > 0 {
 		return recordUsageFromResponse(ctx, usage, 0)
 	}
@@ -94,7 +94,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		var resp *ChatResponse
 		err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, nil, func() error {
 			var callErr error
-			resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg)
+			resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg, nil)
 			return callErr
 		})
 		if err != nil {
@@ -134,7 +134,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 	var resp *ChatResponse
 	err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, nil, func() error {
 		var callErr error
-		resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg)
+		resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg, nil)
 		return callErr
 	})
 	if err != nil {
@@ -198,7 +198,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, &outputStarted, func() error {
 			tcs = nil
 			cfg.UsageResult = nil
-			return cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, func(delta *string, reason *string) error {
+			return cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, nil, func(delta *string, reason *string) error {
 				if reason != nil && *reason != "" || delta != nil && *delta != "" && *delta != "[DONE]" {
 					outputStarted = true
 				}
@@ -274,9 +274,9 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 	cfg.Tools = nil
 	cfg.ToolChoice = nil
 	cfg.ToolCallsResult = nil
-	cfg.UsageResult = new(ChatUsage)
+	cfg.UsageResult = new(TokenUsage)
 	var fallback strings.Builder
-	err := cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, func(delta, reason *string) error {
+	err := cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, nil, func(delta, reason *string) error {
 		if reason != nil {
 			fallback.WriteString(*reason)
 		}

@@ -53,7 +53,7 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 			return nil, fmt.Errorf("%w: missing or conflicting tool binding", ErrUnsupportedCapability)
 		}
 		switch m.inner.ModelDriver.(type) {
-		case *DeepSeekModel, *OpenAIModel, *MoonshotModel, *BaiduModel, *MinimaxModel:
+		case *DeepSeekModel, *OpenAIModel, *MoonshotModel, *BaiduModel, *MinimaxModel, *XiaomiModel:
 		default:
 			return nil, fmt.Errorf("%w: tool calling", ErrUnsupportedCapability)
 		}
@@ -269,7 +269,7 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 	if len(m.tools) > 0 {
 		// The ReAct runner owns invocation. The bound text-only helper must
 		// neither dispatch the same call twice nor reject a tool-only reply.
-		response, err = cm.ModelDriver.ChatWithMessages(*cm.ModelName, messages, cm.APIConfig, &cm.ModelConfig)
+		response, err = cm.ModelDriver.ChatWithMessages(*cm.ModelName, messages, cm.APIConfig, &cm.ModelConfig, nil)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -280,7 +280,7 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 			recordUsageFromResponse(ctx, response.Usage, 0)
 		}
 	} else {
-		response, err = cm.ChatWithMessages(messages, nil)
+		response, err = cm.ChatWithMessages(messages, nil, nil)
 	}
 	if err != nil {
 		return nil, err
@@ -330,6 +330,10 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			select {
 			case e, ok := <-events:
 				if !ok {
+					// Cancellation and the provider closing events can race.
+					if err := callCtx.Err(); err != nil {
+						sw.Send(nil, err)
+					}
 					return
 				}
 				if sw.Send(e.message, e.err) {
@@ -368,7 +372,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 		var err error
 		if len(m.tools) > 0 {
 			cfg := &cm.ModelConfig
-			err = cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, messages, cm.APIConfig, cfg, sender)
+			err = cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, messages, cm.APIConfig, cfg, nil, sender)
 			if err == nil {
 				err = callCtx.Err()
 			}
@@ -388,7 +392,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 				}
 			}
 		} else {
-			err = cm.ChatStreamlyWithSender(messages, nil, sender)
+			err = cm.ChatStreamlyWithSender(messages, nil, nil, sender)
 		}
 		if err != nil {
 			select {

@@ -92,7 +92,7 @@ func TestSiliconFlowMalformedEmbeddingAndRerank(t *testing.T) {
 			config := &APIConfig{APIKey: &key}
 			var err error
 			if test.path == "embeddings" {
-				_, err = embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, config, nil))
+				_, err = embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, config, nil, nil))
 			} else {
 				_, err = NewRerankModel(driver, &name, config).Rerank("q", []string{"doc"})
 			}
@@ -143,7 +143,7 @@ func TestSiliconFlowRejectsDuplicateIndexesAndDimensions(t *testing.T) {
 			config := &APIConfig{APIKey: &key}
 			var err error
 			if test.path == "embeddings" {
-				_, err = embeddingVectorsForTest(driver.Embed(&name, []string{"a", "b"}, config, nil))
+				_, err = embeddingVectorsForTest(driver.Embed(&name, []string{"a", "b"}, config, nil, nil))
 			} else {
 				_, err = NewRerankModel(driver, &name, config).Rerank("q", []string{"a", "b"})
 			}

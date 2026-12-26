@@ -2949,7 +2949,7 @@ def test_builtin_dataset_creation_preserves_the_selected_embedding(http: tuple[A
 def test_chat_usage_is_per_request_and_matches_sql(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     from api.db.services import tenant_llm_service
     from api.db.services.tenant_llm_service import TenantLLMService
-    from common.token_utils import AgentRunUsage, ChatTokens, agent_run_usage
+    from common.token_utils import AgentRunUsage, ChatTokens, agent_run_usage, chat_tokens_from_response
 
     client, owner, engine, _ = http
     with Session(engine) as db:
@@ -2967,6 +2967,8 @@ def test_chat_usage_is_per_request_and_matches_sql(http: tuple[Any, ...], monkey
                     return "first", ChatTokens(10, 7, 3)
                 case "second":
                     return "second", ChatTokens(8, 5, 3)
+                case "reported-zero":
+                    return "free", chat_tokens_from_response({"usage": {"total_tokens": 0}})
                 case "fail":
                     raise RuntimeError("private-provider-error")
                 case _:
@@ -2986,6 +2988,9 @@ def test_chat_usage_is_per_request_and_matches_sql(http: tuple[Any, ...], monkey
         unknown = client.post(path, json={"message": "unknown"})
         assert unknown.json()["data"] == {"answer": "unknown", "reasoning_content": ""}
         assert enclosing.snapshot() == {"prompt_tokens": 22, "completion_tokens": 16, "total_tokens": 38, "calls": 3}
+        free = client.post(path, json={"message": "reported-zero"})
+        assert free.status_code == 200 and free.json()["data"] == {"answer": "free", "reasoning_content": "", "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
+        assert enclosing.snapshot() == {"prompt_tokens": 22, "completion_tokens": 16, "total_tokens": 38, "calls": 4}
         with Session(engine) as reader:
             assert reader.get(TenantModel, identifier).used_tokens == 18
     finally:

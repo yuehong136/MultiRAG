@@ -8,11 +8,14 @@ import (
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 	"io"
+	"multirag/internal/tokenizer"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"multirag/internal/common"
 )
 
 type einoProbeDriver struct {
@@ -22,7 +25,7 @@ type einoProbeDriver struct {
 	config  chan ChatConfig
 }
 
-func (d *einoProbeDriver) ChatWithMessages(_ string, messages []Message, api *APIConfig, cfg *ChatConfig) (*ChatResponse, error) {
+func (d *einoProbeDriver) ChatWithMessages(_ string, messages []Message, api *APIConfig, cfg *ChatConfig, _ *common.ModelUsage) (*ChatResponse, error) {
 	if err := api.Context.Err(); err != nil {
 		return nil, err
 	}
@@ -33,7 +36,7 @@ func (d *einoProbeDriver) ChatWithMessages(_ string, messages []Message, api *AP
 	answer, reason := "answer", "reason"
 	return &ChatResponse{Answer: &answer, ReasoningContent: &reason}, nil
 }
-func (d *einoProbeDriver) ChatStreamlyWithSender(_ string, _ []Message, api *APIConfig, _ *ChatConfig, send func(*string, *string) error) error {
+func (d *einoProbeDriver) ChatStreamlyWithSender(_ string, _ []Message, api *APIConfig, _ *ChatConfig, _ *common.ModelUsage, send func(*string, *string) error) error {
 	close(d.started)
 	defer close(d.stopped)
 	<-api.Context.Done()
@@ -94,7 +97,7 @@ func TestEinoAdapterStreamCloseCancelsStalledProvider(t *testing.T) {
 
 type einoCompletedDriver struct{ DummyModel }
 
-func (d *einoCompletedDriver) ChatStreamlyWithSender(_ string, _ []Message, _ *APIConfig, _ *ChatConfig, send func(*string, *string) error) error {
+func (d *einoCompletedDriver) ChatStreamlyWithSender(_ string, _ []Message, _ *APIConfig, _ *ChatConfig, _ *common.ModelUsage, send func(*string, *string) error) error {
 	answer, done := "answer", "[DONE]"
 	if err := send(nil, nil); err != nil {
 		return err
@@ -176,16 +179,18 @@ func TestEinoAdapterHTTPReaderCloseCancelsRequest(t *testing.T) {
 }
 
 func TestEinoDeepSeekBoundToolsAndHistory(t *testing.T) {
-	checkBoundToolsAndHistory(t, func(url string) ModelDriver { return newDeepSeekForTest(url) })
+	checkBoundToolsAndHistory(t, "deepseek-chat", nil, func(url string) ModelDriver { return newDeepSeekForTest(url) })
 }
 
 func TestEinoProviderBoundToolsAndHistory(t *testing.T) {
-	for _, provider := range []string{"moonshot", "minimax", "baidu"} {
+	for _, provider := range []string{"moonshot", "minimax", "baidu", "openai"} {
 		t.Run(provider, func(t *testing.T) {
-			checkBoundToolsAndHistory(t, func(url string) ModelDriver {
+			checkBoundToolsAndHistory(t, "deepseek-chat", nil, func(url string) ModelDriver {
 				bases := map[string]string{"default": url}
 				suffix := URLSuffix{Chat: "chat/completions"}
 				switch provider {
+				case "openai":
+					return NewOpenAIModel(bases, suffix)
 				case "moonshot":
 					return NewMoonshotModel(bases, suffix)
 				case "minimax":
@@ -198,7 +203,7 @@ func TestEinoProviderBoundToolsAndHistory(t *testing.T) {
 	}
 }
 
-func checkBoundToolsAndHistory(t *testing.T, driver func(string) ModelDriver) {
+func checkBoundToolsAndHistory(t *testing.T, name string, infoModel *Model, driver func(string) ModelDriver) {
 	t.Helper()
 	var requests atomic.Int32
 	srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,6 +211,9 @@ func checkBoundToolsAndHistory(t *testing.T, driver func(string) ModelDriver) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 			return
+		}
+		if body["model"] != name {
+			t.Errorf("model=%v, want %s", body["model"], name)
 		}
 		if requests.Add(1) == 3 {
 			if body["tools"] != nil || body["tool_choice"] != nil {
@@ -242,8 +250,8 @@ func checkBoundToolsAndHistory(t *testing.T, driver func(string) ModelDriver) {
 		}
 		io.WriteString(w, `{"choices":[{"finish_reason":"tool_calls","message":{"reasoning_content":"\nthinking","content":null,"tool_calls":[{"type":"function","id":"first","function":{"name":"search_my_dataset","arguments":"{\"query\":\"a\"}"}}]}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`)
 	}))
-	key, name := "test", "deepseek-chat"
-	cm := NewChatModel(driver(srv.URL), &name, &APIConfig{APIKey: &key})
+	key := "test"
+	cm := NewChatModel(driver(srv.URL), &name, &APIConfig{APIKey: &key, ModelInfo: infoModel})
 	base := NewEinoChatModel(cm, nil)
 	info := &schema.ToolInfo{Name: "search_my_dataset", Desc: "Search.", ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{"query": {Type: schema.String, Required: true}})}
 	bound, err := base.WithTools([]*schema.ToolInfo{info})
@@ -318,5 +326,90 @@ func TestProviderToolDefaultsAndErrors(t *testing.T) {
 	}
 	if err := readLegacyChatWithTools(strings.NewReader("data: "+invalid+"\n\ndata: [DONE]\n\n"), &APIConfig{}, true, func(*string, *string) error { return nil }, cfg); err == nil {
 		t.Fatal("provider stream error accepted")
+	}
+}
+
+// An answer after a tool must reach the reader before the producer can finish.
+// The usage frame can follow finish_reason and belongs to this request alone.
+func TestEinoToolStreamDeliversBeforeTerminal(t *testing.T) {
+	for _, mode := range []string{"success", "cancel", "failure"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(tokenizer.WithRunUsage(t.Context()), 5*time.Second)
+			defer cancel()
+			next := make(chan struct{})
+			stopped := make(chan struct{})
+			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(stopped)
+				var body struct {
+					Stream   bool
+					Tools    []any
+					Messages []Message
+				}
+				if json.NewDecoder(r.Body).Decode(&body) != nil || !body.Stream || len(body.Tools) != 1 || len(body.Messages) != 3 || body.Messages[2].ToolCallID != "call-1" {
+					t.Error("expected a streaming tool follow-up")
+					return
+				}
+				fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"content":"first"}}]}`+"\n\n")
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+					return
+				case <-next:
+				case <-time.After(3 * time.Second):
+					t.Error("reader neither resumed nor cancelled the HTTP request")
+					return
+				}
+				if mode == "failure" {
+					fmt.Fprint(w, "data: "+`{"error":{"message":"private-fixture"}}`+"\n\n")
+					return
+				}
+				fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"content":"second"},"finish_reason":"stop"}]}`+"\n\ndata: "+`{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`+"\n\ndata: [DONE]\n\n")
+			}))
+			name, key := "chat", "key"
+			driver := NewOpenAIModel(map[string]string{"default": srv.URL}, URLSuffix{Chat: "chat/completions"})
+			model := NewEinoChatModel(NewChatModel(driver, &name, &APIConfig{APIKey: &key}), nil)
+			bound, err := model.WithTools([]*schema.ToolInfo{{Name: "search"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := bound.Stream(ctx, []*schema.Message{schema.UserMessage("question"), {Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "call-1", Type: "function", Function: schema.FunctionCall{Name: "search", Arguments: "{}"}}}}, {Role: schema.Tool, ToolCallID: "call-1", Content: "result"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close()
+			if msg, err := stream.Recv(); err != nil || msg.Content != "first" {
+				t.Fatal(msg, err)
+			}
+			if mode == "cancel" {
+				cancel()
+				select {
+				case <-stopped:
+				case <-time.After(2 * time.Second):
+					t.Fatal("request survived cancellation")
+				}
+				if _, err := stream.Recv(); !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+			} else {
+				close(next)
+				msg, err := stream.Recv()
+				if mode == "failure" {
+					if err == nil || err == io.EOF || strings.Contains(err.Error(), "private-fixture") {
+						t.Fatal(msg, err)
+					}
+				} else {
+					if err != nil || msg.Content != "second" {
+						t.Fatal(msg, err)
+					}
+					if _, err = stream.Recv(); err != io.EOF {
+						t.Fatal(err)
+					}
+				}
+			}
+			p, c, total, calls := tokenizer.GetRunUsage(ctx).Snapshot()
+			if mode == "success" && (p != 3 || c != 2 || total != 5 || calls != 1) || mode != "success" && (total != 0 || calls != 0) {
+				t.Fatal(p, c, total, calls)
+			}
+		})
 	}
 }

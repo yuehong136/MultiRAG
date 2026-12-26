@@ -41,11 +41,11 @@ func TestVoyageContracts(t *testing.T) {
 	d := NewVoyageModel(map[string]string{"default": srv.URL + "/"}, URLSuffix{Embedding: "v1/embeddings", Rerank: "v1/rerank"})
 	name, key := "voyage-3.5", "fixture"
 	api := &APIConfig{APIKey: &key}
-	v, err := d.Embed(&name, []string{"a", "b"}, api, &EmbeddingConfig{Dimension: 2})
+	v, err := d.Embed(&name, []string{"a", "b"}, api, &EmbeddingConfig{Dimension: 2}, nil)
 	if err != nil || len(v) != 2 || v[0].Embedding[0] != 0 {
 		t.Fatalf("%v %v", v, err)
 	}
-	result, err := d.Rerank(&name, "q", []string{"a", "b"}, api, &RerankConfig{TopN: 1})
+	result, err := d.Rerank(&name, "q", []string{"a", "b"}, api, &RerankConfig{TopN: 1}, nil)
 	if err != nil || len(result.Data) != 1 || result.Data[0].Index != 1 || result.Data[0].RelevanceScore != 0 {
 		t.Fatalf("%v %v", result, err)
 	}
@@ -59,34 +59,34 @@ func TestVoyageContracts(t *testing.T) {
 	if _, err := d.Balance(api); !errors.Is(err, ErrUnsupportedCapability) {
 		t.Fatal(err)
 	}
-	if _, err := d.ChatWithMessages(name, []Message{{Role: "user", Content: "x"}}, api, nil); err == nil {
+	if _, err := d.ChatWithMessages(name, []Message{{Role: "user", Content: "x"}}, api, nil, nil); err == nil {
 		t.Fatal("chat success")
 	}
 	if _, ok := any(d).(OCRDriver); ok {
 		t.Fatal("unexpected OCR")
 	}
-	if _, err := d.Embed(nil, nil, nil, nil); err != nil {
+	if _, err := d.Embed(nil, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Rerank(nil, "", nil, nil, nil); err != nil {
+	if _, err := d.Rerank(nil, "", nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Embed(&name, []string{"x"}, nil, nil); err == nil {
+	if _, err := d.Embed(&name, []string{"x"}, nil, nil, nil); err == nil {
 		t.Fatal("key missing")
 	}
-	if _, err := d.Rerank(&name, "q", []string{"x"}, nil, nil); err == nil {
+	if _, err := d.Rerank(&name, "q", []string{"x"}, nil, nil, nil); err == nil {
 		t.Fatal("key missing")
 	}
-	if _, err := d.Rerank(&name, "q", []string{"x"}, api, &RerankConfig{TopN: -1}); err == nil {
+	if _, err := d.Rerank(&name, "q", []string{"x"}, api, &RerankConfig{TopN: -1}, nil); err == nil {
 		t.Fatal("negative top")
 	}
 	region := "unknown"
-	if _, err := d.Embed(&name, []string{"x"}, &APIConfig{APIKey: &key, Region: &region}, nil); err == nil {
+	if _, err := d.Embed(&name, []string{"x"}, &APIConfig{APIKey: &key, Region: &region}, nil, nil); err == nil {
 		t.Fatal("unknown region")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := d.Rerank(&name, "q", []string{"x"}, &APIConfig{APIKey: &key, Context: ctx}, nil); !errors.Is(err, context.Canceled) {
+	if _, err := d.Rerank(&name, "q", []string{"x"}, &APIConfig{APIKey: &key, Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if calls.Load() != before {
@@ -100,7 +100,7 @@ func TestVoyageStrictResults(t *testing.T) {
 			defer srv.Close()
 			d := NewVoyageModel(map[string]string{"default": srv.URL}, URLSuffix{Rerank: "rerank"})
 			name, key := "m", "fixture"
-			if _, err := d.Rerank(&name, "q", []string{"x"}, &APIConfig{APIKey: &key}, nil); err == nil {
+			if _, err := d.Rerank(&name, "q", []string{"x"}, &APIConfig{APIKey: &key}, nil, nil); err == nil {
 				t.Fatal("malformed rerank accepted")
 			}
 		})
@@ -133,7 +133,7 @@ func TestVoyageStrictEmbeddings(t *testing.T) {
 			defer srv.Close()
 			d := NewVoyageModel(map[string]string{"default": srv.URL}, URLSuffix{Embedding: "embeddings"})
 			name, key := "m", "fixture"
-			if _, err := d.Embed(&name, []string{"x"}, &APIConfig{APIKey: &key}, &EmbeddingConfig{Dimension: 1}); err == nil {
+			if _, err := d.Embed(&name, []string{"x"}, &APIConfig{APIKey: &key}, &EmbeddingConfig{Dimension: 1}, nil); err == nil {
 				t.Fatal("malformed embedding accepted")
 			}
 		})
@@ -177,12 +177,12 @@ func TestVoyageBatchDimensionsAndDefaultTopK(t *testing.T) {
 	for i := range texts {
 		texts[i] = "x"
 	}
-	result, err := d.Embed(&name, texts, api, &EmbeddingConfig{Dimension: 1, Query: true})
+	result, err := d.Embed(&name, texts, api, &EmbeddingConfig{Dimension: 1, Query: true}, nil)
 	if err != nil || len(result) != 33 || result[32].Index != 32 || embeddingCalls != 2 {
 		t.Fatalf("batch %v %v", result, err)
 	}
 	for _, config := range []*RerankConfig{nil, {TopN: 0}, {TopN: 99}} {
-		result, err := d.Rerank(&name, "q", []string{"a", "b"}, api, config)
+		result, err := d.Rerank(&name, "q", []string{"a", "b"}, api, config, nil)
 		if err != nil || len(result.Data) != 2 {
 			t.Fatalf("default top %v %v", result, err)
 		}

@@ -41,16 +41,16 @@ func TestAfter7ddGPUStackOptionalKey(t *testing.T) {
 			d := NewGPUStackModel(map[string]string{"default": srv.URL}, URLSuffix{Chat: "chat", Models: "models", Embedding: "embed"})
 			api := &APIConfig{APIKey: &key}
 			name := "m"
-			if _, err := d.ChatWithMessages(name, []Message{{Role: "user", Content: "q"}}, api, nil); err != nil {
+			if _, err := d.ChatWithMessages(name, []Message{{Role: "user", Content: "q"}}, api, nil, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := d.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: "q"}}, api, nil, func(*string, *string) error { return nil }); err != nil {
+			if err := d.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(*string, *string) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := discoveredModelNames(d.ListModels(api)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := d.Embed(&name, []string{"q"}, api, nil); err != nil {
+			if _, err := d.Embed(&name, []string{"q"}, api, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -127,7 +127,7 @@ func TestAfter7ddXiaomiMedia(t *testing.T) {
 				calls := 0
 				if tts {
 					if stream {
-						if err := d.AudioSpeechWithSender(&name, "say", api, speech, func(r *TTSResponse) error {
+						if err := d.AudioSpeechWithSender(&name, "say", api, speech, nil, func(r *TTSResponse) error {
 							calls++
 							if string(r.Audio) != "abc" {
 								t.Error(r)
@@ -137,14 +137,14 @@ func TestAfter7ddXiaomiMedia(t *testing.T) {
 							t.Fatal(err)
 						}
 					} else {
-						r, err := d.AudioSpeech(&name, "say", api, speech)
+						r, err := d.AudioSpeech(&name, "say", api, speech, nil)
 						if err != nil || string(r.Audio) != "abc" {
 							t.Fatal(r, err)
 						}
 					}
 				} else {
 					if stream {
-						if err := d.TranscribeAudioWithSender(&name, []byte("abc"), api, asr, func(r *ASRResponse) error {
+						if err := d.TranscribeAudioWithSender(&name, []byte("abc"), api, asr, nil, func(r *ASRResponse) error {
 							calls++
 							if *r.Text != "words" {
 								t.Error(r)
@@ -154,7 +154,7 @@ func TestAfter7ddXiaomiMedia(t *testing.T) {
 							t.Fatal(err)
 						}
 					} else {
-						r, err := d.TranscribeAudio(&name, []byte("abc"), api, asr)
+						r, err := d.TranscribeAudio(&name, []byte("abc"), api, asr, nil)
 						if err != nil || *r.Text != "words" {
 							t.Fatal(r, err)
 						}
@@ -176,7 +176,7 @@ func TestAfter7ddXiaomiMediaFailures(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, raw)
 		})
-		if err := d.AudioSpeechWithSender(&name, "text", api, nil, func(*TTSResponse) error { return nil }); err == nil {
+		if err := d.AudioSpeechWithSender(&name, "text", api, nil, nil, func(*TTSResponse) error { return nil }); err == nil {
 			t.Fatal("accepted bad stream", raw)
 		}
 	}
@@ -185,14 +185,14 @@ func TestAfter7ddXiaomiMediaFailures(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"text\"}}]}\n\ndata: [DONE]\n\n")
 	})
-	if err := d.TranscribeAudioWithSender(&name, []byte("abc"), api, nil, func(*ASRResponse) error { return sentinel }); !errors.Is(err, sentinel) {
+	if err := d.TranscribeAudioWithSender(&name, []byte("abc"), api, nil, nil, func(*ASRResponse) error { return sentinel }); !errors.Is(err, sentinel) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	local := *api
 	local.Context = ctx
-	if _, err := d.TranscribeAudio(&name, []byte("abc"), &local, nil); err == nil {
+	if _, err := d.TranscribeAudio(&name, []byte("abc"), &local, nil, nil); err == nil {
 		t.Fatal("cancel accepted")
 	}
 }
@@ -213,9 +213,9 @@ func TestAfter7ddXiaomiMediaFallbackAndDenials(t *testing.T) {
 		calls := 0
 		var err error
 		if tts {
-			err = d.AudioSpeechWithSender(&name, "text", api, nil, func(*TTSResponse) error { calls++; return sentinel })
+			err = d.AudioSpeechWithSender(&name, "text", api, nil, nil, func(*TTSResponse) error { calls++; return sentinel })
 		} else {
-			err = d.TranscribeAudioWithSender(&name, []byte("abc"), api, nil, func(*ASRResponse) error { calls++; return sentinel })
+			err = d.TranscribeAudioWithSender(&name, []byte("abc"), api, nil, nil, func(*ASRResponse) error { calls++; return sentinel })
 		}
 		if !errors.Is(err, sentinel) || calls != 1 {
 			t.Fatal(err, calls)
@@ -228,8 +228,8 @@ func TestAfter7ddXiaomiMediaFallbackAndDenials(t *testing.T) {
 		fmt.Fprint(w, "private provider payload")
 	})
 	for _, run := range []func() error{
-		func() error { _, err := d.TranscribeAudio(&name, []byte("abc"), api, nil); return err },
-		func() error { _, err := d.AudioSpeech(&name, "text", api, nil); return err },
+		func() error { _, err := d.TranscribeAudio(&name, []byte("abc"), api, nil, nil); return err },
+		func() error { _, err := d.AudioSpeech(&name, "text", api, nil, nil); return err },
 	} {
 		err := run()
 		if err == nil || strings.Contains(err.Error(), "private") {
@@ -238,23 +238,29 @@ func TestAfter7ddXiaomiMediaFallbackAndDenials(t *testing.T) {
 	}
 	before := calls
 	for _, run := range []func() error{
-		func() error { _, err := d.TranscribeAudio(nil, []byte("abc"), api, nil); return err },
-		func() error { _, err := d.TranscribeAudio(&name, nil, api, nil); return err },
+		func() error { _, err := d.TranscribeAudio(nil, []byte("abc"), api, nil, nil); return err },
+		func() error { _, err := d.TranscribeAudio(&name, nil, api, nil, nil); return err },
 		func() error {
-			_, err := d.TranscribeAudio(&name, []byte("abc"), api, &ASRConfig{Params: map[string]any{"mime": "text/plain"}})
+			_, err := d.TranscribeAudio(&name, []byte("abc"), api, &ASRConfig{Params: map[string]any{"mime": "text/plain"}}, nil)
 			return err
 		},
 		func() error {
-			_, err := d.TranscribeAudio(&name, []byte("abc"), api, &ASRConfig{Language: []string{"en", "zh"}})
+			_, err := d.TranscribeAudio(&name, []byte("abc"), api, &ASRConfig{Language: []string{"en", "zh"}}, nil)
 			return err
 		},
 		func() error {
-			_, err := d.TranscribeAudio(&name, []byte("abc"), api, &ASRConfig{Params: map[string]any{"messages": []any{}}})
+			_, err := d.TranscribeAudio(&name, []byte("abc"), api, &ASRConfig{Params: map[string]any{"messages": []any{}}}, nil)
 			return err
 		},
-		func() error { _, err := d.AudioSpeech(&name, "", api, nil); return err },
-		func() error { _, err := d.AudioSpeech(&name, "text", api, &TTSConfig{Voice: "bad\nvoice"}); return err },
-		func() error { _, err := d.AudioSpeech(&name, "text", api, &TTSConfig{Format: "bogus"}); return err },
+		func() error { _, err := d.AudioSpeech(&name, "", api, nil, nil); return err },
+		func() error {
+			_, err := d.AudioSpeech(&name, "text", api, &TTSConfig{Voice: "bad\nvoice"}, nil)
+			return err
+		},
+		func() error {
+			_, err := d.AudioSpeech(&name, "text", api, &TTSConfig{Format: "bogus"}, nil)
+			return err
+		},
 	} {
 		if err := run(); err == nil {
 			t.Fatal("invalid input accepted")
@@ -273,7 +279,7 @@ func TestAfter7ddXiaomiMediaLaterErrorAndIdle(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"YWJj\"}}}]}\n\ndata: invalid\n\n")
 	})
-	if err := d.AudioSpeechWithSender(&name, "text", api, nil, func(*TTSResponse) error { calls++; return nil }); err == nil || calls != 1 {
+	if err := d.AudioSpeechWithSender(&name, "text", api, nil, nil, func(*TTSResponse) error { calls++; return nil }); err == nil || calls != 1 {
 		t.Fatal(err, calls)
 	}
 	d = xiaomiFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -283,7 +289,7 @@ func TestAfter7ddXiaomiMediaLaterErrorAndIdle(t *testing.T) {
 		<-r.Context().Done()
 	})
 	d.streamIdleTimeout = 10 * time.Millisecond
-	if err := d.AudioSpeechWithSender(&name, "text", api, nil, func(*TTSResponse) error { return nil }); err == nil {
+	if err := d.AudioSpeechWithSender(&name, "text", api, nil, nil, func(*TTSResponse) error { return nil }); err == nil {
 		t.Fatal("idle stream succeeded")
 	}
 }
@@ -307,7 +313,7 @@ func TestAfter7ddXiaomiSpeechFormatContract(t *testing.T) {
 				fmt.Fprint(w, `{"choices":[{"message":{"audio":{"data":"YWJj"}}}]}`)
 			})
 			if stream {
-				err = d.AudioSpeechWithSender(&name, "text", api, cfg, func(result *TTSResponse) error {
+				err = d.AudioSpeechWithSender(&name, "text", api, cfg, nil, func(result *TTSResponse) error {
 					if result.Format != expected {
 						t.Error(result)
 					}
@@ -315,7 +321,7 @@ func TestAfter7ddXiaomiSpeechFormatContract(t *testing.T) {
 				})
 			} else {
 				var result *TTSResponse
-				result, err = d.AudioSpeech(&name, "text", api, cfg)
+				result, err = d.AudioSpeech(&name, "text", api, cfg, nil)
 				if result != nil && result.Format != expected {
 					t.Error(result)
 				}
@@ -350,15 +356,15 @@ func TestAfter7ddXiaomiRejectedFinishNeverDelivered(t *testing.T) {
 				var err error
 				if tts {
 					if stream {
-						err = d.AudioSpeechWithSender(&name, "text", api, nil, func(*TTSResponse) error { calls++; return nil })
+						err = d.AudioSpeechWithSender(&name, "text", api, nil, nil, func(*TTSResponse) error { calls++; return nil })
 					} else {
-						_, err = d.AudioSpeech(&name, "text", api, nil)
+						_, err = d.AudioSpeech(&name, "text", api, nil, nil)
 					}
 				} else {
 					if stream {
-						err = d.TranscribeAudioWithSender(&name, []byte("abc"), api, nil, func(*ASRResponse) error { calls++; return nil })
+						err = d.TranscribeAudioWithSender(&name, []byte("abc"), api, nil, nil, func(*ASRResponse) error { calls++; return nil })
 					} else {
-						_, err = d.TranscribeAudio(&name, []byte("abc"), api, nil)
+						_, err = d.TranscribeAudio(&name, []byte("abc"), api, nil, nil)
 					}
 				}
 				if err == nil || calls != 0 {
@@ -379,7 +385,7 @@ func TestAfter7ddOllamaBlankKeyOmitsAuthorization(t *testing.T) {
 		fmt.Fprint(w, `{"message":{"content":"ok"},"done":true}`)
 	}))
 	d := NewOllamaModel(map[string]string{"default": srv.URL}, URLSuffix{Chat: "chat"})
-	if _, err := d.ChatWithMessages(name, []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key}, nil); err != nil {
+	if _, err := d.ChatWithMessages(name, []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }

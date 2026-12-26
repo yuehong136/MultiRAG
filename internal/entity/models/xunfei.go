@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 var sparkModelVersions = map[string]string{
@@ -83,20 +85,20 @@ func (x *XunFeiModel) driverForModel(name string) *openAIChatDriver {
 	return &d
 }
 
-func (x *XunFeiModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (x *XunFeiModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	local, err := sparkAPIConfig(api)
 	if err != nil {
 		return nil, err
 	}
-	return x.driverForModel(name).ChatWithMessages(name, messages, local, config)
+	return x.driverForModel(name).ChatWithMessages(name, messages, local, config, modelUsage)
 }
 
-func (x *XunFeiModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, send func(*string, *string) error) error {
+func (x *XunFeiModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, send func(*string, *string) error) error {
 	local, err := sparkAPIConfig(api)
 	if err != nil {
 		return err
 	}
-	return x.driverForModel(name).ChatStreamlyWithSender(name, messages, local, config, send)
+	return x.driverForModel(name).ChatStreamlyWithSender(name, messages, local, config, modelUsage, send)
 }
 
 // Spark exposes no models endpoint in this catalog. This is local discovery,
@@ -110,7 +112,7 @@ func (x *XunFeiModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 
 func (x *XunFeiModel) CheckConnection(api *APIConfig) error {
 	limit := 1
-	_, err := x.ChatWithMessages("Spark-Lite", []Message{{Role: "user", Content: "Hi"}}, api, &ChatConfig{MaxTokens: &limit})
+	_, err := x.ChatWithMessages("Spark-Lite", []Message{{Role: "user", Content: "Hi"}}, api, &ChatConfig{MaxTokens: &limit}, nil)
 	return err
 }
 

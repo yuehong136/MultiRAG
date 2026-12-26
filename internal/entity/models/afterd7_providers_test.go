@@ -81,12 +81,12 @@ func TestAfterD7HostedChatDiscoveryAndVectors(t *testing.T) {
 			thinking, sample, effort := false, false, "low"
 			config := &ChatConfig{Thinking: &thinking, DoSample: &sample, Effort: &effort}
 			messages := []Message{{Role: "system", Content: "system"}, {Role: "user", Content: []map[string]any{{"type": "text", "text": "describe"}, {"type": "image_url", "image_url": map[string]any{"url": "https://files.invalid/image.png"}}}}}
-			response, err := driver.ChatWithMessages(name, messages, api, config)
+			response, err := driver.ChatWithMessages(name, messages, api, config, nil)
 			if err != nil || *response.Answer != "answer" || *response.ReasoningContent != "reason" {
 				t.Fatal(response, err)
 			}
 			var answer, reasoning string
-			if err := driver.ChatStreamlyWithSender(name, messages, api, config, func(c, r *string) error {
+			if err := driver.ChatStreamlyWithSender(name, messages, api, config, nil, func(c, r *string) error {
 				if c != nil {
 					answer += *c
 				}
@@ -103,10 +103,10 @@ func TestAfterD7HostedChatDiscoveryAndVectors(t *testing.T) {
 			if err := driver.CheckConnection(api); err != nil {
 				t.Fatal(err)
 			}
-			if vectors, err := driver.Embed(&name, []string{"one", "two"}, api, &EmbeddingConfig{Dimension: 2, Query: true}); err != nil || len(vectors) != 2 || vectors[0].Embedding[0] != 0 || vectors[1].Index != 1 {
+			if vectors, err := driver.Embed(&name, []string{"one", "two"}, api, &EmbeddingConfig{Dimension: 2, Query: true}, nil); err != nil || len(vectors) != 2 || vectors[0].Embedding[0] != 0 || vectors[1].Index != 1 {
 				t.Fatal(vectors, err)
 			}
-			if result, err := driver.Rerank(&name, "query", []string{"one", "two"}, api, nil); err != nil || len(result.Data) != 2 || result.Data[1].RelevanceScore != 0 {
+			if result, err := driver.Rerank(&name, "query", []string{"one", "two"}, api, nil, nil); err != nil || len(result.Data) != 2 || result.Data[1].RelevanceScore != 0 {
 				t.Fatal(result, err)
 			}
 			if _, ok := driver.(TTSDriver); ok {
@@ -139,9 +139,9 @@ func TestAfterD7HostedRejectMalformedVectorsAndDiscovery(t *testing.T) {
 					case "models":
 						_, err = discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key}))
 					case "embedding":
-						_, err = driver.Embed(&name, []string{"one"}, &APIConfig{APIKey: &key}, nil)
+						_, err = driver.Embed(&name, []string{"one"}, &APIConfig{APIKey: &key}, nil, nil)
 					case "rerank":
-						_, err = driver.Rerank(&name, "query", []string{"one"}, &APIConfig{APIKey: &key}, nil)
+						_, err = driver.Rerank(&name, "query", []string{"one"}, &APIConfig{APIKey: &key}, nil, nil)
 					}
 					if err == nil {
 						t.Fatal("malformed result accepted", response)
@@ -197,16 +197,16 @@ func TestAfterD7ASROCRAndParse(t *testing.T) {
 	defer srv.Close()
 	m := NewAI302Model(map[string]string{"default": srv.URL}, URLSuffix{ASR: "asr", OCR: "ocr", DocumentParse: "parse", Task: "query"})
 	api := &APIConfig{APIKey: &key}
-	if result, err := m.TranscribeAudio(&asrName, []byte("owned audio"), api, &ASRConfig{Params: map[string]any{"temperature": 0}}); err != nil || *result.Text != "recognized" {
+	if result, err := m.TranscribeAudio(&asrName, []byte("owned audio"), api, &ASRConfig{Params: map[string]any{"temperature": 0}}, nil); err != nil || *result.Text != "recognized" {
 		t.Fatal(result, err)
 	}
-	if result, err := m.OCRFile(&ocrName, []byte("%PDF-1.7 owned"), api, nil); err != nil || *result.Text != "first\n\nsecond" {
+	if result, err := m.OCRFile(&ocrName, []byte("%PDF-1.7 owned"), api, nil, nil); err != nil || *result.Text != "first\n\nsecond" {
 		t.Fatal(result, err)
 	}
-	if result, err := m.OCRURL(&ocrName, "https://files.invalid/doc.pdf", api, nil); err != nil || *result.Text != "first\n\nsecond" {
+	if result, err := m.OCRURL(&ocrName, "https://files.invalid/doc.pdf", api, nil, nil); err != nil || *result.Text != "first\n\nsecond" {
 		t.Fatal(result, err)
 	}
-	if result, err := m.ParseFile(&parseName, nil, "https://files.invalid/doc.pdf", api); err != nil || result.Status != "pending" || len(result.Segments) != 0 {
+	if result, err := m.ParseFile(&parseName, nil, "https://files.invalid/doc.pdf", api, nil); err != nil || result.Status != "pending" || len(result.Segments) != 0 {
 		t.Fatal(result, err)
 	}
 	if result, err := m.ShowTask("job-1", api); err != nil || result.Status != "success" || result.Segments[0].Content != "https://files.invalid/result.zip" {
@@ -233,7 +233,7 @@ func TestAfterD7CometAPISpeechBinaryAndOptions(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := NewCometAPIModel(map[string]string{"default": srv.URL}, URLSuffix{TTS: "speech"})
-	result, err := m.AudioSpeech(&name, "speak", &APIConfig{APIKey: &key}, &TTSConfig{Voice: "alloy", Format: "wav", Params: map[string]any{"speed": 0.8}})
+	result, err := m.AudioSpeech(&name, "speak", &APIConfig{APIKey: &key}, &TTSConfig{Voice: "alloy", Format: "wav", Params: map[string]any{"speed": 0.8}}, nil)
 	if err != nil || result.Format != "wav" || !bytes.Equal(result.Audio, audio) {
 		t.Fatal(result, err)
 	}
@@ -245,10 +245,10 @@ func TestAfterD7CometAPISpeechBinaryAndOptions(t *testing.T) {
 	defer blocked.Close()
 	m = NewCometAPIModel(map[string]string{"default": blocked.URL}, URLSuffix{ASR: "asr", TTS: "tts"})
 	for _, field := range []string{"model", "input", "api_key", "authorization", "base_url", "stream"} {
-		if _, err := m.AudioSpeech(&name, "speak", &APIConfig{APIKey: &key}, &TTSConfig{Params: map[string]any{field: "override"}}); err == nil {
+		if _, err := m.AudioSpeech(&name, "speak", &APIConfig{APIKey: &key}, &TTSConfig{Params: map[string]any{field: "override"}}, nil); err == nil {
 			t.Fatal("protected field accepted", field)
 		}
-		if _, err := m.TranscribeAudio(&name, []byte("audio"), &APIConfig{APIKey: &key}, &ASRConfig{Params: map[string]any{field: "override"}}); err == nil {
+		if _, err := m.TranscribeAudio(&name, []byte("audio"), &APIConfig{APIKey: &key}, &ASRConfig{Params: map[string]any{field: "override"}}, nil); err == nil {
 			t.Fatal("protected ASR field accepted", field)
 		}
 	}
@@ -269,19 +269,19 @@ func TestAfterD7ProviderCancellationAndMediaErrors(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := NewAI302Model(map[string]string{"default": srv.URL}, URLSuffix{ASR: "asr", OCR: "ocr"})
-	if _, err := m.TranscribeAudio(&name, []byte("audio"), &APIConfig{APIKey: &key}, nil); err == nil || strings.Contains(err.Error(), "private-provider-body") {
+	if _, err := m.TranscribeAudio(&name, []byte("audio"), &APIConfig{APIKey: &key}, nil, nil); err == nil || strings.Contains(err.Error(), "private-provider-body") {
 		t.Fatal("ASR provider failure lost/leaked", err)
 	}
-	if _, err := m.OCRURL(&name, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &key}, nil); err == nil || strings.Contains(err.Error(), "private-provider-body") {
+	if _, err := m.OCRURL(&name, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &key}, nil, nil); err == nil || strings.Contains(err.Error(), "private-provider-body") {
 		t.Fatal("OCR provider failure lost/leaked", err)
 	}
 	c := NewCometAPIModel(map[string]string{"default": srv.URL}, URLSuffix{TTS: "speech", ASR: "wait"})
-	if _, err := c.AudioSpeech(&name, "speak", &APIConfig{APIKey: &key}, nil); err == nil {
+	if _, err := c.AudioSpeech(&name, "speak", &APIConfig{APIKey: &key}, nil, nil); err == nil {
 		t.Fatal("JSON speech response accepted")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
-	if _, err := c.TranscribeAudio(&name, []byte("audio"), &APIConfig{APIKey: &key, Context: ctx}, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := c.TranscribeAudio(&name, []byte("audio"), &APIConfig{APIKey: &key, Context: ctx}, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("ASR cancellation lost", err)
 	}
 }

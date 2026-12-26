@@ -8,9 +8,11 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"multirag/internal/common"
 )
 
-func (d *DeepInfraModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (d *DeepInfraModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	top, err := RerankTopN(len(texts), config)
 	if err != nil {
 		return nil, err

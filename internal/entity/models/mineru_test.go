@@ -44,7 +44,7 @@ func TestMinerUTaskLifecycle(t *testing.T) {
 	m := driver.(*MinerUModel)
 	empty := ""
 	api := &APIConfig{APIKey: &key, Region: &empty}
-	task, err := m.ParseFile(&name, nil, "https://files.invalid/document.pdf", api)
+	task, err := m.ParseFile(&name, nil, "https://files.invalid/document.pdf", api, nil)
 	if err != nil || task.TaskID != "job-1" || task.Status != "pending" || len(task.Segments) != 0 {
 		t.Fatal(task, err)
 	}
@@ -99,7 +99,7 @@ func TestMinerURejectsMalformedTasks(t *testing.T) {
 			if tc.query {
 				_, err = m.ShowTask("job-1", &APIConfig{APIKey: &key})
 			} else {
-				_, err = m.ParseFile(&name, nil, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &key})
+				_, err = m.ParseFile(&name, nil, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &key}, nil)
 			}
 			if err == nil || strings.Contains(err.Error(), "private-provider-body") {
 				t.Fatal("invalid task accepted or provider body leaked", err)
@@ -129,7 +129,7 @@ func TestMinerURejectsInputBeforeHTTP(t *testing.T) {
 		{&name, nil, "https://files.invalid/doc.pdf", nil},
 		{&name, nil, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &blank}},
 	} {
-		if _, err := m.ParseFile(input.name, input.content, input.url, input.api); err == nil {
+		if _, err := m.ParseFile(input.name, input.content, input.url, input.api, nil); err == nil {
 			t.Fatal("invalid submission accepted")
 		}
 	}
@@ -153,7 +153,7 @@ func TestMinerUCancellationAndHTTPFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := NewMinerUModel(map[string]string{"default": srv.URL}, URLSuffix{DocumentParse: "fail"})
-	if _, err := m.ParseFile(&name, nil, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &key}); err == nil || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "private-provider-body") {
+	if _, err := m.ParseFile(&name, nil, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &key}, nil); err == nil || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "private-provider-body") {
 		t.Fatal("HTTP failure lost or leaked", err)
 	}
 	m.URLSuffix.DocumentParse = "wait"

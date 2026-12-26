@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 func (g *GiteeModel) taskRequest(method, suffix string, api *APIConfig, typ string, body io.Reader, result any) error {
@@ -55,7 +57,7 @@ func (g *GiteeModel) taskRequest(method, suffix string, api *APIConfig, typ stri
 	return requestContext(api).Err()
 }
 
-func (g *GiteeModel) ParseFile(name *string, content []byte, documentURL string, api *APIConfig) (*ParseTask, error) {
+func (g *GiteeModel) ParseFile(name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
 	if name == nil || strings.TrimSpace(*name) == "" {
 		return nil, fmt.Errorf("parse model required")
 	}

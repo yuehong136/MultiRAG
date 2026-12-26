@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+
+	"multirag/internal/common"
 )
 
 func stepFunSpeechBody(name *string, text string, config *TTSConfig, stream bool) (map[string]any, string, error) {
@@ -27,7 +29,7 @@ func stepFunSpeechBody(name *string, text string, config *TTSConfig, stream bool
 	return body, format, nil
 }
 
-func (s *StepFunModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (s *StepFunModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, err := stepFunSpeechBody(name, text, config, false)
 	if err != nil {
 		return nil, err
@@ -49,7 +51,7 @@ func (s *StepFunModel) AudioSpeech(name *string, text string, api *APIConfig, co
 	return result, nil
 }
 
-func (s *StepFunModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, send func(*TTSResponse) error) error {
+func (s *StepFunModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
 	if send == nil {
 		return fmt.Errorf("speech sender required")
 	}

@@ -76,11 +76,11 @@ func TestBaiduThinkingHTTP(t *testing.T) {
 				config.Effort = &test.effort
 			}
 			messages := []Message{{Role: "user", Content: "q"}}
-			response, err := driver.ChatWithMessages(test.name, messages, api, config)
+			response, err := driver.ChatWithMessages(test.name, messages, api, config, nil)
 			if err != nil || response == nil || response.ReasoningContent == nil || *response.ReasoningContent != "reason" {
 				t.Fatal(response, err)
 			}
-			if err := driver.ChatStreamlyWithSender(test.name, messages, api, config, func(*string, *string) error { return nil }); err != nil {
+			if err := driver.ChatStreamlyWithSender(test.name, messages, api, config, nil, func(*string, *string) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -144,7 +144,7 @@ func TestBaiduRerankTopNHTTP(t *testing.T) {
 			urls["office"] = "http://mutated.invalid"
 			api := &APIConfig{APIKey: stringPtr("fixture"), Region: stringPtr("office")}
 			name := "qwen3-reranker-4b"
-			result, err := driver.Rerank(&name, "q", []string{"zero", "one", "two"}, api, config)
+			result, err := driver.Rerank(&name, "q", []string{"zero", "one", "two"}, api, config, nil)
 			if err != nil || result == nil || len(result.Data) != top || result.Data[0].Index != 0 || result.Data[top-1].RelevanceScore != 0 || calls.Load() != 1 || api.Context != nil {
 				t.Fatal(result, err, calls.Load())
 			}
@@ -177,7 +177,7 @@ func TestBaiduRerankRejectsInvalidHTTP(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 			defer server.Close()
 			driver := NewBaiduModel(map[string]string{"default": server.URL}, URLSuffix{Rerank: "rerank"})
-			result, err := driver.Rerank(stringPtr("reranker"), "q", []string{"a", "b"}, &APIConfig{APIKey: stringPtr("fixture")}, nil)
+			result, err := driver.Rerank(stringPtr("reranker"), "q", []string{"a", "b"}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil)
 			if err == nil || result != nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(result, err)
 			}
@@ -196,23 +196,23 @@ func TestBaiduRerankPreflightAndCancellationHTTP(t *testing.T) {
 	defer server.Close()
 	driver := NewBaiduModel(map[string]string{"default": server.URL}, URLSuffix{Rerank: "rerank"})
 	name, api := stringPtr("reranker"), &APIConfig{APIKey: stringPtr("fixture")}
-	if result, err := driver.Rerank(nil, "", nil, nil, nil); err != nil || result == nil || result.Data == nil || len(result.Data) != 0 {
+	if result, err := driver.Rerank(nil, "", nil, nil, nil, nil); err != nil || result == nil || result.Data == nil || len(result.Data) != 0 {
 		t.Fatal(result, err)
 	}
-	if _, err := driver.Rerank(name, "q", []string{"a"}, api, &RerankConfig{TopN: -1}); err == nil {
+	if _, err := driver.Rerank(name, "q", []string{"a"}, api, &RerankConfig{TopN: -1}, nil); err == nil {
 		t.Fatal("negative top_n accepted")
 	}
-	if _, err := driver.Rerank(nil, "q", []string{"a"}, api, nil); err == nil {
+	if _, err := driver.Rerank(nil, "q", []string{"a"}, api, nil, nil); err == nil {
 		t.Fatal("nil model accepted")
 	}
-	if _, err := driver.Rerank(name, "q", []string{"a"}, nil, nil); err == nil {
+	if _, err := driver.Rerank(name, "q", []string{"a"}, nil, nil, nil); err == nil {
 		t.Fatal("nil API config accepted")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	api.Context = ctx
 	result := make(chan error, 1)
-	go func() { _, err := driver.Rerank(name, "q", []string{"a"}, api, nil); result <- err }()
+	go func() { _, err := driver.Rerank(name, "q", []string{"a"}, api, nil, nil); result <- err }()
 	select {
 	case <-started:
 		cancel()

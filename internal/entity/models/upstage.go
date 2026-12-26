@@ -1,6 +1,10 @@
 package models
 
-import "strings"
+import (
+	"strings"
+
+	"multirag/internal/common"
+)
 
 // UpstageModel shares chat transport and preserves Solar reasoning fields.
 type UpstageModel struct{ *openAIChatDriver }
@@ -20,7 +24,7 @@ func upstageChatBody(name string, messages []Message, config *ChatConfig, stream
 	return body, err
 }
 
-func (u *UpstageModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (u *UpstageModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	// The family selects a different model for queries and stored passages.
 	// Copy the name so concurrent calls never alter the caller's selection.
 	if name != nil {

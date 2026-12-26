@@ -17,6 +17,8 @@ import (
 	"multirag/internal/entity/models"
 	"multirag/internal/testsupport"
 	"multirag/tests/support"
+
+	"multirag/internal/common"
 )
 
 // Observe the request-scoped binding while delegating to the real HTTP driver.
@@ -28,9 +30,9 @@ type kgObservedHTTPEmbedding struct {
 	context   context.Context
 }
 
-func (d *kgObservedHTTPEmbedding) Embed(name *string, texts []string, api *models.APIConfig, cfg *models.EmbeddingConfig) ([]models.EmbeddingData, error) {
+func (d *kgObservedHTTPEmbedding) Embed(name *string, texts []string, api *models.APIConfig, cfg *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	d.query, d.dimension, d.context = cfg.Query, cfg.Dimension, api.Context
-	return d.ModelDriver.Embed(name, texts, api, cfg)
+	return d.ModelDriver.Embed(name, texts, api, cfg, nil)
 }
 
 func kgRecordEmbeddingInput(t *testing.T, journal *testsupport.CaseJournal, endpoint, modelName, question string, dimension int) {

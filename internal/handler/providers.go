@@ -596,7 +596,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		}
 
 		// Stream response using sender function (best performance, no channel)
-		err := bound.ChatStreamlyWithSender(messages, nil, sender)
+		err := bound.ChatStreamlyWithSender(messages, nil, nil, sender)
 
 		if err != nil {
 			c.SSEvent("error", "Model stream failed")
@@ -606,7 +606,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 	}
 
 	// Non-stream response
-	response, err := bound.ChatWithMessages(messages, nil)
+	response, err := bound.ChatWithMessages(messages, nil, nil)
 	if err != nil {
 		common.ErrorWithCode(c, common.CodeServerError, "Model request failed")
 		return

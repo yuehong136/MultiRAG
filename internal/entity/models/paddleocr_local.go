@@ -8,6 +8,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // PaddleOCRLocalModel sends already-authorized bytes to a configured local server.
@@ -22,7 +24,7 @@ func NewPaddleOCRLocalModel(urls map[string]string, suffix URLSuffix) *PaddleOCR
 }
 func (p *PaddleOCRLocalModel) Name() string { return "paddleocr_local" }
 
-func (p *PaddleOCRLocalModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
+func (p *PaddleOCRLocalModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	if err := ocrInputBody(name, content, ""); err != nil {
 		return nil, err
 	}

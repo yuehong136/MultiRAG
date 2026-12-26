@@ -3,6 +3,8 @@ package models
 import (
 	"encoding/json"
 	"fmt"
+
+	"multirag/internal/common"
 )
 
 // Bound models hold a request-scoped driver, resolved name and credentials.
@@ -56,7 +58,7 @@ func (m *EmbeddingModel) Embed(texts []string) ([]EmbeddingData, error) {
 	if err := requestContext(m.APIConfig).Err(); err != nil {
 		return nil, err
 	}
-	data, err := m.ModelDriver.Embed(m.ModelName, texts, m.APIConfig, m.EmbeddingConfig)
+	data, err := m.ModelDriver.Embed(m.ModelName, texts, m.APIConfig, m.EmbeddingConfig, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +93,7 @@ func NewRerankModel(driver ModelDriver, name *string, config *APIConfig) *Rerank
 	return &RerankModel{driver, name, config}
 }
 func (m *RerankModel) Rerank(query string, texts []string) ([]float64, error) {
-	response, err := m.ModelDriver.Rerank(m.ModelName, query, texts, m.APIConfig, nil)
+	response, err := m.ModelDriver.Rerank(m.ModelName, query, texts, m.APIConfig, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -192,14 +194,14 @@ func chatGenerationConfig(values map[string]interface{}, defaults ChatConfig, dr
 }
 
 func (m *ChatModel) Chat(system string, history []map[string]string, values map[string]interface{}) (string, error) {
-	response, err := m.ChatWithMessages(chatHistory(system, history), values)
+	response, err := m.ChatWithMessages(chatHistory(system, history), values, nil)
 	if err != nil {
 		return "", err
 	}
 	return *response.Answer, nil
 }
 
-func (m *ChatModel) ChatWithMessages(messages []Message, values map[string]interface{}) (*ChatResponse, error) {
+func (m *ChatModel) ChatWithMessages(messages []Message, values map[string]interface{}, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if err := ValidateMessages(messages); err != nil {
 		return nil, err
 	}
@@ -217,7 +219,7 @@ func (m *ChatModel) ChatWithMessages(messages []Message, values map[string]inter
 		}
 		return &ChatResponse{Answer: &answer}, nil
 	}
-	response, err := m.ModelDriver.ChatWithMessages(*m.ModelName, messages, m.APIConfig, config)
+	response, err := m.ModelDriver.ChatWithMessages(*m.ModelName, messages, m.APIConfig, config, modelUsage)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +246,7 @@ func chatHistory(system string, history []map[string]string) []Message {
 	return messages
 }
 
-func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string]interface{}, sender func(*string, *string) error) error {
+func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string]interface{}, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	if err := ValidateMessages(messages); err != nil {
 		return err
 	}
@@ -283,8 +285,8 @@ func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string
 		}
 	} else {
 		// Opt into usage collection on this request's copy, never on ModelConfig.
-		config.UsageResult = new(ChatUsage)
-		err = m.ModelDriver.ChatStreamlyWithSender(*m.ModelName, messages, m.APIConfig, config, guardedSender)
+		config.UsageResult = new(TokenUsage)
+		err = m.ModelDriver.ChatStreamlyWithSender(*m.ModelName, messages, m.APIConfig, config, modelUsage, guardedSender)
 	}
 	if err != nil {
 		return err

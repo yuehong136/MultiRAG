@@ -937,7 +937,7 @@ func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]an
 	return nil
 }
 
-func (m *ModelProviderService) ChatToModelWithMessages(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig) (*modelModule.ChatResponse, common.ErrorCode, error) {
+func (m *ModelProviderService) ChatToModelWithMessages(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage) (*modelModule.ChatResponse, common.ErrorCode, error) {
 	if err := modelModule.ValidateMessages(messages); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
@@ -945,7 +945,7 @@ func (m *ModelProviderService) ChatToModelWithMessages(providerName, instanceNam
 	if err != nil {
 		return nil, code, err
 	}
-	response, err := bound.ChatWithMessages(messages, nil)
+	response, err := bound.ChatWithMessages(messages, nil, modelUsage)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -968,7 +968,7 @@ func applyModelChatDefaults(model *modelModule.Model, config *modelModule.ChatCo
 	}
 }
 
-func (m *ModelProviderService) ChatToModelStreamWithSender(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, sender func(*string, *string) error) (common.ErrorCode, error) {
+func (m *ModelProviderService) ChatToModelStreamWithSender(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (common.ErrorCode, error) {
 	if err := modelModule.ValidateMessages(messages); err != nil {
 		return common.CodeBadRequest, err
 	}
@@ -976,7 +976,7 @@ func (m *ModelProviderService) ChatToModelStreamWithSender(providerName, instanc
 	if err != nil {
 		return code, err
 	}
-	if err := bound.ChatStreamlyWithSender(messages, nil, sender); err != nil {
+	if err := bound.ChatStreamlyWithSender(messages, nil, modelUsage, sender); err != nil {
 		return common.CodeServerError, err
 	}
 	return common.CodeSuccess, nil

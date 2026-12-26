@@ -15,14 +15,14 @@ import (
 func TestZhipuUsageAndThinkingAreRequestScoped(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw string
-		want      *ChatUsage
+		want      *TokenUsage
 		thinking  bool
 		fail      bool
 	}{
-		{"with counts", `{"choices":[{"message":{"content":"answer","reasoning_content":"\nreason"}}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}`, &ChatUsage{PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10}, true, false},
+		{"with counts", `{"choices":[{"message":{"content":"answer","reasoning_content":"\nreason"}}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}`, &TokenUsage{PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10}, true, false},
 		{"no counts", `{"choices":[{"message":{"content":"answer","reasoning_content":"private"}}]}`, nil, false, false},
-		{"explicit zeros", `{"choices":[{"message":{"content":"answer"}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`, &ChatUsage{}, false, false},
-		{"sum counts", `{"choices":[{"message":{"content":"answer"}}],"usage":{"prompt_tokens":4,"completion_tokens":1}}`, &ChatUsage{PromptTokens: 4, CompletionTokens: 1, TotalTokens: 5}, false, false},
+		{"explicit zeros", `{"choices":[{"message":{"content":"answer"}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`, &TokenUsage{}, false, false},
+		{"sum counts", `{"choices":[{"message":{"content":"answer"}}],"usage":{"prompt_tokens":4,"completion_tokens":1}}`, &TokenUsage{PromptTokens: 4, CompletionTokens: 1, TotalTokens: 5}, false, false},
 		{"no choices", `{"choices":[]}`, nil, false, true},
 		{"negative", `{"choices":[{"message":{"content":"answer"}}],"usage":{"prompt_tokens":-1}}`, nil, false, true},
 	} {
@@ -35,12 +35,12 @@ func TestZhipuUsageAndThinkingAreRequestScoped(t *testing.T) {
 			}))
 			defer server.Close()
 			vllm := NewVLLMModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions"})
-			vReply, vErr := vllm.ChatWithMessages("vllm-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{}, &ChatConfig{Thinking: &tc.thinking})
+			vReply, vErr := vllm.ChatWithMessages("vllm-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{}, &ChatConfig{Thinking: &tc.thinking}, nil)
 			if tc.fail && (vErr == nil || vReply != nil) || !tc.fail && (vErr != nil || vReply == nil || !reflect.DeepEqual(vReply.Usage, tc.want)) {
 				t.Fatal("unexpected vllm usage", vReply, vErr)
 			}
 			driver := NewZhipuAIModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions"})
-			reply, err := driver.ChatWithMessages("glm-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{APIKey: stringPtr("fixture")}, &ChatConfig{Thinking: &tc.thinking})
+			reply, err := driver.ChatWithMessages("glm-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{APIKey: stringPtr("fixture")}, &ChatConfig{Thinking: &tc.thinking}, nil)
 			if tc.fail {
 				if err == nil || reply != nil {
 					t.Fatal("malformed provider reply accepted", reply)
@@ -60,12 +60,12 @@ func TestZhipuUsageAndThinkingAreRequestScoped(t *testing.T) {
 func TestZhipuAndVLLMStreamUsage(t *testing.T) {
 	for _, tc := range []struct {
 		name, extra     string
-		want            *ChatUsage
+		want            *TokenUsage
 		fail, interrupt bool
 	}{
 		{"absent", "", nil, false, false},
-		{"explicit zero", `,"usage":{"total_tokens":0}`, &ChatUsage{}, false, false},
-		{"sum counts", `,"usage":{"prompt_tokens":7,"completion_tokens":3}`, &ChatUsage{PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10}, false, false},
+		{"explicit zero", `,"usage":{"total_tokens":0}`, &TokenUsage{}, false, false},
+		{"sum counts", `,"usage":{"prompt_tokens":7,"completion_tokens":3}`, &TokenUsage{PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10}, false, false},
 		{"negative", `,"usage":{"prompt_tokens":-1}`, nil, true, false},
 		{"invalid", `,"usage":{"total_tokens":"bad"}`, nil, true, false},
 		{"interrupted", `,"usage":{"total_tokens":4}`, nil, true, true},
@@ -79,9 +79,9 @@ func TestZhipuAndVLLMStreamUsage(t *testing.T) {
 			endpoint := map[string]string{"default": server.URL}
 			suffix := URLSuffix{Chat: "chat/completions"}
 			for _, driver := range []ModelDriver{NewZhipuAIModel(endpoint, suffix), NewVLLMModel(endpoint, suffix)} {
-				config := &ChatConfig{UsageResult: &ChatUsage{TotalTokens: 99}}
+				config := &ChatConfig{UsageResult: &TokenUsage{TotalTokens: 99}}
 				var result []string
-				err := driver.ChatStreamlyWithSender("chat-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{APIKey: stringPtr("fixture")}, config, func(content, reasoning *string) error {
+				err := driver.ChatStreamlyWithSender("chat-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{APIKey: stringPtr("fixture")}, config, nil, func(content, reasoning *string) error {
 					if content == nil || reasoning != nil {
 						return fmt.Errorf("unexpected delta")
 					}

@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"unicode"
+
+	"multirag/internal/common"
 )
 
 const MaxMediaBytes = 20 * 1024 * 1024
@@ -23,24 +25,24 @@ type DriverFactory interface {
 // Media capabilities are optional. A catalog model type does not imply a working driver.
 // Streaming adapters invoke sender synchronously and return any sender error.
 type ASRDriver interface {
-	TranscribeAudio(*string, []byte, *APIConfig, *ASRConfig) (*ASRResponse, error)
+	TranscribeAudio(*string, []byte, *APIConfig, *ASRConfig, *common.ModelUsage) (*ASRResponse, error)
 }
 type ASRStreamDriver interface {
-	TranscribeAudioWithSender(*string, []byte, *APIConfig, *ASRConfig, func(*ASRResponse) error) error
+	TranscribeAudioWithSender(*string, []byte, *APIConfig, *ASRConfig, *common.ModelUsage, func(*ASRResponse) error) error
 }
 type TTSDriver interface {
-	AudioSpeech(*string, string, *APIConfig, *TTSConfig) (*TTSResponse, error)
+	AudioSpeech(*string, string, *APIConfig, *TTSConfig, *common.ModelUsage) (*TTSResponse, error)
 }
 type TTSStreamDriver interface {
-	AudioSpeechWithSender(*string, string, *APIConfig, *TTSConfig, func(*TTSResponse) error) error
+	AudioSpeechWithSender(*string, string, *APIConfig, *TTSConfig, *common.ModelUsage, func(*TTSResponse) error) error
 }
 type OCRDriver interface {
-	OCRFile(*string, []byte, *APIConfig, *OCRConfig) (*OCRResponse, error)
+	OCRFile(*string, []byte, *APIConfig, *OCRConfig, *common.ModelUsage) (*OCRResponse, error)
 }
 
 // OCRURLDriver forwards an image URL to the provider without fetching it locally.
 type OCRURLDriver interface {
-	OCRURL(*string, string, *APIConfig, *OCRConfig) (*OCRResponse, error)
+	OCRURL(*string, string, *APIConfig, *OCRConfig, *common.ModelUsage) (*OCRResponse, error)
 }
 
 func ValidateOCRURL(value string) error {

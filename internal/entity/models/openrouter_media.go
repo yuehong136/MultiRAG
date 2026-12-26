@@ -4,9 +4,11 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+
+	"multirag/internal/common"
 )
 
-func (o *OpenRouterModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (o *OpenRouterModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, err := speechInput(name, text, config)
 	if err != nil {
 		return nil, err
@@ -38,7 +40,7 @@ func (o *OpenRouterModel) AudioSpeech(name *string, text string, api *APIConfig,
 
 var _ TTSDriver = (*OpenRouterModel)(nil)
 
-func (o *OpenRouterModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+func (o *OpenRouterModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	if name == nil || strings.TrimSpace(*name) == "" {
 		return nil, fmt.Errorf("ASR model required")
 	}

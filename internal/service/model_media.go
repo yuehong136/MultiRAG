@@ -93,7 +93,7 @@ func (m *ModelProviderService) TranscribeAudio(provider, instance, name, user st
 	if err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	result, err := capability.TranscribeAudio(&name, audio, resolved, cfg)
+	result, err := capability.TranscribeAudio(&name, audio, resolved, cfg, nil)
 	if err == nil {
 		err = mediaContext(resolved).Err()
 	}
@@ -140,7 +140,7 @@ func (m *ModelProviderService) AudioSpeech(provider, instance, name, user, text 
 			return nil, common.CodeBadRequest, err
 		}
 	}
-	result, err := capability.AudioSpeech(&name, text, resolved, &cfg)
+	result, err := capability.AudioSpeech(&name, text, resolved, &cfg, nil)
 	if err == nil {
 		err = mediaContext(resolved).Err()
 	}
@@ -189,13 +189,13 @@ func (m *ModelProviderService) ocrInput(provider, instance, name, user string, c
 		if !ok {
 			return nil, common.CodeNotImplemented, fmt.Errorf("%w: OCR URL", models.ErrUnsupportedCapability)
 		}
-		result, err = capability.OCRURL(&name, imageURL, resolved, &cfg)
+		result, err = capability.OCRURL(&name, imageURL, resolved, &cfg, nil)
 	} else {
 		capability, ok := driver.(models.OCRDriver)
 		if !ok {
 			return nil, common.CodeNotImplemented, fmt.Errorf("%w: OCR", models.ErrUnsupportedCapability)
 		}
-		result, err = capability.OCRFile(&name, content, resolved, &cfg)
+		result, err = capability.OCRFile(&name, content, resolved, &cfg, nil)
 	}
 	if err == nil {
 		err = mediaContext(resolved).Err()
@@ -237,7 +237,7 @@ func (m *ModelProviderService) TranscribeAudioStream(provider, instance, name, u
 	if err != nil {
 		return common.CodeBadRequest, err
 	}
-	err = capability.TranscribeAudioWithSender(&name, audio, resolved, cfg, func(result *models.ASRResponse) error {
+	err = capability.TranscribeAudioWithSender(&name, audio, resolved, cfg, nil, func(result *models.ASRResponse) error {
 		if sendErr != nil {
 			return sendErr
 		}
@@ -308,7 +308,7 @@ func (m *ModelProviderService) AudioSpeechStream(provider, instance, name, user,
 		}
 	}
 	var sendErr error
-	err = capability.AudioSpeechWithSender(&name, text, resolved, &cfg, func(result *models.TTSResponse) error {
+	err = capability.AudioSpeechWithSender(&name, text, resolved, &cfg, nil, func(result *models.TTSResponse) error {
 		if sendErr != nil {
 			return sendErr
 		}

@@ -3,9 +3,11 @@ package models
 import (
 	"fmt"
 	"strings"
+
+	"multirag/internal/common"
 )
 
-func (d *DeepInfraModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+func (d *DeepInfraModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	return multipartASR(d.httpClient, d.BaseURL, d.URLSuffix.ASR, name, audio, api, config)
 }
 
@@ -53,7 +55,7 @@ func deepInfraSpeechBody(name *string, text string, config *TTSConfig) (map[stri
 	return body, voice, format, nil
 }
 
-func (d *DeepInfraModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (d *DeepInfraModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, voice, format, err := deepInfraSpeechBody(name, text, config)
 	if err != nil {
 		return nil, err
@@ -78,7 +80,7 @@ func (d *DeepInfraModel) AudioSpeech(name *string, text string, api *APIConfig, 
 	return result, nil
 }
 
-func (d *DeepInfraModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, send func(*TTSResponse) error) error {
+func (d *DeepInfraModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
 	if send == nil {
 		return fmt.Errorf("deepinfra: speech sender is required")
 	}

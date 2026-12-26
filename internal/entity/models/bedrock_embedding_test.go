@@ -79,7 +79,7 @@ func TestBedrockEmbeddingCohereBatchAndQuery(t *testing.T) {
 				texts[i] = fmt.Sprintf("input-%d", i)
 			}
 			driver := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{})
-			data, err := driver.Embed(&model, texts, bedrockTestAPI(), &EmbeddingConfig{Query: true})
+			data, err := driver.Embed(&model, texts, bedrockTestAPI(), &EmbeddingConfig{Query: true}, nil)
 			if err != nil || !reflect.DeepEqual(sizes, []int{96, 1}) || len(data) != 97 {
 				t.Fatal(sizes, len(data), err)
 			}
@@ -116,7 +116,7 @@ func TestBedrockEmbeddingDimensions(t *testing.T) {
 					json.NewEncoder(w).Encode(map[string]any{"embeddings": [][]float64{vector}})
 				}
 			}))
-			data, err := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{}).Embed(&test.model, []string{"text"}, bedrockTestAPI(), &EmbeddingConfig{Dimension: test.dimension})
+			data, err := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{}).Embed(&test.model, []string{"text"}, bedrockTestAPI(), &EmbeddingConfig{Dimension: test.dimension}, nil)
 			if err != nil || len(data) != 1 || len(data[0].Embedding) != test.dimension {
 				t.Fatal(len(data), err)
 			}
@@ -129,7 +129,7 @@ func TestBedrockEmbeddingInvalidInputsNoHTTP(t *testing.T) {
 	server := providerTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	driver := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{})
 	model := "amazon.titan-embed-text-v2:0"
-	if data, err := driver.Embed(nil, nil, nil, nil); err != nil || data == nil || len(data) != 0 {
+	if data, err := driver.Embed(nil, nil, nil, nil, nil); err != nil || data == nil || len(data) != 0 {
 		t.Fatal(data, err)
 	}
 	for _, test := range []struct {
@@ -139,18 +139,18 @@ func TestBedrockEmbeddingInvalidInputsNoHTTP(t *testing.T) {
 	}{
 		{"unknown", []string{"x"}, 0}, {"amazon.titan-embed-text-future", []string{"x"}, 0}, {model, []string{"x"}, -1}, {model, []string{"x"}, 12}, {model, []string{" "}, 0}, {model, []string{"valid", ""}, 0}, {model, []string{strings.Repeat("a", 50001)}, 0}, {model, []string{string([]byte{255})}, 0}, {"cohere.embed-english-v3", []string{strings.Repeat("a", 2049)}, 0},
 	} {
-		if data, err := driver.Embed(&test.model, test.texts, bedrockTestAPI(), &EmbeddingConfig{Dimension: test.dimension}); err == nil || data != nil {
+		if data, err := driver.Embed(&test.model, test.texts, bedrockTestAPI(), &EmbeddingConfig{Dimension: test.dimension}, nil); err == nil || data != nil {
 			t.Fatal(test.model, data, err)
 		}
 	}
-	if data, err := driver.Embed(&model, []string{"x"}, nil, nil); err == nil || data != nil {
+	if data, err := driver.Embed(&model, []string{"x"}, nil, nil, nil); err == nil || data != nil {
 		t.Fatal(data, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	api := bedrockTestAPI()
 	api.Context = ctx
-	if data, err := driver.Embed(&model, []string{"x"}, api, nil); !errors.Is(err, context.Canceled) || data != nil {
+	if data, err := driver.Embed(&model, []string{"x"}, api, nil, nil); !errors.Is(err, context.Canceled) || data != nil {
 		t.Fatal(data, err)
 	}
 	if calls.Load() != 0 {
@@ -170,7 +170,7 @@ func TestBedrockEmbeddingStrictResponses(t *testing.T) {
 			if strings.Contains(raw, `"embedding":[0]`) {
 				config = &EmbeddingConfig{Dimension: 256}
 			}
-			data, err := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{}).Embed(&model, []string{"x"}, bedrockTestAPI(), config)
+			data, err := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{}).Embed(&model, []string{"x"}, bedrockTestAPI(), config, nil)
 			if err == nil || data != nil || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(model, len(raw), data, err)
 			}
@@ -211,7 +211,7 @@ func TestBedrockEmbeddingFailureClosesAndCancels(t *testing.T) {
 			api := bedrockTestAPI()
 			api.Context = ctx
 			model := "amazon.titan-embed-text-v2:0"
-			data, err := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{}).Embed(&model, []string{"first", "second"}, api, nil)
+			data, err := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{}).Embed(&model, []string{"first", "second"}, api, nil, nil)
 			if err == nil || data != nil || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(data, err)
 			}
@@ -249,7 +249,7 @@ func TestBedrockEmbeddingInstanceIsolation(t *testing.T) {
 				raw, _ := json.Marshal(bedrockKey{AuthMode: "access_key_secret", Region: region, AccessKey: key, SecretKey: secret})
 				blob := string(raw)
 				model := "amazon.titan-embed-text-v2:0"
-				if data, err := driver.Embed(&model, []string{"x"}, &APIConfig{APIKey: &blob}, nil); err != nil || len(data) != 1 {
+				if data, err := driver.Embed(&model, []string{"x"}, &APIConfig{APIKey: &blob}, nil, nil); err != nil || len(data) != 1 {
 					t.Error(data, err)
 				}
 			}()

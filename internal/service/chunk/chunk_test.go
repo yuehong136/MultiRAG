@@ -77,7 +77,7 @@ type stubEmbeddingDriver struct {
 	texts []string
 }
 
-func (d *stubEmbeddingDriver) Embed(_ *string, texts []string, _ *models.APIConfig, _ *models.EmbeddingConfig) ([]models.EmbeddingData, error) {
+func (d *stubEmbeddingDriver) Embed(_ *string, texts []string, _ *models.APIConfig, _ *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	d.texts = texts
 	return []models.EmbeddingData{{Index: 1, Embedding: []float64{3, 4, 1, 2}}, {Index: 0, Embedding: []float64{1, 2, 3, 4}}}, nil
 }

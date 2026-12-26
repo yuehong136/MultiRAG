@@ -95,7 +95,7 @@ func TestSpeechProviderRequestsAndFormats(t *testing.T) {
 						cfg.Format = "mp3"
 					}
 					before, _ := json.Marshal(cfg)
-					response, err := speechDriver(kind, srv.URL).AudioSpeech(speechString("audio/model"), "hello", &APIConfig{APIKey: speechString(" fixture "), Region: speechString("global")}, cfg)
+					response, err := speechDriver(kind, srv.URL).AudioSpeech(speechString("audio/model"), "hello", &APIConfig{APIKey: speechString(" fixture "), Region: speechString("global")}, cfg, nil)
 					after, _ := json.Marshal(cfg)
 					if err != nil || response == nil || string(response.Audio) != "audio bytes" || response.Format != format {
 						t.Fatal(response, err)
@@ -113,7 +113,7 @@ func TestMiniMaxSpeechFailures(t *testing.T) {
 		t.Run(fmt.Sprintf("case-%x", []byte(raw)[:min(len(raw), 8)]), func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, raw) }))
 			defer srv.Close()
-			result, err := speechDriver("minimax", srv.URL).AudioSpeech(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil)
+			result, err := speechDriver("minimax", srv.URL).AudioSpeech(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil, nil)
 			if err == nil || result != nil || strings.Contains(err.Error(), "private-fixture") {
 				t.Fatal("false success or leaked body", err)
 			}
@@ -133,7 +133,7 @@ func TestRawSpeechFailures(t *testing.T) {
 					io.WriteString(w, tc.body)
 				}))
 				defer srv.Close()
-				result, err := speechDriver(kind, srv.URL).AudioSpeech(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil)
+				result, err := speechDriver(kind, srv.URL).AudioSpeech(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil, nil)
 				if err == nil || result != nil || strings.Contains(err.Error(), "private-fixture") {
 					t.Fatal("false success or leaked body", err)
 				}
@@ -162,7 +162,7 @@ func TestSpeechInputDenialsDoNotCallProvider(t *testing.T) {
 			{speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, &TTSConfig{Params: map[string]any{"model": "other"}}},
 			{speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, &TTSConfig{Params: map[string]any{"voice_setting": strings.Repeat("x", MaxMediaParamsBytes)}}},
 		} {
-			if _, err := driver.AudioSpeech(tc.name, tc.text, tc.api, tc.cfg); err == nil {
+			if _, err := driver.AudioSpeech(tc.name, tc.text, tc.api, tc.cfg, nil); err == nil {
 				t.Fatal("input accepted", kind)
 			}
 		}
@@ -196,7 +196,7 @@ func TestSpeechStreams(t *testing.T) {
 			defer srv.Close()
 			driver := speechDriver(kind, srv.URL).(TTSStreamDriver)
 			var got strings.Builder
-			err := driver.AudioSpeechWithSender(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, &TTSConfig{Format: "mp3"}, func(r *TTSResponse) error {
+			err := driver.AudioSpeechWithSender(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, &TTSConfig{Format: "mp3"}, nil, func(r *TTSResponse) error {
 				if r.Format != "mp3" {
 					t.Error("format lost")
 				}
@@ -228,7 +228,7 @@ func TestSpeechStreamFailures(t *testing.T) {
 					io.WriteString(w, body)
 				}))
 				defer srv.Close()
-				err := speechDriver(kind, srv.URL).(TTSStreamDriver).AudioSpeechWithSender(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil, func(*TTSResponse) error { return nil })
+				err := speechDriver(kind, srv.URL).(TTSStreamDriver).AudioSpeechWithSender(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil, nil, func(*TTSResponse) error { return nil })
 				if err == nil || strings.Contains(err.Error(), "private-fixture") {
 					t.Fatal("false success or leaked provider body", err)
 				}
@@ -256,7 +256,7 @@ func TestSpeechStreamSenderAndCancellation(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				sentErr := errors.New("sender stopped")
-				err := speechDriver(kind, srv.URL).(TTSStreamDriver).AudioSpeechWithSender(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture"), Context: ctx}, nil, func(*TTSResponse) error {
+				err := speechDriver(kind, srv.URL).(TTSStreamDriver).AudioSpeechWithSender(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture"), Context: ctx}, nil, nil, func(*TTSResponse) error {
 					if cancelRequest {
 						cancel()
 						return nil
@@ -287,7 +287,7 @@ func TestSpeechResponseBoundsAndLargeSSE(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			if _, err := speechDriver(kind, srv.URL).AudioSpeech(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil); err == nil {
+			if _, err := speechDriver(kind, srv.URL).AudioSpeech(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil, nil); err == nil {
 				t.Fatal("oversize success")
 			}
 		})
@@ -305,7 +305,7 @@ func TestSpeechResponseBoundsAndLargeSSE(t *testing.T) {
 			}))
 			defer srv.Close()
 			got := 0
-			err := speechDriver(kind, srv.URL).(TTSStreamDriver).AudioSpeechWithSender(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil, func(r *TTSResponse) error { got += len(r.Audio); return nil })
+			err := speechDriver(kind, srv.URL).(TTSStreamDriver).AudioSpeechWithSender(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil, nil, func(r *TTSResponse) error { got += len(r.Audio); return nil })
 			if err != nil || got != len(audio) {
 				t.Fatal("large SSE chunk lost", got, err)
 			}
@@ -342,7 +342,7 @@ func TestFishAudioTranscription(t *testing.T) {
 			defer srv.Close()
 			cfg := &ASRConfig{Format: "mp3", Language: []string{"en"}, Prompt: "hint", Params: map[string]any{"timestamps": true, "temperature": 0.25, "nested": map[string]any{"a": 1}}}
 			before, _ := json.Marshal(cfg)
-			response, err := speechDriver("Fish Audio", srv.URL).(ASRDriver).TranscribeAudio(speechString("transcribe-1"), []byte("client audio"), &APIConfig{APIKey: speechString("fixture")}, cfg)
+			response, err := speechDriver("Fish Audio", srv.URL).(ASRDriver).TranscribeAudio(speechString("transcribe-1"), []byte("client audio"), &APIConfig{APIKey: speechString("fixture")}, cfg, nil)
 			after, _ := json.Marshal(cfg)
 			if err != nil || response == nil || response.Text == nil || *response.Text != text || !bytes.Equal(before, after) {
 				t.Fatal(response, err)
@@ -353,7 +353,7 @@ func TestFishAudioTranscription(t *testing.T) {
 		t.Run("bad-"+raw, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, raw) }))
 			defer srv.Close()
-			response, err := speechDriver("Fish Audio", srv.URL).(ASRDriver).TranscribeAudio(speechString("transcribe-1"), []byte("client audio"), &APIConfig{APIKey: speechString("fixture")}, nil)
+			response, err := speechDriver("Fish Audio", srv.URL).(ASRDriver).TranscribeAudio(speechString("transcribe-1"), []byte("client audio"), &APIConfig{APIKey: speechString("fixture")}, nil, nil)
 			if err == nil || response != nil || strings.Contains(err.Error(), "private-fixture") {
 				t.Fatal("invalid ASR succeeded", err)
 			}
@@ -397,7 +397,7 @@ func TestSpeechStreamCumulativeLimit(t *testing.T) {
 			}))
 			defer srv.Close()
 			sent := 0
-			err := speechDriver(kind, srv.URL).(TTSStreamDriver).AudioSpeechWithSender(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil, func(*TTSResponse) error { sent++; return nil })
+			err := speechDriver(kind, srv.URL).(TTSStreamDriver).AudioSpeechWithSender(speechString("speech"), "hello", &APIConfig{APIKey: speechString("fixture")}, nil, nil, func(*TTSResponse) error { sent++; return nil })
 			if err == nil || sent != 1 || !strings.Contains(err.Error(), "20 MiB") {
 				t.Fatal("stream crossed cumulative byte limit", sent, err)
 			}

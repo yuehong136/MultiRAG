@@ -17,7 +17,7 @@ func TestZhipuEmbeddingEmptyRegionAndNilConfigHTTP(t *testing.T) {
 	defer api.Close()
 	driver := NewZhipuAIModel(map[string]string{"default": api.URL}, URLSuffix{Embedding: "embeddings"})
 	name, key, region := "embedding", "controlled", ""
-	result, err := driver.Embed(&name, []string{"query"}, &APIConfig{APIKey: &key, Region: &region}, nil)
+	result, err := driver.Embed(&name, []string{"query"}, &APIConfig{APIKey: &key, Region: &region}, nil, nil)
 	if err != nil || len(result) != 1 || len(result[0].Embedding) != 2 {
 		t.Fatal(result, err)
 	}

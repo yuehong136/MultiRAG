@@ -13,10 +13,10 @@ func TestZhipuBlankKeyDenialHasNoHTTP(t *testing.T) {
 	srv := providerTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	d := NewZhipuAIModel(map[string]string{"default": srv.URL}, URLSuffix{Chat: "chat", Files: "files"})
 	for _, api := range []*APIConfig{nil, {}, {APIKey: stringPtr(" \t ")}} {
-		if result, err := d.ChatWithMessages("glm", []Message{{Role: "user", Content: "q"}}, api, nil); err == nil || result != nil {
+		if result, err := d.ChatWithMessages("glm", []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil || result != nil {
 			t.Fatal("blank chat key accepted")
 		}
-		if err := d.ChatStreamlyWithSender("glm", []Message{{Role: "user", Content: "q"}}, api, nil, func(*string, *string) error { return nil }); err == nil {
+		if err := d.ChatStreamlyWithSender("glm", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(*string, *string) error { return nil }); err == nil {
 			t.Fatal("blank stream key accepted")
 		}
 		if err := d.CheckConnection(api); err == nil {
@@ -45,9 +45,9 @@ func TestUnsupportedCapabilitiesPreserveProviderAndNoHTTP(t *testing.T) {
 			case "balance":
 				_, err = d.Balance(nil)
 			case "rerank":
-				_, err = d.Rerank(nil, "", nil, nil, nil)
+				_, err = d.Rerank(nil, "", nil, nil, nil, nil)
 			default:
-				_, err = d.Embed(nil, nil, nil, nil)
+				_, err = d.Embed(nil, nil, nil, nil, nil)
 			}
 			if !errors.Is(err, ErrUnsupportedCapability) || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(provider)) || !strings.Contains(err.Error(), action) {
 				t.Fatal(provider, action, err)

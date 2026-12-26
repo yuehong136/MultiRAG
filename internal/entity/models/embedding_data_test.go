@@ -7,6 +7,8 @@ import (
 	"math"
 	"reflect"
 	"testing"
+
+	"multirag/internal/common"
 )
 
 type indexedEmbeddingDriver struct {
@@ -15,7 +17,7 @@ type indexedEmbeddingDriver struct {
 	calls int
 }
 
-func (d *indexedEmbeddingDriver) Embed(_ *string, _ []string, _ *APIConfig, _ *EmbeddingConfig) ([]EmbeddingData, error) {
+func (d *indexedEmbeddingDriver) Embed(_ *string, _ []string, _ *APIConfig, _ *EmbeddingConfig, _ *common.ModelUsage) ([]EmbeddingData, error) {
 	d.calls++
 	return d.data, nil
 }
