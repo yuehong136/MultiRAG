@@ -114,6 +114,7 @@ func (h *ChunkHandler) ListChunks(c *gin.Context) {
 	req := service.ListChunksRequest{
 		DatasetID: datasetID,
 		DocID:     documentID,
+		ChunkID:   c.Query("id"),
 		Page:      &page,
 		Size:      &size,
 		Keywords:  c.Query("keywords"),
@@ -128,6 +129,10 @@ func (h *ChunkHandler) ListChunks(c *gin.Context) {
 	}
 
 	resp, err := h.chunkService.List(c.Request.Context(), &req, user.ID)
+	if errors.Is(err, service.ErrListedChunkNotFound) {
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, fmt.Sprintf("Chunk not found: %s/%s", datasetID, req.ChunkID))
+		return
+	}
 	if err != nil {
 		chunkManagementError(c, err)
 		return

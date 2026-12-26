@@ -564,10 +564,14 @@ type GetChunkResponse struct {
 
 var ErrDocumentDisabled = errors.New("Enable the document before enabling its chunks.")
 var ErrChunkNotFound = errors.New("chunk not found in the requested document")
+
+// ErrListedChunkNotFound applies only after the dataset and document have been authorized.
+var ErrListedChunkNotFound = errors.New("requested chunk ID was not found")
 var ErrInvalidChunkScope = errors.New("dataset, document and chunk IDs are required")
 
 // ListChunksRequest request for listing chunks of a document
 type ListChunksRequest struct {
+	ChunkID      string `json:"id,omitempty"`
 	DatasetID    string `json:"dataset_id,omitempty"`
 	DocID        string `json:"doc_id" binding:"required"`
 	Page         *int   `json:"page,omitempty"`
