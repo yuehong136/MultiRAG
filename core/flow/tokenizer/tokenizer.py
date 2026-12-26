@@ -29,13 +29,34 @@ from common.asyncio_utils import finish_owned_work
 from common.connection_utils import timeout
 from common.constants import LLMType
 from common.misc_utils import thread_pool_exec
-from common.string_utils import split_and_sanitize_terms
-from common.token_utils import truncate
+from common.string_utils import split_and_sanitize_terms, split_questions
+from common.token_utils import embedding_token_count, truncate
 from core.flow.base import ProcessBase, ProcessParamBase
 from core.flow.parser.pdf_chunk_metadata import finalize_pdf_chunk
 from core.flow.tokenizer.schema import TokenizerFromUpstream
 from core.nlp import rag_tokenizer
 from core.svr.task_executor_limiter import embed_limiter
+
+
+def finalize_index_terms(chunk: dict[str, Any], *, tokenizer_ran: bool, language: str | None) -> None:
+    """Store arrays once. Raw table and parser terminals still need language-aware search terms."""
+    questions = chunk.pop("questions", None)
+    keywords = chunk.pop("keywords", None)
+    summary = chunk.pop("summary", None)
+    if isinstance(questions, str) and "question_kwd" not in chunk:
+        chunk["question_kwd"] = split_questions(questions)
+    if keywords is not None and "important_kwd" not in chunk:
+        chunk["important_kwd"] = split_and_sanitize_terms(keywords, max_term_bytes=256, max_terms=4096)
+    if tokenizer_ran or not (questions or keywords or summary):
+        return
+    tokenizer = rag_tokenizer.for_language(language)
+    if questions and "question_tks" not in chunk:
+        chunk["question_tks"] = tokenizer.tokenize(str(questions))
+    if keywords and "important_tks" not in chunk:
+        chunk["important_tks"] = tokenizer.tokenize(" ".join(chunk["important_kwd"]))
+    if summary and "content_ltks" not in chunk:
+        chunk["content_ltks"] = tokenizer.tokenize(str(summary))
+        chunk["content_sm_ltks"] = tokenizer.fine_grained_tokenize(chunk["content_ltks"])
 
 
 class TokenizerParam(ProcessParamBase):
@@ -52,6 +73,8 @@ class TokenizerParam(ProcessParamBase):
             self.setups = {}
         if not isinstance(self.setups, dict) or not isinstance(self.setups.get("embedding_model", ""), str):
             raise ValueError("Expected a tokenizer embedding model identifier")
+        if not 0 <= float(self.filename_embd_weight) <= 1:
+            raise ValueError("Filename weight must be between zero and one")
         for v in self.search_method:
             self.check_valid_value(v.lower(), "Chunk method abnormal.", ["full_text", "embedding"])
 
@@ -68,6 +91,9 @@ class Tokenizer(ProcessBase):
         if not chunks:
             return [], 0
 
+        title_w = float(self._param.filename_embd_weight)
+        if not 0 <= title_w <= 1:
+            raise ValueError("Filename weight must be between zero and one")
         parts = sum(["full_text" in self._param.search_method, "embedding" in self._param.search_method])
         token_count = 0
         with db_connection() as db:
@@ -112,8 +138,8 @@ class Tokenizer(ProcessBase):
         if name.strip():
             async with embed_limiter:
                 async with asyncio.timeout(60):
-                    vts, c = await finish_owned_work(thread_pool_exec(embedding_model.encode, [name.strip()]))
-            token_count += c
+                    vts, c = await finish_owned_work(thread_pool_exec(embedding_model.encode, [truncate(name.strip(), embedding_model.max_length - 10)]))
+            token_count = embedding_token_count(c, token_count)
             title = np.asarray(vts)
             if title.ndim != 2 or title.shape[0] != 1 or not title.size or not np.isfinite(title).all():
                 raise ValueError("Invalid title embedding")
@@ -134,14 +160,11 @@ class Tokenizer(ProcessBase):
             if vts.ndim != 2 or not vts.size or len(vts) != min(settings.EMBEDDING_BATCH_SIZE, len(texts) - i) or not np.isfinite(vts).all():
                 raise ValueError("Invalid content embedding batch")
             cnts_batches.append(vts)
-            token_count += c
+            token_count = embedding_token_count(c, token_count)
             if i % 33 == 32:
                 self.callback(i * 1.0 / len(texts) / parts / settings.EMBEDDING_BATCH_SIZE + 0.5 * (parts - 1))
 
         cnts = np.concatenate(cnts_batches, axis=0) if len(cnts_batches) > 1 else cnts_batches[0]
-        title_w = float(self._param.filename_embd_weight)
-        if not 0 <= title_w <= 1:
-            raise ValueError("Filename weight must be between zero and one")
         if title is not None and title.shape[1] != cnts.shape[1]:
             raise ValueError("Title and content embedding dimensions differ")
         # Broadcast one title row across batches without flattening the feature dimension.
@@ -182,15 +205,10 @@ class Tokenizer(ProcessBase):
                 ck["title_tks"] = rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", from_upstream.name))
                 ck["title_sm_tks"] = rag_tokenizer.fine_grained_tokenize(ck["title_tks"])
                 if ck.get("questions"):
-                    ck["question_kwd"] = ck["questions"].split("\n")
+                    ck["question_kwd"] = split_questions(ck["questions"])
                     ck["question_tks"] = rag_tokenizer.tokenize(str(ck["questions"]))
                 if ck.get("keywords"):
-                    ck["important_kwd"] = split_and_sanitize_terms(
-                        ck["keywords"],
-                        split_pattern=r"[,，;；、\n\r|]+",
-                        max_term_bytes=256,
-                        max_terms=4096,
-                    )
+                    ck["important_kwd"] = split_and_sanitize_terms(ck["keywords"], max_term_bytes=256, max_terms=4096)
                     ck["important_tks"] = rag_tokenizer.tokenize(" ".join(ck["important_kwd"]))
                 if str(ck.get("summary") or "").strip():
                     ck["content_ltks"] = rag_tokenizer.tokenize(str(ck["summary"]))

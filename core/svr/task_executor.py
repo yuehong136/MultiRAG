@@ -63,7 +63,7 @@ from common.metadata_utils import build_metadata_config, turn2jsonschema, update
 from common.misc_utils import thread_pool_exec
 from common.signal_utils import start_tracemalloc_and_snapshot, stop_tracemalloc
 from common.string_utils import split_and_sanitize_terms, truncate_utf8_bytes
-from common.token_utils import num_tokens_from_string, truncate
+from common.token_utils import embedding_token_count, num_tokens_from_string, truncate
 from common.versions import get_multirag_version
 from core.app import audio, book, email, laws, manual, naive, one, paper, picture, presentation, qa, resume, table, tag
 from core.graphrag.utils import chat_limiter, get_llm_cache, get_tags_from_cache, set_llm_cache, set_tags_to_cache
@@ -1358,6 +1358,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
     from api.db.services.document_task_service import base_task_digest
     from api.utils.document_parser_mode import document_pipeline_digest, resolve_pipeline_id
     from core.flow.pipeline import Pipeline
+    from core.flow.tokenizer.tokenizer import Tokenizer, finalize_index_terms
 
     task_start_ts = timer()
     dataflow_id = task["dataflow_id"]
@@ -1404,6 +1405,12 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
     log_dsl = json.dumps(definition, ensure_ascii=False)
     selected, payload = _pipeline_payload(output)
     chunks, embedding_token_consumption = _normalize_pipeline_output_chunks(output)
+    try:
+        embedding_token_consumption = embedding_token_count(embedding_token_consumption)
+    except ValueError:
+        set_progress(db, task_id, prog=-1, msg="Invalid embedding token consumption.")
+        await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
+        return
 
     if not chunks:
         # Empty parser results are valid. A failed component returns {} and
@@ -1425,7 +1432,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
                 raise ValueError("Invalid pipeline chunk")
             if "text" not in chunk and isinstance(chunk.get("content_with_weight"), str):
                 chunk["text"] = chunk["content_with_weight"]
-            if not isinstance(chunk.get("text"), str):
+            if not isinstance(chunk.get("text"), str) or not chunk["text"].strip():
                 raise ValueError("Missing pipeline text")
             fields = [key for key in chunk if re.fullmatch(r"q_[0-9]+_vec", key)]
             if len(fields) > 1:
@@ -1462,10 +1469,14 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
             delta = 0.20 / (len(texts) // settings.EMBEDDING_BATCH_SIZE + 1)
             prog = 0.8
             for i in range(0, len(texts), settings.EMBEDDING_BATCH_SIZE):
+                batch = texts[i : i + settings.EMBEDDING_BATCH_SIZE]
                 async with embed_limiter:
-                    vts, c = await thread_pool_exec(batch_encode, texts[i : i + settings.EMBEDDING_BATCH_SIZE])
+                    vts, c = await thread_pool_exec(batch_encode, batch)
+                vts = np.asarray(vts)
+                if vts.ndim != 2 or len(vts) != len(batch) or not vts.size or not np.isfinite(vts).all():
+                    raise ValueError("Invalid pipeline embedding batch")
                 vects_batches.append(vts)
-                embedding_token_consumption += c
+                embedding_token_consumption = embedding_token_count(c, embedding_token_consumption)
                 prog += delta
                 if i % (len(texts) // settings.EMBEDDING_BATCH_SIZE / 100 + 1) == 1:
                     set_progress(db, task_id, prog=prog, msg=f"{i + 1} / {len(texts) // settings.EMBEDDING_BATCH_SIZE}")
@@ -1489,6 +1500,8 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
         await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
         return
 
+    path = getattr(pipeline, "path", [])
+    tokenizer_ran = bool(path) and isinstance(pipeline.get_component_obj(path[-1]), Tokenizer)
     metadata = {}
     for ck in chunks:
         ck["doc_id"] = doc_id
@@ -1498,26 +1511,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
         ck["create_timestamp_flt"] = datetime.now().timestamp()
         if not ck.get("id"):
             ck["id"] = xxhash.xxh64((ck["text"] + str(ck["doc_id"])).encode("utf-8")).hexdigest()
-        if "questions" in ck:
-            if "question_tks" not in ck:
-                ck["question_kwd"] = ck["questions"].split("\n")
-                ck["question_tks"] = rag_tokenizer.for_language(task.get("language")).tokenize(str(ck["questions"]))
-            del ck["questions"]
-        if "keywords" in ck:
-            if "important_tks" not in ck:
-                ck["important_kwd"] = split_and_sanitize_terms(
-                    ck["keywords"],
-                    split_pattern=r"[,，;；、\n\r|]+",
-                    max_term_bytes=256,
-                    max_terms=4096,
-                )
-                ck["important_tks"] = rag_tokenizer.for_language(task.get("language")).tokenize(" ".join(ck["important_kwd"]))
-            del ck["keywords"]
-        if "summary" in ck:
-            if "content_ltks" not in ck:
-                ck["content_ltks"] = rag_tokenizer.for_language(task.get("language")).tokenize(str(ck["summary"]))
-                ck["content_sm_ltks"] = rag_tokenizer.for_language(task.get("language")).fine_grained_tokenize(ck["content_ltks"])
-            del ck["summary"]
+        finalize_index_terms(ck, tokenizer_ran=tokenizer_ran, language=task.get("language"))
         if "metadata" in ck:
             metadata = update_metadata_to(metadata, ck["metadata"])
             del ck["metadata"]
