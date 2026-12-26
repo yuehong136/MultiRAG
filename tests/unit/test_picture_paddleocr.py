@@ -94,7 +94,7 @@ def test_sync_ocr_failure_does_not_persist_negative_task_progress(image_worker: 
     assert "private endpoint detail" not in str(callback.call_args_list)
 
 
-@pytest.mark.parametrize("answer", ["A bird lands.\nA wave recedes.", "  "])
+@pytest.mark.parametrize("answer", ["A bird lands.\nA wave recedes.", "  ", "**ERROR**: internal provider response"])
 def test_video_response_is_indexed_once_or_rejected(image_worker: tuple[Any, bytes, Mock, Mock], monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
     picture, _, local, callback = image_worker
     chat = AsyncMock(return_value=answer)
@@ -105,11 +105,53 @@ def test_video_response_is_indexed_once_or_rejected(image_worker: tuple[Any, byt
     chunks = picture.chunk("clip.MP4", b"sample", "owner", "English", callback=callback, parser_config={"video_prompt": "Describe."})
     chat.assert_awaited_once_with(system="", history=[], gen_conf={}, video_bytes=b"sample", filename="clip.MP4", video_prompt="Describe.")
     local.assert_not_called()
-    if answer.strip():
+    if answer.strip() and not answer.startswith("**ERROR**:"):
         assert [(row["doc_type_kwd"], row["content_with_weight"]) for row in chunks] == [("video", answer)]
         tokenize.assert_called_once()
         assert tokenize.call_args.args[1] == answer
     else:
         assert not chunks
         tokenize.assert_not_called()
-        callback.assert_called_once_with(prog=-1, msg="Video description is empty.")
+        callback.assert_called_once_with(prog=-1, msg="No usable video description.")
+
+
+def test_video_cancellation_propagates_and_provider_failure_is_not_indexed(image_worker: tuple[Any, bytes, Mock, Mock], monkeypatch: pytest.MonkeyPatch) -> None:
+    picture, _, _, callback = image_worker
+    chat = AsyncMock(side_effect=[TaskCanceledException("canceled"), RuntimeError("private detail")])
+    monkeypatch.setattr(picture, "get_tenant_default_model_by_type", Mock(return_value={}))
+    monkeypatch.setattr(picture, "LLMBundle", Mock(return_value=SimpleNamespace(async_chat=chat)))
+    with pytest.raises(TaskCanceledException):
+        picture.chunk("clip.mp4", b"sample", "owner", "English", callback=callback)
+    callback.assert_not_called()
+    assert picture.chunk("clip.mp4", b"sample", "owner", "English", callback=callback) == []
+    callback.assert_called_once_with(prog=-1, msg="Video description failed (RuntimeError).")
+
+
+async def test_video_worker_emits_one_index_record(image_worker: tuple[Any, bytes, Mock, Mock], monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+    from core.svr import task_executor
+
+    picture, _, _, callback = image_worker
+    text = "A bird lands.\nA wave recedes."
+    chat = AsyncMock(return_value=text)
+    monkeypatch.setattr(picture, "get_tenant_default_model_by_type", Mock(return_value={}))
+    monkeypatch.setattr(picture, "LLMBundle", Mock(return_value=SimpleNamespace(async_chat=chat)))
+    monkeypatch.setattr(task_executor.File2DocumentService, "get_storage_address", lambda *a, **kw: ("scratch", "clip.mp4"))
+    monkeypatch.setattr(task_executor, "get_storage_binary", AsyncMock(return_value=b"sample"))
+    task = {
+        "id": "task",
+        "doc_id": "source",
+        "kb_id": "kb",
+        "tenant_id": "owner",
+        "location": "clip.mp4",
+        "name": "clip.mp4",
+        "parser_id": "picture",
+        "language": "English",
+        "size": 6,
+        "from_page": 0,
+        "to_page": 1,
+        "parser_config": {"enable_children": True, "children_delimiter": "\n"},
+        "kb_parser_config": {},
+    }
+    chunks = await task_executor.build_chunks(task, callback, db)
+    chat.assert_awaited_once()
+    assert [(c["doc_id"], c["chunk_order_int"], c["content_with_weight"]) for c in chunks] == [("source", 0, text)]

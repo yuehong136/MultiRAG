@@ -77,14 +77,16 @@ def chunk(filename: str, binary: bytes, tenant_id: str, lang: str, callback: Cal
                 cv_mdl = LLMBundle(db, tenant_id, model_config, lang=lang)
                 video_prompt = str(parser_config.get("video_prompt", "") or "")
                 ans = asyncio.run(cv_mdl.async_chat(system="", history=[], gen_conf={}, video_bytes=binary, filename=filename, video_prompt=video_prompt))
-                if not ans or not ans.strip():
-                    callback(prog=-1, msg="Video description is empty.")
+                if not ans or not ans.strip() or ans.lstrip().startswith("**ERROR**:"):
+                    callback(prog=-1, msg="No usable video description.")
                     return []
                 callback(0.8, "CV LLM respond: %s ..." % ans[:32])
                 tokenize(doc, ans, eng, language=lang)
                 return [doc]
-            except Exception as e:
-                callback(prog=-1, msg=str(e))
+            except TaskCanceledException:
+                raise
+            except Exception as exc:
+                callback(prog=-1, msg=f"Video description failed ({type(exc).__name__}).")
         else:
             img = Image.open(io.BytesIO(binary)).convert("RGB")
             doc.update(
