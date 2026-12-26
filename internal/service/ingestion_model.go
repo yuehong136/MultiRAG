@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/cloudwego/eino/components/model"
+	"gorm.io/gorm"
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -14,7 +15,51 @@ import (
 
 // ResolveIngestionModel enforces the same tenant model bindings as agent runs.
 func ResolveIngestionModel(ctx context.Context, tenantID, modelID string) (model.ToolCallingChatModel, error) {
+	modelID = strings.TrimSpace(modelID)
+	if strings.Contains(modelID, "@") {
+		id, err := ingestionChatRegistration(ctx, tenantID, modelID)
+		if err != nil {
+			return nil, err
+		}
+		modelID = id
+	}
 	return resolveAgentModel(ctx, tenantID, modelID)
+}
+
+// ingestionChatRegistration resolves a saved pipeline name without copying
+// provider credentials into the DSL. Live model binding still checks the ID.
+func ingestionChatRegistration(ctx context.Context, tenantID, selector string) (string, error) {
+	unavailable := errors.New("ingestion chat model unavailable")
+	name, instanceName, providerName, err := splitModelInstance(selector)
+	if err != nil || tenantID == "" {
+		return "", unavailable
+	}
+	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
+		return "", err
+	}
+	db := dao.DB.WithContext(ctx)
+	var provider entity.TenantModelProvider
+	if err := dao.TenantProviderByName(db, tenantID, providerName).Take(&provider).Error; err != nil {
+		return "", unavailable
+	}
+	var instance entity.TenantModelInstance
+	err = db.Where("provider_id = ? AND instance_name = ?", provider.ID, instanceName).Take(&instance).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && instanceName == "default" {
+		// A missing default may resolve to the sole active connection.
+		// Never reinterpret a disabled or explicitly named connection.
+		rows, lookupErr := dao.NewTenantModelInstanceDAO().GetByProviderIDsWithContext(ctx, []string{provider.ID}, true)
+		if lookupErr != nil || len(rows) != 1 {
+			return "", unavailable
+		}
+		instance = *rows[0]
+	} else if err != nil || instance.Status != "active" {
+		return "", unavailable
+	}
+	record, err := dao.NewTenantModelDAO().GetModelByProviderIDAndInstanceIDAndModelNameWithContext(ctx, provider.ID, instance.ID, name)
+	if err != nil || record.Status != "active" || !entity.ModelType(record.ModelType).Has(entity.ModelTypeChat) || !models.IsRegisteredModelID(record.ID) {
+		return "", unavailable
+	}
+	return record.ID, nil
 }
 
 // IngestionEmbeddingModel binds the dataset model using the same active tenant

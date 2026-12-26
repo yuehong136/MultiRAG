@@ -516,14 +516,16 @@ func TestExtractorParamDefaults(t *testing.T) {
 	if p.FieldName != "" {
 		t.Errorf("default field_name should be empty, got %q", p.FieldName)
 	}
-	if err := p.Validate(); err == nil {
-		t.Fatal("default ExtractorParam should fail Validate (field_name required)")
+	if err := p.Validate(); err != nil || p.AutoKeywords != 0 || p.AutoQuestions != 0 {
+		t.Fatal("default extractor should pass chunks through", err)
 	}
 }
 
 func TestExtractorParamValidate(t *testing.T) {
-	if err := (&ExtractorParam{}).Validate(); err == nil {
-		t.Fatal("expected error for empty field_name")
+	for _, bad := range []ExtractorParam{{AutoKeywords: -1}, {AutoQuestions: -1}} {
+		if bad.Validate() == nil {
+			t.Fatal("negative extraction count accepted")
+		}
 	}
 	if err := (&ExtractorParam{FieldName: "summary"}).Validate(); err != nil {
 		t.Fatalf("Validate with field_name should pass, got %v", err)

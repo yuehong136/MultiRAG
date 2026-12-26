@@ -14,56 +14,16 @@
 //  limitations under the License.
 //
 
-// Package component — Extractor component (Phase 2.5 of
-// port-rag-flow-pipeline-to-go.md §4 row 2.5).
-//
-// SCOPE (honest):
-//
-//   - PROVIDER-AGNOSTIC (§8 Q1): the Extractor does NOT depend on any
-//     specific LLM provider. It dispatches every chat call through
-//     internal/entity/models — the same factory routes 48 of the 56
-//     Python ChatModel providers registered there (factory.go switch,
-//     lines 36-156). The 8 providers NOT yet in the Go switch (LeptonAI,
-//     Gemini LiteLLM path, PerfXCloud, 01.AI / Lingyi, DeerAPI,
-//     Astraflow-CN, RAGcon, New API) ARE unreachable from this
-//     component — an llm_id resolving to one of those falls through to
-//     NewDummyModel and the chat call returns a deterministic "dummy"
-//     response. We DO NOT panic: errors are surfaced as a clean
-//     "no driver for %q" wrap that callers can log and route.
-//
-//   - LLM CALL SHAPE: one chat call per chunk (no batching). LLM
-//     calls are inherently serial; sequential per-chunk processing
-//     keeps test ordering deterministic under -race.
-//
-//   - TIMEOUT / ELAPSED: the call is wrapped in
-//     runtime.WithTimeout(60s) and runtime.TrackElapsed so the
-//     upstream pipeline gets _created_time / _elapsed_time stamps
-//     matching the python ProcessBase contract (base.py:42, 58).
-//
-//   - JSON PARSING: the prompt asks the LLM to return a JSON object;
-//     we best-effort parse the response into map[string]any. A
-//     non-JSON response is NOT a hard error — it's surfaced as the
-//     raw string under the same field name so downstream callers
-//     can decide what to do.
-//
-//   - WHAT IS NOT YET PORTED: the python _build_TOC branch
-//     (rag/flow/extractor/extractor.py:40-72) requires the TOC
-//     generator (rag.prompts.generator.run_toc_from_text). That
-//     service has no Go counterpart yet; the current Extractor
-//     short-circuits with a clear error when field_name == "toc"
-//     so a future Phase 2.5+ task can fill the gap without a
-//     silent regression.
-//
-//   - SINGLE-CHUNK FAST PATH: when no chunk list is wired in,
-//     the LLM is called once with the resolved args directly (no
-//     chunk substitution). Matches python _invoke path
-//     (line 108: msg, sys_prompt = self._sys_prompt_and_msg([], args)).
+// Extractor enriches chunks with search terms and optional structured fields.
+// Document tasks resolve the model through the authorized dataset. Standalone
+// callers can supply a driver through the existing extractor test adapter.
 package component
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -98,32 +58,44 @@ type ExtractorComponent struct {
 }
 
 // NewExtractorComponent constructs an Extractor from a DSL param
-// map. Missing keys fall back to schema.ExtractorParam.Defaults();
-// an empty FieldName is rejected (matches python
-// `check_empty(self.field_name, "Result Destination")`).
-//
-// Param map shape (all keys optional; missing → Defaults()):
-//
-//	{
-//	  "field_name":     string,           — required; key the extraction lands under
-//	  "llm_id":         string,           — optional; resolves via models.NewModelFactory
-//	  "system_prompt":  string,           — optional override
-//	  "prompt":         string,           — optional user prompt
-//	}
-//
-// errors here surface as canvas compile failures so a malformed
-// param is caught at build time rather than mid-run.
+// map. A blank field disables the custom prompt, independent of automatic terms.
 func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 	p := schema.ExtractorParam{}.Defaults()
+	for key, value := range map[string]*int{"auto_keywords": &p.AutoKeywords, "auto_questions": &p.AutoQuestions} {
+		if raw, exists := params[key]; exists {
+			data, err := json.Marshal(raw)
+			if err != nil || raw == nil || json.Unmarshal(data, value) != nil {
+				return nil, fmt.Errorf("extractor: %s must be a nonnegative integer", key)
+			}
+		}
+	}
 	if params != nil {
-		if v, ok := params["field_name"].(string); ok {
-			p.FieldName = v
+		if raw, exists := params["field_name"]; exists {
+			v, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("extractor: field_name must be a string")
+			}
+			p.FieldName = strings.TrimSpace(v)
 		}
 		if v, ok := params["llm_id"].(string); ok {
 			p.LLMID = v
 		}
+		if v, ok := params["sys_prompt"].(string); ok {
+			p.SystemPrompt = v
+		}
 		if v, ok := params["system_prompt"].(string); ok {
 			p.SystemPrompt = v
+		}
+		switch prompts := params["prompts"].(type) {
+		case string:
+			p.Prompt = prompts
+		case []any:
+			for _, raw := range prompts {
+				if prompt, ok := raw.(map[string]any); ok && prompt["role"] == "user" {
+					p.Prompt, _ = prompt["content"].(string)
+					break
+				}
+			}
 		}
 		if v, ok := params["prompt"].(string); ok {
 			p.Prompt = v
@@ -270,7 +242,7 @@ func (e *einoExtractorChatInvoker) Chat(ctx context.Context, req extractorChatRe
 	driver := strings.ToLower(strings.TrimSpace(req.Driver))
 	modelName := req.ModelName
 	if driver == "" && modelName != "" {
-		if bare, provider, ok := splitExtractorLLID(modelName); ok {
+		if bare, provider, ok := extractorDriverPair(modelName); ok {
 			driver = provider
 			modelName = bare
 		}
@@ -306,24 +278,19 @@ func (e *einoExtractorChatInvoker) Chat(ctx context.Context, req extractorChatRe
 	return &extractorChatResponse{Content: out.Content}, nil
 }
 
-// splitExtractorLLID parses a composite llm_id "model@provider"
-// mirroring agent/component/llm_credentials.go:parseLLMIDParts
-// (the canonical composite form throughout the codebase). Returns
-// ok=false when no "@" is present or the id is malformed.
-//
-//	"gpt-4o-mini@openai"           -> ("gpt-4o-mini", "openai", true)
-//	"gpt-4o-mini"                  -> ("gpt-4o-mini", "", false)
-//
-// Kept local so the ingestion package doesn't import
-// agent/component.
-func splitExtractorLLID(s string) (modelName, provider string, ok bool) {
-	parts := strings.Split(strings.TrimSpace(s), "@")
-	switch len(parts) {
-	case 2:
-		return parts[0], parts[1], true
-	default:
+// extractorDriverPair is only used for direct, non-task driver calls.
+// Task selectors, including explicit instances, are bound by the model service.
+func extractorDriverPair(s string) (string, string, bool) {
+	s = strings.TrimSpace(s)
+	i := strings.LastIndexByte(s, '@')
+	if i < 0 {
 		return s, "", false
 	}
+	name, provider := s[:i], s[i+1:]
+	if instance := strings.LastIndexByte(name, '@'); instance >= 0 {
+		name = name[:instance]
+	}
+	return name, provider, true
 }
 
 // extractorChatURLSuffixFor matches
@@ -377,7 +344,7 @@ type extractorInputs struct {
 // Extractor reads inputs directly from get_input_elements(); the
 // Go port normalizes to extractorInputs once at the top so the
 // rest of Invoke reads straight-line.
-func (c *ExtractorComponent) resolveInputs(inputs map[string]any) extractorInputs {
+func (c *ExtractorComponent) resolveInputs(inputs map[string]any) (extractorInputs, error) {
 	out := extractorInputs{
 		fieldName:    c.Param.FieldName,
 		llmID:        c.Param.LLMID,
@@ -385,7 +352,7 @@ func (c *ExtractorComponent) resolveInputs(inputs map[string]any) extractorInput
 		prompt:       c.Param.Prompt,
 	}
 	if inputs == nil {
-		return out
+		return out, nil
 	}
 	if v, ok := inputs["llm_id"].(string); ok && v != "" {
 		out.llmID = v
@@ -401,8 +368,11 @@ func (c *ExtractorComponent) resolveInputs(inputs map[string]any) extractorInput
 			out.chunks = chunks
 			break
 		}
+		if key == "chunks" || key == "json" {
+			return out, fmt.Errorf("extractor: %s must be a list of chunks", key)
+		}
 	}
-	return out
+	return out, nil
 }
 
 func extractorChunkInputOrder(inputs map[string]any) []string {
@@ -427,15 +397,19 @@ func extractorChunkInputOrder(inputs map[string]any) []string {
 func extractorChunkList(v any) ([]map[string]any, bool) {
 	switch list := v.(type) {
 	case []map[string]any:
-		return list, true
+		out := make([]map[string]any, len(list))
+		for i := range list {
+			out[i] = maps.Clone(list[i])
+		}
+		return out, true
 	case []any:
 		out := make([]map[string]any, 0, len(list))
 		for _, item := range list {
 			m, ok := item.(map[string]any)
 			if !ok {
-				continue
+				return nil, false
 			}
-			out = append(out, m)
+			out = append(out, maps.Clone(m))
 		}
 		return out, true
 	default:
@@ -466,36 +440,47 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	if err := c.Param.Validate(); err != nil {
 		return nil, fmt.Errorf("extractor: %w", err)
 	}
-	in := c.resolveInputs(inputs)
+	in, err := c.resolveInputs(inputs)
+	if err != nil {
+		return nil, err
+	}
 	if in.fieldName == "toc" {
 		// TODO(parity-gap): _build_TOC is not ported yet — surface
 		// a clear error rather than silently emitting empty chunks.
 		return nil, fmt.Errorf("extractor: field_name %q requires the TOC prompt generator which is not yet ported to Go", "toc")
 	}
 
-	// Progress (_created_time / _elapsed_time stamping, start/done
-	// callbacks) is owned by the canvas framework (realComponentBody),
-	// not by this component. The per-chunk LLM timeout below is a
-	// business concern that stays here.
 	if err := runtime.WithTimeout(ctx, extractorTimeout, func(timeoutCtx context.Context) error {
 		if len(in.chunks) == 0 {
-			// Fast path (python _invoke line 108): one
-			// call with the resolved args directly.
-			ans, callErr := c.call(timeoutCtx, in, "")
-			if callErr != nil {
-				return callErr
+			if in.fieldName == "" {
+				in.chunks = []map[string]any{}
+				return nil
+			}
+			ans, err := c.call(timeoutCtx, in, "")
+			if err != nil {
+				return err
 			}
 			in.chunks = []map[string]any{{in.fieldName: ans}}
 			return nil
 		}
-		for i, ck := range in.chunks {
-			text, _ := ck["text"].(string)
-			ans, callErr := c.call(timeoutCtx, in, text)
-			if callErr != nil {
-				return fmt.Errorf("chunk %d: %w", i, callErr)
+		for i, chunk := range in.chunks {
+			if chunk == nil {
+				return fmt.Errorf("chunk %d is empty", i)
 			}
-			ck[in.fieldName] = ans
-			in.chunks[i] = ck
+			text, _ := chunk["text"].(string)
+			if strings.TrimSpace(text) == "" {
+				text, _ = chunk["content_with_weight"].(string)
+			}
+			if err := c.enrich(timeoutCtx, in, chunk, text); err != nil {
+				return fmt.Errorf("chunk %d: %w", i, err)
+			}
+			if in.fieldName != "" {
+				answer, err := c.call(timeoutCtx, in, text)
+				if err != nil {
+					return fmt.Errorf("chunk %d: %w", i, err)
+				}
+				chunk[in.fieldName] = answer
+			}
 		}
 		return nil
 	}); err != nil {
@@ -568,14 +553,7 @@ func (c *ExtractorComponent) call(ctx context.Context, in extractorInputs, chunk
 	return raw, nil
 }
 
-// resolveExtractorChatTarget splits a composite llm_id
-// "model@provider" or "openai/model@provider" into driver /
-// model / api_key / base_url. Today the Extractor has no tenant-
-// scoped credential lookup — credentials are read from the
-// per-call inputs map only. Future iterations can fill that gap
-// with the same pattern internal/agent/component/llm_credentials.go
-// uses (resolveTenantLLMConfig). For Phase 2.5 the test seam
-// (SetExtractorChatInvoker) carries the wire-level signals.
+// resolveExtractorChatTarget handles standalone calls without task credentials.
 func resolveExtractorChatTarget(llmID string) (driver, modelName, apiKey, baseURL string) {
 	if override := getExtractorChatTargetResolverOverride(); override != nil {
 		if driver, modelName, apiKey, baseURL, ok := override(llmID); ok {
@@ -586,7 +564,7 @@ func resolveExtractorChatTarget(llmID string) (driver, modelName, apiKey, baseUR
 		return "", "", "", ""
 	}
 	modelName = llmID
-	if bare, provider, ok := splitExtractorLLID(llmID); ok {
+	if bare, provider, ok := extractorDriverPair(llmID); ok {
 		modelName = bare
 		driver = strings.ToLower(provider)
 	}
