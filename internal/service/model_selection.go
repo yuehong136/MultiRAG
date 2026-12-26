@@ -84,6 +84,11 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 		}
 		filter = typ.String()
 	}
+	if !shared {
+		if err := registerEnvironmentParsers(ctx, user, tenant); err != nil {
+			return nil, err
+		}
+	}
 	bindings := []TenantModelItem{}
 	if !shared && !registeredOnly {
 		err = dao.DB.WithContext(ctx).Model(&entity.TenantLLM{}).Select("id, llm_factory AS provider, llm_name AS name, mdl_type AS type").Where("tenant_id = ? AND status = ? AND mdl_type IS NOT NULL AND llm_name IS NOT NULL", tenant, "1").Order("id").Scan(&bindings).Error
@@ -134,7 +139,7 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 			return nil, fmt.Errorf("provider catalog unavailable")
 		}
 		definition := m.providerManager.FindProvider(provider.ProviderName)
-		if definition == nil && !registeredOnly {
+		if definition == nil && !registeredOnly && !strings.EqualFold(provider.ProviderName, "OpenDataLoader") {
 			continue
 		}
 		for _, stored := range byInstance[instance.ID] {
