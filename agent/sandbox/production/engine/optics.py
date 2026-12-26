@@ -1,5 +1,6 @@
 """Check the authored field of view against the samples in a Blender-owned GLB."""
 
+import hashlib
 import math
 from bisect import bisect_right
 from pathlib import Path
@@ -86,4 +87,5 @@ def inspect(file: Path, bones: int, aspect: float, lenses: list[float]) -> Json:
         raise ValueError("Incomplete GLB")
     expected = [yfov(aspect, f) for f in lenses]
     error = validate(camera.perspective.yfov, expected, times, angles)
-    return {"joints": count, "channels": channels, "cameras": 1, "glb_bytes": file.stat().st_size, "lens_keys": len(times), "yfov_error": error}
+    pictures = sorted(hashlib.sha256(BinaryData.get_image_data(reader, i)).hexdigest() for i in range(len(doc.images or [])))
+    return {"joints": count, "channels": channels, "cameras": 1, "glb_bytes": file.stat().st_size, "lens_keys": len(times), "yfov_error": error, "pictures": pictures}

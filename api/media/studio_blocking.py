@@ -11,7 +11,7 @@ from agent.sandbox.production.locomotion.direct import allowed as locomotion_cho
 from agent.sandbox.production.phrases import TABLE, adjustable, prop_cues
 from agent.sandbox.production.phrases import Cue as ActionCue
 from api.media import studio_dolly
-from api.media.studio_script import FPS, MAX_FRAMES, Strict, StudioError
+from api.media.studio_script import FPS, MAX_FRAMES, Id, Strict, StudioError
 
 # Names address rig controls, never file names, object paths or arbitrary engine properties.
 # All angles are degrees. Positions are centimetres and bind adjustments millimetres.
@@ -99,6 +99,15 @@ SCOPE = {"action": BODY, "camera": CAMERA, "light": LIGHT, "scene": set(CONTROLS
 MAX_KEYS = 512
 
 
+class Surface(Strict):
+    """One picture on one part of the figure. The names follow glTF's metallic-roughness material."""
+
+    part: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")
+    image: Id
+    metallic: int | None = Field(default=None, ge=0, le=100, exclude_if=lambda v: v is None)
+    roughness: int | None = Field(default=None, ge=0, le=100, exclude_if=lambda v: v is None)
+
+
 class Wardrobe(Strict):
     palette: Literal["jade", "ivory", "plum"]
     scarf: bool
@@ -107,6 +116,16 @@ class Wardrobe(Strict):
     shoulders: int = Field(ge=84, le=116)
     face: int = Field(ge=88, le=112)
     hair: int = Field(ge=60, le=130)
+    surfaces: list[Surface] = Field(default_factory=list, max_length=8, exclude_if=lambda v: not v)
+
+    @model_validator(mode="after")
+    def one_picture_each(self) -> Self:
+        if len({s.part for s in self.surfaces}) != len(self.surfaces):
+            raise ValueError("Two pictures on one part")
+        return self
+
+    def pictures(self) -> set[str]:
+        return {s.image for s in self.surfaces}
 
 
 class Bind(Strict):

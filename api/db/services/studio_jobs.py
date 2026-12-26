@@ -20,6 +20,7 @@ from api.db.services import studio_locomotion as gait
 from api.db.services import studio_performance as performance
 from api.db.services import studio_planner as planner
 from api.db.services import studio_scene_packages as scenes
+from api.db.services import studio_surfaces
 from api.db.services import studio_team as team
 from api.db.services.artwork_store import digest, now
 from api.db.services.studio_store import Actor, Json, asset_view, replay, required
@@ -171,7 +172,8 @@ async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan
             await _current(db, owner, pid, revision)
             identity = await performance.approve(db, owner, pid, body.source, body.asset, [body.pin])
             await performance.verify_take(db, owner, pid, body, doc, identity)
-            payload = {"blender": identity, "clip_id": body.clip_id, "production": body.model_dump()}
+            pictures = await studio_surfaces.freeze(db, owner, pid, performance.root(), body.asset, body.source)
+            payload = {"blender": identity, "clip_id": body.clip_id, "production": body.model_dump(), **pictures}
         elif body.scenes is not None:
             await _current(db, owner, pid, revision)
             payload = await scenes.reserve(db, owner, pid, doc, body.scenes)

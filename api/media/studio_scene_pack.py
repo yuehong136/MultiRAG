@@ -1,6 +1,7 @@
 """Accept only original, integrity-checked Blender take bundles. All paths are generated here."""
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,7 +88,9 @@ def prepare(root: Path, space: str, doc: Cut, name: str, rev: str, request: Scen
     for i, (take, clip) in enumerate(zip(takes, doc.clips, strict=True), 1):
         folder = f"S{i:02d}"
         names.update(f"{folder}/{key}" for key in SCENE)
-        playback = json.loads((root / folder / "Validation.json").read_bytes())["projection"]["file"]
+        validation = json.loads((root / folder / "Validation.json").read_bytes())
+        names.update(f"{folder}/{key}" for key in validation["textures"])
+        playback = validation["projection"]["file"]
         if playback == "Playback.glb":
             names.add(f"{folder}/Playback.glb")
         elif playback != "Scene.glb":
@@ -145,6 +148,9 @@ def check_binding(take: Take, evidence: Json) -> Json:
         and 1 <= skin["max_influences"] <= 4
         and 0 <= skin["weight_error"] < 1e-4
         and 0 <= evidence["weight_error"] < 1e-4
+        and all(re.fullmatch(r"textures/[A-Za-z][A-Za-z0-9_]{0,47}\.png", name) for name in evidence["textures"])
+        # A take from before pictures existed has no such receipt.
+        and sorted(evidence["textures"].values()) == sorted(original.get("surfaces", {}).values())
     ):
         raise StudioError("invalid_scene_bundle", 409)
     return {

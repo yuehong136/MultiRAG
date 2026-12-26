@@ -14,7 +14,7 @@ from agent.sandbox.interchange import runner as interchange
 from agent.sandbox.production import broker, choreography, policy
 from agent.sandbox.production.locomotion import install as locomotion
 from api.db.db_models import Skill, SkillSpace, SkillVersion, StudioJob, async_db_connection
-from api.db.services import studio_choreography, studio_planner, studio_skills, studio_team
+from api.db.services import studio_choreography, studio_planner, studio_skills, studio_surfaces, studio_team
 from api.db.services.artwork_store import digest
 from api.db.services.studio_store import Actor, Json, required
 from api.media import studio_blocking as blocking
@@ -68,6 +68,13 @@ def actor_ref(grant: StudioRig) -> Json:
     return {"rig": grant.rig, "prefix": grant.prefix, "probe": grant.probe}
 
 
+async def _surfaces(grant: StudioRig) -> list[str]:
+    try:
+        return list(await studio_surfaces.parts(root(), grant.sha256))
+    except StudioError:
+        return []  # The file itself is reported when someone opens or renders it.
+
+
 async def options(db: AsyncSession, actor: Actor, pid: str) -> Json:
     await actor.project(db, pid)
     if not enabled(actor):
@@ -114,7 +121,7 @@ async def options(db: AsyncSession, actor: Actor, pid: str) -> Json:
         "engine": policy.ENGINE,
         "max_frames": policy.MAX_FRAMES,
         "build": policy.build(),
-        "cast": [{"rig": item.rig, "asset": item.sha256, "label": item.prefix} for item in cast.values()],
+        "cast": [{"rig": item.rig, "asset": item.sha256, "label": item.prefix, "surfaces": await _surfaces(item)} for item in cast.values()],
     }
 
 
@@ -193,7 +200,7 @@ async def approve(db: AsyncSession, actor: Actor, pid: str, source: blocking.Per
     return identity
 
 
-def spec(job: StudioJob, source: blocking.Performance, layout: str, quality: str, request: blocking.Rehearsal | None = None) -> Json:
+def spec(job: StudioJob, source: blocking.Performance, layout: str, quality: str, request: blocking.Rehearsal | None = None, *, model: bytes | None = None) -> Json:
     identity = job.payload["blender"]
     if not policy.valid_identity(identity):
         raise StudioError("performance_skill_changed", 409)
@@ -202,6 +209,7 @@ def spec(job: StudioJob, source: blocking.Performance, layout: str, quality: str
         "purpose": "plan" if request else "production",
         **{k: identity[k] for k in ("methods", "build", "asset", "profile", "engine")},
         "source": source.model_dump(),
+        **({"dressed": policy.sha(model)} if model else {}),
         **({"intent": request.intent} if request and request.intent else {}),
         **({"cue": request.cue.model_dump()} if request and request.cue else {}),
         **({"feet": pair["feet"]["floor"], "acting": pair["acting"]} if request and "acting" in (pair := job.payload.get("pair", {})) else {}),

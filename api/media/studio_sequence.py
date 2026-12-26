@@ -89,6 +89,8 @@ def references(doc: Cut, asset_id: str) -> list[tuple[str, int]]:
     found = []
     start = 0
     for clip in doc.clips:
+        if clip.performance and asset_id in clip.performance.look.pictures():
+            found.append((clip.id, start))
         if clip.script:
             if any(pin.version_id in versions for pin in clip.script.pins):
                 found.append((clip.id, start))

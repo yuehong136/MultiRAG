@@ -131,6 +131,14 @@ def asset_file(root: Path, digest: str) -> Path:
     return path
 
 
+def worn(folder: Path, digest: str) -> Path:
+    """The registered figure with this run's approved pictures. Built by the host, never an upload."""
+    path = folder / "model.glb"
+    if not re.fullmatch("[a-f0-9]{64}", digest) or path.is_symlink() or not path.is_file() or not 20 <= path.stat().st_size <= 128 << 20 or file_digest(path) != digest:
+        raise ValueError("Changed figure")
+    return path
+
+
 def guide(folder: Path, item: Json) -> bytes:
     key = item["digest"]
     if not re.fullmatch("[a-f0-9]{64}", key):

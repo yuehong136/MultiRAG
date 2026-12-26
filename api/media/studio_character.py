@@ -14,7 +14,11 @@ from api.media.studio_protocol import Board, Layer, Pivot, Strict, StudioError
 
 ROOT = Path(__file__).with_name("lan")
 KIT = "lan/1"
-SAMPLE_RIG_SHA256 = "85d32a80cdf3f35c09e657d19e76a9ea401c34b8bf18ff30e8775915b2dbfeef"
+# Each version stays as published. lan/2 is lan/1 with flat sheets for three parts, see scripts/build_lan_surfaces.py.
+SAMPLE_RIGS = {
+    1: (4_239_092, "85d32a80cdf3f35c09e657d19e76a9ea401c34b8bf18ff30e8775915b2dbfeef"),
+    2: (4_256_716, "8dad2235baaad365342a6d4526765e4f7b27339df2992620339df5061f7ef78e"),
+}
 POSES = ("summon", "signal", "return")
 Pose = Literal["summon", "signal", "return"]
 # A socket is a specific point *in* a piece, separate from the point it turns around.
@@ -73,14 +77,17 @@ def available() -> bool:
     return all((ROOT / (name + ".webp")).is_file() for name in (*PIECES, *("cover-" + k for k in POSES)))
 
 
-def sample_rig() -> bytes:
+def sample_rig(version: int) -> bytes:
     """The public exercise mesh has no grant to run Blender or load a project rig."""
+    if version not in SAMPLE_RIGS:
+        raise StudioError("source_missing", 404)
+    size, checksum = SAMPLE_RIGS[version]
     try:
-        with (ROOT / "lan-1.glb").open("rb") as file:
-            data = file.read(4_239_092 + 1)
+        with (ROOT / f"lan-{version}.glb").open("rb") as file:
+            data = file.read(size + 1)
     except OSError:
         raise StudioError("source_missing", 404) from None
-    if hashlib.sha256(data).hexdigest() != SAMPLE_RIG_SHA256:
+    if hashlib.sha256(data).hexdigest() != checksum:
         raise StudioError("performance_asset_changed", 409)
     return data
 

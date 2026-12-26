@@ -57,7 +57,7 @@ def test_dense_mesh_prefix_is_not_full_coverage() -> None:
     assert result["vertices"] == 100_138 and result["scanned"] == 100_128 and result["max_influences"] == 2
     original = {"bones": 1, "vertices": 100_138, "parts": {"Body": 17}}
     take = pack.Take("job", "clip", "asset", {"frames": 40}, "movie", {}, {}, {"build_character": {"receipt": original}}, "rev")
-    evidence = {**original, "parts": 17, "binding": result, "frames": 40, "weight_error": 0.0}
+    evidence = {**original, "parts": 17, "binding": result, "frames": 40, "weight_error": 0.0, "textures": {}}
     view = pack.check_binding(take, evidence)
     assert view["clip"] == "clip" and view["scanned"] < view["vertices"] and view["weight_error"] == result["weight_error"]
     for field in ("bones", "vertices", "parts", "frames"):
