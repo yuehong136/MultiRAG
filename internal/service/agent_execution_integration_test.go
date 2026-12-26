@@ -1182,6 +1182,153 @@ func (*agentRetrievalEngine) GetHighlight(_ []map[string]any, _ []string, _ stri
 	return nil
 }
 
+// Exercise the real tenant binding, provider catalog, Agent and scoped
+// retrieval. Only the external provider and document index are controlled.
+func TestAgentExecutionIntegrationAliyunRetrieval(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	svc.modelResolver = resolveAgentModel
+	if nlp.GetQueryBuilder() == nil {
+		if err := nlp.InitQueryBuilder(filepath.Join("..", "..", "resource", "wordnet")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index := &agentRetrievalEngine{}
+	old := agenttool.GetRetrievalService()
+	agenttool.SetRetrievalService(agenttool.NewNLPRetrievalAdapterFromDeps(index))
+	t.Cleanup(func() { agenttool.SetRetrievalService(old) })
+	provider, instance, modelID := agentTestID(), agentTestID(), agentTestID()
+	sid := agentTestID()
+	f.journal.Event("reserve-qwen-chat", map[string]any{"tenant": f.owner, "provider": provider, "instance": instance, "model": modelID, "dataset": "kb-1", "document": "doc-1", "session": sid})
+	membership := agentTestID()
+	f.journal.Event("reserve-agent-membership", map[string]any{"id": membership, "user_id": f.owner, "tenant_id": f.owner, "role": "owner", "status": "1"})
+	f.exec(t, `INSERT INTO t_ai_user_tenants(id,user_id,tenant_id,role,status) VALUES(?,?,?,'owner','1')`, membership, f.owner, f.owner)
+	var calls atomic.Int32
+	server := registeredModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round := calls.Add(1)
+		var body struct {
+			Model    string
+			Stream   bool
+			Choice   string `json:"tool_choice"`
+			Messages []models.Message
+			Tools    []struct {
+				Function struct {
+					Name       string
+					Parameters struct {
+						Properties map[string]any
+						Required   []string
+					}
+				}
+			}
+		}
+		if r.URL.Path != "/edge/compatible-mode/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer owned-test" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != "qwen-flash" || len(body.Messages) == 0 || len(body.Tools) != 1 {
+			t.Error("wrong tenant endpoint, model, messages or tool count")
+			http.Error(w, "bad request", 400)
+			return
+		}
+		fn := body.Tools[0].Function
+		if fn.Name != "search_my_dateset" || len(fn.Parameters.Properties) != 1 || fn.Parameters.Properties["query"] == nil || strings.Join(fn.Parameters.Required, ",") != "query" {
+			t.Errorf("exposed unexpected retrieval arguments %#v", fn)
+		}
+		last := body.Messages[len(body.Messages)-1]
+		var answer map[string]any
+		reason := "stop"
+		switch round {
+		case 1:
+			if body.Choice != "auto" || last.Role != "user" || last.Content != "budget plan" {
+				t.Error("missing user prompt or initial tool choice")
+			}
+			call := map[string]any{"id": "search-1", "type": "function", "function": map[string]string{"name": fn.Name, "arguments": `{"query":"budget plan"}`}}
+			if body.Stream {
+				call["index"] = 0
+			}
+			answer = map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{call}}
+			reason = "tool_calls"
+		case 2:
+			if body.Choice != "none" || last.Role != "tool" || last.ToolCallID != "search-1" || !strings.Contains(fmt.Sprint(last.Content), "budget plan") || len(body.Messages) < 3 || len(body.Messages[len(body.Messages)-2].ToolCalls) != 1 {
+				t.Error("tool result or Qwen continuation missing")
+			}
+			answer = map[string]any{"role": "assistant", "content": "grounded result"}
+		default:
+			t.Error("unexpected provider call")
+			http.Error(w, "unexpected request", 400)
+			return
+		}
+		field := "message"
+		if body.Stream {
+			field = "delta"
+		}
+		wire, err := json.Marshal(map[string]any{"choices": []any{map[string]any{field: answer, "finish_reason": reason}}, "usage": map[string]any{"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", wire)
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(wire)
+		}
+	}))
+	defer server.Close()
+	extra, err := EncodeProviderInstanceExtra("default", server.URL+"/edge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.API4Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&entity.TenantModelProvider{ID: provider, TenantID: f.owner, ProviderName: "Tongyi-Qianwen"},
+		&entity.TenantModelInstance{ID: instance, ProviderID: provider, InstanceName: "isolated", APIKey: "owned-test", Extra: extra},
+		&entity.TenantModel{ID: modelID, InstanceID: instance, ProviderID: provider, ModelName: "qwen-flash", ModelType: int(entity.ModelTypeChat)},
+	} {
+		if err := f.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_knowledgebases(id varchar(32) PRIMARY KEY, tenant_id varchar(32), created_by varchar(32), status varchar(1), permission text, name text);
+ CREATE TABLE usr_ai.t_ai_documents(id varchar(32) PRIMARY KEY,kb_id varchar(32));`)
+	f.exec(t, `INSERT INTO t_ai_knowledgebases(id, tenant_id, created_by, status, permission, name) VALUES ('kb-1', ?, ?, '1','team','shared')`, f.owner, f.owner)
+	f.exec(t, `INSERT INTO t_ai_documents(id,kb_id) VALUES ('doc-1','kb-1')`)
+	dsl := json.RawMessage(fmt.Sprintf(`{"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["source"]},
+ "source":{"obj":{"component_name":"Agent","params":{"model_id":%q,"user_prompt":"{{sys.query}}","max_rounds":6,"tools":[{"component_name":"Retrieval","params":{"dataset_ids":["kb-1"],"top_n":3,"top_k":99}}]}},"upstream":["begin"],"downstream":["answer"]},
+ "answer":{"obj":{"component_name":"Message","params":{"content":["{{source@content}}"]}},"upstream":["source"],"downstream":[]}
+ }}`, modelID))
+	row := f.create(t, svc, f.owner, dsl, "me")
+	key := agentSessionKey(f.owner, row.ID, sid)
+	f.journal.Event("reserve-qwen-session", map[string]any{"key": key})
+	if count, err := f.redisRead.Exists(t.Context(), key).Result(); err != nil || count != 0 {
+		t.Fatal("expected fresh session")
+	}
+	f.keys = append(f.keys, key)
+	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sid, row.ID, f.owner)
+	run := f.reserveRun(t, svc)
+	out := f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "budget plan", sessionID: sid})
+	if f.record(t, run).Status != "succeeded" || calls.Load() != 2 || len(index.requests) != 1 || strings.Join(index.requests[0].KbIDs, ",") != "kb-1" || strings.Join(index.requests[0].IndexNames, ",") != "multirag_"+f.owner {
+		t.Fatalf("tool loop failed, model calls=%d index requests=%d events=%v", calls.Load(), len(index.requests), out)
+	}
+	check := func() {
+		t.Helper()
+		var ok bool
+		err := f.read.QueryRowContext(t.Context(), `SELECT round=1 AND jsonb_array_length(message)=2 AND message->1->>'content'='grounded result' AND reference->0->'chunks'->0->>'chunk_id'='chunk-1' FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2`, sid, f.owner).Scan(&ok)
+		if err != nil || !ok {
+			t.Fatal("invalid persisted tool answer/references", err)
+		}
+	}
+	check()
+	f.exec(t, `UPDATE tenant_model SET extra='{"max_tokens":8192,"is_tools":false}' WHERE id=?`, modelID)
+	failed := f.reserveRun(t, svc)
+	rejected := f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "budget plan", sessionID: sid, previousRun: run})
+	msg := fmt.Sprint(agentEvent(t, rejected, "error").Data["message"])
+	if f.record(t, failed).Status != "failed" || msg == "" || strings.Contains(msg, "storage error") || strings.Contains(msg, "owned-test") || calls.Load() != 2 || len(index.requests) != 1 {
+		t.Fatalf("disabled tools reached execution or misclassified: %v", rejected)
+	}
+	check()
+}
+
 func TestAgentExecutionIntegrationRetrievalMessage(t *testing.T) {
 	f := newAgentExecutionFixture(t)
 	svc := f.service()

@@ -92,6 +92,13 @@ func TestRetrieval_InfoMatchesPythonMeta(t *testing.T) {
 	if !strings.Contains(string(raw), `"query"`) {
 		t.Errorf("schema JSON does not contain 'query' key: %s", raw)
 	}
+	var shape struct {
+		Properties map[string]struct{ Type string }
+		Required   []string
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil || len(shape.Properties) != 1 || shape.Properties["query"].Type != "string" || len(shape.Required) != 1 || shape.Required[0] != "query" {
+		t.Errorf("model must only supply a query: %s", raw)
+	}
 }
 
 func TestRetrieval_EmptyArgsIsHandled(t *testing.T) {
