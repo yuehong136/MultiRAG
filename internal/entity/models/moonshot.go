@@ -51,6 +51,7 @@ func moonshotChatBody(modelName string, messages []Message, config *ChatConfig, 
 
 	// The entry point determines the response protocol, regardless of config.Stream.
 	body := map[string]interface{}{"model": modelName, "messages": apiMessages, "stream": stream, "temperature": 0.6}
+	addBoundChatTools(body, config, stream)
 	if config == nil {
 		return body, nil
 	}
@@ -127,6 +128,9 @@ func (m *MoonshotModel) chat(modelName string, messages []Message, apiConfig *AP
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if config != nil && config.Tools != nil {
+		return decodeBoundToolResponse(resp.Body, local)
+	}
 	var result aliyunChatResponse
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("moonshot: decode response: %w", err)
@@ -184,6 +188,9 @@ func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Mess
 	}
 	defer resp.Body.Close()
 	resp.Body = &activeModelStream{ReadCloser: resp.Body, active: func() { timer.Reset(idle) }}
+	if modelConfig != nil && modelConfig.Tools != nil {
+		return readLegacyChatWithTools(resp.Body, &local, true, sender, modelConfig)
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer := false

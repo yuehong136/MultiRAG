@@ -89,3 +89,33 @@ def test_constant_forms_need_no_runtime_values() -> None:
     for canvas in [graph("StringTransform", method="merge", script="constant"), graph("DataOperations", query=[])]:
         with canvas._thread_pool:
             assert canvas.get_component_input_form("node_1") == {}
+
+
+async def test_list_query_debug_then_saved_run() -> None:
+    canvas = graph("ListOperations", query="env.source", operations="head", operations_version=2, n=2)
+    with canvas._thread_pool:
+        assert canvas.get_component_input_form("node_1") == {"query": {"name": "Query", "type": "line"}}
+        canvas.globals["env.source"] = ["saved"]
+        node = canvas.get_component_obj("node_1")
+        for raw in ["[false,0,2]", [False, 0, 2]]:
+            result = await node.invoke_async(query=raw)
+            assert result["result"] == [False, 0] and result["first"] is False and result["last"] == 0
+        invalid = await node.invoke_async(query="{}")
+        assert invalid["_ERROR"] and invalid["result"] == []
+        result = await node.invoke_async()
+        assert result["result"] == ["saved"] and not result.get("_ERROR")
+
+
+async def test_variable_aggregator_debug_then_saved_run() -> None:
+    groups = [{"group_name": "answer", "variables": ["env.source", {"value": "env.target"}]}]
+    canvas = graph("VariableAggregator", groups=groups)
+    with canvas._thread_pool:
+        assert canvas.get_component_input_form("node_1") == {"variables": {"name": "Variables", "type": "line"}}
+        node = canvas.get_component_obj("node_1")
+        for raw in [json.dumps([False, 0, {"nested": True}]), {"env.target": {"nested": True}}]:
+            result = await node.invoke_async(variables=raw)
+            assert result["answer"] == {"nested": True}
+        invalid = await node.invoke_async(variables="true")
+        assert invalid["_ERROR"] and not invalid.get("answer")
+        result = await node.invoke_async()
+        assert result["answer"] == "unchanged" and not result.get("_ERROR") and node._param.groups == groups

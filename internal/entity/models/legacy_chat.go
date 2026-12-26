@@ -16,6 +16,7 @@ func decodeLegacyChatResponse(reader io.Reader) (*ChatResponse, error) {
 
 func decodeLegacyChatWithTools(reader io.Reader, allowTools bool) (*ChatResponse, error) {
 	var response struct {
+		minimaxStatus
 		Choices []*struct {
 			FinishReason *string `json:"finish_reason"`
 			Message      *struct {
@@ -30,6 +31,9 @@ func decodeLegacyChatWithTools(reader io.Reader, allowTools bool) (*ChatResponse
 	}
 	if err := decodeBoundedModelJSON(reader, &response); err != nil {
 		return nil, fmt.Errorf("invalid model chat response")
+	}
+	if err := response.minimaxStatus.err(); err != nil {
+		return nil, err
 	}
 	if modelResponseHasError(response.Error) {
 		return nil, fmt.Errorf("provider returned a chat error")
@@ -147,6 +151,7 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 			return complete()
 		}
 		var event struct {
+			minimaxStatus
 			Choices *[]*openAIStreamChoice `json:"choices"`
 			Error   json.RawMessage        `json:"error"`
 			Usage   json.RawMessage        `json:"usage"`
@@ -154,6 +159,9 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return fmt.Errorf("invalid model stream event")
+		}
+		if err := event.minimaxStatus.err(); err != nil {
+			return err
 		}
 		if modelResponseHasError(event.Error) {
 			return fmt.Errorf("provider returned a stream error")
@@ -247,4 +255,38 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 		}
 		finished = finished || choice.FinishReason != nil && *choice.FinishReason != ""
 	}
+}
+
+// addBoundChatTools leaves the normal provider sampling defaults intact.
+func addBoundChatTools(body map[string]any, config *ChatConfig, stream bool) {
+	if config == nil || config.Tools == nil {
+		return
+	}
+	body["tools"] = config.Tools
+	choice := "auto"
+	if config.ToolChoice != nil {
+		choice = *config.ToolChoice
+	}
+	body["tool_choice"] = choice
+	if stream {
+		config.UsageResult = nil
+		if config.ToolCallsResult != nil {
+			*config.ToolCallsResult = nil
+		}
+	}
+}
+
+func decodeBoundToolResponse(reader io.Reader, api *APIConfig) (*ChatResponse, error) {
+	response, err := decodeLegacyChatWithTools(reader, true)
+	if ctxErr := requestContext(api).Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if response.ReasoningContent != nil {
+		reason := strings.TrimPrefix(*response.ReasoningContent, "\n")
+		response.ReasoningContent = &reason
+	}
+	return response, nil
 }

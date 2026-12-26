@@ -125,7 +125,22 @@ func (s *ChatPipelineService) AsyncChat(ctx context.Context, userID string, dial
 	if err != nil {
 		return AnswerFrame{}, err
 	}
-	return s.attachSpeech(ctx, dialog, AnswerFrame{Answer: answer, ReasoningContent: knowledge.researchProgress + reasoning, Reference: refs})
+	frame := AnswerFrame{Answer: answer, ReasoningContent: knowledge.researchProgress + reasoning, Reference: refs}
+	if knowledge.emptyAnswer != nil && sender != nil {
+		if err := sendEmptyRetrievalAnswer(ctx, frame, sender); err != nil {
+			return AnswerFrame{}, err
+		}
+	}
+	return s.attachSpeech(ctx, dialog, frame)
+}
+
+// sendEmptyRetrievalAnswer emits a single visible snapshot before the final
+// reference-bearing frame. No provider has produced a delta for this answer.
+func sendEmptyRetrievalAnswer(ctx context.Context, frame AnswerFrame, sender func(AnswerFrame) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return sender(AnswerFrame{Answer: frame.Answer, ReasoningContent: frame.ReasoningContent, Reference: map[string]interface{}{}})
 }
 
 // attachSpeech uses the configured dialog owner's TTS binding. A missing optional

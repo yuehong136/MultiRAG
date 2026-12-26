@@ -1105,6 +1105,11 @@ def test_chat_knowledge_answer(db: Session, dialog_pipeline_stubs: _PipelineProb
     case, supplied, prompts = knowledge_answer_case
     events = list(dialog_service.chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, db, stream=stream, **supplied))
     _assert_knowledge_answer(events, case, prompts)
+    if case == "configured":
+        assert [event["final"] for event in events] == ([False, True] if stream else [True])
+        if stream:
+            assert events[0] == {"answer": "no evidence", "reference": {}, "final": False}
+        assert "### Query:" in events[-1]["prompt"]
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -1112,6 +1117,11 @@ async def test_async_chat_knowledge_answer(async_db: AsyncSession, dialog_pipeli
     case, supplied, prompts = knowledge_answer_case
     events = [event async for event in dialog_service.async_chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, async_db, stream=stream, **supplied)]
     _assert_knowledge_answer(events, case, prompts)
+    if case == "configured":
+        assert [event["final"] for event in events] == ([False, True] if stream else [True])
+        if stream:
+            assert events[0] == {"answer": "no evidence", "reference": {}, "final": False}
+        assert "### Query:" in events[-1]["prompt"]
     if stream:
         assert events[-1]["final"] is True
 
