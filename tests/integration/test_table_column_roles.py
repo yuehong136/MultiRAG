@@ -409,11 +409,11 @@ def test_table_discovery_serializes_across_files_and_rolls_back_with_document_ch
     original = KnowledgebaseService.refresh_table_parser_fields
     barrier = Barrier(2)
 
-    def publish(db: Session, kb_id: str, doc_id: str, discovery: dict[str, dict[str, Any]]) -> None:
+    def publish(db: Session, kb_id: str, doc_id: str, discovery: dict[str, dict[str, Any]]) -> dict[str, Any]:
         # Both writers have locked their own metadata rows.
         # Only the KB publication lock may serialize these independent tasks.
         barrier.wait(timeout=15)
-        original(db, kb_id, doc_id, discovery)
+        return original(db, kb_id, doc_id, discovery)
 
     def fail(db: Session, kb_id: str, doc_id: str, discovery: dict[str, dict[str, Any]]) -> None:
         original(db, kb_id, doc_id, discovery)
@@ -520,5 +520,131 @@ def test_completed_legacy_table_keeps_known_columns_until_reparsed(bootstrapped_
         with bootstrapped_engine.begin() as db:
             db.execute(sa.delete(DocumentMetadata).where(DocumentMetadata.kb_id == dataset))
             db.execute(sa.delete(Task).where(Task.doc_id.in_([old, new])))
+            db.execute(sa.delete(Document).where(Document.kb_id == dataset))
+            db.execute(sa.delete(Knowledgebase).where(Knowledgebase.id == dataset))
+
+
+def test_legacy_columns_survive_shared_names_without_retaining_new_fields(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.document_service import DocumentService
+    from api.db.services.knowledgebase_service import KnowledgebaseService
+
+    tenant, dataset, old, first, second = [uuid4().hex for _ in range(5)]
+    monkeypatch.setattr(settings, "DOC_ENGINE", "milvus")
+    original = {"country": "legacy country", "region": "region"}
+    names = ["country", "region", "index_only"]
+    shared = {"country": "current country", "city": "city"}
+
+    def publish(doc: str, fields: dict[str, str], columns: list[str]) -> None:
+        write_task_table_metadata(bootstrapped_engine, doc, doc, dataset, {}, discovery={"field_map": fields, "table_column_names": columns})
+
+    def check(expected: dict[str, str], columns: set[str] | None = None) -> None:
+        with Session(bootstrapped_engine) as db:
+            assert KnowledgebaseService.get_field_map(db, [dataset]) == expected
+            if columns is not None:
+                config = db.get(Knowledgebase, dataset).parser_config
+                assert set(config) == {"field_map", "table_column_names"}
+                assert config["field_map"] == expected
+                assert set(config["table_column_names"]) == columns
+
+    def status(doc: str, value: str) -> None:
+        with bootstrapped_engine.begin() as db:
+            db.execute(sa.update(Document).where(Document.id == doc).values(status=value))
+
+    try:
+        with Session(bootstrapped_engine) as db:
+            config = {"field_map": original, "table_column_names": names}
+            db.add(Knowledgebase(id=dataset, tenant_id=tenant, created_by=tenant, name="Shared columns", embd_id="test", parser_id="table", parser_config=config, doc_num=3))
+            for doc in (old, first, second):
+                db.add(Document(id=doc, kb_id=dataset, created_by=tenant, name=doc + ".xlsx", parser_id="table", type="doc", run="3" if doc == old else "1"))
+                if doc != old:
+                    db.add(Task(id=doc, doc_id=doc, digest=doc, progress=0))
+            db.commit()
+        publish(first, shared, ["country", "city", "index_only"])
+        check({**original, **shared}, {*names, "city"})
+        status(first, "0")
+        check(original)
+        status(first, "1")
+        check({**original, **shared})
+        # Two tracked files share both a legacy column and a new column.
+        publish(second, shared, ["country", "city", "index_only"])
+        with Session(bootstrapped_engine) as db:
+            assert DocumentService._delete_document_db_state(db, first) is not None
+        check({**original, **shared}, {*names, "city"})
+        publish(second, {"town": "town"}, ["town"])
+        check({**original, "town": "town"}, {*names, "town"})
+        # A disabled historical source is invisible but may be enabled again.
+        status(old, "0")
+        check({"town": "town"})
+        publish(second, shared, ["country", "city", "index_only"])
+        check(shared)
+        with Session(bootstrapped_engine) as db:
+            assert DocumentService._delete_document_db_state(db, second) is not None
+        check({})
+        status(old, "1")
+        check(original, set(names))
+        with Session(bootstrapped_engine) as db:
+            db.execute(sa.update(Document).where(Document.id == old).values(run="1"))
+            db.add(Task(id=old, doc_id=old, digest="reparsed", progress=0))
+            db.commit()
+        publish(old, {"town": "town"}, ["town"])
+        check({"town": "town"}, {"town"})
+    finally:
+        with bootstrapped_engine.begin() as db:
+            db.execute(sa.delete(DocumentMetadata).where(DocumentMetadata.kb_id == dataset))
+            db.execute(sa.delete(Task).where(Task.doc_id.in_([old, first, second])))
+            db.execute(sa.delete(Document).where(Document.kb_id == dataset))
+            db.execute(sa.delete(Knowledgebase).where(Knowledgebase.id == dataset))
+
+
+def test_clearing_ranges_hides_old_fields_but_completed_reuse_retains_them(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.knowledgebase_service import KnowledgebaseService
+
+    tenant, dataset, doc, a, b, reused, fresh_a, fresh_b = [uuid4().hex for _ in range(8)]
+    monkeypatch.setattr(settings, "DOC_ENGINE", "milvus")
+
+    def publish(task: str, field: str) -> None:
+        schema = {"field_map": {field: field}, "table_column_names": [field]}
+        write_task_table_metadata(bootstrapped_engine, task, doc, dataset, {field: [field]}, discovery=schema)
+
+    def check(*fields: str) -> None:
+        with Session(bootstrapped_engine) as db:
+            assert KnowledgebaseService.get_field_map(db, [dataset]) == {field: field for field in fields}
+
+    try:
+        with Session(bootstrapped_engine) as db:
+            db.add(Knowledgebase(id=dataset, tenant_id=tenant, created_by=tenant, name="Table generations", embd_id="test", parser_id="table"))
+            db.add(Document(id=doc, kb_id=dataset, created_by=tenant, name=doc + ".xlsx", parser_id="table", type="doc", run="1"))
+            db.add_all([Task(id=a, doc_id=doc, digest="a"), Task(id=b, doc_id=doc, digest="b")])
+            db.commit()
+            assert DocMetadataService.update_document_metadata(db, doc, {"owner": "Ada"})
+        publish(a, "name")
+        publish(b, "country")
+        check("name", "country")
+        with Session(bootstrapped_engine) as db:
+            db.execute(sa.delete(Task).where(Task.id == b))
+            db.add(Task(id=reused, doc_id=doc, digest="b:ingest-tokens:3", progress=1, chunk_ids="retained"))
+            db.commit()
+        check("name", "country")
+        publish(a, "title")
+        check("title", "country")
+        with Session(bootstrapped_engine) as db:
+            assert DocMetadataService.get_document_metadata(db, doc) == {"owner": "Ada", "title": ["title"], "country": ["country"]}
+            # Identical parse options, but neither task retained its chunks.
+            db.execute(sa.delete(Task).where(Task.doc_id == doc))
+            db.add_all([Task(id=fresh_a, doc_id=doc, digest="a"), Task(id=fresh_b, doc_id=doc, digest="b")])
+            db.commit()
+        check()
+        publish(fresh_a, "city")
+        check("city")
+        with Session(bootstrapped_engine) as db:
+            assert DocMetadataService.get_document_metadata(db, doc) == {"owner": "Ada", "city": ["city"]}
+            assert db.get(Knowledgebase, dataset).parser_config["table_column_names"] == ["city"]
+            db.execute(sa.delete(Task).where(Task.doc_id == doc))
+            db.commit()
+        check()
+    finally:
+        with bootstrapped_engine.begin() as db:
+            db.execute(sa.delete(DocumentMetadata).where(DocumentMetadata.kb_id == dataset))
+            db.execute(sa.delete(Task).where(Task.doc_id == doc))
             db.execute(sa.delete(Document).where(Document.kb_id == dataset))
             db.execute(sa.delete(Knowledgebase).where(Knowledgebase.id == dataset))

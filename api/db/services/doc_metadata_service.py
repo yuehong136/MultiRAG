@@ -41,6 +41,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import Document, DocumentMetadata, Knowledgebase, Task
 from api.db.services.metadata_store import MetadataStore
 from api.db.services.metadata_store_sql import SqlMetadataStore
+from api.db.services.table_discovery import active_ranges, task_owners
 from common import settings
 from common.metadata_utils import STREAMABLE_METADATA_OPERATORS, aggregate_metadata_rows, dedupe_list, stream_metadata_matches, valid_metadata_conditions
 from core.utils.table_metadata import replace_owned_metadata
@@ -218,11 +219,11 @@ class DocMetadataService:
             raise RuntimeError("Table metadata state ownership could not be confirmed.")
         existing = cls.get_document_metadata(db, doc_id)
         state = row.table_metadata_state
-        # Stable parse digests survive task-ID replacement when chunks are reused.
-        active = {identifier: (digest or "").partition(":ingest-tokens:")[0] or identifier for identifier, digest in db.execute(select(Task.id, Task.digest).where(Task.doc_id == doc_id))}
+        owners = db.scalar(select(task_owners()).where(Task.doc_id == doc_id))
+        active, retained = active_ranges(owners, state.get("discovery", {}))
         if task_id not in active:
             raise RuntimeError("Table metadata task disappeared.")
-        tasks = {key: value for key, value in state.get("tasks", {}).items() if key in active.values()}
+        tasks = {key: value for key, value in state.get("tasks", {}).items() if key in retained}
         tasks[active[task_id]] = metadata
         merged, owned = replace_owned_metadata(existing, state.get("owned", {}), list(tasks.values()))
         engine_written = False
@@ -239,11 +240,13 @@ class DocMetadataService:
             if discovery is not None or "discovery" in state:
                 from api.db.services.knowledgebase_service import KnowledgebaseService
 
-                by_range = {key: value for key, value in state.get("discovery", {}).items() if key in tasks}
+                by_range = {key: value for key, value in state.get("discovery", {}).items() if key in retained}
                 if discovery is not None:
-                    by_range[active[task_id]] = discovery
+                    by_range[active[task_id]] = {**discovery, "task_id": task_id}
                 updated["discovery"] = by_range
-                KnowledgebaseService.refresh_table_parser_fields(db, kb_id, doc_id, by_range)
+                overlap = KnowledgebaseService.refresh_table_parser_fields(db, kb_id, doc_id, by_range)
+                if overlap:
+                    updated["legacy_columns"] = overlap
             row.table_metadata_state = updated
             db.commit()
         except BaseException:

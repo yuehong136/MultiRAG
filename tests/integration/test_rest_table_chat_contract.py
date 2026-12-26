@@ -227,6 +227,17 @@ def test_heterogeneous_xlsx_multi_turn_sql_chat(table_chat: RestChatContract) ->
     assert Counter(row["doc_id"] for row in index_snapshot(env)) == {employees: 3}
     env["journal"].event("table-chat-removal", removed=products, survivor=employees, fields=remaining)
 
+    # Clearing a table for a fresh parse removes its SQL fields immediately,
+    # even before a replacement worker can publish the same parse digest.
+    for action in ("parse", "stop"):
+        result = ctx.request("POST", f"/datasets/{env['kb']}/documents/{action}", json={"document_ids": [employees]})
+        assert result.status_code == 200 and result.json()["code"] == 0, result.text
+        with Session(env["engine"]) as db:
+            assert db.get(Document, employees).chunk_num == 0
+            assert bool(db.scalar(sa.select(Task.id).where(Task.doc_id == employees))) is (action == "parse")
+            assert KnowledgebaseService.get_field_map(db, [env["kb"]]) == {}
+        assert index_snapshot(env) == []
+
     deleted = ctx.request("DELETE", f"/datasets/{env['kb']}/documents", json={"ids": [employees]})
     assert deleted.status_code == 200 and deleted.json() == {"code": 0, "data": {"deleted": 1}}, deleted.text
     with Session(env["engine"]) as db:
