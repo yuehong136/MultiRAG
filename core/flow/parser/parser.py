@@ -19,7 +19,7 @@ import logging
 import os
 import random
 import re
-from copy import copy
+from copy import copy, deepcopy
 from typing import Any
 
 import numpy as np
@@ -67,7 +67,10 @@ from deepdoc.parser.tcadp_parser import TCADPParser
 
 
 def _pdf_method(conf: dict[str, Any]) -> str:
-    raw = (conf.get("parse_method") or conf.get("layout_recognizer") or "").strip()
+    layout = (conf.get("layout_recognizer") or "").strip()
+    if layout.casefold().startswith("mineru") or "@mineru" in layout.casefold():
+        return "mineru"
+    raw = (conf.get("parse_method") or layout).strip()
     return {"plaintext": "plain_text", "plain text": "plain_text", "tcadp": "tcadp parser", "tcadp_parser": "tcadp parser"}.get(raw.lower(), raw)
 
 
@@ -264,6 +267,31 @@ class ParserParam(ProcessParamBase):
                 "output_format": "json",
             },
         }
+
+    def update(self, conf: dict[str, Any], allow_redundant: bool = False) -> "ParserParam":
+        """Load both saved setups and direct family parameters without mutating the graph."""
+        options = deepcopy(conf)
+        saved = options.pop("setups", {})
+        if not isinstance(saved, dict):
+            raise ValueError("Parser setups must be an object")
+        for family, defaults in self.setups.items():
+            # A run-level family replaces that entire branch of the saved DSL.
+            # Only parser defaults can fill missing keys in the replacement.
+            config = options.pop(family, saved.get(family, {}))
+            if not isinstance(config, dict):
+                raise ValueError(f"Parser {family} must be an object")
+            if family == "pdf" and config.get("layout_recognizer"):
+                defaults.pop("parse_method", None)
+            if family in {"audio", "video"} and "llm_id" in config:
+                config["vlm"] = {"llm_id": config["llm_id"]}
+            defaults.update(config)
+        super().update(options, allow_redundant)
+        return self
+
+    def as_dict(self) -> dict[str, Any]:
+        params = super().as_dict()
+        params.update(params.pop("setups"))
+        return params
 
     def check(self) -> None:
         for file_type, setup in self.setups.items():
