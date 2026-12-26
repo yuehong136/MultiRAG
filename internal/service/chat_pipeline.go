@@ -43,6 +43,12 @@ func (s *ChatPipelineService) AsyncChat(ctx context.Context, userID string, dial
 	if dialog == nil || len(messages) == 0 || messages[len(messages)-1]["role"] != "user" {
 		return AnswerFrame{}, ErrRetrievalArgument
 	}
+	if config["audio_output"] == "none" && dialog.PromptConfig != nil {
+		turn := *dialog
+		turn.PromptConfig = maps.Clone(dialog.PromptConfig)
+		turn.PromptConfig["tts"] = false
+		dialog = &turn
+	}
 	timer := common.NewTimer()
 	timer.Start()
 	tracer := LangfuseClientFromTenant(ctx, dialog.TenantID)
@@ -352,7 +358,8 @@ func (s *ChatPipelineService) buildGenConf(dialog *entity.Chat, config map[strin
 
 	// Override with request config
 	for k, v := range config {
-		if k == "toolcall_session" || k == "tools" || k == "knowledge" || k == "internet" || k == "metadata_condition" {
+		switch k {
+		case "toolcall_session", "tools", "knowledge", "internet", "metadata_condition", "quote", "reasoning", "audio_output":
 			continue
 		}
 		genConf[k] = v
@@ -624,12 +631,13 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		}
 		return &nlp.RetrievalResult{Chunks: res.Chunks, DocAggs: res.DocAggs, Total: res.Total}, nil
 	}
-	if reasoning, _ := dialog.PromptConfig["reasoning"].(bool); reasoning {
+	if depth := researchDepth(dialog.PromptConfig["reasoning"], config["reasoning"]); depth > 0 {
 		model, err := s.completionModel(ctx, dialog)
 		if err != nil {
 			return nil, err
 		}
 		dr := NewDeepResearcher(model, dialog.PromptConfig, retrieve, web)
+		dr.maxDepth = depth
 		info := map[string]interface{}{"chunks": []map[string]interface{}{}, "total": int64(0), "doc_aggs": []interface{}{}}
 		researchCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
