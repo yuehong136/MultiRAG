@@ -210,11 +210,39 @@ func releaseAgentExecution(ctx context.Context, client *redis.Client, runID, tok
 	return client.Eval(ctx, `if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) else return 0 end`, []string{agentRecordKey(runID) + ":lock"}, token).Err()
 }
 
+// Only a bare ID in an Agent node may identify an instance. Resolve to a
+// single active chat model before the regular tenant-bound credential lookup.
+// A model ID takes precedence even when the model is no longer accessible.
+func agentChatReference(ctx context.Context, tenantID, ref string) (string, error) {
+	if !models.IsRegisteredModelID(ref) {
+		return ref, nil
+	}
+	var ids []string
+	err := dao.DB.WithContext(ctx).Model(&entity.TenantModel{}).
+		Joins("JOIN tenant_model_instance i ON i.id = tenant_model.instance_id AND i.provider_id = tenant_model.provider_id").
+		Joins("JOIN tenant_model_provider p ON p.id = i.provider_id").
+		Where("p.tenant_id = ? AND i.status = ? AND tenant_model.status = ?", tenantID, "active", "active").
+		Where("(tenant_model.model_type & ?) <> 0", int(entity.ModelTypeChat)).
+		Where("(tenant_model.id = ? OR (i.id = ? AND NOT EXISTS (SELECT 1 FROM tenant_model AS exact WHERE exact.id = ?)))", ref, ref, ref).
+		Limit(2).Pluck("tenant_model.id", &ids).Error
+	if err != nil || len(ids) != 1 {
+		return "", errors.New("unable to resolve a unique authorized Agent chat model")
+	}
+	return ids[0], nil
+}
+
 // WithAgentModels binds model lookup to the already authorized execution
 // tenant for both the full workflow and single-component debug.
 func (s *AgentService) WithAgentModels(ctx context.Context, tenantID string) context.Context {
 	ctx = component.WithBrowserModelResolver(ctx, func(callCtx context.Context, id string) (component.BrowserModel, error) {
 		return resolveAgentBrowserModel(callCtx, tenantID, id)
+	})
+	ctx = component.WithAgentChatResolver(ctx, func(callCtx context.Context, id string) (model.ToolCallingChatModel, error) {
+		resolved, err := agentChatReference(callCtx, tenantID, id)
+		if err != nil {
+			return nil, err
+		}
+		return s.modelResolver(callCtx, tenantID, resolved)
 	})
 	ctx = component.WithModelResolver(ctx, func(callCtx context.Context, id string) (model.ToolCallingChatModel, error) {
 		return s.modelResolver(callCtx, tenantID, id)

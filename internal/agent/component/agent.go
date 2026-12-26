@@ -420,11 +420,22 @@ func (c *AgentComponent) Outputs() map[string]string {
 	}
 }
 
+type agentChatResolverKey struct{}
+
+// WithAgentChatResolver allows Agent nodes to resolve saved instance aliases.
+// Other model consumers retain their own strict selector contracts.
+func WithAgentChatResolver(ctx context.Context, resolve ModelResolver) context.Context {
+	return context.WithValue(ctx, agentChatResolverKey{}, resolve)
+}
+
 // buildAgentChatModel constructs an EinoChatModel from AgentParam by
 // resolving the driver through the RAGFlow provider manager.
 func buildAgentChatModel(ctx context.Context, p AgentParam) (model.ToolCallingChatModel, error) {
 	if p.Driver != "" || p.APIKey != "" || p.BaseURL != "" {
 		return nil, fmt.Errorf("DSL provider credentials and endpoints are not accepted")
+	}
+	if resolve, ok := ctx.Value(agentChatResolverKey{}).(ModelResolver); ok && resolve != nil {
+		return resolve(ctx, p.ModelID)
 	}
 	return resolveChatModel(ctx, p.ModelID)
 }

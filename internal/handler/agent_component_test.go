@@ -23,6 +23,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -204,6 +205,13 @@ func TestDebugComponent_HappyPath_Begin(t *testing.T) {
 	if env.Code != 0 {
 		t.Errorf("code = %d, want 0; body=%s", env.Code, w.Body.String())
 	}
+	if elapsed, ok := env.Data["_elapsed_time"].(float64); !ok || elapsed < 0 {
+		t.Fatalf("invalid elapsed time %v", env.Data)
+	}
+	created, _ := env.Data["_created_time"].(string)
+	if _, err := time.Parse(time.RFC3339Nano, created); err != nil {
+		t.Fatalf("invalid creation timestamp %v", env.Data)
+	}
 	if env.Data["query"] != "hello world" {
 		t.Errorf("data.query = %v, want 'hello world'", env.Data["query"])
 	}
@@ -380,23 +388,26 @@ func TestGetComponentInputFormToolNodes(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		params map[string]any
-		fields map[string]map[string]string
+		fields map[string]map[string]any
 	}{
-		{"CodeExec", map[string]any{"script": "fixture", "lang": "python", "arguments": map[string]any{"num": "sys.query", "nested": []any{false}}}, map[string]map[string]string{
+		{"Email", map[string]any{"smtp_server": "smtp.invalid", "email": "sender@example.test", "password": "private"}, map[string]map[string]any{
+			"to_email": {"name": "To", "type": "line"}, "cc_email": {"name": "CC To", "type": "line", "optional": true}, "subject": {"name": "Subject", "type": "line", "optional": true},
+		}},
+		{"CodeExec", map[string]any{"script": "fixture", "lang": "python", "arguments": map[string]any{"num": "sys.query", "nested": []any{false}}}, map[string]map[string]any{
 			"num": {"name": "num", "type": "line"}, "nested": {"name": "nested", "type": "line"},
 		}},
-		{"VariableAssigner", map[string]any{"variables": []any{}}, map[string]map[string]string{"items": {"name": "Items", "type": "line"}}},
-		{"StringTransform", map[string]any{"method": "split", "delimiters": []any{","}}, map[string]map[string]string{"line": {"name": "String", "type": "line"}}},
-		{"StringTransform", map[string]any{"method": "merge", "script": "constant"}, map[string]map[string]string{}},
-		{"StringTransform", map[string]any{"method": "merge", "script": "{{ sys.query }} {{node_1@field@name}} {sys.query} {sys.user_id}"}, map[string]map[string]string{
+		{"VariableAssigner", map[string]any{"variables": []any{}}, map[string]map[string]any{"items": {"name": "Items", "type": "line"}}},
+		{"StringTransform", map[string]any{"method": "split", "delimiters": []any{","}}, map[string]map[string]any{"line": {"name": "String", "type": "line"}}},
+		{"StringTransform", map[string]any{"method": "merge", "script": "constant"}, map[string]map[string]any{}},
+		{"StringTransform", map[string]any{"method": "merge", "script": "{{ sys.query }} {{node_1@field@name}} {sys.query} {sys.user_id}"}, map[string]map[string]any{
 			"sys.query": {"name": "sys.query", "type": "line"}, "node_1@field@name": {"name": "node_1@field@name", "type": "line"},
 		}},
-		{"DataOperations", map[string]any{"query": []any{"node_1@obj@name", "{{ node_1@obj@name }} {env.source} {sys.tenant_id}"}}, map[string]map[string]string{
+		{"DataOperations", map[string]any{"query": []any{"node_1@obj@name", "{{ node_1@obj@name }} {env.source} {sys.tenant_id}"}}, map[string]map[string]any{
 			"node_1@obj@name": {"name": "node_1@obj@name", "type": "line"}, "env.source": {"name": "env.source", "type": "line"},
 		}},
-		{"ExeSQL", map[string]any{"database": "db", "username": "demo", "host": "db.invalid", "port": float64(3306), "top_n": float64(50)}, map[string]map[string]string{"sql": {"type": "line", "name": "SQL"}}},
-		{"Browser", map[string]any{"llm_id": "model", "prompts": "{sys.query}"}, map[string]map[string]string{"prompts": {"type": "paragraph", "name": "Prompts"}, "upload_sources": {"type": "line", "name": "Upload sources"}}},
-		{"YahooFinance", map[string]any{}, map[string]map[string]string{"stock_code": {"type": "line", "name": "Stock code/Company name"}}},
+		{"ExeSQL", map[string]any{"database": "db", "username": "demo", "host": "db.invalid", "port": float64(3306), "top_n": float64(50)}, map[string]map[string]any{"sql": {"type": "line", "name": "SQL"}}},
+		{"Browser", map[string]any{"llm_id": "model", "prompts": "{sys.query}"}, map[string]map[string]any{"prompts": {"type": "paragraph", "name": "Prompts"}, "upload_sources": {"type": "line", "name": "Upload sources"}}},
+		{"YahooFinance", map[string]any{}, map[string]map[string]any{"stock_code": {"type": "line", "name": "Stock code/Company name"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cv := beginCanvas()
@@ -410,7 +421,7 @@ func TestGetComponentInputFormToolNodes(t *testing.T) {
 			h.GetComponentInputForm(c)
 			var env struct {
 				Code int
-				Data map[string]map[string]string
+				Data map[string]map[string]any
 			}
 			if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || w.Code != 200 || env.Code != 0 || !reflect.DeepEqual(env.Data, tc.fields) {
 				t.Fatal(w.Body.String(), err)
