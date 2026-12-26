@@ -3,6 +3,7 @@ import enum
 import os
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -67,6 +68,32 @@ def resolve_model_type(db: Session, tenant_id: str, model_ref: str) -> list[str]
     if not capabilities:
         raise LookupError("Tenant model has no usable capability")
     return capabilities
+
+
+def resolve_agent_chat_instance(db: Session, tenant_id: str, instance_id: str) -> str:
+    """A saved Agent may name an instance with exactly one active chat model."""
+    if not tenant_id or not parse_model_id(instance_id):
+        raise LookupError("Invalid Agent model reference")
+    # A disabled or inaccessible model ID must not become an instance alias.
+    registered = select(TenantModel.id).where(TenantModel.id == instance_id).correlate(None).exists()
+    query = (
+        model_records()
+        .with_only_columns(TenantModel.id)
+        .where(
+            ~registered,
+            TenantModelProvider.tenant_id == tenant_id,
+            TenantModelProvider.status == "active",
+            TenantModelInstance.id == instance_id,
+            TenantModelInstance.status == "active",
+            TenantModel.status == "active",
+            TenantModel.model_type.bitwise_and(MODEL_TYPE_BITS["chat"]) != 0,
+        )
+        .limit(2)
+    )
+    candidates = db.scalars(query).all()
+    if len(candidates) != 1:
+        raise LookupError("Agent instance requires one active chat model")
+    return candidates[0]
 
 
 def get_model_config_by_id(

@@ -252,3 +252,57 @@ async def test_registered_denials_make_zero_provider_and_tool_calls(routing: dic
     assert canvas.error and env["wire"] == [] and env["tool"].calls == []
     with Session(env["engine"]) as reader:
         assert reader.scalar(select(TenantModel.used_tokens).where(TenantModel.id == env["id"])) == 0
+
+
+async def test_agent_instance_alias_revalidates_before_each_turn(routing: dict[str, Any]) -> None:
+    env = routing
+    canvas, component = load({**env, "id": env["instance"]}, "Agent")
+    canvas.globals["sys.visual_files"] = []
+    [event async for event in canvas.run(query="first")]
+    assert not canvas.error and component.output("content") == "answer"
+    assert component._param.llm_id == env["instance"]
+    assert env["tool"].calls == ["called"]
+    previous = len(env["wire"])
+    with Session(env["engine"]) as writer:
+        other = TenantModel(id=uuid4().hex, provider_id=env["provider"], instance_id=env["instance"], model_name="second", model_type=MODEL_TYPE_BITS["chat"])
+        second = other.id
+        writer.add(other)
+        writer.commit()
+    try:
+        [event async for event in canvas.run(query="ambiguous")]
+        assert canvas.error and len(env["wire"]) == previous and env["tool"].calls == ["called"]
+        with Session(env["engine"]) as reader:
+            assert reader.get(TenantModel, second).used_tokens == 0
+            assert reader.get(TenantModel, env["id"]).used_tokens > 0
+        with Session(env["engine"]) as writer:
+            writer.get(TenantModel, second).status = "inactive"
+            writer.commit()
+        [event async for event in canvas.run(query="unique")]
+        assert not canvas.error and len(env["wire"]) > previous and env["tool"].calls == ["called", "called"]
+    finally:
+        with Session(env["engine"]) as writer:
+            writer.execute(delete(TenantModel).where(TenantModel.id == second))
+            writer.commit()
+        with Session(env["engine"]) as reader:
+            assert reader.get(TenantModel, second) is None
+
+
+@pytest.mark.parametrize("denial", ["foreign", "inactive-instance", "inactive-provider", "inactive-model", "non-chat", "llm"])
+async def test_agent_instance_denials_have_no_provider_effect(routing: dict[str, Any], denial: str) -> None:
+    env = routing
+    with Session(env["engine"]) as writer:
+        if denial == "inactive-instance":
+            writer.get(TenantModelInstance, env["instance"]).status = "inactive"
+        elif denial == "inactive-provider":
+            writer.get(TenantModelProvider, env["provider"]).status = "inactive"
+        elif denial == "inactive-model":
+            writer.get(TenantModel, env["id"]).status = "inactive"
+        elif denial == "non-chat":
+            writer.get(TenantModel, env["id"]).model_type = MODEL_TYPE_BITS["image2text"]
+        writer.commit()
+    canvas, _ = load({**env, "id": env["instance"]}, "LLM" if denial == "llm" else "Agent", owner=uuid4().hex if denial == "foreign" else None)
+    canvas.globals["sys.visual_files"] = []
+    [event async for event in canvas.run(query="refused")]
+    assert canvas.error and not env["wire"] and not env["tool"].calls
+    with Session(env["engine"]) as reader:
+        assert reader.get(TenantModel, env["id"]).used_tokens == 0
