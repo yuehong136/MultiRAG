@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"multirag/internal/common"
 	"multirag/internal/parser/testpdf"
-	"multirag/internal/tokenizer"
 )
 
 func TestPipelineRun_TemplateOne_RealComponents_PDFDeepDocChunking(t *testing.T) {
@@ -40,6 +40,7 @@ func TestPipelineRun_TemplateOne_RealComponents_PDFDeepDocChunking(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
+	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
 	})
@@ -64,11 +65,13 @@ func TestPipelineRun_TemplateOne_RealComponents_PDFDeepDocChunking(t *testing.T)
 	}
 	vec := floatSliceFromAny(t, chunks[0]["q_4_vec"])
 	trimmedChunkText := strings.TrimSpace(chunkText)
-	if len(vec) != 4 || vec[0] != float64(len(trimmedChunkText)) {
-		t.Fatalf("chunks[0].q_4_vec = %v, want first=%v", vec, float64(len(trimmedChunkText)))
+	wantFirst := weightedVectorFirst(fixture.Name, trimmedChunkText)
+	if len(vec) != 4 || !common.AlmostEqual64(vec[0], wantFirst) {
+		t.Fatalf("chunks[0].q_4_vec = %v, want first=%v", vec, wantFirst)
 	}
-	if got := payload["embedding_token_consumption"]; got != tokenizer.NumTokensFromString(trimmedChunkText) {
-		t.Fatalf("embedding_token_consumption = %v, want %d", got, tokenizer.NumTokensFromString(trimmedChunkText))
+	wantUsage := len(fixture.Name) + len(trimmedChunkText)
+	if got := payload["embedding_token_consumption"]; got != wantUsage {
+		t.Fatalf("embedding_token_consumption = %v, want %d", got, wantUsage)
 	}
 
 	state := stateFromRunOutput(t, out)
@@ -96,9 +99,12 @@ func TestPipelineRun_TemplateOne_RealComponents_PDFDeepDocChunking(t *testing.T)
 	parserJoined := joinJSONItemTexts(jsonItems)
 	assertNormalizedContainsAll(t, parserJoined, fixture.ExpectContains...)
 
-	chunkerState, ok := state["TokenChunker:DryDrinksVisit"]
+	chunkerState, ok := state["OneChunker:DryDrinksVisit"]
 	if !ok {
-		t.Fatal("missing TokenChunker:DryDrinksVisit state")
+		t.Fatal("missing OneChunker:DryDrinksVisit state")
+	}
+	if got := chunkerState["output_format"]; got != "chunks" {
+		t.Fatalf("chunker output_format = %v, want chunks", got)
 	}
 	chunkerChunks, ok := chunkerState["chunks"].([]map[string]any)
 	if !ok || len(chunkerChunks) != 1 {
