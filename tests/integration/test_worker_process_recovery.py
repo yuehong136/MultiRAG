@@ -2,7 +2,6 @@
 
 import copy
 import json
-import os
 import subprocess
 import sys
 import time
@@ -22,6 +21,7 @@ from common.config_utils import CONFIGS
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.document_parse_retirement import index_snapshot, object_snapshot
 from tests.support.document_parse_retirement import parse_api as parse_api
+from tests.support.overlay_environment import without_overrides
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 
 
@@ -43,7 +43,7 @@ def _launch(env: dict[str, Any], context: dict[str, Any], directory: Path, clean
         stdin=subprocess.PIPE,
         stdout=log,
         stderr=log,
-        env={**os.environ, "MULTIRAG_CONFIG_OVERLAY_FILE": str(directory / "config.json"), "MULTIRAG_WORKER_TEST_CONTEXT": str(directory / "context.json")},
+        env={**without_overrides(overlay), "MULTIRAG_CONFIG_OVERLAY_FILE": str(directory / "config.json"), "MULTIRAG_WORKER_TEST_CONTEXT": str(directory / "context.json")},
     )
 
     def stop() -> None:

@@ -38,6 +38,7 @@ def main() -> None:
     from api.db.services.user_service import UserService
     from common.config_utils import CONFIGS
     from tests.support.database import scratch_database
+    from tests.support.overlay_environment import without_overrides
     from tests.support.smoke import smoke_command
 
     evidence = Path(sys.argv[2]).resolve()
@@ -87,7 +88,7 @@ def main() -> None:
         with config.open("w") as out:
             YAML().dump(overlay, out)
         cleanup.callback(config.unlink)
-        env = dict(os.environ, MULTIRAG_CONFIG_OVERLAY_FILE=str(config), DOC_ENGINE="infinity", PYTHONDONTWRITEBYTECODE="1", ADMIN_REQUIRE_SUPERUSER="true")
+        env = dict(without_overrides(overlay), MULTIRAG_CONFIG_OVERLAY_FILE=str(config), DOC_ENGINE="infinity", PYTHONDONTWRITEBYTECODE="1", ADMIN_REQUIRE_SUPERUSER="true")
         processes: list[subprocess.Popen[bytes]] = []
 
         def stop() -> None:

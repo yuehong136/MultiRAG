@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from common import app_config, deepdoc_config
+from common import config_utils, deepdoc_config
 from common.app_config import AppConfig, AppConfigError
 from deepdoc.vision import LayoutRecognizer as ExportedLayoutRecognizer
 from deepdoc.vision import layout_recognizer
@@ -37,12 +37,12 @@ def test_canonical_environment_overrides_file_section(config: AppConfig, monkeyp
     monkeypatch.setenv("MULTIRAG_DEEPDOC__PAGE_BATCH_SIZE", "3")
     monkeypatch.setenv("MULTIRAG_DEEPDOC__DLA_URL", "canonical")
     merged: dict[str, Any] = {"deepdoc": {"page_batch_size": 11, "dla_url": "file"}}
-    app_config._apply_env_overlay(merged)
+    config_utils._apply_env_overlay(merged)
     config._raw = merged
     assert deepdoc_config.get_deepdoc_config().page_batch_size == 3
     assert deepdoc_config.get_deepdoc_config().dla_url == "canonical"
     monkeypatch.setenv("MULTIRAG_DEEPDOC__DLA_URL", "")
-    app_config._apply_env_overlay(merged)
+    config_utils._apply_env_overlay(merged)
     assert deepdoc_config.get_deepdoc_config().dla_url == ""
 
 

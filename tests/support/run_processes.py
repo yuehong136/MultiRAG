@@ -31,6 +31,7 @@ from api.run_platform.tools import Tools
 from common.config_utils import CONFIGS
 from common.constants import MCPServerType
 from tests.support.canvas_path_reset import dag_dsl
+from tests.support.overlay_environment import without_overrides
 from tests.support.run_bench import FORM, READS
 from tests.support.run_outside import Outside
 
@@ -356,7 +357,7 @@ class Crew:
         with log.open("wb") as out:
             process = subprocess.Popen(
                 [sys.executable, "-m", "api.run_platform", *arguments],
-                env={**os.environ, "MULTIRAG_CONFIG_OVERLAY_FILE": str(overlay)},
+                env={**without_overrides(["postgresql", "redis", "run_platform"]), "MULTIRAG_CONFIG_OVERLAY_FILE": str(overlay)},
                 stdout=out,
                 stderr=subprocess.STDOUT,
             )

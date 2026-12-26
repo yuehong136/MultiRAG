@@ -27,6 +27,7 @@ from sqlalchemy.pool import NullPool
 
 from scripts.acceptance.evidence import Evidence, require
 from tests.support.document_parse_retirement import parse_api as parse_api
+from tests.support.overlay_environment import without_overrides
 from tests.support.process_group import NEW_PROCESS_GROUP, stop_console_group
 from tests.support.registered_model import register_model
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
@@ -156,7 +157,7 @@ def finite_worker(env: dict[str, Any], evidence: Evidence) -> Callable[[], None]
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=log,
-                    env={**os.environ, "MULTIRAG_CONFIG_OVERLAY_FILE": str(directory / "config.json"), "MULTIRAG_WORKER_TEST_CONTEXT": str(directory / "context.json")},
+                    env={**without_overrides(overlay), "MULTIRAG_CONFIG_OVERLAY_FILE": str(directory / "config.json"), "MULTIRAG_WORKER_TEST_CONTEXT": str(directory / "context.json")},
                 )
                 try:
                     code = child.wait(timeout=120)

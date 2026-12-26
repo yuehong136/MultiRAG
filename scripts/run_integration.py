@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT))
 
 from tests.support import services
 from tests.support.integration_suites import ACCEPTANCE, EVALS, INTEGRATION, PARALLEL_TESTS, SUITES, required_services, suite_paths
+from tests.support.overlay_environment import without_overrides
 from tests.support.resource_journal import ResourceJournal
 
 
@@ -247,6 +248,10 @@ def main(argv: list[str] | None = None) -> int:
     saved_env = {key: os.environ.get(key) for key in ("REQUIRE_SERVICES", "MULTIRAG_CONFIG_OVERLAY_FILE", "LITELLM_LOCAL_MODEL_COST_MAP", "HF_HUB_DISABLE_TELEMETRY")}
     from common.config_utils import CONFIGS
 
+    # CONFIGS carries these already, and so does the overlay. Left in place they would
+    # beat both a container's address and the scratch database of a child's own overlay.
+    folded = os.environ.keys() - without_overrides(("postgresql", "redis", "minio", "milvus", "infinity"))
+    saved_env.update({key: os.environ[key] for key in folded})
     try:
         with services.ServiceManager(CONFIGS) as manager, registered_overlay(report_dir, manifest) as overlay:
             services.ACTIVE_MANAGER = manager
@@ -261,6 +266,8 @@ def main(argv: list[str] | None = None) -> int:
             # reads CONFIGS. Keep them on exactly the same temporary endpoints.
             overlay.write_text(json.dumps(CONFIGS))
             os.environ["MULTIRAG_CONFIG_OVERLAY_FILE"] = str(overlay)
+            for key in folded:
+                del os.environ[key]
             hosts = service_hosts(CONFIGS)
             if options.suite == "eval-generation" and os.environ.get("MULTIRAG_EVAL_BASE_URL"):
                 host = urlsplit(os.environ["MULTIRAG_EVAL_BASE_URL"]).hostname
