@@ -36,6 +36,9 @@ func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]compon
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if e.model == nil || e.model.APIConfig == nil || e.model.ModelDriver == nil {
+		return nil, errors.New("missing embedding configuration")
+	}
 	bound := *e.model
 	config := *bound.APIConfig
 	config.Context = ctx
@@ -103,15 +106,23 @@ func encodeTexts(model *models.EmbeddingModel, texts []string) ([][]float64, int
 	if err != nil {
 		return nil, 0, err
 	}
+	if len(embeds) != len(texts) {
+		return nil, 0, fmt.Errorf("vector count mismatch: %d vs %d", len(embeds), len(texts))
+	}
 	vecs := make([][]float64, len(embeds))
 	totalTokens := 0
 	for i, v := range embeds {
+		for _, value := range v.Embedding {
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				return nil, 0, errors.New("non-finite vector")
+			}
+		}
 		vecs[i] = v.Embedding
 		count := v.TokenCount
 		if count == 0 {
 			count = tokenizer.NumTokensFromString(texts[i])
 		}
-		if count > math.MaxInt-totalTokens {
+		if count < 0 || count > math.MaxInt-totalTokens {
 			return nil, 0, errors.New("embedding token count overflow")
 		}
 		totalTokens += count

@@ -114,7 +114,7 @@ func PrepareTextsForPipelineEmbedding(chunks []map[string]any) []string {
 			text, _ = chunk["summary"].(string)
 		}
 		if text == "" {
-			chunkText, err := MustGetChunkTextString(chunk)
+			chunkText, err := GetChunkTextString(chunk)
 			if err != nil {
 				continue
 			}
@@ -127,11 +127,11 @@ func PrepareTextsForPipelineEmbedding(chunks []map[string]any) []string {
 	return texts
 }
 
-// MustGetChunkTextString returns chunk["text"] when it is a string.
+// GetChunkTextString returns chunk["text"] when it is a string.
 // Missing text is allowed and returns empty string.
 // RunDataflow validates external payloads before invoking these helpers.
-func MustGetChunkTextString(chunk map[string]any) (string, error) {
-	if chunk["text"] == nil {
+func GetChunkTextString(chunk map[string]any) (string, error) {
+	if _, exists := chunk["text"]; !exists {
 		return "", nil
 	}
 	text, ok := chunk["text"].(string)

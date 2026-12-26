@@ -1,7 +1,7 @@
 package task
 
 import (
-	"math"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -67,106 +67,6 @@ func TestTruncateTexts_MultipleTexts(t *testing.T) {
 }
 
 // =============================================================================
-// SplitQuestions — Python: str.split("\n"), keeps empty strings
-// =============================================================================
-
-func TestSplitQuestions_Basic(t *testing.T) {
-	result := SplitQuestions("Q1\nQ2\nQ3")
-	if len(result) != 3 {
-		t.Fatalf("len = %d, want 3", len(result))
-	}
-	if result[0] != "Q1" || result[1] != "Q2" || result[2] != "Q3" {
-		t.Errorf("got %v, want [Q1 Q2 Q3]", result)
-	}
-}
-
-func TestSplitQuestions_Empty(t *testing.T) {
-	result := SplitQuestions("")
-	// Python: "".split("\n") → [""]
-	if len(result) != 1 || result[0] != "" {
-		t.Errorf("got %v, want [\"\"]", result)
-	}
-}
-
-func TestSplitQuestions_TrailingNewline(t *testing.T) {
-	result := SplitQuestions("Q1\nQ2\n")
-	// Python: "Q1\nQ2\n".split("\n") → ["Q1", "Q2", ""]
-	if len(result) != 3 {
-		t.Fatalf("len = %d, want 3, got %v", len(result), result)
-	}
-	if result[2] != "" {
-		t.Errorf("last element should be empty string, got %q", result[2])
-	}
-}
-
-func TestSplitQuestions_NoNewline(t *testing.T) {
-	result := SplitQuestions("single")
-	if len(result) != 1 || result[0] != "single" {
-		t.Errorf("got %v, want [single]", result)
-	}
-}
-
-// =============================================================================
-// SplitKeywords — Python: re.split(r"[,，;；、\r\n]+", ...)
-// =============================================================================
-
-func TestSplitKeywords_Comma(t *testing.T) {
-	result := SplitKeywords("kw1,kw2,kw3")
-	if len(result) != 3 {
-		t.Fatalf("len = %d, want 3", len(result))
-	}
-}
-
-func TestSplitKeywords_ChineseComma(t *testing.T) {
-	result := SplitKeywords("kw1，kw2，kw3")
-	if len(result) != 3 {
-		t.Fatalf("len = %d, want 3", len(result))
-	}
-}
-
-func TestSplitKeywords_MixedDelimiters(t *testing.T) {
-	result := SplitKeywords("kw1,kw2；kw3")
-	if len(result) != 3 {
-		t.Fatalf("len = %d, want 3, got %v", len(result), result)
-	}
-}
-
-func TestSplitKeywords_FiltersEmptyStrings(t *testing.T) {
-	result := SplitKeywords("kw1,,kw2")
-	// Python: re.split → ["kw1", "", "kw2"] → after filter: ["kw1", "kw2"]
-	if len(result) != 2 {
-		t.Errorf("empty strings should be filtered: got %v", result)
-	}
-}
-
-func TestSplitKeywords_Empty(t *testing.T) {
-	result := SplitKeywords("")
-	// Python: re.split on "" → [""], then filtered by if k.strip()
-	if len(result) != 0 {
-		t.Errorf("got %v, want empty", result)
-	}
-}
-
-// =============================================================================
-// CreateChunkTime — Python: datetime.now().timestamp() has sub-second precision
-// =============================================================================
-
-func TestCreateChunkTime_Format(t *testing.T) {
-	timeStr, ts := CreateChunkTime()
-	if timeStr == "" {
-		t.Error("create_time should not be empty")
-	}
-	if len(timeStr) != 19 {
-		t.Errorf("expected 19 chars (2006-01-02 15:04:05), got %q", timeStr)
-	}
-	// Python: datetime.now().timestamp() returns float with fractional part
-	frac := ts - math.Floor(ts)
-	if frac <= 0 {
-		t.Errorf("timestamp should have sub-second precision, got frac=%f", frac)
-	}
-}
-
-// =============================================================================
 // RenameTextToContentWithWeight — Python processChunks logic
 // =============================================================================
 
@@ -206,7 +106,7 @@ func TestRenameTextToContentWithWeight_NoTextKey(t *testing.T) {
 
 func TestProcessChunksForPipeline_SetsDocIDAndKBID(t *testing.T) {
 	chunks := []map[string]any{{"text": "hello world"}}
-	_ = ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 
 	if chunks[0]["doc_id"] != "doc-1" {
 		t.Errorf("doc_id = %q, want \"doc-1\"", chunks[0]["doc_id"])
@@ -222,16 +122,16 @@ func TestProcessChunksForPipeline_SetsDocIDAndKBID(t *testing.T) {
 
 func TestProcessChunksForPipeline_SetsDocNameKwd(t *testing.T) {
 	chunks := []map[string]any{{"text": "hello"}}
-	_ = ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 	if chunks[0]["docnm_kwd"] != "test-doc.pdf" {
 		t.Errorf("docnm_kwd = %q, want \"test-doc.pdf\"", chunks[0]["docnm_kwd"])
 	}
 }
 
 func TestProcessChunksForPipeline_SetsTimeFields(t *testing.T) {
-	now := time.Now()
+	now := time.UnixMicro(1_750_000_000_123_456)
 	chunks := []map[string]any{{"text": "hello"}}
-	_ = ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", now)
+	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", now)
 
 	if timeStr, ok := chunks[0]["create_time"].(string); ok {
 		if timeStr != now.Format("2006-01-02 15:04:05") {
@@ -252,18 +152,47 @@ func TestProcessChunksForPipeline_SetsTimeFields(t *testing.T) {
 
 func TestProcessChunksForPipeline_GeneratesID(t *testing.T) {
 	chunks := []map[string]any{{"text": "hello"}}
-	_ = ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 	id, ok := chunks[0]["id"].(string)
 	if !ok || id == "" {
 		t.Errorf("id should be non-empty string, got %v", chunks[0]["id"])
 	}
 }
 
+func mustProcessChunks(t *testing.T, chunks []map[string]any, doc, kb, name string, now time.Time) map[string]any {
+	t.Helper()
+	meta, err := ProcessChunksForPipeline(chunks, doc, kb, name, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return meta
+}
+
 func TestProcessChunksForPipeline_InvalidTextDoesNotCreateAnID(t *testing.T) {
-	chunks := []map[string]any{nil, {"text": []any{"bad-shape"}}, {"text": "valid"}}
-	metadata := ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
-	if metadata == nil || chunks[1]["id"] != nil || chunks[2]["id"] != ChunkID("valid", "doc-1") {
-		t.Fatal("invalid text assigned an ID or valid chunk lost", chunks)
+	for _, invalid := range []map[string]any{nil, {}, {"text": []any{"bad-shape"}}, {"text": " "}, {"text": nil}} {
+		chunks := []map[string]any{{"text": "valid"}, invalid}
+		if _, err := ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now()); err == nil || chunks[0]["id"] != nil || chunks[1]["id"] != nil {
+			t.Fatalf("invalid input accepted or partly mutated: %v, %v", chunks, err)
+		}
+	}
+}
+
+func TestProcessChunksForPipeline_PreservesTokenizerFields(t *testing.T) {
+	fields := map[string]any{"question_kwd": []string{"processed question"}, "question_tks": "Q", "important_kwd": []string{"selected"}, "important_tks": "K", "content_ltks": "L", "content_sm_ltks": "S"}
+	chunk := map[string]any{"text": "hello", "keywords": "raw", "questions": "raw", "summary": "raw"}
+	for key, v := range fields {
+		chunk[key] = v
+	}
+	mustProcessChunks(t, []map[string]any{chunk}, "doc", "kb", "file", time.Now())
+	for key, v := range fields {
+		if !reflect.DeepEqual(chunk[key], v) {
+			t.Fatalf("%s: got %v, want %v", key, chunk[key], v)
+		}
+	}
+	for _, key := range []string{"questions", "keywords", "summary"} {
+		if _, ok := chunk[key]; ok {
+			t.Fatalf("raw field %s leaked", key)
+		}
 	}
 }
 
@@ -274,7 +203,7 @@ func TestProcessChunksForPipeline_RemovesInternalPipelineFields(t *testing.T) {
 		"image":          "data:image/png;base64,abc",
 	}}
 
-	_ = ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 	if _, exists := chunks[0]["_pdf_positions"]; exists {
 		t.Fatalf("_pdf_positions should be removed before indexing: %v", chunks[0]["_pdf_positions"])
 	}
@@ -285,7 +214,7 @@ func TestProcessChunksForPipeline_RemovesInternalPipelineFields(t *testing.T) {
 
 func TestProcessChunksForPipeline_PreservesExistingID(t *testing.T) {
 	chunks := []map[string]any{{"text": "hello", "id": "existing-id"}}
-	_ = ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 	if chunks[0]["id"] != "existing-id" {
 		t.Errorf("existing id should be preserved, got %q", chunks[0]["id"])
 	}
@@ -293,7 +222,7 @@ func TestProcessChunksForPipeline_PreservesExistingID(t *testing.T) {
 
 func TestProcessChunksForPipeline_QuestionsProcessing(t *testing.T) {
 	chunks := []map[string]any{{"text": "hello", "questions": "Q1\nQ2\nQ3"}}
-	_ = ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 
 	if _, exists := chunks[0]["questions"]; exists {
 		t.Error("questions key should be removed")
@@ -305,14 +234,14 @@ func TestProcessChunksForPipeline_QuestionsProcessing(t *testing.T) {
 	if len(kwd) != 3 {
 		t.Errorf("question_kwd len = %d, want 3", len(kwd))
 	}
-	if _, ok := chunks[0]["question_tks"].(string); !ok {
-		t.Errorf("question_tks should be string, got %T", chunks[0]["question_tks"])
+	if _, ok := chunks[0]["question_tks"]; ok {
+		t.Error("unexpected fallback tokenization for question_tks")
 	}
 }
 
 func TestProcessChunksForPipeline_KeywordsProcessing(t *testing.T) {
 	chunks := []map[string]any{{"text": "hello", "keywords": "kw1,kw2;kw3"}}
-	_ = ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 
 	if _, exists := chunks[0]["keywords"]; exists {
 		t.Error("keywords key should be removed")
@@ -321,29 +250,29 @@ func TestProcessChunksForPipeline_KeywordsProcessing(t *testing.T) {
 	if !ok || len(kwd) == 0 {
 		t.Errorf("important_kwd should be non-empty []string, got %v", chunks[0]["important_kwd"])
 	}
-	if _, ok := chunks[0]["important_tks"].(string); !ok {
-		t.Errorf("important_tks should be string, got %T", chunks[0]["important_tks"])
+	if _, ok := chunks[0]["important_tks"]; ok {
+		t.Error("unexpected fallback tokenization for important_tks")
 	}
 }
 
 func TestProcessChunksForPipeline_SummaryProcessing(t *testing.T) {
 	chunks := []map[string]any{{"text": "hello", "summary": "This is a summary."}}
-	_ = ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 
 	if _, exists := chunks[0]["summary"]; exists {
 		t.Error("summary key should be removed")
 	}
-	if _, ok := chunks[0]["content_ltks"].(string); !ok {
-		t.Errorf("content_ltks should be string, got %T", chunks[0]["content_ltks"])
+	if _, ok := chunks[0]["content_ltks"]; ok {
+		t.Error("unexpected fallback tokenization for content_ltks")
 	}
-	if _, ok := chunks[0]["content_sm_ltks"].(string); !ok {
-		t.Errorf("content_sm_ltks should be string, got %T", chunks[0]["content_sm_ltks"])
+	if _, ok := chunks[0]["content_sm_ltks"]; ok {
+		t.Error("unexpected fallback tokenization for content_sm_ltks")
 	}
 }
 
 func TestProcessChunksForPipeline_TextRenamed(t *testing.T) {
 	chunks := []map[string]any{{"text": "hello world"}}
-	_ = ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 
 	if _, exists := chunks[0]["text"]; exists {
 		t.Error("text key should be removed")
@@ -355,7 +284,7 @@ func TestProcessChunksForPipeline_TextRenamed(t *testing.T) {
 
 func TestProcessChunksForPipeline_PreservesContentWithWeight(t *testing.T) {
 	chunks := []map[string]any{{"content_with_weight": "already set", "text": "hello"}}
-	_ = ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 	if chunks[0]["content_with_weight"] != "already set" {
 		t.Errorf("content_with_weight = %q, want \"already set\"", chunks[0]["content_with_weight"])
 	}
@@ -365,7 +294,7 @@ func TestProcessChunksForPipeline_MetadataExtraction(t *testing.T) {
 	chunks := []map[string]any{
 		{"text": "hello", "metadata": map[string]any{"author": "Alice", "year": "2024"}},
 	}
-	meta := ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	meta := mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 
 	if _, exists := chunks[0]["metadata"]; exists {
 		t.Error("metadata key should be removed from chunk")
@@ -380,7 +309,7 @@ func TestProcessChunksForPipeline_MetadataMergeAcrossChunks(t *testing.T) {
 		{"text": "chunk1", "metadata": map[string]any{"author": "Alice"}},
 		{"text": "chunk2", "metadata": map[string]any{"year": "2024"}},
 	}
-	meta := ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	meta := mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 
 	if meta["author"] != "Alice" {
 		t.Errorf("author = %q, want \"Alice\"", meta["author"])
@@ -391,7 +320,7 @@ func TestProcessChunksForPipeline_MetadataMergeAcrossChunks(t *testing.T) {
 }
 
 func TestProcessChunksForPipeline_NilChunks(t *testing.T) {
-	meta := ProcessChunksForPipeline(nil, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	meta := mustProcessChunks(t, nil, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 	if len(meta) != 0 {
 		t.Errorf("metadata should be empty for nil chunks, got %v", meta)
 	}

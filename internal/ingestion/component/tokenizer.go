@@ -38,6 +38,7 @@ import (
 	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
+	"multirag/internal/utility"
 )
 
 const ComponentNameTokenizer = "Tokenizer"
@@ -409,6 +410,9 @@ func truncateForEmbedding(text string, maxTokens int) string {
 }
 
 func mergeEmbeddingVectors(titleVec, contentVec []float64, titleWeight float64) ([]float64, error) {
+	if math.IsNaN(titleWeight) || titleWeight < 0 || titleWeight > 1 {
+		return nil, fmt.Errorf("invalid filename embedding weight")
+	}
 	if len(titleVec) == 0 || len(contentVec) == 0 {
 		return nil, fmt.Errorf("empty embedding vector")
 	}
@@ -555,7 +559,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string) error {
 		// Question / keyword / summary fields are optional. The python
 		// path branches on each independently.
 		if q := ck.Questions; q != "" {
-			if err := ck.SetExtraValue("question_kwd", strings.Split(q, "\n")); err != nil {
+			if err := ck.SetExtraValue("question_kwd", utility.SplitQuestions(q)); err != nil {
 				return fmt.Errorf("Tokenizer: question keywords marshal: %w", err)
 			}
 			qt, err := tokenizer.Tokenize(q)
@@ -567,10 +571,11 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string) error {
 			}
 		}
 		if kw := ck.Keywords; kw != "" {
-			if err := ck.SetExtraValue("important_kwd", strings.Split(kw, ",")); err != nil {
+			terms := utility.SplitKeywords(kw)
+			if err := ck.SetExtraValue("important_kwd", terms); err != nil {
 				return fmt.Errorf("Tokenizer: keyword list marshal: %w", err)
 			}
-			it, err := tokenizer.Tokenize(kw)
+			it, err := tokenizer.Tokenize(strings.Join(terms, " "))
 			if err != nil {
 				return fmt.Errorf("Tokenizer: keyword tokenize: %w", err)
 			}
