@@ -17,7 +17,7 @@ from mcp.shared.dispatcher import ProgressFnT
 from mcp_types import LATEST_PROTOCOL_VERSION
 
 from .choreography import TOOLS
-from .policy import HOME, STEPS, VERSION, Json, compatible, digest, guide, skill_digest, valid_identity
+from .policy import HOME, STEPS, VERSION, Json, compatible, digest, guide, sha, skill_digest, valid_identity, worn
 
 PROPOSALS = ("stage_performance", "draft_motion")
 INSPECT = ("inspect_scene", "job_status")
@@ -35,7 +35,7 @@ def _private(parent: Path, name: str) -> Path:
     return folder
 
 
-def prepare(root: Path, spec: Json, guides: dict[str, bytes]) -> Path:
+def prepare(root: Path, spec: Json, guides: dict[str, bytes], model: bytes | None = None) -> Path:
     if not re.fullmatch(r"[a-f0-9]{32}", spec["run"]) or not valid_identity(spec) or not compatible(root):
         raise Unavailable
     run = _private(_private(root.resolve(), "runs"), spec["run"])
@@ -53,6 +53,20 @@ def prepare(root: Path, spec: Json, guides: dict[str, bytes]) -> Path:
                 stream.write(data)
         elif guide(run, item) != data:
             raise Unavailable
+    if (sha(model) if model else None) != spec.get("dressed"):
+        raise Unavailable
+    if model:
+        figure = run / "model.glb"
+        if figure.is_symlink():
+            raise Unavailable
+        if not figure.exists():
+            partial = figure.with_suffix(".tmp")
+            partial.write_bytes(model)
+            partial.replace(figure)
+        try:
+            worn(run, spec["dressed"])
+        except ValueError:
+            raise Unavailable from None
     manifest = run / "spec.json"
     encoded = json.dumps(spec, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
     if len(encoded) > 131072 or manifest.is_symlink():
@@ -165,10 +179,10 @@ class Session:
 
 
 @asynccontextmanager
-async def connect(root: Path, spec: Json, guides: dict[str, bytes]) -> AsyncIterator[Session]:
+async def connect(root: Path, spec: Json, guides: dict[str, bytes], model: bytes | None = None) -> AsyncIterator[Session]:
     problem: Exception | None = None
     try:
-        path = await asyncio.to_thread(prepare, root, spec, guides)
+        path = await asyncio.to_thread(prepare, root, spec, guides, model)
         server = StdioServerParameters(
             command=sys.executable,
             args=["-I", "-B", str(HOME / "bridge.py")],

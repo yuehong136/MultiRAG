@@ -131,11 +131,11 @@ async def upload_stage_frame(project_id: Id, key: RequestKey, request: Request, 
         return _ok(await assets.frame_layers(db, owner, project_id, key, batch))
 
 
-@router.get("/projects/{project_id}/samples/lan/1/model")
-async def sample_actor(project_id: Id, owner: Owner, db: Database) -> Response:
+@router.get("/projects/{project_id}/samples/lan/{version}/model")
+async def sample_actor(project_id: Id, version: int, owner: Owner, db: Database) -> Response:
     await owner.project(db, project_id)
     await db.commit()
-    return Response(await asyncio.to_thread(character.sample_rig), media_type="model/gltf-binary")
+    return Response(await asyncio.to_thread(character.sample_rig, version), media_type="model/gltf-binary")
 
 
 @router.post("/projects/{project_id}/samples/lan", status_code=201)

@@ -1,7 +1,9 @@
 """Reconstruct a registered humanoid into native edit bones, weighted meshes and PBR materials."""
 
+import hashlib
 import json
 import struct
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -122,17 +124,49 @@ def pbr(name: str, tone: tuple[float, ...], metal: float, rough: float, glow: fl
     return mat
 
 
-def surface(source: Source, primitive: Json, mesh: Any, palette: str) -> None:
+def picture(source: Source, index: int) -> Any:
+    """A sheet embedded by the host. Packed, so the project file and every export carry it."""
+    spec = source.gltf["images"][source.gltf["textures"][index]["source"]]
+    view = source.gltf["bufferViews"][spec["bufferView"]]
+    data = bytes(source.binary[view["byteOffset"] : view["byteOffset"] + view["byteLength"]])
+    image = bpy.data.images.new(spec["name"], 8, 8)
+    image.pack(data=data, data_len=len(data))
+    image.source = "FILE"
+    if not all(image.size) or image.colorspace_settings.name != "sRGB":
+        raise ValueError("Unreadable picture")
+    return image
+
+
+def pictures(objects: Iterable[Any]) -> dict[str, str]:
+    """Digest of every sheet these objects wear."""
+    nodes = (node for ob in objects if ob.type == "MESH" for mat in ob.data.materials for node in mat.node_tree.nodes)
+    return {node.image.name: hashlib.sha256(node.image.packed_file.data).hexdigest() for node in nodes if node.type == "TEX_IMAGE"}
+
+
+def weld(columns: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """Rejoin vertices a flat sheet had to repeat along a cut, in their first order. The skin and the shading stay whole."""
+    _, first, member = np.unique(np.concatenate([c.astype(np.float64) for c in columns], axis=1), axis=0, return_index=True, return_inverse=True)
+    order = np.argsort(first)
+    return first[order], np.argsort(order)[member.ravel()]
+
+
+def surface(source: Source, primitive: Json, mesh: Any, palette: str, keep: Any = slice(None)) -> None:
     spec = source.gltf["materials"][primitive["material"]]
     name = spec["name"]
     p = spec["pbrMetallicRoughness"]
     tone = p["baseColorFactor"][:3]
     channel = next((i for i, key in enumerate(("Jade", "Armor", "Gold")) if name.startswith(key)), None)
-    dye = rgb(COLORS[palette][channel]) if channel is not None and palette in COLORS else None
+    worn = p.get("baseColorTexture")
+    dye = rgb(COLORS[palette][channel]) if channel is not None and palette in COLORS and not worn else None
     mat = pbr(name, tuple(dye or tone), p["metallicFactor"], p["roughnessFactor"], 0.38 if name == "Stone" else 0.0)
     mesh.materials.append(mat)
+    if worn:
+        node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = picture(source, worn["index"])
+        node.extension = "EXTEND"
+        mat.node_tree.links.new(node.outputs["Color"], mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"])
     if "COLOR_0" in primitive["attributes"]:
-        rgba = source.read(primitive["attributes"]["COLOR_0"]).astype(np.float32) / 65535
+        rgba = source.read(primitive["attributes"]["COLOR_0"])[keep].astype(np.float32) / 65535
         if dye:
             rgba[:, :3] *= np.array(dye) * (6 if channel == 0 else 2.9)
         vcol = mesh.color_attributes.new(name="Pigment", type="FLOAT_COLOR", domain="POINT")
@@ -162,23 +196,32 @@ def construct(path: Path, take: Json, prefix: str) -> Json:
         part = "Plate" if name.endswith("Plate") else "Banner" if name.endswith("Banner") else "Figure"
         prim = spec["primitives"][0]
         attrib = prim["attributes"]
-        points = shape(source.read(attrib["POSITION"]), take["look"])
+        keep: Any = slice(None)
         faces = source.read(prim["indices"]).reshape(-1, 3)
+        sheet = None
+        if "TEXCOORD_0" in attrib:
+            sheet = source.read(attrib["TEXCOORD_0"])[faces.ravel()]
+            keep, member = weld([source.read(attrib[key]) for key in ("POSITION", "JOINTS_0", "WEIGHTS_0", "COLOR_0") if key in attrib])
+            faces = member[faces]
+        points = shape(source.read(attrib["POSITION"])[keep], take["look"])
         points = points[:, [0, 2, 1]]
         points[:, 1] *= -1
         mesh = bpy.data.meshes.new(name)
         mesh.from_pydata(points.tolist(), [], faces.tolist())
         mesh.update()
         mesh.polygons.foreach_set("use_smooth", np.ones(len(faces), dtype=bool))
+        if sheet is not None:
+            # glTF counts rows from the top, Blender from the bottom.
+            mesh.uv_layers.new(name="Sheet").data.foreach_set("uv", np.stack([sheet[:, 0], 1 - sheet[:, 1]], axis=1).astype(np.float32).ravel())
         ob = bpy.data.objects.new(prefix + "_" + name, mesh)
         ob["part"] = part
         compartments[part].objects.link(ob)
         ob.parent = arm
-        surface(source, prim, mesh, take["look"]["palette"])
+        surface(source, prim, mesh, take["look"]["palette"], keep)
         skin = ob.modifiers.new(name=prefix + " Skin", type="ARMATURE")
         skin.object = arm
-        joints = source.read(attrib["JOINTS_0"])
-        weights = source.read(attrib["WEIGHTS_0"]) * gain[joints]
+        joints = source.read(attrib["JOINTS_0"])[keep]
+        weights = source.read(attrib["WEIGHTS_0"])[keep] * gain[joints]
         weights /= weights.sum(axis=1, keepdims=True)
         if not np.isfinite(weights).all() or weights.min() < 0:
             raise ValueError("Invalid skin weights")
@@ -197,4 +240,11 @@ def construct(path: Path, take: Json, prefix: str) -> Json:
             ob.hide_set(True)
         vertices += len(points)
         triangles += len(faces)
-    return {"bones": len(arm.data.bones), "vertices": vertices, "triangles": triangles, "parts": {name: len(g.objects) for name, g in compartments.items()}, "weight_error": maximum}
+    return {
+        "bones": len(arm.data.bones),
+        "vertices": vertices,
+        "triangles": triangles,
+        "parts": {name: len(g.objects) for name, g in compartments.items()},
+        "weight_error": maximum,
+        "surfaces": pictures(arm.children),
+    }

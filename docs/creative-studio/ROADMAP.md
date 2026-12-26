@@ -107,7 +107,7 @@ P8 专项与 [RAGFlow 跟进记录](../ragflow-porting/PROGRESS.md)分别维护�
 
 | 阶段 | 首条完整路径 | 评估对象和退出条件 |
 | --- | --- | --- |
-| P11 角色美术、分件与材质 | 用《岚》的披带或护臂做一次带蒙版的局部重绘，回到可编辑画板，再将材质或星仪几何独立换入镜头。 | 评估 Comfy MCP / comfy-skills、Qwen-Image-Layered、Krita、GIMP、Penpot、FreeCAD / CadQuery、Material Maker。复核伙伴节点外发、许可、RGBA/PSD 遮挡顺序、绑定点、UV 和材质损失。自动分层结果先由人核准。 |
+| P11 角色美术、分件与材质（[方案与结果](P11-PLAN.md)，换面料已实现，局部重绘没有开始） | 用《岚》的披带或护臂做一次带蒙版的局部重绘，回到可编辑画板，再将材质或星仪几何独立换入镜头。 | 评估 Comfy MCP / comfy-skills、Qwen-Image-Layered、Krita、GIMP、Penpot、FreeCAD / CadQuery、Material Maker。复核伙伴节点外发、许可、RGBA/PSD 遮挡顺序、绑定点、UV 和材质损失。自动分层结果先由人核准。 |
 | P12 后期与交付 | 把 P9 的 20 秒样片交给剪辑师，改一处时长、一条声音和片尾，回到 Studio 对比并再交付。 | 延续 OTIO，评估 Kdenlive / MLT、Gaffer、HyperFrames、Ardour、ACE-Step、OpenColorIO / OpenImageIO 和 Kitsu。分别验离线工程、实时桥、分轨、时码、色彩、媒体重连和回传冲突。 |
 | P13 交互场景与虚拟拍摄 | 将同一角色与动作带入可交互观星台，移动机位、试玩检查遮挡并把镜头选择带回原项目。 | 评估 Godot / Godot Agent Kit、PlayCanvas SuperSplat、3D 高斯场景和实验性 WebMCP。验证选区、撤销、相机轨、可重开工程、帧率和权限。 |
 

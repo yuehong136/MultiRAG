@@ -67,7 +67,7 @@ def assemble(data: Meta, placements: list[Meta]) -> None:
 
 
 def reopen(data: Meta, placements: list[Meta]) -> None:
-    check_portable(SEQUENCE)
+    check_portable(SEQUENCE, {f"{shot['tag']}/{name}": digest for shot in placements for name, digest in read(f"{shot['tag']}/Validation.json")["textures"].items()})
     stage = Usd.Stage.Open(str(Path(SEQUENCE).absolute()))
     check_clock(stage, data["frames"])
     roots = {p.GetName(): p for p in stage.GetDefaultPrim().GetChildren()}

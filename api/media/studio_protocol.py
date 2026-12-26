@@ -129,12 +129,16 @@ class Cut(Strict):
     def voices(self) -> set[str]:
         return {line.voice.asset_id for c in self.clips if c.script for line in c.script.lines if line.voice}
 
+    def surfaces(self) -> set[str]:
+        return {key for c in self.clips if c.performance for key in c.performance.look.pictures()}
+
     def duration(self) -> int:
         return max([sum(c.frames for c in self.clips), *(a.start + a.frames for a in self.audio)])
 
     def media(self) -> set[str]:
         return (
             self.voices()
+            | self.surfaces()
             | (self.book.pictures() if self.book else set())
             | {t.asset_id for s in self.shots for t in s.takes}
             | {c.asset_id for c in self.audio}
@@ -360,7 +364,11 @@ def validate_sources(doc: Cut, sources: dict[str, Source]) -> None:
         raise StudioError("source_missing", 404)
     validate_script_media(doc, sources)
     selected = doc.selected()
-    if any(sources[k].kind == "audio" for k in selected.values()) or any(l.asset_id and sources[l.asset_id].kind != "image" for l in doc.board.layers):
+    if (
+        any(sources[k].kind != "image" for k in doc.surfaces())
+        or any(sources[k].kind == "audio" for k in selected.values())
+        or any(l.asset_id and sources[l.asset_id].kind != "image" for l in doc.board.layers)
+    ):
         raise StudioError("invalid_source")
     for clip in doc.clips:
         if clip.take_id:

@@ -1,5 +1,6 @@
 """This script runs in the Blender environment with access to one verified take."""
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -7,7 +8,14 @@ from typing import Any
 import bpy
 import optics
 from delivery import export_animation
+from geometry import pictures
 from rig_check import inspect_binding
+
+
+def digests(folder: Path) -> dict[str, str]:
+    if not folder.exists():
+        return {}
+    return {f"{folder.name}/{item.name}": hashlib.sha256(item.read_bytes()).hexdigest() for item in sorted(folder.iterdir())}
 
 
 def flat(matrix: Any) -> list[float]:
@@ -66,6 +74,10 @@ def extract() -> None:
     )
     if status != {"FINISHED"} or not out.is_file() or not parts or not pose[0]["bones"]:
         raise ValueError("Incomplete USD")
+    # The package carries exactly the pictures packed in this take, byte for byte.
+    textures = digests(Path("textures"))
+    if sorted(textures.values()) != sorted(pictures(surfaces).values()):
+        raise ValueError("Incomplete pictures")
     # Preserve the accepted GLB's hash. For older exports with a varying
     # lens and no projection track, derive a new preview from the same .blend.
     lenses = [sample["focal"] for sample in pose]
@@ -81,5 +93,5 @@ def extract() -> None:
         (rig,) = [o for o in bpy.context.scene.objects if o.type == "ARMATURE"]
         audit = export_animation(playback.absolute(), rig, lenses)
     projection = {"file": playback.name, "aspect": aspect, "yfov_rad": [optics.yfov(aspect, f) for f in lenses], **audit}
-    data = {"binding": binding, "projection": projection, "version": bpy.app.version_string, "fps": 24, "show_prop": show_prop, "parts": parts, "pose": pose}
+    data = {"binding": binding, "projection": projection, "version": bpy.app.version_string, "fps": 24, "show_prop": show_prop, "parts": parts, "textures": textures, "pose": pose}
     Path("reference.json").write_text(json.dumps(data, allow_nan=False, separators=(",", ":")), encoding="utf8")

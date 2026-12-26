@@ -8,6 +8,10 @@
 
 已登录的项目所有者通过 `GET /api/v1/creative/projects/{project_id}/samples/lan/1/model` 按需预演。这个端点没有文件名入参、项目素材写入或 Blender 执行权限。正式角色仍按项目和版本取授权文件，下载失败不能自动替换为练习模型。拓扑或绑定变化时另发版本并保留旧版。
 
+[lan-2.glb](./lan-2.glb) 是同一角色的第二版，由 [build_lan_surfaces.py](../../../scripts/build_lan_surfaces.py) 从 `lan-1.glb` 生成，SHA-256 为 `8dad2235baaad365342a6d4526765e4f7b27339df2992620339df5061f7ef78e`。盔甲、披带和臂甲青玉部分多了 `TEXCOORD_0`，可以换面料。姿态、骨骼、权重和材质没有改，圆筒接缝处的顶点各重复一次。每块画稿的毫米尺寸和分块写在网格的 `extras.surface` 里，长边不超过短边的 3 倍。练习预演用 `/samples/lan/2/model`。
+
+换面料的字段在表演的 `look.surfaces` 里，按网格名记录项目图片。渲染时由[合成代码](../../../agent/sandbox/production/dress.py)把图片装进一份临时 GLB，登记的角色文件不变。给别的角色加面料，也按这个 `extras` 写法另发版本，引擎不认角色名。
+
 ## 素材约定
 
 - `lan/1` 有 9 个角色与环境部件。每个姿势 8 层，由后到前依次为观星台、马尾、披带、前臂、躯干、侧颜或回望、星光、星仪。前臂在肩甲之后，衣领与后发遮挡颈部接缝。

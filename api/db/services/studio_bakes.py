@@ -13,7 +13,7 @@ from starlette.responses import Response
 
 from agent.sandbox.production import broker, policy
 from api.db.db_models import StudioJob, async_db_connection
-from api.db.services import studio_assets, studio_team
+from api.db.services import studio_assets, studio_surfaces, studio_team
 from api.db.services import studio_performance as performance
 from api.db.services.artwork_store import digest
 from api.db.services.studio_store import Actor, Json, required
@@ -103,12 +103,14 @@ def save(folder: Path, space: str, pending: list[Json], report: Json) -> Json:
 async def render(owner: Actor, job: StudioJob, space: str, pending: list[Json], stop: threading.Event) -> Json:
     async with async_db_connection() as db:
         body, layout, guides = await eligible(db, owner, job, check_bytes=True)
+        pictures = await studio_surfaces.approved(db, owner, job, body.source)
         await db.commit()
-    spec = performance.spec(job, body.source, layout, body.quality)
     home = performance.root()
+    model = await studio_surfaces.fit(home, space, body.asset, body.source, pictures)
+    spec = performance.spec(job, body.source, layout, body.quality, model=model)
     steps: Json = {}
     try:
-        async with asyncio.timeout(policy.DEADLINE), _capacity, broker.connect(home, spec, guides) as stage:
+        async with asyncio.timeout(policy.DEADLINE), _capacity, broker.connect(home, spec, guides, model) as stage:
             await stage.call("job_status")
             for step in policy.STEPS:
                 async with async_db_connection() as db:

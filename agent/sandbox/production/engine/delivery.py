@@ -8,6 +8,7 @@ from typing import Any
 
 import bpy
 import optics
+from geometry import pictures
 
 Json = dict[str, Any]
 
@@ -57,7 +58,10 @@ def export_animation(file: Path, arm: Any, lenses: list[float]) -> Json:
     )
     if status != {"FINISHED"}:
         raise ValueError("GLB export failed")
-    return optics.inspect(file, expected, sc.render.resolution_x / sc.render.resolution_y, lenses)
+    receipt = optics.inspect(file, expected, sc.render.resolution_x / sc.render.resolution_y, lenses)
+    if receipt["pictures"] != sorted(pictures(o for o in sc.objects if o.visible_get()).values()):
+        raise ValueError("Changed pictures in stage GLB")
+    return receipt
 
 
 def settings(quality: str) -> None:

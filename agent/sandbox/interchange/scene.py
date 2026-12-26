@@ -1,5 +1,6 @@
 """Author only a thin, portable composition above Blender's untouched binary layer."""
 
+import hashlib
 import json
 import math
 from importlib import import_module
@@ -43,9 +44,14 @@ def check_clock(stage: Any, frames: int) -> None:
     require(stage.GetStartTimeCode() == 1 and stage.GetEndTimeCode() == frames)
 
 
-def check_portable(name: str) -> None:
+def check_portable(name: str, pictures: dict[str, str]) -> None:
+    """Nothing outside this folder, and no picture other than the ones the take was approved with."""
     layers, assets, missing = UsdUtils.ComputeAllDependencies(str(Path(name).resolve()))
-    require(layers and not assets and not missing)
+    require(layers and not missing)
+    require({Path(item).resolve() for item in assets} == {Path(item).resolve() for item in pictures})
+    for item, digest in pictures.items():
+        path = Path(item)
+        require(not path.is_symlink() and path.resolve().is_relative_to(Path.cwd()) and hashlib.sha256(path.read_bytes()).hexdigest() == digest)
     for layer in layers:
         require(Path(layer.realPath).resolve().is_relative_to(Path.cwd()))
         require(all(item.startswith("./") and ".." not in item for item in layer.GetExternalReferences()))
@@ -202,7 +208,7 @@ def run(step: str) -> None:
         select("Original")
     else:
         stage = Usd.Stage.Open(str(Path(TARGET).absolute()))
-        check_portable(TARGET)
+        check_portable(TARGET, ref["textures"])
         show_prop = UsdGeom.Imageable(stage.GetPrimAtPath("/Stage/Armillary")).ComputeVisibility(1) != UsdGeom.Tokens.invisible
         require(show_prop == ref["show_prop"])
         shown = appearance(stage, ref["parts"], "Original")
@@ -212,4 +218,15 @@ def run(step: str) -> None:
         binding = ref["binding"]
         require(all(binding[k] == audit[k] for k in ("bones", "vertices", "parts")))
         require(binding["version"] == version("dcc-mcp-blender"))
-        write("Validation.json", {"projection": ref["projection"], "versions": {"bpy": ref["version"], **versions}, "wardrobe": receipt, "prop_visible": show_prop, "binding": binding, **audit})
+        write(
+            "Validation.json",
+            {
+                "projection": ref["projection"],
+                "versions": {"bpy": ref["version"], **versions},
+                "wardrobe": receipt,
+                "prop_visible": show_prop,
+                "binding": binding,
+                "textures": ref["textures"],
+                **audit,
+            },
+        )

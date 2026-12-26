@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 from . import lab as upstream_lab
 from .install_lab import DISTRIBUTION
-from .policy import HOME, MAX_FRAMES, STEPS, asset_file, compatible, guide, digest, file_digest, receipt_file, valid_identity
+from .policy import HOME, MAX_FRAMES, STEPS, asset_file, compatible, guide, digest, file_digest, receipt_file, valid_identity, worn
 
 Json = dict[str, Any]
 Progress = Callable[[float, float | None, str | None], Awaitable[None]]
@@ -27,7 +27,10 @@ def isolate(root: Path, spec: Path, output: Path, step: str, *, official: bool =
     exe = python.resolve(strict=True)
     pyhome = exe.parent.parent
     code = HOME / "engine"
-    model = asset_file(root, json.loads(spec.read_bytes())["asset"])
+    request = json.loads(spec.read_bytes())
+    model = asset_file(root, request["asset"])
+    if "dressed" in request:
+        model = worn(spec.parent, request["dressed"])
     lab = root / "lab"
     upstream = root / DISTRIBUTION
     env = {"LANG": "en_US.UTF-8", "PATH": "/usr/bin:/bin", "HOME": str(output), "TMPDIR": str(output), "BLENDER_USER_RESOURCES": str(output / "user")}
@@ -83,6 +86,10 @@ class Runner:
 
     def check_inputs(self) -> None:
         asset_file(self.root, self.spec["asset"])
+        if "dressed" in self.spec:
+            worn(self.spec_path.parent, self.spec["dressed"])
+        elif self.spec["purpose"] == "production" and self.spec["source"]["look"].get("surfaces"):
+            raise ValueError("Missing pictures")
         for method in self.spec["methods"]:
             guide(self.spec_path.parent, method)
 

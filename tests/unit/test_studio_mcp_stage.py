@@ -124,6 +124,27 @@ def test_each_stage_is_allowlisted(path: Path) -> None:
         pytest.fail("concurrent editing")
 
 
+def test_dressed_figure_is_bound_to_its_run(path: Path) -> None:
+    root, model = path.parents[1], b"glTF" + b"worn" * 15
+    source = {**sample()["source"], "look": {"scarf": True, "armor": True, "surfaces": [{"part": "Jacket", "image": "a" * 32}]}}
+    bare = {**sample(), "purpose": "production", "source": source}
+    spec = {**bare, "dressed": policy.sha(model)}
+    for request, figure in [(spec, None), (spec, model + b"x"), (bare, model)]:
+        with pytest.raises(broker.Unavailable):
+            broker.prepare(root, request, GUIDES, figure)
+    with pytest.raises(ValueError, match="Missing pictures"):
+        runner.Runner(broker.prepare(root, {**bare, "run": uuid4().hex}, GUIDES)).check_inputs()
+    file = broker.prepare(root, spec, GUIDES, model)
+    assert broker.prepare(root, spec, GUIDES, model) == file
+    assert policy.worn(file, spec["dressed"]).read_bytes() == model
+    runner.Runner(file).check_inputs()
+    (file / "model.glb").write_bytes(model[:-1] + b"y")
+    with pytest.raises(broker.Unavailable):
+        broker.prepare(root, spec, GUIDES, model)
+    with pytest.raises(ValueError, match="Changed figure"):
+        runner.Runner(file).check_inputs()
+
+
 def test_replace_or_forge_rejected(path: Path) -> None:
     bound = runner.Runner(path)
     with pytest.raises(broker.Unavailable):

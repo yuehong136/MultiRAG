@@ -28,13 +28,13 @@ def test_sample_rig_is_scoped_and_separate_from_production(image_http_api: Json,
     path = s.start()
     uri = path + "/samples/lan/1/model"
     s.request("GET", uri, 404, actor="other")
-    s.request("GET", path + "/samples/lan/2/model", 404)
+    s.request("GET", path + "/samples/lan/3/model", 404)
     sample = s.request("GET", uri)
     assert sample.headers["content-type"] == "model/gltf-binary"
     assert sample.headers["x-content-type-options"] == "nosniff"
     assert int(sample.headers["content-length"]) == len(sample.content) == 4_239_092
-    assert sample.content[:4] == b"glTF" and sha256(sample.content).hexdigest() == character.SAMPLE_RIG_SHA256
-    s.request("GET", path + "/performance/rigs/" + character.SAMPLE_RIG_SHA256, 404)
+    assert sample.content[:4] == b"glTF" and sha256(sample.content).hexdigest() == character.SAMPLE_RIGS[1][1]
+    s.request("GET", path + "/performance/rigs/" + character.SAMPLE_RIGS[1][1], 404)
     assert not s.data("GET", path)["assets"]
     monkeypatch.setattr(character, "ROOT", tmp_path)
     s.request("GET", uri, 404)
