@@ -390,3 +390,16 @@ func TestKeenable_Info(t *testing.T) {
 		t.Fatalf("Info ParamsOneOf unexpectedly exposes api_key: %s", string(paramsJSON))
 	}
 }
+
+func TestKeenable_GetInputForm(t *testing.T) {
+	form := NewKeenableTool().GetInputForm()
+	if len(form) != 2 {
+		t.Fatalf("unexpected runtime inputs: %v", form)
+	}
+	for _, key := range []string{"query", "site"} {
+		field, ok := form[key].(map[string]any)
+		if !ok || field["type"] != "line" || field["name"] == "" {
+			t.Fatal(form)
+		}
+	}
+}

@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,10 +29,12 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	agenttool "multirag/internal/agent/tool"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/server"
+	"multirag/internal/storage"
 	"multirag/internal/testsupport"
 	"multirag/internal/tokenizer"
 )
@@ -1029,5 +1033,125 @@ func TestAgentExecutionIntegrationDraftRollback(t *testing.T) {
 	assertAgentSuccess(t, code, err)
 	if f.versionCount(t, row.ID) != 2 || f.canvasRelease(t, row.ID) {
 		t.Fatal("retry lost the release or failed to save draft")
+	}
+}
+
+func TestAgentExecutionIntegrationSearchToDocument(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	f.journal.Event("reserve-search-test-endpoint", map[string]any{"host": "127.0.0.1", "port": 0})
+	search := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body["query"] != "find report" || r.Header.Get("X-API-Key") != "" || r.URL.Path != "/v1/search/public" {
+			t.Error("invalid search request")
+		}
+		_, _ = w.Write([]byte(`{"results":[{"title":"Example","url":"https://example.org","snippet":"source text","description":"unused"}]}`))
+	}))
+	t.Cleanup(func() {
+		search.Close()
+		f.journal.Event("closed-search-test-endpoint", map[string]any{"address": search.Listener.Addr().String()})
+	})
+	t.Setenv("KEENABLE_API_URL", search.URL)
+	store := newMemoryAgentUploadStore()
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	factory.SetStorage(store)
+	t.Cleanup(func() { factory.SetStorage(previous) })
+
+	dsl := json.RawMessage(`{"version":1,"components":{
+		"begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["search"]},
+		"search":{"obj":{"component_name":"KeenableSearch","params":{"query":"{sys.query}"}},"upstream":["begin"],"downstream":["document"]},
+		"document":{"obj":{"component_name":"DocGenerator","params":{"output_format":"txt","filename":"report","content":"Search results {search@formalized_content}","add_timestamp":false}},"upstream":["search"],"downstream":["message"]},
+		"message":{"obj":{"component_name":"Message","params":{"content":["Ready{document@download}"]}},"upstream":["document"],"downstream":[]}
+	}}`)
+	row := f.create(t, svc, f.owner, dsl, "me")
+	sessionID := agentTestID()
+	key := agentSessionKey(f.owner, row.ID, sessionID)
+	f.journal.Event("reserve-agent-document-session", map[string]any{"table": "usr_ai.t_ai_api4conversations", "id": sessionID, "redis_key": key})
+	if count, err := f.redisRead.Exists(t.Context(), key).Result(); err != nil || count != 0 {
+		t.Fatal("session key must be absent before test")
+	}
+	f.keys = append(f.keys, key)
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,update_time bigint,update_date timestamptz)`)
+	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.owner)
+	runID := f.reserveRun(t, svc)
+	events := f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "find report", sessionID: sessionID})
+	if f.record(t, runID).Status != "succeeded" {
+		t.Fatalf("workflow failed: %+v", events)
+	}
+	message := agentEvent(t, events, "message").Data
+	end := agentEvent(t, events, "message_end").Data
+	final, ok := agentEvent(t, events, "workflow_finished").Data["outputs"].(map[string]any)
+	if !ok || message["content"] != "Ready" || final["content"] != "Ready" {
+		t.Fatalf("unexpected workflow output: %v", events)
+	}
+	var docID string
+	for _, frame := range []map[string]any{message, end, final} {
+		files, ok := frame["downloads"].([]map[string]any)
+		if !ok || len(files) != 1 || files[0]["filename"] != "report.txt" || files[0]["bytes"] != nil || files[0]["content"] != nil {
+			t.Fatalf("unexpected downloads: %v", frame)
+		}
+		if docID != "" && docID != files[0]["doc_id"] {
+			t.Fatal("inconsistent attachment")
+		}
+		docID, _ = files[0]["doc_id"].(string)
+	}
+	for _, frame := range []map[string]any{message, end} {
+		ref, _ := frame["reference"].(map[string]any)
+		if ref["total"] != 1 || len(ref["chunks"].([]any)) != 1 || len(ref["doc_aggs"].([]any)) != 1 {
+			t.Fatalf("missing retrieval payload: %v", frame)
+		}
+	}
+	payload, err := store.Get(f.owner, docID)
+	if err != nil || !strings.Contains(string(payload), "source text") || strings.Contains(string(payload), "unused") {
+		t.Fatalf("stored text: %q err=%v", payload, err)
+	}
+	var content, file, source string
+	var total int
+	err = f.read.QueryRowContext(t.Context(), `SELECT message->1->>'content', message->1->'downloads'->0->>'doc_id', reference->0->'chunks'->0->>'url', (reference->0->>'total')::int FROM t_ai_api4conversations WHERE id=$1`, sessionID).Scan(&content, &file, &source, &total)
+	if err != nil || content != "Ready" || file != docID || source != "https://example.org" || total != 1 {
+		t.Fatalf("session readback: %q %q %q %d err=%v", content, file, source, total, err)
+	}
+	f.journal.Event("agent-document-readback", map[string]any{"message_end": true, "workflow_finished": true, "document": file, "references": total})
+}
+
+// Use the owned scratch reader at the dialer seam. PostgreSQL, the read-only
+// transaction, result scanning and independent readback are real.
+func TestAgentExecutionIntegrationExeSQL(t *testing.T) {
+	for _, write := range []bool{false, true} {
+		t.Run(fmt.Sprintf("function_write_%t", write), func(t *testing.T) {
+			f := newAgentExecutionFixture(t)
+			f.journal.Event("reserve-agent-sql-sequence", map[string]any{"sequence": "usr_ai.readonly_counter", "write": write})
+			f.exec(t, "CREATE SEQUENCE usr_ai.readonly_counter")
+			query := "SELECT 'a;b' AS note; SELECT $$second;value$$ AS value"
+			if write {
+				query = "SELECT nextval('usr_ai.readonly_counter')"
+			}
+			tool := agenttool.NewExeSQLTool(agenttool.ExeSQLConnParams{DBType: "postgres", Host: "db.example.invalid", Port: 5432, Username: "reader", Database: "fixture", SQL: query}).WithExeSQLDialer(func(driver, dsn string) (*sql.DB, error) {
+				if driver != "postgres" {
+					t.Fatal("unexpected driver")
+				}
+				return f.read, nil
+			})
+			raw, err := tool.InvokableRun(t.Context(), "{}")
+			if write {
+				if err == nil || !strings.Contains(err.Error(), "read-only transaction") {
+					t.Fatal("expected real read-only refusal")
+				}
+			} else {
+				var result struct {
+					Rows []map[string]any
+					Sets []struct{ Count int } `json:"result_sets"`
+				}
+				if err != nil || json.Unmarshal([]byte(raw), &result) != nil || len(result.Rows) != 2 || result.Rows[0]["note"] != "a;b" || result.Rows[1]["value"] != "second;value" || len(result.Sets) != 2 || result.Sets[0].Count != 1 || result.Sets[1].Count != 1 {
+					t.Fatal("SQL batch lost result boundaries")
+				}
+			}
+			var unchanged bool
+			if err := f.db.Raw("SELECT NOT is_called FROM usr_ai.readonly_counter").Scan(&unchanged).Error; err != nil || !unchanged {
+				t.Fatal("sequence changed unexpectedly")
+			}
+			f.journal.Event("agent-sql-sequence-readback", map[string]any{"unchanged": unchanged, "write": write})
+		})
 	}
 }

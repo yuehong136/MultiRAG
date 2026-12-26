@@ -40,10 +40,15 @@
 package component
 
 import (
+	"encoding/json"
 	"html"
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+
+	"multirag/internal/utility"
 )
 
 // OutputFormat is the value type of the `output_format` field on
@@ -65,11 +70,14 @@ const (
 // entry. Mirrors agent/component/message.py:_is_download_info
 // (the {doc_id, filename, mime_type} tuple).
 type DownloadInfo struct {
-	DocID    string `json:"doc_id"`
-	Filename string `json:"filename"`
-	MimeType string `json:"mime_type"`
-	URL      string `json:"url,omitempty"`
-	Content  string `json:"content,omitempty"`
+	DocID                        string `json:"doc_id"`
+	Filename                     string `json:"filename"`
+	MimeType                     string `json:"mime_type"`
+	URL                          string `json:"url,omitempty"`
+	Content                      string `json:"content,omitempty"`
+	Size                         int    `json:"size,omitempty"`
+	PreviewURL                   string `json:"preview_url,omitempty"`
+	IncludeDownloadInfoInContent bool   `json:"include_download_info_in_content,omitempty"`
 }
 
 // RenderRequest is the renderer input. Text is the resolved
@@ -221,27 +229,45 @@ func IsDownloadInfo(value any) bool {
 	return true
 }
 
-// ExtractDownloads walks a single input value (string, map, list)
-// and returns the download descriptors it carries. The Python
-// version does the same walk recursively on message-value trees;
-// we keep the same recursive shape so the Go port's semantics
-// match. Returns an empty slice when nothing is found.
+// ExtractDownloads accepts structured values as well as the JSON string
+// emitted by DocGenerator. Preserve stable order for nested input objects.
 func ExtractDownloads(value any) []DownloadInfo {
 	switch v := value.(type) {
-	case nil:
-		return nil
 	case string:
-		// A plain string is not a download descriptor. (Python also
-		// tries json.loads here; we deliberately do not — the
-		// message component resolves templates into strings, and
-		// download descriptors are passed through as maps.)
-		return nil
+		v = strings.TrimSpace(v)
+		if len(v) == 0 || (v[0] != '{' && v[0] != '[') {
+			return nil
+		}
+		var parsed any
+		if err := json.Unmarshal([]byte(v), &parsed); err != nil {
+			return nil
+		}
+		return ExtractDownloads(parsed)
 	case map[string]any:
 		if IsDownloadInfo(v) {
+			if info, ok := v["download_info"].(map[string]any); ok && IsDownloadInfo(info) {
+				return []DownloadInfo{downloadFromMap(info)}
+			}
 			return []DownloadInfo{downloadFromMap(v)}
 		}
-		return nil
+		var out []DownloadInfo
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			out = append(out, ExtractDownloads(v[key])...)
+		}
+		return out
+	case map[string]string:
+		m := make(map[string]any, len(v))
+		for key, value := range v {
+			m[key] = value
+		}
+		return ExtractDownloads(m)
 	case []any:
+		var out []DownloadInfo
+		for _, item := range v {
+			out = append(out, ExtractDownloads(item)...)
+		}
+		return out
+	case []map[string]any:
 		var out []DownloadInfo
 		for _, item := range v {
 			out = append(out, ExtractDownloads(item)...)
@@ -249,16 +275,49 @@ func ExtractDownloads(value any) []DownloadInfo {
 		return out
 	case []DownloadInfo:
 		return v
-	case []map[string]any:
-		var out []DownloadInfo
-		for _, item := range v {
-			if IsDownloadInfo(item) {
-				out = append(out, downloadFromMap(item))
-			}
-		}
-		return out
+	case DownloadInfo:
+		return []DownloadInfo{v}
 	}
 	return nil
+}
+
+func downloadInfoString(text string) bool {
+	var value any
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		return false
+	}
+	if values, ok := value.([]any); ok {
+		for _, item := range values {
+			if !IsDownloadInfo(item) {
+				return false
+			}
+		}
+		return len(values) != 0
+	}
+	return IsDownloadInfo(value)
+}
+
+// DownloadMetadata is the common projection for Message, workflow outputs
+// and persisted turns. Never copy raw bytes or an untrusted preview URL.
+func DownloadMetadata(downloads []DownloadInfo) []map[string]any {
+	var metadata []map[string]any
+	seen := make(map[string]bool)
+	for _, download := range validDownloads(downloads) {
+		if seen[download.DocID] {
+			continue
+		}
+		seen[download.DocID] = true
+		item := map[string]any{"doc_id": download.DocID, "filename": download.Filename, "mime_type": download.MimeType, "url": download.URL}
+		if download.Size > 0 {
+			item["size"] = download.Size
+		}
+		ext := utility.GetFileExtension(download.Filename)
+		if download.URL == utility.AgentAttachmentDownloadPath(download.DocID, ext, download.MimeType, download.Filename) {
+			item["preview_url"] = utility.AgentAttachmentPreviewPath(download.DocID, ext, download.MimeType)
+		}
+		metadata = append(metadata, item)
+	}
+	return metadata
 }
 
 func downloadFromMap(m map[string]any) DownloadInfo {
@@ -275,8 +334,27 @@ func downloadFromMap(m map[string]any) DownloadInfo {
 	if s, ok := m["url"].(string); ok {
 		d.URL = s
 	}
+	if d.URL == "" {
+		if s, ok := m["download"].(string); ok {
+			d.URL = s
+		}
+	}
+	if s, ok := m["preview_url"].(string); ok {
+		d.PreviewURL = s
+		if d.URL == "" {
+			d.URL = s
+		}
+	}
 	if s, ok := m["content"].(string); ok {
 		d.Content = s
+	}
+	if f, ok := m["size"].(float64); ok {
+		d.Size = int(f)
+	} else if i, ok := m["size"].(int); ok {
+		d.Size = i
+	}
+	if b, ok := m["include_download_info_in_content"].(bool); ok {
+		d.IncludeDownloadInfoInContent = b
 	}
 	return d
 }

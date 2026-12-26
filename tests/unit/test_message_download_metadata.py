@@ -94,3 +94,36 @@ def test_xlsx_conversion_does_not_log_download_payload(caplog: pytest.LogCapture
     with caplog.at_level(logging.INFO):
         message._convert_content(json.dumps(_download(True)))
     assert "AP/+" not in caplog.text and "document-1" not in caplog.text
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_runtime_content_and_attachment_only_message(stream: bool) -> None:
+    from api.utils.agent_completion import normalize_agent_event
+
+    message = object.__new__(Message)
+    message._param = MessageParam()
+    message._param.stream = stream
+    message._param.check()
+    message._canvas = SimpleNamespace(is_canceled=lambda: False)
+    await message.invoke_async(content="from upstream")
+    value = message.output("content")
+    if stream:
+        value = "".join([part async for part in value()])
+    assert value == "from upstream"
+    message._param.content = ["saved"]
+    await message.invoke_async(content=[json.dumps([_download(True), _download(True)])])
+    assert not message.error() and message.output("content") == ""
+    end = normalize_agent_event({"event": "message_end", "data": {"downloads": message.output("downloads")}})
+    assert len(end["data"]["downloads"]) == 1 and "base64" not in end["data"]["downloads"][0]
+    assert message._param.content == ["saved"]
+
+
+async def test_missing_runtime_content_is_retryable_with_structured_download() -> None:
+    message = object.__new__(Message)
+    message._param = MessageParam()
+    message._canvas = SimpleNamespace(is_canceled=lambda: False)
+    await message.invoke_async()
+    assert "empty" in message.error() and message.output("downloads") == []
+    await message.invoke_async(content=_download(False))
+    assert not message.error() and message.output("content") == ""
+    assert message.output("downloads") == [Message._normalize_download_info(_download(False))]

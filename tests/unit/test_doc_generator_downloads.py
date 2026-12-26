@@ -206,3 +206,94 @@ def test_message_removes_thinking_before_conversion(monkeypatch: pytest.MonkeyPa
     message._convert_content("<think>private</think>public")
     convert.assert_called_once_with("public", to="markdown", format="markdown")
     storage.put.assert_called_once_with("owner", message.set_output.call_args.args[1]["doc_id"], b"converted")
+
+
+@pytest.mark.parametrize("key", ["content", "query", "output", "text"])
+def test_doc_generator_input_defaults_and_runtime_override(key: str) -> None:
+    param = DocGeneratorParam()
+    values = {"header": "header", "footer": "old", "footer_text": "footer", "watermark": "draft", "content": ""}
+    param.update(values).check()
+    assert (param.header_text, param.footer_text, param.watermark_text) == ("header", "footer", "draft")
+    assert values["footer"] == "old"
+    generator = object.__new__(DocGenerator)
+    generator._param = param
+    assert generator._resolve_content({key: "report"}) == "report"
+    param.content = "saved"
+    assert generator._resolve_content({key: "other"}) == ("other" if key == "content" else "saved")
+    assert generator._resolve_content({"content": "Value {node@content}", "node@content": "answer"}) == "Value answer"
+
+
+@pytest.mark.parametrize("name", ["DocGenerator", "DocsGenerator"])
+async def test_canvas_generates_and_delivers_an_attachment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+    from agent.canvas import Canvas
+    from api.utils.agent_completion import normalize_agent_event
+    from core.utils.redis_conn import REDIS_CONN
+
+    monkeypatch.setattr(Canvas, "is_canceled", lambda self: False)
+    monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)
+    objects: dict[tuple[str, str], bytes] = {}
+    monkeypatch.setattr(settings, "STORAGE_IMPL", SimpleNamespace(put=lambda owner, doc_id, data: objects.__setitem__((owner, doc_id), data)))
+    node_id = f"{name}:report"
+    template = "Report {sys.query}" if name == "DocGenerator" else ""
+    params = {"output_format": "txt", "content": template, "filename": "report", "add_timestamp": False}
+    nodes = {
+        "begin": {"obj": {"component_name": "Begin", "params": {}}, "upstream": [], "downstream": [node_id]},
+        node_id: {"obj": {"component_name": name, "params": params}, "upstream": ["begin"], "downstream": ["Message:answer"]},
+        "Message:answer": {"obj": {"component_name": "Message", "params": {"content": [f"Ready {{{node_id}@download}}"]}}, "upstream": [node_id], "downstream": []},
+    }
+    canvas = Canvas(json.dumps({"components": nodes, "path": [], "history": [], "retrieval": []}), tenant_id="owner")
+    try:
+        generator = canvas.get_component_obj(node_id)
+        assert isinstance(generator, DocGenerator)
+        monkeypatch.setattr(generator, "_default_output_directory", str(tmp_path))
+        monkeypatch.setattr(generator, "_generate_txt", lambda text: generator._write_bytes_output(text.encode(), "txt"))
+        events = [normalize_agent_event(event) async for event in canvas.run(query="<think>private</think>visible")]
+        assert events[-1]["event"] == "workflow_finished"
+        info = json.loads(generator.output("download"))
+        expected = b"Report visible" if template else b"visible"
+        assert base64.b64decode(info["base64"]) == objects["owner", info["doc_id"]] == expected
+        assert info["base64"] not in json.dumps(events)
+        assert not list(tmp_path.iterdir())
+        assert "".join(e["data"]["content"] for e in events if e["event"] == "message") == "Ready "
+        end = next(e for e in events if e["event"] == "message_end")
+        assert end["data"]["downloads"] == events[-1]["data"]["outputs"]["downloads"] == [{k: info[k] for k in ("doc_id", "filename", "mime_type", "size", "preview_url")}]
+        assert not generator.error()
+        await generator.invoke_async(content="<think>unfinished")
+        assert "empty" in generator.error() and not generator.output("download") and not generator.output("doc_id")
+        assert len(objects) == 1
+    finally:
+        canvas._thread_pool.shutdown(wait=True)
+
+
+def test_doc_generator_pdf_overlays_are_visible_on_each_page(tmp_path: Path) -> None:
+    from pypdf import PdfReader, PdfWriter
+
+    document = tmp_path / "overlay.pdf"
+    writer = PdfWriter()
+    for _ in range(2):
+        writer.add_blank_page(width=596, height=842)
+    writer.write(document)
+    generator = object.__new__(DocGenerator)
+    generator._param = DocGeneratorParam().update({"header": "Title", "footer": "End", "watermark": "草稿", "add_timestamp": False})
+    path, data = generator._apply_pdf_overlay(str(document))
+    assert data == Path(path).read_bytes()
+    for number, page in enumerate(PdfReader(path).pages, start=1):
+        text = page.extract_text()
+        assert all(label in text for label in ("Title", "End", "草稿", f"Page {number}"))
+
+
+def test_overlay_failure_cleans_partial_documents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pypdf import PdfWriter
+
+    generator = object.__new__(DocGenerator)
+    generator._param = DocGeneratorParam()
+    document = tmp_path / "report.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=596, height=842)
+    writer.write(document)
+    monkeypatch.setattr(generator, "_select_pdf_engine", lambda: "test")
+    monkeypatch.setattr(generator, "_generate_pandoc_binary_output", lambda *args, **kwargs: (str(document), document.read_bytes()))
+    monkeypatch.setattr(PdfWriter, "write", MagicMock(side_effect=OSError("write failed")))
+    with pytest.raises(Exception, match="PDF generation failed: write failed"):
+        generator._generate_pdf("text")
+    assert not list(tmp_path.iterdir())

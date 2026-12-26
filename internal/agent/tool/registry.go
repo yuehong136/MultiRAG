@@ -283,54 +283,6 @@ func buildWikipediaTool(params map[string]any) (einotool.BaseTool, error) {
 	return NewWikipediaToolWithParams(nil, topN, language), nil
 }
 
-func decodeExeSQLConnParams(params map[string]any) (exesqlConnParams, error) {
-	if len(params) == 0 {
-		return exesqlConnParams{}, fmt.Errorf(
-			"agent tool: execute_sql requires node-level params " +
-				"(db_type/host/port/database/username/password)",
-		)
-	}
-	allowed := map[string]bool{"db_type": true, "database": true, "username": true, "host": true, "port": true, "password": true, "max_records": true}
-	for key := range params {
-		if !allowed[key] {
-			return exesqlConnParams{}, fmt.Errorf("agent tool: unknown execute_sql parameter %q", key)
-		}
-		if key == "port" || key == "max_records" {
-			if v, ok := intParam(params, key); !ok || v <= 0 {
-				return exesqlConnParams{}, fmt.Errorf("agent tool: %s must be a positive integer", key)
-			}
-		} else if _, ok := stringParam(params, key); !ok {
-			return exesqlConnParams{}, fmt.Errorf("agent tool: %s must be a string", key)
-		}
-	}
-	conn := exesqlConnParams{}
-	if v, ok := stringParam(params, "db_type"); ok {
-		conn.DBType = v
-	}
-	if v, ok := stringParam(params, "database"); ok {
-		conn.Database = v
-	}
-	if v, ok := stringParam(params, "username"); ok {
-		conn.Username = v
-	}
-	if v, ok := stringParam(params, "host"); ok {
-		conn.Host = v
-	}
-	if v, ok := intParam(params, "port"); ok {
-		conn.Port = v
-	}
-	if v, ok := stringParam(params, "password"); ok {
-		conn.Password = v
-	}
-	if v, ok := intParam(params, "max_records"); ok {
-		conn.MaxRecords = v
-	}
-	if err := conn.check(); err != nil {
-		return exesqlConnParams{}, fmt.Errorf("agent tool: execute_sql config: %w", err)
-	}
-	return conn, nil
-}
-
 func stringParam(params map[string]any, key string) (string, bool) {
 	v, ok := params[key]
 	if !ok {

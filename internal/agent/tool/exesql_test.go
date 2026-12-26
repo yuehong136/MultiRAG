@@ -171,6 +171,46 @@ func TestExeSQL_Info(t *testing.T) {
 	if info.Name != "execute_sql" {
 		t.Errorf("Name = %q, want execute_sql", info.Name)
 	}
+	paramsSchema, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatalf("ToJSONSchema: %v", err)
+	}
+	rawSchema, err := json.Marshal(paramsSchema)
+	if err != nil {
+		t.Fatalf("marshal params schema: %v", err)
+	}
+	params := string(rawSchema)
+	if !strings.Contains(params, `"sql"`) {
+		t.Fatalf("schema missing sql: %s", params)
+	}
+	if strings.Contains(params, `"database"`) {
+		t.Fatalf("schema leaked node-level database param: %s", params)
+	}
+	if !strings.Contains(params, `"required":["sql"]`) {
+		t.Fatalf("schema does not require sql: %s", params)
+	}
+}
+
+func TestExeSQL_UsesConfiguredSQLDefault(t *testing.T) {
+	dialer, mock, cleanup := sqlmockDialer(t)
+	defer cleanup()
+	mock.ExpectQuery("SELECT 1").WillReturnRows(
+		sqlmock.NewRows([]string{"value"}).AddRow(1),
+	)
+	conn := testConn()
+	conn.SQL = "SELECT 1"
+	e := NewExeSQLTool(conn).WithExeSQLDialer(dialer)
+
+	out, err := e.InvokableRun(context.Background(), `{}`)
+	if err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	if !strings.Contains(out, `"value":1`) {
+		t.Fatalf("output = %s, want configured SQL result", out)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
 }
 
 func TestExeSQL_ExecuteSelect_ReturnsRows(t *testing.T) {
@@ -502,5 +542,145 @@ func TestExeSQL_RealReactAgent_ToolErrorPropagates(t *testing.T) {
 	_, err = agent.Generate(context.Background(), []*schema.Message{schema.UserMessage("Find bogus rows")})
 	if err == nil || !strings.Contains(err.Error(), "syntax error") {
 		t.Fatalf("tool failure must stop run: %v", err)
+	}
+}
+
+func TestExeSQL_RejectsMixedBatchBeforeDatabaseAccess(t *testing.T) {
+	e := NewExeSQLTool(testConn()).
+		WithExeSQLDialer(func(_, _ string) (*sql.DB, error) {
+			t.Fatal("dialer called before every SQL statement was validated")
+			return nil, nil
+		})
+
+	_, err := e.InvokableRun(context.Background(), `{"sql":"SELECT 1; DROP TABLE users"}`)
+	if !errors.Is(err, ErrExeSQLNotSelect) {
+		t.Fatalf("err = %v, want ErrExeSQLNotSelect", err)
+	}
+}
+
+func TestSplitSQLStatementsIgnoresQuotedAndCommentedSemicolons(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		dbType string
+		sql    string
+	}{
+		{"single quoted string", "mysql", `SELECT 'hello; world'; SELECT 2`},
+		{"doubled single quote", "postgres", `SELECT 'it''s; intact'; SELECT 2`},
+		{"mysql backslash escape", "mysql", `SELECT 'it\'; is intact'; SELECT 2`},
+		{"double quoted identifier", "postgres", `SELECT "column;name" FROM t; SELECT 2`},
+		{"backtick identifier", "mysql", "SELECT `column;name` FROM t; SELECT 2"},
+		{"bracketed identifier", "mssql", `SELECT [column;name] FROM t; SELECT 2`},
+		{"line comment", "postgres", "SELECT 1 -- ignored; delimiter\n; SELECT 2"},
+		{"mysql hash comment", "mysql", "SELECT 1 # ignored; delimiter\n; SELECT 2"},
+		{"block comment", "mysql", `SELECT 1 /* ignored; delimiter */; SELECT 2`},
+		{"dollar quoted string", "postgres", `SELECT $$hello; world$$; SELECT 2`},
+		{"tagged dollar quoted string", "postgres", `SELECT $body$hello; world$body$; SELECT 2`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			statements, err := splitSQLStatements(tc.sql, tc.dbType)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(statements) != 2 {
+				t.Fatalf("splitSQLStatements(%q) = %#v, want 2 statements", tc.sql, statements)
+			}
+			if !strings.Contains(statements[0], ";") {
+				t.Fatalf("first statement = %q, want the quoted/commented semicolon preserved", statements[0])
+			}
+			if statements[1] != " SELECT 2" {
+				t.Fatalf("second statement = %q, want %q", statements[1], " SELECT 2")
+			}
+		})
+	}
+}
+
+func TestExeSQL_ReadOnlyValidationIgnoresQuotedAndCommentedKeywords(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		dbType string
+		sql    string
+	}{
+		{"mysql", `SELECT 'DELETE; DROP TABLE users' AS note`},
+		{"postgres", `WITH note AS (SELECT $$UPDATE users; DELETE FROM users$$ AS value) SELECT * FROM note`},
+		{"postgres", "WITH note AS (SELECT 1 /* DELETE FROM users; */) SELECT * FROM note"},
+	}
+	for _, tc := range cases {
+		if _, err := splitSQLStatements(tc.sql, tc.dbType); err != nil {
+			t.Errorf("splitSQLStatements(%q, %q) = %v, want nil", tc.sql, tc.dbType, err)
+		}
+	}
+}
+
+func TestExeSQL_ExecutesStatementsWithQuotedSemicolonsIntact(t *testing.T) {
+	t.Parallel()
+
+	dialer, mock, cleanup := sqlmockDialer(t)
+	defer cleanup()
+	mock.ExpectQuery("SELECT 'hello; world'").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow("hello; world"))
+	mock.ExpectQuery("SELECT 2").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(2))
+
+	e := NewExeSQLTool(testConn()).WithExeSQLDialer(dialer)
+	if _, err := e.InvokableRun(context.Background(), `{"sql":"SELECT 'hello; world'; SELECT 2"}`); err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL statements were not executed intact: %v", err)
+	}
+}
+
+func TestExeSQL_RejectsMySQLExecutableComment(t *testing.T) {
+	t.Parallel()
+
+	e := NewExeSQLTool(testConn()).
+		WithExeSQLDialer(func(_, _ string) (*sql.DB, error) {
+			t.Fatal("dialer called for an executable comment")
+			return nil, nil
+		})
+	_, err := e.InvokableRun(context.Background(), `{"sql":"SELECT 1 /*!; DROP TABLE users */"}`)
+	if !errors.Is(err, ErrExeSQLNotSelect) {
+		t.Fatalf("err = %v, want ErrExeSQLNotSelect", err)
+	}
+}
+
+func TestExeSQLInvalidBatchBeforeConnection(t *testing.T) {
+	for _, tc := range []struct{ dbType, sql string }{
+		{"postgres", "SELECT $body$unclosed"}, {"postgres", "SELECT 1 /* outside /* inner */"},
+		{"mysql", "SELECT 1 /*M! DROP */"}, {"mssql", "SELECT [unclosed"},
+		{"postgres", "-- no statements\n; /* only comments */"}, {"mysql", "SHOW TABLES; INSERT INTO users VALUES (1)"},
+		{"postgres", "SELECT 1 FOR UPDATE"}, {"postgres", "WITH t AS (MERGE INTO results) SELECT 1"},
+	} {
+		stmts, err := splitSQLStatements(tc.sql, tc.dbType)
+		if !errors.Is(err, ErrExeSQLNotSelect) || stmts != nil {
+			t.Errorf("%s: accepted %q", tc.dbType, tc.sql)
+		}
+	}
+}
+
+func TestExeSQLUsesNodeDatabaseAndPreservesLiteralCitations(t *testing.T) {
+	dialer, mock, cleanup := sqlmockDialer(t)
+	defer cleanup()
+	mock.ExpectQuery("SELECT '[ID:32]'").WillReturnRows(sqlmock.NewRows([]string{"note"}).AddRow("[ID:32]"))
+	conn := testConn()
+	driver, wanted, err := exesqlDriverAndDSN(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewExeSQLTool(conn).WithExeSQLDialer(func(got, dsn string) (*sql.DB, error) {
+		if got != driver || dsn != wanted {
+			t.Fatal("runtime changed the configured database")
+		}
+		return dialer(got, dsn)
+	})
+	input, _ := json.Marshal(map[string]any{"sql": "```sql\nSELECT '[ID:32]' [ID:6]; -- last\n```", "database": "ignored", "host": "ignored", "max_records": 5})
+	if _, err := e.InvokableRun(t.Context(), string(input)); err != nil {
+		t.Fatal(err)
 	}
 }

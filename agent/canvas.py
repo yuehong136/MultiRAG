@@ -1363,7 +1363,7 @@ class Canvas(Graph):
         except Exception as e:
             logging.error("Canvas runtime operation failed kind=%s", type(e).__name__)
 
-    def add_reference(self, chunks: list[object], doc_infos: list[object]):
+    def add_reference(self, chunks: list[dict[str, Any]], doc_infos: list[dict[str, Any]]) -> None:
         if not self.retrieval:
             self.retrieval = [{"chunks": {}, "doc_aggs": {}}]
 
@@ -1376,6 +1376,8 @@ class Canvas(Graph):
         for doc in doc_infos:
             if doc["doc_name"] not in r["doc_aggs"]:
                 r["doc_aggs"][doc["doc_name"]] = doc
+        if r["chunks"] or r["doc_aggs"]:
+            r["total"] = len(r["chunks"])
 
     def get_reference(self):
         if not self.retrieval:

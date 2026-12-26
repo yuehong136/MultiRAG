@@ -19,7 +19,11 @@ def message_downloads(items: Any) -> list[dict[str, Any]]:
     if not isinstance(items, list):
         return []
     keys = ("doc_id", "filename", "mime_type", "size", "preview_url")
-    return [{key: item[key] for key in keys if isinstance(item.get(key), (str, int))} for item in items if isinstance(item, dict) and isinstance(item.get("doc_id"), str) and item["doc_id"]]
+    by_id: dict[str, dict[str, Any]] = {}
+    for item in items:
+        if isinstance(item, dict) and isinstance(doc_id := item.get("doc_id"), str) and doc_id and doc_id not in by_id:
+            by_id[doc_id] = {key: item[key] for key in keys if isinstance(item.get(key), (str, int))}
+    return list(by_id.values())
 
 
 def normalize_agent_event(event: Any) -> dict[str, Any]:
@@ -31,8 +35,19 @@ def normalize_agent_event(event: Any) -> dict[str, Any]:
     data = normalized.setdefault("data", {})
     if normalized.get("event") == "message_end" and "downloads" in data:
         data["downloads"] = message_downloads(data["downloads"])
-    if normalized.get("event") in {"node_finished", "workflow_finished"} and isinstance(outputs := data.get("outputs"), dict) and "downloads" in outputs:
-        outputs["downloads"] = message_downloads(outputs["downloads"])
+    if normalized.get("event") in {"node_finished", "workflow_finished"} and isinstance(outputs := data.get("outputs"), dict):
+        if "downloads" in outputs:
+            outputs["downloads"] = message_downloads(outputs["downloads"])
+        # The generator's JSON string is a local value for downstream nodes.
+        # Expose its reference in run events without forwarding inline file data.
+        if isinstance(raw := outputs.get("download"), str) and outputs.get("doc_id") and outputs.get("filename"):
+            try:
+                descriptor = json.loads(raw)
+            except ValueError:
+                descriptor = None
+            if isinstance(descriptor, dict) and descriptor.get("doc_id") == outputs["doc_id"] and "base64" in descriptor:
+                descriptor.pop("base64")
+                outputs["download"] = json.dumps(descriptor, ensure_ascii=False)
     return normalized
 
 

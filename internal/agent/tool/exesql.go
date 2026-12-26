@@ -87,24 +87,36 @@ var (
 
 const (
 	exesqlToolName        = "execute_sql"
-	exesqlToolDescription = "This is a tool that can execute SQL."
+	exesqlToolDescription = "Run read-only SQL queries on the configured database."
 
+	exesqlDefaultSQL        = "{sys.query}"
+	exesqlDefaultDBType     = "mysql"
+	exesqlDefaultPort       = 3306
 	exesqlDefaultMaxRecords = 1024
 	exesqlDefaultTimeout    = 60 * time.Second
 )
 
-// exesqlConnParams captures the user-supplied DB connection details.
-// These are tool-level config (set on the canvas node, not exposed
-// to the LLM at function-call time), matching the Python ExeSQLParam
-// fields. The LLM only sees `sql` and optional `database` in args.
+// exesqlConnParams mirrors Python's ExeSQLParam fields. SQL is the only
+// model-emitted runtime input; the remaining fields are Canvas node
+// configuration and are not exposed from Info.
 type exesqlConnParams struct {
-	DBType     string // mysql | postgres | mariadb | mssql | oceanbase
-	Database   string
-	Username   string
-	Host       string
-	Port       int
-	Password   string
-	MaxRecords int
+	SQL        string `json:"sql"`
+	DBType     string `json:"db_type"` // mysql | postgres | mariadb | mssql | oceanbase
+	Database   string `json:"database"`
+	Username   string `json:"username"`
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Password   string `json:"password"`
+	MaxRecords int    `json:"max_records"`
+}
+
+func defaultExeSQLConnParams() exesqlConnParams {
+	return exesqlConnParams{
+		SQL:        exesqlDefaultSQL,
+		DBType:     exesqlDefaultDBType,
+		Port:       exesqlDefaultPort,
+		MaxRecords: exesqlDefaultMaxRecords,
+	}
 }
 
 // ExeSQLConnParams is the DSL-facing connection configuration.
@@ -113,14 +125,57 @@ type ExeSQLConnParams = exesqlConnParams
 // NewExeSQLConnParams checks and decodes the connection params shared by the
 // ExeSQL component and the Agent tool registry.
 func NewExeSQLConnParams(params map[string]any) (ExeSQLConnParams, error) {
-	return decodeExeSQLConnParams(params)
+	if len(params) == 0 {
+		return exesqlConnParams{}, fmt.Errorf("agent tool: execute_sql requires node-level params: %w", ErrExeSQLNoCredentials)
+	}
+	allowed := map[string]bool{"sql": true, "db_type": true, "database": true, "username": true, "host": true, "port": true, "password": true, "max_records": true}
+	for key := range params {
+		if !allowed[key] {
+			return exesqlConnParams{}, fmt.Errorf("agent tool: unknown execute_sql parameter %q", key)
+		}
+		if key == "port" || key == "max_records" {
+			if v, ok := intParam(params, key); !ok || v <= 0 {
+				return exesqlConnParams{}, fmt.Errorf("agent tool: %s must be a positive integer", key)
+			}
+		} else if _, ok := stringParam(params, key); !ok {
+			return exesqlConnParams{}, fmt.Errorf("agent tool: %s must be a string", key)
+		}
+	}
+	conn := defaultExeSQLConnParams()
+	if v, ok := stringParam(params, "sql"); ok && strings.TrimSpace(v) != "" {
+		conn.SQL = v
+	}
+	if v, ok := stringParam(params, "db_type"); ok {
+		conn.DBType = v
+	}
+	if v, ok := stringParam(params, "database"); ok {
+		conn.Database = v
+	}
+	if v, ok := stringParam(params, "username"); ok {
+		conn.Username = v
+	}
+	if v, ok := stringParam(params, "host"); ok {
+		conn.Host = v
+	}
+	if v, ok := intParam(params, "port"); ok {
+		conn.Port = v
+	}
+	if v, ok := stringParam(params, "password"); ok {
+		conn.Password = v
+	}
+	if v, ok := intParam(params, "max_records"); ok {
+		conn.MaxRecords = v
+	}
+	if err := conn.check(); err != nil {
+		return exesqlConnParams{}, fmt.Errorf("agent tool: execute_sql config: %w", err)
+	}
+	return conn, nil
 }
 
-// exesqlArgs is the JSON shape the model sends in. Matches the Python
-// ExeSQLParam ToolMeta (sql is required, database is optional).
+// exesqlArgs is the JSON shape the model sends in. It matches Python's
+// ExeSQLParam ToolMeta: SQL is the only runtime parameter.
 type exesqlArgs struct {
-	SQL      string `json:"sql"`
-	Database string `json:"database,omitempty"`
+	SQL string `json:"sql"`
 }
 
 // exesqlResult is the JSON envelope returned to the model. The shape
@@ -128,9 +183,18 @@ type exesqlArgs struct {
 // downstream nodes can pattern-match unchanged. `Columns` lets the
 // caller preserve order even when `Rows` is empty.
 type exesqlResult struct {
-	Columns []string         `json:"columns,omitempty"`
-	Rows    []map[string]any `json:"rows,omitempty"`
-	Error   string           `json:"_ERROR,omitempty"`
+	ResultSets []exesqlResultSet `json:"result_sets,omitempty"`
+	Empty      bool              `json:"empty,omitempty"`
+	Columns    []string          `json:"columns,omitempty"`
+	Rows       []map[string]any  `json:"rows,omitempty"`
+	Error      string            `json:"_ERROR,omitempty"`
+}
+
+// A batch shares the flat tool rows. Retain each statement's schema and
+// boundary so the Canvas can render separate results without duplicating rows.
+type exesqlResultSet struct {
+	Columns []string `json:"columns"`
+	Count   int      `json:"count"`
 }
 
 // exesqlDialer abstracts `sql.Open` for test injection. Production code
@@ -138,9 +202,7 @@ type exesqlResult struct {
 // returns a `*sql.DB` backed by DATA-DOG/go-sqlmock so no real DB is
 // required.
 //
-// Returning a *sql.DB (not a Tx) means each statement gets its own
-// fresh conn from the pool, matching the Python tool's
-// open → execute → close lifecycle.
+// The caller starts one read-only transaction for the validated statements.
 type exesqlDialer func(driver, dsn string) (*sql.DB, error)
 
 func defaultExeSQLDialer(driver, dsn string) (*sql.DB, error) {
@@ -169,8 +231,18 @@ type ExeSQLTool struct {
 // params. The dialer defaults to `sql.Open`; tests can pass a
 // sqlmock-backed dialer via WithExeSQLDialer.
 func NewExeSQLTool(conn exesqlConnParams) *ExeSQLTool {
-	if conn.MaxRecords <= 0 {
-		conn.MaxRecords = exesqlDefaultMaxRecords
+	defaults := defaultExeSQLConnParams()
+	if conn.SQL == "" {
+		conn.SQL = defaults.SQL
+	}
+	if conn.DBType == "" {
+		conn.DBType = defaults.DBType
+	}
+	if conn.Port == 0 {
+		conn.Port = defaults.Port
+	}
+	if conn.MaxRecords == 0 {
+		conn.MaxRecords = defaults.MaxRecords
 	}
 	return &ExeSQLTool{
 		conn:   conn,
@@ -188,12 +260,7 @@ func (e *ExeSQLTool) WithExeSQLDialer(d exesqlDialer) *ExeSQLTool {
 	return e
 }
 
-// Info returns the tool's metadata for the chat model. Mirrors the
-// Python ExeSQLParam ToolMeta: only `sql` (and optional `database`)
-// are visible to the LLM. Connection params are not exposed here —
-// they're set on the tool instance, matching the Python convention
-// where ExeSQLParam fields like `db_type` / `host` are tool
-// configuration, not function-call arguments.
+// Info exposes only the query. The database is selected by the saved node.
 func (e *ExeSQLTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return &schema.ToolInfo{
 		Name: exesqlToolName,
@@ -203,11 +270,6 @@ func (e *ExeSQLTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 				Type:     schema.String,
 				Desc:     "The SQL statement to execute. Must be a SELECT (read-only).",
 				Required: true,
-			},
-			"database": {
-				Type:     schema.String,
-				Desc:     "Optional target database / schema name. Overrides the tool's configured DB.",
-				Required: false,
 			},
 		}),
 	}, nil
@@ -219,7 +281,7 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 	if argumentsInJSON == "" {
 		return exesqlErrorResult(errors.New("exesql: empty arguments")), errors.New("exesql: empty arguments")
 	}
-	var args exesqlArgs
+	args := exesqlArgs{SQL: e.conn.SQL}
 	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil {
 		return exesqlErrorResult(fmt.Errorf("exesql: parse arguments: %w", err)),
 			fmt.Errorf("exesql: parse arguments: %w", err)
@@ -227,15 +289,10 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 	if strings.TrimSpace(args.SQL) == "" {
 		return exesqlErrorResult(errors.New("exesql: empty sql")), errors.New("exesql: empty sql")
 	}
-	if !isSelectStatement(args.SQL) {
-		return exesqlErrorResult(ErrExeSQLNotSelect), ErrExeSQLNotSelect
-	}
-
-	// Honor the per-call `database` override if the model supplied one;
-	// fall back to the tool's configured DB.
 	conn := e.conn
-	if args.Database != "" {
-		conn.Database = args.Database
+	statements, err := splitSQLStatements(args.SQL, conn.DBType)
+	if err != nil {
+		return exesqlErrorResult(err), err
 	}
 	if err := conn.check(); err != nil {
 		return exesqlErrorResult(err), err
@@ -282,7 +339,7 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 		return exesqlErrorResult(err), err
 	}
 	defer tx.Rollback()
-	res, err := exesqlExecute(ctx, tx, args.SQL, conn.MaxRecords)
+	res, err := exesqlExecute(ctx, tx, statements, conn.MaxRecords)
 	if err != nil {
 		return exesqlErrorResult(err), err
 	}
@@ -290,14 +347,10 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 }
 
 // exesqlExecute preserves literal bytes and aborts on any query failure.
-func exesqlExecute(ctx context.Context, db *sql.Tx, sqlText string, maxRows int) (*exesqlResult, error) {
-	stmts := splitSQLStatements(sqlText)
+func exesqlExecute(ctx context.Context, db *sql.Tx, statements []string, maxRows int) (*exesqlResult, error) {
 	res := &exesqlResult{}
-	for _, stmt := range stmts {
+	for _, stmt := range statements {
 		stmt = strings.TrimSpace(stmt)
-		if stmt == "" {
-			continue
-		}
 		cols, rows, err := exesqlQueryOne(ctx, db, stmt, maxRows)
 		if err != nil {
 			return nil, fmt.Errorf("exesql: query failed: %w", err)
@@ -305,9 +358,13 @@ func exesqlExecute(ctx context.Context, db *sql.Tx, sqlText string, maxRows int)
 		if len(res.Columns) == 0 && len(cols) > 0 {
 			res.Columns = cols
 		}
+		if len(statements) > 1 {
+			res.ResultSets = append(res.ResultSets, exesqlResultSet{Columns: cols, Count: len(rows)})
+		}
 		res.Rows = append(res.Rows, rows...)
 	}
 	if len(res.Rows) == 0 {
+		res.Empty = true
 		// Mirror the Python tool's "no record" sentinel so downstream
 		// nodes (VariableAggregator, Message) can match on it.
 		// Trigger on zero row data; keep any columns that the first
@@ -392,19 +449,6 @@ func isBadFloat(f float64) bool {
 	return false
 }
 
-// splitSQLStatements splits only outside quotes and comments.
-func splitSQLStatements(s string) []string {
-	statements, _ := scanSQL(s)
-	return statements
-}
-
-// stripChunkIDMarkers drops the [ID:123] tokens the RAGFlow chunker
-// sometimes embeds in SQL strings (`re.sub(r"\[ID:[0-9]+\]", "", ...)`
-// in the Python tool).
-var exesqlChunkIDRe = regexp.MustCompile(`\[ID:[0-9]+\]`)
-
-func stripChunkIDMarkers(s string) string { return exesqlChunkIDRe.ReplaceAllString(s, "") }
-
 // exesqlErrorResult returns the JSON envelope for an error path.
 func exesqlErrorResult(err error) string {
 	b, _ := json.Marshal(exesqlResult{Error: err.Error()})
@@ -461,7 +505,7 @@ func (c exesqlConnParams) check() error {
 	if c.MaxRecords < 0 || c.MaxRecords > 10000 {
 		return fmt.Errorf("ExeSQL: max_records must be in [1,10000]")
 	}
-	if c.DBType == "" || c.Host == "" || c.Username == "" || c.Database == "" {
+	if strings.TrimSpace(c.DBType) == "" || strings.TrimSpace(c.Host) == "" || strings.TrimSpace(c.Username) == "" || strings.TrimSpace(c.Database) == "" {
 		return ErrExeSQLNoCredentials
 	}
 	if c.Port <= 0 || c.Port > 65535 {
@@ -470,194 +514,236 @@ func (c exesqlConnParams) check() error {
 	return nil
 }
 
-// ---------------------------------------------------------------------------
-// SELECT-only safety validator
-// ---------------------------------------------------------------------------
-
-// leadingKeywordRe matches the first non-comment, non-whitespace keyword
-// in a SQL statement. Comments (-- line, /* block */) and string literals
-// are stripped before the match.
-var leadingKeywordRe = regexp.MustCompile(`^[\s,;(]*([A-Za-z]+)`)
-
-// nonSelectKeywords conservatively rejects mutation and administrative verbs.
-var nonSelectKeywords = map[string]struct{}{
-	"INSERT": {}, "UPDATE": {}, "DELETE": {}, "REPLACE": {},
-	"TRUNCATE": {},
-	"CREATE":   {}, "DROP": {}, "ALTER": {}, "RENAME": {},
-	"GRANT": {}, "REVOKE": {},
-	"LOCK": {}, "UNLOCK": {},
-	"CALL": {}, "EXEC": {}, "EXECUTE": {},
-	"COPY":   {},
-	"VACUUM": {}, "ANALYZE": {},
-	"SET": {}, "RESET": {},
-	"USE":        {},
-	"KILL":       {},
-	"LOAD":       {},
-	"CHECKPOINT": {},
-	"BEGIN":      {}, "COMMIT": {}, "ROLLBACK": {}, "START": {},
-	"SHUTDOWN": {},
+// splitSQLStatements validates the complete batch before DNS resolution or
+// database access. Split on the mask but execute the original literal bytes.
+func splitSQLStatements(s, dbType string) ([]string, error) {
+	s = strings.TrimSpace(s)
+	if match := exesqlFenceRe.FindStringSubmatch(s); match != nil {
+		s = match[1]
+	}
+	masked, invalid := maskSQLLiteralsAndComments(s, dbType)
+	if invalid {
+		return nil, ErrExeSQLNotSelect
+	}
+	if markers := exesqlChunkIDRe.FindAllStringIndex(masked, -1); len(markers) > 0 {
+		clean, visible := []byte(s), []byte(masked)
+		for _, bounds := range markers {
+			for i := bounds[0]; i < bounds[1]; i++ {
+				clean[i], visible[i] = ' ', ' '
+			}
+		}
+		s, masked = string(clean), string(visible)
+	}
+	statements := make([]string, 0, strings.Count(masked, ";")+1)
+	start := 0
+	for i := 0; i <= len(masked); i++ {
+		if i < len(masked) && masked[i] != ';' {
+			continue
+		}
+		if fragment := strings.TrimSpace(masked[start:i]); fragment != "" {
+			if !isReadOnlySQLStatement(fragment) {
+				return nil, ErrExeSQLNotSelect
+			}
+			statements = append(statements, s[start:i])
+		}
+		start = i + 1
+	}
+	if len(statements) == 0 {
+		return nil, ErrExeSQLNotSelect
+	}
+	return statements, nil
 }
 
-// isSelectStatement checks every lexical statement before the database-level
-// read-only transaction provides the final execution boundary.
-func isSelectStatement(sql string) bool {
-	statements, valid := scanSQL(sql)
-	if !valid || len(statements) == 0 {
+var exesqlFenceRe = regexp.MustCompile("(?is)^```(?:sql)?\\s*(.*?)\\s*```$")
+var exesqlChunkIDRe = regexp.MustCompile(`\[ID:[0-9]+\]`)
+
+var writeCapableSQLKeywords = map[string]struct{}{
+	"INSERT": {}, "UPDATE": {}, "DELETE": {}, "REPLACE": {}, "MERGE": {}, "TRUNCATE": {},
+	"CREATE": {}, "DROP": {}, "ALTER": {}, "RENAME": {}, "GRANT": {}, "REVOKE": {},
+	"LOCK": {}, "UNLOCK": {}, "CALL": {}, "EXEC": {}, "EXECUTE": {}, "COPY": {},
+	"VACUUM": {}, "ANALYZE": {}, "SET": {}, "RESET": {}, "USE": {}, "KILL": {},
+	"LOAD": {}, "CHECKPOINT": {}, "BEGIN": {}, "COMMIT": {}, "ROLLBACK": {}, "START": {},
+	"SHUTDOWN": {}, "INTO": {}, "OUTFILE": {}, "DUMPFILE": {}, "FOR": {}, "PRAGMA": {},
+}
+
+func isReadOnlySQLStatement(masked string) bool {
+	words := sqlKeywordRe.FindAllString(masked, -1)
+	if len(words) == 0 {
 		return false
 	}
-	for _, stmt := range statements {
-		tokens := strings.FieldsFunc(strings.ToUpper(stripSQLStrings(stripSQLComments(stmt))), func(r rune) bool { return !(r >= 'A' && r <= 'Z') && r != '_' })
-		if len(tokens) == 0 {
+	switch strings.ToUpper(words[0]) {
+	case "SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN":
+	default:
+		return false
+	}
+	for _, word := range words[1:] {
+		if _, bad := writeCapableSQLKeywords[strings.ToUpper(word)]; bad {
 			return false
-		}
-		switch tokens[0] {
-		case "SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN":
-		default:
-			return false
-		}
-		for _, token := range tokens {
-			if _, bad := nonSelectKeywords[token]; bad {
-				return false
-			}
-			if token == "INTO" || token == "OUTFILE" || token == "DUMPFILE" || token == "FOR" || token == "PRAGMA" || token == "ANALYZE" {
-				return false
-			}
 		}
 	}
 	return true
 }
 
-// stripSQLComments removes -- line comments and /* ... */ block comments.
-// We don't try to handle nested comments (MySQL/PG/SQLite differ) — this
-// is a best-effort guard for the SELECT validator, not a SQL parser.
-func stripSQLComments(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	i := 0
-	for i < len(s) {
-		if i+1 < len(s) && s[i] == '-' && s[i+1] == '-' {
-			for i < len(s) && s[i] != '\n' {
-				i++
+var sqlKeywordRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_$]*`)
+
+// maskSQLLiteralsAndComments replaces non-executable SQL regions with spaces
+// without changing byte offsets. An invalid flag rejects unclosed regions
+// and executable comments.
+func maskSQLLiteralsAndComments(s, dbType string) (string, bool) {
+	masked := []byte(s)
+	dialect := strings.ToLower(dbType)
+	isMySQL := dialect == "mysql" || dialect == "mariadb" || dialect == "oceanbase"
+	isPostgres := dialect == "postgres" || dialect == "postgresql"
+	isMSSQL := dialect == "mssql" || dialect == "sqlserver"
+
+	mask := func(start, end int) {
+		for i := start; i < end; i++ {
+			masked[i] = ' '
+		}
+	}
+
+	for i := 0; i < len(s); {
+		if i+1 < len(s) && s[i] == '-' && s[i+1] == '-' &&
+			(!isMySQL || i+2 == len(s) || s[i+2] <= ' ') {
+			end := i + 2
+			for end < len(s) && s[end] != '\n' && s[end] != '\r' {
+				end++
 			}
+			mask(i, end)
+			i = end
+			continue
+		}
+		if isMySQL && s[i] == '#' {
+			end := i + 1
+			for end < len(s) && s[end] != '\n' && s[end] != '\r' {
+				end++
+			}
+			mask(i, end)
+			i = end
 			continue
 		}
 		if i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
-			i += 2
-			for i+1 < len(s) && !(s[i] == '*' && s[i+1] == '/') {
-				i++
+			if isMySQL && (i+2 < len(s) && s[i+2] == '!' ||
+				i+3 < len(s) && s[i+2] == 'M' && s[i+3] == '!') {
+				return "", true
 			}
-			i += 2
+			end := scanSQLBlockComment(s, i, isPostgres || isMSSQL)
+			if end < 0 {
+				return "", true
+			}
+			mask(i, end)
+			i = end
 			continue
 		}
-		b.WriteByte(s[i])
-		i++
-	}
-	return b.String()
-}
-
-// stripSQLStrings removes single- and double-quoted string literals and
-// replaces them with empty placeholders so that keywords inside string
-// contents don't confuse the validator.
-func stripSQLStrings(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	i := 0
-	inStr := byte(0)
-	for i < len(s) {
-		c := s[i]
-		if inStr != 0 {
-			if c == inStr {
-				if i+1 < len(s) && s[i+1] == inStr {
-					b.WriteByte(' ')
-					i += 2
-					continue
+		if s[i] == '\'' || s[i] == '"' || isMySQL && s[i] == '`' {
+			backslashEscapes := isMySQL || isPostgres && s[i] == '\'' && isPostgresEscapeString(s, i)
+			end := scanSQLQuotedText(s, i, s[i], backslashEscapes)
+			if end < 0 {
+				return "", true
+			}
+			mask(i, end)
+			i = end
+			continue
+		}
+		if isMSSQL && s[i] == '[' {
+			end := scanSQLQuotedText(s, i, ']', false)
+			if end < 0 {
+				return "", true
+			}
+			mask(i, end)
+			i = end
+			continue
+		}
+		if isPostgres && s[i] == '$' {
+			if delimiter := postgresDollarQuoteDelimiter(s, i); delimiter != "" {
+				end := i + len(delimiter)
+				if closeAt := strings.Index(s[end:], delimiter); closeAt >= 0 {
+					end += closeAt + len(delimiter)
+				} else {
+					return "", true
 				}
-				inStr = 0
-			}
-			b.WriteByte(' ')
-			i++
-			continue
-		}
-		if c == '\'' || c == '"' || c == '`' {
-			inStr = c
-			b.WriteByte(' ')
-			i++
-			continue
-		}
-		b.WriteByte(c)
-		i++
-	}
-	return b.String()
-}
-
-// scanSQL preserves the exact statement bytes while recognizing separators
-// outside quoted literals and comments. Unsupported/unclosed lexical forms
-// fail validation before any database connection is opened.
-func scanSQL(s string) ([]string, bool) {
-	var statements []string
-	start := 0
-	var quote byte
-	line, block := false, false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if line {
-			if c == '\n' {
-				line = false
-			}
-			continue
-		}
-		if block {
-			if i+1 < len(s) && c == '*' && s[i+1] == '/' {
-				block = false
-				i++
-			}
-			continue
-		}
-		if quote != 0 {
-			if c == '\\' {
-				if i+1 < len(s) {
-					i++
-				}
+				mask(i, end)
+				i = end
 				continue
 			}
-			if c == quote {
-				if i+1 < len(s) && s[i+1] == quote {
-					i++
-					continue
-				}
-				quote = 0
+		}
+		i++
+	}
+	return string(masked), false
+}
+
+func scanSQLBlockComment(s string, start int, nested bool) int {
+	depth := 1
+	for i := start + 2; i < len(s); {
+		if nested && i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
+			depth++
+			i += 2
+			continue
+		}
+		if i+1 < len(s) && s[i] == '*' && s[i+1] == '/' {
+			depth--
+			i += 2
+			if depth == 0 {
+				return i
 			}
 			continue
 		}
-		if c == '$' || c == '#' {
-			return nil, false
-		}
-		if c == '\'' || c == '"' || c == '`' {
-			quote = c
+		i++
+	}
+	return -1
+}
+
+func scanSQLQuotedText(s string, start int, quote byte, backslashEscapes bool) int {
+	for i := start + 1; i < len(s); {
+		if backslashEscapes && s[i] == '\\' && i+1 < len(s) {
+			i += 2
 			continue
 		}
-		if i+1 < len(s) && c == '-' && s[i+1] == '-' {
-			line = true
+		if s[i] != quote {
 			i++
 			continue
 		}
-		if i+1 < len(s) && c == '/' && s[i+1] == '*' {
-			block = true
-			i++
+		if i+1 < len(s) && s[i+1] == quote {
+			i += 2
 			continue
 		}
-		if c == ';' {
-			if stmt := strings.TrimSpace(s[start:i]); stmt != "" {
-				statements = append(statements, stmt)
+		return i + 1
+	}
+	return -1
+}
+
+func isPostgresEscapeString(s string, quoteAt int) bool {
+	if quoteAt == 0 || s[quoteAt-1] != 'E' && s[quoteAt-1] != 'e' {
+		return false
+	}
+	return quoteAt == 1 || !isSQLIdentifierByte(s[quoteAt-2])
+}
+
+func postgresDollarQuoteDelimiter(s string, start int) string {
+	if start > 0 && isSQLIdentifierByte(s[start-1]) {
+		return ""
+	}
+	for i := start + 1; i < len(s); i++ {
+		if s[i] == '$' {
+			return s[start : i+1]
+		}
+		if i == start+1 {
+			if !isSQLIdentifierStartByte(s[i]) {
+				return ""
 			}
-			start = i + 1
+			continue
+		}
+		if !isSQLIdentifierByte(s[i]) {
+			return ""
 		}
 	}
-	if quote != 0 || block {
-		return nil, false
-	}
-	if stmt := strings.TrimSpace(s[start:]); stmt != "" {
-		statements = append(statements, stmt)
-	}
-	return statements, true
+	return ""
+}
+
+func isSQLIdentifierStartByte(b byte) bool {
+	return b == '_' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
+
+func isSQLIdentifierByte(b byte) bool {
+	return isSQLIdentifierStartByte(b) || b >= '0' && b <= '9' || b == '$'
 }

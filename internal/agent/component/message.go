@@ -39,7 +39,6 @@ import (
 
 	"go.uber.org/zap"
 	"multirag/internal/common"
-	"multirag/internal/utility"
 )
 
 const componentNameMessage = "Message"
@@ -152,7 +151,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 		return nil, fmt.Errorf("Message: nil canvas state")
 	}
 
-	text, _ := inputs["text"].(string)
+	text := extractMessageText(inputs)
 	if text == "" {
 		text = m.text
 	}
@@ -161,7 +160,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	var downloads []DownloadInfo
 	text = runtime.VarRefPattern.ReplaceAllStringFunc(text, func(match string) string {
 		ref := runtime.VarRefPattern.FindStringSubmatch(match)[1]
-		if !strings.HasSuffix(ref, "@download") {
+		if !strings.HasSuffix(ref, "@download") && !strings.HasSuffix(ref, "@download_info") {
 			return match
 		}
 		value, _ := state.GetVar(ref)
@@ -183,34 +182,23 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	}
 
 	format := m.outputFormat(inputs)
+	if descriptors := ExtractDownloads(resolved); len(descriptors) > 0 {
+		downloads = append(downloads, descriptors...)
+		if downloadInfoString(resolved) {
+			resolved = ""
+		}
+	}
 	for _, key := range slices.Sorted(maps.Keys(inputs)) {
-		if key != "state" {
+		if key != "state" && key != "text" {
 			downloads = append(downloads, ExtractDownloads(inputs[key])...)
 		}
 	}
-	valid := validDownloads(downloads)
-	downloads = valid[:0]
-	seen := make(map[[2]string]bool)
-	for _, item := range valid {
-		key := [2]string{item.DocID, item.URL}
-		if !seen[key] {
-			downloads = append(downloads, item)
-			seen[key] = true
-		}
+	rendered := ""
+	if resolved != "" {
+		rendered = renderMessage(RenderRequest{Format: format, Text: resolved})
 	}
-	rendered := renderMessage(RenderRequest{Format: format, Text: resolved, Downloads: downloads})
 	out := map[string]any{"content": rendered}
-	if len(downloads) > 0 {
-		// Keep only descriptor metadata in the checkpoint and SSE payload.
-		metadata := make([]map[string]any, 0, len(downloads))
-		for _, download := range downloads {
-			item := map[string]any{"doc_id": download.DocID, "filename": download.Filename, "mime_type": download.MimeType, "url": download.URL}
-			ext := utility.GetFileExtension(download.Filename)
-			if download.URL == utility.AgentAttachmentDownloadPath(download.DocID, ext, download.MimeType, download.Filename) {
-				item["preview_url"] = utility.AgentAttachmentPreviewPath(download.DocID, ext, download.MimeType)
-			}
-			metadata = append(metadata, item)
-		}
+	if metadata := DownloadMetadata(downloads); len(metadata) > 0 {
 		out["downloads"] = metadata
 	}
 	request := extractAudioConfig(inputs, m.audioConfig)
@@ -323,6 +311,7 @@ func (m *MessageComponent) Stream(ctx context.Context, inputs map[string]any) (<
 // Python DSL contract (text template, stream toggle, memory_save toggle).
 func (m *MessageComponent) Inputs() map[string]string {
 	return map[string]string{
+		"content":     "Runtime text or a list of message alternatives.",
 		"text":        "Template string with {{...}} references; resolved against the canvas state.",
 		"stream":      "When true, report the number of frames of rendered content.",
 		"memory_save": "Persist the message when the run has an authorized memory writer.",

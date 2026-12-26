@@ -37,7 +37,9 @@ import (
 	"maps"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/dao"
+	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -417,58 +419,26 @@ func (c *retrievalComponent) applyDefaults(inputs map[string]any) map[string]any
 	return out
 }
 
-// exesqlComponent delegates to internal/agent/tool/ExeSQLTool. The
-// connection params (db_type, host, port, database, username,
-// password) are passed via the canvas node's params map at build
-// time, matching Python's ExeSQLParam semantics.
-//
-// v1 → tool param translation: the legacy v1 ExeSQL canvas node
-// surface used (database, username, host, port, password, top_n)
-// and did NOT declare db_type. The tool, by contrast, REQUIRES
-// db_type (and uses max_records for the row cap, not top_n). A
-// naive passthrough would turn every v1 canvas into a build-time
-// error (NewExeSQLConnParams returns "missing required connection
-// params (db_type/host/database/username)"). The adapter below
-// bridges the two surfaces so existing v1 DSLs keep compiling.
-//
-// Defaults applied: db_type defaults to "mysql" (matches the v1
-// Python default) and top_n is mapped to max_records.
+// The same decoder validates tool registrations and saved Canvas nodes.
+// Only a runtime SQL argument can replace the saved statement.
 func newExeSQLComponent(params map[string]any) (Component, error) {
 	toolParams := translateExeSQLParamsToToolShape(params)
 	conn, err := agenttool.NewExeSQLConnParams(toolParams)
 	if err != nil {
 		return nil, fmt.Errorf("canvas: ExeSQL: %w", err)
 	}
-	return &exesqlComponent{inner: agenttool.NewExeSQLTool(conn)}, nil
+	return &exesqlComponent{inner: agenttool.NewExeSQLTool(conn), sql: conn.SQL}, nil
 }
 
-// translateExeSQLParamsToToolShape adapts a v1 DSL ExeSQL params
-// map into the tool's expected param surface. Idempotent: callers
-// that already supply db_type / max_records / int-typed port pass
-// through unchanged.
-//
-// Field map:
-//
-//	v1 surface          → tool surface
-//	-------------------   --------------
-//	db_type (optional)  → db_type        (defaults to "mysql")
-//	database            → database
-//	username            → username
-//	host                → host
-//	port                → port
-//	password            → password
-//	top_n (numeric)     → max_records    (and dropped from out)
-//
-// Returns a fresh map; the input is not mutated.
+// Preserve the saved connection settings, dropping editor-only input/output
+// declarations. Unknown tool options are still rejected by the decoder.
 func translateExeSQLParamsToToolShape(v1Params map[string]any) map[string]any {
 	out := make(map[string]any, len(v1Params)+2)
 	for k, v := range v1Params {
-		out[k] = v
+		if k != "inputs" && k != "outputs" {
+			out[k] = v
+		}
 	}
-	// db_type: required by the tool, absent in v1 DSL — default
-	// to mysql to match the v1 Python default and most legacy
-	// canvases. Operators wanting a different engine can set
-	// db_type explicitly in the params map.
 	if _, ok := out["db_type"]; !ok {
 		out["db_type"] = "mysql"
 	}
@@ -484,41 +454,176 @@ func translateExeSQLParamsToToolShape(v1Params map[string]any) map[string]any {
 	return out
 }
 
+type exeSQLInvoker interface {
+	InvokableRun(ctx context.Context, argsJSON string, opts ...einotool.Option) (string, error)
+}
+
 type exesqlComponent struct {
-	inner *agenttool.ExeSQLTool
+	inner exeSQLInvoker
+	sql   string
 }
 
 func (c *exesqlComponent) Name() string { return "ExeSQL" }
 
 func (c *exesqlComponent) Inputs() map[string]string {
 	return map[string]string{
-		"sql":      "SQL statement to execute (SELECT-only; DML/DDL rejected).",
-		"database": "Optional target database/schema (overrides the tool's configured DB).",
+		"sql": "SQL statement to execute (SELECT-only; DML/DDL rejected).",
 	}
 }
 
 func (c *exesqlComponent) GetInputForm() map[string]any {
-	return map[string]any{"sql": map[string]any{"name": "SQL", "type": "line"}}
+	return map[string]any{
+		"sql": map[string]any{
+			"name": "SQL",
+			"type": "line",
+		},
+	}
 }
 
 func (c *exesqlComponent) Outputs() map[string]string {
 	return map[string]string{
-		"columns": "Result-set column names.",
-		"rows":    "Result-set rows as column→value maps.",
-		"sql":     "Resolved SQL string (after parameter substitution).",
+		"formalized_content": "SQL result rendered as Markdown.",
+		"json":               "Raw SQL statement results.",
 	}
 }
 
 func (c *exesqlComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
-	argsJSON, err := json.Marshal(toolInputs(inputs))
+	sqlText := c.sql
+	if value, ok := inputs["sql"].(string); ok && strings.TrimSpace(value) != "" {
+		sqlText = value
+	}
+	if runtime.VarRefPattern.MatchString(sqlText) {
+		state, _, stateErr := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+		if stateErr != nil || state == nil {
+			return exeSQLFailure("ExeSQL template requires canvas state"), nil
+		}
+		resolved, resolveErr := runtime.ResolveTemplate(sqlText, state)
+		if resolveErr != nil {
+			return exeSQLFailure(resolveErr.Error()), nil
+		}
+		sqlText = resolved
+	}
+
+	argsJSON, err := json.Marshal(map[string]any{"sql": sqlText})
 	if err != nil {
+		return nil, fmt.Errorf("canvas: ExeSQL: encode SQL: %w", err)
+	}
+	out, invokeErr := c.inner.InvokableRun(ctx, string(argsJSON))
+	decoded, err := parseToolEnvelope(out)
+	if err != nil {
+		if invokeErr != nil {
+			return nil, fmt.Errorf("canvas: ExeSQL: %w", invokeErr)
+		}
 		return nil, err
 	}
-	out, err := c.inner.InvokableRun(ctx, string(argsJSON))
-	if err != nil {
-		return nil, fmt.Errorf("canvas: ExeSQL: %w", err)
+	if msg, ok := decoded["_ERROR"].(string); ok && msg != "" {
+		return exeSQLFailure(msg), nil
 	}
-	return parseToolEnvelope(out)
+	if invokeErr != nil {
+		return exeSQLFailure(invokeErr.Error()), nil
+	}
+	return formatExeSQLCanvasOutput(decoded)
+}
+
+func exeSQLFailure(message string) map[string]any {
+	return map[string]any{"formalized_content": "", "json": []any{}, "_ERROR": message}
+}
+
+func formatExeSQLCanvasOutput(decoded map[string]any) (map[string]any, error) {
+	rows, ok := decoded["rows"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("canvas: ExeSQL: missing rows")
+	}
+	for _, value := range rows {
+		if _, ok := value.(map[string]any); !ok {
+			return nil, fmt.Errorf("canvas: ExeSQL: invalid row")
+		}
+	}
+	// Rows named "content" are ordinary database values. Only the explicit
+	// zero-row envelope signals an empty statement.
+	if decoded["empty"] == true {
+		rows = nil
+	}
+	jsonResult := []any{}
+	rendered := []string{}
+	addResult := func(columns, group []any) {
+		if len(group) == 0 {
+			const empty = "No record in the database!"
+			jsonResult = append(jsonResult, map[string]any{"content": empty})
+			rendered = append(rendered, empty)
+			return
+		}
+		jsonResult = append(jsonResult, group)
+		rendered = append(rendered, renderExeSQLMarkdown(columns, group))
+	}
+	if raw, ok := decoded["result_sets"]; ok {
+		sets, valid := raw.([]any)
+		if !valid || len(sets) == 0 {
+			return nil, fmt.Errorf("canvas: ExeSQL: invalid result sets")
+		}
+		for _, item := range sets {
+			set, _ := item.(map[string]any)
+			columns, ok := set["columns"].([]any)
+			count, _ := set["count"].(json.Number)
+			n, err := count.Int64()
+			if !ok || err != nil || n < 0 || n > int64(len(rows)) {
+				return nil, fmt.Errorf("canvas: ExeSQL: invalid result boundary")
+			}
+			addResult(columns, rows[:n])
+			rows = rows[n:]
+		}
+		if len(rows) != 0 {
+			return nil, fmt.Errorf("canvas: ExeSQL: result count mismatch")
+		}
+	} else {
+		columns, _ := decoded["columns"].([]any)
+		addResult(columns, rows)
+	}
+	return map[string]any{
+		"formalized_content": strings.Join(rendered, "\n\n"),
+		"json":               jsonResult,
+	}, nil
+}
+
+func renderExeSQLMarkdown(columns, rows []any) string {
+	columnNames := make([]string, 0, len(columns))
+	for _, column := range columns {
+		columnNames = append(columnNames, fmt.Sprint(column))
+	}
+	if len(columnNames) == 0 {
+		if first, ok := rows[0].(map[string]any); ok {
+			for column := range first {
+				columnNames = append(columnNames, column)
+			}
+			sort.Strings(columnNames)
+		}
+	}
+	if len(columnNames) == 0 {
+		return ""
+	}
+	var builder strings.Builder
+	escape := strings.NewReplacer("|", "\\|", "\r\n", "<br>", "\n", "<br>", "\r", "<br>")
+	headings := make([]string, len(columnNames))
+	for i, col := range columnNames {
+		headings[i] = escape.Replace(col)
+	}
+	fmt.Fprintf(&builder, "| %s |\n", strings.Join(headings, " | "))
+	separators := make([]string, len(columnNames))
+	for i := range separators {
+		separators[i] = "---"
+	}
+	fmt.Fprintf(&builder, "| %s |\n", strings.Join(separators, " | "))
+	for _, value := range rows {
+		row := value.(map[string]any)
+		cells := make([]string, len(columnNames))
+		for i, column := range columnNames {
+			if row[column] != nil {
+				cells[i] = escape.Replace(fmt.Sprint(row[column]))
+			}
+		}
+		fmt.Fprintf(&builder, "| %s |\n", strings.Join(cells, " | "))
+	}
+	return strings.TrimSuffix(builder.String(), "\n")
 }
 
 func (c *exesqlComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
@@ -1462,6 +1567,226 @@ func googleAboutDescription(v any) string {
 		return ""
 	}
 	return stringParam(source["description"])
+}
+
+type keenableInvoker interface {
+	InvokableRun(ctx context.Context, argsJSON string, opts ...einotool.Option) (string, error)
+}
+
+type keenableSearchComponent struct {
+	inner             keenableInvoker
+	query, site, mode string
+	topN              int
+}
+
+func newKeenableSearchComponent(params map[string]any) (Component, error) {
+	key, _ := params["api_key"].(string)
+	if use, ok := params["use_server_key"].(bool); ok && use {
+		key = strings.TrimSpace(os.Getenv("KEENABLE_API_KEY"))
+		if key == "" {
+			return nil, errors.New("Keenable server API key is not configured")
+		}
+	} else if _, present := params["use_server_key"]; present && !ok {
+		return nil, errors.New("invalid Keenable credential setting")
+	}
+	if _, present := params["top_n"]; present && toIntParam(params["top_n"]) <= 0 {
+		return nil, errors.New("Keenable top_n must be positive")
+	}
+	switch strings.TrimSpace(stringParam(params["mode"])) {
+	case "realtime":
+		if strings.TrimSpace(key) == "" {
+			return nil, errors.New("Keenable realtime mode requires an API key")
+		}
+	case "", "pro":
+	default:
+		return nil, errors.New("Keenable mode must be pro or realtime")
+	}
+	return newKeenableSearchComponentWithInvoker(agenttool.NewKeenableToolWithAPIKey(nil, key), params), nil
+}
+
+func newKeenableSearchComponentWithInvoker(inner keenableInvoker, params map[string]any) Component {
+	if inner == nil {
+		inner = agenttool.NewKeenableTool()
+	}
+	mode := strings.TrimSpace(stringParam(params["mode"]))
+	if mode == "" {
+		mode = "pro"
+	}
+	topN := toIntParam(params["top_n"])
+	if topN <= 0 {
+		topN = 10
+	}
+	return &keenableSearchComponent{
+		inner: inner,
+		query: stringParam(params["query"]),
+		mode:  mode,
+		topN:  topN,
+		site:  stringParam(params["site"]),
+	}
+}
+
+func (c *keenableSearchComponent) Name() string { return "KeenableSearch" }
+
+func (c *keenableSearchComponent) Inputs() map[string]string {
+	return map[string]string{"query": "Search query.", "site": "Optional single-domain filter."}
+}
+
+func (c *keenableSearchComponent) GetInputForm() map[string]any {
+	return agenttool.NewKeenableTool().GetInputForm()
+}
+
+func (c *keenableSearchComponent) Outputs() map[string]string {
+	return map[string]string{
+		"formalized_content": "Rendered search results for downstream LLM prompts.",
+		"json":               "Raw Keenable result list.",
+	}
+}
+
+func (c *keenableSearchComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Only saved node parameters may select credentials, mode and result limits.
+	query, supplied := inputs["query"].(string)
+	if !supplied {
+		query = strings.TrimSpace(c.query)
+		// The Web variable picker stores bare sys.query and node@field
+		// values. A query supplied at runtime is ordinary search text.
+		if candidate := "{" + query + "}"; runtime.VarRefPattern.FindString(candidate) == candidate {
+			query = candidate
+		}
+	}
+	site := c.site
+	if strings.TrimSpace(site) == "" {
+		site = stringParam(inputs["site"])
+	}
+	state, _, stateErr := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	for _, value := range []*string{&query, &site} {
+		if runtime.VarRefPattern.MatchString(*value) {
+			if stateErr != nil || state == nil {
+				return nil, errors.New("Keenable template requires canvas state")
+			}
+			resolved, err := runtime.ResolveTemplate(*value, state)
+			if err != nil {
+				return nil, err
+			}
+			*value = resolved
+		}
+		*value = strings.TrimSpace(*value)
+	}
+	if query == "" {
+		return map[string]any{"formalized_content": "", "json": []any{}}, nil
+	}
+	args := map[string]any{"query": query, "mode": c.mode, "top_n": c.topN}
+	if site != "" {
+		args["site"] = site
+	}
+	argsJSON, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.inner.InvokableRun(ctx, string(argsJSON))
+	if err != nil {
+		return nil, fmt.Errorf("canvas: KeenableSearch: %w", err)
+	}
+	decoded, err := parseToolEnvelope(out)
+	if err != nil {
+		return nil, err
+	}
+	if message := strings.TrimSpace(stringParam(decoded["_ERROR"])); message != "" {
+		return nil, fmt.Errorf("canvas: KeenableSearch: %s", message)
+	}
+	results, ok := decoded["results"].([]any)
+	if !ok {
+		return nil, errors.New("canvas: KeenableSearch: invalid results list")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	chunks, docAggs := buildKeenableReferences(results)
+	if stateErr == nil && state != nil {
+		state.SetRetrievalReferences(chunks, docAggs)
+	}
+	return map[string]any{
+		"formalized_content": renderKeenableReferences(chunks),
+		"json":               results,
+	}, nil
+}
+
+func (c *keenableSearchComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
+	out, err := c.Invoke(ctx, inputs)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan map[string]any, 1)
+	ch <- out
+	close(ch)
+	return ch, nil
+}
+
+func buildKeenableReferences(results []any) ([]map[string]any, []map[string]any) {
+	chunks := make([]map[string]any, 0, len(results))
+	docAggs := make([]map[string]any, 0, len(results))
+	for _, item := range results {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		content := strings.TrimSpace(stringParam(m["snippet"]))
+		if content == "" {
+			content = stringParam(m["description"])
+		}
+		content = truncateRunes(strings.Join(strings.Fields(content), " "), 10000)
+		if content == "" {
+			continue
+		}
+		documentID := strconv.FormatInt(githubHashInt(content, 100000000), 10)
+		title := keenableValueString(m["title"])
+		url := keenableValueString(m["url"])
+		displayID := strconv.FormatInt(githubHashInt(documentID, 500), 10)
+		chunks = append(chunks, map[string]any{
+			"id":            displayID,
+			"chunk_id":      documentID,
+			"content":       content,
+			"doc_id":        documentID,
+			"document_id":   documentID,
+			"docnm_kwd":     title,
+			"document_name": title,
+			"similarity":    1,
+			"score":         1,
+			"url":           url,
+		})
+		docAggs = append(docAggs, map[string]any{
+			"doc_name": title,
+			"doc_id":   documentID,
+			"count":    1,
+			"url":      url,
+		})
+	}
+	return chunks, docAggs
+}
+
+func renderKeenableReferences(chunks []map[string]any) string {
+	if len(chunks) == 0 {
+		return ""
+	}
+	blocks := make([]string, 0, len(chunks))
+	for _, chunk := range chunks {
+		blocks = append(blocks, strings.Join([]string{
+			"\nID: " + keenableValueString(chunk["id"]),
+			"├── Title: " + keenableValueString(chunk["docnm_kwd"]),
+			"├── URL: " + keenableValueString(chunk["url"]),
+			"└── Content:\n" + keenableValueString(chunk["content"]),
+		}, "\n"))
+	}
+	return strings.Join(blocks, "\n")
+}
+
+func keenableValueString(value any) string {
+	if value == nil {
+		return "None"
+	}
+	return strings.TrimSpace(fmt.Sprint(value))
 }
 
 type duckDuckGoInvoker interface {
