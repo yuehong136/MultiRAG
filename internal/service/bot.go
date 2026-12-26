@@ -125,7 +125,7 @@ func (s *BotService) AgentbotCompletion(ctx context.Context, tenantID, agentID s
 		req.Question = req.Query
 	}
 	// A caller cannot supply an arbitrary session ID to start a new run.
-	events, code, err := s.agentService.RunAgentChat(ctx, tenantID, agentID, AgentChatRunRequest{SessionID: req.SessionID, Query: req.Question, Inputs: req.UserInput, Files: req.Files, Release: &req.Release, RequireExistingSession: req.SessionID != ""})
+	events, code, err := s.agentService.RunAgentChat(ctx, tenantID, agentID, AgentChatRunRequest{shared: req.Shared, SessionID: req.SessionID, Query: req.Question, Inputs: req.UserInput, Files: req.Files, Release: &req.Release, RequireExistingSession: req.SessionID != ""})
 	if err != nil {
 		return nil, code, errors.New("Agent request failed.")
 	}
@@ -138,6 +138,7 @@ func (s *BotService) AgentbotCompletion(ctx context.Context, tenantID, agentID s
 // accepts; the URL-bound agent_id is the authoritative canvas id
 // (matches python bot_api.py:159).
 type AgentbotCompletionRequest struct {
+	Shared    bool   `json:"-"`
 	SessionID string `json:"session_id"`
 	UserID    string `json:"user_id"`
 	Stream    bool   `json:"stream"`

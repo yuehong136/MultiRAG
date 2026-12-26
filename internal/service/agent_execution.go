@@ -121,18 +121,21 @@ func browserModelFromBinding(tenantID string, bound *models.ChatModel) (componen
 // AgentRunRequest is the explicit Go execution API, independent of Python sessions.
 // Resume uses the immutable stored DSL and accepts exactly one interrupt target.
 type AgentRunRequest struct {
-	webhookPayload map[string]any
-	chatSnapshot   json.RawMessage
-	pinSnapshot    bool
-	uploads        []map[string]any
-	sessionID      string
-	previousRun    string
-	Query          string         `json:"query,omitempty"`
-	Inputs         map[string]any `json:"inputs,omitempty"`
-	VersionID      string         `json:"version_id,omitempty"`
-	RunID          string         `json:"run_id,omitempty"`
-	InterruptID    string         `json:"interrupt_id,omitempty"`
-	Resume         any            `json:"resume,omitempty"`
+	shared           bool
+	newSharedSession bool
+	generated        func(string) bool
+	webhookPayload   map[string]any
+	chatSnapshot     json.RawMessage
+	pinSnapshot      bool
+	uploads          []map[string]any
+	sessionID        string
+	previousRun      string
+	Query            string         `json:"query,omitempty"`
+	Inputs           map[string]any `json:"inputs,omitempty"`
+	VersionID        string         `json:"version_id,omitempty"`
+	RunID            string         `json:"run_id,omitempty"`
+	InterruptID      string         `json:"interrupt_id,omitempty"`
+	Resume           any            `json:"resume,omitempty"`
 }
 
 type AgentRunEvent struct {
@@ -210,11 +213,39 @@ func releaseAgentExecution(ctx context.Context, client *redis.Client, runID, tok
 	return client.Eval(ctx, `if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) else return 0 end`, []string{agentRecordKey(runID) + ":lock"}, token).Err()
 }
 
+// Only a bare ID in an Agent node may identify an instance. Resolve to a
+// single active chat model before the regular tenant-bound credential lookup.
+// A model ID takes precedence even when the model is no longer accessible.
+func agentChatReference(ctx context.Context, tenantID, ref string) (string, error) {
+	if !models.IsRegisteredModelID(ref) {
+		return ref, nil
+	}
+	var ids []string
+	err := dao.DB.WithContext(ctx).Model(&entity.TenantModel{}).
+		Joins("JOIN tenant_model_instance i ON i.id = tenant_model.instance_id AND i.provider_id = tenant_model.provider_id").
+		Joins("JOIN tenant_model_provider p ON p.id = i.provider_id").
+		Where("p.tenant_id = ? AND i.status = ? AND tenant_model.status = ?", tenantID, "active", "active").
+		Where("(tenant_model.model_type & ?) <> 0", int(entity.ModelTypeChat)).
+		Where("(tenant_model.id = ? OR (i.id = ? AND NOT EXISTS (SELECT 1 FROM tenant_model AS exact WHERE exact.id = ?)))", ref, ref, ref).
+		Limit(2).Pluck("tenant_model.id", &ids).Error
+	if err != nil || len(ids) != 1 {
+		return "", errors.New("unable to resolve a unique authorized Agent chat model")
+	}
+	return ids[0], nil
+}
+
 // WithAgentModels binds model lookup to the already authorized execution
 // tenant for both the full workflow and single-component debug.
 func (s *AgentService) WithAgentModels(ctx context.Context, tenantID string) context.Context {
 	ctx = component.WithBrowserModelResolver(ctx, func(callCtx context.Context, id string) (component.BrowserModel, error) {
 		return resolveAgentBrowserModel(callCtx, tenantID, id)
+	})
+	ctx = component.WithAgentChatResolver(ctx, func(callCtx context.Context, id string) (model.ToolCallingChatModel, error) {
+		resolved, err := agentChatReference(callCtx, tenantID, id)
+		if err != nil {
+			return nil, err
+		}
+		return s.modelResolver(callCtx, tenantID, resolved)
 	})
 	ctx = component.WithModelResolver(ctx, func(callCtx context.Context, id string) (model.ToolCallingChatModel, error) {
 		return s.modelResolver(callCtx, tenantID, id)
@@ -298,6 +329,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	runCtx, cancel := context.WithTimeout(ctx, agentExecutionTimeout)
 	runCtx = tokenizer.WithRunUsage(runCtx)
 	runCtx = component.WithAttachmentOwner(runCtx, actorID)
+	if req.shared {
+		runCtx, req.generated = component.TrackGeneratedAttachments(runCtx)
+	}
 	runCtx = tokenizer.WithRunAttrs(runCtx, &tokenizer.RunAttrs{SessionID: record.SessionID, UserID: actorID})
 	// Runs are tracked against the resource owner. An interactive team run
 	// uses the caller's model credentials. A pinned session retains its
@@ -543,6 +577,7 @@ func agentSessionKey(actorID, canvasID, sessionID string) string {
 
 // AgentChatRunRequest carries the authenticated chat endpoint's run options.
 type AgentChatRunRequest struct {
+	shared                 bool
 	SessionID              string
 	Query                  string
 	Inputs                 map[string]any
@@ -585,7 +620,7 @@ func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID strin
 			return nil, common.CodeNotFound, errors.New("Agent session not found.")
 		}
 	}
-	req := &AgentRunRequest{pinSnapshot: chat.Release != nil || chat.RequireExistingSession, sessionID: sessionID, previousRun: previous, Query: chat.Query, Inputs: chat.Inputs, uploads: chat.Files}
+	req := &AgentRunRequest{shared: chat.shared, newSharedSession: chat.shared && chat.SessionID == "", pinSnapshot: chat.Release != nil || chat.RequireExistingSession, sessionID: sessionID, previousRun: previous, Query: chat.Query, Inputs: chat.Inputs, uploads: chat.Files}
 	if previous != "" {
 		record, err := readAgentExecution(ctx, client, previous, actorID, canvasID)
 		if err != nil && !errors.Is(err, redis.Nil) {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"multirag/internal/agent/canvas"
 	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
 )
@@ -122,5 +123,51 @@ func TestRetrievalInitialInputsRespectConfiguredScope(t *testing.T) {
 	}
 	if id := resolveRetrievalDatasetID(context.Background(), "sample"); id != "" {
 		t.Fatalf("unauthenticated lookup exposed %v", id)
+	}
+}
+
+func TestCodeExecCanvasResolvesNestedSelectorsAndKeepsProgram(t *testing.T) {
+	old := agenttool.GetSandboxClient()
+	t.Cleanup(func() { agenttool.SetSandboxClient(old) })
+	var received []agenttool.SandboxRequest
+	agenttool.SetSandboxClient(canvasSandboxFixture(func(_ context.Context, req agenttool.SandboxRequest) (*agenttool.SandboxResponse, error) {
+		received = append(received, req)
+		return &agenttool.SandboxResponse{StructuredResult: map[string]any{"present": true, "value": "ok"}}, nil
+	}))
+	args := map[string]any{"num": "sys.query", "nested": []any{"{{ env.test }}", map[string]any{"typed": "env.zero"}, "none", false, "", nil}}
+	params := map[string]any{"lang": "python", "script": "fixture {sys.query}", "arguments": args, "outputs": map[string]any{"result": map[string]any{"type": "String"}}}
+	original, _ := json.Marshal(params)
+	graph := &canvas.Canvas{Components: map[string]canvas.CanvasComponent{
+		"begin": {Obj: canvas.CanvasComponentObj{ComponentName: "Begin"}, Downstream: []string{"code"}},
+		"code":  {Obj: canvas.CanvasComponentObj{ComponentName: "CodeExec", Params: params}, Upstream: []string{"begin"}},
+	}}
+	compiled, err := canvas.Compile(t.Context(), graph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := runtime.NewCanvasState("run", "task")
+	state.SetEnv("test", false)
+	state.SetEnv("zero", json.Number("0"))
+	ctx := runtime.WithState(t.Context(), state)
+	if _, err := compiled.Workflow.Invoke(ctx, map[string]any{"query": "532{env.test}"}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"num": "532{env.test}", "nested": []any{false, map[string]any{"typed": json.Number("0")}, "none", false, "", nil}}
+	if len(received) != 1 || received[0].Script != "fixture {sys.query}" || !reflect.DeepEqual(received[0].Arguments, want) {
+		t.Fatalf("canvas request=%+v", received)
+	}
+	direct, err := New("CodeExec", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := direct.Invoke(ctx, map[string]any{"num": false, "nested": nil, "script": "ignored", "state": "ignored"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(received) != 2 || received[1].Script != "fixture {sys.query}" || !reflect.DeepEqual(received[1].Arguments, map[string]any{"num": false, "nested": nil}) {
+		t.Fatalf("direct request=%+v", received)
+	}
+	after, _ := json.Marshal(params)
+	if string(after) != string(original) {
+		t.Fatal("saved parameters changed")
 	}
 }

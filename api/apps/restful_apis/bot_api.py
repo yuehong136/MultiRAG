@@ -31,12 +31,12 @@ from api.db.joint_services.tenant_model_service import (
 )
 from api.db.model_contract import ModelID, parse_model_id
 from api.db.services.api_service import API4ConversationService
-from api.db.services.canvas_service import UserCanvasService, agent_event_error, completion_openai
+from api.db.services.canvas_service import AgentShareScope, UserCanvasService, agent_event_error, completion_openai
 from api.db.services.canvas_service import completion as agent_completion
 from api.db.services.conversation_service import ConversationService, async_completion, async_iframe_completion, validate_iframe_access
 from api.db.services.dialog_service import DialogService, async_ask, gen_mindmap
 from api.db.services.doc_metadata_service import DocMetadataService
-from api.db.services.document_file_service import DocumentDownloadDenied, DocumentFileUnavailable, read_owner_attachment
+from api.db.services.document_file_service import read_shared_attachment
 from api.db.services.document_image_service import read_shared_runtime_image
 from api.db.services.knowledgebase_service import EmbeddingModelMismatchError, KnowledgebaseService
 from api.db.services.llm_service import LLMBundle
@@ -634,6 +634,7 @@ async def agent_bot_completions(
     if await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id)) != tenant_id:
         return get_error_data_result(retmsg="Agent not found.")
     req = body.model_dump()
+    req["share_scope"] = AgentShareScope(tenant_id, agent_id)
     if release is not None and req.get("release") is None:
         req["release"] = release
 
@@ -750,17 +751,13 @@ async def agent_bot_logs(
 async def download_agentbot_attachment(
     agent_id: str,
     attachment_id: str,
+    session_id: str = "",
     ext: str = Query("markdown"),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_beta_token_required),
 ) -> Response:
     """Authorize the share before reading the canvas owner's generated attachment."""
-    owner_id = await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id))
-    if owner_id is None:
-        raise DocumentFileUnavailable()
-    if owner_id != tenant_id:
-        raise DocumentDownloadDenied()
-    data = await read_owner_attachment(owner_id, attachment_id)
+    data = await read_shared_attachment(db, tenant_id, agent_id, session_id, attachment_id)
     return generated_attachment_response(data, (ext or "markdown").lstrip(".").lower())
 
 

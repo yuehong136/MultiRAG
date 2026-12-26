@@ -44,11 +44,25 @@ func NewAuthHandler() *AuthHandler {
 // Validates that the user is authenticated and is a superuser (admin)
 func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		attachment := c.Request.Method == http.MethodGet && c.FullPath() == "/api/v1/agents/attachments/:attachment_id/download"
+		if attachment {
+			c.Header("Cache-Control", "no-store")
+			c.Header("X-Content-Type-Options", "nosniff")
+		}
 		token := c.GetHeader("Authorization")
 		if token == "" || len(c.Request.Header.Values("Authorization")) != 1 {
 			common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Missing Authorization header")
 			c.Abort()
 			return
+		}
+
+		if attachment {
+			parts := strings.Fields(token)
+			if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.Contains(parts[1], ",") {
+				common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Invalid access token")
+				c.Abort()
+				return
+			}
 		}
 
 		// Get user by access token; fall back to API token authentication
@@ -57,6 +71,19 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 		if err != nil || code != common.CodeSuccess || user == nil || user.ID == "" {
 			authViaAPIToken = true
 			user, code, err = h.userService.GetUserByAPIToken(token)
+			// A share is scoped to this exact download route. It cannot
+			// authorize previews or the caller's upload namespace.
+			if attachment && (err != nil || code != common.CodeSuccess || user == nil) {
+				query := c.Request.URL.Query()
+				agentID := query.Get("agent_id")
+				if agentID != "" && len(query["agent_id"]) == 1 && len(query["session_id"]) == 1 && query.Get("session_id") != "" {
+					user, code, err = h.userService.GetUserByBotToken(token, "", agentID)
+					if err == nil && code == common.CodeSuccess && user != nil {
+						c.Set("bot_beta", true)
+						authViaAPIToken = false
+					}
+				}
+			}
 			if err != nil || code != common.CodeSuccess || user == nil || user.ID == "" {
 				common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Invalid access token")
 				c.Abort()

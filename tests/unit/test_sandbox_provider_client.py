@@ -267,3 +267,45 @@ def test_cleanup_failure_is_visible_and_preserves_execution_cause(monkeypatch: p
     assert failure.value.__cause__ is original if execution_fails else failure.value.__cause__ is not None
     if not execution_fails and cleanup_raises:
         assert failure.value.__cause__ is cleanup
+
+
+def test_self_managed_local_endpoint_is_explicit_and_receives_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    from agent.sandbox.providers.self_managed import SelfManagedProvider
+
+    assert SelfManagedProvider().endpoint == "http://sandbox-executor-manager:9385"
+    calls: list[dict[str, Any]] = []
+
+    class Executor(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200 if self.path == "/healthz" else 404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            assert self.path == "/run"
+            calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"exit_code":0,"stdout":"recorded"}')
+
+    with HTTPServer(("127.0.0.1", 0), Executor) as server:
+        monkeypatch.setenv("SANDBOX_HOST", "127.0.0.1")
+        monkeypatch.setenv("SANDBOX_EXECUTOR_MANAGER_PORT", str(server.server_port))
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        try:
+            provider = SelfManagedProvider()
+            assert provider.initialize(client._load_provider_config_from_env("self_managed"))
+            instance = provider.create_instance("python")
+            try:
+                result = provider.execute_code(instance.instance_id, "record only", "python", arguments={"x": [0, False]})
+                assert result.stdout == "recorded"
+                assert len(calls) == 1 and calls[0]["arguments"] == {"x": [0, False]}
+            finally:
+                provider.destroy_instance(instance.instance_id)
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+            assert not thread.is_alive()

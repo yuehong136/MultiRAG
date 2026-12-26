@@ -21,7 +21,7 @@ import os
 import re
 import time
 from abc import ABC
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import pandas as pd
@@ -499,6 +499,17 @@ class ComponentBase(ABC):
             ref = match.group(1) or self._resolve_iteration_alias_ref(match.group(2))
             if ref:
                 yield match, ref
+
+    def _reference_input_form(self, references: Iterable[tuple[str, str]]) -> dict[str, dict[str, str]]:
+        """Describe saved references without trying to read any runtime values."""
+        form: dict[str, dict[str, str]] = {}
+        for key, ref in references:
+            if key in form or ref in {"sys.user_id", "sys.tenant_id"}:
+                continue
+            owner, sep, field = ref.partition("@")
+            name = f"{self._canvas.get_component_name(owner) or owner}@{field}" if sep else ref
+            form[key] = {"name": name, "type": "line"}
+        return form
 
     def get_input_elements_from_text(self, txt: str) -> dict[str, dict[str, Any]]:
         res = {}

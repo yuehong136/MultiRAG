@@ -121,6 +121,8 @@ async def test_real_facade_encodes_template_options_at_sdk_boundary(monkeypatch:
     param = llm.LLMParam()
     if mode is not None:
         param.update({"thinking": mode})
+    # Both request paths must preserve zero when enabled, including imported string values.
+    param.update({"temperature": "0" if stream else 0, "temperatureEnabled": tools})
     calls: list[dict[str, Any]] = []
 
     class Response:
@@ -161,6 +163,10 @@ async def test_real_facade_encodes_template_options_at_sdk_boundary(monkeypatch:
     else:
         assert await facade.async_chat("system", [{"role": "user", "content": "query"}], param.gen_conf(), chat_template_kwargs=value) == "answer"
     assert len(calls) == 1
+    if tools:
+        assert calls[0]["temperature"] == 0
+    else:
+        assert "temperature" not in calls[0]
     expected = dict(value)
     if mode:
         if backend == "base":

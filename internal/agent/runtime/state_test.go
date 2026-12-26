@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 func TestCanvasCheckpointPreservesExactNumbers(t *testing.T) {
@@ -102,5 +103,34 @@ func TestCanvasState_GetRetrievalReferenceReturnsFrontendPayload(t *testing.T) {
 	}
 	if reference["total"] != 1 {
 		t.Fatalf("total = %v, want 1", reference["total"])
+	}
+}
+
+func TestCanvasStateEnsuresSysDateOnRestore(t *testing.T) {
+	state := NewCanvasState("run", "task")
+	if _, err := time.Parse(time.DateTime, state.GetSys("date").(string)); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []any{nil, " ", "2026-07-14 03:04:05"} {
+		state.SetSys("date", value)
+		b, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resumed CanvasState
+		if err := json.Unmarshal(b, &resumed); err != nil {
+			t.Fatal(err)
+		}
+		date, ok := resumed.GetSys("date").(string)
+		if !ok || date == "" {
+			t.Fatal("missing restored date")
+		}
+		if _, err := time.Parse(time.DateTime, date); err != nil {
+			t.Fatal(err)
+		}
+		resumed.EnsureSysDate()
+		if resumed.GetSys("date") != date || (value == "2026-07-14 03:04:05" && date != value) {
+			t.Fatal("existing date changed")
+		}
 	}
 }

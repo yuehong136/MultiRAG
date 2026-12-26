@@ -132,3 +132,19 @@ func TestMessage_RuntimeContentAndDownloadDescriptors(t *testing.T) {
 		t.Fatalf("%v %v", out, err)
 	}
 }
+
+func TestMessageForwardedContentRespectsSavedTemplate(t *testing.T) {
+	state := runtime.NewCanvasState("run", "canvas")
+	state.SetVar("source", "content", "answer")
+	ctx := runtime.WithState(t.Context(), state)
+	for text, want := range map[string]string{"": "answer", "prefix: {source@content}": "prefix: answer"} {
+		node, err := NewMessageComponent(map[string]any{"text": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := node.Invoke(ctx, map[string]any{"__cpn_id__": "source", "content": "answer"})
+		if err != nil || out["content"] != want {
+			t.Fatalf("%q: %v %v", text, out, err)
+		}
+	}
+}

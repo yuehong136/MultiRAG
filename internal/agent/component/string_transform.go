@@ -180,13 +180,23 @@ func (s *StringTransformComponent) Inputs() map[string]string {
 			"line": "Optional direct string to split; if absent, the component reads state[split_ref].",
 		}
 	}
-	// merge: placeholders derived from the script
-	names := extractPlaceholders(s.param.Script)
-	out := make(map[string]string, len(names))
-	for _, n := range names {
+	out := map[string]string{}
+	for n := range s.GetInputForm() {
 		out[n] = "Value to substitute for {{" + n + "}} (drawn from inputs or state)."
 	}
 	return out
+}
+
+func (s *StringTransformComponent) GetInputForm() map[string]any {
+	if s.param.Method == "split" {
+		return map[string]any{"line": map[string]any{"name": "String", "type": "line"}}
+	}
+	names := runtime.ExtractRefs(s.param.Script)
+	// Keep legacy named inputs such as {{name}} alongside graph references.
+	for _, match := range placeholderPattern.FindAllStringSubmatch(s.param.Script, -1) {
+		names = append(names, match[1])
+	}
+	return lineInputForm(names)
 }
 
 // Outputs returns the transformed payload.
@@ -202,7 +212,7 @@ func (s *StringTransformComponent) Outputs() map[string]string {
 // (non-delimiter) tokens.
 func (s *StringTransformComponent) doSplit(_ context.Context, state *runtime.CanvasState, inputs map[string]any) (map[string]any, error) {
 	var varValue string
-	if line, ok := inputs["line"].(string); ok && line != "" {
+	if line, ok := inputs["line"].(string); ok {
 		varValue = line
 	} else if s.param.SplitRef != "" {
 		v, err := state.GetVar(s.param.SplitRef)
@@ -245,69 +255,37 @@ func (s *StringTransformComponent) doSplit(_ context.Context, state *runtime.Can
 	return map[string]any{"result": kept}, nil
 }
 
-// doMerge runs the merge method. Mirrors the Python _merge helper
-// (string_transform.py:93-112): collect {{name}} placeholders, resolve
-// each from inputs (preferred) or canvas state, substitute, and emit
-// the resolved script.
+// Resolve references once against the source. Values may themselves
+// contain braces and must not become new template instructions.
+var mergeFieldPattern = regexp.MustCompile(runtime.VarRefPattern.String() + "|" + placeholderPattern.String())
+
 func (s *StringTransformComponent) doMerge(_ context.Context, state *runtime.CanvasState, inputs map[string]any) (map[string]any, error) {
-	script := s.param.Script
-
-	if resolved, err := runtime.ResolveTemplateAuto(script, state); err != nil {
-		return nil, fmt.Errorf("StringTransform: %w", err)
-	} else {
-		script = resolved
-	}
-
-	// Second pass: {{name}} placeholders → values from inputs, then state.
-	names := extractPlaceholders(script)
-	if len(names) == 0 {
-		return map[string]any{"result": script}, nil
-	}
-	for _, n := range names {
-		placeholder := "{{" + n + "}}"
-		var value any
-		if v, ok := inputs[n]; ok {
-			value = v
-		} else if v, err := state.GetVar(n); err == nil && v != nil {
-			value = v
-		} else {
-			value = ""
+	if runtime.ContainsJinjaSyntax(s.param.Script) {
+		result, err := runtime.ResolveTemplateJinja(s.param.Script, state)
+		if err != nil {
+			return nil, fmt.Errorf("StringTransform: %w", err)
 		}
-		_ = placeholder
-		script = placeholderPattern.ReplaceAllStringFunc(script, func(match string) string {
-			if placeholderPattern.FindStringSubmatch(match)[1] == n {
-				return fmt.Sprintf("%v", value)
+		return map[string]any{"result": result}, nil
+	}
+	var firstErr error
+	result := mergeFieldPattern.ReplaceAllStringFunc(s.param.Script, func(match string) string {
+		fields := mergeFieldPattern.FindStringSubmatch(match)
+		if fields[1] != "" {
+			text, err := runtime.ResolveTemplate(match, state)
+			if err != nil && firstErr == nil {
+				firstErr = err
 			}
-			return match
-		})
-	}
-	return map[string]any{"result": script}, nil
-}
-
-// extractPlaceholders returns the unique placeholder names appearing
-// in s, in first-occurrence order.
-func extractPlaceholders(s string) []string {
-	if s == "" {
-		return nil
-	}
-	matches := placeholderPattern.FindAllStringSubmatch(s, -1)
-	if len(matches) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(matches))
-	out := make([]string, 0, len(matches))
-	for _, m := range matches {
-		if len(m) < 2 {
-			continue
+			return text
 		}
-		name := m[1]
-		if _, dup := seen[name]; dup {
-			continue
+		if value, ok := inputs[fields[2]]; ok && value != nil {
+			return fmt.Sprint(value)
 		}
-		seen[name] = struct{}{}
-		out = append(out, name)
+		return ""
+	})
+	if firstErr != nil {
+		return nil, fmt.Errorf("StringTransform: %w", firstErr)
 	}
-	return out
+	return map[string]any{"result": result}, nil
 }
 
 func init() {

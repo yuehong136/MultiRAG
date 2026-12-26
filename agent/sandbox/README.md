@@ -325,8 +325,13 @@ HTTP fallback; it is not the opt-in gate for the explicit local provider.
 `SANDBOX_ARTIFACT_BUCKET` and `SANDBOX_ARTIFACT_EXPIRE_DAYS` configure generated
 file storage. Keep the backend's storage and Redis services configured: artifact
 URLs are bound to the server-derived owner, run and optional Agent session.
-For a host-run backend, map the executor hostname in `/etc/hosts` only if that
-hostname does not already resolve. Compose services use their internal DNS.
+The self-managed executor defaults to `http://sandbox-executor-manager:9385`,
+the service address resolved by Compose. If the executor publishes a port on
+the same host as a development backend, set `SANDBOX_HOST=127.0.0.1` and
+`SANDBOX_EXECUTOR_MANAGER_PORT=9385` for the Python provider, adjusting the
+port to the actual published value. The Go provider reads
+`SANDBOX_EXECUTOR_MANAGER_URL=http://127.0.0.1:9385`. In a backend container,
+loopback refers to that container. Use the Compose service address there.
 
 #### Check the Code component
 

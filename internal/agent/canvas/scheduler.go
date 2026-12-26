@@ -88,6 +88,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 
 	genState := func(ctx context.Context) *CanvasState {
 		if state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx); state != nil {
+			state.EnsureSysDate()
 			return state
 		}
 		return NewCanvasState("", "")

@@ -180,9 +180,26 @@ func NewDataOperationsComponent(params map[string]any) (Component, error) {
 // Name returns the registered component name.
 func (d *DataOperationsComponent) Name() string { return d.name }
 
+// The variable picker stores bare references. Imported templates can
+// also put more than one reference in the same query.
+func (d *DataOperationsComponent) queryRefs() []string {
+	var refs []string
+	for _, query := range d.param.Query {
+		if !strings.Contains(query, "{") {
+			query = "{" + query + "}"
+		}
+		refs = append(refs, runtime.ExtractRefs(query)...)
+	}
+	return refs
+}
+
+func (d *DataOperationsComponent) GetInputForm() map[string]any {
+	return lineInputForm(d.queryRefs())
+}
+
 // Invoke loads input_objects from the configured query refs, then
 // dispatches to the operation-specific helper.
-func (d *DataOperationsComponent) Invoke(ctx context.Context, _ map[string]any) (map[string]any, error) {
+func (d *DataOperationsComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
 	if err != nil {
 		return nil, fmt.Errorf("DataOperations: %w", err)
@@ -191,21 +208,12 @@ func (d *DataOperationsComponent) Invoke(ctx context.Context, _ map[string]any) 
 		return nil, fmt.Errorf("DataOperations: nil canvas state")
 	}
 
-	// Coerce query to a list: param.query may arrive as a single
-	// string in the JSON DSL, which the Python code wraps in [x].
-	queries := d.param.Query
-	if len(queries) == 0 {
-		// fall back to single ref parsed from a string param — when
-		// the engine loads the DSL it may pass a single ref; tolerate.
-		queries = []string{}
-	}
-
 	var inputObjects []map[string]any
-	for _, ref := range queries {
-		if ref == "" {
-			continue
-		}
+	for _, ref := range d.queryRefs() {
 		v, err := state.GetVar(ref)
+		if raw, ok := inputs[ref]; ok {
+			v, err = decodeFormJSON(ref, raw)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("DataOperations: query %q: %w", ref, err)
 		}
