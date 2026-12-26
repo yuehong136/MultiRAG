@@ -709,22 +709,28 @@ func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, us
 		return nil, err
 	}
 
-	// Get all models for this instance
+	var tenant entity.Tenant
+	if err := dao.DB.Where("id = ? AND status = ?", tenantID, "1").Take(&tenant).Error; err != nil {
+		return nil, err
+	}
+	// A catalog describes supported models, not what a tenant registered.
+	if err := m.repairMissingModelTypes(dao.DB, tenantID, instance.ID, ""); err != nil {
+		return nil, err
+	}
 	storedModels, err := m.modelDAO.GetModelsByInstanceID(instance.ID)
 	if err != nil {
 		return nil, err
 	}
 
-	// A catalog describes supported models, not what a tenant registered.
 	// Older registrations such as the initial ASR default have a composite
 	// selector and a numeric binding but no tenant_model row.
-	var tenant entity.Tenant
-	if err := dao.DB.Where("id = ? AND status = ?", tenantID, "1").Take(&tenant).Error; err != nil {
-		return nil, err
-	}
 	allModels := make([]map[string]any, 0, len(storedModels))
 	seen := map[string]bool{}
 	for _, stored := range storedModels {
+		if stored.ModelType == 0 {
+			seen[stored.ModelName] = true
+			continue
+		}
 		item, err := m.registeredModelProjection(provider, instance, stored)
 		if err != nil {
 			return nil, err
@@ -903,9 +909,9 @@ func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]an
 			extra.Verify = "unknown"
 		}
 	}
-	types := entity.ModelType(mask).HumanReadable()
+	types := entity.ModelType(mask).StoredNames()
 	extra.ModelTypes = types
-	if extra.MaxTokens < 0 || extra.MaxTokens > math.MaxInt32 || extra.MaxDimension < 0 || extra.Thinking != nil && !slices.Contains(types, "chat") && !slices.Contains(types, "image2text") {
+	if extra.MaxTokens < 0 || extra.MaxTokens > math.MaxInt32 || extra.MaxDimension < 0 || extra.Thinking != nil && !entity.ModelType(mask).Has(entity.ModelTypeChat|entity.ModelTypeImage2Text) {
 		return errInvalidModelChange
 	}
 	for _, dimension := range extra.Dimensions {

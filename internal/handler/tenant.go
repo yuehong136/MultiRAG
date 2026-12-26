@@ -49,6 +49,9 @@ func (h *TenantHandler) GetModels(c *gin.Context) {
 	}
 
 	defaultModels, err := h.tenantService.ListTenantDefaultModelsWithContext(c.Request.Context(), user.ID)
+	if modelRepairFailed(c, err) {
+		return
+	}
 	if err != nil {
 		common.ResponseWithCodeData(c, common.CodeExceptionError, false, err.Error())
 		return
@@ -64,6 +67,9 @@ func (h *TenantHandler) GetModels(c *gin.Context) {
 		kind := item.ModelType
 		if kind == "llm" && (item.ModelID == nil || models.IsRegisteredModelID(string(*item.ModelID))) {
 			kind = "chat"
+		}
+		if kind == "image2text" {
+			kind = "vision"
 		}
 		rows = append(rows, gin.H{
 			"model_id": id, "model_type": kind, "model_provider": item.ModelProvider,
@@ -105,6 +111,9 @@ func (h *TenantHandler) SetModels(c *gin.Context) {
 		err = h.tenantService.SetTenantDefaultModelByID(c.Request.Context(), user.ID, req.ModelType, *req.ModelID.binding)
 	} else {
 		err = h.tenantService.SetTenantDefaultModels(user.ID, req.ModelProvider, req.ModelInstance, req.ModelName, req.ModelType, req.ModelID.registered)
+	}
+	if modelRepairFailed(c, err) {
+		return
 	}
 	if err != nil {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "default model unavailable")

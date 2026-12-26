@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -700,6 +701,178 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			t.Fatal("public Agent deletion was not independently committed")
 		}
 		env.Journal.Event("shared-agent-public-echo-readback", map[string]any{"canvas_id": created.ID, "version_id": published.ID, "run_id": runID, "keys": keys, "actual_JWT": true, "actual_Router_Setup": true, "actual_Redis_terminal": "succeeded", "foreign_SQL_Redis_unchanged": true, "model_called": false, "query_aliases": true, "draft_output_distinct": true, "missing_and_cross_canvas_versions": "not_found"})
+	})
+	t.Run("owned_registered_model_mask_repair", func(t *testing.T) {
+		initialCalls := providerCalls.Load()
+		provider, instance, otherProvider, otherInstance := after22SharedID(), after22SharedID(), after22SharedID(), after22SharedID()
+		for _, rec := range []struct{ tenant, p, i string }{{owner, provider, instance}, {foreign, otherProvider, otherInstance}} {
+			create(&entity.TenantModelProvider{ID: rec.p, TenantID: rec.tenant, ProviderName: "OpenAI"})
+			create(&entity.TenantModelInstance{ID: rec.i, ProviderID: rec.p, InstanceName: "media", APIKey: credential, Extra: fmt.Sprintf(`{"base_url":%q}`, baseURL)})
+		}
+		add := func(p, i, name string, mask int) string {
+			id := after22SharedID()
+			create(&entity.TenantModel{ID: id, ProviderID: p, InstanceID: i, ModelName: name, ModelType: mask})
+			return id
+		}
+		asr, tts := add(provider, instance, "whisper-1", 0), add(provider, instance, "tts-1", 0)
+		vision, explicit := add(provider, instance, "gpt-5.5", 0), add(provider, instance, "gpt-6.1-sol", 2)
+		unknown, other := add(provider, instance, "missing-declaration", 0), add(otherProvider, otherInstance, "whisper-1", 0)
+		duplicate := add(provider, instance, "gpt-6.1-terra", 0)
+		add(provider, instance, "gpt-6.1-terra", 2)
+		mask := func(id string, want int) {
+			t.Helper()
+			var got int
+			if err := env.Read.QueryRow("SELECT model_type FROM tenant_model WHERE id=$1", id).Scan(&got); err != nil || got != want {
+				t.Fatal("capability readback", got, want, err)
+			}
+		}
+		const inventory = "/api/v1/models?page=1&page_size=32"
+		const defaults = "/api/v1/models/default"
+		const perInstance = "/api/v1/providers/OpenAI/instances/media/models?page=1&page_size=32"
+		type page struct {
+			Total int
+			Items []struct {
+				ID    string
+				Types []string `json:"model_types"`
+			}
+		}
+		code := func(data []byte) common.ErrorCode {
+			var result struct{ Code common.ErrorCode }
+			if json.Unmarshal(data, &result) != nil {
+				t.Fatal("invalid response")
+			}
+			return result.Code
+		}
+		// An unauthorized request and an ordinary shared reader cannot migrate
+		// another tenant, and an invalid selector rolls back its own repair.
+		_, raw := call(t, foreign, http.MethodGet, inventory+"&owner_tenant_id="+owner, nil)
+		if code(raw) == common.CodeSuccess {
+			t.Fatal("foreign inventory was readable")
+		}
+		create(&entity.UserTenant{ID: after22SharedID(), UserID: foreign, TenantID: owner, Role: "normal", InvitedBy: owner, Status: &active})
+		if _, err := env.Read.Exec("UPDATE t_ai_tenants SET status='0' WHERE id=$1", owner); err != nil {
+			t.Fatal(err)
+		}
+		_, raw = call(t, owner, http.MethodGet, perInstance, nil)
+		if code(raw) == common.CodeSuccess {
+			t.Fatal("inactive tenant could list instance models")
+		}
+		mask(asr, 0)
+		if _, err := env.Read.Exec("UPDATE t_ai_tenants SET status='1' WHERE id=$1", owner); err != nil {
+			t.Fatal(err)
+		}
+		status, raw := call(t, foreign, http.MethodGet, inventory+"&model_type=asr&owner_tenant_id="+owner, nil)
+		var shared page
+		success(t, status, raw, &shared)
+		if shared.Total != 0 {
+			t.Fatal("shared reader repaired a model")
+		}
+		_, raw = call(t, owner, http.MethodPatch, defaults, map[string]any{"model_id": tts, "model_type": "asr"})
+		if code(raw) == common.CodeSuccess {
+			t.Fatal("selected TTS as speech recognition")
+		}
+		mask(tts, 0)
+		mask(asr, 0)
+		if _, err := env.Read.Exec("ALTER TABLE tenant_model ADD CONSTRAINT reject_owned_migration CHECK (model_type<>4) NOT VALID"); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{inventory, perInstance, defaults} {
+			status, raw = call(t, owner, http.MethodGet, path, nil)
+			if status != http.StatusInternalServerError || code(raw) != common.CodeServerError || bytes.Contains(raw, []byte("reject_owned_migration")) || bytes.Contains(raw, []byte("SQLSTATE")) {
+				t.Fatalf("unexpected migration failure response for %s: %d %s", path, status, raw)
+			}
+			mask(tts, 0)
+			mask(asr, 0)
+			mask(vision, 0)
+		}
+		status, raw = call(t, owner, http.MethodPatch, defaults, map[string]any{"model_id": asr, "model_type": "asr"})
+		if status != http.StatusInternalServerError || code(raw) != common.CodeServerError || bytes.Contains(raw, []byte("reject_owned_migration")) {
+			t.Fatal("default model repair failure was masked")
+		}
+		_, raw = call(t, owner, http.MethodGet, strings.Replace(perInstance, "/media/", "/absent/", 1), nil)
+		if code(raw) != common.CodeNotFound {
+			t.Fatal("missing instance must not report a write failure")
+		}
+		if _, err := env.Read.Exec("ALTER TABLE tenant_model DROP CONSTRAINT reject_owned_migration"); err != nil {
+			t.Fatal(err)
+		}
+		status, raw = call(t, owner, http.MethodPatch, defaults, map[string]any{"model_id": tts, "model_type": "tts"})
+		success(t, status, raw, nil)
+		mask(tts, 32)
+		mask(asr, 0)
+		for _, test := range []struct{ kind, id, label string }{
+			{"asr", asr, "asr"}, {"speech2text", asr, "asr"}, {"vision", vision, "vision"}, {"image2text", vision, "vision"}, {"tts", tts, "tts"},
+		} {
+			status, raw = call(t, owner, http.MethodGet, inventory+"&model_type="+test.kind, nil)
+			var rows page
+			success(t, status, raw, &rows)
+			if rows.Total != 1 || len(rows.Items) != 1 || rows.Items[0].ID != test.id || !slices.Contains(rows.Items[0].Types, test.label) {
+				t.Fatalf("%s projection = %v", test.kind, rows)
+			}
+			status, raw = call(t, owner, http.MethodPatch, defaults, map[string]any{"model_id": test.id, "model_type": test.kind})
+			success(t, status, raw, nil)
+		}
+		status, raw = call(t, owner, http.MethodGet, defaults, nil)
+		var saved struct{ Models []service.ModelItem }
+		success(t, status, raw, &saved)
+		selected := map[string]string{}
+		for _, item := range saved.Models {
+			if item.ModelID != nil && item.Enable {
+				selected[item.ModelType] = string(*item.ModelID)
+			}
+		}
+		if selected["tts"] != tts || selected["asr"] != asr || selected["vision"] != vision || selected["ocr"] != "" {
+			t.Fatal("selection with no OCR default was lost", selected)
+		}
+		status, raw = call(t, owner, http.MethodPatch, defaults, map[string]any{"model_id": "", "model_type": "tts"})
+		success(t, status, raw, nil)
+		var cleared bool
+		if err := env.Read.QueryRow("SELECT tts_id IS NULL AND tenant_tts_id IS NULL AND tenant_asr_id=$2 AND tenant_img2txt_id=$3 FROM t_ai_tenants WHERE id=$1", owner, asr, vision).Scan(&cleared); err != nil || !cleared {
+			t.Fatal("incorrect SQL after clearing TTS", err)
+		}
+		mask(tts, 32)
+		mask(asr, 4)
+		mask(vision, 9)
+		mask(explicit, 2)
+		mask(unknown, 0)
+		mask(other, 0)
+		mask(duplicate, 0)
+		if providerCalls.Load() != initialCalls {
+			t.Fatal("inventory repair contacted the provider")
+		}
+		env.Journal.Event("model-mask-repair-readback", map[string]any{"owner": owner, "zero_ids": []string{unknown, other}, "explicit": explicit, "asr": asr, "vision": vision, "tts": tts, "rollback": true, "shared_read_only": true, "default_cleared": true})
+	})
+	t.Run("numeric_capability_aliases_keep_stored_labels", func(t *testing.T) {
+		for i, test := range []struct {
+			stored, selector string
+			typ              entity.ModelType
+		}{
+			{"speech2text", "asr", entity.ModelTypeSpeech2Text},
+			{"vision", "image2text", entity.ModelTypeImage2Text},
+			{"asr", "speech2text", entity.ModelTypeSpeech2Text},
+			{"image2text", "vision", entity.ModelTypeImage2Text},
+		} {
+			id := int64(5000 + i)
+			name := fmt.Sprintf("legacy-%d", id)
+			factory := fmt.Sprintf("vendor-%d", id)
+			create(&entity.TenantLLM{ID: id, TenantID: owner, LLMFactory: factory, LLMName: &name, ModelType: &test.stored, Status: active})
+			bindings := &dao.TenantLLMDAO{}
+			if row, err := bindings.GetByTenantNameAndType(owner, name, test.typ); err != nil || row.ID != id {
+				t.Fatal("missing numeric binding by name", test, err)
+			}
+			if row, err := bindings.GetByTenantAndFactory(owner, test.typ, factory); err != nil || row.ID != id {
+				t.Fatal("missing numeric binding by provider", test, err)
+			}
+			if row, err := bindings.GetByTenantAndType(owner, test.typ); err != nil || row.ModelType == nil || entity.ModelTypeFromString(*row.ModelType) != test.typ {
+				t.Fatal("missing typed binding", test, err)
+			}
+			status, raw := call(t, owner, http.MethodPatch, "/api/v1/models/default", map[string]any{"model_id": id, "model_type": test.selector})
+			success(t, status, raw, nil)
+			var stored string
+			if err := env.Read.QueryRow("SELECT mdl_type FROM t_ai_tenant_llms WHERE tenant_id=$1 AND id=$2", owner, id).Scan(&stored); err != nil || stored != test.stored {
+				t.Fatal("changed historical numeric capability", test, err)
+			}
+		}
 	})
 }
 

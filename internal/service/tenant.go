@@ -456,6 +456,9 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 			}
 		}
 		if modelID != "" {
+			if err := s.tenantModels().repairMissingModelTypes(tx, tenant.ID, "", modelID); err != nil {
+				return err
+			}
 			stored, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenant.ID, modelID, typ)
 			if err != nil {
 				return err

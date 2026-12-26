@@ -392,6 +392,9 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 		return
 	}
 	models, err := h.modelProviderService.ListInstanceModels(providerName, instanceName, c.GetString("user_id"))
+	if modelRepairFailed(c, err) {
+		return
+	}
 	if err != nil {
 		common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 		return
