@@ -72,11 +72,9 @@ func aliyunChatBody(modelName string, messages []Message, config *ChatConfig, st
 	if err := ValidateMessages(messages); err != nil {
 		return nil, err
 	}
-	apiMessages := messages
-
 	body := map[string]interface{}{
 		"model":       modelName,
-		"messages":    apiMessages,
+		"messages":    messages,
 		"stream":      stream,
 		"temperature": 1,
 	}
@@ -101,7 +99,32 @@ func aliyunChatBody(modelName string, messages []Message, config *ChatConfig, st
 	if config.Thinking != nil {
 		body["enable_thinking"] = *config.Thinking
 	}
+	addBoundChatTools(body, config, stream)
+	if config.Tools != nil {
+		body["tool_choice"] = aliyunToolChoice(modelName, messages, config.ToolChoice)
+	}
 	return body, nil
+}
+
+// A Flash model can otherwise repeat the same tool call until the step limit.
+// Stop at the current turn so that earlier tool use cannot disable a new ask.
+func aliyunToolChoice(modelName string, messages []Message, configured *string) string {
+	if configured != nil && strings.TrimSpace(*configured) != "" && !strings.EqualFold(strings.TrimSpace(*configured), "auto") {
+		return *configured
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelName)), "qwen-flash") {
+		for i := len(messages) - 1; i >= 0; i-- {
+			switch messages[i].Role {
+			case "user":
+				return "auto"
+			case "tool":
+				if messages[i].ToolCallID != "" {
+					return "none"
+				}
+			}
+		}
+	}
+	return "auto"
 }
 
 func (m *AliyunModel) request(method, suffix string, config *APIConfig, body interface{}) (*http.Response, error) {
@@ -158,7 +181,7 @@ func (m *AliyunModel) chat(modelName string, messages []Message, apiConfig *APIC
 		return nil, err
 	}
 	defer resp.Body.Close()
-	response, err := decodeLegacyChatResponse(resp.Body)
+	response, err := decodeLegacyChatWithTools(resp.Body, chatConfig != nil && chatConfig.Tools != nil)
 	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -181,6 +204,13 @@ func (m *AliyunModel) ChatWithMessages(modelName string, messages []Message, api
 func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
+	tools := chatConfig != nil && chatConfig.Tools != nil
+	if tools {
+		chatConfig.UsageResult = nil
+		if chatConfig.ToolCallsResult != nil {
+			*chatConfig.ToolCallsResult = nil
+		}
+	}
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
 	}
@@ -196,7 +226,13 @@ func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Messag
 		return err
 	}
 	defer resp.Body.Close()
-	return readLegacyChatStream(resp.Body, apiConfig, true, chatConfig, modelUsage, sender)
+	// Ordinary text requests keep the existing strict [DONE] requirement.
+	// Tool streams can also end with a complete finish_reason event.
+	var results *ChatConfig
+	if tools || chatConfig != nil && chatConfig.collectUsage {
+		results = chatConfig
+	}
+	return readLegacyChatWithTools(resp.Body, apiConfig, !tools, sender, results, modelUsage)
 }
 
 func (m *AliyunModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
