@@ -153,3 +153,27 @@ def test_analytics_environment_preserves_literal_credentials(monkeypatch: pytest
     configuration: dict[str, Any] = {}
     _apply_env_overlay(configuration)
     assert ClickHouseConfig.model_validate(configuration["clickhouse"]).password.get_secret_value() == secret
+
+
+def test_cache_queue_and_worker_inventory(admin_inventory: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch) -> None:
+    config, services = admin_inventory
+    data = {
+        "redis": {"host": "localhost:6380", "db": 2},
+        "nats": {"host": "localhost", "port": 4223},
+        "task_executor": {"message_queue_type": "redis"},
+        "ingestor": {"mq_type": "nats"},
+    }
+    monkeypatch.setattr(config, "read_config", lambda _: data)
+    config.SERVICE_CONFIGS.configs = config.load_configurations("service_conf.yaml")
+    monkeypatch.setattr(health_utils, "get_redis_info", lambda: {"status": "alive"})
+    monkeypatch.setattr(health_utils, "get_nats_info", lambda host, port: {"status": "timeout" if (host, port) == ("localhost", 4223) else "unknown"})
+    monkeypatch.setattr(health_utils, "check_task_executor_alive", lambda: {"status": "timeout"})
+    inventory = services.ServiceMgr.get_all_services()
+    assert [(row["name"], row["service_type"], row["status"]) for row in inventory] == [
+        ("redis", "cache", "alive"),
+        ("nats", "message_queue", "timeout"),
+        ("task_executor", "task_executor", "timeout"),
+    ]
+    assert services.ServiceMgr.get_services_by_type("cache")[0]["extra"] == {"database": 2}
+    assert [row["name"] for row in services.ServiceMgr.get_services_by_type("message_queue")] == ["nats"]
+    assert services.ServiceMgr.get_service_details(2)["extra"] == {"message_queue_type": "redis"}

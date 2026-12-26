@@ -87,7 +87,7 @@ def run() -> None:
                     "database": {"driver": "postgres", "host": host, "port": port, "database": database, "username": user, "password": password},
                     "multirag": {"secret_key": secrets.token_hex(24)},
                     "authentication": {"enable_register": True},
-                    "task_executor": {"message_queue_type": "nats"},
+                    "ingestor": {"mq_type": "nats"},
                     "nats": {"host": "127.0.0.1", "port": nats_port},
                 }
                 if variable == "MULTIRAG_GO_REGISTRATION_CONFIG":
@@ -116,7 +116,7 @@ def run_document_and_admin(environment: dict[str, str], private: Path, journal: 
     password = quote(environment["PGPASSWORD"], safe="")
     dsn = f"postgres://{user}:{password}@{environment['PGHOST']}:{environment['PGPORT']}/{database}?sslmode=disable"
     nats = private / "admin-nats.json"
-    nats.write_text(json.dumps({"nats": {"host": "127.0.0.1", "port": int(environment["NATS_PORT"])}, "task_executor": {"message_queue_type": "nats"}}))
+    nats.write_text(json.dumps({"nats": {"host": "127.0.0.1", "port": int(environment["NATS_PORT"])}, "ingestor": {"mq_type": "nats"}}))
     environment = {
         **environment,
         "MULTIRAG_GO_PATCH_TEST_POSTGRES": dsn,

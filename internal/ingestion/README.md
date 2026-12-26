@@ -4,8 +4,9 @@
 
 Start the local JetStream profile with
 `docker compose -f docker/docker-compose-base.yml --profile multirag-go up -d nats`.
+The Go API, admin and ingestor use the same queue setting. The Python worker uses its own Redis configuration under `task_executor`.
 The NATS client and monitoring ports default to 4222 and 8222 on loopback. Set
-`nats.host`, `nats.port` and `task_executor.message_queue_type: nats` in the private
+`nats.host`, `nats.port` and `ingestor.mq_type: nats` in the private
 Go configuration along with the SQL connection and storage settings. Build with
 `go build -o bin/multirag_server cmd/multirag_server.go` and run
 `bin/multirag_server --ingestor -f /path/to/service_conf.yaml`.
