@@ -335,7 +335,8 @@ def test_failed_first_table_metadata_save_rolls_back_seed_row(bootstrapped_engin
 
 
 @pytest.mark.parametrize("extension", ["csv", "xlsx"])
-def test_upload_table_roles_survive_dataset_defaults_and_real_parse(parse_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, extension: str) -> None:
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_upload_table_roles_survive_dataset_defaults_and_real_parse(parse_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, extension: str, duplicate: bool) -> None:
     from io import BytesIO
 
     import pandas as pd
@@ -348,10 +349,12 @@ def test_upload_table_roles_survive_dataset_defaults_and_real_parse(parse_api: d
     defaults = {"table_column_mode": "manual", "table_column_roles": {"title": "metadata", "country": "indexing", "score": "indexing"}}
     result = requests.put(base, headers=headers, json={"chunk_method": "table", "parser_config": defaults}, timeout=30)
     assert result.status_code == 200 and result.json()["code"] == 0, result.text
-    binary = b"title,country,score\nFirst article,Brazil,0\nSecond article,Japan,2\n"
+    names = ["title", "title", "title_2"] if duplicate else ["title", "country", "score"]
+    metadata_name, score_name = ("title_3", "title_2") if duplicate else ("country", "score")
+    binary = ",".join(names).encode() + b"\nFirst article,Brazil,0\nSecond article,Japan,2\n"
     if extension == "xlsx":
         buffer = BytesIO()
-        pd.DataFrame({"title": ["First article", "Second article"], "country": ["Brazil", "Japan"], "score": [0, 2]}).to_excel(buffer, index=False)
+        pd.DataFrame([["First article", "Brazil", 0], ["Second article", "Japan", 2]], columns=names).to_excel(buffer, index=False)
         binary = buffer.getvalue()
     before_objects = {obj.object_name for obj in env["storage"].list_objects(env["bucket"], recursive=True)}
     with Session(env["engine"]) as db:
@@ -362,7 +365,7 @@ def test_upload_table_roles_survive_dataset_defaults_and_real_parse(parse_api: d
     assert {obj.object_name for obj in env["storage"].list_objects(env["bucket"], recursive=True)} == before_objects
     with Session(env["engine"]) as db:
         assert list(db.scalars(sa.select(Document.id).where(Document.kb_id == env["kb"]))) == before_docs
-    override = {"table_column_mode": "manual", "table_column_roles": {"title": "indexing", "country": "metadata", "score": "both"}}
+    override = {"table_column_mode": "manual", "table_column_roles": {"title": "indexing", metadata_name: "metadata", score_name: "both"}}
     response = requests.post(base + "/documents?return_raw_files=true", headers=headers, files={"file": ("roles." + extension, binary)}, data={"parser_config": json.dumps(override)}, timeout=30)
     assert response.status_code == 200 and response.json()["code"] == 0, response.text
     doc_id = response.json()["data"][0]["id"]
@@ -384,12 +387,14 @@ def test_upload_table_roles_survive_dataset_defaults_and_real_parse(parse_api: d
         asyncio.run(worker.do_handle_task(db, task))
     with Session(env["engine"]) as db:
         metadata = DocMetadataService.get_document_metadata(db, doc_id)
-        assert metadata == {"country": ["Brazil", "Japan"], "score": [0, 2]}
+        assert metadata == {metadata_name: ["Brazil", "Japan"], score_name: [0, 2]}
+        assert db.get(Knowledgebase, env["kb"]).parser_config["table_column_names"] == ["title", metadata_name, score_name]
         assert db.get(Task, identifier).progress == 1
         assert db.get(Knowledgebase, env["kb"]).parser_config["table_column_roles"] == defaults["table_column_roles"]
     rows = index_snapshot(env)
     assert len(rows) == 2
-    assert all("country" not in row["content_with_weight"] for row in rows)
+    assert all(metadata_name not in row["content_with_weight"] for row in rows)
+    assert {row["chunk_data"][metadata_name] for row in rows} == {"Brazil", "Japan"}
     assert all("title" not in row["chunk_data"] for row in rows)
     env["record_path"].with_suffix(".upload-table-readback.json").write_text(json.dumps({"document": doc_id, "task": identifier, "config": override, "metadata": metadata, "rows": rows}, default=str))
     with Session(env["engine"]) as db:
