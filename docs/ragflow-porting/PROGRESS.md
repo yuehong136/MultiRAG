@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-26 · 5ab424c1 后二十项在途
+
+已派发 `8bb2cd0fb7f1528e64a6959a9f033dc751996f10` 至 `d0ac79dc96a426819e453bd8259088533e782009`。34 个子项中 23 个完成定向核对。第 1、6、8、12、14、15、20 项还有 11 个子项待续，整批未验收。后端候选 `b273cd4460f6f8da3f93f880e53ea83181e59af2`，Web 候选 `528c4b274eb91ff21ef5147271d07ead57059057`。先按[在途账本](batch-after-5ab424c1.md)恢复本批。下一条未派发为 `27d091b5b`。跨批连续验收仍在 `d279aee1`。
+
 ## 2026-12-26 · eeb59ec4 后二十项本地集成
 
 从 `e961ef04bf55ffc505548d9fe9248701913bfc05` 到 `5ab424c10cfe189e892256db3f35e77b43c2242e` 完成 20 项本地开发，覆盖 60 条路径变动、28 个子项。后端组合 `ffd32c4dafa79de3046bbc361c9670e907ae9bc7`，Web `23ab7e2693a4f5e1190c5af31feaad82cf0b6b36`。现有固定版本可核验 17 项。第 3、6、19 项待 Web 发布并更新固定版本。跨批连续验收仍在 `d279aee1ff661bda35d87caf0a6e0ac06810aee6`。详见[批次账本](batch-after-eeb59ec4.md)。下一项按派发顺序为 `8bb2cd0f`。
