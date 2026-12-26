@@ -74,7 +74,9 @@ def test_email_consumes_resolved_canvas_arguments(monkeypatch: pytest.MonkeyPatc
     param.content = "Literal content"
     tool = email.Email(canvas, "Email:test", param)
     smtp = MagicMock()
-    monkeypatch.setattr(email.smtplib, "SMTP", smtp)
+    smtp.return_value.__enter__.return_value.send_message.return_value = {}
+    monkeypatch.setattr(email.smtplib, "SMTP_SSL", smtp)
+    monkeypatch.setattr(email.smtplib, "SMTP", MagicMock(side_effect=AssertionError("port 465 requires implicit TLS")))
     assert tool.invoke(**tool.get_input()) is True
     sent = smtp.return_value.__enter__.return_value.send_message.call_args
     assert sent.args[0]["To"] == "Ada@example.test"
