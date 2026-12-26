@@ -54,7 +54,8 @@ func baiduChatBody(name string, messages []Message, config *ChatConfig, stream b
 	return body, nil
 }
 
-func (b *BaiduModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (b *BaiduModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	if config != nil && config.Tools != nil {
 		local, cancel := modelCallConfig(api)
 		defer cancel()
@@ -110,5 +111,5 @@ func (b *BaiduModel) ChatStreamlyWithSender(name string, messages []Message, api
 		return err
 	}
 	defer response.Body.Close()
-	return readLegacyChatWithTools(response.Body, local, true, sender, config)
+	return readLegacyChatWithTools(response.Body, local, true, sender, config, modelUsage)
 }

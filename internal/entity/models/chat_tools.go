@@ -60,7 +60,7 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 // Each tool round makes one provider request. Keep the per-response usage
 // local to the invocation since parallel nodes can share the same model.
 func recordUsageFromResponse(ctx context.Context, usage *TokenUsage, estimate int) int {
-	if usage != nil && usage.TotalTokens > 0 {
+	if usage != nil {
 		tokenizer.RecordRunTokenUsage(ctx, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens)
 		return usage.TotalTokens
 	}
@@ -71,7 +71,7 @@ func recordUsageFromResponse(ctx context.Context, usage *TokenUsage, estimate in
 }
 
 func recordToolUsage(ctx context.Context, usage *TokenUsage, text string) int {
-	if usage != nil && usage.TotalTokens > 0 {
+	if usage != nil {
 		return recordUsageFromResponse(ctx, usage, 0)
 	}
 	return recordUsageFromResponse(ctx, nil, tokenizer.NumTokensFromString(text))
@@ -104,6 +104,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 			return "", totalTokens, fmt.Errorf("round %d: nil response", round)
 		}
 
+		resp.Usage.addRound(cfg.toolUsage)
 		if len(resp.ToolCalls) == 0 {
 			answer := ""
 			if resp.Answer != nil {
@@ -143,6 +144,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 	if resp == nil || resp.Answer == nil {
 		return "", totalTokens, fmt.Errorf("final call: no answer")
 	}
+	resp.Usage.addRound(cfg.toolUsage)
 	totalTokens += recordToolUsage(ctx, resp.Usage, *resp.Answer)
 	return *resp.Answer, totalTokens, nil
 }
@@ -237,6 +239,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		if err != nil {
 			return totalTokens, fmt.Errorf("round %d: %w", round, err)
 		}
+		cfg.UsageResult.addRound(cfg.toolUsage)
 		totalTokens += recordToolUsage(ctx, cfg.UsageResult, thought.String()+answer.String())
 		// Close any unclosed think block after stream completes
 		if pendingThinkClose {
@@ -274,7 +277,8 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 	cfg.Tools = nil
 	cfg.ToolChoice = nil
 	cfg.ToolCallsResult = nil
-	cfg.UsageResult = new(TokenUsage)
+	cfg.collectUsage = true
+	cfg.UsageResult = nil
 	var fallback strings.Builder
 	err := cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, nil, func(delta, reason *string) error {
 		if reason != nil {
@@ -286,6 +290,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		return sender(delta, reason)
 	})
 	if err == nil {
+		cfg.UsageResult.addRound(cfg.toolUsage)
 		totalTokens += recordToolUsage(ctx, cfg.UsageResult, fallback.String())
 	}
 	return totalTokens, err

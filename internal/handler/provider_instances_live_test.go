@@ -103,7 +103,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 				t.Errorf("explicit false lost: %v", body)
 			}
 			if body["stream"] == true {
-				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"reason-%d\",\"content\":\"answer-%d\"}}]}\n\ndata: [DONE]\n\n", i, i)
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"reason-%d\",\"content\":\"answer-%d\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":0}}\n\ndata: [DONE]\n\n", i, i, i)
 			} else {
 				fmt.Fprintf(w, `{"choices":[{"message":{"content":"answer-%d","reasoning_content":"reason-%d"}}],"usage":{"prompt_tokens":%d,"completion_tokens":3,"total_tokens":%d}}`, i, i, 7+i, 10+i)
 			}
@@ -116,6 +116,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	}
 	h := handler.NewProviderHandler(nil, svc)
 	gin.SetMode(gin.ReleaseMode)
+	var observed atomic.Pointer[common.ModelUsage]
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
 		user := c.GetHeader("X-Fixture-User")
@@ -124,6 +125,10 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 			c.Set("user_id", user)
 		}
 		c.Next()
+		if snapshot, ok := c.Get("model_usage"); ok {
+			usage := snapshot.(common.ModelUsage)
+			observed.Store(&usage)
+		}
 	})
 	router.POST("/api/v1/providers/:provider_name/connection", h.CheckConnection)
 	router.GET("/api/v1/providers/:provider_name/instances/:instance_name/connection", h.CheckInstanceConnection)
@@ -217,6 +222,28 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if probe["code"] != float64(common.CodeSuccess) {
 			t.Fatalf("stored instance probe: %v", probe)
 		}
+		var instanceID, canonicalProvider string
+		if err := readback.QueryRow("SELECT m.instance_id,p.provider_name FROM tenant_model m JOIN tenant_model_provider p ON p.id=m.provider_id WHERE m.id=$1 AND p.tenant_id='owner-tenant'", modelID).Scan(&instanceID, &canonicalProvider); err != nil {
+			t.Fatal(err)
+		}
+		// The API accepts case-insensitive selectors and persists catalog spelling.
+		if canonicalProvider != "VLLM" {
+			t.Fatal("expected canonical provider name")
+		}
+		assertUsage := func(prompt, completion int) {
+			t.Helper()
+			u := observed.Swap(nil)
+			if u == nil || u.TenantID != "owner-tenant" || u.UserID != "owner" || u.InstanceID != instanceID || u.ModelName != "Qwen/custom" || u.ProviderName != canonicalProvider || u.Type != "chat" || u.ErrorMessage != "" || u.StartAt.IsZero() || u.ResponseTimeMS < 0 {
+				t.Fatal("missing or incorrect request identity")
+			}
+			if !u.Reported || u.InputTokens != prompt || u.OutputTokens != completion || u.TotalTokens != prompt+completion {
+				t.Fatal("usage does not match provider snapshot")
+			}
+			raw, _ := json.Marshal(u)
+			if bytes.Contains(raw, []byte("fixture-key")) || bytes.Contains(raw, []byte("api_key")) {
+				t.Fatal("usage contains credentials")
+			}
+		}
 		body := map[string]interface{}{"provider_name": "vllm", "instance_name": instance, "model_name": "Qwen/custom", "message": "q", "thinking": false}
 		_, result = request("POST", "/api/v1/chat/to_model", "owner", body)
 		if result["code"] != float64(0) || result["answer"] != fmt.Sprintf("answer-%d", i) {
@@ -226,12 +253,14 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if !reflect.DeepEqual(result["usage"], usage) {
 			t.Fatal("wrong tenant model usage", result)
 		}
+		assertUsage(7+i, 3)
 
 		body = map[string]interface{}{"model_id": modelID, "message": "q", "thinking": false}
 		_, result = request("POST", "/api/v1/chat/to_model", "owner", body)
 		if result["code"] != float64(0) || result["answer"] != fmt.Sprintf("answer-%d", i) || !reflect.DeepEqual(result["usage"], usage) {
 			t.Fatalf("registered chat %v", result)
 		}
+		assertUsage(7+i, 3)
 
 		multimodal := []map[string]interface{}{{"role": "system", "content": "rules"}, {"role": "assistant", "content": "previous", "reasoning_content": "thought"}, {"role": "user", "content": []interface{}{map[string]interface{}{"type": "text", "text": "describe"}, map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": "https://example.com/a.png"}}}}}
 		delete(body, "message")
@@ -243,6 +272,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if result["code"] != float64(0) || result["answer"] != fmt.Sprintf("answer-%d", i) || !reflect.DeepEqual(received[i].Load(), expected) {
 			t.Fatalf("multimodal history/response lost: %v %v", result, received[i].Load())
 		}
+		assertUsage(7+i, 3)
 		body["stream"] = true
 		raw, _ := json.Marshal(body)
 		streamRequest, _ := http.NewRequest("POST", api.URL+"/api/v1/chat/to_model", bytes.NewReader(raw))
@@ -262,11 +292,25 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if streamResponse.StatusCode != 200 || !strings.Contains(string(streamBody), "[DONE]") || !strings.Contains(string(streamBody), fmt.Sprintf("answer-%d", i)) || !reflect.DeepEqual(received[i].Load(), expected) {
 			t.Fatalf("stream history lost: %s %v", streamBody, received[i].Load())
 		}
+		assertUsage(i, 0)
 		body["stream"] = false
 		_, result = request("POST", "/api/v1/chat/to_model", "other", body)
 		if result["code"] == float64(0) {
 			t.Fatal("cross-tenant chat allowed")
 		}
+		failure := observed.Swap(nil)
+		if failure == nil || failure.Reported || failure.UserID != "other" || failure.ErrorMessage != "model request failed" || failure.TenantID != "" || failure.InstanceID != "" || failure.TotalTokens != 0 {
+			t.Fatal("failed authorization exposed usage or binding")
+		}
+		body["stream"] = true
+		_, result = request("POST", "/api/v1/chat/to_model", "other", body)
+		if result["code"] == float64(0) {
+			t.Fatal("cross-tenant streaming allowed")
+		}
+		if u := observed.Swap(nil); u == nil || u.ErrorMessage == "" || u.Reported || u.InstanceID != "" {
+			t.Fatal("stream authorization did not fail before SSE")
+		}
+		body["stream"] = false
 		bound, err := svc.GetChatModel("owner-tenant", "Qwen/custom@"+instance+"@vllm")
 		if err != nil {
 			t.Fatal(err)

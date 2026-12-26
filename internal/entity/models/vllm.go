@@ -106,16 +106,19 @@ func (v *VLLMModel) chat(name string, messages []Message, apiConfig *APIConfig, 
 		return nil, fmt.Errorf("vllm: no text answer")
 	}
 	message := result.Choices[0].Message
-	if err := normalizeReplyUsage(result.Usage); err != nil {
+	usage, err := result.Usage.counts()
+	if err != nil {
 		return nil, fmt.Errorf("vllm: %w", err)
 	}
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: result.Usage}, nil
+	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: usage}, nil
 }
-func (v *VLLMModel) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (v *VLLMModel) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return v.chat(name, messages, apiConfig, config)
 }
 
 func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	(*TokenUsage)(nil).report(modelUsage)
 	if config != nil {
 		config.UsageResult = nil
 	}
@@ -153,7 +156,7 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 			if !receivedAnswer {
 				return fmt.Errorf("vllm: stream returned no text answer")
 			}
-			return finishUsageStream(config, usage, sender)
+			return finishUsageStream(config, usage, modelUsage, sender)
 		}
 		var event struct {
 			Choices []struct {
@@ -162,7 +165,7 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 					Reasoning *string `json:"reasoning_content"`
 				} `json:"delta"`
 			} `json:"choices"`
-			Usage *TokenUsage     `json:"usage"`
+			Usage *replyUsage     `json:"usage"`
 			Error json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
@@ -172,10 +175,13 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 			return fmt.Errorf("vllm: provider stream error")
 		}
 		if event.Usage != nil {
-			if err := normalizeReplyUsage(event.Usage); err != nil {
+			snapshot, err := event.Usage.counts()
+			if err != nil {
 				return fmt.Errorf("vllm: %w", err)
 			}
-			usage = event.Usage
+			if snapshot != nil {
+				usage = snapshot
+			}
 		}
 		if len(event.Choices) == 0 {
 			continue

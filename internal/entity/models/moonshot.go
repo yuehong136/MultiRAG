@@ -37,7 +37,8 @@ func (m *MoonshotModel) Name() string {
 	return "moonshot"
 }
 
-func (m *MoonshotModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (m *MoonshotModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, modelConfig)
 }
 
@@ -191,7 +192,7 @@ func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Mess
 	defer resp.Body.Close()
 	resp.Body = &activeModelStream{ReadCloser: resp.Body, active: func() { timer.Reset(idle) }}
 	if modelConfig != nil && modelConfig.Tools != nil {
-		return readLegacyChatWithTools(resp.Body, &local, true, sender, modelConfig)
+		return readLegacyChatWithTools(resp.Body, &local, true, sender, modelConfig, modelUsage)
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)

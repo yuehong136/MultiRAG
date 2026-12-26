@@ -941,7 +941,7 @@ func (m *ModelProviderService) ChatToModelWithMessages(providerName, instanceNam
 	if err := modelModule.ValidateMessages(messages); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	bound, code, err := m.userInstanceChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig)
+	bound, code, err := m.PrepareUserChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
 	if err != nil {
 		return nil, code, err
 	}
@@ -972,7 +972,7 @@ func (m *ModelProviderService) ChatToModelStreamWithSender(providerName, instanc
 	if err := modelModule.ValidateMessages(messages); err != nil {
 		return common.CodeBadRequest, err
 	}
-	bound, code, err := m.userInstanceChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig)
+	bound, code, err := m.PrepareUserChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
 	if err != nil {
 		return code, err
 	}
@@ -1158,6 +1158,7 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 	driver, resolved, config, err := m.getModelConfigFromProviderInstance(ctx, providerInfo, &instance, name, model, modelType, identity, chatDefaults...)
 	if config != nil {
 		config.RegisteredModelID = registeredID
+		config.TenantID, config.InstanceID, config.ProviderName = provider.TenantID, instance.ID, provider.ProviderName
 	}
 	return driver, resolved, config, err
 }
@@ -1258,7 +1259,7 @@ func (m *ModelProviderService) bindLegacyModelConfig(ctx context.Context, name s
 			return nil, "", nil, err
 		}
 	}
-	return driver, name, &modelModule.APIConfig{Context: ctx, APIKey: legacy.APIKey}, err
+	return driver, name, &modelModule.APIConfig{Context: ctx, APIKey: legacy.APIKey, TenantID: legacy.TenantID, ProviderName: legacy.LLMFactory}, err
 }
 
 // Chat accepts the multimodal capability as well as text chat. Media remains
@@ -1434,6 +1435,7 @@ func (m *ModelProviderService) bindRegisteredModel(ctx context.Context, tenantID
 	driver, name, config, err := m.getModelConfigFromProviderInstance(ctx, providerInfo, &instance, stored.ModelName, model, modelType, identity, defaults...)
 	if config != nil {
 		config.RegisteredModelID = modelID
+		config.TenantID, config.InstanceID, config.ProviderName = provider.TenantID, instance.ID, provider.ProviderName
 	}
 	return driver, name, config, err
 }

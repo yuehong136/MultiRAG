@@ -94,6 +94,8 @@ type URLSuffix struct {
 
 type ChatConfig struct {
 	UsageResult      *TokenUsage `json:"-"`
+	collectUsage     bool
+	toolUsage        *common.ModelUsage
 	Tools            any
 	ToolChoice       *string
 	ToolCallsResult  *[]map[string]interface{} `json:"-"`
@@ -120,7 +122,11 @@ type APIConfig struct {
 	// ModelID selects an authorized numeric tenant_llm binding in the service.
 	ModelID           *int64 `json:"-"`
 	RegisteredModelID string `json:"-"`
-	ModelInfo         *Model `json:"-"`
+	// These identifiers come from the authorized binding, never request fields.
+	TenantID     string `json:"-"`
+	InstanceID   string `json:"-"`
+	ProviderName string `json:"-"`
+	ModelInfo    *Model `json:"-"`
 	// ModelName is populated by service resolution, never by a provider response.
 	ModelName string `json:"-"`
 	APIKey    *string

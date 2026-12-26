@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // The legacy provider payload builders keep their own thinking options, while
@@ -75,11 +77,24 @@ func modelResponseHasError(raw json.RawMessage) bool {
 // readLegacyChatStream requires complete SSE frames and validates every event
 // before delivering its content. A provider terminal, a visible text answer and
 // successful sender calls are all required before forwarding [DONE].
-func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error) error {
-	return readLegacyChatWithTools(reader, api, requireDone, sender, nil)
+func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, config *ChatConfig, usage *common.ModelUsage, sender func(*string, *string) error) error {
+	var results *ChatConfig
+	if config != nil && config.collectUsage {
+		results = &ChatConfig{}
+	}
+	err := readLegacyChatWithTools(reader, api, requireDone, sender, results, usage)
+	if results != nil {
+		config.UsageResult = results.UsageResult
+	}
+	return err
 }
 
-func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig) error {
+func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig, modelUsage *common.ModelUsage) error {
+	var counts *TokenUsage
+	counts.report(modelUsage)
+	if config != nil {
+		config.UsageResult = nil
+	}
 	if sender == nil {
 		return fmt.Errorf("model stream sender is required")
 	}
@@ -110,8 +125,7 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 			if _, err := toolCallsFromInternal(result); err != nil {
 				return err
 			}
-			done := "[DONE]"
-			if err := sender(&done, nil); err != nil {
+			if err := finishUsageStream(config, counts, modelUsage, sender); err != nil {
 				return err
 			}
 			if config.ToolCallsResult == nil {
@@ -124,8 +138,7 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 		if !receivedAnswer {
 			return fmt.Errorf("model stream returned no text answer")
 		}
-		done := "[DONE]"
-		return sender(&done, nil)
+		return finishUsageStream(config, counts, modelUsage, sender)
 	}
 	for {
 		if err := requestContext(api).Err(); err != nil {
@@ -169,10 +182,8 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 		if err := validateModelResponseCode(event.Code); err != nil {
 			return err
 		}
-		if config != nil {
-			if usage := extractUsageFromMap(event.Usage); usage != nil {
-				config.UsageResult = usage
-			}
+		if usage := extractUsageFromMap(event.Usage); usage != nil {
+			counts = usage
 		}
 		if event.Choices == nil {
 			return fmt.Errorf("model stream event is missing choices")

@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"multirag/internal/tokenizer"
 	"net/http"
 	"strings"
 	"time"
@@ -149,24 +148,13 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 // Preserve an explicit zero instead of substituting a local estimate.
 type chatReplyWithUsage struct {
 	aliyunChatResponse
-	Usage *TokenUsage `json:"usage"`
-}
-
-func normalizeReplyUsage(usage *TokenUsage) error {
-	if usage != nil {
-		if usage.TotalTokens == 0 {
-			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-		}
-		if usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.TotalTokens < 0 {
-			return fmt.Errorf("invalid token usage")
-		}
-	}
-	return nil
+	Usage     *replyUsage `json:"usage"`
+	RequestID string      `json:"request_id"`
 }
 
 // Streaming counts are cumulative. Publish only the final snapshot after a
 // complete response, so failed or interrupted streams cannot leak stale usage.
-func finishUsageStream(config *ChatConfig, usage *TokenUsage, sender func(*string, *string) error) error {
+func finishUsageStream(config *ChatConfig, usage *TokenUsage, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	done := "[DONE]"
 	if err := sender(&done, nil); err != nil {
 		return err
@@ -174,22 +162,8 @@ func finishUsageStream(config *ChatConfig, usage *TokenUsage, sender func(*strin
 	if config != nil {
 		config.UsageResult = usage
 	}
+	usage.report(modelUsage)
 	return nil
-}
-
-func extractUsageFromMap(raw json.RawMessage) *TokenUsage {
-	if len(raw) == 0 {
-		return nil
-	}
-	var usage map[string]any
-	if json.Unmarshal(raw, &usage) != nil {
-		return nil
-	}
-	p, c, n := tokenizer.UsageFromMap(map[string]any{"usage": usage})
-	if n <= 0 {
-		return nil
-	}
-	return &TokenUsage{PromptTokens: p, CompletionTokens: c, TotalTokens: n}
 }
 
 func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
@@ -298,7 +272,8 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	}
 	return &ChatResponse{Answer: answer, ReasoningContent: reasoning, Usage: extractUsageFromMap(result.Usage)}, nil
 }
-func (d *openAIChatDriver) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (d *openAIChatDriver) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return d.chat(name, messages, apiConfig, config)
 }
 
@@ -306,6 +281,14 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 	if config != nil {
 		config.UsageResult = nil
 	}
+	defer func() {
+		if streamErr != nil {
+			if config != nil {
+				config.UsageResult = nil
+			}
+			(*TokenUsage)(nil).report(modelUsage)
+		}
+	}()
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
@@ -344,11 +327,13 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 		resp.Body = &activeModelStream{ReadCloser: resp.Body, active: active}
 	}
 	if body["tools"] != nil {
-		return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, config)
+		return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, config, modelUsage)
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer, finished := false, false
+	var usage *TokenUsage
+	waitForUsage := body["stream_options"] != nil
 	extractor := &novitaThinkExtractor{}
 	emit := func(content, reasoning string) error {
 		if err := requestContext(apiConfig).Err(); err != nil {
@@ -384,8 +369,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 		if !receivedAnswer {
 			return fmt.Errorf("openai-compatible: stream returned no text answer")
 		}
-		done := "[DONE]"
-		return sender(&done, nil)
+		return finishUsageStream(config, usage, modelUsage, sender)
 	}
 	for {
 		data, ok, err := nextOpenAIStreamData(scanner, d.sseEvents)
@@ -436,8 +420,8 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 			}
 		}
 		// The usage-only event normally follows the last content delta.
-		if u := extractUsageFromMap(event.Usage); u != nil && config != nil {
-			config.UsageResult = u
+		if u := extractUsageFromMap(event.Usage); u != nil {
+			usage = u
 		}
 		if len(event.Choices) == 0 {
 			if d.rootFinishReason && event.FinishReason != nil && *event.FinishReason != "" {
@@ -517,18 +501,11 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 			finish = event.FinishReason
 		}
 		if finish != nil && *finish != "" {
-			if d.waitForStreamEOF {
+			if d.waitForStreamEOF || waitForUsage {
 				finished = true
 				continue
 			}
-			if !receivedAnswer {
-				return fmt.Errorf("openai-compatible: stream returned no text answer")
-			}
-			if err := requestContext(apiConfig).Err(); err != nil {
-				return err
-			}
-			done := "[DONE]"
-			return sender(&done, nil)
+			return complete()
 		}
 	}
 	if err := requestContext(apiConfig).Err(); err != nil {
@@ -537,7 +514,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	if d.waitForStreamEOF && finished {
+	if finished {
 		return complete()
 	}
 	return io.ErrUnexpectedEOF
