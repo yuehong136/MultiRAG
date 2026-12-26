@@ -558,13 +558,18 @@ func (d *openAIChatDriver) ListModels(config *APIConfig) ([]ListModelResponse, e
 	defer resp.Body.Close()
 	if d.strictDiscovery {
 		names, err := strictProviderModelNames(resp.Body)
-		if err == nil {
-			err = requestContext(local).Err()
+		if ctxErr := requestContext(local).Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
 		return ParseListModel(config, d.Name(), names, err)
 	}
 	var result ModelList
-	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
+	// Cancellation may interrupt the body after a successful response header.
+	err = decodeBoundedModelJSON(resp.Body, &result)
+	if ctxErr := requestContext(local).Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil {
 		return nil, fmt.Errorf("invalid model list")
 	}
 	if modelResponseHasError(result.Error) {

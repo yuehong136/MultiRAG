@@ -2,6 +2,7 @@ package models
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -12,6 +13,41 @@ import (
 type providerContractTransport func(*http.Request) (*http.Response, error)
 
 func (f providerContractTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type canceledDiscoveryBody struct {
+	cancel context.CancelFunc
+	closed bool
+}
+
+func (b *canceledDiscoveryBody) Read([]byte) (int, error) {
+	b.cancel()
+	return 0, io.ErrUnexpectedEOF
+}
+
+func (b *canceledDiscoveryBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestProviderDiscoveryBodyCancellation(t *testing.T) {
+	for _, mode := range []string{"standard", "strict"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			body := &canceledDiscoveryBody{cancel: cancel}
+			driver := newOpenAIChatDriver(map[string]string{"default": "http://controlled.invalid"}, URLSuffix{Models: "models"}, "OpenAI", nil)
+			driver.strictDiscovery = mode == "strict"
+			driver.httpClient.Transport = providerContractTransport(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: body}, nil
+			})
+			key := "fixture"
+			rows, err := driver.ListModels(&APIConfig{APIKey: &key, Context: ctx})
+			if !errors.Is(err, context.Canceled) || rows != nil || !body.closed {
+				t.Fatalf("rows=%v err=%v closed=%v", rows, err, body.closed)
+			}
+		})
+	}
+}
 
 func TestProviderSharedOptionalKeyAndThinking(t *testing.T) {
 	for _, stream := range []bool{false, true} {
