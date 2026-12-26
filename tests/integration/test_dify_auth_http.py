@@ -53,7 +53,7 @@ def dify_http(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> I
             for permission, identifier in kbs.items():
                 db.add(Knowledgebase(id=identifier, tenant_id=owner, created_by=owner, name=f"Dify {permission}", permission=permission, embd_id="controlled-embedding", status="1"))
             for author, identifier in docs.items():
-                db.add(Document(id=identifier, kb_id=kbs["team"], created_by=owner, parser_id="naive", type="doc", name=f"{author}.txt", status="1"))
+                db.add(Document(id=identifier, kb_id=kbs["team"], created_by=owner, parser_id="naive", type="doc", name=f"{author}.txt", status="1", meta_fields={"author": "legacy"}))
                 db.add(DocumentMetadata(id=identifier, tenant_id=owner, kb_id=kbs["team"], meta_fields={"author": author}))
             for tenant in [owner, outsider]:
                 db.add(APIToken(tenant_id=tenant, token=tokens["duplicate"], name="dify-duplicate"))
@@ -65,7 +65,7 @@ def dify_http(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> I
             selected = kwargs["doc_ids"]
             return {
                 "chunks": [
-                    {"doc_id": identifier, "content_with_weight": author, "similarity": 0.9, "docnm_kwd": f"{author}.txt", "vector": [0.1]}
+                    {"kb_id": kbs["team"], "doc_id": identifier, "content_with_weight": author, "similarity": 0.9, "docnm_kwd": f"{author}.txt", "vector": [0.1]}
                     for author, identifier in docs.items()
                     if not selected or identifier in selected
                 ]
@@ -155,6 +155,7 @@ def test_real_member_team_scope_uses_owner_index(dify_http: dict[str, Any], sour
     assert env["retriever"].retrieval.call_args.kwargs["tenant_id"] == env["owners"][0]
     assert env["model"].call_args.args[1] == env["owners"][0]
     assert env["bundle"].call_args.args[1] == env["owners"][0]
+    env["metadata"].assert_not_called()
 
 
 def test_real_private_scope_denies_before_metadata_and_model(dify_http: dict[str, Any]) -> None:
@@ -228,3 +229,45 @@ def test_real_empty_metadata_condition_preserves_scope(dify_http: dict[str, Any]
     dify_http["bundle"].assert_not_called()
     dify_http["retriever"].retrieval.assert_not_called()
     dify_http["retriever"].retrieval_by_children.assert_not_called()
+
+
+def test_metadata_scope_survives_parent_expansion(dify_http: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = dify_http
+    module = sys.modules["api.apps.restful_apis.dify_retrieval"]
+    selected = env["docs"]["Ada"]
+    kb_id = env["kbs"]["team"]
+    metadata = Mock(wraps=module.DocMetadataService.get_metadata_for_documents)
+    monkeypatch.setattr(module.DocMetadataService, "get_metadata_for_documents", metadata)
+
+    def expand(chunks: list[dict[str, Any]], tenants: list[str]) -> list[dict[str, Any]]:
+        assert tenants == [env["owners"][0]] and [chunk["doc_id"] for chunk in chunks] == [selected]
+        return [
+            {**chunks[0], "doc_id": env["docs"]["Grace"]},
+            {**chunks[0], "kb_id": env["kbs"]["me"]},
+            {**chunks[0], "doc_id": [selected], "kb_id": [kb_id], "content_with_weight": "parent"},
+        ]
+
+    env["retriever"].retrieval_by_children.side_effect = expand
+    response = post_retrieval(env, env["keys"][0], author="Ada")
+    assert response.status_code == 200, response.text
+    assert [row["content"] for row in response.json()["records"]] == ["parent"]
+    assert metadata.call_count == 1 and metadata.call_args.args[1:] == ([selected], kb_id)
+    assert response.json()["records"][0]["metadata"] == {"author": "Ada", "doc_id": selected, "document_id": selected}
+
+
+def test_no_legacy_fallback_when_metadata_absent_or_failed(dify_http: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = dify_http
+    module = sys.modules["api.apps.restful_apis.dify_retrieval"]
+    selected = env["docs"]["Ada"]
+    with env["engine"].begin() as db:
+        db.execute(sa.delete(DocumentMetadata).where(DocumentMetadata.id == selected))
+    response = post_retrieval(env, env["keys"][0])
+    assert response.status_code == 200, response.text
+    assert response.json()["records"][0]["metadata"] == {"doc_id": selected, "document_id": selected}
+    metadata = Mock(side_effect=RuntimeError("unavailable metadata store"))
+    monkeypatch.setattr(module.DocMetadataService, "get_metadata_for_documents", metadata)
+    failed = post_retrieval(env, env["keys"][0])
+    assert failed.status_code == 500 and "records" not in failed.json(), failed.text
+    with Session(env["engine"]) as db:
+        assert db.get(Document, selected).meta_fields == {"author": "legacy"}
+        assert db.get(DocumentMetadata, selected) is None
