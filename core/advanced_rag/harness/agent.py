@@ -29,7 +29,7 @@ class ResearchToolSession:
         self._seen: set[str] = set()
         self._lock = asyncio.Lock()
         self.failure: Exception | None = None
-        self.searched: set[str] = set()
+        self.searched = False
 
     def _validate(self, name: str, arguments: Row) -> bool:
         if name not in self.names:
@@ -41,6 +41,8 @@ class ResearchToolSession:
             if key == "chunk_ids":
                 if not isinstance(value, list) or not 1 <= len(value) <= 8 or not all(short_text(x) for x in value):
                     return False
+            elif key == "keywords" and value == "":
+                continue
             elif not short_text(value) or (key == "direction" and value not in ("previous", "next")):
                 return False
         return True
@@ -61,11 +63,15 @@ class ResearchToolSession:
                 if name in INSPECT:
                     chunks = INSPECT[name][0]([*self.tools.kbinfos["chunks"], *self.result["chunks"]], **arguments)
                 else:
-                    if name == "hybrid_search":
-                        self.searched.add(arguments["query"].casefold())
+                    # A scoped lookup that returned no sources is authoritative.
+                    # Never retry it as an unrestricted claim search.
+                    self.searched = True
                     found = await SEARCH[name][0](self.tools, **arguments)
                     self.tools.merge(self.result, found)
                     chunks = found["chunks"]
+                    # A structure answer is an intermediate hint, never citation text.
+                    if chunks and found.get("answer"):
+                        return json.dumps({"answer": found["answer"], "evidence": self.tools.excerpts(chunks)[:5]}, ensure_ascii=False)
                 return json.dumps(self.tools.excerpts(chunks)[:5], ensure_ascii=False)
             except Exception as error:
                 # Some native tool drivers turn errors into model-readable
@@ -116,7 +122,7 @@ async def research_agent_loop(tools: RAGTools, claim: ClaimTarget, hint: str) ->
             await _research_native(tools, session, data)
         else:
             await _research_text(tools, session, data)
-    if not session.result["chunks"] and claim.query.casefold() not in session.searched:
+    if not session.searched:
         # Non-tool models may answer in prose. Such answers are not evidence.
         await tools.progress(Stage.SEARCH)
         return await tools.lookup(claim.query)

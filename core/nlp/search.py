@@ -306,6 +306,10 @@ class Dealer:
             TAG_FLD,
         ]
         src: list[str] = list(req.get("fields", default_fields))
+        if req.get("source_read"):
+            src.extend(("removed_kwd", "toc_kwd"))
+            if self.dataStore.db_type() in ("milvus", "elasticsearch", "opensearch"):
+                src.append("compile_kwd")
         if self.dataStore.db_type() == "infinity":
             if "row_id()" not in src:
                 src.append("row_id()")
@@ -861,6 +865,8 @@ class Dealer:
         rank_feature: dict | None = None,
         search_mode: dict[str, Any] | None = None,
         kb_ids: list[str] | None = None,
+        chunk_ids: list[str] | None = None,
+        source_reader_id: str | None = None,
     ) -> dict[str, Any]:
         """
         Args:
@@ -875,7 +881,7 @@ class Dealer:
         ranks = {"total": 0, "chunks": [], "doc_aggs": {}}
         # Some storage adapters omit empty predicates. Preserve the explicit
         # empty selection before any query/embedding can broaden it.
-        if doc_ids == []:
+        if doc_ids == [] or chunk_ids == []:
             ranks["doc_aggs"] = []
             return ranks
         if not question:
@@ -903,6 +909,24 @@ class Dealer:
             "search_mode": search_mode,
         }
 
+        if source_reader_id is not None or chunk_ids is not None:
+            from api.db.services.document_service import DocumentService
+
+            tenants = [tenant_id] if isinstance(tenant_id, str) else tenant_id
+            if not source_reader_id or not kb_ids or len(kb_ids) != 1 or len(tenants) != 1 or not doc_ids:
+                raise ValueError("Compiled sources require a reader and a single dataset binding")
+            async with async_db_connection() as db:
+                live = await DocumentService.get_live_source_ids_async(db, source_reader_id, tenants[0], kb_ids[0], doc_ids)
+            doc_ids = [doc for doc in doc_ids if doc in live]
+            if not doc_ids:
+                ranks["doc_aggs"] = []
+                return ranks
+            req["doc_ids"] = doc_ids
+            req["source_read"] = True
+            if chunk_ids is not None:
+                # An adjacent entity may have no lexical overlap with the question.
+                # Read exact IDs through the normal availability and metadata filters.
+                req.update(id=chunk_ids, question="", size=len(chunk_ids), page=1)
         idxnms = index_name(tenant_id, kb_names)
         if kb_ids is not None:
             if not kb_ids:
@@ -925,7 +949,24 @@ class Dealer:
             ranks["doc_aggs"] = []
             return ranks
 
-        if rerank_mdl and sres.total > 0:
+        if source_reader_id is not None:
+            for cid in sres.ids:
+                row = sres.field[cid]
+                if (
+                    (chunk_ids is not None and cid not in chunk_ids)
+                    or _chunk_scalar(row.get("kb_id")) not in (kb_ids or ())
+                    or _chunk_scalar(row.get("doc_id")) not in (doc_ids or ())
+                    or row.get("available_int") not in (1, "1")
+                    or row.get("removed_kwd") not in (None, "", "N")
+                    or any(row.get(key) for key in ("knowledge_graph_kwd", "raptor_kwd", "compile_kwd", "toc_kwd"))
+                ):
+                    raise PermissionError("Invalid compiled source binding")
+        if chunk_ids is not None and not rerank_mdl:
+            # Preserve the publication's evidence order without inventing a
+            # lexical or vector score for an exact read.
+            sres.ids.sort(key=chunk_ids.index)
+            sim, tsim, vsim = [0.0] * len(sres.ids), None, None
+        elif rerank_mdl and sres.total > 0:
             sim, tsim, vsim = await thread_pool_exec(self.rerank_by_model, rerank_mdl, sres, question, 1 - vector_similarity_weight, vector_similarity_weight, rank_feature=rank_feature)
         else:
             # 使用实际的数据库类型判断
@@ -980,7 +1021,7 @@ class Dealer:
         sorted_idx = np.argsort(sim_np * -1, kind="stable")
 
         # When vector_similarity_weight is 0, similarity_threshold is not meaningful for term-only scores.
-        post_threshold = 0.0 if weight_dense <= 0 else similarity_threshold
+        post_threshold = 0.0 if weight_dense <= 0 or (chunk_ids is not None and not rerank_mdl) else similarity_threshold
 
         valid_idx = [int(i) for i in sorted_idx if sim_np[i] >= post_threshold]
         filtered_count = len(valid_idx)
@@ -990,7 +1031,7 @@ class Dealer:
             ranks["doc_aggs"] = []
             return ranks
 
-        begin = global_offset % RERANK_LIMIT
+        begin = global_offset if chunk_ids is not None else global_offset % RERANK_LIMIT
         end = begin + page_size
         page_idx = valid_idx[begin:end]
 

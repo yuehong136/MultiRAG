@@ -12,25 +12,34 @@ def _narrow_by_keywords(chunks: list[Row], keywords: str) -> list[Row]:
     return [c for c in chunks if any(term in (c.get("content_with_weight") or c.get("text") or "").casefold() for term in terms)]
 
 
-async def hybrid_search(tools: RAGTools, query: str) -> Row:
-    return await tools.lookup(query)
+def _narrow_result(result: Row, keywords: str) -> Row:
+    if not keywords:
+        return result
+    chunks = _narrow_by_keywords(result.get("chunks", []), ",".join(keywords.split()))
+    ids = {chunk["doc_id"] for chunk in chunks}
+    return {**result, "chunks": chunks, "doc_aggs": [doc for doc in result.get("doc_aggs", []) if doc["doc_id"] in ids], "total": len(chunks)}
 
 
-async def vector_search(tools: RAGTools, query: str) -> Row:
-    return await tools.lookup(query, mode="dense")
+async def hybrid_search(tools: RAGTools, query: str, keywords: str = "") -> Row:
+    return _narrow_result(await tools.lookup(f"{query} {keywords}".strip()), keywords)
 
 
-async def bm25_search(tools: RAGTools, query: str) -> Row:
-    return await tools.lookup(query, mode="sparse")
+async def vector_search(tools: RAGTools, query: str, keywords: str = "") -> Row:
+    return _narrow_result(await tools.lookup(f"{query} {keywords}".strip(), mode="dense"), keywords)
 
 
-async def web_search(tools: RAGTools, query: str) -> Row:
+async def bm25_search(tools: RAGTools, query: str, keywords: str = "") -> Row:
+    return _narrow_result(await tools.lookup(f"{query} {keywords}".strip(), mode="sparse"), keywords)
+
+
+async def web_search(tools: RAGTools, query: str, keywords: str = "") -> Row:
     # Do not send document excerpts, an agent rewrite, or conversation history
     # to a public search provider. The opt-in covers this user's query only.
-    return await tools.web()
+    return _narrow_result(await tools.web(), keywords)
 
 
-async def structured_query(tools: RAGTools, query: str) -> Row:
+async def structured_query(tools: RAGTools, query: str, keywords: str = "") -> Row:
+    # The SQL translator consumes the question, not prose keywords.
     if tools.sql is None:
         raise PermissionError("Structured search unavailable")
     table = await tools.sql(question=query)

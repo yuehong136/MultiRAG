@@ -32,7 +32,7 @@ def get_function_schemas(names: tuple[str, ...]) -> list[Row]:
         description = SEARCH[name][1] if name in SEARCH else INSPECT[name][1]
         fields = ("topic" if name in TOPIC_TOOLS else "query",) if name in SEARCH else INSPECT[name][2]
         props: Row = {field: {"type": "string"} for field in fields}
-        if name in navigation.NAVIGATION_KINDS:
+        if name in SEARCH:
             props["keywords"] = {"type": "string", "description": "Optional terms separated by commas or spaces."}
         if "chunk_ids" in props:
             props["chunk_ids"] = {"type": "array", "items": {"type": "string"}, "maxItems": 8}
