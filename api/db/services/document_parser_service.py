@@ -17,11 +17,14 @@ from api.db.services.document_ingest_service import DocumentMutationPlan, Select
 from api.db.services.document_status_service import finish_status_write
 from api.db.services.document_update_effects import prepare_update_effects
 from api.utils.builtin_pipelines import parser_unavailable_reason
-from api.utils.document_parser_config import merge_document_parser_config
+from api.utils.document_parser_config import DocumentParserConfigPatch, merge_document_parser_config
 from api.utils.document_parser_mode import UNSET, resolve_parser_mode, resolve_pipeline_id
 from api.utils.document_pipeline_validation import validate_document_pipeline
 from api.utils.document_update_contract import DocumentUpdateError, DocumentUpdatePatch
+from api.utils.validation_utils import ParserConfig
 from common.constants import FileSource
+
+_GLOBAL_PARSER_KEYS = ParserConfig.model_fields.keys() | DocumentParserConfigPatch.model_fields.keys() | {"table_column_overrides", "field_map"}
 
 
 def _authorize(db: Session, dataset_id: str, document_id: str, principal_id: str) -> tuple[Document, Knowledgebase]:
@@ -50,7 +53,7 @@ def _source(db: Session, doc: Document) -> tuple[str, str]:
     return doc.type, filename
 
 
-def _canvas(db: Session, identifier: str, kb: Knowledgebase, principal_id: str, *, lock: bool) -> None:
+def _canvas(db: Session, identifier: str, kb: Knowledgebase, principal_id: str, *, lock: bool) -> dict[str, Any]:
     statement = select(UserCanvas).where(UserCanvas.id == identifier)
     if lock:
         statement = statement.with_for_update(read=True)
@@ -61,8 +64,24 @@ def _canvas(db: Session, identifier: str, kb: Knowledgebase, principal_id: str, 
         raise DocumentUpdateError("A document DataFlow is required.")
     try:
         validate_document_pipeline(canvas.dsl)
+        return canvas.dsl.get("dsl", canvas.dsl)["components"]
     except Exception:
         raise DocumentUpdateError("Document pipeline definition is invalid.") from None
+
+
+def _switch_pipeline_config(components: dict[str, Any], config: dict[str, Any], inherited: dict[str, Any]) -> dict[str, Any]:
+    """Keep document settings, resetting only IDs the newly authorized graph can consume."""
+    result = copy.deepcopy(config)
+    for identifier, node in components.items():
+        if identifier in _GLOBAL_PARSER_KEYS and (identifier in result or identifier in inherited):
+            raise DocumentUpdateError("Document pipeline component conflicts with a parser setting.")
+        result.pop(identifier, None)
+        if identifier in inherited:
+            params = inherited[identifier]
+            if node["obj"]["component_name"] == "File" or not isinstance(params, dict) or "outputs" in params:
+                raise DocumentUpdateError("Dataset pipeline configuration is invalid.")
+            result[identifier] = copy.deepcopy(params)
+    return result
 
 
 def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, request: DocumentUpdatePatch, principal_id: str, *, lock: bool = False) -> DocumentMutationPlan:
@@ -108,7 +127,13 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
     except ValueError:
         raise DocumentUpdateError("Document parser selection or configuration is invalid.") from None
     if plan.pipeline_id:
-        _canvas(db, plan.pipeline_id, kb, principal_id, lock=lock)
+        components = _canvas(db, plan.pipeline_id, kb, principal_id, lock=lock)
+        if plan.pipeline_id != current_flow:
+            config = values.get("parser_config", doc.parser_config)
+            inherited = kb.parser_config if plan.pipeline_id == kb.pipeline_id else {}
+            if not isinstance(config, dict) or not isinstance(inherited, dict):
+                raise DocumentUpdateError("Document parser selection or configuration is invalid.")
+            values["parser_config"] = _switch_pipeline_config(components, config, inherited)
     if "chunk_method" in provided:
         values["parser_id"] = plan.parser_id
     if "pipeline_id" in provided or (("chunk_method" in provided or group_changed) and current_flow):
