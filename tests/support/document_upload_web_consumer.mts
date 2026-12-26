@@ -18,6 +18,7 @@ const { createServer } = await import(pathToFileURL(require.resolve('vite')).hre
 const { JSDOM } = require('jsdom')
 const dom = new JSDOM('', { url: base })
 const cacheDir = await mkdtemp(join(tmpdir(), 'upload-vite-'))
+let acceptedResponse: unknown
 const receipts: { name: string, status: number, code: number, message: string }[] = []
 class ScratchXHR extends dom.window.XMLHttpRequest {
   open(method: string, url: string) {
@@ -31,7 +32,8 @@ class ScratchXHR extends dom.window.XMLHttpRequest {
     assert.equal(files.length, 1)
     const name = (files[0] as File).name
     this.addEventListener('load', () => {
-      const { code, message } = JSON.parse(this.responseText)
+      const { code, message, data } = JSON.parse(this.responseText)
+      if (code === 0) acceptedResponse = data
       receipts.push({ name, status: this.status, code, message })
     })
     super.send(body)
@@ -49,6 +51,7 @@ try {
     logLevel: 'error',
   })
   const { apiClient } = await vite.ssrLoadModule(root + '/src/api/client.ts')
+  const { confirmUpload } = await vite.ssrLoadModule(root + '/src/pages/knowledge/uploads/confirm-upload.ts')
   const queue = await vite.ssrLoadModule(root + '/src/pages/knowledge/uploads/upload-store.ts')
   const { File, FormData } = dom.window
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, File, FormData, XMLHttpRequest: ScratchXHR })
@@ -74,6 +77,10 @@ try {
     assert.equal(rejected.status, 'failed')
     assert.equal(rejected.documentId, undefined)
     assert.equal(receipts.length, 2)
+    // A successful response confirms only its own file and dataset.
+    assert.equal(confirmUpload(valid, dataset, acceptedResponse)?.id, confirmed.documentId)
+    assert.equal(confirmUpload(invalid, dataset, acceptedResponse), undefined)
+    assert.equal(confirmUpload(valid, 'another-dataset', acceptedResponse), undefined)
     // The retry action is a no-op for a confirmed file, even when called directly.
     queue.retryUpload(confirmed.id)
     queue.retryUpload(rejected.id)
