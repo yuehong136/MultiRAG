@@ -32,8 +32,11 @@ import (
 	agenttool "multirag/internal/agent/tool"
 	"multirag/internal/common"
 	"multirag/internal/dao"
+	"multirag/internal/engine"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/server"
+	"multirag/internal/service/nlp"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
 	"multirag/internal/tokenizer"
@@ -1154,4 +1157,115 @@ func TestAgentExecutionIntegrationExeSQL(t *testing.T) {
 			f.journal.Event("agent-sql-sequence-readback", map[string]any{"unchanged": unchanged, "write": write})
 		})
 	}
+}
+
+// Only the document index is controlled. The Agent runner, knowledge base
+// permissions, document lookup, session persistence and Redis are real.
+type agentRetrievalEngine struct {
+	engine.DocEngine
+	requests []*types.SearchRequest
+}
+
+func (e *agentRetrievalEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.requests = append(e.requests, req)
+	return &types.SearchResult{Chunks: []map[string]any{{"id": "chunk-1", "doc_id": "doc-1", "kb_id": "kb-1", "docnm_kwd": "report", "content_ltks": "budget plan", "content_with_weight": "budget plan {sys.query} {{sys.query}}"}}, Total: 1}, nil
+}
+func (*agentRetrievalEngine) GetDocIDs(_ []map[string]any) []string { return []string{"chunk-1"} }
+func (*agentRetrievalEngine) GetFields(chunks []map[string]any, _ []string) map[string]map[string]any {
+	return map[string]map[string]any{"chunk-1": chunks[0]}
+}
+func (*agentRetrievalEngine) GetAggregation(_ []map[string]any, _ string) []map[string]any {
+	return nil
+}
+func (*agentRetrievalEngine) GetHighlight(_ []map[string]any, _ []string, _ string) map[string]string {
+	return nil
+}
+
+func TestAgentExecutionIntegrationRetrievalMessage(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	if nlp.GetQueryBuilder() == nil {
+		if err := nlp.InitQueryBuilder(filepath.Join("..", "..", "resource", "wordnet")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index := &agentRetrievalEngine{}
+	previous := agenttool.GetRetrievalService()
+	agenttool.SetRetrievalService(agenttool.NewNLPRetrievalAdapterFromDeps(index))
+	t.Cleanup(func() { agenttool.SetRetrievalService(previous) })
+
+	dsl := json.RawMessage(`{"version":1,"components":{
+		"begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["search"]},
+		"search":{"obj":{"component_name":"Retrieval","params":{"dataset_ids":[],"kb_ids":["kb-1"],"top_n":3,"top_k":99}},"upstream":["begin"],"downstream":["message"]},
+		"message":{"obj":{"component_name":"Message","params":{"content":[""]}},"upstream":["search"],"downstream":[]}
+	}}`)
+	row := f.create(t, svc, f.owner, dsl, "team")
+	sessionID := agentTestID()
+	key := agentSessionKey(f.team, row.ID, sessionID)
+	f.journal.Event("reserve-agent-retrieval-fixture", map[string]any{
+		"tables":     []string{"usr_ai.t_ai_knowledgebases", "usr_ai.t_ai_documents", "usr_ai.t_ai_api4conversations"},
+		"dataset_id": "kb-1", "document_id": "doc-1", "session_id": sessionID, "redis_key": key,
+	})
+	if count, err := f.redisRead.Exists(t.Context(), key).Result(); err != nil || count != 0 {
+		t.Fatal("session key must be absent before test")
+	}
+	f.keys = append(f.keys, key)
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_knowledgebases(id varchar(32) PRIMARY KEY, tenant_id varchar(32), created_by varchar(32), status varchar(1), permission text, name text);
+ CREATE TABLE usr_ai.t_ai_documents(id varchar(32) PRIMARY KEY,kb_id varchar(32));
+ CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,update_time bigint,update_date timestamptz)`)
+	f.exec(t, `INSERT INTO t_ai_knowledgebases(id, tenant_id, created_by, status, permission, name) VALUES ('kb-1', ?, ?, '1','team','shared')`, f.owner, f.owner)
+	f.exec(t, `INSERT INTO t_ai_documents(id, kb_id) VALUES ('doc-1','kb-1')`)
+	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.team)
+
+	runID := f.reserveRun(t, svc)
+	events := f.run(t, svc, f.team, row.ID, &AgentRunRequest{Query: "budget plan", sessionID: sessionID})
+	if f.record(t, runID).Status != "succeeded" {
+		t.Fatalf("retrieval failed: %+v", events)
+	}
+	if len(index.requests) != 1 || strings.Join(index.requests[0].IndexNames, ",") != "multirag_"+f.owner || strings.Join(index.requests[0].KbIDs, ",") != "kb-1" {
+		t.Fatalf("unexpected index scope: %+v", index.requests)
+	}
+	const want = "[ID:chunk-1] budget plan {sys.query} {{sys.query}}\n"
+	message := agentEvent(t, events, "message").Data
+	if message["content"] != want {
+		t.Fatalf("expected literal retrieved text, got %v", message["content"])
+	}
+	for _, frame := range []map[string]any{message, agentEvent(t, events, "message_end").Data} {
+		ref, _ := frame["reference"].(map[string]any)
+		if ref["total"] != 1 || len(ref["chunks"].([]any)) != 1 || len(ref["doc_aggs"].([]any)) != 1 {
+			t.Fatalf("unexpected references: %v", frame)
+		}
+	}
+	checkStoredTurn := func() {
+		t.Helper()
+		var content, id, doc, dataset, name, agg string
+		var messages, refs int
+		err := f.read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message),jsonb_array_length(reference),message->1->>'content',
+ reference->0->'chunks'->0->>'chunk_id',reference->0->'chunks'->0->>'doc_id',reference->0->'chunks'->0->>'dataset_id',
+ reference->0->'chunks'->0->>'document_name',reference->0->'doc_aggs'->0->>'doc_id' FROM t_ai_api4conversations WHERE id=$1`, sessionID).Scan(&messages, &refs, &content, &id, &doc, &dataset, &name, &agg)
+		if err != nil || messages != 2 || refs != 1 || content != want || id != "chunk-1" || doc != "doc-1" || dataset != "kb-1" || name != "report" || agg != doc {
+			t.Fatalf("session readback: %d/%d %q %q %q %q %q %q err=%v", messages, refs, content, id, doc, dataset, name, agg, err)
+		}
+	}
+	checkStoredTurn()
+
+	f.exec(t, `UPDATE t_ai_knowledgebases SET permission='me' WHERE id='kb-1'`)
+	// As in RunAgentChat, claim the next turn against the completed run.
+	previousRun, err := f.redisRead.Get(t.Context(), key).Result()
+	if err != nil || previousRun != runID {
+		t.Fatal("completed retrieval run not bound to its session")
+	}
+	failedID := f.reserveRun(t, svc)
+	events = f.run(t, svc, f.team, row.ID, &AgentRunRequest{Query: "budget plan", sessionID: sessionID, previousRun: previousRun})
+	if f.record(t, failedID).Status != "failed" || len(index.requests) != 1 {
+		t.Fatalf("revoked access reached document index: %v", events)
+	}
+	agentEvent(t, events, "error")
+	for _, event := range events {
+		if event.Event == "message" || event.Event == "message_end" {
+			t.Fatal("revoked dataset emitted a message")
+		}
+	}
+	checkStoredTurn()
+	f.journal.Event("agent-retrieval-readback", map[string]any{"references": 1, "index_calls": len(index.requests), "revocation_preserved_turn": true})
 }
