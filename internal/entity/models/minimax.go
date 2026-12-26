@@ -45,6 +45,7 @@ func minimaxChatBody(modelName string, messages []Message, config *ChatConfig, s
 
 	// The entry point determines the response protocol, regardless of config.Stream.
 	body := map[string]interface{}{"model": modelName, "messages": apiMessages, "stream": stream, "temperature": 1}
+	addBoundChatTools(body, config, stream)
 	if config == nil {
 		return body, nil
 	}
@@ -122,6 +123,9 @@ func (m *MinimaxModel) chat(modelName string, messages []Message, apiConfig *API
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if config != nil && config.Tools != nil {
+		return decodeBoundToolResponse(resp.Body, apiConfig)
+	}
 	var result struct {
 		aliyunChatResponse
 		minimaxStatus
@@ -162,6 +166,9 @@ func (m *MinimaxModel) ChatStreamlyWithSender(modelName string, messages []Messa
 		return err
 	}
 	defer resp.Body.Close()
+	if modelConfig != nil && modelConfig.Tools != nil {
+		return readLegacyChatWithTools(resp.Body, apiConfig, true, sender, modelConfig)
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer, finished := false, false

@@ -158,6 +158,30 @@ func TestEinoAdapterHTTPReaderCloseCancelsRequest(t *testing.T) {
 }
 
 func TestEinoDeepSeekBoundToolsAndHistory(t *testing.T) {
+	checkBoundToolsAndHistory(t, func(url string) ModelDriver { return newDeepSeekForTest(url) })
+}
+
+func TestEinoProviderBoundToolsAndHistory(t *testing.T) {
+	for _, provider := range []string{"moonshot", "minimax", "baidu"} {
+		t.Run(provider, func(t *testing.T) {
+			checkBoundToolsAndHistory(t, func(url string) ModelDriver {
+				bases := map[string]string{"default": url}
+				suffix := URLSuffix{Chat: "chat/completions"}
+				switch provider {
+				case "moonshot":
+					return NewMoonshotModel(bases, suffix)
+				case "minimax":
+					return NewMinimaxModel(bases, suffix)
+				default:
+					return NewBaiduModel(bases, suffix)
+				}
+			})
+		})
+	}
+}
+
+func checkBoundToolsAndHistory(t *testing.T, driver func(string) ModelDriver) {
+	t.Helper()
 	var requests atomic.Int32
 	srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -201,7 +225,7 @@ func TestEinoDeepSeekBoundToolsAndHistory(t *testing.T) {
 		io.WriteString(w, `{"choices":[{"finish_reason":"tool_calls","message":{"reasoning_content":"\nthinking","content":null,"tool_calls":[{"type":"function","id":"first","function":{"name":"search_my_dataset","arguments":"{\"query\":\"a\"}"}}]}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`)
 	}))
 	key, name := "test", "deepseek-chat"
-	cm := NewChatModel(newDeepSeekForTest(srv.URL), &name, &APIConfig{APIKey: &key})
+	cm := NewChatModel(driver(srv.URL), &name, &APIConfig{APIKey: &key})
 	base := NewEinoChatModel(cm, nil)
 	info := &schema.ToolInfo{Name: "search_my_dataset", Desc: "Search.", ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{"query": {Type: schema.String, Required: true}})}
 	bound, err := base.WithTools([]*schema.ToolInfo{info})
@@ -253,5 +277,28 @@ func TestDeepSeekRejectsIncompleteCalls(t *testing.T) {
 		if err == nil || cfg.ToolCallsResult != nil {
 			t.Fatal("invalid call accepted")
 		}
+	}
+}
+
+func TestProviderToolDefaultsAndErrors(t *testing.T) {
+	cfg := &ChatConfig{Tools: []any{map[string]any{"type": "function"}}}
+	for _, test := range []struct {
+		name  string
+		build func(string, []Message, *ChatConfig, bool) (map[string]any, error)
+		temp  any
+	}{
+		{"minimax", minimaxChatBody, 1}, {"moonshot", moonshotChatBody, 0.6}, {"baidu", baiduChatBody, nil},
+	} {
+		body, err := test.build("fixture", []Message{{Role: "user", Content: "question"}}, cfg, true)
+		if err != nil || body["tools"] == nil || body["tool_choice"] != "auto" || (test.temp != nil && body["temperature"] != test.temp) {
+			t.Fatal(test.name, err, body)
+		}
+	}
+	invalid := `{"base_resp":{"status_code":1001},"choices":[{"message":{"content":"rejected"}}]}`
+	if _, err := decodeBoundToolResponse(strings.NewReader(invalid), &APIConfig{}); err == nil {
+		t.Fatal("provider error accepted")
+	}
+	if err := readLegacyChatWithTools(strings.NewReader("data: "+invalid+"\n\ndata: [DONE]\n\n"), &APIConfig{}, true, func(*string, *string) error { return nil }, cfg); err == nil {
+		t.Fatal("provider stream error accepted")
 	}
 }

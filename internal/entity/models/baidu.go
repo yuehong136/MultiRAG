@@ -1,6 +1,10 @@
 package models
 
-import "strings"
+import (
+	"fmt"
+	"net/http"
+	"strings"
+)
 
 // BaiduModel implements Qianfan chat, embeddings, reranking and model discovery.
 type BaiduModel struct{ *openAIChatDriver }
@@ -14,6 +18,7 @@ func baiduChatBody(name string, messages []Message, config *ChatConfig, stream b
 	if err != nil || config == nil {
 		return body, err
 	}
+	addBoundChatTools(body, config, stream)
 	if stream && config.DoSample != nil {
 		body["do_sample"] = *config.DoSample
 	}
@@ -48,6 +53,20 @@ func baiduChatBody(name string, messages []Message, config *ChatConfig, stream b
 }
 
 func (b *BaiduModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+	if config != nil && config.Tools != nil {
+		local, cancel := modelCallConfig(api)
+		defer cancel()
+		body, err := baiduChatBody(name, messages, config, false)
+		if err != nil {
+			return nil, err
+		}
+		response, err := b.request(http.MethodPost, b.URLSuffix.Chat, local, body)
+		if err != nil {
+			return nil, err
+		}
+		defer response.Body.Close()
+		return decodeBoundToolResponse(response.Body, local)
+	}
 	response, err := b.openAIChatDriver.ChatWithMessages(name, messages, api, config)
 	if err != nil {
 		return nil, err
@@ -70,3 +89,24 @@ func (b *BaiduModel) Rerank(name *string, query string, texts []string, api *API
 }
 
 var _ ModelDriver = (*BaiduModel)(nil)
+
+func (b *BaiduModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
+	if config == nil || config.Tools == nil {
+		return b.openAIChatDriver.ChatStreamlyWithSender(name, messages, api, config, sender)
+	}
+	if sender == nil {
+		return fmt.Errorf("model stream sender is required")
+	}
+	local, cancel := modelStreamConfig(api)
+	defer cancel()
+	body, err := baiduChatBody(name, messages, config, true)
+	if err != nil {
+		return err
+	}
+	response, err := b.request(http.MethodPost, b.URLSuffix.Chat, local, body)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	return readLegacyChatWithTools(response.Body, local, true, sender, config)
+}
