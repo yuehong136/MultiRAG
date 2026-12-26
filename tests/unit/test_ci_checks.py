@@ -59,6 +59,24 @@ def test_scope_uses_final_checkout_and_fails_closed(monkeypatch: pytest.MonkeyPa
     assert changed_scope("workflow_dispatch", payload)
 
 
+@pytest.mark.parametrize(
+    "names,runtime",
+    [
+        (b"docs/a space.md\0docs/line\nbreak.rst\0", False),
+        (b"docs/guide.md\0src/line\nbreak.py\0", True),
+        (b"docs/guide.md\0app/legacy-\xff.py\0", True),
+        (b"docs/ok.md\0Docs/ok.md\0", True),
+    ],
+)
+def test_changed_scope_preserves_git_filename_boundaries(monkeypatch: pytest.MonkeyPatch, names: bytes, runtime: bool) -> None:
+    def diff(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        assert "-z" in command and kwargs["capture_output"]
+        return subprocess.CompletedProcess(command, 0, names)
+
+    monkeypatch.setattr("scripts.ci_checks.subprocess.run", diff)
+    assert changed_scope("push", {"before": "a" * 40}) is runtime
+
+
 def needs(runtime: bool) -> dict[str, Any]:
     return {name: {"result": "skipped" if not runtime and name in RUNTIME_JOBS else "success", "outputs": {"runtime": str(runtime).lower()}} for name in {"changes", "lint", "security"} | RUNTIME_JOBS}
 

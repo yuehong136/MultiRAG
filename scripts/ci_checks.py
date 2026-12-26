@@ -250,7 +250,12 @@ def changed_scope(event: str, payload: dict[str, Any]) -> bool:
     result = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"], cwd=ROOT, capture_output=True, check=False)
     if result.returncode:
         return True
-    return requires_runtime([path for path in result.stdout.decode().split("\0") if path])
+    # Git -z reports raw filesystem names. Newlines are part of a name.
+    try:
+        paths = [os.fsdecode(path) for path in result.stdout.split(b"\0") if path]
+    except UnicodeDecodeError:
+        return True
+    return requires_runtime(paths)
 
 
 def core_partition(index: int, count: int = CORE_SHARDS) -> list[Path]:
