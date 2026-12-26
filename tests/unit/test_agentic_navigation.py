@@ -305,3 +305,21 @@ async def test_map_route_does_not_retry_empty_scoped_reads_or_override_explicit_
     assert "doc_ids" not in calls[-1]
     await dataset_navigate(Turn([], docs=[]).tools, "River")
     assert len(calls) == 3
+
+
+async def test_map_miss_never_reuses_a_cache_or_asks_for_an_outline() -> None:
+    turn = Turn([published("id", "tree")])
+    calls: list[Row] = []
+
+    async def retrieve(**options: Any) -> Row:
+        calls.append(options)
+        assert options.get("dataset_map_fallback") is True
+        assert options["source_reader_id"] == "member" and options["kb_ids"] == ["kb"] and options["tenant_id"] == ["owner"]
+        assert options["filter_exp"] == "allowed" and "doc_ids" not in options
+        chunks = [{"kb_id": "kb", "doc_id": doc, "chunk_id": "c" + doc, "content_with_weight": "Visible evidence for " + doc} for doc in ("a", "b")] if len(calls) == 1 else []
+        return {"chunks": chunks, "doc_aggs": [], "total": len(chunks)}
+
+    tools = RAGTools(turn, {}, partial(retrieve, kb_ids=["kb"], kb_names=["library"], tenant_id=["owner"], filter_exp="allowed"), reader_id="member", compilation=turn.tools.compilation)
+    assert len((await dataset_navigate(tools, "River"))["chunks"]) == 2
+    assert not (await dataset_navigate(tools, "River"))["chunks"]
+    assert not turn.prompts and len(calls) == 2

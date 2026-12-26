@@ -201,7 +201,7 @@ class Dealer:
         async with async_db_connection() as db:
             return await DocumentService.get_existing_ids_async(db, doc_ids)
 
-    async def _prune_deleted_chunks(self, sres: SearchResult, kb_ids: list[str] | None = None) -> SearchResult:
+    async def _prune_deleted_chunks(self, sres: SearchResult, kb_ids: list[str] | None = None, *, source_scope: tuple[str, str, str] | None = None) -> SearchResult:
         # Fallback for residual index chunks after their document SQL row is
         # removed. Physical cleanup still belongs to the document delete path;
         # retrieval only filters candidates with no verifiable parent. Dataset
@@ -211,8 +211,17 @@ class Dealer:
         fields = sres.field or {}
         doc_ids = [_chunk_scalar(chunk.get("doc_id")) for chunk_id in sres.ids if (chunk := fields.get(chunk_id)) and not _is_dataset_raptor_chunk(chunk) and _chunk_scalar(chunk.get("doc_id"))]
         summary_kb_ids = [_chunk_scalar(chunk.get("kb_id")) for chunk_id in sres.ids if (chunk := fields.get(chunk_id)) and _is_dataset_raptor_chunk(chunk)]
-        existing = await self._existing_doc_ids(doc_ids)
-        existing_kbs = await self._existing_kb_ids(summary_kb_ids)
+        if source_scope is not None:
+            from api.db.services.document_service import DocumentService
+
+            # Only verify this search window, before any passage can reach
+            # a reranker. A map lookup must never return dataset summaries.
+            async with async_db_connection() as db:
+                existing = await DocumentService.get_live_source_ids_async(db, *source_scope, doc_ids)
+            existing_kbs: set[str] = set()
+        else:
+            existing = await self._existing_doc_ids(doc_ids)
+            existing_kbs = await self._existing_kb_ids(summary_kb_ids)
         if kb_ids is not None:
             existing_kbs.intersection_update(kb_ids)
         ids = [
@@ -867,6 +876,7 @@ class Dealer:
         kb_ids: list[str] | None = None,
         chunk_ids: list[str] | None = None,
         source_reader_id: str | None = None,
+        dataset_map_fallback: bool = False,
     ) -> dict[str, Any]:
         """
         Args:
@@ -909,7 +919,24 @@ class Dealer:
             "search_mode": search_mode,
         }
 
-        if source_reader_id is not None or chunk_ids is not None:
+        fallback_scope = None
+        if dataset_map_fallback:
+            from sqlalchemy import select
+
+            from api.db.db_models import Knowledgebase
+            from api.db.services.knowledgebase_service import KnowledgebaseService
+
+            tenants = [tenant_id] if isinstance(tenant_id, str) else tenant_id
+            if not source_reader_id or not kb_ids or len(kb_ids) != 1 or len(tenants) != 1 or doc_ids is not None or chunk_ids is not None:
+                raise ValueError("Dataset map fallback requires a reader and a single dataset binding")
+            fallback_scope = source_reader_id, tenants[0], kb_ids[0]
+            stmt = select(Knowledgebase.id).where(Knowledgebase.id == kb_ids[0], Knowledgebase.tenant_id == tenants[0], KnowledgebaseService._visibility_and_status_filter(source_reader_id))
+            async with async_db_connection() as db:
+                if await db.scalar(stmt) is None:
+                    ranks["doc_aggs"] = []
+                    return ranks
+            req["source_read"] = True
+        elif source_reader_id is not None or chunk_ids is not None:
             from api.db.services.document_service import DocumentService
 
             tenants = [tenant_id] if isinstance(tenant_id, str) else tenant_id
@@ -944,7 +971,10 @@ class Dealer:
 
         sres = await self.search(req, idxnms, search_kb_ids, embd_mdl, highlight=highlight, rank_feature=rank_feature)
         # Prune before either local scoring or an external reranker sees text.
-        sres = await self._prune_deleted_chunks(sres, kb_ids)
+        if fallback_scope is not None:
+            sres = await self._prune_deleted_chunks(sres, kb_ids, source_scope=fallback_scope)
+        else:
+            sres = await self._prune_deleted_chunks(sres, kb_ids)
         if not sres.ids:
             ranks["doc_aggs"] = []
             return ranks
@@ -955,7 +985,7 @@ class Dealer:
                 if (
                     (chunk_ids is not None and cid not in chunk_ids)
                     or _chunk_scalar(row.get("kb_id")) not in (kb_ids or ())
-                    or _chunk_scalar(row.get("doc_id")) not in (doc_ids or ())
+                    or (not dataset_map_fallback and _chunk_scalar(row.get("doc_id")) not in (doc_ids or ()))
                     or row.get("available_int") not in (1, "1")
                     or row.get("removed_kwd") not in (None, "", "N")
                     or any(row.get(key) for key in ("knowledge_graph_kwd", "raptor_kwd", "compile_kwd", "toc_kwd"))

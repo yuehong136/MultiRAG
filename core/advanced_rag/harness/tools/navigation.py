@@ -17,7 +17,7 @@ from ...agentic_rag import RAGTools
 from ..planner import short_text
 from ..route import _extract_json
 from ..types import Row
-from .search import _narrow_result, hybrid_search
+from .search import _narrow_result
 
 NAVIGATION_KINDS = {
     "dataset_navigate": ("dataset_nav", "tree"),
@@ -238,18 +238,19 @@ async def dataset_navigate(tools: RAGTools, topic: str, keywords: str = "", doc_
     """Use a published dataset map only for routing. Evidence always comes from the source reader."""
     scoped = doc_scope if doc_scope is not None else tools.doc_ids
     if scoped is not None:
-        routed = dict.fromkeys(tools.bindings, scoped)
+        routed: dict[str, list[str] | None] = dict.fromkeys(tools.bindings, scoped)
     else:
-        routed = await finish_owned_work(asyncio.to_thread(_route_dataset_docs, tools, topic))
+        routed = dict(await finish_owned_work(asyncio.to_thread(_route_dataset_docs, tools, topic)))
         if not routed:
-            return await hybrid_search(tools, topic, keywords)
+            # A miss still needs the same live reader checks as a routed hit.
+            routed = dict.fromkeys(tools.bindings)
 
     query = f"{topic} {keywords}".strip()
     result: Row = {"chunks": [], "doc_aggs": [], "total": 0}
     for kb, docs in routed.items():
-        found = _narrow_result(await tools.lookup(query, kb=kb, docs=docs), keywords)
+        found = _narrow_result(await tools.lookup(query, kb=kb, docs=docs, dataset_map=True), keywords)
         tools.merge(result, found)
-    if scoped is None and tools.chat_mdl is not None:
+    if scoped is None and any(routed.values()) and tools.chat_mdl is not None:
         # Generate an optional hint only from reader-visible passages. Neither
         # cluster names nor their summaries are safe claim evidence.
         sources: dict[tuple[str, str], list[str]] = defaultdict(list)
