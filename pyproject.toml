@@ -296,6 +296,7 @@ constraint-dependencies = [
     # file_name，可越界读取本地文件。BCEmbedding/FlagEmbedding 间接引入该包；
     # 用 constraint 保留间接依赖属性，并防止将来重锁回退到受影响版本。
     "datasets>=5.0.1,<6.0.0",
+    "urllib3>=2.7.0",
 ]
 python-install-mirror = "http://maven.datav.com/repository/static/indygreg/python-build-standalone/"
 # BCEmbedding 0.1.5 pins Transformers <4.37 in historical wheel metadata.

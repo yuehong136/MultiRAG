@@ -23,5 +23,8 @@ test = [
 [project.scripts]
 multirag-cli = "multirag_cli:main"
 
+[tool.uv]
+constraint-dependencies = ["urllib3>=2.7.0"]
+
 [tool.setuptools]
 py-modules = ["multirag_cli", "parser", "http_client", "multirag_client", "user"]

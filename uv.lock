@@ -17,6 +17,7 @@ constraints = [
     { name = "fastmcp-slim", specifier = ">=4.2.11,<5", index = "https://pypi.org/simple" },
     { name = "pyasn1", specifier = ">=0.6.3" },
     { name = "sentence-transformers", specifier = "==5.6.0" },
+    { name = "urllib3", specifier = ">=2.7.0" },
 ]
 overrides = [
     { name = "attrs", specifier = ">=23.1.0" },
