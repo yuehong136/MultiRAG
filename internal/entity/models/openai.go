@@ -17,14 +17,8 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 		if stream {
 			body["stream_options"] = map[string]any{"include_usage": true}
 		}
+		addBoundChatTools(body, cfg, stream)
 		if cfg != nil {
-			if cfg.Tools != nil {
-				body["tools"] = cfg.Tools
-				body["tool_choice"] = "auto"
-				if cfg.ToolChoice != nil {
-					body["tool_choice"] = *cfg.ToolChoice
-				}
-			}
 			if cfg.FrequencyPenalty != nil {
 				body["frequency_penalty"] = *cfg.FrequencyPenalty
 			}

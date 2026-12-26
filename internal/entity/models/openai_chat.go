@@ -202,7 +202,7 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if d.provider == "xiaomi" && body["tools"] != nil {
+	if body["tools"] != nil {
 		return decodeBoundToolResponse(resp.Body, local)
 	}
 	var result struct {
@@ -247,8 +247,8 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 		}
 	}
 	message := result.Choices[0].Message
-	if config != nil && config.Tools != nil && len(message.ToolCalls) > 0 {
-		return &ChatResponse{ToolCalls: message.ToolCalls, Usage: extractUsageFromMap(result.Usage)}, nil
+	if len(message.ToolCalls) != 0 {
+		return nil, fmt.Errorf("unrequested tool call")
 	}
 	content, extraReasoning, err := d.decodeContent(message.Content)
 	if err != nil {
@@ -341,13 +341,12 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 	if active != nil {
 		resp.Body = &activeModelStream{ReadCloser: resp.Body, active: active}
 	}
-	if d.provider == "xiaomi" && body["tools"] != nil {
+	if body["tools"] != nil {
 		return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, config)
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer, finished := false, false
-	toolCalls := map[int]*openAIToolDelta{}
 	extractor := &novitaThinkExtractor{}
 	emit := func(content, reasoning string) error {
 		if err := requestContext(apiConfig).Err(); err != nil {
@@ -379,18 +378,6 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 					return err
 				}
 			}
-		}
-		if len(toolCalls) > 0 && config != nil && config.ToolCallsResult != nil {
-			calls := make([]map[string]interface{}, 0, len(toolCalls))
-			for i := 0; i < len(toolCalls); i++ {
-				call := toolCalls[i]
-				if call == nil || call.ID == "" || call.Function.Name == "" {
-					return fmt.Errorf("incomplete stream tool call")
-				}
-				calls = append(calls, map[string]interface{}{"id": call.ID, "type": "function", "function": map[string]interface{}{"name": call.Function.Name, "arguments": call.Function.Arguments}})
-			}
-			*config.ToolCallsResult = calls
-			return nil
 		}
 		if !receivedAnswer {
 			return fmt.Errorf("openai-compatible: stream returned no text answer")
@@ -475,22 +462,8 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 			choice.Delta = &openAIStreamDelta{}
 		}
 		delta := choice.Delta
-		if len(delta.ToolCalls) > 0 && config != nil && config.Tools != nil {
-			for _, fragment := range delta.ToolCalls {
-				if fragment.Index < 0 || fragment.Index >= 128 {
-					return fmt.Errorf("invalid tool call index")
-				}
-				current := toolCalls[fragment.Index]
-				if current == nil {
-					current = &openAIToolDelta{}
-					toolCalls[fragment.Index] = current
-				}
-				if fragment.ID != "" {
-					current.ID = fragment.ID
-				}
-				current.Function.Name += fragment.Function.Name
-				current.Function.Arguments += fragment.Function.Arguments
-			}
+		if len(delta.ToolCalls) > 0 {
+			return fmt.Errorf("unrequested tool call fragment")
 		}
 		if d.thinkingAlias && (delta.Reasoning == nil || *delta.Reasoning == "") && (delta.RouterReasoning == nil || *delta.RouterReasoning == "") && len(delta.Thinking) > 0 && string(delta.Thinking) != "null" {
 			var thinking string
@@ -542,9 +515,6 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 			finish = event.FinishReason
 		}
 		if finish != nil && *finish != "" {
-			if len(toolCalls) > 0 {
-				return complete()
-			}
 			if d.waitForStreamEOF {
 				finished = true
 				continue

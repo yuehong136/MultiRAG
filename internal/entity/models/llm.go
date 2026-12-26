@@ -330,6 +330,10 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			select {
 			case e, ok := <-events:
 				if !ok {
+					// Cancellation and the provider closing events can race.
+					if err := callCtx.Err(); err != nil {
+						sw.Send(nil, err)
+					}
 					return
 				}
 				if sw.Send(e.message, e.err) {
