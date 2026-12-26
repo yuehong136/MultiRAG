@@ -75,7 +75,7 @@ def audio_provider(rest_chat_contract: RestChatContract, monkeypatch: pytest.Mon
 
         def tts(self, text: str) -> Iterator[bytes | int]:
             state["tts"].append(text)
-            if state["failure"] == "provider":
+            if state["failure"] == "provider" or text == "失败":
                 raise RuntimeError("Controlled speech failure")
             yield f"audio:{text}|".encode()
             yield 0
@@ -141,6 +141,7 @@ def test_transcription_success_failure_and_cleanup(rest_chat_contract: RestChatC
     for failure in ("constructor", "provider"):
         audio["failure"] = failure
         response = transcribe()
+        assert "Controlled" not in response.text
         if stream and failure == "provider":
             events = sse_frames(response)
             assert events[-1]["event"] == "error" and not any(event.get("event") == "final" for event in events)
@@ -162,8 +163,44 @@ def test_speech_stream_and_failure_contract(rest_chat_contract: RestChatContract
     assert response.status_code == 200 and response.headers["content-type"].startswith("audio/mpeg")
     assert response.headers["cache-control"] == "no-cache" and response.headers["x-accel-buffering"] == "no"
     assert response.content == "audio:第一句|audio:第二句|".encode() and audio["tts"] == ["第一句", "第二句"]
+    partial = ctx.request("POST", path, credential=credential, json={"text": "失败。第一句！失败：第二句；失败"})
+    assert partial.status_code == 200 and partial.headers["content-type"].startswith("audio/mpeg")
+    assert partial.content == response.content
+    assert audio["tts"][-5:] == ["失败", "第一句", "失败", "第二句", "失败"]
     audio["failure"] = "provider"
-    failed = ctx.request("POST", path, credential=credential, json={"text": "失败"})
-    error = sse_frames(failed)
-    assert error[0]["code"] == 500 and "Controlled speech failure" in error[0]["message"]
+    failed = ctx.request("POST", path, credential=credential, json={"text": "失败。还是失败"})
+    assert failed.headers["content-type"].startswith("application/json")
+    assert failed.json()["code"] != 0 and failed.json()["message"] == "Speech synthesis produced no audio"
+    assert "Controlled" not in failed.text
+    assert ctx.request("POST", path, credential=credential, json={"text": "   "}).json()["code"] != 0
+    assert ctx.request("POST", path, credential=credential, json={"text": "x" * (1 << 20)}).status_code == 413
+    assert audio["tts"][-2:] == ["失败", "还是失败"]
+    assert ctx.snapshot() == before
+
+
+@pytest.mark.parametrize("credential", ["jwt", "api_key"])
+def test_transcription_multipart_stream_contract(rest_chat_contract: RestChatContract, audio_provider: dict[str, Any], credential: str) -> None:
+    ctx, audio = rest_chat_contract, audio_provider
+    before = ctx.snapshot()
+    path = "/chat/audio/transcription"
+
+    def submit(data: bytes, **kwargs: Any) -> Any:
+        return ctx.request("POST", path, credential=credential, files={"file": ("voice.WEBM", data, "audio/webm")}, data={"stream": "true"}, **kwargs)
+
+    for bad in [submit(b""), submit(b"invalid", params={"stream": "false"}), submit(b"x" * ((20 << 20) + 1))]:
+        assert bad.status_code == 200 and bad.json()["code"] != 0
+    duplicate = ctx.request("POST", path, credential=credential, files=[("file", ("a.wav", b"a")), ("file", ("b.webm", b"b"))])
+    assert duplicate.json()["code"] != 0
+    assert audio["asr"] == [] and audio["paths"] == []
+    response = submit(b"webm")
+    assert response.status_code == 200 and response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache" and response.headers["x-accel-buffering"] == "no"
+    assert sse_frames(response) == [{"event": "partial", "text": "语音"}, {"event": "partial", "text": "文字"}, {"event": "done", "text": "[DONE]"}]
+    assert audio["asr"] == [b"webm"] and audio["paths"][-1].suffix == ".webm"
+    audio["assert_clean"]()
+    audio["failure"] = "provider"
+    response = submit(b"failed")
+    assert sse_frames(response) == [{"event": "partial", "text": "语音"}, {"event": "error", "text": "Speech recognition failed"}]
+    assert audio["asr"] == [b"webm", b"failed"]
+    audio["assert_clean"]()
     assert ctx.snapshot() == before
