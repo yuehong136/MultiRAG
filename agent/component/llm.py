@@ -152,7 +152,7 @@ class LLM(ComponentBase):
                 try:
                     model_types = resolve_model_type(db, tenant_id, reference)
                 except LookupError:
-                    if self.component_name != "Agent":
+                    if self.component_name not in {"Agent", "Categorize"}:
                         raise
                     reference = resolve_agent_chat_instance(db, tenant_id, reference)
                     model_types = resolve_model_type(db, tenant_id, reference)
@@ -160,7 +160,7 @@ class LLM(ComponentBase):
                     model_type = LLMType.IMAGE2TEXT.value
                 elif LLMType.CHAT.value in model_types:
                     model_type = LLMType.CHAT.value
-                elif LLMType.IMAGE2TEXT.value in model_types:
+                elif self.component_name != "Categorize" and LLMType.IMAGE2TEXT.value in model_types:
                     model_type = LLMType.IMAGE2TEXT.value
                 else:
                     raise LookupError("A chat or vision model is required")
