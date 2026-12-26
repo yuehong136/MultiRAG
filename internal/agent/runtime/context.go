@@ -71,3 +71,19 @@ func GetStateFromContext[S any](ctx context.Context) (S, *sync.Mutex, error) {
 	// self-locking methods over holding the mutex themselves.
 	return s, nil, nil
 }
+
+// MessageEmitter receives ordered assistant deltas for one model invocation.
+// It is deliberately attached only to a public output, never to a model
+// registry, a shared provider or a persisted checkpoint.
+type MessageEmitter func(content, reasoning string) error
+
+type messageEmitterKey struct{}
+
+func WithMessageEmitter(ctx context.Context, emit MessageEmitter) context.Context {
+	return context.WithValue(ctx, messageEmitterKey{}, emit)
+}
+
+func MessageEmitterFromContext(ctx context.Context) MessageEmitter {
+	emit, _ := ctx.Value(messageEmitterKey{}).(MessageEmitter)
+	return emit
+}

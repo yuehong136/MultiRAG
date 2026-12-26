@@ -12,6 +12,7 @@ import (
 	"github.com/cloudwego/eino/compose"
 
 	"go.uber.org/zap"
+	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 )
 
@@ -115,6 +116,13 @@ func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *Ca
 }
 
 type runMetaKey struct{}
+type messageEmittersKey struct{}
+
+// WithMessageEmitters scopes each live answer to its producer. In particular,
+// parallel branches must not share a last-writer-wins emission flag.
+func WithMessageEmitters(ctx context.Context, emitters map[string]runtime.MessageEmitter) context.Context {
+	return context.WithValue(ctx, messageEmittersKey{}, emitters)
+}
 
 // WithRunMeta installs the request's event sink for nodes at every nesting level.
 func WithRunMeta(ctx context.Context, emit func(string, map[string]any)) context.Context {
@@ -147,6 +155,10 @@ func nodeInputs(input map[string]any) map[string]any {
 
 func withNodeEvents(id, name string, body nodeBodyFn) nodeBodyFn {
 	return func(ctx context.Context, input map[string]any) (map[string]any, error) {
+		emitters, _ := ctx.Value(messageEmittersKey{}).(map[string]runtime.MessageEmitter)
+		if sink := emitters[id]; sink != nil {
+			ctx = runtime.WithMessageEmitter(ctx, sink)
+		}
 		emit, _ := ctx.Value(runMetaKey{}).(func(string, map[string]any))
 		if emit == nil {
 			return body(ctx, input)
