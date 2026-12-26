@@ -1158,11 +1158,7 @@ class Parser(ProcessBase):
             if not tcadp_parser.check_installation():
                 raise RuntimeError("TCADP parser not available. Please check Tencent Cloud API configuration.")
 
-            # Determine file type based on extension
-            if re.search(r"\.pptx?$", name, re.IGNORECASE):
-                file_type = "PPTX"
-            else:
-                file_type = "PPT"
+            file_type = "PPTX" if name.lower().endswith(".pptx") else "PPT"
 
             self.callback(0.2, f"Using TCADP parser for {file_type} file.")
 
