@@ -184,6 +184,24 @@ func TestProviderSelectorLifecycle(t *testing.T) {
 	request("other", "GET", "/providers/p-owner/models?page=1", "", false)
 	request("owner", "GET", "/providers/OpenAI/models?region=cn&region=intl&page=1", "", false)
 	page("owner", "/providers/OpenAI/models?page=1", 3, 100, 1)
+	if err := db.Exec("UPDATE tenant_model_instance SET create_time = CASE WHEN id = ? THEN 20 ELSE 10 END WHERE provider_id = ?", id, "p-owner").Error; err != nil {
+		t.Fatal(err)
+	}
+	checkOrder := func(first, second any) {
+		t.Helper()
+		for i, expected := range []any{first, second} {
+			rows := page("owner", fmt.Sprintf("%s?page=%d&page_size=1", path, i+1), 2, 1, i+1)
+			if rows[0].(map[string]any)["id"] != expected {
+				t.Fatalf("incorrect instance order on page %d", i+1)
+			}
+		}
+	}
+	checkOrder(id, collision["id"])
+	if err := db.Exec("UPDATE tenant_model_instance SET create_time = 10 WHERE provider_id = ?", "p-owner").Error; err != nil {
+		t.Fatal(err)
+	}
+	checkOrder(collision["id"], id)
+	request("other", "GET", path+"?page=1&page_size=100", "", false)
 	page("owner", path+"?page=1&page_size=100", 2, 100, 1)
 	page("owner", "/models?page=1&page_size=100", 4, 100, 1)
 	page("owner", "/models?page=2&page_size=3", 4, 3, 2)
