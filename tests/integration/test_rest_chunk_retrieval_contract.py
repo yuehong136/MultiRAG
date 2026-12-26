@@ -174,6 +174,24 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
     assert all(page["total"] == 5 for page in paged), paged
     assert [len(page["chunks"]) for page in paged] == [2, 2, 1, 0]
     assert {chunk["id"] for page in paged for chunk in page["chunks"]} == ids
+    # A source reference addresses one exact chunk, even if it is not on
+    # the first page or would have been excluded from a normal search.
+    selected = paged[1]["chunks"][0]
+    before = ctx.snapshot()
+    for query in ({}, {"id": ""}):
+        result = ctx.request("GET", params=query).json()["data"]
+        assert result["total"] == 5
+        assert {row["id"] for row in result["chunks"]} == ids
+    by_id = ctx.request("GET", params={"id": selected["id"], "page_size": 1, "keywords": "unmatchedword", "available": False}).json()["data"]
+    assert by_id["total"] == 1 and by_id["chunks"] == [selected]
+    doc = by_id["doc"]
+    assert doc["id"] == ctx.env["doc"] and doc["dataset_id"] == ctx.env["dataset"]
+    assert doc["chunk_count"] == 5 and doc["token_count"] == before["document"]["token_num"]
+    assert doc["chunk_method"] == before["document"]["parser_id"]
+    direct = ctx.request("GET", ctx.path + "/" + selected["id"]).json()["data"]
+    assert direct["id"] == selected["id"] and direct["doc_id"] == doc["id"]
+    assert direct["content_with_weight"] == selected["content"]
+    assert ctx.snapshot() == before
     exact = ctx.request("GET", params={"keywords": "marker1"}).json()["data"]
     assert exact["total"] == 1 and exact["chunks"][0]["id"] == chunks[1]["id"]
     assert ctx.request("GET", params={"keywords": "unmatchedword"}).json()["data"]["total"] == 0
@@ -182,9 +200,10 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
         for value in values:
             assert ctx.request("GET", params={field: value}).status_code == 422
         assert ctx.snapshot() == before
-    for suffix, params in (("/missing", {}), ("", {"id": "missing"})):
+    for suffix, params, message in (("/missing", {}, "Chunk not found!"), ("", {"id": "missing"}, f"Chunk not found: {ctx.env['dataset']}/missing")):
         response = ctx.request("GET", ctx.path + suffix, params=params)
-        assert response.json()["code"] == 102
+        assert response.status_code == 200
+        assert response.json()["code"] == 102 and response.json()["message"] == message
 
     def read(_: int) -> dict[str, Any]:
         return ctx.request("GET").json()["data"]
@@ -193,7 +212,7 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
         return ctx.request("PATCH", ctx.path + "/" + chunks[i % 5]["id"], json={"content": f"contract update {i}"}).json()
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        assert all(result["total"] == 5 for result in pool.map(read, range(8)))
+        assert all(result["total"] == 5 for result in pool.map(read, range(20)))
         assert all(result["code"] == 0 for result in pool.map(update, range(12)))
     assert {row["pk"] for row in ctx.native()} == ids
     assert all(row["content_with_weight"].startswith("contract update ") for row in ctx.native())
