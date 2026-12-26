@@ -24,7 +24,8 @@ from tests.support.product_acceptance import product_web_server
 from tests.support.registered_model import register_model
 
 
-def test_dataset_pipeline_settings_round_trip(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("imported", [False, True], ids=["template", "imported"])
+def test_dataset_pipeline_settings_round_trip(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, imported: bool) -> None:
     env = management_api
     engine = env["engine"]
     tenant = env["users"][0]
@@ -36,11 +37,16 @@ def test_dataset_pipeline_settings_round_trip(management_api: dict[str, Any], mo
     dsl = json.loads(template.read_text())["dsl"]
     extractor = next(key for key in dsl["components"] if key.startswith("Extractor:"))
     parser = next(key for key in dsl["components"] if key.startswith("Parser:"))
+    if imported:
+        # Update references in the execution graph and the editor's copy together.
+        dsl = json.loads(json.dumps(dsl).replace(extractor, "enrich").replace(parser, "read"))
+        extractor, parser = "enrich", "read"
     canvas_id = uuid4().hex
     model = "pipeline-" + uuid4().hex
     replica = CanvasReplicaService._replica_key(canvas_id, tenant, tenant)
     assert not REDIS_CONN.REDIS.exists(replica)
-    report = Evidence(Path(env["record_path"]).parent / "dataset-pipeline-web", mode="full")
+    directory = "dataset-pipeline-imported" if imported else "dataset-pipeline-web"
+    report = Evidence(Path(env["record_path"]).parent / directory, mode="full")
     report.metadata.update(embedding="Registered fixture only", limits=["Real Web, HTTP and PostgreSQL. This test does not run inference."], canvas_id=canvas_id)
     report.save()
     client = ProductAPI(env["base"], env["jwt"][0], dataset)
