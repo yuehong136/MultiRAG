@@ -50,7 +50,7 @@ func (p *XLSXParser) ConfigureFromSetup(setup map[string]any) {
 func normalizeXLSXParseMethod(raw string) string {
 	method := strings.ToLower(strings.TrimSpace(raw))
 	// Built-in templates use DeepDOC for local CSV and spreadsheet parsing.
-	if method == "deepdoc" {
+	if method == "deepdoc" || method == "deepdoc parser" {
 		return ""
 	}
 	if method == "tcadp parser" {
