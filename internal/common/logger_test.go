@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -140,6 +141,46 @@ func TestLogFatalFlushAndCaller(t *testing.T) {
 	for _, value := range []string{"fatal-visible", "logger_test.go:", "fatal-sync-confirmed"} {
 		if !bytes.Contains(output, []byte(value)) {
 			t.Fatalf("missing %s: %s", value, output)
+		}
+	}
+}
+
+func TestLoggerServiceAndZoneSurviveReload(t *testing.T) {
+	isolateLog(t)
+	captured := Logger.Named("worker").With(zap.Int("attempt", 1))
+	initial := Logger
+	file := FileOutput{Path: "service.log"}
+	if err := InitService("info", file, "ingestor-2"); err != nil {
+		t.Fatal(err)
+	}
+	captured.Info("begin")
+	if err := InitService("bad", file, "discard"); err == nil {
+		t.Fatal("invalid config accepted")
+	}
+	if err := InitService("info", file, "bad\nname"); err == nil {
+		t.Fatal("unsafe name accepted")
+	}
+	Sugar.Infow("progress", "batch", 1)
+	if err := InitService("info", file, "multirag-cli"); err != nil {
+		t.Fatal(err)
+	}
+	captured.Info("end")
+	Sync()
+	data, err := os.ReadFile("logs/service.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 || initial != Logger {
+		t.Fatal(string(data))
+	}
+	for i, name := range []string{"ingestor-2.worker", "ingestor-2", "multirag-cli.worker"} {
+		fields := strings.Split(lines[i], "\t")
+		if len(fields) < 4 || fields[2] != name {
+			t.Fatal(lines[i])
+		}
+		if _, err := time.Parse("2006-01-02 15:04:05.000-07:00", fields[0]); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

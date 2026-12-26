@@ -183,7 +183,7 @@ func TestGinLoggerOutput(t *testing.T) {
 		if len(parts) != 4 || parts[1] != level || parts[2] != "HTTP request" {
 			t.Fatal("log shape", lines[i])
 		}
-		if _, err := time.Parse("2006-01-02T15:04:05.000Z07:00", parts[0]); err != nil {
+		if _, err := time.Parse("2006-01-02 15:04:05.000-07:00", parts[0]); err != nil {
 			t.Fatal(err)
 		}
 		var fields map[string]any

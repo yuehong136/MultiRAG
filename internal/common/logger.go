@@ -25,16 +25,19 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/buffer"
 	"go.uber.org/zap/zapcore"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 var (
+	logService  atomic.Pointer[string]
 	atomicLevel = zap.NewAtomicLevelAt(zapcore.InfoLevel)
 	output      = &logOutput{WriteSyncer: zapcore.AddSync(os.Stdout)}
 	// Callers capture Logger, Sugar and With(...) children before config loads.
@@ -97,19 +100,47 @@ func (out *logOutput) Sync() error {
 	return out.WriteSyncer.Sync()
 }
 
+// Existing Logger.With and Sugar children retain their cores across configuration
+// changes. Resolve the service at encode time so those children get the same name.
+type serviceEncoder struct{ zapcore.Encoder }
+
+func (e serviceEncoder) Clone() zapcore.Encoder {
+	return serviceEncoder{e.Encoder.Clone()}
+}
+
+func (e serviceEncoder) EncodeEntry(entry zapcore.Entry, fields []zapcore.Field) (*buffer.Buffer, error) {
+	if service := logService.Load(); service != nil && *service != "" {
+		if entry.LoggerName == "" {
+			entry.LoggerName = *service
+		} else {
+			entry.LoggerName = *service + "." + entry.LoggerName
+		}
+	}
+	return e.Encoder.EncodeEntry(entry, fields)
+}
+
 func newLogger(output zapcore.WriteSyncer, level zap.AtomicLevel) *zap.Logger {
 	encoder := zapcore.EncoderConfig{
-		TimeKey: "timestamp", LevelKey: "level", NameKey: "logger", MessageKey: "msg",
+		TimeKey: "timestamp", LevelKey: "level", NameKey: "service", MessageKey: "msg",
 		StacktraceKey: "stacktrace", LineEnding: zapcore.DefaultLineEnding,
 		EncodeLevel:    zapcore.LowercaseLevelEncoder,
-		EncodeTime:     zapcore.TimeEncoderOfLayout("2006-01-02T15:04:05.000Z07:00"),
+		EncodeTime:     zapcore.TimeEncoderOfLayout("2006-01-02 15:04:05.000-07:00"),
+		EncodeName:     zapcore.FullNameEncoder,
 		EncodeDuration: zapcore.SecondsDurationEncoder,
 	}
-	return zap.New(zapcore.NewCore(zapcore.NewConsoleEncoder(encoder), output, level), zap.AddCallerSkip(1))
+	return zap.New(zapcore.NewCore(serviceEncoder{zapcore.NewConsoleEncoder(encoder)}, output, level), zap.AddCallerSkip(1))
 }
 
 // Init always writes to stdout. A bad level or file leaves the old logger live.
 func Init(level string, file FileOutput) error {
+	return InitService(level, file, "")
+}
+
+// InitService labels console and file records with the process identity.
+func InitService(level string, file FileOutput, service string) error {
+	if strings.ContainsAny(service, "\r\n\t") {
+		return errors.New("invalid log service name")
+	}
 	parsed, err := parseZapLevel(level)
 	if err != nil {
 		return err
@@ -157,6 +188,7 @@ func Init(level string, file FileOutput) error {
 		}
 	}
 	output.WriteSyncer, output.file = sink, next
+	logService.Store(&service)
 	atomicLevel.SetLevel(parsed)
 	return nil
 }

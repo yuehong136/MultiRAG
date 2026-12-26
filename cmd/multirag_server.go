@@ -162,7 +162,11 @@ func main() {
 }
 
 func run(args serverArgs) error {
-	if err := common.Init("info", common.FileOutput{}); err != nil {
+	serviceName := args.name
+	if serviceName == "" {
+		serviceName = "multirag-" + args.mode
+	}
+	if err := common.InitService("info", common.FileOutput{}, serviceName); err != nil {
 		return err
 	}
 	defer common.Sync()
@@ -194,7 +198,7 @@ func run(args serverArgs) error {
 	if logPath == "" {
 		logPath = args.mode + "_server.log"
 	}
-	if err := common.Init(cfg.Log.Level, common.FileOutput{Path: logPath, MaxSize: cfg.Log.MaxSize, MaxBackups: cfg.Log.MaxBackups, MaxAge: cfg.Log.MaxAge, Compress: common.ResolveCompress(cfg.Log.Compress)}); err != nil {
+	if err := common.InitService(cfg.Log.Level, common.FileOutput{Path: logPath, MaxSize: cfg.Log.MaxSize, MaxBackups: cfg.Log.MaxBackups, MaxAge: cfg.Log.MaxAge, Compress: common.ResolveCompress(cfg.Log.Compress)}, serviceName); err != nil {
 		return fmt.Errorf("configure logging: %w", err)
 	}
 	server.SetLogger(common.Logger)
