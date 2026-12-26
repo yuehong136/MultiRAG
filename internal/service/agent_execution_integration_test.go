@@ -35,6 +35,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	"multirag/internal/server"
 	"multirag/internal/service/nlp"
 	"multirag/internal/storage"
@@ -1268,4 +1269,57 @@ func TestAgentExecutionIntegrationRetrievalMessage(t *testing.T) {
 	}
 	checkStoredTurn()
 	f.journal.Event("agent-retrieval-readback", map[string]any{"references": 1, "index_calls": len(index.requests), "revocation_preserved_turn": true})
+}
+
+func TestAgentExecutionIntegrationCategorize(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var req struct {
+			Model    string
+			Messages []struct{ Role, Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
+			req.Model != "fixture" || len(req.Messages) != 2 ||
+			req.Messages[0].Role != "system" || !strings.Contains(req.Messages[0].Content, `USER: "hello" -> Greeting`) ||
+			req.Messages[1].Role != "user" || !strings.Contains(req.Messages[1].Content, `USER: "hi"`) ||
+			r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("unexpected bound classification request")
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Greeting"}}]}`)
+	}))
+	defer server.Close()
+	svc.modelResolver = func(_ context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+		if tenant != f.team || id != "9007199254740993" {
+			return nil, errors.New("model unavailable")
+		}
+		name, key := "fixture", "fixture"
+		driver := models.NewOpenAIModel(map[string]string{"default": server.URL}, models.URLSuffix{Chat: "chat/completions"})
+		return models.NewEinoChatModel(models.NewChatModel(driver, &name, &models.APIConfig{APIKey: &key}), nil), nil
+	}
+	dsl := json.RawMessage(`{"components":{
+        "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["categorize"]},
+        "categorize":{"obj":{"component_name":"Categorize","params":{
+            "llm_id":9007199254740993,"query":"sys.query","message_history_window_size":0,
+            "category_description":{"Greeting":{"description":"friendly","examples":["hello"],"to":["greeting"]},"Other":{"to":["other"]}}
+        }},"upstream":["begin"],"downstream":["greeting","other"]},
+        "greeting":{"obj":{"component_name":"Message","params":{"text":"selected {categorize@category_name}"}},"upstream":["categorize"],"downstream":[]},
+        "other":{"obj":{"component_name":"Message","params":{"text":"wrong branch"}},"upstream":["categorize"],"downstream":[]}
+    }}`)
+	row := f.create(t, svc, f.owner, dsl, "team")
+	runID := f.reserveRun(t, svc)
+	events := f.run(t, svc, f.team, row.ID, &AgentRunRequest{Query: "hi"})
+	if f.record(t, runID).Status != "succeeded" || requests.Load() != 1 {
+		t.Fatalf("classification run failed: %v", events)
+	}
+	if content := agentEvent(t, events, "message").Data["content"]; content != "selected Greeting" {
+		t.Fatalf("wrong branch: %v", content)
+	}
+	deniedID := f.reserveRun(t, svc)
+	f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "hi"})
+	if f.record(t, deniedID).Status != "failed" || requests.Load() != 1 {
+		t.Fatal("unavailable model did not fail before provider call")
+	}
 }
