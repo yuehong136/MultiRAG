@@ -332,9 +332,9 @@ class ComponentParamBase(ABC):
 class ComponentBase(ABC):
     component_name: str
     thread_limiter = asyncio.Semaphore(int(os.environ.get("MAX_CONCURRENT_CHATS", 10)))
-    # Spaces between double braces belong to the reference. Preserve the surrounding prose.
-    variable_ref_patt = r"(?:\{+ *)?\{([a-zA-Z_:0-9]+@[A-Za-z0-9_.-][A-Za-z0-9_@.-]*|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+)\}(?: *\}+)?"
-    iteration_alias_patt = r"(?:\{+ *)?\{(item|index|result)\}(?: *\}+)?"
+    # Accept spacing inside the reference or between braces. Keep surrounding prose intact.
+    variable_ref_patt = r"(?:\{+ *)?\{\s*([a-zA-Z_:0-9]+@[A-Za-z0-9_.-][A-Za-z0-9_@.-]*|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+)\s*\}(?: *\}+)?"
+    iteration_alias_patt = r"(?:\{+ *)?\{\s*(item|index|result)\s*\}(?: *\}+)?"
     variable_ref_patt_re = re.compile(variable_ref_patt, flags=re.IGNORECASE | re.DOTALL)
     iteration_alias_patt_re = re.compile(iteration_alias_patt, flags=re.IGNORECASE | re.DOTALL)
     _input_ref_patt_re = re.compile(f"{variable_ref_patt}|{iteration_alias_patt}", flags=re.IGNORECASE | re.DOTALL)

@@ -363,7 +363,7 @@ def test_exesql_rejects_invalid_connection_bounds(key: str, value: Any) -> None:
         config.check()
 
 
-@pytest.mark.parametrize("template", ["{sys.query}", "{begin@statement}"])
+@pytest.mark.parametrize("template", ["{sys.query}", "{begin@statement}", "{{ sys.query }}", "{{ begin@statement }}"])
 def test_exesql_canvas_resolves_saved_templates_only_once(monkeypatch: pytest.MonkeyPatch, template: str) -> None:
     monkeypatch.setattr(Canvas, "is_canceled", lambda self: False)
     params = {"db_type": "postgres", "host": "8.8.8.8", "database": "test", "username": "reader", "password": "test", "sql": template}

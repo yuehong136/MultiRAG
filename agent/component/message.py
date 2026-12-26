@@ -176,7 +176,8 @@ class Message(ComponentBase):
         downloads: list[dict[str, Any]] | None = None,
     ) -> tuple[str, dict[str, str | list | Any]]:
         kwargs = dict(kwargs) if kwargs is not None else {}
-        for k, v in self.get_input_elements_from_text(script).items():
+        references = self.get_input_elements_from_text(script)
+        for k, v in references.items():
             if k in kwargs:
                 continue
             v = v["value"]
@@ -197,16 +198,20 @@ class Message(ComponentBase):
             kwargs[k] = ans
             self.set_input_value(k, ans)
 
-        _kwargs = {}
-        for n, v in kwargs.items():
-            _n = re.sub("[@:.]", "_", n)
-            if n in {"item", "index", "result"} and f"{{{n}}}" in script:
-                # Short aliases also occur in ordinary prose and in values.
-                # Use a distinct token so substituting them stays literal.
-                _n = f"__iteration_{get_uuid()}__"
-            script = re.sub(r"\{%s\}" % re.escape(n), _n, script)
-            _kwargs[_n] = v
-        return script, _kwargs
+        # Render graph values after Jinja. A value may contain another reference
+        # or the literal name of a variable, so give each reference its own token.
+        tokens = {name: f"__ref_{get_uuid()}__" for name in references}
+        script = self.string_format(script, tokens)
+        bindings = {}
+        for name, value in kwargs.items():
+            if name in tokens:
+                bindings[tokens[name]] = value
+            else:
+                # Preserve runtime arguments and named variables in Jinja blocks.
+                key = re.sub("[@:.]", "_", name)
+                script = script.replace("{" + name + "}", key)
+                bindings[key] = value
+        return script, bindings
 
     async def _consume_async_gen(self, agen):
         """Helper to consume an async generator and return the accumulated string."""

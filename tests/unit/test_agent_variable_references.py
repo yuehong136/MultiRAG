@@ -33,6 +33,7 @@ async def test_user_fill_up_underscored_id_survives_resume(monkeypatch: pytest.M
         assert events[-1]["event"] == "user_inputs"
         assert events[-1]["data"]["tips"] == "Deliver Draft:request/yes"
         assert resumed.get_value_with_variable("Choice: {userfillup_abc@approval} {line}") == "Choice: yes {line}"
+        assert resumed.get_value_with_variable("Choice: {{ userfillup_abc@approval }} {line}") == "Choice: yes {line}"
     finally:
         resumed._thread_pool.shutdown(wait=True)
 
@@ -47,3 +48,4 @@ def test_reference_forms_preserve_literal_text_and_substitute_only_once() -> Non
     assert ComponentBase.string_format(template, values) == "Repeat: answer source query en {line} answer"
     assert ComponentBase.string_format(" { {userfillup_abc@line} } {item} {index} {result} ", {"userfillup_abc@line": "{item}", "item": "x", "index": 0, "result": None}) == " {item} x 0  "
     assert ComponentBase.string_format("{env.lang} {{env.other}}", values) == "en {{env.other}}"
+    assert ComponentBase.string_format("{{ Retrieval:KB_search@content@text }} {{ item }}", {**values, "item": "{sys.query}"}) == "source {sys.query}"

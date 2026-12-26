@@ -52,7 +52,7 @@ async def test_real_canvas_runs_every_iteration_with_aliases(monkeypatch: pytest
 
 
 @pytest.mark.parametrize("value", [0, False, "", {}, [], {"nested": [False, 0]}])
-@pytest.mark.parametrize("reference", ["{item}", "{result}", "{IterationItem:outer@item}", "{IterationItem:outer@result}"])
+@pytest.mark.parametrize("reference", ["{item}", "{result}", "{{ item }}", "{{ result }}", "{IterationItem:outer@item}", "{IterationItem:outer@result}"])
 def test_exact_references_preserve_objects_and_scalar_types(value: Any, reference: str) -> None:
     canvas = _canvas([value])
     marker = canvas.get_component_obj("IterationItem:outer")
@@ -144,8 +144,8 @@ def test_string_transform_merge_isolated_and_split_preserves_empty_input() -> No
 
 
 @pytest.mark.parametrize("component", ["message", "transform"])
-def test_alias_substitution_preserves_literal_alias_words(monkeypatch: pytest.MonkeyPatch, component: str) -> None:
-    template = "Literal item, index and result: {item}|{index}|{result}"
+@pytest.mark.parametrize("template", ["Literal item, index and result: {item}|{index}|{result}", "Literal item, index and result: {{ item }}|{{ index }}|{{ result }}"])
+def test_alias_substitution_preserves_literal_alias_words(monkeypatch: pytest.MonkeyPatch, component: str, template: str) -> None:
     canvas = _canvas(["value"], template, stream=False)
     canvas.get_component_obj("IterationItem:outer")._invoke()
     try:
