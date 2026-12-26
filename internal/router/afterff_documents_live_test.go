@@ -1,6 +1,8 @@
 package router_test
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -273,8 +275,8 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	local.SetAdminStatus(0, "owned afterff document fixture")
 	t.Cleanup(func() { local.SetAdminStatus(oldAdmin.Status, oldAdmin.Reason) })
 	index := &afterFFAbsentDocumentIndex{tenant: owner, dataset: kb}
-	documents := service.NewDocumentService(index)
-	documents.SetDocumentDeleteService(service.NewDocumentDeleteService(dao.DB, redisClient, index, nil, server.EngineElasticsearch))
+	documents := docsvc.NewDocumentService(index)
+	documents.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(dao.DB, redisClient, index, nil, server.EngineElasticsearch))
 	app := gin.New()
 	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(documents), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
 	found := false

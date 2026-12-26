@@ -73,7 +73,7 @@ func ConvertSearchResultToDocMeta(kbID string, docIDs []string, chunks []map[str
 		if _, duplicate := result[kbID][id]; duplicate {
 			return nil, fmt.Errorf("duplicate document metadata")
 		}
-		fields, err := decodeDocumentMetadata(chunk["meta_fields"])
+		fields, err := DecodeDocumentMetadata(chunk["meta_fields"])
 		if err != nil {
 			return nil, err
 		}

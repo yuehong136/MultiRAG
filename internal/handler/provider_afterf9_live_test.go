@@ -457,7 +457,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 					// The public diagnostic chat route exposes thinking/stream, not numeric
 					// generation fields. Exercise numeric zeros through its real SQL-bound facade.
 					zero := 0.0
-					_, code, err := svc.ChatToModelWithMessages(p.name, instance, p.chat, "afterf9-i-owner", []models.Message{{Role: "user", Content: "zero-options"}}, &models.APIConfig{Context: t.Context()}, &models.ChatConfig{Temperature: &zero, TopP: &zero})
+					_, code, err := svc.ChatToModelWithMessages(p.name, instance, p.chat, "afterf9-i-owner", []models.Message{{Role: "user", Content: "zero-options"}}, &models.APIConfig{Context: t.Context()}, &models.ChatConfig{Temperature: &zero, TopP: &zero}, nil)
 					if err != nil || code != common.CodeSuccess {
 						t.Fatal("SQL-bound zero generation failed", err)
 					}

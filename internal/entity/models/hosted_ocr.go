@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 func ocrInputBody(name *string, content []byte, fileURL string) error {
@@ -48,10 +50,10 @@ func ocrText(parts []string) (*OCRResponse, error) {
 	return &OCRResponse{Text: &text}, nil
 }
 
-func (b *BaiduModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
+func (b *BaiduModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	return b.ocr(name, content, "", api)
 }
-func (b *BaiduModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
+func (b *BaiduModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	return b.ocr(name, nil, fileURL, api)
 }
 func (b *BaiduModel) ocr(name *string, content []byte, fileURL string, api *APIConfig) (*OCRResponse, error) {
@@ -105,10 +107,10 @@ func (b *BaiduModel) ocr(name *string, content []byte, fileURL string, api *APIC
 	return ocrText(parts)
 }
 
-func (m *MistralModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
+func (m *MistralModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	return m.ocr(name, content, "", api)
 }
-func (m *MistralModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
+func (m *MistralModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	return m.ocr(name, nil, fileURL, api)
 }
 func (m *MistralModel) ocr(name *string, content []byte, fileURL string, api *APIConfig) (*OCRResponse, error) {

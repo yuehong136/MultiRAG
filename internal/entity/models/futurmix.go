@@ -3,6 +3,8 @@ package models
 import (
 	"fmt"
 	"time"
+
+	"multirag/internal/common"
 )
 
 // FuturMixModel implements the documented OpenAI-compatible chat surface.
@@ -31,10 +33,10 @@ func (f *FuturMixModel) ListModels(api *APIConfig) ([]ListModelResponse, error) 
 func (f *FuturMixModel) CheckConnection(api *APIConfig) error {
 	return fmt.Errorf("%w: futurmix connection check is unsupported", ErrUnsupportedCapability)
 }
-func (f *FuturMixModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (f *FuturMixModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return nil, fmt.Errorf("futurmix: embedding is unsupported")
 }
-func (f *FuturMixModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (f *FuturMixModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("futurmix: rerank is unsupported")
 }
 func (f *FuturMixModel) Balance(api *APIConfig) (map[string]any, error) {

@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
+
+	"multirag/internal/common"
 )
 
-func (b *BedrockModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, sender func(*string, *string) error) (streamErr error) {
+func (b *BedrockModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
 	if sender == nil {
 		return fmt.Errorf("bedrock: sender is required")
 	}

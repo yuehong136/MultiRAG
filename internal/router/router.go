@@ -17,6 +17,8 @@
 package router
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	"github.com/gin-gonic/gin"
 	"strings"
 
@@ -173,7 +175,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		r.agentHandler = handler.NewAgentHandler(service.NewAgentService())
 	}
 	if r.fileCommitHandler == nil {
-		r.fileCommitHandler = handler.NewFileCommitHandler(service.NewFileCommitService())
+		r.fileCommitHandler = handler.NewFileCommitHandler(filesvc.NewFileCommitService())
 	}
 	if r.searchbotHandler == nil {
 		models := service.NewModelProviderService()
@@ -203,6 +205,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		public.GET("/system/ping", r.systemHandler.Ping)
 		public.GET("/language", r.systemHandler.Language)
 		public.GET("/pipelines", handler.ListPipelines)
+		public.GET("/pipelines/:id", handler.GetPipeline)
 		public.GET("/system/healthz", r.systemHandler.Healthz)
 		public.GET("/system/config", r.systemHandler.GetConfig)
 		public.GET("/system/version", r.systemHandler.GetVersion)
@@ -339,7 +342,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Document routes
 			documents := v1.Group("/documents")
 			{
-				documents.POST("", r.documentHandler.CreateDocument)
 				documents.POST("/upload", r.documentHandler.UploadInfo)
 				documents.POST("/ingest", r.documentHandler.Ingest)
 				documents.GET("", r.documentHandler.ListDocuments)

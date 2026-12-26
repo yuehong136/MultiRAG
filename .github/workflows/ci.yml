@@ -521,7 +521,7 @@ jobs:
           test "$router_rc" = 0
           REQUIRE_SERVICES=1 REST_DOCUMENT_RESOURCE_DIR="$PWD/.test-results/go/owned-cases" \
             MULTIRAG_AFTERFF_G_CONFIG="$RUNNER_TEMP/go-afterff.json" \
-            go test -race -count=1 -json -p 1 ./internal/admin ./internal/service \
+            go test -race -count=1 -json -p 1 ./internal/admin ./internal/service ./internal/service/document \
               -run "$AFTERFF_TESTS" | tee -a .test-results/go/tests.jsonl
           REQUIRE_SERVICES=1 MULTIRAG_AFTER10BBE_G_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \
             go test -race -tags integration -count=1 -json ./internal/handler \

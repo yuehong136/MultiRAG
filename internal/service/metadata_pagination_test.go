@@ -36,11 +36,11 @@ func TestMetadataDirectoryPaginationPreservesLargeNegativeSelection(t *testing.T
 		return &types.SearchResult{Total: total, Chunks: rows}, nil
 	}}
 	svc := &MetadataService{docEngine: store}
-	rows, err := svc.searchMetadataDirectory(ctx, "owner", []string{"kb"}, 10000)
+	rows, err := svc.SearchMetadataDirectory(ctx, "owner", []string{"kb"}, 10000)
 	if err != nil || len(rows) != total || calls != 12 {
 		t.Fatal("metadata directory did not read every document", len(rows), calls, err)
 	}
-	directory, err := flattenMetadataRows(rows)
+	directory, err := FlattenMetadataRows(rows)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestMetadataDirectoryPaginationRejectsIncompleteOrUnstableResults(t *testin
 				calls++
 				return page, nil
 			}}}
-			if rows, err := svc.searchMetadataDirectory(t.Context(), "owner", []string{"kb"}, 1); err == nil || rows != nil {
+			if rows, err := svc.SearchMetadataDirectory(t.Context(), "owner", []string{"kb"}, 1); err == nil || rows != nil {
 				t.Fatal("invalid directory yielded partial success", rows, err)
 			}
 		})
@@ -104,7 +104,7 @@ func TestMetadataDirectoryCancellationAndFailureNeverReturnPartialRows(t *testin
 			}
 			return nil, failure
 		}}}
-		rows, err := svc.searchMetadataDirectory(ctx, "owner", []string{"kb"}, 1)
+		rows, err := svc.SearchMetadataDirectory(ctx, "owner", []string{"kb"}, 1)
 		want := failure
 		if cancelDuring {
 			want = context.Canceled
@@ -116,7 +116,7 @@ func TestMetadataDirectoryCancellationAndFailureNeverReturnPartialRows(t *testin
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if rows, err := (&MetadataService{}).searchMetadataDirectory(ctx, "owner", []string{"kb"}, 1); !errors.Is(err, context.Canceled) || rows != nil {
+	if rows, err := (&MetadataService{}).SearchMetadataDirectory(ctx, "owner", []string{"kb"}, 1); !errors.Is(err, context.Canceled) || rows != nil {
 		t.Fatal("pre-cancelled selection required dependencies", rows, err)
 	}
 }
@@ -127,7 +127,7 @@ func TestMetadataDirectoryRejectsCorruptEncodedFields(t *testing.T) {
 	binary.LittleEndian.PutUint32(packed, uint32(len(raw)))
 	packed = append(packed, raw...)
 	for _, value := range []interface{}{"{broken", `{"x":1} trailing`, []byte("{broken"), append(append([]byte(nil), packed...), 0), 5} {
-		if rows, err := flattenMetadataRows([]map[string]interface{}{{"id": "doc", "meta_fields": value}}); err == nil || rows != nil {
+		if rows, err := FlattenMetadataRows([]map[string]interface{}{{"id": "doc", "meta_fields": value}}); err == nil || rows != nil {
 			t.Fatal("corrupt metadata became a successful empty directory", value, rows, err)
 		}
 	}
@@ -167,7 +167,7 @@ func TestMetadataDirectoryUsesSnapshotCapabilityAndRejectsVisitorFailures(t *tes
 				}
 				return visit([]map[string]interface{}{{"id": "b", "kb_id": "kb"}})
 			}}
-			rows, err := (&MetadataService{docEngine: fixture}).searchMetadataDirectory(ctx, "owner", []string{"kb"}, 10000)
+			rows, err := (&MetadataService{docEngine: fixture}).SearchMetadataDirectory(ctx, "owner", []string{"kb"}, 10000)
 			if mode == "valid" {
 				if err != nil || len(rows) != 2 {
 					t.Fatal("valid snapshot failed", rows, err)

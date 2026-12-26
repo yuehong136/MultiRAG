@@ -27,6 +27,18 @@ def test_document_parameters_preserve_other_nodes_and_input() -> None:
     assert document_pipeline_dsl(json.dumps(dsl), override, None) == PipelineOperationLogService.definition(prior)
 
 
+def test_run_warns_only_about_unknown_parameters_without_logging_values(caplog: pytest.LogCaptureFixture) -> None:
+    canvas = {"components": {"chunker": {"obj": {"component_name": "TokenChunker", "params": {"chunk_token_size": 42}}}}}
+    config: dict[str, Any] = {"chunker": {"chunk_token_size": 256}, "llm_id": "private-model", "table_column_roles": {}, "field_map": {}, "table_column_overrides": {}, "image_context_size": 0}
+    assert document_pipeline_dsl(canvas, config, None)["components"]["chunker"]["obj"]["params"]["chunk_token_size"] == 256
+    assert not caplog.messages
+
+    config.update({"Parser:removed": {"secret": "private-parameter"}, "private-key": False})
+    assert document_pipeline_dsl(canvas, config, None)["components"]["chunker"]["obj"]["params"]["chunk_token_size"] == 256
+    assert caplog.messages == ["Ignoring 2 parser configuration keys absent from the pipeline"]
+    assert "removed" not in caplog.text and "private" not in caplog.text
+
+
 def test_graph_sees_replacement_before_parameter_validation_and_never_mutates_source() -> None:
     dsl = definition()
     defaults = dsl["components"]["Parser"]["obj"]["params"]["setups"]

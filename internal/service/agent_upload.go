@@ -39,7 +39,7 @@ type AgentUploadDescriptor struct {
 	PreviewURL *string `json:"preview_url"`
 }
 
-type agentUploadObjectChecker interface {
+type AgentUploadObjectChecker interface {
 	ObjectExistsContext(context.Context, string, string) (bool, error)
 }
 
@@ -73,7 +73,7 @@ func (s *AgentService) UploadURL(ctx context.Context, userID, canvasID, rawURL s
 	if code, err := checkAgentUploadQuota(ctx, userID); err != nil {
 		return nil, code, err
 	}
-	result, err := NewFileService().UploadFromURL(ctx, userID, rawURL)
+	result, err := NewAttachmentService().UploadFromURL(ctx, userID, rawURL)
 	if err != nil {
 		if errors.Is(err, ErrAgentUploadCleanup) {
 			return nil, common.CodeServerError, ErrAgentUploadCleanup
@@ -122,7 +122,7 @@ func uploadAgentFiles(ctx context.Context, userID string, files []*multipart.Fil
 	if store == nil {
 		return nil, common.CodeServerError, fmt.Errorf("runtime upload storage is unavailable")
 	}
-	checker, ok := store.(agentUploadObjectChecker)
+	checker, ok := store.(AgentUploadObjectChecker)
 	if !ok {
 		return nil, common.CodeServerError, fmt.Errorf("runtime upload storage cannot confirm object absence")
 	}
@@ -164,7 +164,7 @@ func uploadAgentFiles(ctx context.Context, userID string, files []*multipart.Fil
 }
 
 // Both upload gateways must publish a verified payload and descriptor as one batch.
-func storePreparedUploads(ctx context.Context, userID string, store storage.Storage, checker agentUploadObjectChecker, prepared []preparedAgentUpload) ([]AgentUploadDescriptor, error) {
+func storePreparedUploads(ctx context.Context, userID string, store storage.Storage, checker AgentUploadObjectChecker, prepared []preparedAgentUpload) ([]AgentUploadDescriptor, error) {
 	bucket := userID + "-downloads"
 	allocated := make(map[string]struct{}, len(prepared))
 	// Fresh UUID keys are checked, never reused after a failed write. Checking
@@ -237,7 +237,7 @@ func storePreparedUploads(ctx context.Context, userID string, store storage.Stor
 	return descriptors, nil
 }
 
-func allocateAgentUploadID(ctx context.Context, bucket string, checker agentUploadObjectChecker, allocated map[string]struct{}) (string, error) {
+func allocateAgentUploadID(ctx context.Context, bucket string, checker AgentUploadObjectChecker, allocated map[string]struct{}) (string, error) {
 	for attempt := 0; attempt < 8; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -265,7 +265,7 @@ func allocateAgentUploadID(ctx context.Context, bucket string, checker agentUplo
 	return "", fmt.Errorf("unable to allocate a fresh runtime upload key")
 }
 
-func compensateAgentUploads(ctx context.Context, store storage.Storage, checker agentUploadObjectChecker, bucket string, keys []string, cause error) error {
+func compensateAgentUploads(ctx context.Context, store storage.Storage, checker AgentUploadObjectChecker, bucket string, keys []string, cause error) error {
 	if len(keys) == 0 {
 		return cause
 	}

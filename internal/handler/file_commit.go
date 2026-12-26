@@ -1,6 +1,8 @@
 package handler
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,12 +14,11 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/service"
 )
 
-type FileCommitHandler struct{ service *service.FileCommitService }
+type FileCommitHandler struct{ service *filesvc.FileCommitService }
 
-func NewFileCommitHandler(s *service.FileCommitService) *FileCommitHandler {
+func NewFileCommitHandler(s *filesvc.FileCommitService) *FileCommitHandler {
 	return &FileCommitHandler{service: s}
 }
 
@@ -33,7 +34,7 @@ func RegisterFileCommitRoutes(group *gin.RouterGroup, h *FileCommitHandler) {
 	group.GET("/files/:id/versions", func(c *gin.Context) { h.serve(c, "files", c.Param("id"), "versions") })
 }
 func commitHTTPError(c *gin.Context, err error) {
-	var failure *service.FileCommitError
+	var failure *filesvc.FileCommitError
 	if errors.As(err, &failure) {
 		common.ResponseWithHttpCodeData(c, failure.Status, common.ErrorCode(failure.Status), nil, failure.Message)
 		return
@@ -143,7 +144,7 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 				after, err = svc.Get(ctx, folder, c.Query("to"))
 			}
 			if err == nil {
-				data = service.DiffSnapshotStates(before.TreeState, after.TreeState)
+				data = filesvc.DiffSnapshotStates(before.TreeState, after.TreeState)
 			}
 		default:
 			var commit *entity.FileCommit
@@ -151,7 +152,7 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 			if err == nil {
 				switch action {
 				case "tree":
-					data, err = service.SnapshotTree(commit.TreeState, folder.ID)
+					data, err = filesvc.SnapshotTree(commit.TreeState, folder.ID)
 				case "content":
 					var b []byte
 					b, err = svc.Content(ctx, commit, c.Param("file_id"))

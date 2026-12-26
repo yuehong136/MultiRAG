@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // DeepSeekModel implements provider model discovery for DeepSeek.
@@ -28,7 +30,8 @@ func (m *DeepSeekModel) Name() string {
 	return "deepseek"
 }
 
-func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig) (*ChatResponse, error) {
+func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	apiConfig, cancelCall := modelCallConfig(apiConfig)
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
@@ -159,11 +162,11 @@ func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, a
 	return response, nil
 }
 
-func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, sender func(*string, *string) error) error {
+func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	// Plain sampling options can be shared across requests. A tool binding
 	// or an explicit usage receiver opts into per-request result collection.
 	var results *ChatConfig
-	if chatModelConfig != nil && (chatModelConfig.Tools != nil || chatModelConfig.ToolCallsResult != nil || chatModelConfig.UsageResult != nil) {
+	if chatModelConfig != nil && (chatModelConfig.Tools != nil || chatModelConfig.ToolCallsResult != nil || chatModelConfig.collectUsage || chatModelConfig.UsageResult != nil) {
 		results = chatModelConfig
 		results.UsageResult = nil
 		if results.ToolCallsResult != nil {
@@ -290,10 +293,10 @@ func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Mess
 		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
 
-	return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, results)
+	return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, results, modelUsage)
 }
 
-func (m *DeepSeekModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig) ([]EmbeddingData, error) {
+func (m *DeepSeekModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	suffix := m.URLSuffix.Embedding
 	if suffix == "" {
 		suffix = "embeddings"
@@ -410,6 +413,6 @@ func resolveModelBaseURL(baseURLs map[string]string, region *string) (string, er
 	return baseURL, nil
 }
 
-func (m *DeepSeekModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error) {
+func (m *DeepSeekModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%s: rerank is not supported", m.Name())
 }

@@ -937,15 +937,15 @@ func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]an
 	return nil
 }
 
-func (m *ModelProviderService) ChatToModelWithMessages(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig) (*modelModule.ChatResponse, common.ErrorCode, error) {
+func (m *ModelProviderService) ChatToModelWithMessages(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage) (*modelModule.ChatResponse, common.ErrorCode, error) {
 	if err := modelModule.ValidateMessages(messages); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	bound, code, err := m.userInstanceChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig)
+	bound, code, err := m.PrepareUserChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
 	if err != nil {
 		return nil, code, err
 	}
-	response, err := bound.ChatWithMessages(messages, nil)
+	response, err := bound.ChatWithMessages(messages, nil, modelUsage)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -968,15 +968,15 @@ func applyModelChatDefaults(model *modelModule.Model, config *modelModule.ChatCo
 	}
 }
 
-func (m *ModelProviderService) ChatToModelStreamWithSender(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, sender func(*string, *string) error) (common.ErrorCode, error) {
+func (m *ModelProviderService) ChatToModelStreamWithSender(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (common.ErrorCode, error) {
 	if err := modelModule.ValidateMessages(messages); err != nil {
 		return common.CodeBadRequest, err
 	}
-	bound, code, err := m.userInstanceChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig)
+	bound, code, err := m.PrepareUserChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
 	if err != nil {
 		return code, err
 	}
-	if err := bound.ChatStreamlyWithSender(messages, nil, sender); err != nil {
+	if err := bound.ChatStreamlyWithSender(messages, nil, modelUsage, sender); err != nil {
 		return common.CodeServerError, err
 	}
 	return common.CodeSuccess, nil
@@ -1106,7 +1106,7 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 			return nil, "", nil, fmt.Errorf("no default %s model is set", modelType)
 		}
 	}
-	if id, ok := registeredSelector(compositeName); ok {
+	if id, ok := RegisteredSelector(compositeName); ok {
 		return m.getModelConfigByID(ctx, tenantID, id, modelType, identity, chatDefaults...)
 	}
 	if modelType == entity.ModelTypeEmbedding {
@@ -1158,6 +1158,7 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 	driver, resolved, config, err := m.getModelConfigFromProviderInstance(ctx, providerInfo, &instance, name, model, modelType, identity, chatDefaults...)
 	if config != nil {
 		config.RegisteredModelID = registeredID
+		config.TenantID, config.InstanceID, config.ProviderName = provider.TenantID, instance.ID, provider.ProviderName
 	}
 	return driver, resolved, config, err
 }
@@ -1258,7 +1259,7 @@ func (m *ModelProviderService) bindLegacyModelConfig(ctx context.Context, name s
 			return nil, "", nil, err
 		}
 	}
-	return driver, name, &modelModule.APIConfig{Context: ctx, APIKey: legacy.APIKey}, err
+	return driver, name, &modelModule.APIConfig{Context: ctx, APIKey: legacy.APIKey, TenantID: legacy.TenantID, ProviderName: legacy.LLMFactory}, err
 }
 
 // Chat accepts the multimodal capability as well as text chat. Media remains
@@ -1434,6 +1435,7 @@ func (m *ModelProviderService) bindRegisteredModel(ctx context.Context, tenantID
 	driver, name, config, err := m.getModelConfigFromProviderInstance(ctx, providerInfo, &instance, stored.ModelName, model, modelType, identity, defaults...)
 	if config != nil {
 		config.RegisteredModelID = modelID
+		config.TenantID, config.InstanceID, config.ProviderName = provider.TenantID, instance.ID, provider.ProviderName
 	}
 	return driver, name, config, err
 }
@@ -1566,7 +1568,7 @@ func (r *ModelRequest) UnmarshalJSON(data []byte) error {
 	payload.declaration = new(declaration)
 	// The wire declaration must not reinterpret explicit null inventories or
 	// duplicate fields as an omitted capability list.
-	fields, err := strictJSONObject(data)
+	fields, err := StrictJSONObject(data)
 	if err != nil {
 		return fmt.Errorf("invalid model declaration")
 	}
@@ -1591,7 +1593,7 @@ func (r *ModelRequest) UnmarshalJSON(data []byte) error {
 		}
 	}
 	if raw, present := fields["extra"]; present {
-		attrs, err := strictJSONObject(raw)
+		attrs, err := StrictJSONObject(raw)
 		if err != nil || len(attrs) != 1 || json.Unmarshal(attrs["is_tools"], &decoded.Tools) != nil || decoded.Tools == nil {
 			return errInvalidModelChange
 		}
@@ -1827,4 +1829,14 @@ func (m *ModelProviderService) newEmbeddingModel(driver modelModule.ModelDriver,
 		}
 	}
 	return bound
+}
+
+// DatasetEmbeddingID validates the tenant binding and returns the stable
+// registered ID when the selected embedding has one.
+func (m *ModelProviderService) DatasetEmbeddingID(tenantID, selector string) (string, error) {
+	_, _, cfg, err := m.getModelConfig(tenantID, selector, entity.ModelTypeEmbedding)
+	if err != nil || cfg == nil {
+		return "", err
+	}
+	return cfg.RegisteredModelID, nil
 }

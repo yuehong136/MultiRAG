@@ -2,7 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 package models
 
-import "strings"
+import (
+	"strings"
+
+	"multirag/internal/common"
+)
 
 // JinaModel implements non-streaming chat, embeddings, rerank and public model discovery.
 type JinaModel struct{ *openAIChatDriver }
@@ -13,14 +17,14 @@ func NewJinaModel(urls map[string]string, suffix URLSuffix) *JinaModel {
 	return &JinaModel{d}
 }
 
-func (j *JinaModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
-	return j.openAIChatDriver.ChatWithMessages(name, messages, api, config)
+func (j *JinaModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	return j.openAIChatDriver.ChatWithMessages(name, messages, api, config, modelUsage)
 }
 
-func (j *JinaModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
-	return j.DummyModel.ChatStreamlyWithSender(name, messages, api, config, sender)
+func (j *JinaModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	return j.DummyModel.ChatStreamlyWithSender(name, messages, api, config, modelUsage, sender)
 }
-func (j *JinaModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (j *JinaModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	options := embeddingHTTPOptions{}
 	// Task-aware Jina models distinguish document and query embeddings. Older
 	// v2/CLIP models retain their original payload without an unsupported task.
@@ -33,7 +37,7 @@ func (j *JinaModel) Embed(name *string, texts []string, api *APIConfig, config *
 	}
 	return embedHTTPWithConfig(j.httpClient, j.BaseURL, j.URLSuffix.Embedding, name, texts, api, config, options)
 }
-func (j *JinaModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (j *JinaModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(j.httpClient, j.BaseURL, j.URLSuffix.Rerank, name, query, texts, api, config, nil)
 }
 

@@ -182,3 +182,19 @@ func InjectExtractorLLMID(config map[string]any, modelID string) bool {
 	}
 	return updated
 }
+
+// IsDocumentParserSetting distinguishes global options from component IDs.
+func IsDocumentParserSetting(key string) bool {
+	switch key {
+	case "auto_keywords", "auto_questions", "chunk_token_num", "delimiter", "graphrag",
+		"html4excel", "layout_recognize", "parent_child", "enable_children", "children_delimiter",
+		"raptor", "compilation_template_group_id", "tag_kb_ids", "topn_tags", "filename_embd_weight",
+		"task_page_size", "pages", "image_context_size", "table_context_size", "toc_extraction",
+		"overlapped_percent", "mineru_parse_method", "mineru_formula_enable", "mineru_table_enable",
+		"mineru_lang", "enable_metadata", "metadata", "built_in_metadata", "llm_id", "analyze_hyperlink",
+		"hyperlink_urls", "video_prompt", "table_column_overrides", "table_column_mode", "table_column_roles",
+		"ext", "field_map", "table_column_names":
+		return true
+	}
+	return false
+}

@@ -78,7 +78,7 @@ func (s *BotService) ChatbotInfo(ctx context.Context, tenantID, dialogID string)
 	// persisted JSON config and the schema is not guaranteed.
 	prologue = stringFromMap(pc, "prologue")
 	tk := stringFromMap(pc, "tavily_api_key")
-	return botDerefStr(dialog.Name), botDerefStr(dialog.Icon), prologue,
+	return DerefBotString(dialog.Name), DerefBotString(dialog.Icon), prologue,
 		dialog.LLMID, strings.TrimSpace(tk) != "", common.CodeSuccess, nil
 }
 
@@ -105,12 +105,12 @@ func (s *BotService) AgentbotInputs(ctx context.Context, tenantID, agentID strin
 		// empty prologue / mode / inputs, matching the Python
 		// behaviour when Canvas.get_component_input_form returns an
 		// empty dict.
-		return botDerefStr(cv.Title), botDerefStr(cv.Avatar), "", "", nil, common.CodeSuccess, nil
+		return DerefBotString(cv.Title), DerefBotString(cv.Avatar), "", "", nil, common.CodeSuccess, nil
 	}
 	inputs, _ = dsl.ExtractComponentInputForm(dslMap, beginID)
 	prologue, _ = dsl.ExtractPrologue(dslMap)
 	mode, _ = dsl.ExtractMode(dslMap)
-	return botDerefStr(cv.Title), botDerefStr(cv.Avatar), prologue, mode, inputs, common.CodeSuccess, nil
+	return DerefBotString(cv.Title), DerefBotString(cv.Avatar), prologue, mode, inputs, common.CodeSuccess, nil
 }
 
 // AgentbotCompletion checks visibility before dispatching a resumable canvas run.
@@ -205,7 +205,7 @@ func canvasDSLMap(cv *entity.UserCanvas) map[string]any {
 	return map[string]any(cv.DSL)
 }
 
-func botDerefStr(s *string) string {
+func DerefBotString(s *string) string {
 	if s == nil {
 		return ""
 	}
@@ -243,7 +243,7 @@ func (s *UserService) GetUserByBotToken(authorization, dialogID, agentID string)
 		return nil, common.CodeUnauthorized, denied
 	}
 	row := tokens[0]
-	bound, source := botDerefStr(row.DialogID), botDerefStr(row.Source)
+	bound, source := DerefBotString(row.DialogID), DerefBotString(row.Source)
 	if row.Beta == nil || *row.Beta != parts[1] || row.TenantID == "" || bound != "" && bound != dialogID && bound != agentID {
 		return nil, common.CodeUnauthorized, denied
 	}
@@ -283,7 +283,7 @@ func WithSharedReader(ctx context.Context, tenantID string) context.Context {
 	return context.WithValue(ctx, sharedReaderKey{}, tenantID)
 }
 
-func sharedReaderTenant(ctx context.Context) string {
+func SharedReaderTenant(ctx context.Context) string {
 	tenantID, _ := ctx.Value(sharedReaderKey{}).(string)
 	return tenantID
 }

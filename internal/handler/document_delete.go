@@ -1,12 +1,14 @@
 package handler
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"bytes"
 	"encoding/json"
 	"errors"
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
-	"multirag/internal/service"
+
 	"strings"
 )
 
@@ -48,10 +50,10 @@ func (h *DocumentHandler) DeleteDocuments(c *gin.Context) {
 	deleted, err := h.documentService.DeleteDocuments(c.Request.Context(), datasetID, user.ID, ids, deleteAll)
 	if err != nil {
 		code = common.CodeServerError
-		if errors.Is(err, service.ErrDocumentDeleteForbidden) {
+		if errors.Is(err, docsvc.ErrDocumentDeleteForbidden) {
 			code = common.CodeForbidden
 		}
-		if errors.Is(err, service.ErrInvalidDocumentDeleteRequest) {
+		if errors.Is(err, docsvc.ErrInvalidDocumentDeleteRequest) {
 			code = common.CodeBadRequest
 		}
 		if deleted > 0 {

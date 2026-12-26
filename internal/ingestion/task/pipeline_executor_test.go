@@ -1,6 +1,8 @@
 package task
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +20,6 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/service"
 )
 
 // =============================================================================
@@ -502,7 +503,7 @@ func TestIncrementChunkNum_ProcessDuration(t *testing.T) {
 
 func TestRunDataflow_NilOutput(t *testing.T) {
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0)
-	err := svc.processOutput(context.Background(), nil)
+	err := svc.processOutput(context.Background(), time.Now(), nil)
 	if err == nil {
 		t.Error("nil output is not a successful parse")
 	}
@@ -512,7 +513,7 @@ func TestRunDataflow_EmptyOutput(t *testing.T) {
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithLogCreateFunc(
 		func(log *entity.PipelineOperationLog) error { return nil },
 	)
-	err := svc.processOutput(context.Background(), map[string]any{})
+	err := svc.processOutput(context.Background(), time.Now(), map[string]any{})
 	if err == nil {
 		t.Error("missing output is not a successful parse")
 	}
@@ -522,7 +523,7 @@ func TestRunDataflow_NormalizedEmpty(t *testing.T) {
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithLogCreateFunc(
 		func(log *entity.PipelineOperationLog) error { return nil },
 	)
-	err := svc.processOutput(context.Background(), map[string]any{"markdown": ""})
+	err := svc.processOutput(context.Background(), time.Now(), map[string]any{"markdown": ""})
 	if err != nil {
 		t.Errorf("expected nil error for empty normalized output, got %v", err)
 	}
@@ -553,7 +554,7 @@ func TestRunDataflow_FullFlow(t *testing.T) {
 			{"text": "world"},
 		},
 	}
-	err := svc.processOutput(context.Background(), output)
+	err := svc.processOutput(context.Background(), time.Now(), output)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -584,7 +585,7 @@ func TestRunDataflow_AlreadyHasVectors(t *testing.T) {
 			{"text": "hello", "q_2_vec": []float64{0.1, 0.2}},
 		},
 	}
-	err := svc.processOutput(context.Background(), output)
+	err := svc.processOutput(context.Background(), time.Now(), output)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -595,7 +596,7 @@ func TestRunDataflow_ContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := svc.processOutput(ctx, map[string]any{
+	err := svc.processOutput(ctx, time.Now(), map[string]any{
 		"chunks": []map[string]any{{"text": "hello"}},
 	})
 	if err == nil {
@@ -644,6 +645,8 @@ func TestExtractDataflowPipelinePayload_ErrorsOnMultipleTerminals(t *testing.T) 
 }
 
 func TestPipelineExecutor_Run_MainFlowWithStubs(t *testing.T) {
+	counter := &stubChunkCounter{}
+	var runDuration time.Duration
 	stub := &stubDriver{}
 	logged := false
 	inserted := false
@@ -655,6 +658,9 @@ func TestPipelineExecutor_Run_MainFlowWithStubs(t *testing.T) {
 			return `{"nodes":[{"id":"n1"}],"edges":[]}`, "flow-corrected", nil
 		}).
 		WithRunPipelineFunc(func(ctx context.Context, dsl string) (map[string]any, string, error) {
+			started := time.Now()
+			time.Sleep(10 * time.Millisecond)
+			runDuration = time.Since(started)
 			return map[string]any{
 				"chunks": []map[string]any{
 					{"text": "hello world"},
@@ -669,7 +675,7 @@ func TestPipelineExecutor_Run_MainFlowWithStubs(t *testing.T) {
 			return nil, nil
 		}).
 		WithDocService(&stubDocService{}).
-		WithChunkCounter(&stubChunkCounter{}).
+		WithChunkCounter(counter).
 		WithProgressFunc(func(prog float64, msg string) {
 			progressCalls = append(progressCalls, prog)
 			progressMsgs = append(progressMsgs, msg)
@@ -685,6 +691,9 @@ func TestPipelineExecutor_Run_MainFlowWithStubs(t *testing.T) {
 	err := svc.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if runDuration <= 0 || counter.lastDuration < runDuration.Seconds() {
+		t.Fatalf("process_duration %gs excludes pipeline execution %s", counter.lastDuration, runDuration)
 	}
 	if !inserted {
 		t.Fatal("expected insertChunks to be called")
@@ -775,7 +784,7 @@ func TestEmbedChunks_ErrorReportsNegativeProgressAndReturnsError(t *testing.T) {
 type stubDocService struct {
 	err       error
 	metaData  map[string]any
-	lastReq   *service.UpdateDocumentRequest
+	lastReq   *docsvc.UpdateDocumentRequest
 	lastDocID string
 }
 
@@ -789,7 +798,7 @@ type stubChunkCounter struct {
 	callCount    int
 }
 
-func (s *stubDocService) UpdateDocument(id string, req *service.UpdateDocumentRequest) error {
+func (s *stubDocService) UpdateDocument(id string, req *docsvc.UpdateDocumentRequest) error {
 	s.lastDocID = id
 	s.lastReq = req
 	return s.err
@@ -873,7 +882,7 @@ func TestPipelineTableRowsKeepDistinctIdentityAndMetadataPrecedence(t *testing.T
 	for _, key := range []string{"0:1", "0:2", "1:1"} {
 		rows = append(rows, map[string]any{"text": "same", "id": "client-choice", "q_2_vec": []float64{0.1, 0.2}, "__table_row_key__": key, "chunk_data": map[string]any{"internal": "skip", "visible": key, "owner": "row", "summary": "row", "zero": 0, "boolean": false}, "metadata": map[string]any{"summary": "extracted"}})
 	}
-	if err := svc.processOutput(t.Context(), map[string]any{"chunks": rows}); err != nil {
+	if err := svc.processOutput(t.Context(), time.Now(), map[string]any{"chunks": rows}); err != nil {
 		t.Fatal(err)
 	}
 	if counter.lastChunkNum != 3 || len(indexed) != 3 {
@@ -908,7 +917,7 @@ func TestPipelineQueuedRunRejectsChangedParametersAndDefinition(t *testing.T) {
 			t.Fatalf("load %s want valid=%v err=%v", id, valid, err)
 		}
 	}
-	digest, err := service.IngestionBindingDigest(&task.Doc, "owned", dsl)
+	digest, err := docsvc.IngestionBindingDigest(&task.Doc, "owned", dsl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -925,7 +934,7 @@ func TestPipelineQueuedRunRejectsChangedParametersAndDefinition(t *testing.T) {
 		t.Fatal(err)
 	}
 	load("owned", false)
-	digest, err = service.IngestionBindingDigest(&task.Doc, "", nil)
+	digest, err = docsvc.IngestionBindingDigest(&task.Doc, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

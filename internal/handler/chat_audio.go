@@ -75,7 +75,7 @@ func (h *ChatHandler) ChatAudioSpeech(c *gin.Context) {
 		if strings.TrimSpace(part) == "" {
 			continue
 		}
-		audio, err := tts.AudioSpeech(&name, part, api, &config)
+		audio, err := tts.AudioSpeech(&name, part, api, &config, nil)
 		if err != nil || models.ValidateTTSResponse(audio) != nil || audio.Format != "mp3" || ctx.Err() != nil {
 			continue
 		}
@@ -153,7 +153,7 @@ func (h *ChatHandler) ChatAudioTranscription(c *gin.Context) {
 		streamTranscript(c, ctx, asr, name, api, audio, config, len(field) == 1)
 		return
 	}
-	result, err := asr.TranscribeAudio(&name, audio, api, config)
+	result, err := asr.TranscribeAudio(&name, audio, api, config, nil)
 	if err != nil || ctx.Err() != nil || models.ValidateASRResponse(result) != nil || strings.TrimSpace(*result.Text) == "" {
 		common.ErrorWithCode(c, common.CodeServerError, "Speech recognition failed")
 		return
@@ -183,10 +183,10 @@ func streamTranscript(c *gin.Context, ctx context.Context, asr models.ASRDriver,
 	}
 	var err error
 	if driver, ok := asr.(models.ASRStreamDriver); ok {
-		err = driver.TranscribeAudioWithSender(&name, audio, api, config, send)
+		err = driver.TranscribeAudioWithSender(&name, audio, api, config, nil, send)
 	} else {
 		var result *models.ASRResponse
-		result, err = asr.TranscribeAudio(&name, audio, api, config)
+		result, err = asr.TranscribeAudio(&name, audio, api, config, nil)
 		if err == nil {
 			err = send(result)
 		}

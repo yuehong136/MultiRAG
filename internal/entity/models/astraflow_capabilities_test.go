@@ -58,7 +58,7 @@ func TestAstraflowCapabilitiesHTTP(t *testing.T) {
 		t.Fatal(scores, err)
 	}
 	name = "IndexTeam/IndexTTS-2"
-	speech, err := driver.AudioSpeech(&name, "hello", api, &TTSConfig{Format: "wav"})
+	speech, err := driver.AudioSpeech(&name, "hello", api, &TTSConfig{Format: "wav"}, nil)
 	if err != nil || !reflect.DeepEqual(speech.Audio, []byte{0, 255, 1, 2}) {
 		t.Fatal(speech, err)
 	}

@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	"multirag/internal/common"
 )
 
 func TestStructuredRerankTopNHTTP(t *testing.T) {
@@ -36,7 +38,7 @@ func TestStructuredRerankTopNHTTP(t *testing.T) {
 				}))
 				driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Rerank: "rerank"})
 				key, name := "fixture", "m"
-				response, err := driver.Rerank(&name, "q", []string{"a", "b", "c"}, &APIConfig{APIKey: &key}, config)
+				response, err := driver.Rerank(&name, "q", []string{"a", "b", "c"}, &APIConfig{APIKey: &key}, config, nil)
 				server.Close()
 				if err != nil || len(response.Data) != top {
 					t.Fatal(response, err)
@@ -84,6 +86,6 @@ type structuredRerankFixture struct {
 	response *RerankResponse
 }
 
-func (d *structuredRerankFixture) Rerank(_ *string, _ string, _ []string, _ *APIConfig, _ *RerankConfig) (*RerankResponse, error) {
+func (d *structuredRerankFixture) Rerank(_ *string, _ string, _ []string, _ *APIConfig, _ *RerankConfig, _ *common.ModelUsage) (*RerankResponse, error) {
 	return d.response, nil
 }

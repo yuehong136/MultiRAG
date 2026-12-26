@@ -34,7 +34,7 @@ func testProviderBalanceInstances(t *testing.T, providerName, suffix, body strin
 				fmt.Fprint(w, body)
 			}))
 			defer server.Close()
-			extra, err := encodeProviderInstanceExtra("office", server.URL+"/"+instance+"/")
+			extra, err := EncodeProviderInstanceExtra("office", server.URL+"/"+instance+"/")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -3,7 +3,7 @@ package service
 import "testing"
 
 func TestEncodeModelInstanceExtraDefaultsRegion(t *testing.T) {
-	extra, err := encodeProviderInstanceExtra("  ", "")
+	extra, err := EncodeProviderInstanceExtra("  ", "")
 	if err != nil {
 		t.Fatalf("encodeProviderInstanceExtra() error = %v", err)
 	}

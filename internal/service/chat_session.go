@@ -1041,7 +1041,7 @@ func (s *ChatSessionService) removeSessionUploadFiles(tx *gorm.DB, owner string,
 		return nil
 	}
 	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
-	checker, ok := store.(agentUploadObjectChecker)
+	checker, ok := store.(AgentUploadObjectChecker)
 	if !ok {
 		return ErrAgentUploadCleanup
 	}

@@ -1,6 +1,10 @@
 package main
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+	docsvc "multirag/internal/service/document"
+	filesvc "multirag/internal/service/file"
+
 	"context"
 	"errors"
 	"flag"
@@ -20,7 +24,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -204,7 +207,10 @@ func run(args serverArgs) (err error) {
 	}
 	server.SetLogger(common.Logger)
 	if args.mode == "api" || args.mode == "admin" {
-		if err := server.StartServer(context.Background(), serviceName); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), server.DefaultConnectTimeout)
+		err = server.StartServer(ctx, serviceName)
+		cancel()
+		if err != nil {
 			return fmt.Errorf("start server tracing: %w", err)
 		}
 		defer func() {
@@ -323,8 +329,8 @@ func startServer(config *server.Config, name string) error {
 
 	// Initialize service layer
 	userService := service.NewUserService()
-	documentService := service.NewDocumentService()
-	datasetsService := service.NewDatasetService()
+	documentService := docsvc.NewDocumentService()
+	datasetsService := datasetsvc.NewDatasetService()
 
 	modelProviderService := service.NewModelProviderService()
 	chunkService := chunk.NewChunkServiceWithModels(modelProviderService)
@@ -338,10 +344,10 @@ func startServer(config *server.Config, name string) error {
 	systemService := service.NewSystemService()
 	connectorService := service.NewConnectorService()
 	searchService := service.NewSearchService()
-	fileService := service.NewFileService()
+	fileService := filesvc.NewFileService()
 	memoryService := service.NewMemoryService()
 	taskService := service.NewTaskService(dao.DB, redisengine.Get().GetClient())
-	documentService.SetDocumentStopService(service.NewDocumentStopService(dao.DB, redisengine.Get().GetClient()))
+	documentService.SetDocumentStopService(docsvc.NewDocumentStopService(dao.DB, redisengine.Get().GetClient()))
 
 	// Initialize handler layer
 	authHandler := handler.NewAuthHandler()
@@ -391,7 +397,7 @@ func startServer(config *server.Config, name string) error {
 	r.SetMCPServerHandler(handler.NewMCPServerHandler(datasetsService.ListMCPDatasets, chatService.ListMCPChats, datasetsService.MCPRetrieval))
 	r.SetSearchbotHandler(searchbotHandler)
 	r.SetModelHandler(handler.NewModelHandler(modelProviderService))
-	r.SetFileCommitHandler(handler.NewFileCommitHandler(service.NewFileCommitService()))
+	r.SetFileCommitHandler(handler.NewFileCommitHandler(filesvc.NewFileCommitService()))
 	r.SetPluginHandler(pluginHandler)
 	r.SetDifyRetrievalHandler(difyHandler)
 
@@ -733,8 +739,8 @@ func runIngestor(cfg *server.Config, name string, migrateDB bool) (err error) {
 		}
 		defer func() { err = errors.Join(err, redisengine.Close()) }()
 	}
-	// Respect the Go runtime's CPU quota, including container limits.
-	ingestor := ingestion.NewIngestor(name, runtime.GOMAXPROCS(0))
+	// Limit concurrent document pipelines, including CPU-heavy PDF parsing.
+	ingestor := ingestion.NewIngestor(name, 2)
 
 	reporter := startHeartbeat(common.ServerTypeWorker, name)
 	if reporter != nil {

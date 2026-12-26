@@ -499,7 +499,7 @@ func (e *TOCEnhancer) scoreEntries(ctx context.Context, entries []tocEntry, limi
 			modelName = *e.chatModel.ModelName
 		}
 		resp, err := e.chatModel.ModelDriver.ChatWithMessages(
-			modelName, msgs, &api, cfg,
+			modelName, msgs, &api, cfg, nil,
 		)
 		if err != nil {
 			return nil, err

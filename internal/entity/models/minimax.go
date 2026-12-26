@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // MinimaxModel implements Minimax text chat and reasoning streams with request cancellation.
@@ -29,7 +31,8 @@ func (m *MinimaxModel) Name() string {
 	return "minimax"
 }
 
-func (m *MinimaxModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig) (*ChatResponse, error) {
+func (m *MinimaxModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, modelConfig)
 }
 
@@ -151,7 +154,7 @@ func (m *MinimaxModel) chat(modelName string, messages []Message, apiConfig *API
 	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
 }
 
-func (m *MinimaxModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, sender func(*string, *string) error) error {
+func (m *MinimaxModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
@@ -167,7 +170,7 @@ func (m *MinimaxModel) ChatStreamlyWithSender(modelName string, messages []Messa
 	}
 	defer resp.Body.Close()
 	if modelConfig != nil && modelConfig.Tools != nil {
-		return readLegacyChatWithTools(resp.Body, apiConfig, true, sender, modelConfig)
+		return readLegacyChatWithTools(resp.Body, apiConfig, true, sender, modelConfig, modelUsage)
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -244,7 +247,7 @@ func (m *MinimaxModel) ChatStreamlyWithSender(modelName string, messages []Messa
 	return io.ErrUnexpectedEOF
 }
 
-func (m *MinimaxModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig) ([]EmbeddingData, error) {
+func (m *MinimaxModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return nil, fmt.Errorf("embedding is not implemented for %s", m.Name())
 }
 
@@ -276,10 +279,8 @@ func (m *MinimaxModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, er
 	}
 	var result struct {
 		minimaxStatus
-		Error json.RawMessage `json:"error"`
-		Data  *[]struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Error json.RawMessage  `json:"error"`
+		Data  *[]ModelListItem `json:"data"`
 	}
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("minimax: decode model list: %w", err)
@@ -318,7 +319,7 @@ func (m *MinimaxModel) CheckConnection(apiConfig *APIConfig) error {
 	return nil
 }
 
-func (m *MinimaxModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error) {
+func (m *MinimaxModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%s: rerank is not supported", m.Name())
 }
 

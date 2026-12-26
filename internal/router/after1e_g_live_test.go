@@ -1,6 +1,8 @@
 package router
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -134,7 +136,7 @@ func TestAfter1eGMCPAndOAuth(t *testing.T) {
 	t.Cleanup(func() { local.SetAdminStatus(oldAdmin.Status, oldAdmin.Reason) })
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(service.NewUserService()), systemHandler: handler.NewSystemHandler(service.NewSystemService()), documentHandler: handler.NewDocumentHandler(service.NewDocumentService(nil))}).Setup(app)
+	(&Router{authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(service.NewUserService()), systemHandler: handler.NewSystemHandler(service.NewSystemService()), documentHandler: handler.NewDocumentHandler(docsvc.NewDocumentService(nil))}).Setup(app)
 	startServer := func(addr string, h http.Handler, tls bool) *httptest.Server {
 		t.Helper()
 		j.Event("reserve-listener", map[string]any{"address": addr})

@@ -8,6 +8,8 @@ import (
 
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+
+	"multirag/internal/common"
 )
 
 // stubDriver records the texts passed to Embed for verification.
@@ -16,7 +18,7 @@ type stubDriver struct {
 	capturedTexts []string
 }
 
-func (d *stubDriver) Embed(modelName *string, texts []string, apiConfig *models.APIConfig, embeddingConfig *models.EmbeddingConfig) ([]models.EmbeddingData, error) {
+func (d *stubDriver) Embed(modelName *string, texts []string, apiConfig *models.APIConfig, embeddingConfig *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	d.capturedTexts = texts
 	result := make([]models.EmbeddingData, len(texts))
 	for i := range texts {
@@ -133,7 +135,7 @@ func TestTestEncodeForDim_ModelError(t *testing.T) {
 
 type errDriver struct{ models.ModelDriver }
 
-func (d *errDriver) Embed(modelName *string, texts []string, apiConfig *models.APIConfig, embeddingConfig *models.EmbeddingConfig) ([]models.EmbeddingData, error) {
+func (d *errDriver) Embed(modelName *string, texts []string, apiConfig *models.APIConfig, embeddingConfig *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	return nil, errors.New("embed error")
 }
 

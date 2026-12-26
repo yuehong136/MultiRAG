@@ -43,7 +43,7 @@ func TestBedrockEmbeddingCatalogConfiguredInstanceHTTP(t *testing.T) {
 				}
 				fmt.Fprint(w, `{"embedding":[0,1]}`)
 			}))
-			extra, err := encodeProviderInstanceExtra("eu-west-1", server.URL+"/"+instance)
+			extra, err := EncodeProviderInstanceExtra("eu-west-1", server.URL+"/"+instance)
 			if err != nil {
 				t.Fatal(err)
 			}

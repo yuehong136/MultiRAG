@@ -12,19 +12,16 @@ from sqlalchemy.orm import Session
 
 from api.constants import FILE_NAME_LEN_LIMIT
 from api.db.db_models import Document, File, File2Document, Knowledgebase, Task, UserCanvas, UserTenant
-from api.db.services.compilation_template_group_service import GROUP_FIELD, compilation_group_ids, resolve_templates
+from api.db.services.compilation_template_group_service import GROUP_FIELD, resolve_templates
 from api.db.services.document_ingest_service import DocumentMutationPlan, Selection, _operate, writable_kb
 from api.db.services.document_status_service import finish_status_write
 from api.db.services.document_update_effects import prepare_update_effects
 from api.utils.builtin_pipelines import parser_unavailable_reason
-from api.utils.document_parser_config import DocumentParserConfigPatch, merge_document_parser_config
+from api.utils.document_parser_config import merge_document_parser_config
 from api.utils.document_parser_mode import UNSET, resolve_parser_mode, resolve_pipeline_id
-from api.utils.document_pipeline_validation import validate_document_pipeline
+from api.utils.document_pipeline_validation import global_parser_keys, validate_document_pipeline
 from api.utils.document_update_contract import DocumentUpdateError, DocumentUpdatePatch
-from api.utils.validation_utils import ParserConfig
 from common.constants import FileSource
-
-_GLOBAL_PARSER_KEYS = ParserConfig.model_fields.keys() | DocumentParserConfigPatch.model_fields.keys() | {"table_column_overrides", "field_map"}
 
 
 def _authorize(db: Session, dataset_id: str, document_id: str, principal_id: str) -> tuple[Document, Knowledgebase]:
@@ -73,7 +70,7 @@ def _switch_pipeline_config(components: dict[str, Any], config: dict[str, Any], 
     """Keep document settings, resetting only IDs the newly authorized graph can consume."""
     result = copy.deepcopy(config)
     for identifier, node in components.items():
-        if identifier in _GLOBAL_PARSER_KEYS and (identifier in result or identifier in inherited):
+        if identifier in global_parser_keys() and (identifier in result or identifier in inherited):
             raise DocumentUpdateError("Document pipeline component conflicts with a parser setting.")
         result.pop(identifier, None)
         if identifier in inherited:
@@ -104,7 +101,6 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
     source_required = bool({"chunk_method", "pipeline_id", "parser_config"} & provided.keys())
     file_type, filename = _source(db, doc) if source_required else ("", "")
     current_flow = doc.pipeline_id
-    group_changed = False
     if "pipeline_id" in provided or "chunk_method" in provided or "parser_config" in provided:
         current_flow = resolve_pipeline_id(doc.pipeline_id, getattr(kb, "pipeline_id", None))
     try:
@@ -121,9 +117,6 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
             values["parser_config"] = merge_document_parser_config(doc.parser_config, request.parser_config)
             if GROUP_FIELD in provided["parser_config"]:
                 resolve_templates(db, kb.tenant_id, values["parser_config"], lock=lock)
-                group_changed = compilation_group_ids(doc.parser_config) != compilation_group_ids(values["parser_config"])
-                if group_changed and "pipeline_id" not in provided and "chunk_method" not in provided:
-                    plan = resolve_parser_mode(doc.parser_id, current_flow, pipeline_id="", file_type=file_type, filename=filename)
     except ValueError:
         raise DocumentUpdateError("Document parser selection or configuration is invalid.") from None
     if plan.pipeline_id:
@@ -136,12 +129,12 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
             values["parser_config"] = _switch_pipeline_config(components, config, inherited)
     if "chunk_method" in provided:
         values["parser_id"] = plan.parser_id
-    if "pipeline_id" in provided or (("chunk_method" in provided or group_changed) and current_flow):
+    if "pipeline_id" in provided or ("chunk_method" in provided and current_flow):
         values["pipeline_id"] = plan.pipeline_id
     if "enabled" in provided:
         values["status"] = str(int(provided["enabled"]))
     metadata = provided.get("meta_fields")
-    reset = plan.reset_needed or group_changed
+    reset = plan.reset_needed
     effects = prepare_update_effects(db, doc, kb, values, reset, metadata, principal_id, allow_missing_files=not source_required) if lock else {}
     return DocumentMutationPlan(values, reset, effects)
 

@@ -142,7 +142,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 					}
 				}))
 				t.Cleanup(fixture.Close)
-				extra, _ := encodeProviderInstanceExtra("office", fixture.URL+"/instance/")
+				extra, _ := EncodeProviderInstanceExtra("office", fixture.URL+"/instance/")
 				if e := db.Create(&entity.TenantModelInstance{ID: instance, ProviderID: providerID, InstanceName: fmt.Sprint(i), APIKey: instance, Status: "active", Extra: extra}).Error; e != nil {
 					t.Fatal(e)
 				}
@@ -191,12 +191,12 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 					if name == "" {
 						t.Fatal("missing catalog chat entry")
 					}
-					r, code, e := svc.ChatToModelWithMessages(providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}, nil, nil)
+					r, code, e := svc.ChatToModelWithMessages(providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}, nil, nil, nil)
 					if e != nil || code != common.CodeSuccess || *r.Answer != "answer" {
 						t.Fatal(r, code, e)
 					}
 					done := 0
-					code, e = svc.ChatToModelStreamWithSender(providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, func(a, r *string) error {
+					code, e = svc.ChatToModelStreamWithSender(providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(a, r *string) error {
 						if a != nil && *a == "[DONE]" {
 							done++
 						}

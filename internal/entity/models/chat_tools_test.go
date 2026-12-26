@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/cloudwego/eino/schema"
+	"multirag/internal/common"
 	"multirag/internal/tokenizer"
 	"net/http"
 	"net/http/httptest"
@@ -79,8 +80,9 @@ func TestBoundOpenAIToolRounds(t *testing.T) {
 			model.BindTools(session, schema)
 			msgs := []Message{{Role: "user", Content: "search"}}
 			var answer string
+			var usage common.ModelUsage
 			if stream {
-				err := model.ChatStreamlyWithSender(msgs, nil, func(delta, _ *string) error {
+				err := model.ChatStreamlyWithSender(msgs, nil, &usage, func(delta, _ *string) error {
 					if delta != nil && *delta != "[DONE]" {
 						answer += *delta
 					}
@@ -90,7 +92,7 @@ func TestBoundOpenAIToolRounds(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				response, err := model.ChatWithMessages(msgs, nil)
+				response, err := model.ChatWithMessages(msgs, nil, &usage)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -98,6 +100,9 @@ func TestBoundOpenAIToolRounds(t *testing.T) {
 			}
 			if p, c, n, calls := tokenizer.GetRunUsage(ctx).Snapshot(); p != 7 || c != 10 || n != 17 || calls != 2 {
 				t.Fatal(p, c, n, calls)
+			}
+			if !usage.Reported || usage.InputTokens != 7 || usage.OutputTokens != 10 || usage.TotalTokens != 17 {
+				t.Fatalf("usage duplicated or lost across tool retry: %+v", usage)
 			}
 			if answer != "done" || rounds.Load() != 3 || session.calls.Load() != 1 {
 				t.Fatal(answer, rounds.Load(), session.calls.Load())

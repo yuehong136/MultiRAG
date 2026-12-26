@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+
+	"multirag/internal/common"
 )
 
 // VoyageModel supports embeddings and reranking. Discovery, connection probes,
@@ -19,10 +21,10 @@ func NewVoyageModel(urls map[string]string, suffix URLSuffix) *VoyageModel {
 	return &VoyageModel{DummyModel: NewDummyModel(maps.Clone(urls), suffix), httpClient: &http.Client{Transport: providerModelTransport}}
 }
 func (v *VoyageModel) Name() string { return "Voyage AI" }
-func (v *VoyageModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (v *VoyageModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(v.httpClient, v.BaseURL, v.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{dimensionField: "output_dimension"})
 }
-func (v *VoyageModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (v *VoyageModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(v.httpClient, v.BaseURL, v.URLSuffix.Rerank, name, query, texts, api, config, map[string]any{"return_documents": nil}, rerankHTTPOptions{topField: "top_k", resultField: "data"})
 }
 func (v *VoyageModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {

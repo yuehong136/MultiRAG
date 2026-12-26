@@ -3,6 +3,8 @@
 package handler
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,7 +25,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/server"
-	"multirag/internal/service"
+
 	"multirag/internal/storage"
 )
 
@@ -115,7 +117,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	storage.GetStorageFactory().SetStorage(st)
 	common.Logger = zap.NewNop()
 	defer func() { dao.DB = oldDB; storage.GetStorageFactory().SetStorage(oldStorage); common.Logger = oldLogger }()
-	svc := &service.FileCommitService{DB: db, Store: store}
+	svc := &filesvc.FileCommitService{DB: db, Store: store}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	g := r.Group("/api/v1")
@@ -248,7 +250,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		t.Fatal("live snapshot object alias")
 	}
 	working := *ordinary.Location
-	files := service.NewFileService()
+	files := filesvc.NewFileService()
 	if ok, message := files.MoveFiles(cfg.Tenant, []string{ordinaryID}, live.ParentID, ""); !ok {
 		t.Fatal(message)
 	}
@@ -280,7 +282,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		if err == nil {
 			success++
 		} else {
-			var e *service.FileCommitError
+			var e *filesvc.FileCommitError
 			if errors.As(err, &e) && e.Status == 409 {
 				conflict++
 			} else {

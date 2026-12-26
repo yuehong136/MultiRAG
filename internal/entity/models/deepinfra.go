@@ -8,6 +8,8 @@ import (
 	"math"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 type DeepInfraModel struct{ *openAIChatDriver }
@@ -41,7 +43,7 @@ func deepInfraChatBody(name string, messages []Message, config *ChatConfig, stre
 	return body, nil
 }
 
-func (d *DeepInfraModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (d *DeepInfraModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	if len(texts) > 0 && config != nil && config.Dimension > 0 && config.Dimension < 32 {
 		return nil, fmt.Errorf("deepinfra: requested embedding dimension must be at least 32")
 	}

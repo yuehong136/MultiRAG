@@ -73,7 +73,7 @@ func TestVolcEngineEmbeddingMalformedAndPartialFailureHTTP(t *testing.T) {
 			defer server.Close()
 			driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings/multimodal"})
 			name := "m"
-			vectors, err := embeddingVectorsForTest(driver.Embed(&name, []string{"first", "second", "third"}, &APIConfig{APIKey: stringPtr("key")}, nil))
+			vectors, err := embeddingVectorsForTest(driver.Embed(&name, []string{"first", "second", "third"}, &APIConfig{APIKey: stringPtr("key")}, nil, nil))
 			if err == nil || vectors != nil || calls.Load() != 2 || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(vectors, err, calls.Load())
 			}
@@ -90,7 +90,7 @@ func TestVolcEngineEmbeddingPreflightAndCancellationHTTP(t *testing.T) {
 	defer server.Close()
 	driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings/multimodal"})
 	name := "m"
-	if vectors, err := embeddingVectorsForTest(driver.Embed(nil, nil, nil, nil)); err != nil || vectors == nil || len(vectors) != 0 {
+	if vectors, err := embeddingVectorsForTest(driver.Embed(nil, nil, nil, nil, nil)); err != nil || vectors == nil || len(vectors) != 0 {
 		t.Fatal(vectors, err)
 	}
 	for _, test := range []struct {
@@ -101,7 +101,7 @@ func TestVolcEngineEmbeddingPreflightAndCancellationHTTP(t *testing.T) {
 		{&name, nil}, {&name, &APIConfig{}}, {&name, &APIConfig{APIKey: stringPtr(" ")}},
 		{&name, &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("missing")}},
 	} {
-		if vectors, err := embeddingVectorsForTest(driver.Embed(test.name, []string{"q"}, test.api, nil)); err == nil || vectors != nil {
+		if vectors, err := embeddingVectorsForTest(driver.Embed(test.name, []string{"q"}, test.api, nil, nil)); err == nil || vectors != nil {
 			t.Fatal(vectors, err)
 		}
 	}
@@ -110,7 +110,7 @@ func TestVolcEngineEmbeddingPreflightAndCancellationHTTP(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil)); !errors.Is(err, context.Canceled) {
+	if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	stopped := make(chan struct{})
@@ -128,7 +128,7 @@ func TestVolcEngineEmbeddingPreflightAndCancellationHTTP(t *testing.T) {
 	}))
 	defer blocked.Close()
 	driver = NewVolcEngine(map[string]string{"default": blocked.URL}, URLSuffix{Embedding: "embeddings/multimodal"})
-	if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil)); !errors.Is(err, context.Canceled) {
+	if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	select {

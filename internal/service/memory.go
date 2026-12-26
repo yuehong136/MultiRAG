@@ -410,7 +410,7 @@ func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *str
 	if selector == "" || selector != strings.TrimSpace(selector) || len(selector) > 128 {
 		return "", errMemoryModelUnavailable
 	}
-	id, registered := registeredSelector(selector)
+	id, registered := RegisteredSelector(selector)
 	if !registered && explicitID == nil && strings.Contains(selector, "@") {
 		name, instance, provider, err := splitModelInstance(selector)
 		if err != nil {
@@ -692,7 +692,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memor
 		for key, kind := range map[string]entity.ModelType{"llm_id": entity.ModelTypeChat, "embd_id": entity.ModelTypeEmbedding} {
 			id, hasID := updateDict["tenant_"+key].(string)
 			selector, hasSelector := updateDict[key].(string)
-			_, opaque := registeredSelector(selector)
+			_, opaque := RegisteredSelector(selector)
 			if !opaque && !models.IsRegisteredModelID(id) {
 				continue
 			}
@@ -757,7 +757,7 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, userID, memoryID strin
 			}
 			return err
 		}
-		if err := authorizeLinkTenant(tx, userID, userID); err != nil {
+		if err := AuthorizeLinkTenant(tx, userID, userID); err != nil {
 			if errors.Is(err, ErrLinkUnavailable) {
 				return ErrMemoryUnavailable
 			}

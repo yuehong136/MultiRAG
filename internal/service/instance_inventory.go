@@ -88,7 +88,7 @@ func (change InstanceChange) apply(row *entity.TenantModelInstance, provider str
 		if change.BaseURL != nil {
 			extra.BaseURL = *change.BaseURL
 		}
-		row.Extra, err = encodeProviderInstanceExtra(extra.Region, extra.BaseURL)
+		row.Extra, err = EncodeProviderInstanceExtra(extra.Region, extra.BaseURL)
 		if err != nil || len(row.Extra) > 512 {
 			return errInvalidModelChange
 		}

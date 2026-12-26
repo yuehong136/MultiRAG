@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 type AI302Model struct{ *openAIChatDriver }
@@ -59,31 +61,31 @@ func ai302ModelName(name *string) *string {
 	return &value
 }
 
-func (a *AI302Model) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (a *AI302Model) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(a.httpClient, a.BaseURL, a.URLSuffix.Embedding, ai302ModelName(name), texts, api, config)
 }
 
-func (a *AI302Model) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (a *AI302Model) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	if len(texts) > 0 && strings.TrimSpace(query) == "" {
 		return nil, fmt.Errorf("302ai: rerank query is required")
 	}
 	return rerankHTTP(a.httpClient, a.BaseURL, a.URLSuffix.Rerank, ai302ModelName(name), strings.TrimSpace(query), texts, api, config, map[string]any{"return_documents": nil})
 }
 
-func (a *AI302Model) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+func (a *AI302Model) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	return multipartASR(a.httpClient, a.BaseURL, a.URLSuffix.ASR, ai302ModelName(name), audio, api, config, mediaHTTPOptions{accept: "application/json"})
 }
 
 // 302.AI proxies the same Mistral document OCR contract, including data URLs.
-func (a *AI302Model) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
-	return (&MistralModel{a.openAIChatDriver}).OCRFile(ai302ModelName(name), content, api, config)
+func (a *AI302Model) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+	return (&MistralModel{a.openAIChatDriver}).OCRFile(ai302ModelName(name), content, api, config, modelUsage)
 }
 
-func (a *AI302Model) OCRURL(name *string, documentURL string, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
-	return (&MistralModel{a.openAIChatDriver}).OCRURL(ai302ModelName(name), strings.TrimSpace(documentURL), api, config)
+func (a *AI302Model) OCRURL(name *string, documentURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+	return (&MistralModel{a.openAIChatDriver}).OCRURL(ai302ModelName(name), strings.TrimSpace(documentURL), api, config, modelUsage)
 }
 
-func (a *AI302Model) ParseFile(name *string, content []byte, documentURL string, api *APIConfig) (*ParseTask, error) {
+func (a *AI302Model) ParseFile(name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
 	return submitMinerUTask(a.httpClient, a.BaseURL, a.URLSuffix.DocumentParse, ai302ModelName(name), content, strings.TrimSpace(documentURL), api)
 }
 
@@ -110,11 +112,9 @@ func listStrictHostedModels(driver *openAIChatDriver, api *APIConfig) ([]string,
 	}
 	defer resp.Body.Close()
 	var result struct {
-		Data *[]struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Error json.RawMessage `json:"error"`
-		Code  json.RawMessage `json:"code"`
+		Data  *[]ModelListItem `json:"data"`
+		Error json.RawMessage  `json:"error"`
+		Code  json.RawMessage  `json:"code"`
 	}
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		if err := requestContext(local).Err(); err != nil {

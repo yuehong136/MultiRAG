@@ -25,6 +25,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // AliyunModel implements the DashScope OpenAI-compatible chat API.
@@ -171,11 +173,12 @@ func (m *AliyunModel) chat(modelName string, messages []Message, apiConfig *APIC
 }
 
 // ChatWithMessages sends role-tagged messages through the same chat endpoint.
-func (m *AliyunModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig) (*ChatResponse, error) {
+func (m *AliyunModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, chatConfig)
 }
 
-func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, sender func(*string, *string) error) error {
+func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
@@ -193,10 +196,10 @@ func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Messag
 		return err
 	}
 	defer resp.Body.Close()
-	return readLegacyChatStream(resp.Body, apiConfig, true, sender)
+	return readLegacyChatStream(resp.Body, apiConfig, true, chatConfig, modelUsage, sender)
 }
 
-func (m *AliyunModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig) ([]EmbeddingData, error) {
+func (m *AliyunModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig)
 }
 
@@ -210,9 +213,7 @@ func (m *AliyunModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, err
 	}
 	defer resp.Body.Close()
 	var result struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Data   []ModelListItem `json:"data"`
 		Output struct {
 			Models []struct {
 				Name string `json:"model_name"`
@@ -250,6 +251,6 @@ func (m *AliyunModel) CheckConnection(apiConfig *APIConfig) error {
 }
 
 // Rerank returns validated indexed results, ordered by relevance.
-func (m *AliyunModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error) {
+func (m *AliyunModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, modelName, query, texts, apiConfig, rerankConfig, nil)
 }

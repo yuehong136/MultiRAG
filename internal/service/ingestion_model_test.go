@@ -1,6 +1,8 @@
 package service
 
 import (
+	"multirag/internal/testsupport/ingestiondb"
+
 	"context"
 	"errors"
 	"testing"
@@ -9,7 +11,7 @@ import (
 )
 
 func TestIngestionChatRegistration(t *testing.T) {
-	db := setupIngestionServiceDB(t)
+	db := ingestiondb.Open(t)
 	if err := db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}

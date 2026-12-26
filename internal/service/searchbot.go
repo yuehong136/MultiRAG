@@ -218,7 +218,7 @@ func searchbotSelector(value any) (string, error) {
 	if reference != strings.TrimSpace(reference) || len(reference) > 512 {
 		return "", ErrSearchbotArgument
 	}
-	if id, ok := registeredSelector(reference); ok {
+	if id, ok := RegisteredSelector(reference); ok {
 		if _, text := value.(string); !text {
 			return "", ErrSearchbotArgument
 		}

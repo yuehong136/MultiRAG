@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
@@ -11,7 +13,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
-	"multirag/internal/service"
+
 	"multirag/internal/testsupport/scratch"
 )
 
@@ -50,7 +52,7 @@ func TestLegacyDocumentAccessScratch(t *testing.T) {
 		create(&entity.Knowledgebase{ID: id, Name: id, CreatedBy: "owner", TenantID: "owner", Permission: id, Status: &active, ParserConfig: entity.JSONMap{}})
 		create(&entity.Document{ID: id, KbID: id, CreatedBy: "owner", Name: &original, Status: &active, ChunkNum: 5, ParserConfig: entity.JSONMap{}})
 	}
-	h := handler.NewDocumentHandler(service.NewDocumentService(nil))
+	h := handler.NewDocumentHandler(docsvc.NewDocumentService(nil))
 	app := gin.New()
 	app.Use(func(c *gin.Context) {
 		if actor := c.GetHeader("X-Actor"); actor != "" {

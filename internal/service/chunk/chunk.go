@@ -17,6 +17,8 @@
 package chunk
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -263,7 +265,6 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 		"id":               doc.ID,
 		"thumbnail":        doc.Thumbnail,
 		"dataset_id":       doc.KbID,
-		"chunk_method":     doc.ParserID,
 		"token_count":      doc.TokenNum,
 		"chunk_count":      doc.ChunkNum,
 		"kb_id":            doc.KbID,
@@ -706,7 +707,7 @@ func (s *ChunkService) decrementChunkStats(ctx context.Context, docID, kbID stri
 }
 
 func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req *service.ParseFileRequest) (map[string]any, common.ErrorCode, error) {
-	return service.NewDocumentService(s.docEngine).ParseChunks(ctx, userID, datasetID, req)
+	return docsvc.NewDocumentService(s.docEngine).ParseChunks(ctx, userID, datasetID, req)
 }
 
 func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkRequest, userID string) (*service.AddChunkResponse, error) {
@@ -1241,4 +1242,9 @@ func releaseChunkImageMergeLock(key string) {
 	if lock.refs == 0 {
 		delete(chunkImageMergeLocks.locks, key)
 	}
+}
+
+// StopParsing uses the same authorization and cancellation protocol as document updates.
+func (s *ChunkService) StopParsing(ctx context.Context, userID, datasetID string, req service.StopParsingRequest) (*service.StopParsingResponse, common.ErrorCode, error) {
+	return docsvc.NewDocumentService(s.docEngine).StopParsing(ctx, userID, datasetID, req)
 }

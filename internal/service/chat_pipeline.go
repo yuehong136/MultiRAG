@@ -103,7 +103,7 @@ func (s *ChatPipelineService) AsyncChat(ctx context.Context, userID string, dial
 				return AnswerFrame{}, err
 			}
 		} else {
-			response, err := model.ChatWithMessages(history, settings)
+			response, err := model.ChatWithMessages(history, settings, nil)
 			if err != nil {
 				return AnswerFrame{}, err
 			}
@@ -168,7 +168,7 @@ func (s *ChatPipelineService) attachSpeech(ctx context.Context, dialog *entity.C
 		local = *api
 	}
 	local.Context = ctx
-	out, err := speech.AudioSpeech(&name, text, &local, &models.TTSConfig{Format: "mp3"})
+	out, err := speech.AudioSpeech(&name, text, &local, &models.TTSConfig{Format: "mp3"}, nil)
 	if err != nil {
 		common.Warn("Optional speech synthesis failed", zap.Error(err))
 	} else if out != nil {
@@ -421,7 +421,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		texts, images := []string{}, []string{}
 		if entries, ok := parseFileDicts(files); ok {
 			var err error
-			texts, images, err = NewFileService().GetFileContents(ctx, actor, entries, false)
+			texts, images, err = NewAttachmentService().GetFileContents(ctx, actor, entries, false)
 			if err != nil {
 				return nil, err
 			}
@@ -1457,7 +1457,7 @@ func chatForSQL(
 		models.Message{Role: "user", Content: userPrompt},
 	}
 	resp, err := chatModel.ModelDriver.ChatWithMessages(
-		modelName, msgs, chatModel.APIConfig, cfg,
+		modelName, msgs, chatModel.APIConfig, cfg, nil,
 	)
 	if err != nil {
 		return "", err

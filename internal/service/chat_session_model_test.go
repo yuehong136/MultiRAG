@@ -314,7 +314,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	if err := json.Unmarshal([]byte(readStored("sync-session")), &stored); err != nil || len(stored) != 4 || !reflect.DeepEqual(stored[2]["content"], imageParts) || stored[3]["content"] != "vision stream" {
 		t.Fatal("stream SQL mismatch", stored, err)
 	}
-	if _, err := models.NewDummyModel(nil, models.URLSuffix{}).ChatWithMessages("m", nil, nil, nil); err == nil {
+	if _, err := models.NewDummyModel(nil, models.URLSuffix{}).ChatWithMessages("m", nil, nil, nil, nil); err == nil {
 		t.Fatal("unsupported model succeeded")
 	}
 }

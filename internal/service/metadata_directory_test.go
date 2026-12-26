@@ -22,7 +22,7 @@ func TestMetadataDirectoryExactScalarAndEncodedNumbers(t *testing.T) {
 		if err != nil || fields["large"] != json.Number("9007199254740993") || fields["boolean"] != false || fields["empty"] != "" || fields["zero"] != json.Number("0") {
 			t.Fatalf("encoded metadata precision/scalars lost: %T %#v %v", value, fields, err)
 		}
-		strict, err := decodeDocumentMetadata(value)
+		strict, err := DecodeDocumentMetadata(value)
 		if err != nil || !reflect.DeepEqual(strict, fields) {
 			t.Fatalf("reference and directory decoders disagree: %T %#v %v", value, strict, err)
 		}
@@ -53,14 +53,14 @@ func TestMetadataReferenceCopyPreservesNullValues(t *testing.T) {
 
 func TestMetadataDatasetFlattenAcceptsExactNumbers(t *testing.T) {
 	for _, value := range []interface{}{json.Number("9007199254740993"), int64(9007199254740993), []interface{}{json.Number("0"), false, nil}, []string{"a", "b"}} {
-		if values, err := flattenedMetadataValues(value); err != nil || len(values) == 0 {
+		if values, err := FlattenedMetadataValues(value); err != nil || len(values) == 0 {
 			t.Fatal("valid typed scalar or array rejected", value, values, err)
 		}
 	}
-	if values, err := flattenedMetadataValues(json.Number("9007199254740993")); err != nil || !reflect.DeepEqual(values, []string{"9007199254740993"}) {
+	if values, err := FlattenedMetadataValues(json.Number("9007199254740993")); err != nil || !reflect.DeepEqual(values, []string{"9007199254740993"}) {
 		t.Fatal("large integer was rounded", values, err)
 	}
-	if _, err := flattenedMetadataValues(json.Number("NaN")); err == nil {
+	if _, err := FlattenedMetadataValues(json.Number("NaN")); err == nil {
 		t.Fatal("invalid numeric metadata accepted")
 	}
 }

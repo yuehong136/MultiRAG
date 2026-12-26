@@ -23,7 +23,7 @@ func legacyBindingID(ref string) (int64, error) {
 	return id, nil
 }
 
-func registeredSelector(selector string) (string, bool) {
+func RegisteredSelector(selector string) (string, bool) {
 	id := strings.TrimPrefix(selector, "model:")
 	return id, models.IsRegisteredModelID(id)
 }

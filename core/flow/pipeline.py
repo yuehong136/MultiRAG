@@ -25,7 +25,7 @@ from agent.canvas import Graph
 from api.db.db_models import db_connection
 from api.db.services.document_service import DocumentService
 from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, TaskService, has_canceled
-from api.utils.document_pipeline_validation import pipeline_with_parameters
+from api.utils.document_pipeline_validation import global_parser_keys, pipeline_with_parameters
 from core.flow.checkpoint import FlowCheckpoint
 from core.flow.parser.utils import is_tcadp_method
 from core.utils.redis_conn import REDIS_CONN
@@ -69,6 +69,11 @@ def document_pipeline_dsl(dsl: str | dict[str, Any], parser_config: dict[str, An
         return deepcopy(canvas)
     config = parser_config or {}
     definition = pipeline_with_parameters(canvas, config)
+    if config:
+        unknown_count = len(config.keys() - definition["components"].keys() - global_parser_keys())
+        if unknown_count:
+            # Keys and nested values can contain user text or credentials.
+            logging.warning("Ignoring %d parser configuration keys absent from the pipeline", unknown_count)
     for node in definition["components"].values():
         obj = node["obj"]
         params = obj["params"]

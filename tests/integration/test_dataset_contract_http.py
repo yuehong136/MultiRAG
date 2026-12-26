@@ -112,6 +112,9 @@ def test_dataset_pipeline_checks_owner_kind_and_definition(contracts: dict[str, 
             for i, key in enumerate(keys):
                 db.add(UserCanvas(id=key, user_id=env["users"][int(i == 1)], title=key, canvas_category="agent_canvas" if i == 2 else "dataflow_canvas", dsl={} if i == 3 else definition()))
             db.commit()
+        for key in keys:
+            public = request_api(env, "GET", "/pipelines/" + key)
+            assert public.status_code == 200 and public.json() == {"code": 102, "message": "pipeline not found"}
         data = create(env, parse_type=2, pipeline_id=keys[0])
         path = "/datasets/" + data["id"]
         for key in keys[1:]:
@@ -354,9 +357,12 @@ def test_public_builtin_catalog_legacy_reads_and_scope(contracts: dict[str, Any]
     response = request_api(env, "GET", "/pipelines", params={"type": "builtin"})
     assert response.status_code == 200
     catalog = response.json()["data"]
-    assert len(catalog) == 14
-    assert any(item["parser_id"] == "general" and item["enabled"] is True for item in catalog)
-    assert all(item["parser_id"] not in {"naive", "knowledge_graph"} and item["dsl"]["components"]["File"] for item in catalog)
+    assert catalog["total"] == len(catalog["canvas"]) == 14
+    assert any(item["id"] == "general" and item["enabled"] is True for item in catalog["canvas"])
+    assert all(item["id"] not in {"naive", "knowledge_graph"} and "dsl" not in item and "parser_id" not in item for item in catalog["canvas"])
+    detail = request_api(env, "GET", "/pipelines/general").json()["data"]
+    assert set(detail) == {"dsl"} and detail["dsl"]["components"]["File"]
+    assert request_api(env, "GET", "/pipelines/" + data["id"]).json() == {"code": 102, "message": "pipeline not found"}
     assert request_api(env, "GET", "/pipelines", params={"type": "user"}).status_code == 400
     denied = request_api(env, "PUT", path, payload={"chunk_method": "general"})
     assert denied.status_code == 401

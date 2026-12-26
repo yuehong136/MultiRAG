@@ -80,7 +80,7 @@ func TestXinferenceMediaKeylessKeyedAndOptions(t *testing.T) {
 				api := &APIConfig{APIKey: key}
 				asr := &ASRConfig{Format: "mp3", Prompt: "context", Language: []string{"en", "zh"}, Params: map[string]any{"temperature": 0, "flag": false}}
 				before, _ := json.Marshal(asr)
-				response, err := x.TranscribeAudio(stringPtr("whisper"), audio, api, asr)
+				response, err := x.TranscribeAudio(stringPtr("whisper"), audio, api, asr, nil)
 				if err != nil || response.Text == nil || *response.Text != "" {
 					t.Fatal(response, err)
 				}
@@ -90,7 +90,7 @@ func TestXinferenceMediaKeylessKeyedAndOptions(t *testing.T) {
 				}
 				config := &TTSConfig{Format: "wav", Params: map[string]any{"speed": 0, "voice": ""}}
 				before, _ = json.Marshal(config)
-				speech, err := x.AudioSpeech(stringPtr("voice"), "hello", api, config)
+				speech, err := x.AudioSpeech(stringPtr("voice"), "hello", api, config, nil)
 				if err != nil || speech.Format != "wav" || !bytes.Equal(speech.Audio, audio) || calls != 2 {
 					t.Fatal(speech, err, calls)
 				}
@@ -128,13 +128,13 @@ func TestXinferenceMediaFailures(t *testing.T) {
 			var err error
 			if test.tts {
 				var result *TTSResponse
-				result, err = x.AudioSpeech(stringPtr("voice"), "hello", nil, &TTSConfig{Format: "wav"})
+				result, err = x.AudioSpeech(stringPtr("voice"), "hello", nil, &TTSConfig{Format: "wav"}, nil)
 				if result != nil {
 					t.Error("partial speech")
 				}
 			} else {
 				var result *ASRResponse
-				result, err = x.TranscribeAudio(stringPtr("whisper"), []byte{1}, nil, nil)
+				result, err = x.TranscribeAudio(stringPtr("whisper"), []byte{1}, nil, nil, nil)
 				if result != nil {
 					t.Error("partial transcription")
 				}
@@ -146,10 +146,10 @@ func TestXinferenceMediaFailures(t *testing.T) {
 	}
 	x := NewXinferenceModel(map[string]string{"default": "http://127.0.0.1:1"}, URLSuffix{ASR: "asr", TTS: "tts"})
 	for _, params := range []map[string]any{{"model": "override"}, {"stream": true}, {"input": "override"}} {
-		if _, err := x.AudioSpeech(stringPtr("voice"), "hello", nil, &TTSConfig{Params: params}); err == nil {
+		if _, err := x.AudioSpeech(stringPtr("voice"), "hello", nil, &TTSConfig{Params: params}, nil); err == nil {
 			t.Fatal("identity override accepted")
 		}
-		if _, err := x.TranscribeAudio(stringPtr("whisper"), []byte{1}, nil, &ASRConfig{Params: params}); err == nil {
+		if _, err := x.TranscribeAudio(stringPtr("whisper"), []byte{1}, nil, &ASRConfig{Params: params}, nil); err == nil {
 			t.Fatal("identity override accepted")
 		}
 	}
@@ -177,9 +177,9 @@ func TestXinferenceMediaCancellation(t *testing.T) {
 				var err error
 				api := &APIConfig{Context: ctx}
 				if tts {
-					_, err = x.AudioSpeech(stringPtr("v"), "hello", api, nil)
+					_, err = x.AudioSpeech(stringPtr("v"), "hello", api, nil, nil)
 				} else {
-					_, err = x.TranscribeAudio(stringPtr("w"), []byte{1}, api, nil)
+					_, err = x.TranscribeAudio(stringPtr("w"), []byte{1}, api, nil, nil)
 				}
 				done <- err
 			}()

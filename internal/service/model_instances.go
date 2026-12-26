@@ -42,7 +42,7 @@ func decodeProviderInstanceExtra(raw string) (*providerInstanceExtra, error) {
 	}
 	return extra, nil
 }
-func encodeProviderInstanceExtra(region, baseURL string) (string, error) {
+func EncodeProviderInstanceExtra(region, baseURL string) (string, error) {
 	raw, err := json.Marshal(providerInstanceExtra{Region: region, BaseURL: baseURL})
 	if err != nil {
 		return "", err
@@ -282,6 +282,14 @@ func normalizeCustomModelTypes(primary string, declared []string) ([]string, err
 }
 
 // PrepareUserChatModel resolves tenant authorization and credentials without provider IO.
-func (m *ModelProviderService) PrepareUserChatModel(provider, instance, name, user string, api *models.APIConfig, config *models.ChatConfig) (*models.ChatModel, common.ErrorCode, error) {
-	return m.userInstanceChatModel(provider, instance, name, user, api, config)
+func (m *ModelProviderService) PrepareUserChatModel(provider, instance, name, user string, api *models.APIConfig, config *models.ChatConfig, usage *common.ModelUsage) (*models.ChatModel, common.ErrorCode, error) {
+	bound, code, err := m.userInstanceChatModel(provider, instance, name, user, api, config)
+	if err == nil && usage != nil {
+		usage.UserID, usage.Type = user, "chat"
+		usage.ModelName = *bound.ModelName
+		usage.ProviderName = bound.APIConfig.ProviderName
+		usage.InstanceID = bound.APIConfig.InstanceID
+		usage.TenantID = bound.APIConfig.TenantID
+	}
+	return bound, code, err
 }

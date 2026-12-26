@@ -59,7 +59,7 @@ func TestMoonshotConfiguredDriverAndThinkingDefaults(t *testing.T) {
 				t.Fatal(err)
 			}
 			key, message := "key", "question"
-			if _, err := driver.ChatWithMessages(test.name, []models.Message{{Role: "user", Content: message}}, &models.APIConfig{APIKey: &key}, config); err != nil {
+			if _, err := driver.ChatWithMessages(test.name, []models.Message{{Role: "user", Content: message}}, &models.APIConfig{APIKey: &key}, config, nil); err != nil {
 				t.Fatal(err)
 			}
 		})

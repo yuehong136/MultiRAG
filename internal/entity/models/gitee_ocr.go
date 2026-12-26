@@ -8,15 +8,17 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
-func (g *GiteeModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
+func (g *GiteeModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	if err := ValidateMediaBytes(content); err != nil {
 		return nil, err
 	}
 	return g.ocrInput(name, content, "", api)
 }
-func (g *GiteeModel) OCRURL(name *string, imageURL string, api *APIConfig, config *OCRConfig) (*OCRResponse, error) {
+func (g *GiteeModel) OCRURL(name *string, imageURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	if err := ValidateOCRURL(imageURL); err != nil {
 		return nil, err
 	}

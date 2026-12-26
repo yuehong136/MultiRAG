@@ -677,7 +677,7 @@ func (s *SkillIndexerService) getFileContent(ctx context.Context, tenantID strin
 		return nil, fmt.Errorf("file location is empty")
 	}
 
-	_, blobs := skillCoreResources()
+	_, blobs := SkillCoreResources()
 	if blobs == nil {
 		return nil, fmt.Errorf("storage unavailable")
 	}

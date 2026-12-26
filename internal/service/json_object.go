@@ -7,7 +7,7 @@ import (
 	"io"
 )
 
-func strictJSONObject(raw []byte) (map[string]json.RawMessage, error) {
+func StrictJSONObject(raw []byte) (map[string]json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	start, err := decoder.Token()
 	if err != nil || start != json.Delim('{') {

@@ -48,7 +48,7 @@ func TestAzureOpenAIEmbeddingDeploymentProtocol(t *testing.T) {
 	for i := range texts {
 		texts[i] = strings.Repeat("x", i+1)
 	}
-	result, err := driver.Embed(&name, texts, api, &EmbeddingConfig{Query: true, Dimension: 2})
+	result, err := driver.Embed(&name, texts, api, &EmbeddingConfig{Query: true, Dimension: 2}, nil)
 	if err != nil || len(result) != 33 || requests.Load() != 2 || *api.Region != "region" {
 		t.Fatal(result, err)
 	}
@@ -57,10 +57,10 @@ func TestAzureOpenAIEmbeddingDeploymentProtocol(t *testing.T) {
 			t.Fatal("indexed embedding lost", data)
 		}
 	}
-	if result, err := driver.Embed(nil, nil, nil, nil); err != nil || result == nil || len(result) != 0 || requests.Load() != 2 {
+	if result, err := driver.Embed(nil, nil, nil, nil, nil); err != nil || result == nil || len(result) != 0 || requests.Load() != 2 {
 		t.Fatal("empty input request", result, err)
 	}
-	if _, err := driver.Embed(&name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("missing")}, nil); err == nil {
+	if _, err := driver.Embed(&name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("missing")}, nil, nil); err == nil {
 		t.Fatal("unknown region silently used")
 	}
 }
@@ -81,7 +81,7 @@ func TestAzureOpenAIRejectsMalformedEmbeddings(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, raw) }))
 			defer srv.Close()
 			driver := NewAzureOpenAIModel(map[string]string{"default": srv.URL + "/openai"}, URLSuffix{Embedding: "embeddings"})
-			if data, err := driver.Embed(stringPtr("deployment"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 2}); err == nil || data != nil || strings.Contains(err.Error(), "private-secret") {
+			if data, err := driver.Embed(stringPtr("deployment"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 2}, nil); err == nil || data != nil || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(data, err)
 			}
 		})
@@ -118,7 +118,7 @@ func TestAzureOpenAIAnnotationsAndFiltering(t *testing.T) {
 			defer srv.Close()
 			driver := NewAzureOpenAIModel(map[string]string{"default": srv.URL + "/openai"}, URLSuffix{Chat: "chat/completions"})
 			var answer string
-			err := driver.ChatStreamlyWithSender("tenant-deployment", []Message{{Role: "user", Content: "hi"}}, &APIConfig{APIKey: stringPtr("key")}, nil, func(c, r *string) error {
+			err := driver.ChatStreamlyWithSender("tenant-deployment", []Message{{Role: "user", Content: "hi"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(c, r *string) error {
 				if c != nil {
 					answer += *c
 				}
@@ -136,7 +136,7 @@ func TestAzureOpenAIAnnotationsAndFiltering(t *testing.T) {
 			}))
 			defer srv.Close()
 			driver := NewAzureOpenAIModel(map[string]string{"default": srv.URL + "/openai"}, URLSuffix{Chat: "chat/completions"})
-			if result, err := driver.ChatWithMessages("deployment", []Message{{Role: "user", Content: "hi"}}, &APIConfig{APIKey: stringPtr("key")}, nil); err == nil || result != nil {
+			if result, err := driver.ChatWithMessages("deployment", []Message{{Role: "user", Content: "hi"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err == nil || result != nil {
 				t.Fatal("filtered response returned success", result, err)
 			}
 		})

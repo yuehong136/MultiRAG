@@ -1,6 +1,8 @@
 package router
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -180,7 +182,7 @@ func TestAfter298RoutesHTTPAndSQL(t *testing.T) {
 	index := &after298MetadataEngine{}
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), documentHandler: handler.NewDocumentHandler(service.NewDocumentService(index))}).Setup(app)
+	(&Router{authHandler: handler.NewAuthHandler(), documentHandler: handler.NewDocumentHandler(docsvc.NewDocumentService(index))}).Setup(app)
 	adminApp := gin.New()
 	admin.NewRouter(admin.NewHandler(admin.NewService())).Setup(adminApp)
 	start := func(address string, h http.Handler) *httptest.Server {

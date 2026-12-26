@@ -590,9 +590,8 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                     db.execute(delete(Task).where(Task.doc_id == doc.id))
                 values.update(chunk_num=0, token_num=0, process_duration=0)
             _set_document(db, doc, kb, values)
-            previous_groups = compilation_group_ids(original_doc["parser_config"])
-            current_groups = compilation_group_ids(values.get("parser_config", doc.parser_config))
-            if clear or obsolete or (run == "1" and values.get("run") == "1") or previous_groups != current_groups or values.get("status") == "0":
+            # Selecting templates configures the next parse. Keep the current results until then.
+            if clear or obsolete or (run == "1" and values.get("run") == "1") or values.get("status") == "0":
                 retired = detach_compilation(db, kb.tenant_id, kb.id, doc.id)
                 if retired:
                     compilation_scope = (kb.tenant_id, kb.id, kb.name)

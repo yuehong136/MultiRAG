@@ -28,7 +28,7 @@ func (m *ModelProviderService) ParseFile(provider, instance, name, user string, 
 	if !ok {
 		return nil, common.CodeNotImplemented, fmt.Errorf("%w: file parse", models.ErrUnsupportedCapability)
 	}
-	result, err := parser.ParseFile(&name, content, documentURL, resolved)
+	result, err := parser.ParseFile(&name, content, documentURL, resolved, nil)
 	if err == nil {
 		err = mediaContext(resolved).Err()
 	}

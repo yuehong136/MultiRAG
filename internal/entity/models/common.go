@@ -2,15 +2,6 @@ package models
 
 import "strings"
 
-type providerModel struct {
-	ID      string `json:"id"`
-	OwnedBy string `json:"owned_by"`
-}
-
-type providerModelList struct {
-	Models []providerModel `json:"data"`
-}
-
 // NormalizeModelFamily normalizes model classes and names for shared response parsing.
 func NormalizeModelFamily(modelClass *string) string {
 	if modelClass == nil {

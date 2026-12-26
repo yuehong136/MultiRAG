@@ -1,8 +1,12 @@
 package models
 
-import "fmt"
+import (
+	"fmt"
 
-func (s *SiliconFlowModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+	"multirag/internal/common"
+)
+
+func (s *SiliconFlowModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	return multipartASR(s.httpClient, s.BaseURL, s.URLSuffix.ASR, name, audio, api, config)
 }
 
@@ -29,7 +33,7 @@ func siliconFlowSpeechBody(name *string, text string, config *TTSConfig, stream 
 	return body, format, nil
 }
 
-func (s *SiliconFlowModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (s *SiliconFlowModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, err := siliconFlowSpeechBody(name, text, config, false)
 	if err != nil {
 		return nil, err
@@ -51,7 +55,7 @@ func (s *SiliconFlowModel) AudioSpeech(name *string, text string, api *APIConfig
 	return result, nil
 }
 
-func (s *SiliconFlowModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, send func(*TTSResponse) error) error {
+func (s *SiliconFlowModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
 	if send == nil {
 		return fmt.Errorf("speech sender required")
 	}

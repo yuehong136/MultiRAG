@@ -49,7 +49,7 @@ func TestNVIDIARerankPayloadAndTopNHTTP(t *testing.T) {
 			driver := NewNVIDIAModel(urls, URLSuffix{Rerank: "ranking"})
 			urls["office"] = "http://mutated.invalid"
 			api := &APIConfig{APIKey: stringPtr(" fixture "), Region: stringPtr("office")}
-			response, err := driver.Rerank(stringPtr("nvidia/reranker"), "q", []string{"zero", "one", "two"}, api, config)
+			response, err := driver.Rerank(stringPtr("nvidia/reranker"), "q", []string{"zero", "one", "two"}, api, config, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -95,7 +95,7 @@ func TestNVIDIARerankRejectsMalformedHTTP(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 			defer server.Close()
 			driver := NewNVIDIAModel(map[string]string{"default": server.URL}, URLSuffix{Rerank: "ranking"})
-			response, err := driver.Rerank(stringPtr("m"), "q", []string{"a", "b"}, &APIConfig{APIKey: stringPtr("fixture")}, nil)
+			response, err := driver.Rerank(stringPtr("m"), "q", []string{"a", "b"}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil)
 			if err == nil || response != nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(response, err)
 			}
@@ -114,32 +114,32 @@ func TestNVIDIARerankPreflightDeadlineAndFailure(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader("private-body")), Header: make(http.Header)}, nil
 	})
-	response, err := driver.Rerank(nil, "", nil, nil, nil)
+	response, err := driver.Rerank(nil, "", nil, nil, nil, nil)
 	if err != nil || response == nil || response.Data == nil || len(response.Data) != 0 {
 		t.Fatal(response, err)
 	}
-	if response, err = driver.Rerank(nil, "", nil, nil, &RerankConfig{TopN: -1}); err == nil || response != nil {
+	if response, err = driver.Rerank(nil, "", nil, nil, &RerankConfig{TopN: -1}, nil); err == nil || response != nil {
 		t.Fatal("negative TopN accepted")
 	}
 	api := &APIConfig{APIKey: stringPtr("fixture")}
 	for _, name := range []*string{nil, stringPtr(""), stringPtr(" ")} {
-		if response, err = driver.Rerank(name, "q", []string{"a"}, api, nil); err == nil || response != nil {
+		if response, err = driver.Rerank(name, "q", []string{"a"}, api, nil, nil); err == nil || response != nil {
 			t.Fatal("missing name accepted")
 		}
 	}
 	for _, invalid := range []*APIConfig{nil, {}, {APIKey: stringPtr("")}, {APIKey: stringPtr(" ")}, {APIKey: stringPtr("fixture"), Region: stringPtr("unknown")}} {
-		if response, err = driver.Rerank(stringPtr("m"), "q", []string{"a"}, invalid, nil); err == nil || response != nil {
+		if response, err = driver.Rerank(stringPtr("m"), "q", []string{"a"}, invalid, nil, nil); err == nil || response != nil {
 			t.Fatal("invalid config accepted")
 		}
 	}
 	if calls != 0 {
 		t.Fatal("invalid request reached transport")
 	}
-	if response, err = driver.Rerank(stringPtr("m"), "q", []string{"a"}, api, nil); err == nil || response != nil || !strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "private-body") || calls != 1 {
+	if response, err = driver.Rerank(stringPtr("m"), "q", []string{"a"}, api, nil, nil); err == nil || response != nil || !strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "private-body") || calls != 1 {
 		t.Fatal(response, err, calls)
 	}
 	for _, missing := range []*NVIDIAModel{NewNVIDIAModel(nil, URLSuffix{Rerank: "ranking"}), NewNVIDIAModel(driver.BaseURL, URLSuffix{})} {
-		if response, err = missing.Rerank(stringPtr("m"), "q", []string{"a"}, api, nil); err == nil || response != nil {
+		if response, err = missing.Rerank(stringPtr("m"), "q", []string{"a"}, api, nil, nil); err == nil || response != nil {
 			t.Fatal("missing endpoint accepted")
 		}
 	}
@@ -173,7 +173,7 @@ func TestNVIDIARerankCancellationHTTP(t *testing.T) {
 				go func() { <-started; cancel() }()
 			}
 			driver := NewNVIDIAModel(map[string]string{"default": server.URL}, URLSuffix{Rerank: "ranking"})
-			response, err := driver.Rerank(stringPtr("m"), "q", []string{"a"}, &APIConfig{APIKey: stringPtr("fixture"), Context: ctx}, nil)
+			response, err := driver.Rerank(stringPtr("m"), "q", []string{"a"}, &APIConfig{APIKey: stringPtr("fixture"), Context: ctx}, nil, nil)
 			if !errors.Is(err, context.Canceled) || response != nil {
 				t.Fatal(response, err)
 			}
@@ -208,7 +208,7 @@ func TestNVIDIARerankHostedEndpoints(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"rankings":[{"index":0,"logit":0}]}`)), Header: make(http.Header)}, nil
 			})
 			api := &APIConfig{APIKey: stringPtr("fixture"), Region: stringPtr("")}
-			response, err := driver.Rerank(&name, "q", []string{"a"}, api, nil)
+			response, err := driver.Rerank(&name, "q", []string{"a"}, api, nil, nil)
 			if err != nil || response == nil || calls != 1 || *api.Region != "" || api.Context != nil || driver.BaseURL["default"] != "https://integrate.api.nvidia.com/v1/" {
 				t.Fatal(response, err, calls)
 			}

@@ -1,6 +1,9 @@
 package handler_test
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -260,12 +263,12 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		}
 	}
 	counter := &datasetChunkEngine{DocEngine: store}
-	datasets := handler.NewDatasetsHandler(service.NewDatasetService(), counter)
+	datasets := handler.NewDatasetsHandler(datasetsvc.NewDatasetService(), counter)
 	chunks := handler.NewChunkHandler(chunkservice.NewChunkService(counter), service.NewUserService())
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	app.Use(gin.Recovery())
-	router.NewRouter(handler.NewAuthHandler(), nil, handler.NewTenantHandler(service.NewTenantService(counter), service.NewUserService()), handler.NewDocumentHandler(service.NewDocumentService(counter)), datasets, nil, handler.NewChunkStoreHandler(service.NewChunkStoreService(counter)), chunks, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
+	router.NewRouter(handler.NewAuthHandler(), nil, handler.NewTenantHandler(service.NewTenantService(counter), service.NewUserService()), handler.NewDocumentHandler(docsvc.NewDocumentService(counter)), datasets, nil, handler.NewChunkStoreHandler(service.NewChunkStoreService(counter)), chunks, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
 	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.HTTPPort))
 	if err != nil {
 		t.Fatal(err)

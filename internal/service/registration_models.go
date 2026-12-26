@@ -145,7 +145,7 @@ func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.De
 			}
 			providers[cfg.Factory] = providerID
 		}
-		extra, err := encodeProviderInstanceExtra("default", cfg.BaseURL)
+		extra, err := EncodeProviderInstanceExtra("default", cfg.BaseURL)
 		if err != nil {
 			return err
 		}

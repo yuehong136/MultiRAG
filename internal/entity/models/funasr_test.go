@@ -78,11 +78,11 @@ func TestFunASRDeployment(t *testing.T) {
 	}
 	key := "custom"
 	api.APIKey = &key
-	res, err := d.TranscribeAudio(&rows[0].Name, []byte("audio"), api, &ASRConfig{Language: []string{"zh"}, Format: "mp3"})
+	res, err := d.TranscribeAudio(&rows[0].Name, []byte("audio"), api, &ASRConfig{Language: []string{"zh"}, Format: "mp3"}, nil)
 	if err != nil || res == nil || *res.Text != "recorded" || key != "custom" {
 		t.Fatal(res, err)
 	}
-	if _, err := d.ChatWithMessages("gpt-4", nil, api, nil); !errors.Is(err, ErrUnsupportedCapability) {
+	if _, err := d.ChatWithMessages("gpt-4", nil, api, nil, nil); !errors.Is(err, ErrUnsupportedCapability) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

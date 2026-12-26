@@ -6,6 +6,11 @@ Dataset RESTful service 层单元测试 —— list_datasets
 """
 
 import types
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+from sqlalchemy.orm import Session
 
 import api.apps.services.dataset_api_service as svc
 
@@ -65,3 +70,32 @@ def test_list_permission_error_on_unknown_id(monkeypatch, db):
     ok, msg = svc.list_datasets(db, "t1", {"id": "nope"})
     assert ok is False
     assert "lacks permission" in msg
+
+
+@pytest.mark.parametrize("flag", [False, "false", "False", "0", "", 0, None, True, "true", 1, "1"])
+def test_list_parsing_status_only_for_requested_page(monkeypatch: pytest.MonkeyPatch, db: Session, flag: Any) -> None:
+    rows = [{"id": key, "tenant_id": "t1"} for key in ("a", "b")]
+    _patch_list(monkeypatch, rows, {})
+    monkeypatch.setattr(svc.UserService, "get_by_ids", lambda *_: [])
+    counts = {"unstart_count": 2, "running_count": 1, "cancel_count": 3, "done_count": 0, "fail_count": 1}
+    load = Mock(return_value={"a": counts})
+    monkeypatch.setattr(svc.DocumentService, "get_parsing_status_by_kb_ids", load)
+    ok, result = svc.list_datasets(db, "t1", {} if flag is None else {"include_parsing_status": flag})
+    assert ok and result["total"] == 2
+    first, second = result["data"]
+    if flag in (True, "true", "1"):
+        load.assert_called_once_with(db, ["a", "b"])
+        assert {key: first[key] for key in counts} == counts
+    else:
+        load.assert_not_called()
+        assert counts.keys().isdisjoint(first)
+    assert counts.keys().isdisjoint(second)
+    assert "parsing_status" not in first and "parsing_status" not in second
+
+
+def test_list_empty_page_does_not_query_document_status(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+    _patch_list(monkeypatch, [], {})
+    load = Mock()
+    monkeypatch.setattr(svc.DocumentService, "get_parsing_status_by_kb_ids", load)
+    assert svc.list_datasets(db, "t1", {"include_parsing_status": True}) == (True, {"total": 0, "data": []})
+    load.assert_not_called()

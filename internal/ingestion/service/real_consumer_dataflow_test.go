@@ -3,6 +3,8 @@
 package service
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"net/http"
@@ -201,8 +203,8 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	docs := app.NewDocumentService()
-	request := &app.IngestDocumentRequest{DocIDs: []string{id}, Run: "1"}
+	docs := docsvc.NewDocumentService()
+	request := &docsvc.IngestDocumentRequest{DocIDs: []string{id}, Run: "1"}
 	if _, err := docs.Ingest(t.Context(), "another", request); err == nil {
 		t.Fatal("unauthorized dispatch accepted")
 	}
@@ -436,7 +438,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	tableID, tableFlow := utility.GenerateUUID(), utility.GenerateUUID()
-	tableDSL, err := app.BuiltinDocumentDSL(&entity.Document{ParserID: "table"})
+	tableDSL, err := docsvc.BuiltinDocumentDSL(&entity.Document{ParserID: "table"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,17 +522,17 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		parser := "naive"
 		for _, tc := range []struct {
 			field string
-			req   app.UpdateDatasetDocumentRequest
+			req   docsvc.UpdateDatasetDocumentRequest
 			want  string
 		}{
-			{"parser_id", app.UpdateDatasetDocumentRequest{ParserID: &parser}, ""},
-			{"pipeline_id", app.UpdateDatasetDocumentRequest{}, canvas},
+			{"parser_id", docsvc.UpdateDatasetDocumentRequest{ParserID: &parser}, ""},
+			{"pipeline_id", docsvc.UpdateDatasetDocumentRequest{}, canvas},
 		} {
 			if _, code, err := docs.UpdateDatasetDocument(t.Context(), owner, kb, newID, &tc.req, map[string]bool{tc.field: true}); err != nil || code != 0 {
 				t.Fatal(tc.field, code, err)
 			}
 			var stored entity.Document
-			if err := db.Where("id=?", newID).First(&stored).Error; err != nil || app.ResolveIngestionPipelineID(&stored, &dataset) != tc.want {
+			if err := db.Where("id=?", newID).First(&stored).Error; err != nil || docsvc.ResolveIngestionPipelineID(&stored, &dataset) != tc.want {
 				t.Fatalf("%s selection failed: stored=%v err=%v", tc.field, stored.PipelineID, err)
 			}
 		}

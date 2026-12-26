@@ -8,6 +8,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // MinerUModel submits public document URLs and reads asynchronous parse jobs.
@@ -157,7 +159,7 @@ func readMinerUTask(client *http.Client, urls map[string]string, suffix, id stri
 	return result, nil
 }
 
-func (m *MinerUModel) ParseFile(name *string, content []byte, documentURL string, api *APIConfig) (*ParseTask, error) {
+func (m *MinerUModel) ParseFile(name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
 	return submitMinerUTask(m.httpClient, m.BaseURL, m.URLSuffix.DocumentParse, name, content, documentURL, api)
 }
 
