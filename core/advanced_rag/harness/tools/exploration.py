@@ -5,9 +5,9 @@ from ..types import Row
 from .navigation import navigate
 
 
-async def graph_explore(tools: RAGTools, query: str) -> Row:
-    return await navigate(tools, "graph_explore", query)
+async def graph_explore(tools: RAGTools, query: str, keywords: str = "") -> Row:
+    return await navigate(tools, "graph_explore", query, keywords)
 
 
-async def wiki_query(tools: RAGTools, query: str) -> Row:
-    return await navigate(tools, "wiki_query", query)
+async def wiki_query(tools: RAGTools, query: str, keywords: str = "") -> Row:
+    return await navigate(tools, "wiki_query", query, keywords)

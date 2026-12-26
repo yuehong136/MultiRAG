@@ -9,10 +9,10 @@ from core.utils.compilation_index import CompilationIndex
 
 from ...agentic_rag import RAGTools
 from ..types import Row
+from .search import _narrow_by_keywords
 
 NAVIGATION_KINDS = {
-    "toc_navigate": ("dataset_nav", "tree", "toc", "raptor"),
-    "page_index_navigate": ("page_index", "pageindex", "timeline"),
+    "catalog_navigate": ("dataset_nav", "tree", "toc", "raptor", "page_index", "pageindex", "timeline"),
     "mindmap_navigate": ("mind_map", "mindmap"),
     "graph_explore": ("knowledge_graph", "hypergraph", "set", "list", "session_graph", "timeline"),
     "wiki_query": ("artifact_page",),
@@ -54,23 +54,25 @@ def _source_documents(tools: RAGTools, name: str, query: str) -> dict[str, list[
     return ranked
 
 
-async def navigate(tools: RAGTools, name: str, query: str) -> Row:
+async def navigate(tools: RAGTools, name: str, query: str, keywords: str = "") -> Row:
     if name not in NAVIGATION_KINDS:
         raise ValueError("Unknown navigation tool")
-    documents = await finish_owned_work(asyncio.to_thread(_source_documents, tools, name, query))
+    effective_query = f"{query} {keywords}".strip() if keywords else query
+    documents = await finish_owned_work(asyncio.to_thread(_source_documents, tools, name, effective_query))
     result: Row = {"chunks": [], "doc_aggs": [], "total": 0}
     for kb, docs in documents.items():
-        tools.merge(result, await tools.lookup(query, kb=kb, docs=docs))
+        tools.merge(result, await tools.lookup(effective_query, kb=kb, docs=docs))
+    if keywords:
+        result["chunks"] = _narrow_by_keywords(result["chunks"], ",".join(keywords.split()))
+        ids = {chunk["doc_id"] for chunk in result["chunks"]}
+        result["doc_aggs"] = [doc for doc in result["doc_aggs"] if doc["doc_id"] in ids]
+        result["total"] = len(result["chunks"])
     return result
 
 
-async def toc_navigate(tools: RAGTools, query: str) -> Row:
-    return await navigate(tools, "toc_navigate", query)
+async def catalog_navigate(tools: RAGTools, topic: str, keywords: str = "") -> Row:
+    return await navigate(tools, "catalog_navigate", topic, keywords)
 
 
-async def page_index_navigate(tools: RAGTools, query: str) -> Row:
-    return await navigate(tools, "page_index_navigate", query)
-
-
-async def mindmap_navigate(tools: RAGTools, query: str) -> Row:
-    return await navigate(tools, "mindmap_navigate", query)
+async def mindmap_navigate(tools: RAGTools, topic: str, keywords: str = "") -> Row:
+    return await navigate(tools, "mindmap_navigate", topic, keywords)

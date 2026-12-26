@@ -1,7 +1,7 @@
 from .types import ExecutionStrategy
 
 _SEARCH = ("hybrid_search",)
-_RESEARCH = (*_SEARCH, "web_search", "toc_navigate", "page_index_navigate", "graph_explore", "inspector_open_context", "inspector_compare")
+_RESEARCH = (*_SEARCH, "web_search", "catalog_navigate", "graph_explore", "inspector_open_context", "inspector_compare")
 _DEEP = (*_RESEARCH, "bm25_search", "vector_search", "structured_query", "mindmap_navigate", "wiki_query", "inspector_grep_within", "inspector_request_adjacent")
 
 # These are retrieval budgets, never provider reasoning-effort values. The

@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from functools import partial
 from typing import Any
 
@@ -63,6 +64,10 @@ class RAGTools:
         self.has_web = bool(self.web_key)
         self._web_result: Row | None = None
         self._web_lock = asyncio.Lock()
+        # These lookups belong to one chat turn. Independent claims may issue
+        # the same retrieval concurrently, but never share mutable citations.
+        self._search_cache: dict[tuple[Any, ...], Row] = {}
+        self._search_locks: dict[tuple[Any, ...], asyncio.Lock] = {}
         fixed = kb_retrieve.keywords if kb_retrieve else {}
         self.kb_ids = tuple(fixed.get("kb_ids", ()))
         self.bindings = dict(zip(self.kb_ids, zip(fixed.get("tenant_id", ()), fixed.get("kb_names", ()), strict=True), strict=True))
@@ -119,9 +124,19 @@ class RAGTools:
             if mode not in ("sparse", "dense") or (mode == "dense" and self.embed_mdl is None):
                 raise ValueError("Unsupported retrieval mode")
             options["search_mode"] = {mode: {}}
-        result = await self._kb_retrieve(question=query, **options)
         selected = options.get("doc_ids", self.doc_ids)
         datasets = options.get("kb_ids", self.kb_ids)
+        # Bindings, filters and limits come from the immutable per-turn retriever.
+        # Keep explicit search modes and document scopes distinct.
+        key = (" ".join(query.split()).casefold(), tuple(datasets), mode, None if selected is None else tuple(sorted(selected)))
+        async with self._search_locks.setdefault(key, asyncio.Lock()):
+            if key not in self._search_cache:
+                result = await self._kb_retrieve(question=query, **options)
+                self._search_cache[key] = self._checked_result(result, datasets, selected)
+            return deepcopy(self._search_cache[key])
+
+    @staticmethod
+    def _checked_result(result: Row, datasets: list[str] | tuple[str, ...], selected: list[str] | None) -> Row:
         chunks = result.get("chunks", [])
         for chunk in chunks:
             if (datasets and _kb_id(chunk) not in datasets) or (selected is not None and chunk.get("doc_id") not in selected):
@@ -171,6 +186,8 @@ class RAGTools:
         await run_agentic_rag(self, question, query)
 
     async def research(self, chunk_info: Row, question: str, query: str, depth: int = 3, callback: Progress | None = None) -> None:
+        self._search_cache.clear()
+        self._search_locks.clear()
         self.callback = callback
         self.mode = get_mode(depth)
         self.kbinfos = chunk_info

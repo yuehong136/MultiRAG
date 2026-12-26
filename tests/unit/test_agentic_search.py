@@ -277,7 +277,15 @@ async def test_deadline_preserves_seed_but_never_masks_provider_timeout(monkeypa
 
 @pytest.mark.parametrize(
     "kind,name,level",
-    [("dataset_nav", "toc_navigate", 3), ("page_index", "page_index_navigate", 3), ("hypergraph", "graph_explore", 3), ("mind_map", "mindmap_navigate", 4), ("artifact_page", "wiki_query", 4)],
+    [
+        ("dataset_nav", "catalog_navigate", 3),
+        ("tree", "catalog_navigate", 3),
+        ("raptor", "catalog_navigate", 3),
+        ("page_index", "catalog_navigate", 3),
+        ("hypergraph", "graph_explore", 3),
+        ("mind_map", "mindmap_navigate", 4),
+        ("artifact_page", "wiki_query", 4),
+    ],
 )
 async def test_navigation_resolves_only_selected_original_sources(monkeypatch: pytest.MonkeyPatch, kind: str, name: str, level: int) -> None:
     seen: list[Row] = []
@@ -293,7 +301,9 @@ async def test_navigation_resolves_only_selected_original_sources(monkeypatch: p
     assert [r["doc_id"] for r in tools.compilation["dataset"]] == ["doc"]
     session = ResearchToolSession(tools)
     assert name in session.names
-    assert "original" in await session.tool_call_async(name, {"query": "entries"})
+    assert "toc_navigate" not in session.names and "page_index_navigate" not in session.names
+    field = "topic" if name in {"catalog_navigate", "mindmap_navigate"} else "query"
+    assert "original" in await session.tool_call_async(name, {field: "entries"})
     assert seen[0]["doc_ids"] == ["doc"] and seen[0]["tenant_id"] == ["owner"]
     assert session.result["chunks"][0]["chunk_id"] == "original"
 
@@ -346,3 +356,76 @@ async def test_callback_failure_before_first_event_never_hangs(monkeypatch: pyte
     monkeypatch.setattr(tools, "research", fail)
     with pytest.raises(RuntimeError, match="before callbacks"):
         await asyncio.wait_for(anext(_deep_research_events(tools, empty(), "query")), 1)
+
+
+async def test_catalog_search_is_gated_by_published_structures_and_narrows_original_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    observed: list[Row] = []
+
+    async def retrieve(**options: Any) -> Row:
+        observed.append(options)
+        rows = evidence("source", doc="chapter")
+        rows["chunks"][0].update(content_with_weight="Energy costs", positions=[[1, 2, 3, 4, 5]])
+        RAGTools.merge(rows, evidence("discard", doc="summary"))
+        return rows
+
+    monkeypatch.setitem(vars(settings), "docStoreConn", SimpleNamespace(db_type=lambda: "elasticsearch"))
+    manifests = [
+        {"id": doc, "kb_id": "dataset", "doc_id": doc, "compile_kwd": kind, "content_with_weight": "Annual costs", "compilation_template_ids": [doc]}
+        for doc, kind in [("chapter", "page_index"), ("summary", "tree")]
+    ]
+    tools = RAGTools(Model(), {}, partial(retrieve, tenant_id=["owner"], kb_ids=["dataset"], kb_names=["library"]), compilation={"dataset": manifests})
+    session = ResearchToolSession(tools)
+    assert session.names.count("catalog_navigate") == 1
+    spec = next(item["function"]["parameters"] for item in session.schemas if item["function"]["name"] == "catalog_navigate")
+    assert spec["required"] == ["topic"] and set(spec["properties"]) == {"topic", "keywords"} and not spec["additionalProperties"]
+    for invalid in ({"topic": "annual", "doc_scope": ["chapter"]}, {"topic": "annual", "keywords": [1]}, {"keywords": "energy"}):
+        assert "Invalid" in await session.tool_call_async("catalog_navigate", invalid)
+    assert not observed
+    text = await session.tool_call_async("catalog_navigate", {"topic": "annual", "keywords": "other, ENERGY"})
+    assert "Energy costs" in text and "discard" not in text
+    assert observed[0]["question"] == "annual other, ENERGY"
+    assert set(observed[0]["doc_ids"]) == {"chapter", "summary"}
+    assert session.result["doc_aggs"] == [{"doc_id": "chapter"}]
+    assert session.result["chunks"][0]["positions"] == [[1, 2, 3, 4, 5]]
+
+
+async def test_turn_cache_coalesces_concurrent_queries_and_keeps_scopes_and_results_private() -> None:
+    lookups: list[Row] = []
+
+    async def retrieve(**kwargs: Any) -> Row:
+        lookups.append(kwargs)
+        await asyncio.sleep(0)
+        return evidence("source", dataset=kwargs["kb_ids"][0], doc=kwargs.get("doc_ids", ["default"])[0])
+
+    retriever = partial(retrieve, tenant_id=["owner", "team"], kb_ids=["dataset", "other"], kb_names=["one", "two"])
+    tools = RAGTools(Model(), {}, retriever)
+    first, second = await asyncio.gather(tools.lookup("Mixed case", kb="dataset", docs=["a", "b"]), tools.lookup(" mixed  CASE ", kb="dataset", docs=["b", "a"]))
+    assert len(lookups) == 1 and first == second
+    first["chunks"][0]["chunk_id"] = "changed"
+    assert second["chunks"][0]["chunk_id"] == "source"
+    assert await tools.lookup("mixed case", kb="dataset", docs=["a", "b"]) == second
+    await tools.lookup("mixed case", kb="other", docs=["a", "b"])
+    await tools.lookup("mixed case", kb="dataset", docs=["a"])
+    await tools.lookup("mixed case", kb="dataset", docs=["a", "b"], mode="sparse")
+    await tools.lookup("mixed case", kb="dataset")
+    await RAGTools(Model(), {}, retriever).lookup("mixed case", kb="dataset", docs=["a", "b"])
+    assert len(lookups) == 6
+
+
+async def test_unsuccessful_retrieval_does_not_poison_equal_queries() -> None:
+    attempts = 0
+
+    async def retrieve(**kwargs: Any) -> Row:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient")
+        return evidence("source", doc="disallowed" if attempts == 2 else "doc")
+
+    tools = tools_for(Model(), retrieve, doc_ids=["doc"])
+    with pytest.raises(RuntimeError, match="transient"):
+        await tools.lookup("retry")
+    with pytest.raises(PermissionError):
+        await tools.lookup("retry")
+    assert await tools.lookup("retry") == evidence("source")
+    assert attempts == 3

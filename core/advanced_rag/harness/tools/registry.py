@@ -5,14 +5,15 @@ from collections.abc import Callable
 from ..types import Row
 from . import exploration, inspector, navigation, search
 
+TOPIC_TOOLS = frozenset({"catalog_navigate", "mindmap_navigate"})
+
 SEARCH = {
     "hybrid_search": (search.hybrid_search, "Search authorized documents using the assistant's configured search mode."),
     "bm25_search": (search.bm25_search, "Locate an exact term or identifier."),
     "vector_search": (search.vector_search, "Find semantically related passages."),
     "web_search": (search.web_search, "Read public search results for the original user question."),
     "structured_query": (search.structured_query, "Locate sources in a configured table using a natural language question."),
-    "toc_navigate": (navigation.toc_navigate, "Locate a document using its compiled contents or summaries."),
-    "page_index_navigate": (navigation.page_index_navigate, "Locate a source using its page or timeline index."),
+    "catalog_navigate": (navigation.catalog_navigate, "Locate original sources using a compiled table of contents, page index or summary."),
     "mindmap_navigate": (navigation.mindmap_navigate, "Locate source material for a concept in a compiled mind map."),
     "graph_explore": (exploration.graph_explore, "Find entities or relationships in published knowledge graphs."),
     "wiki_query": (exploration.wiki_query, "Locate the original sources for a compiled wiki topic."),
@@ -29,8 +30,10 @@ def get_function_schemas(names: tuple[str, ...]) -> list[Row]:
     schemas = []
     for name in names:
         description = SEARCH[name][1] if name in SEARCH else INSPECT[name][1]
-        fields = ("query",) if name in SEARCH else INSPECT[name][2]
+        fields = ("topic" if name in TOPIC_TOOLS else "query",) if name in SEARCH else INSPECT[name][2]
         props: Row = {field: {"type": "string"} for field in fields}
+        if name in navigation.NAVIGATION_KINDS:
+            props["keywords"] = {"type": "string", "description": "Optional terms separated by commas or spaces."}
         if "chunk_ids" in props:
             props["chunk_ids"] = {"type": "array", "items": {"type": "string"}, "maxItems": 8}
         if "direction" in props:

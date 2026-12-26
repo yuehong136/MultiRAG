@@ -23,6 +23,7 @@ class ResearchToolSession:
         self.tools = tools
         self.names = get_gated_tools(tools, bool(tools.kbinfos["chunks"]))
         self.schemas = get_function_schemas(self.names)
+        self._parameters = {item["function"]["name"]: item["function"]["parameters"] for item in self.schemas}
         self.result: Row = {"total": 0, "chunks": [], "doc_aggs": []}
         self._seen: set[str] = set()
         self._lock = asyncio.Lock()
@@ -32,8 +33,8 @@ class ResearchToolSession:
     def _validate(self, name: str, arguments: Row) -> bool:
         if name not in self.names:
             return False
-        keys = ("query",) if name in SEARCH else INSPECT[name][2]
-        if set(keys) != set(arguments):
+        parameters = self._parameters[name]
+        if not set(parameters["required"]) <= arguments.keys() <= parameters["properties"].keys():
             return False
         for key, value in arguments.items():
             if key == "chunk_ids":
