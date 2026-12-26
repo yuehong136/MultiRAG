@@ -82,8 +82,9 @@ def test_naive_chunk_routes_model_and_only_supported_pdf_options(monkeypatch: py
     assert models == [("tenant-test", "ocr", selected)]
     assert defaults == ([] if explicit else [("tenant-test", "OpenDataLoader")])
     assert len(requests) == 1
-    assert requests[0]["files"]["file"] == ("selected.pdf", binary, "application/pdf")
-    assert requests[0]["data"] == {"hybrid": "docling-fast", "image_output": "embedded", "sanitize": "false"}
+    assert requests[0]["url"] == "http://opendataloader.test/v1/convert/file"
+    assert requests[0]["files"]["files"] == ("selected.pdf", binary, "application/pdf")
+    assert requests[0]["data"] == {"hybrid": "docling-fast", "image_output": "embedded", "sanitize": "false", "to_formats": '["json", "md"]'}
     assert "Selected model parsed this paragraph." in "\n".join(chunk["content_with_weight"] for chunk in chunks)
 
 

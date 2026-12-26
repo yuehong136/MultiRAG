@@ -34,7 +34,8 @@ def test_general_chunker_sends_each_page_once(monkeypatch: pytest.MonkeyPatch, d
         return SimpleNamespace(status_code=200, json=lambda: {"chunks": [{"text": text} for text in pages]})
 
     def odl_post(**kwargs: Any) -> Any:
-        pages = _text_by_page(kwargs["files"]["file"][1])
+        assert kwargs["url"] == "http://odl.invalid/v1/convert/file"
+        pages = _text_by_page(kwargs["files"]["files"][1])
         uploads.append(pages)
         nodes = [
             {"type": "paragraph", "text": text + " contains original source text with a page position.", "page_number": page, "bounding_box": [30, 40, 80, 60]} for page, text in enumerate(pages, 1)
