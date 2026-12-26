@@ -37,16 +37,19 @@ const emailToolName = "email"
 
 const emailToolDescription = "Send an email via SMTP. Returns success/failure status."
 
-// emailParams is the JSON shape the model sends into InvokableRun.
-type emailParams struct {
-	SMTPHost string   `json:"smtp_host"`
-	SMTPPort int      `json:"smtp_port"`
-	Username string   `json:"username"`
-	Password string   `json:"password"`
-	FromAddr string   `json:"from_addr"`
-	ToAddrs  []string `json:"to_addrs"`
-	Subject  string   `json:"subject"`
-	Body     string   `json:"body"`
+// EmailRequest is the validated envelope shared by the canvas node and the
+// standalone tool. Canvas-only settings are never model arguments.
+type EmailRequest struct {
+	SenderName string   `json:"-"`
+	CCAddrs    []string `json:"-"`
+	SMTPHost   string   `json:"smtp_host"`
+	SMTPPort   int      `json:"smtp_port"`
+	Username   string   `json:"username"`
+	Password   string   `json:"password"`
+	FromAddr   string   `json:"from_addr"`
+	ToAddrs    []string `json:"to_addrs"`
+	Subject    string   `json:"subject"`
+	Body       string   `json:"body"`
 }
 
 // emailEnvelope is what the model sees.
@@ -121,15 +124,22 @@ func (e *EmailTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 // buildEmailMessage composes the RFC 822 wire format: headers + blank
 // line + body. Extracted so tests can verify subject / recipient
 // inclusion without opening a real socket.
-func buildEmailMessage(from string, to []string, subject, body string) []byte {
+func buildEmailMessage(p EmailRequest) []byte {
+	from := p.FromAddr
+	if p.SenderName != "" {
+		from = (&mail.Address{Name: p.SenderName, Address: p.FromAddr}).String()
+	}
 	var b strings.Builder
 	b.WriteString("From: " + from + "\r\n")
-	b.WriteString("To: " + strings.Join(to, ", ") + "\r\n")
-	b.WriteString("Subject: " + subject + "\r\n")
+	b.WriteString("To: " + strings.Join(p.ToAddrs, ", ") + "\r\n")
+	if len(p.CCAddrs) > 0 {
+		b.WriteString("Cc: " + strings.Join(p.CCAddrs, ", ") + "\r\n")
+	}
+	b.WriteString("Subject: " + p.Subject + "\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
 	b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
 	b.WriteString("\r\n")
-	b.WriteString(body)
+	b.WriteString(p.Body)
 	b.WriteString("\r\n")
 	return []byte(b.String())
 }
@@ -137,13 +147,21 @@ func buildEmailMessage(from string, to []string, subject, body string) []byte {
 // InvokableRun validates envelope headers, resolves and pins the SMTP host,
 // and sends through a context-owned connection with explicit TLS policy.
 func (e *EmailTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.Option) (string, error) {
-	var p emailParams
+	var p EmailRequest
 	if err := json.Unmarshal([]byte(argsJSON), &p); err != nil {
 		return emailErrJSON(fmt.Errorf("email: parse arguments: %w", err)),
 			fmt.Errorf("email: parse arguments: %w", err)
 	}
-	if err := validateEmailParams(&p); err != nil {
+	if err := e.Send(ctx, p); err != nil {
 		return emailErrJSON(err), err
+	}
+	return emailJSON(emailEnvelope{OK: true}), nil
+}
+
+// Send delivers one message using the same transport policy on both paths.
+func (e *EmailTool) Send(ctx context.Context, p EmailRequest) error {
+	if err := validateEmailParams(&p); err != nil {
+		return err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -157,7 +175,7 @@ func (e *EmailTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 		_, ip, resolveErr = ResolveAndValidateContext(ctx, rawURL)
 	}
 	if resolveErr != nil {
-		return emailErrJSON(resolveErr), resolveErr
+		return resolveErr
 	}
 	if err := sendSMTP(ctx, p, net.JoinHostPort(ip.String(), strconv.Itoa(p.SMTPPort))); err != nil {
 		if ctx.Err() != nil {
@@ -171,16 +189,16 @@ func (e *EmailTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 				err = context.DeadlineExceeded
 			}
 		}
-		return emailErrJSON(fmt.Errorf("email: send: %w", err)), fmt.Errorf("email: send: %w", err)
+		return fmt.Errorf("email: send: %w", err)
 	}
 
-	return emailJSON(emailEnvelope{OK: true}), nil
+	return nil
 }
 
 // validateEmailParams guards against obviously broken inputs. The
 // upstream SMTP server will give a better error for malformed
 // addresses, but the common case (empty / missing) is caught here.
-func validateEmailParams(p *emailParams) error {
+func validateEmailParams(p *EmailRequest) error {
 	switch {
 	case p.SMTPHost == "":
 		return fmt.Errorf("email: smtp_host is required")
@@ -193,12 +211,13 @@ func validateEmailParams(p *emailParams) error {
 	case p.Subject == "":
 		return fmt.Errorf("email: subject is required")
 	}
-	for _, header := range append([]string{p.FromAddr, p.Subject}, p.ToAddrs...) {
+	recipients := append(append([]string{p.FromAddr}, p.ToAddrs...), p.CCAddrs...)
+	for _, header := range append(recipients, p.Subject, p.SenderName) {
 		if strings.ContainsAny(header, "\r\n") {
 			return fmt.Errorf("email: header contains newline")
 		}
 	}
-	for _, address := range append([]string{p.FromAddr}, p.ToAddrs...) {
+	for _, address := range recipients {
 		parsed, err := mail.ParseAddress(address)
 		if err != nil || parsed.Address != address {
 			return fmt.Errorf("email: invalid envelope address")
@@ -225,8 +244,8 @@ func emailErrJSON(err error) string {
 
 // sendSMTP owns one connection and closes it when context cancellation interrupts
 // a greeting, TLS handshake, authentication, or DATA write.
-func sendSMTP(ctx context.Context, p emailParams, addr string) error {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+func sendSMTP(ctx context.Context, p EmailRequest, addr string) error {
+	conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return err
 	}
@@ -267,7 +286,7 @@ func sendSMTP(ctx context.Context, p emailParams, addr string) error {
 	if err = client.Mail(p.FromAddr); err != nil {
 		return err
 	}
-	for _, to := range p.ToAddrs {
+	for _, to := range append(append([]string(nil), p.ToAddrs...), p.CCAddrs...) {
 		if err = client.Rcpt(to); err != nil {
 			return err
 		}
@@ -276,14 +295,17 @@ func sendSMTP(ctx context.Context, p emailParams, addr string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = writer.Write(buildEmailMessage(p.FromAddr, p.ToAddrs, p.Subject, p.Body)); err != nil {
+	if _, err = writer.Write(buildEmailMessage(p)); err != nil {
 		_ = writer.Close()
 		return err
 	}
 	if err = writer.Close(); err != nil {
 		return err
 	}
-	return client.Quit()
+	// The server accepted DATA. A disconnect during QUIT must not turn
+	// this into a retryable delivery failure.
+	_ = client.Quit()
+	return nil
 }
 
 // WithResolver enables an explicitly trusted SMTP deployment configured by the

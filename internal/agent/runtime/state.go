@@ -38,6 +38,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/cloudwego/eino/compose"
 )
@@ -75,7 +76,7 @@ type CanvasState struct {
 // The atomic CancelFlag is allocated eagerly so nodes can safely poll it
 // even before any cancel signal has been wired.
 func NewCanvasState(runID, taskID string) *CanvasState {
-	return &CanvasState{
+	state := &CanvasState{
 		Outputs:    make(map[string]map[string]any),
 		Sys:        make(map[string]any),
 		Env:        make(map[string]any),
@@ -86,6 +87,25 @@ func NewCanvasState(runID, taskID string) *CanvasState {
 		CancelFlag: &atomic.Bool{},
 		RunID:      runID,
 		TaskID:     taskID,
+	}
+	state.EnsureSysDate()
+	return state
+}
+
+// EnsureSysDate seeds the UTC timestamp used by templates once per run,
+// without replacing a date captured by a resumed workflow.
+func (s *CanvasState) EnsureSysDate() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureSysDateLocked()
+}
+
+func (s *CanvasState) ensureSysDateLocked() {
+	if s.Sys == nil {
+		s.Sys = make(map[string]any)
+	}
+	if prior, _ := s.Sys["date"].(string); strings.TrimSpace(prior) == "" {
+		s.Sys["date"] = time.Now().UTC().Format(time.DateTime)
 	}
 }
 
@@ -174,9 +194,7 @@ func (s *CanvasState) UnmarshalJSON(b []byte) error {
 		s.Outputs = make(map[string]map[string]any)
 	}
 	s.Sys = snap.Sys
-	if s.Sys == nil {
-		s.Sys = make(map[string]any)
-	}
+	s.ensureSysDateLocked()
 	s.Env = snap.Env
 	if s.Env == nil {
 		s.Env = make(map[string]any)

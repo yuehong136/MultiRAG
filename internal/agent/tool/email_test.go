@@ -30,12 +30,12 @@ import (
 func TestEmail_BuildMessage(t *testing.T) {
 	t.Parallel()
 
-	msg := buildEmailMessage(
-		"alice@example.com",
-		[]string{"bob@example.com", "carol@example.com"},
-		"Hello, world",
-		"Body of the message.",
-	)
+	msg := buildEmailMessage(EmailRequest{
+		FromAddr: "alice@example.com",
+		ToAddrs:  []string{"bob@example.com", "carol@example.com"},
+		Subject:  "Hello, world",
+		Body:     "Body of the message.",
+	})
 
 	s := string(msg)
 	for _, want := range []string{
