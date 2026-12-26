@@ -61,11 +61,10 @@ def run_canvas(
         canvas = iteration_memory_canvas(selected or [env["memory_id"]], context=context, task_id=task_id, stream=mode == "stream")
     else:
         canvas = message_memory_canvas(selected or [env["memory_id"]], context=context, task_id=task_id, mode=mode, structured_memory=structured, content=content, turn=turn)
-    canvas.globals["sys.query"] = query
     monkeypatch.setattr(message_module, "async_db_connection", memory_write_runtime.async_db_connection)
 
     async def consume() -> list[dict[str, Any]]:
-        return [event async for event in canvas.run()]
+        return [event async for event in canvas.run(query=query)]
 
     try:
         events = asyncio.run(consume())

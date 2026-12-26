@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 import httpx
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -192,8 +193,14 @@ def model_contract(bootstrapped_engine: Engine, monkeypatch: pytest.MonkeyPatch)
             return httpx.Response(200, content=f"data: {json.dumps(result)}\n\ndata: [DONE]\n\n", headers={"content-type": "text/event-stream"}, request=request)
         return httpx.Response(200, json=result, request=request)
 
-    transport = httpx.MockTransport(respond)
+    async def respond_sdk(request: httpx2.Request) -> httpx2.Response:
+        answer = await respond(httpx.Request(request.method, str(request.url), headers=request.headers.multi_items(), content=request.content))
+        return httpx2.Response(answer.status_code, headers=answer.headers.multi_items(), content=answer.content)
+
+    # LiteLLM calls Ollama through HTTPX; the OpenAI SDK behind MiniMax uses HTTPX2.
+    transport, sdk_transport = httpx.MockTransport(respond), httpx2.MockTransport(respond_sdk)
     monkeypatch.setattr(httpx.AsyncClient, "_transport_for_url", lambda self, url: transport)
+    monkeypatch.setattr(httpx2.AsyncClient, "_transport_for_url", lambda self, url: sdk_transport)
     original_transport = httpx.Client._transport_for_url
 
     def respond_sync(request: httpx.Request) -> httpx.Response:

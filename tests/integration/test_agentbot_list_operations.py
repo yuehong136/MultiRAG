@@ -155,12 +155,9 @@ def test_agentbot_beta_auth_rejections_do_not_run(agentbot_api: dict[str, Any], 
         assert response.status_code == 401 and response.json()["retcode"] != 0 and response.json()["data"] is False
     # This beta value is valid, but its tenant does not own this Agent.
     response = env["client"].post(url, headers={"Authorization": f"Bearer {beta_token(env, 1)}"}, json={"release": True, "stream": stream}, timeout=30)
+    # It is refused before any stream opens, and the reply does not reveal that the Agent exists.
     assert response.status_code == 200
-    if stream:
-        events = sse_events(response.text)
-        assert len(events) == 1 and events[0]["code"] != 0 and events[0]["message"] == "Agent does not belong to the authenticated tenant."
-    else:
-        assert response.json()["code"] != 0 and response.json()["message"] == "Agent does not belong to the authenticated tenant." and "data" not in response.json()
+    assert response.json()["code"] != 0 and response.json()["message"] == "Agent not found." and "data" not in response.json()
     with Session(env["engine"]) as db:
         assert db.scalar(sa.select(sa.func.count()).select_from(API4Conversation).where(API4Conversation.dialog_id == agent_id)) == 0
     assert env["task_ids"] == tasks

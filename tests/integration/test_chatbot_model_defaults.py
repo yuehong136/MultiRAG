@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from typing import Any
 from uuid import uuid4
 
-import httpx
+import httpx2
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
@@ -63,7 +63,7 @@ def chatbot_http(release_api: dict[str, Any], bootstrapped_async_engine: AsyncEn
     monkeypatch.setattr(tenant_llm_service, "db_connection", scratch_session)
     monkeypatch.setattr(tenant_llm_service, "async_session_factory", async_sessionmaker(bootstrapped_async_engine, expire_on_commit=False))
 
-    async def send(request: httpx.Request) -> httpx.Response:
+    async def send(request: httpx2.Request) -> httpx2.Response:
         assert request.url.host == "fixture.invalid"
         body = json.loads(request.content)
         wire.append(body)
@@ -81,8 +81,8 @@ def chatbot_http(release_api: dict[str, Any], bootstrapped_async_engine: AsyncEn
                 },
             ]
             content = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
-            return httpx.Response(200, content=content, headers={"content-type": "text/event-stream"}, request=request)
-        return httpx.Response(
+            return httpx2.Response(200, content=content, headers={"content-type": "text/event-stream"}, request=request)
+        return httpx2.Response(
             200,
             json={
                 "id": "controlled",
@@ -95,8 +95,8 @@ def chatbot_http(release_api: dict[str, Any], bootstrapped_async_engine: AsyncEn
             request=request,
         )
 
-    transport = httpx.MockTransport(send)
-    monkeypatch.setattr(httpx.AsyncClient, "_transport_for_url", lambda self, url: transport)
+    transport = httpx2.MockTransport(send)
+    monkeypatch.setattr(httpx2.AsyncClient, "_transport_for_url", lambda self, url: transport)
     try:
         yield {
             **env,

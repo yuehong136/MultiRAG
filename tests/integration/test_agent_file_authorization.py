@@ -6,7 +6,7 @@ import copy
 import hashlib
 import json
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from contextlib import ExitStack
 from io import BytesIO
 from pathlib import Path
@@ -576,9 +576,9 @@ def test_llm_receives_owned_uploads_once_then_clears_next_turn(agent_files: dict
     class Model:
         max_length = 4096
 
-        async def async_chat_streamly_delta(self, system: str, history: list[dict[str, Any]], conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[str]:
+        async def async_chat(self, system: str, history: list[dict[str, Any]], conf: dict[str, Any], **kwargs: Any) -> str:
             prompts.append((history[-1]["content"], kwargs.get("images", [])))
-            yield "received"
+            return "received"
 
         async def aclose(self) -> None:
             pass

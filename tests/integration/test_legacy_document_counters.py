@@ -247,10 +247,15 @@ async def test_real_fake_document_queue_and_worker_leave_source_counters_intact(
             monkeypatch.setattr(task_executor, "has_canceled", lambda task_id: False)
             monkeypatch.setattr(task_executor, "get_model_config_by_type_and_name", lambda *args: {})
             monkeypatch.setattr(task_executor, "LLMBundle", lambda *args, **kwargs: SimpleNamespace(encode=lambda texts: ([[0.0]], 0)))
+            # No collection is created here, so the worker reads its schema from the same stand-in.
+            schema = {"fields": []}
             monkeypatch.setattr(task_executor, "init_kb", AsyncMock())
+            monkeypatch.setattr(task_executor, "get_schema", AsyncMock(return_value=schema))
             monkeypatch.setattr(task_executor, "set_progress", lambda *args, **kwargs: progress.append(kwargs))
             await task_executor.do_handle_task(db, task)
             (graph if kind == "graphrag" else raptor).assert_awaited_once()
+            if kind == "raptor":
+                assert raptor.await_args.kwargs["schema"] is schema
             assert progress[-1]["prog"] == 1.0
         assert _snapshot(env) == before
         with env["engine"].connect() as db:

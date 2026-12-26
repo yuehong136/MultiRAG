@@ -28,7 +28,8 @@ def test_runtime_component_catalog(release_api: dict[str, Any]) -> None:
     assert query(" ,") == query(" AGENT,ingestion,agent", "Shared") == nodes
     assert query("shared") == []
     ingestion = {item["name"]: item for item in query("INGESTION, ingestion")}
-    assert set(ingestion) == {"File", "Parser", "Extractor", "Compiler", "TokenChunker", "TitleChunker", "Tokenizer"}
+    chunkers = {"TokenChunker", "TitleChunker", "OneChunker", "QAChunker", "TagChunker", "TableChunker", "PresentationChunker"}
+    assert set(ingestion) == {"File", "Parser", "Extractor", "Compiler", "Tokenizer"} | chunkers
     assert all(item["category"] == "ingestion" for item in ingestion.values())
     assert "file" in ingestion["Parser"]["inputs"] and "json" in ingestion["Parser"]["outputs"]
     assert "json" in ingestion["Tokenizer"]["inputs"] and "json_result" not in ingestion["Tokenizer"]["inputs"]

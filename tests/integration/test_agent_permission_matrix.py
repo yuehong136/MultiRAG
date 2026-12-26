@@ -45,7 +45,7 @@ def test_retained_management_and_runtime_permissions(release_api: dict[str, Any]
         assert deleted.json()["retcode"] != 0 and read_state(env, agent_id) == before
     assert {key: REDIS_CONN.get(key) for key in keys_before} == keys_before
     # A body runtime user cannot promote the caller to the resource owner.
-    draft = env["client"].post(f"{env['base']}/api/v1/agents/chat/completions", headers=headers, json={"agent_id": agent_id, "user_id": env["owners"][0], "query": "draft"}, timeout=30)
+    draft = env["client"].post(f"{env['base']}/api/v1/agents/chat/completions", headers=headers, json={"agent_id": agent_id, "user_id": env["owners"][0], "query": "draft", "stream": True}, timeout=30)
     if caller == "owner":
         assert '"event": "message_end"' in draft.text
     else:

@@ -148,7 +148,12 @@ def close_case(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, *, surface:
                 binding_before_close = read_binding(task_id)
                 assert binding_before_close[1]["state"] == ("cancel_requested" if winner == "cancel" else "finished")
                 nonce = REDIS_CONN.REDIS.get(f"{task_id}-cancel")
-                assert bool(nonce) is (winner == "cancel")
+                if winner == "cancel":
+                    assert nonce
+                else:
+                    # The OpenAI terminal chunk follows the exhausted run, whose Canvas has already
+                    # left its closing marker. The other surfaces stop inside the run.
+                    assert nonce == ("x" if surface == "openai" else None)
                 if winner == "finish":
                     assert {key: REDIS_CONN.REDIS.get(key) for key in REDIS_CONN.REDIS.scan_iter(match=f"{task_id}*-logs")} == cancel_logs
                 if winner == "finish":
