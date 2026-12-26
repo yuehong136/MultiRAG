@@ -483,7 +483,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	app.Use(gin.Recovery())
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(docsvc.NewDocumentService()), handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, service.NewModelProviderService()), nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(docsvc.NewDocumentService()), handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, service.NewModelProviderService()), nil, nil, nil, nil)
 	routes.Setup(app)
 	api := httptest.NewServer(app)
 	defer api.Close()
@@ -792,7 +792,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		server.GetConfig().DocEngine.Type = server.EngineInfinity
 		configuredApp := gin.New()
 		configuredApp.Use(gin.Recovery())
-		configuredRoutes := router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(docsvc.NewDocumentService()), handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, service.NewModelProviderService()), nil, nil, nil, nil)
+		configuredRoutes := router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(docsvc.NewDocumentService()), handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, service.NewModelProviderService()), nil, nil, nil, nil)
 		configuredRoutes.Setup(configuredApp)
 		configuredAPI := httptest.NewServer(configuredApp)
 		defer configuredAPI.Close()

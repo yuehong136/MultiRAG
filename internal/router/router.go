@@ -36,6 +36,7 @@ type Router struct {
 	documentHandler      *handler.DocumentHandler
 	datasetsHandler      *handler.DatasetsHandler
 	systemHandler        *handler.SystemHandler
+	statsHandler         *handler.StatsHandler
 	chunkStoreHandler    *handler.ChunkStoreHandler
 	chunkHandler         *handler.ChunkHandler
 	openaiChatHandler    *handler.OpenAIChatHandler
@@ -68,6 +69,7 @@ func NewRouter(
 	documentHandler *handler.DocumentHandler,
 	datasetsHandler *handler.DatasetsHandler,
 	systemHandler *handler.SystemHandler,
+	statsHandler *handler.StatsHandler,
 	chunkStoreHandler *handler.ChunkStoreHandler,
 	chunkHandler *handler.ChunkHandler,
 	chatHandler *handler.ChatHandler,
@@ -95,6 +97,7 @@ func NewRouter(
 		documentHandler:    documentHandler,
 		datasetsHandler:    datasetsHandler,
 		systemHandler:      systemHandler,
+		statsHandler:       statsHandler,
 		chunkStoreHandler:  chunkStoreHandler,
 		chunkHandler:       chunkHandler,
 		chatHandler:        chatHandler,
@@ -515,7 +518,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			{
 				system.GET("/configs", r.systemHandler.GetConfigs)
 				system.GET("/status", r.systemHandler.GetStatus)
-				system.GET("/stats", r.systemHandler.GetStats)
+				system.GET("/stats", r.statsHandler.GetStats)
 				for _, path := range []string{"/keys", "/tokens"} {
 					system.GET(path, r.systemHandler.ListAPIKeys)
 					system.POST(path, r.systemHandler.CreateKey)

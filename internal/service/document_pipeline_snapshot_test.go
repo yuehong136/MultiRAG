@@ -79,7 +79,7 @@ func newDocumentSnapshotAPI(t *testing.T) *documentSnapshotAPI {
 	svc := docsvc.NewDocumentService(index)
 	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, server.EngineElasticsearch))
 	app := gin.New()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(svc), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(svc), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
 	fixture.api = testsupport.NewHTTP(t, app)
 
 	return fixture

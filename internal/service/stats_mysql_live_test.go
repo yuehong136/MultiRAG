@@ -76,7 +76,7 @@ func TestBatchGMySQLStats(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result, code, err := NewSystemService().GetStats(t.Context(), "stats-owner", day.Add(-12*time.Hour), day.Add(12*time.Hour), nil)
+	result, code, err := NewStatsService().GetStats(t.Context(), "stats-owner", day.Add(-12*time.Hour), day.Add(12*time.Hour), nil)
 	if err != nil || code != 0 || len(result.PV) != 1 || result.PV[0][1] != int64(1) || result.Tokens[0][1] != float64(1) || result.Speed[0][1] != float64(0) {
 		t.Fatal("MySQL daily/tenant/zero stats", code, err)
 	}
