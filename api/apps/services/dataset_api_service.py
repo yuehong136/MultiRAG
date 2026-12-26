@@ -517,7 +517,11 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     keywords = args.get("keywords") or ""
     parser_id = args.get("parser_id")
     owner_ids = args.get("owner_ids") or []
-    include_parsing_status = args.get("include_parsing_status", False)
+    ips_arg = args.get("include_parsing_status", False)
+    if isinstance(ips_arg, str):
+        include_parsing_status = ips_arg.lower() not in ("false", "0", "")
+    else:
+        include_parsing_status = bool(ips_arg)
 
     if kb_id and not KnowledgebaseService.get_kb_by_id(db, kb_id, tenant_id):
         return False, f"User '{tenant_id}' lacks permission for dataset '{kb_id}'"

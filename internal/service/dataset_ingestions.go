@@ -24,11 +24,11 @@ func (s *DatasetService) GetIngestionSummary(ctx context.Context, datasetID, use
 	if err != nil {
 		return nil, err
 	}
-	status, err := s.documentDAO.GetParsingStatusByKBID(ctx, datasetID)
+	status, err := s.documentDAO.GetParsingStatusByKBIDs(ctx, []string{datasetID})
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"doc_num": kb.DocNum, "chunk_num": kb.ChunkNum, "token_num": kb.TokenNum, "status": status}, nil
+	return map[string]any{"doc_num": kb.DocNum, "chunk_num": kb.ChunkNum, "token_num": kb.TokenNum, "status": status[datasetID]}, nil
 }
 func (s *DatasetService) ListIngestionLogs(ctx context.Context, datasetID, userID string, q dao.IngestionQuery) (map[string]any, error) {
 	if err := q.Validate(); err != nil {

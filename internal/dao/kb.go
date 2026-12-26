@@ -165,20 +165,26 @@ func (dao *KnowledgebaseDAO) Count(filters map[string]interface{}) (int64, error
 
 // GetByTenantIDs retrieves knowledge bases by tenant IDs with pagination
 // This matches the Python get_by_tenant_ids method
-func (dao *KnowledgebaseDAO) GetByTenantIDs(tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, keywords, parserID string) ([]*entity.KnowledgebaseListItem, int64, error) {
+func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, id, name, keywords, parserID string) ([]*entity.KnowledgebaseListItem, int64, error) {
 	var kbs []*entity.KnowledgebaseListItem
 	var total int64
 
-	query := DB.Model(&entity.Knowledgebase{}).
+	query := DB.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Select(`t_ai_knowledgebases.id, t_ai_knowledgebases.avatar, t_ai_knowledgebases.name,
 			t_ai_knowledgebases.language, t_ai_knowledgebases.description, t_ai_knowledgebases.tenant_id,
 			t_ai_knowledgebases.permission, t_ai_knowledgebases.doc_num, t_ai_knowledgebases.token_num,
 			t_ai_knowledgebases.chunk_num, t_ai_knowledgebases.parser_id, t_ai_knowledgebases.embd_id,
 			t_ai_users.nickname, t_ai_users.avatar as tenant_avatar, t_ai_knowledgebases.update_time`).
 		Joins("LEFT JOIN t_ai_users ON t_ai_knowledgebases.tenant_id = t_ai_users.id").
-		Where("((t_ai_knowledgebases.tenant_id IN ? AND t_ai_knowledgebases.permission = ?) OR t_ai_knowledgebases.tenant_id = ?) AND t_ai_knowledgebases.status = ?",
-			tenantIDs, string(entity.TenantPermissionTeam), userID, string(entity.StatusValid))
+		Where("t_ai_knowledgebases.id IN (?)", readableKnowledgebases(ctx, userID).Select("id")).
+		Where("t_ai_knowledgebases.tenant_id IN ? OR t_ai_knowledgebases.tenant_id = ?", tenantIDs, userID)
 
+	if id != "" {
+		query = query.Where("t_ai_knowledgebases.id = ?", id)
+	}
+	if name != "" {
+		query = query.Where("t_ai_knowledgebases.name = ?", name)
+	}
 	if keywords != "" {
 		query = query.Where("LOWER(t_ai_knowledgebases.name) LIKE ?", "%"+strings.ToLower(keywords)+"%")
 	}
@@ -188,9 +194,9 @@ func (dao *KnowledgebaseDAO) GetByTenantIDs(tenantIDs []string, userID string, p
 	}
 
 	if desc {
-		query = query.Order("t_ai_knowledgebases." + orderby + " DESC")
+		query = query.Order("t_ai_knowledgebases." + orderby + " DESC, t_ai_knowledgebases.id DESC")
 	} else {
-		query = query.Order("t_ai_knowledgebases." + orderby + " ASC")
+		query = query.Order("t_ai_knowledgebases." + orderby + " ASC, t_ai_knowledgebases.id ASC")
 	}
 
 	if err := query.Count(&total).Error; err != nil {

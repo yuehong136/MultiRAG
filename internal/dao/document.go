@@ -308,30 +308,12 @@ func (dao *DocumentDAO) SumSizeByDatasetID(ctx context.Context, datasetID string
 	return total, err
 }
 
-// GetParsingStatusByKBID aggregates document parsing status counts for a
-// dataset, mirroring DocumentService.get_parsing_status_by_kb_ids in Python.
-func (dao *DocumentDAO) GetParsingStatusByKBID(ctx context.Context, kbID string) (map[string]int64, error) {
-	result := map[string]int64{
-		"unstart_count": 0,
-		"running_count": 0,
-		"cancel_count":  0,
-		"done_count":    0,
-		"fail_count":    0,
+// GetParsingStatusByKBIDs aggregates one authorized page, including datasets without documents.
+func (dao *DocumentDAO) GetParsingStatusByKBIDs(ctx context.Context, kbIDs []string) (map[string]map[string]int64, error) {
+	result := make(map[string]map[string]int64, len(kbIDs))
+	if len(kbIDs) == 0 {
+		return result, nil
 	}
-
-	var rows []struct {
-		Run *string `gorm:"column:run"`
-		Cnt int64   `gorm:"column:cnt"`
-	}
-	err := DB.WithContext(ctx).Model(&entity.Document{}).
-		Select("run, COUNT(id) as cnt").
-		Where("kb_id = ?", kbID).
-		Group("run").
-		Scan(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-
 	statusFieldMap := map[string]string{
 		string(entity.TaskStatusUnstart): "unstart_count",
 		string(entity.TaskStatusRunning): "running_count",
@@ -339,12 +321,33 @@ func (dao *DocumentDAO) GetParsingStatusByKBID(ctx context.Context, kbID string)
 		string(entity.TaskStatusDone):    "done_count",
 		string(entity.TaskStatusFail):    "fail_count",
 	}
+	for _, id := range kbIDs {
+		result[id] = make(map[string]int64, len(statusFieldMap))
+		for _, field := range statusFieldMap {
+			result[id][field] = 0
+		}
+	}
+
+	var rows []struct {
+		KBID string  `gorm:"column:kb_id"`
+		Run  *string `gorm:"column:run"`
+		Cnt  int64   `gorm:"column:cnt"`
+	}
+	err := DB.WithContext(ctx).Model(&entity.Document{}).
+		Select("kb_id, run, COUNT(id) as cnt").
+		Where("kb_id IN ?", kbIDs).
+		Group("kb_id, run").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
 	for _, row := range rows {
 		if row.Run == nil {
 			continue
 		}
 		if field, ok := statusFieldMap[*row.Run]; ok {
-			result[field] = row.Cnt
+			result[row.KBID][field] = row.Cnt
 		}
 	}
 	return result, nil
