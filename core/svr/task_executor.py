@@ -3117,7 +3117,7 @@ async def _compile_document(
         if compile_structure:
             from core.svr.knowledge_compilation import run_compilation
 
-            await run_compilation(db, task, "structure", pipeline_templates=pipeline_templates, shard_ready=True)
+            await run_compilation(db, task, "structure", pipeline_templates=pipeline_templates, shard_ready=True, progress=lambda msg: set_progress(db, task["id"], msg=msg))
 
     with claim_finalizer(db, task):
         outcomes = await asyncio.gather(compile_templates(), summarize(), return_exceptions=True)

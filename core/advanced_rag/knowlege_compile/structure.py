@@ -13,11 +13,14 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
+import asyncio
 import datetime
+import heapq
 import json
 import logging
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Awaitable, Callable
+from itertools import count
+from typing import Any, TypeVar
 
 import xxhash
 
@@ -47,6 +50,109 @@ from ._common import (
 from ._common import (
     union_ordered as _union_ordered,
 )
+
+_LOCAL_DEDUP_GROUP_CONCURRENCY = 8
+_ES_DEDUP_KNN_CONCURRENCY = 8
+_ES_DEDUP_LLM_CONCURRENCY = 16
+_ES_DEDUP_LLM_BATCH_SIZE = 16
+_ES_DEDUP_EMBED_BATCH_SIZE = 64
+_ES_DEDUP_INSERT_BATCH_SIZE = 256
+
+Row = dict[str, Any]
+_T = TypeVar("_T")
+_R = TypeVar("_R")
+
+
+class LLMCallPool:
+    """One queue per compilation. Lower priorities run first, FIFO within a priority."""
+
+    def __init__(self, max_concurrency: int) -> None:
+        self.max_concurrency = max(1, max_concurrency)
+        self._waiting: list[tuple[int, int]] = []
+        self._tickets = count()
+        self._active = 0
+        self._condition = asyncio.Condition()
+
+    def wrap(self, chat: Any, *, priority: int) -> "PooledChatModel":
+        return PooledChatModel(self, chat, priority)
+
+    async def call(self, priority: int, invoke: Callable[[], Awaitable[str]]) -> str:
+        async with self._condition:
+            ticket = (priority, next(self._tickets))
+            heapq.heappush(self._waiting, ticket)
+            try:
+                await self._condition.wait_for(lambda: self._active < self.max_concurrency and self._waiting[0] == ticket)
+            except BaseException:
+                self._waiting.remove(ticket)
+                heapq.heapify(self._waiting)
+                self._condition.notify_all()
+                raise
+            heapq.heappop(self._waiting)
+            self._active += 1
+            self._condition.notify_all()
+        try:
+            return await invoke()
+        finally:
+            async with self._condition:
+                self._active -= 1
+                self._condition.notify_all()
+
+
+class PooledChatModel:
+    def __init__(self, pool: LLMCallPool, chat: Any, priority: int) -> None:
+        self.pool = pool
+        self.chat_model = chat
+        self.priority = priority
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.chat_model, name)
+
+    async def async_chat(self, system: str, history: list[Row], gen_conf: Row | None = None, **kwargs: Any) -> str:
+        return await self.pool.call(self.priority, lambda: self.chat_model.async_chat(system, history, gen_conf=gen_conf, **kwargs))
+
+
+async def _bounded_map(items: list[_T], limit: int, fn: Callable[[_T], Awaitable[_R]]) -> list[_R]:
+    """Keep worker count bounded and drain every sibling before leaving a failed phase."""
+    source = iter(enumerate(items))
+    results: dict[int, _R] = {}
+
+    async def worker() -> None:
+        for index, item in source:
+            results[index] = await fn(item)
+
+    workers = [asyncio.create_task(worker()) for _ in range(min(limit, len(items)))]
+    try:
+        await asyncio.gather(*workers)
+    except BaseException:
+        for task in workers:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        raise
+    return [results[i] for i in range(len(items))]
+
+
+async def _finish_native(work: Awaitable[_T]) -> _T:
+    """Worker threads can still stage native rows after a canceled await. Drain before cleanup."""
+    task = asyncio.ensure_future(work)
+    canceled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            canceled = True
+    result = task.result()
+    if canceled:
+        raise asyncio.CancelledError
+    return result
+
+
+async def _struct_embed(embd_mdl: Any, texts: list[str]) -> list:
+    vectors = await _finish_native(_encode(embd_mdl, texts))
+    if len(vectors) != len(texts) or any(not len(vector) for vector in vectors):
+        raise ValueError("Incomplete structure embedding response")
+    return vectors
+
 
 _STRUCT_TYPES = ("list", "set", "hypergraph")
 
@@ -304,12 +410,6 @@ async def _struct_extract_hypergraph(text: str, parser_config: dict, chat_mdl: A
     return nodes, edges
 
 
-# Backwards-compat alias for the shared helper. New code should use
-# ``_common.encode`` directly; kept here so existing references inside this
-# module keep working without a wider rename.
-_struct_embed = _encode
-
-
 def _struct_payload_description(payload: dict) -> str:
     """Concat string values of every non-description field (lists flattened)."""
     parts: list[str] = []
@@ -549,11 +649,7 @@ async def _struct_process_batch(
         # placeholder is filled from this batch's extracted nodes — see
         # _struct_extract_hypergraph. Parallelism across batches is fine; the
         # two stages within one batch are strictly sequential.
-        try:
-            items, relations = await _struct_extract_hypergraph(combined_text, parser_config, chat_mdl, language)
-        except Exception as e:
-            logging.exception(f"compile_structure_from_text: extraction failed for batch {batch_idx}: {e}")
-            return []
+        items, relations = await _struct_extract_hypergraph(combined_text, parser_config, chat_mdl, language)
 
         payloads = items + relations
         kinds = ["entity"] * len(items) + ["relation"] * len(relations)
@@ -563,15 +659,7 @@ async def _struct_process_batch(
             return []
 
         embed_inputs = [_struct_payload_description(p) for p in payloads]
-        try:
-            embeddings = await _struct_embed(embd_mdl, embed_inputs)
-        except Exception as e:
-            logging.exception(f"compile_structure_from_text: embedding failed for batch {batch_idx}: {e}")
-            return []
-
-        if len(embeddings) != len(payloads):
-            logging.error(f"compile_structure_from_text: embedding count mismatch ({len(embeddings)} vs {len(payloads)}) for batch {batch_idx}")
-            return []
+        embeddings = await _struct_embed(embd_mdl, embed_inputs)
 
         docs = [
             _struct_to_es_doc(
@@ -776,6 +864,7 @@ def _struct_filter_key(doc: dict) -> tuple:
     return (
         doc.get("doc_id"),
         doc.get("compile_kwd"),
+        doc.get("knowledge_graph_kwd"),
         doc.get("from_entity_kwd"),
         doc.get("to_entity_kwd"),
         _struct_doc_template_id(doc),
@@ -813,13 +902,15 @@ async def _struct_merge_pair(existing: dict, incoming: dict, chat_mdl: Any) -> d
         item_incoming=json.dumps(incoming_payload, ensure_ascii=False),
     )
     system_prompt = MERGE_SYSTEM_PROMPT + "\n\n" + MERGE_DECISION_INSTRUCTION
+    if num_tokens_from_string(system_prompt + user_prompt) > int(getattr(chat_mdl, "max_length", 8192) * 0.75):
+        return None
     res = await gen_json(system_prompt, user_prompt, chat_mdl, gen_conf={"temperature": 0.0})
     if not isinstance(res, dict):
         return None
-    if not res.get("duplicated"):
+    if res.get("duplicated") is not True:
         return None
     merged = res.get("merged")
-    if not isinstance(merged, dict):
+    if not isinstance(merged, dict) or not merged:
         return None
     return merged
 
@@ -836,12 +927,11 @@ def _struct_apply_merge_invariants(existing: dict, merged_payload: dict) -> dict
         return merged_payload
     if not isinstance(existing_payload, dict):
         return merged_payload
-    for field in ("source", "src", "from"):
+    for field in ("source", "src", "from", "target", "tgt", "to"):
         if field in existing_payload:
             merged_payload[field] = existing_payload[field]
-    for field in ("target", "tgt", "to"):
-        if field in existing_payload:
-            merged_payload[field] = existing_payload[field]
+        else:
+            merged_payload.pop(field, None)
     return merged_payload
 
 
@@ -876,6 +966,8 @@ def _struct_rebuild_es_doc(
         kind=kind,
         src_field=src_field,
         target_field=target_field,
+        compilation_template_id=_struct_doc_template_id(base_doc),
+        compilation_template_kind=base_doc.get("compilation_template_kind_kwd"),
     )
     if preserve_id and base_doc.get("id"):
         new_doc["id"] = base_doc["id"]
@@ -886,205 +978,372 @@ def _struct_rebuild_es_doc(
     return new_doc
 
 
-async def _struct_reembed_payload(payload: dict, embd_mdl: Any) -> Any:
-    """Re-encode a merged payload's description with embd_mdl and return the vector."""
-    text = _struct_payload_description(payload)
-    vecs = await _struct_embed(embd_mdl, [text])
-    return vecs[0] if vecs else None
+def _entity_name(payload: Row) -> str:
+    return str(payload.get("name") or payload.get("title") or payload.get("text") or payload.get("term") or "").strip()
 
 
-async def _struct_local_dedup(
-    docs: list[dict],
-    chat_mdl: Any,
-    embd_mdl: Any,
-    similarity_threshold: float,
-) -> tuple[list[dict], int]:
-    """Single-pass dedup inside ``docs``. Returns (deduped, dropped_count)."""
+def _resolve_alias(name: str, aliases: dict[str, str]) -> str:
+    seen: set[str] = set()
+    while name in aliases and name not in seen:
+        seen.add(name)
+        name = aliases[name]
+    return name
+
+
+def _combine_aliases(*maps: dict[str, str]) -> dict[str, str]:
+    # A later model decision may select an earlier spelling as canonical.
+    # Break a backwards link before adding its reversal.
+    result: dict[str, str] = {}
+    for mapping in maps:
+        for old, new in mapping.items():
+            if old == new:
+                continue
+            if _resolve_alias(new, result) == old:
+                result.pop(new, None)
+            result[old] = new
+    return result
+
+
+def _record_aliases(aliases: dict[str, str], merged: Row, originals: list[Row]) -> None:
+    canonical = _entity_name(merged)
+    if not canonical:
+        return
+    aliases.pop(canonical, None)
+    for doc in originals:
+        original = _entity_name(_struct_load_payload(doc))
+        if original and original != canonical:
+            aliases[original] = canonical
+
+
+async def _rewrite_relations(rows: list[Row], aliases: dict[str, str], embedding: Any) -> list[Row]:
+    """Keep the original row IDs while updating the payload, filters, text tokens and vectors."""
+    if not aliases:
+        return rows
+    result = list(rows)
+    changes: list[tuple[int, Row, Row]] = []
+    for index, doc in enumerate(rows):
+        payload = _struct_load_payload(doc)
+        base = dict(doc)
+        changed = False
+        for key, fields in (("from_entity_kwd", ("source", "src", "from")), ("to_entity_kwd", ("target", "tgt", "to"))):
+            for field in fields:
+                old = str(payload.get(field) or "").strip()
+                new = _resolve_alias(old, aliases)
+                if old != new:
+                    payload[field] = new
+                    base[key] = new
+                    changed = True
+        if changed:
+            changes.append((index, base, payload))
+    for start in range(0, len(changes), _ES_DEDUP_EMBED_BATCH_SIZE):
+        batch = changes[start : start + _ES_DEDUP_EMBED_BATCH_SIZE]
+        vectors = await _struct_embed(embedding, [_struct_payload_description(p) for _, _, p in batch])
+        for (index, base, payload), vector in zip(batch, vectors, strict=True):
+            result[index] = _struct_rebuild_es_doc(payload, base, vector, _struct_union_chunk_ids(base.get("source_chunk_ids")))
+    return result
+
+
+def _candidate_groups(docs: list[Row], threshold: float) -> list[list[Row]]:
+    """Independent connected components within the same document, template, type and endpoints."""
     from sklearn.metrics.pairwise import cosine_similarity
 
-    groups: dict = {}
-    order: list = []
+    buckets: dict[tuple, list[Row]] = {}
     for doc in docs:
-        key = _struct_filter_key(doc)
-        if key not in groups:
-            groups[key] = []
-            order.append(key)
-        groups[key].append(doc)
+        field, _ = _struct_doc_vec(doc)
+        buckets.setdefault((*_struct_filter_key(doc), field), []).append(doc)
+    result: list[list[Row]] = []
+    for bucket in buckets.values():
+        if len(bucket) == 1:
+            result.append(bucket)
+            continue
+        vectors = [_struct_doc_vec(doc)[1] for doc in bucket]
+        valid = [i for i, vector in enumerate(vectors) if vector is not None and len(vector)]
+        roots = list(range(len(bucket)))
 
-    dropped = 0
-    deduped: list[dict] = []
+        def find(i: int) -> int:
+            while i != roots[i]:
+                roots[i] = roots[roots[i]]
+                i = roots[i]
+            return i
 
-    for key in order:
-        kept: list[dict] = []
-        for incoming in groups[key]:
-            inc_field, inc_vec = _struct_doc_vec(incoming)
-            if not inc_vec or not kept:
-                kept.append(incoming)
-                continue
-            kept_with_vecs = []
-            for kd in kept:
-                _, kv = _struct_doc_vec(kd)
-                if kv is not None:
-                    kept_with_vecs.append((kd, kv))
-            if not kept_with_vecs:
-                kept.append(incoming)
-                continue
-            sims = cosine_similarity([list(inc_vec)], [list(v) for _, v in kept_with_vecs])[0]
-            sims_list = sims.tolist() if hasattr(sims, "tolist") else list(sims)
-            best_idx = max(range(len(sims_list)), key=lambda i: sims_list[i])
-            if sims_list[best_idx] < similarity_threshold:
-                kept.append(incoming)
-                continue
-            existing = kept_with_vecs[best_idx][0]
-            merged_payload = await _struct_merge_pair(existing, incoming, chat_mdl)
-            if merged_payload is None:
-                kept.append(incoming)
-                continue
-            merged_payload = _struct_apply_merge_invariants(existing, merged_payload)
-            merged_chunk_ids = _struct_union_chunk_ids(
-                existing.get("source_chunk_ids"),
-                incoming.get("source_chunk_ids"),
-            )
-            new_vec = await _struct_reembed_payload(merged_payload, embd_mdl)
-            if new_vec is None:
-                # Re-embed failed: keep existing, drop incoming silently.
-                dropped += 1
-                continue
-            rebuilt = _struct_rebuild_es_doc(
-                merged_payload,
-                existing,
-                new_vec,
-                merged_chunk_ids,
-                preserve_id=True,
-            )
-            # Replace the kept entry that matched.
-            for i, kd in enumerate(kept):
-                if kd is existing:
-                    kept[i] = rebuilt
-                    break
-            dropped += 1
-        deduped.extend(kept)
-
-    return deduped, dropped
+        if len(valid) > 1:
+            matrix = cosine_similarity([vectors[i] for i in valid])
+            for i, left in enumerate(valid):
+                for j in range(i + 1, len(valid)):
+                    if matrix[i, j] >= threshold:
+                        roots[find(valid[j])] = find(left)
+        components: dict[int, list[Row]] = {}
+        for i, doc in enumerate(bucket):
+            components.setdefault(find(i), []).append(doc)
+        result.extend(components.values())
+    return result
 
 
-async def _struct_es_dedup_one(
-    doc: dict,
-    chat_mdl: Any,
-    embd_mdl: Any,
-    tenant_id: str,
-    kb_id: str,
-    similarity_threshold: float,
-) -> str:
-    """Persist a single doc into ES with merge-or-insert semantics.
+async def _try_merge_pair(existing: Row, incoming: Row, chat: Any) -> Row | None:
+    try:
+        merged = await _struct_merge_pair(existing, incoming, chat)
+    except TaskCanceledException:
+        raise
+    except Exception:
+        logging.warning("Structure merge decision unavailable, retaining separate items", exc_info=True)
+        return None
+    if not merged or (existing.get("knowledge_graph_kwd") == "entity" and not _entity_name(merged)):
+        return None
+    return _struct_apply_merge_invariants(existing, merged)
 
-    Returns one of: 'inserted', 'updated', 'skipped'.
-    """
+
+async def _dedup_component(group: list[Row], chat: Any, embedding: Any, threshold: float) -> tuple[list[Row], dict[str, str]]:
+    from core.utils.compilation_store import similarity
+
+    aliases: dict[str, str] = {}
+    kept: list[Row] = []
+    for incoming in group:
+        _, vector = _struct_doc_vec(incoming)
+        if not kept or not vector:
+            kept.append(incoming)
+            continue
+        # A previous verdict may have changed a representative's vector.
+        scores = [similarity(_struct_doc_vec(row)[1] or [], vector) for row in kept]
+        best = max(range(len(scores)), key=scores.__getitem__)
+        existing = kept[best]
+        if scores[best] < threshold:
+            kept.append(incoming)
+            continue
+        merged = await _try_merge_pair(existing, incoming, chat)
+        if merged is None:
+            kept.append(incoming)
+            continue
+        if existing.get("knowledge_graph_kwd") == "entity":
+            _record_aliases(aliases, merged, [existing, incoming])
+        chunk_ids = _struct_union_chunk_ids(existing.get("source_chunk_ids"), incoming.get("source_chunk_ids"))
+        vectors = await _struct_embed(embedding, [_struct_payload_description(merged)])
+        kept[best] = _struct_rebuild_es_doc(merged, existing, vectors[0], chunk_ids)
+    return kept, aliases
+
+
+def _combine_identical(docs: list[Row]) -> list[Row]:
+    # Stable row IDs intentionally exclude the source chunk. Never lose the
+    # earlier citation when the exact same item occurs on another page.
+    seen: dict[str, Row] = {}
+    for doc in docs:
+        old = seen.get(doc["id"])
+        if old is None:
+            seen[doc["id"]] = doc
+        elif _struct_filter_key(old) == _struct_filter_key(doc) and old.get("content_with_weight") == doc.get("content_with_weight"):
+            seen[doc["id"]] = {**old, "source_chunk_ids": _struct_union_chunk_ids(old.get("source_chunk_ids"), doc.get("source_chunk_ids"))}
+        else:
+            raise ValueError("Conflicting structure row identity")
+    return list(seen.values())
+
+
+async def prepare_structure_merge(docs: list[Row], chat: Any, embedding: Any, threshold: float = 0.99) -> tuple[list[Row], dict[str, str]]:
+    """Resolve entity aliases before bucketing relations by their corrected endpoints."""
+    unique = _combine_identical(docs)
+    entities = [doc for doc in unique if doc.get("knowledge_graph_kwd") != "relation"]
+    relations = [doc for doc in unique if doc.get("knowledge_graph_kwd") == "relation"]
+    aliases: dict[str, str] = {}
+    result: list[Row] = []
+
+    async def dedup(group: list[Row]) -> tuple[list[Row], dict[str, str]]:
+        return await _dedup_component(group, chat, embedding, threshold)
+
+    for rows in (entities, relations):
+        if rows is relations:
+            rows = await _rewrite_relations(rows, aliases, embedding)
+        results = await _bounded_map(_candidate_groups(rows, threshold), _LOCAL_DEDUP_GROUP_CONCURRENCY, dedup)
+        for kept, changes in results:
+            result.extend(kept)
+            aliases.update(changes)
+    return result, aliases
+
+
+def _scope(doc: Row) -> tuple[str, str, str]:
+    return doc["doc_id"], doc["compile_kwd"], _struct_doc_template_id(doc) or ""
+
+
+def _scope_filter(scope: tuple[str, str, str], kinds: list[str]) -> Row:
+    doc_id, compile_kwd, template = scope
+    condition: Row = {"doc_id": [doc_id], "compile_kwd": [compile_kwd], "knowledge_graph_kwd": kinds}
+    if template:
+        condition["compilation_template_ids"] = [template]
+    return condition
+
+
+def _read_scope(scope: tuple[str, str, str], kinds: list[str], kb: str) -> list[Row]:
+    """Read the complete scoped workspace, including runs larger than a result window."""
+    from common.doc_store.doc_store_base import OrderByExpr
+    from core.utils.compilation_store import current_store
+
+    store = current_store()
+    condition = _scope_filter(scope, kinds)
+    rows: list[Row] = []
+    while True:
+        page = store.search([], [], condition, [], OrderByExpr(), len(rows), 1000, kb, [kb])
+        rows.extend(page)
+        if len(page) < 1000:
+            return rows
+
+
+def _index_candidate(doc: Row, kb: str, threshold: float) -> Row | None:
     from common.doc_store.doc_store_base import MatchDenseExpr, OrderByExpr
     from core.utils.compilation_store import current_store
 
     store = current_store()
-    index = kb_id
+    old = store.get(doc["id"], kb, [kb])
+    if old is not None:
+        if _struct_filter_key(old) != _struct_filter_key(doc):
+            raise ValueError("Conflicting structure row identity")
+        return old
+    field, vector = _struct_doc_vec(doc)
+    if not field or not vector:
+        return None
+    condition = _scope_filter(_scope(doc), [doc["knowledge_graph_kwd"]])
+    for endpoint in ("from_entity_kwd", "to_entity_kwd"):
+        if doc.get(endpoint):
+            condition[endpoint] = [doc[endpoint]]
+    query = MatchDenseExpr(field, list(vector), "float", "cosine", 1, {"similarity": threshold})
+    matches = store.search([], [], condition, [query], OrderByExpr(), 0, 1, kb, [kb])
+    if not matches:
+        return None
+    candidate = {k: v for k, v in matches[0].items() if k != "_score"}
+    if not candidate or _struct_filter_key(candidate) != _struct_filter_key(doc):
+        raise ValueError("Structure candidate outside the active scope")
+    return candidate
 
-    condition = {
-        "compile_kwd": [doc["compile_kwd"]],
-        "doc_id": [doc["doc_id"]],
-    }
-    if doc.get("knowledge_graph_kwd"):
-        condition["knowledge_graph_kwd"] = [doc["knowledge_graph_kwd"]]
-    if doc.get("from_entity_kwd"):
-        condition["from_entity_kwd"] = [doc["from_entity_kwd"]]
-    if doc.get("to_entity_kwd"):
-        condition["to_entity_kwd"] = [doc["to_entity_kwd"]]
-    # KNN dedup must stay within the same template — two templates can
-    # produce identical-looking entities (e.g. two "list" kinds extracting
-    # the same headline) but they live on independent tabs in the UI.
-    incoming_template = _struct_doc_template_id(doc)
-    if incoming_template:
-        condition["compilation_template_ids"] = [incoming_template]
 
-    vec_field, vec = _struct_doc_vec(doc)
-    if not vec_field or vec is None:
-        await thread_pool_exec(store.insert, [doc], index, kb_id)
-        return "inserted"
+_GROUP_PROMPT = """Review independent groups. Compare each incoming item only with its own existing item.
+For each group return the indices of duplicates, plus one merged object containing only the existing item
+and its confirmed duplicates. Keep identifiers within their own group. Return JSON only, shaped like
+{"groups":[{"group_id":"0","duplicate_indices":[0,2],"merged":{"name":"example"}}]}.
+If no duplicates were found, use an empty list and null for merged."""
 
-    match_expr = MatchDenseExpr(
-        vector_column_name=vec_field,
-        embedding_data=list(vec),
-        embedding_data_type="float",
-        distance_type="cosine",
-        topn=1,
-        extra_options={"similarity": similarity_threshold},
-    )
-    select_fields = [
-        "id",
-        "content_with_weight",
-        "source_chunk_ids",
-        "knowledge_graph_kwd",
-        "compile_kwd",
-        "doc_id",
-        "from_entity_kwd",
-        "to_entity_kwd",
+
+async def _judge_group_batch(groups: list[tuple[Row, list[Row]]], chat: Any) -> list[tuple[list[int], Row | None]]:
+    """Only a valid positive decision can remove a distinct incoming item."""
+    if len(groups) == 1 and len(groups[0][1]) == 1:
+        old, docs = groups[0]
+        merged = await _try_merge_pair(old, docs[0], chat)
+        return [([0], merged) if merged else ([], None)]
+
+    payload = [
+        {"group_id": str(i), "existing": _struct_load_payload(old), "incoming": [{"index": j, "item": _struct_load_payload(doc)} for j, doc in enumerate(docs)]} for i, (old, docs) in enumerate(groups)
     ]
+    system, prompt = MERGE_SYSTEM_PROMPT + "\n" + _GROUP_PROMPT, json.dumps(payload, ensure_ascii=False)
+    # Never accept a decision made against a truncated group. Split batches
+    # first and leave an oversized individual decision as separate rows.
+    if num_tokens_from_string(system + prompt) > int(getattr(chat, "max_length", 8192) * 0.75):
+        if len(groups) > 1:
+            middle = len(groups) // 2
+            return await _judge_group_batch(groups[:middle], chat) + await _judge_group_batch(groups[middle:], chat)
+        return [([], None)]
     try:
-        res = await thread_pool_exec(
-            store.search,
-            select_fields,
-            [],
-            condition,
-            [match_expr],
-            OrderByExpr(),
-            0,
-            1,
-            index,
-            [kb_id],
-        )
-        field_map = store.get_fields(res, select_fields)
-    except Exception as exc:
-        raise RuntimeError("Structure similarity search failed") from exc
-
-    if not field_map:
-        await thread_pool_exec(store.insert, [doc], index, kb_id)
-        return "inserted"
-
-    old_id, old_doc = next(iter(field_map.items()))
-    old_doc = dict(old_doc)
-    old_doc.setdefault("id", old_id)
-
-    merged_payload = await _struct_merge_pair(old_doc, doc, chat_mdl)
-    if merged_payload is None:
-        await thread_pool_exec(store.insert, [doc], index, kb_id)
-        return "inserted"
-
-    merged_payload = _struct_apply_merge_invariants(old_doc, merged_payload)
-    merged_chunk_ids = _struct_union_chunk_ids(
-        old_doc.get("source_chunk_ids"),
-        doc.get("source_chunk_ids"),
-    )
-    new_vec = await _struct_reembed_payload(merged_payload, embd_mdl)
-    if new_vec is None:
-        return "skipped"
-
-    rebuilt = _struct_rebuild_es_doc(
-        merged_payload,
-        old_doc,
-        new_vec,
-        merged_chunk_ids,
-        preserve_id=True,
-    )
-    update_fields = {k: v for k, v in rebuilt.items() if k != "id"}
-    try:
-        await thread_pool_exec(
-            store.update,
-            {"id": old_id},
-            update_fields,
-            index,
-            kb_id,
-        )
-        return "updated"
+        response = await gen_json(system, prompt, chat, gen_conf={"temperature": 0.0})
+    except TaskCanceledException:
+        raise
     except Exception:
-        logging.exception("merge_compiled_structures: ES update failed for id %s", old_id)
-        return "skipped"
+        logging.warning("Structure group decision unavailable, retaining separate items", exc_info=True)
+        response = None
+    raw = response.get("groups") if isinstance(response, dict) else None
+    result: list[tuple[list[int], Row | None]] = []
+    for i, (old, docs) in enumerate(groups):
+        decisions = [r for r in raw if isinstance(r, dict) and r.get("group_id") == str(i)] if isinstance(raw, list) else []
+        entry = decisions[0] if len(decisions) == 1 else {}
+        indices, merged = entry.get("duplicate_indices"), entry.get("merged")
+        if (
+            not isinstance(indices, list)
+            or not indices
+            or any(type(j) is not int or not 0 <= j < len(docs) for j in indices)
+            or not isinstance(merged, dict)
+            or not merged
+            or (old.get("knowledge_graph_kwd") == "entity" and not _entity_name(merged))
+        ):
+            result.append(([], None))
+            continue
+        result.append((sorted(set(indices)), _struct_apply_merge_invariants(old, merged)))
+    return result
+
+
+async def _merge_index_groups(rows: list[Row], chat: Any, embedding: Any, kb: str, threshold: float, check: Callable[[], None]) -> tuple[list[Row], int, dict[str, str]]:
+    """Read one snapshot, judge by survivor ID and advance each survivor once per round."""
+
+    async def lookup(row: Row) -> Row | None:
+        check()
+        return await _finish_native(thread_pool_exec(_index_candidate, row, kb, threshold))
+
+    candidates = await _bounded_map(rows, _ES_DEDUP_KNN_CONCURRENCY, lookup)
+    check()
+    groups: dict[str, list[Row]] = {}
+    survivors: dict[str, Row] = {}
+    changes: dict[str, Row] = {}
+    aliases: dict[str, str] = {}
+    separate: set[str] = set()
+    for row, old in zip(rows, candidates, strict=True):
+        if old is None:
+            separate.add(row["id"])
+            continue
+        key = old["id"]
+        survivor = survivors.setdefault(key, dict(old))
+        if row["id"] == key:
+            # Stable identity already accounts for this item. Its payload
+            # may have been enriched by a previous batch. Preserve that work.
+            survivor["source_chunk_ids"] = _struct_union_chunk_ids(survivor.get("source_chunk_ids"), row.get("source_chunk_ids"))
+            changes[key] = survivor
+        else:
+            groups.setdefault(key, []).append(row)
+
+    async def judge(batch: list[tuple[Row, list[Row]]]) -> list[tuple[list[int], Row | None]]:
+        check()
+        return await _judge_group_batch(batch, chat)
+
+    reembed: dict[str, Row] = {}
+    width = _ES_DEDUP_LLM_BATCH_SIZE
+    for offset in range(0, max(map(len, groups.values()), default=0), width):
+        batches: list[list[tuple[Row, list[Row]]]] = []
+        used = 0
+        for key, group in groups.items():
+            docs = group[offset : offset + width]
+            if not docs:
+                continue
+            if not batches or used + len(docs) > width:
+                batches.append([])
+                used = 0
+            batches[-1].append((survivors[key], docs))
+            used += len(docs)
+        results = await _bounded_map(batches, _ES_DEDUP_LLM_CONCURRENCY, judge)
+        check()
+        for batch, decisions in zip(batches, results, strict=True):
+            for (old, docs), (duplicates, merged) in zip(batch, decisions, strict=True):
+                separate.update(doc["id"] for i, doc in enumerate(docs) if i not in duplicates)
+                if not merged:
+                    continue
+                accepted = [docs[i] for i in duplicates]
+                if old["knowledge_graph_kwd"] == "entity":
+                    _record_aliases(aliases, merged, [old, *accepted])
+                old["content_with_weight"] = json.dumps(merged, ensure_ascii=False)
+                old["source_chunk_ids"] = _struct_union_chunk_ids(old.get("source_chunk_ids"), *(doc.get("source_chunk_ids") for doc in accepted))
+                reembed[old["id"]] = merged
+    merged_ids = list(reembed)
+    for start in range(0, len(merged_ids), _ES_DEDUP_EMBED_BATCH_SIZE):
+        check()
+        keys = merged_ids[start : start + _ES_DEDUP_EMBED_BATCH_SIZE]
+        vectors = await _struct_embed(embedding, [_struct_payload_description(reembed[key]) for key in keys])
+        for key, vector in zip(keys, vectors, strict=True):
+            old = survivors[key]
+            changes[key] = _struct_rebuild_es_doc(reembed[key], old, vector, old["source_chunk_ids"])
+    writes = [row for row in rows if row["id"] in separate]
+    writes.extend(changes.values())
+    return writes, len(changes), aliases
+
+
+def _stage_rows(rows: list[Row], kb: str, check: Callable[[], None]) -> None:
+    from core.utils.compilation_store import current_store
+
+    store = current_store()
+    for start in range(0, len(rows), _ES_DEDUP_INSERT_BATCH_SIZE):
+        check()
+        batch = rows[start : start + _ES_DEDUP_INSERT_BATCH_SIZE]
+        if store.insert(batch, kb, kb) != []:
+            raise RuntimeError("Structure workspace write failed")
 
 
 def _struct_graph_row_id(
@@ -1111,35 +1370,10 @@ async def _struct_rebuild_graph_json(
     compile_kwd: str,
     compilation_template_id: str | None = None,
 ) -> dict:
-    from common.doc_store.doc_store_base import OrderByExpr
-    from core.utils.compilation_store import current_store
-
-    store = current_store()
-    index = kb_id
-    fields = ["content_with_weight", "knowledge_graph_kwd", "source_chunk_ids"]
-    condition: dict = {
-        "doc_id": [doc_id],
-        "compile_kwd": [compile_kwd],
-        "knowledge_graph_kwd": ["entity", "relation"],
-    }
-    if compilation_template_id:
-        condition["compilation_template_ids"] = [compilation_template_id]
-    res = await thread_pool_exec(
-        store.search,
-        fields,
-        [],
-        condition,
-        [],
-        OrderByExpr(),
-        0,
-        10000,
-        index,
-        [kb_id],
-    )
-    rows = store.get_fields(res, fields)
+    rows = _read_scope((doc_id, compile_kwd, compilation_template_id or ""), ["entity", "relation"], kb_id)
     entities: list[dict] = []
     relations: list[dict] = []
-    for row in rows.values():
+    for row in rows:
         payload = _struct_load_payload(row)
         if row.get("knowledge_graph_kwd") == "relation":
             relation = _struct_graph_relation(payload)
@@ -1180,17 +1414,8 @@ async def _struct_upsert_graph_json(
     }
     if compilation_template_id:
         row["compilation_template_ids"] = [compilation_template_id]
-    old = await thread_pool_exec(store.get, row_id, index, [kb_id])
-    if old:
-        await thread_pool_exec(
-            store.update,
-            {"id": row_id},
-            {k: v for k, v in row.items() if k != "id"},
-            index,
-            kb_id,
-        )
-    else:
-        await thread_pool_exec(store.insert, [row], index, kb_id)
+    if store.tenant_id != tenant_id or store.insert([row], index, kb_id) != []:
+        raise RuntimeError("Structure graph write failed")
 
 
 async def rebuild_structure_graph_json(
@@ -1465,6 +1690,8 @@ async def validate_and_correct_chain(
         if callable(callback):
             try:
                 callback(msg=f"chain validation: {len(bad_edges)} flagged for LLM correction")
+            except TaskCanceledException:
+                raise
             except Exception:
                 pass
 
@@ -1474,6 +1701,8 @@ async def validate_and_correct_chain(
             chat_mdl,
             gen_conf={"temperature": 0.0},
         )
+    except TaskCanceledException:
+        raise
     except Exception:
         logging.exception("chain validate: detection / LLM call failed; skipping correction")
         return docs
@@ -1525,7 +1754,7 @@ async def validate_and_correct_chain(
 
 
 async def merge_compiled_structures(
-    docs: list[dict],
+    docs: list[Row],
     chat_mdl: Any,
     embd_mdl: Any,
     tenant_id: str,
@@ -1533,111 +1762,74 @@ async def merge_compiled_structures(
     similarity_threshold: float = 0.99,
     compilation_template_id: str | None = None,
     cancel_check: Callable[[], bool] | None = None,
-) -> dict:
-    """Merge ``docs`` (the output of ``compile_structure_from_text``) before
-    inserting them into ES.
+    *,
+    local_aliases: dict[str, str] | None = None,
+    prior_aliases: dict[str, str] | None = None,
+) -> dict[str, int]:
+    """Merge against the active workspace. Publish only complete generations.
 
-    Two phases:
-        1. **Local dedup**: bucket by (doc_id, compile_kwd, from_entity_kwd?,
-           to_entity_kwd?), pairwise cosine similarity over the q_<dim>_vec
-           field via ``sklearn.metrics.pairwise.cosine_similarity``; pairs
-           above ``similarity_threshold`` go through ``_struct_merge_pair``
-           (LLM-judged). On a duplicate verdict the surviving entry is
-           rebuilt from the merged payload (union of ``source_chunk_ids``,
-           re-embedded, src/target preserved on relations).
-        2. **ES dedup**: for each surviving doc, KNN-search ES with the same
-           filter via ``MatchDenseExpr`` (top1, similarity ≥ threshold). On a
-           hit + LLM duplicate verdict, the existing ES doc is replaced
-           **by its old id** (`store.update`). Otherwise the
-           doc is inserted as new.
-
-    Args:
-        docs: list of ES-ready dicts from ``compile_structure_from_text``.
-        chat_mdl: LLMBundle for chat (used to judge duplicate-ness + emit
-            merged JSON via ``gen_json``).
-        embd_mdl: LLMBundle for embeddings (used to re-embed merged
-            descriptions before persistence).
-        tenant_id, kb_id: address the doc-store index for the current KB.
-        similarity_threshold: minimum cosine similarity for a pair to be
-            considered for LLM-judged merge.
-        cancel_check: optional callable returning True when the owning parse
-            task has been canceled. Checked between ES-dedup iterations so a
-            long merge can stop promptly.
-
-    Returns:
-        {"inserted": N, "updated": M, "duplicates_dropped": K} summary.
+    The runner prepares each flush in parallel. Direct callers can also pass
+    raw rows, which are grouped by source and template before local merging.
+    An existing relation rewritten as a side effect does not consume an input.
     """
+    from core.utils.compilation_store import current_store
+
+    stats = {"inserted": 0, "updated": 0, "duplicates_dropped": 0, "graphs": 0}
     if not docs:
-        return {"inserted": 0, "updated": 0, "duplicates_dropped": 0}
+        return stats
 
-    deduped, dropped = await _struct_local_dedup(
-        docs,
-        chat_mdl,
-        embd_mdl,
-        similarity_threshold,
-    )
+    def check() -> None:
+        if cancel_check and cancel_check():
+            raise TaskCanceledException("Structure merge cancelled")
 
-    graph_keys = {
-        (
-            str(d.get("doc_id")),
-            str(d.get("compile_kwd")),
-            _struct_doc_template_id(d) or compilation_template_id or "",
-        )
-        for d in deduped
-        if d.get("doc_id") and d.get("compile_kwd") and d.get("knowledge_graph_kwd") in ("entity", "relation")
-    }
-
-    def _raise_if_canceled() -> None:
-        if callable(cancel_check) and cancel_check():
-            raise TaskCanceledException("Task was cancelled during structure ES dedup merge")
-
-    inserted = 0
-    updated = 0
-    for d in deduped:
-        _raise_if_canceled()
-        try:
-            result = await _struct_es_dedup_one(
-                d,
-                chat_mdl,
-                embd_mdl,
-                tenant_id,
-                kb_id,
-                similarity_threshold,
-            )
-        except Exception:
-            logging.exception("merge_compiled_structures: per-doc dedup failed")
-            continue
-        if result == "inserted":
-            inserted += 1
-        elif result == "updated":
-            updated += 1
-
-    graphs = 0
-    for doc_id, compile_kwd, template_id in graph_keys:
-        _raise_if_canceled()
-        try:
-            await rebuild_structure_graph_json(
-                tenant_id,
-                kb_id,
-                doc_id,
-                compile_kwd,
-                compilation_template_id=template_id or None,
-            )
-            graphs += 1
-        except Exception:
-            logging.exception(
-                "merge_compiled_structures: graph rebuild failed for doc=%s compile_kwd=%s template=%s",
-                doc_id,
-                compile_kwd,
-                template_id,
-            )
-
-    return {
-        "inserted": inserted,
-        "updated": updated,
-        "duplicates_dropped": dropped,
-        "graphs": graphs,
-    }
+    check()
+    store = current_store()
+    if (store.tenant_id, store.kb_id) != (tenant_id, kb_id):
+        raise PermissionError("Structure merge outside the active workspace")
+    scopes: dict[tuple[str, str, str], list[Row]] = {}
+    for doc in docs:
+        if compilation_template_id and not _struct_doc_template_id(doc):
+            doc = {**doc, "compilation_template_ids": [compilation_template_id]}
+        if compilation_template_id and _struct_doc_template_id(doc) != compilation_template_id:
+            raise ValueError("Mismatched structure template")
+        if doc.get("knowledge_graph_kwd") not in {"entity", "relation"}:
+            raise ValueError("Invalid structure kind")
+        scopes.setdefault(_scope(doc), []).append(doc)
+    if len(scopes) > 1 and (local_aliases is not None or prior_aliases is not None):
+        raise ValueError("Structure aliases require one source and template")
+    for scope, batch in scopes.items():
+        check()
+        if local_aliases is None:
+            prepared, aliases = await prepare_structure_merge(batch, chat_mdl, embd_mdl, similarity_threshold)
+        else:
+            prepared, aliases = batch, local_aliases
+        entities = [row for row in prepared if row["knowledge_graph_kwd"] == "entity"]
+        relations = [row for row in prepared if row["knowledge_graph_kwd"] == "relation"]
+        writes, updated, changes = await _merge_index_groups(entities, chat_mdl, embd_mdl, kb_id, similarity_threshold, check)
+        _stage_rows(writes, kb_id, check)
+        resolved = _combine_aliases(prior_aliases or {}, aliases, changes)
+        if aliases or changes:
+            # The canonical name can change in a later flush. Repair previous
+            # edges before querying by the rewritten incoming endpoints.
+            existing = _read_scope(scope, ["relation"], kb_id)
+            rewritten = await _rewrite_relations(existing, resolved, embd_mdl)
+            _stage_rows([new for old, new in zip(existing, rewritten, strict=True) if old is not new], kb_id, check)
+        relations = await _rewrite_relations(relations, resolved, embd_mdl)
+        edges, edges_updated, _ = await _merge_index_groups(relations, chat_mdl, embd_mdl, kb_id, similarity_threshold, check)
+        _stage_rows(edges, kb_id, check)
+        check()
+        source, kind, template = scope
+        await rebuild_structure_graph_json(tenant_id, kb_id, source, kind, compilation_template_id=template or None)
+        check()
+        if prior_aliases is not None:
+            prior_aliases.clear()
+            prior_aliases.update(resolved)
+        count_written = len(writes) + len(edges)
+        stats["updated"] += updated + edges_updated
+        stats["inserted"] += count_written - updated - edges_updated
+        stats["duplicates_dropped"] += len(batch) - count_written
+        stats["graphs"] += 1
+    return stats
 
 
 __all__ = [

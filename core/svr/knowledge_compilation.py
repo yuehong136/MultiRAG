@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
 import xxhash
@@ -21,7 +22,7 @@ from common.misc_utils import thread_pool_exec
 from core.advanced_rag.knowlege_compile import dataset_nav, structure, wiki
 from core.advanced_rag.knowlege_compile._common import encode, stable_row_id
 from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
-from core.advanced_rag.knowlege_compile.runner import run_structure_compile_over_batches
+from core.advanced_rag.knowlege_compile.runner import StructureInput, run_structure_compile_over_batches
 from core.svr.dataset_skill_generator import generate_skills
 from core.utils.compilation_store import CompilationStore
 
@@ -34,7 +35,7 @@ def check_task(task: Row) -> None:
 
 
 def load_chunks(tenant: str, kb: str, doc: str) -> list[Row]:
-    fields = ["doc_id", "content_with_weight", "available_int", "knowledge_graph_kwd", "raptor_kwd", "toc_kwd"]
+    fields = ["doc_id", "content_with_weight", "available_int", "knowledge_graph_kwd", "raptor_kwd", "toc_kwd", "compile_kwd"]
     rows = settings.retriever.chunk_list(doc, tenant, [kb], fields=fields, sort_by_position=True, retrieve_all=True)
     chunks = []
     for row in rows:
@@ -172,8 +173,9 @@ async def synthesize_graph(store: CompilationStore, source: Row, task: Row, temp
         store.insert([row], kb, kb)
 
 
-async def compile_structure(store: CompilationStore, source: Row, task: Row, bundles: dict[str, Any], embedding: Any) -> None:
-    for order, template in enumerate(source["templates"]):
+async def compile_structure(store: CompilationStore, source: Row, task: Row, bundles: dict[str, Any], embedding: Any, progress: Callable[[str], None] | None = None) -> None:
+    jobs: list[StructureInput] = []
+    for template in source["templates"]:
         if template["kind"] == "artifacts":
             continue
         check_task(task)
@@ -200,11 +202,16 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
             await tree_derivatives(store, source, tree, key, bool(cfg.get("rechunk")), embedding)
             await structure._struct_upsert_graph_json(tree_graph(tree), store.tenant_id, store.kb_id, source["id"], "tree", key)
         else:
-            await run_structure_compile_over_batches(
-                chunks, template, chat, embedding, store.tenant_id, store.kb_id, source["id"], template.get("pipeline_language") or task["language"], lambda: has_canceled(task["id"])
-            )
-            if config.get("synthesis", {}).get("enabled"):
-                await synthesize_graph(store, source, task, template, chat, embedding)
+            jobs.append(StructureInput(template, chunks, chat, template.get("pipeline_language") or task["language"]))
+
+    await run_structure_compile_over_batches(jobs, embedding, store.tenant_id, store.kb_id, source["id"], lambda: has_canceled(task["id"]), progress)
+    for order, template in enumerate(source["templates"]):
+        if template["kind"] == "artifacts":
+            continue
+        check_task(task)
+        key = template["id"]
+        if template["kind"] != "tree" and template["config"].get("synthesis", {}).get("enabled"):
+            await synthesize_graph(store, source, task, template, bundles[key], embedding)
         for row in store.rows.values():
             if row.get("compilation_template_ids") == [key]:
                 row.update(template_name=template["name"], template_order=order, compilation_template_kind_kwd=template["kind"])
@@ -307,7 +314,7 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
         store.insert([folder], store.kb_id, store.kb_id)
 
 
-async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templates: list[Row] | None = None, shard_ready: bool = False) -> None:
+async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templates: list[Row] | None = None, shard_ready: bool = False, progress: Callable[[str], None] | None = None) -> None:
     check_task(task)
     kb_id, tenant = task["kb_id"], task["tenant_id"]
     if domain == "structure" and not shard_ready and not last_shard(db, task):
@@ -357,7 +364,7 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
     store = CompilationStore(tenant, kb_id, [chunk for s in sources for chunk in s["chunks"]], previous, index=index)
     with store.activate():
         if domain == "structure":
-            await compile_structure(store, sources[0], task, bundles, embedding)
+            await compile_structure(store, sources[0], task, bundles, embedding, progress)
         elif domain == "skill":
             chat = await build_default_bundle_async(tenant, "chat", lang=task["language"])
             store.insert(await generate_skills(kb_id, sources, chat, embedding, lambda: has_canceled(task["id"])), kb_id, kb_id)

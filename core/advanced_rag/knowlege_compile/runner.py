@@ -1,53 +1,155 @@
-"""Bound extraction and merge work for both document and pipeline templates."""
+"""Bound extraction, local preparation and ordered publication per document."""
+
+from __future__ import annotations
 
 import asyncio
+import logging
+from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from common.exceptions import TaskCanceledException
 from core.advanced_rag.knowlege_compile import structure
 
 DOC_STRUCTURE_COMPILE_BATCH_CHUNKS = 4
+DOC_STRUCTURE_COMPILE_MAX_IN_FLIGHT = 15
+DOC_STRUCTURE_LLM_POOL_SIZE = 20
 DOC_STRUCTURE_MERGE_MAX_DOCS = 512
+DOC_STRUCTURE_MERGE_MAX_IN_FLIGHT = 3
 STRUCTURE_CHAIN_CORRECTION_TIMEOUT_S = 120.0
 
 Row = dict[str, Any]
 
 
-async def run_structure_compile_over_batches(chunks: list[Row], template: Row, chat: Any, embedding: Any, tenant: str, kb: str, doc_id: str, language: str, cancel_check: Callable[[], bool]) -> None:
-    key, config = template["id"], template["config"]
-    kind = config.get("kind", template["kind"])
-    texts = {row["id"]: row["content_with_weight"] for row in chunks}
+@dataclass(slots=True)
+class StructureInput:
+    template: Row
+    chunks: list[Row]
+    chat: Any
+    language: str
+
+    @property
+    def key(self) -> str:
+        return self.template["id"]
+
+
+async def run_structure_compile_over_batches(
+    inputs: list[StructureInput], embedding: Any, tenant: str, kb: str, doc_id: str, cancel_check: Callable[[], bool], progress: Callable[[str], None] | None = None
+) -> None:
+    if not inputs:
+        return
+    pool = structure.LLMCallPool(DOC_STRUCTURE_LLM_POOL_SIZE)
+    buffers: dict[str, list[Row]] = {item.key: [] for item in inputs}
+    aliases: dict[str, dict[str, str]] = {item.key: {} for item in inputs}
+    if len(buffers) != len(inputs):
+        raise ValueError("Repeated compilation template")
+    texts = {row["id"]: row["content_with_weight"] for item in inputs for row in item.chunks}
+    produced: set[str] = set()
+    extractions: deque[tuple[StructureInput, asyncio.Task[list[Row]]]] = deque()
+    flushes: deque[asyncio.Task[None]] = deque()
 
     def check() -> None:
         if cancel_check():
             raise TaskCanceledException("Structure compilation cancelled")
 
-    async def flush(docs: list[Row]) -> None:
+    def outstanding() -> list[asyncio.Task[Any]]:
+        return [*flushes, *(task for _, task in extractions)]
+
+    async def wait_until_ready(head: asyncio.Task[Any]) -> None:
+        # Even completed out-of-order jobs count against the window. Watch
+        # *all* tasks so a later failure can interrupt a stalled head.
+        while True:
+            check()
+            waiting = []
+            for task in outstanding():
+                if task.done():
+                    task.result()
+                else:
+                    waiting.append(task)
+            if head.done():
+                return
+            await asyncio.wait(waiting, timeout=0.25, return_when=asyncio.FIRST_COMPLETED)
+
+    async def flush(item: StructureInput, rows: list[Row], previous: asyncio.Task[None] | None) -> None:
+        check()
+        chat = pool.wrap(item.chat, priority=20)
+        kind = item.template["config"].get("kind", item.template["kind"])
+        docs, local_aliases = await structure.prepare_structure_merge(rows, chat, embedding)
         check()
         if kind in structure.CHAIN_KINDS:
-            async with asyncio.timeout(STRUCTURE_CHAIN_CORRECTION_TIMEOUT_S):
-                docs = await structure.validate_and_correct_chain(docs, texts, chat, kind)
+            try:
+                async with asyncio.timeout(STRUCTURE_CHAIN_CORRECTION_TIMEOUT_S):
+                    docs = await structure.validate_and_correct_chain(docs, texts, chat, kind)
+            except TimeoutError:
+                logging.warning("Chain validation timed out, retaining locally merged structure")
+        # Only the native search/write phase depends on predecessor rows.
+        if previous is not None:
+            await asyncio.shield(previous)
         check()
-        stats = await structure.merge_compiled_structures(docs, chat, embedding, tenant, kb, compilation_template_id=key, cancel_check=cancel_check)
+        stats = await structure.merge_compiled_structures(
+            docs, chat, embedding, tenant, kb, compilation_template_id=item.key, cancel_check=cancel_check, local_aliases=local_aliases, prior_aliases=aliases[item.key]
+        )
         if not stats.get("graphs") or stats["inserted"] + stats["updated"] + stats["duplicates_dropped"] != len(docs):
-            raise ValueError("Incomplete structure compilation")
-
-    pending: list[Row] = []
-    produced = False
-    for start in range(0, len(chunks), DOC_STRUCTURE_COMPILE_BATCH_CHUNKS):
+            raise ValueError("Incomplete structure merge")
         check()
-        batch = chunks[start : start + DOC_STRUCTURE_COMPILE_BATCH_CHUNKS]
-        docs = await structure.compile_structure_from_text(batch, config, chat, embedding, doc_id, language=language, compilation_template_id=key)
-        for row in docs:
-            produced = True
-            pending.append(row)
-            if len(pending) == DOC_STRUCTURE_MERGE_MAX_DOCS:
-                await flush(pending)
-                pending = []
-    check()
-    if not produced:
-        raise ValueError("No compiled structure was produced")
-    if pending:
-        await flush(pending)
-    check()
+
+    async def submit_flush(item: StructureInput) -> None:
+        if len(flushes) >= DOC_STRUCTURE_MERGE_MAX_IN_FLIGHT:
+            await wait_until_ready(flushes[0])
+            flushes.popleft().result()
+        check()
+        rows, buffers[item.key] = buffers[item.key], []
+        previous = flushes[-1] if flushes else None
+        flushes.append(asyncio.create_task(flush(item, rows, previous)))
+
+    async def consume() -> None:
+        item, task = extractions[0]
+        await wait_until_ready(task)
+        extractions.popleft()
+        for row in task.result():
+            produced.add(item.key)
+            buffers[item.key].append(row)
+            if len(buffers[item.key]) == DOC_STRUCTURE_MERGE_MAX_DOCS:
+                await submit_flush(item)
+
+    try:
+        width = DOC_STRUCTURE_COMPILE_BATCH_CHUNKS
+        for start in range(0, max(len(item.chunks) for item in inputs), width):
+            for item in inputs:
+                if start >= len(item.chunks):
+                    continue
+                if len(extractions) >= DOC_STRUCTURE_COMPILE_MAX_IN_FLIGHT:
+                    await consume()
+                check()
+                if progress:
+                    progress(f"Compiling structure batch {start // width + 1} for template {item.key}")
+                work = structure.compile_structure_from_text(
+                    item.chunks[start : start + width],
+                    item.template["config"],
+                    pool.wrap(item.chat, priority=30),
+                    embedding,
+                    doc_id,
+                    language=item.language,
+                    max_workers=3,
+                    compilation_template_id=item.key,
+                )
+                extractions.append((item, asyncio.create_task(work)))
+        while extractions:
+            await consume()
+        for item in inputs:
+            if item.key not in produced:
+                raise ValueError("No compiled structure was produced")
+            if buffers[item.key]:
+                await submit_flush(item)
+        while flushes:
+            await wait_until_ready(flushes[0])
+            flushes.popleft().result()
+        check()
+    finally:
+        tasks = outstanding()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)

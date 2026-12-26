@@ -1,5 +1,6 @@
 """Exercise the real compilation pipeline against deterministic provider responses."""
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from api.db.services.compilation_template_group_service import GroupCreate, buil
 from api.utils.document_parser_config import merge_document_parser_config
 from common.doc_store.doc_store_base import MatchDenseExpr, OrderByExpr
 from common.misc_utils import thread_pool_exec
-from core.advanced_rag.knowlege_compile import structure, wiki
+from core.advanced_rag.knowlege_compile import runner, structure, wiki
 from core.svr import knowledge_compilation as worker
 from core.utils.compilation_store import CompilationStore, current_store
 
@@ -74,12 +75,22 @@ def source(kind: str) -> Row:
 
 
 async def test_structure_links_source_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.graphrag import utils
+
     monkeypatch.setattr(worker, "has_canceled", lambda _: False)
-    monkeypatch.setattr(structure, "gen_json", AsyncMock(side_effect=[{"items": [{"name": "Mars", "type": "planet"}]}, {"items": []}]))
+    monkeypatch.setattr(utils, "get_llm_cache", lambda *_: None)
+    monkeypatch.setattr(utils, "set_llm_cache", lambda *_: None)
+    chat = SimpleNamespace(
+        llm_name="controlled",
+        max_length=8192,
+        async_chat=AsyncMock(side_effect=['{"items":[{"name":"Mars","type":"planet"}]}', '{"items":[]}']),
+    )
     doc = source("knowledge_graph")
+    doc["templates"][0]["config"] = next(template["config"] for template in builtin_templates() if template["id"] == "knowledge_graph")
     store = CompilationStore("t", "kb", doc["chunks"], [])
     with store.activate():
-        await worker.compile_structure(store, doc, {"id": "task", "language": "en"}, {"t": SimpleNamespace(max_length=8192)}, Embedding())
+        await worker.compile_structure(store, doc, {"id": "task", "language": "en"}, {"t": chat}, Embedding())
+    assert chat.async_chat.await_count == 2 and "Mars" in chat.async_chat.await_args.args[0]
     graphs = [r for r in store.rows.values() if r["knowledge_graph_kwd"] == "graph"]
     assert len(graphs) == 1
     assert graphs[0]["compilation_template_kind_kwd"] == "knowledge_graph"
@@ -200,7 +211,6 @@ def test_wiki_topic_names_and_slugs() -> None:
 
 async def test_runner_bounds_extraction_flushes_and_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
     from common.exceptions import TaskCanceledException
-    from core.advanced_rag.knowlege_compile import runner
 
     chunks = [{"id": str(i), "content_with_weight": str(i)} for i in range(9)]
     template = source("timeline")["templates"][0]
@@ -220,8 +230,134 @@ async def test_runner_bounds_extraction_flushes_and_cancellation(monkeypatch: py
     monkeypatch.setattr(structure, "compile_structure_from_text", extract)
     monkeypatch.setattr(structure, "merge_compiled_structures", merge)
     monkeypatch.setattr(structure, "validate_and_correct_chain", correct)
-    await runner.run_structure_compile_over_batches(chunks, template, None, None, "t", "kb", "doc", "en", lambda: False)
+    await runner.run_structure_compile_over_batches([runner.StructureInput(template, chunks, None, "en")], None, "t", "kb", "doc", lambda: False)
     assert batches == [4, 4, 1] and merges == [list("01234"), list("5678")] and correct.await_count == 2
     with pytest.raises(TaskCanceledException):
-        await runner.run_structure_compile_over_batches(chunks, template, None, None, "t", "kb", "doc", "en", lambda: True)
+        await runner.run_structure_compile_over_batches([runner.StructureInput(template, chunks, None, "en")], None, "t", "kb", "doc", lambda: True)
     assert batches == [4, 4, 1]
+
+
+async def test_runner_limits_completed_backlog_and_serializes_templates(monkeypatch: pytest.MonkeyPatch) -> None:
+    slow, full, flush_wait, blocked = (asyncio.Event() for _ in range(4))
+    chunks = [{"id": str(i), "content_with_weight": str(i)} for i in range(5)]
+    inputs = [runner.StructureInput({"id": key, "kind": "set", "config": {}}, chunks, None, "en") for key in ("A", "B")]
+    started: list[str] = []
+    writes: list[str] = []
+    progress: list[str] = []
+
+    async def extract(batch: list[Row], config: Row, chat: Any, *args: Any, **kwargs: Any) -> list[Row]:
+        assert isinstance(chat, structure.PooledChatModel) and chat.priority == 30
+        name = kwargs["compilation_template_id"] + batch[0]["id"]
+        started.append(name)
+        if name == "A0":
+            await slow.wait()
+        elif name == "A1":
+            full.set()
+        elif name == "A2":
+            blocked.set()
+        return [{"id": name}]
+
+    async def merge(rows: list[Row], chat: Any, *args: Any, **kwargs: Any) -> Row:
+        assert chat.priority == 20
+        if not writes:
+            await flush_wait.wait()
+        writes.append(rows[0]["id"])
+        return {"graphs": 1, "inserted": 1, "updated": 0, "duplicates_dropped": 0}
+
+    monkeypatch.setattr(runner, "DOC_STRUCTURE_COMPILE_BATCH_CHUNKS", 1)
+    monkeypatch.setattr(runner, "DOC_STRUCTURE_COMPILE_MAX_IN_FLIGHT", 3)
+    monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_DOCS", 1)
+    monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_IN_FLIGHT", 2)
+    monkeypatch.setattr(structure, "compile_structure_from_text", extract)
+    monkeypatch.setattr(structure, "merge_compiled_structures", merge)
+    work = asyncio.create_task(runner.run_structure_compile_over_batches(inputs, None, "tenant", "kb", "doc", lambda: False, progress.append))
+    try:
+        async with asyncio.timeout(5):
+            await full.wait()
+            await asyncio.sleep(0)
+            assert started == ["A0", "B0", "A1"] and not writes
+            slow.set()
+            await blocked.wait()
+            await asyncio.sleep(0)
+            assert len(started) == 5 and not writes
+            flush_wait.set()
+            await work
+    finally:
+        slow.set()
+        flush_wait.set()
+        await asyncio.gather(work, return_exceptions=True)
+    assert writes == [f"{key}{i}" for i in range(5) for key in ("A", "B")]
+    assert len(progress) == len(writes)
+
+
+@pytest.mark.parametrize("failure", ["late-extraction", "merge", "cancel", "task-cancel"])
+async def test_runner_drains_owned_tasks_while_head_is_stalled(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    started, release, canceled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    inputs = [runner.StructureInput({"id": "t", "kind": "set", "config": {}}, [{"id": k, "content_with_weight": k} for k in ("a", "b", "c")], None, "en")]
+    running: set[str] = set()
+
+    async def extract(batch: list[Row], *args: Any, **kwargs: Any) -> list[Row]:
+        name = batch[0]["id"]
+        running.add(name)
+        try:
+            if name == "c":
+                started.set()
+                if failure == "late-extraction":
+                    raise RuntimeError("extraction failed")
+            if failure != "merge" or name != "a":
+                await release.wait()
+            return batch
+        finally:
+            running.remove(name)
+
+    monkeypatch.setattr(runner, "DOC_STRUCTURE_COMPILE_BATCH_CHUNKS", 1)
+    monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_DOCS", 1)
+    monkeypatch.setattr(structure, "compile_structure_from_text", extract)
+    monkeypatch.setattr(structure, "merge_compiled_structures", AsyncMock(side_effect=RuntimeError("merge failed")))
+    work = asyncio.create_task(runner.run_structure_compile_over_batches(inputs, None, "tenant", "kb", "doc", canceled.is_set))
+    try:
+        async with asyncio.timeout(3):
+            await started.wait()
+            if failure == "task-cancel":
+                work.cancel()
+            if failure == "cancel":
+                canceled.set()
+            with pytest.raises({"task-cancel": asyncio.CancelledError, "cancel": worker.TaskCanceledException}.get(failure, RuntimeError)):
+                await work
+            assert not running
+    finally:
+        release.set()
+        await asyncio.gather(work, return_exceptions=True)
+
+
+def test_load_chunks_filters_previously_compiled_rows_before_extraction(monkeypatch: pytest.MonkeyPatch) -> None:
+    def chunks(*args: Any, **kwargs: Any) -> list[Row]:
+        assert kwargs["retrieve_all"] and "compile_kwd" in kwargs["fields"]
+        base = {"doc_id": "doc", "content_with_weight": "text"}
+        return [{**base, "id": "source"}, {**base, "id": "index", "compile_kwd": "timeline"}, {**base, "id": "disabled", "available_int": 0}, {**base, "id": "other", "doc_id": "foreign"}]
+
+    from common import settings
+
+    monkeypatch.setitem(vars(settings), "retriever", SimpleNamespace(chunk_list=chunks))
+    assert worker.load_chunks("tenant", "kb", "doc") == [{"id": "source", "doc_id": "doc", "content_with_weight": "text"}]
+
+
+async def test_chain_timeout_retains_prepared_rows_and_drains_the_validator(monkeypatch: pytest.MonkeyPatch) -> None:
+    drained = asyncio.Event()
+    rows = [{"id": "one", "content_with_weight": "one"}]
+
+    async def stalled(*_: Any) -> list[Row]:
+        try:
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+        finally:
+            drained.set()
+
+    merge = AsyncMock(return_value={"graphs": 1, "inserted": 1, "updated": 0, "duplicates_dropped": 0})
+    monkeypatch.setattr(runner, "STRUCTURE_CHAIN_CORRECTION_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(structure, "compile_structure_from_text", AsyncMock(return_value=rows))
+    monkeypatch.setattr(structure, "validate_and_correct_chain", stalled)
+    monkeypatch.setattr(structure, "merge_compiled_structures", merge)
+    item = runner.StructureInput(source("timeline")["templates"][0], rows, None, "en")
+    await runner.run_structure_compile_over_batches([item], None, "t", "kb", "doc", lambda: False)
+    assert drained.is_set() and merge.await_count == 1 and merge.await_args.args[0] == rows
