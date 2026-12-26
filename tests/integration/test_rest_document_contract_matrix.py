@@ -580,6 +580,71 @@ def test_partial_upload_committed_inventory_and_failed_only_retry(rest_documents
     )
 
 
+def test_upload_keeps_one_parser_snapshot_across_dataset_pipeline_switch(rest_documents: dict[str, Any]) -> None:
+    import json
+    from uuid import uuid4
+
+    from sqlalchemy.orm import Session
+
+    from api.db.db_models import File2Document, Knowledgebase, UserCanvas
+    from tests.support.pipeline_dataflow import pipeline_dsl
+
+    env = rest_documents
+    dataset = env["datasets"][0]
+    original, replacement = uuid4().hex, uuid4().hex
+    first_config = {"Parser:initial": {"text&code": {"suffix": ["txt"], "output_format": "json"}}}
+    next_config = {"Parser:initial": {"text&code": {"suffix": ["txt"], "output_format": "markdown"}}}
+    overrides = {"table_column_mode": "manual", "table_column_roles": {"title": "both"}}
+    expected = {**first_config, **overrides, "table_column_overrides": overrides}
+    with Session(env["engine"]) as writer:
+        for flow in (original, replacement):
+            writer.add(UserCanvas(id=flow, user_id=env["owners"][0], canvas_category="dataflow_canvas", dsl=pipeline_dsl()))
+        writer.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(pipeline_id=original, parser_id="naive", parser_config=first_config))
+        writer.commit()
+
+    # Interleave an independent commit before the first file takes the dataset
+    # lock. The attachment refreshes the same ORM instance for authorization.
+    def switch_pipeline(session: Session, context: Any, instances: Any) -> None:
+        if not any(isinstance(row, Document) and row.kb_id == dataset and row.name == "first.txt" for row in session.new):
+            return
+        with env["engine"].begin() as other:
+            other.execute(sa.text("SET LOCAL lock_timeout = '3s'"))
+            changed = other.execute(
+                sa.update(Knowledgebase).where(Knowledgebase.id == dataset, Knowledgebase.pipeline_id == original).values(pipeline_id=replacement, parser_id="book", parser_config=next_config)
+            )
+            assert changed.rowcount == 1
+
+    sa.event.listen(Session, "before_flush", switch_pipeline)
+    try:
+        result = call(
+            env,
+            "POST",
+            f"/datasets/{dataset}/documents",
+            files=[("file", (name, name.encode())) for name in ("first.txt", "second.txt")],
+            data={"parser_config": json.dumps(overrides)},
+        )
+    finally:
+        sa.event.remove(Session, "before_flush", switch_pipeline)
+    assert result.status_code == 200 and result.json()["code"] == 0, result.text
+    uploaded = result.json()["data"]
+    assert [row["name"] for row in uploaded] == ["first.txt", "second.txt"]
+    state = snapshot(env)
+    saved_kb = next(row for row in state["sql"][Knowledgebase.__tablename__] if row["id"] == dataset)
+    assert (saved_kb["pipeline_id"], saved_kb["parser_id"], saved_kb["parser_config"], saved_kb["doc_num"]) == (replacement, "book", next_config, 2)
+    rows = {row["id"]: row for row in state["sql"][Document.__tablename__]}
+    assert set(rows) == {item["id"] for item in uploaded}
+    assert len(state["sql"][File2Document.__tablename__]) == 2
+    for item in uploaded:
+        doc = rows[item["id"]]
+        assert (doc["pipeline_id"], doc["parser_id"], doc["parser_config"]) == (original, "naive", expected)
+        assert (item["pipeline_id"], item["chunk_method"], item["parser_config"]) == (original, "naive", expected)
+        assert state["objects"][f"{dataset}/{doc['location']}"] == doc["name"].encode()
+
+    subsequent = upload(env, ["third.txt"])[0]
+    fresh = documents(env)[subsequent["id"]]
+    assert (fresh["pipeline_id"], fresh["parser_id"], fresh["parser_config"]) == (replacement, "book", next_config)
+
+
 def test_upload_link_failure_rolls_back_only_failed_document(rest_documents: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     from api.db.db_models import File, File2Document, Knowledgebase
     from api.db.services.file2document_service import File2DocumentService
