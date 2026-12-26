@@ -37,7 +37,7 @@ from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
 from api.db.services.user_service import TenantService, UserService
 from api.utils.api_utils import deep_merge, flatten_parent_child_config, get_parser_config, remap_dictionary_keys, verify_embedding_availability
 from api.utils.builtin_pipelines import builtin_parser_error, canonical_parser_id, is_builtin_parser, parser_unavailable_reason
-from api.utils.document_pipeline_validation import pipeline_defaults, pipeline_definition, pipeline_with_parameters, validate_document_pipeline
+from api.utils.document_pipeline_validation import pipeline_defaults, pipeline_definition, pipeline_node_parameters, pipeline_with_parameters, validate_document_pipeline
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common import settings
 from common.constants import PAGERANK_FLD, FileSource, StatusEnum, TaskStatus
@@ -100,6 +100,37 @@ def _validate_config_size(config: dict[str, Any]) -> None:
         raise ValueError("Parser config exceeds size limit (max 65,535 characters)")
 
 
+def _merge_pipeline_parameters(dsl: dict[str, Any], patch: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any]:
+    """A partial edit starts with the same top-level values the worker would use."""
+    base = pipeline_defaults(dsl) if previous is None else dict(previous)
+    changes = deepcopy(patch)
+    for key, values in patch.items():
+        node = dsl["components"].get(key)
+        if node is None:
+            if ":" in key:
+                raise ValueError("Unknown dataset pipeline component.")
+            continue
+        if not isinstance(values, dict):
+            raise ValueError("Invalid dataset pipeline component parameters.")
+        obj = node["obj"]
+        component = obj["component_name"]
+        changes[key] = pipeline_node_parameters(component, changes[key])
+        if previous is None:
+            continue
+        stored = base.get(key, {})
+        if not isinstance(stored, dict):
+            raise ValueError("Invalid stored dataset pipeline component parameters.")
+        saved = pipeline_node_parameters(component, stored)
+        # Older datasets may not have captured this option. A present value,
+        # even an empty object, already replaces its entire canvas counterpart.
+        defaults = pipeline_node_parameters(component, obj["params"])
+        for field in changes[key]:
+            if field not in saved and field in defaults:
+                saved[field] = defaults[field]
+        base[key] = saved
+    return deep_merge(base, changes)
+
+
 def _pipeline_config(
     db: Session,
     tenant_id: str,
@@ -108,11 +139,7 @@ def _pipeline_config(
     *,
     previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    defaults = pipeline_defaults(dsl) if previous is None else previous
-    config = deep_merge(defaults, deepcopy(patch))
-    for key in patch:
-        if key not in dsl["components"] and ":" in key:
-            raise ValueError("Unknown dataset pipeline component.")
+    config = _merge_pipeline_parameters(dsl, patch, previous)
     extractors = [key for key, node in dsl["components"].items() if node["obj"]["component_name"] == "Extractor"]
     if previous is None and extractors:
         tenant = TenantService.get_by_id(db, tenant_id)
@@ -357,6 +384,12 @@ def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, 
     req["parser_config"] = config
 
 
+def _locked_dataset(db: Session, tenant_id: str, dataset_id: str) -> Knowledgebase | None:
+    # The request writes the whole JSON column. Read the latest committed
+    # configuration after any concurrent editor releases this row.
+    return db.scalar(select(Knowledgebase).where(Knowledgebase.id == dataset_id, Knowledgebase.tenant_id == tenant_id).with_for_update().execution_options(populate_existing=True))
+
+
 def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, Any]) -> tuple[bool, Any]:
     """更新数据集。"""
     # 字段名转换
@@ -379,7 +412,7 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     if not req:
         return False, "No properties were modified"
 
-    kb = KnowledgebaseService.get_or_none(db, id=dataset_id, tenant_id=tenant_id)
+    kb = _locked_dataset(db, tenant_id, dataset_id)
     if kb is None:
         return False, f"User '{tenant_id}' lacks permission for dataset '{dataset_id}'"
 

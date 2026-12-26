@@ -200,6 +200,95 @@ def test_dataset_pipeline_parameters_round_trip_and_reset(contracts: dict[str, A
             assert not conn.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.id.in_(keys)))
 
 
+@pytest.fixture
+def existing_pipeline(contracts: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str, str]]:
+    from tests.support.document_parser_update import definition
+
+    env, key = contracts, uuid4().hex
+    env["contract_record"]["canvases"] = [key]
+    env["save_record"]()
+    dsl = definition()
+    dsl["components"]["Parser"]["obj"]["params"]["setups"]["pdf"] = {"parse_method": "plain_text", "output_format": "markdown", "remove_toc": False}
+    try:
+        with Session(env["engine"]) as db:
+            db.add(UserCanvas(id=key, user_id=env["users"][0], title=key, canvas_category="dataflow_canvas", dsl={"dsl": dsl}))
+            db.commit()
+        dataset = create(env, permission="team", parse_type=2, pipeline_id=key)
+        yield env, dataset["id"], key
+        with Session(env["engine"]) as reader:
+            assert reader.get_one(UserCanvas, key).dsl == {"dsl": dsl}
+    finally:
+        with env["engine"].begin() as db:
+            db.execute(sa.delete(UserCanvas).where(UserCanvas.id == key))
+        with env["engine"].connect() as reader:
+            assert reader.scalar(sa.select(UserCanvas.id).where(UserCanvas.id == key)) is None
+
+
+def test_existing_pipeline_edits_preserve_effective_families(existing_pipeline: tuple[dict[str, Any], str, str]) -> None:
+    env, dataset, key = existing_pipeline
+    path = "/datasets/" + dataset
+    doc = {"doc": {"output_format": "json"}}
+    pdf = {"parse_method": "plain_text", "output_format": "markdown"}
+    shared = {"llm_id": "preserve", "future": ["kept"]}
+    for old, expected in [
+        ({}, {"pdf": pdf}),
+        ({"Parser": doc}, {**doc, "pdf": pdf}),
+        ({"Parser": {"pdf": {}}}, {"pdf": {}}),
+        ({"Parser": {"pdf": {"output_format": "json"}}}, {"pdf": {"output_format": "json"}}),
+        ({"Parser": {"setups": {**doc, "pdf": {"parse_method": "plain_text"}}}}, {**doc, "pdf": {"parse_method": "plain_text"}}),
+        ({"Parser": {"setups": {**doc, "pdf": pdf}, "pdf": {"output_format": "json"}}}, {**doc, "pdf": {"output_format": "json"}}),
+    ]:
+        with env["engine"].begin() as db:
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(parser_config={**shared, **old}))
+        result = api(env, "PUT", path, {"ext": {"pipeline_id": key}, "parser_config": {"Parser": {"pdf": {"remove_toc": True}}}})
+        expected["pdf"] = {**expected["pdf"], "remove_toc": True}
+        row = stored(env, dataset)
+        assert row["pipeline_id"] == key
+        assert row["parser_config"] == result["data"]["parser_config"] == api(env, "GET", path)["data"]["parser_config"] == {**shared, "Parser": expected}
+    before = sql_state(env)
+    for params in [{"pdf": {"output_format": "text"}}, {"setups": []}, {"setups": {"outputs": {"text": "runtime"}}}]:
+        denied = request_api(env, "PUT", path, credential=env["keys"][0], payload={"parser_config": {"Parser": params}})
+        assert denied.status_code == 200 and denied.json()["code"] != 0
+        assert sql_state(env) == before
+
+
+def test_pipeline_edit_merges_after_concurrent_dataset_commit(existing_pipeline: tuple[dict[str, Any], str, str]) -> None:
+    from time import monotonic, sleep
+
+    env, dataset, _ = existing_pipeline
+    path = "/datasets/" + dataset
+    # Keep the first edit uncommitted until the real HTTP writer waits on it.
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(env["engine"]) as writer:
+        config = stored(env, dataset)["parser_config"]
+        config["TokenChunker"]["chunk_token_size"] = 384
+        writer.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(parser_config=config))
+        pending = pool.submit(api, env, "PUT", path, {"parser_config": {"Parser": {"pdf": {"remove_toc": True}}}})
+        deadline = monotonic() + 10
+        while not writer.scalar(sa.text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")):
+            assert not pending.done() and monotonic() < deadline
+            writer.execute(sa.text("SELECT pg_stat_clear_snapshot()"))
+            sleep(0.02)
+        writer.commit()
+        saved = pending.result(timeout=15)["data"]
+    config["Parser"]["pdf"]["remove_toc"] = True
+    assert saved["parser_config"] == stored(env, dataset)["parser_config"] == api(env, "GET", path)["data"]["parser_config"] == config
+
+
+def test_pipeline_team_read_and_owner_update_are_distinct(existing_pipeline: tuple[dict[str, Any], str, str]) -> None:
+    env, dataset, _ = existing_pipeline
+    path = "/datasets/" + dataset
+    patch = {"parser_config": {"TokenChunker": {"chunk_token_size": 128}}}
+    before = sql_state(env)
+    assert request_api(env, "GET", path, credential=env["jwt"][2]).json()["code"] == 0
+    for actor in (1, 2):
+        denied = request_api(env, "PUT", path, credential=env["jwt"][actor], payload=patch)
+        assert denied.status_code == 200 and denied.json()["code"] == 102
+        assert sql_state(env) == before
+    response = request_api(env, "PUT", path, credential=env["jwt"][0], payload=patch)
+    assert response.status_code == 200 and response.json()["code"] == 0
+    assert stored(env, dataset)["parser_config"]["TokenChunker"] == patch["parser_config"]["TokenChunker"]
+
+
 def test_dataset_compilation_defaults_are_scoped_and_replaceable(contracts: dict[str, Any]) -> None:
     env = contracts
     field = "compilation_template_group_id"

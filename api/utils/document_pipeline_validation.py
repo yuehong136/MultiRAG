@@ -14,6 +14,17 @@ def pipeline_definition(dsl: Any) -> dict[str, Any]:
     return dsl
 
 
+def pipeline_node_parameters(component: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Use the parser's direct file family in preference to its legacy setups entry."""
+    current = dict(params)
+    if component == "Parser" and "setups" in current:
+        setups = current.pop("setups")
+        if not isinstance(setups, dict):
+            raise ValueError("Parser setups must be an object.")
+        current = {**setups, **current}
+    return current
+
+
 def pipeline_defaults(dsl: dict[str, Any]) -> dict[str, Any]:
     """Project editable parameters of a validated canvas into a new dataset."""
     defaults: dict[str, Any] = {}
@@ -21,10 +32,8 @@ def pipeline_defaults(dsl: dict[str, Any]) -> dict[str, Any]:
         obj = node["obj"]
         if obj["component_name"] == "File":
             continue
-        params = copy.deepcopy(obj["params"])
+        params = pipeline_node_parameters(obj["component_name"], copy.deepcopy(obj["params"]))
         params.pop("outputs", None)
-        if obj["component_name"] == "Parser" and "setups" in params:
-            params = {**params.pop("setups"), **params}
         defaults[key] = params
     return defaults
 
