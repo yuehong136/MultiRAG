@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-26 · 844e3ea6 后二十项本地集成
+
+从 `d48fd37ff1fa52d76b37b1880eda8802fef2a65f` 至 `26161ce8447006ce910924343fb298cb929f0345` 已派并完成本地开发，共 20 项、80 条路径变动、40 个子项。后端受验 `fee20405f99e6a2134f6f9670bcd12d9653071f6`，Web 受验 `31ae54fea2e82bdb409fb6e26ac1fbbe999567f1`。13 项通过当前固定版本校验，连续验收到第 3 项 `d279aee1ff661bda35d87caf0a6e0ac06810aee6`。第 4、7、8、9、12、14、15 项已做本地组合验证，待 Web 发布后更新固定版本并复核。详见[批次账本](batch-after-844e3ea6.md)。下一项按派发顺序为 `760203be42610cb7a042ce1ff925122697fd8b0f`。
+
 ## 2026-12-20 · a7ef7be0 后二十项本地集成
 
 从 `347a45967ec5912247dac2336335c6464fa10027` 起复核 20 项、426 条路径变动与 51 个子项，已派与连续本地定向验收均到 `844e3ea64dcc3d2f942ccec4d780eebf695380a4`。受验后端 `6e72fa1bdcc068f100f1393557b4edc539b0effc`，Web pin `b040f80e58be08ecde613ef9f6bf6b02ae57a28f`。覆盖摄取与重投、模型实例、会话编译、工具与引用、管理及搜索授权。详见[批次账本](batch-after-a7ef7be0.md)。远程 CI 待运行。下一项 `d48fd37ff1fa52d76b37b1880eda8802fef2a65f` 处理变量引用中的组件 ID 下划线。
