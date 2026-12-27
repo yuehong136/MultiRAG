@@ -1925,3 +1925,79 @@ func TestAgentExecutionIntegrationBeginAttachments(t *testing.T) {
 		}
 	}
 }
+
+// The model repeatedly delegates to a local child. The real ReAct runner must
+// stop after one tool round, without publishing the parent's provisional text.
+type repeatedDelegate struct{ agentIntegrationModel }
+
+func (m *repeatedDelegate) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	if len(tools) != 1 || tools[0].Name != "Agent_0" {
+		return nil, errors.New("missing authorized child")
+	}
+	return m, nil
+}
+
+func (m *repeatedDelegate) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	return schema.AssistantMessage("provisional", []schema.ToolCall{{ID: "first", Type: "function", Function: schema.FunctionCall{Name: "Agent_0", Arguments: `{"user_prompt":"inspect","reasoning":"delegate","context":"private"}`}}}), nil
+}
+
+func (m *repeatedDelegate) Stream(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	result, err := m.Generate(ctx, input, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{result}), nil
+}
+
+func exerciseAgentException(t *testing.T, f *agentExecutionFixture, primary string) {
+	t.Helper()
+	for _, tc := range []struct {
+		name, method, answer string
+		success              bool
+	}{{"success", "goto", "controlled model output", true}, {"goto", "goto", "recovered", false}, {"comment", "comment", "default reply", false}, {"unhandled", "", "", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := f.service()
+			var calls atomic.Int32
+			s.modelResolver = func(_ context.Context, tenant, ref string) (model.ToolCallingChatModel, error) {
+				if tenant != f.owner || ref != primary {
+					return nil, errors.New("invalid model identity")
+				}
+				if calls.Add(1) == 1 && !tc.success {
+					return &repeatedDelegate{}, nil
+				}
+				return &agentIntegrationModel{}, nil
+			}
+			targets, other := "[]", ""
+			if tc.method == "goto" {
+				targets = `["failure"]`
+				other = `,"failure":{"obj":{"component_name":"Message","params":{"content":["recovered"]}},"upstream":["a"],"downstream":[]}`
+			}
+			graph := json.RawMessage(fmt.Sprintf(`{"version":1,"components":{
+     "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["a"]},
+     "a":{"obj":{"component_name":"Agent","params":{"llm_id":%q,"user_prompt":"inspect","max_rounds":1,"exception_method":%q,"exception_goto":%s,"exception_default_value":"default reply","tools":[{"component_name":"Agent","name":"Agent","params":{"llm_id":%q}}]}},"upstream":["begin"],"downstream":["normal"]},
+     "normal":{"obj":{"component_name":"Message","params":{"content":["{a@content}"]}},"upstream":["a"],"downstream":[]}%s}}`, primary, tc.method, targets, primary, other))
+			row := f.create(t, s, f.owner, graph, "me")
+			runID := f.reserveRun(t, s)
+			events := f.run(t, s, f.owner, row.ID, &AgentRunRequest{Query: "ask"})
+			var content strings.Builder
+			counts := map[string]int{}
+			for _, e := range events {
+				counts[e.Event]++
+				if e.Event == "message" {
+					content.WriteString(AgentMessageText(e.Data))
+				}
+			}
+			status := f.record(t, runID).Status
+			if tc.success && calls.Load() != 1 || !tc.success && calls.Load() != 2 {
+				t.Fatalf("model calls=%d events=%v", calls.Load(), counts)
+			}
+			if tc.answer == "" {
+				if status != "failed" || counts["error"] != 1 || counts["workflow_finished"]+counts["message_end"] != 0 {
+					t.Fatal(status, counts)
+				}
+			} else if status != "succeeded" || content.String() != tc.answer || counts["message_end"] != 1 || counts["workflow_finished"] != 1 || counts["error"] != 0 {
+				t.Fatal(status, content.String(), counts)
+			}
+		})
+	}
+}

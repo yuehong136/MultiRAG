@@ -60,6 +60,7 @@ func TestAgentExecutionIntegrationChatInstanceReference(t *testing.T) {
 		}
 	}
 	exerciseAgentDelegation(t, f, primary, instance)
+	exerciseAgentException(t, f, primary)
 	invoke(f.owner, primary, true)
 	invoke(f.owner, instance, true)
 	invoke(f.team, instance, false)

@@ -7,8 +7,8 @@
 //     surfaces content with empty tool_calls.
 //  2. ToolCallRound: the runner returns a message with ToolCalls →
 //     component extracts them into the tool_calls output.
-//  3. ExhaustRoundsError: the runner returns an error → component
-//     propagates it.
+//  3. ExhaustRoundsError: the runner reaches the step limit → the
+//     component returns an error output for the canvas handler.
 //  4. MissingModelID: the component rejects before calling the runner.
 package component
 
@@ -118,17 +118,30 @@ func TestAgent_ToolCallRound(t *testing.T) {
 	}
 }
 
+func TestAgent_DefaultAndConfiguredRounds(t *testing.T) {
+	for _, test := range []struct {
+		params map[string]any
+		want   int
+	}{{nil, 5}, {map[string]any{"max_rounds": 1}, 1}, {map[string]any{"max_rounds": 100}, 100}} {
+		cmp, err := New("Agent", test.params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cmp.(*AgentComponent).param.MaxRounds; got != test.want {
+			t.Errorf("rounds = %d, want %d", got, test.want)
+		}
+	}
+}
+
 func TestAgent_ExhaustRoundsError(t *testing.T) {
 	withAgentRunner(t, func(_ context.Context, _ AgentParam) (*schema.Message, error) {
-		return nil, errors.New("agent: exhausted rounds without final answer")
+		return nil, errors.New("[GraphRunError] exceeds max steps")
 	})
 
 	c := NewAgentComponent(AgentParam{ModelID: "stub", MaxRounds: 2})
-	_, err := c.Invoke(context.Background(), map[string]any{
-		"user_prompt": "x",
-	})
-	if err == nil {
-		t.Fatal("expected error when loop exhausts without a final answer")
+	out, err := c.Invoke(t.Context(), map[string]any{"user_prompt": "x"})
+	if err != nil || out["_ERROR"] != "**ERROR**: [GraphRunError] exceeds max steps" {
+		t.Fatalf("round exhaustion: output=%v, err=%v", out, err)
 	}
 }
 
@@ -633,6 +646,12 @@ func (m *liveAgentModel) Stream(ctx context.Context, input []*schema.Message, op
 }
 
 func TestAgent_LiveReActPreservesDeltasAndPrivateChild(t *testing.T) {
+	for _, rounds := range []int{1, 8} {
+		t.Run(fmt.Sprint(rounds), func(t *testing.T) { testDelegationRounds(t, rounds) })
+	}
+}
+
+func testDelegationRounds(t *testing.T, budget int) {
 	parent := &liveAgentModel{}
 	child := &liveAgentModel{stream: func(context.Context, []*schema.Message, []model.Option) (*schema.StreamReader[*schema.Message], error) {
 		return nil, errors.New("a subagent must not emit to its supervisor's public stream")
@@ -668,7 +687,7 @@ func TestAgent_LiveReActPreservesDeltasAndPrivateChild(t *testing.T) {
 			return nil, errors.New("unexpected model")
 		}
 	})
-	agent := NewAgentComponent(AgentParam{ModelID: "parent", UserPrompt: "question", Thinking: "enabled", MaxRounds: 8,
+	agent := NewAgentComponent(AgentParam{ModelID: "parent", UserPrompt: "question", Thinking: "enabled", MaxRounds: budget,
 		children: []*childAgent{{name: "helper", description: "delegate task", node: NewAgentComponent(AgentParam{ModelID: "child"})}},
 	})
 	for i := 0; i < 2; i++ {
@@ -805,5 +824,29 @@ func TestAgentReActHistoryAtModel(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAgentExecutionFailureKinds(t *testing.T) {
+	for _, cause := range []error{errors.New("agent: exhausted rounds without final answer"), errors.New("build model: [GraphRunError] bad credentials"), fmt.Errorf("[GraphRunError] %w", context.Canceled), fmt.Errorf("[GraphRunError] %w", context.DeadlineExceeded)} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) { return nil, cause })
+			result, err := NewAgentComponent(AgentParam{ModelID: "model", UserPrompt: "hello"}).Invoke(t.Context(), nil)
+			if !errors.Is(err, cause) || result != nil {
+				t.Fatalf("provider or cancellation failure handled as graph output: %v %v", err, result)
+			}
+		})
+	}
+	withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) {
+		return nil, errors.New("[GraphRunError] credential-data")
+	})
+	c := NewAgentComponent(AgentParam{ModelID: "model", UserPrompt: "hello"})
+	result, err := c.Invoke(t.Context(), nil)
+	if err != nil || result["_ERROR"] != "**ERROR**: Agent execution failed." {
+		t.Fatal("graph error was not sanitized")
+	}
+	tool := &childAgent{node: c}
+	if answered, err := tool.InvokableRun(t.Context(), `{"user_prompt":"hello","reasoning":"why","context":"here"}`); err == nil || answered != "" || strings.Contains(err.Error(), "credential-data") {
+		t.Fatal("child error escaped or became a successful answer")
 	}
 }

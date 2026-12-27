@@ -106,7 +106,7 @@ func (a *childAgent) InvokableRun(ctx context.Context, raw string, _ ...tool.Opt
 	}
 	order := formatAgentRuntimePrompt(map[string]any{"reasoning": args["reasoning"], "context": args["context"]}, args["user_prompt"])
 	output, err := a.node.invoke(ctx, nil, order)
-	if err != nil {
+	if err != nil || output["_ERROR"] != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}

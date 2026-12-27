@@ -202,7 +202,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		if cpnNode == nil {
 			return nil, fmt.Errorf("canvas: pending edge references unknown cpn %q", e.cpn)
 		}
-		branch := isBranchableControl(c.Components[e.up].Obj.ComponentName)
+		branch := branchesAt(c.Components[e.up])
 		if !first[e.cpn] {
 			if branch {
 				cpnNode.AddInputWithOptions(e.up, nil, compose.WithNoDirectDependency())
@@ -424,7 +424,22 @@ func validateCanvasAdjacency(c *Canvas) (*Canvas, error) {
 			}
 			upstreamSets[id][up] = true
 		}
-		for _, down := range comp.Downstream {
+		downstream := comp.Downstream
+		if hasAgentExceptionBranch(comp) {
+			targets := agentExceptionTargets(comp)
+			if len(targets) == 0 {
+				return nil, fmt.Errorf("canvas: Agent %q needs an exception target", id)
+			}
+			for _, target := range targets {
+				if target == "" || c.NodeParents[target] != c.NodeParents[id] {
+					return nil, fmt.Errorf("canvas: Agent %q has an invalid exception target", id)
+				}
+			}
+			// Web serializes the error edges outside the ordinary downstream
+			// array. Validate both with the same reciprocal and cycle checks.
+			downstream = append(append([]string(nil), downstream...), targets...)
+		}
+		for _, down := range downstream {
 			if down == id {
 				return nil, fmt.Errorf("canvas: self-edge on %q", id)
 			}
@@ -447,7 +462,7 @@ func validateCanvasAdjacency(c *Canvas) (*Canvas, error) {
 				return nil, fmt.Errorf("canvas: edge %q -> %q is not reciprocal (missing downstream)", up, id)
 			}
 		}
-		for _, down := range comp.Downstream {
+		for down := range downstreamSets[id] {
 			if !upstreamSets[down][id] {
 				return nil, fmt.Errorf("canvas: edge %q -> %q is not reciprocal (missing upstream)", id, down)
 			}
