@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from io import BytesIO
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -126,7 +127,7 @@ def test_sync_minimax_prepared_request(monkeypatch: pytest.MonkeyPatch, stream: 
         response = requests.Response()
         response.status_code = 200
         body = json.dumps(_body(stream))
-        response._content = (f"data: {body}\n\n" if stream else body).encode()
+        response.raw = BytesIO((f"data: {body}\n\n" if stream else body).encode())
         return response
 
     monkeypatch.setattr(requests.Session, "send", send)

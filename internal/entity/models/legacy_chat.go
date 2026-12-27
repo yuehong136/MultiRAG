@@ -131,7 +131,7 @@ func (d *legacyChatDecoder) decode(reader io.Reader, allowTools bool) (*ChatResp
 	if err := decodeBoundedModelJSON(reader, &response); err != nil {
 		return nil, fmt.Errorf("invalid model chat response")
 	}
-	if err := response.minimaxStatus.err(); err != nil {
+	if err := response.minimaxStatus.err(response.Error); err != nil {
 		return nil, err
 	}
 	if modelResponseHasError(response.Error) {
@@ -346,7 +346,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return fmt.Errorf("invalid model stream event")
 		}
-		if err := event.minimaxStatus.err(); err != nil {
+		if err := event.minimaxStatus.err(event.Error); err != nil {
 			return err
 		}
 		if modelResponseHasError(event.Error) {
