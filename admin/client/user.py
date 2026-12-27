@@ -1,6 +1,6 @@
 import base64
 
-from http_client import HttpClient
+from http_client import HttpClient, response_object
 
 PUBLIC_KEY_PEM = """-----BEGIN PUBLIC KEY-----
 MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArq9XTUSeYr2+N1h3Afl/
@@ -43,12 +43,12 @@ def login_user(client: HttpClient, server_type: str, email: str, password: str) 
         payload = {"username": email, "password": password_enc}
         response = client.request("POST", "/auth/login", use_api_base=True, auth_kind=None, json_body=payload)
     try:
-        res = response.json()
-    except Exception as exc:
-        raise AuthException(f"Login failed: invalid JSON response ({exc})") from exc
-    # user-mode API uses retcode/retmsg; admin-mode uses code/message
-    error_code = res.get("code", res.get("retcode", -1))
-    if error_code != 0:
+        res = response_object(response)
+    except ValueError as exc:
+        raise AuthException(f"Login failed: {exc}") from None
+    # Only an explicit acknowledgement can establish a login session.
+    codes = [res[key] for key in ("code", "retcode") if key in res]
+    if not codes or any(type(code) is not int or code != 0 for code in codes):
         error_msg = res.get("message", res.get("retmsg", "Unknown error"))
         raise AuthException(f"Login failed: {error_msg}")
     token = response.headers.get("Authorization")
