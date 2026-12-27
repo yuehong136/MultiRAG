@@ -62,9 +62,6 @@ func (p *SkillModelProvider) GetEmbeddingModel(tenant, ref string) (*skillEmbedd
 	if manager != nil {
 		provider = manager.FindProvider(row.LLMFactory)
 	}
-	if provider == nil && strings.EqualFold(row.LLMFactory, "OpenAI-API-Compatible") {
-		provider = &models.Provider{Name: row.LLMFactory, URL: map[string]string{}, URLSuffix: models.URLSuffix{Embedding: "embeddings"}}
-	}
 	if provider == nil {
 		return nil, fmt.Errorf("MODEL_DRIVER_UNAVAILABLE")
 	}

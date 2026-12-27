@@ -48,10 +48,14 @@ func (m *ModelProviderService) selectedModels(provider string, req CheckConnecti
 			if len(entry.Types) == 0 {
 				def := m.providerManager.FindProvider(provider)
 				preset := m.providerManager.FindModel(def, entry.Name)
-				if preset == nil {
+				switch {
+				case preset != nil:
+					entry.Types = preset.ModelTypes
+				case strings.EqualFold(provider, "OpenAI-API-Compatible"):
+					entry.Types = models.InferCompatibleModelTypes(entry.Name)
+				default:
 					return nil, errInvalidModelChange
 				}
-				entry.Types = preset.ModelTypes
 			}
 			if entry.MaxTokens == nil {
 				entry.MaxTokens = new(int)
