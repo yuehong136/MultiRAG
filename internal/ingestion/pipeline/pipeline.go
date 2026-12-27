@@ -17,7 +17,9 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,6 +47,7 @@ type Pipeline struct {
 	documentID    string
 	attemptID     string
 	canvas        *canvas.Canvas
+	definition    [sha256.Size]byte
 	store         canvas.CheckPointStore // optional injected; nil -> resolve at Run
 	tracker       *canvas.RunTracker     // optional injected; nil -> resolve at Run
 	requireResume bool
@@ -137,13 +140,20 @@ func NewPipelineFromDSL(dsl []byte, taskID string, opts ...PipelineOption) (*Pip
 	if err != nil {
 		return nil, err
 	}
+	// Hash the unmodified canvas before DecodeFromDSL or parameter overlays
+	// can hide a change to the source definition. Map keys marshal in order.
+	definition, err := json.Marshal(canvasDSL)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline: canonicalize canvas: %w", err)
+	}
 	cnv, err := canvas.DecodeFromDSL(canvasDSL)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: decode canvas DSL: %w", err)
 	}
 	p := &Pipeline{
-		taskID: taskID,
-		canvas: cnv,
+		taskID:     taskID,
+		canvas:     cnv,
+		definition: sha256.Sum256(definition),
 	}
 	for _, o := range opts {
 		o(p)
@@ -371,6 +381,62 @@ func cloneMapOrEmpty(m map[string]any) map[string]any {
 // the TTL only guards against leaks from crashed runs that never clean up.
 var defaultCheckpointTTL = 24 * time.Hour
 
+// Store the scope and the opaque Eino bytes together. A single Set binds the
+// checkpoint, original DSL and overrides to the same write and expiry.
+type scopedCheckpoint struct {
+	canvas.CheckPointStore
+	scope [sha256.Size]byte
+}
+
+var errStaleCheckpoint = errors.New("ingestion checkpoint scope changed")
+
+func (s scopedCheckpoint) Get(ctx context.Context, id string) ([]byte, bool, error) {
+	data, ok, err := s.CheckPointStore.Get(ctx, id)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	payload, valid := bytes.CutPrefix(data, s.scope[:])
+	if !valid || len(payload) == 0 {
+		return nil, false, errStaleCheckpoint
+	}
+	return payload, true, nil
+}
+
+func (s scopedCheckpoint) Set(ctx context.Context, id string, payload []byte) error {
+	return s.CheckPointStore.Set(ctx, id, append(s.scope[:], payload...))
+}
+
+// A checkpoint without its interrupt (or the reverse) is not a recovery
+// point. Read failures must leave the previous delivery untouched.
+func prepareResume(ctx context.Context, store canvas.CheckPointStore, tracker *canvas.RunTracker, id string) (string, error) {
+	_, found, err := store.Get(ctx, id)
+	stale := errors.Is(err, errStaleCheckpoint)
+	if err != nil && !stale {
+		return "", fmt.Errorf("read checkpoint: %w", err)
+	}
+	var interrupt string
+	if tracker != nil {
+		interrupt, _, err = tracker.GetInterruptID(ctx, id)
+		if err != nil {
+			return "", fmt.Errorf("read interrupt: %w", err)
+		}
+	}
+	if !stale && found == (interrupt != "") {
+		return interrupt, nil
+	}
+	if stale || found {
+		if err := store.Delete(ctx, id); err != nil {
+			return "", fmt.Errorf("delete stale checkpoint: %w", err)
+		}
+	}
+	if interrupt != "" {
+		if err := tracker.ClearInterruptID(ctx, id); err != nil {
+			return "", fmt.Errorf("clear stale interrupt: %w", err)
+		}
+	}
+	return "", nil
+}
+
 // Run executes the ingestion graph, resuming an existing checkpoint if present.
 // overrideParams replaces top-level parameters by component ID for this run.
 func (p *Pipeline) Run(ctx context.Context, inputs, overrideParams map[string]any) (map[string]any, error) {
@@ -410,6 +476,18 @@ func (p *Pipeline) Run(ctx context.Context, inputs, overrideParams map[string]an
 
 	var compileOpts []canvas.CompileOption
 	if resumable {
+		if p.definition == ([sha256.Size]byte{}) {
+			return nil, errors.New("pipeline: missing original canvas")
+		}
+		var override []byte
+		if len(overrideParams) > 0 {
+			encoded, err := json.Marshal(overrideParams)
+			if err != nil {
+				return nil, fmt.Errorf("pipeline: canonicalize overrides: %w", err)
+			}
+			override = encoded
+		}
+		store = scopedCheckpoint{CheckPointStore: store, scope: sha256.Sum256(append(p.definition[:], override...))}
 		compileOpts = append(compileOpts,
 			canvas.WithCheckPointStore(store),
 			canvas.WithCheckPointID(p.runID()),
@@ -518,21 +596,15 @@ func (p *Pipeline) runPlain(runCtx context.Context, current map[string]any, comp
 // runResumable checkpoints non-terminal nodes and resumes without user input.
 func (p *Pipeline) runResumable(ctx context.Context, runCtx context.Context, current map[string]any, compiled *canvas.CompiledCanvas, store canvas.CheckPointStore, tracker *canvas.RunTracker, runState *canvas.CanvasState) (map[string]any, error) {
 	cpID := compiled.CheckPointID
-	var localInterruptID string // in-process resume fallback when tracker is nil
+	resumeID, err := prepareResume(ctx, store, tracker, cpID)
+	if err != nil && ctx.Err() == nil {
+		return current, err
+	}
 	invokeInput := current
-
 	const maxResumeRounds = 1000
 	for round := 0; round < maxResumeRounds; round++ {
-		// TOP: recover the pending interrupt (crash recovery or in-process).
-		// A failed tracker write must not replace a newer local interrupt
-		// with an earlier persisted one. Read Redis only on crash recovery.
-		resumeID := localInterruptID
-		if resumeID == "" && tracker != nil {
-			if id, ok, err := tracker.GetInterruptID(ctx, cpID); err != nil && ctx.Err() == nil {
-				return current, fmt.Errorf("read interrupt: %w", err)
-			} else if ok && id != "" {
-				resumeID = id
-			}
+		if ctx.Err() != nil {
+			return current, p.cancelResume(ctx, store, tracker, cpID)
 		}
 		invokeCtx := runCtx
 		if resumeID != "" {
@@ -542,22 +614,17 @@ func (p *Pipeline) runResumable(ctx context.Context, runCtx context.Context, cur
 
 		out, invokeErr := compiled.Workflow.Invoke(invokeCtx, invokeInput, compose.WithCheckPointID(cpID))
 		if invokeErr == nil {
-			p.cleanupCheckpoint(ctx, store, tracker, cpID)
-			if tracker != nil {
-				utility.BestEffort("record resumed pipeline success", func() error { return tracker.MarkSucceeded(ctx, cpID) })
-			}
-			return finalizeResult(current, out, runState), nil
-		}
-
-		// Cancellation: wipe the checkpoint and mark cancelled.
-		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			p.cleanupCheckpoint(cleanupCtx, store, tracker, cpID)
 			if tracker != nil {
-				utility.BestEffort("record resumed pipeline cancellation", func() error { return tracker.MarkCancelled(cleanupCtx, cpID) })
+				utility.BestEffort("record resumed pipeline success", func() error { return tracker.MarkSucceeded(cleanupCtx, cpID) })
 			}
-			return current, fmt.Errorf("pipeline: run cancelled: %w", ctx.Err())
+			return finalizeResult(current, out, runState), nil
+		}
+
+		if ctx.Err() != nil {
+			return current, p.cancelResume(ctx, store, tracker, cpID)
 		}
 
 		if !canvas.IsInterruptError(invokeErr) {
@@ -574,7 +641,7 @@ func (p *Pipeline) runResumable(ctx context.Context, runCtx context.Context, cur
 		if id == "" {
 			return current, errors.New("pipeline: empty interrupt id")
 		}
-		localInterruptID = id
+		resumeID = id
 		if tracker != nil {
 			if err := tracker.AttachInterrupt(ctx, cpID, id); err != nil {
 				common.Error(fmt.Sprintf("pipeline: AttachInterrupt for task %s failed: %v", p.taskID, err), err)
@@ -582,6 +649,16 @@ func (p *Pipeline) runResumable(ctx context.Context, runCtx context.Context, cur
 		}
 	}
 	return current, fmt.Errorf("pipeline: run exceeded max resume rounds (%d) for task %s", maxResumeRounds, p.taskID)
+}
+
+func (p *Pipeline) cancelResume(ctx context.Context, store canvas.CheckPointStore, tracker *canvas.RunTracker, id string) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	p.cleanupCheckpoint(cleanupCtx, store, tracker, id)
+	if tracker != nil {
+		utility.BestEffort("record resumed pipeline cancellation", func() error { return tracker.MarkCancelled(cleanupCtx, id) })
+	}
+	return fmt.Errorf("pipeline: run cancelled: %w", ctx.Err())
 }
 
 // cleanupCheckpoint wipes the eino checkpoint payload and the persisted

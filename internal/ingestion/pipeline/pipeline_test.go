@@ -891,3 +891,140 @@ func TestDocumentParametersPromoteOnlyTableInputs(t *testing.T) {
 		}
 	}
 }
+
+type failingBoundaryStore struct {
+	canvas.CheckPointStore
+	operation string
+}
+
+func (s failingBoundaryStore) Get(ctx context.Context, id string) ([]byte, bool, error) {
+	if s.operation == "read" {
+		return nil, false, errors.New("injected checkpoint read failure")
+	}
+	return s.CheckPointStore.Get(ctx, id)
+}
+func (s failingBoundaryStore) Set(ctx context.Context, id string, b []byte) error {
+	if s.operation == "write" {
+		return errors.New("injected checkpoint write failure")
+	}
+	return s.CheckPointStore.Set(ctx, id, b)
+}
+func (s failingBoundaryStore) Delete(ctx context.Context, id string) error {
+	if s.operation == "delete" {
+		return errors.New("injected checkpoint delete failure")
+	}
+	return s.CheckPointStore.Delete(ctx, id)
+}
+
+func TestPipelineRunResumableDefinitionAndOverrides(t *testing.T) {
+	const dsl = `{"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{}},"downstream":["input"]},
+ "input":{"obj":{"component_name":"Parser","params":{"pdf":{"remove_toc":false}}},"upstream":["begin"],"downstream":["output"]},
+ "output":{"obj":{"component_name":"Tokenizer","params":{}},"upstream":["input"]}
+ },"path":["begin","input","output"],"graph":{"nodes":[]}}`
+	for _, mode := range []string{"equivalent", "hidden-default", "override", "legacy", "expired", "read", "write", "delete", "canceled", "invalid-override"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			server := miniredis.RunT(t)
+			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+			t.Cleanup(func() { _ = client.Close() })
+			store := canvas.NewRedisCheckPointStoreWithClient(client, time.Minute)
+			tracker := canvas.NewRunTrackerWithClient(client, time.Hour)
+			first := &mockCanvasStage{output: map[string]any{"parsed": true}}
+			last := &oneShotErrStage{mockCanvasStage: mockCanvasStage{output: map[string]any{"finished": true}}}
+			const attempt = "one-attempt"
+			run := func(ctx context.Context, src string, overrides map[string]any, cp canvas.CheckPointStore) error {
+				pipe, err := NewPipelineFromDSL([]byte(src), "one-task", WithDocumentAttempt("doc", attempt), WithCheckPointStore(cp), WithRunTracker(tracker))
+				if err != nil {
+					t.Fatal(err)
+				}
+				pipe.WithComponentFactory(func(name string, _ map[string]any) (runtime.Component, error) {
+					switch name {
+					case "Begin":
+						return &mockCanvasStage{}, nil
+					case "Parser":
+						return first, nil
+					case "Tokenizer":
+						return last, nil
+					}
+					return nil, fmt.Errorf("unexpected component %s", name)
+				})
+				_, err = pipe.Run(ctx, map[string]any{"name": "file"}, overrides)
+				return err
+			}
+			overrides := map[string]any{"input": map[string]any{"pdf": map[string]any{"remove_toc": true}}}
+			if err := run(ctx, dsl, overrides, store); err == nil || first.calls != 1 || last.attempts != 1 {
+				t.Fatalf("first: %v, %d/%d", err, first.calls, last.attempts)
+			}
+			raw, ok, err := store.Get(ctx, attempt)
+			if !ok || err != nil || len(raw) == 0 || server.TTL("agent:cp:"+attempt) != time.Minute {
+				t.Fatalf("missing checkpoint: %v", err)
+			}
+			id, ok, err := tracker.GetInterruptID(ctx, attempt)
+			if !ok || err != nil || id == "" {
+				t.Fatalf("missing interrupt: %v", err)
+			}
+			src := dsl
+			var next canvas.CheckPointStore = store
+			replay := ctx
+			want := 2
+			switch mode {
+			case "equivalent":
+				var obj map[string]any
+				if err := json.Unmarshal([]byte(dsl), &obj); err != nil {
+					t.Fatal(err)
+				}
+				reordered, _ := json.Marshal(obj)
+				src = string(reordered)
+				want = 1
+			case "hidden-default", "delete", "write":
+				src = strings.Replace(dsl, "false", "true", 1)
+				if mode != "hidden-default" {
+					next = failingBoundaryStore{store, mode}
+				}
+			case "legacy":
+				if err := store.Set(ctx, attempt, []byte("old unscoped payload")); err != nil {
+					t.Fatal(err)
+				}
+			case "override":
+				overrides = nil
+			case "expired":
+				server.FastForward(2 * time.Minute)
+			case "read":
+				next = failingBoundaryStore{store, "read"}
+			case "invalid-override":
+				overrides = map[string]any{"input": map[string]any{"bad": make(chan int)}}
+			case "canceled":
+				var cancel context.CancelFunc
+				replay, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			err = run(replay, src, overrides, next)
+			after, exists, readErr := store.Get(ctx, attempt)
+			restored, attached, idErr := tracker.GetInterruptID(ctx, attempt)
+			if readErr != nil || idErr != nil {
+				t.Fatalf("independent read: %v %v", readErr, idErr)
+			}
+			switch mode {
+			case "read", "delete", "invalid-override":
+				if err == nil || !exists || !reflect.DeepEqual(raw, after) || !attached || restored != id || first.calls != 1 {
+					t.Errorf("lost previous boundary: %v %v %v %d", err, exists, attached, first.calls)
+				}
+				return
+			case "write":
+				if err == nil || exists || attached || last.attempts != 1 {
+					t.Errorf("unexpected partial write: %v %v %v", err, exists, attached)
+				}
+				return
+			case "canceled":
+				if !errors.Is(err, context.Canceled) || exists || attached || first.calls != 1 {
+					t.Errorf("cancellation: %v %v %v", err, exists, attached)
+				}
+				return
+			}
+			if err != nil || exists || attached || first.calls != want || last.attempts != 2 {
+				t.Errorf("replay: %v, first=%d want=%d terminal=%d cp=%v interrupt=%v", err, first.calls, want, last.attempts, exists, attached)
+			}
+		})
+	}
+}
