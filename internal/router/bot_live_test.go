@@ -166,19 +166,38 @@ func TestBotLifecycleScratch(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("denied request reached provider")
 	}
+	var ids []string
 	for _, question := range []string{"first", "second"} {
-		if got := call("POST", base+"/completions", beta, ask(question), true).(map[string]any); got["answer"] != "answer" || got["session_id"] != sid {
+		got := call("POST", base+"/completions", beta, ask(question), true).(map[string]any)
+		mid, _ := got["id"].(string)
+		if got["answer"] != "answer" || got["session_id"] != sid || got["final"] != true || len(mid) != 32 || got["reference"] == nil {
 			t.Fatal("bot history response")
 		}
+		ids = append(ids, mid)
 	}
 	call("POST", base+"/completions", beta, ask("fail"), false)
-	var turns []byte
-	if err := f.Read.QueryRow("SELECT message FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3", sid, id, f.owner).Scan(&turns); err != nil {
+	var turns, refs []byte
+	if err := f.Read.QueryRow("SELECT message, reference FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND round=2", sid, id, f.owner).Scan(&turns, &refs); err != nil {
 		t.Fatal(err)
 	}
 	var messages []map[string]any
 	if json.Unmarshal(turns, &messages) != nil || len(messages) != 5 || messages[4]["content"] != "answer" || messages[3]["content"] != "second" {
 		t.Fatal("session mutation outside successful turns")
+	}
+	var references []map[string]any
+	if json.Unmarshal(refs, &references) != nil || len(references) != 2 || ids[0] == ids[1] {
+		t.Fatal("reference alignment", string(refs))
+	}
+	for i, mid := range ids {
+		if messages[1+i*2]["id"] != mid || messages[2+i*2]["id"] != mid || messages[1+i*2]["created_at"] == nil || messages[2+i*2]["created_at"] == nil {
+			t.Fatal("mismatched public and stored ID")
+		}
+	}
+	for _, src := range []any{"agent", "none", "", nil} {
+		if err := f.DB.Model(&entity.API4Conversation{}).Where("id = ?", sid).Update("source", src).Error; err != nil {
+			t.Fatal(err)
+		}
+		call("POST", base+"/completions", beta, ask("legacy"), src != "agent")
 	}
 	if err := f.DB.Model(&entity.Chat{}).Where("id=?", id).Update("status", "0").Error; err != nil {
 		t.Fatal(err)

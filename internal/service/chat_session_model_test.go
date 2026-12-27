@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -76,6 +77,14 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
+		}
+		if len(body.Messages) > 0 && strings.HasPrefix(body.Messages[len(body.Messages)-1]["content"], "merge-") {
+			if !body.Stream || len(body.Messages) != 4 || body.Messages[2]["content"] != "shared answer" || body.Messages[0]["content"] != "rules" {
+				t.Errorf("shared history %#v", body.Messages)
+			}
+			q := body.Messages[len(body.Messages)-1]["content"]
+			fmt.Fprintf(w, `data: {"choices":[{"delta":{"content":"%s answer"}}]}`+"\n\ndata: [DONE]\n\n", q)
+			return
 		}
 		if len(body.Messages) > 0 && body.Messages[len(body.Messages)-1]["content"] == "shared question" {
 			if !reflect.DeepEqual(body.Messages, []map[string]string{{"role": "system", "content": "rules"}, {"role": "user", "content": "shared question"}}) || body.Model != "kimi-k2.5" {
@@ -161,21 +170,25 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 			before := requests.Load()
 			collect := func(req ChatbotCompletionRequest) []ChatbotSSEFrame {
 				t.Helper()
-				out, code, err := bot.ChatbotCompletion(t.Context(), chat.TenantID, dialogID, req)
-				if code != 0 || err != nil {
-					t.Fatalf("shared chat %v %v", code, err)
-				}
 				var frames []ChatbotSSEFrame
-				for f := range out {
-					if f.Err != nil {
-						t.Fatal(f.Err)
+				result, code, err := bot.ChatbotCompletion(t.Context(), chat.TenantID, dialogID, req, func(frame ChatbotSSEFrame) error {
+					if frame.Final || frame.MessageID == "" || len(frame.Reference) > 0 {
+						t.Fatalf("invalid intermediate %+v", frame)
 					}
-					frames = append(frames, f)
+					frames = append(frames, frame)
+					return nil
+				})
+				if code != 0 || err != nil || result.SessionID == "" || result.Err != nil {
+					t.Fatalf("shared frames %#v %v %v", result, code, err)
 				}
-				if len(frames) != 2 || frames[0].SessionID == "" || frames[0].Done || !frames[1].Done {
-					t.Fatalf("shared frames %#v", frames)
+				if req.SessionID == "" {
+					if result.Final || result.MessageID != "" || len(frames) != 0 {
+						t.Fatalf("unexpected handshake %+v", result)
+					}
+				} else if !result.Final || result.MessageID == "" || req.Stream && (result.Data != "" || len(frames) != 1 || frames[0].MessageID != result.MessageID) {
+					t.Fatalf("wrong continuation %+v %+v", frames, result)
 				}
-				return frames
+				return append(frames, result)
 			}
 			frames := collect(ChatbotCompletionRequest{Question: tc.question, Stream: tc.stream})
 			if frames[0].Data != tc.prologue || requests.Load() != before {
@@ -198,7 +211,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 			}
 			check(0)
 			for _, args := range [][3]string{{"session-user", dialogID, "shared question"}, {chat.TenantID, "session-dialog", "shared question"}, {chat.TenantID, dialogID, "  "}} {
-				if _, _, err := bot.ChatbotCompletion(t.Context(), args[0], args[1], ChatbotCompletionRequest{SessionID: sid, Question: args[2]}); err == nil {
+				if _, _, err := bot.ChatbotCompletion(t.Context(), args[0], args[1], ChatbotCompletionRequest{SessionID: sid, Question: args[2]}, nil); err == nil {
 					t.Fatal("accepted invalid session or blank question")
 				}
 			}
@@ -208,6 +221,103 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 				t.Fatalf("shared continuation %#v", frames)
 			}
 			check(1)
+			if i != 0 {
+				continue
+			}
+			for _, bad := range []string{"", "a,,b", "a, ", " "} {
+				if _, _, err := bot.ChatbotCompletion(t.Context(), chat.TenantID, dialogID, ChatbotCompletionRequest{SessionID: sid, Question: "denied", DocIDs: &bad}, nil); err == nil {
+					t.Fatal("empty document filter broadened")
+				}
+			}
+			run := func(ctx context.Context, q string, send func(ChatbotSSEFrame) error) (ChatbotSSEFrame, error) {
+				f, _, err := bot.ChatbotCompletion(ctx, chat.TenantID, dialogID, ChatbotCompletionRequest{SessionID: sid, Question: q, Stream: true}, send)
+				return f, err
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			if _, err := run(ctx, "merge-failed", func(ChatbotSSEFrame) error { return errors.New("write failed") }); err == nil {
+				t.Fatal("failed write committed")
+			}
+			child, stop := context.WithCancel(ctx)
+			defer stop()
+			if _, err := run(child, "merge-cancelled", func(ChatbotSSEFrame) error { stop(); return nil }); err == nil {
+				t.Fatal("cancelled writer committed")
+			}
+			check(1)
+			for _, change := range []struct {
+				row      any
+				id       string
+				key      string
+				oldValue string
+				bad      string
+			}{
+				{&entity.API4Conversation{}, sid, "source", "dialog", "agent"},
+				{&entity.API4Conversation{}, sid, "user_id", chat.TenantID, "foreign"},
+				{&entity.API4Conversation{}, sid, "dialog_id", dialogID, "other"},
+				{&entity.Chat{}, dialogID, "status", "1", "0"},
+				{&entity.Tenant{}, chat.TenantID, "status", "1", "0"},
+			} {
+				var revoked bool
+				if _, err := run(ctx, "merge-revoked", func(ChatbotSSEFrame) error {
+					if err := db.Model(change.row).Where("id=?", change.id).Update(change.key, change.bad).Error; err != nil {
+						return err
+					}
+					revoked = true
+					return nil
+				}); err == nil || !revoked {
+					t.Fatalf("unguarded %s", change.key)
+				}
+				if err := db.Model(change.row).Where("id=?", change.id).Update(change.key, change.oldValue).Error; err != nil {
+					t.Fatal(err)
+				}
+				check(1)
+			}
+			arrived := make(chan struct{})
+			release := make(chan struct{})
+			type outcome struct {
+				frame ChatbotSSEFrame
+				err   error
+			}
+			delayed := make(chan outcome, 1)
+			go func() {
+				f, err := run(ctx, "merge-last", func(frame ChatbotSSEFrame) error {
+					close(arrived)
+					select {
+					case <-release:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+				delayed <- outcome{f, err}
+			}()
+			select {
+			case <-arrived:
+			case <-ctx.Done():
+				t.Fatal("no first delta")
+			}
+			first, err := run(ctx, "merge-first", func(frame ChatbotSSEFrame) error { return nil })
+			close(release)
+			last := <-delayed
+			if err != nil || last.err != nil || !first.Final || !last.frame.Final || first.MessageID == last.frame.MessageID {
+				t.Fatalf("concurrent requests %v %v", err, last.err)
+			}
+			var raw, refs []byte
+			if err := readback.QueryRow(`SELECT message,reference FROM t_ai_api4conversations WHERE id=$1 AND round=3`, sid).Scan(&raw, &refs); err != nil {
+				t.Fatal(err)
+			}
+			turns, err := parseMessages(raw)
+			refList, refErr := parseReferenceList(refs)
+			if err != nil || refErr != nil || len(turns) != 7 || len(refList) != 3 || turns[0]["content"] != tc.prologue {
+				t.Fatalf("lost concurrent turns %s %s", raw, refs)
+			}
+			for n, id := range []string{frames[0].MessageID, first.MessageID, last.frame.MessageID} {
+				q, a := turns[n*2+1], turns[n*2+2]
+				if q["id"] != id || a["id"] != id || q["created_at"] == nil || a["created_at"] == nil || q["content"] != []string{"shared question", "merge-first", "merge-last"}[n] || a["content"] != []string{"shared answer", "merge-first answer", "merge-last answer"}[n] {
+					t.Fatal("detached turn", q, a)
+				}
+			}
+
 		}
 	})
 	messages := []map[string]interface{}{{"role": "user", "content": "old"}, {"role": "assistant", "content": "previous"}, {"role": "user", "content": "question", "id": "msg"}}

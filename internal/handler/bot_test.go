@@ -41,7 +41,7 @@ type stubBotService struct {
 	chatbotInfoFn      func(ctx context.Context, tenantID, dialogID string) (string, string, string, string, bool, common.ErrorCode, error)
 	agentbotInputsFn   func(ctx context.Context, tenantID, agentID string) (string, string, string, string, map[string]any, common.ErrorCode, error)
 	agentbotCompleteFn func(ctx context.Context, tenantID, agentID string, req service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error)
-	chatbotCompleteFn  func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error)
+	chatbotCompleteFn  func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (service.ChatbotSSEFrame, common.ErrorCode, error)
 }
 
 func (s *stubBotService) ChatbotInfo(ctx context.Context, tenantID, dialogID string) (string, string, string, string, bool, common.ErrorCode, error) {
@@ -65,21 +65,19 @@ func (s *stubBotService) AgentbotCompletion(ctx context.Context, tenantID, agent
 	return nil, common.CodeDataError, errors.New("not stubbed")
 }
 
-func (s *stubBotService) ChatbotCompletion(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error) {
+func (s *stubBotService) ChatbotCompletion(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (service.ChatbotSSEFrame, common.ErrorCode, error) {
 	if s.chatbotCompleteFn != nil {
-		return s.chatbotCompleteFn(ctx, tenantID, dialogID, req)
+		return s.chatbotCompleteFn(ctx, tenantID, dialogID, req, send)
 	}
-	return nil, common.CodeDataError, errors.New("not stubbed")
+	return service.ChatbotSSEFrame{}, common.CodeDataError, errors.New("not stubbed")
 }
 
 // botTestEngine wires a gin engine with the bot routes + a fake
 // user (so the BotHandler's GetUser check passes). Returns the
 // engine and the stub.
 //
-// Routes are registered INLINE here (not via RegisterChatbotRoutes
-// from internal/router) to avoid an import cycle — the router
-// package already imports this handler package. The route paths
-// must stay in sync with internal/router/bot_routes.go.
+// Mirror the public paths from internal/router/router.go here to avoid
+// importing the router, which already depends on this handler package.
 func botTestEngine(stub *stubBotService) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -224,8 +222,8 @@ func TestChatbotInfo_MissingPrologueField(t *testing.T) {
 // TestChatbotCompletion_AuthoriseFail covers criterion 6.
 func TestChatbotCompletion_AuthoriseFail(t *testing.T) {
 	stub := &stubBotService{
-		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error) {
-			return nil, common.CodeDataError, errors.New("no access to this chatbot")
+		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (service.ChatbotSSEFrame, common.ErrorCode, error) {
+			return service.ChatbotSSEFrame{}, common.CodeDataError, errors.New("no access to this chatbot")
 		},
 	}
 	r := botTestEngine(stub)
@@ -249,14 +247,8 @@ func TestChatbotCompletion_AuthoriseFail(t *testing.T) {
 // TestChatbotCompletion_StreamsSSE covers criterion 11.
 func TestChatbotCompletion_StreamsSSE(t *testing.T) {
 	stub := &stubBotService{
-		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error) {
-			ch := make(chan service.ChatbotSSEFrame, 4)
-			go func() {
-				defer close(ch)
-				ch <- service.ChatbotSSEFrame{Data: "hello", SessionID: "s1"}
-				ch <- service.ChatbotSSEFrame{Done: true}
-			}()
-			return ch, common.CodeSuccess, nil
+		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (service.ChatbotSSEFrame, common.ErrorCode, error) {
+			return service.ChatbotSSEFrame{Data: "hello", SessionID: "s1"}, common.CodeSuccess, nil
 		},
 	}
 	r := botTestEngine(stub)
@@ -292,8 +284,8 @@ func TestChatbotCompletion_StreamsSSE(t *testing.T) {
 // TestChatbotCompletion_LLMUnavailable covers criterion 12.
 func TestChatbotCompletion_LLMUnavailable(t *testing.T) {
 	stub := &stubBotService{
-		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error) {
-			return nil, common.CodeDataError, errors.New("LLM not available: timeout")
+		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (service.ChatbotSSEFrame, common.ErrorCode, error) {
+			return service.ChatbotSSEFrame{}, common.CodeDataError, errors.New("LLM not available: timeout")
 		},
 	}
 	r := botTestEngine(stub)
@@ -314,8 +306,8 @@ func TestChatbotCompletion_LLMUnavailable(t *testing.T) {
 // TestChatbotCompletion_SessionNotFound covers criterion 10.
 func TestChatbotCompletion_SessionNotFound(t *testing.T) {
 	stub := &stubBotService{
-		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error) {
-			return nil, common.CodeDataError, errors.New("session not found")
+		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (service.ChatbotSSEFrame, common.ErrorCode, error) {
+			return service.ChatbotSSEFrame{}, common.CodeDataError, errors.New("session not found")
 		},
 	}
 	r := botTestEngine(stub)
@@ -337,11 +329,9 @@ func TestChatbotCompletion_SessionNotFound(t *testing.T) {
 func TestChatbotCompletion_CreatesNewSession(t *testing.T) {
 	var capturedReq service.ChatbotCompletionRequest
 	stub := &stubBotService{
-		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error) {
+		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (service.ChatbotSSEFrame, common.ErrorCode, error) {
 			capturedReq = req
-			ch := make(chan service.ChatbotSSEFrame, 2)
-			close(ch)
-			return ch, common.CodeSuccess, nil
+			return service.ChatbotSSEFrame{SessionID: "s1"}, common.CodeSuccess, nil
 		},
 	}
 	r := botTestEngine(stub)
@@ -361,11 +351,9 @@ func TestChatbotCompletion_CreatesNewSession(t *testing.T) {
 func TestChatbotCompletion_ReusesSession(t *testing.T) {
 	var capturedReq service.ChatbotCompletionRequest
 	stub := &stubBotService{
-		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error) {
+		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (service.ChatbotSSEFrame, common.ErrorCode, error) {
 			capturedReq = req
-			ch := make(chan service.ChatbotSSEFrame, 2)
-			close(ch)
-			return ch, common.CodeSuccess, nil
+			return service.ChatbotSSEFrame{SessionID: "s1"}, common.CodeSuccess, nil
 		},
 	}
 	r := botTestEngine(stub)
@@ -378,8 +366,8 @@ func TestChatbotCompletion_ReusesSession(t *testing.T) {
 // TestChatbotCompletion_SessionTenantMismatch covers criterion 9.
 func TestChatbotCompletion_SessionTenantMismatch(t *testing.T) {
 	stub := &stubBotService{
-		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error) {
-			return nil, common.CodeDataError, errors.New("session not found")
+		chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (service.ChatbotSSEFrame, common.ErrorCode, error) {
+			return service.ChatbotSSEFrame{}, common.CodeDataError, errors.New("session not found")
 		},
 	}
 	r := botTestEngine(stub)
@@ -590,8 +578,7 @@ func TestBotRoutes_RequireAuth(t *testing.T) {
 		},
 	}
 	g := r.Group("/api/v1")
-	// Inline registration avoids the import cycle that
-	// RegisterChatbotRoutes would create (router -> handler).
+	// Mirror the production router without introducing an import cycle.
 	chatbot := g.Group("/chatbots")
 	chatbot.Use(func(c *gin.Context) { c.Next() })
 	chatbot.POST("/:dialog_id/completions", h.ChatbotCompletion)
@@ -985,6 +972,70 @@ func TestAgentbotCompletionFormInputs(t *testing.T) {
 		legacy, _ := fields["legacy"].(map[string]any)
 		if nested["value"] != json.Number("9007199254740993") || legacy["free"] == nil {
 			t.Fatalf("object changed: %#v", fields)
+		}
+	}
+}
+
+func TestChatbotCompletion_ResearchAndFilter(t *testing.T) {
+	var captured []service.ChatbotCompletionRequest
+	r := botTestEngine(&stubBotService{chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (service.ChatbotSSEFrame, common.ErrorCode, error) {
+		captured = append(captured, req)
+		return service.ChatbotSSEFrame{Data: "answer", Final: true, MessageID: "m", SessionID: "s", Reference: map[string]any{"chunks": []any{"c"}}}, common.CodeSuccess, nil
+	}})
+	const path = "/api/v1/chatbots/d1/completions"
+	for _, tc := range []struct {
+		raw  string
+		want any
+	}{
+		{"null", nil}, {"false", nil}, {"true", true}, {"0", 0}, {"1", 1}, {"2", 2}, {"3", 3}, {"4", 4},
+	} {
+		for _, flag := range []string{"null", "true", "false", "1", "0"} {
+			body := `{"question":"q","stream":false,"session_id":"s","doc_ids":"a,b","quote":true,"reasoning":` + tc.raw + `,"internet":` + flag + `}`
+			w := doJSON(r, http.MethodPost, path, body)
+			var env struct {
+				Code int
+				Data map[string]any
+			}
+			if json.Unmarshal(w.Body.Bytes(), &env) != nil || env.Code != 0 || env.Data["final"] != true || env.Data["id"] != "m" || !strings.Contains(w.Body.String(), `"chunks":["c"]`) {
+				t.Fatalf("non-stream response %s", w.Body.String())
+			}
+			req := captured[len(captured)-1]
+			if req.Stream || req.Reasoning != tc.want || req.DocIDs == nil || *req.DocIDs != "a,b" || !req.Quote || (req.Internet == nil) != (flag == "null") || req.Internet != nil && *req.Internet != (flag == "1" || flag == "true") {
+				t.Fatalf("request %s captured %#v", body, req)
+			}
+		}
+	}
+	before := len(captured)
+	for _, bad := range []string{`"reasoning":-1`, `"reasoning":5`, `"reasoning":1.0`, `"reasoning":1.5`, `"reasoning":"1"`, `"reasoning":[]`, `"internet":2`, `"internet":"0"`, `"internet":0.5`, `"doc_ids":["d"]`, `"reasoning":0,"reasoning":4`} {
+		w := doJSON(r, http.MethodPost, path, "{"+bad+"}")
+		var env struct{ Code int }
+		if json.Unmarshal(w.Body.Bytes(), &env) != nil || env.Code == 0 || len(captured) != before {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+	doJSON(r, http.MethodPost, path, `{}`)
+	if len(captured) != before+1 || captured[before].Internet != nil || captured[before].Reasoning != nil || captured[before].Quote || !captured[before].Stream {
+		t.Fatal("omitted fields lost defaults")
+	}
+}
+
+func TestChatbotCompletion_FailureHasNoDoneOrPrivateError(t *testing.T) {
+	r := botTestEngine(&stubBotService{chatbotCompleteFn: func(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (service.ChatbotSSEFrame, common.ErrorCode, error) {
+		if req.Stream {
+			if err := send(service.ChatbotSSEFrame{MessageID: "m", SessionID: "s", Data: "prefix"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return service.ChatbotSSEFrame{}, common.CodeServerError, errors.New("private provider detail")
+	}})
+	for _, body := range []string{`{"stream":false}`, `{"stream":true}`} {
+		w := doJSON(r, http.MethodPost, "/api/v1/chatbots/d1/completions", body)
+		raw := w.Body.String()
+		if strings.Contains(raw, "private") || strings.Contains(raw, "[DONE]") || strings.Contains(raw, `"data":true`) || strings.Contains(raw, `"final":true`) {
+			t.Fatal("unsafe failure", raw)
+		}
+		if strings.Contains(body, "true") && (!strings.Contains(raw, "prefix") || !strings.Contains(raw, `"code":500`)) {
+			t.Fatalf("missing public error %s", raw)
 		}
 	}
 }
