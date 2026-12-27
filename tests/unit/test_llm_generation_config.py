@@ -165,8 +165,20 @@ def test_sync_calls_keep_shared_configuration(method: str) -> None:
     assert all(snapshot == {key: before[key] for key in ("stop", "response_format") if key in before} for snapshot in seen)
 
 
-@pytest.mark.parametrize("model_class", [cv.Zhipu4V, cv.NvidiaCV])
-def test_vision_request_copies_nested_options_and_default(model_class: type, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_nvidia_vision_copies_nested_options_and_default() -> None:
+    model = cv.NvidiaCV.__new__(cv.NvidiaCV)
+    config = {"extra_body": {"sampling": ["caller"]}}
+    before = deepcopy(config)
+    options = model._chat_extra_body(config)
+    assert options == {"sampling": ["caller"]}
+    options["sampling"].append("provider")
+    assert config == before
+    assert model._chat_extra_body(None) is None
+    assert model._chat_extra_body({}) is None
+
+
+def test_vision_request_copies_nested_options_and_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    model_class = cv.Zhipu4V
     config = {"extra_body": {"sampling": ["caller"]}}
     before = deepcopy(config)
     seen: list[dict[str, Any]] = []
@@ -180,7 +192,7 @@ def test_vision_request_copies_nested_options_and_default(model_class: type, mon
     monkeypatch.setattr(cv.requests, "post", post)
     model = model_class.__new__(model_class)
     model.base_url, model.model_name, model.api_key, model.key = "https://fixture.invalid", "fixture", "fixture", "fixture"
-    args = ([], False) if model_class is cv.Zhipu4V else ([],)
+    args = ([], False)
     assert model._request(*args, config) == {"answer": "fixture"}
     assert config == before
     model._request(*args)

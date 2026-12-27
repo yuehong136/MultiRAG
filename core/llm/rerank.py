@@ -340,20 +340,18 @@ class LocalAIRerank(Base):
 class NvidiaRerank(Base):
     _FACTORY_NAME = "NVIDIA"
 
-    def __init__(self, key, model_name, base_url="https://ai.api.nvidia.com/v1/retrieval/nvidia/"):
-        if not base_url:
-            base_url = "https://ai.api.nvidia.com/v1/retrieval/nvidia/"
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
         self.model_name = model_name
-
-        if self.model_name == "nvidia/nv-rerankqa-mistral-4b-v3":
-            self.base_url = append_path_segment(base_url, "nv-rerankqa-mistral-4b-v3/reranking")
-        elif self.model_name == "nvidia/rerank-qa-mistral-4b":
-            self.base_url = append_path_segment(base_url, "reranking")
-            self.model_name = "nv-rerank-qa-mistral-4b:1"
+        root = (base_url or "https://integrate.api.nvidia.com/v1").rstrip("/")
+        if root in {"https://integrate.api.nvidia.com/v1", "https://integrate.api.nvidia.com", "https://ai.api.nvidia.com/v1/retrieval/nvidia"}:
+            root = "https://ai.api.nvidia.com/v1/retrieval/nvidia"
+            if model_name in {"nvidia/llama-3.2-nv-rerankqa-1b-v1", "nvidia/llama-3.2-nv-rerankqa-1b-v2", "nvidia/llama-3.2-nemoretriever-500m-rerank-v2"}:
+                root = append_path_segment(root, model_name.split("/", 1)[1].replace(".", "_"))
+            elif model_name == "nvidia/rerank-qa-mistral-4b":
+                self.model_name = "nv-rerank-qa-mistral-4b:1"
+            self.base_url = append_path_segment(root, "reranking")
         else:
-            # 目录里还有 llama-3.2-nv-rerankqa-1b-v1/v2，两个 if 都不命中时
-            # self.base_url 根本不存在，similarity 里会 AttributeError
-            self.base_url = append_path_segment(base_url, "reranking")
+            self.base_url = root if urlsplit(root).path.endswith(("/ranking", "/reranking")) else append_path_segment(ensure_api_version(root), "ranking")
 
         self.headers = {
             "accept": "application/json",

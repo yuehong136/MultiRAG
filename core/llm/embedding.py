@@ -913,17 +913,18 @@ class GeminiEmbed(Base):
 class NvidiaEmbed(Base):
     _FACTORY_NAME = "NVIDIA"
 
-    def __init__(self, key: str | None, model_name: str, base_url: str | None = "https://integrate.api.nvidia.com/v1/embeddings") -> None:
-        if not base_url:
-            base_url = "https://integrate.api.nvidia.com/v1/embeddings"
+    def __init__(self, key: str | None, model_name: str, base_url: str | None = None) -> None:
+        base_url = (base_url or "https://integrate.api.nvidia.com/v1").rstrip("/")
         self.api_key = key
-        self.base_url = base_url if urlsplit(base_url).path.rstrip("/").endswith("/embeddings") else append_path_segment(ensure_api_version(base_url), "embeddings")
+        self.base_url = base_url if urlsplit(base_url).path.endswith("/embeddings") else append_path_segment(ensure_api_version(base_url), "embeddings")
         self.headers = {
             "accept": "application/json",
             "Content-Type": "application/json",
             "authorization": f"Bearer {self.api_key}",
         }
         self.model_name = model_name
+        if self.base_url != "https://integrate.api.nvidia.com/v1/embeddings":
+            return
         if model_name == "nvidia/embed-qa-4":
             self.base_url = "https://ai.api.nvidia.com/v1/retrieval/nvidia/embeddings"
             self.model_name = "NV-Embed-QA"
