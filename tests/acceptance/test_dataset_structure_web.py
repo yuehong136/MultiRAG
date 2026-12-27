@@ -123,6 +123,12 @@ def _mobile(page: Page, env: Data, view: WebAcceptance) -> None:
     search.get_by_role("button", name="返回概览").click()
     expect(page.get_by_text("Year", exact=True).first).to_be_visible()
     view._screenshot(page, "timeline", "dark", (390, 844), status="Narrow timeline and per-type controls")
+    template = graph(env, "timeline")["templates"][0]["template_id"]
+    page.goto(f"{page.url}&template={template}")
+    expect(page.get_by_text("Year", exact=True).first).to_be_visible()
+    search.get_by_role("searchbox").fill("Stars")
+    search.get_by_role("searchbox").press("Enter")
+    expect(page.get_by_text("未找到相关节点", exact=False)).to_be_visible()
     remove = page.get_by_role("button", name="删除成果", exact=True)
     remove.click()
     dialog = page.get_by_role("alertdialog")
@@ -130,12 +136,17 @@ def _mobile(page: Page, env: Data, view: WebAcceptance) -> None:
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
     assert len(parts(env)) == 6
+    expect(search.get_by_role("searchbox")).to_have_value("Stars")
+    assert parse_qs(urlsplit(page.url).query)["template"] == [template]
     remove.click()
     with page.expect_response(lambda r: r.request.method == "DELETE") as cleared:
         dialog.get_by_role("button", name="删除成果", exact=True).click()
     assert parse_qs(urlsplit(cleared.value.url).query) == {"type": ["timeline"]}
     assert cleared.value.json()["code"] == 0
     expect(page.get_by_text("先用对应模板编译文档", exact=False)).to_be_visible()
+    expect(search.get_by_role("searchbox")).to_have_value("")
+    query = parse_qs(urlsplit(page.url).query)
+    assert "template" not in query and query["kind"] == ["timeline"]
     assert len(parts(env)) == 5 and not graph(env, "timeline")["templates"]
     assert len(graph(env, "graph")["templates"]) == 2 and len(env["index"].read(env["source"])) == 36
     view._screenshot(page, "cleared", "dark", (390, 844), status="Only the timeline results were deleted")
