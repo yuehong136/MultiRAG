@@ -33,7 +33,7 @@ from huggingface_hub import snapshot_download
 from api.utils.file_utils import get_home_cache_dir
 from common import settings
 from common.log_utils import log_exception
-from common.token_utils import chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response, truncate
+from common.token_utils import chat_tokens_from_response, cohere_meta_tokens, num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
 from core.llm.dashscope_transport import native_http_api_url
 
@@ -449,7 +449,6 @@ class CoHereRerank(Base):
         self.model_name = model_name.split("___")[0]
 
     def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
-        token_count = num_tokens_from_string(query) + sum([num_tokens_from_string(t) for t in texts])
         res = self.client.rerank(
             model=self.model_name,
             query=query,
@@ -458,6 +457,9 @@ class CoHereRerank(Base):
             return_documents=False,
         )
         rank = _rank_from_results(res.results, len(texts))
+        token_count = cohere_meta_tokens(res)
+        if token_count is None:
+            token_count = num_tokens_from_string(query) + sum(num_tokens_from_string(t) for t in texts)
         return rank, token_count
 
 
@@ -721,12 +723,21 @@ class GPUStackRerank(Base):
         return rank, sum(num_tokens_from_string(t) for t in texts)
 
 
+class PPIORerank(JinaRerank):
+    _FACTORY_NAME = "PPIO"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
+        super().__init__(key, model_name, append_path_segment(base_url or "https://api.ppinfra.com/v3/openai", "rerank"))
+
+
 class NovitaRerank(JinaRerank):
     _FACTORY_NAME = "NovitaAI"
 
     def __init__(self, key, model_name, base_url="https://api.novita.ai/v3/openai/rerank"):
         if not base_url:
             base_url = "https://api.novita.ai/v3/openai/rerank"
+        if urlsplit(base_url).path.rstrip("/").endswith(("/openai", "/v1")):
+            base_url = append_path_segment(base_url, "rerank")
         super().__init__(key, model_name, base_url)
 
 

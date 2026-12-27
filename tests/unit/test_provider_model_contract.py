@@ -103,3 +103,24 @@ def test_upstream_model_types_resolve_to_distinct_registered_capabilities() -> N
     assert old.resolved_model("vision_model").model == "old"
     assert both.resolved_model("image2text_model").model == "new"
     assert both.resolved_model("vision_model").model == "new"
+
+
+def test_ppio_registered_capabilities() -> None:
+    import json
+    from pathlib import Path
+
+    from core.llm import ChatModel, EmbeddingModel, RerankModel
+
+    configs = Path(__file__).resolve().parents[2] / "configs"
+    catalog = next(row for row in json.loads((configs / "llm_factories.json").read_text())["factory_llm_infos"] if row["name"] == "PPIO")
+    actual = {row["llm_name"]: row["mdl_type"] for row in catalog["llm"] if row["mdl_type"] != "chat"}
+    assert actual == {"qwen/qwen3-embedding-8b": "embedding", "qwen/qwen3-embedding-0.6b": "embedding", "baai/bge-m3": "embedding", "baai/bge-reranker-v2-m3": "rerank"}
+    provider = json.loads((configs / "models" / "ppio.json").read_text())
+    assert {row["name"]: row["model_types"][0] for row in provider["models"] if "chat" not in row["model_types"]} == actual
+    for registry in (ChatModel, EmbeddingModel, RerankModel):
+        assert "PPIO" in registry
+    for url in [None, "https://private.invalid/v3/openai"]:
+        for registry, endpoint in [(EmbeddingModel, "embeddings"), (RerankModel, "rerank")]:
+            root = url or catalog["url"]
+            assert registry["PPIO"]("fixture", "model", url).base_url == f"{root}/{endpoint}"
+            assert registry["PPIO"]("fixture", "model", f"{root}/{endpoint}").base_url == f"{root}/{endpoint}"

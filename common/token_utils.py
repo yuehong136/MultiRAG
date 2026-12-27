@@ -55,6 +55,21 @@ def embedding_token_count(value: object, previous: int = 0) -> int:
     return previous + value
 
 
+def cohere_meta_tokens(response: Any) -> int | None:
+    """Cohere SDK represents V1 token counts as optional floats."""
+    meta = getattr(response, "meta", None)
+    tokens = getattr(meta, "tokens", None)
+    prompt = getattr(tokens, "input_tokens", None)
+    completion = getattr(tokens, "output_tokens", None)
+    if prompt is None and completion is None:
+        return None
+    total = 0
+    for value in (prompt, completion):
+        if value is not None:
+            total = embedding_token_count(value, total)
+    return total
+
+
 def total_token_count_from_response(resp):
     """
     Extract token count from LLM response in various formats.

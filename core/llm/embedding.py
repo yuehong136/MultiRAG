@@ -39,7 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 from api.utils.file_utils import get_home_cache_dir
 from common import settings
 from common.exceptions import ModelException
-from common.token_utils import chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response, truncate
+from common.token_utils import chat_tokens_from_response, cohere_meta_tokens, num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version
 from common.volc_auth import decode_volc_key
 from core.llm import HUNYUAN_URLS, aimlapi_endpoint
@@ -982,10 +982,17 @@ class NewAPIEmbed(OpenAIEmbed):
 class CoHereEmbed(Base):
     _FACTORY_NAME = "Cohere"
 
-    def __init__(self, key, model_name, base_url=None):
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
         from cohere import Client
 
-        self.client = Client(api_key=key)
+        options: dict[str, Any] = {}
+        if base_url and base_url.strip():
+            endpoint = base_url.strip()
+            parsed = urlsplit(endpoint)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
+                raise ValueError("Invalid Cohere embedding endpoint")
+            options["base_url"] = endpoint
+        self.client = Client(api_key=key, httpx_client=httpx.Client(timeout=30, follow_redirects=False), **options)
         self.model_name = model_name
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
@@ -996,8 +1003,10 @@ class CoHereEmbed(Base):
         return vectors[0], tokens
 
     def _call(self, batch: list[str], input_type: str = "search_document") -> tuple[Any, int]:
-        res = _model_request(self.client.embed, texts=batch, model=self.model_name, input_type=input_type, embedding_types=["float"], truncate="END")
-        return res.embeddings.float, total_token_count_from_response(res)
+        # Batches are already bounded here. The SDK's second merge drops meta.tokens.
+        res = _model_request(self.client.embed, texts=batch, model=self.model_name, input_type=input_type, embedding_types=["float"], truncate="END", batching=False)
+        count = cohere_meta_tokens(res)
+        return res.embeddings.float, total_token_count_from_response(res) if count is None else count
 
 
 class TogetherAIEmbed(OpenAIEmbed):
@@ -1415,12 +1424,21 @@ class GPUStackEmbed(OpenAIEmbed):
         self.model_name = model_name
 
 
+class PPIOEmbed(SILICONFLOWEmbed):
+    _FACTORY_NAME = "PPIO"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
+        super().__init__(key, model_name, append_path_segment(base_url or "https://api.ppinfra.com/v3/openai", "embeddings"))
+
+
 class NovitaEmbed(SILICONFLOWEmbed):
     _FACTORY_NAME = "NovitaAI"
 
     def __init__(self, key, model_name, base_url="https://api.novita.ai/v3/openai/embeddings"):
         if not base_url:
             base_url = "https://api.novita.ai/v3/openai/embeddings"
+        if urlsplit(base_url).path.rstrip("/").endswith(("/openai", "/v1")):
+            base_url = append_path_segment(base_url, "embeddings")
         super().__init__(key, model_name, base_url)
 
 

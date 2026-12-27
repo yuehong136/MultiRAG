@@ -94,3 +94,28 @@ def test_cohere_embedding_and_rerank_keep_dedicated_adapters() -> None:
     assert ChatModel["Cohere"] is chat.LiteLLMBase
     assert EmbeddingModel["Cohere"].__module__ == "core.llm.embedding"
     assert RerankModel["Cohere"].__module__ == "core.llm.rerank"
+
+
+@pytest.mark.parametrize("location", ["response", "delta", "event", "none", "bad"])
+async def test_cohere_tool_usage_variants(location: str) -> None:
+    event: dict[str, Any] = {"type": "message-end", "delta": {"finish_reason": "COMPLETE"}}
+    usage = {"tokens": {"input_tokens": 4, "output_tokens": 2}}
+    if location == "response":
+        event["response"] = {"usage": usage}
+        event["delta"]["usage"] = {"tokens": {"input_tokens": 99, "output_tokens": 99}}
+    elif location == "delta":
+        event["delta"]["usage"] = usage
+    elif location == "event":
+        event["usage"] = usage
+    elif location == "bad":
+        event["usage"] = {"tokens": {"input_tokens": True, "output_tokens": 2}}
+    response = httpx2.Response(200, text="data: " + json.dumps(event) + "\n\n")
+    if location == "bad":
+        with pytest.raises(ValueError, match="Cohere usage"):
+            await anext(cohere_tools._events(response))
+        return
+    (chunk,) = [chunk async for chunk in cohere_tools._events(response)]
+    if location == "none":
+        assert chunk.usage is None
+    else:
+        assert chunk.usage is not None and (chunk.usage.prompt_tokens, chunk.usage.completion_tokens, chunk.usage.total_tokens) == (4, 2, 6)
