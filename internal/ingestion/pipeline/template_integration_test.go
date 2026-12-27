@@ -757,8 +757,8 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 		t.Fatalf("glob templates: %v", err)
 	}
 	sort.Strings(files)
-	if len(files) != 14 {
-		t.Fatalf("found %d built-in templates, want 14", len(files))
+	if len(files) != 13 {
+		t.Fatalf("found %d built-in templates, want 13", len(files))
 	}
 
 	for _, file := range files {
@@ -791,7 +791,7 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 				name, body, expected = "cities.csv", []byte("city,country\nParis,France\n"), "Paris"
 			case "ingestion_pipeline_email.json":
 				name, body, expected = "sample.eml", []byte("Subject: Hello\r\nContent-Type: text/plain\r\n\r\nHello email"), "Hello email"
-			case "ingestion_pipeline_qa.json", "ingestion_pipeline_tag.json":
+			case "ingestion_pipeline_qa.json":
 				name, body, expected = "pairs.txt", []byte("Example question?\tExample.answer,extra\nSecond question?\tSecond.answer"), "Example question"
 			case "ingestion_pipeline_presentation.json":
 				name, body, expected = "deck.pptx", templateSlides(t), "First slide"
@@ -843,9 +843,7 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 			if name == "deck.pptx" && (len(chunks) != 2 || chunks[1]["text"] != "Second slide") {
 				t.Fatalf("slide order: %v", chunks)
 			}
-			if templateUsesComponent(t, templateBytes, "TagChunker") && chunks[0]["tag_kwd"] == nil {
-				t.Fatalf("missing tags: %v", chunks[0])
-			}
+
 		})
 	}
 }
@@ -1174,9 +1172,13 @@ func TestPipelineRun_LanguageReachesPairTokenizers(t *testing.T) {
 	}
 	for _, name := range []string{"qa", "tag"} {
 		t.Run(name, func(t *testing.T) {
-			raw, err := os.ReadFile(filepath.Join(repoRootFromPipelineTest(t), "agent", "templates", "ingestion_pipeline_"+name+".json"))
+			raw, err := os.ReadFile(filepath.Join(repoRootFromPipelineTest(t), "agent", "templates", "ingestion_pipeline_qa.json"))
 			if err != nil {
 				t.Fatal(err)
+			}
+			// TagChunker remains available to saved custom canvases.
+			if name == "tag" {
+				raw = []byte(strings.ReplaceAll(string(raw), "QAChunker", "TagChunker"))
 			}
 			mem := withRealTemplateDeps(t)
 			doc := seedTemplateDocument(t, mem, sample+".txt", "tagging", "pairs.txt", sample+"\tRAG,ops.test\nsecond\tother")

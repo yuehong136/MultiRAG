@@ -41,7 +41,7 @@ func TestUpdateDatasetDocumentParserValidation(t *testing.T) {
 		{"doc", "slides.PPTX", "manual", false}, {"doc", "slides.PPTX", "presentation", true},
 	} {
 		doc := entity.Document{Type: c.typ, Name: &c.name}
-		code, err := service.validateDatasetDocumentUpdate(nil, &doc, &UpdateDatasetDocumentRequest{ParserID: &c.parser}, map[string]bool{"parser_id": true})
+		code, err := service.validateDatasetDocumentUpdate(nil, &doc, &UpdateDatasetDocumentRequest{ParseType: new(1), ParserID: &c.parser}, map[string]bool{"parser_id": true})
 		if (err == nil) != c.valid || (code == common.CodeSuccess) != c.valid {
 			t.Fatalf("unexpected parser validation for %s/%s", c.typ, c.parser)
 		}

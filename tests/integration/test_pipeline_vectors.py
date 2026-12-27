@@ -474,9 +474,19 @@ def test_document_delivery_claim_survives_commits_and_replays_unconfirmed_result
         assert db.get(Task, task_id).progress == 1
 
 
+def _uploaded_graph(template: str) -> dict[str, Any]:
+    from pathlib import Path
+
+    # Saved custom graphs can still contain TagChunker after retiring the catalog entry.
+    name = "qa" if template == "tag" else template
+    raw = (Path(__file__).parents[2] / "agent/templates" / f"ingestion_pipeline_{name}.json").read_text()
+    if template == "tag":
+        raw = raw.replace("QAChunker", "TagChunker")
+    return json.loads(raw)["dsl"]
+
+
 @pytest.mark.parametrize(("template", "payload", "expected"), [("one", "alpha beta", "alpha beta"), ("qa", "Q: sun\tA: star", "star"), ("tag", "alpha beta\tsolar", "alpha beta")])
 def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, template: str, payload: str, expected: str) -> None:
-    from pathlib import Path
 
     import numpy as np
 
@@ -485,7 +495,7 @@ def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pyt
 
     env = ingest_api
     tenant, doc, kb = env["owners"][0], env["b"], env["kb"]
-    dsl = json.loads((Path(__file__).parents[2] / "agent/templates" / f"ingestion_pipeline_{template}.json").read_text())["dsl"]
+    dsl = _uploaded_graph(template)
     with Session(env["engine"]) as db:
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
         db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=env["canvas"]))
@@ -582,7 +592,6 @@ def test_invalid_pipeline_output_has_no_index_or_counter_side_effects(ingest_api
 )
 def test_uploaded_dutch_pipeline_preserves_terms_and_tags(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, template: str, payload: str) -> None:
     """Upload through REST, execute the bound graph, and inspect physical Milvus fields with a fresh client."""
-    from pathlib import Path
 
     import requests
 
@@ -595,7 +604,7 @@ def test_uploaded_dutch_pipeline_preserves_terms_and_tags(ingest_api: dict[str, 
     env = ingest_api
     tenant, kb, flow = env["owners"][0], env["kb"], env["canvas"]
     filename = "fietsen huizen.txt"
-    dsl = json.loads((Path(__file__).parents[2] / "agent/templates" / f"ingestion_pipeline_{template}.json").read_text())["dsl"]
+    dsl = _uploaded_graph(template)
     config: dict[str, Any] = {}
     manifest = env["ingest_manifest"]
     manifest["objects"].append(f"{kb}/{filename}")

@@ -132,3 +132,14 @@ def test_legacy_image_document_suffix_drives_builtin_selection(suffix: str) -> N
             resolve_parser_mode("naive", A, pipeline_id="", filename=name, file_type="doc")
         assert media_parser("doc", name + ".pdf") is None
         assert media_parser("doc", value) is None
+
+
+def test_retired_tag_requires_an_explicit_replacement() -> None:
+    assert resolve_parser_mode("tag", None) == ParserModePlan("builtin", "tag", "", False)
+    assert resolve_parser_mode("tag", None, chunk_method="book") == ParserModePlan("builtin", "book", "", True)
+    assert resolve_parser_mode("tag", None, pipeline_id=A).pipeline_id == A
+    with pytest.raises(ValueError, match="supported builtin parser"):
+        resolve_parser_mode("tag", A, pipeline_id="")
+    for parser in ("tag", "naive"):
+        with pytest.raises(ValueError, match="supported builtin parser"):
+            resolve_parser_mode(parser, None, chunk_method="tag")

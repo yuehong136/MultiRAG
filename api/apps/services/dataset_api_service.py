@@ -36,7 +36,7 @@ from api.db.services.pipeline_operation_log_service import PipelineOperationLogS
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
 from api.db.services.user_service import TenantService, UserService
 from api.utils.api_utils import deep_merge, flatten_parent_child_config, get_parser_config, remap_dictionary_keys, verify_embedding_availability
-from api.utils.builtin_pipelines import builtin_parser_error, canonical_parser_id, is_builtin_parser, parser_unavailable_reason
+from api.utils.builtin_pipelines import builtin_parser_error, canonical_parser_id, is_builtin_parser
 from api.utils.document_pipeline_validation import merge_pipeline_parameters, pipeline_definition, pipeline_with_parameters, validate_document_pipeline
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common import settings
@@ -164,8 +164,6 @@ def create_dataset(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bo
     final_parser_id = req.pop("parser_id", extension_method or parser_id or "naive")
     if not is_builtin_parser(final_parser_id):
         return False, builtin_parser_error()
-    if err := parser_unavailable_reason(final_parser_id):
-        return False, err
 
     name = req.pop("name").strip()
     if KnowledgebaseService.name_exists(db, name=name, tenant_id=tenant_id):
@@ -348,6 +346,8 @@ def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, 
         config = _pipeline_config(db, tenant_id, dsl, patch, previous=None if switched else stored)
     else:
         method = req.get("parser_id") or builtin
+        if method == "tag":
+            raise ValueError("Select a supported builtin parser before leaving the pipeline.")
         switched = bool(current) or canonical_parser_id(method) != canonical_parser_id(builtin)
         if not switched and not patch:
             return
@@ -434,10 +434,6 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
         req["parser_id"] = req.pop("chunk_method")
     if "parser_id" in req and not is_builtin_parser(req["parser_id"]):
         return False, builtin_parser_error()
-
-    # tag 守卫（parser_id 可能来自 chunk_method 或 ext）
-    if (pid := req.get("parser_id")) and (err := parser_unavailable_reason(pid)):
-        return False, err
 
     # 抽出 connectors，不写入 KB 表（仅在显式传入时绑定，避免误清空已有关联）
     connectors_provided = "connectors" in req

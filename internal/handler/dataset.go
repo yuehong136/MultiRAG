@@ -179,6 +179,17 @@ func bindDatasetWrite(c *gin.Context, req any) error {
 	if err := c.ShouldBindBodyWithJSON(&keys); err != nil {
 		return err
 	}
+	for key := range keys {
+		switch strings.ToLower(key) {
+		case "parser_id", "pipeline_id", "parse_type":
+			if key != strings.ToLower(key) {
+				return fmt.Errorf("invalid parser selection field %q", key)
+			}
+			if raw, ok := keys["parse_type"]; !ok || string(raw) == "null" {
+				return fmt.Errorf("parse_type is required when selecting a parser")
+			}
+		}
+	}
 	if _, retired := keys["chunk_method"]; retired {
 		return fmt.Errorf("Use parser_id for builtin parsers")
 	}
