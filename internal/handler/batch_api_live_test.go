@@ -160,7 +160,7 @@ func TestBatchGoAPI(t *testing.T) {
 	cs := service.NewConnectorService()
 	readEngine := &batchGReadEngine{}
 	chunkService := chunkservice.NewChunkService(readEngine)
-	routes := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(us), handler.NewTenantHandler(ts, us), nil, handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), handler.NewStatsHandler(service.NewStatsService()), handler.NewChunkStoreHandler(service.NewChunkStoreService()), handler.NewChunkHandler(chunkService, us), handler.NewChatHandler(service.NewChatService(), us), nil, nil, nil, handler.NewConnectorHandler(cs, us), handler.NewSearchHandler(service.NewSearchService(), us), nil, nil, nil, nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(us), handler.NewTenantHandler(ts, us), nil, handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), handler.NewStatsHandler(service.NewStatsService()), handler.NewChunkStoreHandler(service.NewChunkStoreService()), handler.NewChunkHandler(chunkService, us), handler.NewChatHandler(service.NewChatService(), us), nil, nil, nil, handler.NewConnectorHandler(cs, us), handler.NewSearchHandler(service.NewSearchService(), us), nil, handler.NewMemoryHandler(service.NewMemoryService()), nil, nil, nil, nil, nil)
 	routes.SetMCPHandler(handler.NewMCPHandler(service.NewMCPServiceWithDiscovery(func(ctx context.Context, opts utility.FetchOptions) ([]utility.Tool, error) {
 		if opts.URL != "https://example.invalid/mcp" || opts.Headers["Authorization"] != "secret-header" || opts.ServerType != "sse" {
 			return nil, fmt.Errorf("unexpected MCP discovery request")
@@ -332,6 +332,37 @@ func TestBatchGoAPI(t *testing.T) {
 		if err := read.QueryRow("SELECT count(*) FROM t_ai_connectors WHERE id=$1", id).Scan(&n); err != nil || n != 0 {
 			t.Fatal("delete readback", n, err)
 		}
+	})
+	t.Run("TeamMemoryUpdate", func(t *testing.T) {
+		const path = "/api/v1/memories/g-memory"
+		for _, row := range []entity.Memory{
+			{ID: "g-memory", Name: "shared", TenantID: "g-owner", Permissions: "team"},
+			{ID: "g-private", Name: "private", TenantID: "g-owner", Permissions: "me"},
+		} {
+			if err := dao.DB.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := snapshot("t_ai_memories")
+		for _, actor := range []string{"g-invite", "g-inactive", "g-other"} {
+			check("PUT", path, actor, `{"description":"denied"}`, common.CodeForbidden)
+		}
+		check("PUT", path, "g-member", `{"permissions":"me","name":"denied"}`, common.CodeForbidden)
+		check("PUT", "/api/v1/memories/g-private", "g-member", `{"description":"denied"}`, common.CodeForbidden)
+		if snapshot("t_ai_memories") != before {
+			t.Fatal("denied memory edit wrote rows")
+		}
+		result := check("PUT", path, "g-member", `{"permissions":"team","description":"allowed","name":"private"}`, common.CodeSuccess)
+		if data := result["data"].(map[string]any); data["tenant_id"] != "g-owner" || data["name"] != "private(1)" || data["description"] != "allowed" {
+			t.Fatal("wrong shared memory update", data)
+		}
+		check("PUT", path, "g-owner", `{"permissions":"me"}`, common.CodeSuccess)
+		check("PUT", path, "g-member", `{"description":"no longer allowed"}`, common.CodeForbidden)
+		var n int
+		if err := read.QueryRow("SELECT count(*) FROM t_ai_memories WHERE id='g-memory' AND tenant_id='g-owner' AND permissions='me' AND name='private(1)' AND description='allowed'").Scan(&n); err != nil || n != 1 {
+			t.Fatal("memory update readback", n, err)
+		}
+		execSQL("DELETE FROM t_ai_memories WHERE id IN ('g-memory','g-private')")
 	})
 	t.Run("AgentRerunRetired", func(t *testing.T) {
 		for _, path := range []string{"/api/v1/agents/rerun", "/v1/canvas/rerun"} {
