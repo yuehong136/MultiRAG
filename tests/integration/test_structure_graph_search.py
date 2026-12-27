@@ -1,0 +1,67 @@
+"""Keyword focus and semantic fallback over real SQL and Milvus publication boundaries."""
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from api.db.services import structure_graph_service
+from tests.support.dataset_search_http import request
+from tests.support.dataset_search_http import search_api as search_api
+from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
+from tests.support.structure_graph_search import graph_sources as graph_sources
+
+Data = dict[str, Any]
+
+
+def _fetch(env: Data, path: str, **params: str) -> Data:
+    response = request(env, "GET", path, params=params)
+    result = response.json()
+    assert response.status_code == 200 and result["code"] == 0, result
+    assert "no-store" in response.headers["Cache-Control"]
+    return result["data"]
+
+
+def test_compiled_graph_queries(graph_sources: Data, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = graph_sources
+    path = f"/documents/{env['doc']}/structure/graph"
+    encode = Mock(return_value=([1.0] + [0.0] * 767, 0))
+    bundle = AsyncMock(return_value=SimpleNamespace(encode_queries=encode))
+    monkeypatch.setattr(structure_graph_service, "build_named_bundle_async", bundle)
+    (all_nodes,) = _fetch(env, path)["templates"]
+    assert len(all_nodes["entities"]) == 4 and len(all_nodes["relations"]) == 3
+    for query in ("Mars", "red PLANET", "mar", "Martian soil"):
+        (focused,) = _fetch(env, path, keywords=query)["templates"]
+        assert focused["template_id"] == env["template"]
+        assert {r["name"] for r in focused["entities"]} == {"Orbit", "Mars", "Phobos"}
+        assert {(r["from"], r["to"]) for r in focused["relations"]} == {("Orbit", "Mars"), ("Mars", "Phobos")}
+        assert {i for r in focused["entities"] for i in r["source_chunk_ids"]} == {"e-Orbit", "e-Mars", "e-Phobos"}
+    bundle.assert_awaited_once_with(env["owners"][0], "embedding", "controlled")
+    encode.assert_called_once_with("martian soil")
+    bundle.side_effect = RuntimeError("embedding unavailable")
+    assert _fetch(env, path, keywords="foreign")["templates"] == []
+    assert request(env, "GET", path.replace(env["doc"], env["second_doc"])).json()["code"] != 0
+    denied = {**env, "dataset": env["foreign"]}
+    assert request(denied, "GET", path).json()["code"] != 0
+
+    graph = "/artifacts/graph"
+
+    def titles(**params: str) -> list[str]:
+        data = _fetch(env, graph, **params)
+        nodes = {n["slug"] for n in data["entities"]}
+        assert {key for edge in data["relations"] for key in edge.values()} == nodes
+        assert all("content_with_weight" not in n for n in data["entities"])
+        return [n["name"] for n in data["entities"]]
+
+    assert set(titles()) == {"Atlas", "Earth", "Moon", "Rare"}
+    for query in ("Rare", "Uncommon", "calendar"):
+        assert titles(keywords=query) == ["Rare", "Earth"]
+    assert titles(top_n="2") == titles(topN="2") == ["Atlas", "Earth"]
+    assert titles(top_n="0") == titles(top_n="-1") == []
+    assert titles(top_n="bad") == titles(top_n="9000") == titles()
+    assert titles(keywords="Rare", node="concept/earth") == ["Earth", "Moon"]
+    assert titles(keywords="Rare", node="missing") == []
+    for hidden in ("Alone", "unknown", "article body", "Private"):
+        assert titles(keywords=hidden) == []
+    assert request(denied, "GET", graph).json()["code"] != 0

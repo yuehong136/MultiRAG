@@ -150,6 +150,7 @@ ISOLATED_STORAGE_TESTS = frozenset(
         "test_document_image_read_service.py",
         "test_document_ingest.py",
         "test_document_navigation_lifecycle.py",
+        "test_structure_graph_search.py",
         "test_pipeline_vectors.py",
         "test_worker_document_features.py",
         "test_document_parse_retirement.py",

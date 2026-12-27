@@ -88,6 +88,15 @@ def test_graph_build_all_and_individual_kinds(structures: Data) -> None:
             assert set(node["source_doc_ids"]) == set(env["documents"])
             assert {entry["document_id"] for entry in node["sources"]} == set(env["documents"])
             assert next(entry["document_name"] for entry in node["sources"] if entry["document_id"] == env["documents"][1]) == "second.txt"
+        if kind == "graph":
+            for keyword in ("STARS", "tar"):
+                result = request(env, "GET", base, params={"kind": kind, "keywords": keyword})
+                assert result.status_code == 200, result.text
+                (focused,) = result.json()["data"]["templates"]
+                assert focused["template_name"] == "Stars"
+                assert {e["name"] for e in focused["entities"]} == {"Stars", "West", "East"}
+                assert {s["document_id"] for e in focused["entities"] for s in e["sources"]} == set(env["documents"])
+            assert request(env, "GET", base, params={"kind": "timeline", "keywords": "Stars"}).json()["data"]["templates"] == []
         with Session(env["engine"]) as db:
             kb = db.get(Knowledgebase, env["dataset"])
             assert getattr(kb, f"{name}_task_id") == task and getattr(kb, f"{name}_task_finish_at")

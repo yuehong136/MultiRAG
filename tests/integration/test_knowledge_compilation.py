@@ -839,7 +839,7 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
         if config.get("kind") == "page_index":
             prompt, _ = structure._struct_hypergraph_prompts(config, "en")
             assert "no direct body" in prompt and "50–100 English words" in prompt and "80–180 Chinese characters" in prompt
-            return [{"name": "isolated", "description": "A precedes B."}], []
+            return [{"name": "isolated", "description": "A precedes B.", "aliases": ["index-topic"]}], []
         if config["global_rules"] == "Events":
             return [{"name": n} for n in ("A", "B", "isolated")], [{"source": "A", "target": "B", "type": "before"}]
         return [{"name": "isolated"}], []
@@ -976,6 +976,13 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             actor[0] = foreign
             assert (await client.get(path)).json()["code"] != 0
             assert len(lookups) == 1
+            actor[0] = member
+            (page_result,) = (await client.get(path, params={"keywords": "INDEX-TOPIC"})).json()["data"]["templates"]
+            assert page_result["template_id"] == keys[2]
+            assert page_result["entities"][0]["description"] == "A precedes B."
+            assert page_result["entities"][0]["source_chunk_ids"] == [chunk]
+            (timeline,) = (await client.get(path, params={"keywords": " A "})).json()["data"]["templates"]
+            assert timeline["template_id"] == keys[0] and timeline["relations"] == graphs[0]["relations"]
 
             # Published names remain available when a child is no longer configured.
             actor[0] = owner
