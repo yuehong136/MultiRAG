@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -54,14 +56,14 @@ func TestHeartbeatResponseValidationAndRetry(t *testing.T) {
 			port, _ := strconv.Atoi(portText)
 			h := NewHeartbeatSender(nil, common.ServerTypeAPI, "owned-api", "127.0.0.1", 9380)
 			h.client = utility.NewHTTPClientBuilder().WithHost(host).WithPort(port).WithTimeout(time.Second).Build()
-			err := h.SendHeartbeat()
+			err := h.SendHeartbeat(context.Background())
 			if (err == nil) != tc.valid || h.lastSuccess != tc.valid {
 				t.Fatalf("valid=%v success=%v err=%v", tc.valid, h.lastSuccess, err)
 			}
 			if err != nil && strings.Contains(err.Error(), tc.body) {
 				t.Fatal("raw remote response exposed")
 			}
-			if err = h.SendHeartbeat(); (err == nil) != tc.valid {
+			if err = h.SendHeartbeat(context.Background()); (err == nil) != tc.valid {
 				t.Fatalf("retry changed: %v", err)
 			}
 			want := 2
@@ -77,7 +79,7 @@ func TestHeartbeatResponseValidationAndRetry(t *testing.T) {
 
 func TestHeartbeatNilSenderFailsWithoutPanic(t *testing.T) {
 	var h *HeartbeatSender
-	if h.SendHeartbeat() == nil || h.InitHTTPClient() == nil {
+	if h.SendHeartbeat(context.Background()) == nil || h.InitHTTPClient() == nil {
 		t.Fatal("nil sender reported success")
 	}
 }
@@ -99,11 +101,50 @@ func TestHeartbeatTransportFailureRetries(t *testing.T) {
 	h := NewHeartbeatSender(nil, common.ServerTypeAPI, "owned-api", "127.0.0.1", 9380)
 	h.client = utility.NewHTTPClientBuilder().WithHost(host).WithPort(port).WithTimeout(time.Second).Build()
 	for i := 0; i < 2; i++ {
-		if h.SendHeartbeat() == nil || h.lastSuccess {
+		if h.SendHeartbeat(context.Background()) == nil || h.lastSuccess {
 			t.Fatal("transport error reported success")
 		}
 	}
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("transport failure prevented retry: %d", got)
+	}
+}
+
+func TestHeartbeatCanceledDuringRequest(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fixture := registeredModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Content-Type") != "application/json" {
+			t.Error("missing JSON content type")
+		}
+		close(entered)
+		<-release
+	}))
+	defer close(release)
+	address, _ := url.Parse(fixture.URL)
+	port, _ := strconv.Atoi(address.Port())
+	h := NewHeartbeatSender(nil, common.ServerTypeWorker, "worker", "127.0.0.1", -1)
+	h.client = utility.NewHTTPClientBuilder().WithHost(address.Hostname()).WithPort(port).WithTimeout(10 * time.Second).Build()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- h.SendHeartbeat(ctx) }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no HTTP heartbeat received")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) || h.lastSuccess {
+			t.Fatalf("canceled request: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation did not release heartbeat sender")
+	}
+	h.lastSuccess = true
+	if err := h.SendHeartbeat(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cached success masked cancellation: %v", err)
 	}
 }

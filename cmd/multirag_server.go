@@ -251,10 +251,8 @@ func runSyncer(ctx context.Context, cfg *server.Config, name string) error {
 	}
 	defer db.Close()
 	worker := syncer.NewSyncer(cfg.FileSyncer.MaxConcurrentSyncs, time.Duration(cfg.FileSyncer.SyncInterval)*time.Second)
-	reporter := startHeartbeat(common.ServerTypeFileSyncer, name)
-	if reporter != nil {
-		defer reporter.Stop()
-	}
+	stopHeartbeat := startHeartbeat(ctx, cfg, common.ServerTypeFileSyncer, name, -1)
+	defer stopHeartbeat()
 	common.Info("Syncer observes pending work. Python handles connector execution.")
 	return worker.Run(ctx, dao.DB)
 }
@@ -452,37 +450,11 @@ func serveAPI(ctx context.Context, config *server.Config, name string, ginEngine
 		listenErr <- srv.ListenAndServe()
 	}()
 
-	// Get local IP address for heartbeat reporting
-	localIP, err := utility.GetLocalIP()
-	if err != nil {
-		common.Warn("Unable to resolve heartbeat IPv4 address; using loopback", zap.Error(err))
-		localIP = "127.0.0.1"
-	}
-
-	// Initialize and start heartbeat reporter to admin server
 	if name == "" {
 		name = fmt.Sprintf("multirag-server-%d", config.Server.Port)
 	}
-	heartbeatService := service.NewHeartbeatSender(
-		common.Logger,
-		common.ServerTypeAPI,
-		name,
-		localIP,
-		config.Server.Port,
-	)
-	if err := heartbeatService.InitHTTPClient(); err != nil {
-		common.Warn("Failed to initialize heartbeat service", zap.Error(err))
-	} else {
-		heartbeatReporter := utility.NewScheduledTask("Heartbeat reporter", 3*time.Second, func() {
-			if err := heartbeatService.SendHeartbeat(); err == nil {
-				local.SetAdminStatus(0, "")
-			} else {
-				local.SetAdminStatus(1, err.Error())
-			}
-		})
-		heartbeatReporter.Start()
-		defer heartbeatReporter.Stop()
-	}
+	stopHeartbeat := startHeartbeat(ctx, config, common.ServerTypeAPI, name, config.Server.Port)
+	defer stopHeartbeat()
 
 	select {
 	case err := <-listenErr:
@@ -693,47 +665,48 @@ func runIngestor(ctx context.Context, cfg *server.Config, name string, migrateDB
 		return fmt.Errorf("initialize message queue: %w", err)
 	}
 	queue := engine.GetMessageQueueEngine()
+	defer func() { err = errors.Join(err, queue.Close()) }()
 	if err := dao.InitDB(ctx, migrateDB); err != nil {
-		return errors.Join(err, queue.Close())
+		return err
 	}
 	db, err := dao.DB.DB()
 	if err != nil {
-		return errors.Join(err, queue.Close())
+		return err
 	}
 
+	defer func() { err = errors.Join(err, db.Close()) }()
+
 	if err := tokenizer.Init(&tokenizer.PoolConfig{}); err != nil {
-		return errors.Join(err, queue.Close(), db.Close())
+		return err
 	}
 	defer tokenizer.Close()
 	if err := storage.InitStorageFactory(); err != nil {
-		return errors.Join(err, queue.Close(), db.Close())
+		return err
 	}
 	defer func() { err = errors.Join(err, storage.CloseStorage()) }()
 	if err := loadModelCatalog(); err != nil {
-		return errors.Join(err, queue.Close(), db.Close())
+		return err
 	}
 	if cfg.DocEngine.Type == server.EngineMilvus {
-		return errors.Join(fmt.Errorf("Go ingestion requires a writable document engine"), queue.Close(), db.Close())
+		return errors.New("Go ingestion requires a writable document engine")
 	}
 	if err := engine.Init(&cfg.DocEngine); err != nil {
-		return errors.Join(err, queue.Close(), db.Close())
+		return err
 	}
 	defer engine.Close()
 	// Configured Redis enables per-attempt checkpoints for the NATS worker.
 	// Absent Redis configuration still permits a checkpoint-free deployment.
 	if cfg.Redis.Host != "" {
 		if err := redisengine.Init(&cfg.Redis); err != nil {
-			return errors.Join(fmt.Errorf("initialize ingestion checkpoints: %w", err), queue.Close(), db.Close())
+			return fmt.Errorf("initialize ingestion checkpoints: %w", err)
 		}
 		defer func() { err = errors.Join(err, redisengine.Close()) }()
 	}
 	// Limit concurrent document pipelines, including CPU-heavy PDF parsing.
 	ingestor := ingestion.NewIngestor(name, 2)
 
-	reporter := startHeartbeat(common.ServerTypeWorker, name)
-	if reporter != nil {
-		defer reporter.Stop()
-	}
+	stopHeartbeat := startHeartbeat(ctx, cfg, common.ServerTypeWorker, name, -1)
+	defer stopHeartbeat()
 	workerErrors := make(chan error, 1)
 	go func() { workerErrors <- ingestor.Start() }()
 	select {
@@ -746,27 +719,56 @@ func runIngestor(ctx context.Context, cfg *server.Config, name string, migrateDB
 		}
 		err = <-workerErrors
 	}
-	return errors.Join(err, queue.Close(), db.Close())
+	return err
 }
 
-func startHeartbeat(kind common.ServerType, name string) *utility.ScheduledTask {
+func startHeartbeat(ctx context.Context, cfg *server.Config, kind common.ServerType, name string, port int) func() {
 	localIP, err := utility.GetLocalIP()
 	if err != nil {
 		common.Warn("Unable to resolve heartbeat IPv4 address; using loopback", zap.Error(err))
 		localIP = "127.0.0.1"
 	}
-	sender := service.NewHeartbeatSender(common.Logger, kind, name, localIP, -1)
+	sender := service.NewHeartbeatSender(common.Logger, kind, name, localIP, port)
 	if err := sender.InitHTTPClient(); err != nil {
 		common.Warn("Failed to initialize heartbeat service", zap.Error(err))
-	} else {
-		reporter := utility.NewScheduledTask("Heartbeat reporter", 3*time.Second, func() {
-			if err := sender.SendHeartbeat(); err != nil {
-				common.Warn("Failed to report worker heartbeat", zap.Error(err))
-			}
-		})
-		reporter.Start()
-		return reporter
+		local.SetAdminStatus(1, err.Error())
+		return func() {}
 	}
+	return scheduleHeartbeat(ctx, cfg.General.HeartbeatInterval, sender.SendHeartbeat)
+}
 
-	return nil
+// scheduleHeartbeat runs one request at a time. Both the service context and
+// an early exit from the caller interrupt an in-flight report.
+func scheduleHeartbeat(parent context.Context, interval time.Duration, report func(context.Context) error) func() {
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if ctx.Err() != nil {
+					return
+				}
+				err := report(ctx)
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					local.SetAdminStatus(1, err.Error())
+					common.Warn("Failed to report heartbeat", zap.Error(err))
+				} else {
+					local.SetAdminStatus(0, "")
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
