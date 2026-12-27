@@ -995,6 +995,23 @@ func (h *Handler) DeleteUserAPIKey(c *gin.Context) {
 	common.SuccessWithData(c, result, "API key deleted successfully")
 }
 
+// These community endpoints report unsupported operations without reading license material.
+func (h *Handler) GetFingerprint(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeServerError, nil, "method not implemented")
+}
+
+func (h *Handler) SetLicense(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeServerError, nil, "method not implemented")
+}
+
+func (h *Handler) UpdateLicenseConfig(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeServerError, nil, "method not implemented")
+}
+
+func (h *Handler) ShowLicense(c *gin.Context) {
+	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeServerError, nil, "method not implemented")
+}
+
 type SetSystemLicenseRequest struct {
 	License string `json:"license" binding:"required"`
 }

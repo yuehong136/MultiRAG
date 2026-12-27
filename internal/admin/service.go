@@ -1615,8 +1615,7 @@ func (s *Service) HandleHeartbeat(message *common.BaseMessage) (common.ErrorCode
 		Ext:        message.Ext,
 	}
 
-	GlobalServerStore.UpdateServerInfo(message.ServerName, status)
-	return CheckLicense()
+	return UpdateServer(message.ServerName, status)
 }
 
 // InitDefaultAdmin initialize default admin user
