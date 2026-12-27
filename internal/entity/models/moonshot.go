@@ -49,38 +49,12 @@ func moonshotChatBody(modelName string, messages []Message, config *ChatConfig, 
 	if modelName == "" {
 		return nil, fmt.Errorf("moonshot: model name is required")
 	}
-	if err := ValidateMessages(messages); err != nil {
+	body, err := thinkingChatBody(modelName, messages, config, stream)
+	if err != nil {
 		return nil, err
 	}
-	apiMessages := messages
-
-	// The entry point determines the response protocol, regardless of config.Stream.
-	body := map[string]interface{}{"model": modelName, "messages": apiMessages, "stream": stream, "temperature": 0.6}
-	addBoundChatTools(body, config, stream)
-	if config == nil {
-		return body, nil
-	}
-	if config.MaxTokens != nil {
-		body["max_tokens"] = *config.MaxTokens
-	}
-	if config.Temperature != nil {
-		body["temperature"] = *config.Temperature
-	}
-	if config.TopP != nil {
-		body["top_p"] = *config.TopP
-	}
-	if config.DoSample != nil {
-		body["do_sample"] = *config.DoSample
-	}
-	if config.Stop != nil {
-		body["stop"] = *config.Stop
-	}
-	if config.Thinking != nil {
-		mode := "disabled"
-		if *config.Thinking {
-			mode = "enabled"
-		}
-		body["thinking"] = map[string]string{"type": mode}
+	if config == nil || config.Temperature == nil {
+		body["temperature"] = 0.6
 	}
 	return body, nil
 }

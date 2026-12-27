@@ -22,7 +22,7 @@ func NewPerplexityModel(urls map[string]string, suffix URLSuffix) *PerplexityMod
 	for region, endpoint := range base {
 		base[region] = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(endpoint), "/"), "/v1")
 	}
-	d := newOpenAIChatDriver(base, suffix, "perplexity", hostedChatBody)
+	d := newOpenAIChatDriver(base, suffix, "perplexity", perplexityChatBody)
 	d.reasoningAlias, d.strictDiscovery, d.strictStream = true, true, true
 	d.streamIdleTimeout = 60 * time.Second
 	d.rootFinishReason = true
@@ -30,6 +30,17 @@ func NewPerplexityModel(urls map[string]string, suffix URLSuffix) *PerplexityMod
 	d.terminalWithoutDelta = true
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	return &PerplexityModel{d}
+}
+
+func perplexityChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
+	body, err := hostedChatBody(name, messages, config, stream)
+	if err != nil {
+		return nil, err
+	}
+	if config != nil && config.Effort != nil && strings.Contains(strings.ToLower(name), "reasoning") {
+		body["reasoning_effort"] = *config.Effort
+	}
+	return body, nil
 }
 
 func (p *PerplexityModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {

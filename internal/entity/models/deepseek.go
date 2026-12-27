@@ -31,6 +31,40 @@ func (m *DeepSeekModel) Name() string {
 	return "deepseek"
 }
 
+func deepSeekChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
+	body, err := boundChatBody(name, messages, config, stream)
+	if err != nil {
+		return nil, err
+	}
+	if config == nil || config.Temperature == nil {
+		body["temperature"] = 1
+	}
+	if config == nil || config.Thinking == nil {
+		return body, nil
+	}
+	mode := "disabled"
+	if *config.Thinking {
+		effort := "default"
+		if config.Effort != nil {
+			effort = *config.Effort
+		}
+		switch effort {
+		case "none", "low", "medium":
+			// The API does not support these levels. Keep reasoning disabled.
+		case "default", "high":
+			mode = "enabled"
+			body["reasoning_effort"] = "high"
+		case "max":
+			mode = "enabled"
+			body["reasoning_effort"] = "max"
+		default:
+			return nil, fmt.Errorf("invalid effort level")
+		}
+	}
+	body["thinking"] = map[string]string{"type": mode}
+	return body, nil
+}
+
 func (m *DeepSeekModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	apiConfig = apiConfig.withContext(ctx)
 
@@ -39,9 +73,6 @@ func (m *DeepSeekModel) ChatWithMessages(ctx context.Context, modelName string, 
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
 		return nil, fmt.Errorf("model is required")
-	}
-	if err := ValidateMessages(messages); err != nil {
-		return nil, err
 	}
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return nil, fmt.Errorf("API key is nil")
@@ -57,78 +88,10 @@ func (m *DeepSeekModel) ChatWithMessages(ctx context.Context, modelName string, 
 	}
 	url := joinModelURL(baseURL, m.URLSuffix.Chat)
 
-	// Build request body
-	reqBody := map[string]interface{}{
-		"model":       modelName,
-		"messages":    messages,
-		"stream":      false,
-		"temperature": 1,
+	reqBody, err := deepSeekChatBody(modelName, messages, chatModelConfig, false)
+	if err != nil {
+		return nil, err
 	}
-
-	if chatModelConfig.MaxTokens != nil {
-		reqBody["max_tokens"] = *chatModelConfig.MaxTokens
-	}
-
-	if chatModelConfig.Temperature != nil {
-		reqBody["temperature"] = *chatModelConfig.Temperature
-	}
-
-	if chatModelConfig.TopP != nil {
-		reqBody["top_p"] = *chatModelConfig.TopP
-	}
-
-	if chatModelConfig.Stop != nil {
-		reqBody["stop"] = *chatModelConfig.Stop
-	}
-
-	if chatModelConfig.Tools != nil {
-		reqBody["tools"] = chatModelConfig.Tools
-		if chatModelConfig.ToolChoice != nil {
-			reqBody["tool_choice"] = *chatModelConfig.ToolChoice
-		}
-	}
-
-	if chatModelConfig.Thinking != nil {
-		if *chatModelConfig.Thinking {
-			var thinkingFlag string
-			switch *chatModelConfig.Effort {
-			case "none":
-				thinkingFlag = "disabled"
-				chatModelConfig.Thinking = nil
-				break
-			case "low":
-				thinkingFlag = "disabled"
-				chatModelConfig.Thinking = nil
-				break
-			case "medium":
-				thinkingFlag = "disabled"
-				chatModelConfig.Thinking = nil
-				break
-			case "high":
-				thinkingFlag = "enabled"
-				reqBody["reasoning_effort"] = "high"
-				break
-			case "default":
-				thinkingFlag = "enabled"
-				reqBody["reasoning_effort"] = "high"
-				break
-			case "max":
-				thinkingFlag = "enabled"
-				reqBody["reasoning_effort"] = "max"
-				break
-			default:
-				return nil, fmt.Errorf("invalid effort level")
-			}
-			reqBody["thinking"] = map[string]interface{}{
-				"type": thinkingFlag,
-			}
-		} else {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "disabled",
-			}
-		}
-	}
-
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -177,9 +140,6 @@ func (m *DeepSeekModel) ChatStreamlyWithSender(ctx context.Context, modelName st
 	if strings.TrimSpace(modelName) == "" {
 		return fmt.Errorf("model is required")
 	}
-	if err := ValidateMessages(messages); err != nil {
-		return err
-	}
 	chatModelConfig = normalizeChatConfig(chatModelConfig)
 	baseURL, err := resolveModelBaseURL(m.BaseURL, apiConfig.Region)
 	if err != nil {
@@ -190,82 +150,10 @@ func (m *DeepSeekModel) ChatStreamlyWithSender(ctx context.Context, modelName st
 	}
 	url := joinModelURL(baseURL, m.URLSuffix.Chat)
 
-	// Build request body with streaming enabled
-	reqBody := map[string]interface{}{
-		"model":       modelName,
-		"messages":    messages,
-		"stream":      true,
-		"temperature": 1,
+	reqBody, err := deepSeekChatBody(modelName, messages, chatModelConfig, true)
+	if err != nil {
+		return err
 	}
-
-	if chatModelConfig.MaxTokens != nil {
-		reqBody["max_tokens"] = *chatModelConfig.MaxTokens
-	}
-
-	if chatModelConfig.Temperature != nil {
-		reqBody["temperature"] = *chatModelConfig.Temperature
-	}
-
-	if chatModelConfig.DoSample != nil {
-		reqBody["do_sample"] = *chatModelConfig.DoSample
-	}
-
-	if chatModelConfig.TopP != nil {
-		reqBody["top_p"] = *chatModelConfig.TopP
-	}
-
-	if chatModelConfig.Stop != nil {
-		reqBody["stop"] = *chatModelConfig.Stop
-	}
-
-	if chatModelConfig.Tools != nil {
-		reqBody["tools"] = chatModelConfig.Tools
-		if chatModelConfig.ToolChoice != nil {
-			reqBody["tool_choice"] = *chatModelConfig.ToolChoice
-		}
-	}
-
-	if chatModelConfig.Thinking != nil {
-		if *chatModelConfig.Thinking {
-			var thinkingFlag string
-			switch *chatModelConfig.Effort {
-			case "none":
-				thinkingFlag = "disabled"
-				chatModelConfig.Thinking = nil
-				break
-			case "low":
-				thinkingFlag = "disabled"
-				chatModelConfig.Thinking = nil
-				break
-			case "medium":
-				thinkingFlag = "disabled"
-				chatModelConfig.Thinking = nil
-				break
-			case "high":
-				thinkingFlag = "enabled"
-				reqBody["reasoning_effort"] = "high"
-				break
-			case "default":
-				thinkingFlag = "enabled"
-				reqBody["reasoning_effort"] = "high"
-				break
-			case "max":
-				thinkingFlag = "enabled"
-				reqBody["reasoning_effort"] = "max"
-				break
-			default:
-				return fmt.Errorf("invalid effort level")
-			}
-			reqBody["thinking"] = map[string]interface{}{
-				"type": thinkingFlag,
-			}
-		} else {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "disabled",
-			}
-		}
-	}
-
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
 		return fmt.Errorf("failed to marshal request: %w", err)

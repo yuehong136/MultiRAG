@@ -48,6 +48,19 @@ func (m *SiliconFlowModel) Name() string {
 	return "SILICONFLOW"
 }
 
+func siliconFlowChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
+	body, err := boundChatBody(name, messages, config, stream)
+	if err != nil {
+		return nil, err
+	}
+	if config != nil && config.Thinking != nil {
+		body["enable_thinking"] = *config.Thinking
+	} else if strings.Contains(strings.ToLower(name), "qwen3") {
+		body["enable_thinking"] = false
+	}
+	return body, nil
+}
+
 func (m *SiliconFlowModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	apiConfig = apiConfig.withContext(ctx)
 
@@ -56,9 +69,6 @@ func (m *SiliconFlowModel) ChatWithMessages(ctx context.Context, modelName strin
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
 		return nil, fmt.Errorf("model is required")
-	}
-	if err := ValidateMessages(messages); err != nil {
-		return nil, err
 	}
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return nil, fmt.Errorf("API key is nil")
@@ -79,36 +89,10 @@ func (m *SiliconFlowModel) ChatWithMessages(ctx context.Context, modelName strin
 		url = joinModelURL(baseURL, m.URLSuffix.AsyncChat)
 	}
 
-	// Build request body
-	reqBody := map[string]interface{}{
-		"model":    modelName,
-		"messages": messages,
-		"stream":   false,
+	reqBody, err := siliconFlowChatBody(modelName, messages, chatModelConfig, false)
+	if err != nil {
+		return nil, err
 	}
-
-	if chatModelConfig.MaxTokens != nil {
-		reqBody["max_tokens"] = *chatModelConfig.MaxTokens
-	}
-
-	if chatModelConfig.Temperature != nil {
-		reqBody["temperature"] = *chatModelConfig.Temperature
-	}
-
-	if chatModelConfig.TopP != nil {
-		reqBody["top_p"] = *chatModelConfig.TopP
-	}
-
-	if chatModelConfig.Stop != nil {
-		reqBody["stop"] = *chatModelConfig.Stop
-	}
-
-	if chatModelConfig.Thinking != nil {
-		reqBody["enable_thinking"] = *chatModelConfig.Thinking
-	} else if strings.Contains(strings.ToLower(modelName), "qwen3") {
-		reqBody["enable_thinking"] = false
-	}
-
-	addBoundChatTools(reqBody, chatModelConfig, false)
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -170,9 +154,6 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(ctx context.Context, modelName
 	if strings.TrimSpace(modelName) == "" {
 		return fmt.Errorf("model is required")
 	}
-	if err := ValidateMessages(messages); err != nil {
-		return err
-	}
 	chatModelConfig = normalizeChatConfig(chatModelConfig)
 	baseURL, err := resolveModelBaseURL(m.BaseURL, apiConfig.Region)
 	if err != nil {
@@ -183,40 +164,10 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(ctx context.Context, modelName
 	}
 	url := joinModelURL(baseURL, m.URLSuffix.Chat)
 
-	// Build request body with streaming enabled
-	reqBody := map[string]interface{}{
-		"model":    modelName,
-		"messages": messages,
-		"stream":   true,
+	reqBody, err := siliconFlowChatBody(modelName, messages, chatModelConfig, true)
+	if err != nil {
+		return err
 	}
-
-	if chatModelConfig.MaxTokens != nil {
-		reqBody["max_tokens"] = *chatModelConfig.MaxTokens
-	}
-
-	if chatModelConfig.Temperature != nil {
-		reqBody["temperature"] = *chatModelConfig.Temperature
-	}
-
-	if chatModelConfig.DoSample != nil {
-		reqBody["do_sample"] = *chatModelConfig.DoSample
-	}
-
-	if chatModelConfig.TopP != nil {
-		reqBody["top_p"] = *chatModelConfig.TopP
-	}
-
-	if chatModelConfig.Stop != nil {
-		reqBody["stop"] = *chatModelConfig.Stop
-	}
-
-	if chatModelConfig.Thinking != nil {
-		reqBody["enable_thinking"] = *chatModelConfig.Thinking
-	} else if strings.Contains(strings.ToLower(modelName), "qwen3") {
-		reqBody["enable_thinking"] = false
-	}
-
-	addBoundChatTools(reqBody, chatModelConfig, true)
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
 		return fmt.Errorf("failed to marshal request: %w", err)

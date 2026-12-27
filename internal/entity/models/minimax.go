@@ -44,33 +44,14 @@ func minimaxChatBody(modelName string, messages []Message, config *ChatConfig, s
 	if modelName == "" {
 		return nil, fmt.Errorf("minimax: model name is required")
 	}
-	if err := ValidateMessages(messages); err != nil {
+	body, err := boundChatBody(modelName, messages, config, stream)
+	if err != nil {
 		return nil, err
 	}
-	apiMessages := messages
-
-	// The entry point determines the response protocol, regardless of config.Stream.
-	body := map[string]interface{}{"model": modelName, "messages": apiMessages, "stream": stream, "temperature": 1}
-	addBoundChatTools(body, config, stream)
-	if config == nil {
-		return body, nil
+	if config == nil || config.Temperature == nil {
+		body["temperature"] = 1
 	}
-	if config.MaxTokens != nil {
-		body["max_tokens"] = *config.MaxTokens
-	}
-	if config.Temperature != nil {
-		body["temperature"] = *config.Temperature
-	}
-	if config.TopP != nil {
-		body["top_p"] = *config.TopP
-	}
-	if config.DoSample != nil {
-		body["do_sample"] = *config.DoSample
-	}
-	if config.Stop != nil {
-		body["stop"] = *config.Stop
-	}
-	if config.Thinking != nil {
+	if config != nil && config.Thinking != nil {
 		mode := "disabled"
 		if *config.Thinking {
 			mode = "adaptive"
