@@ -14,42 +14,9 @@
 //  limitations under the License.
 //
 
-// SCOPE (honest) for title.go:
-//
-//   - TitleChunker is the dispatcher for the three Go chunks: this
-//     file holds the TitleChunker variant itself, which mirrors
-//     python `rag/flow/chunker/title_chunker/title_chunker.py` — it
-//     holds no business logic of its own; the actual chunking
-//     happens in group.go / hierarchy.go depending on the
-//     `method` param.
-//
-//     TitleChunker.Invoke dispatches synchronously to group.go or
-//     hierarchy.go.
-//
-//   - HEADING DETECTION PARITY:
-//     The Python side uses two heading-detection strategies in
-//     `common.py:resolve_title_levels`:
-//     (1) PDF outlines   (extract_pdf_outlines, requires deepdoc/parser)
-//     (2) Regex families (the user's `levels` param) with a layout-hint
-//     fallback (layout field matches section/title/head).
-//     The Go port ships strategy (2) IN FULL, including the
-//     match_layout_level fallback ported from common.py (Gap C closed):
-//     a non-regex text record whose layout flags it as a
-//     section/title/head and whose text passes not_title is promoted to
-//     fallback_level = len(selected_group) + 1. Strategy (1) —
-//     PDF-outline detection — still requires deepdoc/parser binary
-//     access and remains the only parity gap.
-//
-//   - The Go port has NO hardcoded BULLET_PATTERN fallback. Heading
-//     detection relies entirely on the user-supplied `levels` param
-//     (which templates carry as comprehensive regex families) paired
-//     with the layout-hint fallback. A PDF without matching levels
-//     produces BODY_LEVEL-only records — Python's BULLET_PATTERN-based
-//     tree_merge / hierarchical_merge would still find structure.
-//
-//   - GROUP-TITLE and HIERARCHY-TITLE are separate Go files
-//     (`group.go`, `hierarchy.go`); they share the resolve_levels
-//     path with TitleChunker but their build_chunks logic differs.
+// TitleChunker dispatches to the group and hierarchy strategies. Both
+// prefer parser-supplied outlines, then explicit rules and layout hints.
+// If no configured rule matches, numbered headings can fill in body rows.
 package chunker
 
 import (
@@ -57,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -85,7 +53,7 @@ func (p *titleChunkerParam) Update(conf map[string]any) {
 	} else if v, ok := conf["levels"].([][]string); ok {
 		p.TitleChunkerParam.Levels = v
 	}
-	if v, ok := numericFromAny(conf["hierarchy"]); ok {
+	if v, ok := schema.NumericFromAny(conf["hierarchy"]); ok {
 		n := int(v)
 		p.TitleChunkerParam.Hierarchy = &n
 	}
@@ -319,7 +287,88 @@ func resolveTitleLevels(records []lineRecord, p *titleChunkerParam) []int {
 		}
 		out[i] = matchLayoutLevel(rec.text, rec.layout, fallbackLevel)
 	}
+	if len(group) == 0 || !slices.ContainsFunc(out, func(level int) bool { return level < bodyLevel }) {
+		applyNumberedLevels(records, out)
+	}
 	return out
+}
+
+// Mirrors the first four families of core.nlp.BULLET_PATTERN. Markdown
+// levels stay under the user's explicit rules.
+var bulletPatterns = [][]*regexp.Regexp{
+	// Group 0 — Chinese legal (编/章/节/条)
+	{
+		regexp.MustCompile(`^第[零一二三四五六七八九十百0-9]+(分?编|部分)`),
+		regexp.MustCompile(`^第[零一二三四五六七八九十百0-9]+章`),
+		regexp.MustCompile(`^第[零一二三四五六七八九十百0-9]+节`),
+		regexp.MustCompile(`^第[零一二三四五六七八九十百0-9]+条`),
+		regexp.MustCompile(`^[\(（][零一二三四五六七八九十百]+[\)）]`),
+	},
+	// Group 1 — Numbering (1., 1.1, 1.1.1)
+	{
+		regexp.MustCompile(`^第[0-9]+章`),
+		regexp.MustCompile(`^第[0-9]+节`),
+		regexp.MustCompile(`^[0-9]{0,2}[\. 、]`),
+		regexp.MustCompile(`^[0-9]{0,2}\.[0-9]{0,2}[^a-zA-Z/%~-]`),
+		regexp.MustCompile(`^[0-9]{0,2}\.[0-9]{0,2}\.[0-9]{0,2}`),
+		regexp.MustCompile(`^[0-9]{0,2}\.[0-9]{0,2}\.[0-9]{0,2}\.[0-9]{0,2}`),
+	},
+	// Group 2 — Chinese numbering (一、, (一))
+	{
+		regexp.MustCompile(`^第[零一二三四五六七八九十百0-9]+章`),
+		regexp.MustCompile(`^第[零一二三四五六七八九十百0-9]+节`),
+		regexp.MustCompile(`^[零一二三四五六七八九十百]+[ 、]`),
+		regexp.MustCompile(`^[\(（][零一二三四五六七八九十百]+[\)）]`),
+		regexp.MustCompile(`^[\(（][0-9]{0,2}[\)）]`),
+	},
+	// Group 3 — English legal
+	{
+		regexp.MustCompile(`^PART (ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN)`),
+		regexp.MustCompile(`^Chapter (I+V?|VI*|XI|IX|X)`),
+		regexp.MustCompile(`^Section [0-9]+`),
+		regexp.MustCompile(`^Article [0-9]+`),
+	},
+}
+
+// applyNumberedLevels chooses the most frequent family. The first family
+// wins ties and explicit layout levels are never overwritten.
+func applyNumberedLevels(records []lineRecord, levels []int) {
+	best := 0
+	var selected []*regexp.Regexp
+	for _, family := range bulletPatterns {
+		hits := 0
+		for _, rec := range records {
+			if rec.isText() && numberedLevel(rec.text, family) > 0 {
+				hits++
+			}
+		}
+		if hits > best {
+			selected, best = family, hits
+		}
+	}
+	if best == 0 {
+		return
+	}
+	for i, rec := range records {
+		if rec.isText() && levels[i] == bodyLevel {
+			if level := numberedLevel(rec.text, selected); level > 0 {
+				levels[i] = level
+			}
+		}
+	}
+}
+
+func numberedLevel(text string, family []*regexp.Regexp) int {
+	text = strings.TrimSpace(text)
+	if text == "" || notBullet(text) {
+		return 0
+	}
+	for i, pattern := range family {
+		if pattern.MatchString(text) {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 // outlineEntry is one PDF bookmark/heading from the parser-supplied

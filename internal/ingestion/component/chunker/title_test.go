@@ -18,6 +18,7 @@ package chunker
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -465,5 +466,51 @@ func TestOutlineFromInputs(t *testing.T) {
 	// No file / no outline -> nil (frequency fallback).
 	if got := outlineFromInputs(map[string]any{}); got != nil {
 		t.Errorf("empty inputs outline = %v, want nil", got)
+	}
+}
+
+func TestTitleChunkerNumberedFallback(t *testing.T) {
+	for _, sample := range []struct {
+		text string
+		want []int
+	}{
+		{"第一编 总则\n第二章 范围\n第一节 权利\n第九条 条款\n（一）内容", []int{1, 2, 3, 4, 5}},
+		{"1. Start\n2、Info\n12 30\n0.1 noise\n2... dots\n1.2.3的说明", []int{3, 3, bodyLevel, bodyLevel, bodyLevel, bodyLevel}},
+		{"一、简介\n（二）补充\n(1) 范围", []int{3, 4, 5}},
+		{"PART ONE\nChapter IV\nSection 11\nArticle 9", []int{1, 2, 3, 4}},
+		{"第一章 说明\nPART ONE", []int{2, bodyLevel}},
+		{"本文内容\n# Markdown", []int{bodyLevel, bodyLevel}},
+		{"MATCH First\n第一章 内容", []int{1, bodyLevel}},
+	} {
+		p := defaultsTitle()
+		p.Levels = [][]string{{"^MATCH "}}
+		if got := resolveTitleLevels(lineRecordsFromText(sample.text), &p); !slices.Equal(got, sample.want) {
+			t.Errorf("%q: %v, want %v", sample.text, got, sample.want)
+		}
+	}
+	p := defaultsTitle()
+	p.Levels = nil
+	records := []lineRecord{{text: "Introduction", docType: "text", layout: "title"}, {text: "Chapter IV", docType: "text"}, {text: "Article 7", docType: "image"}, {text: "Section 2", docType: "table"}}
+	if got := resolveTitleLevels(records, &p); !slices.Equal(got, []int{1, 2, bodyLevel, bodyLevel}) {
+		t.Errorf("layout or media overwritten: %v", got)
+	}
+}
+
+func TestTitleChunkerNumberedDispatch(t *testing.T) {
+	// Each section exceeds the grouping strategy's 32-token lower bound.
+	first, second := "第一章 范围\n"+strings.Repeat("内容甲", 30), "第二章 义务\n"+strings.Repeat("内容乙", 30)
+	for _, method := range []string{"group", "hierarchy"} {
+		c, err := NewTitleChunker(map[string]any{"method": method, "levels": [][]string{{"^MATCH "}}, "hierarchy": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "terms.txt", "output_format": "text", "text": first + "\n" + second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, _ := out["chunks"].([]map[string]any)
+		if len(rows) != 2 || strings.TrimSpace(rows[0]["text"].(string)) != first || strings.TrimSpace(rows[1]["text"].(string)) != second {
+			t.Errorf("%s: %#v", method, out)
+		}
 	}
 }
