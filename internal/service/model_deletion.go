@@ -35,11 +35,7 @@ func deletionNames(names []string) ([]string, error) {
 
 // Hold the active tenant and its provider throughout the mutation. Creation
 // and deletion serialize on the provider before locking individual instances.
-func (m *ModelProviderService) mutateOwnedModelResources(providerName, userID string, operation func(*gorm.DB, *entity.TenantModelProvider) error) (common.ErrorCode, error) {
-	return m.mutateOwnedModelResourcesWithContext(context.Background(), providerName, userID, operation)
-}
-
-func (m *ModelProviderService) mutateOwnedModelResourcesWithContext(ctx context.Context, providerName, userID string, operation func(*gorm.DB, *entity.TenantModelProvider) error) (common.ErrorCode, error) {
+func (m *ModelProviderService) mutateOwnedModelResources(ctx context.Context, providerName, userID string, operation func(*gorm.DB, *entity.TenantModelProvider) error) (common.ErrorCode, error) {
 	if strings.TrimSpace(providerName) == "" || strings.TrimSpace(userID) == "" {
 		return common.CodeBadRequest, fmt.Errorf("provider and user are required")
 	}

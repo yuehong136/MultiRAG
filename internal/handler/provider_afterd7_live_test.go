@@ -247,7 +247,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 	states := map[string]*atomic.Value{}
 	versionModel := "replicate/hello-world:" + strings.Repeat("a", 64)
 	for _, provider := range providers {
-		if code, err := svc.AddModelProvider(provider.name, "afterd7-a-owner"); err != nil || code != common.CodeSuccess {
+		if code, err := svc.AddModelProvider(t.Context(), provider.name, "afterd7-a-owner"); err != nil || code != common.CodeSuccess {
 			t.Fatal("catalog provider registration", provider.name, code, err)
 		}
 		definition := dao.GetModelProviderManager().FindProvider(provider.name)

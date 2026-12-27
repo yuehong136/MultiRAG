@@ -90,7 +90,7 @@ func normalizeModelRegion(region string) string {
 	return region
 }
 
-func (m *ModelProviderService) AddModelProvider(providerName, userID string) (common.ErrorCode, error) {
+func (m *ModelProviderService) AddModelProvider(ctx context.Context, providerName, userID string) (common.ErrorCode, error) {
 
 	if m.providerManager == nil {
 		return common.CodeServerError, errors.New("provider catalog unavailable")
@@ -101,7 +101,7 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 	}
 	providerName = catalog.Name
 
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, userID, "owner")
 	if err != nil {
 		return common.CodeServerError, err
 	}
@@ -119,7 +119,7 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 		ProviderName: providerName,
 		TenantID:     tenantID,
 	}
-	err = dao.DB.Transaction(func(tx *gorm.DB) error {
+	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var tenant entity.Tenant
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ?", tenantID, "1").Take(&tenant).Error; err != nil {
 			return err
@@ -152,8 +152,8 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 	return common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[string]any, common.ErrorCode, error) {
-	return m.ProviderInventory(context.Background(), userID, false, false)
+func (m *ModelProviderService) ListProvidersOfTenant(ctx context.Context, userID string) ([]map[string]any, common.ErrorCode, error) {
+	return m.ProviderInventory(ctx, userID, false, false)
 }
 
 // ProviderInventory joins catalog capabilities with the selected tenant's
@@ -266,8 +266,8 @@ func (m *ModelProviderService) ProviderInventory(ctx context.Context, userID str
 	return result, common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) DeleteModelProvider(userID, providerName string) (common.ErrorCode, error) {
-	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+func (m *ModelProviderService) DeleteModelProvider(ctx context.Context, userID, providerName string) (common.ErrorCode, error) {
+	return m.mutateOwnedModelResources(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		var instances []entity.TenantModelInstance
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ?", provider.ID).Find(&instances).Error; err != nil {
 			return err
@@ -602,7 +602,7 @@ func (m *ModelProviderService) CheckInstanceConnection(ctx context.Context, prov
 }
 
 func (m *ModelProviderService) updateModelVerifyResults(ctx context.Context, userID string, provider entity.TenantModelProvider, instance entity.TenantModelInstance, rows map[string]entity.TenantModel, results []ModelVerification) error {
-	_, err := m.mutateOwnedModelResourcesWithContext(ctx, provider.ID, userID, func(tx *gorm.DB, current *entity.TenantModelProvider) error {
+	_, err := m.mutateOwnedModelResources(ctx, provider.ID, userID, func(tx *gorm.DB, current *entity.TenantModelProvider) error {
 		if current.ID != provider.ID || current.TenantID != provider.TenantID || current.ProviderName != provider.ProviderName {
 			return errModelSelectorMismatch
 		}
@@ -1005,7 +1005,7 @@ func instancesForDeletion(tx *gorm.DB, providerID string, selectors []string) ([
 	return slices.DeleteFunc(candidates, func(item entity.TenantModelInstance) bool { return !selected[item.ID] }), nil
 }
 
-func (m *ModelProviderService) DropProviderInstances(providerName, userID string, instances []string) (common.ErrorCode, error) {
+func (m *ModelProviderService) DropProviderInstances(ctx context.Context, providerName, userID string, instances []string) (common.ErrorCode, error) {
 	if len(instances) == 0 {
 		return common.CodeBadRequest, errors.New("instances is required")
 	}
@@ -1013,7 +1013,7 @@ func (m *ModelProviderService) DropProviderInstances(providerName, userID string
 	if err != nil {
 		return common.CodeBadRequest, err
 	}
-	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+	return m.mutateOwnedModelResources(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		instances, err := instancesForDeletion(tx, provider.ID, names)
 		if err != nil {
 			return err
@@ -1054,7 +1054,7 @@ func (m *ModelProviderService) DropInstanceModels(ctx context.Context, providerN
 			}
 		}
 	}
-	return m.mutateOwnedModelResourcesWithContext(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+	return m.mutateOwnedModelResources(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		lock := clause.Locking{Strength: "UPDATE"}
 		var instance entity.TenantModelInstance
 		if err := dao.LookupModelInstance(tx.Clauses(lock), provider.ID, instanceName, &instance); err != nil {
@@ -1180,7 +1180,7 @@ func (m *ModelProviderService) ListInstanceModels(ctx context.Context, providerN
 	return allModels, nil
 }
 
-func (m *ModelProviderService) AlterModel(providerName, instanceName, modelName, userID, modelID string, updateDict map[string]any) (map[string]any, common.ErrorCode, error) {
+func (m *ModelProviderService) AlterModel(ctx context.Context, providerName, instanceName, modelName, userID, modelID string, updateDict map[string]any) (map[string]any, common.ErrorCode, error) {
 	modelName, modelID = strings.TrimSpace(modelName), strings.TrimSpace(modelID)
 	status, _ := updateDict["status"].(string)
 	if len(updateDict) == 0 {
@@ -1201,7 +1201,7 @@ func (m *ModelProviderService) AlterModel(providerName, instanceName, modelName,
 		return nil, common.CodeBadRequest, errors.New("model name or model ID is required")
 	}
 	var result map[string]any
-	code, err := m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+	code, err := m.mutateOwnedModelResources(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		lock := clause.Locking{Strength: "UPDATE"}
 		var instance entity.TenantModelInstance
 		if err := dao.LookupModelInstance(tx.Clauses(lock), provider.ID, instanceName, &instance); err != nil {
@@ -2078,7 +2078,7 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		modelsToCreate = append(modelsToCreate, entity.TenantModel{ID: id, ModelName: request.ModelName, ModelType: int(entity.ModelTypeFromStrings(types)), Status: "active", Extra: string(extra)})
 	}
 	rows := make([]map[string]any, 0, len(modelsToCreate))
-	_, err := m.mutateOwnedModelResourcesWithContext(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+	_, err := m.mutateOwnedModelResources(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		var instance entity.TenantModelInstance
 		if err := dao.LookupModelInstance(tx.Clauses(clause.Locking{Strength: "UPDATE"}), provider.ID, instanceName, &instance); err != nil {
 			return err

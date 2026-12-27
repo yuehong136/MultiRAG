@@ -35,6 +35,20 @@ type afterFFDeleteFixture struct {
 	targetProviders, otherProviders                                                   []string
 }
 
+func requireAfterFFDatabase(t *testing.T, cfg *server.Config) {
+	t.Helper()
+	// Match the document-stop fixture: CI uses the fixed database; registered
+	// local runs own a unique database on a disposable loopback port.
+	runID := os.Getenv("MULTIRAG_RUN_ID")
+	ciTarget := cfg.Database.Database == "multirag_batch_g_afterff_20261028" && cfg.Database.Port == 5432
+	runTarget := len(runID) == 32 && strings.Trim(runID, "0123456789abcdef") == "" &&
+		cfg.Database.Database == "multirag_batch_g_afterff_"+runID &&
+		cfg.Database.Port > 0 && cfg.Database.Port <= 65535 && cfg.Database.Port != 5432
+	if !(ciTarget || runTarget) || cfg.Database.Host != "127.0.0.1" || cfg.Database.Schema != "usr_ai" {
+		t.Fatal("exact owned SQL endpoint required")
+	}
+}
+
 func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 	t.Helper()
 	journal := testsupport.NewCase(t)
@@ -53,16 +67,7 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 		t.Fatal("owned configuration unavailable")
 	}
 	cfg := server.GetConfig()
-	// Match the document-stop fixture: CI uses the fixed database; registered
-	// local runs own a unique database on a disposable loopback port.
-	runID := os.Getenv("MULTIRAG_RUN_ID")
-	ciTarget := cfg.Database.Database == "multirag_batch_g_afterff_20261028" && cfg.Database.Port == 5432
-	runTarget := len(runID) == 32 && strings.Trim(runID, "0123456789abcdef") == "" &&
-		cfg.Database.Database == "multirag_batch_g_afterff_"+runID &&
-		cfg.Database.Port > 0 && cfg.Database.Port <= 65535 && cfg.Database.Port != 5432
-	if !(ciTarget || runTarget) || cfg.Database.Host != "127.0.0.1" || cfg.Database.Schema != "usr_ai" {
-		t.Fatal("exact owned SQL endpoint required")
-	}
+	requireAfterFFDatabase(t, cfg)
 	journal.Event("reserve-admin-delete-schema", map[string]any{"database": cfg.Database.Database, "schema": cfg.Database.Schema, "host": cfg.Database.Host, "port": cfg.Database.Port})
 	previousDB := dao.DB
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -357,7 +362,7 @@ func TestAfterFFAdminDeleteUserModernCredentialsSQL(t *testing.T) {
 	if err := f.service.UpdateUserActivateStatus(f.targetEmail, false); err != nil {
 		t.Fatal(err)
 	}
-	if code, err := service.NewModelProviderService().AddModelProvider("OpenAI", f.target); code != common.CodeSuccess || err != nil {
+	if code, err := service.NewModelProviderService().AddModelProvider(t.Context(), "OpenAI", f.target); code != common.CodeSuccess || err != nil {
 		t.Fatal("provider-first setup failed")
 	}
 	if err := dao.DB.Model(&entity.TenantModelProvider{}).Where("tenant_id=?", f.target).Order("id").Pluck("id", &f.targetProviders).Error; err != nil {
@@ -459,7 +464,7 @@ func TestAfterFFAdminDeleteUserFencesLateProviderSQL(t *testing.T) {
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
-		code, err := service.NewModelProviderService().AddModelProvider("OpenAI", f.target)
+		code, err := service.NewModelProviderService().AddModelProvider(t.Context(), "OpenAI", f.target)
 		created <- providerResult{code, err}
 	}()
 	waiting := false

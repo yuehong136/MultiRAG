@@ -1143,7 +1143,7 @@ func (h *Handler) ListModelProviders(c *gin.Context) {
 		return
 	}
 
-	providers, code, err := h.service.ListModelProviders(c.GetString("user_id"), h.catalog)
+	providers, code, err := h.service.ListModelProviders(c.Request.Context(), c.GetString("user_id"), h.catalog)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return

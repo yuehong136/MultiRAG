@@ -17,6 +17,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
@@ -880,8 +881,8 @@ func (s *Service) ResetRoleDefaultModel(roleName, modelType string) (map[string]
 	return nil, errEnterpriseModels
 }
 
-func (s *Service) ListModelProviders(userID string, catalog *models.ProviderManager) ([]map[string]interface{}, common.ErrorCode, error) {
-	return service.NewModelProviderServiceWithCatalog(catalog, nil).ListProvidersOfTenant(userID)
+func (s *Service) ListModelProviders(ctx context.Context, userID string, catalog *models.ProviderManager) ([]map[string]interface{}, common.ErrorCode, error) {
+	return service.NewModelProviderServiceWithCatalog(catalog, nil).ListProvidersOfTenant(ctx, userID)
 }
 
 func (s *Service) AddModelProvider(userID, providerName string) (map[string]interface{}, error) {

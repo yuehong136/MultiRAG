@@ -81,7 +81,7 @@ func (h *ProviderHandler) AddProvider(c *gin.Context) {
 
 	userID := c.GetString("user_id")
 
-	errorCode, err := h.modelProviderService.AddModelProvider(req.ProviderName, userID)
+	errorCode, err := h.modelProviderService.AddModelProvider(c.Request.Context(), req.ProviderName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
 		common.ErrorWithCode(c, errorCode, err.Error())
 		return
@@ -99,7 +99,7 @@ func (h *ProviderHandler) DeleteProvider(c *gin.Context) {
 
 	userID := c.GetString("user_id")
 
-	errorCode, err := h.modelProviderService.DeleteModelProvider(userID, providerName)
+	errorCode, err := h.modelProviderService.DeleteModelProvider(c.Request.Context(), userID, providerName)
 	if err != nil || errorCode != common.CodeSuccess {
 		common.ErrorWithCode(c, errorCode, err.Error())
 		return
@@ -406,7 +406,7 @@ func (h *ProviderHandler) DropProviderInstance(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid instance deletion request")
 		return
 	}
-	code, err := h.modelProviderService.DropProviderInstances(c.Param("provider_name"), user.ID, req.Instances)
+	code, err := h.modelProviderService.DropProviderInstances(c.Request.Context(), c.Param("provider_name"), user.ID, req.Instances)
 	if err != nil {
 		message := err.Error()
 		if code == common.CodeServerError {
@@ -507,7 +507,7 @@ func (h *ProviderHandler) AlterModel(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "At least one model update is required")
 		return
 	}
-	model, code, err := h.modelProviderService.AlterModel(c.Param("provider_name"), c.Param("instance_name"), name, user.ID, id, changes)
+	model, code, err := h.modelProviderService.AlterModel(c.Request.Context(), c.Param("provider_name"), c.Param("instance_name"), name, user.ID, id, changes)
 	if err != nil {
 		message = err.Error()
 		if code == common.CodeServerError {

@@ -49,7 +49,7 @@ func TestOllamaInstanceLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := service.NewModelProviderService()
-	if code, err := svc.AddModelProvider("ollama", "ollama-owner"); err != nil || code != common.CodeSuccess {
+	if code, err := svc.AddModelProvider(t.Context(), "ollama", "ollama-owner"); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
@@ -74,7 +74,7 @@ func TestOllamaInstanceLiveHTTPAndSQL(t *testing.T) {
 		if code, err := svc.CreateProviderInstance(t.Context(), "ollama", instance, key, "ollama-owner", "", fixture.URL); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
-		if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "ollama", InstanceName: instance, ModelName: "qwen3", ModelType: "chat", MaxTokens: 2048}, "ollama-owner"); err != nil || code != common.CodeSuccess {
+		if code, err := svc.AddCustomModel(t.Context(), &service.ModelRequest{ProviderName: "ollama", InstanceName: instance, ModelName: "qwen3", ModelType: "chat", MaxTokens: 2048}, "ollama-owner"); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
 		if names, err := svc.ListSupportedModels(t.Context(), "ollama", instance, "ollama-owner"); err != nil || (len(names) != 1 || names[0]["name"] != "qwen3") {

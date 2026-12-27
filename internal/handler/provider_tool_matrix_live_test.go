@@ -27,7 +27,7 @@ func exerciseProviderToolMatrix(t *testing.T, svc *service.ModelProviderService,
 		{"OrcaRouter", "orcarouter/auto", "/edge"},
 	} {
 		t.Run("tool-"+tc.provider, func(t *testing.T) {
-			if code, err := svc.AddModelProvider(tc.provider, "owner"); err != nil || code != common.CodeSuccess {
+			if code, err := svc.AddModelProvider(t.Context(), tc.provider, "owner"); err != nil || code != common.CodeSuccess {
 				t.Fatal("add provider", err, code)
 			}
 			var requests atomic.Int32

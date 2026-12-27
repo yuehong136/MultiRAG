@@ -234,7 +234,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if definition.MaxTokens != 0 {
 				t.Fatal("catalog zero mutated")
 			}
-			if _, code, err := resolver.AlterModel("Groq", "default-asr", name, user.ID, "", map[string]any{"status": "inactive"}); err != nil || code != 0 {
+			if _, code, err := resolver.AlterModel(t.Context(), "Groq", "default-asr", name, user.ID, "", map[string]any{"status": "inactive"}); err != nil || code != 0 {
 				t.Fatal(err)
 			}
 			beforeCalls := calls.Load()
@@ -244,7 +244,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if calls.Load() != beforeCalls {
 				t.Fatal("disabled model contacted provider")
 			}
-			if _, code, err := resolver.AlterModel("Groq", "default-asr", name, user.ID, "", map[string]any{"status": "active"}); err != nil || code != 0 {
+			if _, code, err := resolver.AlterModel(t.Context(), "Groq", "default-asr", name, user.ID, "", map[string]any{"status": "active"}); err != nil || code != 0 {
 				t.Fatal(err)
 			}
 			if _, _, _, err := coresvc.ResolveModelForTest(resolver, t.Context(), dao.DB, user.ID, "", entity.ModelTypeSpeech2Text); err != nil {
@@ -261,7 +261,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				}
 				journal.Event("reserve-explicit-zero-model", map[string]any{"tenant": user.ID, "provider": "Groq", "instance": "default-asr", "model": "explicit-zero-asr@a@q8_0", "maxTokens": 0})
 				request := &coresvc.ModelRequest{ProviderName: "Groq", InstanceName: "default-asr", ModelName: "explicit-zero-asr@a@q8_0", ModelTypes: []string{"asr"}, MaxTokens: 0}
-				if code, err := resolver.AddCustomModel(request, user.ID); err != nil || code != 0 {
+				if code, err := resolver.AddCustomModel(t.Context(), request, user.ID); err != nil || code != 0 {
 					t.Fatal("explicit zero custom model rejected", code, err)
 				}
 				var storedExtra string
@@ -288,7 +288,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				before := snapshot()
 				request.ModelName, request.MaxTokens = "invalid-negative-asr", -1
 				beforeCalls := calls.Load()
-				if code, err := resolver.AddCustomModel(request, user.ID); err == nil || code != common.CodeBadRequest || snapshot() != before || calls.Load() != beforeCalls {
+				if code, err := resolver.AddCustomModel(t.Context(), request, user.ID); err == nil || code != common.CodeBadRequest || snapshot() != before || calls.Load() != beforeCalls {
 					t.Fatal("negative custom declaration accepted or caused effects", code, err)
 				}
 				journal.Event("explicit-zero-model-readback", map[string]any{"tenant": user.ID, "maxTokens": 0, "customSQL": true, "controlledMultipart": true, "negativeNoEffects": true})
