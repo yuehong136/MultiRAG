@@ -252,3 +252,31 @@ def test_s3_health_never_forwards_service_details(monkeypatch: pytest.MonkeyPatc
     result = health_utils.check_s3_alive()
     assert result["status"] == ("alive" if ok else "timeout")
     assert result["message"] and "private" not in repr(result)
+
+
+@pytest.mark.parametrize(("status", "reason"), [(404, "bucket not found"), (403, "access denied"), (503, "service unavailable"), (0, "transport error")])
+@pytest.mark.parametrize("bucket", ["private-storage", ""])
+def test_s3_probe_sanitizes_sdk_failures(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, bucket: str, status: int, reason: str) -> None:
+    import inspect
+    from unittest.mock import Mock
+
+    from botocore.exceptions import ClientError, EndpointConnectionError
+
+    from common import settings
+    from core.utils import s3_conn
+
+    adapter = inspect.getclosurevars(s3_conn.MultiRAGS3).nonlocals["cls"]
+    client = Mock()
+    operation = client.head_bucket if bucket else client.list_buckets
+    if status:
+        operation.side_effect = ClientError({"ResponseMetadata": {"HTTPStatusCode": status}, "Error": {"Message": "private diagnostic", "Code": "private"}}, "S3")
+    else:
+        operation.side_effect = EndpointConnectionError(endpoint_url="https://private.example")
+    monkeypatch.setattr(s3_conn.boto3, "client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(settings, "S3", {"bucket": bucket})
+    monkeypatch.setattr(settings, "STORAGE_IMPL", adapter())
+    result = health_utils.check_s3_alive()
+    assert result == {"status": "timeout", "message": "S3 health check failed."}
+    assert reason in caplog.text and "private" not in caplog.text
+    operation.assert_called_once_with(**({"Bucket": bucket} if bucket else {}))
+    assert len(client.mock_calls) == 1
