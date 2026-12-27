@@ -2,6 +2,7 @@ package nlp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"reflect"
@@ -136,5 +137,21 @@ func TestRetrievalVectorZeroTopUsesExplicitCandidateDefault(t *testing.T) {
 	}
 	if expression, err := NewRetrievalService(nil).GetVector("question", model, -1, 0); err == nil || expression != nil {
 		t.Fatal("negative top accepted", expression, err)
+	}
+}
+
+func TestRerankUsesNumericTagObjectsAndLegacyJSON(t *testing.T) {
+	for _, raw := range []any{`{"x":3,"y":4}`, map[string]int{"x": 3, "y": 4}, map[string]float64{"x": 3, "y": 4}, map[string]any{"x": json.Number("3"), "y": 4, "bad": true, "nan": math.NaN()}} {
+		rows := []map[string]any{{"tag_feas": raw, "pagerank_fea": .1}, {"tag_feas": map[string]any{"other": 1}}}
+		got := applyRankFeatureScores(rows, []float64{.2, .2}, map[string]float64{"x": 1})
+		if math.IsNaN(got[0]) || math.Abs(got[0]-6.3) > 1e-12 || got[1] != .2 {
+			t.Fatalf("features %v: %v", raw, got)
+		}
+	}
+	for _, raw := range []any{nil, "", "garbage", map[string]any{"x": "1"}, "[]", map[string]int{"x": 0}, map[string]float64{"x": math.Inf(1)}} {
+		got := applyRankFeatureScores([]map[string]any{{"tag_feas": raw}}, []float64{.2}, map[string]float64{"x": 1})
+		if got[0] != .2 {
+			t.Fatalf("%v changed score: %v", raw, got)
+		}
 	}
 }
