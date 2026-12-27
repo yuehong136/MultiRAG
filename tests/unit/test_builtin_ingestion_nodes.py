@@ -39,7 +39,10 @@ async def test_builtin_chunkers_feed_tokenizer(kind: str, fmt: str, source: Any,
     graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
     graph.callback = lambda *args, **kwargs: None
     name = kind + "Chunker"
-    node = component_class(name)(graph, name, component_class(name + "Param")())
+    param = component_class(name + "Param")()
+    if kind == "QA":
+        param.lang = "English"
+    node = component_class(name)(graph, name, param)
     value = await node.invoke(name="doc", output_format=fmt, **{fmt: source})
     assert not value.get("_ERROR"), value.get("_ERROR")
     for row, match in zip(value["chunks"], expected, strict=True):
@@ -157,10 +160,10 @@ async def test_full_text_tokenizer_normalizes_index_arrays() -> None:
 @pytest.mark.parametrize(
     ("lang", "fmt", "content", "expected"),
     [
-        ("", "text", "A language model\tQ How does it work", "Question: A language model\tAnswer: Q How does it work"),
+        ("English", "text", "A language model\tQ How does it work", "Question: A language model\tAnswer: Q How does it work"),
         ("ENGLISH", "text", "QUESTION: Hello\tANSWER：world", "Question: Hello\tAnswer: world"),
         ("Chinese", "text", "问题：谁？\t回答：我", "问题：谁？\t回答：我"),
-        ("", "markdown", "#Parent\n###Child\nANSWER: **text**", "Question: Parent\nChild\tAnswer: <p><strong>text</strong></p>"),
+        ("English", "markdown", "#Parent\n###Child\nANSWER: **text**", "Question: Parent\nChild\tAnswer: <p><strong>text</strong></p>"),
     ],
 )
 async def test_qa_chunker_content(lang: str, fmt: str, content: str, expected: str) -> None:
@@ -179,7 +182,7 @@ def test_qa_markdown_respects_fences_and_heading_depth() -> None:
 
     assert rmPrefix("Assistant\tResponse") == "Response"
     text = "#One\n```\n#Not a heading\n```\n#######Not a heading\n##Two\nnext"
-    assert list(_markdown_pairs(text)) == [("One", text.split("\n", 1)[1].split("\n##Two")[0]), ("One\nTwo", "next")]
+    assert list(_markdown_pairs(text)) == [(0, "One", text.split("\n", 1)[1].split("\n##Two")[0]), (5, "One\nTwo", "next")]
 
 
 def test_pipeline_templates_keep_editor_and_executable_edges_in_sync() -> None:
@@ -242,7 +245,9 @@ async def test_qa_pipeline_quoted_records(monkeypatch: pytest.MonkeyPatch, fmt: 
         payload = await flow.Parser(graph, "Parser:sheet", param).invoke(name="questions.csv", file={"created_by": "owner", "id": "input"})
         assert not payload.get("_ERROR"), payload.get("_ERROR")
         assert payload["output_format"] == "html"
-    qa = component_class("QAChunker")(graph, "QAChunker", component_class("QAChunkerParam")())
+    param = component_class("QAChunkerParam")()
+    param.lang = "English"
+    qa = component_class("QAChunker")(graph, "QAChunker", param)
     result = await qa.invoke(**payload)
     assert not result.get("_ERROR"), result.get("_ERROR")
     assert [row["content_with_weight"] for row in result["chunks"]] == [
@@ -274,5 +279,29 @@ def test_qa_tab_literal_quotes_do_not_hide_later_records() -> None:
     from core.flow.chunker.builtin import _pairs
 
     text = 'first\t"literal\nsecond\tcorrect'
-    assert list(_pairs(text, tags=False)) == [("first", '"literal'), ("second", "correct")]
-    assert list(_pairs(text, tags=True)) == [("first", '"literal'), ("second", "correct")]
+    assert list(_pairs(text, tags=False)) == [(0, "first", '"literal'), (1, "second", "correct")]
+    assert list(_pairs(text, tags=True)) == [(-1, "first", '"literal'), (-1, "second", "correct")]
+
+
+@pytest.mark.parametrize(
+    ("fmt", "source", "indices"),
+    [
+        ("text", '\n"Q:: multi,\nquestion",A:: answer\nnext,more', [1, 3]),
+        ("markdown", "\n# Parent\n## Topic\nANSWER: details", [2]),
+        ("html", "<table><tr><td></td></tr><tr><td>Question: title</td><td>A: answer</td></tr></table>", [1]),
+        ("json", [{"text": "Q: title\tA: answer", "image": "img", "positions": [[2, 1, 2, 3, 4]], "_pdf_positions": [[2, 1, 2, 3, 4]]}], [0]),
+    ],
+)
+async def test_qa_source_and_default_language(fmt: str, source: Any, indices: list[int]) -> None:
+    graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
+    qa = component_class("QAChunker")(graph, "QAChunker", component_class("QAChunkerParam")())
+    result = await qa.invoke(name="doc", output_format=fmt, **{fmt: source})
+    assert not result.get("_ERROR"), result
+    rows = result["chunks"]
+    assert [row["top_int"] for row in rows] == [[index] for index in indices]
+    assert all(row["content_with_weight"].startswith("问题：") for row in rows)
+    if fmt == "text":
+        assert rows[0]["content_with_weight"] == "问题：multi,\nquestion\t回答：answer"
+    if fmt == "json":
+        assert rows[0]["image"] == "img"
+        assert rows[0]["positions"] == rows[0]["_pdf_positions"] == [[2, 1, 2, 3, 4]]

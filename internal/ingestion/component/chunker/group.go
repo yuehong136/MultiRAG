@@ -36,6 +36,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 
 	"gorm.io/gorm"
@@ -111,7 +113,7 @@ func invokeGroup(_ context.Context, inputs map[string]any, p *titleChunkerParam)
 		logTitleChunks("group", nil, 0, 0, plain)
 		return emptyOutputs(), nil
 	}
-	ctx := newLevelContext(records, p)
+	ctx := newLevelContext(records, outlineFromInputs(inputs), p)
 	levels := ctx.Levels()
 
 	// Mirror python group_chunker._resolve_group_target_level: when
@@ -210,7 +212,6 @@ func isPlainTextFormat(inputs map[string]any) bool {
 }
 
 // buildChunksFromRecordGroups mirrors common.py:build_chunks_from_record_groups
-// (minus the deepdoc-only remove_tag / merge_pdf_positions steps):
 //   - plain payloads: {"text": joined}
 //   - structured payloads: text plus doc_type_kwd / img_id from the
 //     group's leading record.
@@ -224,7 +225,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, p *titleChunkerParam, pl
 		if len(g) == 0 {
 			continue
 		}
-		chunk := map[string]any{"text": joinGroupText(g)}
+		chunk := map[string]any{"text": removeTag(joinGroupText(g))}
 		if !plain {
 			first := g[0]
 			if first.docType != "" {
@@ -234,6 +235,22 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, p *titleChunkerParam, pl
 				chunk["img_id"] = *first.imgID
 			}
 		}
+		var pdfSrc, posSrc []json.RawMessage
+		for _, r := range g {
+			if len(r.pdfPositions) > 0 {
+				pdfSrc = append(pdfSrc, r.pdfPositions)
+			}
+			if len(r.positions) > 0 {
+				posSrc = append(posSrc, r.positions)
+			}
+		}
+		if m := mergePositionMatrix(pdfSrc...); m != nil {
+			chunk["_pdf_positions"] = m
+		}
+		if m := mergePositionMatrix(posSrc...); m != nil {
+			chunk["positions"] = m
+		}
+
 		chunks = append(chunks, chunk)
 	}
 	if p.RootChunkAsHeading && len(chunks) > 1 {
@@ -244,6 +261,61 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, p *titleChunkerParam, pl
 		chunks = chunks[1:]
 	}
 	return chunks
+}
+
+// posTagRemove matches parser-emitted position tags of the form
+// `@@<page>\t<left>\t<right>\t<top>\t<bottom>##`. Mirrors Python
+// pdf_parser.py:1934 `re.sub(r"@@[\t0-9.-]+?##", "", txt)`.
+var posTagRemove = regexp.MustCompile(`@@[\t0-9.-]+?##`)
+
+// removeTag strips parser-emitted position tags from a chunk's text.
+// Mirrors deepdoc RAGFlowPdfParser.remove_tag.
+func removeTag(text string) string {
+	return posTagRemove.ReplaceAllString(text, "")
+}
+
+// mergePositionMatrix aggregates multiple PDF coordinate matrices into a
+// single de-duplicated, sorted matrix. Mirrors Python
+// pdf_chunk_metadata.py:127 merge_pdf_positions: rows are 5-tuples
+// [page,left,right,top,bottom]; duplicates (by the first five columns)
+// are dropped and rows are sorted by (page, top, left). Returns nil when
+// no source carries any usable coordinates.
+func mergePositionMatrix(sources ...json.RawMessage) [][]float64 {
+	var out [][]float64
+	seen := make(map[[5]float64]bool)
+	for _, src := range sources {
+		if len(src) == 0 {
+			continue
+		}
+		var mat [][]float64
+		if err := json.Unmarshal(src, &mat); err != nil {
+			continue
+		}
+		for _, row := range mat {
+			if len(row) < 5 {
+				continue
+			}
+			key := [5]float64(row[:5])
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, row)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i][0] != out[j][0] {
+			return out[i][0] < out[j][0]
+		}
+		if out[i][3] != out[j][3] {
+			return out[i][3] < out[j][3]
+		}
+		return out[i][1] < out[j][1]
+	})
+	return out
 }
 
 // extractLineRecords follows the declared output, even when an earlier
@@ -307,12 +379,14 @@ func recordsFromStructured(items []schema.ChunkDoc) []lineRecord {
 			meta[k] = json.RawMessage(v)
 		}
 		out = append(out, lineRecord{
-			text:       text,
-			docType:    dt,
-			imgID:      imgID,
-			layout:     strings.TrimSpace(it.Layout + " " + it.LayoutType + " " + it.LayoutNo),
-			ckType:     it.CKType,
-			parentMeta: meta,
+			text:         text,
+			docType:      dt,
+			imgID:        imgID,
+			layout:       strings.TrimSpace(it.Layout + " " + it.LayoutType + " " + it.LayoutNo),
+			ckType:       it.CKType,
+			pdfPositions: it.PDFPositions,
+			positions:    it.Positions,
+			parentMeta:   meta,
 		})
 	}
 	return out

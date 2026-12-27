@@ -101,3 +101,17 @@ async def test_custom_delimiter_stays_with_previous_text(graph: Graph, text: str
     result = await TokenChunker(graph, "token", settings).invoke(name="doc.txt", output_format="text", text=text)
     assert "_ERROR" not in result
     assert [row["text"] for row in result["chunks"]] == expected
+
+
+def test_overlap_does_not_copy_pdf_tags_or_lose_source() -> None:
+    from core.flow.chunker.token_chunker import _merge_text_chunks_by_token_size
+
+    original = [
+        {"ck_type": "text", "text": "x@@1\t1\t2\t3\t4##", "tk_nums": 190, "_pdf_positions": [[1, 1, 2, 3, 4]]},
+        {"ck_type": "text", "text": "y", "tk_nums": 10, "_pdf_positions": [[2, 1, 2, 3, 4]]},
+    ]
+    result = _merge_text_chunks_by_token_size(original, 64, 50)
+    assert result[1]["text"] == "xy"
+    assert original[1]["text"] == "y"
+    merged = _merge_text_chunks_by_token_size(original, 1024, 0)
+    assert merged[0]["_pdf_positions"] == [[1, 1, 2, 3, 4], [2, 1, 2, 3, 4]]

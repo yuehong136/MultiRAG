@@ -144,7 +144,7 @@ func invokeHierarchy(_ context.Context, inputs map[string]any, p *titleChunkerPa
 		logTitleChunks("hierarchy", nil, 0, 0, plain)
 		return emptyOutputs(), nil
 	}
-	ctx := newLevelContext(records, p)
+	ctx := newLevelContext(records, outlineFromInputs(inputs), p)
 	levels := ctx.Levels()
 
 	// Mirror python HierarchyTitleChunker.build_chunks: accumulate
