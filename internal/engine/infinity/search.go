@@ -209,24 +209,11 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 	}
 	filterStr := strings.Join(filterParts, " AND ")
 
-	var conn *infinity.InfinityConnection
-	var database string
-	if memory != "" {
-		conn, err = openMemoryConnection(ctx, e.config)
-		if err != nil {
-			return nil, err
-		}
-		defer conn.Disconnect()
-		database = e.config.DBName
-	} else if e.client == nil || e.client.conn == nil {
-		return nil, fmt.Errorf("Infinity client not initialized")
-	} else {
-		conn, database = e.client.conn, e.client.dbName
-	}
-	db, err := conn.GetDatabase(database)
+	db, release, err := e.client.checkoutDatabase(ctx, "Search")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get database: %w", err)
 	}
+	defer release()
 
 	orderBy := req.OrderBy
 	var rankFeature map[string]float64

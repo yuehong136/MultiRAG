@@ -42,14 +42,24 @@ func (e *infinityEngine) CreateChunkStore(ctx context.Context, indexName, datase
 	if vectorSize <= 0 {
 		return fmt.Errorf("positive vector dimension is required")
 	}
-	vecSize := vectorSize
-
-	// Build full table name: {indexName}_{datasetID}
 	if err := validateChunkScope(indexName, datasetID); err != nil {
 		return err
 	}
-	tableName := buildChunkTableName(indexName, datasetID)
+	// Get database
+	db, release, err := e.client.checkoutDatabase(ctx, "CreateChunkStore")
+	if err != nil {
+		return fmt.Errorf("Failed to get database: %w", err)
+	}
+	defer release()
 
+	return e.createChunkStore(ctx, db, buildChunkTableName(indexName, datasetID), vectorSize, parserID)
+}
+
+// The insert path already owns a lease, including first-write provisioning.
+func (e *infinityEngine) createChunkStore(ctx context.Context, db *infinity.Database, tableName string, vecSize int, parserID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// Use configured schema
 	fpMapping, err := utility.FindConfFileInProject(e.mappingFileName)
 	if err != nil {
@@ -66,14 +76,8 @@ func (e *infinityEngine) CreateChunkStore(ctx context.Context, indexName, datase
 		return fmt.Errorf("Failed to parse mapping file: %w", err)
 	}
 
-	// Get database
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
-	if err != nil {
-		return fmt.Errorf("Failed to get database: %w", err)
-	}
-
 	// Check if table already exists
-	exists, err := e.tableExists(ctx, tableName)
+	exists, err := tableExistsIn(db, tableName)
 	if err != nil {
 		return fmt.Errorf("Failed to check if table exists: %w", err)
 	}
@@ -238,10 +242,11 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 	tableName := buildChunkTableName(tableNamePrefix, knowledgebaseID)
 	common.Info("InfinityConnection.InsertChunks called", zap.String("tableName", tableName), zap.Int("chunkCount", len(chunks)))
 
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "InsertChunks")
 	if err != nil {
 		return nil, fmt.Errorf("Failed to get database: %w", err)
 	}
+	defer release()
 
 	table, err := db.GetTable(tableName)
 	if err != nil {
@@ -276,7 +281,7 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 		}
 
 		// Create table
-		if err := e.CreateChunkStore(ctx, tableNamePrefix, knowledgebaseID, vectorSize, parserID); err != nil {
+		if err := e.createChunkStore(ctx, db, tableName, vectorSize, parserID); err != nil {
 			return nil, fmt.Errorf("Failed to create table: %w", err)
 		}
 
@@ -394,10 +399,11 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 	tableName := buildChunkTableName(tableNamePrefix, knowledgebaseID)
 	common.Info("InfinityConnection.UpdateChunks called", zap.String("tableName", tableName), zap.Any("condition", condition))
 
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "updateChunks")
 	if err != nil {
 		return fmt.Errorf("Failed to get database: %w", err)
 	}
+	defer release()
 
 	table, err := db.GetTable(tableName)
 	if err != nil {

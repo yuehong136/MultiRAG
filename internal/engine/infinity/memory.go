@@ -5,13 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
-	"strconv"
 	"time"
 
 	infinity "github.com/infiniflow/infinity-go-sdk"
 	"multirag/internal/engine/types"
-	"multirag/internal/server"
 )
 
 const memoryTimeFormat = "2006-01-02 15:04:05"
@@ -40,57 +37,21 @@ func (t sdkMemoryTable) update(filter string, values map[string]interface{}) err
 	return err
 }
 
-func openMemoryConnection(ctx context.Context, cfg *server.InfinityConfig) (*infinity.InfinityConnection, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if cfg == nil || cfg.DBName == "" {
-		return nil, types.ErrMemoryWriteUnavailable
-	}
-	return openPrivateConnection(ctx, cfg.URI)
-}
-
-// openPrivateConnection gives each operation its own synchronous Thrift client.
-func openPrivateConnection(ctx context.Context, uri string) (*infinity.InfinityConnection, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	host, textPort, err := net.SplitHostPort(uri)
-	if err != nil || host == "" {
-		return nil, fmt.Errorf("invalid Infinity endpoint")
-	}
-	port, err := strconv.Atoi(textPort)
-	if err != nil || port < 1 || port > 65535 {
-		return nil, fmt.Errorf("invalid Infinity port")
-	}
-	// No shared Thrift client and no 120-second reconnect loop. The current SDK
-	// has no cancellable transport API; every accepted RPC is drained in this
-	// goroutine, and Disconnect runs before the service releases SQL authority.
-	return infinity.Connect(infinity.NetworkAddress{IP: host, Port: port})
-}
-
 // ForgetMemoryMessage writes the Python memory table, which has memory_id and
-// no kb_id. A private synchronous connection isolates concurrent HTTP requests.
+// no kb_id. Each concurrent operation has exclusive use of its checked-out client.
 func (e *infinityEngine) ForgetMemoryMessage(ctx context.Context, tenantID, memoryID string, messageID int64, at time.Time) (bool, error) {
 	index, id, err := types.MemoryMessageAddress(tenantID, memoryID, messageID)
 	if err != nil {
 		return false, err
 	}
-	if e == nil {
+	if e == nil || e.client == nil || e.client.dbName == "" {
 		return false, types.ErrMemoryWriteUnavailable
 	}
-	conn, err := openMemoryConnection(ctx, e.config)
+	db, release, err := e.client.checkoutDatabase(ctx, "ForgetMemoryMessage")
 	if err != nil {
 		return false, err
 	}
-	defer conn.Disconnect()
-	if err = ctx.Err(); err != nil {
-		return false, err
-	}
-	db, err := conn.GetDatabase(e.config.DBName)
-	if err != nil {
-		return false, err
-	}
+	defer release()
 	table, err := db.GetTable(index + "_" + memoryID)
 	if err != nil {
 		return false, err

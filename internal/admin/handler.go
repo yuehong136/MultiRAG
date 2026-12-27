@@ -1093,11 +1093,26 @@ func (h *Handler) PingCache(c *gin.Context) {
 func (h *Handler) PingEngine(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
-	if doc := engine.Get(); doc == nil || doc.Ping(ctx) != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "document engine health check failed")
+	doc := engine.Get()
+	if doc == nil {
+		respondEngineFailure(c, nil)
+		return
+	}
+	if err := doc.Ping(ctx); err != nil {
+		respondEngineFailure(c, err)
 		return
 	}
 	common.SuccessNoMessage(c, "SUCCESS")
+}
+
+// Expose a stable saturation code, never driver errors or endpoint details.
+func respondEngineFailure(c *gin.Context, err error) {
+	var coded interface{ Code() common.ErrorCode }
+	if errors.As(err, &coded) && coded.Code() == common.CodeConnectionPoolExhausted {
+		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, coded.Code(), nil, coded.Code().Message())
+		return
+	}
+	common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "document engine health check failed")
 }
 
 func (h *Handler) ListBucketObjects(c *gin.Context) {

@@ -52,14 +52,15 @@ func (e *infinityEngine) GetChunk(ctx context.Context, tableName, chunkID string
 		seen[kbID] = true
 		tableNames = append(tableNames, buildChunkTableName(tableName, kbID))
 	}
-	if e.client == nil || e.client.conn == nil {
+	if e.client == nil || e.client.pool == nil {
 		return nil, fmt.Errorf("Infinity client not initialized")
 	}
 
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "GetChunk")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get database: %w", err)
 	}
+	defer release()
 
 	// Collect chunks from all tables (same as Python's concat_dataframes)
 	allChunks := make(map[string]map[string]interface{})
