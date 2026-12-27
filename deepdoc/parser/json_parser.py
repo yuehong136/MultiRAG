@@ -29,7 +29,7 @@ class RAGFlowJsonParser:
         self.max_chunk_size = max_chunk_size * 2
         self.min_chunk_size = min_chunk_size if min_chunk_size is not None else max(max_chunk_size - 200, 50)
 
-    def __call__(self, binary):
+    def __call__(self, binary: bytes) -> list[str]:
         encoding = find_codec(binary)
         txt = binary.decode(encoding, errors="ignore")
 
@@ -64,10 +64,10 @@ class RAGFlowJsonParser:
 
     def _json_split(
         self,
-        data,
+        data: Any,
         current_path: list[str] | None,
-        chunks: list[dict] | None,
-    ) -> list[dict]:
+        chunks: list[Any] | None,
+    ) -> list[Any]:
         """
         Split json into maximum size dictionaries while preserving structure.
         """
@@ -90,16 +90,18 @@ class RAGFlowJsonParser:
 
                     # Iterate
                     self._json_split(value, new_path, chunks)
-        else:
-            # handle single item
+        elif current_path:
             self._set_nested_dict(chunks[-1], current_path, data)
+        else:
+            # A top-level scalar has no key path and occupies the entire chunk.
+            chunks[-1] = data
         return chunks
 
     def split_json(
         self,
-        json_data,
+        json_data: Any,
         convert_lists: bool = False,
-    ) -> list[dict]:
+    ) -> list[Any]:
         """Splits JSON into a list of JSON chunks"""
 
         if convert_lists:
@@ -108,14 +110,18 @@ class RAGFlowJsonParser:
         else:
             chunks = self._json_split(json_data, None, None)
 
-        # Remove the last chunk if it's empty
-        if not chunks[-1]:
+        # JSON false and zero are valid records.
+        if chunks and self._is_empty_chunk(chunks[-1]):
             chunks.pop()
         return chunks
 
+    @staticmethod
+    def _is_empty_chunk(chunk: Any) -> bool:
+        return chunk is None or (isinstance(chunk, (str, list, dict)) and not chunk)
+
     def split_text(
         self,
-        json_data: dict[str, Any],
+        json_data: Any,
         convert_lists: bool = False,
         ensure_ascii: bool = True,
     ) -> list[str]:
@@ -131,13 +137,13 @@ class RAGFlowJsonParser:
         try:
             json_data = json.loads(content)
             chunks = self.split_json(json_data, True)
-            sections = [json.dumps(line, ensure_ascii=False) for line in chunks if line]
+            sections = [json.dumps(line, ensure_ascii=False) for line in chunks if not self._is_empty_chunk(line)]
         except json.JSONDecodeError:
             pass
         return sections
 
     def _parse_jsonl(self, content: str) -> list[str]:
-        lines = content.strip().splitlines()
+        lines = content.strip().split("\n")
         all_chunks = []
         for line in lines:
             if not line.strip():
@@ -145,13 +151,13 @@ class RAGFlowJsonParser:
             try:
                 data = json.loads(line)
                 chunks = self.split_json(data, convert_lists=True)
-                all_chunks.extend(json.dumps(chunk, ensure_ascii=False) for chunk in chunks if chunk)
+                all_chunks.extend(json.dumps(chunk, ensure_ascii=False) for chunk in chunks if not self._is_empty_chunk(chunk))
             except json.JSONDecodeError:
                 continue
         return all_chunks
 
     def is_jsonl_format(self, txt: str, sample_limit: int = 10, threshold: float = 0.8) -> bool:
-        lines = [line.strip() for line in txt.strip().splitlines() if line.strip()]
+        lines = [line.strip() for line in txt.strip().split("\n") if line.strip()]
         if not lines:
             return False
 
