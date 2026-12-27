@@ -11,7 +11,7 @@ import (
 
 func TestCodeExecLogOmitsScriptAndResult(t *testing.T) {
 	t.Chdir(t.TempDir())
-	level := common.GetLevel()
+	level := common.GetLogLevel()
 	t.Cleanup(func() {
 		if err := common.Init(level, common.FileOutput{}, ""); err != nil {
 			t.Fatal(err)

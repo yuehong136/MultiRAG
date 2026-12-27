@@ -118,10 +118,13 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 
-	// Use userService.LoginByEmail with adminLogin=true
-	// This allows default admin account to login admin system
 	user, code, err := h.userService.LoginAdmin(c.Request.Context(), &req)
 	if err != nil {
+		// A failed database lookup may contain SQL or credential values.
+		if code >= common.CodeServerError {
+			common.ErrorWithCode(c, code, code.Message())
+			return
+		}
 		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
@@ -860,7 +863,7 @@ func (h *Handler) HandleNoRoute(c *gin.Context) {
 
 // GetLogLevel returns the current log level
 func (h *Handler) GetLogLevel(c *gin.Context) {
-	level := common.GetLevel()
+	level := common.GetLogLevel()
 	common.SuccessWithData(c, gin.H{"level": level}, "SUCCESS")
 }
 
@@ -877,7 +880,7 @@ func (h *Handler) SetLogLevel(c *gin.Context) {
 		return
 	}
 
-	if err := common.SetLevel(req.Level); err != nil {
+	if err := common.SetLogLevel(req.Level); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
 		return
 	}
@@ -1064,7 +1067,7 @@ func (h *Handler) ListIngestionTasks(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "invalid ingestion task filter")
 		return
 	default:
-		tasks, err = h.service.ListIngestionTasksByCondition(req.Email.value, req.Status.value)
+		tasks, err = h.service.ListIngestionTasksByCondition(c.Request.Context(), req.Email.value, req.Status.value)
 	}
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())

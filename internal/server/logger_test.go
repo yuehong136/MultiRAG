@@ -15,7 +15,7 @@ func TestConfigLogsBeforeLoggerInit(t *testing.T) {
 		if err := FromConfigFile(""); err != nil {
 			t.Fatal(err)
 		}
-		common.Sync()
+		common.SyncLog()
 		return
 	}
 	executable, err := filepath.Abs(os.Args[0])

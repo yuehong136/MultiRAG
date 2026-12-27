@@ -3,6 +3,7 @@ package common
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -17,14 +18,14 @@ import (
 
 func TestLoggerBeforeInit(t *testing.T) {
 	if os.Getenv("MULTIRAG_LOGGER_CHILD") == "startup" {
-		if GetLevel() != "info" || IsDebugEnabled() {
+		if GetLogLevel() != "info" || IsDebugEnabled() {
 			t.Fatal("unexpected startup level")
 		}
 		Info("startup-info")
 		Warn("startup-warn")
 		Error("startup-error", errors.New("expected"))
 		Sugar.Infow("startup-sugar", "key", "value")
-		Sync()
+		SyncLog()
 		return
 	}
 	command := exec.Command(os.Args[0], "-test.run=^TestLoggerBeforeInit$")
@@ -41,7 +42,7 @@ func TestLoggerBeforeInit(t *testing.T) {
 }
 
 func TestLogLevelKeepsCapturedLoggers(t *testing.T) {
-	defer SetLevel(GetLevel())
+	defer SetLogLevel(GetLogLevel())
 	original, sugar := Logger, Sugar
 	core, observed := observer.New(atomicLevel)
 	captured := Logger.WithOptions(zap.WrapCore(func(zapcore.Core) zapcore.Core { return core })).With(zap.String("component", "captured"))
@@ -60,28 +61,28 @@ func TestLogLevelKeepsCapturedLoggers(t *testing.T) {
 		t.Fatal(observed.All())
 	}
 	for _, level := range []string{"info", "warn", "warning", "error", "panic", "fatal", "debug"} {
-		if err := SetLevel(level); err != nil {
+		if err := SetLogLevel(level); err != nil {
 			t.Fatal(err)
 		}
 		want := level
 		if want == "warning" {
 			want = "warn"
 		}
-		if GetLevel() != want {
-			t.Fatalf("%s: %s", level, GetLevel())
+		if GetLogLevel() != want {
+			t.Fatalf("%s: %s", level, GetLogLevel())
 		}
 	}
-	before := GetLevel()
-	if Init("invalid", FileOutput{}, "") == nil || GetLevel() != before {
+	before := GetLogLevel()
+	if Init("invalid", FileOutput{}, "") == nil || GetLogLevel() != before {
 		t.Fatal("invalid Init modified level")
 	}
-	if SetLevel("") == nil || GetLevel() != before {
+	if SetLogLevel("") == nil || GetLogLevel() != before {
 		t.Fatal("invalid SetLevel modified level")
 	}
 }
 
 func TestLogLevelConcurrent(t *testing.T) {
-	defer SetLevel(GetLevel())
+	defer SetLogLevel(GetLogLevel())
 	var group sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		group.Add(1)
@@ -91,8 +92,8 @@ func TestLogLevelConcurrent(t *testing.T) {
 				if err := Init("error", FileOutput{}, ""); err != nil {
 					t.Error(err)
 				}
-				_ = SetLevel("info")
-				_ = GetLevel()
+				_ = SetLogLevel("info")
+				_ = GetLogLevel()
 				_ = IsDebugEnabled()
 				Debug("suppressed concurrent message")
 			}
@@ -114,7 +115,7 @@ func TestLogSync(t *testing.T) {
 	sink := &syncRecorder{}
 	Logger = newLogger(sink, zap.NewAtomicLevelAt(zapcore.InfoLevel))
 	Info("before-sync")
-	Sync()
+	SyncLog()
 	if sink.syncs != 1 || !strings.Contains(sink.String(), "before-sync") {
 		t.Fatal("output was not flushed")
 	}
@@ -165,7 +166,7 @@ func TestLoggerServiceAndZoneSurviveReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	captured.Info("end")
-	Sync()
+	SyncLog()
 	data, err := os.ReadFile("logs/service.log")
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +182,43 @@ func TestLoggerServiceAndZoneSurviveReload(t *testing.T) {
 		}
 		if _, err := time.Parse("2006-01-02 15:04:05.000-07:00", fields[0]); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+type verboseLogError struct{}
+
+func (verboseLogError) Error() string { return "plain" }
+func (verboseLogError) Format(f fmt.State, verb rune) {
+	if f.Flag('+') {
+		_, _ = f.Write([]byte("debug-trace"))
+		return
+	}
+	_, _ = f.Write([]byte("plain"))
+}
+func TestLogErrorDetailsAndCaller(t *testing.T) {
+	isolateLog(t)
+	if err := Init("info", FileOutput{Path: "safe.log"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	Error("ordinary", verboseLogError{})
+	if err := SetLogLevel("debug"); err != nil {
+		t.Fatal(err)
+	}
+	Error("detail", verboseLogError{})
+	Error("without cause", nil)
+	SyncLog()
+	data, err := os.ReadFile("logs/safe.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 || !strings.Contains(lines[0], "plain") || strings.Contains(lines[0], "debug-trace") || !strings.Contains(lines[1], "debug-trace") || strings.Contains(lines[2], "<nil>") {
+		t.Fatal(string(data))
+	}
+	for _, line := range lines {
+		if strings.Count(line, "logger_test.go:") != 1 {
+			t.Fatal(line)
 		}
 	}
 }
