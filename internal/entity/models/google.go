@@ -19,6 +19,7 @@ package models
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -139,6 +140,118 @@ func validateGoogleChat(modelName, message *string) error {
 }
 
 // googleText separates thought parts from answer parts, guarding usage-only chunks.
+// Gemini accepts one native declaration bundle and a single calling mode.
+func googleTools(config *ChatConfig, generation *genai.GenerateContentConfig) error {
+	if config == nil || config.Tools == nil {
+		return nil
+	}
+	type declaration struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Parameters  any    `json:"parameters"`
+	}
+	var raw []struct {
+		declaration
+		Function *declaration `json:"function"`
+		Type     string       `json:"type"`
+	}
+	data, err := json.Marshal(config.Tools)
+	if err != nil || json.Unmarshal(data, &raw) != nil {
+		return errors.New("invalid Gemini tool declarations")
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	tools := &genai.Tool{}
+	seen := make(map[string]bool)
+	for _, entry := range raw {
+		fn := entry.Function
+		if fn == nil {
+			fn = &entry.declaration
+		}
+		if entry.Type != "" && entry.Type != "function" || strings.TrimSpace(fn.Name) == "" || seen[fn.Name] {
+			return errors.New("invalid Gemini function declaration")
+		}
+		seen[fn.Name] = true
+		tools.FunctionDeclarations = append(tools.FunctionDeclarations, &genai.FunctionDeclaration{Name: fn.Name, Description: fn.Description, ParametersJsonSchema: fn.Parameters})
+	}
+	mode := genai.FunctionCallingConfigModeAuto
+	if config.ToolChoice != nil {
+		switch strings.ToLower(strings.TrimSpace(*config.ToolChoice)) {
+		case "", "auto":
+		case "none":
+			mode = genai.FunctionCallingConfigModeNone
+		case "required", "any":
+			mode = genai.FunctionCallingConfigModeAny
+		default:
+			return errors.New("invalid Gemini tool choice")
+		}
+	}
+	generation.Tools = []*genai.Tool{tools}
+	generation.ToolConfig = &genai.ToolConfig{FunctionCallingConfig: &genai.FunctionCallingConfig{Mode: mode}}
+	return nil
+}
+
+// Google omits IDs on some models. Number the calls over the whole turn,
+// including earlier frames, so parallel function responses remain distinct.
+func googleCalls(response *genai.GenerateContentResponse, generation *genai.GenerateContentConfig, calls []map[string]any) ([]map[string]any, error) {
+	if response == nil || len(response.Candidates) == 0 || response.Candidates[0] == nil {
+		return calls, nil
+	}
+	candidate := response.Candidates[0]
+	if len(generation.Tools) > 0 && candidate.FinishReason != "" && candidate.FinishReason != genai.FinishReasonStop {
+		return nil, errors.New("Gemini did not complete the tool turn")
+	}
+	if candidate.Content == nil {
+		return calls, nil
+	}
+	for _, part := range candidate.Content.Parts {
+		if part == nil || part.FunctionCall == nil {
+			continue
+		}
+		fn := part.FunctionCall
+		if len(generation.Tools) == 0 || generation.ToolConfig.FunctionCallingConfig.Mode == genai.FunctionCallingConfigModeNone || len(fn.PartialArgs) > 0 || fn.WillContinue != nil && *fn.WillContinue {
+			return nil, errors.New("unexpected or partial Gemini function call")
+		}
+		allowed := false
+		for _, decl := range generation.Tools[0].FunctionDeclarations {
+			if decl.Name == fn.Name {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return nil, errors.New("Gemini requested an unbound function")
+		}
+		id := fn.ID
+		if id == "" {
+			id = fmt.Sprintf("gemini-call-%d", len(calls))
+		}
+		args := "{}"
+		if fn.Args != nil {
+			raw, err := json.Marshal(fn.Args)
+			if err != nil {
+				return nil, errors.New("invalid Gemini arguments")
+			}
+			args = string(raw)
+		}
+		call := map[string]any{"id": id, "type": "function", "function": map[string]any{"name": fn.Name, "arguments": args}}
+		if len(part.ThoughtSignature) > 0 {
+			call["thought_signature"] = base64.StdEncoding.EncodeToString(part.ThoughtSignature)
+		}
+		calls = append(calls, call)
+	}
+	return calls, nil
+}
+
+func googleChatUsage(metadata *genai.GenerateContentResponseUsageMetadata) (*TokenUsage, error) {
+	if metadata == nil {
+		return nil, nil
+	}
+	in, out, total := int(metadata.PromptTokenCount), int(metadata.CandidatesTokenCount)+int(metadata.ThoughtsTokenCount), int(metadata.TotalTokenCount)
+	return (&replyUsage{Input: &in, Output: &out, Total: &total}).counts()
+}
+
 func googleText(response *genai.GenerateContentResponse, thinking bool) (string, string) {
 	var answer, reasoning strings.Builder
 	if response == nil || len(response.Candidates) == 0 || response.Candidates[0] == nil || response.Candidates[0].Content == nil {
@@ -171,14 +284,29 @@ func (g *GoogleModel) generate(modelName string, contents []*genai.Content, apiC
 		return nil, googleRequestError(ctx, err)
 	}
 	answer, reasoning := googleText(response, config != nil && config.Thinking != nil && *config.Thinking)
-	if answer == "" {
+	calls, err := googleCalls(response, generation, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(calls) == 0 && answer == "" {
 		return nil, errors.New("Google returned no text answer")
 	}
-	return &ChatResponse{Answer: &answer, ReasoningContent: &reasoning}, nil
+	if _, err := toolCallsFromInternal(calls); err != nil {
+		return nil, err
+	}
+	usage, err := googleChatUsage(response.UsageMetadata)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &ChatResponse{Answer: &answer, ReasoningContent: &reasoning, ToolCalls: calls, Usage: usage}, nil
 }
 
 // ChatWithMessages preserves roles, system instructions and text/image content.
-func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	apiConfig = apiConfig.withContext(ctx)
 
 	if strings.TrimSpace(modelName) == "" {
@@ -193,10 +321,7 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 
 func (g *GoogleModel) ChatStreamlyWithSender(parent context.Context, modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	apiConfig = apiConfig.withContext(parent)
-
-	if err := ValidateMessages(messages); err != nil {
-		return err
-	}
+	results := resetToolStream(config, modelUsage)
 	if strings.TrimSpace(modelName) == "" || len(messages) == 0 {
 		return errors.New("Google model and messages are required")
 	}
@@ -214,15 +339,25 @@ func (g *GoogleModel) ChatStreamlyWithSender(parent context.Context, modelName s
 		return err
 	}
 	receivedAnswer, finished := false, false
+	var calls []map[string]any
+	var usage *TokenUsage
 	for response, err := range client.Models.GenerateContentStream(ctx, modelName, contents, generation) {
 		if err != nil {
 			return googleRequestError(ctx, err)
 		}
 		if response != nil {
-			for _, candidate := range response.Candidates {
-				if candidate != nil && candidate.FinishReason != "" {
-					finished = true
+			if response.UsageMetadata != nil {
+				usage, err = googleChatUsage(response.UsageMetadata)
+				if err != nil {
+					return err
 				}
+			}
+			if len(response.Candidates) > 0 && response.Candidates[0] != nil && response.Candidates[0].FinishReason != "" {
+				finished = true
+			}
+			calls, err = googleCalls(response, generation, calls)
+			if err != nil {
+				return err
 			}
 		}
 		answer, reasoning := googleText(response, config != nil && config.Thinking != nil && *config.Thinking)
@@ -241,14 +376,16 @@ func (g *GoogleModel) ChatStreamlyWithSender(parent context.Context, modelName s
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if !receivedAnswer {
+	if len(calls) == 0 && !receivedAnswer {
 		return errors.New("Google returned no text answer")
 	}
 	if !finished {
 		return io.ErrUnexpectedEOF
 	}
-	done := "[DONE]"
-	return sender(&done, nil)
+	if _, err := toolCallsFromInternal(calls); err != nil {
+		return err
+	}
+	return finishToolStream(results, calls, usage, modelUsage, sender)
 }
 
 // googleResponseTransport rejects null objects before SDK conversion can panic,
@@ -435,16 +572,43 @@ func googleHistory(messages []Message, config *ChatConfig) ([]*genai.Content, *g
 		return nil, nil, err
 	}
 	generation := googleGenerationConfig(config)
+	if err := googleTools(config, generation); err != nil {
+		return nil, nil, err
+	}
+	pending := map[string]string{}
 	var contents []*genai.Content
 	var system []*genai.Part
 	for _, message := range messages {
+		if message.Role == "tool" {
+			name := pending[message.ToolCallID]
+			if name == "" {
+				return nil, nil, errors.New("unmatched Gemini function result")
+			}
+			delete(pending, message.ToolCallID)
+			var output map[string]any
+			text, ok := message.Content.(string)
+			if !ok || json.Unmarshal([]byte(text), &output) != nil || output == nil {
+				output = map[string]any{"output": message.Content}
+			}
+			part := &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: message.ToolCallID, Name: name, Response: output}}
+			last := contents[len(contents)-1]
+			if last.Role == genai.RoleUser {
+				last.Parts = append(last.Parts, part)
+			} else {
+				contents = append(contents, genai.NewContentFromParts([]*genai.Part{part}, genai.RoleUser))
+			}
+			continue
+		}
+		if len(pending) > 0 {
+			return nil, nil, errors.New("missing Gemini function result")
+		}
 		var parts []*genai.Part
 		if message.ReasoningContent != nil && *message.ReasoningContent != "" {
 			parts = append(parts, &genai.Part{Text: *message.ReasoningContent, Thought: true})
 		}
 		if text, ok := message.Content.(string); ok {
 			parts = append(parts, genai.NewPartFromText(text))
-		} else {
+		} else if message.Content != nil {
 			items, err := ContentParts(message.Content)
 			if err != nil {
 				return nil, nil, err
@@ -479,8 +643,31 @@ func googleHistory(messages []Message, config *ChatConfig) ([]*genai.Content, *g
 		case "user":
 			contents = append(contents, genai.NewContentFromParts(parts, genai.RoleUser))
 		case "assistant", "model":
+			calls, err := toolCallsFromInternal(message.ToolCalls)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, call := range calls {
+				var args map[string]any
+				if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+					return nil, nil, errors.New("invalid Gemini function history")
+				}
+				fn := &genai.FunctionCall{ID: call.ID, Name: call.Function.Name, Args: args}
+				part := &genai.Part{FunctionCall: fn}
+				if sig, ok := call.Extra["thought_signature"].(string); ok {
+					part.ThoughtSignature, err = base64.StdEncoding.DecodeString(sig)
+					if err != nil {
+						return nil, nil, errors.New("invalid Gemini thought signature")
+					}
+				}
+				parts = append(parts, part)
+				pending[call.ID] = call.Function.Name
+			}
 			contents = append(contents, genai.NewContentFromParts(parts, genai.RoleModel))
 		}
+	}
+	if len(pending) > 0 {
+		return nil, nil, errors.New("incomplete Gemini function history")
 	}
 	if len(contents) == 0 {
 		return nil, nil, errors.New("Google conversation requires a user or model message")
