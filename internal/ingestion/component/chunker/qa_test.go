@@ -18,6 +18,7 @@ package chunker
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestQAChunker_Registered(t *testing.T) {
 }
 
 func TestQAChunker_DelimiterTab(t *testing.T) {
-	comp, err := NewQAChunker(nil)
+	comp, err := NewQAChunker(map[string]any{"lang": "English"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func TestQAChunker_DelimiterTab(t *testing.T) {
 }
 
 func TestQAChunker_DelimiterComma(t *testing.T) {
-	comp, err := NewQAChunker(nil)
+	comp, err := NewQAChunker(map[string]any{"lang": "English"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func TestQAChunker_DelimiterComma(t *testing.T) {
 }
 
 func TestQAChunker_Markdown(t *testing.T) {
-	comp, err := NewQAChunker(nil)
+	comp, err := NewQAChunker(map[string]any{"lang": "English"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +111,7 @@ func TestQAChunker_Markdown(t *testing.T) {
 }
 
 func TestQAChunker_HTMLTable(t *testing.T) {
-	comp, err := NewQAChunker(nil)
+	comp, err := NewQAChunker(map[string]any{"lang": "English"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestQAChunker_HTMLTable(t *testing.T) {
 }
 
 func TestQAChunker_RmQAPrefix(t *testing.T) {
-	comp, err := NewQAChunker(nil)
+	comp, err := NewQAChunker(map[string]any{"lang": "English"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestQAChunker_RmQAPrefix(t *testing.T) {
 }
 
 func TestQAChunker_Empty(t *testing.T) {
-	comp, err := NewQAChunker(nil)
+	comp, err := NewQAChunker(map[string]any{"lang": "English"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +172,7 @@ func TestQAChunker_Empty(t *testing.T) {
 }
 
 func TestQAChunker_CaseInsensitivePrefix(t *testing.T) {
-	comp, err := NewQAChunker(nil)
+	comp, err := NewQAChunker(map[string]any{"lang": "English"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +196,7 @@ func TestQAChunker_CaseInsensitivePrefix(t *testing.T) {
 }
 
 func TestQAChunker_PrefixRequiresColonOrTab(t *testing.T) {
-	comp, err := NewQAChunker(nil)
+	comp, err := NewQAChunker(map[string]any{"lang": "English"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +220,7 @@ func TestQAChunker_PrefixRequiresColonOrTab(t *testing.T) {
 }
 
 func TestQAChunker_HeadingNoTrailingSpace(t *testing.T) {
-	comp, err := NewQAChunker(nil)
+	comp, err := NewQAChunker(map[string]any{"lang": "English"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +264,7 @@ func TestQAChunker_ChineseLang(t *testing.T) {
 }
 
 func TestQAChunker_MarkdownRendersHTML(t *testing.T) {
-	comp, err := NewQAChunker(nil)
+	comp, err := NewQAChunker(map[string]any{"lang": "English"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +302,7 @@ func TestQAChunkerQuotedRecords(t *testing.T) {
 		{"text", "first,one\n\"second,\nquestion\",two\ncontinuation\nthird,three", "two\ncontinuation"},
 		{"text", "first\tone\n\"second,\nquestion\"\t\"two,\ncontinued\"\nthird\tthree", "two,\ncontinued"},
 	} {
-		node, err := NewQAChunker(nil)
+		node, err := NewQAChunker(map[string]any{"lang": "English"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -326,5 +327,41 @@ func TestQAChunkerTabLiteralQuote(t *testing.T) {
 	got := extractQAText("first\t\"literal\nsecond\tcorrect")
 	if len(got) != 2 || got[0].Answer != "\"literal" || got[1].Question != "second" || got[1].Answer != "correct" {
 		t.Fatalf("tab records: %+v", got)
+	}
+}
+
+func TestQAChunkerDefaultLanguageAndSource(t *testing.T) {
+	c, err := NewQAChunker(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct {
+		format string
+		input  any
+		row    int
+	}{
+		{"text", "\nQ:: 示例？\tA：：回答", 1},
+		{"markdown", "start\n# 示例？\n回答", 1},
+		{"json", []map[string]any{{"text": "Q: 示例？\tA: 回答", "image": "img", "positions": [][]float64{{2, 1, 2, 3, 4}}, "_pdf_positions": [][]float64{{2, 1, 2, 3, 4}}}}, 0},
+	} {
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "contract.txt", "output_format": sample.format, sample.format: sample.input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := out["chunks"].([]map[string]any)
+		if len(rows) != 1 {
+			t.Fatalf("%s rows: %v", sample.format, out)
+		}
+		row := rows[0]
+		expected := "问题：示例？\t回答：回答"
+		if sample.format == "markdown" {
+			expected = "问题：示例？\t回答：<p>回答</p>"
+		}
+		if row["content_with_weight"] != expected || fmt.Sprint(row["top_int"]) != fmt.Sprintf("[%d]", sample.row) {
+			t.Errorf("wrong %s payload: %v", sample.format, row)
+		}
+		if sample.format == "json" && (row["image"] != "img" || fmt.Sprint(row["positions"]) != "[[2 1 2 3 4]]" || fmt.Sprint(row["_pdf_positions"]) != "[[2 1 2 3 4]]") {
+			t.Errorf("source missing: %v", row)
+		}
 	}
 }

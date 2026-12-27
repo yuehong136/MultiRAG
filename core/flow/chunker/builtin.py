@@ -31,32 +31,35 @@ def tag_rows(text: str) -> Iterator[tuple[str, str]]:
             prefix.clear()
 
 
-def _pairs(text: str, *, tags: bool) -> Iterator[tuple[str, str]]:
+def _pairs(text: str, *, tags: bool) -> Iterator[tuple[int, str, str]]:
     from core.app.qa import qa_csv_rows
 
     if tags:
-        yield from tag_rows(text)
+        for q, a in tag_rows(text):
+            yield -1, q, a
         return
 
+    start = -1
     question = ""
     answer: list[str] = []
-    for _, parts, raw in qa_csv_rows(text.splitlines()):
+    for index, parts, raw in qa_csv_rows(text.splitlines()):
         if len(parts) != 2:
             if question and raw.strip():
                 answer.append(raw)
             continue
         if question:
-            yield question, "\n".join(answer).strip()
-        question, answer = parts[0].strip(), [parts[1]]
+            yield start, question, "\n".join(answer).strip()
+        start, question, answer = index, parts[0].strip(), [parts[1]]
     if question:
-        yield question, "\n".join(answer).strip()
+        yield start, question, "\n".join(answer).strip()
 
 
-def _markdown_pairs(text: str) -> Iterator[tuple[str, str]]:
+def _markdown_pairs(text: str) -> Iterator[tuple[int, str, str]]:
     path: list[tuple[int, str]] = []
     answer: list[str] = []
     fenced = False
-    for line in text.splitlines():
+    start = -1
+    for index, line in enumerate(text.splitlines()):
         if line.strip().startswith("```"):
             fenced = not fenced
         heading = None if fenced else re.match(r"^(#{1,6})(?!#)[ \t]*(\S.*)", line.rstrip())
@@ -64,29 +67,33 @@ def _markdown_pairs(text: str) -> Iterator[tuple[str, str]]:
             answer.append(line)
             continue
         if path and (content := "\n".join(answer).strip()):
-            yield "\n".join(title for _, title in path), content
+            yield start, "\n".join(title for _, title in path), content
         answer.clear()
+        start = index
         depth = len(heading[1])
         while path and path[-1][0] >= depth:
             path.pop()
         path.append((depth, heading[2]))
     if path and (content := "\n".join(answer).strip()):
-        yield "\n".join(title for _, title in path), content
+        yield start, "\n".join(title for _, title in path), content
 
 
-def _records(data: TokenChunkerFromUpstream, *, tags: bool) -> Iterator[tuple[str, str]]:
+def _records(data: TokenChunkerFromUpstream, *, tags: bool) -> Iterator[tuple[int, str, str, _Row]]:
     if data.output_format == "html":
-        for row in BeautifulSoup(data.html_result or "", "html.parser").find_all("tr"):
+        for index, row in enumerate(BeautifulSoup(data.html_result or "", "html.parser").find_all("tr")):
             fields = [s for cell in row.find_all(["td", "th"]) if (s := cell.get_text().strip())]
             if len(fields) >= 2:
-                yield fields[0], fields[1]
+                yield index, fields[0], fields[1], {}
     elif data.output_format == "markdown" and not tags:
-        yield from _markdown_pairs(data.markdown_result or "")
+        for index, q, a in _markdown_pairs(data.markdown_result or ""):
+            yield index, q, a, {}
     elif data.output_format in ("text", "markdown"):
-        yield from _pairs(data.markdown_result or data.text_result or "", tags=tags)
+        for index, q, a in _pairs(data.markdown_result or data.text_result or "", tags=tags):
+            yield index, q, a, {}
     else:
         for item in data.json_result or data.chunks or []:
-            yield from _pairs(_text(item), tags=tags)
+            for index, q, a in _pairs(_text(item), tags=tags):
+                yield index, q, a, item
 
 
 class _BuiltinParam(ProcessParamBase):
@@ -166,15 +173,19 @@ class QAChunker(_Builtin):
         from core.app.qa import beAdoc, rmPrefix
 
         lang = (self._param.lang or "").strip()
-        english = not lang or lang.casefold() == "english"
+        english = lang.casefold() == "english"
         language = lang or getattr(self._canvas, "_language", None)
         rows = []
-        for question, answer in _records(data, tags=False):
+        for index, question, answer, source in _records(data, tags=False):
             if not question:
                 continue
             if data.output_format == "markdown":
                 answer = markdown(rmPrefix(answer), extensions=["tables", "fenced_code"])
-            rows.append(beAdoc({"doc_type_kwd": "text"}, question, answer, english, language=language))
+            row = beAdoc({"doc_type_kwd": "text"}, question, answer, english, row_num=index, language=language)
+            for field in ("image", "_pdf_positions", "positions"):
+                if source.get(field) is not None:
+                    row[field] = source[field]
+            rows.append(row)
         return rows
 
 
@@ -184,4 +195,4 @@ class TagChunker(_Builtin):
     def split(self, data: TokenChunkerFromUpstream) -> list[_Row]:
         from core.app.tag import beAdoc
 
-        return [beAdoc({"doc_type_kwd": "text"}, q, a, True, language=getattr(self._canvas, "_language", None)) for q, a in _records(data, tags=True) if q]
+        return [beAdoc({"doc_type_kwd": "text"}, q, a, True, language=getattr(self._canvas, "_language", None)) for _, q, a, _ in _records(data, tags=True) if q]

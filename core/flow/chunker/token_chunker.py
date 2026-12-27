@@ -29,6 +29,7 @@ from core.flow.parser.pdf_chunk_metadata import (
     restore_pdf_text_previews,
 )
 from core.nlp import naive_merge
+from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 
 
 class TokenChunkerParam(ProcessParamBase):
@@ -262,7 +263,7 @@ def _merge_text_chunks_by_token_size(chunks, chunk_token_size, overlapped_percen
         should_start_new = prev_text_idx < 0 or merged[prev_text_idx]["tk_nums"] > threshold
         if should_start_new:
             if prev_text_idx >= 0 and overlapped_percent > 0 and merged[prev_text_idx]["text"]:
-                overlapped = merged[prev_text_idx]["text"]
+                overlapped = RAGFlowPdfParser.remove_tag(merged[prev_text_idx]["text"])
                 overlap_start = int(len(overlapped) * (100 - overlapped_percent) / 100.0)
                 current["text"] = overlapped[overlap_start:] + current["text"]
                 current["tk_nums"] = num_tokens_from_string(current["text"])

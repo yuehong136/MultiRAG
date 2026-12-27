@@ -47,6 +47,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -327,6 +328,8 @@ func (c *TokenChunkerComponent) lengthWindows(text string) ([]string, error) {
 //
 // This caller uses the typed chunk.Run entry point directly:
 // same operator sequence, no DSL round-trip.
+var sentenceDelimiter = regexp.MustCompile(`(\n|[!?。；！？]|\.\s)`)
+
 func (c *TokenChunkerComponent) mergeByTokenSize(text string, childrenPattern *regexp.Regexp) map[string]any {
 	target := c.param.ChunkTokenSize
 	overlapPct := c.param.OverlappedPercent
@@ -339,7 +342,7 @@ func (c *TokenChunkerComponent) mergeByTokenSize(text string, childrenPattern *r
 
 	// Sentence/clause-boundary regex for splitting oversized sections.
 	// Matches Python's default delimiter "\n。；！？" plus English ". " fallback.
-	sentenceDelim := regexp.MustCompile(`(\n|[。；！？]|\.\s)`)
+	sentenceDelim := sentenceDelimiter
 
 	var cks []string // chunk texts
 	var tkns []int   // token counts per chunk
@@ -354,7 +357,7 @@ func (c *TokenChunkerComponent) mergeByTokenSize(text string, childrenPattern *r
 			seg := segment
 			segTokens := tokens
 			if overlapPct > 0 && len(cks) > 0 {
-				prev := cks[len(cks)-1]
+				prev := removeTag(cks[len(cks)-1])
 				// Take the last overlapped_percent of the previous chunk
 				// (in runes, matching Python's len(overlapped) * ratio).
 				prevRunes := []rune(prev)
@@ -713,23 +716,34 @@ func collectContext(chunks []schema.ChunkDoc, i, ctxTokens int, above bool) stri
 	return strings.Join(parts, "")
 }
 
-// takeFromEnd returns the last approx `tokens` worth of text (1 token
-// ≈ 4 bytes is the best-effort approximation used here; python uses
-// the actual tokenizer).
+// Walk complete Unicode characters until the same tokenizer used by the
+// merger has counted the requested context, without slicing a UTF-8 sequence.
 func takeFromEnd(text string, tokens int) string {
-	bytes := tokens * 4
-	if bytes >= len(text) {
-		return text
+	if tokens <= 0 {
+		return ""
 	}
-	return text[len(text)-bytes:]
+	for i := len(text); i > 0; {
+		_, n := utf8.DecodeLastRuneInString(text[:i])
+		i -= n
+		if tokenizeStr(text[i:]) >= tokens {
+			return text[i:]
+		}
+	}
+	return text
 }
 
 func takeFromStart(text string, tokens int) string {
-	bytes := tokens * 4
-	if bytes >= len(text) {
-		return text
+	if tokens <= 0 {
+		return ""
 	}
-	return text[:bytes]
+	for i := 0; i < len(text); {
+		_, n := utf8.DecodeRuneInString(text[i:])
+		i += n
+		if tokenizeStr(text[:i]) >= tokens {
+			return text[:i]
+		}
+	}
+	return text
 }
 
 // mergeByTokenSizeFromJSON mirrors `naive_merge` at
@@ -761,7 +775,7 @@ func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, over
 				//   t = overlapped[overlap_cut:] + t
 				//   tnum = num_tokens_from_string(t)
 				if len(merged) > 0 && merged[len(merged)-1].CKType == "text" && overlappedPct > 0 {
-					if prevText := merged[len(merged)-1].Text; prevText != "" {
+					if prevText := removeTag(merged[len(merged)-1].Text); prevText != "" {
 						runes := []rune(prevText)
 						cut := int(float64(len(runes)) * (100 - overlappedPct*100) / 100.0)
 						if cut < len(runes) {
@@ -776,9 +790,12 @@ func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, over
 			// Merge into the accumulated text chunk.
 			prev := &merged[len(merged)-1]
 			if prev.Text != "" {
-				prev.Text = prev.Text + "\n" + ck.Text
-				prev.TKNums = intPtr(intValue(prev.TKNums) + tk)
+				prev.Text += "\n"
 			}
+			prev.Text += ck.Text
+			prev.TKNums = intPtr(intValue(prev.TKNums) + tk)
+			prev.PDFPositions = extendRawJSONArray(prev.PDFPositions, ck.PDFPositions)
+			prev.Positions = extendRawJSONArray(prev.Positions, ck.Positions)
 		}
 		perItem[idx] = merged
 	}
@@ -787,6 +804,9 @@ func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, over
 
 func cloneChunkDoc(in schema.ChunkDoc) schema.ChunkDoc {
 	out := in
+	out.PDFPositions = append(json.RawMessage(nil), in.PDFPositions...)
+	out.Positions = append(json.RawMessage(nil), in.Positions...)
+	out.TopInt = append([]int(nil), in.TopInt...)
 	if in.TKNums != nil {
 		v := *in.TKNums
 		out.TKNums = &v
@@ -804,6 +824,28 @@ func cloneChunkDoc(in schema.ChunkDoc) schema.ChunkDoc {
 		for k, v := range in.Extra {
 			out.Extra[k] = append(json.RawMessage(nil), v...)
 		}
+	}
+	return out
+}
+
+func extendRawJSONArray(a, b json.RawMessage) json.RawMessage {
+	if len(a) == 0 {
+		return append(json.RawMessage(nil), b...)
+	}
+	if len(b) == 0 {
+		return a
+	}
+	var arrA, arrB []json.RawMessage
+	if err := json.Unmarshal(a, &arrA); err != nil {
+		return append(json.RawMessage(nil), b...)
+	}
+	if err := json.Unmarshal(b, &arrB); err != nil {
+		return a
+	}
+	arrA = append(arrA, arrB...)
+	out, err := json.Marshal(arrA)
+	if err != nil {
+		return a
 	}
 	return out
 }
