@@ -474,16 +474,32 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 				}
 			}
 		})
-		if kind == "elasticsearch" {
-			t.Run("list_keywords", func(t *testing.T) {
-				for term, want := range map[string]int{"": 5, "fixture": 4, "three": 1, "unmatched": 0} {
-					data := request(t, "GET", listPath+"?keywords="+term, "owner", "", 0)["data"].(map[string]any)
-					if data["total"] != float64(want) || len(data["chunks"].([]any)) != want {
-						t.Fatalf("keywords %q: %v", term, data)
-					}
+		t.Run("list_keywords", func(t *testing.T) {
+			for term, want := range map[string]int{"": 5, "%20%09": 5, "fixture": 4, "%20fixture%20": 4, "three": 1, "unmatched": 0} {
+				data := request(t, "GET", listPath+"?keywords="+term, "owner", "", 0)["data"].(map[string]any)
+				if data["total"] != float64(want) || len(data["chunks"].([]any)) != want {
+					t.Fatalf("keywords %q: %v", term, data)
 				}
-			})
+			}
+		})
+		// Exercise the fixed Web selector on a directory beyond any single API page.
+		const windowCount = 205
+		directory := make([]entity.Knowledgebase, windowCount)
+		directoryIDs := make([]string, windowCount)
+		for i := range directory {
+			id := fmt.Sprintf("%032x", i+1)
+			directoryIDs[i] = id
+			directory[i] = entity.Knowledgebase{ID: id, TenantID: cfg.Tenant, Name: fmt.Sprintf("window-fixture %03d", i), CreatedBy: "owner", Permission: "team", Status: &active, ParserID: "naive", ParserConfig: entity.JSONMap{}}
 		}
+		if err := db.CreateInBatches(&directory, 50).Error; err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			removed := db.Unscoped().Where("tenant_id = ? AND id IN ?", cfg.Tenant, directoryIDs).Delete(&entity.Knowledgebase{})
+			if removed.Error != nil || removed.RowsAffected != windowCount {
+				t.Errorf("clean selector entries: %d %v", removed.RowsAffected, removed.Error)
+			}
+		}()
 		web := os.Getenv("WEB_DATASET_CHECKOUT")
 		if web == "" {
 			t.Fatal("fixed Web consumer checkout required")

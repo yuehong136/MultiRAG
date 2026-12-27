@@ -243,3 +243,36 @@ func TestChunkListRejectsUnauthorizedBeforeStorage(t *testing.T) {
 		t.Fatal("unauthorized request reached storage")
 	}
 }
+
+func TestChunkListKeywordWindowAndWeightedText(t *testing.T) {
+	svc, store := setupChunkList(t)
+	row := listedRow("last")
+	row["content"] = "unweighted"
+	store.page = &types.SearchResult{Total: 8, Chunks: []map[string]any{row}}
+	page, size := 2, 5
+	req := &service.ListChunksRequest{DatasetID: listDatasetID, DocID: "doc", Page: &page, Size: &size, Keywords: "  padded query\t"}
+	for _, kind := range []engine.EngineType{engine.EngineElasticsearch, engine.EngineInfinity} {
+		store.kind = kind
+		result, err := svc.List(t.Context(), req, "actor")
+		if err != nil || result.Total != 8 || len(result.Chunks) != 1 {
+			t.Fatalf("list %s: %+v %v", kind, result, err)
+		}
+		got := result.Chunks[0]
+		if got["content"] != "body" || got["content_with_weight"] != "body" || got["image_id"] != "img" || !reflect.DeepEqual(got["positions"], row["position_int"]) {
+			t.Fatalf("projection %s: %+v", kind, got)
+		}
+		search := store.searches[len(store.searches)-1]
+		if search.Offset != 5 || search.Limit != 5 || len(search.MatchExprs) != 1 || search.Filter["doc_id"] != "doc" || !reflect.DeepEqual(search.KbIDs, []string{listDatasetID}) {
+			t.Fatalf("window: %+v", search)
+		}
+		match, ok := search.MatchExprs[0].(*types.MatchTextExpr)
+		if !ok || match.MatchingText != "padded query" || match.TopN != 10 {
+			t.Fatalf("match: %+v", search.MatchExprs)
+		}
+		blank := *req
+		blank.Keywords = " \t\n "
+		if _, err := svc.List(t.Context(), &blank, "actor"); err != nil || len(store.searches[len(store.searches)-1].MatchExprs) != 0 {
+			t.Fatal("whitespace query must retain normal pagination", err)
+		}
+	}
+}
