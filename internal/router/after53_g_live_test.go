@@ -284,9 +284,9 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 		}
 		jwt[user] = token
 	}
-	request := func(path, user string) (int, map[string]any, []byte, http.Header) {
+	doRequest := func(method, path, user string) (int, map[string]any, []byte, http.Header) {
 		t.Helper()
-		req, _ := http.NewRequest("GET", httpServer.URL+path, nil)
+		req, _ := http.NewRequest(method, httpServer.URL+path, nil)
 		if user != "" {
 			req.Header.Set("Authorization", "Bearer "+jwt[user])
 		}
@@ -299,6 +299,9 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 		var out map[string]any
 		_ = json.Unmarshal(raw, &out)
 		return res.StatusCode, out, raw, res.Header
+	}
+	request := func(path, user string) (int, map[string]any, []byte, http.Header) {
+		return doRequest(http.MethodGet, path, user)
 	}
 	snapshot := func() string {
 		t.Helper()
@@ -472,6 +475,28 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	}
 	j.Event("web-consumer", map[string]any{"success": true, "boundary": "actual API modules and image resolver/fetch; browser native decoding not exercised"})
 	t.Log(string(output))
+	if err := db.Exec("UPDATE t_ai_api_tokens SET update_time=978307200000, update_date='2001-01-01' WHERE token='missing' AND tenant_id='owner'").Error; err != nil {
+		t.Fatal(err)
+	}
+	// A beta repair updates modification timestamps. Every caller should see
+	// the committed pair, even when another request won the repair race.
+	matchesStoredDates := func(row map[string]any) bool {
+		var created, updated time.Time
+		var createTime, updateTime int64
+		err := reader.QueryRow("SELECT create_date, update_date, create_time, update_time FROM t_ai_api_tokens WHERE tenant_id='owner' AND token=$1", row["token"]).
+			Scan(&created, &updated, &createTime, &updateTime)
+		if err != nil || row["tenant_id"] != "owner" || row["create_time"] != float64(createTime) || row["update_time"] != float64(updateTime) {
+			return false
+		}
+		for name, stored := range map[string]time.Time{"create_date": created, "update_date": updated} {
+			raw, _ := row[name].(string)
+			value, err := time.Parse(time.RFC3339Nano, raw)
+			if err != nil || !value.Equal(stored) {
+				return false
+			}
+		}
+		return true
+	}
 	// Concurrent HTTP list calls must return the exact persisted winner.
 	var wg sync.WaitGroup
 	errs := make(chan string, 12)
@@ -489,6 +514,11 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 				var beta string
 				if err := reader.QueryRow("SELECT beta FROM t_ai_api_tokens WHERE tenant_id='owner' AND token=$1", row["token"]).Scan(&beta); err != nil || row["beta"] != beta || beta == "" {
 					errs <- "winner mismatch"
+					return
+				}
+				if !matchesStoredDates(row) {
+					errs <- "listed dates differ from SQL after beta repair"
+					return
 				}
 			}
 		}()
@@ -505,6 +535,45 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	var other *string
 	if err := reader.QueryRow("SELECT beta FROM t_ai_api_tokens WHERE tenant_id='foreign' AND token='missing'").Scan(&other); err != nil || other != nil {
 		t.Fatal("foreign beta changed")
+	}
+	if err := db.Exec("UPDATE t_ai_api_tokens SET create_date=NULL, update_date=NULL WHERE token='preserved' AND tenant_id='owner'").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/v1/system/keys", "/api/v1/system/tokens"} {
+		for _, method := range []string{http.MethodPost, http.MethodGet} {
+			_, denied, _, _ := doRequest(method, path, "member")
+			if denied["code"] != float64(common.CodeDataError) {
+				t.Fatal("non-owner was not denied access to tenant tokens")
+			}
+		}
+		status, created, _, _ := doRequest(http.MethodPost, path, "owner")
+		key, ok := created["data"].(map[string]any)
+		if status != http.StatusOK || created["code"] != float64(0) || !ok || !matchesStoredDates(key) {
+			t.Fatal("created key dates differ from SQL")
+		}
+		status, listed, _, _ := request(path, "owner")
+		if status != http.StatusOK || listed["code"] != float64(0) {
+			t.Fatal("owner failed to list keys")
+		}
+		var found, legacy bool
+		for _, entry := range listed["data"].([]any) {
+			row := entry.(map[string]any)
+			if row["token"] == "preserved" {
+				_, hasCreate := row["create_date"]
+				_, hasUpdate := row["update_date"]
+				legacy = !hasCreate && !hasUpdate && row["create_time"] != nil && row["update_time"] != nil
+				continue
+			}
+			if !matchesStoredDates(row) {
+				t.Fatal("listed dates differ from SQL")
+			}
+			if row["token"] == key["token"] {
+				found = row["create_date"] == key["create_date"] && row["update_date"] == key["update_date"]
+			}
+		}
+		if !found || !legacy {
+			t.Fatal("missing key dates, or synthetic legacy dates")
+		}
 	}
 	token, err := service.NewSystemService().CreateAPIKey("owner", &service.CreateAPIKeyRequest{})
 	if err != nil || token.Beta == nil || len(*token.Beta) != 32 || strings.HasPrefix(strings.TrimPrefix(token.Token, "multirag-"), *token.Beta) {

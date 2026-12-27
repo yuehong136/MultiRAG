@@ -180,14 +180,6 @@ class TestDBConnectRequest(BaseModel):
     password: str = Field(..., description="密码")
 
 
-class CanvasSettingRequest(BaseModel):
-    id: str = Field(..., description="Canvas ID")
-    title: str = Field(..., description="标题")
-    permission: str = Field(..., description="权限")
-    description: str | None = Field(None, description="描述")
-    avatar: str | None = Field(None, description="头像URL")
-
-
 def _normalize_agent_reference_entry(reference: Any) -> dict[str, Any]:
     if not isinstance(reference, dict):
         return {"chunks": [], "doc_aggs": []}
@@ -1679,67 +1671,6 @@ def list_canvas(
         canvas, total = UserCanvasService.get_by_tenant_ids(db, owner_id_list, user.id, 0, 0, orderby, desc, keywords, canvas_category, tags, canvas_type)
 
     return get_json_result(data={"canvas": canvas, "total": total})
-
-
-def setting(request_body: CanvasSettingRequest, db: Session = Depends(get_db), user=Depends(manager)):
-    """
-    更新Canvas的基本设置
-
-    概要：修改Canvas的标题、描述、权限和头像等基本信息。
-
-    参数：
-    - **request_body**: 请求体
-        - id: Canvas ID
-        - title: 标题
-        - permission: 权限设置
-        - description: 描述（可选）
-        - avatar: 头像URL（可选）
-
-    返回：
-    - dict: 更新的记录数
-
-    功能：
-    1. 验证用户权限
-    2. 获取当前Canvas信息
-    3. 更新指定字段
-    4. 保存到数据库
-
-    可更新字段：
-    - title: Canvas标题
-    - description: 详细描述
-    - permission: 权限（PRIVATE/TEAM）
-    - avatar: 头像图片URL
-
-    权限要求：
-    - 用户必须是Canvas的所有者
-
-    异常处理：
-    - 如果无权限，返回 OPERATING_ERROR
-    - 如果Canvas不存在，返回 "canvas not found"
-
-    注意：
-    - 只更新提供的字段
-    - 不会影响DSL配置
-    """
-    req = request_body.model_dump()
-    req["user_id"] = user.id
-
-    if not UserCanvasService.accessible(db, req["id"], user.id):
-        return get_json_result(data=False, retmsg="Only owner of canvas authorized for this operation.", retcode=RetCode.OPERATING_ERROR)
-
-    flow = UserCanvasService.get_by_id(db, req["id"])
-    if not flow:
-        return get_data_error_result(retmsg="canvas not found.")
-
-    flow_dict = flow.to_dict()
-    flow_dict["title"] = req["title"]
-
-    for key in ["description", "permission", "avatar"]:
-        if value := req.get(key):
-            flow_dict[key] = value
-
-    num = UserCanvasService.update_by_id(db, req["id"], flow_dict)
-    return get_json_result(data=num)
 
 
 @router.get("/agents/{canvas_id}/logs/{message_id}", summary="追踪Canvas执行日志", response_description="成功获取执行日志")

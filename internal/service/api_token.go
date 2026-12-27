@@ -17,6 +17,8 @@
 package service
 
 import (
+	"time"
+
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/utility"
@@ -24,13 +26,15 @@ import (
 
 // APIKeyResponse key response
 type APIKeyResponse struct {
-	TenantID   string  `json:"tenant_id"`
-	Token      string  `json:"token"`
-	DialogID   *string `json:"dialog_id,omitempty"`
-	Source     *string `json:"source,omitempty"`
-	Beta       *string `json:"beta,omitempty"`
-	CreateTime *int64  `json:"create_time,omitempty"`
-	UpdateTime *int64  `json:"update_time,omitempty"`
+	TenantID   string     `json:"tenant_id"`
+	Token      string     `json:"token"`
+	DialogID   *string    `json:"dialog_id,omitempty"`
+	Source     *string    `json:"source,omitempty"`
+	Beta       *string    `json:"beta,omitempty"`
+	CreateTime *int64     `json:"create_time,omitempty"`
+	CreateDate *time.Time `json:"create_date,omitempty"`
+	UpdateTime *int64     `json:"update_time,omitempty"`
+	UpdateDate *time.Time `json:"update_date,omitempty"`
 }
 
 // ListAPIKeys list all API keys for a tenant
@@ -44,21 +48,12 @@ func (s *SystemService) ListAPIKeys(tenantID string) ([]*APIKeyResponse, error) 
 	responses := make([]*APIKeyResponse, len(keys))
 	for i, key := range keys {
 		if key.Beta == nil || *key.Beta == "" {
-			beta, err := apiTokenDAO.BackfillBeta(tenantID, key.Token, utility.GenerateBetaAPIToken())
+			key, err = apiTokenDAO.BackfillBeta(tenantID, key.Token, utility.GenerateBetaAPIToken())
 			if err != nil {
 				return nil, err
 			}
-			key.Beta = &beta
 		}
-		responses[i] = &APIKeyResponse{
-			TenantID:   key.TenantID,
-			Token:      key.Token,
-			DialogID:   key.DialogID,
-			Source:     key.Source,
-			Beta:       key.Beta,
-			CreateTime: key.CreateTime,
-			UpdateTime: key.UpdateTime,
-		}
+		responses[i] = apiKeyResponse(key)
 	}
 
 	return responses, nil
@@ -89,15 +84,21 @@ func (s *SystemService) CreateAPIKey(tenantID string, req *CreateAPIKeyRequest) 
 		return nil, err
 	}
 
+	return apiKeyResponse(apiTokenData), nil
+}
+
+func apiKeyResponse(key *entity.APIToken) *APIKeyResponse {
 	return &APIKeyResponse{
-		TenantID:   apiTokenData.TenantID,
-		Token:      apiTokenData.Token,
-		DialogID:   apiTokenData.DialogID,
-		Source:     apiTokenData.Source,
-		Beta:       apiTokenData.Beta,
-		CreateTime: apiTokenData.CreateTime,
-		UpdateTime: apiTokenData.UpdateTime,
-	}, nil
+		TenantID:   key.TenantID,
+		Token:      key.Token,
+		DialogID:   key.DialogID,
+		Source:     key.Source,
+		Beta:       key.Beta,
+		CreateTime: key.CreateTime,
+		CreateDate: key.CreateDate,
+		UpdateTime: key.UpdateTime,
+		UpdateDate: key.UpdateDate,
+	}
 }
 
 // DeleteAPIKey deletes an API key by tenant ID and key value
