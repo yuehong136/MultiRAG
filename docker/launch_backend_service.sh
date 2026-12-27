@@ -3,18 +3,19 @@ set -e
 
 usage() {
     cat <<USAGE
-Usage: $0 [--migrate] [multirag|task_executor|admin|data_sync|all]...
+Usage: $0 [--migrate] [multirag|task_executor|ingestor|admin|data_sync|all]...
 
 Without arguments, starts multirag and task_executor.
   multirag       Start the API (also: ragflow, server, webserver)
-  task_executor  Start WS workers (default: 1)
+  task_executor  Start WS workers (default: 1, alias: ingestor)
   admin          Start the admin API
   data_sync      Start the data source sync service
   all            Start all four services
   --migrate      Create or migrate the Python database schema before launching services
 
 API_PROXY_SCHEME selects Python (default), Go, or both (hybrid) for API and admin.
-Go binaries: bin/multirag_server --api and --admin.
+Go mode uses bin/multirag_server --api, --admin and --ingestor.
+Python and hybrid modes use Python task workers. Data sync always uses Python.
 RAG_DICT_PATH selects a preinstalled Go dictionary.
 With no override, use ./resource or the packaged dictionary, or download to .cache/multirag-go.
 USAGE
@@ -30,7 +31,7 @@ schema_args=()
 for service in "$@"; do
     case "$service" in
         multirag|ragflow|server|webserver) start_api=1 ;;
-        task_executor|task-executor|taskexecutor) start_workers=1 ;;
+        task_executor|task-executor|taskexecutor|ingestor) start_workers=1 ;;
         admin|admin_server|admin-server) start_admin=1 ;;
         data_sync|data-sync|datasync) start_sync=1 ;;
         all) start_api=1; start_workers=1; start_admin=1; start_sync=1 ;;
@@ -65,6 +66,10 @@ esac
 if [[ "$scheme" != python ]]; then
     if (( start_api )) && [[ ! -x bin/multirag_server ]]; then
         echo "Go API binary missing: bin/multirag_server" >&2
+        exit 1
+    fi
+    if [[ "$scheme" == go ]] && (( start_workers )) && [[ ! -x bin/multirag_server ]]; then
+        echo "Go ingestor binary missing: bin/multirag_server" >&2
         exit 1
     fi
     if (( start_admin )) && [[ ! -x bin/multirag_server ]]; then
@@ -202,11 +207,11 @@ run_service() {
     return "$exit_code"
 }
 
-if [[ "$scheme" != python ]] && (( start_api || start_admin )); then
+if { [[ "$scheme" != python ]] && (( start_api || start_admin )); } || { [[ "$scheme" == go ]] && (( start_workers )); }; then
     prepare_for_go
 fi
 
-if [[ "$scheme" != go ]] || (( start_workers || start_sync )); then
+if [[ "$scheme" != go ]] || (( start_sync )); then
     python=$(uv run --no-sync python -c 'import sys; print(sys.executable)')
     # Admin and workers must not start against a stale or empty schema.
     "$python" -m api.db.schema_bootstrap "${schema_args[@]}" &
@@ -227,7 +232,11 @@ fi
 
 if (( start_workers )); then
     for ((worker = 0; worker < workers; worker++)); do
-        run_service "worker $worker" "$python" -m core.svr.task_executor -i "$worker" &
+        if [[ "$scheme" == go ]]; then
+            run_service "Go ingestor $worker" bin/multirag_server --ingestor &
+        else
+            run_service "worker $worker" "$python" -m core.svr.task_executor -i "$worker" &
+        fi
         pids+=("$!")
     done
 fi
