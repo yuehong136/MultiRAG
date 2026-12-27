@@ -220,6 +220,7 @@ func notBullet(s string) bool {
 var (
 	notTitleException = regexp.MustCompile(`^第[零一二三四五六七八九十百0-9]+条`)
 	notTitlePunct     = regexp.MustCompile(`[,;，。；！!]`)
+	numericOnly       = regexp.MustCompile(`^[0-9]+$`)
 	layoutHeadingRe   = regexp.MustCompile(`(?i)(section|title|head)`)
 )
 
@@ -258,6 +259,22 @@ func matchLayoutLevel(text, layout string, fallbackLevel int) int {
 	return bodyLevel
 }
 
+// isColonTitle checks the length after the final sentence boundary.
+// LastIndexAny returns a byte offset, so skip the entire punctuation rune.
+func isColonTitle(text string) bool {
+	end, width := utf8.DecodeLastRuneInString(text)
+	if end != ':' && end != '：' {
+		return false
+	}
+	body := text[:len(text)-width]
+	last := strings.LastIndexAny(body, "。？！!?;；.")
+	if last < 0 {
+		return false
+	}
+	_, width = utf8.DecodeRuneInString(body[last:])
+	return utf8.RuneCountInString(strings.TrimSpace(body[last+width:])) >= 32
+}
+
 // resolveTitleLevels mirrors common.py:resolve_frequency_levels over the
 // full record stream. It is the "frequency" branch of
 // common.py:resolve_title_levels (the outline branch is parity-gap
@@ -266,9 +283,8 @@ func matchLayoutLevel(text, layout string, fallbackLevel int) int {
 // For each record:
 //   - a non-text record is pinned to BODY_LEVEL directly (python skips
 //     regex/layout detection for doc_type_kwd != "text");
-//   - a text record first tries the selected regex group (match_regex_level);
-//     on no match it falls back to match_layout_level (layout hint), else
-//     BODY_LEVEL.
+//   - short and numeric-only lines remain body text;
+//   - other lines prefer configured patterns, then structural and layout hints.
 //
 // fallback_level is len(selected_group) + 1, exactly as in python.
 func resolveTitleLevels(records []lineRecord, p *titleChunkerParam) []int {
@@ -284,8 +300,17 @@ func resolveTitleLevels(records []lineRecord, p *titleChunkerParam) []int {
 			out[i] = bodyLevel
 			continue
 		}
+		text := beforeAt(rec.text)
+		if utf8.RuneCountInString(text) <= 1 || numericOnly.MatchString(text) {
+			out[i] = bodyLevel
+			continue
+		}
 		if lvl := matchRegexLevel(rec.text, group); lvl != 0 {
 			out[i] = lvl
+			continue
+		}
+		if rec.ckType == "heading" || isColonTitle(text) {
+			out[i] = fallbackLevel
 			continue
 		}
 		out[i] = matchLayoutLevel(rec.text, rec.layout, fallbackLevel)
@@ -329,6 +354,7 @@ type lineRecord struct {
 	docType    string
 	imgID      *string
 	layout     string
+	ckType     string
 	pdfPos     []map[string]any
 	parentMeta map[string]any
 }

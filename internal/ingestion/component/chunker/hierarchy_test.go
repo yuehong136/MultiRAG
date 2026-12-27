@@ -18,6 +18,8 @@ package chunker
 
 import (
 	"context"
+	"multirag/internal/ingestion/component/schema"
+	"slices"
 	"strings"
 	"testing"
 
@@ -267,5 +269,43 @@ func TestHierarchyTitleChunker_ConsecutiveNonTextOrder(t *testing.T) {
 	}
 	if !(iA < iB && iB < iBody) {
 		t.Errorf("non-text order wrong: imgA=%d imgB=%d body=%d, want imgA<imgB<body", iA, iB, iBody)
+	}
+}
+
+func TestStructuredTitleLevelsPreserveHeadingPriorityAndBody(t *testing.T) {
+	p := defaultsTitle()
+	p.Levels = [][]string{{"^Chapter", "^Sub"}}
+	records := recordsFromStructured([]schema.ChunkDoc{
+		{Text: "Chapter 1", CKType: "heading"},
+		{Text: "Sub section", CKType: "heading"},
+		{Text: "A reliable heading!", CKType: "heading"},
+		{Text: "字 @@1", CKType: "heading", LayoutType: "title"},
+		{Text: "345@position", CKType: "heading", LayoutType: "title"},
+		{Text: "Useful heading", LayoutType: "section"},
+		{Text: "Sub table", DocType: "table", CKType: "heading"},
+		{Text: "Plain body"},
+	})
+	if got, want := resolveTitleLevels(records, &p), []int{1, 2, 3, bodyLevel, bodyLevel, 3, bodyLevel, bodyLevel}; !slices.Equal(got, want) {
+		t.Fatalf("actual levels %v, want %v", got, want)
+	}
+}
+
+func TestTitleColonUsesLastSentenceAndCountsRunes(t *testing.T) {
+	p := defaultsTitle()
+	p.Levels = nil
+	for _, tc := range []struct {
+		text string
+		want int
+	}{
+		{"前文。 " + strings.Repeat("汉", 32) + " ：@@1", 1},
+		{"前文。" + strings.Repeat("汉", 31) + "：", bodyLevel},
+		{"before!" + strings.Repeat("x", 32) + ":", 1},
+		{"before." + strings.Repeat("x", 32) + "；short:", bodyLevel},
+		{strings.Repeat("汉", 32) + "：", bodyLevel},
+		{"前文？" + strings.Repeat("汉", 32), bodyLevel},
+	} {
+		if got := resolveTitleLevels([]lineRecord{{text: tc.text, docType: "text"}}, &p)[0]; got != tc.want {
+			t.Errorf("level of %q = %d, want %d", tc.text, got, tc.want)
+		}
 	}
 }

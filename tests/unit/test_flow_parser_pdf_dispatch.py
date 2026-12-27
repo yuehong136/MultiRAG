@@ -231,3 +231,26 @@ def test_tcadp_alias_forwards_format_and_positions(monkeypatch: pytest.MonkeyPat
     parser._pdf("sample.pdf", b"pdf")
     constructor.assert_called_once_with(table_result_type="2", markdown_image_response_type="0")
     assert parser.output("json")[0]["_pdf_positions"] == [[2, 0.0, 100.0, 5.0, 20.0]]
+
+
+def test_laws_pipeline_pdf_removes_only_contents_and_respects_override(client: Any) -> None:
+    buf = BytesIO()
+    pdf = canvas.Canvas(buf, pagesize=(200, 100))
+    for name in ("Contents", "Article 1", "Article 2"):
+        pdf.bookmarkPage(name)
+        pdf.addOutlineEntry(name, name, level=0)
+        pdf.drawString(10, 60, name)
+        pdf.showPage()
+    pdf.save()
+
+    # Feed real pages and bookmarks through the default postprocessor without
+    # contacting a DeepDOC server or requiring OCR model weights.
+    for override, expected in [(None, ["Article 1", "Article 2"]), (False, ["Contents", "Article 1", "Article 2"]), (None, ["Article 1", "Article 2"])]:
+        dsl = client.get("/api/v1/pipelines/laws").json()["data"]["dsl"]
+        config = dsl["components"]["Parser:HipSignsRhyme"]["obj"]["params"]["pdf"]
+        assert config.pop("parse_method") == "DeepDOC"
+        if override is not None:
+            config["remove_toc"] = override
+        parser = pipeline_parser("plain_text", **config)
+        parser._pdf("laws.pdf", buf.getvalue())
+        assert [item["text"].strip() for item in parser.output("json")] == expected

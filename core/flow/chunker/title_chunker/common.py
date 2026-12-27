@@ -57,6 +57,13 @@ class TitleChunkerParam(ProcessParamBase):
         return {}
 
 
+def _is_colon_title(text: str) -> bool:
+    if not text.endswith((":", "：")):
+        return False
+    last = max(text.rfind(mark) for mark in "。？！!?;；.")
+    return last >= 0 and len(text[last + 1 : -1].strip()) >= 32
+
+
 class BaseTitleChunker(ABC):
     start_message = "Start to chunk by title."
 
@@ -103,7 +110,8 @@ class BaseTitleChunker(ABC):
                 "doc_type_kwd": str(item.get("doc_type_kwd") or "text"),
                 "img_id": item.get("img_id"),
                 "image": item.get("image"),
-                "layout": "{} {}".format(item.get("layout_type", ""), item.get("layoutno", "")).strip(),
+                "layout": "{} {} {}".format(item.get("layout", ""), item.get("layout_type", ""), item.get("layoutno", "")).strip(),
+                "ck_type": item.get("ck_type"),
                 PDF_POSITIONS_KEY: extract_pdf_positions(item),
             }
             for item in items or []
@@ -204,9 +212,16 @@ class BaseTitleChunker(ABC):
             if record["doc_type_kwd"] != "text":
                 levels.append(BODY_LEVEL)
                 continue
+            text = record["text"].partition("@")[0].strip()
+            if len(text) <= 1 or re.fullmatch(r"[0-9]+", text):
+                levels.append(BODY_LEVEL)
+                continue
             level = self.match_regex_level(record["text"], level_group)
             if level is not None:
                 levels.append(level)
+                continue
+            if record.get("ck_type") == "heading" or _is_colon_title(text):
+                levels.append(fallback_level)
                 continue
             levels.append(
                 self.match_layout_level(
