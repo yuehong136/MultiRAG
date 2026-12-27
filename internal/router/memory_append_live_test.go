@@ -271,9 +271,13 @@ func TestMemoryAppendScratch(t *testing.T) {
 	for i, user := range []string{owner, "external", owner, owner, owner} {
 		number := int64(9007199254740993 + i)
 		id := fmt.Sprint(number)
-		var task string
-		if err := f.Read.QueryRow("SELECT id FROM t_ai_tasks WHERE doc_id=$1 AND task_type='memory' AND digest=$2", mid, id).Scan(&task); err != nil {
+		var task, progressMessage string
+		var progress float64
+		if err := f.Read.QueryRow("SELECT id, progress, progress_msg FROM t_ai_tasks WHERE doc_id=$1 AND task_type='memory' AND digest=$2", mid, id).Scan(&task, &progress, &progressMessage); err != nil {
 			t.Fatal(err)
+		}
+		if progress != 0 || progressMessage != "" {
+			t.Fatal("a new memory task must start with zero progress and a non-null empty message")
 		}
 		var payload struct {
 			ID     string

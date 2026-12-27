@@ -185,29 +185,32 @@ func buildRawMessage(
 
 func buildTaskRow(rawMessageID int64, memoryID string) map[string]any {
 	return map[string]any{
-		"id":        utility.GenerateUUID(),
-		"doc_id":    memoryID,
-		"task_type": "memory",
-		"progress":  0.0,
-		"begin_at":  time.Now(),
-		"digest":    fmt.Sprintf("%d", rawMessageID),
+		"id":           utility.GenerateUUID(),
+		"doc_id":       memoryID,
+		"task_type":    "memory",
+		"progress":     0.0,
+		"progress_msg": "",
+		"begin_at":     time.Now(),
+		"digest":       fmt.Sprintf("%d", rawMessageID),
 	}
 }
 
 func taskFromRow(row map[string]any) *entity.Task {
 	digest := fmt.Sprint(row["digest"])
+	progressMsg, _ := row["progress_msg"].(string)
 	beginAt, _ := row["begin_at"].(time.Time)
 	if beginAt.IsZero() {
 		now := time.Now()
 		beginAt = now
 	}
 	return &entity.Task{
-		ID:       fmt.Sprint(row["id"]),
-		DocID:    fmt.Sprint(row["doc_id"]),
-		TaskType: fmt.Sprint(row["task_type"]),
-		Progress: 0,
-		BeginAt:  &beginAt,
-		Digest:   &digest,
+		ID:          fmt.Sprint(row["id"]),
+		DocID:       fmt.Sprint(row["doc_id"]),
+		TaskType:    fmt.Sprint(row["task_type"]),
+		Progress:    0,
+		ProgressMsg: &progressMsg,
+		BeginAt:     &beginAt,
+		Digest:      &digest,
 	}
 }
 

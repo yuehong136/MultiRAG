@@ -221,3 +221,38 @@ func TestMessageMemorySelection(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageMemoryIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name                                 string
+		agent, canvas, session               any
+		stateSession, wantAgent, wantSession string
+	}{
+		{"bound", "agent", "canvas", "session", "state", "agent", "session"},
+		{"canvas", "  ", "canvas", "", "state", "canvas", "state"},
+		{"run", 42, "canvas", " ", "", "canvas", "run"},
+		{"no agent", nil, nil, nil, "state", "", "state"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := runtime.NewCanvasState("run", tc.stateSession)
+			state.SetSys("agent_id", tc.agent)
+			state.SetSys("canvas_id", tc.canvas)
+			state.SetSys("session_id", tc.session)
+			var saved MemorySaveRequest
+			ctx := WithMemorySaver(runtime.WithState(t.Context(), state), memorySaverFunc(func(_ context.Context, req MemorySaveRequest) error {
+				saved = req
+				return nil
+			}))
+			node, err := NewMessageComponent(map[string]any{"text": "response", "memory_ids": []string{"bank"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := node.Invoke(ctx, nil, map[string]any{"agent_id": "foreign", "session_id": "foreign", "canvas_id": "foreign"}); err != nil {
+				t.Fatal(err)
+			}
+			if saved.AgentID != tc.wantAgent || saved.SessionID != tc.wantSession {
+				t.Fatalf("agent, session = %q, %q", saved.AgentID, saved.SessionID)
+			}
+		})
+	}
+}

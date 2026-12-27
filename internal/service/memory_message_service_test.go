@@ -132,11 +132,28 @@ func TestBuildTaskRow_Shape(t *testing.T) {
 	if row["progress"] != 0.0 {
 		t.Errorf("progress = %v, want 0.0", row["progress"])
 	}
+	if row["progress_msg"] != "" {
+		t.Fatalf("initial progress message = %#v", row["progress_msg"])
+	}
 	if row["digest"] != "99" {
 		t.Errorf("digest = %v, want \"99\"", row["digest"])
 	}
 	if id, _ := row["id"].(string); len(id) != 32 {
 		t.Errorf("id = %q, want 32-char uuid", id)
+	}
+}
+
+func TestTaskFromRowProgressMessage(t *testing.T) {
+	row := buildTaskRow(99, "bank")
+	for _, want := range []string{"", "processing"} {
+		row["progress_msg"] = want
+		if got := taskFromRow(row).ProgressMsg; got == nil || *got != want {
+			t.Fatalf("progress message = %v, want %q", got, want)
+		}
+	}
+	delete(row, "progress_msg")
+	if got := taskFromRow(row).ProgressMsg; got == nil || *got != "" {
+		t.Fatal("missing progress message should default to an empty string")
 	}
 }
 
