@@ -48,3 +48,28 @@ def test_resume_required_fails_closed_without_store(monkeypatch: pytest.MonkeyPa
     with pytest.raises(ConnectionError, match="unavailable"):
         FlowCheckpoint("task", ["owner"], True).load(["File"])
     assert FlowCheckpoint("task", ["owner"], False).load(["File"]) == ([], {})
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_read_failure_preserves_previous_boundary(monkeypatch: pytest.MonkeyPatch, required: bool) -> None:
+    store = MemoryStore()
+    monkeypatch.setattr("core.flow.checkpoint.REDIS_CONN", store)
+    checkpoint = FlowCheckpoint("task", ["owner"], required)
+    chain = ["File", "Parser"]
+    checkpoint.save(["File"], [{"name": "first"}], {})
+
+    def unavailable(key: str) -> str | None:
+        raise TimeoutError("unavailable")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store, "get", unavailable)
+        if required:
+            with pytest.raises(ConnectionError, match="unavailable"):
+                checkpoint.load(chain)
+        else:
+            assert checkpoint.load(chain) == ([], {})
+    # A recovered connection during the same delivery may not clobber
+    # the unread boundary, on either save or terminal cleanup.
+    checkpoint.save(["File"], [{"name": "second"}], {})
+    checkpoint.clear()
+    assert FlowCheckpoint("task", ["owner"], required).load(chain) == ([{"name": "first"}], {})

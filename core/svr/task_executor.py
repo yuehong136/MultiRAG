@@ -1403,6 +1403,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
     doc_id = task["doc_id"]
     task_id = task["id"]
     task_dataset_id = task["kb_id"]
+    checkpoint_binding: str | None = None
 
     if task["task_type"] == "dataflow":
         cvs = UserCanvasService.get_by_id(db, dataflow_id)
@@ -1422,7 +1423,10 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
             ).one_or_none()
             if binding is None or resolve_pipeline_id(binding.pipeline_id, binding.default_flow) != dataflow_id:
                 raise LookupError("Document pipeline binding changed.")
-            if binding.digest and base_task_digest(binding.digest) != document_pipeline_digest(dataflow_id, dsl, binding.parser_config, binding.name):
+            # Bind recovery to the source definition even when a document
+            # override masks the changed default in the effective graph.
+            checkpoint_binding = document_pipeline_digest(dataflow_id, dsl, binding.parser_config, binding.name)
+            if binding.digest and base_task_digest(binding.digest) != checkpoint_binding:
                 raise LookupError("Document pipeline definition changed.")
             dsl = document_pipeline_dsl(dsl, binding.parser_config, task.get("tenant_llm_id") or task.get("llm_id"))
     else:
@@ -1431,7 +1435,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
             raise LookupError("Pipeline log not found.")
         dsl = pipeline_log.dsl
         dataflow_id = pipeline_log.pipeline_id
-    pipeline = Pipeline(dsl, tenant_id=task["tenant_id"], doc_id=doc_id, task_id=task_id, flow_id=dataflow_id, language=task.get("language"))
+    pipeline = Pipeline(dsl, tenant_id=task["tenant_id"], doc_id=doc_id, task_id=task_id, flow_id=dataflow_id, language=task.get("language"), checkpoint_binding=checkpoint_binding)
     output = await pipeline.run(file=task["file"]) if task.get("file") else await pipeline.run()
     if doc_id == CANVAS_DEBUG_DOC_ID:
         return

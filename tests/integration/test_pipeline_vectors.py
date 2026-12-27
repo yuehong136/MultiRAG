@@ -751,3 +751,57 @@ def test_builtin_child_parameters_reach_index(ingest_api: dict[str, Any], monkey
         assert not children[0].get("mom_id")
     assert tasks(env, doc_id)[0]["progress"] == 1
     evidence(env, "child-readback", {"enabled": enabled, "rows": [{k: row.get(k) for k in ("pk", "mom_id", "content_with_weight", "available_int")} for row in rows]})
+
+
+def test_worker_checkpoint_identifies_masked_canvas_edit(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils.document_parser_mode import document_pipeline_digest
+    from core.flow.base import ProcessBase
+    from core.flow.pipeline import document_pipeline_dsl
+    from core.svr.task_executor import run_dataflow
+    from tests.support.document_parser_update import definition
+
+    env = ingest_api
+    doc, flow = env["a"], env["canvas"]
+    dsl = definition()
+    params = dsl["components"]["Parser"]["obj"]["params"]
+    params["text&code"] = params.pop("setups")["text&code"]
+    config = {"Parser": {"text&code": {"suffix": ["txt"], "output_format": "text"}}}
+    original_dsl = document_pipeline_dsl(dsl, config, None)
+    with env["engine"].begin() as db:
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(dsl=dsl))
+        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=flow, parser_config=config))
+    assert post(env, [doc])["code"] == 0
+    task_id = tasks(env, doc)[0]["id"]
+    key = f"dataflow:{task_id}:checkpoint"
+    env["ingest_manifest"]["redis_keys"].extend([key, f"{flow}-{task_id}-logs"])
+    evidence(env, "manifest", env["ingest_manifest"])
+
+    class WorkerLost(BaseException):
+        pass
+
+    calls: list[str] = []
+    original = ProcessBase.invoke
+
+    async def interrupt(component: ProcessBase, **kwargs: Any) -> dict[str, Any]:
+        calls.append(component._id)
+        if component._id == "Parser":
+            raise WorkerLost()
+        return await original(component, **kwargs)
+
+    monkeypatch.setattr(ProcessBase, "invoke", interrupt)
+    for i in range(3):
+        with Session(env["engine"]) as db:
+            if i == 2:
+                params["text&code"]["suffix"] = ["log"]
+                assert document_pipeline_dsl(dsl, config, None) == original_dsl
+                digest = document_pipeline_digest(flow, dsl, config, db.get_one(Document, doc).name)
+                db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(dsl=dsl))
+                db.execute(sa.update(Task).where(Task.id == task_id).values(digest=digest))
+                db.commit()
+            task = TaskService.get_task(db, task_id)
+            assert task
+            with pytest.raises(WorkerLost):
+                asyncio.run(run_dataflow(db, {**task, "dataflow_id": flow, "task_type": "dataflow"}))
+        assert 0 < REDIS_CONN.REDIS.ttl(key) <= 86400
+    assert calls == ["File", "Parser", "Parser", "File", "Parser"]
+    assert not index_snapshot(env)

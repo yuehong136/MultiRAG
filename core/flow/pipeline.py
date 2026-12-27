@@ -125,6 +125,7 @@ class Pipeline(Graph):
         language: str | None = None,
         *,
         require_resume: bool = False,
+        checkpoint_binding: str | None = None,
     ) -> None:
         if isinstance(dsl, dict):
             dsl = json.dumps(dsl, ensure_ascii=False)
@@ -152,6 +153,8 @@ class Pipeline(Graph):
         self._checkpoint = None
         if self._doc_id and task_id and tenant_id and flow_id and not self.path:
             scope = [tenant_id, self._kb_id, doc_id, flow_id, task_id, language, json.loads(dsl)]
+            if checkpoint_binding is not None:
+                scope.append(checkpoint_binding)
             self._checkpoint = FlowCheckpoint(task_id, scope, require_resume)
         elif require_resume:
             raise ValueError("Resume requires a document task with an empty execution path.")
@@ -207,12 +210,14 @@ class Pipeline(Graph):
     async def run(self, *, setups: dict[str, dict[str, Any]] | None = None, **kwargs: Any) -> dict[str, Any]:
         original: dict[str, Any] = {}
         checkpoint = self._checkpoint
+        active_checkpoint = checkpoint
         try:
             if setups:
                 if self.path:
                     raise ValueError("Cannot override setups on a partially executed pipeline")
                 if checkpoint:
-                    self._checkpoint = FlowCheckpoint(self.task_id, [checkpoint.scope, setups], checkpoint.required)
+                    active_checkpoint = FlowCheckpoint(self.task_id, [checkpoint.scope, setups], checkpoint.required)
+                    self._checkpoint = active_checkpoint
                 for name, override in setups.items():
                     if name not in self.components or not isinstance(override, dict):
                         raise ValueError("Invalid pipeline setup override")
@@ -224,15 +229,15 @@ class Pipeline(Graph):
                     param.check()
             result = await self._execute(**kwargs)
         except (Exception, asyncio.CancelledError):
-            if checkpoint:
-                checkpoint.clear()
+            if active_checkpoint:
+                active_checkpoint.clear()
             raise
         finally:
             for name, previous in original.items():
                 self.get_component_obj(name)._param.setups = previous
             self._checkpoint = checkpoint
-        if checkpoint:
-            checkpoint.clear()
+        if active_checkpoint:
+            active_checkpoint.clear()
         return result
 
     async def _execute(self, **kwargs: Any) -> dict[str, Any]:
