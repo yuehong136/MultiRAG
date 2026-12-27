@@ -180,7 +180,7 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
     selected = paged[1]["chunks"][0]
     assert selected["dataset_id"] == ctx.env["dataset"] and selected["document_id"] == ctx.env["doc"]
     before = ctx.snapshot()
-    for query in ({}, {"id": ""}):
+    for query in ({}, {"id": ""}, {"keywords": " \t\n　"}):
         result = ctx.request("GET", params=query).json()["data"]
         assert result["total"] == 5
         assert {row["id"] for row in result["chunks"]} == ids
@@ -196,6 +196,11 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
     assert ctx.snapshot() == before
     exact = ctx.request("GET", params={"keywords": "marker1"}).json()["data"]
     assert exact["total"] == 1 and exact["chunks"][0]["id"] == chunks[1]["id"]
+    padded = ctx.request("GET", params={"keywords": "  marker1\t"}).json()["data"]
+    assert padded["chunks"] == exact["chunks"]
+    filtered = [ctx.request("GET", params={"keywords": "contract", "page": page, "page_size": 2}).json()["data"] for page in (1, 2, 3)]
+    assert [result["total"] for result in filtered] == [5, 5, 5]
+    assert {item["id"] for result in filtered for item in result["chunks"]} == ids
     assert ctx.request("GET", params={"keywords": "unmatchedword"}).json()["data"]["total"] == 0
     for field, values in (("page", [0, -1, "bad"]), ("page_size", [0, -1, 101, "bad"])):
         before = ctx.snapshot()

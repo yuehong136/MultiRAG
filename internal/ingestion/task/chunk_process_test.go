@@ -341,3 +341,15 @@ func TestProcessChunkPositionsAlwaysDropsPDFCoordinates(t *testing.T) {
 		}
 	}
 }
+
+func TestPipelineRejectsNullCanvasTextBeforeBatchMutation(t *testing.T) {
+	first := map[string]any{"text": "valid", "metadata": map[string]any{"score": 0}}
+	second := map[string]any{"text": nil, "content_with_weight": "canvas alias"}
+	rows := []map[string]any{first, second}
+	if _, err := ProcessChunksForPipeline(rows, "doc", "kb", "file", time.Now()); err == nil {
+		t.Fatal("a canvas must supply text even when a storage alias is present")
+	}
+	if _, ok := first["id"]; ok || first["text"] != "valid" || first["metadata"] == nil {
+		t.Fatal("partial batch mutation", first)
+	}
+}

@@ -162,7 +162,14 @@ def _normalize_pipeline_output_chunks(output: dict[str, Any]) -> tuple[list[dict
         return [], embedding_token_consumption
     normalized = copy.deepcopy(chunks)
     for chunk in normalized:
-        if isinstance(chunk, dict) and chunk.get("toc_kwd") == "toc" and chunk.get("toc") == chunk.get("content_with_weight"):
+        if not isinstance(chunk, dict):
+            continue
+        # Optional canvas outputs can explicitly contain null. Treat these
+        # aliases as absent, so validation still requires a real text body.
+        for key in ("text", "content_with_weight"):
+            if chunk.get(key) is None:
+                chunk.pop(key, None)
+        if chunk.get("toc_kwd") == "toc" and chunk.get("toc") == chunk.get("content_with_weight"):
             # The extractor exposes `toc` to pipeline consumers. Indexes use `content_with_weight`.
             chunk.pop("toc", None)
     return normalized, embedding_token_consumption

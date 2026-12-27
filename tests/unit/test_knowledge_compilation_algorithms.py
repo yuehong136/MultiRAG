@@ -385,3 +385,30 @@ async def test_navigation_without_a_vector_and_stable_page_order() -> None:
     assert dataset_nav.page_index_summary(index) == "first\nfirst-part\nsecond\nold\nother"
     assert structure._struct_infer_type({"compile_type": "graph", "kind": "timeline"}) == "hypergraph"
     assert structure._struct_infer_type({"kind": "timeline"}) == "timeline"
+
+
+async def test_navigation_search_uses_the_current_embedding_dimension(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from common.doc_store.doc_store_base import MatchDenseExpr, OrderByExpr
+
+    for dim in (2, 5):
+        store = CompilationStore("tenant", "kb", [], [])
+        search = Mock(wraps=store.search)
+        monkeypatch.setattr(store, "search", search)
+        with store.activate():
+            assert await dataset_nav._find_best_cluster("tenant", "kb", [], 0) == (None, None, 0.0)
+            search.assert_not_called()
+            vector = [float(i + 1) for i in range(dim)]
+            model = SimpleNamespace(encode=lambda *_args, v=vector: ([v], 0))
+            await dataset_nav.upsert_dataset_nav_doc("tenant", "kb", "doc", "Source", model, object())
+            args = search.call_args.args
+            (match,) = args[3]
+            assert isinstance(match, MatchDenseExpr)
+            assert (match.vector_column_name, match.embedding_data, match.embedding_data_type, match.distance_type, match.topn) == (f"q_{dim}_vec", vector, "float", "cosine", 1)
+            assert isinstance(args[4], OrderByExpr) and args[5:] == (0, 1, "kb", ["kb"])
+            assert args[2]["type_kwd"] == "nav_cluster"
+            original = dict(store.rows)
+            with pytest.raises(ValueError, match="Invalid navigation embedding"):
+                await dataset_nav.upsert_dataset_nav_doc("tenant", "kb", "other", "Bad", SimpleNamespace(encode=lambda *_: ([[float("nan")]], 0)), object())
+            assert store.rows == original
