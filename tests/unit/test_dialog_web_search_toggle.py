@@ -1001,6 +1001,7 @@ async def test_nonstreaming_research_does_not_emit_progress(
         ("Use {knowledge}", ["source"], {"knowledge": "caller"}, "Use \n------\nsource"),
         ("System", ["source"], {}, "System\n------\nsource"),
         ("System", [], {"knowledge": "caller"}, "System"),
+        ("Now {date} / {date} {knowledge} {topic}", ["block {date}"], {"date": "forged", "topic": "value {date}"}, "Now __UTC__ / __UTC__ \n------\nblock {date} value {date}"),
     ],
 )
 def knowledge_prompt_case(
@@ -1013,7 +1014,14 @@ def knowledge_prompt_case(
     monkeypatch.setattr(dialog_service, "kb_prompt", lambda *args: blocks)
 
     def capture(messages: list[dict[str, Any]], budget: int) -> NoReturn:
-        assert messages[0]["content"] == expected
+        if "__UTC__" in expected:
+            from datetime import UTC, datetime
+
+            stamp = messages[0]["content"][4:23]
+            assert abs((datetime.now(UTC) - datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)).total_seconds()) < 10
+            assert messages[0]["content"] == expected.replace("__UTC__", stamp)
+        else:
+            assert messages[0]["content"] == expected
         raise _GenerationReached
 
     monkeypatch.setattr(dialog_service, "message_fit_in", capture)

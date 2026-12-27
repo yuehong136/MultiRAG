@@ -34,7 +34,7 @@ def test_create_patch_replace_and_projection(rest_chat_contract: RestChatContrac
     assert chat["dataset_ids"] == [] and chat["kb_names"] == []
     assert chat["meta_data_filter"] == {}
     assert "{knowledge}" in chat["prompt_config"]["system"]
-    assert chat["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}]
+    assert chat["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}, {"key": "date", "optional": True}]
     assert not {"kb_ids", "avatar", "prompt", "llm"}.intersection(chat)
     row = ctx.read_chat(chat_id)
     assert row["tenant_llm_id"] == chat["llm_id"]
@@ -682,3 +682,19 @@ def test_concurrent_chat_names_are_reserved_per_active_tenant(rest_chat_contract
         results = list(executor.map(save, range(2)))
     assert sorted(body["code"] for body in results) == [0, RetCode.DATA_ERROR], results
     assert sum(row["name"].lower() == "name" for row in ctx.snapshot()["chats"]) == 1
+
+
+@pytest.mark.parametrize("credential", ["jwt", "api_key"])
+def test_created_prompt_parameters_include_server_date_once(rest_chat_contract: RestChatContract, credential: str) -> None:
+    ctx = rest_chat_contract
+    saved = {"key": "date", "optional": False, "label": "Server date"}
+    topic = {"key": "topic", "optional": True}
+    date = {"key": "date", "optional": True}
+    for idx, (with_dataset, params, want) in enumerate(
+        [(False, [], [date]), (True, [], [{"key": "knowledge", "optional": False}, date]), (False, [topic], [topic, date]), (False, [topic, saved], [topic, saved])]
+    ):
+        datasets = [ctx.datasets["foreign" if credential == "api_key" else "parsed"]] if with_dataset else []
+        chat = ctx.create_chat(credential=credential, name=f"Template {idx}", dataset_ids=datasets, prompt_config={"parameters": params, "system": "{knowledge} / {date}"})
+        assert chat["prompt_config"]["parameters"] == want
+        assert ctx.read_chat(chat["id"])["prompt_config"] == chat["prompt_config"]
+        assert ctx.request("GET", "/chats/" + chat["id"], credential=credential).json()["data"]["prompt_config"] == chat["prompt_config"]

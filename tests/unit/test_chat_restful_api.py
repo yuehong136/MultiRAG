@@ -99,7 +99,7 @@ def test_prepare_create_payload_accepts_restful_shape(monkeypatch):
     assert payload["llm_id"] == "chat-model"
     assert payload["llm_setting"] == {"temperature": 0.2}
     assert payload["prompt_config"]["system"] == "Answer from {knowledge}"
-    assert payload["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}]
+    assert payload["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}, {"key": "date", "optional": True}]
     assert payload["prompt_config"]["prologue"] == "Hi"
     assert payload["prompt_config"]["quote"] is False
     assert payload["vector_similarity_weight"] == 0.4
@@ -171,7 +171,7 @@ def test_prepare_create_payload_allows_prompt_parameter_not_in_system(monkeypatc
 
     assert ok is True
     assert payload["prompt_config"]["system"] == "No placeholder here"
-    assert payload["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}]
+    assert payload["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}, {"key": "date", "optional": True}]
 
 
 def test_patch_payload_merges_nested_settings(monkeypatch):
@@ -741,3 +741,19 @@ def test_comparison_requires_own_history_and_no_saved_session() -> None:
     ):
         with pytest.raises(ValidationError):
             request(**{**ephemeral, **updates})
+
+
+@pytest.mark.parametrize(
+    ("sources", "params", "expected"),
+    [
+        ([], [], [{"key": "date", "optional": True}]),
+        (["dataset"], [], [{"key": "knowledge", "optional": False}, {"key": "date", "optional": True}]),
+        ([], [{"key": "topic", "optional": False}], [{"key": "topic", "optional": False}, {"key": "date", "optional": True}]),
+        ([], [{"key": "date", "optional": False, "label": "Saved"}], [{"key": "date", "optional": False, "label": "Saved"}]),
+    ],
+)
+def test_create_date_parameter_is_reserved_once(sources: list[str], params: list[dict[str, Any]], expected: list[dict[str, Any]]) -> None:
+    req = {"kb_ids": sources, "prompt_config": {"system": "Use {knowledge} on {date}", "parameters": params}}
+    chat_api._apply_prompt_defaults(req)
+    chat_api._apply_prompt_defaults(req)
+    assert req["prompt_config"]["parameters"] == expected
