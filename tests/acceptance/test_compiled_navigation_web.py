@@ -26,7 +26,7 @@ Data = dict[str, Any]
 
 def _browse(page: Page, view: WebAcceptance, env: Data) -> None:
     view._navigate(page, f"/knowledge/{env['dataset']}/compilation")
-    page.get_by_role("radio", name="目录树", exact=True).click()
+    page.get_by_role("radio", name="目录树与页面索引", exact=True).click()
     page.get_by_role("button", name="Orchard and ocean", exact=True).press("Enter")
     page.get_by_role("button", name="Orchard", exact=True).click()
     expect(page.get_by_text("Apple season", exact=True)).to_be_visible()
@@ -47,7 +47,7 @@ def _browse(page: Page, view: WebAcceptance, env: Data) -> None:
 
 def _remove(page: Page, view: WebAcceptance, env: Data, errors: list[str]) -> None:
     view._navigate(page, f"/knowledge/{env['dataset']}/compilation")
-    page.get_by_role("radio", name="Outline", exact=True).click()
+    page.get_by_role("radio", name="Outline & page index", exact=True).click()
     page.get_by_role("button", name="Orchard and ocean", exact=True).click()
     remove = page.get_by_role("button", name="Remove Orchard from outline", exact=True)
     remove.click()
@@ -76,7 +76,7 @@ def _remove(page: Page, view: WebAcceptance, env: Data, errors: list[str]) -> No
         confirm.click()
     assert branch.value.status == 200 and branch.value.json()["data"] == {"deleted": 3}
     expect(dialog).to_be_hidden()
-    expect(page.get_by_role("heading", name="Document outline (1)")).to_be_visible()
+    expect(page.get_by_role("heading", name="Outline & page index (1)", exact=True)).to_be_visible()
     expect(remove).to_have_count(0)
     current = published_navigation(env)
     assert len(current) == 3 and navigation_parts(env) == {part for row in current for part in row["parts"]}
