@@ -219,9 +219,9 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 		if x.name == "multi" {
 			mask |= entity.ModelTypeEmbedding
 		}
-		// Use a chat-only driver for the denied OCR case. Mistral implements OCR.
+		// A registered capability still needs a driver. LongCat is chat-only.
 		provider := "batch-b-Mistral"
-		if x.name == "ocr" {
+		if x.name == "ocr" || x.name == "tts" || x.name == "asr" {
 			provider = "batch-b-LongCat"
 		}
 		if e := db.Create(&entity.TenantModel{ID: "batch-b-custom-" + x.name, ProviderID: provider, InstanceID: provider + "-0", ModelName: x.name, ModelType: int(mask), Status: "active", Extra: x.extra}).Error; e != nil {
@@ -257,7 +257,15 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 	for _, test := range []struct {
 		tenant, name string
 		typ          entity.ModelType
-	}{{"batch-b-owner", "mistral-embed@0@Mistral", entity.ModelTypeChat}, {"batch-b-other", "mistral-embed@0@Mistral", entity.ModelTypeEmbedding}, {"batch-b-owner", "tts@0@Mistral", entity.ModelTypeOCR}, {"batch-b-owner", "ocr@0@Mistral", entity.ModelTypeTTS}, {"batch-b-owner", "vision@0@Mistral", entity.ModelTypeEmbedding}, {"batch-b-legacy", "mistral-embed@Mistral", entity.ModelTypeChat}} {
+	}{
+		{"batch-b-owner", "mistral-embed@0@Mistral", entity.ModelTypeChat},
+		{"batch-b-other", "mistral-embed@0@Mistral", entity.ModelTypeEmbedding},
+		{"batch-b-owner", "tts@0@LongCat", entity.ModelTypeOCR},
+		{"batch-b-owner", "ocr@0@LongCat", entity.ModelTypeTTS},
+		{"batch-b-owner", "mistral-embed@0@Mistral", entity.ModelTypeTTS},
+		{"batch-b-owner", "vision@0@Mistral", entity.ModelTypeSpeech2Text},
+		{"batch-b-owner", "vision@0@Mistral", entity.ModelTypeEmbedding}, {"batch-b-legacy", "mistral-embed@Mistral", entity.ModelTypeChat},
+	} {
 		if _, _, _, e := svc.getModelConfig(test.tenant, test.name, test.typ); e == nil {
 			t.Fatal("invalid capability authorized", test)
 		}
@@ -272,9 +280,9 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 		case entity.ModelTypeOCR:
 			_, code, e = svc.OCRFile(t.Context(), "LongCat", "0", x.name, "batch-b-owner", []byte("file"), nil, nil)
 		case entity.ModelTypeTTS:
-			_, code, e = svc.AudioSpeech(t.Context(), "Mistral", "0", x.name, "batch-b-owner", "text", nil, nil)
+			_, code, e = svc.AudioSpeech(t.Context(), "LongCat", "0", x.name, "batch-b-owner", "text", nil, nil)
 		case entity.ModelTypeSpeech2Text:
-			_, code, e = svc.TranscribeAudio(t.Context(), "Mistral", "0", x.name, "batch-b-owner", []byte("audio"), nil, nil)
+			_, code, e = svc.TranscribeAudio(t.Context(), "LongCat", "0", x.name, "batch-b-owner", []byte("audio"), nil, nil)
 		}
 		if code != common.CodeNotImplemented || e == nil {
 			t.Fatal("optional media must be 501", x, code, e)
