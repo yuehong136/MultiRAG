@@ -73,6 +73,7 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", nil)
 	ctx = WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
 	ctx = WithPDFOCRModelResolver(ctx, service.ResolveIngestionPDFOCR)
+	ctx = WithMistralOCRResolver(ctx, service.ResolveIngestionMistralOCR)
 	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	invoke := func(id string) (map[string]any, error) {
 		c.Setups["pdf"]["parse_method"] = "model:" + id
@@ -131,7 +132,7 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 
 func checkRegisteredOCR(t *testing.T, db *gorm.DB, ctx context.Context) {
 	t.Helper()
-	for i, provider := range []string{"PaddleOCR", "OpenDataLoader", "MinerU", "SoMark"} {
+	for i, provider := range []string{"PaddleOCR", "OpenDataLoader", "MinerU", "SoMark", "Mistral OCR"} {
 		t.Run(provider, func(t *testing.T) {
 			var calls, other atomic.Int32
 			var fail atomic.Bool
@@ -147,6 +148,8 @@ func checkRegisteredOCR(t *testing.T, db *gorm.DB, ctx context.Context) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
+				case "/ocr":
+					fmt.Fprint(w, `{"pages":[{"index":0,"markdown":"Selected"}]}`)
 				case "/layout-parsing":
 					fmt.Fprint(w, `{"errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":"Selected"}}]}}`)
 				case "/v1/convert/file":
@@ -185,7 +188,7 @@ func checkRegisteredOCR(t *testing.T, db *gorm.DB, ctx context.Context) {
 				}
 				for _, row := range []any{
 					&entity.TenantModelInstance{ID: instance, ProviderID: pid, InstanceName: key, APIKey: key, Status: "active", Extra: extra},
-					&entity.TenantModel{ID: id, ProviderID: pid, InstanceID: instance, ModelName: "same-name", Status: "active", ModelType: int(entity.ModelTypeOCR), Extra: `{"model_types":["ocr"]}`},
+					&entity.TenantModel{ID: id, ProviderID: pid, InstanceID: instance, ModelName: map[bool]string{true: "mistral-ocr-latest", false: "same-name"}[provider == "Mistral OCR"], Status: "active", ModelType: int(entity.ModelTypeOCR), Extra: `{"max_tokens":8192,"model_types":["ocr"]}`},
 				} {
 					if err := db.Create(row).Error; err != nil {
 						t.Fatal(err)

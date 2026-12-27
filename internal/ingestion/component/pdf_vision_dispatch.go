@@ -86,7 +86,7 @@ func maybeDispatchPDFVision(
 		for _, key := range []string{
 			"docling_server_url", "docling_api_key", "mineru_apiserver", "mineru_api_key",
 			"opendataloader_apiserver", "opendataloader_api_key", "paddleocr_base_url", "paddleocr_api_key",
-			"somark_base_url", "somark_api_key", "tcadp_apiserver", "tcadp_api_key",
+			"mistral_ocr_base_url", "mistral_ocr_api_key", "somark_base_url", "somark_api_key", "tcadp_apiserver", "tcadp_api_key",
 		} {
 			if value, ok := setup[key].(string); ok && strings.TrimSpace(value) != "" {
 				return parserDispatchResult{}, true, fmt.Errorf("Parser: scoped PDF tasks cannot override %s", key)
@@ -94,6 +94,15 @@ func maybeDispatchPDFVision(
 		}
 	}
 	modelID, useVision := resolvePDFVisionModelID(setup)
+	if !useVision {
+		method := strings.TrimSpace(getStringOr(setup, "parse_method", ""))
+		if method == "" {
+			method = strings.TrimSpace(getStringOr(setup, "layout_recognizer", ""))
+		}
+		if strings.EqualFold(method, "mistral ocr") || strings.HasSuffix(strings.ToLower(method), "@mistral ocr") {
+			modelID, useVision = method, true
+		}
+	}
 	if !useVision {
 		return parserDispatchResult{}, false, nil
 	}
@@ -109,6 +118,10 @@ func maybeDispatchPDFVision(
 		return parserDispatchResult{}, true, fmt.Errorf(
 			`Parser: pdf parse_method %q requires tenant_id to resolve IMAGE2TEXT model`, modelID)
 	}
+	if strings.EqualFold(modelID, "mistral ocr") || strings.HasSuffix(strings.ToLower(modelID), "@mistral ocr") {
+		res, err := dispatchMistralPDF(ctx, filename, binary, tenantID, modelID, setup)
+		return res, true, err
+	}
 	if id := strings.TrimPrefix(modelID, "model:"); modelModule.IsRegisteredModelID(id) {
 		resolve, _ := ctx.Value(pdfOCRResolverKey{}).(pdfOCRResolver)
 		if resolve == nil {
@@ -117,6 +130,10 @@ func maybeDispatchPDFVision(
 		method, endpoint, key, err := resolve(ctx, tenantID, id)
 		if err != nil {
 			return parserDispatchResult{}, true, err
+		}
+		if method == "mistral ocr" {
+			res, err := dispatchMistralPDF(ctx, filename, binary, tenantID, modelID, setup)
+			return res, true, err
 		}
 		if method != "" {
 			// Credentials belong to this invocation only. The reusable DSL,
@@ -187,14 +204,14 @@ func resolvePDFVisionModelID(setup schema.ParserSetup) (string, bool) {
 func isNamedPDFParseMethod(raw string) bool {
 	method := strings.ToLower(strings.TrimSpace(raw))
 	switch {
-	case strings.HasSuffix(method, "@mineru"),
+	case strings.HasSuffix(method, "@mistral ocr"), strings.HasSuffix(method, "@mineru"),
 		strings.HasSuffix(method, "@paddleocr"),
 		strings.HasSuffix(method, "@somark"),
 		strings.HasSuffix(method, "@opendataloader"):
 		return true
 	}
 	switch method {
-	case "deepdoc", "plain text", "plain_text", "plaintext", "mineru", "paddleocr", "docling", "opendataloader", "somark", "tcadp", "tcadp parser", "tcadp_parser":
+	case "mistral ocr", "deepdoc", "plain text", "plain_text", "plaintext", "mineru", "paddleocr", "docling", "opendataloader", "somark", "tcadp", "tcadp parser", "tcadp_parser":
 		return true
 	}
 	return false

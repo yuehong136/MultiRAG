@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"multirag/internal/entity/models"
 	"multirag/internal/utility"
 )
 
@@ -53,7 +54,7 @@ func normalizeSetupPages(family string, raw any) error {
 		layout = strings.ToLower(strings.TrimSpace(layout))
 		// Mirror PDF dispatch. MinerU layout settings take precedence over
 		// parse_method, and named OCR instances also upload the whole file.
-		if strings.HasPrefix(layout, "mineru") || strings.Contains(layout, "@mineru") {
+		if !models.IsRegisteredModelID(strings.TrimPrefix(method, "model:")) && (strings.HasPrefix(layout, "mineru") || strings.Contains(layout, "@mineru")) {
 			method = "mineru"
 		} else if method == "" {
 			method = layout

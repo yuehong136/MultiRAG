@@ -353,3 +353,14 @@ func TestPipelineRejectsNullCanvasTextBeforeBatchMutation(t *testing.T) {
 		t.Fatal("partial batch mutation", first)
 	}
 }
+
+func TestProcessChunkPositionsPreservesPDFPages(t *testing.T) {
+	for _, key := range []string{"positions", "_pdf_positions"} {
+		row := map[string]any{key: [][]float64{{1, 2, 3, 4, 5}, {4, 3, 4, 5, 6}}}
+		processChunkPositions(row)
+		nums, ok := row["page_num_int"].([]int)
+		if !ok || len(nums) != 2 || nums[0] != 1 || nums[1] != 4 || row[key] != nil {
+			t.Fatalf("%s: %v", key, row)
+		}
+	}
+}
