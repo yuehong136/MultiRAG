@@ -38,25 +38,26 @@ type AgentComponent struct {
 
 // AgentParam captures the (resolved) DSL parameters for an Agent node.
 type AgentParam struct {
-	Thinking              string
-	VisualFiles           []string
-	ModelID               string
-	SystemPrompt          string
-	UserPrompt            string
-	emptyUserPrompt       bool // An explicitly blank prompt after a form differs from an omitted prompt.
-	Temperature           *float64
-	TopP                  *float64
-	Tools                 []string // Agent-visible tool names resolved into Eino BaseTool instances
-	children              []*childAgent
-	ToolParams            map[string]map[string]any // node-level tool constructor params keyed by tool name
-	MaxRounds             int
-	Cite                  bool
-	OptimizeMultiTurn     bool
-	OptimizeHistoryWindow int
-	Meta                  AgentMeta
-	Driver                string
-	APIKey                string
-	BaseURL               string
+	Thinking                 string
+	VisualFiles              []string
+	ModelID                  string
+	SystemPrompt             string
+	UserPrompt               string
+	emptyUserPrompt          bool // An explicitly blank prompt after a form differs from an omitted prompt.
+	Temperature              *float64
+	TopP                     *float64
+	Tools                    []string // Agent-visible tool names resolved into Eino BaseTool instances
+	children                 []*childAgent
+	ToolParams               map[string]map[string]any // node-level tool constructor params keyed by tool name
+	MaxRounds                int
+	Cite                     bool
+	MessageHistoryWindowSize int
+	OptimizeMultiTurn        bool
+	OptimizeHistoryWindow    int
+	Meta                     AgentMeta
+	Driver                   string
+	APIKey                   string
+	BaseURL                  string
 }
 
 // AgentMeta describes the inputs exposed to callers inspecting an Agent.
@@ -147,7 +148,7 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []ma
 		return nil, nil, fmt.Errorf("create react agent: %w", err)
 	}
 
-	input := toEinoMessages(buildMessagesWithImages("", p.UserPrompt, p.VisualFiles))
+	input := buildAgentInputMessages(ctx, p)
 	options := thinkingOptions(p.Thinking)
 	if p.Temperature != nil {
 		options = append(options, model.WithTemperature(float32(*p.Temperature)))
@@ -177,6 +178,28 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []ma
 		msg.ReasoningContent = assistantReasoning.String()
 	}
 	return msg, artifacts, nil
+}
+
+// buildAgentInputMessages mirrors Canvas.get_history(N)[:-1]. The current
+// input is already in the Canvas, but the model should see its resolved prompt.
+func buildAgentInputMessages(ctx context.Context, p AgentParam) []*schema.Message {
+	current := buildMessagesWithImages("", p.UserPrompt, p.VisualFiles)
+	var messages []schema.Message
+	if p.MessageHistoryWindowSize > 0 {
+		if state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx); err == nil && state != nil {
+			prior := state.PriorHistorySnapshot()
+			// Bound before doubling to avoid overflow on a very large DSL value.
+			limit := len(prior)
+			if p.MessageHistoryWindowSize <= limit/2 {
+				limit = p.MessageHistoryWindowSize*2 - 1
+			}
+			messages = prependHistory(messages, prior, limit)
+		}
+	}
+	if len(messages) > 0 && messages[len(messages)-1].Role == schema.User {
+		messages = messages[:len(messages)-1]
+	}
+	return toEinoMessages(append(messages, current...))
 }
 
 func buildAgentTools(p AgentParam) ([]einotool.BaseTool, error) {
@@ -269,6 +292,11 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, order string) (map[string]any, error) {
 	if err := validateTemperature(inputs); err != nil {
 		return nil, err
+	}
+	if _, present := inputs["message_history_window_size"]; present {
+		if value, ok := intFrom(inputs, "message_history_window_size"); !ok || value < 0 {
+			return nil, &ParamError{Field: "message_history_window_size", Reason: "must be a non-negative integer"}
+		}
 	}
 	p := mergeAgentParam(c.param, inputs, true)
 	if p.Driver != "" || p.APIKey != "" || p.BaseURL != "" {
@@ -528,7 +556,10 @@ func extractToolCalls(msg *schema.Message) []map[string]any {
 	return calls
 }
 
-const agentUserPromptSchemaDefault = "This is the order you need to send to the agent."
+const (
+	agentUserPromptSchemaDefault         = "This is the order you need to send to the agent."
+	defaultAgentMessageHistoryWindowSize = 13
+)
 
 // promptMessagesFromParams extracts the Python DSL `prompts` list into
 // the single system/user prompt shape supported by the Go ReAct runner.
@@ -636,6 +667,9 @@ func mergeAgentParam(base AgentParam, inputs map[string]any, runtimeInputs bool)
 	}
 	if v, ok := stringFrom(inputs, "user_prompt"); ok && !shouldFallbackToSysQuery(v) && (runtimeInputs || (!p.emptyUserPrompt && shouldFallbackToSysQuery(user))) {
 		p.UserPrompt = v
+	}
+	if v, ok := intFrom(inputs, "message_history_window_size"); ok {
+		p.MessageHistoryWindowSize = v
 	}
 	if v, ok := intFrom(inputs, "max_rounds"); ok {
 		p.MaxRounds = v
