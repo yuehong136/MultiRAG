@@ -21,24 +21,10 @@
 //     chunk_token_size > 0, overlapped_percent ∈ [0, 1), table_context_size ≥ 0,
 //     image_context_size ≥ 0. enum/range checks live in param.Check.
 //
-//   - DELIMITER PARSING mirrors python `_compile_delimiter_pattern`:
-//     entries wrapped in backticks (e.g. "`\\n\\n`") are treated as
-//     regex split points; plain strings are regex-escaped and joined
-//     into the same alternation. Empty entries are filtered.
-//
-//   - CHILDREN DELIMITERS (the secondary split) is implemented via the
-//     shared splitKeepingDelim helper; emitted chunks carry the parent
-//     ("mom") and the split child ("text") keys.
-//
-//   - MODE "delimiter" uses the regex-aware delimiter pattern to split
-//     text into segments; unlike token_size, these segments are NOT
-//     merged — they become standalone chunks.
-//
-//   - MODE "token_size" implements Python's naive_merge split-then-
-//     merge: segments are split by the configured delimiter pattern
-//     (chunkFromItem), then greedily merged to chunk_token_size with
-//     optional overlap (mergeByTokenSizeFromJSON). The JSON and text
-//     payload paths share the same merge after splitting.
+//   - Delimiter and token-size modes use explicit backtick literals
+//     for standalone sections. Otherwise text and structured input
+//     use their respective token-budget merges. Child delimiters
+//     split the result separately and preserve the parent in "mom".
 //
 //   - Structured input (output_format == "chunks" uses upstream chunks,
 //     "json" or an unset format uses the parser JSON) is normalized
@@ -214,7 +200,7 @@ func (c *TokenChunkerComponent) invoke(ctx context.Context, inputs map[string]an
 	if c.param.DelimiterMode != "length" {
 		delimPattern = compileDelimPattern(c.param.Delimiters)
 	}
-	childrenPattern := compileChildrenPattern(c.param.ChildrenDelimiters)
+	childrenPattern := compileLiteralPattern(c.param.ChildrenDelimiters)
 
 	switch upstream.OutputFormat {
 	case schema.PayloadFormatMarkdown:
@@ -301,7 +287,7 @@ func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string
 		return chunkOutputs(applyChildrenDelim(parts, childrenPattern))
 	}
 
-	if !hasActiveDelimiter(delimPattern) {
+	if delimPattern == nil {
 		return c.mergeByTokenSize(text, childrenPattern)
 	}
 
@@ -316,19 +302,7 @@ func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string
 	if len(cleaned) == 0 {
 		return emptyOutputs()
 	}
-	docs := applyChildrenDelim(cleaned, childrenPattern)
-
-	// Python's naive_merge: custom (backtick) delimiters produce one
-	// chunk per segment — no token-size merge (naive_merge:1194-1213).
-	if hasCustomDelim(c.param.Delimiters) {
-		return chunkOutputs(docs)
-	}
-
-	// Split-then-merge: split on delimiters, then greedily merge to
-	// chunk_token_size with optional overlap.
-	perItem := [][]schema.ChunkDoc{docs}
-	merged := mergeByTokenSizeFromJSON(perItem, c.param.ChunkTokenSize, c.param.OverlappedPercent)
-	return chunkOutputs(flatten(merged))
+	return chunkOutputs(applyChildrenDelim(cleaned, childrenPattern))
 }
 
 func (c *TokenChunkerComponent) lengthWindows(text string) ([]string, error) {
@@ -445,16 +419,13 @@ func (c *TokenChunkerComponent) mergeByTokenSize(text string, childrenPattern *r
 		}
 	}
 
-	docs := make([]schema.ChunkDoc, 0, len(cks))
+	trimmed := cks[:0]
 	for _, ch := range cks {
-		ch = strings.TrimSpace(ch)
-		if ch == "" {
-			continue
+		if ch = strings.TrimSpace(ch); ch != "" {
+			trimmed = append(trimmed, ch)
 		}
-		docs = append(docs, schema.ChunkDoc{Text: ch})
 	}
-	final := applyChildrenDelimText(docs, childrenPattern)
-	return chunkOutputs(final)
+	return chunkOutputs(applyChildrenDelim(trimmed, childrenPattern))
 }
 
 // splitIntoSections partitions text into paragraph-level sections by
@@ -547,11 +518,8 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 	// Attach surrounding media context (token_chunker.py:358).
 	attached := attachMediaContext(perItem, c.param.TableContextSize, c.param.ImageContextSize)
 
-	// Python's naive_merge: custom (backtick) delimiters produce one
-	// chunk per segment — no token-size merge (naive_merge:1194-1213).
-	// Otherwise split-then-merge: delimiter-split segments are greedily
-	// merged to chunk_token_size with optional overlap.
-	if mode != "length" && !hasCustomDelim(c.param.Delimiters) {
+	// Explicit delimiters and length windows already define the boundaries.
+	if mode != "length" && delimPattern == nil {
 		attached = mergeByTokenSizeFromJSON(attached, c.param.ChunkTokenSize, c.param.OverlappedPercent)
 	}
 
@@ -587,22 +555,16 @@ func chunkFromItem(it schema.ChunkDoc, delimPattern *regexp.Regexp) []schema.Chu
 	if ckType != "text" {
 		return []schema.ChunkDoc{buildChunkDoc(it, ckType, txt, "", "")}
 	}
-	if !hasActiveDelimiter(delimPattern) {
+	if delimPattern == nil {
 		return []schema.ChunkDoc{buildChunkDoc(it, "text", txt, "", "")}
 	}
 	parts := splitKeepingDelim(txt, delimPattern)
-	if !delimPattern.MatchString(txt) {
-		return []schema.ChunkDoc{buildChunkDoc(it, "text", txt, "", "")}
-	}
 	out := make([]schema.ChunkDoc, 0, len(parts))
 	for _, p := range parts {
 		if strings.TrimSpace(p) == "" {
 			continue
 		}
 		out = append(out, buildChunkDoc(it, "text", p, "", ""))
-	}
-	if len(out) == 0 {
-		return []schema.ChunkDoc{buildChunkDoc(it, "text", txt, "", "")}
 	}
 	return out
 }
@@ -881,32 +843,12 @@ func splitByChildren(chunks []schema.ChunkDoc, pattern *regexp.Regexp) []schema.
 // shared text-payload helpers (used by TitleChunker et al.)
 // ---------------------------------------------------------------------------
 
-// hasActiveDelimiter reports whether a regex compiled by
-// compileDelimPattern contains any non-placeholder pattern. The "match
-// nothing" sentinel regexp makes a quick `pattern.MatchString("")`
-// viable as a check without re-walking the source slice.
-func hasActiveDelimiter(p *regexp.Regexp) bool {
-	return p != nil && p.String() != `\A(?!)`
-}
-
-// hasCustomDelim reports whether any delimiter uses backtick syntax
-// (`pattern`). Python's naive_merge skips token-size merging when
-// custom delimiters are present (naive_merge:1194-1213).
-func hasCustomDelim(delims []string) bool {
-	for _, d := range delims {
-		if strings.HasPrefix(d, "`") && strings.HasSuffix(d, "`") && len(d) >= 2 {
-			return true
-		}
-	}
-	return false
-}
-
 // applyChildrenDelim mirrors token_chunker.py:325-334.
 func applyChildrenDelim(segs []string, pattern *regexp.Regexp) []schema.ChunkDoc {
 	if pattern == nil {
 		out := make([]schema.ChunkDoc, 0, len(segs))
 		for _, s := range segs {
-			out = append(out, schema.ChunkDoc{Text: s})
+			out = append(out, schema.ChunkDoc{Text: s, DocType: "text", CKType: "text"})
 		}
 		return out
 	}
@@ -923,56 +865,6 @@ func applyChildrenDelim(segs []string, pattern *regexp.Regexp) []schema.ChunkDoc
 		}
 	}
 	return docs
-}
-
-func applyChildrenDelimText(docs []schema.ChunkDoc, pattern *regexp.Regexp) []schema.ChunkDoc {
-	if pattern == nil {
-		return docs
-	}
-	var out []schema.ChunkDoc
-	for _, d := range docs {
-		t := d.Text
-		if strings.TrimSpace(t) == "" {
-			continue
-		}
-		for _, child := range splitKeepingDelim(t, pattern) {
-			if strings.TrimSpace(child) == "" {
-				continue
-			}
-			out = append(out, schema.ChunkDoc{Text: child, Mom: t})
-		}
-	}
-	return out
-}
-
-// compileChildrenPattern is the children_delimiters version of
-// compileDelimPattern. Returns nil when no delimiters exist.
-func compileChildrenPattern(delims []string) *regexp.Regexp {
-	if len(delims) == 0 {
-		return nil
-	}
-	escaped := make([]string, 0, len(delims))
-	for _, d := range delims {
-		if d == "" {
-			continue
-		}
-		escaped = append(escaped, regexp.QuoteMeta(d))
-	}
-	if len(escaped) == 0 {
-		return nil
-	}
-	sortSlice(escaped)
-	return regexp.MustCompile(strings.Join(escaped, "|"))
-}
-
-// sortSlice sorts in place by descending length (longest pattern
-// first, mirroring python's `sorted(set, key=len, reverse=True)`).
-func sortSlice(in []string) {
-	for i := 1; i < len(in); i++ {
-		for j := i; j > 0 && len(in[j-1]) < len(in[j]); j-- {
-			in[j-1], in[j] = in[j], in[j-1]
-		}
-	}
 }
 
 // stringFromInputs returns the string value at the first matching key
