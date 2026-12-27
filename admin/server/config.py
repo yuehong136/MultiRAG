@@ -333,6 +333,23 @@ class MinioConfig(FileStoreConfig):
         return result
 
 
+def _s3_service_address(endpoint: Any) -> tuple[str, int]:
+    """Never expose unparsed input in the public service inventory."""
+    if endpoint is None or endpoint == "":
+        return "s3.amazonaws.com", 443
+    if not isinstance(endpoint, str) or any(c in "?#" or c.isspace() or ord(c) < 32 for c in endpoint):
+        return "-", 0
+    try:
+        url = urlparse(endpoint)
+        host = url.hostname or ""
+        if url.scheme not in {"http", "https"} or url.username is not None or url.netloc.endswith(":") or not is_service_host(host):
+            return "-", 0
+        port = url.port if url.port is not None else 443 if url.scheme == "https" else 80
+    except ValueError:
+        return "-", 0
+    return (host, port) if 1 <= port <= 65535 else ("-", 0)
+
+
 def load_configurations(config_path: str) -> list[BaseConfig]:
     """加载配置文件"""
     raw_configs = read_config(config_path)
@@ -510,6 +527,11 @@ def load_configurations(config_path: str) -> list[BaseConfig]:
                     detail_func_name="get_vastbase_status",
                 )
                 configurations.append(config)
+                id_count += 1
+
+            case "s3":
+                host, port = _s3_service_address(v.get("endpoint_url") if isinstance(v, dict) else None)
+                configurations.append(FileStoreConfig(id=id_count, name="s3", host=host, port=port, service_type="file_store", store_type="s3", detail_func_name="check_s3_alive"))
                 id_count += 1
 
             case "minio":

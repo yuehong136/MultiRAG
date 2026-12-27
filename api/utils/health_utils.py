@@ -408,6 +408,14 @@ def _minio_scheme_and_verify():
     return scheme, verify
 
 
+def check_s3_alive() -> dict[str, str]:
+    """Probe the active store without returning vendor responses to administrators."""
+    ok, details = check_storage()
+    if not ok:
+        return {"status": "timeout", "message": "S3 health check failed."}
+    return {"status": "alive", "message": f"Confirm elapsed: {details.get('elapsed', '?')} ms."}
+
+
 def check_minio_alive():
     """
     Check MinIO service liveness via /minio/health/live.
