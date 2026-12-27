@@ -739,3 +739,56 @@ def test_admin_service_list_and_details_share_public_ids(sandbox_admin_runtime: 
             detail = http.get(f"{path}/{row['id']}", headers=headers["admin"])
             assert detail.json()["data"]["name"] == row["name"] and "hidden" not in detail.text
         serving.result()
+
+
+def test_admin_storage_inventory_tracks_active_backend(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils import health_utils
+
+    http, headers, _, _ = sandbox_admin_runtime
+    config = sys.modules["config"]
+    inventory = {
+        "minio": {"host": "minio:9000", "user": "hidden", "password": "hidden"},
+        "s3": {"endpoint_url": "https://[::1]:9443", "access_key": "hidden", "bucket": "hidden", "session_token": "hidden"},
+        "redis": {"host": "localhost:6379", "password": "hidden"},
+    }
+    monkeypatch.setattr(config, "read_config", lambda _: inventory)
+    monkeypatch.setattr(config.SERVICE_CONFIGS, "configs", config.load_configurations("scratch"))
+    calls = []
+
+    def observe(tag: str) -> dict[str, str]:
+        calls.append(tag)
+        return {"status": "alive"}
+
+    monkeypatch.setattr(health_utils, "check_minio_alive", lambda: observe("minio"))
+    monkeypatch.setattr(health_utils, "get_redis_info", lambda: {"status": "alive"})
+
+    def read_only() -> tuple[bool, dict[str, str]]:
+        observe("s3")
+        return True, {"elapsed": "2.0", "health": "hidden"}
+
+    monkeypatch.setattr(health_utils, "check_storage", read_only)
+    root = "/api/v1/admin"
+    for denied in ({}, headers["user"]):
+        for url in ("services", "service_types/file_store", "services/0"):
+            assert http.get(f"{root}/{url}", headers=denied).status_code in {401, 403}
+    assert not calls
+    for mode, expected in (("AWS_S3", "s3"), ("MINIO", "minio"), ("OSS", None)):
+        monkeypatch.setenv("STORAGE_IMPL", mode)
+        calls.clear()
+        listing = http.get(root + "/services", headers=headers["admin"])
+        typed = http.get(root + "/service_types/file_store", headers=headers["admin"])
+        rows = listing.json()["data"]
+        assert "hidden" not in listing.text + typed.text
+        assert [(r["id"], r["name"]) for r in rows] == ([(0, expected), (1, "redis")] if expected else [(0, "redis")])
+        assert len(typed.json()["data"]) == int(bool(expected))
+        if expected:
+            (named,) = typed.json()["data"]
+            assert (named["id"], named["name"]) == (0, expected)
+            detail = http.get(root + "/services/0", headers=headers["admin"])
+            assert "hidden" not in detail.text
+            value = detail.json()["data"]
+            assert (value["id"], value["name"], value["status"], value["extra"]["store_type"]) == (0, expected, "alive", expected)
+            if expected == "s3":
+                assert (value["host"], value["port"]) == ("::1", 9443)
+        assert http.get(f"{root}/services/{len(rows)}", headers=headers["admin"]).json()["code"] != 0
+        assert calls == ([expected, expected] if expected else [])

@@ -157,7 +157,7 @@ func (m *MistralOCRModel) request(ctx context.Context, cfg mistralOCRConfig, met
 		return errors.New("Mistral OCR request failed")
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || (method == http.MethodGet && path == m.URLSuffix.Models && resp.StatusCode != http.StatusOK) {
 		return fmt.Errorf("Mistral OCR request failed (HTTP %d)", resp.StatusCode)
 	}
 	if target != nil && !(method == http.MethodDelete && resp.StatusCode == http.StatusNoContent) {
@@ -176,7 +176,7 @@ func (m *MistralOCRModel) CheckConnection(ctx context.Context, api *APIConfig) e
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var catalog map[string]any
 	if err := m.request(ctx, cfg, http.MethodGet, m.URLSuffix.Models, "", nil, &catalog); err != nil {

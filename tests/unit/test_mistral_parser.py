@@ -268,3 +268,25 @@ def test_document_strategies_reach_registered_parser(strategy: str, server: Endp
     assert any("Selected" in row["content_with_weight"] for row in chunks), chunks
     if strategy == "presentation":
         assert [x["page_num_int"] for x in chunks] == [[4], [4]]
+
+
+@pytest.mark.parametrize("status", [201, 202, 204, 206])
+def test_models_probe_requires_exact_success(server: Endpoint, status: int) -> None:
+    server.responses["/v1/models"] = (status, {"data": [], "diagnostic": "SECRET"})
+    ok, message = server.parser().check_installation()
+    assert not ok and str(status) in message and "SECRET" not in message
+    assert server.calls == [("GET", "/v1/models", "Bearer SECRET", b"")]
+
+
+@pytest.mark.parametrize(("configured", "expected"), [(3, 3), (60, 10)])
+def test_models_probe_caps_timeout(server: Endpoint, monkeypatch: pytest.MonkeyPatch, configured: int, expected: int) -> None:
+    calls = []
+
+    def timeout(method: str, url: str, **kwargs: Any) -> None:
+        calls.append((method, url, kwargs["timeout"], kwargs["allow_redirects"]))
+        raise requests.Timeout("SECRET")
+
+    monkeypatch.setattr(requests, "request", timeout)
+    ok, message = server.parser(timeout=configured).check_installation()
+    assert not ok and "SECRET" not in message
+    assert calls == [("GET", server.base + "/models", expected, False)]

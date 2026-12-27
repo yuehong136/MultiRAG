@@ -207,3 +207,34 @@ func TestMistralOCRFailureIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestMistralOCRModelProbeStatusAndDeadline(t *testing.T) {
+	key := "probe-secret"
+	for _, code := range []int{200, 201, 202, 204, 206} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			m := testMistralOCR(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/private/models" || r.Header.Get("Authorization") != "Bearer "+key {
+					t.Error("unexpected request")
+				}
+				w.WriteHeader(code)
+				if code != 204 {
+					fmt.Fprint(w, `{"data":[],"private":"probe-secret"}`)
+				}
+			})
+			transport := m.httpClient.Transport
+			attempts := 0
+			m.httpClient.Transport = providerContractTransport(func(r *http.Request) (*http.Response, error) {
+				attempts++
+				deadline, ok := r.Context().Deadline()
+				if !ok || time.Until(deadline) > 10*time.Second {
+					t.Error("probe has no ten-second upper bound")
+				}
+				return transport.RoundTrip(r)
+			})
+			err := m.CheckConnection(t.Context(), &APIConfig{APIKey: &key})
+			if attempts != 1 || (err == nil) != (code == 200) || err != nil && (strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), fmt.Sprint(code))) {
+				t.Fatalf("attempts %d, error %v", attempts, err)
+			}
+		})
+	}
+}

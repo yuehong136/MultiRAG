@@ -103,7 +103,7 @@ class MistralParser(RAGFlowPdfParser):
                     allow_redirects=False,
                     **kwargs,
                 )
-            if not 200 <= resp.status_code < 300:
+            if not 200 <= resp.status_code < 300 or (path == "/models" and resp.status_code != 200):
                 raise RuntimeError(f"Mistral OCR {action} failed (HTTP {resp.status_code})")
             if method == "DELETE" and not resp.content:
                 return {}
