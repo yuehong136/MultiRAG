@@ -40,6 +40,7 @@ import (
 	"multirag/internal/server/local"
 	"multirag/internal/service"
 	"multirag/internal/service/nlp"
+	"multirag/internal/storage"
 	"multirag/internal/testsupport"
 	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
@@ -91,6 +92,21 @@ func after10bbeServer(t *testing.T, j *testsupport.CaseJournal, role string, h h
 		}
 	})
 	return "http://" + address
+}
+
+type attachmentTestStore struct{ storage.Storage }
+
+func (store attachmentTestStore) GetContext(ctx context.Context, bucket, key string, tenant ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return store.Get(bucket, key, tenant...)
+}
+func (store attachmentTestStore) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return store.ObjExist(bucket, key), nil
 }
 
 // TestAfter10bbeAskChatRAGJWTSQL drives the production Router, JWT middleware,
@@ -220,6 +236,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 	}
 
 	var embedCalls, rerankCalls, chatCalls, searchCalls, hydrateCalls, metaCalls, pits atomic.Int64
+	const attachment = "attached notes {knowledge} and {topic}"
 	var mode atomic.Value
 	mode.Store("success")
 	cancelled := make(chan struct{}, 4)
@@ -247,6 +264,9 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			}
 			data := []map[string]interface{}{}
 			for i, text := range input {
+				if strings.Contains(fmt.Sprint(text), attachment) {
+					t.Error("attachment entered retrieval")
+				}
 				if strings.Contains(fmt.Sprint(text), "private") {
 					t.Error("reasoning entered citation embedder")
 				}
@@ -299,6 +319,28 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			}
 			system := fmt.Sprint(msgs[0].(map[string]interface{})["content"])
 			validSystem := strings.Contains(system, "Grounded manual passage") && strings.Contains(system, "s-chunk") && !strings.Contains(system, "{knowledge}")
+			if strings.HasPrefix(current, "attachment-") {
+				wantsText := current != "attachment-image"
+				wantsImage := current == "attachment-image" || current == "attachment-both"
+				matched := current == "attachment-hit"
+				validSystem = strings.Count(system, attachment) == map[bool]int{true: 1, false: 0}[wantsText] && strings.Contains(system, "Grounded manual passage") == matched
+				if len(msgs) != 4 || msgs[2].(map[string]any)["content"] != "previous answer" {
+					t.Error("attachment changed prior history")
+				}
+				last, _ := json.Marshal(msgs[len(msgs)-1])
+				if strings.Contains(string(last), "image_url") != wantsImage || !strings.Contains(string(last), "manual question") {
+					t.Error("attachment changed current question or image")
+				}
+				if !matched && validSystem {
+					if body["stream"] == true {
+						w.Header().Set("Content-Type", "text/event-stream")
+						fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"used attachment\"}}]}\n\ndata: [DONE]\n\n")
+					} else {
+						fmt.Fprint(w, `{"choices":[{"message":{"content":"used attachment"}}]}`)
+					}
+					return
+				}
+			}
 			if current == "solo" {
 				validSystem = system == "Solo rules" && len(msgs) == 2 && msgs[1].(map[string]interface{})["role"] == "user" && msgs[1].(map[string]interface{})["content"] == "solo question"
 			}
@@ -411,7 +453,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		}
 		searchCalls.Add(1)
 		switch mode.Load() {
-		case "no-matches":
+		case "no-matches", "attachment-text", "attachment-image", "attachment-both":
 			fmt.Fprint(w, `{"hits":{"total":{"value":0},"hits":[]}}`)
 			return
 		case "bot-filter":
@@ -902,6 +944,72 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			t.Fatal("stream or SQL mismatch", raw)
 		}
 		j.Event("chat-stream-independent-readback", map[string]any{"conversation": "s-stream", "final_answer_reference_match": true})
+	})
+	t.Run("Chat-runtime-attachments", func(t *testing.T) {
+		defer mode.Store("success")
+		factory := storage.GetStorageFactory()
+		previous := factory.GetStorage()
+		store := attachmentTestStore{storage.NewMemoryStorage()}
+		factory.SetStorage(store)
+		t.Cleanup(func() { factory.SetStorage(previous) })
+		const bucket = "s-member-downloads"
+		makeFile := func(name, media, extension, content string) map[string]any {
+			t.Helper()
+			id := utility.GenerateUUID()
+			j.Event("reserve-attachment", map[string]any{"bucket": bucket, "object": id, "descriptor": id + ".upload.json"})
+			b, err := json.Marshal(service.AgentUploadDescriptor{ID: id, Name: name, MIMEType: media, Extension: extension, Size: int64(len(content)), CreatedBy: "s-member", CreatedAt: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = store.Put(bucket, id, []byte(content)); err != nil {
+				t.Fatal(err)
+			}
+			if err = store.Put(bucket, id+".upload.json", b); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				for _, key := range []string{id, id + ".upload.json"} {
+					if err := store.Remove(bucket, key); err != nil || store.ObjExist(bucket, key) {
+						t.Error("test upload cleanup failed", err)
+					}
+				}
+				j.Event("removed-attachment", map[string]any{"object": id})
+			})
+			return map[string]any{"id": id, "name": name, "mime_type": media, "created_by": "s-member"}
+		}
+		note := makeFile("notes.txt", "text/plain", "txt", attachment)
+		photo := makeFile("photo.png", "image/png", "png", "image fixture")
+		for _, tc := range []struct {
+			name   string
+			files  []any
+			stream bool
+		}{
+			{"no-matches", []any{}, true}, {"attachment-text", []any{note}, false}, {"attachment-image", []any{photo}, false},
+			{"attachment-both", []any{note, photo}, true}, {"attachment-hit", []any{note}, true},
+		} {
+			mode.Store(tc.name)
+			sid := "s-" + tc.name
+			session(t, sid, "s-dialog", "s-member")
+			body := completionBody(sid, tc.stream)
+			body["files"] = tc.files
+			before := chatCalls.Load()
+			_, raw := do(t, "/api/v1/chat/completions", body, "s-member")
+			if tc.name == "attachment-hit" {
+				assertAnswer(t, raw)
+				continue
+			}
+			expected, n := "used attachment", int64(1)
+			if len(tc.files) == 0 {
+				expected, n = "No matching knowledge.", 0
+			}
+			stored := readSession(t, sid)
+			if chatCalls.Load() != before+n || !strings.Contains(raw, expected) || !strings.Contains(stored, expected) || strings.Contains(raw, "s-chunk") || strings.Contains(stored, "s-chunk") || strings.Contains(stored, attachment) {
+				t.Fatalf("wrong completion or stored context for %s: %s", tc.name, raw)
+			}
+			if tc.stream && !strings.Contains(raw, `"data":true`) {
+				t.Fatal("missing terminal marker")
+			}
+		}
 	})
 	t.Run("Chat-citation-settings-and-no-answer", func(t *testing.T) {
 		for _, setting := range []string{"quote-false", "do-refer-zero", "configured-no-answer"} {

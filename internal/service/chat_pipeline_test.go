@@ -947,3 +947,37 @@ func TestEmptyRetrievalAnswerStream(t *testing.T) {
 		t.Fatal("cancel dropped")
 	}
 }
+
+func TestChatAttachmentTemplateBoundary(t *testing.T) {
+	service := ChatPipelineService{}
+	dialog := &entity.Chat{PromptConfig: entity.JSONMap{"system": "Use {knowledge} about {topic}", "parameters": []any{map[string]any{"key": "topic"}}}}
+	original := "text {knowledge} {topic}"
+	messages := []map[string]any{{"role": "user", "content": "ask", "files": []any{original}}}
+	got, err := service.completionKnowledge(t.Context(), "owner", dialog, messages, map[string]any{"knowledge": "retrieved", "topic": "budget"}, nil)
+	if err != nil || len(got.history) != 2 || got.history[0].Content != "Use retrieved about budget\n"+original || got.history[1].Content != "ask" {
+		t.Fatal(got, err)
+	}
+	delete(messages[0], "files")
+	next, err := service.completionKnowledge(t.Context(), "owner", dialog, messages, map[string]any{"knowledge": "next", "topic": "travel"}, nil)
+	if err != nil || next.history[0].Content != "Use next about travel" {
+		t.Fatal("attachment leaked across turns", err)
+	}
+}
+
+func TestChatAttachmentImageUsesValidModelContent(t *testing.T) {
+	service := ChatPipelineService{}
+	dialog := &entity.Chat{PromptConfig: entity.JSONMap{"system": "Use {knowledge}"}}
+	const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII="
+	messages := []map[string]any{{"role": "user", "content": "ask", "files": []any{"note {knowledge}", image}}}
+	got, err := service.completionKnowledge(t.Context(), "owner", dialog, messages, map[string]any{"knowledge": "retrieved"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.history) != 2 || got.history[0].Content != "Use retrieved\nnote {knowledge}" || messages[0]["content"] != "ask" {
+		t.Fatal("attachment changed history")
+	}
+	parts, err := models.ContentParts(got.history[1].Content)
+	if err != nil || len(parts) != 2 || parts[0]["text"] != "ask" || parts[1]["image_url"].(map[string]any)["url"] != image {
+		t.Fatal("invalid image content", err)
+	}
+}

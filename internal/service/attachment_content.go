@@ -116,7 +116,9 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 		if !ok || id == "" {
 			return nil, nil, fmt.Errorf("invalid attachment ID")
 		}
-		if _, runtime := item["mime_type"]; runtime && item["created_by"] != nil && item["created_at"] != nil {
+		if _, runtime := item["mime_type"]; runtime {
+			// created_at may be absent. Never treat a partial upload as
+			// permission to read an ordinary file with a matching ID.
 			// An upload descriptor is not an ordinary file-tree ID. Restore it
 			// exclusively from the current actor's downloads namespace.
 			if item["created_by"] != actor || !runtimeUploadID.MatchString(id) {
