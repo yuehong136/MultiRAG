@@ -109,7 +109,7 @@ func TestPipelineExecutor_DefaultLoadDSL_UsesPipelineOperationLog(t *testing.T) 
 	defer cleanup()
 
 	pipelineID := "canvas-2"
-	if err := dao.NewPipelineOperationLogDAO().Create(&entity.PipelineOperationLog{
+	if err := dao.NewPipelineOperationLogDAO().Create(t.Context(), dao.DB, &entity.PipelineOperationLog{
 		ID:              "log-1",
 		DocumentID:      "doc-1",
 		TenantID:        "tenant-1",
@@ -443,10 +443,24 @@ func TestUpdateDocumentMetadata_PreservesExistingKey(t *testing.T) {
 // =============================================================================
 
 func TestRecordPipelineLog(t *testing.T) {
+	ctx, tx := t.Context(), &gorm.DB{}
+	failed := errors.New("log not written")
+	calls := 0
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithLogCreateFunc(
-		func(log *entity.PipelineOperationLog) error { return nil },
+		func(bound context.Context, db *gorm.DB, log *entity.PipelineOperationLog) error {
+			calls++
+			if bound != ctx || db != tx || log.DocumentID != "doc-1" || log.TenantID != "tenant-1" || log.OperationStatus != "done" {
+				t.Fatal("log scope or payload changed")
+			}
+			return failed
+		},
 	)
-	svc.recordPipelineLog("doc-1", `{"components": {}}`, "done")
+	if err := svc.recordPipelineLog(ctx, tx, "doc-1", `{"components": {}}`, "done"); !errors.Is(err, failed) || calls != 1 {
+		t.Fatalf("log failure: %v attempts=%d", err, calls)
+	}
+	if err := svc.recordPipelineLog(ctx, tx, "doc-1", "invalid", "done"); err == nil || calls != 1 {
+		t.Fatal("invalid DSL reached storage")
+	}
 }
 
 // =============================================================================
@@ -511,7 +525,7 @@ func TestRunDataflow_NilOutput(t *testing.T) {
 
 func TestRunDataflow_EmptyOutput(t *testing.T) {
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithLogCreateFunc(
-		func(log *entity.PipelineOperationLog) error { return nil },
+		func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error { return nil },
 	)
 	err := svc.processOutput(context.Background(), time.Now(), map[string]any{})
 	if err == nil {
@@ -521,7 +535,7 @@ func TestRunDataflow_EmptyOutput(t *testing.T) {
 
 func TestRunDataflow_NormalizedEmpty(t *testing.T) {
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithLogCreateFunc(
-		func(log *entity.PipelineOperationLog) error { return nil },
+		func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error { return nil },
 	)
 	err := svc.processOutput(context.Background(), time.Now(), map[string]any{"markdown": ""})
 	if err != nil {
@@ -541,7 +555,7 @@ func TestRunDataflow_FullFlow(t *testing.T) {
 			return nil, nil
 		}).
 		WithDocService(&stubDocService{}).
-		WithLogCreateFunc(func(log *entity.PipelineOperationLog) error { return nil }).
+		WithLogCreateFunc(func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error { return nil }).
 		WithChunkCounter(&stubChunkCounter{}).
 		WithProgressFunc(func(prog float64, msg string) {
 			progressCalls = append(progressCalls, prog)
@@ -576,7 +590,7 @@ func TestRunDataflow_AlreadyHasVectors(t *testing.T) {
 			return nil, nil
 		}).
 		WithDocService(&stubDocService{}).
-		WithLogCreateFunc(func(log *entity.PipelineOperationLog) error { return nil }).
+		WithLogCreateFunc(func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error { return nil }).
 		WithChunkCounter(&stubChunkCounter{}).
 		WithProgressFunc(func(prog float64, msg string) {})
 
@@ -680,7 +694,7 @@ func TestPipelineExecutor_Run_MainFlowWithStubs(t *testing.T) {
 			progressCalls = append(progressCalls, prog)
 			progressMsgs = append(progressMsgs, msg)
 		}).
-		WithLogCreateFunc(func(log *entity.PipelineOperationLog) error {
+		WithLogCreateFunc(func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error {
 			logged = true
 			if log.PipelineID == nil || *log.PipelineID != "flow-corrected" {
 				t.Fatalf("PipelineID = %v, want flow-corrected", log.PipelineID)
@@ -962,7 +976,7 @@ func TestPipelineTagObjectAndItemFailure(t *testing.T) {
 				return nil, nil
 			}).
 			WithDocService(&stubDocService{}).
-			WithLogCreateFunc(func(log *entity.PipelineOperationLog) error { return nil }).
+			WithLogCreateFunc(func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error { return nil }).
 			WithChunkCounter(&stubChunkCounter{}).
 			WithProgressFunc(func(prog float64, msg string) {})
 		output := map[string]any{"chunks": []map[string]any{{"text": "apple", "tag_feas": map[string]int{"fruit": 2}, "q_2_vec": []float64{.1, .2}}}}

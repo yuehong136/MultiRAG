@@ -7,6 +7,7 @@ import (
 
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -274,10 +275,57 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		t.Fatal("pipeline log", err)
 	}
 	successStatus := string(entity.TaskStatusDone)
-	history, total, err := dao.NewPipelineOperationLogDAO().List(t.Context(), kb, owner, dao.IngestionQuery{LogType: "file", Status: []string{successStatus}, OrderBy: "id"})
+	history, total, err := dao.NewPipelineOperationLogDAO().List(t.Context(), db, kb, owner, dao.IngestionQuery{LogType: "file", Status: []string{successStatus}, OrderBy: "id"})
 	if err != nil || total != 1 || len(history) != 1 || history[0].ID != recorded[0].ID || recorded[0].OperationStatus != successStatus {
 		t.Fatalf("worker wrote status %q, successful logs total=%d rows=%d err=%v", recorded[0].OperationStatus, total, len(history), err)
 	}
+	t.Run("ingestion-log-transaction", func(t *testing.T) {
+		ctx := t.Context()
+		logs := dao.NewPipelineOperationLogDAO()
+		row := recorded[0]
+		row.ID = utility.GenerateUUID()
+		rollback := errors.New("rollback uncommitted log")
+		q := dao.IngestionQuery{LogType: "file", OrderBy: "id"}
+		absent := func() {
+			t.Helper()
+			if _, err := logs.Get(ctx, db, kb, owner, row.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("uncommitted log leaked: %v", err)
+			}
+		}
+		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := logs.Create(ctx, tx, &row); err != nil {
+				return err
+			}
+			current, err := logs.Get(ctx, tx, kb, owner, row.ID)
+			if err != nil || current.DocumentID != id {
+				t.Fatalf("transactional log read: %v", err)
+			}
+			for _, pair := range [][2]string{{kb, "unrelated"}, {"unrelated", owner}} {
+				if _, err := logs.Get(ctx, tx, pair[0], pair[1], row.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+					t.Fatalf("wrong log scope: %v", err)
+				}
+			}
+			rows, total, err := logs.List(ctx, tx, kb, owner, q)
+			if err != nil || total != 2 || len(rows) != 2 {
+				t.Fatalf("transactional log total: %d, %v", total, err)
+			}
+			absent()
+			return rollback
+		})
+		if !errors.Is(err, rollback) {
+			t.Fatalf("log rollback: %v", err)
+		}
+		absent()
+		dead, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := logs.Create(dead, db, &row); !errors.Is(err, context.Canceled) {
+			t.Fatalf("log write ignored cancellation: %v", err)
+		}
+		if _, _, err := logs.List(dead, db, kb, owner, q); !errors.Is(err, context.Canceled) {
+			t.Fatalf("log list ignored cancellation: %v", err)
+		}
+		absent()
+	})
 	metadata, err := docs.GetDocumentMetadataByID(t.Context(), id, owner)
 	if err != nil || metadata["file_name"] != name || metadata["update_time"] == nil {
 		t.Fatal(metadata, err)
@@ -381,6 +429,9 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		t.Fatal("dataset counts after failure", err)
 	}
 	var rejection int64
+	if err := db.Model(&entity.PipelineOperationLog{}).Where("document_id=?", plain).Count(&rejection).Error; err != nil || rejection != 0 {
+		t.Fatalf("failed attempt left %d pipeline logs: %v", rejection, err)
+	}
 	if err := db.Model(&entity.IngestionTaskLog{}).Where("checkpoint::text LIKE ?", "%fixture_reject%").Count(&rejection).Error; err != nil || rejection != 1 {
 		var rows []entity.IngestionTaskLog
 		db.Find(&rows)
