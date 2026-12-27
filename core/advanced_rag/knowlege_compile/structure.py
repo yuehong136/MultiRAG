@@ -29,7 +29,7 @@ from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string
 from core.prompts.generator import gen_json
 
-from ._common import bounded_map
+from ._common import bounded_map, knowledge_compile_gen_conf
 from ._common import (
     build_chunk_batches as _build_chunk_batches,
 )
@@ -120,6 +120,7 @@ class PooledChatModel:
         return getattr(self.chat_model, name)
 
     async def async_chat(self, system: str, history: list[Row], gen_conf: Row | None = None, **kwargs: Any) -> str:
+        gen_conf = knowledge_compile_gen_conf(self.chat_model, gen_conf)
         return await self.pool.call(self.priority, lambda: self.chat_model.async_chat(system, history, gen_conf=gen_conf, **kwargs))
 
 
@@ -374,7 +375,7 @@ async def _struct_extract_hypergraph(text: str, parser_config: dict, chat_mdl: A
     node_prompt, edge_prompt_template = _struct_hypergraph_prompts(parser_config, language)
 
     user_prompt = f"## Source Text:\n{text}\n\n## Output (JSON only):"
-    node_res = await gen_json(node_prompt, user_prompt, chat_mdl, gen_conf={"temperature": 0.1})
+    node_res = await gen_json(node_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
     nodes = _struct_unwrap_items(node_res)
 
     id_field = _struct_entity_id_field(parser_config)
@@ -392,7 +393,7 @@ async def _struct_extract_hypergraph(text: str, parser_config: dict, chat_mdl: A
         return nodes, []
 
     edge_prompt = edge_prompt_template.replace("{known_nodes}", known_str)
-    edge_res = await gen_json(edge_prompt, user_prompt, chat_mdl, gen_conf={"temperature": 0.1})
+    edge_res = await gen_json(edge_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
     edges = _struct_unwrap_items(edge_res)
 
     return nodes, edges
@@ -892,7 +893,7 @@ async def _struct_merge_pair(existing: dict, incoming: dict, chat_mdl: Any) -> d
     system_prompt = MERGE_SYSTEM_PROMPT + "\n\n" + MERGE_DECISION_INSTRUCTION
     if num_tokens_from_string(system_prompt + user_prompt) > int(getattr(chat_mdl, "max_length", 8192) * 0.75):
         return None
-    res = await gen_json(system_prompt, user_prompt, chat_mdl, gen_conf={"temperature": 0.0})
+    res = await gen_json(system_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.0}))
     if not isinstance(res, dict):
         return None
     if res.get("duplicated") is not True:
@@ -1226,7 +1227,7 @@ async def _judge_group_batch(groups: list[tuple[Row, list[Row]]], chat: Any) -> 
             return await _judge_group_batch(groups[:middle], chat) + await _judge_group_batch(groups[middle:], chat)
         return [([], None)]
     try:
-        response = await gen_json(system, prompt, chat, gen_conf={"temperature": 0.0})
+        response = await gen_json(system, prompt, chat, gen_conf=knowledge_compile_gen_conf(chat, {"temperature": 0.0}))
     except TaskCanceledException:
         raise
     except Exception:
@@ -1715,7 +1716,7 @@ async def validate_and_correct_chain(
             "You correct extracted graph relations to satisfy a strict-chain constraint.",
             prompt,
             chat_mdl,
-            gen_conf={"temperature": 0.0},
+            gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.0}),
         )
     except TaskCanceledException:
         raise
