@@ -254,3 +254,60 @@ def test_laws_pipeline_pdf_removes_only_contents_and_respects_override(client: A
         parser = pipeline_parser("plain_text", **config)
         parser._pdf("laws.pdf", buf.getvalue())
         assert [item["text"].strip() for item in parser.output("json")] == expected
+
+
+@pytest.mark.parametrize("method", ["plain_text", "plain text", "plaintext"])
+def test_five_page_selection_keeps_original_numbers(method: str) -> None:
+    from tests.pdf_bbox_support import make_pdf
+
+    parser = pipeline_parser(method, pages=[[4, 4], [2, 2], [1, 2]])
+    parser._pdf("input.pdf", make_pdf(5))
+    output = parser.output("json")
+    assert [row["page_number"] for row in output] == [1, 2, 4]
+    for n, row in zip((1, 2, 4), output, strict=True):
+        assert f"PAGE{n}" in row["text"]
+    assert parser._param.setups["pdf"]["pages"] == [[1, 2], [4, 4]]
+
+
+def test_remote_pdf_selection_is_rejected_before_document_transfer(monkeypatch: pytest.MonkeyPatch) -> None:
+    http = Mock(side_effect=AssertionError("unexpected document transfer"))
+    monkeypatch.setattr(requests.Session, "request", http)
+    with pytest.raises(ValueError, match="pages"):
+        parser = pipeline_parser("Docling", pages=[[2, 3]])
+        parser._pdf("private.pdf", b"document bytes")
+    http.assert_not_called()
+    pipeline_parser("Docling", pages=[[1, 100000]])
+    pipeline_parser("Docling", pages=[])
+    with pytest.raises(ValueError, match="pages"):
+        pipeline_parser("DeepDOC", pages=[[3, 1]])
+
+
+def test_vision_page_selection_restricts_render_and_model_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pdfplumber.page import Page
+
+    from tests.pdf_bbox_support import make_pdf
+
+    rendered: list[int] = []
+    render = Page.to_image
+
+    def read(page: Page, *args: Any, **kwargs: Any) -> Any:
+        rendered.append(page.page_number)
+        return render(page, *args, **kwargs)
+
+    monkeypatch.setattr(Page, "to_image", read)
+    monkeypatch.setattr(flow, "resolve_pdf_parser", lambda _tenant, ref: (ref, None))
+    monkeypatch.setattr(flow, "db_connection", nullcontext)
+    monkeypatch.setattr(flow, "get_model_config_by_type_and_name", Mock(return_value={"llm_factory": "fixture"}))
+    vision = Mock()
+    vision.describe_with_prompt.side_effect = ["First", "", "Fourth"]
+    monkeypatch.setattr(flow, "LLMBundle", Mock(return_value=vision))
+    monkeypatch.setattr(RAGFlowPdfParser, "__init__", lambda _self: None)
+    parser = pipeline_parser("model:" + "a" * 32, pages=[[4, 4], [1, 2], [2, 2]])
+    parser._pdf("vision.pdf", make_pdf(5))
+    assert rendered == [1, 2, 4] and vision.describe_with_prompt.call_count == 3
+    assert [i["page_number"] for i in parser.output("json")] == [1, 2, 4]
+    assert [i["positions"][0][0] for i in parser.output("json")] == [1, 2, 4]
+    parser = pipeline_parser("model:" + "a" * 32, pages=[[6, 8]])
+    parser._pdf("vision.pdf", make_pdf(5))
+    assert not parser.output("json")
+    assert rendered == [1, 2, 4] and vision.describe_with_prompt.call_count == 3

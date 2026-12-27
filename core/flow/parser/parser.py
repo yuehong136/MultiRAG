@@ -37,6 +37,7 @@ from api.db.services.llm_service import LLMBundle
 from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER, MAXIMUM_TASK_PAGE_NUMBER, LLMType
 from common.misc_utils import get_uuid, thread_pool_exec
+from common.pdf_pages import normalize_pdf_pages
 from core.app.naive import Docx, resolve_pdf_parser
 from core.flow.base import ProcessBase, ProcessParamBase
 from core.flow.parser.header_footer import (
@@ -102,6 +103,13 @@ def _pdf_method(conf: dict[str, Any]) -> str:
         return "mineru"
     raw = (conf.get("parse_method") or layout).strip()
     return {"plaintext": "plain_text", "plain text": "plain_text", "tcadp": "tcadp parser", "tcadp_parser": "tcadp parser"}.get(raw.lower(), raw)
+
+
+def _pdf_selection(method: str, conf: dict[str, Any]) -> list[list[int]]:
+    ranges = normalize_pdf_pages(conf.get("pages"))
+    if ranges and ranges != [[1, MAXIMUM_PAGE_NUMBER]] and (method.lower() in {"mineru", "docling", "opendataloader", "somark", "paddleocr"} or is_tcadp_method(method)):
+        raise ValueError("This PDF parser cannot restrict pages before uploading the document.")
+    return ranges
 
 
 def _pdf_ocr_options(method: str, driver: Any, conf: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
@@ -326,6 +334,8 @@ class ParserParam(ProcessParamBase):
 
     def check(self) -> None:
         for file_type, setup in self.setups.items():
+            if setup.get("pages") is not None:
+                setup["pages"] = normalize_pdf_pages(setup["pages"])
             if file_type in {"pdf", "doc", "docx", "html", "markdown"}:
                 setup["remove_toc"] = parser_flag(setup.get("remove_toc"))
             if file_type in {"pdf", "doc", "docx", "html"}:
@@ -333,6 +343,7 @@ class ParserParam(ProcessParamBase):
         pdf_config = self.setups.get("pdf", {})
         if pdf_config:
             pdf_parse_method = _pdf_method(pdf_config)
+            _pdf_selection(pdf_parse_method, pdf_config)
             self.check_empty(pdf_parse_method, "Parse method abnormal.")
 
             if pdf_parse_method.lower() not in ["deepdoc", "plain_text", "mineru", "docling", "opendataloader", "tcadp parser", "paddleocr", "somark"]:
@@ -494,16 +505,17 @@ class Parser(ProcessBase):
 
         requested_method = _pdf_method(conf)
         parse_method, parser_model_name = resolve_pdf_parser(self._canvas._tenant_id, requested_method)
+        selection = _pdf_selection(parse_method, conf)
 
         if parse_method.lower() == "deepdoc":
             pdf_parser = RAGFlowPdfParser()
-            bboxes = pdf_parser.parse_into_bboxes(blob, callback=self.callback)
+            bboxes = pdf_parser.parse_into_bboxes(blob, callback=self.callback, pages=selection) if selection else pdf_parser.parse_into_bboxes(blob, callback=self.callback)
             if conf.get("enable_multi_column"):
                 bboxes = reorder_multi_column_bboxes(pdf_parser, bboxes)
 
         elif parse_method.lower() == "plain_text":
             pdf_parser = PlainParser()
-            pages = pdf_parser.extract_pages(blob)
+            pages = pdf_parser.extract_pages(blob, pages=selection) if selection else pdf_parser.extract_pages(blob)
             bboxes = [{"text": text, "layout_type": "text", "page_number": number} for number, text in pages]
 
         elif parse_method.lower() == "mineru":
@@ -803,7 +815,7 @@ class Parser(ProcessBase):
                     vision_config = get_tenant_default_model_by_type(db, self._canvas._tenant_id, LLMType.IMAGE2TEXT.value)
                 vision_model = LLMBundle(db, self._canvas._tenant_id, vision_config, lang=self._param.setups["pdf"].get("lang"))
             pdf_parser = VisionParser(vision_model=vision_model)
-            lines, _ = pdf_parser(blob, callback=self.callback, preserve_empty_pages=True)
+            lines, _ = pdf_parser(blob, callback=self.callback, preserve_empty_pages=True, pages=selection)
             bboxes = []
             for t, poss in lines:
                 for pn, x0, x1, top, bott in RAGFlowPdfParser.extract_positions(poss):
