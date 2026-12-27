@@ -2124,3 +2124,69 @@ func TestAgentExecutionIntegrationSessionName(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentExecutionIntegrationSessionLeaseReplacement(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	row := f.create(t, svc, f.owner, agentWaitingDSL(), "team")
+	ctx := t.Context()
+	session := "external-contact@" + agentTestID()
+	alias := activeAgentSessionKey(session)
+	keys := []string{agentSessionKey(f.owner, row.ID, session), alias}
+	f.journal.Event("reserve-exact-agent-lease", map[string]any{"keys": keys})
+	if n, err := f.redisRead.Exists(ctx, keys...).Result(); err != nil || n != 0 {
+		t.Fatalf("session reservation: %d %v", n, err)
+	}
+	f.keys = append(f.keys, keys...)
+	first, second := f.reserveRun(t, svc), f.reserveRun(t, svc)
+	for _, id := range []string{first, second} {
+		if err := f.redis.Set(ctx, agentRecordKey(id)+":lock", id, time.Minute).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := &agentExecutionRecord{ActorID: f.owner, TenantID: f.owner, CanvasID: row.ID, SessionID: session, Status: "running", DSL: agentWaitingDSL()}
+	if err := claimAgentTurn(ctx, f.redis, first, first, record, &AgentRunRequest{sessionID: session}); err != nil {
+		t.Fatal(err)
+	}
+	next := &AgentRunRequest{sessionID: session, previousRun: first}
+	if err := claimAgentTurn(ctx, f.redisRead, second, second, record, next); !errors.Is(err, redis.TxFailedErr) {
+		t.Fatalf("accepted competing claim: %v", err)
+	}
+	// Simulate expiration of the public lease before a delayed callback from
+	// the first run. Its own token is still valid but its session is not.
+	if err := f.redisRead.Del(ctx, alias).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := claimAgentTurn(ctx, f.redisRead, second, second, record, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := finalizeAgentExecution(ctx, f.redis, first, first, record); err == nil {
+		t.Fatal("stale completion superseded the new turn")
+	}
+	tasks := NewTaskService(f.db, f.redis)
+	if err := tasks.cancelAgentTurn(ctx, f.owner, session, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := tasks.CancelAgentSession(ctx, session, f.team); !errors.Is(err, ErrTaskForbidden) {
+		t.Fatalf("foreign actor: %v", err)
+	}
+	if got, err := f.redisRead.Get(ctx, alias).Result(); err != nil || got != second {
+		t.Fatalf("active lease: %q %v", got, err)
+	}
+	if n, err := f.redisRead.Exists(ctx, agentRecordKey(first)+":cancel", agentRecordKey(second)+":cancel").Result(); err != nil || n != 0 {
+		t.Fatal("stale or foreign request set a cancellation marker")
+	}
+	if err := tasks.CancelAgentSession(ctx, session, f.owner); err != nil {
+		t.Fatal(err)
+	}
+	record.Status = "succeeded"
+	if got, err := finalizeAgentExecution(ctx, f.redisRead, second, second, record); err != nil || got != "cancelled" {
+		t.Fatalf("owner cancellation: %q %v", got, err)
+	}
+	if err := tasks.CancelAgentSession(ctx, session, f.owner); !errors.Is(err, ErrInvalidTaskID) {
+		t.Fatalf("terminal alias retained: %v", err)
+	}
+	if got, err := f.redisRead.Get(ctx, keys[0]).Result(); err != nil || got != second {
+		t.Fatalf("chat pointer: %q %v", got, err)
+	}
+}
