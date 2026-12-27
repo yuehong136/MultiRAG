@@ -159,6 +159,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
             kwargs.pop("mineru_llm_name", None)
             kwargs.pop("paddleocr_llm_name", None)
             kwargs.pop("somark_llm_name", None)
+            kwargs.pop("mistral_ocr_llm_name", None)
             sections, tables, pdf_parser = pdf_parser(
                 filename=filename,
                 binary=binary,
@@ -171,6 +172,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
                 mineru_llm_name=parser_model_name,
                 paddleocr_llm_name=parser_model_name,
                 somark_llm_name=parser_model_name,
+                mistral_ocr_llm_name=parser_model_name,
                 parse_method="paper",
                 **kwargs,
             )

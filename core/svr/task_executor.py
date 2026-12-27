@@ -76,8 +76,9 @@ from common.string_utils import split_and_sanitize_terms, truncate_utf8_bytes
 from common.token_utils import embedding_token_count, num_tokens_from_string, truncate
 from common.versions import get_multirag_version
 from core.app import audio, book, email, laws, manual, naive, one, paper, picture, presentation, qa, resume, table, tag
+from core.flow.parser.pdf_chunk_metadata import finalize_pdf_chunk
 from core.graphrag.utils import chat_limiter, get_llm_cache, get_tags_from_cache, set_llm_cache, set_tags_to_cache
-from core.nlp import add_positions, concat_img, rag_tokenizer, search
+from core.nlp import concat_img, rag_tokenizer, search
 from core.prompts.generator import content_tagging, gen_metadata, keyword_extraction, question_proposal, run_toc_from_text
 from core.svr import executor_metrics
 from core.svr.task_executor_limiter import chunk_limiter, embed_limiter, kg_limiter, minio_limiter, task_limiter
@@ -1569,9 +1570,10 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
         if "content_with_weight" not in ck:
             ck["content_with_weight"] = ck["text"]
         del ck["text"]
-        if "positions" in ck:
-            add_positions(ck, ck["positions"])
-            del ck["positions"]
+        if "positions" in ck or "_pdf_positions" in ck:
+            # Pipeline boxes are already one-based; legacy add_positions expects page indices.
+            finalize_pdf_chunk(ck)
+            ck.pop("positions", None)
 
     built_in = apply_built_in_metadata(task)
     if metadata or built_in:

@@ -491,9 +491,10 @@ def _uploaded_graph(template: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("template", "payload", "expected"), [("one", "alpha beta", "alpha beta"), ("qa", "Q: sun\tA: star", "star"), ("tag", "alpha beta\tsolar", "alpha beta"), ("selected_pdf", "", "PAGE4")]
+    ("template", "payload", "expected"),
+    [("one", "alpha beta", "alpha beta"), ("qa", "Q: sun\tA: star", "star"), ("tag", "alpha beta\tsolar", "alpha beta"), ("selected_pdf", "", "PAGE4"), ("mistral_pdf", "", "PAGE4")],
 )
-def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, template: str, payload: str, expected: str) -> None:
+def test_builtin_pipeline_to_milvus(request: pytest.FixtureRequest, ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, template: str, payload: str, expected: str) -> None:
 
     import numpy as np
 
@@ -502,15 +503,57 @@ def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pyt
 
     env = ingest_api
     tenant, doc, kb = env["owners"][0], env["b"], env["kb"]
-    dsl = _uploaded_graph("one" if template == "selected_pdf" else template)
+    dsl = _uploaded_graph("one" if template in {"selected_pdf", "mistral_pdf"} else template)
     changes = {"pipeline_id": env["canvas"]}
     data = payload.encode()
-    if template == "selected_pdf":
+    if template in {"selected_pdf", "mistral_pdf"}:
         from tests.pdf_bbox_support import make_pdf
 
         data = make_pdf(5)
         parser_id = next(k for k, node in dsl["components"].items() if node["obj"]["component_name"] == "Parser")
         changes.update(name="selected.pdf", parser_config={parser_id: {"pdf": {"suffix": ["pdf"], "output_format": "json", "parse_method": "plain_text", "pages": [[1, 2], [4, 4]]}}})
+    selected: list[list[int]] = []
+    if template == "mistral_pdf":
+        from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
+        from deepdoc.parser.mistral_parser import MistralParser
+        from tests.support.registered_model import register_model
+
+        with Session(env["engine"]) as db:
+            model = register_model(db, tenant_id=tenant, provider_name="Mistral OCR", model_name="mistral-ocr-latest", model_types=("ocr",), api_key="fixture-key")
+            registered, instance, provider = model.id, model.instance_id, model.provider_id
+            db.commit()
+
+        def cleanup() -> None:
+            with Session(env["engine"]) as db:
+                db.execute(sa.delete(TenantModel).where(TenantModel.id == registered))
+                db.execute(sa.delete(TenantModelInstance).where(TenantModelInstance.id == instance))
+                db.execute(sa.delete(TenantModelProvider).where(TenantModelProvider.id == provider))
+                db.commit()
+            with Session(env["engine"]) as db:
+                assert db.get(TenantModel, registered) is None
+
+        request.addfinalizer(cleanup)
+        changes["parser_config"][parser_id]["pdf"]["parse_method"] = registered
+        for node in dsl["components"].values():
+            if node["obj"]["component_name"] == "OneChunker":
+                node["obj"]["component_name"] = "PresentationChunker"
+
+        def recognize(parser: MistralParser, method: str, path: str, action: str, **options: Any) -> dict[str, Any]:
+            assert method == "POST" and path == "/ocr" and parser.api_key == "fixture-key"
+            pages = options["json"]["pages"]
+            selected.append(pages)
+            return {
+                "pages": [
+                    {
+                        "index": i,
+                        "dimensions": {"width": 200, "height": 100},
+                        "blocks": [{"type": "text", "content": f"PAGE{i + 1}", "top_left_x": 10, "top_left_y": 20, "bottom_right_x": 80, "bottom_right_y": 60}],
+                    }
+                    for i in pages
+                ]
+            }
+
+        monkeypatch.setattr(MistralParser, "_request", recognize)
     with Session(env["engine"]) as db:
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
         db.execute(sa.update(Document).where(Document.id == doc).values(**changes))
@@ -547,6 +590,15 @@ def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pyt
     with Session(env["engine"]) as db:
         finished = db.get(Task, task_id)
         assert finished.progress == 1, finished.progress_msg
+    if template == "mistral_pdf":
+        assert selected == [[0, 1, 3]]
+        rows = sorted(index_snapshot(env), key=lambda row: row["content_with_weight"])
+        assert [row["content_with_weight"] for row in rows] == ["PAGE1", "PAGE2", "PAGE4"]
+        assert [row["page_num_int"] for row in rows] == [[1], [2], [4]]
+        for row in rows:
+            assert "_pdf_positions" not in row and "positions" not in row
+            np.testing.assert_allclose(row["q_768_vec"], [1.0] * 768)
+        return
     (row,) = index_snapshot(env)
     assert expected in row["content_with_weight"]
     if template == "selected_pdf":

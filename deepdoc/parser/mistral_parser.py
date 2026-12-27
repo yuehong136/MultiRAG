@@ -159,7 +159,7 @@ class MistralParser(RAGFlowPdfParser):
                         raise
                     _LOG.warning("Mistral OCR file cleanup failed after a previous error")
 
-    def crop(self, text: str, ZM: float = 1, need_position: bool = False) -> Any:
+    def crop(self, text: str, ZM: int | float = 1, need_position: bool = False) -> Any:
         # Tags use native PDF points. Rendering at 72 dpi makes a second zoom
         # (possibly supplied by a legacy chunker) unnecessary.
         crops: list[Image.Image] = []

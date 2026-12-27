@@ -115,6 +115,9 @@ def by_deepdoc(filename: Any, binary: Any = None, from_page: int = 0, to_page: i
 
 
 def resolve_pdf_parser(tenant_id: str, reference: Any) -> tuple[Any, str | None]:
+    if isinstance(reference, str) and reference.strip().casefold().endswith("@mistral ocr"):
+        # Preserve the complete legacy identifier, never select a default for it.
+        return "Mistral OCR", reference.strip()
     if not isinstance(reference, str) or parse_model_id(reference) is None:
         return reference, None
 
@@ -277,6 +280,46 @@ def by_tcadp(filename: Any, binary: Any = None, from_page: int = 0, to_page: int
     return sections, tables, tcadp_parser
 
 
+def by_mistral_ocr(
+    filename: str,
+    binary: Any = None,
+    from_page: int = 0,
+    to_page: int = MAXIMUM_PAGE_NUMBER,
+    lang: str = "Chinese",
+    callback: Any = None,
+    parse_method: str = "raw",
+    mistral_ocr_llm_name: str | None = None,
+    tenant_id: str | None = None,
+    **kwargs: Any,
+) -> tuple[list[tuple], list[Any], Any]:
+    from api.db.joint_services.tenant_model_service import get_ocr_model_reference
+
+    if not tenant_id:
+        raise ValueError("Mistral OCR requires a tenant")
+    vision_model = kwargs.get("vision_model")
+    with db_connection() as db:
+        if mistral_ocr_llm_name is None:
+            mistral_ocr_llm_name = get_ocr_model_reference(db, tenant_id, "Mistral OCR")
+            db.commit()
+        if not mistral_ocr_llm_name:
+            raise LookupError("Configure Mistral OCR in Model Providers before parsing")
+        config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, mistral_ocr_llm_name)
+        if config["llm_factory"] != "Mistral OCR":
+            raise ValueError("Expected a Mistral OCR model")
+        parser = LLMBundle(db, tenant_id, config, lang=lang).mdl
+        if "vision_model" not in kwargs and parse_method != "pipeline":
+            try:
+                vision_config = get_tenant_default_model_by_type(db, tenant_id, LLMType.IMAGE2TEXT)
+                vision_model = LLMBundle(db, tenant_id, vision_config, lang=lang)
+                vision_model.db = None
+            except (LookupError, ValueError):
+                logging.info("Mistral OCR optional image descriptions are not configured")
+    sections, tables = parser.parse_pdf(
+        filepath=filename, binary=binary, callback=callback, parse_method=parse_method, from_page=from_page, to_page=to_page, pages=kwargs.get("pages"), vision_model=vision_model
+    )
+    return sections, tables, parser
+
+
 def by_somark(
     filename: Any,
     binary: Any = None,
@@ -387,6 +430,7 @@ PARSERS = {
     "tcadp parser": by_tcadp,
     "paddleocr": by_paddleocr,
     "somark": by_somark,
+    "mistral ocr": by_mistral_ocr,
     "plaintext": by_plaintext,  # default
 }
 
@@ -1109,6 +1153,7 @@ def chunk(
             mineru_llm_name=parser_model_name,
             paddleocr_llm_name=parser_model_name,
             somark_llm_name=parser_model_name,
+            mistral_ocr_llm_name=parser_model_name,
             opendataloader_llm_name=opendataloader_llm_name,
             **kwargs,
         )
@@ -1121,7 +1166,7 @@ def chunk(
             section_page_offset = from_page if name in {"docling", "opendataloader", "paddleocr", "somark"} else 0
             tables = append_context2table_image4pdf(sections, tables, image_context_size, section_page_offset=section_page_offset)
 
-        if name in ["tcadp", "docling", "mineru", "paddleocr", "somark", "opendataloader"]:
+        if name in ["tcadp", "docling", "mineru", "paddleocr", "somark", "opendataloader", "mistral ocr"]:
             if int(parser_config.get("chunk_token_num", 0)) <= 0:
                 parser_config["chunk_token_num"] = 0
 

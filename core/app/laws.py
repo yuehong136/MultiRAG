@@ -201,13 +201,14 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
             mineru_llm_name=parser_model_name,
             paddleocr_llm_name=parser_model_name,
             somark_llm_name=parser_model_name,
+            mistral_ocr_llm_name=parser_model_name,
             **kwargs,
         )
 
         if not raw_sections and not tables:
             return []
 
-        if name in ["tcadp", "docling", "mineru", "paddleocr", "somark"]:
+        if name in ["tcadp", "docling", "mineru", "paddleocr", "somark", "mistral ocr"]:
             parser_config["chunk_token_num"] = 0
 
         for txt, poss in raw_sections:

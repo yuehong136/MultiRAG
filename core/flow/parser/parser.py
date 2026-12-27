@@ -39,7 +39,7 @@ from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER, MAXIMUM_TASK_PAGE_NUMBER, LLMType
 from common.misc_utils import get_uuid, thread_pool_exec
 from common.pdf_pages import normalize_pdf_pages
-from core.app.naive import Docx, resolve_pdf_parser
+from core.app.naive import Docx, by_mistral_ocr, resolve_pdf_parser
 from core.flow.base import ProcessBase, ProcessParamBase
 from core.flow.parser.header_footer import (
     is_header_footer_layout,
@@ -202,7 +202,7 @@ class ParserParam(ProcessParamBase):
                 "text",
                 "json",
             ],
-            "audio": ["json"],
+            "audio": ["text", "json"],
             "video": [],
             "epub": [
                 "text",
@@ -358,7 +358,17 @@ class ParserParam(ProcessParamBase):
             _pdf_selection(pdf_parse_method, pdf_config)
             self.check_empty(pdf_parse_method, "Parse method abnormal.")
 
-            if pdf_parse_method.lower() not in ["deepdoc", "plain_text", "mineru", "docling", "opendataloader", "tcadp parser", "paddleocr", "somark"]:
+            if pdf_parse_method.lower() not in [
+                "deepdoc",
+                "plain_text",
+                "mineru",
+                "docling",
+                "opendataloader",
+                "tcadp parser",
+                "paddleocr",
+                "somark",
+                "mistral ocr",
+            ] and not pdf_parse_method.casefold().endswith("@mistral ocr"):
                 language = pdf_config.get("lang")
                 self.check_empty(isinstance(language, str) and language.strip(), "PDF VLM language")
 
@@ -410,6 +420,8 @@ class ParserParam(ProcessParamBase):
         for kind in ("audio", "video"):
             media = self.setups.get(kind)
             if media:
+                if kind == "audio":
+                    self.check_valid_value(media.get("output_format", "text"), "Audio output format abnormal.", self.allowed_output_format["audio"])
                 vlm = media.get("vlm") or {}
                 if not isinstance(vlm, dict) or not isinstance(vlm.get("llm_id", ""), str):
                     raise ValueError(f"Invalid {kind} model binding")
@@ -714,43 +726,55 @@ class Parser(ProcessBase):
                 else:
                     bboxes.append({"text": section, "layout_type": "text"})
 
-        elif parse_method.lower() == "somark":
+        elif parse_method.lower() in ("somark", "mistral ocr"):
+            if parse_method.lower() == "mistral ocr":
+                lines, _, pdf_parser = by_mistral_ocr(
+                    name,
+                    binary=blob,
+                    tenant_id=self._canvas._tenant_id,
+                    parse_method="pipeline",
+                    lang=conf.get("lang") or "Chinese",
+                    mistral_ocr_llm_name=parser_model_name or conf.get("mistral_ocr_llm_name"),
+                    callback=self.callback,
+                    pages=selection,
+                )
+            else:
 
-            def resolve_somark_llm_name() -> str | None:
-                configured = parser_model_name or conf.get("somark_llm_name")
-                if configured:
-                    return configured
+                def resolve_somark_llm_name() -> str | None:
+                    configured = parser_model_name or conf.get("somark_llm_name")
+                    if configured:
+                        return configured
+
+                    tenant_id = self._canvas._tenant_id
+                    if not tenant_id:
+                        return None
+
+                    from api.db.joint_services.tenant_model_service import get_ocr_model_reference
+
+                    with db_connection() as db:
+                        reference = get_ocr_model_reference(db, tenant_id, "SoMark")
+                        db.commit()
+                        return reference
+
+                parser_model_name = resolve_somark_llm_name()
+                if not parser_model_name:
+                    raise RuntimeError("SoMark model not configured. Please add SoMark in Model Providers or set SOMARK_* env.")
 
                 tenant_id = self._canvas._tenant_id
-                if not tenant_id:
-                    return None
-
-                from api.db.joint_services.tenant_model_service import get_ocr_model_reference
-
                 with db_connection() as db:
-                    reference = get_ocr_model_reference(db, tenant_id, "SoMark")
-                    db.commit()
-                    return reference
+                    ocr_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, parser_model_name)
+                    if ocr_config["llm_factory"] != "SoMark":
+                        raise ValueError("Expected a SoMark OCR model")
+                    ocr_model = LLMBundle(db, tenant_id, ocr_config)
+                    pdf_parser, parse_options = _pdf_ocr_options(parse_method.lower(), ocr_model.mdl, conf)
 
-            parser_model_name = resolve_somark_llm_name()
-            if not parser_model_name:
-                raise RuntimeError("SoMark model not configured. Please add SoMark in Model Providers or set SOMARK_* env.")
-
-            tenant_id = self._canvas._tenant_id
-            with db_connection() as db:
-                ocr_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, parser_model_name)
-                if ocr_config["llm_factory"] != "SoMark":
-                    raise ValueError("Expected a SoMark OCR model")
-                ocr_model = LLMBundle(db, tenant_id, ocr_config)
-                pdf_parser, parse_options = _pdf_ocr_options(parse_method.lower(), ocr_model.mdl, conf)
-
-            lines, _ = pdf_parser.parse_pdf(
-                filepath=name,
-                binary=blob,
-                callback=self.callback,
-                parse_method="pipeline",
-                **parse_options,
-            )
+                lines, _ = pdf_parser.parse_pdf(
+                    filepath=name,
+                    binary=blob,
+                    callback=self.callback,
+                    parse_method="pipeline",
+                    **parse_options,
+                )
             bboxes = []
             for line in lines or []:
                 if not isinstance(line, tuple) or len(line) < 3:
@@ -1385,7 +1409,10 @@ class Parser(ProcessBase):
                 seq2txt_mdl = LLMBundle(db, self._canvas.get_tenant_id(), seq2txt_config)
             txt = seq2txt_mdl.transcription(tmp_path)
 
-            self.set_output("text", txt)
+            if conf["output_format"] == "json":
+                self.set_output("json", [{"text": txt, "doc_type_kwd": "audio"}])
+            else:
+                self.set_output("text", txt)
 
     def _video(self, name, blob, **kwargs):
         self.callback(random.randint(1, 5) / 100.0, "Start to work on an video.")

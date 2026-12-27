@@ -111,7 +111,7 @@ def test_position_layout_crop_and_page_selection(server: Endpoint, pdf: bytes) -
     assert tables == []
     assert [row[:2] for row in result] == [("Title", "text"), ("<table>HTML</table>", "table"), ("other", "text"), ("fallback", "text"), ("image 1", "image"), ("a map", "image")]
     assert result[-1][2] == "@@4\t0.0\t90.0\t10.0\t50.0##"
-    preview, pos = parser.crop(result[-1][2], need_position=True)
+    preview, pos = parser.crop(result[-1][2], 1, need_position=True)
     assert isinstance(preview, Image.Image) and preview.size == (90, 40) and preview.getpixel((10, 10)) == (0, 0, 255)
     assert pos == [(3, 0, 90, 10, 50)]
     assert parser.crop("@@3\t0\t90\t10\t50##") is None
@@ -225,3 +225,46 @@ def test_early_cancellation_and_timeout(server: Endpoint, pdf: bytes, monkeypatc
     monkeypatch.setattr(requests, "request", timeout)
     with pytest.raises(RuntimeError, match=r"^Mistral OCR recognition failed$"):
         server.parser(timeout=4).parse_pdf("x", pdf)
+
+
+@pytest.mark.parametrize("strategy", ["naive", "book", "manual", "laws", "paper", "one", "presentation"])
+def test_document_strategies_reach_registered_parser(strategy: str, server: Endpoint, pdf: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+    from importlib import import_module
+    from types import SimpleNamespace
+
+    from core.app import naive
+
+    implementation = import_module("core.app." + strategy)
+    reference = "a" * 32
+
+    def lookup(owner: str, value: str) -> tuple[str, str]:
+        assert owner == "owner" and value == reference
+        return "Mistral OCR", reference
+
+    def configured(db: Any, owner: str, kind: str, selected: str) -> dict[str, Any]:
+        assert owner == "owner" and selected == reference and kind == "ocr"
+        return {"llm_factory": "Mistral OCR"}
+
+    monkeypatch.setattr(implementation, "resolve_pdf_parser", lookup)
+    monkeypatch.setattr(naive, "db_connection", lambda: nullcontext(None))
+    monkeypatch.setattr(naive, "get_model_config_by_type_and_name", configured)
+    monkeypatch.setattr(naive, "LLMBundle", lambda *args, **kwargs: SimpleNamespace(mdl=server.parser()))
+    server.pages[:] = [
+        {"index": 3, "dimensions": {"width": 240, "height": 160}, "blocks": [_block("text", "Selected paragraph on the fourth document page."), _block("text", "Another selected paragraph.")]}
+    ]
+    chunks = implementation.chunk(
+        "demo.pdf",
+        binary=pdf,
+        from_page=3,
+        to_page=4,
+        lang="English",
+        callback=lambda *args, **kwargs: None,
+        tenant_id="owner",
+        parser_config={"layout_recognize": reference, "chunk_token_num": 128, "delimiter": "\\n"},
+        vision_model=None,
+    )
+    assert len(server.calls) == 1 and json.loads(server.calls[0][-1])["pages"] == [3]
+    assert any("Selected" in row["content_with_weight"] for row in chunks), chunks
+    if strategy == "presentation":
+        assert [x["page_num_int"] for x in chunks] == [[4], [4]]
