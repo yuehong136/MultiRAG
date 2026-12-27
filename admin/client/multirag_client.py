@@ -8,7 +8,7 @@ from typing import Any
 
 from http_client import HttpClient
 from lark import Tree
-from requests import Response
+from requests import RequestException, Response
 from user import encrypt_password
 
 try:
@@ -64,6 +64,7 @@ STARTUP SERVICE <service>
 SHUTDOWN SERVICE <service>
 RESTART SERVICE <service>
 LIST USERS
+LIST USER 'name' LOGS [days] (enterprise)
 STATS USER 'name' [FROM 'date'] [TO 'date'] [HOUR|DAY|MONTH] (enterprise)
 STATS USERS [TOP n] [FROM 'date'] [TO 'date'] (enterprise)
 STATS SUMMARY [FROM 'date'] [TO 'date'] (enterprise)
@@ -1147,29 +1148,41 @@ class MultiRAGClient:
             raise RuntimeError("Invalid health check response")
         return None
 
-    def token_stats(self, command: dict[str, Any]) -> None:
+    def _admin_report(self, path: str, params: dict[str, Any], label: str, *, summary: bool = False) -> None:
         if self.server_type != "admin" or not self.http_client.login_token:
             raise RuntimeError("This command requires an admin login")
-        suffix = {"stats_user": "", "stats_users": "/users", "stats_summary": "/summary"}[command["type"]]
-        params = {key: value for key, value in command.items() if key != "type"}
-        response = self.http_client.request("GET", "admin/stats/token" + suffix, auth_kind="admin", params=params)
-        if response.status_code == 501:
-            raise RuntimeError("API token statistics are not supported")
-        if response.status_code != 200:
-            raise RuntimeError(f"Token statistics request failed (HTTP {response.status_code})")
-        payload = response.json()
+        try:
+            response = self.http_client.request("GET", path, auth_kind="admin", params=params)
+            if response.status_code == 501:
+                raise RuntimeError(f"{label} are not supported")
+            if response.status_code != 200:
+                raise RuntimeError(f"{label} request failed (HTTP {response.status_code})")
+            payload = response.json()
+        except (RequestException, ValueError):
+            raise RuntimeError(f"{label} request failed") from None
         if not isinstance(payload, dict) or type(payload.get("code")) is not int or payload["code"] != 0 or "retcode" in payload:
-            raise RuntimeError("Token statistics request failed")
+            raise RuntimeError(f"{label} request failed")
         data = payload.get("data")
-        rows = [data] if command["type"] == "stats_summary" else data
+        rows = [data] if summary else data
         if not isinstance(rows, list) or any(not isinstance(row, dict) or not row for row in rows):
-            raise RuntimeError("Invalid token statistics response")
+            raise RuntimeError(f"Invalid {label.lower()} response")
         for row in rows:
             if "error" in row:
                 if "not supported" in str(row["error"]):
-                    raise RuntimeError("API token statistics are not supported")
-                raise RuntimeError("Token statistics request failed")
+                    raise RuntimeError(f"{label} are not supported")
+                raise RuntimeError(f"{label} request failed")
         print(json.dumps(data, ensure_ascii=False))
+
+    def token_stats(self, command: dict[str, Any]) -> None:
+        suffix = {"stats_user": "", "stats_users": "/users", "stats_summary": "/summary"}[command["type"]]
+        params = {key: value for key, value in command.items() if key != "type"}
+        self._admin_report("admin/stats/token" + suffix, params, "API token statistics", summary=command["type"] == "stats_summary")
+
+    def list_user_operation_logs(self, command: dict[str, Any]) -> None:
+        name, days = command.get("user_name"), command.get("days", 7)
+        if not isinstance(name, str) or not name.strip() or type(days) is not int or not 0 < days <= 2**63 - 1:
+            raise ValueError("Invalid user name or days")
+        self._admin_report("admin/logs", {"user_name": name, "days": days}, "Operation logs")
 
     def show_users_plan(self, command: dict[str, Any]) -> None:
         if self.server_type != "admin" or not self.http_client.login_token:
@@ -2211,6 +2224,8 @@ def run_command(client: MultiRAGClient, command_dict: dict[str, Any]) -> dict[st
             return client.storage_command(command_dict)
         case "live_server" | "health_server":
             return client.server_probe(command_dict)
+        case "list_user_operation_logs":
+            client.list_user_operation_logs(command_dict)
         case "stats_user" | "stats_users" | "stats_summary":
             client.token_stats(command_dict)
         case "show_users_plan_summary" | "show_users_plan_quota":

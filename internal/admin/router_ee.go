@@ -128,6 +128,8 @@ func RegisterEERouter(protected *gin.RouterGroup, r *Router) {
 		provider.GET("/:provider_name/models", r.handler.ListModels)
 		provider.GET("/:provider_name/models/:model_name", r.handler.ShowProviderModel)
 	}
+	protected.GET("/logs", r.handler.ListLogs)
+
 	// Token statistics
 	protected.GET("/stats/token", r.handler.GetTokenStats)
 	protected.GET("/stats/token/users", r.handler.GetTokenUsersStats)

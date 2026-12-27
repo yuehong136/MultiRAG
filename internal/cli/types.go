@@ -167,6 +167,7 @@ const (
 	TokenStart
 	TokenIngestor
 	TokenLog
+	TokenLogs
 	TokenLevel
 	TokenDebug
 	TokenInfo

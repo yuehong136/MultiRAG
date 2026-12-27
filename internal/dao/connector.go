@@ -210,7 +210,7 @@ func (dao *ConnectorDAO) RebuildConnector(ctx context.Context, db *gorm.DB, conn
 		if err := createRebuildSyncLog(tx, connector.ID, kbID, connectorTaskTypeSync, true); err != nil {
 			return err
 		}
-		if syncDeletedFiles, _ := connector.Config["sync_deleted_files"].(bool); syncDeletedFiles {
+		if connectorPruneEnabled(connector) {
 			if err := createRebuildSyncLog(tx, connector.ID, kbID, connectorTaskTypePrune, false); err != nil {
 				return err
 			}
@@ -231,6 +231,7 @@ func createRebuildSyncLog(tx *gorm.DB, connectorID, kbID, taskType string, reind
 	}
 	now := time.Now().UTC()
 	return tx.Create(&entity.SyncLogs{
+		BaseModel:        immediateConnectorClock(),
 		ID:               utility.GenerateToken(),
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -356,11 +357,17 @@ func (dao *ConnectorDAO) LinkDatasetConnectors(tx *gorm.DB, kbID, tenantID strin
 			return nil, err
 		}
 
+		// The poller gates dispatch by the connector status as well as the log.
+		if err := tx.Model(&entity.Connector{}).
+			Where("id = ? AND tenant_id = ? AND status NOT IN ?", connector.ID, tenantID, []entity.TaskStatus{entity.TaskStatusRunning, entity.TaskStatusFail, entity.TaskStatusSchedule}).
+			Update("status", string(entity.TaskStatusSchedule)).Error; err != nil {
+			return nil, err
+		}
 		if err := createRebuildSyncLog(tx, connector.ID, kbID, connectorTaskTypeSync, true); err != nil {
 			return nil, err
 		}
 
-		if fullConnector.Config["sync_deleted_files"] == true {
+		if connectorPruneEnabled(&fullConnector) {
 			if err := createRebuildSyncLog(tx, connector.ID, kbID, connectorTaskTypePrune, false); err != nil {
 				return nil, err
 			}

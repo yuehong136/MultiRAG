@@ -205,6 +205,8 @@ def test_admin_variables_cli_routes_and_committed_sql(bootstrapped_engine: Engin
             ("SET VAR sandbox.batch18 '{\"enabled\":false}';", True),
             ("SHOW VAR batch18.mail.;", True),
             ("LIST VARS;", True),
+            ("LIST USER 'member+stats@example.invalid' LOGS;", False),
+            ("LIST USER 'member+stats@example.invalid' LOGS 30;", False),
             ("STATS USER 'member+stats@example.invalid' DAY;", False),
             ("STATS USERS TOP 7;", False),
             ("STATS SUMMARY;", False),
@@ -221,7 +223,7 @@ def test_admin_variables_cli_routes_and_committed_sql(bootstrapped_engine: Engin
                 timeout=30,
             )
             assert (result.returncode == 0) == success, (command, result.returncode, result.stdout, result.stderr)
-            if command.startswith("STATS "):
+            if command.startswith(("STATS ", "LIST USER ")):
                 assert "not supported" in result.stderr and "member+stats" not in result.stderr
             if command == "LIST VARS;":
                 with bootstrapped_engine.connect() as reader:
@@ -252,6 +254,33 @@ def test_admin_variables_cli_routes_and_committed_sql(bootstrapped_engine: Engin
             for user in db.scalars(select(User).where(User.id.in_((admin_id, user_id)))):
                 db.delete(user)
             db.commit()
+
+
+def test_admin_operation_logs_require_admin_and_validate_parameters(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine]) -> None:
+    http, headers, _, _ = sandbox_admin_runtime
+    path = "/api/v1/admin/logs"
+    for query in ("?user_name=private%2Bname%40example.invalid", "?user_name=private&days=30"):
+        for denied in ({}, headers["user"]):
+            assert http.get(path + query, headers=denied).status_code in {401, 403}
+        reply = http.get(path + query, headers=headers["admin"])
+        assert reply.status_code == 501 and reply.json()["code"] == 501 and not reply.json().get("data")
+        assert "not supported" in reply.json()["message"] and "private" not in reply.text
+    for query in (
+        "",
+        "days=7",
+        "user_name=+",
+        "user_name=a&user_name=b",
+        "user_name=a&days=",
+        "user_name=a&days=-1",
+        "user_name=a&days=0",
+        "user_name=a&days=1.5",
+        "user_name=a&days=%2B1",
+        "user_name=a&days=1&days=2",
+        "user_name=a&days=9223372036854775808",
+        "user_name=a&scope=all",
+    ):
+        reply = http.get(path + "?" + query, headers=headers["admin"])
+        assert reply.status_code == 400 and reply.json()["code"] == 400 and not reply.json().get("data")
 
 
 def test_admin_token_stats_require_admin_and_validate_parameters(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine]) -> None:

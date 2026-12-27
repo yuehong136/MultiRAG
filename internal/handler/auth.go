@@ -44,6 +44,20 @@ func NewAuthHandler() *AuthHandler {
 // Validates that the user is authenticated and is a superuser (admin)
 func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// The logout handler records authenticated requests. Authentication
+		// failures stop here, before the handler can see them.
+		if c.Request.Method == http.MethodPost && c.FullPath() == "/api/v1/auth/logout" {
+			audit := startAuthOperation("logout")
+			defer func() {
+				if c.IsAborted() && c.GetString("user_id") == "" {
+					audit.code = common.CodeUnauthorized
+					if c.Writer.Status() == http.StatusForbidden {
+						audit.code = common.CodeForbidden
+					}
+					audit.finish(c)
+				}
+			}()
+		}
 		upload := c.Request.Method == http.MethodPost && c.FullPath() == "/api/v1/agents/:agent_id/upload"
 		attachment := c.Request.Method == http.MethodGet && c.FullPath() == "/api/v1/agents/attachments/:attachment_id/download"
 		if attachment {

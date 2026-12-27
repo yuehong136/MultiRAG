@@ -38,13 +38,14 @@ class MemoryService(CommonService):
 
     @classmethod
     def accessible_tenant_ids(cls, db: Session, user_id: str) -> set[str]:
-        """Personal tenant plus current, joined team memberships (never invites)."""
-        stmt = select(UserTenant.tenant_id).where(
+        """Only active tenants owned by the user or joined through a live membership."""
+        joined = select(UserTenant.tenant_id).where(
             UserTenant.user_id == user_id,
             UserTenant.status == StatusEnum.VALID.value,
             UserTenant.role.in_(["owner", "admin", "normal"]),
         )
-        return {user_id, *db.scalars(stmt).all()}
+        stmt = select(Tenant.id).where(Tenant.status == StatusEnum.VALID.value, (Tenant.id == user_id) | Tenant.id.in_(joined))
+        return set(db.scalars(stmt))
 
     @classmethod
     def get_by_ids_for_tenant(

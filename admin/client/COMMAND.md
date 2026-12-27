@@ -37,6 +37,14 @@ In single-command mode both commands work without login. An unhealthy dependency
 `SHOW USERS PLAN SUMMARY;` and `SHOW USERS PLAN QUOTA 50;` require an admin login.
 The quota must be an integer from 0 through 100. The community server returns HTTP 501 for both plan queries.
 
+### Admin operation logs
+
+After an admin login, use `LIST USER 'member@example.invalid' LOGS;` for
+the last seven days. A positive integer selects a different window, as in
+`LIST USER 'member@example.invalid' LOGS 30;`. The community server records
+authentication events in application logs. It returns HTTP 501 for this
+enterprise query and the CLI exits with an error.
+
 ### Admin token statistics
 
 These commands require an authenticated administrator. The community server

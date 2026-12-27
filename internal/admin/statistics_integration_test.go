@@ -409,3 +409,24 @@ func TestAdminTokenStatsIntegration(t *testing.T) {
 		t.Fatal("statistics changed administrator data")
 	}
 }
+
+func TestAdminOperationLogsIntegration(t *testing.T) {
+	f := newAdminFixture(t)
+	admin := f.client.AdminServerClient.LoginToken
+	for _, path := range []string{"/logs?user_name=private%2Bname%40example.invalid", "/logs?user_name=private&days=30"} {
+		f.request(t, "GET", path, "", "", 401)
+		f.request(t, "GET", path, "", f.userToken, 403)
+		result := f.request(t, "GET", path, "", admin, 501)
+		if result["code"] != float64(common.CodeNotImplemented) || result["data"] != nil || strings.Contains(fmt.Sprint(result), "private") || !strings.Contains(fmt.Sprint(result), "not supported") {
+			t.Fatal("misleading operation log result", result)
+		}
+	}
+	for _, query := range []string{"", "days=1", "user_name=+", "user_name=a&user_name=b", "user_name=a&days=", "user_name=a&days=0", "user_name=a&days=+2", "user_name=a&days=%2B2", "user_name=a&days=-2", "user_name=a&days=2.5", "user_name=a&days=1&days=2", "user_name=a&days=9223372036854775808", "user_name=a&scope=all"} {
+		f.request(t, "GET", "/logs?"+query, "", admin, 400)
+	}
+	for _, input := range []string{"LIST USER 'private+name@example.invalid' LOGS;", "LIST USER 'private+name@example.invalid' LOGS 30;"} {
+		if _, err := f.command(t, input); err == nil || !strings.Contains(err.Error(), "not supported") || strings.Contains(err.Error(), "private") {
+			t.Fatal("unexpected operation log result", err)
+		}
+	}
+}

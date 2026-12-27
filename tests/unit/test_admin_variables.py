@@ -133,3 +133,46 @@ def test_token_stats_cli_rejects_invalid_response(cli_modules: tuple[Any, Any], 
     with pytest.raises(RuntimeError) as exc:
         module.run_command(client, {"type": "stats_users", "top": 3})
     assert "private user" not in str(exc.value)
+
+
+def test_admin_operation_logs_and_session_boundaries(cli_modules: tuple[Any, Any], capsys: pytest.CaptureFixture[str]) -> None:
+    from lark.exceptions import LarkError
+
+    parser_module, module = cli_modules
+    parser = Lark(parser_module.GRAMMAR, start="start", parser="lalr", transformer=parser_module.MultiRAGCLITransformer())
+    client = object.__new__(module.MultiRAGClient)
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def request(method: str, path: str, **kwargs: Any) -> SimpleNamespace:
+        calls.append((method, path, kwargs))
+        return SimpleNamespace(status_code=200, json=lambda: {"code": 0, "data": [{"operation": "logout", "duration_ms": 9007199254740993}]})
+
+    client.http_client = SimpleNamespace(request=request)
+    for text, days in [("LIST USER 'a+b &c@example.invalid' LOGS;", 7), ("list user 'a+b &c@example.invalid' logs 30;", 30)]:
+        command = parser.parse(text).children[0]
+        for mode, token in [("user", "active"), ("admin", "")]:
+            client.server_type = mode
+            client.http_client.login_token = token
+            with pytest.raises(RuntimeError, match="admin login"):
+                module.run_command(client, command)
+        assert not calls
+        client.http_client.login_token = "active"
+        module.run_command(client, command)
+        assert calls.pop() == ("GET", "admin/logs", {"auth_kind": "admin", "params": {"user_name": "a+b &c@example.invalid", "days": days}})
+        assert "9007199254740993" in capsys.readouterr().out
+    for text in (
+        "LIST USER '  ' LOGS;",
+        "LIST USER u LOGS;",
+        "LIST USER 'u' LOGS 0;",
+        "LIST USER 'u' LOGS -1;",
+        "LIST USER 'u' LOGS 1.5;",
+        "LIST USER 'u' LOGS 9223372036854775808;",
+        "LIST USER 'u' LOGS; LIST USERS;",
+    ):
+        with pytest.raises((ValueError, LarkError)):
+            parser.parse(text)
+    for payload in ({"code": 0, "data": None}, {"code": 0, "data": [{}]}, {"code": 0, "data": [{"error": "private user not supported"}]}, {"code": 400, "message": "private user"}):
+        client.http_client.request = lambda *args, data=payload, **kwargs: SimpleNamespace(status_code=200, json=lambda: data)
+        with pytest.raises(RuntimeError) as exc:
+            module.run_command(client, command)
+        assert "private user" not in str(exc.value)

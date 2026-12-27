@@ -37,6 +37,10 @@ from memory.services.messages import MessageService
 from memory.utils.prompt_util import PromptAssembler
 
 
+class MemoryPermissionDenied(PermissionError):
+    """Only the owner may change a memory's sharing policy."""
+
+
 def _split_filter_values(values: str | list[str] | None) -> list[str]:
     if not values:
         return []
@@ -49,7 +53,7 @@ def _accessible_memories(db: Session, user_id: str, memory_ids: list[str]) -> li
     if not memory_ids:
         return []
     tenant_ids = MemoryService.accessible_tenant_ids(db, user_id)
-    return [memory for memory in MemoryService.get_by_ids(db, memory_ids) if memory.tenant_id == user_id or (memory.permissions == TenantPermission.TEAM.value and memory.tenant_id in tenant_ids)]
+    return [memory for memory in MemoryService.get_by_ids(db, memory_ids) if memory.tenant_id in tenant_ids and (memory.tenant_id == user_id or memory.permissions == TenantPermission.TEAM.value)]
 
 
 def _require_memory_access(db: Session, user_id: str, memory_id: str) -> Memory:
@@ -138,7 +142,10 @@ def update_memory(db: Session, memory_id: str, new_settings: dict, *, user_id: s
     if new_settings.get("permissions"):
         if new_settings["permissions"] not in [e.value for e in TenantPermission]:
             raise ArgumentException(f"Unknown permission '{new_settings['permissions']}'.")
-        update_dict["permissions"] = new_settings["permissions"]
+        if current_memory.tenant_id != user_id and new_settings["permissions"] != current_memory.permissions:
+            raise MemoryPermissionDenied("Only the memory owner can change permissions.")
+        if current_memory.tenant_id == user_id:
+            update_dict["permissions"] = new_settings["permissions"]
 
     if new_settings.get("embd_id"):
         update_dict["embd_id"] = new_settings["embd_id"].strip()

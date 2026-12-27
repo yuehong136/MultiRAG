@@ -18,7 +18,7 @@ from common.exceptions import ArgumentException, NotFoundException
 def memories(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [
         Memory(id="own", tenant_id="user", permissions="me"),
-        Memory(id="team", tenant_id="joined", permissions="team"),
+        Memory(id="team", tenant_id="joined", permissions="team", memory_type=1),
         Memory(id="private", tenant_id="joined", permissions="me"),
         Memory(id="foreign", tenant_id="outsider", permissions="team"),
     ]
@@ -115,3 +115,14 @@ def test_direct_denial_precedes_storage(db: Session, memories: None, monkeypatch
     }
     with pytest.raises(NotFoundException):
         calls[operation]()
+
+
+def test_member_permission_change_is_denied_before_model_or_storage_access(db: Session, memories: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("permission denial reached model or storage")
+
+    monkeypatch.setattr(service, "ensure_tenant_model_id_for_params", forbidden)
+    monkeypatch.setattr(MemoryService, "update_memory", forbidden)
+    monkeypatch.setattr(service.MessageService, "has_stored_messages", forbidden)
+    with pytest.raises(PermissionError, match="owner"):
+        service.update_memory(db, "team", {"permissions": "me", "description": "forbidden", "llm_id": "a" * 32}, user_id="user")

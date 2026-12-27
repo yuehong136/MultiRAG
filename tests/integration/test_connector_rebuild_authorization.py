@@ -5,6 +5,7 @@ import os
 import subprocess
 from collections.abc import Iterator
 from contextlib import ExitStack
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, NoReturn
@@ -289,6 +290,8 @@ def _assert_rebuild_readback(env: dict[str, Any], role: str) -> None:
         assert reader.get(SyncLogs, env["auth_logs"]["target"]) is None
         logs = list(reader.scalars(sa.select(SyncLogs).where(SyncLogs.connector_id == env["auth_connector"], SyncLogs.kb_id == env["kb"])))
         assert len(logs) == 1 and logs[0].status == TaskStatus.SCHEDULE and logs[0].from_beginning == "1"
+        assert logs[0].update_time > 0 and logs[0].update_date == datetime(1970, 1, 1)
+        assert any(row["id"] == logs[0].id for row in SyncLogsService.list_due_sync_tasks(reader))
         assert reader.get(Connector, env["auth_connector"]).status == TaskStatus.SCHEDULE
         assert reader.get(Knowledgebase, env["kb"]).doc_num == 1
         for name in ["neighbor", "foreign", "unbound"]:

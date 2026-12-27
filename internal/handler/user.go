@@ -91,18 +91,22 @@ func (h *UserHandler) Register(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/users/login [post]
 func (h *UserHandler) Login(c *gin.Context) {
+	audit := startAuthOperation("login")
+	defer audit.finish(c)
+
 	var req service.LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ResponseWithCodeData(c, common.CodeBadRequest, false, err.Error())
+		audit.respondFailure(c, common.CodeBadRequest, err)
 		return
 	}
 
 	user, code, err := h.userService.Login(&req)
 	if err != nil {
-		common.ResponseWithCodeData(c, code, false, err.Error())
+		audit.respondFailure(c, code, err)
 		return
 	}
 
+	audit.userID = user.ID
 	// Sign the current main API JWT using the shared startup key.
 	secretKey := server.GetSecretKey()
 	authToken, err := utility.SignUserJWT(user.ID, secretKey, user.AccessToken)
@@ -120,6 +124,7 @@ func (h *UserHandler) Login(c *gin.Context) {
 	c.Header("Access-Control-Expose-Headers", "Authorization")
 
 	profile := h.userService.GetUserProfile(user)
+	audit.code = common.CodeSuccess
 	common.SuccessWithData(c, profile, "Welcome back!")
 }
 
@@ -133,24 +138,29 @@ func (h *UserHandler) Login(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /v1/user/login [post]
 func (h *UserHandler) LoginByEmail(c *gin.Context) {
+	audit := startAuthOperation("login")
+	defer audit.finish(c)
+
 	var req service.EmailLoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ResponseWithCodeData(c, common.CodeBadRequest, false, err.Error())
+		audit.respondFailure(c, common.CodeBadRequest, err)
 		return
 	}
 
 	if !local.IsAdminAvailable() {
 		license := local.GetAdminStatus()
+		audit.code = common.CodeAuthenticationError
 		common.ResponseWithCodeData(c, common.CodeAuthenticationError, "No", license.Reason)
 		return
 	}
 
 	user, code, err := h.userService.LoginByEmail(&req)
 	if err != nil {
-		common.ResponseWithCodeData(c, code, false, err.Error())
+		audit.respondFailure(c, code, err)
 		return
 	}
 
+	audit.userID = user.ID
 	secretKey := server.GetSecretKey()
 	authToken, err := utility.SignUserJWT(user.ID, secretKey, user.AccessToken)
 	if err != nil {
@@ -165,6 +175,7 @@ func (h *UserHandler) LoginByEmail(c *gin.Context) {
 	c.Header("Access-Control-Expose-Headers", "Authorization")
 
 	profile := h.userService.GetUserProfile(user)
+	audit.code = common.CodeSuccess
 	common.SuccessWithData(c, profile, "Welcome back!")
 }
 
@@ -204,9 +215,13 @@ func (h *UserHandler) GetUserByID(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /v1/user/logout [post]
 func (h *UserHandler) Logout(c *gin.Context) {
+	audit := startAuthOperation("logout")
+	defer audit.finish(c)
+
 	// Same as AuthMiddleware@auth.go
 	token := c.GetHeader("Authorization")
 	if token == "" {
+		audit.code = common.CodeUnauthorized
 		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Missing Authorization header")
 		c.Abort()
 		return
@@ -215,18 +230,21 @@ func (h *UserHandler) Logout(c *gin.Context) {
 	// Get user by access token
 	user, code, err := h.userService.GetUserByToken(token)
 	if err != nil {
+		audit.code = code
 		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, "Invalid access token")
 		c.Abort()
 		return
 	}
 
+	audit.userID = user.ID
 	// Logout user
 	code, err = h.userService.Logout(user)
 	if err != nil {
-		common.ResponseWithCodeData(c, code, false, err.Error())
+		audit.respondFailure(c, code, err)
 		return
 	}
 
+	audit.code = common.CodeSuccess
 	common.SuccessWithData(c, true, "success")
 }
 
