@@ -351,6 +351,13 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	runCtx, cancel := context.WithTimeout(ctx, agentExecutionTimeout)
 	runCtx = tokenizer.WithRunUsage(runCtx)
 	runCtx = component.WithAttachmentOwner(runCtx, actorID)
+	sessionID := record.SessionID
+	if sessionID == "" {
+		sessionID = runID
+	}
+	runCtx = component.WithMemorySaver(runCtx, agentMemorySaver{
+		memories: s.memoryService, actorID: actorID, canvasID: canvasID, sessionID: sessionID,
+	})
 	if req.textOnly || req.webhookPayload != nil {
 		runCtx = component.WithoutMessageAudio(runCtx)
 	}
