@@ -1405,11 +1405,7 @@ func (m *ModelProviderService) bindEmbeddingModel(ctx context.Context, tenantID,
 	}
 	return m.newEmbeddingModel(driver, name, config), nil
 }
-func (m *ModelProviderService) GetRerankModel(tenantID, compositeName string) (*modelModule.RerankModel, error) {
-	return m.bindRerankModel(context.Background(), tenantID, compositeName)
-}
-
-func (m *ModelProviderService) GetRerankModelWithContext(ctx context.Context, tenantID, compositeName string) (*modelModule.RerankModel, error) {
+func (m *ModelProviderService) GetRerankModel(ctx context.Context, tenantID, compositeName string) (*modelModule.RerankModel, error) {
 	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
 		return nil, err
 	}

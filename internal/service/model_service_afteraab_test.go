@@ -398,7 +398,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	deny("wrong Builtin instance", bind(owner, builtinName+"@foreign@Builtin"))
 	deny("wrong configured model", bind(owner, "other-model@Builtin"))
 	deny("wrong Builtin capability", func() error {
-		_, err := service.GetRerankModelWithContext(t.Context(), owner, builtinComposite)
+		_, err := service.GetRerankModel(t.Context(), owner, builtinComposite)
 		return err
 	})
 	// An ordinary modern default must bind while active, then become
@@ -413,7 +413,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		call func() error
 	}{
 		{"embedding", func() error { _, err := service.GetEmbeddingModel(t.Context(), owner, ""); return err }},
-		{"rerank", func() error { _, err := service.GetRerankModel(owner, ""); return err }},
+		{"rerank", func() error { _, err := service.GetRerankModel(t.Context(), owner, ""); return err }},
 		{"chat", func() error { _, err := service.GetChatModel(t.Context(), owner, ""); return err }},
 	} {
 		deny("inactive tenant plain default "+plain.name, plain.call)

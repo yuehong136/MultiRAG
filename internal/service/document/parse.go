@@ -884,7 +884,7 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 			}
 		}
 		if len(publication.tasks) > 0 {
-			if err := dao.NewTaskDAO().CreateMany(tx, publication.tasks); err != nil {
+			if err := dao.NewTaskDAO().CreateMany(ctx, tx, publication.tasks); err != nil {
 				return err
 			}
 			// The consumer waits on the dataset commit and rejects missing task IDs.

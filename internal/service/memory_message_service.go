@@ -236,7 +236,7 @@ func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemo
 	}
 	// Roll back the task if create-only insertion loses an ID race or fails.
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.insertTask(tx, task); err != nil {
+		if err := s.insertTask(ctx, tx, task); err != nil {
 			return err
 		}
 		ids, err := store.InsertMemoryMessage(ctx, index, mem.ID, raw)
@@ -250,8 +250,8 @@ func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemo
 	})
 }
 
-func (s *MemoryMessageService) insertTask(tx *gorm.DB, row map[string]any) error {
-	return s.taskDAO.CreateMany(tx, []*entity.Task{taskFromRow(row)})
+func (s *MemoryMessageService) insertTask(ctx context.Context, tx *gorm.DB, row map[string]any) error {
+	return s.taskDAO.CreateMany(ctx, tx, []*entity.Task{taskFromRow(row)})
 }
 
 func queueMemoryTask(ctx context.Context, queue memoryQueue, memoryID, tenantID string, rawMessageID int64, task map[string]any, msg MemoryMessage) error {
