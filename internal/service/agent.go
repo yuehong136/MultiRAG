@@ -146,7 +146,7 @@ func (s *AgentService) UpdateAgentTags(ctx context.Context, userID, canvasID str
 	}
 	err = s.canvasDAO.UpdateTagsOwned(ctx, userID, canvasID, normalized)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, common.CodeOperatingError, fmt.Errorf("Agent not found or no permission.")
+		return false, common.CodeOperatingError, fmt.Errorf("agent not found or no permission")
 	}
 	if err != nil {
 		return false, common.CodeServerError, fmt.Errorf("Unable to update agent tags.")
@@ -306,7 +306,7 @@ func (s *AgentService) requireCanvasAccess(ctx context.Context, userID, canvasID
 	}
 	canvas, err := s.versionDAO.AccessibleCanvas(ctx, userID, canvasID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, common.CodeOperatingError, fmt.Errorf("Agent not found or no permission.")
+		return nil, common.CodeOperatingError, fmt.Errorf("agent not found or no permission")
 	}
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to read agent access.")

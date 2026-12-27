@@ -58,7 +58,7 @@ func (s *AgentService) DeleteAgentSessions(ctx context.Context, actorID, agentID
 	}
 	count, missing, err := dao.NewAPI4ConversationDAO().DeleteAgentSessionsOwned(ctx, dao.DB, actorID, agentID, ids, req.DeleteAll)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, common.CodeOperatingError, errors.New("Agent not found or no permission.")
+		return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
 	}
 	if err != nil {
 		return nil, common.CodeServerError, errors.New("Unable to delete agent sessions.")
