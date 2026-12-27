@@ -309,3 +309,19 @@ def test_self_managed_local_endpoint_is_explicit_and_receives_arguments(monkeypa
             server.shutdown()
             thread.join(timeout=5)
             assert not thread.is_alive()
+
+
+def test_tenki_config_never_forwards_a_saved_credential_to_an_environment_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    saved = {"base_url": "https://one.test", "api_key": "one", "allow_outbound": True}
+    monkeypatch.setattr(client, "_load_provider_config_from_settings", lambda _: saved)
+    monkeypatch.delenv("TENKI_API_KEY", raising=False)
+    monkeypatch.setenv("TENKI_API_URL", "https://two.test")
+    with pytest.raises(SandboxProviderConfigError):
+        client._load_provider_config("tenki")
+    monkeypatch.setenv("TENKI_API_KEY", "two")
+    monkeypatch.setenv("TENKI_ALLOW_OUTBOUND", "false")
+    assert client._load_provider_config("tenki") == {"base_url": "https://two.test", "api_key": "two", "allow_outbound": "false"}
+    assert saved["api_key"] == "one"
+    monkeypatch.delenv("TENKI_API_URL")
+    with pytest.raises(SandboxProviderConfigError):
+        client._load_provider_config("tenki")

@@ -59,12 +59,13 @@ def get_provider_manager() -> ProviderManager:
 
 
 def _load_provider_from_settings(manager: ProviderManager, provider_type: str, config: dict[str, Any]) -> None:
-    from agent.sandbox.providers import SelfManagedProvider, AliyunCodeInterpreterProvider, E2BProvider, LocalProvider, SSHProvider
+    from agent.sandbox.providers import SelfManagedProvider, AliyunCodeInterpreterProvider, E2BProvider, LocalProvider, SSHProvider, TenkiProvider
 
     provider_classes = {
         "self_managed": SelfManagedProvider,
         "aliyun_codeinterpreter": AliyunCodeInterpreterProvider,
         "e2b": E2BProvider,
+        "tenki": TenkiProvider,
         "local": LocalProvider,
         "ssh": SSHProvider,
     }
@@ -120,11 +121,22 @@ def _load_provider_config(provider_type: str, from_env: bool = False) -> dict[st
         # An explicit environment selection can run without an admin DB.
         logger.warning("Sandbox system settings unavailable; using environment configuration for '%s'", provider_type)
         config = {}
-    config.update(_load_provider_config_from_env(provider_type))
+    overrides = _load_provider_config_from_env(provider_type)
+    if provider_type == "tenki":
+        from agent.sandbox.providers.tenki import environment_config
+
+        return environment_config(config, overrides)
+    config.update(overrides)
     return config
 
 
 def _load_provider_config_from_env(provider_type: str) -> dict[str, Any]:
+    if provider_type == "tenki":
+        from agent.sandbox.providers.tenki import TenkiProvider
+
+        names = {f"TENKI_{key.upper()}": key for key in TenkiProvider.get_config_schema() if key != "base_url"}
+        names["TENKI_API_URL"] = "base_url"
+        return {key: os.environ[name] for name, key in names.items() if name in os.environ}
     if provider_type == "local":
         mapping = {
             "SANDBOX_LOCAL_PYTHON_BIN": "python_bin",
