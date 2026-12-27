@@ -107,3 +107,29 @@ func TestProviderConnectionProbeResults(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestCompatibleDiscoveryRequestBoundaries(t *testing.T) {
+	for _, raw := range []string{"https://example.invalid/v1", "http://127.0.0.1:9090/gateway", "http://[::1]/v2"} {
+		if !validDiscoveryURL(raw, true) {
+			t.Error("valid discovery URL refused", raw)
+		}
+	}
+	for _, raw := range []string{"http://example.invalid", "https://[::]/", "http://localhost:8000/v1", "http://127.0.0.1:65536", "https://169.254.1.1", "https://224.0.0.1", "https://u:p@example.invalid", "https://example.invalid/path?q", "https://example.invalid#fragment", "https://example.invalid/%2e%2e", "https://example.invalid/./endpoint"} {
+		if validDiscoveryURL(raw, true) {
+			t.Error("invalid discovery URL accepted", raw)
+		}
+	}
+	if !validDiscoveryURL("http://example.invalid", false) {
+		t.Error("anonymous local endpoint refused")
+	}
+	p := &models.ProviderManager{Providers: []models.Provider{{Name: "OpenAI-API-Compatible"}, {Name: "VLLM"}}}
+	service := NewModelProviderServiceWithCatalog(p, nil)
+	input := []InstanceModelInfo{{Name: "Whisper-TTS"}, {Name: "Whisper-other", Types: []string{"chat"}, MaxTokens: new(int)}}
+	selected, err := service.selectedModels("OpenAI-API-Compatible", CheckConnectionRequest{ModelInfo: input})
+	if err != nil || len(selected) != 2 || selected[0].Types[0] != "speech2text" || selected[1].Types[0] != "chat" || selected[1].MaxTokens == nil || *selected[1].MaxTokens != 0 || len(input[0].Types) != 0 {
+		t.Fatal("lost explicit model types, limit or request ownership", selected, err)
+	}
+	if _, err := service.selectedModels("VLLM", CheckConnectionRequest{ModelInfo: input}); err == nil {
+		t.Error("expanded inference to unrelated provider")
+	}
+}

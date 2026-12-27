@@ -248,6 +248,8 @@ func (m *ModelProviderService) ProviderInventory(ctx context.Context, userID str
 			}
 		}
 		switch strings.ToLower(name) {
+		case "openai-api-compatible":
+			mask |= entity.ModelTypeChat | entity.ModelTypeImage2Text | entity.ModelTypeEmbedding | entity.ModelTypeRerank | entity.ModelTypeSpeech2Text | entity.ModelTypeTTS
 		case "mineru", "paddleocr", "opendataloader", "somark":
 			mask |= entity.ModelTypeOCR
 		}
@@ -1510,9 +1512,6 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 		return nil, "", nil, fmt.Errorf("model providers are not initialized")
 	}
 	providerInfo := m.providerManager.FindProvider(providerName)
-	if providerInfo == nil && strings.EqualFold(providerName, "OpenAI-API-Compatible") {
-		providerInfo = &modelModule.Provider{Name: providerName, URL: map[string]string{}, URLSuffix: modelModule.URLSuffix{Embedding: "embeddings"}}
-	}
 	if providerInfo == nil {
 		return nil, "", nil, fmt.Errorf("provider %s not found", providerName)
 	}
@@ -1859,9 +1858,6 @@ func (m *ModelProviderService) getModelConfigByID(ctx context.Context, tenantID,
 		return nil, "", nil, fmt.Errorf("model providers are not initialized")
 	}
 	provider := m.providerManager.FindProvider(binding.LLMFactory)
-	if provider == nil && strings.EqualFold(binding.LLMFactory, "OpenAI-API-Compatible") {
-		provider = &modelModule.Provider{Name: binding.LLMFactory, URL: map[string]string{}, URLSuffix: modelModule.URLSuffix{Embedding: "embeddings"}}
-	}
 	if provider == nil {
 		return nil, "", nil, fmt.Errorf("model provider unavailable")
 	}
