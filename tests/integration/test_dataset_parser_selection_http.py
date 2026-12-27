@@ -5,9 +5,9 @@ from typing import Any
 import sqlalchemy as sa
 
 from api.db.db_models import Document, Knowledgebase
-from tests.integration.test_dataset_contract_http import api, create, stored
-from tests.integration.test_dataset_contract_http import contracts as contracts
-from tests.integration.test_dataset_contract_http import existing_pipeline as existing_pipeline
+from tests.support.dataset_contract_http import api, create, stored
+from tests.support.dataset_contract_http import contracts as contracts
+from tests.support.dataset_contract_http import existing_pipeline as existing_pipeline
 from tests.support.dataset_management_http import management_api as management_api
 from tests.support.dataset_management_http import request_api, sql_state
 
