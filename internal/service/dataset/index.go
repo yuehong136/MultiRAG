@@ -243,7 +243,7 @@ func (s *DatasetService) TraceIndex(ctx context.Context, datasetID, userID, inde
 		return nil, common.CodeDataError, coresvc.ErrDatasetAccessDenied
 	}
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
 	id := datasetIndexTaskID(kb, indexType)
 	if id == "" {
@@ -257,7 +257,7 @@ func (s *DatasetService) TraceIndex(ctx context.Context, datasetID, userID, inde
 		return nil, common.CodeSuccess, nil
 	}
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
 	return &task, common.CodeSuccess, nil
 }

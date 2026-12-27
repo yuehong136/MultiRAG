@@ -557,14 +557,14 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, userID, chatID, 
 
 func sessionUpdateFields(req map[string]any) (map[string]any, common.ErrorCode, error) {
 	if len(req) == 0 {
-		return nil, common.CodeArgumentError, errors.New("Request body cannot be empty")
+		return nil, common.CodeArgumentError, errors.New("request body cannot be empty")
 	}
 	for _, field := range []string{"message", "messages", "reference"} {
 		if _, ok := req[field]; ok {
 			if field == "reference" {
-				return nil, common.CodeDataError, errors.New("`reference` cannot be changed.")
+				return nil, common.CodeDataError, errors.New("`reference` cannot be changed")
 			}
-			return nil, common.CodeDataError, errors.New("`messages` cannot be changed.")
+			return nil, common.CodeDataError, errors.New("`messages` cannot be changed")
 		}
 	}
 	var unknown []string
@@ -586,7 +586,7 @@ func sessionUpdateFields(req map[string]any) (map[string]any, common.ErrorCode, 
 		} else {
 			name, ok := value.(string)
 			if !ok || strings.TrimSpace(name) == "" {
-				return nil, common.CodeDataError, errors.New("`name` can not be empty.")
+				return nil, common.CodeDataError, errors.New("`name` can not be empty")
 			}
 			updates["name"] = truncateSessionName(strings.TrimSpace(name))
 		}
@@ -602,7 +602,7 @@ func (s *ChatSessionService) sessionPayload(ctx context.Context, userID, chatID,
 		chat, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
-			return errors.New("No authorization.")
+			return errors.New("no authorization")
 		}
 		if err != nil {
 			return err
@@ -622,11 +622,11 @@ func (s *ChatSessionService) sessionPayload(ctx context.Context, userID, chatID,
 				}
 				if count > 0 {
 					code = common.CodeDataError
-					return errors.New("Session does not belong to this chat!")
+					return errors.New("session does not belong to this chat")
 				}
 			}
 			code = common.CodeDataError
-			return errors.New("Session not found!")
+			return errors.New("session not found")
 		}
 		if err != nil {
 			return err
@@ -644,7 +644,7 @@ func (s *ChatSessionService) sessionPayload(ctx context.Context, userID, chatID,
 				}
 				if result.RowsAffected != 1 {
 					code = common.CodeDataError
-					return errors.New("Session not found!")
+					return errors.New("session not found")
 				}
 				row, err = s.chatSessionDAO.GetBySessionIDAndChatID(ctx, tx, sessionID, chatID)
 				if err != nil {
@@ -767,7 +767,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, userID, chatID s
 	if rawName, exists := req["name"]; exists {
 		nameStr, ok := rawName.(string)
 		if !ok || strings.TrimSpace(nameStr) == "" {
-			return nil, common.CodeDataError, errors.New("`name` can not be empty.")
+			return nil, common.CodeDataError, errors.New("`name` can not be empty")
 		}
 		name = strings.TrimSpace(nameStr)
 	}
@@ -782,7 +782,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, userID, chatID s
 		dialog, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
-			return errors.New("No authorization.")
+			return errors.New("no authorization")
 		}
 		if err != nil {
 			return err
@@ -833,7 +833,7 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID 
 		return nil, "", common.CodeServerError, err
 	}
 	if err != nil {
-		return false, "No authorization.", common.CodeAuthenticationError, errors.New("No authorization.")
+		return false, "no authorization", common.CodeAuthenticationError, errors.New("no authorization")
 	}
 
 	if len(req) == 0 {
@@ -1093,7 +1093,7 @@ func (s *ChatSessionService) mutateSessionMessage(ctx context.Context, userID, c
 		_, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
-			return errors.New("No authorization.")
+			return errors.New("no authorization")
 		}
 		if err != nil {
 			return err
@@ -1101,7 +1101,7 @@ func (s *ChatSessionService) mutateSessionMessage(ctx context.Context, userID, c
 		row, err := s.chatSessionDAO.GetBySessionIDAndChatID(ctx, tx.Clauses(clause.Locking{Strength: "UPDATE"}), sessionID, chatID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			code = common.CodeDataError
-			return errors.New("Session not found!")
+			return errors.New("session not found")
 		}
 		if err != nil {
 			return err
@@ -1447,7 +1447,7 @@ func (s *ChatSessionService) updateChunkWeight(ctx context.Context, tenantID, ch
 	indexName := fmt.Sprintf("multirag_%s", tenantID)
 	if adjuster, ok := docEngine.(chunkPagerankAdjuster); ok {
 		if err := adjuster.AdjustChunkPagerank(ctx, indexName, chunkID, kbID, delta, minPagerankWeight, maxPagerankWeight); err != nil {
-			common.Warn("Failed atomic pagerank adjust for chunk",
+			common.Warn("Failed atomic PageRank adjust for chunk",
 				zap.String("chunk_id", chunkID),
 				zap.Error(err),
 			)
@@ -1490,7 +1490,7 @@ func (s *ChatSessionService) updateChunkWeight(ctx context.Context, tenantID, ch
 		newValue = map[string]interface{}{"remove": common.PAGERANK_FLD}
 	}
 	if err := docEngine.UpdateChunks(ctx, map[string]interface{}{"id": chunkID}, newValue, indexName, kbID); err != nil {
-		common.Warn("Failed to update chunk pagerank",
+		common.Warn("Failed to update chunk PageRank",
 			zap.String("chunk_id", chunkID),
 			zap.Error(err),
 		)

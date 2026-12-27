@@ -184,7 +184,7 @@ def test_search_delete_requires_ownership(client, monkeypatch):
     assert resp.status_code == 200
     body = resp.json()
     assert body["code"] == int(RetCode.AUTHENTICATION_ERROR)
-    assert body["message"] == "No authorization."
+    assert body["message"] == "no authorization"
     _assert_sync_facade(sessions)
 
 

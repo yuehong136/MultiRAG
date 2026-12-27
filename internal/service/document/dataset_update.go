@@ -309,7 +309,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 			Take(&kb).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			code = common.CodeDataError
-			return errors.New("You don't own the dataset.")
+			return errors.New("you don't own the dataset")
 		}
 		if err != nil {
 			return err
@@ -317,7 +317,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, tx, documentID, datasetID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			code = common.CodeDataError
-			return errors.New("The dataset doesn't own the document.")
+			return errors.New("the dataset doesn't own the document")
 		}
 		if err != nil {
 			return err

@@ -61,7 +61,7 @@ func (s *DatasetService) CheckEmbedding(ctx context.Context, userID, datasetID s
 		return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
 	if req == nil || strings.TrimSpace(req.EmbeddingID) == "" {
 		return nil, common.CodeDataError, errors.New("`embd_id` is required.")

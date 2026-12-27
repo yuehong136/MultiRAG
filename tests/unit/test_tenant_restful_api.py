@@ -112,7 +112,7 @@ def test_user_list_allows_admin_and_denies_normal(client, client_user, monkeypat
     denied = client.get(f"/api/v1/tenants/{TENANT}/users")
 
     assert denied.status_code == 200, denied.text
-    assert denied.json() == {"retcode": RetCode.AUTHENTICATION_ERROR, "retmsg": "No authorization.", "data": False}
+    assert denied.json() == {"retcode": RetCode.AUTHENTICATION_ERROR, "retmsg": "no authorization", "data": False}
 
 
 def test_single_invite_saves_membership_and_sends_email(client, client_user, monkeypatch):
@@ -238,7 +238,7 @@ def test_remove_member_protects_owner_and_rejects_outsiders(client, client_user,
 
     denied_body = denied.json()
     assert denied_body["retcode"] == RetCode.AUTHENTICATION_ERROR, denied_body
-    assert denied_body["retmsg"] == "No authorization.", denied_body
+    assert denied_body["retmsg"] == "no authorization", denied_body
     _assert_sync_facade(sessions)
 
 
@@ -254,7 +254,7 @@ def test_update_member_role_requires_owner(client, client_user, monkeypatch):
     denied = client.put(f"/api/v1/tenants/{TENANT}/users/{target.user_id}/role", json={"role": "admin"})
 
     assert denied.status_code == 200, denied.text
-    assert denied.json() == {"retcode": RetCode.AUTHENTICATION_ERROR, "retmsg": "No authorization.", "data": False}
+    assert denied.json() == {"retcode": RetCode.AUTHENTICATION_ERROR, "retmsg": "no authorization", "data": False}
 
     memberships[client_user.id] = _membership(client_user.id, UserTenantRole.OWNER, membership_id="m-actor")
     updated: list[tuple] = []

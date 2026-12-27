@@ -278,7 +278,7 @@ async def update_metadata_config(
         if KnowledgebaseService.get_for_settings(s, dataset_id, tenant_id, lock=lock, document_metadata=True) is None:
             if not KnowledgebaseService.get_by_id(s, dataset_id):
                 return get_error_data_result(retmsg=f"You don't own the dataset {dataset_id}.")
-            return get_result(data=False, retmsg="No authorization.", retcode=RetCode.AUTHENTICATION_ERROR)
+            return get_result(data=False, retmsg="no authorization", retcode=RetCode.AUTHENTICATION_ERROR)
         return None
 
     error = await db.run_sync(_authorize_config)  # TODO(async-phase4): existing permission helpers.
@@ -289,7 +289,7 @@ async def update_metadata_config(
         # identity-map snapshot before composing this metadata-only change.
         doc = await db.scalar(select(Document).where(Document.id == document_id, Document.kb_id == dataset_id).with_for_update().execution_options(populate_existing=True))
         if doc is None:
-            return get_error_data_result(retmsg=f"Document {document_id} not found in dataset {dataset_id}")
+            return get_error_data_result(retmsg=f"document {document_id} not found in dataset {dataset_id}")
         # Match PATCH's document-first lock order and recheck access after
         # waiting for a concurrent writer or a membership revocation.
         error = await db.run_sync(_authorize_config, True)
@@ -430,7 +430,7 @@ async def upload_documents(
         if not kb:
             return get_error_data_result(retmsg=f"Can't find the dataset with ID {dataset_id}!", retcode=RetCode.DATA_ERROR)
         if not check_kb_team_permission(s, kb, tenant_id):
-            return get_error_data_result(retmsg="No authorization.", retcode=RetCode.AUTHENTICATION_ERROR)
+            return get_error_data_result(retmsg="no authorization", retcode=RetCode.AUTHENTICATION_ERROR)
 
         err, uploaded = FileService.upload_document(s, kb, file_contents, tenant_id, parent_path=parent_path, parser_config_override=parser_config_override)
         if not uploaded:

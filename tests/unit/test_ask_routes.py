@@ -232,7 +232,7 @@ def test_search_completions_requires_search_ownership(auth_client, ask_route_stu
     body = auth_client.post("/api/v1/searches/s1/completions", json={"question": "q"}).json()
 
     assert body["code"] == int(RetCode.AUTHENTICATION_ERROR)
-    assert body["message"] == "No authorization."
+    assert body["message"] == "no authorization"
 
 
 def test_sdk_ask_about_sse_code_frames(auth_client, ask_route_stubs):

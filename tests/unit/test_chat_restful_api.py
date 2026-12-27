@@ -540,10 +540,10 @@ def test_update_session_rejects_message_and_reference_changes(client, monkeypatc
     monkeypatch.setattr(chat_api.ConversationService, "query", lambda *_args, **_kwargs: [Obj(id="session-1")])
 
     messages = client.patch("/api/v1/chats/chat-1/sessions/session-1", json={"messages": []}).json()
-    assert messages["message"] == "`messages` cannot be changed."
+    assert messages["message"] == "`messages` cannot be changed"
 
     reference = client.patch("/api/v1/chats/chat-1/sessions/session-1", json={"reference": []}).json()
-    assert reference["message"] == "`reference` cannot be changed."
+    assert reference["message"] == "`reference` cannot be changed"
 
 
 def test_session_completion_non_stream_reads_ids_from_body(monkeypatch: pytest.MonkeyPatch) -> None:

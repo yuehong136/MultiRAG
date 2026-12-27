@@ -118,7 +118,7 @@ func (h *ChatHandler) DeleteChat(c *gin.Context) {
 	}
 	if err := h.chatService.DeleteChat(c.Request.Context(), user.ID, chatID); err != nil {
 		if err == service.ErrNoChatAuthorization {
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 			return
 		}
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Failed to delete chat")
@@ -172,7 +172,7 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 	if id := strings.TrimSpace(req.ChatID); id != "" {
 		if err := h.chatService.DeleteChat(c.Request.Context(), user.ID, id); err != nil {
 			if err == service.ErrNoChatAuthorization {
-				common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+				common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 				return
 			}
 			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Failed to delete chat")
@@ -225,7 +225,7 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 	chat, err := h.chatService.GetChat(c.Request.Context(), userID, chatID)
 	if err != nil {
 		if errors.Is(err, service.ErrNoChatAuthorization) {
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 			return
 		}
 		// Not found error
@@ -344,7 +344,7 @@ func (h *ChatHandler) updateChatByMethod(c *gin.Context, patch bool) {
 	}
 	if err != nil {
 		if errors.Is(err, service.ErrNoChatAuthorization) {
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 			return
 		}
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())

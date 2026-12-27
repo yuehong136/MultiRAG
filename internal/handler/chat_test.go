@@ -141,7 +141,7 @@ func TestUpdateChatHandlerRejectsNonOwner(t *testing.T) {
 	if resp["data"] != false {
 		t.Fatalf("expected data=false, got %v", resp["data"])
 	}
-	if resp["message"] != "No authorization." {
+	if resp["message"] != "no authorization" {
 		t.Fatalf("unexpected message: %v", resp["message"])
 	}
 }
@@ -163,7 +163,7 @@ func TestChatRESTDeniesNonOwners(t *testing.T) {
 		c.Params = gin.Params{{Key: "chat_id", Value: "chat-1"}}
 		call(c)
 		var body map[string]any
-		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || body["code"] != float64(common.CodeAuthenticationError) || body["data"] != false || body["message"] != "No authorization." {
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || body["code"] != float64(common.CodeAuthenticationError) || body["data"] != false || body["message"] != "no authorization" {
 			t.Fatalf("method=%s status=%d result=%v err=%v", method, w.Code, body, err)
 		}
 	}

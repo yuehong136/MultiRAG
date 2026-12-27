@@ -295,11 +295,11 @@ class ConnectorService(CommonService):
 
         if not cls.accessible(db, connector_id, tenant_id) or not KnowledgebaseService.accessible(db, kb_id, tenant_id):
             logger.warning("connector rebuild denied: resource access connector_id=%s kb_id=%s user_id=%s", connector_id, kb_id, tenant_id)
-            raise ConnectorAuthorizationError("No authorization.")
+            raise ConnectorAuthorizationError("no authorization")
         connector = cls.lock(db, connector_id)
         if connector is None or not db.scalar(select(Connector2Kb.id).where(Connector2Kb.connector_id == connector_id, Connector2Kb.kb_id == kb_id).with_for_update()):
             logger.warning("connector rebuild denied: missing binding connector_id=%s kb_id=%s user_id=%s", connector_id, kb_id, tenant_id)
-            raise ConnectorAuthorizationError("No authorization.")
+            raise ConnectorAuthorizationError("no authorization")
         return connector
 
     @classmethod

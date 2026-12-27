@@ -50,7 +50,7 @@ WRITE_SETTLE_SECS = 1
 
 _UPDATABLE_FIELDS = ("prune_freq", "refresh_freq", "config", "timeout_secs")
 
-AUTH_ERROR = "No authorization."
+AUTH_ERROR = "no authorization"
 
 _GOOGLE_SOURCES = {FileSource.GMAIL, FileSource.GOOGLE_DRIVE}
 _PRIVATE_CREDENTIAL_SOURCES = _GOOGLE_SOURCES | {FileSource.BIGQUERY, FileSource.BOX}

@@ -56,8 +56,8 @@ func TestSearchHandlerNamesAndMissingOwner(t *testing.T) {
 		check(http.MethodPost, "/searches", body, 200, common.CodeDataError, "empty")
 	}
 	const update = `{"name":"new","search_config":{}}`
-	check(http.MethodPut, "/searches/missing", update, 200, common.CodeAuthenticationError, "No authorization.")
-	check(http.MethodDelete, "/searches/missing", "", 200, common.CodeAuthenticationError, "No authorization.")
+	check(http.MethodPut, "/searches/missing", update, 200, common.CodeAuthenticationError, "no authorization")
+	check(http.MethodDelete, "/searches/missing", "", 200, common.CodeAuthenticationError, "no authorization")
 	if err := db.Migrator().DropTable(&entity.Search{}); err != nil {
 		t.Fatal(err)
 	}

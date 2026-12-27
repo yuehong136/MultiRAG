@@ -260,7 +260,7 @@ func (s *SearchService) GetSearchDetail(ctx context.Context, userID string, sear
 	// Step 3: Get search detail (same as Python SearchService.get_detail(search_id))
 	search, err := s.searchDAO.GetByID(ctx, dao.DB, searchID)
 	if err != nil {
-		return nil, fmt.Errorf("can't find this Search App!")
+		return nil, fmt.Errorf("can't find this Search App")
 	}
 
 	return search, nil
@@ -279,7 +279,7 @@ func (s *SearchService) GetSearchShareDetail(ctx context.Context, userID, search
 		return nil, err
 	}
 	if detail == nil || search.TenantID != detail.TenantID {
-		return nil, fmt.Errorf("can't find this Search App!")
+		return nil, fmt.Errorf("can't find this Search App")
 	}
 
 	// Search configurations can also contain provider credentials and dataset internals.

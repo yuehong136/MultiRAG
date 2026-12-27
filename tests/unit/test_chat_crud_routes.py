@@ -69,7 +69,7 @@ def test_chat_get_denies_non_member(client: Any, monkeypatch: Any) -> None:
     body = client.get("/api/v1/chats/chat-1").json()
 
     assert body["code"] == int(RetCode.AUTHENTICATION_ERROR)
-    assert body["message"] == "No authorization."
+    assert body["message"] == "no authorization"
     assert body["data"] is False
     _assert_sync_facade(records)
 

@@ -71,7 +71,7 @@ async def require_member_manager(
 ) -> str:
     role = await _member_role(tenant_id, db, user.id)
     if not UserTenantService.can_manage_members(role):
-        raise BusinessError(retmsg="No authorization.", retcode=RetCode.AUTHENTICATION_ERROR)
+        raise BusinessError(retmsg="no authorization", retcode=RetCode.AUTHENTICATION_ERROR)
     return role
 
 
@@ -82,7 +82,7 @@ async def require_role_manager(
 ) -> str:
     role = await _member_role(tenant_id, db, user.id)
     if not UserTenantService.can_manage_roles(role):
-        raise BusinessError(retmsg="No authorization.", retcode=RetCode.AUTHENTICATION_ERROR)
+        raise BusinessError(retmsg="no authorization", retcode=RetCode.AUTHENTICATION_ERROR)
     return role
 
 

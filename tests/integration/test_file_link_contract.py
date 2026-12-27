@@ -270,7 +270,7 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
         schedule_count = len(scheduled)
         response = link(file_ids, kb_ids, mode)
         assert response.status_code == 200 and response.json()["code"] == int(RetCode.DATA_ERROR), response.text
-        assert response.json()["message"] == "No authorization.", response.text
+        assert response.json()["message"] == "no authorization", response.text
         assert len(scheduled) == schedule_count
         assert snapshot() == before
         evidence["cases"].append({"case": label, "mode": mode, "code": response.json()["code"], "scheduled": 0, "sql_storage_redis_unchanged": True})

@@ -54,7 +54,7 @@ func (s *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string,
 			return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 		}
 		if err != nil || kb == nil || kb.TenantID == "" {
-			return nil, common.CodeServerError, errors.New("Database operation failed")
+			return nil, common.CodeServerError, errors.New("database operation failed")
 		}
 		seen[id] = true
 		if kb.DocNum > 0 {

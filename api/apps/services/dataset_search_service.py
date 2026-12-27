@@ -59,7 +59,7 @@ async def search_datasets(db: AsyncSession, tenant_id: str, request: SearchDatas
     # Authorize the complete selection before reading metadata or model config.
     for selected_id in dataset_ids:
         if not await KnowledgebaseService.accessible_async(db, selected_id, tenant_id):
-            return False, "No authorization.", RetCode.AUTHENTICATION_ERROR
+            return False, "no authorization", RetCode.AUTHENTICATION_ERROR
     rows = (await db.scalars(select(Knowledgebase).where(Knowledgebase.id.in_(dataset_ids)))).all()
     by_id = {kb.id: kb for kb in rows}
     if len(by_id) != len(dataset_ids):
@@ -84,7 +84,7 @@ async def search_datasets(db: AsyncSession, tenant_id: str, request: SearchDatas
 
         membership = await db.run_sync(lambda s: UserTenantService.get_membership(s, tenant_id=saved_search.tenant_id, user_id=tenant_id))  # TODO(async-phase4)
         if membership is None or not UserTenantService.can_access_tenant_resources(membership.role):
-            return False, "No authorization.", RetCode.AUTHENTICATION_ERROR
+            return False, "no authorization", RetCode.AUTHENTICATION_ERROR
         try:
             search_config = validate_search_config(saved_search.search_config or {})
             request = SearchDatasetsRequest.model_validate({**request.model_dump(), **{key: value for key, value in search_config.items() if key in SEARCH_CONFIG_FIELDS}})
@@ -184,7 +184,7 @@ def _deduplicate_mind_map(node: dict[str, Any], seen: dict[str, int]) -> None:
 
 async def get_document_graph(db: AsyncSession, tenant_id: str, dataset_id: str, doc_id: str) -> tuple[bool, Any]:
     if not await KnowledgebaseService.accessible_async(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
     doc = await db.get(Document, doc_id)
     # Never resolve an index using a document belonging to another dataset.
     if doc is None or doc.kb_id != dataset_id:

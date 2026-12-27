@@ -198,6 +198,29 @@ def test_oauth_callback_requires_state_and_provider_subject_binding(
     query.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("enabled", "address", "expected"),
+    [
+        (False, "member@example.test", "user registration is disabled"),
+        (True, "wrong-address", "invalid email address: wrong-address"),
+        (True, "Member@example.test", "email: Member@example.test has already registered"),
+    ],
+)
+def test_registration_error_messages(client: TestClient, monkeypatch: pytest.MonkeyPatch, enabled: bool, address: str, expected: str) -> None:
+    from api.apps.restful_apis import user_api
+    from common.constants import RetCode
+
+    monkeypatch.setattr(user_api.settings, "REGISTER_ENABLED", enabled)
+    existing = Mock(return_value=[object()])
+    monkeypatch.setattr(UserService, "query", existing)
+    response = client.post("/api/v1/users", json={"email": address, "nickname": "Member", "password": "not-submitted"})
+    assert response.status_code == 200
+    assert response.json()["retcode"] == RetCode.OPERATING_ERROR
+    assert response.json()["retmsg"] == expected
+    assert existing.call_count == int(enabled and "@" in address)
+    assert "authorization" not in response.headers
+
+
 def test_registration_failure_does_not_echo_persistence_parameters(
     client,
     monkeypatch,

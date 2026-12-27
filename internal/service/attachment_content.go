@@ -44,7 +44,7 @@ func (s *AttachmentService) GetFileContent(ctx context.Context, uid, fileID stri
 		return nil, fmt.Errorf("Document not found!")
 	}
 	if !s.CheckFileTeamPermission(ctx, file, uid) {
-		return nil, fmt.Errorf("No authorization.")
+		return nil, fmt.Errorf("no authorization")
 	}
 	return file, nil
 }

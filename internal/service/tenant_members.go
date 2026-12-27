@@ -28,7 +28,7 @@ type AddMemberRequest struct {
 	Email string `json:"email"`
 }
 
-var errTenantMemberDenied = errors.New("No authorization.")
+var errTenantMemberDenied = errors.New("no authorization")
 var errTenantMemberInvalid = errors.New("Invalid member operation.")
 
 // lockMemberTenant serializes invitations, acceptance and removal on the tenant.

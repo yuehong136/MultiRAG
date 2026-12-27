@@ -136,7 +136,7 @@ def _compare(tenant_id: str, dataset_id: str, dataset_name: str, model: Embeddin
 
 async def check_embedding(db: AsyncSession, tenant_id: str, dataset_id: str, embd_id: str, check_num: int = 5) -> tuple[bool, Any, RetCode]:
     if not await KnowledgebaseService.accessible_async(db, dataset_id, tenant_id):
-        return False, "No authorization.", RetCode.AUTHENTICATION_ERROR
+        return False, "no authorization", RetCode.AUTHENTICATION_ERROR
     kb = await db.scalar(select(Knowledgebase).where(Knowledgebase.id == dataset_id))
     if kb is None:
         return False, "Invalid Dataset ID", RetCode.DATA_ERROR

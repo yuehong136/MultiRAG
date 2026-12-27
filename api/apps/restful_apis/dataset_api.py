@@ -419,7 +419,7 @@ async def get_metadata_keys(
         return get_error_data_result(retmsg="Lack of dataset_ids in query parameters")
     for kb_id in ids:
         if not await KnowledgebaseService.accessible_async(db, kb_id, tenant_id):
-            return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="No authorization.")
+            return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="no authorization")
     try:
         keys: set[str] = set()
         for kb_id in ids:
@@ -718,7 +718,7 @@ async def get_graph(
             success, result = await dataset_search_service.get_document_graph(db, tenant_id, dataset_id, doc_id)
         if success:
             return get_result(data=result)
-        code = RetCode.AUTHENTICATION_ERROR if result == "No authorization." else RetCode.DATA_ERROR
+        code = RetCode.AUTHENTICATION_ERROR if result == "no authorization" else RetCode.DATA_ERROR
         return get_error_data_result(retcode=code, retmsg=result)
     except Exception as exc:
         logger.exception(exc)
