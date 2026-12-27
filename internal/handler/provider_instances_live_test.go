@@ -132,6 +132,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		}
 	})
 	router.PATCH("/api/v1/models/default", handler.NewTenantHandler(service.NewTenantService(), nil).SetModels)
+	router.POST("/api/v1/providers/:provider_name/models/discovery", h.DiscoverProviderModels)
 	router.POST("/api/v1/providers/:provider_name/connection", h.CheckConnection)
 	router.GET("/api/v1/providers/:provider_name/instances/:instance_name/connection", h.CheckInstanceConnection)
 	router.POST("/api/v1/providers/:provider_name/instances", h.CreateProviderInstance)
@@ -559,6 +560,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if code, err := svc.DropProviderInstances("vllm", "owner", []string{"default"}); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
+	exerciseAIMLAPIProvider(t, svc, readback, request)
 	exerciseProviderVerification(t, svc, readback, request)
 	exerciseModelDeletion(t, svc, readback, request)
 	exerciseCatalogDeletionRace(t, svc, readback)

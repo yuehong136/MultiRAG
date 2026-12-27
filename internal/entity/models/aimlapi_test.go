@@ -109,6 +109,12 @@ func TestAIMLAPIChatToolsAndEmbedding(t *testing.T) {
 			case in["stream"] == true:
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"part\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":1,\"total_tokens\":5}}\n\ndata: [DONE]\n\n")
+			case in["tools"] != nil && len(in["messages"].([]any)) == 3:
+				reply := in["messages"].([]any)[2].(map[string]any)
+				if reply["role"] != "tool" || reply["tool_call_id"] != "a1" || reply["content"] != "read-result" {
+					t.Error("lost tool response binding")
+				}
+				fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"finished"}}]}`)
 			case in["tools"] != nil:
 				fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"id":"a1","type":"function","function":{"name":"read","arguments":"{}"}}]}}]}`)
 			default:
@@ -165,10 +171,33 @@ func TestAIMLAPIChatToolsAndEmbedding(t *testing.T) {
 	if err != nil || answer == nil || len(answer.ToolCalls) != 1 || answer.ToolCalls[0].Function.Name != "read" {
 		t.Fatalf("tool response: %v %v", answer, err)
 	}
+	continued, err := bound.Generate(t.Context(), []*schema.Message{schema.UserMessage("read"), answer, {Role: schema.Tool, ToolCallID: "a1", Content: "read-result"}})
+	if err != nil || continued == nil || continued.Content != "finished" {
+		t.Fatalf("tool continuation %v %v", continued, err)
+	}
 	usage = common.ModelUsage{}
 	embedding := "enc"
 	vectors, err := d.Embed(t.Context(), &embedding, []string{"first", "second"}, a, nil, &usage)
-	if err != nil || len(vectors) != 2 || !slices.Equal(vectors[0].Embedding, []float64{1, 2}) || !slices.Equal(vectors[1].Embedding, []float64{3, 4}) || !usage.Reported || usage.TotalTokens != 7 || calls.Load() != 4 {
+	if err != nil || len(vectors) != 2 || !slices.Equal(vectors[0].Embedding, []float64{1, 2}) || !slices.Equal(vectors[1].Embedding, []float64{3, 4}) || !usage.Reported || usage.TotalTokens != 7 || calls.Load() != 5 {
 		t.Fatalf("vectors or usage %+v %+v %v", vectors, usage, err)
+	}
+}
+
+func TestAIMLAPIEndpointSelection(t *testing.T) {
+	t.Setenv("AIMLAPI_API_URL", "")
+	if got := AIMLAPIEndpoint(""); got != "https://api.aimlapi.com/v1" {
+		t.Fatalf("default URL: %q", got)
+	}
+	t.Setenv("AIMLAPI_API_URL", "https://gateway.invalid/proxy")
+	for endpoint, want := range map[string]string{
+		"":                                  "https://gateway.invalid/proxy/v1",
+		"https://api.aimlapi.com/v1":        "https://api.aimlapi.com/v1",
+		"https://private.invalid/v2.1/":     "https://private.invalid/v2.1",
+		"https://private.invalid/proxy/v1/": "https://private.invalid/proxy/v1",
+		"https://private.invalid/proxy/":    "https://private.invalid/proxy/v1",
+	} {
+		if got := AIMLAPIEndpoint(endpoint); got != want {
+			t.Errorf("base endpoint %q: got %q, want %q", endpoint, got, want)
+		}
 	}
 }
