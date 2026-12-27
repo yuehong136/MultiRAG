@@ -69,13 +69,19 @@ func (m *ModelProviderService) DiscoverProviderModels(ctx context.Context, userI
 		return nil, common.CodeServerError
 	}
 	provider := m.providerManager.FindProvider(selector)
-	if provider == nil || !strings.EqualFold(provider.Name, "OpenAI-API-Compatible") {
+	if provider == nil || provider.Name != models.AIMLAPIProvider && !strings.EqualFold(provider.Name, "OpenAI-API-Compatible") {
 		return nil, common.CodeNotFound
 	}
 	if request.Region != "" && request.Region != "default" || utf8.RuneCountInString(request.APIKey) > 16384 {
 		return nil, common.CodeArgumentError
 	}
 	key, err := models.CompatibleAccessToken(request.APIKey)
+	if provider.Name == models.AIMLAPIProvider {
+		if key == "" {
+			return nil, common.CodeArgumentError
+		}
+		request.BaseURL = models.AIMLAPIEndpoint(request.BaseURL)
+	}
 	if err != nil || !validDiscoveryURL(request.BaseURL, key != "") {
 		return nil, common.CodeArgumentError
 	}
@@ -93,13 +99,52 @@ func (m *ModelProviderService) DiscoverProviderModels(ctx context.Context, userI
 	if err != nil || ctx.Err() != nil {
 		return nil, common.CodeServerError
 	}
-	slices.SortFunc(entries, func(a, b models.ListModelResponse) int { return strings.Compare(a.Name, b.Name) })
+	var presets map[string]InstanceModelInfo
+	if provider.Name == models.AIMLAPIProvider {
+		catalog, err := m.catalogInventory(provider.Name, request.Region)
+		if err != nil {
+			return nil, common.CodeServerError
+		}
+		presets = make(map[string]InstanceModelInfo, len(catalog))
+		for _, preset := range catalog {
+			presets[preset.Name] = preset
+		}
+	}
 	rows := make([]map[string]any, 0, len(entries))
 	for _, item := range entries {
 		if item.MaxTokens == nil || len(item.ModelTypes) == 0 {
 			return nil, common.CodeServerError
 		}
-		rows = append(rows, map[string]any{"model_name": item.Name, "display_name": item.Name, "model_types": item.ModelTypes, "max_tokens": *item.MaxTokens, "is_tools": false, "features": []string{}, "source": "remote", "rank": 500})
+		// The live inventory can omit the tool declaration. Combine capabilities
+		// without mutating the shared catalog or registering unselected entries.
+		types, limit, tools := item.ModelTypes, *item.MaxTokens, false
+		if preset, ok := presets[item.Name]; ok {
+			types = slices.Clone(types)
+			for _, kind := range preset.Types {
+				if !slices.Contains(types, kind) {
+					types = append(types, kind)
+				}
+			}
+			limit = max(limit, *preset.MaxTokens)
+			tools = preset.Extra.Tools != nil && *preset.Extra.Tools
+			delete(presets, item.Name)
+		}
+		rows = append(rows, discoveryModelRow(item.Name, types, limit, tools, "remote"))
 	}
+	for _, preset := range presets {
+		tools := preset.Extra.Tools != nil && *preset.Extra.Tools
+		rows = append(rows, discoveryModelRow(preset.Name, preset.Types, *preset.MaxTokens, tools, "static"))
+	}
+	slices.SortFunc(rows, func(a, b map[string]any) int {
+		return strings.Compare(a["model_name"].(string), b["model_name"].(string))
+	})
 	return rows, common.CodeSuccess
+}
+
+func discoveryModelRow(name string, types []string, limit int, tools bool, source string) map[string]any {
+	features := []string{}
+	if tools {
+		features = append(features, "is_tools")
+	}
+	return map[string]any{"model_name": name, "display_name": name, "model_types": types, "max_tokens": limit, "is_tools": tools, "features": features, "source": source, "rank": 500}
 }
