@@ -237,6 +237,27 @@ def test_docling_crop_skips_positions_outside_rendered_pages(tag: str, need_posi
         assert parser.crop(tag, need_position=need_position) == ((None, None) if need_position else None)
 
 
+@pytest.mark.parametrize("need_position", [True, False])
+def test_docling_crop_keeps_valid_pages_among_invalid_groups(need_position: bool) -> None:
+    parser = docling_parser.DoclingParser()
+    parser.page_from = 7
+    with Image.new("RGB", (100, 100), "red") as first, Image.new("RGB", (100, 100), "blue") as second:
+        parser.page_images = [first, second]
+        valid = "@@1-2\t10\t30\t80\t120##"
+        text = "@@0\t1\t3\t2\t6##" + valid + "@@2-3\t5\t8\t40\t60##"
+        result = parser.crop(text, need_position=need_position)
+        if need_position:
+            assert isinstance(result, tuple)
+            image, positions = result
+            assert positions == [(7, 10, 30, 80, 100), (8, 10, 30, 0, 20)]
+        else:
+            image = result
+        assert isinstance(image, Image.Image)
+        with image, parser.crop(valid) as reference:
+            assert image.size == reference.size
+            assert image.tobytes() == reference.tobytes()
+
+
 def test_standard_request_can_return_native_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
 
