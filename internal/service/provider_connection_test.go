@@ -165,3 +165,53 @@ func TestHunyuanRegionalOverrides(t *testing.T) {
 		t.Fatal("unknown region")
 	}
 }
+
+type remoteProbeFixture struct {
+	*models.DummyModel
+	catalog  []models.ListModelResponse
+	listed   int
+	embedded []string
+}
+
+func (d *remoteProbeFixture) ListModels(ctx context.Context, api *models.APIConfig) ([]models.ListModelResponse, error) {
+	if ctx != api.Context {
+		return nil, errors.New("lost model discovery context")
+	}
+	d.listed++
+	return d.catalog, nil
+}
+
+func (d *remoteProbeFixture) Embed(ctx context.Context, name *string, text []string, api *models.APIConfig, _ *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
+	if name == nil || *name != api.ModelName || len(text) != 1 || text[0] != "test" || ctx != api.Context {
+		return nil, errors.New("wrong embedding candidate")
+	}
+	d.embedded = append(d.embedded, *name)
+	return []models.EmbeddingData{{Embedding: []float64{0.25}}}, nil
+}
+
+func TestProviderVerificationSkipsUnusableRemoteRows(t *testing.T) {
+	driver := &remoteProbeFixture{DummyModel: models.NewDummyModel(nil, models.URLSuffix{}), catalog: []models.ListModelResponse{
+		{Name: " "}, {Name: "unknown", ModelTypes: []string{"wrong"}}, {Name: "  bge-small  "}, {Name: "paid-chat", ModelTypes: []string{"chat"}},
+	}}
+	report, code, err := verifyProviderModel(t.Context(), driver, &models.APIConfig{}, "vllm", nil)
+	if err != nil || code != common.CodeSuccess || report.ModelName != "bge-small" || report.ModelType != "embedding" || len(report.Results) != 1 || driver.listed != 1 || len(driver.embedded) != 1 || driver.embedded[0] != "bge-small" {
+		t.Fatalf("unexpected implicit verification: %v %v %v %#v", report, code, err, driver)
+	}
+	if driver.catalog[2].Name != "  bge-small  " || driver.catalog[2].ModelTypes != nil {
+		t.Fatal("mutated discovery response")
+	}
+	driver.catalog = driver.catalog[:2]
+	if _, code, err = verifyProviderModel(t.Context(), driver, &models.APIConfig{}, "vllm", nil); err == nil || code == common.CodeSuccess || len(driver.embedded) != 1 {
+		t.Fatal("unavailable remote rows were verified")
+	}
+	explicit := []InstanceModelInfo{{Name: "pinned", Types: []string{"embedding"}, MaxTokens: new(int)}}
+	report, code, err = verifyProviderModel(t.Context(), driver, &models.APIConfig{}, "vllm", explicit)
+	if err != nil || code != common.CodeSuccess || report.ModelName != "pinned" || driver.listed != 2 || len(driver.embedded) != 2 {
+		t.Fatalf("explicit selection was lost: %v, %v", report, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err = verifyProviderModel(ctx, driver, &models.APIConfig{}, "vllm", nil); !errors.Is(err, context.Canceled) || driver.listed != 2 {
+		t.Fatal("cancelled discovery reached provider")
+	}
+}

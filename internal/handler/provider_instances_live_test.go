@@ -564,6 +564,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	exerciseCatalogDeletionRace(t, svc, readback)
 	exerciseInstanceModelEdit(t, svc, readback, request, fixtures[0].URL+"/v1")
 	exerciseProviderToolMatrix(t, svc, readback, request)
+	exerciseMistralOCR(t, svc, readback, request)
 	if err := pool.Close(); err != nil {
 		t.Fatal(err)
 	}
