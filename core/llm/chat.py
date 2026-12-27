@@ -106,6 +106,18 @@ ALLOWED_GEN_CONF_KEYS = frozenset(
 LITELLM_ALLOWED_GEN_CONF_KEYS = ALLOWED_GEN_CONF_KEYS | frozenset({"thinking", "enable_thinking", "reasoning_effort", "extra_body", "extra_query"})
 
 
+def thinking_type_from_config(gen_conf: dict[str, Any]) -> str | None:
+    value = gen_conf.get("thinking")
+    if isinstance(value, dict):
+        value = value.get("type")
+    if value in ("enabled", "disabled"):
+        return str(value)
+    enabled = gen_conf.get("enable_thinking")
+    if isinstance(enabled, bool):
+        return "enabled" if enabled else "disabled"
+    return None
+
+
 def _apply_model_family_policies(
     model_name: str,
     *,
@@ -118,17 +130,6 @@ def _apply_model_family_policies(
     sanitized_gen_conf = deepcopy(gen_conf) if gen_conf else {}
     sanitized_kwargs = dict(request_kwargs) if request_kwargs else {}
 
-    def _thinking_type() -> str | None:
-        value = sanitized_gen_conf.get("thinking")
-        if isinstance(value, dict):
-            value = value.get("type")
-        if value in ("enabled", "disabled"):
-            return str(value)
-        enabled = sanitized_gen_conf.get("enable_thinking")
-        if isinstance(enabled, bool):
-            return "enabled" if enabled else "disabled"
-        return None
-
     def _pop_thinking_controls() -> None:
         sanitized_gen_conf.pop("thinking", None)
         sanitized_gen_conf.pop("enable_thinking", None)
@@ -138,7 +139,7 @@ def _apply_model_family_policies(
     mode = sanitized_gen_conf.get("thinking")
     if isinstance(mode, str) and mode not in ("enabled", "disabled"):
         sanitized_gen_conf.pop("thinking")
-    thinking_type = _thinking_type()
+    thinking_type = thinking_type_from_config(sanitized_gen_conf)
     if "qwen3" in model_name_lower and provider != SupportedLiteLLMProvider.SILICONFLOW:
         _pop_thinking_controls()
         enabled = thinking_type == "enabled"
@@ -1096,6 +1097,36 @@ class LocalLLM(Base):
             del gen_conf["max_tokens"]
         prompt = self._prepare_prompt(system, history, gen_conf)
         return self._stream_response("/stream", prompt)
+
+
+def huawei_chat_settings(key: str, model_name: str, base_url: str | None) -> tuple[str, str, str]:
+    key = key.strip()
+    if key.lower().startswith("bearer "):
+        key = key[7:].strip()
+    legacy = model_name.lower() == "deepseek-v3"
+    endpoint = ensure_api_version(base_url or "https://api.modelarts-maas.com", "v1" if legacy else "v2")
+    return key, model_name.lower() if legacy else model_name, endpoint
+
+
+class HuaweiCloudChat(Base):
+    _FACTORY_NAME = "HuaweiCloud"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(*huawei_chat_settings(key, model_name, base_url), **kwargs)
+
+
+class QiniuChat(Base):
+    _FACTORY_NAME = "Qiniu"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url or "https://api.qnaigc.com/v1", **kwargs)
+
+
+class JinaChat(Base):
+    _FACTORY_NAME = "Jina"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url or "https://api.jina.ai/v1", **kwargs)
 
 
 class VolcEngineChat(Base):
