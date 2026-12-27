@@ -47,6 +47,27 @@ def test_every_provider_with_a_usable_rerank_driver_is_relayed():
     assert raised.value.reason == "endpoint_not_supported"
 
 
+@pytest.mark.parametrize(
+    ("factory", "path", "expected"),
+    [
+        ("PPIO", "/proxy", "/proxy/rerank"),
+        ("PPIO", "/proxy/openai/", "/proxy/openai/rerank"),
+        ("PPIO", "/proxy/v1/rerank/", "/proxy/v1/rerank"),
+        ("NovitaAI", "/proxy/v1/", "/proxy/v1/rerank"),
+        ("NovitaAI", "/proxy/openai/", "/proxy/openai/rerank"),
+        ("NovitaAI", "/proxy/private-rank", "/proxy/private-rank"),
+        ("NovitaAI", "/proxy/v1/rerank", "/proxy/v1/rerank"),
+    ],
+)
+def test_rerank_provider_and_explicit_endpoints(factory: str, path: str, expected: str) -> None:
+    from core.llm import RerankModel
+
+    host = "https://private.invalid"
+    target = upstream_from_config(_config(factory, host + path), MODEL_ID, "rerank")
+    native = RerankModel[factory]("unit-test-key", "served-model", base_url=host + path)
+    assert target.endpoint_url("rerank") == native.base_url == host + expected
+
+
 @pytest.mark.parametrize("factory", _PLAIN)
 @pytest.mark.parametrize("api_base", _BASE_URLS)
 def test_rerank_url_matches_the_rerank_driver(factory, api_base):
