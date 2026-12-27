@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"multirag/internal/common"
+	"multirag/internal/utility"
 
 	"go.uber.org/zap"
 	deepdocpdf "multirag/internal/deepdoc/parser/pdf"
@@ -55,6 +56,8 @@ var supportedPDFParseMethods = map[string]struct{}{
 }
 
 type PDFParser struct {
+	Pages      [][]int
+	pagesErr   error
 	ParserType string // DeepDoc, PaddleOCR, MinerU
 	Model      string // DeepDoc@buildin@ragflow
 	LibType    string // pdf_oxide, used by DeepDoc
@@ -128,7 +131,12 @@ func (p *PDFParser) String() string {
 }
 
 func (p *PDFParser) ConfigureFromSetup(setup map[string]any) {
-	if p == nil || setup == nil {
+	if p == nil {
+		return
+	}
+	// A parser may be reconfigured for another document. Never reuse its prior selection.
+	p.Pages, p.pagesErr = utility.NormalizePDFPages(setup["pages"])
+	if setup == nil {
 		return
 	}
 	if v, ok := setup["flatten_media_to_text"].(bool); ok {
@@ -332,7 +340,7 @@ func pdfParseResultToJSONWithOptions(filename string, parsed *deepdoctype.ParseR
 	applyPDFPostProcess(&processed, opts)
 
 	items := pdflayout.SectionsToJSON(processed.Sections)
-	if len(items) == 0 {
+	if len(items) == 0 && !processed.EmptySelection {
 		items = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
 	}
 	for i := range items {
@@ -669,13 +677,25 @@ func parsePDFWithDeepDocOptions(ctx context.Context, filename string, data []byt
 		if parsed.PageErrors != nil {
 			return ParseResult{Err: fmt.Errorf("PDF page extraction: %w", parsed.PageErrors)}
 		}
-		if analyzer == nil && len(parsed.Sections) == 0 {
+		if analyzer == nil && len(parsed.Sections) == 0 && !parsed.EmptySelection {
 			return ParseResult{Err: fmt.Errorf("%w: no embedded text, configure DeepDOC for OCR", ErrPDFEngineUnavailable)}
 		}
 	}
 	var res ParseResult
 	switch strings.ToLower(strings.TrimSpace(opts.outputFormat)) {
 	case "", "json":
+		// Native DeepDOC uses zero-based pages for rendering and cropping.
+		// Only its JSON consumer expects one-based positions. Markdown crops
+		// must keep the original engine indexes.
+		if parsed != nil {
+			for _, section := range parsed.Sections {
+				for _, position := range section.Positions {
+					for i := range position.PageNumbers {
+						position.PageNumbers[i]++
+					}
+				}
+			}
+		}
 		res = pdfParseResultToJSONWithOptions(filename, parsed, opts)
 	case "markdown":
 		res = pdfParseResultToMarkdownWithOptions(filename, parsed, opts)
@@ -710,7 +730,15 @@ func (p *PDFParser) ParseWithResult(ctx context.Context, filename string, data [
 	if err := p.validateParseMethod(); err != nil {
 		return ParseResult{Err: err}
 	}
+	if p.pagesErr != nil {
+		return ParseResult{Err: p.pagesErr}
+	}
 	method := normalizePDFParseMethod(p.ParseMethod)
+	// Remote OCR drivers receive the entire file and cannot restrict their input.
+	if len(p.Pages) > 0 && method != "deepdoc" && method != "" && method != "plain_text" &&
+		!(len(p.Pages) == 1 && len(p.Pages[0]) == 2 && p.Pages[0][0] == 1 && p.Pages[0][1] == 100000) {
+		return ParseResult{Err: errors.New("custom PDF pages require DeepDOC or plain text")}
+	}
 	common.Info("PDF parser selected", zap.String("parse_method", method))
 	switch method {
 	case "plain_text":

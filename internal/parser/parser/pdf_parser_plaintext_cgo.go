@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"multirag/internal/deepdoc/parser/pdf/pdfoxide"
+	"multirag/internal/utility"
 )
 
 func parsePDFWithPlainText(ctx context.Context, filename string, data []byte, parser *PDFParser) ParseResult {
@@ -23,8 +24,15 @@ func parsePDFWithPlainText(ctx context.Context, filename string, data []byte, pa
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: plain_text page count: %w", err)}
 	}
-	items := make([]map[string]any, 0, pageCount)
-	for page := 0; page < pageCount; page++ {
+	pages, err := utility.PDFPageIndexes(parser.Pages, 0, pageCount-1)
+	if err != nil {
+		return ParseResult{Err: err}
+	}
+	if len(pages) == 0 && len(parser.Pages) > 0 {
+		return ParseResult{OutputFormat: parser.OutputFormat, File: pdfFileMeta(filename, pageCount)}
+	}
+	items := make([]map[string]any, 0, len(pages))
+	for _, page := range pages {
 		if err := ctx.Err(); err != nil {
 			return ParseResult{Err: err}
 		}
