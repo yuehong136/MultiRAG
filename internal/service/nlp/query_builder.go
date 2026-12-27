@@ -364,7 +364,8 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 			MatchingText: query,
 			TopN:         100,
 			ExtraOptions: map[string]interface{}{
-				"original_query": originalQuery,
+				"minimum_should_match": minMatch,
+				"original_query":       originalQuery,
 			},
 		}, keywords
 	}

@@ -136,6 +136,7 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 	// Determine search type from MatchExprs
 	var matchText string
 	var matchFields []string
+	var retrievalText *types.MatchTextExpr
 	var matchDense interface{}
 	var textWeight float64 = 1.0
 	var vectorWeight float64 = 1.0
@@ -159,6 +160,8 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 				matchFields = mapSkillSearchFields(e.Fields)
 			} else if memory != "" {
 				matchFields = mapMemoryMessageESFields(e.Fields, true)
+			} else {
+				retrievalText = e
 			}
 		case *types.MatchDenseExpr:
 			if e == nil {
@@ -198,13 +201,13 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 	var vectorFieldName string
 	if !hasVectorMatch {
 		// Keyword-only search
-		queryBody["query"] = buildESKeywordQuery(matchText, filterClauses, 1.0, matchFields)
+		queryBody["query"] = buildESKeywordQuery(matchText, filterClauses, 1.0, matchFields, nil)
 	} else {
 		// Hybrid search: keyword + vector
 		// Calculate text weight (use SimilarityThreshold as text weight if provided)
 
 		// Build boolean query for text match and filters
-		boolQuery := buildESKeywordQuery(matchText, filterClauses, 1.0, matchFields)
+		boolQuery := buildESKeywordQuery(matchText, filterClauses, 1.0, matchFields, retrievalText)
 		// Add boost to the bool query (as in Python code)
 		if boolMap, ok := boolQuery["bool"].(map[string]interface{}); ok {
 			boolMap["boost"] = textWeight
@@ -391,22 +394,22 @@ func buildFilterClauses(kbIDs []string, available int) []map[string]interface{} 
 // buildESKeywordQuery builds keyword-only search query for ES
 // Uses query_string if matchText is in query_string format, otherwise uses multi_match
 // boost is applied to the text match clause (query_string or multi_match)
-func buildESKeywordQuery(matchText string, filterClauses []map[string]interface{}, boost float64, selectedFields ...[]string) map[string]interface{} {
+func buildESKeywordQuery(matchText string, filterClauses []map[string]interface{}, boost float64, selectedFields []string, retrievalText *types.MatchTextExpr) map[string]interface{} {
 	if matchText == "" {
 		return map[string]interface{}{"bool": map[string]interface{}{"filter": filterClauses}}
 	}
 	var mustClause map[string]interface{}
 
 	fields := []string{"title_tks^10", "title_sm_tks^5", "important_kwd^30", "important_tks^20", "question_tks^20", "content_ltks^2", "content_sm_ltks"}
-	if len(selectedFields) > 0 && len(selectedFields[0]) > 0 {
-		fields = append([]string(nil), selectedFields[0]...)
+	if len(selectedFields) > 0 {
+		fields = append([]string(nil), selectedFields...)
 	}
 	// Use query_string for complex queries
 	queryString := map[string]interface{}{
 		"query":                matchText,
 		"fields":               fields,
 		"type":                 "best_fields",
-		"minimum_should_match": "30%",
+		"minimum_should_match": retrievalText.MinimumShouldMatch(),
 		"boost":                boost,
 	}
 	mustClause = map[string]interface{}{
