@@ -53,6 +53,10 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 			return nil, fmt.Errorf("%w: missing or conflicting tool binding", ErrUnsupportedCapability)
 		}
 		switch m.inner.ModelDriver.(type) {
+		case *AIMLAPIModel:
+			if info := m.inner.APIConfig.ModelInfo; info == nil || info.Tools == nil {
+				return nil, fmt.Errorf("%w: AIMLAPI requires a tool declaration", ErrUnsupportedCapability)
+			}
 		case *AliyunModel, *HuaweiCloudModel, *QiniuModel, *SiliconFlowModel, *JinaModel,
 			*CoHereModel, *GoogleModel, *AI302Model, *AstraflowModel, *AvianModel, *BaichuanModel, *CometAPIModel, *DeepInfraModel,
 			*FuturMixModel, *GPUStackModel, *GroqModel, *HuggingFaceModel, *HunyuanModel, *JieKouAIModel,
