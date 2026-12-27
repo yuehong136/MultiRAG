@@ -2367,9 +2367,16 @@
         {
             "name": "NVIDIA",
             "logo": "",
-            "tags": "LLM,TEXT EMBEDDING, TEXT RE-RANK",
+            "tags": "LLM,IMAGE2TEXT,TEXT EMBEDDING,TEXT RE-RANK",
             "status": "1",
             "llm": [
+                {
+                    "llm_name": "baai/bge-m3",
+                    "tags": "TEXT EMBEDDING",
+                    "mdl_type": "embedding",
+                    "max_tokens": 8192,
+                    "is_tools": false
+                },
                 {
                     "llm_name": "deepseek-ai/deepseek-v4-flash",
                     "tags": "LLM,CHAT,1.05M",
@@ -2385,6 +2392,13 @@
                     "is_tools": true
                 },
                 {
+                    "llm_name": "google/diffusiongemma-26b-a4b-it",
+                    "tags": "LLM,CHAT",
+                    "max_tokens": 262144,
+                    "mdl_type": "chat",
+                    "is_tools": false
+                },
+                {
                     "llm_name": "google/gemma-4-31b-it",
                     "tags": "LLM,CHAT,256K",
                     "max_tokens": 262144,
@@ -2392,17 +2406,66 @@
                     "is_tools": true
                 },
                 {
-                    "llm_name": "nvidia/llama-3.2-nemoretriever-500m-rerank-v2",
-                    "tags": "TEXT RE-RANK,128K",
+                    "llm_name": "meta/llama-3.1-70b-instruct",
+                    "tags": "LLM,CHAT,128K",
                     "max_tokens": 131072,
-                    "mdl_type": "rerank",
+                    "mdl_type": "chat",
                     "is_tools": false
                 },
                 {
-                    "llm_name": "nvidia/llama-3.2-nv-rerankqa-1b-v1",
-                    "tags": "RE-RANK,512",
-                    "max_tokens": 512,
-                    "mdl_type": "rerank"
+                    "llm_name": "meta/llama-3.1-8b-instruct",
+                    "tags": "LLM,CHAT,128K",
+                    "max_tokens": 131072,
+                    "mdl_type": "chat",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "meta/llama-3.2-11b-vision-instruct",
+                    "tags": "IMAGE2TEXT,128K",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "meta/llama-3.2-1b-instruct",
+                    "tags": "LLM,CHAT,128K",
+                    "max_tokens": 131072,
+                    "mdl_type": "chat",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "meta/llama-3.2-3b-instruct",
+                    "tags": "LLM,CHAT,128K",
+                    "max_tokens": 131072,
+                    "mdl_type": "chat",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "meta/llama-3.2-90b-vision-instruct",
+                    "tags": "IMAGE2TEXT,128K",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "meta/llama-3.3-70b-instruct",
+                    "tags": "LLM,CHAT,128K",
+                    "max_tokens": 131072,
+                    "mdl_type": "chat",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "meta/llama-guard-4-12b",
+                    "tags": "LLM,CHAT",
+                    "max_tokens": 131072,
+                    "mdl_type": "chat",
+                    "is_tools": false
                 },
                 {
                     "llm_name": "minimaxai/minimax-m3",
@@ -2415,6 +2478,16 @@
                     "llm_name": "mistralai/mistral-medium-3.5-128b",
                     "tags": "LLM,CHAT,256K,IMAGE2TEXT",
                     "max_tokens": 262144,
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "mistralai/mistral-nemotron",
+                    "tags": "LLM,CHAT",
+                    "max_tokens": 131072,
                     "mdl_type": "chat",
                     "is_tools": true
                 },
@@ -2422,14 +2495,18 @@
                     "llm_name": "moonshotai/kimi-k2.6",
                     "tags": "LLM,CHAT,256K,IMAGE2TEXT",
                     "max_tokens": 262144,
-                    "mdl_type": "chat",
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
                     "is_tools": true
                 },
                 {
                     "llm_name": "nvidia/embed-qa-4",
                     "tags": "TEXT EMBEDDING",
                     "max_tokens": 512,
-                    "mdl_type": "embedding"
+                    "mdl_type": "embedding",
+                    "is_tools": false
                 },
                 {
                     "llm_name": "nvidia/ising-calibration-1.5-31b",
@@ -2437,6 +2514,80 @@
                     "max_tokens": 8192,
                     "mdl_type": "chat",
                     "is_tools": false
+                },
+                {
+                    "llm_name": "nvidia/llama-3.1-nemotron-nano-8b-v1",
+                    "tags": "LLM,CHAT",
+                    "max_tokens": 131072,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "nvidia/llama-3.1-nemotron-nano-vl-8b-v1",
+                    "tags": "LLM,IMAGE2TEXT",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "nvidia/llama-3.1-nemotron-safety-guard-8b-v3",
+                    "tags": "LLM,CHAT",
+                    "max_tokens": 131072,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1",
+                    "tags": "TEXT EMBEDDING",
+                    "mdl_type": "embedding",
+                    "max_tokens": 8192,
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "nvidia/llama-3.2-nemoretriever-500m-rerank-v2",
+                    "tags": "TEXT RE-RANK,128K",
+                    "max_tokens": 131072,
+                    "mdl_type": "rerank",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "nvidia/llama-3.2-nv-embedqa-1b-v2",
+                    "tags": "TEXT EMBEDDING",
+                    "mdl_type": "embedding",
+                    "max_tokens": 8192,
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "nvidia/llama-3.2-nv-rerankqa-1b-v1",
+                    "tags": "RE-RANK,512",
+                    "max_tokens": 512,
+                    "mdl_type": "rerank",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "nvidia/llama-3.2-nv-rerankqa-1b-v2",
+                    "tags": "TEXT RE-RANK",
+                    "mdl_type": "rerank",
+                    "max_tokens": 4096,
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "nvidia/llama-3.3-nemotron-super-49b-v1",
+                    "tags": "LLM,CHAT",
+                    "max_tokens": 131072,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+                    "tags": "LLM,CHAT",
+                    "max_tokens": 131072,
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "thinking": true
                 },
                 {
                     "llm_name": "nvidia/nemotron-3-embed-1b",
@@ -2456,8 +2607,12 @@
                     "llm_name": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
                     "tags": "LLM,CHAT,128K,IMAGE2TEXT",
                     "max_tokens": 131072,
-                    "mdl_type": "chat",
-                    "is_tools": true
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
+                    "is_tools": true,
+                    "thinking": true
                 },
                 {
                     "llm_name": "nvidia/nemotron-3-super-120b-a12b",
@@ -2491,20 +2646,45 @@
                     "llm_name": "nvidia/nemotron-nano-12b-v2-vl",
                     "tags": "LLM,CHAT,8K,IMAGE2TEXT",
                     "max_tokens": 8192,
-                    "mdl_type": "chat",
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
                     "is_tools": false
                 },
                 {
                     "llm_name": "nvidia/nv-embed-v1",
                     "tags": "TEXT EMBEDDING",
-                    "max_tokens": 4096,
-                    "mdl_type": "embedding"
+                    "max_tokens": 32768,
+                    "mdl_type": "embedding",
+                    "is_tools": false
                 },
                 {
                     "llm_name": "nvidia/nv-embedcode-7b-v1",
                     "tags": "TEXT EMBEDDING,8K",
                     "max_tokens": 8192,
                     "mdl_type": "embedding",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "nvidia/nv-embedqa-e5-v5",
+                    "tags": "TEXT EMBEDDING",
+                    "mdl_type": "embedding",
+                    "max_tokens": 512,
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "nvidia/nv-embedqa-mistral-7b-v2",
+                    "tags": "TEXT EMBEDDING",
+                    "mdl_type": "embedding",
+                    "max_tokens": 512,
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "nvidia/nv-rerankqa-mistral-4b-v3",
+                    "tags": "TEXT RE-RANK",
+                    "mdl_type": "rerank",
+                    "max_tokens": 4096,
                     "is_tools": false
                 },
                 {
@@ -2522,10 +2702,31 @@
                     "is_tools": false
                 },
                 {
+                    "llm_name": "openai/gpt-oss-120b",
+                    "tags": "LLM,CHAT",
+                    "max_tokens": 131072,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "openai/gpt-oss-20b",
+                    "tags": "LLM,CHAT",
+                    "max_tokens": 131072,
+                    "mdl_type": "chat",
+                    "is_tools": false
+                },
+                {
                     "llm_name": "poolside/laguna-xs-2.1",
                     "tags": "LLM,CHAT,256K",
                     "max_tokens": 262144,
                     "mdl_type": "chat",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "snowflake/arctic-embed-l",
+                    "tags": "TEXT EMBEDDING",
+                    "mdl_type": "embedding",
+                    "max_tokens": 512,
                     "is_tools": false
                 },
                 {
@@ -2549,7 +2750,8 @@
                     "mdl_type": "chat",
                     "is_tools": false
                 }
-            ]
+            ],
+            "url": "https://integrate.api.nvidia.com/v1"
         },
         {
             "name": "LM-Studio",
