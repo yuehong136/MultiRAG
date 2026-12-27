@@ -3,9 +3,11 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
-## 2026-12-27 · 第十二批派发
+## 2026-12-27 · 第十二批本地组合验收
 
-从 `675c86a7c3dc0e8314e22bc3d413099bc0df900d` 到 `de978c53029177ef16cf82e8f521a2739fb572dc` [派发 20 项](batch-after-8408f9a4.md)，拆为 29 个子项。此前连续本地验收到 `8408f9a4e233abf22243bbeae8f59349def00490`。本批另行验收。
+[第十二批](batch-after-8408f9a4.md)从 `675c86a7c3dc0e8314e22bc3d413099bc0df900d` 到 `de978c53029177ef16cf82e8f521a2739fb572dc`，共 20 项、29 个子项。累计连续本地验收 240 项、465 个子项，167 项核对固定 Web。受验后端 `8c8e0fa8f4c62de7faca06777d966cd7c407b516`，固定 Web `6ad3e5af7d2ae8031b815836022942e2e2f373be`。
+
+本批补齐 OpenRouter 文本向量、MCP 批量导入与重试，修复科学 PDF 多页裁图、搜索计数和表单切换语言时的展示，核对 18 个旧入口。
 
 ## 2026-12-27 · 第十一批本地组合验收
 
