@@ -40,6 +40,17 @@ func TestOfficeNativeExtraction(t *testing.T) {
 		if strings.TrimSpace(result.Text) == "" || strings.TrimSpace(result.Markdown) == "" || result.Backend != OfficeOxide {
 			t.Errorf("%s empty native output: %#v", name, result)
 		}
+		if name == "sample.ppt" {
+			// Old native releases returned document properties instead of slide text.
+			body, err := os.ReadFile(filepath.Join(fixtures, "sample.ppt.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker := strings.TrimSpace(string(body))
+			if marker == "" || !strings.Contains(result.Text, marker) || !strings.Contains(result.Markdown, marker) {
+				t.Error("PPT extraction did not preserve the expected slide body")
+			}
+		}
 		t.Logf("%s: format=%s text_bytes=%d markdown_bytes=%d", name, result.Format, len(result.Text), len(result.Markdown))
 	}
 }
