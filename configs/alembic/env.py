@@ -15,9 +15,9 @@ from api.db.db_models import Base
 # access to the values within the .ini file in use.
 config = context.config
 
-# Interpret the config file for Python logging.
-# This line sets up loggers basically.
-if config.config_file_name is not None:
+# With an injected connection the host owns logging. Reconfiguring it here
+# would drop its handlers and disable existing loggers, including auth audit.
+if config.config_file_name is not None and config.attributes.get("connection") is None:
     fileConfig(config.config_file_name)
 
 # add your model's MetaData object here
