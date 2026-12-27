@@ -241,3 +241,92 @@ def test_xinference_transcription_omits_unspecified_temperature(http: tuple[Any,
         assert adapter.transcription(str(recording), prompt="hint")[0] == "recorded"
         assert adapter.transcription(str(recording), prompt="hint", temperature=0.0)[0] == "recorded"
         assert len(fields) == 3 and all(b'name="temperature"' not in part for part in fields[:2]) and b'name="temperature"\r\n\r\n0.0\r\n' in fields[2]
+
+
+def test_mistral_voice_rotation_is_bound_to_owner_and_endpoint(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    import base64
+
+    from common.speech_audio import SoundEncoder
+
+    client, owner, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    journal = ResourceJournal("mistral-voice")
+    from api.db.services import provider_verification
+    from tests.support.provider_instances import REAL_VERIFY_MODEL
+
+    # Both native adapters can be verified concurrently without a LiteLLM reporting worker.
+    monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
+    encoder = SoundEncoder("mp3")
+    sample = encoder.feed(bytes(9600)) + encoder.finish()
+    calls: list[tuple[str, bool]] = []
+    current = "fixture-token"
+    voice = "private-voice"
+
+    class Supplier(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            payload = self.rfile.read(int(self.headers["Content-Length"]))
+            valid = self.headers.get("Authorization") == "Bearer " + current
+            if self.path == "/private/v1/audio/transcriptions":
+                valid &= b"voxtral-mini-latest" in payload and voice.encode() not in payload and b'name="file"' in payload
+                result = {"text": "transcribed"}
+            elif self.path == "/private/v1/audio/speech":
+                data = json.loads(payload)
+                valid &= data["model"] == "voxtral-mini-tts-2603" and data["stream"] is False and data["response_format"] == "mp3" and data["voice_id"] == voice
+                result = {"audio_data": base64.b64encode(sample).decode()}
+            else:
+                valid = False
+                result = {"error": "unsupported"}
+            calls.append((self.path, valid))
+            self.send_response(200 if valid else 400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+
+    with registered_provider(Supplier, "mistral-audio") as endpoint:
+        base = endpoint + "/private/v1"
+        path = "/api/v1/providers/Mistral"
+        asr, tts = "voxtral-mini-latest", "voxtral-mini-tts-2603"
+        credentials = json.dumps({"api_key": current, "voice_id": voice})
+        candidate = {"base_url": base, "api_key": credentials, "model_ids": [asr, tts]}
+        failed = client.post(path + "/connection", json={**candidate, "api_key": current, "model_ids": [tts]})
+        assert failed.status_code == 400 and current not in failed.text and not calls
+        response = client.post(path + "/instances", json={**candidate, "instance_name": "speech"})
+        assert response.status_code == 200 and response.json()["data"]["has_api_key"] is True, response.status_code
+        assert current not in response.text and voice not in response.text
+        assert sorted(p for p, _ in calls) == ["/private/v1/audio/speech", "/private/v1/audio/transcriptions"]
+        instance = path + "/instances/speech"
+        assert client.put(instance, json={"api_key": "", "base_url": base + "/elsewhere"}).status_code == 400
+        current = "replacement-token"
+        updated = client.put(instance, json={"api_key": current})
+        assert updated.status_code == 200 and voice not in updated.text and current not in updated.text
+        listing = client.get(path + "/instances")
+        assert listing.status_code == 200 and current not in listing.text and voice not in listing.text
+        with Session(engine) as reader:
+            stored = reader.scalars(select(TenantModelInstance)).one()
+            assert stored.base_url == base and json.loads(stored.api_key) == {"api_key": current, "voice_id": voice}
+            models = {model.model_name: model.id for model in reader.scalars(select(TenantModel))}
+            assert set(models) == {asr, tts}
+            with pytest.raises(LookupError):
+                get_model_config_by_id(reader, models[tts], tenant_id="other", model_type="tts")
+            speech = TenantLLMService.model_instance(reader, owner, get_model_config_by_id(reader, models[tts], tenant_id=owner, model_type="tts"))
+            transcription = TenantLLMService.model_instance(reader, owner, get_model_config_by_id(reader, models[asr], tenant_id=owner, model_type="speech2text"))
+
+        recording = tmp_path / "test.wav"
+        journal.event("reserve-file", path=str(recording))
+        try:
+            recording.write_bytes(b"RIFFfixture")
+            assert transcription.transcription(recording, params={"language": "en", "diarize": True, "timestamp_granularities": ["segment", "word"]})[0] == "transcribed"
+            assert b"".join(speech.tts("hello")) == sample
+            with pytest.raises(ValueError, match="Reserved"):
+                transcription.transcription(recording, params={"file_base64": "other"})
+        finally:
+            transcription.client.close()
+            recording.unlink(missing_ok=True)
+        assert len(calls) == 4 and all(ok for _, ok in calls)
+        assert client.put(instance, json={"api_key": "alternate-key", "base_url": base + "/alternate"}).status_code == 200
+        with Session(engine) as reader:
+            assert reader.scalars(select(TenantModelInstance.api_key)).one() == "alternate-key"
+        assert len(calls) == 4 and current not in caplog.text and voice not in caplog.text

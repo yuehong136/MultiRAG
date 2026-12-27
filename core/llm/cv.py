@@ -506,7 +506,10 @@ class MistralCV(GptV4):
     def __init__(self, key: str, model_name: str = "pixtral-12b-2409", lang: str = "Chinese", base_url: str | None = None, **kwargs: Any) -> None:
         if model_name.lower().startswith("mistral-ocr-"):
             raise ValueError("Select Mistral OCR for document recognition")
-        super().__init__(key, model_name, lang=lang, base_url=base_url or "https://api.mistral.ai/v1", **kwargs)
+        from core.llm.mistral_auth import mistral_credentials
+
+        token, _ = mistral_credentials(key)
+        super().__init__(token, model_name, lang=lang, base_url=ensure_api_version(base_url) or "https://api.mistral.ai/v1", **kwargs)
 
 
 class AIMLAPICV(GptV4):

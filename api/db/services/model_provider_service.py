@@ -290,6 +290,8 @@ async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str,
 
 def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) -> None:
     """Only the supported video IDs have job adapters. Never probe or route them as chat."""
+    if provider == "Mistral" and "speech2text" in capabilities and "realtime" in name.lower():
+        raise ValueError("A Mistral file transcription model is required")
     if provider == "FunASR" and list(capabilities) != ["speech2text"]:
         raise ValueError("FunASR only supports speech transcription")
     if provider == "New API":
@@ -382,6 +384,10 @@ def validate_key(provider_name: str, api_key: str) -> None:
     optional = {"FunASR", "Ollama", "VLLM", "LocalAI", "LM-Studio", "Xinference", "ModelScope", "Builtin", "MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}
     if not api_key.strip() and provider_name not in optional:
         raise ValueError("API key is required for this provider")
+    if provider_name == "Mistral":
+        from core.llm.mistral_auth import mistral_credentials
+
+        mistral_credentials(api_key)
     if api_key and api_key != api_key.strip():
         raise ValueError("API key must not have surrounding whitespace")
 
@@ -783,6 +789,29 @@ async def _replace_model_inventory(
     await delete_models(db, [(model, instance, provider) for model in existing.values()])
 
 
+def _instance_credential(provider: str, instance: TenantModelInstance, patch: InstancePatch) -> str:
+    if provider == "Mistral OCR" and patch.api_key:
+        return _rotate_mistral_ocr_key(instance, patch)
+    if provider != "Mistral" or patch.clear_api_key:
+        return patch.api_key or instance.api_key
+
+    from core.llm.mistral_auth import mistral_credentials
+
+    same_endpoint = (patch.base_url is None or patch.base_url.rstrip("/") == (instance.base_url or "").rstrip("/")) and patch.region in (None, instance.region)
+    if not patch.api_key:
+        if instance.api_key and not same_endpoint:
+            raise ValueError("Enter a new Mistral API key for a different endpoint")
+        return instance.api_key
+    token, voice = mistral_credentials(patch.api_key)
+    if not voice and same_endpoint and instance.api_key:
+        try:
+            _, voice = mistral_credentials(instance.api_key)
+        except ValueError:
+            # A valid replacement must still repair an invalid legacy envelope.
+            voice = None
+    return json.dumps({"api_key": token, "voice_id": voice}, separators=(",", ":")) if voice else token
+
+
 def _rotate_mistral_ocr_key(instance: TenantModelInstance, patch: InstancePatch) -> str:
     """Retain only PDF options and an unchanged endpoint when the token rotates."""
 
@@ -839,7 +868,7 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
             name = provider.provider_name
             key, base, _ = provider_transport(
                 name,
-                _rotate_mistral_ocr_key(instance, request) if name == "Mistral OCR" else request.api_key or instance.api_key,
+                _instance_credential(name, instance, request),
                 request.base_url if request.base_url is not None else instance.base_url,
                 request.region if request.region is not None else instance.region,
                 stored=not bool(request.api_key),
@@ -865,9 +894,10 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
         # The SDK reads the private envelope. A blank replacement keeps the stored service account.
         key, region = google_instance_patch(instance.api_key, region=request.region, api_key=request.api_key or None)
         request = request.model_copy(update={"api_key": key, "region": region})
+    updated_key = _instance_credential(provider.provider_name, instance, request)
     provider_transport(
         provider.provider_name,
-        request.api_key if request.api_key else instance.api_key,
+        updated_key,
         request.base_url if request.base_url is not None else instance.base_url,
         request.region if request.region is not None else instance.region,
         stored=not bool(request.api_key),
@@ -877,7 +907,7 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
         instance.api_key = ""
     elif request.api_key:
         validate_key(provider.provider_name, request.api_key)
-        instance.api_key = _rotate_mistral_ocr_key(instance, request) if provider.provider_name == "Mistral OCR" else request.api_key
+        instance.api_key = updated_key
     for field in ("instance_name", "base_url", "region", "status"):
         if field in request.model_fields_set:
             setattr(instance, field, getattr(request, field))

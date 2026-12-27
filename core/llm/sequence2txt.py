@@ -159,6 +159,37 @@ class OpenAICompatibleSeq2txt(GPTSeq2txt):
         return text, num_tokens_from_string(text)
 
 
+class MistralSeq2txt(OpenAICompatibleSeq2txt):
+    _FACTORY_NAME = "Mistral"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        from core.llm.mistral_auth import mistral_credentials
+
+        if "realtime" in model_name.lower():
+            raise ValueError("A Mistral file transcription model is required")
+        token, _ = mistral_credentials(key)
+        super().__init__(token, model_name, base_url or "https://api.mistral.ai/v1", **kwargs)
+        self.client.timeout = 60
+        self.client.max_retries = 0
+
+    def transcription(self, audio_path: Any, **kwargs: Any) -> tuple[str, int]:
+        from openai import APIError
+
+        params = kwargs.pop("params", {})
+        if not isinstance(params, dict):
+            raise ValueError("Invalid Mistral parameters")
+        fields = {**params, **kwargs}
+        if "file_base64" in fields:
+            raise ValueError("Reserved Mistral field")
+        timestamps = fields.get("timestamp_granularities")
+        if isinstance(timestamps, list) and all(item in ("segment", "word") for item in timestamps):
+            fields["timestamp_granularities"] = json.dumps(timestamps, separators=(",", ":"))
+        try:
+            return super().transcription(audio_path, params=fields)
+        except APIError:
+            raise ValueError("Mistral transcription failed") from None
+
+
 class FunASRSeq2txt(OpenAICompatibleSeq2txt):
     _FACTORY_NAME = "FunASR"
 
