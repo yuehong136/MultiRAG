@@ -84,3 +84,7 @@ func writeZipFile(t *testing.T, zw *zip.Writer, name, body string) {
 		t.Fatalf("write zip entry %s: %v", name, err)
 	}
 }
+
+func TestDOCXNativeCleanupKeepsRepeatedBody(t *testing.T) {
+	checkDOCXCleanup(t, NewDOCXParser(), OfficeOxide)
+}

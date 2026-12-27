@@ -136,3 +136,24 @@ func TestDOCXListParagraphsAndTextBoxInReadingOrder(t *testing.T) {
 		t.Fatalf("got %q, want %q", texts, want)
 	}
 }
+
+func TestDOCXFigureContextStopsAtAdjacentImages(t *testing.T) {
+	p := NewDOCXParser()
+	p.libType = Builtin
+	before := strings.Repeat("甲", 600)
+	after := strings.Repeat("乙", 600)
+	data := docxBodyFixture(t, `<w:p><w:r><w:t>Previous</w:t></w:r></w:p><w:p><w:r><w:t>`+before+`</w:t></w:r></w:p>
+ <w:p><w:r><a:blip r:embed="fig"/><a:blip r:embed="abs"/></w:r></w:p>
+ <w:p><w:r><w:t>`+after+`</w:t></w:r></w:p>`)
+	for _, format := range []string{"json", "markdown"} {
+		p.ConfigureFromSetup(map[string]any{"output_format": format})
+		r := p.ParseWithResult(t.Context(), "doc.docx", data)
+		if r.Err != nil {
+			t.Fatal(r.Err)
+		}
+		figs := r.File["figures"].([]map[string]any)
+		if len(figs) != 2 || figs[0]["context_above"] != strings.Repeat("甲", 512) || figs[0]["context_below"] != "" || figs[1]["context_above"] != "" || figs[1]["context_below"] != strings.Repeat("乙", 512) || figs[0]["marker"] != before || figs[1]["marker"] != before {
+			t.Errorf("%s: check adjacent boundaries and 512 character captions", format)
+		}
+	}
+}

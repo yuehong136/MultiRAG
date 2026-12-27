@@ -15,6 +15,7 @@
 
 import re
 from io import BytesIO
+from typing import Any
 
 from docx import Document
 
@@ -78,36 +79,41 @@ def remove_toc_pdf(items, outlines):
     return items
 
 
-def remove_toc_word(items, outlines):
+def remove_toc_word(items: list[Any], outlines: list[tuple[str, int, int | None]]) -> list[Any]:
     if not outlines:
-        filtered_items, _ = remove_toc(items)
-        return filtered_items
-    outline_titles = [title.split("@@")[0].strip().lower() for title, _, _ in outlines if title]
-    if outline_titles:
-        indexed = [(_item_text(item), i) for i, item in enumerate(items)]
-        i = 0
-        while i < len(indexed):
-            if not re.match(r"(contents|目录|目次|table of contents|致谢|acknowledge)$", indexed[i][0].split("@@")[0].strip().lower()):
-                i += 1
-                continue
-            indexed.pop(i)
-            while i < len(indexed):
-                text = indexed[i][0]
-                normalized = text.split("@@")[0].strip().lower()
-                if not normalized:
-                    indexed.pop(i)
-                    continue
-                if any(normalized.startswith(title) or title.startswith(normalized) for title in outline_titles):
-                    indexed.pop(i)
-                    continue
-                if re.search(r"(\.{2,}|…{2,}|·{2,}|[ ]{2,})\s*\d+\s*$", text):
-                    indexed.pop(i)
-                    continue
+        return remove_toc(items)[0]
+
+    def title(text: str) -> str:
+        return re.sub(r"^#{1,6}\s+", "", text.split("@@", 1)[0].strip()).casefold()
+
+    def underline(index: int) -> bool:
+        return index < len(items) and isinstance(items[index], str) and re.fullmatch(r"(?:={3,}|-{3,})", items[index].strip()) is not None
+
+    titles = {title(text) for text, _, _ in outlines if text}
+    kept = []
+    i = 0
+    while i < len(items):
+        if title(_item_text(items[i])) not in {"contents", "目录", "目次", "table of contents", "致谢", "acknowledge"}:
+            kept.append(items[i])
+            i += 1
+            continue
+        i += 1
+        if underline(i):
+            i += 1
+        while i < len(items):
+            item = items[i]
+            text = _item_text(item).strip()
+            # Both the real heading and a contents entry may match the same
+            # outline. Preserve the heading itself and adjacent non-text blocks.
+            if isinstance(item, dict) and (item.get("image") is not None or item.get("table") or item.get("style", "").casefold().startswith("heading")):
                 break
-            break
-        items = [items[i] for _, i in indexed]
-    filtered_items, _ = remove_toc(items)
-    return filtered_items
+            if isinstance(item, str) and (underline(i + 1) or re.match(r"^#{1,6}\s+", text)):
+                break
+            name = title(text)
+            if name and not re.search(r"(\.{2,}|…{2,}|·{2,}|[ ]{2,})\s*\d+\s*$", text) and not any(name.startswith(t) or t.startswith(name) for t in titles):
+                break
+            i += 1
+    return kept
 
 
 def _item_text(item):
