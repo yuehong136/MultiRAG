@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import Document
 from common import settings
+from common.doc_store.doc_store_base import MatchTextExpr
 from tests.support.rest_chunk_retrieval_contract import RestChunkContract
 from tests.support.rest_chunk_retrieval_contract import rest_chunk_contract as rest_chunk_contract
 from tests.support.rest_chunk_retrieval_contract import runtime_upload_api as runtime_upload_api
@@ -373,3 +374,31 @@ def test_single_and_batch_delete_disappear_from_retrieval_without_dropping_survi
         response = ctx.request("DELETE", json={"chunk_ids": deleted})
         assert response.status_code == 200 and response.json()["code"] == 0, response.text
         assert_visible(survivors)
+
+
+def test_hybrid_weight_relaxes_text_only_for_the_requested_document(rest_chunk_contract: RestChunkContract, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = rest_chunk_contract
+    enabled = ctx.add("contract risk report")["id"]
+    hidden = ctx.add("contract hidden")["id"]
+    ctx.wait_for_count(2)
+    assert ctx.request("PATCH", ctx.path + "/" + hidden, json={"available": False}).json()["code"] == 0
+    before = ctx.snapshot()
+    store = settings.retriever.dataStore
+    original = store.search
+    seen: list[tuple[dict[str, Any], float]] = []
+
+    def observe(*args: Any, **kwargs: Any) -> Any:
+        for expression in args[3]:
+            if isinstance(expression, MatchTextExpr):
+                seen.append((args[2].copy(), expression.extra_options["minimum_should_match"]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "search", observe)
+    for weight, expected in [(0.79, 0.3), (0.8, 0.0), (1.0, 0.0)]:
+        seen.clear()
+        response = ctx.retrieve(question="contract risk report", search_mode={"type": "hybrid"}, document_ids=[ctx.env["doc"]], vector_similarity_weight=weight)
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        assert [row["id"] for row in response.json()["data"]["chunks"]] == [enabled]
+        assert len(seen) == 1 and seen[0][1] == expected
+        assert seen[0][0]["doc_id"] == [ctx.env["doc"]] and seen[0][0]["available_int"] == 1
+    assert ctx.snapshot() == {**before, "model_calls": before["model_calls"] + ["bundle", "query"] * 3}
