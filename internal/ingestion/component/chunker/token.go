@@ -320,130 +320,68 @@ func (c *TokenChunkerComponent) lengthWindows(text string) ([]string, error) {
 	return windows, nil
 }
 
-// mergeByTokenSize uses the chunk library's split + postprocess-merge
-// to combine the payload into chunks of approximately
-// chunk_token_size runes. Mirrors python's `naive_merge` fallback
-// (token_chunker.py:319-324) at the wire-shape level; the merge
-// strategy is the Go chunk library's "greedy" approximation.
-//
-// This caller uses the typed chunk.Run entry point directly:
-// same operator sequence, no DSL round-trip.
-var sentenceDelimiter = regexp.MustCompile(`(\n|[!?。；！？]|\.\s)`)
+// Sentence marks belong to the preceding text. A period followed by a space
+// is deliberately not a boundary: abbreviations and initials contain it too.
+var sentenceDelimiter = regexp.MustCompile("[!?。；！？]+|\\n+")
+var whitespaceSeparator = regexp.MustCompile("\\n[ \\t]+\\n")
 
 func (c *TokenChunkerComponent) mergeByTokenSize(text string, childrenPattern *regexp.Regexp) map[string]any {
-	target := c.param.ChunkTokenSize
-	overlapPct := c.param.OverlappedPercent
-
-	// Split into paragraph-aligned sections.
-	sections := splitIntoSections(text)
-	if len(sections) == 0 {
+	text = removeTag(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"))
+	text = strings.TrimSpace(text)
+	if text == "" {
 		return emptyOutputs()
 	}
-
-	// Sentence/clause-boundary regex for splitting oversized sections.
-	// Matches Python's default delimiter "\n。；！？" plus English ". " fallback.
-	sentenceDelim := sentenceDelimiter
-
-	var cks []string // chunk texts
-	var tkns []int   // token counts per chunk
-
-	// mergeOrNew mirrors Python add_chunk in naive_merge:
-	//   - If the current chunk is empty or would overflow the
-	//     threshold → start a new chunk (with optional overlap prefix).
-	//   - Otherwise → merge into the current chunk.
-	mergeOrNew := func(segment string, tokens int) {
-		threshold := float64(target) * (100 - overlapPct) / 100.0
-		if len(cks) == 0 || float64(tkns[len(tkns)-1]) > threshold {
-			seg := segment
-			segTokens := tokens
-			if overlapPct > 0 && len(cks) > 0 {
-				prev := removeTag(cks[len(cks)-1])
-				// Take the last overlapped_percent of the previous chunk
-				// (in runes, matching Python's len(overlapped) * ratio).
-				prevRunes := []rune(prev)
-				cut := int(float64(len(prevRunes)) * (100 - overlapPct) / 100.0)
-				if cut < len(prevRunes) {
-					suffix := string(prevRunes[cut:])
-					seg = suffix + segment
-					segTokens = tokenizeStr(seg)
-				}
-			}
-			cks = append(cks, seg)
-			tkns = append(tkns, segTokens)
-		} else {
-			cks[len(cks)-1] += segment
-			tkns[len(tkns)-1] += tokens
-		}
+	budget := c.param.ChunkTokenSize
+	if budget <= 0 || tokenizeStr(text) <= budget {
+		return chunkOutputs(applyChildrenDelim([]string{text}, childrenPattern))
 	}
 
-	for _, sec := range sections {
-		sec = strings.TrimSpace(sec)
-		if sec == "" {
-			continue
+	// Keep a plain run of line breaks with the next sentence. The historical
+	// space-only paragraph separator still contributes one newline on overlap.
+	text = whitespaceSeparator.ReplaceAllString(text, "\n")
+	share := (100 - c.param.OverlappedPercent) / 100
+	threshold := float64(budget) * share
+	var chunks []string
+	var current strings.Builder
+	// The leading newline is part of the overlap calculation, as in naive_merge.
+	current.WriteByte('\n')
+	tokens := 0
+	appendPart := func(part string) {
+		if part == "" {
+			return
 		}
-		t := "\n" + sec
-		tn := tokenizeStr(t)
-
-		if tn < 8 {
-			// Tiny section — always merge into the previous chunk.
-			if len(cks) > 0 {
-				cks[len(cks)-1] += t
-				tkns[len(tkns)-1] += tn
-			} else {
-				cks = append(cks, t)
-				tkns = append(tkns, tn)
+		if float64(tokens) > threshold {
+			previous := current.String()
+			chunks = append(chunks, strings.TrimSpace(previous))
+			current.Reset()
+			tokens = 0
+			if share < 1 {
+				runes := []rune(previous)
+				current.WriteString(string(runes[int(float64(len(runes))*share):]))
 			}
-			continue
 		}
-
-		if tn <= target {
-			mergeOrNew(t, tn)
-			continue
+		if tokens == 0 {
+			current.WriteString(part)
+			tokens = tokenizeStr(current.String())
+			return
 		}
-
-		// Oversized section: split on sentence delimiters, then merge.
-		parts := sentenceDelim.Split(sec, -1)
-		for _, part := range parts {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-			p := "\n" + part
-			pn := tokenizeStr(p)
-			if pn < 8 {
-				if len(cks) > 0 {
-					cks[len(cks)-1] += p
-					tkns[len(tkns)-1] += pn
-				} else {
-					cks = append(cks, p)
-					tkns = append(tkns, pn)
-				}
-				continue
-			}
-			mergeOrNew(p, pn)
-		}
+		current.WriteString(part)
+		tokens += tokenizeStr(part)
 	}
-
-	trimmed := cks[:0]
-	for _, ch := range cks {
-		if ch = strings.TrimSpace(ch); ch != "" {
-			trimmed = append(trimmed, ch)
+	start := 0
+	for _, match := range sentenceDelimiter.FindAllStringIndex(text, -1) {
+		end := match[1]
+		if text[match[0]] == '\n' {
+			end = match[0]
 		}
+		appendPart(text[start:end])
+		start = end
 	}
-	return chunkOutputs(applyChildrenDelim(trimmed, childrenPattern))
-}
-
-// splitIntoSections partitions text into paragraph-level sections by
-// splitting on double-newline boundaries. This mirrors the caller side
-// in Python's naive_merge where sections are pre-split before merging.
-func splitIntoSections(text string) []string {
-	if text == "" {
-		return nil
+	appendPart(text[start:])
+	if tail := strings.TrimSpace(current.String()); tail != "" {
+		chunks = append(chunks, tail)
 	}
-	// Split on consecutive newlines (paragraph boundaries).
-	re := regexp.MustCompile(`\n\s*\n`)
-	parts := re.Split(text, -1)
-	return parts
+	return chunkOutputs(applyChildrenDelim(chunks, childrenPattern))
 }
 
 // invokeJSONPayload handles structured upstream input. Items fan
@@ -561,9 +499,12 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 // chunkFromItem mirrors _build_json_chunks for a single item.
 func chunkFromItem(it schema.ChunkDoc, delimPattern *regexp.Regexp) []schema.ChunkDoc {
 	ckType := itemDocType(it)
-	txt := itemTextOrFallback(it)
+	txt := removeTag(itemTextOrFallback(it))
 	if ckType != "text" {
 		return []schema.ChunkDoc{buildChunkDoc(it, ckType, txt, "", "")}
+	}
+	if strings.TrimSpace(txt) == "" && it.Image == "" && it.ImgID == "" {
+		return nil
 	}
 	if delimPattern == nil {
 		return []schema.ChunkDoc{buildChunkDoc(it, "text", txt, "", "")}

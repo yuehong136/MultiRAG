@@ -622,3 +622,53 @@ func TestTokenChunkerClampsOverlapBeforeMerging(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenChunkerBoundariesAndParserPositions(t *testing.T) {
+	invoke := func(format string, value any, budget int) []map[string]any {
+		t.Helper()
+		c, err := NewTokenChunker(map[string]any{"chunk_token_size": budget, "delimiter_mode": "token_size", "delimiters": []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "file", "output_format": format, format: value})
+		if err != nil || out["_ERROR"] != nil {
+			t.Fatalf("%v %v", out["_ERROR"], err)
+		}
+		rows, _ := out["chunks"].([]map[string]any)
+		return rows
+	}
+	const tag = "@@7\t1\t8\t2\t9##"
+	for _, sep := range []string{"\n", "\r\n", "\r"} {
+		rows := invoke("text", "one"+tag+sep+sep+sep+"two"+sep+"three", 128)
+		if len(rows) != 1 || rows[0]["text"] != "one\n\n\ntwo\nthree" {
+			t.Errorf("blank lines: %#v", rows)
+		}
+	}
+	long := strings.Repeat("U.S. and U.K. 中文", 200) + "tail"
+	if rows := invoke("text", long, 8); len(rows) != 1 || rows[0]["text"] != long {
+		t.Error("unbroken text was split or truncated")
+	}
+	text := strings.Repeat("A!?乙；丙！丁。", 80) + "end"
+	rows := invoke("text", text, 8)
+	var restored strings.Builder
+	for _, row := range rows {
+		restored.WriteString(row["text"].(string))
+	}
+	if len(rows) < 3 || restored.String() != text {
+		t.Errorf("short sentence run: %d chunks, %d bytes", len(rows), restored.Len())
+	}
+	rows = invoke("json", []any{map[string]any{"text": "alpha" + tag, "positions": [][]int{{7, 1, 8, 2, 9}}}, map[string]any{"text": tag}}, 128)
+	if len(rows) != 1 || rows[0]["text"] != "alpha" || rows[0]["positions"] == nil {
+		t.Errorf("structured positions: %#v", rows)
+	}
+	params := defaultsToken(tokenChunkerParam{})
+	params.OverlappedPercent = 30
+	params.Update(map[string]any{"chunk_token_size": 200})
+	if params.OverlappedPercent != 30 {
+		t.Fatal("sparse update reset overlap")
+	}
+	params.Update(map[string]any{"overlapped_percent": 0})
+	if params.OverlappedPercent != 0 {
+		t.Fatal("explicit zero ignored")
+	}
+}

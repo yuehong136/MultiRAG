@@ -111,13 +111,35 @@ def _split_text_by_pattern(text, pattern):
 
 
 def _merge_plain_text(payload: str, chunk_token_size: int, percent: int, mode: str) -> list[str]:
-    sections: list[str] | str = payload
-    if mode == "token_size" and percent:
-        # naive_merge inserts one newline per section. Retain the rest of
-        # the blank-line separator on the following text.
-        normalized = payload.replace("\r\n", "\n").replace("\r", "\n")
-        sections = re.split(r"\n(?=[ \t]*\n)", normalized)
-    return naive_merge(sections, chunk_token_size, "", percent)
+    text = RAGFlowPdfParser.remove_tag(payload.replace("\r\n", "\n").replace("\r", "\n")).strip()
+    if mode != "token_size":
+        return naive_merge(text, chunk_token_size, "", percent)
+    if not text:
+        return []
+    if chunk_token_size <= 0 or num_tokens_from_string(text) <= chunk_token_size:
+        return [text]
+
+    # Keep punctuation with its sentence, line breaks with the next one.
+    # Space-only paragraph separators retain the previous overlap convention.
+    text = re.sub(r"\n[ \t]+\n", "\n", text)
+    pieces = re.split(r"(?<=[!?。；！？])(?![!?。；！？])|(?<!\n)(?=\n)", text)
+    share = (100 - percent) / 100
+    threshold = chunk_token_size * share
+    chunks: list[str] = []
+    current = "\n"
+    tokens = 0
+    for piece in pieces:
+        if not piece:
+            continue
+        if tokens > threshold:
+            chunks.append(current.strip())
+            current = current[int(len(current) * share) :] if percent else ""
+            tokens = 0
+        current += piece
+        tokens += num_tokens_from_string(piece if tokens else current)
+    if tail := current.strip():
+        chunks.append(tail)
+    return chunks
 
 
 def _split_by_length(text: str, chunk_size: int, overlap: int) -> list[str]:
@@ -165,6 +187,8 @@ def _build_json_chunks(json_result: list[dict[str, Any]], delimiter_pattern: str
         if not isinstance(text, str):
             text = ""
 
+        if length is None:
+            text = RAGFlowPdfParser.remove_tag(text)
         preview_positions = extract_pdf_positions(item)
         img_id = item.get("img_id")
         image = item.get("image")

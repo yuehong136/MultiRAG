@@ -180,3 +180,29 @@ async def test_token_overlap_applies_to_text_and_structured_rows(graph: Graph, r
     assert "_ERROR" not in parsed
     assert [row["text"] for row in parsed["chunks"]] == [first, suffix(first) + second, "table", "after", "image", "last"]
     assert parsed["chunks"][4]["img_id"] == "source"
+
+
+async def test_token_budget_normalizes_blank_lines_and_keeps_punctuation(graph: Graph) -> None:
+    settings = TokenChunkerParam()
+    settings.update({"delimiter_mode": "token_size", "delimiters": [], "chunk_token_size": 128, "overlapped_percent": 30})
+    settings.update({"chunk_token_size": 128})
+    assert settings.overlapped_percent == 30
+    settings.update({"overlapped_percent": 0})
+    assert settings.overlapped_percent == 0
+    tag = "@@7\t1\t8\t2\t9##"
+    for sep in ("\n", "\r", "\r\n"):
+        result = await TokenChunker(graph, "text", settings).invoke(name="sample.txt", output_format="text", text=f"one{tag}{sep * 3}two{sep}three")
+        assert [row["text"] for row in result["chunks"]] == ["one\n\n\ntwo\nthree"]
+    settings.chunk_token_size = 8
+    long = "U.S. and U.K. 中文" * 200 + "tail"
+    result = await TokenChunker(graph, "text", settings).invoke(name="sample.txt", output_format="text", text=long)
+    assert [row["text"] for row in result["chunks"]] == [long]
+    text = "A!?乙；丙！丁。" * 80 + "end"
+    result = await TokenChunker(graph, "text", settings).invoke(name="sample.txt", output_format="text", text=text)
+    assert len(result["chunks"]) > 2
+    assert "".join(row["text"] for row in result["chunks"]) == text
+    source = [{"text": "alpha" + tag, "positions": [[7, 1, 8, 2, 9]]}, {"text": tag}]
+    result = await TokenChunker(graph, "json", settings).invoke(name="incoming.txt", output_format="json", json=source)
+    assert [row["text"] for row in result["chunks"]] == ["alpha"]
+    assert result["chunks"][0]["page_num_int"] == [7]
+    assert source[0]["text"] == "alpha" + tag
