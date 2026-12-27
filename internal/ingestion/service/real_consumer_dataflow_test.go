@@ -517,27 +517,49 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	}
 
 	if useResume {
-		// Select a built-in parser while a dataset canvas is configured. A
-		// subsequent explicit NULL must restore inheritance.
+		// A legacy NULL inherits the dataset canvas. New selections require
+		// explicit modes, including the switch back to the dataset canvas.
 		newID := utility.GenerateUUID()
 		if err := db.Create(&entity.Document{ID: newID, KbID: kb, Name: &name, Location: &loc, Type: "doc", ParserID: "naive", Status: &active, ParserConfig: entity.JSONMap{}}).Error; err != nil {
 			t.Fatal(err)
 		}
 		parser := "naive"
+		checkSelection := func(parserID string, pipelineID *string, resolved string) {
+			t.Helper()
+			var stored entity.Document
+			if err := db.Where("id=?", newID).First(&stored).Error; err != nil {
+				t.Fatal(err)
+			}
+			if stored.ParserID != parserID || (stored.PipelineID == nil) != (pipelineID == nil) ||
+				(pipelineID != nil && *stored.PipelineID != *pipelineID) || docsvc.ResolveIngestionPipelineID(&stored, &dataset) != resolved {
+				t.Fatalf("unexpected document selection: parser=%q pipeline=%v resolved=%q", stored.ParserID, stored.PipelineID, docsvc.ResolveIngestionPipelineID(&stored, &dataset))
+			}
+		}
+		checkSelection(parser, nil, canvas)
 		for _, tc := range []struct {
 			field string
 			req   docsvc.UpdateDatasetDocumentRequest
 			want  string
 		}{
-			{"parser_id", docsvc.UpdateDatasetDocumentRequest{ParserID: &parser}, ""},
-			{"pipeline_id", docsvc.UpdateDatasetDocumentRequest{}, canvas},
+			{"parser_id", docsvc.UpdateDatasetDocumentRequest{ParseType: new(1), ParserID: &parser}, ""},
+			{"pipeline_id", docsvc.UpdateDatasetDocumentRequest{ParseType: new(2), PipelineID: &canvas}, canvas},
 		} {
-			if _, code, err := docs.UpdateDatasetDocument(t.Context(), owner, kb, newID, &tc.req, map[string]bool{tc.field: true}); err != nil || code != 0 {
+			legacy := docsvc.UpdateDatasetDocumentRequest{ParserID: tc.req.ParserID}
+			if _, code, err := docs.UpdateDatasetDocument(t.Context(), owner, kb, newID, &legacy, map[string]bool{tc.field: true}); code != common.CodeDataError || err == nil || err.Error() != "parse_type is required when selecting a parser" {
+				t.Fatal("legacy request", tc.field, code, err)
+			}
+			if tc.field == "parser_id" {
+				checkSelection(parser, nil, canvas)
+			} else {
+				checkSelection(parser, &empty, "")
+			}
+			if _, code, err := docs.UpdateDatasetDocument(t.Context(), owner, kb, newID, &tc.req, map[string]bool{"parse_type": true, tc.field: true}); err != nil || code != 0 {
 				t.Fatal(tc.field, code, err)
 			}
-			var stored entity.Document
-			if err := db.Where("id=?", newID).First(&stored).Error; err != nil || docsvc.ResolveIngestionPipelineID(&stored, &dataset) != tc.want {
-				t.Fatalf("%s selection failed: stored=%v err=%v", tc.field, stored.PipelineID, err)
+			if tc.field == "parser_id" {
+				checkSelection(parser, &tc.want, tc.want)
+			} else {
+				checkSelection("", &tc.want, tc.want)
 			}
 		}
 	}
