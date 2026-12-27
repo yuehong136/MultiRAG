@@ -223,7 +223,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 	if reader.QueryRow("SELECT tenant_llm_id,tenant_embd_id,tenant_asr_id FROM t_ai_tenants WHERE id=$1", ownerID).Scan(&storedChatID, &storedEmbedID, &storedASRID) != nil || storedChatID != chatID || storedEmbedID != embedID || storedASRID != asrID {
 		t.Fatal("actual tenant default consumer lost numeric binding")
 	}
-	dataset, code, err := datasetsvc.NewDatasetService().CreateDataset(&service.CreateDatasetRequest{Name: "numeric-default-" + suffix}, ownerID)
+	dataset, code, err := datasetsvc.NewDatasetService().CreateDataset(t.Context(), &service.CreateDatasetRequest{Name: "numeric-default-" + suffix}, ownerID)
 	if err != nil || code != common.CodeSuccess || dataset == nil {
 		t.Fatal("actual dataset consumer rejected admin default configuration")
 	}
@@ -237,7 +237,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		t.Fatal("dataset default lost canonical selector or tenant numeric binding")
 	}
 	memories := service.NewMemoryService()
-	memory, err := memories.CreateMemory(ownerID, &service.CreateMemoryRequest{Name: "configured-default-" + suffix, MemoryType: []string{"raw"}, LLMID: chatSelector, EmbdID: embedSelector})
+	memory, err := memories.CreateMemory(t.Context(), ownerID, &service.CreateMemoryRequest{Name: "configured-default-" + suffix, MemoryType: []string{"raw"}, LLMID: chatSelector, EmbdID: embedSelector})
 	if err != nil || memory == nil {
 		t.Fatal("actual memory consumer could not create configured memory")
 	}
@@ -273,7 +273,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 	if reader.QueryRow("SELECT llm_id,tenant_llm_id FROM t_ai_tenants WHERE id=$1", ownerID).Scan(&retainedSelector, &storedChatID) != nil || retainedSelector != legacySelector || storedChatID != legacy.ID || legacySnapshot() != beforeLegacy {
 		t.Fatal("admin initialization rewrote existing numeric rows or selectors")
 	}
-	legacyMemory, err := memories.CreateMemory(ownerID, &service.CreateMemoryRequest{Name: "existing-default-" + suffix, MemoryType: []string{"raw"}, LLMID: legacySelector, EmbdID: embedSelector})
+	legacyMemory, err := memories.CreateMemory(t.Context(), ownerID, &service.CreateMemoryRequest{Name: "existing-default-" + suffix, MemoryType: []string{"raw"}, LLMID: legacySelector, EmbdID: embedSelector})
 	if err != nil || legacyMemory == nil || legacyMemory.TenantLLMID == nil || *legacyMemory.TenantLLMID != fmt.Sprint(legacy.ID) {
 		t.Fatal("existing numeric selector no longer resolves in memory consumer")
 	}
@@ -295,7 +295,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		if err := users.SetTenantInfo(t.Context(), ownerID, &service.SetTenantInfoRequest{LLMID: &denied}); err == nil {
 			t.Fatal("tenant settings accepted unavailable numeric binding")
 		}
-		if result, err := memories.CreateMemory(ownerID, &service.CreateMemoryRequest{Name: "denied-default-" + suffix, MemoryType: []string{"raw"}, LLMID: denied, EmbdID: embedSelector}); err == nil || result != nil {
+		if result, err := memories.CreateMemory(t.Context(), ownerID, &service.CreateMemoryRequest{Name: "denied-default-" + suffix, MemoryType: []string{"raw"}, LLMID: denied, EmbdID: embedSelector}); err == nil || result != nil {
 			t.Fatal("memory consumer accepted a cross-tenant or inactive numeric binding")
 		}
 	}

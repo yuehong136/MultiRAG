@@ -227,7 +227,7 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 			before := snapshot()
 			writes := memoryWrites
 			requestBefore, _ := json.Marshal(req)
-			result, err := memories.CreateMemory(owner, req)
+			result, err := memories.CreateMemory(t.Context(), owner, req)
 			requestAfter, _ := json.Marshal(req)
 			if err == nil || result != nil || snapshot() != before || memoryWrites != writes || string(requestBefore) != string(requestAfter) {
 				t.Fatal("invalid memory binding reached INSERT, changed request, or modified SQL")
@@ -260,7 +260,7 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			reqBefore, _ := json.Marshal(test.req)
-			result, err := memories.CreateMemory(owner, test.req)
+			result, err := memories.CreateMemory(t.Context(), owner, test.req)
 			reqAfter, _ := json.Marshal(test.req)
 			if err != nil || result == nil || string(reqBefore) != string(reqAfter) {
 				t.Fatal("owned active model binding no longer creates memory")
@@ -301,7 +301,7 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 	}
 	before := snapshot()
 	writes := memoryWrites
-	if result, err := memories.CreateMemory(owner, nil); err == nil || result != nil || snapshot() != before || memoryWrites != writes {
+	if result, err := memories.CreateMemory(t.Context(), owner, nil); err == nil || result != nil || snapshot() != before || memoryWrites != writes {
 		t.Fatal("nil creation request reached SQL INSERT")
 	}
 	journal.Event("memory-model-binding-contract-readback", map[string]any{"tenant_id": owner, "chat_id": chat.ID, "embedding_id": embed.ID, "retained_factory": factory, "successful_memories": 4, "denied_before_memory_INSERT": 28, "positive_numeric_bindings": true, "provider_IO": false, "update_memory_scope": "not changed"})
