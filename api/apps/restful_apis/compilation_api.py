@@ -16,6 +16,7 @@ from api.db.db_models import CompilationRow as Row
 from api.db.db_models import Document, Knowledgebase, Task, get_async_db
 from api.db.services.compilation_service import can_write_dataset, dataset, document_mark, page_payload, page_version
 from api.db.services.compilation_template_group_service import saved_template_names
+from api.db.services.compiled_navigation_service import delete_navigation, navigation_rows, revision_of
 from api.db.services.compiled_skill_service import delete_skills
 from api.db.services.file_commit_service import CommitError
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
@@ -63,15 +64,21 @@ def _scope(kb: Knowledgebase) -> tuple[Any, ...]:
 
 
 @router.get("/navigation")
-async def navigation(db: DB, kb: Read) -> Data:
-    query = select(Row.payload).where(*_scope(kb), Row.kind == "dataset_nav", Row.domain == "structure").order_by(Row.doc_id, Row.payload["template_order"].as_integer(), Row.id)
-    manifests = list(await db.scalars(query))
+async def navigation(db: DB, kb: Read, user: User, response: Response) -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    manifests = [record.payload for record in await navigation_rows(db, kb)]
+    try:
+        contents = await _read(kb, manifests)
+    except KeyError as error:
+        if manifests != [record.payload for record in await navigation_rows(db, kb)]:
+            raise CommitError(409, "Navigation changed. Please refresh.") from error
+        raise CommitError(503, "Navigation data unavailable") from error
     names = dict((await db.execute(select(Document.id, Document.name).where(Document.kb_id == kb.id, Document.status == "1"))).tuples().all())
     clusters = []
     documents: dict[str, Data] = {}
-    for row in await _read(kb, manifests):
+    for row in contents:
         doc_id = row["doc_id"]
-        item = {"parent_kwd": row.get("parent_kwd", "root"), "depth_int": row.get("depth_int", 0)}
+        item = {"id": row["id"], "parent_kwd": row.get("parent_kwd", "root"), "depth_int": row.get("depth_int", 0)}
         if row.get("type_kwd") == "nav_cluster":
             members = row["doc_ids_kwd"]
             if members and set(members) <= names.keys():
@@ -84,7 +91,32 @@ async def navigation(db: DB, kb: Read) -> Data:
         if node["parent_kwd"] not in parents:
             node.update(parent_kwd="root", depth_int=0)
     markdown = "\n".join(f"- **{key}**: {' '.join(value['md_with_weight'].splitlines())}" for key, value in documents.items())
-    return success({"doc_count_int": len(documents), "doc_ids_kwd": list(documents), "md_with_weight": markdown, "clusters": clusters, "documents": list(documents.values())})
+    if not await dataset(db, kb.id, user) or manifests != [record.payload for record in await navigation_rows(db, kb)]:
+        raise CommitError(409, "Navigation changed. Please refresh.")
+    return success(
+        {
+            "revision": revision_of(manifests),
+            "can_delete": await can_write_dataset(db, kb.id, user),
+            "doc_count_int": len(documents),
+            "doc_ids_kwd": list(documents),
+            "md_with_weight": markdown,
+            "clusters": clusters,
+            "documents": list(documents.values()),
+        }
+    )
+
+
+Revision = Annotated[str, Query(pattern="^[0-9a-f]{64}$")]
+
+
+@router.delete("/navigation")
+async def clear_navigation(db: DB, kb: Write, revision: Revision) -> Data:
+    return success({"deleted": await delete_navigation(db, kb, None, revision)})
+
+
+@router.delete("/navigation/{node_id}")
+async def remove_navigation_node(db: DB, kb: Write, node_id: str, revision: Revision) -> Data:
+    return success({"deleted": await delete_navigation(db, kb, node_id, revision)})
 
 
 @router.get("/any_artifact")

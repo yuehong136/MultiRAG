@@ -8,7 +8,8 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from api.db.services.compiled_skill_service import _prune, _stage, _unlink
+from api.db.services.compiled_output_service import stage_index
+from api.db.services.compiled_skill_service import _prune, _unlink
 from api.db.services.file_commit_service import CommitError
 from core.svr.dataset_skill_generator import SkillNode, skill_node_es_row, skill_tree_node
 from core.utils.compilation_index import CompilationIndex
@@ -63,7 +64,7 @@ async def test_cancel_during_milvus_staging_removes_the_new_keys() -> None:
         return result
 
     index.write.side_effect = write
-    task = asyncio.create_task(_stage(index, rows))
+    task = asyncio.create_task(stage_index(index, rows))
     assert await asyncio.to_thread(entered.wait, 5)
     task.cancel()
     release.set()
