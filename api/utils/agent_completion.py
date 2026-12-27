@@ -78,6 +78,47 @@ def public_agent_event(event: dict[str, Any]) -> dict[str, Any]:
     return event
 
 
+# A published bot shares a canvas event envelope, but never exposes the
+# builder's debug trace. Unknown events must be reviewed before publication.
+_BOT_NODE_FIELDS = ("component_id", "component_name", "component_type", "created_at", "elapsed_time", "status")
+_BOT_TOOL_FIELDS = ("call_id", "component_id", "tool", "tool_type", "status", "duration_ms", "error_code", "expected_output", "files")
+_BOT_EVENT_FIELDS = {
+    "workflow_started": ("created_at",),
+    "workflow_finished": ("created_at", "elapsed_time", "usage", "reference"),
+    "node_started": _BOT_NODE_FIELDS,
+    "node_finished": _BOT_NODE_FIELDS,
+    "tool_call": _BOT_TOOL_FIELDS,
+    "tool_result": _BOT_TOOL_FIELDS,
+    "message": ("content", "start_to_think", "end_to_think", "audio_binary", "reference"),
+    "message_end": ("component_id", "status", "attachment", "downloads", "reference", "auto_play"),
+    "user_inputs": ("component_id", "inputs", "tips", "reference"),
+    "a2ui_command": ("commands", "surface_id", "surface_ids"),
+}
+
+
+def public_agentbot_event(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Project the same public progress for streams and optional JSON traces."""
+    kind = event.get("event")
+    fields = _BOT_EVENT_FIELDS.get(kind) if isinstance(kind, str) else None
+    if fields is None:
+        return None
+    data = event.get("data", {})
+    if not isinstance(data, dict):
+        raise ValueError("Invalid agent event data.")
+    payload = {key: data[key] for key in fields if key in data}
+    if kind == "node_finished" and "outputs" in data:
+        outputs = data["outputs"]
+        if not isinstance(outputs, dict):
+            raise ValueError("Invalid agent node outputs.")
+        if "structured" in outputs:
+            payload["outputs"] = {"structured": outputs["structured"]}
+    if kind == "workflow_finished" and isinstance(usage := payload.get("usage"), dict):
+        payload["usage"] = {key: usage[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens", "calls") if type(usage.get(key)) is int}
+    public = {key: event[key] for key in ("event", "message_id", "task_id", "session_id", "run_id", "created_at") if key in event}
+    public["data"] = payload
+    return normalize_agent_event(public)
+
+
 def parse_agent_completion_chunk(chunk: Any) -> list[dict[str, Any]]:
     """Decode complete SSE chunks, including batched frames and multiline data.
 

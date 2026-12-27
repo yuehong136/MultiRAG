@@ -91,7 +91,13 @@ def test_beta_http_structured_results_match_canvas_and_committed_session(release
     assert response.status_code == 200, response.text
     if stream:
         events = sse_events(response.text)
+        assert response.text.endswith("data:[DONE]\n\n") and response.text.count("[DONE]") == 1
         assert not any(event.get("event") == "error" for event in events)
+        assert {"workflow_started", "node_started", "node_finished", "message_end", "workflow_finished"} <= {event["event"] for event in events}
+        for event in events:
+            assert event["session_id"] and event["message_id"] and event["task_id"]
+            assert "inputs" not in event["data"] and "thoughts" not in event["data"]
+            assert set(event["data"].get("outputs", {})) <= {"structured"}
         assert "".join(event["data"]["content"] for event in events if event.get("event") == "message") == "published answer"
         assert next(event for event in events if event.get("event") == "node_finished" and event["data"]["component_id"] == "Message:answer")["data"]["outputs"]["structured"] == {
             "count": 2,

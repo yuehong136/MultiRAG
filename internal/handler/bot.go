@@ -154,8 +154,9 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 	}
 	body.UserInput = agentFormInputs(body.UserInput)
 	body.Shared = c.GetBool("bot_beta")
-	events, ec, err := h.botService.AgentbotCompletion(
-		c.Request.Context(), user.ID, agentID, body)
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+	events, ec, err := h.botService.AgentbotCompletion(ctx, user.ID, agentID, body)
 	if err != nil {
 		common.ResponseWithCodeData(c, ec, nil, err.Error())
 		return
@@ -167,7 +168,17 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 	var answer strings.Builder
 
 	for ev := range events {
+		if ctx.Err() != nil {
+			return
+		}
 		switch ev.Event {
+		case "workflow_started", "node_started", "node_finished", "tool_call", "tool_result", "message_end":
+			if body.Stream {
+				ev.Data = agentbotProgress(ev)
+				if service.WriteChatbotRunEvent(c.Writer, ev) != nil {
+					return
+				}
+			}
 		case "message":
 			content, _ := ev.Data["content"].(string)
 			if !body.Stream {
@@ -187,16 +198,9 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 			if service.WriteChatbotRunEvent(c.Writer, ev) != nil {
 				return
 			}
-		case "message_end":
-			if body.Stream {
-				ev.Data = map[string]any{}
-				if service.WriteChatbotRunEvent(c.Writer, ev) != nil {
-					return
-				}
-			}
 		case "workflow_finished", "done":
 			if body.Stream {
-				ev.Data = nil
+				ev.Data = agentbotProgress(ev)
 				if ev.Event != "done" && service.WriteChatbotRunEvent(c.Writer, ev) != nil {
 					return
 				}
@@ -226,6 +230,37 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 		}
 	}
 	agentbotCompletionError(c, body.Stream, service.AgentRunEvent{Event: "error"})
+}
+
+// agentbotProgress projects public status without changing the builder's
+// event. In particular, a node's raw inputs, thoughts and provider errors
+// must never travel with its timing or its structured result.
+func agentbotProgress(event service.AgentRunEvent) map[string]any {
+	data := map[string]any{}
+	copyFields := func(keys ...string) {
+		for _, key := range keys {
+			if value, ok := event.Data[key]; ok {
+				data[key] = value
+			}
+		}
+	}
+	switch event.Event {
+	case "workflow_started", "workflow_finished":
+		copyFields("created_at", "elapsed_time")
+	case "node_started", "node_finished":
+		copyFields("component_id", "component_name", "component_type", "created_at", "elapsed_time", "status")
+		if event.Event == "node_finished" {
+			outputs, _ := event.Data["outputs"].(map[string]any)
+			if value, ok := outputs["structured"]; ok {
+				data["outputs"] = map[string]any{"structured": value}
+			}
+		}
+	case "tool_call", "tool_result":
+		copyFields("call_id", "component_id", "tool", "tool_type", "status", "duration_ms", "error_code")
+	case "message_end":
+		copyFields("component_id", "reference")
+	}
+	return data
 }
 
 func agentbotCompletionError(c *gin.Context, stream bool, event service.AgentRunEvent) {
