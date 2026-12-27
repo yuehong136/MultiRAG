@@ -103,14 +103,21 @@ def document_ids(inputs: Sources) -> list[str]:
     return sorted({m["doc_id"] for rows in inputs.values() for m in rows})
 
 
-async def visible_graphs(db: AsyncSession, kb: Knowledgebase, kind: str) -> tuple[list[Data], bool]:
+async def visible_graph_sources(db: AsyncSession, kb: Knowledgebase, kind: str) -> tuple[list[Data], bool, dict[str, list[Data]]]:
+    """Bind the graph and its source rows to the same publication signature."""
     graphs = list(await db.scalars(select(CompilationRow.payload).where(*scope(kb, kind)).order_by(CompilationRow.id)))
     if not graphs:
-        return [], False
+        return [], False, {}
     inputs = _group_sources(await db.scalars(_inputs(kb)), await db.scalars(_groups(kb)), kind)
     versions = {key: signature(rows) for (_, key), rows in inputs.items()}
     live = [g for g in graphs if g["input_signature"] == versions.get(g["compilation_template_ids"][0])]
-    return live, len(live) != len(graphs)
+    keys = {g["compilation_template_ids"][0] for g in live}
+    return live, len(live) != len(graphs), {key: rows for (_, key), rows in inputs.items() if key in keys}
+
+
+async def visible_graphs(db: AsyncSession, kb: Knowledgebase, kind: str) -> tuple[list[Data], bool]:
+    graphs, stale, _ = await visible_graph_sources(db, kb, kind)
+    return graphs, stale
 
 
 def _conflict(db: Session, kb: Knowledgebase, job: str, *, include_self: bool) -> bool:

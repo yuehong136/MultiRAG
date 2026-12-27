@@ -610,6 +610,11 @@ def _structure_row(
     # The projection does not participate in the stable payload hash.
     if kind == "entity" and (name := _entity_name(payload)):
         doc["name_kwd"] = name.lower()
+        aliases = payload.get("aliases")
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        if isinstance(aliases, list):
+            doc["entity_names_kwd"] = [item.strip() for item in aliases if isinstance(item, str) and item.strip()]
     if template_id_str:
         doc["compilation_template_ids"] = [template_id_str]
     if compilation_template_kind:
