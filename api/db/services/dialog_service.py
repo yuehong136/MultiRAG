@@ -1016,8 +1016,9 @@ def chat(
     prompt_config = dialog.prompt_config
     metadata_preferences = resolve_reference_metadata_preferences(kwargs, prompt_config)
     field_map = KnowledgebaseService.get_field_map(db, dialog.kb_ids)
-    # 如果字段映射存在，尝试使用SQL检索答案
-    if field_map and not depth:
+    # SQL, TOC and graph retrieval cannot constrain their results to selected documents.
+    scoped_documents = attachments is not None
+    if field_map and not depth and not scoped_documents:
         logging.debug(f"Use SQL to retrieval:{questions[-1]}")
         ans = asyncio.run(use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True), dialog.kb_ids))
         if ans:
@@ -1116,7 +1117,7 @@ def chat(
                         kb_ids=[kb.id for kb in kbs],
                     )
                 )
-                if prompt_config.get("toc_enhance"):
+                if prompt_config.get("toc_enhance") and not scoped_documents:
                     cks = asyncio.run(retriever.retrieval_by_toc(" ".join(questions), kbinfos["chunks"], tenant_ids, kb_names, chat_mdl, dialog.top_n))
                     if cks:
                         kbinfos["chunks"] = cks
@@ -1126,7 +1127,7 @@ def chat(
                 tav_res = tav.retrieve_chunks(" ".join(questions))
                 kbinfos["chunks"].extend(tav_res["chunks"])
                 kbinfos["doc_aggs"].extend(tav_res["doc_aggs"])
-            if prompt_config.get("use_kg"):
+            if prompt_config.get("use_kg") and not scoped_documents:
                 kg_chat_model_config = get_tenant_default_model_by_type(db, dialog.tenant_id, LLMType.CHAT)
                 ck = asyncio.run(
                     settings.kg_retriever.retrieval(
@@ -1437,8 +1438,9 @@ async def async_chat(
     metadata_preferences = resolve_reference_metadata_preferences(kwargs, prompt_config)
     field_map = await db.run_sync(lambda s: KnowledgebaseService.get_field_map(s, dialog.kb_ids))  # TODO(async-phase4)
     logging.debug(f"field_map retrieved: {field_map}")
-    # 如果字段映射存在，尝试使用SQL检索答案
-    if field_map and not depth:
+    # SQL, TOC and graph retrieval cannot constrain their results to selected documents.
+    scoped_documents = attachments is not None
+    if field_map and not depth and not scoped_documents:
         logging.debug(f"Use SQL to retrieval:{questions[-1]}")
         ans = await use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True), dialog.kb_ids)
         # For aggregate queries (COUNT, SUM, etc.), chunks may be empty but answer is still valid
@@ -1537,7 +1539,7 @@ async def async_chat(
                     search_mode=_retrieval_search_mode(dialog) if embd_mdl is not None else {"sparse": {}},
                     kb_ids=[kb.id for kb in kbs],
                 )
-                if prompt_config.get("toc_enhance"):
+                if prompt_config.get("toc_enhance") and not scoped_documents:
                     cks = await retriever.retrieval_by_toc(" ".join(questions), kbinfos["chunks"], tenant_ids, kb_names, chat_mdl, dialog.top_n)
                     if cks:
                         kbinfos["chunks"] = cks
@@ -1547,7 +1549,7 @@ async def async_chat(
                 tav_res = tav.retrieve_chunks(" ".join(questions))
                 kbinfos["chunks"].extend(tav_res["chunks"])
                 kbinfos["doc_aggs"].extend(tav_res["doc_aggs"])
-            if prompt_config.get("use_kg"):
+            if prompt_config.get("use_kg") and not scoped_documents:
                 # TODO(async-phase4): 遗留同步 service 经 run_sync 桥接
                 kg_chat_mdl = await db.run_sync(
                     lambda s: detached_bundle(

@@ -8,11 +8,11 @@ import re
 import tempfile
 from collections.abc import AsyncGenerator, Generator
 from contextlib import aclosing
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -158,8 +158,20 @@ class ChatbotCompletionRequest(BaseModel):
     question: str | None = ""
     session_id: str | None = None
     stream: bool | None = True
-    internet: bool | None = None
+    internet: StrictBool | Annotated[int, Field(strict=True, ge=0, le=1)] | None = None
+    reasoning: Annotated[int, Field(strict=True, ge=0, le=4)] | StrictBool | None = None
+    doc_ids: str | None = None
     quote: bool | None = False
+
+    @field_validator("doc_ids")
+    @classmethod
+    def normalize_doc_ids(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        ids = dict.fromkeys(part.strip() for part in value.split(","))
+        if "" in ids:
+            raise ValueError("Document IDs must be non-empty")
+        return ",".join(ids)
 
 
 class SearchBotAskRequest(BaseModel):
@@ -581,8 +593,13 @@ async def chatbot_completions(
     except PermissionError as error:
         return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg=str(error))
 
-    if "quote" not in req:
-        req["quote"] = False
+    if body.session_id and not (body.question or "").strip():
+        return get_error_data_result(retcode=RetCode.ARGUMENT_ERROR, retmsg="Question required.")
+    req["quote"] = bool(body.quote)
+    if body.internet is not None:
+        req["internet"] = bool(body.internet)
+    if body.doc_ids is None:
+        req.pop("doc_ids")
 
     if req.get("stream", True):
         resp = AgentStreamingResponse(async_iframe_completion(db, dialog_id, tenant_id=tenant_id, **req), keep_alive_seconds=None, media_type="text/event-stream")
@@ -593,10 +610,13 @@ async def chatbot_completions(
         return resp
 
     try:
-        async for answer in async_iframe_completion(db, dialog_id, tenant_id=tenant_id, **req):
-            return get_result(data=answer)
-    except PermissionError as error:
-        return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg=str(error))
+        async with aclosing(async_iframe_completion(db, dialog_id, tenant_id=tenant_id, **req)) as answers:
+            async for answer in answers:
+                return get_result(data=answer)
+    except PermissionError:
+        return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="Authentication error: no access to this chatbot!")
+    except Exception:
+        return get_error_data_result(retcode=RetCode.SERVER_ERROR, retmsg="Completion failed.")
     return get_error_data_result(retmsg="No answer returned.")
 
 

@@ -447,3 +447,14 @@ def test_session_completion_rejects_invalid_research_before_writes(client: TestC
     response = client.post("/api/v1/chat/completions", json={"chat_id": "dlg-1", "question": "hi", "reasoning": invalid})
     assert response.status_code == 422
     assert chat_route_stubs.updates == []
+
+
+@pytest.mark.parametrize("level", [None, False, True, 0, 1, 2, 3, 4])
+def test_shared_chatbot_preserves_depth_and_normalizes_selected_documents(client: TestClient, level: int | bool | None) -> None:
+    request = _route_module("api.apps.restful_apis.bot").ChatbotCompletionRequest
+    parsed = request(question="q", reasoning=level, internet=1, doc_ids=" d1,d1, d2 ")
+    assert parsed.reasoning == level and type(parsed.reasoning) is type(level)
+    assert parsed.doc_ids == "d1,d2" and parsed.internet == 1
+    assert request(question="q").doc_ids is None
+    assert request(question="q").reasoning is None
+    assert request(question="q").quote is False

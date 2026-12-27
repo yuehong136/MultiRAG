@@ -1255,3 +1255,27 @@ def test_research_citation_pool_matches_the_excerpt_budget() -> None:
     sent = dialog_service._research_knowledge(data, 180)
     assert len(sent) == 1 and dialog_service.num_tokens_from_string(sent[0]) <= 117 and "word" in sent[0]
     assert len(data["chunks"]) == 1 and data["doc_aggs"] == [{"doc_id": "first"}]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("doc_ids", ["d1,d2", ""])
+async def test_chat_document_scope_blocks_unfiltered_table_toc_and_graph(
+    dialog_pipeline_stubs: _PipelineProbe, monkeypatch: pytest.MonkeyPatch, db: Session, async_db: AsyncSession, asynchronous: bool, doc_ids: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    probe = dialog_pipeline_stubs
+    probe.dialog.prompt_config.update(toc_enhance=True, use_kg=True, empty_response="No selected document matched.")
+    fetch = AsyncMock(return_value={"chunks": [], "doc_aggs": []})
+    sql = AsyncMock(side_effect=AssertionError("unscoped table query"))
+    monkeypatch.setattr(dialog_service, "use_sql", sql)
+    monkeypatch.setattr(dialog_service.KnowledgebaseService, "get_field_map", classmethod(lambda *_: {"raw": "string"}))
+    monkeypatch.setattr(dialog_service, "label_question", lambda *_: {})
+    monkeypatch.setattr(dialog_service.settings, "retriever", SimpleNamespace(retrieval=fetch, retrieval_by_children=lambda chunks, *_: chunks))
+    if asynchronous:
+        responses = [item async for item in dialog_service.async_chat(probe.dialog, probe.messages, async_db, stream=False, doc_ids=doc_ids, internet=False)]
+    else:
+        responses = await asyncio.to_thread(lambda: list(dialog_service.chat(probe.dialog, probe.messages, db, stream=False, doc_ids=doc_ids, internet=False)))
+    assert len(responses) == 1 and responses[0]["answer"] == "No selected document matched."
+    assert fetch.await_count == 1 and fetch.call_args.kwargs["doc_ids"] == (["d1", "d2"] if doc_ids else [])
+    sql.assert_not_awaited()
