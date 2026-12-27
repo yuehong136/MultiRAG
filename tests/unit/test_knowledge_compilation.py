@@ -494,3 +494,20 @@ def test_compiler_group_input(groups: Any, expected: list[str] | None) -> None:
     else:
         params.check()
         assert params.compilation_template_group_ids == expected
+
+
+def test_compiler_model_may_be_omitted_without_skipping_other_validation() -> None:
+    from core.flow.compiler.compiler import CompilerParam
+
+    params = CompilerParam()
+    params.update({"compilation_template_group_ids": ["file"]})
+    params.check()
+    assert params.llm_id == ""
+    for invalid in (" ", False, 123):
+        params.llm_id = invalid
+        with pytest.raises(ValueError, match="model reference"):
+            params.check()
+    params.llm_id = ""
+    params.max_tokens = -1
+    with pytest.raises(ValueError):
+        params.check()

@@ -18,7 +18,11 @@ class CompilerParam(ProcessParamBase, LLMParam):
         self.compilation_template_group_ids: list[str] = []
 
     def check(self) -> None:
-        super().check()
+        # This node schedules work. The worker resolves each template's
+        # chat model, then the pipeline, document or tenant default.
+        super().check(require_model=False)
+        if not isinstance(self.llm_id, str) or (self.llm_id and not self.llm_id.strip()):
+            raise ValueError("Invalid compiler model reference")
         groups = self.compilation_template_group_ids
         if isinstance(groups, str):
             groups = [groups]
