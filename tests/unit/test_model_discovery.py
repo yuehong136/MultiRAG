@@ -422,3 +422,40 @@ def test_modelmeta_registry_loads_only_metadata_module_and_surfaces_failure(monk
     }
     assert llm.ModelMeta is registry
     assert imported == ["core.llm.model_meta", "core.llm.model_meta"]
+
+
+async def test_implicit_verification_skips_unusable_rows_without_relaxing_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.provider_verification import remote_probe_model
+
+    rows = [{"id": ""}, {"id": "unavailable", "model_types": ["image_generation", "not-a-model"]}, {"id": " bge-small "}, {"id": "paid-chat"}]
+    session = transport(monkeypatch, lambda request: httpx.Response(200, json={"data": rows}))
+    base = "https://example.invalid/v1"
+    with pytest.raises(DiscoveryError):
+        await model_meta.OpenAIAPICompatible("fixture", base).get_model_list()
+    probe = await remote_probe_model("OpenAI-API-Compatible", "fixture", base)
+    assert probe.model_name == "bge-small" and probe.model_types == ["embedding"]
+    assert len(session) == 2 and all(client.is_closed for client in session)
+    rows[:] = [{"id": "unsupported", "model_types": ["unavailable"]}]
+    with pytest.raises(ValueError, match="No supported model"):
+        await remote_probe_model("OpenAI-API-Compatible", "fixture", base)
+    with pytest.raises(ValueError, match="No supported model"):
+        await remote_probe_model("no-adapter", "fixture", base)
+
+
+async def test_implicit_verification_propagates_cancellation_and_sanitizes_inventory_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.provider_verification import remote_probe_model
+
+    cancel = False
+
+    async def fail(request: httpx.Request) -> httpx.Response:
+        if cancel:
+            raise asyncio.CancelledError
+        raise RuntimeError("sensitive marker")
+
+    session = transport(monkeypatch, fail)
+    with pytest.raises(ValueError, match=r"^Provider inventory unavailable for verification$"):
+        await remote_probe_model("OpenAI-API-Compatible", "fixture", "https://example.invalid")
+    cancel = True
+    with pytest.raises(asyncio.CancelledError):
+        await remote_probe_model("OpenAI-API-Compatible", "fixture", "https://example.invalid")
+    assert len(session) == 2 and all(client.is_closed for client in session)

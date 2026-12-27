@@ -402,8 +402,8 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
             raise ValueError("Custom model duplicates a selected catalog model")
         models = [*custom, *models]
     # A generic endpoint can be registered first and receive models later.
-    # Explicit selections and connection tests must always have a probe target.
-    if not models and not (isinstance(request, InstanceInput) and request.model_ids is None):
+    # Only an implicit verification can consult the remote inventory.
+    if not models and request.model_ids is not None:
         raise ValueError("Select a catalog model or supply a custom model for verification")
     # Validate the entire candidate before any selected model can incur a charge.
     for model in models:
@@ -471,7 +471,8 @@ async def verify_candidate(db: AsyncSession, tenant_id: str, provider_name: str,
         raise ValueError("Connection verification requires a clean transaction")
     provider = await _find_provider(db, tenant_id, provider_name)
     name = catalog_label(provider.provider_name if provider is not None else provider_name)
-    return await _verify_registration(db, tenant_id, provider, name, request, candidate_models(name, request))
+    models = candidate_models(name, request)
+    return await _verify_registration(db, tenant_id, provider, name, request, models)
 
 
 async def _verify_registration(
@@ -482,7 +483,7 @@ async def _verify_registration(
     request: ConnectionCandidate,
     models: list[ModelRegistration],
 ) -> dict[str, Any]:
-    from api.db.services.provider_verification import verify_models
+    from api.db.services.provider_verification import remote_probe_model, verify_models
 
     # An implicit catalog may contain many costly models. Keep the configured
     # single-model probe unless the caller explicitly selected a set.
@@ -496,7 +497,7 @@ async def _verify_registration(
             factory = next(item for item in settings.FACTORY_LLM_INFOS if item["name"] == target)
             preferred = factory.get("default_probe_model")
             selected = models[:1] if preferred is None else [model for model in models if model.model_name == preferred]
-            if not selected:
+            if preferred is not None and not selected:
                 raise ValueError("Default verification model is not in the provider catalog")
     owner = await db.get(Tenant, tenant_id)
     if owner is None or owner.status != "1":
@@ -509,6 +510,9 @@ async def _verify_registration(
     # external I/O; creation rechecks owner/status/uniqueness under its write lock.
     await db.rollback()
     key, base, _region = provider_transport(provider_name, request.api_key, request.base_url, request.region)
+    if not selected and not isinstance(request, InstanceInput) and request.model_ids is None:
+        base = base or _catalog_factory(provider_name, request.region).get("url", "")
+        selected = [await remote_probe_model(provider_name, key, base)]
     return await verify_models(provider_name, key, base, selected)
 
 

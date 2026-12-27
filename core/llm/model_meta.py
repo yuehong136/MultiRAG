@@ -149,7 +149,7 @@ def _string_list(value: Any) -> list[str]:
     return value
 
 
-def inventory(raw: dict[str, Any], key: str = "data", *, limit: int = MAX_MODELS) -> list[dict[str, Any]]:
+def inventory(raw: dict[str, Any], key: str = "data", *, limit: int = MAX_MODELS, probe: bool = False) -> list[dict[str, Any]]:
     models = raw.get(key)
     if not isinstance(models, list) or len(models) > limit or any(not isinstance(item, dict) for item in models):
         raise DiscoveryError("Invalid or excessive model inventory")
@@ -159,6 +159,10 @@ def inventory(raw: dict[str, Any], key: str = "data", *, limit: int = MAX_MODELS
     total = raw.get("total", len(models))
     if type(total) is not int or total != len(models):
         raise DiscoveryError("Inconsistent model inventory total")
+    if probe:
+        # A verification candidate is not a catalog import. Ignore nameless
+        # placeholders only here, after enforcing the complete response budget.
+        models = [{**item, "id": name.strip()} for item in models if isinstance((name := item.get("id")), str) and name.strip()]
     names = [identifier(item.get("id" if key == "data" else "name")) for item in models]
     if len(names) != len(set(names)):
         raise DiscoveryError("Duplicate model identity in remote inventory")
@@ -284,7 +288,7 @@ class OpenAIAPICompatible(Base):
         context = context_length(*(model.get(key) for key in ("max_tokens", "max_completion_tokens", "context_length", "max_model_len")))
         return ModelMetadata(name, types, context, [], name) if types else None
 
-    async def get_model_list(self) -> list[ModelMetadata]:
+    async def get_model_list(self, *, probe: bool = False) -> list[ModelMetadata]:
         base = endpoint(self.base_url)
         headers = authorization(self.api_key, base)
         if self._FACTORY_NAME == "VLLM" and not self.api_key:
@@ -295,7 +299,18 @@ class OpenAIAPICompatible(Base):
             async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
                 target = ensure_api_version(self.base_url) if self._FACTORY_NAME == "OpenAI-API-Compatible" else base + "/v1"
                 raw = await self._request(client, "GET", target + "/models", headers=headers)
-                return [metadata for model in inventory(raw, limit=MAX_INVENTORY_MODELS) if (metadata := self._metadata(model)) is not None]
+                result = []
+                for model in inventory(raw, limit=MAX_INVENTORY_MODELS, probe=probe):
+                    metadata = self._metadata(model)
+                    if metadata is None:
+                        continue
+                    if probe and (declared := model.get("model_types")):
+                        # A capability advertised as unsupported is not an implicit chat model.
+                        if not isinstance(declared, list) or not all(isinstance(kind, str) for kind in declared):
+                            continue
+                        metadata.model_types = [kind.strip() for kind in declared]
+                    result.append(metadata)
+                return result
         except TimeoutError:
             raise DiscoveryError("Model discovery timed out") from None
 
