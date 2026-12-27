@@ -96,6 +96,9 @@ func (v *VLLMModel) chat(name string, messages []Message, apiConfig *APIConfig, 
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if body["tools"] != nil {
+		return decodeIndexedToolResponse(resp.Body, apiConfig, body["tools"])
+	}
 	var result chatReplyWithUsage
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("vllm: decode response: %w", err)
@@ -141,6 +144,9 @@ func (v *VLLMModel) ChatStreamlyWithSender(ctx context.Context, name string, mes
 		return err
 	}
 	defer resp.Body.Close()
+	if body["tools"] != nil {
+		return readIndexedToolStream(resp.Body, apiConfig, true, sender, config, modelUsage)
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	var usage *TokenUsage

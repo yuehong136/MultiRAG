@@ -135,6 +135,9 @@ func (l *LocalAIModel) ChatWithMessages(ctx context.Context, name string, messag
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if body["tools"] != nil {
+		return decodeIndexedToolResponse(resp.Body, local, body["tools"])
+	}
 	var result struct {
 		Choices []struct {
 			Message localAIMessage `json:"message"`
@@ -213,6 +216,14 @@ func (l *LocalAIModel) ChatStreamlyWithSender(parent context.Context, name strin
 		}
 	}()
 	defer func() { close(stopped); <-watchdogDone }()
+	if body["tools"] != nil {
+		reader := &activeModelStream{ReadCloser: resp.Body, active: func() {
+			mu.Lock()
+			lastActive = time.Now()
+			mu.Unlock()
+		}}
+		return readIndexedToolStream(reader, &local, false, sender, config, modelUsage)
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	answered := false

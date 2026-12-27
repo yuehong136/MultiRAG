@@ -30,6 +30,12 @@ func openRouterChatBody(name string, messages []Message, config *ChatConfig, str
 	history := make([]map[string]any, len(messages))
 	for i, message := range messages {
 		history[i] = map[string]any{"role": message.Role, "content": message.Content}
+		if len(message.ToolCalls) > 0 {
+			history[i]["tool_calls"] = message.ToolCalls
+		}
+		if message.ToolCallID != "" {
+			history[i]["tool_call_id"] = message.ToolCallID
+		}
 		if message.ReasoningContent != nil {
 			history[i]["reasoning"] = *message.ReasoningContent
 		}

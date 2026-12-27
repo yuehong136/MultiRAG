@@ -63,6 +63,7 @@ func thinkingChatBody(name string, messages []Message, config *ChatConfig, strea
 // Decoder state is local to one HTTP response. Providers that stream tool IDs
 // in fragments opt in without weakening the single-ID check on other drivers.
 type legacyChatDecoder struct {
+	compatible    *openAIChatDriver
 	fragmentedIDs bool
 	boundTools    map[string]bool
 	strictUsage   bool
@@ -266,9 +267,37 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		calls = make(map[int]*openAIToolDelta)
 	}
 	toolFinish := false
+	var extractor novitaThinkExtractor
+	emit := func(content, reasoning string) error {
+		if err := requestContext(api).Err(); err != nil {
+			return err
+		}
+		if reasoning != "" {
+			if err := sender(nil, &reasoning); err != nil {
+				return err
+			}
+		}
+		if err := requestContext(api).Err(); err != nil {
+			return err
+		}
+		if content != "" {
+			if err := sender(&content, nil); err != nil {
+				return err
+			}
+			receivedAnswer = receivedAnswer || strings.TrimSpace(content) != ""
+		}
+		return nil
+	}
 	complete := func() error {
 		if err := requestContext(api).Err(); err != nil {
 			return err
+		}
+		if d.compatible != nil && d.compatible.inlineThink {
+			if tail := extractor.Flush(); tail != nil {
+				if err := emit(tail.content, tail.reasoning); err != nil {
+					return err
+				}
+			}
 		}
 		if toolFinish && len(calls) == 0 {
 			return fmt.Errorf("missing streamed tool calls")
@@ -337,11 +366,12 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		}
 		var event struct {
 			minimaxStatus
-			Choices   *[]*openAIStreamChoice `json:"choices"`
-			Error     json.RawMessage        `json:"error"`
-			Usage     json.RawMessage        `json:"usage"`
-			RequestID json.RawMessage        `json:"request_id"`
-			Code      json.RawMessage        `json:"code"`
+			FinishReason *string                `json:"finish_reason"`
+			Choices      *[]*openAIStreamChoice `json:"choices"`
+			Error        json.RawMessage        `json:"error"`
+			Usage        json.RawMessage        `json:"usage"`
+			RequestID    json.RawMessage        `json:"request_id"`
+			Code         json.RawMessage        `json:"code"`
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return fmt.Errorf("invalid model stream event")
@@ -360,6 +390,17 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		} else if usage != nil {
 			counts = usage
 		}
+		if d.compatible != nil && d.compatible.rootFinishReason && event.FinishReason != nil && *event.FinishReason != "" {
+			if err := validateStrictChatFinish(event.FinishReason); err != nil {
+				return err
+			}
+			if event.Choices == nil || len(*event.Choices) == 0 {
+				return complete()
+			}
+			if choice := (*event.Choices)[0]; choice != nil && choice.FinishReason == nil {
+				choice.FinishReason = event.FinishReason
+			}
+		}
 		if event.Choices == nil {
 			return fmt.Errorf("model stream event is missing choices")
 		}
@@ -371,7 +412,8 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 			}
 			continue
 		}
-		for _, choice := range *event.Choices {
+		var content, reasoning string
+		for index, choice := range *event.Choices {
 			if choice == nil {
 				return fmt.Errorf("invalid model stream choice")
 			}
@@ -385,15 +427,33 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 			if choice.Delta == nil && (choice.FinishReason == nil || *choice.FinishReason == "") {
 				return fmt.Errorf("invalid model stream delta")
 			}
-			if choice.Delta != nil {
-				var content string
-				if raw := choice.Delta.Content; len(raw) > 0 && string(raw) != "null" {
-					if json.Unmarshal(raw, &content) != nil {
+			if delta := choice.Delta; delta != nil {
+				var text, thought string
+				if d.compatible != nil {
+					var err error
+					text, thought, err = d.compatible.decodeContent(delta.Content)
+					if err != nil {
+						return err
+					}
+					if err := d.compatible.normalizeReasoning(delta); err != nil {
+						return err
+					}
+					if d.compatible.reasoningAlias && delta.RouterReasoning != nil && (!d.compatible.reasoningFallback || delta.Reasoning == nil || *delta.Reasoning == "") {
+						thought = *delta.RouterReasoning + thought
+					}
+				} else if raw := delta.Content; len(raw) > 0 && string(raw) != "null" {
+					if json.Unmarshal(raw, &text) != nil {
 						return fmt.Errorf("invalid model stream content")
 					}
 				}
-				if finished && (content != "" || choice.Delta.Reasoning != nil && *choice.Delta.Reasoning != "") {
+				if delta.Reasoning != nil {
+					thought = *delta.Reasoning + thought
+				}
+				if finished && (text != "" || thought != "") {
 					return fmt.Errorf("model stream continued after completion")
+				}
+				if index == 0 {
+					content, reasoning = text, thought
 				}
 			}
 		}
@@ -418,25 +478,17 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 					return err
 				}
 			}
-			if delta.Reasoning != nil && *delta.Reasoning != "" {
-				if err := sender(nil, delta.Reasoning); err != nil {
+			if d.compatible != nil && d.compatible.inlineThink {
+				if err := emit("", reasoning); err != nil {
 					return err
 				}
-			}
-			if err := requestContext(api).Err(); err != nil {
+				for _, segment := range extractor.Feed(content) {
+					if err := emit(segment.content, segment.reasoning); err != nil {
+						return err
+					}
+				}
+			} else if err := emit(content, reasoning); err != nil {
 				return err
-			}
-			var content string
-			if len(delta.Content) > 0 && string(delta.Content) != "null" {
-				if json.Unmarshal(delta.Content, &content) != nil {
-					return fmt.Errorf("invalid model stream content")
-				}
-			}
-			if content != "" {
-				if err := sender(&content, nil); err != nil {
-					return err
-				}
-				receivedAnswer = receivedAnswer || strings.TrimSpace(content) != ""
 			}
 		}
 		finished = finished || choice.FinishReason != nil && *choice.FinishReason != ""
@@ -473,6 +525,17 @@ func decodeBoundToolResponse(reader io.Reader, api *APIConfig) (*ChatResponse, e
 	if response.ReasoningContent != nil {
 		reason := strings.TrimPrefix(*response.ReasoningContent, "\n")
 		response.ReasoningContent = &reason
+	}
+	return response, nil
+}
+
+func decodeIndexedToolResponse(reader io.Reader, api *APIConfig, tools any) (*ChatResponse, error) {
+	response, err := decodeBoundToolResponse(reader, api)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := validateBoundToolCalls(response.ToolCalls, tools); err != nil {
+		return nil, err
 	}
 	return response, nil
 }
