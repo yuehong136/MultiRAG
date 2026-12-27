@@ -286,9 +286,17 @@ def _struct_render_type_fields(fields: list, language: str, *, kind: str) -> tup
         lines.append("- type: other")
 
     if kind == "relation":
-        skeleton = '{ "type": "<one of: ' + "|".join(type_values) + '>", "source": "<known entity name>", "target": "<known entity name>", "description": "<evidence or relation description>" }'
+        skeleton = (
+            '{ "type": "<one of: '
+            + "|".join(type_values)
+            + '>", "source": "<known entity name>", "target": "<known entity name>", "description": "<evidence or relation description>", "source_chunk_ids": ["<source chunk id>", ...] }'
+        )
     else:
-        skeleton = '{ "type": "<one of: ' + "|".join(type_values) + '>", "name": "<exact extracted item text>", "description": "<evidence, definition, or detail from the source>" }'
+        skeleton = (
+            '{ "type": "<one of: '
+            + "|".join(type_values)
+            + '>", "name": "<exact extracted item text>", "description": "<evidence, definition, or detail from the source>", "source_chunk_ids": ["<source chunk id>", ...] }'
+        )
     return "\n".join(lines), skeleton
 
 
@@ -391,10 +399,34 @@ def _struct_unwrap_items(res: Any) -> list:
     return []
 
 
+_STRUCT_USER_PROMPT = (
+    "## Source Text:\n"
+    "Each source chunk is enclosed by [CHUNK_ID: ...] and [END_CHUNK]. "
+    "For every entity and relation, return source_chunk_ids containing only "
+    "the IDs of chunks that support that item.\n"
+    "{text}\n\n## Output (JSON only):"
+)
+
+
+def _struct_source_segment(chunk_id: str, text: str) -> str:
+    return f"[CHUNK_ID: {chunk_id}]\n{text}\n[END_CHUNK]"
+
+
+def _struct_payload_chunk_ids(payload: Row, batch_ids: list[str]) -> list[str]:
+    """Ignore references outside this prompt, including other template batches."""
+    raw = payload.get("source_chunk_ids")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return list(batch_ids)
+    allowed = set(batch_ids)
+    return list(dict.fromkeys(cid for value in raw if isinstance(value, (str, int)) and (cid := str(value).strip()) in allowed)) or list(batch_ids)
+
+
 async def _struct_extract_hypergraph(text: str, parser_config: dict, chat_mdl: Any, language: str) -> tuple[list[dict], list[dict]]:
     node_prompt, edge_prompt_template = _struct_hypergraph_prompts(parser_config, language)
 
-    user_prompt = f"## Source Text:\n{text}\n\n## Output (JSON only):"
+    user_prompt = _STRUCT_USER_PROMPT.format(text=text)
     node_res = await gen_json(node_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
     nodes = _struct_unwrap_items(node_res)
 
@@ -420,9 +452,11 @@ async def _struct_extract_hypergraph(text: str, parser_config: dict, chat_mdl: A
 
 
 def _struct_payload_description(payload: dict) -> str:
-    """Concat string values of every non-description field (lists flattened)."""
+    """Embed item content, never its source addresses."""
     parts: list[str] = []
     for k, v in payload.items():
+        if k == "source_chunk_ids":
+            continue
         if isinstance(v, (list, tuple)):
             for item in v:
                 if item is None:
@@ -578,6 +612,9 @@ def _structure_row(
             *could* later be claimed by multiple templates during a
             cross-template merge (rare, but the schema is forward-compat).
     """
+    # Only the envelope owns references. Keep identity stable across batches
+    # and prevent a model-proposed ID from reappearing in a merged payload.
+    payload = {k: v for k, v in payload.items() if k != "source_chunk_ids"}
     content_with_weight = json.dumps(payload, ensure_ascii=False)
     if hasattr(vec, "tolist"):
         vec_list = vec.tolist()
@@ -654,9 +691,7 @@ async def _struct_process_batch(
 
     ``packed`` is the per-batch shape produced by
     ``_common.build_chunk_batches``: ``[{label, chunk_id, text}, ...]``.
-    The ``label`` field is unused here — structure uses ``---`` separators
-    instead of per-chunk labels — but ``chunk_id`` is collected so every
-    item produced by this batch carries the batch's source chunk ids.
+    Each item may refer to a subset of the IDs in this prompt.
 
     The semaphore (if any) is taken around the entire batch's LLM +
     embedding work to bound peak concurrency.
@@ -664,9 +699,8 @@ async def _struct_process_batch(
     if not packed:
         return []
 
-    batch_ids: list = [e["chunk_id"] for e in packed if e.get("chunk_id")]
-    batch_segments: list[str] = [e["text"] for e in packed if isinstance(e.get("text"), str)]
-    combined_text = "\n\n---\n\n".join(batch_segments)
+    batch_ids = list(dict.fromkeys(entry["chunk_id"] for entry in packed))
+    combined_text = "\n\n".join(_struct_source_segment(entry["chunk_id"], entry["text"]) for entry in packed)
 
     src_field, target_field = _struct_relation_member_fields(parser_config)
 
@@ -693,7 +727,7 @@ async def _struct_process_batch(
                 payload,
                 autotype,
                 doc_id,
-                batch_ids,
+                _struct_payload_chunk_ids(payload, batch_ids),
                 vec,
                 kind,
                 src_field=src_field,
@@ -701,7 +735,7 @@ async def _struct_process_batch(
                 compilation_template_id=compilation_template_id,
                 compilation_template_kind=compilation_template_kind,
             )
-            for payload, vec, kind in zip(payloads, embeddings, kinds)
+            for payload, vec, kind in zip(payloads, embeddings, kinds, strict=True)
         ]
 
         if callback:
@@ -728,9 +762,8 @@ async def compile_structure_from_text(
 ) -> list[dict]:
     """Extract list/set/hypergraph structures from text chunks and prepare ES docs.
 
-    Each chunk is processed independently — cross-chunk merging of entities and
-    relations is deferred to a separate pipeline stage and is intentionally not
-    performed here.
+    Pack adjacent source chunks within the model input budget. Cross-batch
+    merging is deferred to the ordered publication stage.
 
     Args:
         chunks: list of dicts; each must expose ``id`` and ``text`` (a
@@ -771,7 +804,7 @@ async def compile_structure_from_text(
         return []
 
     node_prompt, edge_prompt = _struct_hypergraph_prompts(parser_config, language)
-    prompt_overhead = max(num_tokens_from_string(node_prompt), num_tokens_from_string(edge_prompt))
+    prompt_overhead = max(num_tokens_from_string(node_prompt), num_tokens_from_string(edge_prompt)) + num_tokens_from_string(_STRUCT_USER_PROMPT)
 
     # ``kind`` for the row stamp follows the template's ``kind`` field if
     # present (e.g. "timeline", "page_index"); we fall back to the
@@ -785,7 +818,7 @@ async def compile_structure_from_text(
         chunks,
         chat_mdl,
         prompt_overhead_tokens=prompt_overhead,
-        batch_size_cap=1 if is_page_index(template_kind) else None,
+        budget_text=_struct_source_segment,
     )
     if not packed_batches:
         return []
@@ -1472,6 +1505,38 @@ async def _struct_upsert_graph_json(
         row["compilation_template_ids"] = [compilation_template_id]
     if store.tenant_id != tenant_id or store.insert([row], index, kb_id) != []:
         raise RuntimeError("Structure graph write failed")
+
+
+async def _struct_upsert_tree_graph_rows(graph: Row, tenant_id: str, kb_id: str, doc_id: str, embedding_model: Any, compilation_template_id: str) -> None:
+    """Stage searchable nodes and child links alongside the tree discovery row."""
+    from core.utils.compilation_store import current_store
+
+    store = current_store()
+    if store.tenant_id != tenant_id or store.kb_id != kb_id:
+        raise PermissionError("Invalid tree workspace")
+    payloads = [(item, "entity") for item in graph["entities"]] + [(item, "relation") for item in graph["relations"]]
+    if not payloads:
+        raise ValueError("Empty tree graph")
+    vectors = await _struct_embed(embedding_model, [_struct_payload_description(payload) for payload, _ in payloads])
+    rows = [
+        _structure_row(
+            payload,
+            "tree",
+            doc_id,
+            payload.get("source_chunk_ids", []) if kind == "entity" else [],
+            vector,
+            kind,
+            src_field="from" if kind == "relation" else None,
+            target_field="to" if kind == "relation" else None,
+            compilation_template_id=compilation_template_id,
+            compilation_template_kind="tree",
+        )
+        for (payload, kind), vector in zip(payloads, vectors, strict=True)
+    ]
+    # Publication replaces this document's previous generation atomically.
+    # Never delete from the live index while the new graph is being built.
+    if store.insert(rows, kb_id, kb_id):
+        raise RuntimeError("Tree graph workspace write failed")
 
 
 async def rebuild_structure_graph_json(

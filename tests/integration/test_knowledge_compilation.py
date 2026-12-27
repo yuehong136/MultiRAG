@@ -560,19 +560,20 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
         with Session(env["engine"]) as session:
             return list(session.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
 
-    async def compile_doc(doc: str, text: str) -> None:
+    async def compile_doc(doc: str, text: str, *extras: str) -> None:
         params = {**({} if use_default else {"llm_id": model_id}), "compilation_template_group_ids": [group], "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
         node = {"obj": {"component_name": "Compiler", "params": params}, "upstream": [], "downstream": []}
         canvas = flow.Pipeline({"components": {"Compiler:tree": node}}, tenant_id=tenant, doc_id=doc, language="en")
         component = canvas.get_component_obj("Compiler:tree")
         component.callback = Mock()
-        result = await component.invoke(upstream=[{"text": text}])
-        chunk = xxhash.xxh64((text + doc).encode()).hexdigest()
-        assert result["chunks"] == [{"id": chunk, "doc_id": doc, "text": text}]
+        texts = [text, *extras]
+        result = await component.invoke(upstream=[{"text": t} for t in texts])
+        expected = [{"id": xxhash.xxh64((t + doc).encode()).hexdigest(), "doc_id": doc, "text": t} for t in texts]
+        assert result["chunks"] == expected
         assert list(canvas.compilation_templates) == [template]
-        row = {"id": chunk, "doc_id": doc, "kb_id": kb, "content_with_weight": text, "available_int": 1, "q_2_vec": [0.0, 1.0], "extra": {}}
+        rows = [{"id": c["id"], "doc_id": doc, "kb_id": kb, "content_with_weight": c["text"], "available_int": 1, "q_2_vec": [0.0, 1.0], "extra": {}} for c in expected]
         # A concurrent unrelated chunk must never enter this node's tree.
-        assert not env["store"].insert([row, {**row, "id": uuid4().hex, "content_with_weight": "other"}], env["collection"], kb)
+        assert not env["store"].insert([*rows, {**rows[0], "id": uuid4().hex, "content_with_weight": "other"}], env["collection"], kb)
         task = {"id": uuid4().hex, "doc_id": doc, "tenant_id": tenant, "kb_id": kb, "language": "en"}
         with Session(env["engine"]) as db:
             db.add(Task(id=task["id"], doc_id=doc))
@@ -589,7 +590,9 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
     else:
         default_bundle.assert_not_awaited()
     first = manifests()
-    assert len(first) == 3
+    assert len(first) == 4
+    (apple,) = [m for m in first if m["compile_kwd"] == "tree" and m["knowledge_graph_kwd"] == "entity"]
+    assert apple["name_kwd"] == "apple" and apple["compilation_template_ids"] == [template]
     assert all("content_with_weight" not in m and "q_2_vec" not in m for m in first)
     publish = worker.publish
 
@@ -602,8 +605,12 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
     await compile_doc(docs[1], "pear")
     assert chat.async_chat.await_count == 2
     second = manifests()
-    assert len(second) == 5
+    assert len(second) == 7
+    assert sorted(m["knowledge_graph_kwd"] for m in second if m["compile_kwd"] == "tree") == ["entity", "entity", "graph", "graph"]
     index = CompilationIndex(tenant, kb, name)
+    (apple_row,) = index.read([apple])
+    assert apple_row["source_chunk_ids"] == [xxhash.xxh64(("apple" + docs[0]).encode()).hexdigest()]
+    assert apple_row["q_2_vec"] == [0.0, 1.0]
     nav = [m for m in second if m["compile_kwd"] == "dataset_nav"]
     assert len(index.rank(nav, [0.0, 1.0], 5, 0.9)) == 3
     assert not index.rank(nav, [1.0, 0.0], 5, 0.9)
@@ -622,12 +629,39 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
     assert sorted(manifests(), key=lambda m: m["id"]) == sorted(second, key=lambda m: m["id"])
     with Session(env["engine"]) as db:
         retired = detach_compilation(db, tenant, kb, docs[0])
-        assert len(retired) == 3
+        assert len(retired) == 4
         db.commit()
         assert {m["doc_id"] for m in manifests()} == {docs[1]}
         restore_compilation(db, db.get(Knowledgebase, kb), docs[0], retired)
         db.commit()
     assert sorted(manifests(), key=lambda m: m["id"]) == sorted(second, key=lambda m: m["id"])
+
+    # Regenerate only one document through Compiler with two identically named
+    # leaves. Keep the sibling generation, not stale parts from the old tree.
+    chat.async_chat.side_effect = None
+
+    async def build_tree(inputs: list[tuple[str, Any, list[str]]], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        assert [row[0] for row in inputs] == ["citrus", "citrus fruits"]
+        return {"title": "Fruit", "children": [{"title": "Lemon", "source_chunk_ids": row[2]} for row in inputs]}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "Raptor", Mock(return_value=build_tree))
+        await compile_doc(docs[0], "citrus", "citrus fruits")
+    latest = manifests()
+    sibling = [m for m in latest if m["doc_id"] == docs[1] and m["compile_kwd"] == "tree"]
+    assert sorted(sibling, key=lambda m: m["id"]) == sorted([m for m in second if m["doc_id"] == docs[1] and m["compile_kwd"] == "tree"], key=lambda m: m["id"])
+    changed = [m for m in latest if m["doc_id"] == docs[0] and m["compile_kwd"] == "tree"]
+    assert len(changed) == 6 and all(m["compilation_template_ids"] == [template] for m in changed)
+    details = index.read([m for m in changed if m["knowledge_graph_kwd"] != "graph"])
+    assert len(details) == 5 and all(r["q_2_vec"] == [0.0, 1.0] for r in details)
+    assert {(r["from_entity_kwd"], r["to_entity_kwd"]) for r in details if r["knowledge_graph_kwd"] == "relation"} == {("Fruit", "Lemon"), ("Fruit", "Lemon (2)")}
+    assert {r["name_kwd"]: r["source_chunk_ids"] for r in details if r.get("name_kwd", "").startswith("lemon")} == {
+        title: [xxhash.xxh64((value + docs[0]).encode()).hexdigest()] for title, value in [("lemon", "citrus"), ("lemon (2)", "citrus fruits")]
+    }
+    raw_parts = env["reader"].query(env["collection"], filter=f'kb_id == "{kb}" and compile_kwd == "tree"', output_fields=["pk"], consistency_level="Strong")
+    assert {r["pk"] for r in raw_parts} == {part for m in [*changed, *sibling] for part in m["parts"]}
+    with pytest.raises(KeyError):
+        index.read([apple])
 
 
 @pytest.mark.parametrize("replace_before_rank", [True, False])
@@ -738,7 +772,8 @@ async def test_worker_merges_across_flushes_and_preserves_publication_on_failed_
     monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_DOCS", 1)
 
     async def extract(text: str, *_: Any) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-        return [{"name": text}], []
+        assert text.startswith("[CHUNK_ID: ") and text.endswith("[END_CHUNK]")
+        return [{"name": text.splitlines()[1]}], []
 
     monkeypatch.setattr(structure, "_struct_extract_hypergraph", extract)
     judge = AsyncMock(return_value={"duplicated": True, "merged": {"name": "Mars"}})
@@ -839,7 +874,8 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
         if config.get("kind") == "page_index":
             prompt, _ = structure._struct_hypergraph_prompts(config, "en")
             assert "no direct body" in prompt and "50–100 English words" in prompt and "80–180 Chinese characters" in prompt
-            return [{"name": "isolated", "description": "A precedes B.", "aliases": ["index-topic"]}], []
+            assert f"[CHUNK_ID: {chunk}]" in text and f"[CHUNK_ID: {caption}]" in text
+            return [{"name": "isolated", "description": "A precedes B.", "aliases": ["index-topic"], "source_chunk_ids": [chunk, foreign, chunk]}], []
         if config["global_rules"] == "Events":
             return [{"name": n} for n in ("A", "B", "isolated")], [{"source": "A", "target": "B", "type": "before"}]
         return [{"name": "isolated"}], []
@@ -894,9 +930,12 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             builtins = (await client.get("/api/v1/compilation_templates/builtins")).json()["data"]
             children[2]["config"] = next(item["config"] for item in builtins if item["id"] == "page_index")
             assert "source-grounded" in children[2]["config"]["entity"]["description"]
+            assert [f["type"] for f in children[2]["config"]["entity"]["fields"]] == ["title", "fact", "conclusion"]
             created = (await client.post(groups, json={"name": "Publication", "templates": children})).json()["data"]
             group_id = created["id"]
             keys = [row["id"] for row in created["templates"]]
+            persisted = (await client.get(f"{groups}/{group_id}")).json()["data"]["templates"]
+            assert persisted == created["templates"] and persisted[2]["config"]["entity"] == children[2]["config"]["entity"]
             config = {} if pipeline else {"compilation_template_group_id": [group_id]}
             with Session(env["engine"]) as db:
                 db.add(Knowledgebase(id=kb, name=name, permission="team", tenant_id=owner, created_by=owner, embd_id="controlled"))
@@ -907,6 +946,7 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
                 db.commit()
 
             chunk, text = uuid4().hex, "A precedes B."
+            caption, label = uuid4().hex, "An unrelated illustration."
             selected = []
             if pipeline:
                 params = {"llm_id": model, "compilation_template_group_ids": group_id, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
@@ -914,12 +954,12 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
                 canvas = flow.Pipeline({"components": {"Compiler:events": node}}, tenant_id=owner, doc_id=doc, language="en")
                 component = canvas.get_component_obj("Compiler:events")
                 component.callback = Mock()
-                result = await component.invoke(chunks=[{"text": text}])
-                chunk = result["chunks"][0]["id"]
+                result = await component.invoke(chunks=[{"text": text}, {"text": label}])
+                chunk, caption = [item["id"] for item in result["chunks"]]
                 selected = list(canvas.compilation_templates.values())
                 assert [row["id"] for row in selected] == keys
             row = {"id": chunk, "doc_id": doc, "kb_id": kb, "content_with_weight": text, "available_int": 1, "q_2_vec": [1.0, 0.0], "extra": {}}
-            assert not env["store"].insert([row], env["collection"], kb)
+            assert not env["store"].insert([row, {**row, "id": caption, "content_with_weight": label}], env["collection"], kb)
 
             async def publish() -> None:
                 task = {"id": uuid4().hex, "doc_id": doc, "tenant_id": owner, "kb_id": kb, "language": "en", "parser_config": config}
@@ -936,13 +976,15 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             manifests, physical = snapshot()
             (leaf,) = [item for item in index.read(manifests) if item.get("type_kwd") == "nav_doc"]
             assert leaf["compilation_template_ids"] == [keys[2]]
-            assert physical == {chunk, *(part for item in manifests for part in item["parts"])}
+            assert physical == {chunk, caption, *(part for item in manifests for part in item["parts"])}
             assert {r["compile_kwd"] for r in manifests} == {"hypergraph", "timeline", "page_index", "dataset_nav"}
             nav = (await client.get(f"/api/v1/datasets/{kb}/navigation")).json()["data"]
             assert nav["doc_count_int"] == 1
             assert nav["documents"][0]["md_with_weight"] == "isolated: A precedes B."
             assert nav["documents"][0]["name"] == "events.txt"
             entities = [r for r in index.read(manifests) if r["knowledge_graph_kwd"] == "entity" and r["compile_kwd"] != "dataset_nav"]
+            (contents,) = [r for r in entities if r["compile_kwd"] == "page_index"]
+            assert contents["source_chunk_ids"] == [chunk] and foreign not in str(contents)
             assert sorted((r["compile_kwd"], json.loads(r["content_with_weight"])["name"]) for r in entities) == [
                 ("hypergraph", "isolated"),
                 ("page_index", "isolated"),

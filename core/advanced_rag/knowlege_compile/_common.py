@@ -49,6 +49,8 @@ from common.token_utils import num_tokens_from_string
 from core.nlp import rag_tokenizer
 from core.prompts.generator import INPUT_UTILIZATION, gen_json, split_chunks
 
+STRUCTURE_DEFAULT_CONTEXT = 100_000
+
 # ---------------------------------------------------------------------------
 # ID minting
 # ---------------------------------------------------------------------------
@@ -236,8 +238,8 @@ def find_vec_field(doc: dict) -> tuple[str | None, list | None]:
 #
 # The inner LLM call shape diverges between the pipelines — artifact uses a
 # single ``gen_json`` per batch with ``[CHUNK_ID Cn]``-labelled bodies,
-# structure uses two ``gen_json`` calls (nodes then edges) with ``---``
-# separators and no per-chunk attribution. That divergence lives in each
+# structure uses two ``gen_json`` calls (nodes then edges) with explicit
+# source IDs. That divergence lives in each
 # pipeline's ``process_batch`` closure; this engine only owns the scaffold.
 
 
@@ -261,6 +263,7 @@ def build_chunk_batches(
     scrub_text: Callable[[str], str] | None = None,
     label_fn: Callable[[int], str] = _default_label,
     chunk_text_picker: Callable[[dict], str] | None = None,
+    budget_text: Callable[[str, str], str] | None = None,
     budget_floor: int = 1024,
     batch_size_cap: int | None = None,
     window_fraction: float | None = None,
@@ -356,20 +359,23 @@ def build_chunk_batches(
             batches.append(current)
     else:
         input_budget = max(
-            int(chat_mdl.max_length * INPUT_UTILIZATION) - prompt_overhead_tokens,
+            int((getattr(chat_mdl, "max_length", None) or STRUCTURE_DEFAULT_CONTEXT) * INPUT_UTILIZATION) - prompt_overhead_tokens,
             budget_floor,
         )
 
-        raw_batches = split_chunks(chunk_texts, input_budget) or []
+        # Charge the complete source delimiters without altering the raw text
+        # consumed by each pipeline's batch handler.
+        measured = [budget_text(cid, text) for cid, text in zip(chunk_ids, chunk_texts, strict=True)] if budget_text else chunk_texts
+        raw_batches = split_chunks(measured, input_budget) or []
         for batch in raw_batches:
             packed: list[dict] = []
             for position, item in enumerate(batch):
-                for idx, text in item.items():
+                for idx in item:
                     packed.append(
                         {
                             "label": label_fn(position),
                             "chunk_id": chunk_ids[idx],
-                            "text": text,
+                            "text": chunk_texts[idx],
                         }
                     )
             if packed:

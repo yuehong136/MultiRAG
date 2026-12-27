@@ -211,7 +211,10 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
                 raise ValueError("Tree compilation did not produce a root")
             tree = await project_tree(tree, chat)
             await tree_derivatives(store, source, tree, key, bool(cfg.get("rechunk")), embedding)
-            await structure._struct_upsert_graph_json(tree_graph(tree), store.tenant_id, store.kb_id, source["id"], "tree", key)
+            graph = tree_graph(tree)
+            await structure._struct_upsert_tree_graph_rows(graph, store.tenant_id, store.kb_id, source["id"], embedding, key)
+            check_task(task)
+            await structure._struct_upsert_graph_json(graph, store.tenant_id, store.kb_id, source["id"], "tree", key)
         else:
             jobs.append(StructureInput(template, chunks, chat, template.get("pipeline_language") or task["language"]))
 
