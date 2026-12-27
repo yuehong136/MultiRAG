@@ -409,6 +409,7 @@ def test_modelmeta_registry_loads_only_metadata_module_and_surfaces_failure(monk
             "Ollama": "Ollama",
             "Fish Audio": "FishAudio",
             "OpenRouter": "OpenRouter",
+            "aimlapi.com": "AIMLAPI",
             "OpenAI-API-Compatible": "OpenAIAPICompatible",
             "New API": "NewAPI",
             "VLLM": "VLLM",

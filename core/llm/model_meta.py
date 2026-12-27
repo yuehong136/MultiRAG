@@ -16,6 +16,7 @@ from common.asyncio_utils import finish_owned_work
 from common.url_utils import ensure_api_version
 from common.video_protocol import VIDEO_MODELS
 from common.volc_auth import decode_volc_credentials
+from core.llm import aimlapi_endpoint
 from core.llm.openrouter_auth import decode_openrouter_key
 
 MAX_MODELS = 100
@@ -149,7 +150,7 @@ def _string_list(value: Any) -> list[str]:
     return value
 
 
-def inventory(raw: dict[str, Any], key: str = "data", *, limit: int = MAX_MODELS, probe: bool = False) -> list[dict[str, Any]]:
+def _complete_rows(raw: dict[str, Any], key: str, limit: int) -> list[dict[str, Any]]:
     models = raw.get(key)
     if not isinstance(models, list) or len(models) > limit or any(not isinstance(item, dict) for item in models):
         raise DiscoveryError("Invalid or excessive model inventory")
@@ -159,6 +160,11 @@ def inventory(raw: dict[str, Any], key: str = "data", *, limit: int = MAX_MODELS
     total = raw.get("total", len(models))
     if type(total) is not int or total != len(models):
         raise DiscoveryError("Inconsistent model inventory total")
+    return models
+
+
+def inventory(raw: dict[str, Any], key: str = "data", *, limit: int = MAX_MODELS, probe: bool = False) -> list[dict[str, Any]]:
+    models = _complete_rows(raw, key, limit)
     if probe:
         # A verification candidate is not a catalog import. Ignore nameless
         # placeholders only here, after enforcing the complete response budget.
@@ -178,7 +184,7 @@ class Base(ABC):
     async def get_model_list(self) -> list[ModelMetadata]:
         raise NotImplementedError
 
-    async def _request(self, client: httpx.AsyncClient, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+    async def _request(self, client: httpx.AsyncClient, method: str, url: str, *, allow_array: bool = False, **kwargs: Any) -> dict[str, Any]:
         try:
             async with client.stream(method, url, **kwargs) as response:
                 if response.status_code != 200:
@@ -189,6 +195,8 @@ class Base(ABC):
                     if len(body) > MAX_BODY_BYTES:
                         raise DiscoveryError("Model discovery response exceeds its size limit")
             value = json.loads(body)
+            if allow_array and isinstance(value, list):
+                return {"data": value}
             if not isinstance(value, dict):
                 raise DiscoveryError("Invalid model discovery response")
             return value
@@ -590,3 +598,74 @@ class VolcEngine(Base):
                 return [metadata for model in inventory(raw, limit=MAX_INVENTORY_MODELS) if (metadata := self._metadata(model)) is not None]
         except TimeoutError:
             raise DiscoveryError("Model discovery timed out") from None
+
+
+class AIMLAPI(Base):
+    """One model ID can occur under several different AIMLAPI endpoint families."""
+
+    _FACTORY_NAME = "aimlapi.com"
+    _VISION_HINTS = (
+        "gpt-4o",
+        "gpt-4.1",
+        "gpt-4-turbo",
+        "gpt-5",
+        "chatgpt-4o",
+        "claude-3",
+        "claude-opus-4",
+        "claude-sonnet-4",
+        "claude-haiku-4",
+        "gemini",
+        "qwen-vl",
+        "qwen2-vl",
+        "qwen2.5-vl",
+        "qwen3-vl",
+        "internvl",
+        "llava",
+        "pixtral",
+        "minicpm-v",
+        "glm-4v",
+        "glm-4.1v",
+        "llama-3.2",
+        "llama-4",
+        "grok-2-vision",
+        "grok-4",
+        "vision",
+        "-vl",
+    )
+    _CAPABILITIES = {
+        "openai/chat-completions": "chat",
+        "openai/responses/submit": "chat",
+        "anthropic/messages": "chat",
+        "openai/embeddings": "embedding",
+    }
+
+    async def get_model_list(self) -> list[ModelMetadata]:
+        base = ensure_api_version(aimlapi_endpoint(self.base_url))
+        endpoint(base)
+        headers = authorization(self.api_key, base)
+        if not headers:
+            raise DiscoveryError("AIMLAPI requires a key")
+        try:
+            async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
+                raw = await self._request(client, "GET", base + "/models", headers=headers, allow_array=True)
+        except TimeoutError:
+            raise DiscoveryError("Model discovery timed out") from None
+        if raw.get("error") is not None:
+            raise DiscoveryError("AIMLAPI inventory unavailable")
+        merged: dict[str, ModelMetadata] = {}
+        for row in _complete_rows(raw, "data", MAX_INVENTORY_MODELS):
+            kind = row.get("type")
+            capability = self._CAPABILITIES.get(kind) if isinstance(kind, str) else None
+            if not capability or not row.get("id"):
+                continue
+            name = identifier(row["id"])
+            if name not in merged:
+                info = row.get("info")
+                length = context_length(info.get("contextLength") if isinstance(info, dict) else None)
+                merged[name] = ModelMetadata(name, [], length or 8192)
+            types = merged[name].model_types
+            if capability not in types:
+                types.append(capability)
+            if capability == "chat" and "image2text" not in types and any(hint in name.lower() for hint in self._VISION_HINTS):
+                types.append("image2text")
+        return list(merged.values())

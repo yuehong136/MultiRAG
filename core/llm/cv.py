@@ -35,7 +35,7 @@ from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
 from common.volc_auth import decode_volc_key
-from core.llm import HUNYUAN_URLS
+from core.llm import HUNYUAN_URLS, aimlapi_endpoint
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
 from core.llm.model_policies import apply_claude_sampling_policy
@@ -507,6 +507,13 @@ class MistralCV(GptV4):
         if model_name.lower().startswith("mistral-ocr-"):
             raise ValueError("Select Mistral OCR for document recognition")
         super().__init__(key, model_name, lang=lang, base_url=base_url or "https://api.mistral.ai/v1", **kwargs)
+
+
+class AIMLAPICV(GptV4):
+    _FACTORY_NAME = "aimlapi.com"
+
+    def __init__(self, key: str, model_name: str, lang: str = "Chinese", base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, lang=lang, base_url=aimlapi_endpoint(base_url), **kwargs)
 
 
 class FuturMixCV(GptV4):

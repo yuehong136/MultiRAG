@@ -5,6 +5,14 @@
 [`chat_model/base.py`](./chat_model/base.py) 与 `chat_model/models/` 仍提供同步入口。
 排查模型行为时先确认实际注册和调用方，不只按模型文件名定位。
 
+## AIMLAPI 连接
+
+在模型提供商中选择 `aimlapi.com`，粘贴自己的密钥或通过 AIMLAPI 页面授权。只有部署方设置了自己的 `AIMLAPI_PARTNER_ID` 才能发起授权。默认合作方显示名为 MultiRAG，`AIMLAPI_PARTNER_NAME` 可修改显示名。`AIMLAPI_REQUESTED_USD_LIMIT_MINOR` 是申请的美元分额度，默认 1000。用户在 AIMLAPI 官方页面核对额度、决定是否批准。设备码只保存在服务端 Redis，成功后只向发起用户当前页面返回一次密钥。授权完成后仍需自行选择、验证并保存模型。
+
+模型默认走 `https://api.aimlapi.com/v1`，私有连接填写完整地址。实例地址优先于底层适配器默认值 `AIMLAPI_API_URL`。更换地址需要重新输入密钥。发现模型只请求目录，按模型名合并对话、图像理解和向量能力。内置九项是可选预设，使用前请验证当前账号是否有权限。只有选择验证或实际调用才会执行推理，可能产生费用。
+
+授权服务默认访问 `https://app.aimlapi.com`，受信部署可通过 `AIMLAPI_APP_URL` 指定授权 API。浏览器授权和返回页只使用 `https://aimlapi.com`，将 `AIMLAPI_VERIFICATION_BASE_URL` 设为其他地址会停用账户连接。手动密钥仍可使用。
+
 ## 内置目录的取舍
 
 `configs/llm_factories.json` 同时为新建实例和[已有连接的模型刷新](#已有连接的模型刷新)提供候选。
