@@ -26,6 +26,7 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/server"
 	"multirag/internal/service"
+	"multirag/internal/testsupport"
 )
 
 // Opt-in uses a private PostgreSQL database, controlled identities and real HTTP listeners.
@@ -130,6 +131,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 			observed.Store(&usage)
 		}
 	})
+	router.PATCH("/api/v1/models/default", handler.NewTenantHandler(service.NewTenantService(), nil).SetModels)
 	router.POST("/api/v1/providers/:provider_name/connection", h.CheckConnection)
 	router.GET("/api/v1/providers/:provider_name/instances/:instance_name/connection", h.CheckInstanceConnection)
 	router.POST("/api/v1/providers/:provider_name/instances", h.CreateProviderInstance)
@@ -219,8 +221,12 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 			t.Fatalf("discovery %v %v", names, err)
 		}
 		_, probe := request("GET", "/api/v1/providers/vllm/instances/"+instance+"/connection", "owner", map[string]interface{}{"api_key": "unused"})
-		if probe["code"] != float64(common.CodeSuccess) {
+		if probe["code"] != float64(common.CodeSuccess) || probe["data"].(map[string]any)["model_name"] != "Qwen/custom" {
 			t.Fatalf("stored instance probe: %v", probe)
+		}
+		var receipt bool
+		if err := readback.QueryRow("SELECT extra::jsonb->>'verify'='success' AND (extra::jsonb->>'max_tokens')::int=131072 AND extra::jsonb->>'thinking'='true' FROM tenant_model WHERE id=$1", modelID).Scan(&receipt); err != nil || !receipt {
+			t.Fatal("wrong verification or lost model settings", err)
 		}
 		var instanceID, canonicalProvider string
 		if err := readback.QueryRow("SELECT m.instance_id,p.provider_name FROM tenant_model m JOIN tenant_model_provider p ON p.id=m.provider_id WHERE m.id=$1 AND p.tenant_id='owner-tenant'", modelID).Scan(&instanceID, &canonicalProvider); err != nil {
@@ -400,14 +406,25 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	temporary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer temporary-fixture" || r.URL.Path != "/v1/models" {
-			t.Error("temporary probe used wrong credentials or endpoint")
+		if r.Header.Get("Authorization") != "Bearer temporary-fixture" {
+			t.Error("wrong temporary credential")
 		}
-		fmt.Fprint(w, `{"data":[{"id":"Qwen/custom"}]}`)
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"Qwen/custom"}]}`)
+		case "/v1/chat/completions":
+			var body struct{ Model string }
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != "Qwen/custom" {
+				t.Error("did not probe the discovered model")
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+		default:
+			t.Error("wrong temporary probe endpoint")
+		}
 	}))
 	defer temporary.Close()
 	_, probe := request("POST", "/api/v1/providers/vllm/connection", "owner", map[string]interface{}{"api_key": "temporary-fixture", "base_url": temporary.URL + "/v1"})
-	if probe["code"] != float64(common.CodeSuccess) {
+	if probe["code"] != float64(common.CodeSuccess) || probe["data"].(map[string]any)["verified"] != true {
 		t.Fatalf("temporary probe: %v", probe)
 	}
 	var savedCount int
@@ -428,6 +445,54 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	}
 	if _, _, _, enabled, err := tenantSvc.GetModelInfo("owner-tenant", saved, "chat"); err != nil || !enabled {
 		t.Fatalf("custom default not available: %v", err)
+	}
+	if code, err := svc.AddModelProvider("OpenAI", "owner"); code != common.CodeSuccess || err != nil {
+		t.Fatalf("add static provider: %v %v", code, err)
+	}
+	_, createdEmpty := request("POST", "/api/v1/providers/OpenAI/instances", "owner", map[string]interface{}{
+		"instance_name": "empty", "api_key": "test-key", "base_url": fixtures[0].URL + "/v1", "model_info": []interface{}{},
+	})
+	if createdEmpty["code"] != float64(common.CodeSuccess) {
+		t.Fatalf("create empty instance: %v", createdEmpty)
+	}
+	var registered int
+	if err := readback.QueryRow("SELECT count(*) FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id WHERE i.instance_name='empty'").Scan(&registered); err != nil || registered != 0 {
+		t.Fatal("empty instance unexpectedly had catalog rows", registered, err)
+	}
+	const defaultPath = "/api/v1/models/default"
+	var selectedID string
+	if err := readback.QueryRow("SELECT tenant_llm_id FROM t_ai_tenants WHERE id='owner-tenant'").Scan(&selectedID); err != nil || !models.IsRegisteredModelID(selectedID) {
+		t.Fatal("custom model default was not bound", err)
+	}
+	_, catalogOnly := request("PATCH", defaultPath, "owner", map[string]interface{}{
+		"model_provider": "OpenAI", "model_instance": "empty", "model_name": "gpt-6.1-sol", "model_type": "chat",
+	})
+	if catalogOnly["code"] != float64(common.CodeDataError) {
+		t.Fatalf("catalog-only model accepted as default: %v", catalogOnly)
+	}
+	for _, mismatch := range []struct {
+		user string
+		body map[string]interface{}
+	}{
+		{"other", map[string]interface{}{"model_id": selectedID, "model_type": "chat"}},
+		{"owner", map[string]interface{}{"model_id": selectedID, "model_instance": "local-0", "model_type": "chat"}},
+		{"owner", map[string]interface{}{"model_provider": "vllm", "model_instance": "local-1", "model_name": "Qwen/custom", "model_type": "rerank"}},
+	} {
+		_, rejected := request("PATCH", defaultPath, mismatch.user, mismatch.body)
+		if rejected["code"] != float64(common.CodeDataError) {
+			t.Fatalf("mismatched model accepted as default: %v", rejected)
+		}
+	}
+	var unchanged bool
+	if err := readback.QueryRow("SELECT tenant_llm_id=$1 AND llm_id=$2 FROM t_ai_tenants WHERE id='owner-tenant'", selectedID, saved).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatal("failed selection changed the saved default", err)
+	}
+	_, accepted := request("PATCH", defaultPath, "owner", map[string]interface{}{"model_id": selectedID, "model_type": "chat"})
+	if accepted["code"] != float64(common.CodeSuccess) {
+		t.Fatalf("registered custom model was rejected: %v", accepted)
+	}
+	if code, err := svc.DropProviderInstances("OpenAI", "owner", []string{"empty"}); code != common.CodeSuccess || err != nil {
+		t.Fatalf("remove isolated catalog fixture: %v %v", code, err)
 	}
 	if tts, err := tenantSvc.GetDefaultModelName("owner-tenant", entity.ModelTypeTTS); err != nil || tts != "" {
 		t.Fatal("nil TTS failed", err)
@@ -495,6 +560,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if code, err := svc.DropProviderInstances("vllm", "owner", []string{"default"}); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
+	exerciseProviderVerification(t, svc, readback, request)
 	exerciseModelDeletion(t, svc, readback, request)
 	exerciseCatalogDeletionRace(t, svc, readback)
 	if err := pool.Close(); err != nil {
@@ -502,5 +568,120 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	}
 	if _, _, err := svc.ChatToModelWithMessages("vllm", "local-0", "Qwen/custom", "owner", []models.Message{{Role: "user", Content: "q"}}, &models.APIConfig{}, &models.ChatConfig{}, nil); err == nil {
 		t.Fatal("database failure became success")
+	}
+}
+
+func exerciseProviderVerification(t *testing.T, svc *service.ModelProviderService, db *sql.DB, request func(string, string, string, map[string]any) (int, map[string]any)) {
+	t.Helper()
+	var calls atomic.Int32
+	var rotate atomic.Bool
+	var instance string
+	vendor := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer candidate-key" || r.Method != "POST" || r.URL.Path != "/v1/chat/completions" {
+			t.Error("model escaped its credential or endpoint")
+			return
+		}
+		var body struct{ Model string }
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			t.Error("invalid request")
+			return
+		}
+		if rotate.Load() {
+			if _, err := db.Exec("UPDATE tenant_model_instance SET api_key='new-key' WHERE id=$1", instance); err != nil {
+				t.Error(err)
+			}
+		}
+		switch body.Model {
+		case "offline":
+			http.Error(w, "private supplier body with candidate-key", 401)
+		case "online":
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+		default:
+			t.Error("unknown request")
+		}
+	}))
+	const base = "/api/v1/providers/vllm"
+	custom := func(name string) map[string]any {
+		return map[string]any{"model_name": name, "model_types": []string{"chat"}, "max_tokens": 2048}
+	}
+	candidate := map[string]any{"api_key": "candidate-key", "base_url": vendor.URL + "/v1", "model_ids": []string{}, "custom_models": []any{custom("offline"), custom("online")}}
+	check := func(method, path, user string, body map[string]any, success bool) map[string]any {
+		t.Helper()
+		_, got := request(method, base+path, user, body)
+		if (got["code"] == float64(common.CodeSuccess)) != success || strings.Contains(fmt.Sprint(got), "candidate-key") || strings.Contains(fmt.Sprint(got), "private supplier body") {
+			t.Fatalf("%s %s: unsafe response or bad code %v", method, path, got["code"])
+		}
+		return got
+	}
+	result := check("POST", "/connection", "owner", candidate, true)
+	report := result["data"].(map[string]any)
+	rows := report["results"].([]any)
+	if report["model_name"] != "online" || len(rows) != 2 || rows[0].(map[string]any)["verified"] != false || rows[1].(map[string]any)["verified"] != true || calls.Load() != 2 {
+		t.Fatal("lost per-model results")
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM tenant_model WHERE model_name IN ('offline','online')").Scan(&count); err != nil || count != 0 {
+		t.Fatal("draft wrote models", err)
+	}
+	check("POST", "/connection?connection_only=true", "owner", candidate, false)
+	check("POST", "/connection", "owner", map[string]any{"api_key": "candidate-key", "base_url": vendor.URL + "/v1", "model_info": []any{}}, false)
+	check("POST", "/connection", "owner", map[string]any{"api_key": "candidate-key", "base_url": vendor.URL + "/v1", "model_ids": []string{}}, false)
+	if calls.Load() != 2 {
+		t.Fatal("invalid selection made a provider call")
+	}
+	candidate["instance_name"] = "probe"
+	check("POST", "/instances", "owner", candidate, true)
+	var good, bad string
+	if err := db.QueryRow("SELECT instance_id,id FROM tenant_model WHERE model_name='online'").Scan(&instance, &good); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT id FROM tenant_model WHERE model_name='offline'").Scan(&bad); err != nil {
+		t.Fatal(err)
+	}
+	assertStatus := func(id, status string) {
+		t.Helper()
+		var got string
+		if err := db.QueryRow("SELECT extra::jsonb->>'verify' FROM tenant_model WHERE id=$1", id).Scan(&got); err != nil || got != status {
+			t.Fatal("wrong per-model receipt", err, got)
+		}
+	}
+	assertStatus(good, "success")
+	assertStatus(bad, "fail")
+	if _, err := db.Exec(`UPDATE tenant_model SET extra = (extra::jsonb || '{"verify":"unknown","opaque":"preserve"}'::jsonb)::text WHERE instance_id=$1`, instance); err != nil {
+		t.Fatal(err)
+	}
+	path := "/instances/" + instance + "/connection?model_id="
+	before := calls.Load()
+	check("GET", path+bad, "other", nil, false)
+	check("GET", "/instances/local-0/connection?model_id="+good, "owner", nil, false)
+	check("GET", path+bad+"&connection_only=true", "owner", nil, false)
+	check("GET", path+good+"&model_id="+bad, "owner", nil, false)
+	check("POST", "/connection", "owner", map[string]any{"instance_id": instance, "api_key": "changed"}, false)
+	check("POST", "/connection", "owner", map[string]any{"instance_id": instance, "base_url": vendor.URL + "/other"}, false)
+	if calls.Load() != before {
+		t.Fatal("invalid selector leaked a provider call")
+	}
+	check("GET", path+bad, "owner", nil, false)
+	assertStatus(good, "unknown")
+	assertStatus(bad, "fail")
+	check("POST", "/connection", "owner", map[string]any{"instance_id": instance, "model_info": []any{map[string]any{"model_name": "online"}}}, true)
+	assertStatus(good, "success")
+	assertStatus(bad, "fail")
+	if err := db.QueryRow("SELECT count(*) FROM tenant_model WHERE instance_id=$1 AND extra::jsonb->>'opaque'='preserve'", instance).Scan(&count); err != nil || count != 2 {
+		t.Fatal("opaque instance metadata changed", err)
+	}
+	if _, err := db.Exec(`UPDATE tenant_model SET extra = (extra::jsonb || '{"verify":"unknown"}'::jsonb)::text WHERE id=$1`, good); err != nil {
+		t.Fatal(err)
+	}
+	rotate.Store(true)
+	response := check("GET", path+good, "owner", nil, false)
+	if response["code"] != float64(common.CodeConflict) || calls.Load() != before+3 {
+		t.Fatal("credential rotation missed", response["code"])
+	}
+	assertStatus(good, "unknown")
+	assertStatus(bad, "fail")
+	if code, err := svc.DropProviderInstances("vllm", "owner", []string{"probe"}); err != nil || code != common.CodeSuccess {
+		t.Fatal(err)
 	}
 }

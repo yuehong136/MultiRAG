@@ -300,10 +300,23 @@ async def discover_models(
         raise failure(400, "Invalid or unavailable provider model discovery") from None
 
 
+def _connection_only(request: Request, *, saved: bool) -> bool:
+    only = flag(request, "connection_only")
+    selectors = request.query_params.getlist("model_id")
+    if set(request.query_params) - {"connection_only", "model_id"} or len(selectors) > 1 or (selectors and (not saved or only)):
+        raise failure(400, "Invalid connection check parameters")
+    return only
+
+
 @router.post("/providers/{provider_name}/connection")
-async def connection(provider_name: str, body: ConnectionCandidate, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+async def connection(request: Request, provider_name: str, body: ConnectionCandidate, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     try:
+        if _connection_only(request, saved=False):
+            await service.check_connection_only(db, user.id, provider_name, candidate=body)
+            return result()
         return result(await service.verify_candidate(db, user.id, provider_name, body))
+    except NotImplementedError:
+        raise failure(501, "Provider connection check is unsupported") from None
     except ModelVerificationFailed as error:
         raise probe_failure(error) from None
     except LookupError:
@@ -337,12 +350,17 @@ async def list_provider_tasks(provider_name: str, instance_name: str, db: AsyncS
 
 @router.get("/providers/{provider_name}/instances/{instance_name}/connection")
 async def instance_connection(
-    provider_name: str, instance_name: str, model_id: ModelID | None = None, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
+    request: Request, provider_name: str, instance_name: str, model_id: ModelID | None = None, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
 ) -> dict[str, Any]:
     try:
+        if _connection_only(request, saved=True):
+            await service.check_connection_only(db, user.id, provider_name, instance_name=instance_name)
+            return result()
         verified = await service.verify_instance(db, user.id, provider_name, instance_name, model_id)
         await db.commit()
         return result(verified)
+    except NotImplementedError:
+        raise failure(501, "Provider connection check is unsupported") from None
     except service.ModelProbeFailure as error:
         await db.commit()
         raise failure(400, str(error)) from None

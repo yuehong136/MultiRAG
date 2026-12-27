@@ -3984,7 +3984,99 @@
             "logo": "",
             "tags": "SPEECH2TEXT",
             "status": "1",
-            "llm": []
+            "llm": [
+                {
+                    "llm_name": "fun-asr-nano",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "Fun-ASR-MLT-Nano",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "SenseVoiceSmall",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "paraformer",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "Paraformer-zh-streaming",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "Qwen3-ASR",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "GLM-ASR-Nano",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "Whisper-large-v3",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "Whisper-large-v3-turbo",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "ct-punc",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "fsmn-vad",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "cam++",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "emotion2vec+large",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text",
+                    "is_tools": false
+                }
+            ]
         },
         {
             "name": "RAGcon",

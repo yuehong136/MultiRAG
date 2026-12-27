@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"sort"
 	"strings"
 )
@@ -69,7 +72,15 @@ func multipartASRForm(client *http.Client, base map[string]string, suffix string
 			return nil, err
 		}
 	}
-	part, err := writer.CreateFormFile("file", "audio."+format)
+	var part io.Writer
+	if len(options) > 0 && options[0].fileContentType != "" {
+		header := make(textproto.MIMEHeader)
+		header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": "file", "filename": "audio." + format}))
+		header.Set("Content-Type", options[0].fileContentType)
+		part, err = writer.CreatePart(header)
+	} else {
+		part, err = writer.CreateFormFile("file", "audio."+format)
+	}
 	if err != nil {
 		return nil, err
 	}

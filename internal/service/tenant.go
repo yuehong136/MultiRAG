@@ -491,13 +491,26 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 			return tx.Model(&tenant).Updates(map[string]any{"embd_id": modelName + "@Builtin", "tenant_embd_id": nil}).Error
 		}
 		if modelID == "" && (modelProvider != "" || modelInstance != "" || modelName != "") {
-			_, _, config, err := s.tenantModels().getModelConfig(tenant.ID, modelName+"@"+modelInstance+"@"+modelProvider, typ)
-			if err != nil {
+			// A catalog entry can supply metadata for inference, but does not
+			// authorize a default. Resolve the registration under the owner lock.
+			var provider entity.TenantModelProvider
+			if err := dao.LookupTenantProvider(tx, tenant.ID, modelProvider, &provider); err != nil {
 				return err
 			}
-			if config != nil {
-				modelID = config.RegisteredModelID
+			var instance entity.TenantModelInstance
+			if err := dao.LookupModelInstance(tx, provider.ID, modelInstance, &instance); err != nil {
+				return err
 			}
+			var matches []string
+			if err := tx.Model(&entity.TenantModel{}).Where("provider_id = ? AND instance_id = ? AND model_name = ?", provider.ID, instance.ID, modelName).
+				Limit(2).Pluck("id", &matches).Error; err != nil {
+				return err
+			}
+			if len(matches) != 1 || matches[0] == "" {
+				return fmt.Errorf("model registration unavailable")
+			}
+			modelID = matches[0]
+			modelInstance = instance.InstanceName
 		}
 		if modelID != "" {
 			if err := s.tenantModels().repairMissingModelTypes(tx, tenant.ID, "", modelID); err != nil {
@@ -550,7 +563,7 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 			updates[column] = nil
 		}
 		updates["tenant_"+column] = nil
-		if modelID != "" {
+		if models.IsRegisteredModelID(modelID) {
 			updates["tenant_"+column] = modelID
 		}
 		return tx.Model(&tenant).Updates(updates).Error

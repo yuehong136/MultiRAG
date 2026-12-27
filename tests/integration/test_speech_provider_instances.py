@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from api.db.db_models import TenantModel, TenantModelInstance
+from api.db.db_models import Tenant, TenantModel, TenantModelInstance
 from api.db.joint_services.tenant_model_service import get_model_config_by_id
 from api.db.services.tenant_llm_service import TenantLLMService
 from common import settings
@@ -40,7 +40,7 @@ def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...
             pass
 
         def reply(self, body: dict[str, Any] | bytes) -> None:
-            calls.append((self.path, self.headers.get("Authorization") == f"Bearer {key or 'funasr'}"))
+            calls.append((self.path, self.headers.get("Authorization") == (f"Bearer {key}" if key else None)))
             self.send_response(200)
             self.send_header("Content-Type", "audio/mpeg" if isinstance(body, bytes) else "application/json")
             self.end_headers()
@@ -54,6 +54,9 @@ def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...
             data = self.rfile.read(int(self.headers["Content-Length"]))
             if self.path == "/relay/v1/audio/transcriptions":
                 assert asr_id.encode() in data and b'name="file"' in data and b"RIFF" in data
+                if local and b"RIFFfixture" in data:
+                    for field, value in [("language", "zh"), ("timestamps", "false"), ("offset", "0")]:
+                        assert f'name="{field}"\r\n\r\n{value}\r\n'.encode() in data
                 self.reply({"text": "  Recorded  "})
                 return
             payload = json.loads(data)
@@ -110,10 +113,29 @@ def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...
             recording = tmp_path / "test.wav"
             ResourceJournal("owned-speech-provider").event("reserve-file", path=str(recording))
             recording.write_bytes(b"RIFFfixture")
-            assert adapter.transcription(str(recording))[0] == "Recorded"
+            options = {"params": {"language": "zh", "timestamps": False, "offset": 0}} if local else {}
+            assert adapter.transcription(str(recording), **options)[0] == "Recorded"
+            if local:
+                with pytest.raises(ValueError, match="Reserved"):
+                    adapter.transcription(recording, params={"file": "foreign.wav"})
+                recording.write_bytes(b"")
+                with pytest.raises(ValueError, match="size"):
+                    adapter.transcription(recording)
         finally:
             adapter.client.close()
         assert len(calls) == len(identifiers) + 3 and all(ok for _, ok in calls)
+        if local:
+            assert client.get(api + "/instances/speech/connection?connection_only=true").json() == {"code": 0, "message": "success", "data": None}
+            assert len(calls) == len(identifiers) + 4 and calls[-1] == ("/relay/v1/models", True)
+            defaults = "/api/v1/models/default"
+            choice = {"model_type": "speech2text", "model_provider": provider, "model_name": asr_id, "model_instance": "speech"}
+            assert client.patch(defaults, json=choice).status_code == 200
+            assert client.patch(defaults, json={**choice, "model_name": "not-registered"}).status_code == 404
+            assert {**choice, "model_id": model_id, "enable": True} in client.get(defaults).json()["data"]["models"]
+            with Session(engine) as reader:
+                tenant = reader.get(Tenant, owner)
+                assert tenant is not None and tenant.tenant_asr_id == model_id
+                assert reader.scalars(select(TenantModel.model_name)).one() == asr_id
 
 
 def test_gpustack_speech_roundtrip_uses_the_registered_endpoint(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

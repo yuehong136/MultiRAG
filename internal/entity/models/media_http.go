@@ -12,8 +12,9 @@ import (
 )
 
 type mediaHTTPOptions struct {
-	optionalAPIKey bool
-	accept         string
+	optionalAPIKey  bool
+	fileContentType string
+	accept          string
 }
 
 func mediaRequest(client *http.Client, base map[string]string, suffix string, api *APIConfig, contentType string, body io.Reader, model string, options ...mediaHTTPOptions) (*http.Response, error) {

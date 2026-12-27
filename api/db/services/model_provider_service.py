@@ -149,6 +149,10 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
     if adapter is not None:
         base = request.base_url or factory.get("url", "")
         remote = await adapter(request.api_key, base).get_model_list()
+        # A local FunASR server exposes only the models it actually deployed.
+        # Keep suggestions in the preset view, out of the live inventory.
+        if provider_name == "FunASR":
+            merged.clear()
         for metadata in remote:
             item = DiscoveredModel(
                 model_name=metadata.name,
@@ -415,6 +419,49 @@ async def require_available_instance_name(db: AsyncSession, provider_id: str, na
         conflict = conflict.where(TenantModelInstance.id != exclude_id)
     if await db.scalar(conflict):
         raise ModelConflict("Instance already exists")
+
+
+async def check_connection_only(db: AsyncSession, tenant_id: str, provider_name: str, *, candidate: ConnectionCandidate | None = None, instance_name: str | None = None) -> None:
+    """The CLI checks connectivity without inference, registration, or verification receipts."""
+    from core.llm import ModelMeta
+
+    if db.new or db.dirty or db.deleted:
+        raise ValueError("Connection verification requires a clean transaction")
+    if (candidate is None) == (instance_name is None):
+        raise ValueError("Supply either an instance or a draft connection")
+    if candidate is not None:
+        if candidate.model_fields_set.intersection({"model_ids", "custom_model", "custom_models"}):
+            raise ValueError("A connection-only check cannot select models")
+        provider = await _find_provider(db, tenant_id, provider_name)
+        name = catalog_label(provider.provider_name if provider is not None else provider_name)
+        key, base, region = candidate.api_key, candidate.base_url, candidate.region
+    else:
+        provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name or "")
+        if instance.status != "active":
+            raise ValueError("Instance is inactive")
+        name = catalog_label(provider.provider_name)
+        key, base, region = instance.api_key, instance.base_url, instance.region
+    owner = await db.get(Tenant, tenant_id)
+    if owner is None or owner.status != "1":
+        raise LookupError("Tenant not found")
+    if provider is not None and provider.status != "active":
+        raise ValueError("Provider is inactive")
+    factory = _catalog_factory(name, region)
+    if name not in {item["name"] for item in public_factories()}:
+        raise LookupError("Provider not found")
+    adapter = ModelMeta.get(name)
+    if adapter is None:
+        raise NotImplementedError
+    validate_key(name, key)
+    await db.rollback()
+    # Never count bundled catalog entries as proof of a working connection.
+    try:
+        async with asyncio.timeout(30):
+            await adapter(key, base or factory.get("url", "")).get_model_list()
+    except NotImplementedError:
+        raise
+    except Exception:
+        raise ValueError("Provider connection failed") from None
 
 
 async def verify_candidate(db: AsyncSession, tenant_id: str, provider_name: str, request: ConnectionCandidate) -> dict[str, Any]:

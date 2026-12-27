@@ -161,7 +161,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	vendor := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		providerCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		if req.Method != http.MethodGet || req.URL.Path != "/v1/models" {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/chat/completions" {
 			t.Error("provider driver used an unexpected method or path")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"error":{"message":"owned route mismatch"}}`)
@@ -172,7 +172,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			_, _ = io.WriteString(w, `{"error":{"message":"owned credential rejected"}}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"gpt-4o","object":"model"}]}`)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
 	}))
 	baseURL := vendor.URL + "/v1"
 	create(&entity.TenantLLM{ID: 1001, TenantID: owner, LLMFactory: "OpenAI", LLMName: &modelName, ModelType: &modelType, APIKey: &credential, APIBase: &baseURL, Status: active})
