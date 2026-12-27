@@ -192,7 +192,7 @@ func TestMemoryForgetScratch(t *testing.T) {
 	if err := s.ForgetMessage(ctx, owner, memoryID, 0); !errors.Is(err, context.Canceled) || before != store.calls {
 		t.Fatal("canceled service reached store", err)
 	}
-	if _, err := dao.NewMemoryDAO().GetByIDWithContext(ctx, memoryID); !errors.Is(err, context.Canceled) {
+	if _, err := dao.NewMemoryDAO().GetByID(ctx, f.DB, memoryID); !errors.Is(err, context.Canceled) {
 		t.Fatal("memory DAO lost context", err)
 	}
 	if _, err := dao.NewUserTenantDAO().GetActiveByUserIDWithContext(ctx, member); !errors.Is(err, context.Canceled) {

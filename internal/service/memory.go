@@ -316,14 +316,14 @@ func validateMemoryName(name string) error {
 }
 
 // uniqueName applies the storage limit to both the input and its final suffix.
-func (s *MemoryService) uniqueName(name, tenantID, exceptID string) (string, error) {
+func (s *MemoryService) uniqueName(ctx context.Context, db *gorm.DB, name, tenantID, exceptID string) (string, error) {
 	name = strings.TrimSpace(name)
 	if err := validateMemoryName(name); err != nil {
 		return "", err
 	}
 	var lookupErr error
 	unique, err := common.DuplicateName(func(candidate, owner string) bool {
-		rows, err := s.memoryDAO.GetByNameAndTenant(candidate, owner)
+		rows, err := s.memoryDAO.GetByNameAndTenant(ctx, db, candidate, owner)
 		if err != nil {
 			lookupErr = err
 			return false
@@ -359,7 +359,7 @@ func (s *MemoryService) uniqueName(name, tenantID, exceptID string) (string, err
 // Returns:
 //   - *CreateMemoryResponse: The created memory details
 //   - error: Error if validation fails or creation fails
-func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) (*CreateMemoryResponse, error) {
+func (s *MemoryService) CreateMemory(ctx context.Context, tenantID string, req *CreateMemoryRequest) (*CreateMemoryResponse, error) {
 	if req == nil {
 		return nil, errors.New("memory creation request is required")
 	}
@@ -370,7 +370,7 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 		return nil, errors.New("memory model storage is unavailable")
 	}
 
-	memoryName, err := s.uniqueName(req.Name, tenantID, "")
+	memoryName, err := s.uniqueName(ctx, dao.DB, req.Name, tenantID, "")
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +415,8 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 	// Keep each binding active and owned until the memory INSERT commits. The
 	// generic selector helper uses zero for unresolved models; zero is never a
 	// usable binding for this consumer.
-	if err := dao.DB.Transaction(func(tx *gorm.DB) error {
+	var createdMemory *entity.Memory
+	if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		llmID, err := memoryTenantModelID(tx, tenantID, req.LLMID, req.TenantLLMID, entity.ModelTypeChat)
 		if err != nil {
 			return err
@@ -428,16 +429,18 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 		if embdID != "" {
 			memory.TenantEmbdID = &embdID
 		}
-		return tx.Create(memory).Error
+		if err := s.memoryDAO.Create(ctx, tx, memory); err != nil {
+			return err
+		}
+		createdMemory, err = s.memoryDAO.GetByID(ctx, tx, newID)
+		return err
 	}); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if errors.Is(err, errMemoryModelUnavailable) {
 			return nil, errMemoryModelUnavailable
 		}
-		return nil, errors.New("could not create new memory")
-	}
-
-	createdMemory, err := s.memoryDAO.GetByID(newID)
-	if err != nil {
 		return nil, errors.New("could not create new memory")
 	}
 
@@ -608,7 +611,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryI
 	if req.Name != nil {
 		memoryName := strings.TrimSpace(*req.Name)
 		if memoryName != strings.TrimSpace(currentMemory.Name) || memoryName == "" {
-			memoryName, err = s.uniqueName(memoryName, ownerID, memoryID)
+			memoryName, err = s.uniqueName(ctx, dao.DB, memoryName, ownerID, memoryID)
 			if err != nil {
 				return nil, err
 			}
@@ -799,7 +802,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryI
 			}
 		}
 
-		if err := s.memoryDAO.UpdateByID(tx.Where("tenant_id = ?", ownerID), memoryID, updateDict); err != nil {
+		if err := s.memoryDAO.UpdateByID(ctx, tx.Where("tenant_id = ?", ownerID), memoryID, updateDict); err != nil {
 			return err
 		}
 		return tx.Where("id = ? AND tenant_id = ?", memoryID, ownerID).Take(&saved).Error
@@ -893,12 +896,12 @@ func (s *MemoryService) ListMemories(ctx context.Context, userID string, tenantI
 	if err != nil {
 		return nil, err
 	}
-	memories, total, err := s.memoryDAO.GetByFilter(scope, tenantIDs, memoryTypes, storageType, keywords, page, pageSize)
+	memories, total, err := s.memoryDAO.GetByFilter(ctx, scope, tenantIDs, memoryTypes, storageType, keywords, page, pageSize)
 	if err != nil {
 		return nil, err
 	}
 
-	labels, err := s.memoryDAO.ModelLabels(ctx, userID, memoryModelIDs(memories, userID))
+	labels, err := s.memoryDAO.ModelLabels(ctx, dao.DB, userID, memoryModelIDs(memories, userID))
 	if err != nil {
 		return nil, err
 	}
@@ -938,18 +941,19 @@ func (s *MemoryService) ListMemories(ctx context.Context, userID string, tenantI
 	}, nil
 }
 
-// GetMemoryConfig retrieves the full configuration of a memory by ID
-//
-// Parameters:
-//   - memoryID: The ID of the memory to retrieve
-//
-// Returns:
-//   - *CreateMemoryResponse: The memory configuration details
-//   - error: Error if memory not found
-func (s *MemoryService) GetMemoryConfig(memoryID string) (*CreateMemoryResponse, error) {
-	memory, err := s.memoryDAO.GetWithOwnerNameByID(memoryID)
+// GetMemoryConfig reads only a legacy memory visible to the authenticated
+// caller, using the same access scope as list and message requests.
+func (s *MemoryService) GetMemoryConfig(ctx context.Context, userID, memoryID string) (*CreateMemoryResponse, error) {
+	scope, err := accessibleMemoryQuery(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("memory '%s' not found", memoryID)
+		return nil, err
+	}
+	memory, err := s.memoryDAO.GetWithOwnerNameByID(ctx, scope, memoryID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrMemoryUnavailable
+	}
+	if err != nil {
+		return nil, err
 	}
 	return formatRetDataFromMemoryListItem(memory), nil
 }
