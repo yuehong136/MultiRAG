@@ -563,6 +563,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	exerciseModelDeletion(t, svc, readback, request)
 	exerciseCatalogDeletionRace(t, svc, readback)
 	exerciseInstanceModelEdit(t, svc, readback, request, fixtures[0].URL+"/v1")
+	exerciseProviderToolMatrix(t, svc, readback, request)
 	if err := pool.Close(); err != nil {
 		t.Fatal(err)
 	}
