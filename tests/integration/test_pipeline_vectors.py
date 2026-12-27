@@ -526,3 +526,107 @@ def test_invalid_pipeline_output_has_no_index_or_counter_side_effects(ingest_api
         assert failed.progress == -1
         assert (doc.chunk_num, doc.token_num, kb.chunk_num, kb.token_num) == (0, 0, 0, 0)
     evidence(env, "invalid-pipeline-output", {"fault": fault, "calls": calls, "task": task_id, "stored": 0})
+
+
+@pytest.mark.parametrize(
+    ("template", "payload"),
+    [
+        ("general", "fietsen huizen"),
+        ("qa", 'fietsen huizen,"first, answer\nsecond ""line"""\nwindmolens,blades'),
+        ("tag", 'prefix\n"fietsen huizen,\nbruggen","RAG,ops.example"\nwindmolens,blades'),
+    ],
+)
+def test_uploaded_dutch_pipeline_preserves_terms_and_tags(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, template: str, payload: str) -> None:
+    """Upload through REST, execute the bound graph, and inspect physical Milvus fields with a fresh client."""
+    from pathlib import Path
+
+    import requests
+
+    from api.db.db_models import File
+    from api.db.services.document_ingest_recovery import recovery_key
+    from core.flow.tokenizer.tokenizer import Tokenizer
+    from core.nlp import rag_tokenizer
+    from core.svr import task_executor
+
+    env = ingest_api
+    tenant, kb, flow = env["owners"][0], env["kb"], env["canvas"]
+    filename = "fietsen huizen.txt"
+    dsl = json.loads((Path(__file__).parents[2] / "agent/templates" / f"ingestion_pipeline_{template}.json").read_text())["dsl"]
+    config: dict[str, Any] = {}
+    manifest = env["ingest_manifest"]
+    manifest["objects"].append(f"{kb}/{filename}")
+    evidence(env, "manifest", manifest)
+    with Session(env["engine"]) as db:
+        if template == "general":
+            extractor = next(name for name in dsl["components"] if name.startswith("Extractor:"))
+            folder, source_id = uuid4().hex, uuid4().hex
+            manifest["file_ids"].extend([folder, source_id])
+            manifest["objects"].append(f"{folder}/examples.csv")
+            evidence(env, "manifest", manifest)
+            examples = b'fietsen huizen,"RAG,ops.example"'
+            db.add(File(id=folder, parent_id=folder, tenant_id=tenant, created_by=tenant, name="Examples", type="folder"))
+            db.add(File(id=source_id, parent_id=folder, tenant_id=tenant, created_by=tenant, name="examples.csv", location="examples.csv", size=len(examples), type="doc"))
+            env["storage_adapter"].put(folder, "examples.csv", examples)
+            config[extractor] = {"auto_tags": 2, "tag_file_id": source_id}
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(dsl=dsl))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(language="Dutch", pipeline_id=flow, parser_config=config))
+        db.commit()
+
+    headers = {"Authorization": "Bearer " + env["jwt"]}
+    url = env["base"] + f"/api/v1/datasets/{kb}/documents"
+    response = requests.post(url, headers=headers, params={"type": "local"}, files={"file": (filename, payload.encode())}, timeout=30)
+    assert response.status_code == 200 and response.json()["code"] == 0, response.text
+    [document] = response.json()["data"]
+    doc_id = document["id"]
+    manifest["document_ids"].append(doc_id)
+    manifest["redis_keys"].append(recovery_key(doc_id))
+    evidence(env, "manifest", manifest)
+    assert document["pipeline_id"] == flow and document["parser_config"] == config
+    assert env["storage_adapter"].get_bytes(kb, filename) == payload.encode()
+
+    async def embedding(tokenizer: Tokenizer, name: str, chunks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        assert name == filename
+        for chunk in chunks:
+            chunk["q_768_vec"] = [1.0] * 768
+        return chunks, len(chunks)
+
+    monkeypatch.setattr(Tokenizer, "_embedding", embedding)
+    settings.docStoreConn.create_idx(env["collection"], kb, 768)
+    started = requests.post(url + "/parse", headers=headers, json={"document_ids": [doc_id]}, timeout=30)
+    assert started.status_code == 200 and started.json()["code"] == 0, started.text
+    task_id = tasks(env, doc_id)[0]["id"]
+    manifest["redis_keys"].extend([f"{flow}-{task_id}-logs", f"dataflow:{task_id}:checkpoint"])
+    evidence(env, "manifest", manifest)
+    with Session(env["engine"]) as db:
+        task = TaskService.get_task(db, task_id)
+        assert task is not None and task["language"] == "Dutch" and task["parser_config"] == config
+        task.update(task_type="dataflow", dataflow_id=flow, file=None)
+        asyncio.run(task_executor.run_dataflow(db, task))
+
+    rows = index_snapshot(env)
+    assert tasks(env, doc_id)[0]["progress"] == 1
+    assert len(rows) == (1 if template == "general" else 2)
+    with Session(env["engine"]) as db:
+        assert db.get(Document, doc_id).chunk_num == len(rows)
+        assert db.get(UserCanvas, flow).dsl == dsl
+        log = db.scalar(sa.select(PipelineOperationLog).where(PipelineOperationLog.document_id == doc_id))
+        assert log is not None
+        if template == "general":
+            effective = log.dsl["components"][extractor]["obj"]["params"]
+            assert {key: effective[key] for key in config[extractor]} == config[extractor]
+    title = "fietsen huizen"
+    tokenizer = rag_tokenizer.for_language("Dutch")
+    terms = tokenizer.tokenize(title)
+    assert terms != rag_tokenizer.tokenize(title)
+    assert all(row["title_tks"] == terms and row["q_768_vec"] == [1.0] * 768 for row in rows)
+    [match] = (row for row in rows if title in row["content_with_weight"])
+    content = "prefix\nfietsen huizen,\nbruggen" if template == "tag" else title
+    assert match["content_ltks"] == tokenizer.tokenize(content)
+    assert match["content_sm_ltks"] == tokenizer.fine_grained_tokenize(match["content_ltks"])
+    if template == "qa":
+        assert 'first, answer\nsecond "line"' in match["content_with_weight"]
+    elif template == "tag":
+        assert match["content_with_weight"] == content
+        assert json.loads(match["tag_kwd"]) == ["RAG", "ops_example"]
+    else:
+        assert json.loads(match["tag_feas"]) == {"RAG": 1, "ops_example": 1}

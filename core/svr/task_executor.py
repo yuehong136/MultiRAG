@@ -1217,6 +1217,10 @@ def convert_data_types(data: dict[str, Any], schema: dict[str, Any]) -> dict[str
                 if not isinstance(result[field_name], list):
                     result[field_name] = list(result[field_name])
             elif field_type == DataType.VARCHAR:
+                # The Milvus adapter encodes tag lists and weights as JSON.
+                # Joining or stringifying them here loses the original types.
+                if (field_name == "tag_kwd" and isinstance(result[field_name], list)) or (field_name == TAG_FLD and isinstance(result[field_name], dict)):
+                    continue
                 if isinstance(result[field_name], list):
                     if field_name in ["question_kwd", "important_kwd", "entities_kwd"]:
                         result[field_name] = "\n".join(map(str, result[field_name]))
