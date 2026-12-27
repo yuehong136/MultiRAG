@@ -294,16 +294,21 @@ def test_startup_and_admin_registration_keep_env_identity_atomic(owned_engine: E
 def test_naive_and_pipeline_keep_complete_instance_reference(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
     from collections.abc import Iterator
     from contextlib import contextmanager
+    from importlib import import_module
+    from io import BytesIO
     from types import SimpleNamespace
+
+    from pypdf import PdfWriter
 
     from core.app import naive
     from core.flow.parser import parser as pipeline
+    from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 
     owner = uuid4().hex
     with Session(owned_engine) as db:
         db.add(tenant(owner))
         ids = [
-            register_model(db, tenant_id=owner, provider_name=provider, model_name="shared-name", model_types=("ocr",), instance_name=name, api_key="fixture-" + name, max_tokens=0).id
+            register_model(db, tenant_id=owner, provider_name=provider, model_name="shared-name@revision", model_types=("ocr",), instance_name=name, api_key="fixture-" + name, max_tokens=0).id
             for name in ("first", "second")
         ]
         db.get(Tenant, owner).tenant_ocr_id = ids[1]
@@ -314,20 +319,24 @@ def test_naive_and_pipeline_keep_complete_instance_reference(owned_engine: Engin
         with Session(owned_engine) as db:
             yield db
 
-    class ControlledParser:
+    class ControlledParser(RAGFlowPdfParser):
         outlines: list[Any] = []
+        is_english = True
 
         def __init__(self, identifier: str) -> None:
             self.identifier = identifier
 
-        def parse_pdf(self, *args: Any, **kwargs: Any) -> tuple[list[tuple[str, str, str]], list[Any]]:
+        def parse_pdf(self, *args: Any, **kwargs: Any) -> tuple[list[tuple[str, ...]], list[Any]]:
+            # Match the production adapters' raw/paper pairs and manual/pipeline triples.
+            if provider in {"PaddleOCR", "Mistral OCR"} and kwargs.get("parse_method") not in {"pipeline", "manual"}:
+                return [(str(self.identifier), "text" if kwargs.get("parse_method") == "paper" else "")], []
             return [(str(self.identifier), "text", "")], []
 
         def extract_positions(self, *args: Any) -> list[Any]:
             return []
 
-        def crop(self, *args: Any) -> None:
-            return None
+        def crop(self, *args: Any, need_position: bool = False, **kwargs: Any) -> tuple[None, list[Any]] | None:
+            return (None, []) if need_position else None
 
     calls: list[str] = []
 
@@ -359,6 +368,48 @@ def test_naive_and_pipeline_keep_complete_instance_reference(owned_engine: Engin
     assert outputs["json"][0]["text"] == str(ids[0])
     assert calls == [str(ids[1])] * 4 + [str(ids[0])]
     calls.clear()
+    if provider in {"Mistral OCR", "PaddleOCR"}:
+        other = uuid4().hex
+        with Session(owned_engine) as db:
+            db.add(tenant(other))
+            foreign_id = register_model(db, tenant_id=other, provider_name=provider, model_name="shared-name@revision", model_types=("ocr",), instance_name="first", api_key="foreign").id
+            chat_id = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="chat-only", model_types=("chat",)).id
+            db.commit()
+
+        with Session(owned_engine) as db:
+            assert get_model_config_by_type_and_name(db, owner, "ocr", ids[0])["llm_name"] == "shared-name@revision"
+            assert get_ocr_model_reference(db, owner, provider) == ids[1]
+        assert naive.resolve_pdf_parser(owner, False) == (False, None)
+        assert naive.resolve_pdf_parser(owner, True) == (True, None)
+        assert naive.resolve_pdf_parser(owner, "Plain Text") == ("Plain Text", None)
+        writer = PdfWriter()
+        writer.add_blank_page(width=240, height=160)
+        payload = BytesIO()
+        writer.write(payload)
+
+        def invoke(strategy: str, reference: str) -> list[dict[str, Any]]:
+            return import_module("core.app." + strategy).chunk(
+                "demo.pdf",
+                binary=payload.getvalue(),
+                from_page=0,
+                to_page=1,
+                lang="English",
+                callback=lambda *args, **kwargs: None,
+                tenant_id=owner,
+                parser_config={"layout_recognize": reference, "chunk_token_num": 128, "delimiter": "\n"},
+                vision_model=None,
+            )
+
+        for strategy in ("book", "laws", "manual", "naive", "one", "paper", "presentation"):
+            chunks = invoke(strategy, ids[0])
+            assert calls == [ids[0]], strategy
+            assert any(ids[0] in row["content_with_weight"] for row in chunks), strategy
+            calls.clear()
+            for rejected in (foreign_id, chat_id):
+                with pytest.raises(LookupError):
+                    invoke(strategy, rejected)
+                assert not calls, strategy
+
     config["pages"] = [[2, 2]]
     if provider == "Mistral OCR":
         pipeline.Parser._pdf(process, "fixture.pdf", b"controlled-pdf")
@@ -381,6 +432,9 @@ def test_naive_and_pipeline_keep_complete_instance_reference(owned_engine: Engin
         assert reader.get(Tenant, owner).tenant_ocr_id == ids[1]
     with pytest.raises(LookupError, match="unavailable"):
         pipeline.Parser._pdf(process, "fixture.pdf", b"controlled-pdf")
+    if provider in {"Mistral OCR", "PaddleOCR"}:
+        with pytest.raises(LookupError, match="unavailable"):
+            invoke("book", ids[1])
     assert not calls
 
 
