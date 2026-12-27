@@ -1144,6 +1144,7 @@ class Parser(ProcessBase):
                             "image": image,
                             "doc_type_kwd": "text" if flatten_media_to_text or image is None else "image",
                             "layout_type": "title" if is_heading else "figure" if image is not None else "text",
+                            **({"ck_type": "heading"} if is_heading else {}),
                         }
                     )
                 if table_html:
@@ -1162,7 +1163,7 @@ class Parser(ProcessBase):
                 callback=self.callback,
             )
 
-            self.set_output("json", sections)
+            self.set_output("json", sections or [{"text": "", "doc_type_kwd": "text"}])
         elif conf.get("output_format") == "markdown":
             markdown_text = docx_parser.to_markdown(name, binary=blob)
             if parser_flag(conf.get("remove_toc")):
