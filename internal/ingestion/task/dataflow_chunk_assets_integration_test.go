@@ -33,14 +33,27 @@ func TestDataflowImageScratch(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func(fail bool) error {
-		chunks := []map[string]any{{"id": "kept", "img_id": f.Prefix + "-kept", "image": "invalid!"}, {"id": "new", "image": "data:image/png;base64,dGVzdA=="}}
+		chunks := []map[string]any{
+			{"id": "kept", "text": "two", "img_id": f.Prefix + "-kept", "image": "invalid!", "positions": []float64{1, 1, 2, 3, 4}},
+			{"id": "new", "text": "five", "image": "data:image/png;base64,dGVzdA==", "positions": []float64{4, 1, 2, 3, 4}, "_pdf_positions": []any{[]any{4, 1, 2, 3, 4}}},
+		}
 		images := make(chunkImages)
 		for _, chunk := range chunks {
 			if err := images.collect(chunk, f.Prefix); err != nil {
 				t.Fatal(err)
 			}
 		}
+		if _, err := ProcessChunksForPipeline(chunks, "doc", f.Prefix, "sparse.pdf", time.Now()); err != nil {
+			t.Fatal(err)
+		}
 		return images.upload(t.Context(), f.Store, f.Prefix, chunks, func() error {
+			for i, page := range []int{2, 5} {
+				_, raw := chunks[i]["image"]
+				_, coords := chunks[i]["_pdf_positions"]
+				if raw || coords || !reflect.DeepEqual(chunks[i]["page_num_int"], []int{page}) {
+					t.Fatalf("invalid index input for page %d", page)
+				}
+			}
 			f.ReadObject(t, f.Prefix, "new", []byte("test"))
 			if fail {
 				return f.DB.Exec("INSERT INTO image_rows VALUES (NULL)").Error
