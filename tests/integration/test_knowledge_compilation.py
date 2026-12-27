@@ -969,7 +969,7 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             assert [g["kind"] for g in graphs] == kinds
             assert {node["name"] for node in graphs[0]["entities"]} == {"A", "B"}
             assert graphs[0]["relations"] == [{"from": "A", "to": "B", "type": "before"}]
-            assert graphs[2]["entities"][0]["discription"] == "A precedes B."
+            assert graphs[2]["entities"][0]["description"] == "A precedes B."
             assert graphs[2]["entities"][0]["source_chunk_ids"] == [chunk]
             assert graphs[3]["entities"] == graphs[3]["relations"] == []
             assert (await client.get(path.replace(doc, foreign))).json()["code"] != 0

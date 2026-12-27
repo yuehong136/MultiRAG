@@ -445,6 +445,13 @@ def _struct_load_payload(doc: dict) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
+def _mention_count(payload: dict[str, Any]) -> int:
+    try:
+        return max(1, int(payload.get("mention_count") or 1))
+    except (TypeError, ValueError, OverflowError):
+        return 1
+
+
 def _struct_graph_entity(payload: dict, source_chunk_ids: list | None = None) -> dict | None:
     name = payload.get("name") or payload.get("text") or payload.get("term") or payload.get("title")
     name = str(name).strip() if name is not None else ""
@@ -464,11 +471,11 @@ def _struct_graph_entity(payload: dict, source_chunk_ids: list | None = None) ->
     source_chunk_ids = _struct_union_chunk_ids(source_chunk_ids)
     return {
         "aliases": aliases,
-        "mention_count": 1,
+        "mention_count": _mention_count(payload),
         "name": name,
         "source_chunk_ids": source_chunk_ids,
         "type": typ or "other",
-        "discription": str(description).strip() if description is not None else "",
+        "description": str(description).strip() if description is not None else "",
     }
 
 
@@ -502,8 +509,8 @@ def _struct_merge_graph_entities(entities: list[dict]) -> list[dict]:
         for alias in entity.get("aliases") or []:
             if alias not in aliases:
                 aliases.append(alias)
-        if not target.get("discription") and entity.get("discription"):
-            target["discription"] = entity["discription"]
+        if not target.get("description") and entity.get("description"):
+            target["description"] = entity["description"]
         target["source_chunk_ids"] = _struct_union_chunk_ids(
             target.get("source_chunk_ids"),
             entity.get("source_chunk_ids"),
@@ -598,13 +605,19 @@ def _structure_row(
         "content_sm_ltks": content_sm_ltks,
         f"q_{len(vec_list)}_vec": vec_list,
         "id": row_id,
+        "mention_count_int": _mention_count(payload),
     }
+    # The projection does not participate in the stable payload hash.
+    if kind == "entity" and (name := _entity_name(payload)):
+        doc["name_kwd"] = name.lower()
     if template_id_str:
         doc["compilation_template_ids"] = [template_id_str]
     if compilation_template_kind:
         doc["compilation_template_kind_kwd"] = str(compilation_template_kind)
 
     if kind == "relation":
+        if edge := _struct_graph_relation(payload):
+            doc["from_entity_kwd"], doc["to_entity_kwd"] = edge["from"], edge["to"]
         if src_field:
             src_val = payload.get(src_field)
             if src_val is not None and str(src_val).strip():
@@ -1387,7 +1400,7 @@ async def _struct_rebuild_graph_json(
     for row in rows:
         payload = _struct_load_payload(row)
         if row.get("knowledge_graph_kwd") == "relation":
-            relation = _struct_graph_relation(payload)
+            relation = _struct_graph_relation({**payload, "source": row.get("from_entity_kwd") or payload.get("source"), "target": row.get("to_entity_kwd") or payload.get("target")})
             if relation:
                 relations.append(relation)
         else:

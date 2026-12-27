@@ -149,7 +149,7 @@ async def test_page_index_grounds_compact_parent_and_child_summaries(monkeypatch
         assert "130 visitors" in request
     assert any(nodes[1]["name"] in call.args[0] for call in chat.async_chat.await_args_list[1:])
     (graph,) = [json.loads(row["content_with_weight"]) for row in store.rows.values() if row["knowledge_graph_kwd"] == "graph"]
-    assert {entity["name"]: (entity["discription"], entity["source_chunk_ids"]) for entity in graph["entities"]} == {node["name"]: (node["description"], ["c1"]) for node in nodes}
+    assert {entity["name"]: (entity["description"], entity["source_chunk_ids"]) for entity in graph["entities"]} == {node["name"]: (node["description"], ["c1"]) for node in nodes}
 
 
 async def test_page_index_preserves_unheaded_marker_without_hierarchy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -511,3 +511,26 @@ def test_compiler_model_may_be_omitted_without_skipping_other_validation() -> No
     params.max_tokens = -1
     with pytest.raises(ValueError):
         params.check()
+
+
+def test_entity_projection_preserves_payload_and_relation_identity_after_merging() -> None:
+    payload = {"name": "Mixed Case", "mention_count": "5", "description": "A useful subject"}
+    doc = structure._structure_row(payload, "list", "doc", ["c1"], [1.0, 0.0], "entity", compilation_template_id="key")
+    assert (doc["name_kwd"], doc["mention_count_int"]) == ("mixed case", 5)
+    assert json.loads(doc["content_with_weight"]) == payload
+    updated = structure._rebuild_structure_row({"name": "New", "mention_count": 7}, doc, [1.0, 0.0], ["c1", "c2"])
+    assert (updated["name_kwd"], updated["mention_count_int"]) == ("new", 7)
+    assert updated["compilation_template_ids"] == ["key"] and updated["source_chunk_ids"] == ["c1", "c2"]
+    assert structure._struct_graph_entity({"name": "Old", "discription": "formerly", "mention_count": "bad"}) == {
+        "name": "Old",
+        "description": "formerly",
+        "mention_count": 1,
+        "type": "other",
+        "aliases": [],
+        "source_chunk_ids": [],
+    }
+    edge = structure._structure_row({"from": "A", "to": "B"}, "list", "doc", ["c1"], [1.0, 0.0], "relation")
+    changed = structure._rebuild_structure_row({"source": "X", "target": "Y"}, edge, [0.0, 1.0], ["c1"])
+    assert "name_kwd" not in changed
+    assert (changed["from_entity_kwd"], changed["to_entity_kwd"]) == ("A", "B")
+    assert wiki._wiki_type_rules([{"type": "person", "description": "full name"}]) == "type: person\n  - description: full name"
