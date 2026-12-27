@@ -521,12 +521,22 @@ def test_public_builtin_catalog_legacy_reads_and_scope(contracts: dict[str, Any]
     assert stored(env, data["id"])["parser_config"]["chunk_token_num"] == 512
 
 
-def test_create_parser_methods_and_valid_matrices_http_sql(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_retired_tag_is_not_a_write_option_on_elasticsearch(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = contracts
-    monkeypatch.setenv("DOC_ENGINE", "elasticsearch")  # No store I/O in creation; enables the tag parser contract.
+    monkeypatch.setenv("DOC_ENGINE", "elasticsearch")
     monkeypatch.setattr(settings, "DOC_ENGINE_INFINITY", False)
+    target = create(env)
+    before = sql_state(env)
+    for method, url in [("POST", "/datasets"), ("PUT", "/datasets/" + target["id"])]:
+        response = request_api(env, method, url, credential=env["keys"][0], payload={"name": "disabled-tag", "chunk_method": "tag"})
+        assert response.status_code == 422, response.text
+        assert sql_state(env) == before
+
+
+def test_create_parser_methods_and_valid_matrices_http_sql(contracts: dict[str, Any]) -> None:
+    env = contracts
     update_target = create(env)
-    for method in ["naive", "general", "audio", "book", "email", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "table", "tag", "resume"]:
+    for method in ["naive", "general", "audio", "book", "email", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "table", "resume"]:
         data = create(env, chunk_method=method)
         assert stored(env, data["id"])["parser_id"] == data["chunk_method"] == method
         updated = api(env, "PUT", "/datasets/" + update_target["id"], {"chunk_method": method})["data"]
