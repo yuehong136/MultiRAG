@@ -10,6 +10,7 @@ from fastapi import File as Fe
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from api.apps import manager
@@ -71,7 +72,7 @@ class ParseDocumentsRequest(BaseModel):
 
 
 @router.post("/", summary="创建数据集", response_description="成功创建数据集")
-def create_dataset(request_body: CreateDatasetRequest, db: Session = Depends(get_db), user=Depends(manager), req: Request = None):
+def create_dataset(request_body: CreateDatasetRequest, req: Request, db: Session = Depends(get_db), user: User = Depends(manager)) -> Response:
     authorization_token = req.headers.get("Authorization")
     if not authorization_token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authorization header is missing.")
@@ -86,7 +87,8 @@ def create_dataset(request_body: CreateDatasetRequest, db: Session = Depends(get
     if dataset_name_length > NAME_LENGTH_LIMIT:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Dataset name: {dataset_name} with length {dataset_name_length} exceeds {NAME_LENGTH_LIMIT}!")
 
-    dataset_name = duplicate_name(KnowledgebaseService.query, db=db, name=dataset_name, tenant_id=tenant_id, status=StatusEnum.VALID.value)
+    if KnowledgebaseService.name_exists(db, name=dataset_name, tenant_id=tenant_id):
+        return construct_json_result(code=RetCode.DATA_ERROR, message=f"Dataset name '{dataset_name}' already exists")
 
     try:
         dataset_id = get_uuid()
@@ -104,8 +106,13 @@ def create_dataset(request_body: CreateDatasetRequest, db: Session = Depends(get
         }
         dataset_data = ensure_tenant_model_id_for_params(db, tenant_id, dataset_data)
 
-        if not KnowledgebaseService.save(db, **dataset_data):
-            return construct_json_result()
+        try:
+            if not KnowledgebaseService.save(db, **dataset_data):
+                return construct_json_result(code=RetCode.OPERATING_ERROR, message="Failed to create dataset")
+        except IntegrityError as exc:
+            if KnowledgebaseService.is_name_conflict(exc):
+                return construct_json_result(code=RetCode.DATA_ERROR, message=f"Dataset name '{dataset_name}' already exists")
+            raise
 
         return construct_json_result(code=RetCode.SUCCESS, data={"dataset_name": dataset_name, "dataset_id": dataset_id})
     except Exception as e:
@@ -208,7 +215,7 @@ def get_dataset(dataset_id: str, db: Session = Depends(get_db), user: User = Dep
 
 
 @router.put("/{dataset_id}", summary="更新数据集", response_description="成功更新数据集")
-def update_dataset(dataset_id: str, request_body: UpdateDatasetRequest, db: Session = Depends(get_db), user=Depends(manager)):
+def update_dataset(dataset_id: str, request_body: UpdateDatasetRequest, db: Session = Depends(get_db), user: User = Depends(manager)) -> Response:
     req = request_body.model_dump(exclude_unset=True)
     try:
         # 请求不能为空
@@ -225,9 +232,12 @@ def update_dataset(dataset_id: str, request_body: UpdateDatasetRequest, db: Sess
 
         # 检查名称是否重复
         if "name" in req:
-            name = req["name"].strip()
-            if name.lower() != dataset.name.lower() and len(KnowledgebaseService.query(db, name=name, tenant_id=user.id, status=StatusEnum.VALID.value)) > 1:
-                return construct_json_result(code=RetCode.DATA_ERROR, message=f"The name: {name.lower()} is already used by other datasets. Please choose a different name.")
+            name = (req["name"] or "").strip()
+            if not name:
+                return construct_json_result(code=RetCode.DATA_ERROR, message="Empty dataset name")
+            req["name"] = name
+            if KnowledgebaseService.name_exists(db, name=name, tenant_id=dataset.tenant_id, exclude_id=dataset.id):
+                return construct_json_result(code=RetCode.DATA_ERROR, message=f"Dataset name '{name}' already exists")
 
         dataset_updating_data = {}
         chunk_num = req.get("chunk_num")
@@ -265,8 +275,14 @@ def update_dataset(dataset_id: str, request_body: UpdateDatasetRequest, db: Sess
         dataset_updating_data = ensure_tenant_model_id_for_params(db, user.id, dataset_updating_data)
 
         # 更新数据集
-        if not KnowledgebaseService.update_by_id(db, dataset.id, dataset_updating_data):
-            return construct_json_result(code=RetCode.OPERATING_ERROR, message="Failed to update! Please check the status of RAGFlow server and try again!")
+        try:
+            if not KnowledgebaseService.update_by_id(db, dataset.id, dataset_updating_data):
+                return construct_json_result(code=RetCode.OPERATING_ERROR, message="Failed to update dataset")
+        except IntegrityError as exc:
+            db.rollback()
+            if "name" in req and KnowledgebaseService.is_name_conflict(exc):
+                return construct_json_result(code=RetCode.DATA_ERROR, message=f"Dataset name '{req['name']}' already exists")
+            raise
 
         dataset = KnowledgebaseService.get_by_id(db, dataset.id)
         if not dataset:

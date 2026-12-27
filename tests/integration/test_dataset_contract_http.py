@@ -11,6 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
@@ -347,6 +348,79 @@ def test_create_avatar_defaults_and_duplicate_http_sql(contracts: dict[str, Any]
         assert sql_state(env) == before
 
 
+def test_dataset_names_are_unique_within_active_tenant(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.orm import sessionmaker
+
+    from api import apps
+    from api.db.db_models import get_db
+
+    env = contracts
+    name = "Sales-" + uuid4().hex
+    first = create(env, name=name)
+    target = create(env)
+    sessions = sessionmaker(env["engine"], expire_on_commit=False)
+
+    def scratch_db() -> Iterator[Session]:
+        with sessions() as db:
+            yield db
+
+    monkeypatch.setattr(apps, "SessionLocal", sessions)
+    monkeypatch.setitem(apps.app.dependency_overrides, get_db, scratch_db)
+    conflict = name.swapcase()
+    expected = {"code": 102, "message": f"Dataset name '{conflict}' already exists"}
+    before = sql_state(env)
+    for method, suffix in [("POST", "/"), ("PUT", "/" + target["id"])]:
+        canonical = request_api(env, method, "/datasets" + suffix.rstrip("/"), credential=env["keys"][0], payload={"name": " " + conflict + " "})
+        assert canonical.status_code == 200 and canonical.json() == expected
+        legacy = requests.request(method, env["base"] + "/v1/dataset" + suffix, headers={"Authorization": "Bearer " + env["jwt"][0]}, json={"name": conflict}, timeout=30)
+        assert legacy.status_code == 200 and legacy.json() == expected
+        assert sql_state(env) == before
+
+    # A case-only rename belongs to the same row, even with another tenant's homonym.
+    foreign = request_api(env, "POST", "/datasets", credential=env["keys"][1], payload={"name": conflict})
+    assert foreign.status_code == 200 and foreign.json()["code"] == 0
+    assert stored(env, foreign.json()["data"]["id"])["tenant_id"] == env["users"][1]
+    api(env, "PUT", "/datasets/" + first["id"], {"name": conflict})
+    assert stored(env, first["id"])["name"] == conflict
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == first["id"]).values(status="0"))
+    replacement = create(env, name=name)
+    assert replacement["id"] != first["id"]
+    assert stored(env, first["id"])["status"] == "0"
+
+
+def test_dataset_concurrent_name_conflicts_leave_no_side_effects(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    env = contracts
+    winner, other = create(env), create(env)
+    folder = uuid4().hex
+    env["contract_record"]["files"].append(folder)
+    env["save_record"]()
+    owner = env["users"][0]
+    with Session(env["engine"]) as db:
+        db.add(File(id=folder, parent_id=owner, tenant_id=owner, created_by=owner, name=other["name"], type="folder", source_type=FileSource.KNOWLEDGEBASE))
+        db.commit()
+    # Model the same stale read taken by two requests. Both writes hit the real index.
+    monkeypatch.setattr(knowledgebase_service.KnowledgebaseService, "name_exists", lambda *_args, **_kw: False)
+    monkeypatch.setenv("DOC_ENGINE", "elasticsearch")
+    store = Mock()
+    monkeypatch.setattr(settings, "docStoreConn", store)
+    before = sql_state(env)
+    name = winner["name"].upper()
+    for method, path, payload in [("POST", "/datasets", {"name": name}), ("PUT", "/datasets/" + other["id"], {"name": name, "pagerank": 40})]:
+        response = request_api(env, method, path, credential=env["keys"][0], payload=payload)
+        assert response.status_code == 200 and response.json() == {"code": 102, "message": f"Dataset name '{name}' already exists"}
+        assert sql_state(env) == before
+    store.update.assert_not_called()
+    with env["engine"].connect() as reader:
+        assert reader.scalar(sa.select(File.name).where(File.id == folder)) == other["name"]
+    renamed = other["name"].upper()
+    api(env, "PUT", "/datasets/" + other["id"], {"name": renamed})
+    with env["engine"].connect() as reader:
+        assert reader.scalar(sa.select(File.name).where(File.id == folder)) == renamed
+
+
 def test_public_builtin_catalog_legacy_reads_and_scope(contracts: dict[str, Any]) -> None:
     env = contracts
     data = create(env)
@@ -457,6 +531,14 @@ def test_update_partial_parser_avatar_omission_and_methods_http_sql(contracts: d
     data = create(env, avatar="data:image/png;base64,abc", description="retain", parser_config={"raptor": {"max_token": 512}, "built_in_metadata": [{"key": "title"}]})
     path = "/datasets/" + data["id"]
     before = stored(env, data["id"])
+    for noop in [{"parser_config": {}}, {"parser_config": None}, {"ext": {"parser_config": {}}}, {"parser_config": {}, "ext": {"parser_config": {"chunk_token_num": 777}}}]:
+        original = stored(env, data["id"])
+        response = api(env, "PUT", path, noop)["data"]
+        assert response["parser_config"] == original["parser_config"]
+        assert stored(env, data["id"]) == original
+    empty = request_api(env, "PUT", path, credential=env["keys"][0], payload={})
+    assert empty.status_code == 200 and empty.json()["code"] == 102
+    assert stored(env, data["id"]) == original
     for patch in [{"description": "updated"}, {"avatar": ""}, {"avatar": None}, {"parser_config": {}}, {"parser_config": None}]:
         result = api(env, "PUT", path, patch)["data"]
         row = stored(env, data["id"])
@@ -667,9 +749,12 @@ def test_delete_contract_real_sql_objects_and_indexes(contracts: dict[str, Any],
     owner, foreign = env["users"][:2]
     targets = env["datasets"][:3]
     name = "delete_contract_" + uuid4().hex
-    collections = [search.index_name_one(user, name) for user in [owner, foreign]]
+    # Only cross-tenant homonyms are valid. Verify both owner collections
+    # are removed and the same name in the foreign tenant survives.
+    entries = [(owner, name), (owner, name + "_second"), (foreign, name)]
+    collections = [search.index_name_one(user, dataset_name) for user, dataset_name in entries]
     record = env["contract_record"]
-    record.update(collections=collections, buckets=targets, objects=["contract.txt"], folders=[uuid4().hex for _ in range(2)])
+    record.update(collections=collections, buckets=targets, objects=["contract.txt"], folders=[uuid4().hex for _ in targets])
     record["files"].extend(record["folders"])
     env["save_record"]()  # Before any RPC or SQL write.
     cfg = CONFIGS["milvus"]
@@ -689,9 +774,9 @@ def test_delete_contract_real_sql_objects_and_indexes(contracts: dict[str, Any],
         owned_buckets.extend(targets)
         owned_collections.extend(collections)
         with Session(env["engine"]) as db:
-            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id.in_(targets)).values(name=name))
-            for identifier, tenant in zip(record["folders"], [owner, foreign], strict=True):
-                db.add(File(id=identifier, parent_id=tenant, tenant_id=tenant, created_by=tenant, name=name, type="folder", source_type=FileSource.KNOWLEDGEBASE))
+            for dataset, identifier, (tenant, dataset_name) in zip(targets, record["folders"], entries, strict=True):
+                db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(name=dataset_name))
+                db.add(File(id=identifier, parent_id=tenant, tenant_id=tenant, created_by=tenant, name=dataset_name, type="folder", source_type=FileSource.KNOWLEDGEBASE))
             db.commit()
         attach_files(env, env["documents"][:3])
         for bucket in targets:
@@ -707,7 +792,7 @@ def test_delete_contract_real_sql_objects_and_indexes(contracts: dict[str, Any],
             indexes.add_index("vector", index_type="AUTOINDEX", metric_type="COSINE")
             reader.create_collection(collection, schema=schema, index_params=indexes, consistency_level="Strong")
         for i, dataset in enumerate(targets):
-            reader.insert(collections[0 if i < 2 else 1], [{"pk": dataset, "kb_id": dataset, "doc_id": env["documents"][i], "vector": [0.25, 0.75]}])
+            reader.insert(collections[i], [{"pk": dataset, "kb_id": dataset, "doc_id": env["documents"][i], "vector": [0.25, 0.75]}])
         for collection in collections:
             reader.flush(collection)
         before = sql_state(env)
@@ -730,11 +815,11 @@ def test_delete_contract_real_sql_objects_and_indexes(contracts: dict[str, Any],
         collection_readback = [reader.has_collection(collection) for collection in collections]
         foreign_object_size = object_reader.stat_object(targets[2], "contract.txt").size
         assert bucket_readback == [False, False, True]
-        assert collection_readback == [False, True]
+        assert collection_readback == [False, False, True]
         assert foreign_object_size == len(b"owned bytes")
         with env["engine"].connect() as db:
-            assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id == record["folders"][1])) == 1
-            assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id == record["folders"][0])) == 0
+            assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id == record["folders"][2])) == 1
+            assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id.in_(record["folders"][:2]))) == 0
         repeated = request_api(env, "DELETE", "/datasets", credential=env["keys"][0], payload={"ids": targets[:2]})
         assert repeated.status_code == 200 and repeated.json()["code"] == 102
         assert sql_state(env) == after

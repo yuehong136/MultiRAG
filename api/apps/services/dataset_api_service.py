@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import Select, delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -193,8 +194,9 @@ def create_dataset(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bo
     if err := parser_unavailable_reason(final_parser_id):
         return False, err
 
-    if KnowledgebaseService.get_or_none(db, name=req["name"], tenant_id=tenant_id, status=StatusEnum.VALID.value):
-        return False, f"Dataset name '{req['name']}' already exists"
+    name = req.pop("name").strip()
+    if KnowledgebaseService.name_exists(db, name=name, tenant_id=tenant_id):
+        return False, f"Dataset name '{name}' already exists"
 
     try:
         dsl = _dataset_pipeline(db, tenant_id, req)
@@ -209,7 +211,7 @@ def create_dataset(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bo
         # create_with_name 会自动处理 embd_id 默认值；剩余 req（avatar/description/permission + ext 透传字段）作为 kwargs
         e, payload = KnowledgebaseService.create_with_name(
             db=db,
-            name=req.pop("name"),
+            name=name,
             tenant_id=tenant_id,
             parser_id=final_parser_id,
             embd_id=embd_id,
@@ -231,8 +233,13 @@ def create_dataset(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bo
                 return False, err
 
         payload = ensure_tenant_model_id_for_params(db, tenant_id, payload)
-        if not KnowledgebaseService.save(db, **payload):
-            return False, "Create dataset error.(Database error)"
+        try:
+            if not KnowledgebaseService.save(db, **payload):
+                return False, "Create dataset error.(Database error)"
+        except IntegrityError as exc:
+            if KnowledgebaseService.is_name_conflict(exc):
+                return False, f"Dataset name '{name}' already exists"
+            raise
 
         k = KnowledgebaseService.get_by_id(db, payload["id"])
         if not k:
@@ -387,7 +394,12 @@ def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, 
 def _locked_dataset(db: Session, tenant_id: str, dataset_id: str) -> Knowledgebase | None:
     # The request writes the whole JSON column. Read the latest committed
     # configuration after any concurrent editor releases this row.
-    return db.scalar(select(Knowledgebase).where(Knowledgebase.id == dataset_id, Knowledgebase.tenant_id == tenant_id).with_for_update().execution_options(populate_existing=True))
+    return db.scalar(
+        select(Knowledgebase)
+        .where(Knowledgebase.id == dataset_id, Knowledgebase.tenant_id == tenant_id, Knowledgebase.status == StatusEnum.VALID.value)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
 
 
 def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, Any]) -> tuple[bool, Any]:
@@ -407,6 +419,9 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
 
     if "chunk_method" in req:
         req["parser_id"] = req.pop("chunk_method")
+    if "parser_config" in req:
+        # An explicit null or empty object takes precedence over the extension.
+        ext_fields.pop("parser_config", None)
     req.update(ext_fields)
 
     if not req:
@@ -441,8 +456,9 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     except ValueError as exc:
         return False, str(exc)
 
-    if "name" in req and req["name"].lower() != kb.name.lower():
-        if KnowledgebaseService.get_or_none(db, name=req["name"], tenant_id=tenant_id, status=StatusEnum.VALID.value):
+    if "name" in req:
+        req["name"] = req["name"].strip()
+        if KnowledgebaseService.name_exists(db, name=req["name"], tenant_id=tenant_id, exclude_id=kb.id):
             return False, f"Dataset name '{req['name']}' already exists"
 
     if "embd_id" in req:
@@ -452,30 +468,43 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
         if not ok:
             return False, err
 
-    if "pagerank" in req and req["pagerank"] != kb.pagerank:
-        if os.environ.get("DOC_ENGINE", "elasticsearch") == "infinity":
-            return False, "'pagerank' can only be set when doc_engine is elasticsearch"
+    if not req and not connectors_provided:
+        # An explicit empty parser patch succeeded without changing any data.
+        response_data = remap_dictionary_keys(kb.to_dict())
+        response_data["connectors"] = [dict(row) for row in db.execute(_dataset_connectors(kb.id, tenant_id)).mappings()]
+        return True, response_data
 
+    change_rank = "pagerank" in req and req["pagerank"] != kb.pagerank
+    if change_rank and os.environ.get("DOC_ENGINE", "elasticsearch") == "infinity":
+        return False, "'pagerank' can only be set when doc_engine is elasticsearch"
+
+    req = ensure_tenant_model_id_for_params(db, tenant_id, req)
+    if "name" in req and req["name"] != kb.name:
+        # Reserve the new name before touching the folder or search index. The
+        # folder and KB must roll back together if a concurrent writer wins.
+        old_name = kb.name
+        name = req.pop("name")
+        kb.name = name
+        try:
+            db.flush([kb])
+        except IntegrityError as exc:
+            db.rollback()
+            if KnowledgebaseService.is_name_conflict(exc):
+                return False, f"Dataset name '{name}' already exists"
+            raise
+        db.execute(
+            update(File)
+            .where(File.tenant_id == kb.tenant_id, File.source_type == FileSource.KNOWLEDGEBASE, File.type == "folder", File.name == old_name)
+            .values(name=kb.name, update_time=FileService.current_timestamp(), update_date=FileService.current_datetime())
+        )
+
+    if change_rank:
         if req["pagerank"] > 0:
             settings.docStoreConn.update({"kb_id": kb.id}, {PAGERANK_FLD: req["pagerank"]}, search.index_name(kb.tenant_id), kb.id)
         else:
             # Elasticsearch requires PAGERANK_FLD be non-zero!
             settings.docStoreConn.update({"kb_id": kb.id, "exists": PAGERANK_FLD}, {"remove": PAGERANK_FLD}, search.index_name(kb.tenant_id), kb.id)
 
-    if "name" in req and req["name"].lower() != kb.name.lower():
-        # 承接旧 web：知识库改名时同步重命名 File folder
-        FileService.filter_update(
-            db,
-            [
-                File.tenant_id == kb.tenant_id,
-                File.source_type == FileSource.KNOWLEDGEBASE,
-                File.type == "folder",
-                File.name == kb.name,
-            ],
-            {"name": req["name"]},
-        )
-
-    req = ensure_tenant_model_id_for_params(db, tenant_id, req)
     if not KnowledgebaseService.update_by_id(db, kb.id, req):
         return False, "Update dataset error.(Database error)"
 

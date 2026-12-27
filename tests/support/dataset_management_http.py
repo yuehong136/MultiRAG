@@ -94,7 +94,17 @@ def management_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[
             db.add(UserTenant(id=memberships[3], tenant_id=users[0], user_id=users[2], role="admin", invited_by=users[0]))
             for i, (dataset, doc) in enumerate(zip(datasets, documents, strict=True)):
                 owner = users[0] if i < 2 else users[1]
-                db.add(Knowledgebase(id=dataset, tenant_id=owner, created_by=owner, name="Metadata scratch", embd_id="scratch", parser_id="naive", parser_config=copy.deepcopy(PARSER)))
+                db.add(
+                    Knowledgebase(
+                        id=dataset,
+                        tenant_id=owner,
+                        created_by=owner,
+                        name="Metadata scratch 2" if i == 1 else "Metadata scratch",
+                        embd_id="scratch",
+                        parser_id="naive",
+                        parser_config=copy.deepcopy(PARSER),
+                    )
+                )
                 db.add(Document(id=doc, kb_id=dataset, created_by=owner, name="source.txt", parser_id="naive", type="txt", parser_config=copy.deepcopy(PARSER)))
             for i, identifier in enumerate(logs):
                 db.add(

@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select, tuple_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
@@ -74,6 +75,18 @@ def resolve_embedding_spaces(db: Session, bindings: Sequence[tuple[str, str | No
 
 class KnowledgebaseService(CommonService):
     model = Knowledgebase
+
+    @classmethod
+    def name_exists(cls, db: Session, *, tenant_id: str, name: str, exclude_id: str | None = None) -> bool:
+        """Compare active names with the same database folding as the unique index."""
+        query = select(cls.model.id).where(cls.model.tenant_id == tenant_id, cls.model.status == StatusEnum.VALID.value, func.lower(cls.model.name) == func.lower(name))
+        if exclude_id is not None:
+            query = query.where(cls.model.id != exclude_id)
+        return db.scalar(query.limit(1)) is not None
+
+    @staticmethod
+    def is_name_conflict(error: IntegrityError) -> bool:
+        return getattr(getattr(error.orig, "diag", None), "constraint_name", None) == "idx_kb_tenant_name_ci"
 
     @classmethod
     def _visibility_and_status_filter(cls, user_id: str, tenant_ids: Sequence[str] | None = None) -> ColumnElement[bool]:
