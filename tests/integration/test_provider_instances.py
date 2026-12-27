@@ -3211,3 +3211,78 @@ async def test_registered_chat_tool_adapter_uses_declaration_and_owned_endpoint(
                 model.client.close()
                 await model.async_client.close()
             await finish_test_logging()
+
+
+def test_hunyuan_probes_use_the_selected_instance_without_inventory(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("hunyuan-model-probe"))
+    calls: list[tuple[str, str]] = []
+    failures: list[str] = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            failures.append("unexpected inventory")
+            self.send_error(403)
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            name = body["model"]
+            calls.append((self.path, name))
+            if self.headers.get("Authorization") != "Bearer fixture-hunyuan":
+                failures.append("wrong key")
+            if self.path == "/edge/v1/chat/completions" and name == "hy3":
+                reply: dict[str, Any] = {
+                    "id": "probe",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": name,
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                }
+            elif self.path == "/edge/v1/embeddings/multimodal" and name == "kinfra-vl-embedding-2b":
+                if len(body["input"]) != 1 or body["input"][0]["type"] != "text":
+                    failures.append("invalid embedding input")
+                reply = {"data": [{"index": 0, "embedding": [0.1] * 2048}], "usage": {"total_tokens": 2}}
+            else:
+                failures.append("unknown model or endpoint")
+                self.send_error(400)
+                return
+            encoded = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    endpoint = "/api/v1/providers/Tencent%20Hunyuan"
+    with registered_provider(Provider, "hunyuan-owned-probe") as base:
+        url = base + "/edge/v1"
+        payload = {"api_key": "fixture-hunyuan", "base_url": url, "region": "intl", "model_ids": ["hy3"]}
+        for path, fields in [("/connection", {}), ("/instances", {"instance_name": "bad"})]:
+            denied = client.post(endpoint + path, json={**payload, **fields, "region": "unknown"})
+            assert 400 <= denied.status_code < 500 and "fixture-hunyuan" not in denied.text
+        assert not calls and not failures
+        drafted = client.post(endpoint + "/connection", json=payload)
+        assert drafted.status_code == 200 and drafted.json()["data"]["verified"] is True, drafted.text
+        assert calls == [("/edge/v1/chat/completions", "hy3")] and not failures
+        with Session(engine) as db:
+            assert db.scalar(select(TenantModelInstance)) is None
+        for name, route in (("hy3", "/chat/completions"), ("kinfra-vl-embedding-2b", "/embeddings/multimodal")):
+            created = client.post(endpoint + "/instances", json={**payload, "instance_name": name, "model_ids": [name]})
+            assert created.status_code == 200 and "fixture-hunyuan" not in created.text, created.text
+            with Session(engine) as db:
+                row = db.scalars(select(TenantModel).where(TenantModel.model_name == name)).one()
+                instance = db.get(TenantModelInstance, row.instance_id)
+                assert instance is not None and instance.base_url == url and instance.region == "intl" and row.extra["verify"] == "success"
+                assert db.get(TenantModelProvider, row.provider_id).tenant_id == owner
+                reference = row.id
+            saved = client.get(endpoint + f"/instances/{name}/connection", params={"model_id": reference})
+            assert saved.status_code == 200 and saved.json()["data"]["verified"] is True, saved.text
+            assert calls[-2:] == [("/edge/v1" + route, name)] * 2 and not failures
+        assert len(calls) == 5

@@ -81,3 +81,29 @@ async def test_regional_thinking_only_uses_declared_transport(factory: str, name
     finally:
         driver.client.close()
         await driver.async_client.close()
+
+
+def test_hunyuan_catalog_regions_and_active_adapters(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.llm import EmbeddingModel
+
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    raw = json.loads((Path(__file__).resolve().parents[2] / "configs/models/hunyuan.json").read_text())
+    provider = raw["name"]
+    rows = public_catalog(provider)
+    assert provider in ChatModel and provider in CvModel and provider in EmbeddingModel
+    assert len(rows) == len(raw["models"]) == 35
+    expected = {item["name"]: ({"image2text" if m == "vision" else m for m in item["model_types"]}, item["max_tokens"]) for item in raw["models"]}
+    assert {r.model_name: (set(r.model_types), r.max_tokens) for r in rows} == expected
+    assert sum("image2text" in r.model_types for r in rows) == 5
+    assert sum("embedding" in r.model_types for r in rows) == 4
+    urls = provider_urls(provider)
+    assert len(urls) == 4 and urls == raw["url"]
+    assert provider_transport(provider, "fixture", "", "")[1] == urls["default"]
+    for region, endpoint in urls.items():
+        assert normalize_model_transport({"llm_factory": provider, "region": region, "api_key": "fixture"})["api_base"] == endpoint
+        assert provider_transport(provider, "fixture", endpoint, region)[1] == endpoint
+        assert provider_transport(provider, "fixture", "https://private.invalid/v1", region)[1] == "https://private.invalid/v1"
+        with pytest.raises(ValueError, match="region"):
+            provider_transport(provider, "fixture", next(url for url in urls.values() if url != endpoint), region)
+    with pytest.raises(ValueError, match="region"):
+        provider_transport(provider, "fixture", "", "unknown")

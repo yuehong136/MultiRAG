@@ -3168,23 +3168,294 @@
         {
             "name": "Tencent Hunyuan",
             "logo": "",
-            "tags": "LLM,IMAGE2TEXT",
+            "tags": "LLM,IMAGE2TEXT,TEXT EMBEDDING",
             "status": "1",
-            "url": "https://api.hunyuan.cloud.tencent.com/v1",
+            "url": "https://tokenhub.tencentmaas.com/v1",
             "llm": [
                 {
-                    "llm_name": "hunyuan-t1-latest",
-                    "tags": "LLM,CHAT,92k",
-                    "max_tokens": 94208,
-                    "mdl_type": "chat",
-                    "is_tools": true
+                    "llm_name": "hy3",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
                 },
                 {
-                    "llm_name": "hunyuan-turbos-latest",
-                    "tags": "LLM,CHAT,32k",
+                    "llm_name": "hy3-preview",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kimi-k3",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kimi-k2.7-code-highspeed",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kimi-k2.7-code",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "glm-5.2",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "minimax-m3",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "deepseek-v4-flash-202605",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "deepseek-v4-pro-202606",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "deepseek-v4-pro",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "deepseek-v4-flash",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "hy-mt2-pro",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "hy-mt2-plus",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "hy-mt2-lite",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "hy-role",
                     "max_tokens": 32768,
-                    "mdl_type": "chat",
-                    "is_tools": true
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "hunyuan-role-latest",
+                    "max_tokens": 32768,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "qwen3.5-flash",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "qwen3.5-plus",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "glm-5.1",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "glm-5",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "glm-5-turbo",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kimi-k2.6",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kimi-k2.5",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "minimax-m2.7",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "minimax-m2.5",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "deepseek-v3.2",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "glm-5v-turbo",
+                    "max_tokens": 131072,
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "hy-vision-2.0-instruct",
+                    "max_tokens": 32768,
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "youtu-vita",
+                    "max_tokens": 32768,
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "hunyuan-t1-vision-20250916",
+                    "max_tokens": 32768,
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "hunyuan-turbos-vision-video-20250728",
+                    "max_tokens": 32768,
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kinfra-text-embedding-0.6b",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "embedding"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kinfra-text-embedding-4b",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "embedding"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kinfra-vl-embedding-2b",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "embedding"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "kinfra-vl-embedding-8b",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "embedding"
+                    ],
+                    "is_tools": false
                 }
             ]
         },
