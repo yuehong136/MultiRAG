@@ -449,15 +449,17 @@ func (s *IngestionTaskService) UpdateComponentTotal(ctx context.Context, taskID,
 	return s.ingestionTaskDAO.UpdateComponentTotal(ctx, dao.DB, taskID, attemptID, total)
 }
 func (s *IngestionTaskService) RecordComponentProgress(ctx context.Context, taskID, docID, attemptID string, total, index int, component string, phase int, msg string) error {
-	if err := s.ingestionTaskLogDAO.Create(ctx, dao.DB, &entity.IngestionTaskLog{
-		TaskID: taskID, AttemptID: attemptID, Checkpoint: entity.JSONMap{}, ComponentIndex: index, Phase: phase, Component: component, Message: msg,
-	}); err != nil {
-		return err
-	}
-	if docID == "" || total <= 0 {
-		return nil
-	}
-	return s.ingestionTaskLogDAO.MirrorProgress(ctx, dao.DB, taskID, docID, attemptID, total, msg)
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.ingestionTaskLogDAO.Create(ctx, tx, &entity.IngestionTaskLog{
+			TaskID: taskID, AttemptID: attemptID, Checkpoint: entity.JSONMap{}, ComponentIndex: index, Phase: phase, Component: component, Message: msg,
+		}); err != nil {
+			return err
+		}
+		if docID == "" || total <= 0 {
+			return nil
+		}
+		return s.ingestionTaskLogDAO.MirrorProgress(ctx, tx, taskID, docID, attemptID, total, msg)
+	})
 }
 
 // CancelRequested only observes the original attempt. A replacement or

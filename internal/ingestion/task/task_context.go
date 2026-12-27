@@ -100,7 +100,7 @@ func LoadFromIngestionTask(ctx context.Context, ingestionTask *entity.IngestionT
 	if err != nil || doc == nil || doc.KbID != ingestionTask.DatasetID || doc.Status == nil || *doc.Status != "1" {
 		return nil, fmt.Errorf("task document unavailable")
 	}
-	kb, err := docsvc.AuthorizeDocumentDelete(dao.DB, doc.KbID, ingestionTask.UserID, false)
+	kb, err := docsvc.AuthorizeDocumentDelete(dao.DB.WithContext(ctx), doc.KbID, ingestionTask.UserID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +176,7 @@ func Load(ctx context.Context, docID string) (*TaskContext, error) {
 // LoadTaskContext loads the full task context following the FK chain: task → document → knowledgebase → tenant.
 // Kept for backward compatibility.
 func LoadTaskContext(ctx context.Context, taskID string) (*TaskContext, error) {
-	task, err := dao.NewTaskDAO().GetByID(taskID)
+	task, err := dao.NewTaskDAO().GetByID(ctx, dao.DB, taskID)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}

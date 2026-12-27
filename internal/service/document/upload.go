@@ -480,7 +480,7 @@ func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, ids 
 			return nil, ErrInvalidImage
 		}
 	}
-	documents, err := s.documentDAO.GetByIDsAndTenantIDs(ctx, dao.DB, ids, userID, coresvc.SharedReaderTenant(ctx))
+	documents, err := s.documentDAO.GetByIDsAndTenantIDs(ctx, s.db, ids, userID, coresvc.SharedReaderTenant(ctx))
 	if err != nil {
 		return nil, err
 	}

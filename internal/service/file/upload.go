@@ -22,6 +22,7 @@ import (
 	"io"
 	"mime/multipart"
 	"strings"
+	"time"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -33,7 +34,7 @@ import (
 
 // UploadFile uploads files to a folder
 func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string, files []*multipart.FileHeader) ([]map[string]interface{}, error) {
-	release, lockErr := coresvc.LockCoreFileMutation(context.Background(), tenantID, parentID)
+	release, lockErr := coresvc.LockCoreFileMutation(ctx, tenantID, parentID)
 	if lockErr != nil {
 		return nil, lockErr
 	}
@@ -62,6 +63,9 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 	var result []map[string]interface{}
 
 	for _, fileHeader := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		filename := fileHeader.Filename
 		if filename == "" {
 			return nil, fmt.Errorf("No file selected!")
@@ -114,10 +118,17 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 			}
 		}
 
+		uniqueName, err := s.getUniqueFilename(ctx, fileObjNames[fileLen-1], lastFolder.ID, tenantID)
+		if err != nil {
+			return nil, err
+		}
 		fileType := utility.FilenameType(fileObjNames[fileLen-1])
 
 		location := fileObjNames[fileLen-1]
 		for storageImpl.ObjExist(lastFolder.ID, location) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			location += "_"
 		}
 
@@ -132,6 +143,9 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 		}
 		src.Close()
 
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var putErr error
 		coreSpaceID := ""
 		if core, lookupErr := dao.FindSkillCoreSpace(parentID); lookupErr != nil {
@@ -155,8 +169,6 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 			return nil, fmt.Errorf("failed to store file: %w", err)
 		}
 
-		uniqueName := s.getUniqueFilename(ctx, fileObjNames[fileLen-1], lastFolder.ID, tenantID)
-
 		fileRecord := &entity.File{
 			ID:         utility.GenerateToken(),
 			ParentID:   lastFolder.ID,
@@ -169,7 +181,12 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 			SourceType: "",
 		}
 
-		if err := s.fileDAO.Insert(ctx, dao.DB, fileRecord); err != nil {
+		// A successful Put owns a blob now. Finish the metadata for this
+		// file even if the caller canceled during the storage operation.
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		err = s.fileDAO.Insert(writeCtx, dao.DB, fileRecord)
+		cancel()
+		if err != nil {
 			if coreSpaceID != "" {
 				return nil, fmt.Errorf("UPLOAD_METADATA_FAILED")
 			}

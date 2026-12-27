@@ -36,9 +36,9 @@ func (dao *TaskDAO) Create(task *entity.Task) error {
 }
 
 // GetByID gets task by ID
-func (dao *TaskDAO) GetByID(id string) (*entity.Task, error) {
+func (dao *TaskDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.Task, error) {
 	var task entity.Task
-	err := DB.Where("id = ?", id).First(&task).Error
+	err := db.WithContext(ctx).Where("id = ?", id).First(&task).Error
 	if err != nil {
 		return nil, err
 	}

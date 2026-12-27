@@ -129,7 +129,11 @@ func (s *SkillSpaceService) CreateSpace(ctx context.Context, req *CreateSpaceReq
 	}
 
 	// Never destroy a pre-existing folder while creating a space.
-	for _, f := range s.fileDAO.Query(ctx, dao.DB, req.Name, skillsFolderID, req.TenantID) {
+	siblings, err := s.fileDAO.Query(ctx, dao.DB, req.Name, skillsFolderID, req.TenantID)
+	if err != nil {
+		return nil, common.CodeOperatingError, err
+	}
+	for _, f := range siblings {
 		if f.TenantID == req.TenantID && f.Name == req.Name {
 			return nil, common.CodeDataError, fmt.Errorf("space folder already exists")
 		}
@@ -172,7 +176,11 @@ func (s *SkillSpaceService) CreateSpace(ctx context.Context, req *CreateSpaceReq
 	if err := s.spaceDAO.Create(space); err != nil {
 		// Rollback: delete the created folder
 		common.Error("Failed to create space in database", err)
-		s.fileDAO.DeleteByIDs(ctx, dao.DB, []string{folderID})
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, cleanupErr := s.fileDAO.DeleteByIDs(cleanupCtx, dao.DB, []string{folderID}); cleanupErr != nil {
+			return nil, common.CodeOperatingError, fmt.Errorf("failed to create space: %w; rollback folder: %w", err, cleanupErr)
+		}
 		return nil, common.CodeOperatingError, fmt.Errorf("failed to create space: %w", err)
 	}
 

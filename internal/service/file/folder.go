@@ -247,30 +247,26 @@ func (s *FileService) createFolder(ctx context.Context, file *entity.File, paren
 	return s.createFolder(ctx, newFolder, newFolder.ID, names, count+1, tenantID)
 }
 
-func (s *FileService) getUniqueFilename(ctx context.Context, name, parentID, tenantID string) string {
-	existingFiles := s.fileDAO.Query(ctx, dao.DB, name, parentID, tenantID)
-	if len(existingFiles) == 0 {
-		return name
-	}
-
+func (s *FileService) getUniqueFilename(ctx context.Context, name, parentID, tenantID string) (string, error) {
 	base := filepath.Base(name)
 	ext := filepath.Ext(name)
-	nameWithoutExt := strings.TrimSuffix(base, ext)
-
-	counter := 1
-	for {
-		newName := fmt.Sprintf("%s_%d%s", nameWithoutExt, counter, ext)
-		existingFiles = s.fileDAO.Query(ctx, dao.DB, newName, parentID, tenantID)
-		if len(existingFiles) == 0 {
-			return newName
+	stem := strings.TrimSuffix(base, ext)
+	candidate := name
+	for counter := 1; ; counter++ {
+		existing, err := s.fileDAO.Query(ctx, dao.DB, candidate, parentID, tenantID)
+		if err != nil {
+			return "", err
 		}
-		counter++
+		if len(existing) == 0 {
+			return candidate, nil
+		}
+		candidate = fmt.Sprintf("%s_%d%s", stem, counter, ext)
 	}
 }
 
 // CreateFolder creates a new folder or virtual file
 func (s *FileService) CreateFolder(ctx context.Context, tenantID, name, parentID, fileType string) (map[string]interface{}, error) {
-	release, lockErr := coresvc.LockCoreFileMutation(context.Background(), tenantID, parentID)
+	release, lockErr := coresvc.LockCoreFileMutation(ctx, tenantID, parentID)
 	if lockErr != nil {
 		return nil, lockErr
 	}
@@ -286,11 +282,18 @@ func (s *FileService) CreateFolder(ctx context.Context, tenantID, name, parentID
 		parentID = rootFolder.ID
 	}
 
-	if !s.fileDAO.IsParentFolderExist(ctx, dao.DB, parentID, tenantID) {
+	exists, err := s.fileDAO.IsParentFolderExist(ctx, dao.DB, parentID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
 		return nil, fmt.Errorf("Parent Folder Doesn't Exist!")
 	}
 
-	existingFiles := s.fileDAO.Query(ctx, dao.DB, name, parentID, tenantID)
+	existingFiles, err := s.fileDAO.Query(ctx, dao.DB, name, parentID, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	if len(existingFiles) > 0 {
 		return nil, fmt.Errorf("Duplicated folder name in the same folder.")
 	}

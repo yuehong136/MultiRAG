@@ -53,7 +53,14 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 		t.Fatal("owned configuration unavailable")
 	}
 	cfg := server.GetConfig()
-	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 || cfg.Database.Database != "multirag_batch_g_afterff_20261028" || cfg.Database.Schema != "usr_ai" {
+	// Match the document-stop fixture: CI uses the fixed database; registered
+	// local runs own a unique database on a disposable loopback port.
+	runID := os.Getenv("MULTIRAG_RUN_ID")
+	ciTarget := cfg.Database.Database == "multirag_batch_g_afterff_20261028" && cfg.Database.Port == 5432
+	runTarget := len(runID) == 32 && strings.Trim(runID, "0123456789abcdef") == "" &&
+		cfg.Database.Database == "multirag_batch_g_afterff_"+runID &&
+		cfg.Database.Port > 0 && cfg.Database.Port <= 65535 && cfg.Database.Port != 5432
+	if !(ciTarget || runTarget) || cfg.Database.Host != "127.0.0.1" || cfg.Database.Schema != "usr_ai" {
 		t.Fatal("exact owned SQL endpoint required")
 	}
 	journal.Event("reserve-admin-delete-schema", map[string]any{"database": cfg.Database.Database, "schema": cfg.Database.Schema, "host": cfg.Database.Host, "port": cfg.Database.Port})
@@ -205,7 +212,21 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 		var count int
 		var numeric bool
 		var chat, embedding, asr string
-		if err := read.QueryRow("SELECT llm_id,embd_id,asr_id,(SELECT count(*) FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id=$1),COALESCE(tenant_llm_id,0)>0 AND COALESCE(tenant_embd_id,0)>0 AND COALESCE(tenant_asr_id,0)>0 FROM t_ai_tenants WHERE id=$1", id).Scan(&chat, &embedding, &asr, &count, &numeric); err != nil || chat == "" || embedding == "" || asr == "" || count != 3 || !numeric {
+		// Tenant selectors are strings. Resolve each admin-created numeric
+		// binding to its concrete row in this tenant before exercising deletion.
+		const defaults = `SELECT llm_id, embd_id, asr_id,
+            (SELECT count(*) FROM tenant_model_instance i
+             JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id=t.id),
+            (SELECT count(*)=3 FROM t_ai_tenant_llms b
+             WHERE b.tenant_id=t.id AND b.id>0 AND (
+                 (b.mdl_type='chat' AND b.id::text=t.tenant_llm_id::text) OR
+                 (b.mdl_type='embedding' AND b.id::text=t.tenant_embd_id::text) OR
+                 (b.mdl_type='speech2text' AND b.id::text=t.tenant_asr_id::text)))
+            FROM t_ai_tenants t WHERE t.id=$1`
+		if err := read.QueryRow(defaults, id).Scan(&chat, &embedding, &asr, &count, &numeric); err != nil {
+			t.Fatalf("read configured defaults: %v", err)
+		}
+		if chat == "" || embedding == "" || asr == "" || count != 3 || !numeric {
 			t.Fatal("actual configured defaults/credentials missing")
 		}
 	}
