@@ -255,3 +255,10 @@ type KnowledgebaseListItem struct {
 	TenantAvatar *string `json:"tenant_avatar,omitempty"`
 	UpdateTime   *int64  `json:"update_time,omitempty"`
 }
+
+// DatasetOwnerFilter counts the readable datasets belonging to one owner.
+type DatasetOwnerFilter struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Count int64  `json:"count"`
+}
