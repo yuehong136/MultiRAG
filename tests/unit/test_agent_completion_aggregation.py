@@ -72,3 +72,21 @@ def test_nontext_message_and_nonobject_data_are_rejected() -> None:
         normalize_agent_event({"event": "message_end", "data": []})
     with pytest.raises(ValueError):
         AgentCompletionAccumulator().add({"event": "message", "data": {"content": []}})
+
+
+def test_generated_files_survive_message_end_without_inline_data_or_shared_proof() -> None:
+    aggregate = AgentCompletionAccumulator()
+    for index in (1, 2):
+        descriptor = {"doc_id": f"file-{index}", "filename": "same.txt", "mime_type": "text/plain", "size": index}
+        raw = {**descriptor, "shared": True, "content": "inline body", "path": "private location"}
+        frame = normalize_agent_event({"event": "message_end", "data": {"downloads": [raw, {"doc_id": descriptor["doc_id"], "filename": "duplicate"}, None, {"doc_id": ""}]}})
+        assert frame["data"] == {"downloads": [descriptor]}
+        assert raw["shared"] is True
+        aggregate.add(frame)
+    aggregate.add(normalize_agent_event({"event": "workflow_finished", "data": {"outputs": {}}}))
+    answer = aggregate.finish(require_terminal=True)
+    assert [item["doc_id"] for item in answer["data"]["downloads"]] == ["file-1", "file-2"]
+    assert normalize_agent_event({"event": "message_end", "data": {}})["data"] == {}
+    unrelated = AgentCompletionAccumulator()
+    unrelated.add({"event": "workflow_finished", "data": {"outputs": {"content": "other answer"}}})
+    assert "downloads" not in unrelated.finish()["data"]
