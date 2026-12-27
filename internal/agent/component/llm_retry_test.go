@@ -69,3 +69,21 @@ func TestRetryInvokerPreservesConnection(t *testing.T) {
 		t.Fatalf("retry changed connection: %v, attempts=%d", err, len(recorder.handles))
 	}
 }
+
+func TestRetryStopsAfterStreamOutput(t *testing.T) {
+	for _, delta := range [][2]string{{"text", ""}, {"", "reasoning"}} {
+		count := 0
+		sentinel := errors.New("stream closed")
+		inv := newRetryInvoker(invocationFunc(func(_ context.Context, req ChatInvokeRequest) (*ChatInvokeResponse, error) {
+			count++
+			if err := req.emit(delta[0], delta[1]); err != nil {
+				t.Fatal(err)
+			}
+			return &ChatInvokeResponse{}, sentinel
+		}), 3, 0)
+		got, err := inv.Invoke(t.Context(), nil, ChatInvokeRequest{emit: func(string, string) error { return nil }})
+		if got != nil || !errors.Is(err, sentinel) || count != 1 {
+			t.Fatal(got, err, count)
+		}
+	}
+}
