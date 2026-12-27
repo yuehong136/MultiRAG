@@ -190,3 +190,40 @@ def test_origin_migration_preserves_material_and_refuses_destructive_downgrade(o
     finally:
         with origin_migration_engine.begin() as connection:
             connection.execute(sa.delete(API4Conversation).where(API4Conversation.id == identifier))
+
+
+def test_explorer_session_titles_and_turns_use_the_saved_actor(release_api: dict[str, Any]) -> None:
+    env = release_api
+    agent_id = create_agent(env)
+    owner = env["owners"][0]
+    sessions = f"{env['base']}/api/v1/agents/{agent_id}/sessions"
+    chat = f"{env['base']}/api/v1/agents/chat/completions"
+    created = env["client"].post(sessions, json={"name": "My draft", "release": False}, timeout=30)
+    assert created.status_code == 200 and created.json()["retcode"] == 0
+    draft_id = created.json()["data"]["id"]
+    with Session(env["engine"]) as db:
+        draft = db.get(API4Conversation, draft_id)
+        assert draft is not None and draft.source == "agent" and draft.exp_user_id == draft.user_id == owner
+        assert draft.round == 0 and draft.name == "My draft" and draft.reference == []
+        assert draft.message == [{"role": "assistant", "content": "original"}]
+        origin = db.get(AgentExecutionOrigin, draft_id)
+        assert origin is not None and origin.platform_user_id == owner and origin.execution_mode == "draft"
+
+    title = "问" * 249 + "😃"
+    first = env["client"].post(chat, json={"agent_id": agent_id, "query": title + "尾", "stream": False}, timeout=30)
+    assert first.status_code == 200 and first.json()["retcode"] == 0
+    with Session(env["engine"]) as db:
+        row = db.execute(sa.select(API4Conversation).where(API4Conversation.dialog_id == agent_id, API4Conversation.id != draft_id)).scalar_one()
+        assert row.source == "agent" and row.exp_user_id == row.user_id == owner and row.round == 1
+        assert row.name == title and row.message[0]["content"] == title + "尾"
+        auto_id = row.id
+    followup = env["client"].post(chat, json={"agent_id": agent_id, "session_id": auto_id, "query": "next", "stream": False}, timeout=30)
+    assert followup.status_code == 200 and followup.json()["retcode"] == 0
+    with Session(env["engine"]) as db:
+        row = db.get(API4Conversation, auto_id)
+        assert row is not None and row.round == 2 and row.name == title and row.exp_user_id == owner
+    names = env["client"].get(sessions, params={"exp_user_id": owner}, timeout=30)
+    assert names.json()["data"]["total"] == 2
+    assert {item["id"]: item["name"] for item in names.json()["data"]["sessions"]} == {auto_id: title, draft_id: "My draft"}
+    other = env["client"].get(sessions, params={"exp_user_id": env["owners"][1]}, timeout=30)
+    assert other.json()["data"] == {"total": 0, "sessions": []}

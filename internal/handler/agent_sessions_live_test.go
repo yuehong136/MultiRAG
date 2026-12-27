@@ -97,6 +97,7 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 		"t_ai_tenants",
 		"t_ai_user_tenants",
 		"t_ai_user_canvases",
+		"t_ai_user_canvas_version",
 		entity.APIToken{}.TableName(),
 		"t_ai_api4conversations",
 	}
@@ -135,7 +136,7 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = oldDB })
 	journal.Event("reserve-schema", map[string]any{"database": name, "schema": "public", "tables": tables})
-	if err = db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.UserCanvas{}, &entity.APIToken{}, &entity.API4Conversation{}); err != nil {
+	if err = db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}, &entity.APIToken{}, &entity.API4Conversation{}); err != nil {
 		t.Fatal(err)
 	}
 	// Match the production SQLAlchemy DateTime(timezone=False) session columns.
@@ -239,11 +240,18 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 		}
 	})
 	client := &http.Client{Timeout: 5 * time.Second}
-	request := func(method, path, principal string, want common.ErrorCode) map[string]any {
+	request := func(method, path, principal string, want common.ErrorCode, payload ...string) map[string]any {
 		t.Helper()
-		req, err := http.NewRequest(method, "http://"+cfg.Listen+path, nil)
+		var input io.Reader
+		if len(payload) > 0 {
+			input = strings.NewReader(payload[0])
+		}
+		req, err := http.NewRequest(method, "http://"+cfg.Listen+path, input)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if input != nil {
+			req.Header.Set("Content-Type", "application/json")
 		}
 		if principal != "" {
 			token := principal
@@ -372,6 +380,84 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 	if err = reader.QueryRow("SELECT count(*) FROM t_ai_api4conversations WHERE id IN ('s-chat','s-other','s-b','s-private','s-disabled')").Scan(&count); err != nil || count != 5 {
 		t.Fatal("unrelated rows changed", err, count)
 	}
+	beforeCreate := snapshot()
+	const draft = `{"components":{"begin":{"obj":{"component_name":"Begin","params":{"prologue":"draft"}},"downstream":["message"]},"message":{"obj":{"component_name":"Message","params":{"text":"ok"}},"upstream":["begin"]}},"history":[["user","private"]],"globals":{"sys.user_id":"old","exact_id":9007199254740993}}`
+	if _, err := reader.Exec("UPDATE t_ai_user_canvases SET dsl=$1::jsonb WHERE id='shared'", draft); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", base, "", common.CodeUnauthorized, "{}")
+	for _, principal := range []string{"foreign", "foreign-key", "invited", "member", "admin", "revoked"} {
+		request("POST", base, principal, common.CodeOperatingError, "{}")
+	}
+	for _, payload := range []string{`{"user_id":"foreign"}`, `{"source":"chat"}`, `{"dsl":{}}`, `{"release":"true"}`, `{"name":null}`, `{"name":"a","name":"b"}`} {
+		request("POST", base, "owner", common.CodeArgumentError, payload)
+	}
+	request("POST", base, "owner", common.CodeConflict, `{"release":true}`)
+	if snapshot() != beforeCreate {
+		t.Fatal("failed session creation changed SQL")
+	}
+	journal.Event("reserve-session-version", map[string]any{"table": "t_ai_user_canvas_version", "id": "released"})
+	if _, err := reader.Exec("INSERT INTO t_ai_user_canvas_version (id,user_canvas_id,release,title,dsl) VALUES ('released','shared',true,'v1',$1::jsonb)", strings.Replace(draft, "draft", "published", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, code, err := service.NewAgentService().CreateAgentSession(cancelled, "owner", "shared", service.CreateAgentSessionRequest{}); err == nil || code != common.CodeServerError || snapshot() != beforeCreate {
+		t.Fatal("cancelled create changed SQL", code, err)
+	}
+	if err := db.Callback().Create().After("gorm:create").Before("gorm:commit_or_rollback_transaction").Register("session-create-fail", func(tx *gorm.DB) { tx.AddError(errors.New("private SQL credential marker")) }); err != nil {
+		t.Fatal(err)
+	}
+	body = request("POST", base, "owner", common.CodeServerError, "{}")
+	if snapshot() != beforeCreate || strings.Contains(body["message"].(string), "private") {
+		t.Fatal("create rollback/redaction", body)
+	}
+	if err := db.Callback().Create().Remove("session-create-fail"); err != nil {
+		t.Fatal(err)
+	}
+	created := make([]string, 0, 2)
+	for _, tc := range []struct{ principal, payload, prologue, title string }{
+		{"owner", `{"name":"repeat","release":false}`, "draft", ""},
+		{"owner-key", `{"name":"repeat","release":true}`, "published", "v1"},
+	} {
+		body = request("POST", base, tc.principal, common.CodeSuccess, tc.payload)
+		session := body["data"].(map[string]any)
+		id := session["id"].(string)
+		created = append(created, id)
+		if len(id) != 32 || session["name"] != "repeat" || session["agent_id"] != "shared" || session["exp_user_id"] != "owner" || session["round"] != json.Number("0") {
+			t.Fatal("invalid session", session)
+		}
+		msgs := session["messages"].([]any)
+		if len(msgs) != 1 || msgs[0].(map[string]any)["role"] != "assistant" || msgs[0].(map[string]any)["content"] != tc.prologue {
+			t.Fatal("prologue", msgs)
+		}
+		var ok bool
+		if err := reader.QueryRow(`SELECT user_id=exp_user_id AND exp_user_id='owner' AND source='agent' AND dialog_id='shared'
+			AND name='repeat' AND round=0 AND reference='[]'::jsonb AND message->0->>'content'=$2 AND COALESCE(version_title,'')=$3
+			AND dsl->'history'='[]'::jsonb AND NOT (dsl->'globals' ? 'sys.user_id') AND dsl#>>'{globals,exact_id}'='9007199254740993'
+			FROM t_ai_api4conversations WHERE id=$1`, id, tc.prologue, tc.title).Scan(&ok); err != nil || !ok {
+			t.Fatal("session readback", tc.prologue, err)
+		}
+		read := request("GET", base+"/"+id, "owner", common.CodeSuccess)
+		if read["data"].(map[string]any)["id"] != id {
+			t.Fatal("detail", read)
+		}
+	}
+	names := request("GET", base+"?exp_user_id=owner", "owner", common.CodeSuccess)["data"].(map[string]any)
+	if names["total"] != json.Number("2") || created[0] == created[1] {
+		t.Fatal("session names", names)
+	}
+	for _, item := range names["sessions"].([]any) {
+		entry := item.(map[string]any)
+		if len(entry) != 2 || entry["name"] != "repeat" || (entry["id"] != created[0] && entry["id"] != created[1]) {
+			t.Fatal("name projection", entry)
+		}
+	}
+	for _, id := range created {
+		request("DELETE", base+"/"+id, "owner", common.CodeSuccess)
+	}
+	if snapshot() != beforeCreate {
+		t.Fatal("session creation cleanup mismatch")
+	}
+	journal.Event("create-session-readback", map[string]any{"owner": true, "release": true, "draft": true, "duplicate_titles": true, "rollback": true, "cancelled": true, "created": created})
 	journal.Event("http-sql-readback", map[string]any{"jwt_api_tokens": true, "tenant_actor_team_access": true, "source_agent_binding": true, "stable_pagination_total": true, "filters_dates_dsl": true, "legacy_chunks_bigints": true, "prompt_redaction_nonmutation": true, "delete_rollback_cancellation_independent_readback": true})
 }
 
