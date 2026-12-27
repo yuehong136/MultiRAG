@@ -290,3 +290,66 @@ async def test_oversized_decision_does_not_truncate_or_remove_candidates(monkeyp
     groups = [(_row("a"), [_row("b"), _row("c")]), (_row("d"), [_row("e")])]
     assert await structure._judge_group_batch(groups, chat) == [([], None), ([], None)]
     judge.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("raw", "normalized"),
+    [("pageindex", "pageindex"), ("page_index", "page_index"), (" Page-Index ", "page_index"), (" KNOWLEDGE-GRAPH ", "knowledge_graph"), ("timeline", "timeline"), (" list ", "list")],
+)
+def test_template_kind_is_not_an_alias_for_timeline(raw: str, normalized: str) -> None:
+    assert structure._struct_infer_type({"kind": raw}) == normalized
+    assert structure._struct_infer_type({"kind": raw, "compile_type": " SET "}) == "set"
+    assert structure._struct_normalize_kind(None) == ""
+
+
+async def test_timeline_cleanup_scopes_and_rebuilds_even_empty_graphs() -> None:
+    def timeline(name: str, relation: str | None = None, **extra: Any) -> dict[str, Any]:
+        return {**_row(name, relation=relation), "compile_kwd": "timeline", **extra}
+
+    older = timeline("B", "C")
+    del older["from_entity_kwd"], older["to_entity_kwd"]
+    first = timeline("Straße")
+    last = timeline("C")
+    orphan = timeline("X")
+    retained = [first, timeline("B"), last, timeline(" STRASSE ", " B "), older]
+    unrelated = [
+        timeline("same-kind", compilation_template_ids=["other"]),
+        timeline("different-doc", doc_id="foreign"),
+        timeline("different-kind", compile_kwd="knowledge_graph"),
+        timeline("sequential", compile_kwd="list"),
+        timeline("untagged", compilation_template_ids=[]),
+    ]
+    store = CompilationStore("tenant", "kb", [], [])
+    store.insert([*retained, orphan, *unrelated], "kb", "kb")
+    with store.activate():
+        before = dict(store.rows)
+        for tenant, kb in [("other", "kb"), ("tenant", "other")]:
+            with pytest.raises(PermissionError):
+                await structure.cleanup_timeline_isolated_entities(tenant, kb, "doc", "temp")
+        assert store.rows == before
+        assert await structure.cleanup_timeline_isolated_entities("tenant", "kb", "doc", "temp") == 1
+        assert await structure.cleanup_timeline_isolated_entities("tenant", "kb", "doc", "temp") == 0
+        graph_id = structure._struct_graph_row_id("doc", "timeline", "temp")
+        assert set(store.rows) == {graph_id, *(row["id"] for row in [*retained, *unrelated])}
+        graph = json.loads(store.rows[graph_id]["content_with_weight"])
+        assert {item["name"] for item in graph["entities"]} == {"Straße", "B", "C"}
+        assert len(graph["relations"]) == 2
+        for key in ("other", None):
+            assert await structure.cleanup_timeline_isolated_entities("tenant", "kb", "doc", key) == 1
+            empty = store.rows[structure._struct_graph_row_id("doc", "timeline", key)]
+            assert json.loads(empty["content_with_weight"]) == {"entities": [], "relations": []}
+        assert all(store.rows[row["id"]] == before[row["id"]] for row in retained)
+
+
+async def test_timeline_cleanup_uses_edges_beyond_the_first_page_and_rejects_partial_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = CompilationStore("tenant", "kb", [], [])
+    rows = [{**_row(str(i)), "compile_kwd": "timeline"} for i in range(1001)]
+    edge = {**_row("0", relation="1000"), "compile_kwd": "timeline"}
+    store.insert([*rows, edge], "kb", "kb")
+    with store.activate():
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "delete", lambda *_: 0)
+            with pytest.raises(RuntimeError, match="Incomplete timeline"):
+                await structure.cleanup_timeline_isolated_entities("tenant", "kb", "doc", "temp")
+        assert await structure.cleanup_timeline_isolated_entities("tenant", "kb", "doc", "temp") == 999
+        assert set(store.rows) == {rows[0]["id"], rows[-1]["id"], edge["id"], structure._struct_graph_row_id("doc", "timeline", "temp")}

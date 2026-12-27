@@ -160,10 +160,7 @@ _STRUCT_TYPES = ("list", "set", "hypergraph")
 def _struct_normalize_kind(kind: Any) -> str:
     if not isinstance(kind, str):
         return ""
-    normalized = kind.strip().lower().replace("-", "_")
-    if normalized in {"pageindex", "page_index", "knowledge_graph"}:
-        return "timeline"
-    return normalized
+    return kind.strip().lower().replace("-", "_")
 
 
 def _struct_localize(value: Any, language: str = "en") -> str:
@@ -1181,7 +1178,8 @@ def _read_scope(scope: tuple[str, str, str], kinds: list[str], kb: str) -> list[
         page = store.search([], [], condition, [], OrderByExpr(), len(rows), 1000, kb, [kb])
         rows.extend(page)
         if len(page) < 1000:
-            return rows
+            # An untagged legacy graph belongs only to untagged rows.
+            return rows if scope[2] else [row for row in rows if not _struct_doc_template_id(row)]
 
 
 def _index_candidate(doc: Row, kb: str, threshold: float) -> Row | None:
@@ -1388,6 +1386,33 @@ async def _struct_rebuild_graph_json(
         "entities": _struct_merge_graph_entities(entities),
         "relations": relations,
     }
+
+
+async def cleanup_timeline_isolated_entities(
+    tenant_id: str,
+    kb_id: str,
+    doc_id: str,
+    compilation_template_id: str | None = None,
+) -> int:
+    """Prune timeline entities only after all relations for this template have been merged."""
+    from core.utils.compilation_store import current_store
+
+    store = current_store()
+    if store.tenant_id != tenant_id or store.kb_id != kb_id:
+        raise PermissionError("Timeline workspace scope mismatch")
+    rows = _read_scope((doc_id, "timeline", compilation_template_id or ""), ["entity", "relation"], kb_id)
+    connected_names: set[str] = set()
+    for row in rows:
+        edge = _chain_extract_edge(row)
+        if edge:
+            connected_names.update(name.casefold() for name in edge)
+    orphan_ids = [row["id"] for row in rows if row["knowledge_graph_kwd"] == "entity" and _entity_name(_struct_load_payload(row)).casefold() not in connected_names]
+    if orphan_ids and store.delete({"id": orphan_ids}, kb_id, kb_id) != len(orphan_ids):
+        raise RuntimeError("Incomplete timeline entity cleanup")
+
+    # Even a timeline with no relations needs to replace its last nonempty graph.
+    await rebuild_structure_graph_json(tenant_id, kb_id, doc_id, "timeline", compilation_template_id)
+    return len(orphan_ids)
 
 
 async def _struct_upsert_graph_json(
@@ -1833,6 +1858,7 @@ async def merge_compiled_structures(
 
 
 __all__ = [
+    "cleanup_timeline_isolated_entities",
     "compile_structure_from_text",
     "merge_compiled_structures",
     "rebuild_structure_graph_json",
