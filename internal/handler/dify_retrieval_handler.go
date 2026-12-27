@@ -23,8 +23,8 @@ import (
 
 // DifyDatasetReader resolves active membership and dataset visibility together.
 type DifyDatasetReader interface {
-	GetReadableByID(context.Context, string, string) (*entity.Knowledgebase, error)
-	GetByIDContext(context.Context, string) (*entity.Knowledgebase, error)
+	GetReadableByID(context.Context, *gorm.DB, string, string) (*entity.Knowledgebase, error)
+	GetByID(context.Context, *gorm.DB, string) (*entity.Knowledgebase, error)
 }
 
 // DifyModelBinder binds owner-scoped numeric model references before use.
@@ -224,10 +224,10 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 		difyError(c, http.StatusInternalServerError, common.CodeServerError, "retrieval is unavailable")
 		return
 	}
-	kb, err := h.deps.Datasets.GetReadableByID(ctx, request.KnowledgeID, user.ID)
+	kb, err := h.deps.Datasets.GetReadableByID(ctx, dao.DB, request.KnowledgeID, user.ID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			_, existenceError := h.deps.Datasets.GetByIDContext(ctx, request.KnowledgeID)
+			_, existenceError := h.deps.Datasets.GetByID(ctx, dao.DB, request.KnowledgeID)
 			if errors.Is(existenceError, gorm.ErrRecordNotFound) {
 				difyError(c, http.StatusNotFound, common.CodeNotFound, "Knowledge base not found.")
 				return

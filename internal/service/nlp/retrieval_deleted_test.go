@@ -36,7 +36,7 @@ type retrievalKBReader struct {
 	calls [][]string
 }
 
-func (r *retrievalKBReader) GetExistingIDs(_ context.Context, ids []string) ([]string, error) {
+func (r *retrievalKBReader) GetExistingIDs(_ context.Context, _ *gorm.DB, ids []string) ([]string, error) {
 	r.calls = append(r.calls, append([]string(nil), ids...))
 	return r.ids, r.err
 }

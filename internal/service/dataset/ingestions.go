@@ -15,7 +15,7 @@ import (
 )
 
 func (s *DatasetService) ingestionScope(ctx context.Context, datasetID, userID string) (*entity.Knowledgebase, error) {
-	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, coresvc.ErrDatasetAccessDenied
 	}

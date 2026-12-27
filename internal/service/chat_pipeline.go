@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"multirag/internal/dao"
 	"regexp"
 	"sort"
 	"strings"
@@ -276,7 +277,7 @@ func (s *ChatPipelineService) completionModel(ctx context.Context, dialog *entit
 	if dialog.TenantLLMID != nil {
 		model, err = s.modelProviderService.GetChatModelByIDWithContext(ctx, dialog.TenantID, *dialog.TenantLLMID)
 	} else {
-		model, err = s.modelProviderService.GetChatModelWithContext(ctx, dialog.TenantID, dialog.LLMID)
+		model, err = s.modelProviderService.GetChatModel(ctx, dialog.TenantID, dialog.LLMID)
 	}
 	if err != nil {
 		return nil, err
@@ -522,7 +523,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	kbs := make([]*entity.Knowledgebase, 0, len(kbIDs))
 	fieldMap := make(map[string]interface{})
 	for _, id := range kbIDs {
-		kb, err := s.chunks.kbDAO.GetReadableByID(ctx, id, actor)
+		kb, err := s.chunks.kbDAO.GetReadableByID(ctx, dao.DB, id, actor)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDatasetAccessDenied
 		}

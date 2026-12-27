@@ -131,7 +131,7 @@ func (s *SearchbotService) chatModel(ctx context.Context, tenantID string, selec
 		}
 		return s.legacyChatModel(ctx, tenantID, id, row)
 	}
-	model, err := s.provider.GetChatModelWithContext(ctx, tenantID, reference)
+	model, err := s.provider.GetChatModel(ctx, tenantID, reference)
 	if err != nil {
 		return nil, err
 	}

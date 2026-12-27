@@ -348,11 +348,11 @@ func (e *Ingestor) finishTask(tc *taskpkg.TaskContext, status string, cause erro
 		}
 		switch status {
 		case common.IngestionTaskCompleted:
-			return e.ingestionTaskService.MarkCompleted(tx, &current)
+			return e.ingestionTaskService.MarkCompleted(ctx, tx, &current)
 		case common.IngestionTaskStopped:
-			return e.ingestionTaskService.MarkStopped(tx, &current)
+			return e.ingestionTaskService.MarkStopped(ctx, tx, &current)
 		default:
-			return e.ingestionTaskService.MarkFailed(tx, &current)
+			return e.ingestionTaskService.MarkFailed(ctx, tx, &current)
 		}
 	})
 	if err != nil {

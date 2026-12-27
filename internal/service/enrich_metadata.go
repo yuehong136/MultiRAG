@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"multirag/internal/dao"
 	"sort"
 
 	"multirag/internal/entity"
@@ -130,7 +131,9 @@ func (s *MetadataService) EnrichChunksWithDocMetadata(ctx context.Context, chunk
 	if s.kbDAO == nil {
 		return nil, fmt.Errorf("knowledgebase reader is unavailable")
 	}
-	return s.enrichChunksWithDocMetadata(ctx, chunks, userID, fields, s.kbDAO.GetReadableByID)
+	return s.enrichChunksWithDocMetadata(ctx, chunks, userID, fields, func(ctx context.Context, id, userID string) (*entity.Knowledgebase, error) {
+		return s.kbDAO.GetReadableByID(ctx, dao.DB, id, userID)
+	})
 }
 
 func (s *MetadataService) enrichChunksWithDocMetadata(ctx context.Context, chunks []map[string]interface{}, userID string, fields []string, resolve referenceKBResolver) ([]map[string]interface{}, error) {

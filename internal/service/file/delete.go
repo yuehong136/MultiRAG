@@ -99,7 +99,7 @@ func (s *FileService) deleteSingleFile(ctx context.Context, file *entity.File, u
 	if file.SourceType == string(entity.FileSourceKnowledgebase) || file.Type == coresvc.FileTypeFolder {
 		return coresvc.ErrFileNoAuthorization
 	}
-	links, err := s.file2DocumentDAO.GetByFileID(file.ID)
+	links, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, file.ID)
 	if err != nil {
 		return err
 	}

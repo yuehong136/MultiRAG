@@ -442,7 +442,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 					return err
 				}
 				fileID := id
-				if err = dao.NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: utility.GenerateUUID(), FileID: &fileID, DocumentID: &doc.ID}); err != nil {
+				if err = dao.NewFile2DocumentDAO().CreateInTransaction(ctx, tx, &entity.File2Document{ID: utility.GenerateUUID(), FileID: &fileID, DocumentID: &doc.ID}); err != nil {
 					return err
 				}
 				result := tx.Model(&entity.Knowledgebase{}).Where("id=?", kbID).Update("doc_num", gorm.Expr("doc_num + 1"))

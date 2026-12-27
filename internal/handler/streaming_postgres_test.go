@@ -158,7 +158,7 @@ func TestChatSessionSSEDeadlineScratchPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := provider.GetChatModelWithContext(context.Background(), actor, "kimi-k2.5@default@Moonshot"); err != nil {
+	if _, err := provider.GetChatModel(context.Background(), actor, "kimi-k2.5@default@Moonshot"); err != nil {
 		t.Fatal("fixture model binding", err)
 	}
 	h := NewChatSessionHandler(service.NewChatSessionServiceWithModels(provider, service.NewChunkServiceWithModels(provider)), nil)

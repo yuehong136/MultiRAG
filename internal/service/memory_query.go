@@ -323,7 +323,7 @@ func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question str
 	if memory.TenantEmbdID != nil {
 		model, err = provider.GetEmbeddingModelByIDWithContext(ctx, memory.TenantID, *memory.TenantEmbdID)
 	} else {
-		model, err = provider.GetEmbeddingModelWithContext(ctx, memory.TenantID, memory.EmbdID)
+		model, err = provider.GetEmbeddingModel(ctx, memory.TenantID, memory.EmbdID)
 	}
 	if err != nil {
 		return nil, err

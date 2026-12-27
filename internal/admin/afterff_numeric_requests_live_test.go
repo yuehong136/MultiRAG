@@ -67,7 +67,7 @@ func afterFFCheckNumericModelRequests(t *testing.T, tenantID string, embedID int
 	assets := &skills.LegacyModels{DB: tx, Providers: dao.GetModelProviderManager()}
 	checkSkills := func() {
 		t.Helper()
-		core, err := service.NewSkillModelProvider().GetEmbeddingModel(tenantID, strconv.FormatInt(embedID, 10))
+		core, err := service.NewSkillModelProvider().GetEmbeddingModel(t.Context(), tenantID, strconv.FormatInt(embedID, 10))
 		if err != nil {
 			t.Fatal(err)
 		}

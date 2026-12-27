@@ -292,7 +292,7 @@ func (s *TenantService) InsertMetadataFromFile(ctx context.Context, tenantID str
 		if strings.TrimSpace(kbID) == "" || strings.TrimSpace(docID) == "" {
 			return nil, common.CodeDataError, fmt.Errorf("metadata identities are required")
 		}
-		kb, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, kbID, tenantID)
+		kb, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, dao.DB, kbID, tenantID)
 		if err != nil || kb.TenantID != tenantID {
 			return nil, common.CodeForbidden, fmt.Errorf("metadata dataset must belong to tenant")
 		}

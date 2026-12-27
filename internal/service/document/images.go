@@ -36,7 +36,7 @@ func (s *DocumentService) GetDocumentImage(ctx context.Context, userID, imageID 
 	if !found || !validImageID(imageID) || !validImageID(namespace) || !validImageID(key) {
 		return nil, "", ErrInvalidImage
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, namespace, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, s.db, namespace, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, "", ErrImageUnavailable
 	}

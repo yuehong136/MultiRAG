@@ -22,19 +22,19 @@ func TestIngestionTaskListScope(t *testing.T) {
 		}
 	}
 	repo := dao.NewIngestionTaskDAO()
-	tasks, err := repo.ListByUserID("first", 0, 0)
+	tasks, err := repo.ListByUserID(t.Context(), dao.DB, "first", 0, 0)
 	if err != nil || len(tasks) != 2 || tasks[0].ID != "b" || tasks[1].ID != "a" {
 		t.Fatalf("unexpected owned tasks: %v %v", tasks, err)
 	}
-	tasks, err = repo.ListByUserID("first", 2, 1)
+	tasks, err = repo.ListByUserID(t.Context(), dao.DB, "first", 2, 1)
 	if err != nil || len(tasks) != 1 || tasks[0].ID != "a" {
 		t.Fatal("wrong page", err)
 	}
-	tasks, err = repo.ListByUserIDAndDatasetID("first", "kb-1", 0, 0)
+	tasks, err = repo.ListByUserIDAndDatasetID(t.Context(), dao.DB, "first", "kb-1", 0, 0)
 	if err != nil || len(tasks) != 1 || tasks[0].ID != "a" {
 		t.Fatal("foreign task or missing task", err)
 	}
-	tasks, err = repo.ListByUserIDAndDatasetID("other", "kb-2", 1, 1)
+	tasks, err = repo.ListByUserIDAndDatasetID(t.Context(), dao.DB, "other", "kb-2", 1, 1)
 	if err != nil || len(tasks) != 0 {
 		t.Fatal("foreign task visible", err)
 	}
@@ -63,7 +63,7 @@ func TestIngestionTaskConcurrentClaimOrStop(t *testing.T) {
 	for _, status := range []string{"RUNNING", "STOPPED"} {
 		go func() {
 			<-gate
-			updated, err := dao.NewIngestionTaskDAO().UpdateStatusIfCurrent(services.DB, task.ID, task.Status, status)
+			updated, err := dao.NewIngestionTaskDAO().UpdateStatusIfCurrent(t.Context(), services.DB, task.ID, task.Status, status)
 			out <- result{status, updated, err}
 		}()
 	}

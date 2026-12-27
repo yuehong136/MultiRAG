@@ -61,7 +61,7 @@ func (s *ChunkStoreService) CreateChunkStore(ctx context.Context, req *CreateChu
 		return nil, common.CodeDataError, fmt.Errorf("request is required")
 	}
 	// Get KB to find tenant_id for building table name
-	kb, err := s.kbDAO.GetByIDContext(ctx, req.KBID)
+	kb, err := s.kbDAO.GetByID(ctx, dao.DB, req.KBID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.CodeDataError, fmt.Errorf("knowledge base not found: %s", req.KBID)
@@ -95,7 +95,7 @@ func (s *ChunkStoreService) CreateChunkStore(ctx context.Context, req *CreateChu
 // DeleteChunkStore deletes the table in the document engine for a knowledge base
 func (s *ChunkStoreService) DeleteChunkStore(ctx context.Context, kbID string) (common.ErrorCode, error) {
 	// Get KB to find tenant_id for building table name
-	kb, err := s.kbDAO.GetByIDContext(ctx, kbID)
+	kb, err := s.kbDAO.GetByID(ctx, dao.DB, kbID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return common.CodeDataError, fmt.Errorf("knowledge base not found: %s", kbID)
@@ -121,7 +121,7 @@ func (s *ChunkStoreService) InsertChunksFromFile(ctx context.Context, userID str
 		return nil, common.CodeDataError, fmt.Errorf("no chunks found in file")
 	}
 
-	kb, err := s.kbDAO.GetReadableByID(ctx, input.KnowledgebaseID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, input.KnowledgebaseID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeForbidden, ErrDatasetAccessDenied
 	}
@@ -159,6 +159,6 @@ func (s *ChunkStoreService) InsertChunksFromFile(ctx context.Context, userID str
 }
 
 // Accessible checks if a knowledge base is accessible by a user
-func (s *ChunkStoreService) Accessible(kbID, userID string) bool {
-	return s.kbDAO.Accessible(kbID, userID)
+func (s *ChunkStoreService) Accessible(ctx context.Context, kbID, userID string) bool {
+	return s.kbDAO.Accessible(ctx, dao.DB, kbID, userID)
 }

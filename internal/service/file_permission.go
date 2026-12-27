@@ -44,7 +44,7 @@ func (s *AttachmentService) CheckFileTeamPermission(ctx context.Context, file *e
 
 	kbDAO := dao.NewKnowledgebaseDAO()
 	for _, datasetID := range datasetIDs {
-		ds, err := kbDAO.GetByID(datasetID)
+		ds, err := kbDAO.GetByID(ctx, dao.DB, datasetID)
 		if err != nil || ds == nil {
 			continue
 		}

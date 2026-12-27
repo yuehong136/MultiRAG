@@ -20,7 +20,7 @@ func TestParserSelectionPreservesLegacyDataset(t *testing.T) {
 		{ParseType: new(1), ParserID: new(" ")}, {ParseType: new(2), PipelineID: new(" ")},
 	} {
 		req.Name = "invalid selection"
-		if _, code, err := svc.CreateDataset(&req, "owner"); code != common.CodeDataError || err == nil {
+		if _, code, err := svc.CreateDataset(t.Context(), &req, "owner"); code != common.CodeDataError || err == nil {
 			t.Fatalf("accepted %v: %d %v", req, code, err)
 		}
 	}
@@ -73,7 +73,7 @@ func TestDatasetPipelineSelectedPages(t *testing.T) {
 	}
 	svc := NewDatasetService()
 	req := &coresvc.CreateDatasetRequest{Name: "pages-snapshot", ParseType: new(2), PipelineID: &id, ParserConfig: config([][]int{{4, 4}, {1, 2}, {2, 2}})}
-	obj, code, err := svc.CreateDataset(req, "owner")
+	obj, code, err := svc.CreateDataset(t.Context(), req, "owner")
 	if err != nil || code != 0 {
 		t.Fatal(code, err)
 	}
@@ -101,7 +101,7 @@ func TestDatasetPipelineSelectedPages(t *testing.T) {
 	check("[]")
 	req.Name = "rejected-page-create"
 	req.ParserConfig = config([]any{[]any{0, 1}})
-	if _, code, err := svc.CreateDataset(req, "owner"); code != common.CodeDataError || err == nil {
+	if _, code, err := svc.CreateDataset(t.Context(), req, "owner"); code != common.CodeDataError || err == nil {
 		t.Fatal(code, err)
 	}
 	var count int

@@ -508,6 +508,6 @@ func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.
 			return err
 		}
 		docID := current.ID
-		return NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: utility.GenerateToken(), FileID: &fileID, DocumentID: &docID})
+		return NewFile2DocumentDAO().CreateInTransaction(ctx, tx, &entity.File2Document{ID: utility.GenerateToken(), FileID: &fileID, DocumentID: &docID})
 	})
 }

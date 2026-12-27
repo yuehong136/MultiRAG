@@ -100,7 +100,7 @@ func (h *SkillSearchHandler) UpdateConfig(c *gin.Context) {
 
 	req.TenantID = user.ID
 
-	result, code, err := h.searchService.UpdateConfig(&req)
+	result, code, err := h.searchService.UpdateConfig(c.Request.Context(), &req)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return

@@ -31,18 +31,18 @@ func NewMCPServerDAO() *MCPServerDAO { return &MCPServerDAO{} }
 
 // LockAndCheckName serializes name allocation across the Go and Python writers.
 // The caller must hold the tenant lock and use the same transaction to write.
-func (dao *MCPServerDAO) LockAndCheckName(tx *gorm.DB, tenantID, name, exceptID string) (bool, error) {
+func (dao *MCPServerDAO) LockAndCheckName(ctx context.Context, tx *gorm.DB, tenantID, name, exceptID string) (bool, error) {
 	if tx.Dialector.Name() == "postgres" {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "mcp:"+tenantID+":"+name).Error; err != nil {
+		if err := tx.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "mcp:"+tenantID+":"+name).Error; err != nil {
 			return false, err
 		}
 	}
-	return dao.NameTaken(tx, tenantID, name, exceptID)
+	return dao.NameTaken(ctx, tx, tenantID, name, exceptID)
 }
 
 // NameTaken is the unlocked preflight check before network I/O.
-func (dao *MCPServerDAO) NameTaken(tx *gorm.DB, tenantID, name, exceptID string) (bool, error) {
-	query := tx.Model(&entity.MCPServer{}).Where("tenant_id = ? AND name = ?", tenantID, name)
+func (dao *MCPServerDAO) NameTaken(ctx context.Context, tx *gorm.DB, tenantID, name, exceptID string) (bool, error) {
+	query := tx.WithContext(ctx).Model(&entity.MCPServer{}).Where("tenant_id = ? AND name = ?", tenantID, name)
 	if exceptID != "" {
 		query = query.Where("id <> ?", exceptID)
 	}
@@ -102,9 +102,9 @@ func (dao *MCPServerDAO) ListMCPServers(ctx context.Context, tx *gorm.DB, tenant
 	return rows, total, err
 }
 
-func (dao *MCPServerDAO) GetByIDAndTenant(tx *gorm.DB, id, tenantID string) (*entity.MCPServer, error) {
+func (dao *MCPServerDAO) GetByIDAndTenant(ctx context.Context, tx *gorm.DB, id, tenantID string) (*entity.MCPServer, error) {
 	var server entity.MCPServer
-	if err := tx.Where("id = ? AND tenant_id = ?", id, tenantID).First(&server).Error; err != nil {
+	if err := tx.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&server).Error; err != nil {
 		return nil, err
 	}
 	return &server, nil

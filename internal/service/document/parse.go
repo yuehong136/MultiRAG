@@ -879,7 +879,7 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 					}
 				}
 			}
-			if err := coresvc.NewIngestionTaskService().CreateForDocuments(tx, publication.ingestion); err != nil {
+			if err := coresvc.NewIngestionTaskService().CreateForDocuments(ctx, tx, publication.ingestion); err != nil {
 				return err
 			}
 		}

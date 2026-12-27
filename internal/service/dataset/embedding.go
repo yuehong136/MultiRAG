@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"multirag/internal/dao"
 	"regexp"
 	"sort"
 	"strconv"
@@ -55,7 +56,7 @@ func (s *DatasetService) CheckEmbedding(ctx context.Context, userID, datasetID s
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}
@@ -76,7 +77,7 @@ func (s *DatasetService) CheckEmbedding(ctx context.Context, userID, datasetID s
 	if store == nil {
 		return nil, common.CodeServerError, errors.New("Document engine is not initialized")
 	}
-	embeddingModel, err := coresvc.NewModelProviderService().GetEmbeddingModelWithContext(ctx, kb.TenantID, embeddingID)
+	embeddingModel, err := coresvc.NewModelProviderService().GetEmbeddingModel(ctx, kb.TenantID, embeddingID)
 	if err != nil {
 		return nil, common.CodeDataError, errors.New("Embedding model is unavailable")
 	}

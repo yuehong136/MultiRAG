@@ -71,7 +71,10 @@ func (s *stubIngest) Inputs() map[string]string {
 func (s *stubIngest) Outputs() map[string]string {
 	return map[string]string{"y": "any"}
 }
-func (s *stubIngest) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (s *stubIngest) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
+	if db == nil || runtime.ComponentDB(ctx) != db {
+		return nil, fmt.Errorf("component database was not propagated")
+	}
 	atomic.AddInt32(s.counter, 1)
 	return map[string]any{"y": "stub-output", "chunks": []map[string]any{{"text": "stub-output", "q_2_vec": []float64{1, 2}}}}, nil
 }
@@ -94,7 +97,10 @@ func (s *stubTokenizer) Inputs() map[string]string {
 func (s *stubTokenizer) Outputs() map[string]string {
 	return map[string]string{"tokens": "any"}
 }
-func (s *stubTokenizer) Invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
+func (s *stubTokenizer) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
+	if db == nil || runtime.ComponentDB(ctx) != db {
+		return nil, fmt.Errorf("component database was not propagated")
+	}
 	atomic.AddInt32(s.counter, 1)
 	return map[string]any{"tokens": inputs["chunks"]}, nil
 }

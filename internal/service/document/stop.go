@@ -108,7 +108,7 @@ func (s *DocumentStopService) cancelLocked(ctx context.Context, tx *gorm.DB, kb 
 	active := []entity.Task{}
 	bindings := map[string]string{}
 	activeDocuments := map[string]bool{}
-	if err := coresvc.NewIngestionTaskService().StopForDocuments(tx, kb.ID, ids, activeDocuments); err != nil {
+	if err := coresvc.NewIngestionTaskService().StopForDocuments(ctx, tx, kb.ID, ids, activeDocuments); err != nil {
 		return err
 	}
 	for _, task := range tasks {

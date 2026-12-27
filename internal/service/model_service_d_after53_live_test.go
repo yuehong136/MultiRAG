@@ -286,7 +286,7 @@ func TestDAfter53GPUStackHTTPAndSQL(t *testing.T) {
 		texts[i] = strings.Repeat("x", i+1)
 	}
 	for _, instance := range []string{"one", "two"} {
-		bound, err := svc.GetEmbeddingModel("after53-d-owner-tenant", "tenant-embedding@"+instance+"@GPUStack")
+		bound, err := svc.GetEmbeddingModel(t.Context(), "after53-d-owner-tenant", "tenant-embedding@"+instance+"@GPUStack")
 		if err != nil {
 			t.Fatal(err)
 		}

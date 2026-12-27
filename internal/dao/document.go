@@ -31,7 +31,7 @@ import (
 
 // ReadableDocuments applies tenant and membership checks before pagination.
 func (dao *DocumentDAO) ReadableDocuments(ctx context.Context, db *gorm.DB, userID string) *gorm.DB {
-	datasets := readableKnowledgebases(ctx, userID).Select("id")
+	datasets := readableKnowledgebases(ctx, db, userID).Select("id")
 	actor := db.WithContext(ctx).Model(&entity.User{}).Select("id").Where("id = ? AND status = ? AND is_active = ?", userID, string(entity.StatusValid), true)
 	return db.WithContext(ctx).Model(&entity.Document{}).Where("status = ? AND kb_id IN (?) AND EXISTS (?)", string(entity.StatusValid), datasets, actor)
 }
@@ -456,7 +456,7 @@ func (dao *DocumentDAO) GetByIDsAndTenantIDs(ctx context.Context, db *gorm.DB, i
 	if len(ids) == 0 || userID == "" {
 		return nil, nil
 	}
-	datasets := readableKnowledgebases(ctx, userID).Select("id")
+	datasets := readableKnowledgebases(ctx, db, userID).Select("id")
 	query := db.WithContext(ctx).Select("id", "kb_id", "thumbnail").Where("id IN ?", ids)
 	if sharedTenantID != "" {
 		datasets = datasets.Where("tenant_id = ?", sharedTenantID)

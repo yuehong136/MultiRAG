@@ -447,7 +447,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 				}
 				if p.embed != "" {
 					runCLI("after0fb-d-owner", fmt.Sprintf(`EMBED TEXT 'a' 'b' WITH %q DIMENSION 2;`, composite(p.embed)), true, "dimension")
-					bound, err := svc.GetEmbeddingModel("after0fb-d-owner-tenant", composite(p.embed))
+					bound, err := svc.GetEmbeddingModel(t.Context(), "after0fb-d-owner-tenant", composite(p.embed))
 					if err != nil {
 						t.Fatal(err)
 					}

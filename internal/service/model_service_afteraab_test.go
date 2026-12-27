@@ -213,7 +213,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		{Name: legacyProviderName, URL: map[string]string{"default": server.URL}, URLSuffix: models.URLSuffix{Embedding: "embeddings"}},
 	}}
 	service := NewModelProviderServiceWithCatalog(catalog, nil)
-	modernBound, err := service.GetEmbeddingModelWithContext(t.Context(), owner, modernComposite)
+	modernBound, err := service.GetEmbeddingModel(t.Context(), owner, modernComposite)
 	if err != nil || modernBound.APIConfig.Context != t.Context() || modernBound.ModelName == nil || *modernBound.ModelName != modernName || modernBound.APIConfig.APIKey == nil || *modernBound.APIConfig.APIKey != "private-key-owner" {
 		t.Fatal("modern SQL binding lost request context or tenant credentials")
 	}
@@ -222,7 +222,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		t.Fatal("context DAO did not preserve provider and instance scope")
 	}
 	for _, selected := range []string{builtinComposite, ""} {
-		bound, err := service.GetEmbeddingModelWithContext(t.Context(), owner, selected)
+		bound, err := service.GetEmbeddingModel(t.Context(), owner, selected)
 		if err != nil {
 			t.Fatal("authorized Builtin model did not bind", err)
 		}
@@ -261,7 +261,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		journal.Event("binding-denied-zero-side-effect-readback", map[string]any{"scenario": name, "HTTP_delta": 0, "table_row_digests_and_usage": beforeRows})
 	}
 	bind := func(tenant, name string) func() error {
-		return func() error { _, err := service.GetEmbeddingModelWithContext(t.Context(), tenant, name); return err }
+		return func() error { _, err := service.GetEmbeddingModel(t.Context(), tenant, name); return err }
 	}
 	update := func(model any, id any, column string, value any) {
 		t.Helper()
@@ -277,7 +277,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	update(&entity.Tenant{}, owner, "embd_id", configuredName+"@Builtin")
 	beforeRows := snapshot()
 	for _, selector := range []string{"", configuredName, configuredName + "@Builtin", configuredName + "@default@Builtin"} {
-		bound, err := service.GetEmbeddingModelWithContext(t.Context(), owner, selector)
+		bound, err := service.GetEmbeddingModel(t.Context(), owner, selector)
 		if err != nil || bound.APIConfig.RegisteredModelID != "" {
 			t.Fatalf("unregistered TEI default did not bind %q: %v", selector, err)
 		}
@@ -326,7 +326,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	// A numeric tenant default takes precedence over a valid textual Builtin
 	// default, preserving the same exact legacy row and embedding space.
 	update(&entity.Tenant{}, owner, "tenant_embd_id", fmt.Sprint(numericBinding.ID))
-	numericDefault, err := service.GetEmbeddingModelWithContext(t.Context(), owner, "")
+	numericDefault, err := service.GetEmbeddingModel(t.Context(), owner, "")
 	if err != nil || numericDefault.APIConfig.Context != t.Context() || numericDefault.APIConfig.APIKey == nil || *numericDefault.APIConfig.APIKey != numericKey {
 		t.Fatal("numeric tenant default fell back to textual model")
 	}
@@ -404,7 +404,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	// An ordinary modern default must bind while active, then become
 	// unavailable through the historical non-context API when inactive.
 	update(&entity.Tenant{}, owner, "embd_id", modernComposite)
-	if bound, err := service.GetEmbeddingModel(owner, ""); err != nil || bound.APIConfig.APIKey == nil || *bound.APIConfig.APIKey != "private-key-owner" {
+	if bound, err := service.GetEmbeddingModel(t.Context(), owner, ""); err != nil || bound.APIConfig.APIKey == nil || *bound.APIConfig.APIKey != "private-key-owner" {
 		t.Fatal("active ordinary model default did not bind")
 	}
 	update(&entity.Tenant{}, owner, "status", inactive)
@@ -412,9 +412,9 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"embedding", func() error { _, err := service.GetEmbeddingModel(owner, ""); return err }},
+		{"embedding", func() error { _, err := service.GetEmbeddingModel(t.Context(), owner, ""); return err }},
 		{"rerank", func() error { _, err := service.GetRerankModel(owner, ""); return err }},
-		{"chat", func() error { _, err := service.GetChatModel(owner, ""); return err }},
+		{"chat", func() error { _, err := service.GetChatModel(t.Context(), owner, ""); return err }},
 	} {
 		deny("inactive tenant plain default "+plain.name, plain.call)
 	}
@@ -444,7 +444,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	deny("canceled before bind", func() error {
-		_, err := service.GetEmbeddingModelWithContext(ctx, owner, builtinComposite)
+		_, err := service.GetEmbeddingModel(ctx, owner, builtinComposite)
 		if !errors.Is(err, context.Canceled) {
 			return nil
 		}
@@ -458,7 +458,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		return err
 	})
 	ctx, cancel = context.WithCancel(t.Context())
-	bound, err := service.GetEmbeddingModelWithContext(ctx, owner, builtinComposite)
+	bound, err := service.GetEmbeddingModel(ctx, owner, builtinComposite)
 	if err != nil || bound.APIConfig.Context != ctx {
 		t.Fatal("request context did not survive SQL binding")
 	}

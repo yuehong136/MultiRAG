@@ -78,7 +78,7 @@ func (s *ChunkService) FetchChunkVectors(ctx context.Context, req *ChunkVectorRe
 	if s == nil || s.kbDAO == nil || dao.DB == nil {
 		return nil, fmt.Errorf("citation vector authorization is unavailable")
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, req.DatasetID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, req.DatasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrDatasetAccessDenied
 	}

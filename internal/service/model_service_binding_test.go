@@ -108,7 +108,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	}
 	svc := NewModelProviderService()
 	svc.providerManager = manager
-	embedding, err := svc.GetEmbeddingModel("tenant", "Qwen/Qwen3-Embedding-0.6B@fixture@SiliconFlow")
+	embedding, err := svc.GetEmbeddingModel(t.Context(), "tenant", "Qwen/Qwen3-Embedding-0.6B@fixture@SiliconFlow")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 		t.Fatalf("scores=%v, error=%v", scores, err)
 	}
 	name := "doubao-seed-2-0-pro-260215@fixture@VolcEngine"
-	chat, err := svc.GetChatModel("tenant", name)
+	chat, err := svc.GetChatModel(t.Context(), "tenant", name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err != nil || answer != "answer" {
 		t.Fatalf("answer=%q, error=%v", answer, err)
 	}
-	volcEmbedding, err := svc.GetEmbeddingModel("tenant", "doubao-embedding-vision-250615@fixture@VolcEngine")
+	volcEmbedding, err := svc.GetEmbeddingModel(t.Context(), "tenant", "doubao-embedding-vision-250615@fixture@VolcEngine")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,13 +154,13 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err := db.Create(&entity.Tenant{ID: "tenant", Name: &tenantName, LLMID: name, Status: &tenantStatus}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetChatModel("tenant", ""); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "tenant", ""); err != nil {
 		t.Fatalf("default model: %v", err)
 	}
-	if _, err := svc.GetEmbeddingModel("tenant", name); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "tenant", name); err == nil {
 		t.Fatal("wrong model type accepted")
 	}
-	if _, err := svc.GetChatModel("other-tenant", name); err == nil {
+	if _, err := svc.GetChatModel(t.Context(), "other-tenant", name); err == nil {
 		t.Fatal("foreign tenant credentials resolved")
 	}
 	blocked := &entity.TenantModel{ID: "disabled", ProviderID: "VolcEngine", InstanceID: "VolcEngine-instance", ModelName: "doubao-seed-2-0-pro-260215", ModelType: int(entity.ModelTypeChat), Status: "disabled"}
@@ -168,7 +168,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(paths)
-	if _, err := svc.GetChatModel("tenant", name); err == nil {
+	if _, err := svc.GetChatModel(t.Context(), "tenant", name); err == nil {
 		t.Fatal("disabled model resolved")
 	}
 	if len(paths) != before {
@@ -179,7 +179,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err := db.Create(&entity.TenantLLM{TenantID: "legacy", LLMFactory: "OpenAI", LLMName: &legacyName, APIKey: &key, APIBase: &base, ModelType: &typ, Status: "1"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := svc.GetEmbeddingModel("legacy", legacyName+"@OpenAI")
+	legacy, err := svc.GetEmbeddingModel(t.Context(), "legacy", legacyName+"@OpenAI")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,33 +189,33 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err := db.Create(&entity.TenantModelProvider{ID: "legacy-openai", TenantID: "legacy", ProviderName: "OpenAI"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	legacy, err = svc.GetEmbeddingModel("legacy", legacyName+"@OpenAI")
+	legacy, err = svc.GetEmbeddingModel(t.Context(), "legacy", legacyName+"@OpenAI")
 	if err != nil {
 		t.Fatalf("missing default instance compatibility: %v", err)
 	}
 	if _, err := embeddingVectorsForTest(legacy.Embed(t.Context(), []string{"q"})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("legacy", legacyName+"@missing@OpenAI"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "legacy", legacyName+"@missing@OpenAI"); err == nil {
 		t.Fatal("explicit missing instance switched credentials")
 	}
 	if err := db.Model(&entity.TenantLLM{}).Where("tenant_id = ?", "legacy").Update("mdl_type", nil).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("legacy", legacyName+"@OpenAI"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "legacy", legacyName+"@OpenAI"); err == nil {
 		t.Fatal("unknown nullable legacy capability accepted")
 	}
 	if err := db.Create(&entity.TenantLLM{TenantID: "custom", LLMFactory: "OpenAI-API-Compatible", LLMName: &legacyName, APIKey: &key, Status: "1"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("custom", legacyName+"@OpenAI-API-Compatible"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "custom", legacyName+"@OpenAI-API-Compatible"); err == nil {
 		t.Fatal("missing custom URL accepted")
 	}
 
 	if err := db.Exec("ALTER TABLE tenant_model RENAME TO hidden_tenant_model").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("tenant", "Qwen/Qwen3-Embedding-0.6B@fixture@SiliconFlow"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "tenant", "Qwen/Qwen3-Embedding-0.6B@fixture@SiliconFlow"); err == nil {
 		t.Fatal("SQL failure treated as missing disabled row")
 	}
 	if err := db.Exec("ALTER TABLE hidden_tenant_model RENAME TO tenant_model").Error; err != nil {

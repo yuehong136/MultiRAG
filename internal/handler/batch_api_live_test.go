@@ -835,7 +835,7 @@ func TestBatchGoAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 		resolver := service.NewModelProviderService()
-		chat, err := resolver.GetChatModel(createdID, "")
+		chat, err := resolver.GetChatModel(t.Context(), createdID, "")
 		if err != nil {
 			t.Fatal("registered default chat cannot resolve", err)
 		}
@@ -847,14 +847,14 @@ func TestBatchGoAPI(t *testing.T) {
 		if err := read.QueryRow("SELECT id FROM t_ai_users WHERE email='second@owned.invalid'").Scan(&secondID); err != nil {
 			t.Fatal(err)
 		}
-		secondChat, err := resolver.GetChatModel(secondID, "")
+		secondChat, err := resolver.GetChatModel(t.Context(), secondID, "")
 		if err != nil {
 			t.Fatal("second owner same-key default did not resolve", err)
 		}
 		if answer, err := secondChat.Chat(t.Context(), "", []map[string]string{{"role": "user", "content": "hello"}}, nil); err != nil || answer != "default works" {
 			t.Fatal("second owner same-key default cannot run", err)
 		}
-		embedding, err := resolver.GetEmbeddingModel(createdID, "")
+		embedding, err := resolver.GetEmbeddingModel(t.Context(), createdID, "")
 		if err != nil {
 			t.Fatal("registered default embedding cannot resolve", err)
 		}

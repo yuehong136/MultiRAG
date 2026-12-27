@@ -31,7 +31,7 @@ func (b *DifyModelBindings) Embedding(ctx context.Context, kb *entity.Knowledgeb
 	if err != nil {
 		return nil, err
 	}
-	model, err := b.provider.GetEmbeddingModelWithContext(ctx, kb.TenantID, selector)
+	model, err := b.provider.GetEmbeddingModel(ctx, kb.TenantID, selector)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +56,7 @@ func (b *DifyModelBindings) Chat(ctx context.Context, kb *entity.Knowledgebase) 
 	if err != nil {
 		return nil, err
 	}
-	model, err := b.provider.GetChatModelWithContext(ctx, kb.TenantID, selector)
+	model, err := b.provider.GetChatModel(ctx, kb.TenantID, selector)
 	if err != nil {
 		return nil, err
 	}

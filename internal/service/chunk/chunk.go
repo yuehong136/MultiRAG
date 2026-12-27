@@ -153,7 +153,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, us
 }
 
 func (s *ChunkService) readChunkDocument(ctx context.Context, datasetID, documentID, userID string) (*entity.Knowledgebase, *entity.Document, error) {
-	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, service.ErrDatasetAccessDenied
 	}
@@ -652,7 +652,7 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 	if err != nil {
 		return 0, fmt.Errorf("read document: %w", err)
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, doc.KbID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, doc.KbID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return 0, service.ErrDatasetAccessDenied
 	}
@@ -739,7 +739,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		req = &scoped
 	}
 	denied := writeChunkError{code: common.CodeDataError, message: "You don't own the dataset or document."}
-	kb, err := s.kbDAO.GetReadableByID(ctx, req.DatasetID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, req.DatasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, denied
 	}
@@ -1148,7 +1148,7 @@ func (s *ChunkService) getEmbeddingModel(ctx context.Context, kb *entity.Knowled
 	if kb.TenantEmbdID != nil {
 		return s.models.GetEmbeddingModelByIDWithContext(ctx, kb.TenantID, *kb.TenantEmbdID)
 	}
-	return s.models.GetEmbeddingModelWithContext(ctx, kb.TenantID, kb.EmbdID)
+	return s.models.GetEmbeddingModel(ctx, kb.TenantID, kb.EmbdID)
 }
 
 func (s *ChunkService) incrementChunkStats(tx *gorm.DB, docID, kbID string, tokenNum, chunkNum int64, duration float64) error {

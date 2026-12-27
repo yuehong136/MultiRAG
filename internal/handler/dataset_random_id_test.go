@@ -60,7 +60,7 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 		}
 	}
 	datasets := datasetsvc.NewDatasetService()
-	created, code, err := datasets.CreateDataset(&service.CreateDatasetRequest{Name: "new random dataset"}, "dataset-owner")
+	created, code, err := datasets.CreateDataset(t.Context(), &service.CreateDatasetRequest{Name: "new random dataset"}, "dataset-owner")
 	if err != nil || code != common.CodeSuccess {
 		t.Fatal("actual CreateDataset", code, err)
 	}

@@ -58,10 +58,10 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if err := json.Unmarshal([]byte(raw), &extra); err != nil || mask != int(entity.ModelTypeChat|entity.ModelTypeEmbedding|entity.ModelTypeImage2Text) || !reflect.DeepEqual(extra.ModelTypes, []string{"chat", "image2text", "embedding"}) || extra.Thinking == nil || *extra.Thinking {
 		t.Fatalf("multi-capability SQL: %d %s %v", mask, raw, err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "multi@local-0@vllm"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("owner-tenant", "multi@local-0@vllm"); err != nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := svc.ListInstanceModels("vllm", "local-0", "owner")
@@ -84,19 +84,19 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Updates(map[string]any{"extra": `{"max_tokens":1024}`, "model_type": int(entity.ModelTypeChat)}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "multi@local-0@vllm"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("owner-tenant", "multi@local-0@vllm"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err == nil {
 		t.Fatal("legacy row acquired undeclared capability")
 	}
 	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Update("extra", "{}").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "multi@local-0@vllm"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err != nil {
 		t.Fatalf("active single-type legacy row: %v", err)
 	}
-	if _, err := svc.GetEmbeddingModel("owner-tenant", "multi@local-0@vllm"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err == nil {
 		t.Fatal("legacy row acquired embedding")
 	}
 	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Updates(map[string]any{"extra": raw, "model_type": mask}).Error; err != nil {
@@ -192,7 +192,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if count("tenant_model", "owner-tenant") != before-1 || count("tenant_model", "other-tenant") != 1 {
 		t.Fatal("deletion scope or duplicate handling failed")
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "multi@local-0@vllm"); err == nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err == nil {
 		t.Fatal("deleted declaration still resolves")
 	}
 	check("DELETE", path, "owner", map[string]interface{}{"models": []string{"multi"}}, common.CodeNotFound)
@@ -252,7 +252,7 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	if code, err := svc.DropInstanceModels("Gemini", "catalog", "owner", nil, []string{"gemini-2.5-flash"}); code != common.CodeBadRequest || err == nil {
 		t.Fatalf("catalog marker deletion %d %v", code, err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "gemini-2.5-flash@catalog@Gemini"); err == nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "gemini-2.5-flash@catalog@Gemini"); err == nil {
 		t.Fatal("DELETE re-enabled catalog model")
 	}
 	// Hold the instance lock so declaration, status write and deletion overlap.

@@ -655,6 +655,29 @@ func (m *ModelProviderService) updateModelVerifyResults(ctx context.Context, use
 	return err
 }
 
+// firstProbeModel skips unusable discovery rows before a single implicit probe.
+// Once a request has been sent, its failure is final for this verification.
+func firstProbeModel(provider string, remote []modelModule.ListModelResponse) (InstanceModelInfo, bool) {
+	for _, row := range remote {
+		name := strings.TrimSpace(row.Name)
+		if name == "" || len(name) > 128 || strings.Contains(name, "@") {
+			continue
+		}
+		kinds := row.ModelTypes
+		if len(kinds) == 0 {
+			kinds = modelModule.InferCompatibleModelTypes(name)
+		}
+		for _, kind := range kinds {
+			typ, err := normalizeCustomModelType(strings.TrimSpace(kind))
+			if err != nil || strings.EqualFold(provider, "FunASR") && typ != entity.ModelTypeSpeech2Text {
+				continue
+			}
+			return InstanceModelInfo{Name: name, Types: []string{typ.String()}, MaxTokens: new(int)}, true
+		}
+	}
+	return InstanceModelInfo{}, false
+}
+
 // verifyProviderModel uses at most four workers within one deadline. Every
 // model has its own result, even when its capability has already succeeded.
 func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, api *modelModule.APIConfig, provider string, entries []InstanceModelInfo) (*ProviderVerification, common.ErrorCode, error) {
@@ -673,18 +696,11 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, ap
 		if err != nil || len(remote) == 0 {
 			return nil, common.CodeDataError, errors.New("No available model to verify.")
 		}
-		first := remote[0]
-		if len(first.ModelTypes) == 0 {
-			first.ModelTypes = []string{"chat"}
-			name := strings.ToLower(first.Name)
-			for _, hint := range []struct{ part, kind string }{{"rerank", "rerank"}, {"embed", "embedding"}, {"bge", "embedding"}, {"asr", "speech2text"}, {"whisper", "speech2text"}, {"tts", "tts"}} {
-				if strings.Contains(name, hint.part) {
-					first.ModelTypes = []string{hint.kind}
-					break
-				}
-			}
+		entry, ok := firstProbeModel(provider, remote)
+		if !ok {
+			return nil, common.CodeDataError, errors.New("No available model to verify.")
 		}
-		entries = []InstanceModelInfo{{Name: first.Name, Types: first.ModelTypes, MaxTokens: new(int)}}
+		entries = []InstanceModelInfo{entry}
 	}
 	if len(entries) == 0 || (&InstanceChange{Models: entries}).validate(false) != nil {
 		return nil, common.CodeArgumentError, errInvalidModelChange
@@ -817,7 +833,12 @@ func verifyModelCapability(ctx context.Context, driver modelModule.ModelDriver, 
 	case "speech2text":
 		return verifyASRModel(ctx, driver, name, api)
 	case "ocr":
+		if _, ok := driver.(*modelModule.MistralOCRModel); ok {
+			return driver.CheckConnection(ctx, api)
+		}
 		return verifyOCRModel(ctx, driver, name, api)
+	case "doc_parse":
+		return driver.CheckConnection(ctx, api)
 	default:
 		return modelModule.ErrUnsupportedCapability
 	}
@@ -1370,11 +1391,7 @@ func (m *ModelProviderService) ChatToModelStreamWithSender(ctx context.Context, 
 }
 
 // GetEmbeddingModel binds the shared driver to tenant credentials.
-func (m *ModelProviderService) GetEmbeddingModel(tenantID, compositeName string) (*modelModule.EmbeddingModel, error) {
-	return m.bindEmbeddingModel(context.Background(), tenantID, compositeName)
-}
-
-func (m *ModelProviderService) GetEmbeddingModelWithContext(ctx context.Context, tenantID, compositeName string) (*modelModule.EmbeddingModel, error) {
+func (m *ModelProviderService) GetEmbeddingModel(ctx context.Context, tenantID, compositeName string) (*modelModule.EmbeddingModel, error) {
 	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
 		return nil, err
 	}
@@ -1406,11 +1423,7 @@ func (m *ModelProviderService) bindRerankModel(ctx context.Context, tenantID, co
 	}
 	return modelModule.NewRerankModel(driver, &name, config), nil
 }
-func (m *ModelProviderService) GetChatModel(tenantID, compositeName string) (*modelModule.ChatModel, error) {
-	return m.bindChatModel(context.Background(), tenantID, compositeName)
-}
-
-func (m *ModelProviderService) GetChatModelWithContext(ctx context.Context, tenantID, compositeName string) (*modelModule.ChatModel, error) {
+func (m *ModelProviderService) GetChatModel(ctx context.Context, tenantID, compositeName string) (*modelModule.ChatModel, error) {
 	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
 		return nil, err
 	}

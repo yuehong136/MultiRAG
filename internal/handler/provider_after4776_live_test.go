@@ -376,7 +376,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 	nativeKey := `{"auth_mode":"access_key_secret","bedrock_ak":"controlled-native","bedrock_sk":"controlled-secret","bedrock_region":"us-east-1"}`
 	count := calls.Load()
 	success("POST", "/api/v1/providers/Bedrock/instances", map[string]any{"instance_name": "native", "api_key": nativeKey})
-	if _, err := svc.GetChatModel("after4776-g-owner-tenant", providers[0].chat+"@native@Bedrock"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "after4776-g-owner-tenant", providers[0].chat+"@native@Bedrock"); err != nil {
 		t.Fatal("native Bedrock service admission", err)
 	}
 	if count != calls.Load() {
@@ -386,7 +386,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 	if err := dao.DB.Create(&entity.TenantLLM{TenantID: "after4776-g-owner-tenant", LLMFactory: "Bedrock", LLMName: &legacyName, ModelType: &legacyType, APIKey: &nativeKey, MaxTokens: 8192, Status: "1"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetChatModel("after4776-g-owner-tenant", legacyName+"@Bedrock"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "after4776-g-owner-tenant", legacyName+"@Bedrock"); err != nil {
 		t.Fatal("legacy Bedrock regional binding", err)
 	}
 
@@ -400,7 +400,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 			t.Run(p.name+"/"+instance, func(t *testing.T) {
 				composite := func(name string) string { return name + "@" + instance + "@" + p.name }
 				if p.name == "Bedrock" {
-					bound, err := svc.GetChatModel("after4776-g-owner-tenant", composite(p.chat))
+					bound, err := svc.GetChatModel(t.Context(), "after4776-g-owner-tenant", composite(p.chat))
 					if err != nil {
 						t.Fatal("bound Bedrock", err)
 					}
