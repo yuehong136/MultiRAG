@@ -31,6 +31,9 @@ func TestAIMLAPIListsEndpointCapabilities(t *testing.T) {
 	const data = `[{"id":"OpenAI/gpt-4o","type":"openai/chat-completions","info":{"contextLength":100000}},{"id":"OpenAI/gpt-4o","type":"openai/responses/submit"},{"id":"OpenAI/gpt-4o","type":"openai/embeddings"},{"id":"imagine","type":"internal/text-to-speech"},{"id":"skip","type":"image/generations"},{"id":"next","type":"anthropic/messages"},{"id":"emb","type":"openai/embeddings"}]`
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-AIMLAPI-Source") != "agent/team+dev" || r.Header.Get("X-AIMLAPI-Partner-ID") != "test-partner" {
+			t.Error("trusted catalog attribution")
+		}
 		if r.Method != http.MethodGet || r.URL.Path != "/proxy/v1/models" || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "Bearer draft-fixture" {
 			t.Error("invalid discovery request")
 		}
@@ -42,6 +45,8 @@ func TestAIMLAPIListsEndpointCapabilities(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("AIMLAPI_API_URL", server.URL+"/proxy")
+	t.Setenv("AIMLAPI_PARTNER_ID", "test-partner")
+	t.Setenv("AIMLAPI_SOURCE", "agent/team+dev")
 	for _, endpoint := range []string{"", server.URL + "/proxy/v1/", server.URL + "/proxy"} {
 		driver, api := aimlFixture(t, endpoint)
 		rows, err := driver.ListModels(t.Context(), api)
@@ -92,6 +97,9 @@ func TestAIMLAPIChatToolsAndEmbedding(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if r.Header.Get("X-AIMLAPI-Source") != "agent/multirag" || r.Header.Get("X-AIMLAPI-Partner-ID") != "" {
+			t.Error("private gateway received operator identity")
+		}
 		if r.Header.Get("Authorization") != "Bearer draft-fixture" || r.Method != http.MethodPost {
 			t.Error("invalid transport")
 		}
@@ -135,6 +143,8 @@ func TestAIMLAPIChatToolsAndEmbedding(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("AIMLAPI_API_URL", srv.URL+"/wrong")
+	t.Setenv("AIMLAPI_PARTNER_ID", "test-partner")
+	t.Setenv("AIMLAPI_SOURCE", "agent/team+dev")
 	d, a := aimlFixture(t, srv.URL+"/gateway/v1/")
 	name := "openai/gpt-4o"
 	msg := []Message{{Role: "user", Content: []map[string]any{{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,YQ=="}}}}}
@@ -199,5 +209,65 @@ func TestAIMLAPIEndpointSelection(t *testing.T) {
 		if got := AIMLAPIEndpoint(endpoint); got != want {
 			t.Errorf("base endpoint %q: got %q, want %q", endpoint, got, want)
 		}
+	}
+}
+
+func TestAIMLAPIAttributionPerOrigin(t *testing.T) {
+	var calls atomic.Int32
+	server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer draft-fixture" || r.Header.Get("X-AIMLAPI-Source") != "agent/source+fixture" || r.Header.Get("X-AIMLAPI-Partner-ID") != "partner" {
+			t.Error("missing scoped attribution")
+		}
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/gateway/v1/embeddings":
+			fmt.Fprint(w, `{"data":[{"index":0,"embedding":[1]}]}`)
+		case "/gateway/v1/chat/completions":
+			var body map[string]any
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				t.Error("invalid request")
+			}
+			if body["stream"] == true {
+				fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`)
+			} else {
+				fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}`)
+			}
+		default:
+			t.Error("unexpected endpoint")
+		}
+	}))
+	defer server.Close()
+	t.Setenv("AIMLAPI_SOURCE", "agent/source+fixture")
+	t.Setenv("AIMLAPI_PARTNER_ID", "partner")
+	t.Setenv("AIMLAPI_API_URL", server.URL+"/gateway/v1")
+	d, api := aimlFixture(t, "")
+	history := []Message{{Role: "user", Content: "q"}}
+	if _, err := d.ChatWithMessages(t.Context(), "name", history, api, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ChatStreamlyWithSender(t.Context(), "name", history, api, nil, nil, func(*string, *string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Embed(t.Context(), stringPtr("dense"), []string{"a"}, api, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 3 {
+		t.Fatal(calls.Load())
+	}
+	t.Setenv("AIMLAPI_SOURCE", "untrusted\nfield")
+	if _, err := d.ChatWithMessages(t.Context(), "name", history, api, nil, nil); err == nil || calls.Load() != 3 {
+		t.Fatal("forwarded invalid header")
+	}
+	t.Setenv("AIMLAPI_SOURCE", "")
+	t.Setenv("AIMLAPI_PARTNER_ID", "")
+	a, err := LoadAIMLAPIAttribution()
+	h := make(http.Header)
+	a.SetHeaders(h)
+	if err != nil || h.Get("X-AIMLAPI-Source") != "agent/multirag" || h.Get("X-AIMLAPI-Partner-ID") != "" {
+		t.Fatal("default headers")
 	}
 }

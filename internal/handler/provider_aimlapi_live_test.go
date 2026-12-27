@@ -24,6 +24,13 @@ func exerciseAIMLAPIProvider(t *testing.T, svc *service.ModelProviderService, db
 		const secret = "fixture-aiml-credential"
 		var discovery, probes, firstPageProbes atomic.Int32
 		vendor := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/empty/") {
+				if r.Header.Get("X-AIMLAPI-Source") != "agent/deployment" || r.Header.Get("X-AIMLAPI-Partner-ID") != "fixture-id" {
+					t.Error("missing administrator identity")
+				}
+			} else if r.Header.Get("X-AIMLAPI-Source") != "agent/multirag" || r.Header.Get("X-AIMLAPI-Partner-ID") != "" {
+				t.Error("incorrect private endpoint attribution")
+			}
 			if r.Header.Get("Authorization") != "Bearer "+secret || r.URL.RawQuery != "" {
 				t.Error("AIMLAPI credential or query mismatch")
 				w.WriteHeader(401)
@@ -83,6 +90,8 @@ func exerciseAIMLAPIProvider(t *testing.T, svc *service.ModelProviderService, db
 		}
 		draft := map[string]any{"api_key": secret, "base_url": vendor.URL + "/inventory"}
 		t.Setenv("AIMLAPI_API_URL", vendor.URL+"/empty/v1/")
+		t.Setenv("AIMLAPI_SOURCE", "agent/deployment")
+		t.Setenv("AIMLAPI_PARTNER_ID", "fixture-id")
 		const discover = "/models/discovery"
 		check("", discover, draft, false)
 		check("owner", discover+"?page_size=101", draft, false)

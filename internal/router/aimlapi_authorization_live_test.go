@@ -42,6 +42,9 @@ func TestAIMLAPIAuthorizationScratch(t *testing.T) {
 	const private = "private-test-credential"
 	provider := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
+		if r.Header.Get("X-AIMLAPI-Source") != "agent/team+dev" || r.Header.Get("X-AIMLAPI-Partner-ID") != "fixture" {
+			t.Error("device attribution")
+		}
 		if r.Method != "POST" || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "" || r.Header.Get("Content-Type") != "application/json" ||
 			json.NewDecoder(r.Body).Decode(&body) != nil {
 			t.Error("unsafe device request")
@@ -106,6 +109,7 @@ func TestAIMLAPIAuthorizationScratch(t *testing.T) {
 		}
 	}))
 	t.Setenv("AIMLAPI_APP_URL", provider.URL+"/")
+	t.Setenv("AIMLAPI_SOURCE", "agent/team+dev")
 	t.Setenv("AIMLAPI_VERIFICATION_BASE_URL", "")
 	t.Setenv("AIMLAPI_PARTNER_ID", "")
 	t.Setenv("AIMLAPI_PARTNER_NAME", "Fixture Partner")
@@ -175,7 +179,7 @@ func TestAIMLAPIAuthorizationScratch(t *testing.T) {
 	mode.Store("success")
 	expected := map[string]any{
 		"request_id": requestID, "expires_in": float64(120), "interval": float64(3), "requested_usd_limit_minor": float64(0),
-		"verification_uri": "https://aimlapi.com/agent/authorize?request=" + requestID,
+		"verification_uri": "https://aimlapi.com/agent/authorize?request=" + requestID + "&source=agent%2Fteam%2Bdev",
 	}
 	if !reflect.DeepEqual(call("start", f.jwt, "{}", 0), expected) {
 		t.Fatal("unexpected browser contract")
@@ -183,7 +187,7 @@ func TestAIMLAPIAuthorizationScratch(t *testing.T) {
 	call("start", f.foreign, "{}", 400)
 	raw, err := f.Redis.Get(ctx, grant).Result()
 	var saved map[string]string
-	want := map[string]string{"partner_id": "fixture", "user_id": f.owner, "app_url": provider.URL, "device_code": device}
+	want := map[string]string{"source": "agent/team+dev", "partner_id": "fixture", "user_id": f.owner, "app_url": provider.URL, "device_code": device}
 	if err != nil || json.Unmarshal([]byte(raw), &saved) != nil || !reflect.DeepEqual(saved, want) {
 		t.Fatal("wrong saved grant or duplicate start replaced grant")
 	}
@@ -191,6 +195,9 @@ func TestAIMLAPIAuthorizationScratch(t *testing.T) {
 		t.Fatal("invalid grant TTL")
 	}
 	call("poll", f.foreign, pollBody, 400)
+	t.Setenv("AIMLAPI_SOURCE", "other")
+	call("poll", f.jwt, pollBody, 400)
+	t.Setenv("AIMLAPI_SOURCE", "agent/team+dev")
 	t.Setenv("AIMLAPI_PARTNER_ID", "")
 	call("poll", f.jwt, pollBody, 400)
 	t.Setenv("AIMLAPI_PARTNER_ID", "changed")
