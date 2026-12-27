@@ -114,11 +114,22 @@ async def test_openrouter_official_path_features_zero_and_supported_modalities(m
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == "https://openrouter.ai/api/v1/models?output_modalities=all"
         assert request.headers["Authorization"] == "Bearer fixture-token"
-        return httpx.Response(200, json={"data": [router_model(), router_model(id="unsupported-embed", architecture={"input_modalities": ["text"], "output_modalities": ["embeddings"]})]})
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    router_model(),
+                    router_model(id="text-embed", architecture={"input_modalities": ["text"], "output_modalities": ["embeddings"]}),
+                    router_model(id="unsupported-audio", architecture={"input_modalities": ["text"], "output_modalities": ["audio"]}),
+                    router_model(id="image-embed", architecture={"input_modalities": ["image"], "output_modalities": ["embeddings"]}),
+                ]
+            },
+        )
 
     clients = transport(monkeypatch, handler)
     result = await OpenRouter('{"api_key":"fixture-token","provider_order":["fixture"]}', base).get_model_list()
-    assert len(result) == 1 and result[0].model_types == ["chat", "image2text"] and result[0].max_tokens == 0
+    assert len(result) == 2 and result[0].model_types == ["chat", "image2text"] and result[0].max_tokens == 0
+    assert result[1].name == "text-embed" and result[1].model_types == ["embedding"] and not result[1].features
     assert result[0].features == ["is_tools", "thinking"] and all(client.is_closed for client in clients)
 
 

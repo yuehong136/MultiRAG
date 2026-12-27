@@ -14,6 +14,7 @@ from common.token_utils import num_tokens_from_string
 from core.llm import embedding
 
 PROVIDERS = [
+    embedding.OpenRouterEmbed,
     embedding.LocalAIEmbed,
     embedding.XinferenceEmbed,
     embedding.ZhipuEmbed,
@@ -37,6 +38,8 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Any:
     def build(cls: type, *, fail_at: int = 0, malformed: bool = False) -> tuple[Any, list[dict[str, Any]]]:
         model = cls.__new__(cls)
         model.model_name = "embedding-3" if cls is embedding.ZhipuEmbed else "fixture"
+        if cls is embedding.OpenRouterEmbed:
+            model.provider_order = []
         model.base_url, model.headers = "http://fixture.invalid", {}
         model.is_amazon, model.is_cohere = True, False
         model.keep_alive, model.types = -1, SimpleNamespace(EmbedContentConfig=lambda **kw: kw)

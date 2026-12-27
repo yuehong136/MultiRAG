@@ -45,6 +45,7 @@ from common.volc_auth import decode_volc_key
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
+from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
 
 
@@ -295,6 +296,38 @@ class OpenAIEmbed(Base):
             return _validated_embedding_vectors([_ordered_embedding_entries(res.data, 1)[0].embedding], 1)[0], total_token_count_from_response(res)
         except Exception:
             raise ModelException("Invalid embedding provider response") from None
+
+
+class OpenRouterEmbed(Base):
+    """OpenRouter routing applies to both document and query requests."""
+
+    _FACTORY_NAME = "OpenRouter"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        credential = decode_openrouter_key(key)
+        order = credential["provider_order"]
+        providers = order.split(",") if isinstance(order, str) else order
+        self.provider_order = [name.strip() for name in providers if name.strip()]
+        self.model_name = model_name
+        self.base_url = ensure_api_version(base_url or "https://openrouter.ai/api/v1")
+        self.client = OpenAI(api_key=credential["api_key"], base_url=self.base_url, timeout=30)
+
+    def _call(self, batch: list[str]) -> tuple[list[list[float]], int]:
+        body: dict[str, Any] = {"drop_params": True}
+        if self.provider_order:
+            body["provider"] = {"order": self.provider_order, "allow_fallbacks": False}
+        response = self.client.embeddings.create(model=self.model_name, input=batch, encoding_format="float", extra_body=body)
+        if getattr(response, "error", None) is not None:
+            raise ModelException("Invalid embedding provider response")
+        entries = _ordered_embedding_entries(response.data, len(batch))
+        return [entry.embedding for entry in entries], total_token_count_from_response(response)
+
+    def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+        return self._batched_encode(texts, self._call, batch_size=16, truncate_to=8191)
+
+    def encode_queries(self, text: str) -> tuple[np.ndarray, int]:
+        vectors, tokens = self.encode([text])
+        return vectors[0], tokens
 
 
 class LocalAIEmbed(Base):
