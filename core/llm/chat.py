@@ -1969,6 +1969,15 @@ class LiteLLMBase(_AsyncToolChat):
             self.api_key, self.group_id = decode_minimax_key(key)
             self.base_url = base_url or FACTORY_DEFAULT_BASE_URL[self.provider]
 
+    def _terminal_error(self, e: Exception, error_code: str | None = None) -> str:
+        if self.provider == SupportedLiteLLMProvider.Nvidia and not isinstance(e, TaskCanceledException):
+            detail = str(e).lower()
+            if "function" in detail and "not found for account" in detail:
+                return super()._terminal_error(
+                    ValueError("NVIDIA endpoint is unavailable or deprecated. Refresh the provider model list and select an active Free Endpoint."), LLMErrorCode.ERROR_MODEL
+                )
+        return super()._terminal_error(e, error_code)
+
     def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
         gen_conf, _ = _apply_model_family_policies(
             self.model_name,

@@ -34,7 +34,7 @@ from openai.lib.azure import AsyncAzureOpenAI, AzureOpenAI
 from common.aimlapi_utils import model_client_options
 from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string, total_token_count_from_response
-from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
+from common.url_utils import ensure_api_version, strip_trailing_segment
 from common.volc_auth import decode_volc_key
 from core.llm import HUNYUAN_URLS, aimlapi_endpoint
 from core.llm.azure_auth import resolve_azure_credentials
@@ -321,13 +321,13 @@ class Base(ABC):
             )
             async with response:
                 async for resp in response:
+                    token_count = total_token_count_from_response(resp)
+                    if token_count:
+                        tk_count = token_count
                     if not resp.choices:
                         continue
                     choice = resp.choices[0]
                     finish_reason = getattr(choice, "finish_reason", "")
-                    token_count = total_token_count_from_response(resp)
-                    if token_count:
-                        tk_count = token_count
                     delta = getattr(choice.delta, "content", "") or ""
                     if not delta:
                         continue
@@ -336,7 +336,7 @@ class Base(ABC):
                         ans += "...\nFor the content length reason, it stopped, continue?" if is_english([ans]) else "······\n由于长度的原因，回答被截断了，要继续吗？"
                     yield ans
         except Exception as e:
-            yield ans + "\n**ERROR**: " + str(e)
+            yield "\n**ERROR**: " + str(e)
 
         yield tk_count
 
@@ -479,6 +479,9 @@ class GptV4(Base):
         attributed = getattr(self, "_FACTORY_NAME", None) == "aimlapi.com"
         options = model_client_options(base_url) if attributed and base_url else {}
         async_options = model_client_options(base_url, asynchronous=True) if attributed and base_url else {}
+        if self._FACTORY_NAME == "NVIDIA":
+            options = {"timeout": 60.0, "max_retries": 0}
+            async_options = options
         self.client = OpenAI(api_key=key, base_url=base_url, **options)
         self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, **async_options)
         self.model_name = model_name
@@ -1308,88 +1311,25 @@ class GeminiCV(Base):
                 tmp_path.unlink()
 
 
-class NvidiaCV(Base):
+class NvidiaCV(GptV4):
     _FACTORY_NAME = "NVIDIA"
 
-    def __init__(self, key, model_name, lang="Chinese", base_url="https://ai.api.nvidia.com/v1/vlm", **kwargs):
-        if not base_url:
-            base_url = "https://ai.api.nvidia.com/v1/vlm"
-        self.lang = lang
-        factory, llm_name = model_name.split("/")
-        if factory != "liuhaotian":
-            self.base_url = append_path_segment(base_url, f"{factory}/{llm_name}")
-        else:
-            self.base_url = append_path_segment(f"{base_url}/community", llm_name.replace("-v1.6", "16"))
-        self.key = key
-        Base.__init__(self, **kwargs)
+    def __init__(self, key: str, model_name: str, lang: str = "Chinese", base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, lang=lang, base_url=base_url or "https://integrate.api.nvidia.com/v1", **kwargs)
 
-    def _image_prompt(self, text, images):
-        if not images:
-            return text
-        htmls = ""
-        for img in images:
-            htmls += ' <img src="{}"/>'.format(f"data:image/jpeg;base64,{img}" if img[:4] != "data" else img)
-        return text + htmls
+    def _form_history(self, system: str | None, history: list[dict[str, Any]], images: Any = None) -> list[Any]:
+        return super()._form_history(system, deepcopy(history), images)
 
-    def describe(self, image: Any) -> tuple[str, int]:
-        b64 = self.image2base64(image)
-        response = requests.post(
-            url=self.base_url,
-            headers={
-                "accept": "application/json",
-                "content-type": "application/json",
-                "Authorization": f"Bearer {self.key}",
-            },
-            json={"messages": self.prompt(b64)},
-            timeout=60,
-        )
-        response = response.json()
-        return (
-            response["choices"][0]["message"]["content"].strip(),
-            total_token_count_from_response(response),
-        )
-
-    def _request(self, msg: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None) -> dict[str, Any]:
-        gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        response = requests.post(
-            url=self.base_url,
-            headers={
-                "accept": "application/json",
-                "content-type": "application/json",
-                "Authorization": f"Bearer {self.key}",
-            },
-            json={"messages": msg, **gen_conf},
-            timeout=60,
-        )
-        return response.json()
-
-    def describe_with_prompt(self, image, prompt=None):
-        b64 = self.image2base64(image)
-        vision_prompt = self.vision_llm_prompt(b64, prompt) if prompt else self.vision_llm_prompt(b64)
-        response = self._request(vision_prompt)
-        return (response["choices"][0]["message"]["content"].strip(), total_token_count_from_response(response))
-
-    async def async_chat(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, **kwargs: Any) -> tuple[str, int]:
-        gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        try:
-            response = await thread_pool_exec(self._request, self._form_history(system, history, images), gen_conf)
-            return (response["choices"][0]["message"]["content"].strip(), total_token_count_from_response(response))
-        except Exception as e:
-            return "**ERROR**: " + str(e), 0
-
-    async def async_chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, **kwargs: Any) -> AsyncIterator[str | int]:
-        gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        total_tokens = 0
-        try:
-            response = await thread_pool_exec(self._request, self._form_history(system, history, images), gen_conf)
-            cnt = response["choices"][0]["message"]["content"]
-            total_tokens += total_token_count_from_response(response)
-            for resp in cnt:
-                yield resp
-        except Exception as e:
-            yield "\n**ERROR**: " + str(e)
-
-        yield total_tokens
+    def _chat_extra_body(self, gen_conf: dict[str, Any] | None) -> dict[str, Any] | None:
+        # Preserve sampling options without allowing them to replace the model,
+        # conversation or transport selected by this connection.
+        options = deepcopy(gen_conf or {})
+        extensions = options.pop("extra_body", None)
+        if isinstance(extensions, dict):
+            options.update(extensions)
+        for key in ("model", "messages", "stream", "api_key", "base_url", "api_base", "extra_headers"):
+            options.pop(key, None)
+        return options or None
 
 
 class AnthropicCV(Base):

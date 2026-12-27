@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 import requests
 
@@ -39,21 +40,40 @@ def test_embedding_timeout_reaches_transport(monkeypatch: pytest.MonkeyPatch, fa
     assert calls and all(call["timeout"] == 30 for call in calls)
 
 
-@pytest.mark.parametrize("factory", ["NVIDIA", "ZHIPU-AI"])
-def test_vision_timeout_and_generation_config_isolation(monkeypatch: pytest.MonkeyPatch, factory: str) -> None:
+async def test_nvidia_vision_timeout_reaches_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts = []
+
+    async def timeout(_self: httpx2.AsyncHTTPTransport, request: httpx2.Request) -> httpx2.Response:
+        attempts.append(request.extensions["timeout"])
+        raise httpx2.ReadTimeout("controlled timeout", request=request)
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", timeout)
+    model = CvModel["NVIDIA"]("x", "nvidia/model", base_url="http://127.0.0.1:1")
+    conf = {"temperature": 0.2}
+    try:
+        result, tokens = await model.async_chat("", [{"role": "user", "content": "test"}], conf)
+        assert result.startswith("**ERROR**") and "timed out" in result.lower() and tokens == 0
+        assert len(attempts) == 1 and set(attempts[0].values()) == {60}
+        assert conf == {"temperature": 0.2}
+    finally:
+        model.client.close()
+        await model.async_client.close()
+
+
+def test_vision_timeout_and_generation_config_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
+    factory = "ZHIPU-AI"
+
     def post(*args: Any, **kwargs: Any) -> requests.Response:
         assert kwargs["timeout"] == 60
         raise requests.Timeout("controlled timeout")
 
     monkeypatch.setattr(requests, "post", post)
     model = CvModel[factory]("x", "nvidia/model", base_url="http://provider.invalid")
-    if factory == "ZHIPU-AI":
-        # Legacy _request is also exercised by generation-config contract tests.
-        model.base_url = "http://provider.invalid"
-        model.api_key = "x"
+    model.base_url = "http://provider.invalid"
+    model.api_key = "x"
     conf = {"temperature": 0.2}
     with pytest.raises(requests.Timeout, match="controlled timeout"):
-        model._request([], False, conf) if factory == "ZHIPU-AI" else model._request([], conf)
+        model._request([], False, conf)
     assert conf == {"temperature": 0.2}
 
 
