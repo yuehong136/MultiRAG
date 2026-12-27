@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"multirag/internal/server"
 	"strings"
 	"testing"
 )
@@ -24,5 +25,34 @@ func TestPublicOptionalServiceInventory(t *testing.T) {
 		if strings.Contains(string(data), "private") || strings.Contains(string(data), "sample_ratio") || strings.Contains(string(data), "stdout") {
 			t.Fatalf("exposed private service fields for row %d", i)
 		}
+	}
+}
+
+func TestOnlyActiveFileStoreHasPublicID(t *testing.T) {
+	raw := []map[string]any{
+		{"id": 6, "service_type": "file_store", "name": "minio", "extra": map[string]any{"store_type": "minio"}},
+		{"id": 7, "service_type": "retrieval", "name": "elasticsearch"},
+		{"id": 8, "service_type": "file_store", "name": "s3", "extra": map[string]any{"store_type": "s3"}},
+	}
+	for _, tc := range []struct {
+		mode  server.StorageType
+		names []string
+	}{
+		{server.StorageMinio, []string{"minio", "elasticsearch"}},
+		{server.StorageS3, []string{"elasticsearch", "s3"}},
+		{server.StorageOSS, []string{"elasticsearch"}},
+	} {
+		items := selectedServiceConfigs(raw, tc.mode)
+		if len(items) != len(tc.names) {
+			t.Fatal("unexpected public services", items)
+		}
+		for i, name := range tc.names {
+			if items[i]["id"] != i || items[i]["name"] != name {
+				t.Errorf("public service %d mismatch %v", i, items)
+			}
+		}
+	}
+	if raw[0]["id"] != 6 || raw[2]["id"] != 8 {
+		t.Fatal("source configuration was mutated")
 	}
 }
