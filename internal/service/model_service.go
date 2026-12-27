@@ -42,6 +42,7 @@ import (
 	modelModule "multirag/internal/entity/models"
 	"multirag/internal/utility"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -692,6 +693,18 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, ap
 		remote, err := driver.ListModels(probe, &scoped)
 		if err := ctx.Err(); err != nil {
 			return nil, common.CodeServerError, err
+		}
+		if err != nil {
+			// Discovery errors can contain credentials, query strings and raw
+			// provider responses. Only emit a bounded failure classification.
+			kind := "provider"
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				kind = "timeout"
+			case errors.Is(err, context.Canceled):
+				kind = "canceled"
+			}
+			common.Warn("Failed to list remote models", zap.String("reason", kind))
 		}
 		if err != nil || len(remote) == 0 {
 			return nil, common.CodeDataError, errors.New("No available model to verify.")
