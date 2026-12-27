@@ -73,7 +73,7 @@ func TestParserMediaUsesBoundTenant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.format == "json" {
+			if tc.format == "json" || tc.format == "" {
 				items, ok := out["json"].([]map[string]any)
 				if out["output_format"] != "json" || !ok || len(items) != 1 || items[0]["text"] != tc.text || items[0]["doc_type_kwd"] != "audio" {
 					t.Fatalf("unexpected audio output %v", out)
@@ -98,40 +98,19 @@ func TestParserMediaUsesBoundTenant(t *testing.T) {
 	}
 }
 
-type videoDescriptionDriver struct {
-	models.ModelDriver
-	answer string
-	calls  int
-}
-
-func (v *videoDescriptionDriver) ChatWithMessages(ctx context.Context, _ string, _ []models.Message, _ *models.APIConfig, _ *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
-	v.calls++
-	return &models.ChatResponse{Answer: &v.answer}, nil
-}
-
-func TestParserVideoDescriptionOnce(t *testing.T) {
-	for _, answer := range []string{"A bird lands.\nA wave recedes.", "  "} {
-		driver := &videoDescriptionDriver{answer: answer}
-		ctx := component.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, _ *gorm.DB, tenantID string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
-			if tenantID != "owner" || kind != entity.ModelTypeImage2Text {
-				t.Fatalf("unexpected binding %q %s", tenantID, kind)
-			}
-			return driver, "vision", &models.APIConfig{}, nil
-		})
-		parser, err := component.NewParserComponent(map[string]any{"video": map[string]any{"output_format": "text", "prompt": "Describe."}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, err := parser.Invoke(ctx, nil, map[string]any{"name": "clip.mp4", "binary": []byte("sample")})
-		if driver.calls != 1 {
-			t.Fatalf("model called %d times", driver.calls)
-		}
-		if answer == "  " {
-			if err == nil || out != nil {
-				t.Fatalf("empty description emitted %v, error %v", out, err)
-			}
-		} else if err != nil || out["text"] != answer {
-			t.Fatalf("description %v error %v", out, err)
+func TestParserRejectsVideoBeforeResolvingModel(t *testing.T) {
+	ctx := component.WithMediaModelResolver(t.Context(), "owner", func(context.Context, *gorm.DB, string, entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+		t.Fatal("a prompt without video input must not reach a model")
+		return nil, "", nil, nil
+	})
+	parser, err := component.NewParserComponent(map[string]any{"video": map[string]any{"output_format": "text", "prompt": "Describe."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{"mp4", "avi", "mkv"} {
+		out, err := parser.Invoke(ctx, nil, map[string]any{"name": "clip." + ext, "binary": []byte("sample")})
+		if out != nil || !errors.Is(err, models.ErrUnsupportedCapability) {
+			t.Errorf("%s produced %v, %v", ext, out, err)
 		}
 	}
 }

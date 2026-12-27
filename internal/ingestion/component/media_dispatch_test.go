@@ -2,6 +2,7 @@ package component_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -33,7 +34,7 @@ func TestParserMediaPromptByFamily(t *testing.T) {
 		{"image", "image.png", "describe image", "describe every frame", "describe image"},
 		{"image", "image.png", "", "describe every frame", fallback},
 		{"image", "image.png", "", "", fallback},
-		{"video", "video.mp4", "describe image", "describe every frame", "describe every frame"},
+		{"video", "video.mp4", "describe image", "describe every frame", ""},
 	} {
 		t.Run(tc.family, func(t *testing.T) {
 			driver := new(mediaPromptDriver)
@@ -51,16 +52,18 @@ func TestParserMediaPromptByFamily(t *testing.T) {
 			}
 			input := map[string]any{"name": tc.filename, "binary": []byte("payload")}
 			out, err := parser.Invoke(ctx, nil, input)
+			if tc.family == "video" {
+				if !errors.Is(err, models.ErrUnsupportedCapability) || len(driver.messages) != 0 || out != nil {
+					t.Fatalf("unsupported video: %v %v calls=%d", out, err, len(driver.messages))
+				}
+				return
+			}
 			if err != nil || len(driver.messages) != 1 || driver.messages[0].Role != "user" {
 				t.Fatal("dispatch", err, len(driver.messages), out)
 			}
-			if tc.family == "image" {
-				items, ok := out["json"].([]map[string]any)
-				if !ok || len(items) != 1 || out["output_format"] != "json" || items[0]["image"] != "data:image/png;base64,cGF5bG9hZA==" || items[0]["doc_type_kwd"] != "image" || items[0]["text"] != "description" {
-					t.Fatalf("image output: %#v", out)
-				}
-			} else if out["text"] != "description" {
-				t.Fatalf("video output: %#v", out)
+			items, ok := out["json"].([]map[string]any)
+			if !ok || len(items) != 1 || out["output_format"] != "json" || items[0]["image"] != "data:image/png;base64,cGF5bG9hZA==" || items[0]["doc_type_kwd"] != "image" || items[0]["text"] != "description" {
+				t.Fatalf("image output: %#v", out)
 			}
 			parts := driver.messages[0].Content.([]any)
 			if len(parts) != 2 || parts[0].(map[string]any)["text"] != tc.want {

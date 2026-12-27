@@ -127,6 +127,9 @@ func resolveOutputFormat(family string, setups map[string]schema.ParserSetup, al
 	format, _ := setup["output_format"].(string)
 	if format == "" {
 		format = "text"
+		if family == "audio" {
+			format = "json"
+		}
 	}
 	allowedList, ok := allowed[family]
 	if !ok || len(allowedList) == 0 {
